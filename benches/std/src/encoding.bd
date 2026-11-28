@@ -1,0 +1,70 @@
+// `std/src/encoding.bd` (issue #1023): `from_utf8`, `to_utf8`, `from_utf8_lossy`, `hex_encode`, `hex_decode`,
+// `base64_encode`, `base64_decode`, `url_encode`, and `url_decode` on 1 MiB inputs.
+
+// 64 bytes of ASCII; repeated 16,384 times = 1 MiB.
+const ASCII_64: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// 16 bytes of mixed 1-, 2-, 3-, and 4-byte UTF-8 ("aé€🎉012345"); repeated 65,536 times = 1 MiB.
+const UTF8_16: str = "aé€🎉012345"
+
+// 32 bytes of hex digits (16 decoded bytes); repeated 32,768 times = 1 MiB.
+const HEX_32: str = "68656c6c6f20776f726c64210a00ffaa"
+
+// 32 bytes of base64 (24 decoded bytes); repeated 32,768 times = 1 MiB.
+const B64_32: str = "SGVsbG8sIHdvcmxkISBDYWZlIDAxMjM0"
+
+// 32 bytes of URL-like text with spaces and punctuation; repeated 32,768 times = 1 MiB.
+const URL_32: str = "hello world/path?k=v&x=1#frag   "
+
+// 32 bytes of percent-encoded text; repeated 32,768 times = 1 MiB.
+const URL_ENC_32: str = "hello%20world%2Fpath%3Fk%3Dv%21a"
+
+bench "from_utf8 1 MiB ascii" {
+    let text = ASCII_64.repeat(16384)
+    black_box(from_utf8(text.as_bytes()).unwrap())
+}
+
+bench "from_utf8 1 MiB utf8" {
+    let text = UTF8_16.repeat(65536)
+    black_box(from_utf8(text.as_bytes()).unwrap())
+}
+
+bench "to_utf8 1 MiB" {
+    let text = UTF8_16.repeat(65536)
+    black_box(text.to_utf8())
+}
+
+bench "from_utf8_lossy 1 MiB valid" {
+    let text = UTF8_16.repeat(65536)
+    black_box(String.from_utf8_lossy(text.as_bytes()))
+}
+
+bench "hex_encode 1 MiB" {
+    let text = ASCII_64.repeat(16384)
+    black_box(hex_encode(text.as_bytes()))
+}
+
+bench "hex_decode 1 MiB" {
+    let text = HEX_32.repeat(32768)
+    black_box(hex_decode(text.as_str()).unwrap())
+}
+
+bench "base64_encode 1 MiB" {
+    let text = ASCII_64.repeat(16384)
+    black_box(base64_encode(text.as_bytes()))
+}
+
+bench "base64_decode 1 MiB" {
+    let text = B64_32.repeat(32768)
+    black_box(base64_decode(text.as_str()).unwrap())
+}
+
+bench "url_encode 1 MiB" {
+    let text = URL_32.repeat(32768)
+    black_box(url_encode(text.as_str()))
+}
+
+bench "url_decode 1 MiB" {
+    let text = URL_ENC_32.repeat(32768)
+    black_box(url_decode(text.as_str()).unwrap())
+}
