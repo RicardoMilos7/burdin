@@ -2,39 +2,13 @@
 //
 // They are extension methods on `List<T>`, a list that uses the default allocator (spec/extensions.md): the
 // prelude makes them visible in every module, and the methods the compiler provides (`push`, `pop`, `sort`, `map`,
-// `find`, ...) win. Each one moves elements with `pop`/`push`, so an element is never cloned and a `List` of
-// non-`Copy` values works.
+// `find`, ...) win. `retain`, `reverse`, `dedup`, `dedup_by_key`, `extend`, and `resize` work in place or move
+// elements directly without cloning or allocating a scratch list, so a `List` of non-`Copy` values works and each
+// element is dropped once.
 
 use alloc.Allocator
 use iter.Iterator
-use mem
-
-/// A list holding `list`'s elements in the opposite order.
-priv fn reversed<T>(own list: List<T>): List<T> {
-    let mut list = list
-    let mut out = List<T>.new()
-    loop {
-        match list.pop() {
-            Option.Some(x) => out.push(x),
-            Option.None => break,
-        }
-    }
-    out
-}
-
-/// Whether the last element of `list` equals `x`.
-priv fn last_equals<T: Eq>(list: List<T>, x: T): bool {
-    match list.last() {
-        Option.Some(previous) => *previous == x,
-        Option.None => false,
-    }
-}
-
-/// Calls the predicate `f` on `x`. `x` is passed as a plain (borrowed) parameter, because a `&x` written in a loop
-/// body keeps its loan until the end of the iteration and would block moving `x` into the result list.
-priv fn test<T, F: FnMut(&T): bool>(mut f: F, x: T): bool {
-    f(&x)
-}
+use mem.drop
 
 /// Keeps the elements `f` accepts, in order, and drops the rest. `f` sees a view of each element.
 ///
@@ -48,18 +22,24 @@ priv fn test<T, F: FnMut(&T): bool>(mut f: F, x: T): bool {
 /// ```
 fn List<T>.retain<F: FnMut(&T): bool>(mut self, own f: F) {
     let mut f = f
-    let mut items = reversed(mem.replace(mut self, List<T>.new()))
-    loop {
-        match items.pop() {
-            Option.Some(x) => {
-                let keep = test(mut f, x)
-                if keep {
-                    self.push(x)
+    let n = self.len
+    let mut write: usize = 0
+    let mut read: usize = 0
+    unsafe {
+        while read < n {
+            let slot = self.ptr + read
+            if f(&*slot) {
+                if write != read {
+                    __write(self.ptr + write, __read(slot))
                 }
-            },
-            Option.None => break,
+                write = write + 1
+            } else {
+                drop(__read(slot))
+            }
+            read = read + 1
         }
     }
+    self.len = write
 }
 
 /// The index of the last element `f` accepts.
@@ -93,8 +73,21 @@ fn List<T>.rposition<F: FnMut(&T): bool>(self, own f: F): Option<usize> {
 /// assert_eq(l[0], 2)
 /// ```
 fn List<T>.reverse(mut self) {
-    let mut reversed = reversed(mem.replace(mut self, List<T>.new()))
-    mem.swap(mut self, mut reversed)
+    let n = self.len
+    if n <= 1 {
+        return
+    }
+    let mut i: usize = 0
+    let mut j = n - 1
+    unsafe {
+        while i < j {
+            let x = __read(self.ptr + i)
+            __write(self.ptr + i, __read(self.ptr + j))
+            __write(self.ptr + j, x)
+            i = i + 1
+            j = j - 1
+        }
+    }
 }
 
 /// Removes every element that equals the one before it, keeping the first of each run.
@@ -108,27 +101,29 @@ fn List<T>.reverse(mut self) {
 /// assert_eq(l.len(), 2)
 /// ```
 fn List<T>.dedup(mut self) where T: Eq {
-    let mut items = reversed(mem.replace(mut self, List<T>.new()))
-    loop {
-        match items.pop() {
-            Option.Some(x) => {
-                let same = last_equals(self, x)
-                if !same {
-                    self.push(x)
+    let n = self.len
+    if n <= 1 {
+        return
+    }
+    let mut write: usize = 1
+    let mut read: usize = 1
+    unsafe {
+        while read < n {
+            let slot = self.ptr + read
+            let prev = &*(self.ptr + (write - 1))
+            let curr = &*slot
+            if *prev == *curr {
+                drop(__read(slot))
+            } else {
+                if write != read {
+                    __write(self.ptr + write, __read(slot))
                 }
-            },
-            Option.None => break,
+                write = write + 1
+            }
+            read = read + 1
         }
     }
-}
-
-/// Whether the last element of `list` has the same key as `x`. `K` is a parameter of the caller, which names it: the
-/// checker cannot infer it from `key`'s bound alone.
-priv fn last_key_equals<T, K: Eq, F: FnMut(&T): K>(mut key: F, list: List<T>, x: T): bool {
-    match list.last() {
-        Option.Some(previous) => key(previous) == key(&x),
-        Option.None => false,
-    }
+    self.len = write
 }
 
 /// Removes every element whose key equals the key of the element before it, keeping the first of each run.
@@ -143,19 +138,31 @@ priv fn last_key_equals<T, K: Eq, F: FnMut(&T): K>(mut key: F, list: List<T>, x:
 /// assert_eq(l[1], 20)
 /// ```
 fn List<T>.dedup_by_key<K: Eq, F: FnMut(&T): K>(mut self, own key: F) {
+    let n = self.len
+    if n <= 1 {
+        return
+    }
     let mut key = key
-    let mut items = reversed(mem.replace(mut self, List<T>.new()))
-    loop {
-        match items.pop() {
-            Option.Some(x) => {
-                let same = last_key_equals<T, K, F>(mut key, self, x)
-                if !same {
-                    self.push(x)
+    let mut write: usize = 1
+    let mut read: usize = 1
+    unsafe {
+        let mut prev_key = key(&*self.ptr)
+        while read < n {
+            let slot = self.ptr + read
+            let next_key = key(&*slot)
+            if prev_key == next_key {
+                drop(__read(slot))
+            } else {
+                prev_key = next_key
+                if write != read {
+                    __write(self.ptr + write, __read(slot))
                 }
-            },
-            Option.None => break,
+                write = write + 1
+            }
+            read = read + 1
         }
     }
+    self.len = write
 }
 
 /// Moves every element of `other` to the end of the list, in order.
@@ -170,13 +177,7 @@ fn List<T>.dedup_by_key<K: Eq, F: FnMut(&T): K>(mut self, own key: F) {
 /// assert_eq(a.len(), 3)
 /// ```
 fn List<T>.extend(mut self, own other: List<T>) {
-    let mut items = reversed(other)
-    loop {
-        match items.pop() {
-            Option.Some(x) => self.push(x),
-            Option.None => break,
-        }
-    }
+    self.append(other)
 }
 
 /// Appends every item `iter` yields to the end of the list, in order: `list.extend_iter(set.into_iter())`.
@@ -207,6 +208,7 @@ fn List<T, A>.extend_iter<I: Iterator<T>>(mut self, own iter: I) where A: Alloca
 /// assert_eq(a.len(), 2)
 /// ```
 fn List<T>.extend_from(mut self, other: List<T>) where T: Clone {
+    self.reserve(other.len())
     for x in other {
         self.push(x.clone())
     }
@@ -222,10 +224,14 @@ fn List<T>.extend_from(mut self, other: List<T>) where T: Clone {
 /// assert_eq(l[2], 0)
 /// ```
 fn List<T>.resize(mut self, new_len: usize, own value: T) where T: Clone {
-    while self.len() > new_len {
-        let _ = self.pop()
+    let cur = self.len
+    if new_len <= cur {
+        self.truncate(new_len)
+        return
     }
-    while self.len() < new_len {
+    self.reserve(new_len - cur)
+    while self.len + 1 < new_len {
         self.push(value.clone())
     }
+    self.push(value)
 }
