@@ -1,0 +1,65 @@
+// `std/src/unicode.bd` (issue #1024): case conversions, `eq_ignore_ascii_case`, and `is_ascii` on ASCII and
+// non-ASCII inputs.
+
+bench "to_lowercase 4 KiB ascii" {
+    let data = "AbCdEfGhIjKlMnOpQrStUvWxYz012345".repeat(128)
+    black_box(black_box(data).as_str().to_lowercase())
+}
+
+bench "to_lowercase 4 KiB non-ascii" {
+    let data = "ÄbÇdÉfĞhİjĶlMñÓpQrŠtUvWxyz01234".repeat(128)
+    black_box(black_box(data).as_str().to_lowercase())
+}
+
+bench "to_uppercase 4 KiB ascii" {
+    let data = "AbCdEfGhIjKlMnOpQrStUvWxYz012345".repeat(128)
+    black_box(black_box(data).as_str().to_uppercase())
+}
+
+bench "to_uppercase 4 KiB non-ascii" {
+    let data = "äBçDéFğHıJķLmÑóPqRšTuVwXYZ01234".repeat(128)
+    black_box(black_box(data).as_str().to_uppercase())
+}
+
+bench "to_ascii_lowercase 4 KiB ascii" {
+    let data = "AbCdEfGhIjKlMnOpQrStUvWxYz012345".repeat(128)
+    black_box(black_box(data).as_str().to_ascii_lowercase())
+}
+
+bench "to_ascii_lowercase 4 KiB non-ascii" {
+    let data = "ÄbÇdÉfĞhİjĶlMñÓpQrŠtUvWxyz01234".repeat(128)
+    black_box(black_box(data).as_str().to_ascii_lowercase())
+}
+
+bench "to_ascii_uppercase 4 KiB ascii" {
+    let data = "AbCdEfGhIjKlMnOpQrStUvWxYz012345".repeat(128)
+    black_box(black_box(data).as_str().to_ascii_uppercase())
+}
+
+bench "to_ascii_uppercase 4 KiB non-ascii" {
+    let data = "äBçDéFğHıJķLmÑóPqRšTuVwXYZ01234".repeat(128)
+    black_box(black_box(data).as_str().to_ascii_uppercase())
+}
+
+bench "eq_ignore_ascii_case 4 KiB" {
+    let a = "AbCdEfGhIjKlMnOpQrStUvWxYz012345".repeat(128)
+    let b = "aBcDeFgHiJkLmNoPqRsTuVwXyZ012345".repeat(128)
+    black_box(black_box(a).as_str().eq_ignore_ascii_case(black_box(b).as_str()))
+}
+
+bench "is_ascii 4 KiB" {
+    let data = "AbCdEfGhIjKlMnOpQrStUvWxYz012345".repeat(128)
+    black_box(black_box(data).as_str().is_ascii())
+}
+
+bench "make_ascii_lowercase 4 KiB" {
+    let mut data = "AbCdEfGhIjKlMnOpQrStUvWxYz012345".repeat(128)
+    data.make_ascii_lowercase()
+    black_box(data)
+}
+
+bench "make_ascii_uppercase 4 KiB" {
+    let mut data = "AbCdEfGhIjKlMnOpQrStUvWxYz012345".repeat(128)
+    data.make_ascii_uppercase()
+    black_box(data)
+}

@@ -758,6 +758,11 @@ impl<'p> Interp<'p, '_> {
                 let bytes = list.elems().iter().map(|b| b.int() as u8).collect::<Vec<u8>>();
                 Value::String(bytes)
             }
+            Builtin::StringIntoBytes => {
+                let s = self.eval(&args[0], Mode::Move)?;
+                let elems = s.bytes().iter().map(|&b| Value::Int(i128::from(b))).collect();
+                Value::List(elems)
+            }
             // `burdin test --interpret` models the C heap, so the raw allocation builtins run there; every other
             // compile-time evaluation keeps its containers abstract and has no allocator
             // (`spec/allocators.md`, AL10; `spec/test-runner.md`, IN1).

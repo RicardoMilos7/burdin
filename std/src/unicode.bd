@@ -7,6 +7,8 @@
 // stays `ß` when it is made uppercase.
 
 /// Whether `n` is in `low..=high`.
+use mem
+use slice.{bytes_eq_ignore_ascii_case, bytes_is_ascii, bytes_to_ascii_lowercase, bytes_to_ascii_uppercase}
 use text.chars
 
 priv fn in_range(n: u32, low: u32, high: u32): bool {
@@ -490,9 +492,16 @@ fn u32.digit_char(self, radix: u32): Option<char> {
 ///
 /// ```
 /// assert_eq("ÄB".to_lowercase(), String.from("äb"))
+/// assert_eq(String.from("ÄB").to_lowercase(), String.from("äb"))
 /// ```
 fn str.to_lowercase(self): String {
-    let mut out = String.new()
+    if self.len() == 0 {
+        return String.new()
+    }
+    if self.is_ascii() {
+        return self.to_ascii_lowercase()
+    }
+    let mut out = String.with_capacity(self.len())
     for c in self.chars() {
         out.push(c.to_lowercase())
     }
@@ -503,9 +512,16 @@ fn str.to_lowercase(self): String {
 ///
 /// ```
 /// assert_eq("äb".to_uppercase(), String.from("ÄB"))
+/// assert_eq(String.from("äb").to_uppercase(), String.from("ÄB"))
 /// ```
 fn str.to_uppercase(self): String {
-    let mut out = String.new()
+    if self.len() == 0 {
+        return String.new()
+    }
+    if self.is_ascii() {
+        return self.to_ascii_uppercase()
+    }
+    let mut out = String.with_capacity(self.len())
     for c in self.chars() {
         out.push(c.to_uppercase())
     }
@@ -516,26 +532,20 @@ fn str.to_uppercase(self): String {
 ///
 /// ```
 /// assert_eq("ÄB".to_ascii_lowercase(), String.from("Äb"))
+/// assert_eq(String.from("AB").to_ascii_lowercase(), String.from("ab"))
 /// ```
 fn str.to_ascii_lowercase(self): String {
-    let mut out = String.new()
-    for c in self.chars() {
-        out.push(c.to_ascii_lowercase())
-    }
-    out
+    unsafe { __bytes_into_string(bytes_to_ascii_lowercase(self.as_bytes())) }
 }
 
 /// A copy with `a`-`z` made uppercase and every other character unchanged.
 ///
 /// ```
 /// assert_eq("äb".to_ascii_uppercase(), String.from("äB"))
+/// assert_eq(String.from("ab").to_ascii_uppercase(), String.from("AB"))
 /// ```
 fn str.to_ascii_uppercase(self): String {
-    let mut out = String.new()
-    for c in self.chars() {
-        out.push(c.to_ascii_uppercase())
-    }
-    out
+    unsafe { __bytes_into_string(bytes_to_ascii_uppercase(self.as_bytes())) }
 }
 
 /// Whether the two texts are equal after `to_ascii_lowercase`.
@@ -543,80 +553,68 @@ fn str.to_ascii_uppercase(self): String {
 /// ```
 /// assert("Hello".eq_ignore_ascii_case("hELLO"))
 /// assert(!"a".eq_ignore_ascii_case("b"))
-/// ```
-fn str.eq_ignore_ascii_case(self, other: str): bool {
-    self.to_ascii_lowercase() == other.to_ascii_lowercase()
-}
-
-/// A copy with every character made lowercase.
-///
-/// ```
-/// let s = String.from("ÄB")
-/// assert_eq(s.to_lowercase(), String.from("äb"))
-/// ```
-fn String.to_lowercase(self): String {
-    self.as_str().to_lowercase()
-}
-
-/// A copy with every character made uppercase.
-///
-/// ```
-/// let s = String.from("äb")
-/// assert_eq(s.to_uppercase(), String.from("ÄB"))
-/// ```
-fn String.to_uppercase(self): String {
-    self.as_str().to_uppercase()
-}
-
-/// A copy with `A`-`Z` made lowercase.
-///
-/// ```
-/// assert_eq(String.from("AB").to_ascii_lowercase(), String.from("ab"))
-/// ```
-fn String.to_ascii_lowercase(self): String {
-    self.as_str().to_ascii_lowercase()
-}
-
-/// A copy with `a`-`z` made uppercase.
-///
-/// ```
-/// assert_eq(String.from("ab").to_ascii_uppercase(), String.from("AB"))
-/// ```
-fn String.to_ascii_uppercase(self): String {
-    self.as_str().to_ascii_uppercase()
-}
-
-/// Whether the two texts are equal after `to_ascii_lowercase`.
-///
-/// ```
 /// assert(String.from("Rust").eq_ignore_ascii_case("rUST"))
 /// ```
-fn String.eq_ignore_ascii_case(self, other: str): bool {
-    self.as_str().eq_ignore_ascii_case(other)
+fn str.eq_ignore_ascii_case(self, other: str): bool {
+    bytes_eq_ignore_ascii_case(self.as_bytes(), other.as_bytes())
 }
 
+/// Converts `A`-`Z` to `a`-`z` in place; every other byte is unchanged.
+///
+/// ```
+/// let mut s = String.from("ÄB")
+/// s.make_ascii_lowercase()
+/// assert_eq(s, String.from("Äb"))
+/// ```
+fn String.make_ascii_lowercase(mut self) {
+    if self.len() == 0 {
+        return
+    }
+    let mut bytes = __string_into_bytes(mem.replace(mut self, String.new()))
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b >= 65 && b <= 90 {
+            bytes[i] = b + 32
+        }
+        i = i + 1
+    }
+    let mut out = unsafe { __bytes_into_string(bytes) }
+    mem.swap(mut self, mut out)
+}
+
+/// Converts `a`-`z` to `A`-`Z` in place; every other byte is unchanged.
+///
+/// ```
+/// let mut s = String.from("äb")
+/// s.make_ascii_uppercase()
+/// assert_eq(s, String.from("äB"))
+/// ```
+fn String.make_ascii_uppercase(mut self) {
+    if self.len() == 0 {
+        return
+    }
+    let mut bytes = __string_into_bytes(mem.replace(mut self, String.new()))
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b >= 97 && b <= 122 {
+            bytes[i] = b - 32
+        }
+        i = i + 1
+    }
+    let mut out = unsafe { __bytes_into_string(bytes) }
+    mem.swap(mut self, mut out)
+}
 
 /// Whether every character is in the ASCII range.
 ///
 /// ```
 /// assert("abc".is_ascii())
 /// assert(!"é".is_ascii())
-/// ```
-fn str.is_ascii(self): bool {
-    for c in self.chars() {
-        if !c.is_ascii() {
-            return false
-        }
-    }
-    true
-}
-
-/// Whether every character is in the ASCII range.
-///
-/// ```
 /// assert(String.from("abc").is_ascii())
 /// assert(!String.from("é").is_ascii())
 /// ```
-fn String.is_ascii(self): bool {
-    self.as_str().is_ascii()
+fn str.is_ascii(self): bool {
+    bytes_is_ascii(self.as_bytes())
 }
