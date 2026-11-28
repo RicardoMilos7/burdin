@@ -1,0 +1,185 @@
+//@ burdin-test passed=8 failed=0
+
+// `std/src/encoding.bd` (issue #1023): UTF-8 validation and bulk copying, capacity reservation, and lookup tables.
+// Every encoder and decoder allocates at most once for its output (`__alloc_count()`, spec/allocators.md AL9).
+
+test "from_utf8 allocates once for valid input and zero for empty or invalid" {
+    let text = "aé€🎉012345".repeat(64)
+    let valid = text.as_bytes()
+    let mut before = __alloc_count()
+    let s = from_utf8(valid).unwrap()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(s.as_str(), text.as_str())?
+
+    before = __alloc_count()
+    let empty = from_utf8("".as_bytes()).unwrap()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(empty.len(), 0)?
+
+    let bad: [u8; 3] = [97, 255, 98]
+    before = __alloc_count()
+    let err = from_utf8(bad[0..3])
+    assert_eq(__alloc_count() - before, 0)?
+    match err {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(e) => assert_eq(e, DecodeError.InvalidUtf8 { index: 1 })?,
+    }
+}
+
+test "String.from_utf8 adopts its buffer and str.from_utf8 allocates nothing" {
+    let bytes = "aé€🎉012345".repeat(32).to_utf8()
+    let mut before = __alloc_count()
+    let view = str.from_utf8(bytes.as_slice()).unwrap()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(view.len(), bytes.len())?
+
+    before = __alloc_count()
+    let owned = String.from_utf8(bytes).unwrap()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(owned.len(), 512)?
+}
+
+test "to_utf8 allocates once for non-empty text and zero for empty" {
+    let text = "aé€🎉012345".repeat(64)
+    let mut before = __alloc_count()
+    let a = text.as_str().to_utf8()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(a.len(), text.len())?
+
+    before = __alloc_count()
+    let b = text.to_utf8()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(b.len(), text.len())?
+
+    before = __alloc_count()
+    let empty = "".to_utf8()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(empty.len(), 0)?
+}
+
+test "from_utf8_lossy allocates once for valid input and reserves for invalid" {
+    let text = "aé€🎉012345".repeat(64)
+    let mut before = __alloc_count()
+    let s = String.from_utf8_lossy(text.as_bytes())
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(s.as_str(), text.as_str())?
+
+    let bad: [u8; 4] = [97, 98, 255, 99]
+    before = __alloc_count()
+    let lossy = String.from_utf8_lossy(bad[0..4])
+    assert_eq(__alloc_count() - before, 1)?
+    let lossy_bytes = lossy.as_bytes()
+    assert_eq(lossy_bytes.len(), 6)?
+    assert_eq(lossy_bytes[0], 97)?
+    assert_eq(lossy_bytes[1], 98)?
+    assert_eq(lossy_bytes[2], 239)?
+    assert_eq(lossy_bytes[3], 191)?
+    assert_eq(lossy_bytes[4], 189)?
+    assert_eq(lossy_bytes[5], 99)?
+}
+
+test "hex_encode and hex_decode allocate once" {
+    let data = "0123456789abcdef".repeat(64)
+    let mut before = __alloc_count()
+    let lower = hex_encode(data.as_bytes())
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(lower.len(), data.len() * 2)?
+
+    before = __alloc_count()
+    let upper = hex_encode_upper(data.as_bytes())
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(upper.len(), data.len() * 2)?
+
+    before = __alloc_count()
+    let decoded = hex_decode(lower.as_str()).unwrap()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(decoded.len(), data.len())?
+
+    before = __alloc_count()
+    let empty_enc = hex_encode("".as_bytes())
+    let empty_dec = hex_decode("").unwrap()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(empty_enc.len(), 0)?
+    assert_eq(empty_dec.len(), 0)?
+}
+
+test "base64_encode and base64_decode allocate once" {
+    let data = "0123456789abcdef".repeat(64)
+    let mut before = __alloc_count()
+    let std_enc = base64_encode(data.as_bytes())
+    assert_eq(__alloc_count() - before, 1)?
+
+    before = __alloc_count()
+    let url_enc = base64_url_encode(data.as_bytes())
+    assert_eq(__alloc_count() - before, 1)?
+
+    before = __alloc_count()
+    let std_dec = base64_decode(std_enc.as_str()).unwrap()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(std_dec.len(), data.len())?
+
+    before = __alloc_count()
+    let url_dec = base64_url_decode(url_enc.as_str()).unwrap()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(url_dec.len(), data.len())?
+
+    before = __alloc_count()
+    let empty_enc = base64_encode("".as_bytes())
+    let empty_dec = base64_decode("").unwrap()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(empty_enc.len(), 0)?
+    assert_eq(empty_dec.len(), 0)?
+}
+
+test "url_encode and url_decode allocate once" {
+    let raw = "hello world/path?k=v&x=1#café ".repeat(32)
+    let mut before = __alloc_count()
+    let enc = url_encode(raw.as_str())
+    assert_eq(__alloc_count() - before, 1)?
+
+    before = __alloc_count()
+    let dec = url_decode(enc.as_str()).unwrap()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(dec.as_str(), raw.as_str())?
+
+    let plain = "plain-text_1.0~".repeat(32)
+    before = __alloc_count()
+    let enc_plain = url_encode(plain.as_str())
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(enc_plain.as_str(), plain.as_str())?
+
+    before = __alloc_count()
+    let dec_plain = url_decode(plain.as_str()).unwrap()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(dec_plain.as_str(), plain.as_str())?
+}
+
+test "utf8 boundary cases and decoder edge cases" {
+    // 3-byte overlong boundary: E0 9F BF is overlong, E0 A0 80 is U+0800 (valid).
+    let over3: [u8; 3] = [224, 159, 191]
+    let ok3: [u8; 3] = [224, 160, 128]
+    assert_eq(from_utf8(over3[0..3]).unwrap_err(), DecodeError.InvalidUtf8 { index: 0 })?
+    assert(from_utf8(ok3[0..3]).is_ok())?
+
+    // Surrogate boundary: ED 9F BF is U+D7FF (valid), ED A0 80 is U+D800 (surrogate).
+    let ok_pre_sur: [u8; 3] = [237, 159, 191]
+    let sur: [u8; 3] = [237, 160, 128]
+    assert(from_utf8(ok_pre_sur[0..3]).is_ok())?
+    assert_eq(from_utf8(sur[0..3]).unwrap_err(), DecodeError.InvalidUtf8 { index: 0 })?
+
+    // 4-byte overlong and U+10FFFF boundaries.
+    let over4: [u8; 4] = [240, 143, 191, 191]
+    let ok4_lo: [u8; 4] = [240, 144, 128, 128]
+    let ok4_hi: [u8; 4] = [244, 143, 191, 191]
+    let high4: [u8; 4] = [244, 144, 128, 128]
+    assert_eq(from_utf8(over4[0..4]).unwrap_err(), DecodeError.InvalidUtf8 { index: 0 })?
+    assert(from_utf8(ok4_lo[0..4]).is_ok())?
+    assert(from_utf8(ok4_hi[0..4]).is_ok())?
+    assert_eq(from_utf8(high4[0..4]).unwrap_err(), DecodeError.InvalidUtf8 { index: 0 })?
+
+    // Decoder edge cases.
+    assert_eq(hex_decode("abz").unwrap_err(), DecodeError.InvalidCharacter { index: 2 })?
+    assert_eq(base64_decode("====").unwrap_err(), DecodeError.InvalidLength)?
+    assert_eq(base64_decode("a===").unwrap_err(), DecodeError.InvalidLength)?
+    assert_eq(url_decode("ab%z").unwrap_err(), DecodeError.InvalidCharacter { index: 3 })?
+}

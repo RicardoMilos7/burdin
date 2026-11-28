@@ -90,8 +90,19 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             // `__view_as_text(view)`: `[u8]` and `str` are the same pointer-and-length value.
             Builtin::ViewAsText => return self.expr_mode(&args[0], Mode::Use),
-            // `__bytes_into_string(own bytes)`: `List<u8>` (Global) and `String` share `{ ptr, len, cap }` and free.
-            Builtin::BytesIntoString => return self.expr_mode(&args[0], Mode::Move),
+            // `__bytes_into_string(own bytes)`: `List<u8>` (Global) is `{ ptr, len, cap, {} }`; repack the first
+            // three words as `String` (`{ ptr, len, cap }`) without copying the buffer.
+            Builtin::BytesIntoString => {
+                let list = self.expr_mode(&args[0], Mode::Move)?.expect("a list has a value").into_struct_value();
+                let ptr = self.builder.build_extract_value(list, 0, "bytes.ptr").map_err(llvm_err)?;
+                let len = self.builder.build_extract_value(list, 1, "bytes.len").map_err(llvm_err)?;
+                let cap = self.builder.build_extract_value(list, 2, "bytes.cap").map_err(llvm_err)?;
+                let s = self.string_ty.get_undef();
+                let s = self.builder.build_insert_value(s, ptr, 0, "").map_err(llvm_err)?.into_struct_value();
+                let s = self.builder.build_insert_value(s, len, 1, "").map_err(llvm_err)?.into_struct_value();
+                let s = self.builder.build_insert_value(s, cap, 2, "bytes.str").map_err(llvm_err)?.into_struct_value();
+                return Ok(Some(s.into()));
+            }
             Builtin::CStrToString => {
                 let ptr =
                     self.expr_mode(&args[0], Mode::Use)?.expect("a C string pointer has a value").into_pointer_value();

@@ -76,69 +76,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.usize_ty.const_zero()
     }
 
-    /// Grows the buffer to hold at least one more element, through the container's allocator.
-    fn seq_grow(&mut self, seq: &mut Seq<'ctx>, elem: &Ty, span: Span) -> GenResult<()> {
-        let full = self.builder.build_int_compare(IntPredicate::EQ, seq.len, seq.cap, "").map_err(llvm_err)?;
-        let grow = self.new_block("seq.grow");
-        let done = self.new_block("seq.grow.end");
-        let before = self.builder.get_insert_block().expect("positioned");
-        self.builder.build_conditional_branch(full, grow, done).map_err(llvm_err)?;
-        self.builder.position_at_end(grow);
-        let doubled = self.builder.build_int_mul(seq.cap, self.usize_ty.const_int(2, false), "").map_err(llvm_err)?;
-        let at_least_four = self
-            .builder
-            .build_select(
-                self.builder
-                    .build_int_compare(IntPredicate::ULT, doubled, self.usize_ty.const_int(4, false), "")
-                    .map_err(llvm_err)?,
-                self.usize_ty.const_int(4, false),
-                doubled,
-                "",
-            )
-            .map_err(llvm_err)?
-            .into_int_value();
-        let size = self.usize_ty.const_int(self.elem_size(elem), false);
-        let old_bytes = self.builder.build_int_mul(seq.cap, size, "").map_err(llvm_err)?;
-        let new_bytes = self.builder.build_int_mul(at_least_four, size, "").map_err(llvm_err)?;
-        let align = self.value_align(elem);
-        let alloc = seq.alloc.clone();
-        let alloc_addr = seq.alloc_addr;
-        let (data, cap, alloc2, alloc_addr2) = (seq.data, seq.cap, alloc.clone(), alloc_addr);
-        let first = self.new_block("seq.alloc");
-        let again = self.new_block("seq.realloc");
-        let grown = self.new_block("seq.grown");
-        let empty =
-            self.builder.build_int_compare(IntPredicate::EQ, seq.cap, self.usize_zero(), "").map_err(llvm_err)?;
-        self.builder.build_conditional_branch(empty, first, again).map_err(llvm_err)?;
-        self.builder.position_at_end(first);
-        let fresh = self.alloc_in(&alloc, alloc_addr, new_bytes, align, Some(span))?;
-        let first_end = self.builder.get_insert_block().expect("positioned");
-        self.builder.build_unconditional_branch(grown).map_err(llvm_err)?;
-        self.builder.position_at_end(again);
-        let renewed = self.realloc_in(&alloc2, alloc_addr2, data, old_bytes, new_bytes, align, Some(span))?;
-        let again_end = self.builder.get_insert_block().expect("positioned");
-        self.builder.build_unconditional_branch(grown).map_err(llvm_err)?;
-        self.builder.position_at_end(grown);
-        let data_phi = self.builder.build_phi(self.ptr_ty(), "seq.data").map_err(llvm_err)?;
-        data_phi.add_incoming(&[(&fresh, first_end), (&renewed, again_end)]);
-        let cap_phi = self.builder.build_phi(self.usize_ty, "seq.cap").map_err(llvm_err)?;
-        cap_phi.add_incoming(&[(&at_least_four, first_end), (&at_least_four, again_end)]);
-        seq.data = data_phi.as_basic_value().into_pointer_value();
-        seq.cap = cap_phi.as_basic_value().into_int_value();
-        self.builder.build_unconditional_branch(done).map_err(llvm_err)?;
-        self.builder.position_at_end(done);
-        let grown_data = seq.data;
-        let grown_cap = seq.cap;
-        let data_phi = self.builder.build_phi(self.ptr_ty(), "seq.data.end").map_err(llvm_err)?;
-        data_phi.add_incoming(&[(&data, before), (&grown_data, grown)]);
-        let cap_phi = self.builder.build_phi(self.usize_ty, "seq.cap.end").map_err(llvm_err)?;
-        cap_phi.add_incoming(&[(&cap, before), (&grown_cap, grown)]);
-        seq.data = data_phi.as_basic_value().into_pointer_value();
-        seq.cap = cap_phi.as_basic_value().into_int_value();
-        let _ = alloc2;
-        Ok(())
-    }
-
     /// The address of element `index` in a buffer of `elem` (no bounds check).
     pub(super) fn elem_ptr_at(
         &mut self,
@@ -173,7 +110,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         }
     }
 
-    /// `[T].to_list(): List<T>`: a new list holding a clone of every element of the slice.
+    /// `[T].to_list(): List<T>`: a new list holding a clone of every element of the slice. Allocates once for `len`
+    /// elements and copies in bulk with `memcpy` when `T` is `Copy`.
     pub(super) fn slice_to_list(
         &mut self,
         args: &'a [tir::Expr],
@@ -188,33 +126,56 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let slot = self.alloca(seq_ty.into(), "to_list")?;
         self.builder.build_store(slot, seq_ty.const_zero()).map_err(llvm_err)?;
         let elem_ty = self.llvm_ty(&elem);
-        let index = self.alloca(self.usize_ty.into(), "to_list.i")?;
-        self.builder.build_store(index, self.usize_ty.const_zero()).map_err(llvm_err)?;
-        let header = self.new_block("to_list.cond");
-        let body = self.new_block("to_list.body");
+
+        let alloc_bb = self.new_block("to_list.alloc");
         let end = self.new_block("to_list.end");
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
-        self.builder.position_at_end(header);
-        let i = self.builder.build_load(self.usize_ty, index, "").map_err(llvm_err)?.into_int_value();
-        let go = self.builder.build_int_compare(IntPredicate::ULT, i, len, "").map_err(llvm_err)?;
-        self.builder.build_conditional_branch(go, body, end).map_err(llvm_err)?;
-        self.builder.position_at_end(body);
-        // The list is reloaded each iteration: growing replaces the buffer along one path only, and the loop
-        // header must not see a value from that path.
+        let empty = self.builder.build_int_compare(IntPredicate::EQ, len, self.usize_zero(), "").map_err(llvm_err)?;
+        self.builder.build_conditional_branch(empty, end, alloc_bb).map_err(llvm_err)?;
+
+        self.builder.position_at_end(alloc_bb);
+        let size = self.usize_ty.const_int(self.elem_size(&elem), false);
+        let bytes = if elem_ty.is_some() {
+            self.builder.build_int_mul(len, size, "to_list.bytes").map_err(llvm_err)?
+        } else {
+            self.usize_ty.const_int(1, false)
+        };
+        let align = self.value_align(&elem);
         let mut seq = self.seq_load_at(slot, &alloc)?;
-        self.seq_grow(&mut seq, &elem, span)?;
-        if let Some(elem_t) = elem_ty {
-            // SAFETY (LLVM): `i < len`.
-            let src =
-                unsafe { self.builder.build_in_bounds_gep(elem_t, ptr, &[i], "to_list.src") }.map_err(llvm_err)?;
-            let dst = self.elem_ptr(&seq, &elem, seq.len).ok_or("`to_list` lost its element pointer")?;
-            self.clone_value(dst, src, &elem)?;
-        }
-        seq.len = self.builder.build_int_add(seq.len, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
+        let buf = self.alloc_in(&alloc, seq.alloc_addr, bytes, align, Some(span))?;
+        seq.data = buf;
+        seq.len = len;
+        seq.cap = len;
         self.seq_store(&seq)?;
-        let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
-        self.builder.build_store(index, next).map_err(llvm_err)?;
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+
+        if self.is_copy(&elem) {
+            if elem_ty.is_some() {
+                self.builder.build_memcpy(buf, 1, ptr, 1, bytes).map_err(llvm_err)?;
+            }
+            self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
+        } else {
+            let index = self.alloca(self.usize_ty.into(), "to_list.i")?;
+            self.builder.build_store(index, self.usize_ty.const_zero()).map_err(llvm_err)?;
+            let header = self.new_block("to_list.cond");
+            let body = self.new_block("to_list.body");
+            self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+            self.builder.position_at_end(header);
+            let i = self.builder.build_load(self.usize_ty, index, "").map_err(llvm_err)?.into_int_value();
+            let go = self.builder.build_int_compare(IntPredicate::ULT, i, len, "").map_err(llvm_err)?;
+            self.builder.build_conditional_branch(go, body, end).map_err(llvm_err)?;
+            self.builder.position_at_end(body);
+            if let Some(elem_t) = elem_ty {
+                // SAFETY (LLVM): `i < len`.
+                let src =
+                    unsafe { self.builder.build_in_bounds_gep(elem_t, ptr, &[i], "to_list.src") }.map_err(llvm_err)?;
+                let dst =
+                    unsafe { self.builder.build_in_bounds_gep(elem_t, buf, &[i], "to_list.dst") }.map_err(llvm_err)?;
+                self.clone_value(dst, src, &elem)?;
+            }
+            let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
+            self.builder.build_store(index, next).map_err(llvm_err)?;
+            self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        }
+
         self.builder.position_at_end(end);
         Ok(Some(self.builder.build_load(seq_ty, slot, "to_list.value").map_err(llvm_err)?))
     }

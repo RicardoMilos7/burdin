@@ -4,8 +4,7 @@
 
 use fmt.{Debug, Display, Formatter}
 use std.Error
-use text.chars
-use unicode.{len_utf8, to_char}
+use unicode.to_char
 
 /// What went wrong while decoding.
 ///
@@ -39,90 +38,56 @@ error enum Utf8Error: Eq, Debug {
 // ---- UTF-8 ----
 
 /// The byte offset of the first byte that does not start a well-formed UTF-8 sequence, or `None` when every byte
-/// belongs to one. The same rules as `from_utf8`: a bad lead or continuation byte, an overlong form, a surrogate,
-/// a value past U+10FFFF, or a sequence cut off by the end.
+/// belongs to one: a bad lead or continuation byte, an overlong form, a surrogate, a value past U+10FFFF, or a
+/// sequence cut off by the end.
 priv fn utf8_error_at(data: [u8]): Option<usize> {
     let n = data.len()
     let mut i: usize = 0
     while i < n {
-        let lead = data[i] as u32
-        let mut extra: usize = 0
-        let mut cp: u32 = 0
-        if lead < 128 {
-            cp = lead
-        } else if lead >= 194 && lead <= 223 {
-            extra = 1
-            cp = lead & 31
-        } else if lead >= 224 && lead <= 239 {
-            extra = 2
-            cp = lead & 15
-        } else if lead >= 240 && lead <= 244 {
-            extra = 3
-            cp = lead & 7
+        let b = data[i]
+        if b < 128 {
+            i = i + 1
+            continue
+        }
+        if b >= 194 && b <= 223 {
+            if i + 1 >= n || (data[i + 1] & 192) != 128 {
+                return Option.Some(i)
+            }
+            i = i + 2
+        } else if b >= 224 && b <= 239 {
+            if i + 2 >= n {
+                return Option.Some(i)
+            }
+            let b1 = data[i + 1]
+            let b2 = data[i + 2]
+            if (b1 & 192) != 128 || (b2 & 192) != 128 {
+                return Option.Some(i)
+            }
+            // Reject overlong 3-byte sequences (0xE0 < 0xA0) and UTF-16 surrogates (0xED >= 0xA0).
+            if (b == 224 && b1 < 160) || (b == 237 && b1 >= 160) {
+                return Option.Some(i)
+            }
+            i = i + 3
+        } else if b >= 240 && b <= 244 {
+            if i + 3 >= n {
+                return Option.Some(i)
+            }
+            let b1 = data[i + 1]
+            let b2 = data[i + 2]
+            let b3 = data[i + 3]
+            if (b1 & 192) != 128 || (b2 & 192) != 128 || (b3 & 192) != 128 {
+                return Option.Some(i)
+            }
+            // Reject overlong 4-byte sequences (0xF0 < 0x90) and values past U+10FFFF (0xF4 >= 0x90).
+            if (b == 240 && b1 < 144) || (b == 244 && b1 >= 144) {
+                return Option.Some(i)
+            }
+            i = i + 4
         } else {
             return Option.Some(i)
         }
-        if i + extra >= n && extra > 0 {
-            return Option.Some(i)
-        }
-        let mut k: usize = 1
-        while k <= extra {
-            let next = data[i + k] as u32
-            if next < 128 || next > 191 {
-                return Option.Some(i)
-            }
-            cp = (cp << 6) | (next & 63)
-            k = k + 1
-        }
-        let overlong = (extra == 2 && cp < 2048) || (extra == 3 && cp < 65536)
-        let surrogate = cp >= 55296 && cp <= 57343
-        if overlong || surrogate || cp > 1114111 {
-            return Option.Some(i)
-        }
-        i = i + extra + 1
     }
     Option.None
-}
-
-/// The character starting at byte `at`, with the number of bytes it takes, or `None` when the bytes there are not
-/// a well-formed UTF-8 sequence. Callers know `at < data.len()`.
-priv fn utf8_char_at(data: [u8], at: usize): Option<(char, usize)> {
-    let n = data.len()
-    let lead = data[at] as u32
-    let mut extra: usize = 0
-    let mut cp: u32 = 0
-    if lead < 128 {
-        cp = lead
-    } else if lead >= 194 && lead <= 223 {
-        extra = 1
-        cp = lead & 31
-    } else if lead >= 224 && lead <= 239 {
-        extra = 2
-        cp = lead & 15
-    } else if lead >= 240 && lead <= 244 {
-        extra = 3
-        cp = lead & 7
-    } else {
-        return Option.None
-    }
-    if at + extra >= n && extra > 0 {
-        return Option.None
-    }
-    let mut k: usize = 1
-    while k <= extra {
-        let next = data[at + k] as u32
-        if next < 128 || next > 191 {
-            return Option.None
-        }
-        cp = (cp << 6) | (next & 63)
-        k = k + 1
-    }
-    let overlong = (extra == 2 && cp < 2048) || (extra == 3 && cp < 65536)
-    let surrogate = cp >= 55296 && cp <= 57343
-    if overlong || surrogate || cp > 1114111 {
-        return Option.None
-    }
-    Option.Some((cp as char, extra + 1))
 }
 
 /// U+FFFD REPLACEMENT CHARACTER. It is built from its code point because string literals have no `\u` escape.
@@ -130,26 +95,6 @@ priv fn replacement_char(): char {
     match (65533 as u32).to_char() {
         Option.Some(c) => c,
         Option.None => '?',
-    }
-}
-
-/// Appends the UTF-8 bytes of `c`.
-priv fn push_utf8(mut out: List<u8>, c: char) {
-    let n = c as u32
-    if n < 128 {
-        out.push(n as u8)
-    } else if n < 2048 {
-        out.push((192 | (n >> 6)) as u8)
-        out.push((128 | (n & 63)) as u8)
-    } else if n < 65536 {
-        out.push((224 | (n >> 12)) as u8)
-        out.push((128 | ((n >> 6) & 63)) as u8)
-        out.push((128 | (n & 63)) as u8)
-    } else {
-        out.push((240 | (n >> 18)) as u8)
-        out.push((128 | ((n >> 12) & 63)) as u8)
-        out.push((128 | ((n >> 6) & 63)) as u8)
-        out.push((128 | (n & 63)) as u8)
     }
 }
 
@@ -161,11 +106,7 @@ priv fn push_utf8(mut out: List<u8>, c: char) {
 /// assert_eq(bytes[0], 195)
 /// ```
 fn str.to_utf8(self): List<u8> {
-    let mut out = List<u8>.new()
-    for c in self.chars() {
-        push_utf8(mut out, c)
-    }
-    out
+    self.as_bytes().to_list()
 }
 
 /// The UTF-8 bytes of the string.
@@ -175,7 +116,7 @@ fn str.to_utf8(self): List<u8> {
 /// assert_eq(bytes.len(), 2)
 /// ```
 fn String.to_utf8(self): List<u8> {
-    self.as_str().to_utf8()
+    self.as_bytes().to_list()
 }
 
 /// The text the bytes spell, or `InvalidUtf8` with the offset of the first byte that is not valid UTF-8 (a bad
@@ -192,54 +133,25 @@ fn String.to_utf8(self): List<u8> {
 /// }
 /// ```
 fn from_utf8(data: [u8]): Result<String, DecodeError> {
-    let mut out = String.new()
-    let n = data.len()
-    let mut i: usize = 0
-    while i < n {
-        let lead = data[i] as u32
-        let mut extra: usize = 0
-        let mut cp: u32 = 0
-        if lead < 128 {
-            cp = lead
-        } else if lead >= 194 && lead <= 223 {
-            extra = 1
-            cp = lead & 31
-        } else if lead >= 224 && lead <= 239 {
-            extra = 2
-            cp = lead & 15
-        } else if lead >= 240 && lead <= 244 {
-            extra = 3
-            cp = lead & 7
-        } else {
-            return Result.Err(DecodeError.InvalidUtf8 { index: i })
-        }
-        if i + extra >= n && extra > 0 {
-            return Result.Err(DecodeError.InvalidUtf8 { index: i })
-        }
-        let mut k: usize = 1
-        while k <= extra {
-            let next = data[i + k] as u32
-            if next < 128 || next > 191 {
-                return Result.Err(DecodeError.InvalidUtf8 { index: i })
-            }
-            cp = (cp << 6) | (next & 63)
-            k = k + 1
-        }
-        let overlong = (extra == 2 && cp < 2048) || (extra == 3 && cp < 65536)
-        let surrogate = cp >= 55296 && cp <= 57343
-        if overlong || surrogate || cp > 1114111 {
-            return Result.Err(DecodeError.InvalidUtf8 { index: i })
-        }
-        out.push(cp as char)
-        i = i + extra + 1
+    match utf8_error_at(data) {
+        Option.Some(index) => Result.Err(DecodeError.InvalidUtf8 { index }),
+        Option.None => Result.Ok(String.from(unsafe { __view_as_text(data) })),
     }
-    Result.Ok(out)
+}
+
+/// Like `from_utf8`, adopting an owned `List<u8>` buffer without copying after validation.
+priv fn from_utf8_owned(own bytes: List<u8>): Result<String, DecodeError> {
+    match utf8_error_at(bytes.as_slice()) {
+        Option.Some(index) => Result.Err(DecodeError.InvalidUtf8 { index }),
+        // The bytes were just checked, so adopting the buffer as a `String` is sound here.
+        Option.None => Result.Ok(unsafe { __bytes_into_string(bytes) }),
+    }
 }
 
 /// The text `bytes` spell, or the first invalid byte's offset. This is `String.from_utf8`
 /// (`spec/stdlib.md`, "String bytes and UTF-8 validation").
 priv fn string_from_utf8(own bytes: List<u8>): Result<String, Utf8Error> {
-    match utf8_error_at(bytes[0..bytes.len()]) {
+    match utf8_error_at(bytes.as_slice()) {
         Option.Some(index) => Result.Err(Utf8Error.Invalid { index }),
         // The bytes were just checked, so adopting the buffer as a `String` is sound here.
         Option.None => Result.Ok(unsafe { __bytes_into_string(bytes) }),
@@ -258,46 +170,75 @@ priv fn str_from_utf8(data: [u8]): Result<str, Utf8Error> {
 /// The text `data` spells, with every byte that is not part of a well-formed sequence replaced by U+FFFD. One
 /// replacement character is emitted per invalid byte (`spec/stdlib.md`).
 priv fn string_from_utf8_lossy(data: [u8]): String {
-    let mut out = String.new()
-    let mut i: usize = 0
-    while i < data.len() {
-        match utf8_char_at(data, i) {
-            Option.Some(pair) => {
-                let (c, width) = pair
-                out.push(c)
-                i = i + width
+    let n = data.len()
+    match utf8_error_at(data) {
+        Option.None => String.from(unsafe { __view_as_text(data) }),
+        Option.Some(first_bad) => {
+            let rep = replacement_char()
+            let mut out = String.with_capacity(n + 2)
+            if first_bad > 0 {
+                out.push_str(unsafe { __view_as_text(data[0..first_bad]) })
             }
-            Option.None => {
-                out.push(replacement_char())
-                i = i + 1
+            out.push(rep)
+            let mut i = first_bad + 1
+            while i < n {
+                match utf8_error_at(data[i..n]) {
+                    Option.None => {
+                        out.push_str(unsafe { __view_as_text(data[i..n]) })
+                        break
+                    }
+                    Option.Some(rel) => {
+                        if rel > 0 {
+                            out.push_str(unsafe { __view_as_text(data[i..i + rel]) })
+                        }
+                        out.push(rep)
+                        i = i + rel + 1
+                    }
+                }
             }
+            out
         }
     }
-    out
 }
 
 // ---- hexadecimal ----
 
-priv fn hex_char(n: u32, upper: bool): char {
-    if n < 10 {
-        return (48 + n) as char
-    }
-    if upper {
-        return (55 + n) as char
-    }
-    (87 + n) as char
-}
+priv const HEX_LOWER: str = "0123456789abcdef"
+priv const HEX_UPPER: str = "0123456789ABCDEF"
+
+/// 0..15 for ASCII hexadecimal digits, 255 for every other byte.
+priv const HEX_DEC: [u8; 256] = [
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+      0,   1,   2,   3,   4,   5,   6,   7,   8,   9, 255, 255, 255, 255, 255, 255,
+    255,  10,  11,  12,  13,  14,  15, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255,  10,  11,  12,  13,  14,  15, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+]
 
 priv fn encode_hex(data: [u8], upper: bool): String {
-    let mut out = String.new()
+    let n = data.len()
+    let table = if upper { HEX_UPPER.as_bytes() } else { HEX_LOWER.as_bytes() }
+    let mut out = List<u8>.with_capacity(n * 2)
     let mut i: usize = 0
-    while i < data.len() {
-        let b = data[i] as u32
-        out.push(hex_char(b >> 4, upper))
-        out.push(hex_char(b & 15, upper))
+    while i < n {
+        let b = data[i] as usize
+        out.push(table[b >> 4])
+        out.push(table[b & 15])
         i = i + 1
     }
-    out
+    // Every byte came from `HEX_LOWER` or `HEX_UPPER`, which are pure ASCII.
+    unsafe { __bytes_into_string(out) }
 }
 
 /// The bytes as lowercase hexadecimal, two digits per byte.
@@ -322,21 +263,6 @@ fn hex_encode_upper(data: [u8]): String {
     encode_hex(data, true)
 }
 
-/// The value of a hexadecimal digit.
-priv fn hex_value(c: char): Option<u32> {
-    let n = c as u32
-    if n >= 48 && n <= 57 {
-        return Option.Some(n - 48)
-    }
-    if n >= 97 && n <= 102 {
-        return Option.Some(n - 87)
-    }
-    if n >= 65 && n <= 70 {
-        return Option.Some(n - 55)
-    }
-    Option.None
-}
-
 /// The bytes that the hexadecimal text spells; either case is accepted. An odd number of digits is
 /// `InvalidLength`, and a character that is not a hexadecimal digit is `InvalidCharacter`.
 ///
@@ -349,28 +275,27 @@ priv fn hex_value(c: char): Option<u32> {
 /// }
 /// ```
 fn hex_decode(text: str): Result<List<u8>, DecodeError> {
-    let mut out = List<u8>.new()
-    let mut high: u32 = 0
-    let mut have_high = false
-    let mut index: usize = 0
-    for c in text.chars() {
-        match hex_value(c) {
-            Option.Some(v) => {
-                if have_high {
-                    out.push(((high << 4) | v) as u8)
-                    have_high = false
-                } else {
-                    high = v
-                    have_high = true
-                }
-            }
-            Option.None => {
-                return Result.Err(DecodeError.InvalidCharacter { index: index })
-            }
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    let table = HEX_DEC
+    let mut out = List<u8>.with_capacity(n / 2)
+    let mut i: usize = 0
+    while i + 1 < n {
+        let hi = table[bytes[i] as usize]
+        if hi == 255 {
+            return Result.Err(DecodeError.InvalidCharacter { index: i })
         }
-        index = index + c.len_utf8()
+        let lo = table[bytes[i + 1] as usize]
+        if lo == 255 {
+            return Result.Err(DecodeError.InvalidCharacter { index: i + 1 })
+        }
+        out.push((hi << 4) | lo)
+        i = i + 2
     }
-    if have_high {
+    if i < n {
+        if table[bytes[i] as usize] == 255 {
+            return Result.Err(DecodeError.InvalidCharacter { index: i })
+        }
         return Result.Err(DecodeError.InvalidLength)
     }
     Result.Ok(out)
@@ -378,88 +303,88 @@ fn hex_decode(text: str): Result<List<u8>, DecodeError> {
 
 // ---- base64 ----
 
-priv fn b64_char(v: u32, url: bool): char {
-    if v < 26 {
-        return (65 + v) as char
-    }
-    if v < 52 {
-        return (71 + v) as char
-    }
-    if v < 62 {
-        return (v - 4) as char
-    }
-    if v == 62 {
-        if url {
-            return '-'
-        }
-        return '+'
-    }
-    if url {
-        return '_'
-    }
-    '/'
-}
+priv const B64_STD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+priv const B64_URL: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
-priv fn b64_value(c: char, url: bool): Option<u32> {
-    let n = c as u32
-    if n >= 65 && n <= 90 {
-        return Option.Some(n - 65)
-    }
-    if n >= 97 && n <= 122 {
-        return Option.Some(n - 71)
-    }
-    if n >= 48 && n <= 57 {
-        return Option.Some(n + 4)
-    }
-    if url {
-        if c == '-' {
-            return Option.Some(62)
-        }
-        if c == '_' {
-            return Option.Some(63)
-        }
-        return Option.None
-    }
-    if c == '+' {
-        return Option.Some(62)
-    }
-    if c == '/' {
-        return Option.Some(63)
-    }
-    Option.None
-}
+/// 0..63 for standard base64 digits (`+` and `/`), 255 for every other byte.
+priv const B64_STD_DEC: [u8; 256] = [
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,  62, 255, 255, 255,  63,
+     52,  53,  54,  55,  56,  57,  58,  59,  60,  61, 255, 255, 255, 255, 255, 255,
+    255,   0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,
+     15,  16,  17,  18,  19,  20,  21,  22,  23,  24,  25, 255, 255, 255, 255, 255,
+    255,  26,  27,  28,  29,  30,  31,  32,  33,  34,  35,  36,  37,  38,  39,  40,
+     41,  42,  43,  44,  45,  46,  47,  48,  49,  50,  51, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+]
+
+/// 0..63 for URL-safe base64 digits (`-` and `_`), 255 for every other byte.
+priv const B64_URL_DEC: [u8; 256] = [
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,  62, 255, 255,
+     52,  53,  54,  55,  56,  57,  58,  59,  60,  61, 255, 255, 255, 255, 255, 255,
+    255,   0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,
+     15,  16,  17,  18,  19,  20,  21,  22,  23,  24,  25, 255, 255, 255, 255,  63,
+    255,  26,  27,  28,  29,  30,  31,  32,  33,  34,  35,  36,  37,  38,  39,  40,
+     41,  42,  43,  44,  45,  46,  47,  48,  49,  50,  51, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+]
 
 priv fn encode_base64(data: [u8], url: bool): String {
-    let mut out = String.new()
     let n = data.len()
+    let cap = if url {
+        let rem = n % 3
+        (n / 3) * 4 + (if rem == 0 { 0 } else { rem + 1 })
+    } else {
+        ((n + 2) / 3) * 4
+    }
+    let table = if url { B64_URL.as_bytes() } else { B64_STD.as_bytes() }
+    let mut out = List<u8>.with_capacity(cap)
     let mut i: usize = 0
     while i + 2 < n {
-        let v = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | (data[i + 2] as u32)
-        out.push(b64_char((v >> 18) & 63, url))
-        out.push(b64_char((v >> 12) & 63, url))
-        out.push(b64_char((v >> 6) & 63, url))
-        out.push(b64_char(v & 63, url))
+        let v = ((data[i] as usize) << 16) | ((data[i + 1] as usize) << 8) | (data[i + 2] as usize)
+        out.push(table[(v >> 18) & 63])
+        out.push(table[(v >> 12) & 63])
+        out.push(table[(v >> 6) & 63])
+        out.push(table[v & 63])
         i = i + 3
     }
     let rest = n - i
     if rest == 1 {
-        let v = (data[i] as u32) << 16
-        out.push(b64_char((v >> 18) & 63, url))
-        out.push(b64_char((v >> 12) & 63, url))
+        let v = (data[i] as usize) << 16
+        out.push(table[(v >> 18) & 63])
+        out.push(table[(v >> 12) & 63])
         if !url {
-            out.push('=')
-            out.push('=')
+            out.push(61)
+            out.push(61)
         }
     } else if rest == 2 {
-        let v = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8)
-        out.push(b64_char((v >> 18) & 63, url))
-        out.push(b64_char((v >> 12) & 63, url))
-        out.push(b64_char((v >> 6) & 63, url))
+        let v = ((data[i] as usize) << 16) | ((data[i + 1] as usize) << 8)
+        out.push(table[(v >> 18) & 63])
+        out.push(table[(v >> 12) & 63])
+        out.push(table[(v >> 6) & 63])
         if !url {
-            out.push('=')
+            out.push(61)
         }
     }
-    out
+    // Every byte came from `B64_STD`, `B64_URL`, or `=` (61), which are pure ASCII.
+    unsafe { __bytes_into_string(out) }
 }
 
 /// The bytes in standard base64 (`+` and `/`), padded with `=` to a multiple of four characters.
@@ -483,28 +408,67 @@ fn base64_url_encode(data: [u8]): String {
 }
 
 priv fn decode_base64(text: str, url: bool): Result<List<u8>, DecodeError> {
-    let mut values = List<u32>.new()
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    if n == 0 {
+        return Result.Ok(List<u8>.new())
+    }
+    let table = if url { B64_URL_DEC } else { B64_STD_DEC }
+    let rem = n % 4
+    let mut cap = (n / 4) * 3 + (if rem > 1 { rem - 1 } else { 0 })
+    if bytes[n - 1] == 61 && cap > 0 {
+        cap = cap - 1
+        if n >= 2 && bytes[n - 2] == 61 && cap > 0 {
+            cap = cap - 1
+        }
+    }
+    let mut out = List<u8>.with_capacity(cap)
+    let mut i: usize = 0
+    // Fast path: four valid data characters at a time.
+    while i + 3 < n {
+        let v0 = table[bytes[i] as usize]
+        let v1 = table[bytes[i + 1] as usize]
+        let v2 = table[bytes[i + 2] as usize]
+        let v3 = table[bytes[i + 3] as usize]
+        if (v0 | v1 | v2 | v3) < 64 {
+            let v = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32)
+            out.push((v >> 16) as u8)
+            out.push((v >> 8) as u8)
+            out.push(v as u8)
+            i = i + 4
+        } else {
+            break
+        }
+    }
+    // Tail: at most three remaining data digits followed by optional `=` padding, or an invalid byte.
+    let mut t0: u32 = 0
+    let mut t1: u32 = 0
+    let mut t2: u32 = 0
+    let mut rest: usize = 0
     let mut pad: usize = 0
-    let mut index: usize = 0
-    for c in text.chars() {
-        if c == '=' {
+    while i < n {
+        let b = bytes[i]
+        if b == 61 {
             pad = pad + 1
         } else {
             if pad > 0 {
-                return Result.Err(DecodeError.InvalidCharacter { index: index })
+                return Result.Err(DecodeError.InvalidCharacter { index: i })
             }
-            match b64_value(c, url) {
-                Option.Some(v) => {
-                    values.push(v)
-                }
-                Option.None => {
-                    return Result.Err(DecodeError.InvalidCharacter { index: index })
-                }
+            let v = table[b as usize]
+            if v == 255 {
+                return Result.Err(DecodeError.InvalidCharacter { index: i })
             }
+            if rest == 0 {
+                t0 = v as u32
+            } else if rest == 1 {
+                t1 = v as u32
+            } else {
+                t2 = v as u32
+            }
+            rest = rest + 1
         }
-        index = index + c.len_utf8()
+        i = i + 1
     }
-    let rest = values.len() % 4
     if rest == 1 {
         return Result.Err(DecodeError.InvalidLength)
     }
@@ -513,21 +477,11 @@ priv fn decode_base64(text: str, url: bool): Result<List<u8>, DecodeError> {
     if pad != want_pad && !(url && pad == 0) {
         return Result.Err(DecodeError.InvalidLength)
     }
-    let mut out = List<u8>.new()
-    let n = values.len()
-    let mut i: usize = 0
-    while i + 3 < n {
-        let v = (values[i] << 18) | (values[i + 1] << 12) | (values[i + 2] << 6) | values[i + 3]
-        out.push((v >> 16) as u8)
-        out.push((v >> 8) as u8)
-        out.push(v as u8)
-        i = i + 4
-    }
     if rest == 2 {
-        let v = (values[i] << 18) | (values[i + 1] << 12)
+        let v = (t0 << 18) | (t1 << 12)
         out.push((v >> 16) as u8)
     } else if rest == 3 {
-        let v = (values[i] << 18) | (values[i + 1] << 12) | (values[i + 2] << 6)
+        let v = (t0 << 18) | (t1 << 12) | (t2 << 6)
         out.push((v >> 16) as u8)
         out.push((v >> 8) as u8)
     }
@@ -559,7 +513,7 @@ fn base64_url_decode(text: str): Result<List<u8>, DecodeError> {
 // ---- percent-encoding ----
 
 /// Whether the byte stays as it is in a URL component: `A`-`Z`, `a`-`z`, `0`-`9`, `-`, `.`, `_`, and `~`.
-priv fn is_unreserved(b: u32): bool {
+priv fn is_unreserved(b: u8): bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126
 }
 
@@ -570,21 +524,36 @@ priv fn is_unreserved(b: u32): bool {
 /// assert_eq(url_encode("x-y_z.~"), String.from("x-y_z.~"))
 /// ```
 fn url_encode(text: str): String {
-    let bytes = text.to_utf8()
-    let mut out = String.new()
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    let mut extra: usize = 0
     let mut i: usize = 0
-    while i < bytes.len() {
-        let b = bytes[i] as u32
-        if is_unreserved(b) {
-            out.push(b as char)
-        } else {
-            out.push('%')
-            out.push(hex_char(b >> 4, true))
-            out.push(hex_char(b & 15, true))
+    while i < n {
+        if !is_unreserved(bytes[i]) {
+            extra = extra + 2
         }
         i = i + 1
     }
-    out
+    if extra == 0 {
+        return String.from(text)
+    }
+    let table = HEX_UPPER.as_bytes()
+    let mut out = List<u8>.with_capacity(n + extra)
+    i = 0
+    while i < n {
+        let b = bytes[i]
+        if is_unreserved(b) {
+            out.push(b)
+        } else {
+            let u = b as usize
+            out.push(37)
+            out.push(table[u >> 4])
+            out.push(table[u & 15])
+        }
+        i = i + 1
+    }
+    // Every byte is an unreserved ASCII byte, `%` (37), or a byte from `HEX_UPPER`.
+    unsafe { __bytes_into_string(out) }
 }
 
 /// The text a percent-encoded string stands for. `%XX` is the byte `XX` (either case); every other character
@@ -596,37 +565,47 @@ fn url_encode(text: str): String {
 /// assert_eq(url_decode("a+b"), Result.Ok(String.from("a+b")))
 /// ```
 fn url_decode(text: str): Result<String, DecodeError> {
-    let mut bytes = List<u8>.new()
-    let mut pending: usize = 0
-    let mut high: u32 = 0
-    let mut index: usize = 0
-    for c in text.chars() {
-        if pending > 0 {
-            match hex_value(c) {
-                Option.Some(v) => {
-                    if pending == 2 {
-                        high = v
-                        pending = 1
-                    } else {
-                        bytes.push(((high << 4) | v) as u8)
-                        pending = 0
-                    }
-                }
-                Option.None => {
-                    return Result.Err(DecodeError.InvalidCharacter { index: index })
-                }
+    let raw = text.as_bytes()
+    let n = raw.len()
+    let mut first_pct: usize = 0
+    while first_pct < n && raw[first_pct] != 37 {
+        first_pct = first_pct + 1
+    }
+    if first_pct == n {
+        return Result.Ok(String.from(text))
+    }
+    let table = HEX_DEC
+    let mut bytes = List<u8>.with_capacity(n)
+    let mut i: usize = 0
+    while i < first_pct {
+        bytes.push(raw[i])
+        i = i + 1
+    }
+    while i < n {
+        let b = raw[i]
+        if b == 37 {
+            if i + 1 >= n {
+                return Result.Err(DecodeError.InvalidLength)
             }
-        } else if c == '%' {
-            pending = 2
+            let hi = table[raw[i + 1] as usize]
+            if hi == 255 {
+                return Result.Err(DecodeError.InvalidCharacter { index: i + 1 })
+            }
+            if i + 2 >= n {
+                return Result.Err(DecodeError.InvalidLength)
+            }
+            let lo = table[raw[i + 2] as usize]
+            if lo == 255 {
+                return Result.Err(DecodeError.InvalidCharacter { index: i + 2 })
+            }
+            bytes.push((hi << 4) | lo)
+            i = i + 3
         } else {
-            push_utf8(mut bytes, c)
+            bytes.push(b)
+            i = i + 1
         }
-        index = index + c.len_utf8()
     }
-    if pending > 0 {
-        return Result.Err(DecodeError.InvalidLength)
-    }
-    from_utf8(bytes[0..bytes.len()])
+    from_utf8_owned(bytes)
 }
 
 // ---- conveniences on `List<u8>` ----
@@ -637,7 +616,7 @@ fn url_decode(text: str): Result<String, DecodeError> {
 /// assert_eq(BytesMut.from_text("hi").to_list().to_hex(), String.from("6869"))
 /// ```
 fn List<u8>.to_hex(self): String {
-    hex_encode(self[0..self.len()])
+    hex_encode(self.as_slice())
 }
 
 /// The bytes in standard base64 (`base64_encode`).
@@ -646,7 +625,7 @@ fn List<u8>.to_hex(self): String {
 /// assert_eq(BytesMut.from_text("hi").to_list().to_base64(), String.from("aGk="))
 /// ```
 fn List<u8>.to_base64(self): String {
-    base64_encode(self[0..self.len()])
+    base64_encode(self.as_slice())
 }
 
 /// The bytes in URL-safe base64 (`base64_url_encode`).
@@ -655,7 +634,7 @@ fn List<u8>.to_base64(self): String {
 /// assert_eq(BytesMut.from_text("hi").to_list().to_base64_url(), String.from("aGk"))
 /// ```
 fn List<u8>.to_base64_url(self): String {
-    base64_url_encode(self[0..self.len()])
+    base64_url_encode(self.as_slice())
 }
 
 /// The text the bytes spell (`from_utf8`).
@@ -665,5 +644,5 @@ fn List<u8>.to_base64_url(self): String {
 /// assert_eq(text, Result.Ok(String.from("hi")))
 /// ```
 fn List<u8>.to_text(self): Result<String, DecodeError> {
-    from_utf8(self[0..self.len()])
+    from_utf8(self.as_slice())
 }

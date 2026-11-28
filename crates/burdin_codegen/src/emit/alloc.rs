@@ -137,31 +137,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         Ok(call.try_as_basic_value().basic().expect("allocate returns a pointer").into_pointer_value())
     }
 
-    fn stored_realloc(
-        &mut self,
-        ty: &Ty,
-        addr: PointerValue<'ctx>,
-        ptr: PointerValue<'ctx>,
-        old_size: IntValue<'ctx>,
-        new_size: IntValue<'ctx>,
-        align: u64,
-    ) -> GenResult<PointerValue<'ctx>> {
-        let f = self.functions[self.allocator_fns(ty)?.reallocate.0];
-        let usize = Ty::Int(burdin_tir::IntTy::Usize);
-        let ptr = self
-            .spill(Some(ptr.into()), &Ty::CPtr(Box::new(Ty::Int(burdin_tir::IntTy::U8))))?
-            .expect("a spilled pointer");
-        let old_size = self.spill(Some(old_size.into()), &usize)?.expect("a spilled size");
-        let new_size = self.spill(Some(new_size.into()), &usize)?.expect("a spilled size");
-        let align =
-            self.spill(Some(self.usize_ty.const_int(align, false).into()), &usize)?.expect("a spilled alignment");
-        let call = self
-            .builder
-            .build_call(f, &[addr.into(), ptr.into(), old_size.into(), new_size.into(), align.into()], "realloc")
-            .map_err(llvm_err)?;
-        Ok(call.try_as_basic_value().basic().expect("reallocate returns a pointer").into_pointer_value())
-    }
-
     fn stored_dealloc(
         &mut self,
         ty: &Ty,
@@ -231,29 +206,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         }
         self.builder.position_at_end(pass);
         Ok(())
-    }
-
-    /// Resizes a buffer allocated by [`Codegen::alloc_in`]; a refused resize is the out-of-memory panic.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn realloc_in(
-        &mut self,
-        alloc: &Alloc,
-        addr: Option<PointerValue<'ctx>>,
-        ptr: PointerValue<'ctx>,
-        old_size: IntValue<'ctx>,
-        new_size: IntValue<'ctx>,
-        align: u64,
-        span: Option<Span>,
-    ) -> GenResult<PointerValue<'ctx>> {
-        match alloc {
-            Alloc::Global => self.global_realloc(ptr, new_size, span),
-            Alloc::Value(ty) => {
-                let addr = addr.ok_or_else(|| "a stored allocator has no address".to_string())?;
-                let p = self.stored_realloc(ty, addr, ptr, old_size, new_size, align)?;
-                self.check_allocated(p, span)?;
-                Ok(p)
-            }
-        }
     }
 
     /// Frees a buffer with the allocator that made it.
