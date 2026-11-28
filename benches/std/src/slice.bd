@@ -1,0 +1,35 @@
+// `std/src/slice.bd` (issue #1025): `join` of 100k short strings, `concat` of 1k slices, and `[u8]` ASCII case
+// conversions.
+
+const CHUNK: [i32; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+bench "join 100k String" {
+    let mut parts = List<String>.with_capacity(100000)
+    let mut i: usize = 0
+    while i < 100000 {
+        parts.push(String.from("item"))
+        i = i + 1
+    }
+    black_box(black_box(parts).as_slice().join(","))
+}
+
+bench "join 256 str" {
+    let parts = ["item"; 256]
+    black_box(parts[0..256].join(","))
+}
+
+bench "concat 1k slices" {
+    let chunk = CHUNK
+    let parts = [chunk[0..16]; 1000]
+    black_box(parts[0..1000].concat())
+}
+
+bench "to_ascii_lowercase 4 KiB" {
+    let data = "AbCdEfGhIjKlMnOpQrStUvWxYz012345".repeat(128)
+    black_box(black_box(data).as_bytes().to_ascii_lowercase())
+}
+
+bench "to_ascii_uppercase 4 KiB" {
+    let data = "AbCdEfGhIjKlMnOpQrStUvWxYz012345".repeat(128)
+    black_box(black_box(data).as_bytes().to_ascii_uppercase())
+}

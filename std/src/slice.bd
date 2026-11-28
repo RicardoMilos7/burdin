@@ -200,8 +200,17 @@ fn [T].binary_search_by_key<K: Ord, F: FnMut(&T): K>(self, key: K, own key_of: F
 /// assert_eq(flat[4], 5)
 /// ```
 fn [[T]].concat(self): List<T> where T: Clone {
-    let mut out = List<T>.new()
+    let mut total: usize = 0
     let mut i: usize = 0
+    while i < self.len() {
+        total = total + self[i].len()
+        i = i + 1
+    }
+    if total == 0 {
+        return List<T>.new()
+    }
+    let mut out = List<T>.with_capacity(total)
+    i = 0
     while i < self.len() {
         let part = self[i]
         let mut j: usize = 0
@@ -214,6 +223,35 @@ fn [[T]].concat(self): List<T> where T: Clone {
     out
 }
 
+/// Joins either `strings` or `strs` with `sep` between them, reserving the exact output length once.
+priv fn join_slices(strings: [String], strs: [str], sep: str): String {
+    let from_strings = strings.len() > 0
+    let count = if from_strings { strings.len() } else { strs.len() }
+    if count == 0 {
+        return String.new()
+    }
+    let mut total: usize = sep.len() * (count - 1)
+    let mut i: usize = 0
+    while i < count {
+        total = total + if from_strings { strings[i].len() } else { strs[i].len() }
+        i = i + 1
+    }
+    if total == 0 {
+        return String.new()
+    }
+    let mut out = String.with_capacity(total)
+    out.push_str(if from_strings { strings[0].as_str() } else { strs[0] })
+    i = 1
+    while i < count {
+        if sep.len() > 0 {
+            out.push_str(sep)
+        }
+        out.push_str(if from_strings { strings[i].as_str() } else { strs[i] })
+        i = i + 1
+    }
+    out
+}
+
 /// The texts of the slice joined with `sep` between them.
 ///
 /// ```
@@ -221,16 +259,8 @@ fn [[T]].concat(self): List<T> where T: Clone {
 /// assert_eq(parts.join("-"), String.from("a-b"))
 /// ```
 fn [String].join(self, sep: str): String {
-    let mut out = String.new()
-    let mut i: usize = 0
-    while i < self.len() {
-        if i > 0 {
-            out.push_str(sep)
-        }
-        out.push_str(self[i].as_str())
-        i = i + 1
-    }
-    out
+    let none: [str; 0] = []
+    join_slices(self, none[0..0], sep)
 }
 
 /// The texts of the slice joined with `sep` between them.
@@ -240,16 +270,8 @@ fn [String].join(self, sep: str): String {
 /// assert_eq(words.join(", "), String.from("a, b"))
 /// ```
 fn [str].join(self, sep: str): String {
-    let mut out = String.new()
-    let mut i: usize = 0
-    while i < self.len() {
-        if i > 0 {
-            out.push_str(sep)
-        }
-        out.push_str(self[i])
-        i = i + 1
-    }
-    out
+    let none: [String; 0] = []
+    join_slices(none[0..0], self, sep)
 }
 
 /// Reverses the elements in place.
@@ -306,13 +328,8 @@ fn [T].rotate_right(mut self, mid: usize) {
     if mid > self.len() {
         panic("rotate_right: index out of bounds")
     }
-    if mid == 0 || mid == self.len() {
-        return
-    }
     let at = self.len() - mid
-    self[0..at].reverse()
-    self[at..self.len()].reverse()
-    self.reverse()
+    self.rotate_left(at)
 }
 
 /// Sorts the elements in place, ascending, with `Ord`. The sort is stable.
@@ -399,15 +416,14 @@ fn [u8].is_ascii(self): bool {
 /// assert_eq(low[1], 98)
 /// ```
 fn [u8].to_ascii_lowercase(self): List<u8> {
-    let mut out = List<u8>.new()
+    if self.len() == 0 {
+        return List<u8>.new()
+    }
+    let mut out = List<u8>.with_capacity(self.len())
     let mut i: usize = 0
     while i < self.len() {
         let b = self[i]
-        if b >= 65 && b <= 90 {
-            out.push(b + 32)
-        } else {
-            out.push(b)
-        }
+        out.push(if b >= 65 && b <= 90 { b + 32 } else { b })
         i = i + 1
     }
     out
@@ -420,15 +436,14 @@ fn [u8].to_ascii_lowercase(self): List<u8> {
 /// assert_eq(up[0], 65)
 /// ```
 fn [u8].to_ascii_uppercase(self): List<u8> {
-    let mut out = List<u8>.new()
+    if self.len() == 0 {
+        return List<u8>.new()
+    }
+    let mut out = List<u8>.with_capacity(self.len())
     let mut i: usize = 0
     while i < self.len() {
         let b = self[i]
-        if b >= 97 && b <= 122 {
-            out.push(b - 32)
-        } else {
-            out.push(b)
-        }
+        out.push(if b >= 97 && b <= 122 { b - 32 } else { b })
         i = i + 1
     }
     out
@@ -449,9 +464,11 @@ fn [u8].eq_ignore_ascii_case(self, other: [u8]): bool {
         let a = self[i]
         let b = other[i]
         if a != b {
-            let lowered = if a >= 65 && a <= 90 { a + 32 } else { a }
-            let lowered_other = if b >= 65 && b <= 90 { b + 32 } else { b }
-            if lowered != lowered_other {
+            if (a ^ b) != 32 {
+                return false
+            }
+            let low = a | 32
+            if low < 97 || low > 122 {
                 return false
             }
         }
