@@ -1943,13 +1943,17 @@ stage 1 (issue #481).
 ### Sorting with a comparator (issue #418)
 
 `List.sort` (compiler-implemented) sorts ascending and needs a derived `Ord`. `std.sort` declares extension methods on
-`List<T>` that sort with any comparison. The algorithm is a top-down merge sort that moves elements with `push` and
-`pop` only, so nothing is cloned and each element is dropped exactly once, and it is stable: elements that compare
-equal keep their relative order. The `_unstable` names promise nothing more and use the same algorithm.
+`List<T>` that sort in place without cloning elements, so each element is dropped once with the list. `sort_by`,
+`sort_by_key`, and `sort_by_cached_key` are stable (elements that compare equal keep their relative order): `sort_by`
+uses insertion sort for runs up to 20 elements and an in-place merge sort with a single scratch buffer allocated once;
+`sort_by_cached_key` computes each element's key once before sorting. `sort_unstable_by` and `sort_unstable_by_key`
+promise nothing about the order of equal elements and use in-place introsort (quicksort with median-of-three pivot,
+insertion sort on small runs, and heapsort fallback) with zero allocations.
 
 ```
 fn List<T>.sort_by<F: FnMut(&T, &T): Ordering>(mut self, f: F)
 fn List<T>.sort_by_key<K: Ord, F: FnMut(&T): K>(mut self, key: F)
+fn List<T>.sort_by_cached_key<K: Ord, F: FnMut(&T): K>(mut self, key: F)
 fn List<T>.sort_unstable_by<F: FnMut(&T, &T): Ordering>(mut self, f: F)
 fn List<T>.sort_unstable_by_key<K: Ord, F: FnMut(&T): K>(mut self, key: F)
 fn List<T>.is_sorted_by<F: FnMut(&T, &T): Ordering>(self, f: F): bool
@@ -1959,7 +1963,7 @@ The comparator receives two views; write `a.cmp(*b)` for whole elements, or comp
 comparator that is not a total order (it says both `a < b` and `b < a`, or is not transitive) cannot lose, duplicate, or
 corrupt an element and cannot panic or loop: the result is some permutation of the input, in an unspecified order.
 
-Tests: `m24_stdlib/sort_by`, `sort_by_key`, `sort_unstable`, `sort_inconsistent_comparator`, `sort_drops`.
+Tests: `m24_stdlib/sort_by`, `sort_by_key`, `sort_unstable`, `sort_inconsistent_comparator`, `sort_drops`, `sort_allocations`, `sort_algorithms`.
 
 ### `Option` and `Result` combinators (issue #481)
 
@@ -2661,7 +2665,7 @@ lists them by rule).
 | Characters of a text | `m24_stdlib/text_characters` |
 | Iterator consumers | `m24_stdlib/iter_last_nth_position`, `iter_for_each_reduce`, `iter_partition`, `iter_min_max`, `iter_min_max_ord`, `iter_min_max_drops`, `iter_min_needs_ord`, `iter_eq_cmp`, `iter_sum_product`, `iter_product_needs_number`, `iter_sum_overflow`, `iter_product_overflow`, `iter_try_fold`, `iter_consumers_user_iterator` |
 | Iterator adapters | `m24_stdlib/iter_enumerate`, `iter_take_skip_while`, `iter_step_by`, `iter_step_by_zero`, `iter_inspect_peekable`, `iter_zip`, `iter_chain`, `iter_flat_map`, `iter_flatten`, `iter_cloned_copied`, `iter_cycle`, `iter_rev`, `iter_adapters_drops`, `iter_adapters_no_leaks`, `iter_adapters_const`; errors `iter_zip_from_temporary`, `iter_zip_in_struct_field`, `iter_chain_in_collection`, `iter_chain_while_mutating_second`, `iter_zip_while_mutating_first`, `iter_rev_needs_double_ended`, `iter_rev_through_adapter`, `iter_cloned_needs_clone`, `iter_cloned_needs_views`, `iter_cycle_needs_clone`, `iter_chain_item_mismatch`, `iter_flatten_needs_iterators`, `iter_zip_needs_iterator` |
-| Sorting | `m24_stdlib/sort_by`, `sort_by_key`, `sort_unstable`, `sort_inconsistent_comparator`, `sort_drops` |
+| Sorting | `m24_stdlib/sort_by`, `sort_by_key`, `sort_unstable`, `sort_inconsistent_comparator`, `sort_drops`, `sort_allocations`, `sort_algorithms` |
 | Text helpers | `m24_stdlib/string_split`, `string_trim`, `string_lines_and_words`, `string_replace_join`, `string_search_and_affixes`, `string_case`, `string_empty_separator`, `string_empty_pattern` |
 | String bytes, UTF-8, and checked slicing | `m24_stdlib/string_bytes`, `string_utf8_validation`, `string_from_utf8_lossy`, `string_utf8_file`, `string_find_all`, `string_checked_slice`, `string_bytes_second_class`, `string_view_as_text_unsafe` |
 | String capacity and editing | `m24_stdlib/string_capacity`, `string_editing`, `string_edit_const`, `string_edit_boundary_aborts`, `string_edit_bounds_aborts`, `string_truncate_bounds_aborts`, `string_plus_unsupported` |

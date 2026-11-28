@@ -1,101 +1,258 @@
-// Sorting a `List<T>` with a comparator (spec/stdlib.md).
+// Sorting a `List<T>` with a comparator (`spec/stdlib.md`).
 //
 // The compiler's own `List.sort` needs a derived `Ord` and cannot take a closure. These extension methods
-// (spec/extensions.md) sort with any comparison. The algorithm is a top-down merge sort that moves elements with
-// `push` and `pop` only, so nothing is cloned, every element is dropped exactly once, and the sort is stable: an
-// element that compares equal to another stays after it if it was after it. The `_unstable` names promise nothing
-// more and use the same algorithm.
+// (`spec/extensions.md`) sort in place with any comparison without cloning elements, so every element is dropped
+// once with the list:
+// - `sort_by` and `sort_by_key` are stable (equal elements keep their relative order) using insertion sort on small
+//   runs and an in-place merge sort with a single scratch buffer allocated once.
+// - `sort_by_cached_key` is stable and computes each element's key once before sorting.
+// - `sort_unstable_by` and `sort_unstable_by_key` are in-place introsort (quicksort with median-of-three pivot,
+//   insertion sort on small runs, and heapsort fallback) with zero allocations.
 //
 // A comparator that is not a total order (it says `a < b` and `b < a`, or is not transitive) cannot lose, duplicate,
 // or corrupt an element and cannot panic or loop: the result is some permutation of the input, in an unspecified
 // order.
 
 use cmp.Ordering
-use mem
 
-/// The elements of `list` in the opposite order.
-priv fn sort_reversed<T>(own list: List<T>): List<T> {
-    let mut list = list
-    let mut out = List<T>.new()
-    loop {
-        match list.pop() {
-            Option.Some(x) => out.push(x),
-            Option.None => break,
+const INSERTION_THRESHOLD: usize = 20
+
+priv fn floor_log2(n: usize): usize {
+    let mut k: usize = 0
+    let mut x = n
+    while x > 1 {
+        x = x >> 1
+        k = k + 1
+    }
+    k
+}
+
+priv fn is_less_at<T, F: FnMut(&T, &T): Ordering>(
+    list: List<T>,
+    a: usize,
+    b: usize,
+    mut f: F,
+): bool {
+    f(&list[a], &list[b]).is_lt()
+}
+
+priv fn is_val_less_at<T, F: FnMut(&T, &T): Ordering>(
+    key: T,
+    list: List<T>,
+    idx: usize,
+    mut f: F,
+): bool {
+    f(&key, &list[idx]).is_lt()
+}
+
+/// Stable insertion sort on `list[lo..hi]`.
+priv fn insertion_sort<T, F: FnMut(&T, &T): Ordering>(
+    mut list: List<T>,
+    lo: usize,
+    hi: usize,
+    mut f: F,
+) {
+    if hi <= lo + 1 {
+        return
+    }
+    let mut i = lo + 1
+    while i < hi {
+        if is_less_at(list, i, i - 1, mut f) {
+            unsafe {
+                let key = __read(list.ptr + i)
+                __write(list.ptr + i, __read(list.ptr + (i - 1)))
+                let mut j = i - 1
+                while j > lo && is_val_less_at(key, list, j - 1, mut f) {
+                    __write(list.ptr + j, __read(list.ptr + (j - 1)))
+                    j = j - 1
+                }
+                __write(list.ptr + j, key)
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// Merges adjacent sorted runs `list[lo..mid]` and `list[mid..hi]` using `scratch` (capacity >= `mid - lo`).
+/// `scratch.len` stays 0 so dropping `scratch` only frees its buffer.
+priv fn merge_in_place<T, F: FnMut(&T, &T): Ordering>(
+    mut list: List<T>,
+    mut scratch: List<T>,
+    lo: usize,
+    mid: usize,
+    hi: usize,
+    mut f: F,
+) {
+    let left_len = mid - lo
+    unsafe {
+        let mut k: usize = 0
+        while k < left_len {
+            __write(scratch.ptr + k, __read(list.ptr + (lo + k)))
+            k = k + 1
+        }
+        let mut l: usize = 0
+        let mut r: usize = mid
+        let mut dst: usize = lo
+        while l < left_len && r < hi {
+            if f(&*(list.ptr + r), &*(scratch.ptr + l)).is_lt() {
+                __write(list.ptr + dst, __read(list.ptr + r))
+                r = r + 1
+            } else {
+                __write(list.ptr + dst, __read(scratch.ptr + l))
+                l = l + 1
+            }
+            dst = dst + 1
+        }
+        while l < left_len {
+            __write(list.ptr + dst, __read(scratch.ptr + l))
+            l = l + 1
+            dst = dst + 1
         }
     }
-    out
 }
 
-/// Whether the front of `right` must come before the front of `left`: `right` is strictly less. Each list holds its
-/// elements in reverse, so `last` is the front.
-priv fn right_first<T, F: FnMut(&T, &T): bool>(left: List<T>, right: List<T>, mut less: F): bool {
-    match left.last() {
-        Option.Some(l) => match right.last() {
-            Option.Some(r) => less(r, l),
-            Option.None => false,
-        },
-        Option.None => true,
+priv fn merge_sort_rec<T, F: FnMut(&T, &T): Ordering>(
+    mut list: List<T>,
+    mut scratch: List<T>,
+    lo: usize,
+    hi: usize,
+    mut f: F,
+) {
+    if hi - lo <= INSERTION_THRESHOLD {
+        insertion_sort(mut list, lo, hi, mut f)
+        return
+    }
+    let mid = lo + (hi - lo) / 2
+    merge_sort_rec(mut list, mut scratch, lo, mid, mut f)
+    merge_sort_rec(mut list, mut scratch, mid, hi, mut f)
+    if !is_less_at(list, mid, mid - 1, mut f) {
+        return
+    }
+    merge_in_place(mut list, mut scratch, lo, mid, hi, mut f)
+}
+
+priv fn sift_down<T, F: FnMut(&T, &T): Ordering>(
+    mut list: List<T>,
+    lo: usize,
+    root: usize,
+    len: usize,
+    mut f: F,
+) {
+    let mut root = root
+    loop {
+        let left = 2 * root + 1
+        if left >= len {
+            break
+        }
+        let mut child = left
+        let right = left + 1
+        if right < len && is_less_at(list, lo + left, lo + right, mut f) {
+            child = right
+        }
+        if !is_less_at(list, lo + root, lo + child, mut f) {
+            break
+        }
+        list.swap(lo + root, lo + child)
+        root = child
     }
 }
 
-/// Merges two sorted lists into one; an element of `left` goes first unless one of `right` is strictly less.
-priv fn merge<T, F: FnMut(&T, &T): bool>(own left: List<T>, own right: List<T>, mut less: F): List<T> {
-    let mut left = sort_reversed(left)
-    let mut right = sort_reversed(right)
-    let mut out = List<T>.new()
-    while left.len() > 0 && right.len() > 0 {
-        let take_right = right_first(left, right, mut less)
-        if take_right {
-            match right.pop() {
-                Option.Some(x) => out.push(x),
-                Option.None => {},
-            }
+priv fn heapsort<T, F: FnMut(&T, &T): Ordering>(
+    mut list: List<T>,
+    lo: usize,
+    hi: usize,
+    mut f: F,
+) {
+    let len = hi - lo
+    if len <= 1 {
+        return
+    }
+    let mut i = len / 2
+    while i > 0 {
+        i = i - 1
+        sift_down(mut list, lo, i, len, mut f)
+    }
+    let mut end = len
+    while end > 1 {
+        end = end - 1
+        list.swap(lo, lo + end)
+        sift_down(mut list, lo, 0, end, mut f)
+    }
+}
+
+priv fn median_of_three<T, F: FnMut(&T, &T): Ordering>(
+    mut list: List<T>,
+    a: usize,
+    b: usize,
+    c: usize,
+    mut f: F,
+) {
+    if is_less_at(list, b, a, mut f) {
+        list.swap(a, b)
+    }
+    if is_less_at(list, c, b, mut f) {
+        list.swap(b, c)
+        if is_less_at(list, b, a, mut f) {
+            list.swap(a, b)
+        }
+    }
+}
+
+priv fn partition<T, F: FnMut(&T, &T): Ordering>(
+    mut list: List<T>,
+    lo: usize,
+    hi: usize,
+    mut f: F,
+): usize {
+    let mid = lo + (hi - lo) / 2
+    median_of_three(mut list, lo, mid, hi - 1, mut f)
+    list.swap(lo, mid)
+    let mut i = lo
+    let mut j = hi
+    loop {
+        i = i + 1
+        while i < hi && is_less_at(list, i, lo, mut f) {
+            i = i + 1
+        }
+        j = j - 1
+        while j > lo && is_less_at(list, lo, j, mut f) {
+            j = j - 1
+        }
+        if i >= j {
+            break
+        }
+        list.swap(i, j)
+    }
+    list.swap(lo, j)
+    j
+}
+
+priv fn introsort_rec<T, F: FnMut(&T, &T): Ordering>(
+    mut list: List<T>,
+    lo: usize,
+    hi: usize,
+    depth_limit: usize,
+    mut f: F,
+) {
+    let mut lo = lo
+    let mut hi = hi
+    let mut depth_limit = depth_limit
+    while hi - lo > INSERTION_THRESHOLD {
+        if depth_limit == 0 {
+            heapsort(mut list, lo, hi, mut f)
+            return
+        }
+        depth_limit = depth_limit - 1
+        let p = partition(mut list, lo, hi, mut f)
+        if p - lo < hi - (p + 1) {
+            introsort_rec(mut list, lo, p, depth_limit, mut f)
+            lo = p + 1
         } else {
-            match left.pop() {
-                Option.Some(x) => out.push(x),
-                Option.None => {},
-            }
+            introsort_rec(mut list, p + 1, hi, depth_limit, mut f)
+            hi = p
         }
     }
-    loop {
-        match left.pop() {
-            Option.Some(x) => out.push(x),
-            Option.None => break,
-        }
-    }
-    loop {
-        match right.pop() {
-            Option.Some(x) => out.push(x),
-            Option.None => break,
-        }
-    }
-    out
-}
-
-/// `list` sorted by `less`, which says whether its first argument is strictly less than its second.
-priv fn merge_sort<T, F: FnMut(&T, &T): bool>(own list: List<T>, mut less: F): List<T> {
-    if list.len() <= 1 {
-        return list
-    }
-    let half = list.len() / 2
-    let mut rest = sort_reversed(list)
-    let mut left = List<T>.new()
-    while left.len() < half {
-        match rest.pop() {
-            Option.Some(x) => left.push(x),
-            Option.None => break,
-        }
-    }
-    let mut right = List<T>.new()
-    loop {
-        match rest.pop() {
-            Option.Some(x) => right.push(x),
-            Option.None => break,
-        }
-    }
-    let sorted_left = merge_sort(left, mut less)
-    let sorted_right = merge_sort(right, mut less)
-    merge(sorted_left, sorted_right, mut less)
+    insertion_sort(mut list, lo, hi, mut f)
 }
 
 /// Sorts the list with the comparator `f`, which returns how its first argument orders against its second. The sort is
@@ -111,10 +268,17 @@ priv fn merge_sort<T, F: FnMut(&T, &T): bool>(own list: List<T>, mut less: F): L
 /// assert_eq(l[2], 1)
 /// ```
 fn List<T>.sort_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
+    let n = self.len()
+    if n <= 1 {
+        return
+    }
     let mut f = f
-    let mut less = |a: &T, b: &T| f(a, b).is_lt()
-    let mut sorted = merge_sort(mem.replace(mut self, List<T>.new()), mut less)
-    mem.swap(mut self, mut sorted)
+    if n <= INSERTION_THRESHOLD {
+        insertion_sort(mut self, 0, n, mut f)
+        return
+    }
+    let mut scratch = List<T>.with_capacity(n / 2)
+    merge_sort_rec(mut self, mut scratch, 0, n, mut f)
 }
 
 /// Sorts the list by the key `key` computes for each element; keys compare with `Ord`. The sort is stable.
@@ -130,9 +294,55 @@ fn List<T>.sort_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
 /// ```
 fn List<T>.sort_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
     let mut key = key
-    let mut less = |a: &T, b: &T| key(a).cmp(key(b)).is_lt()
-    let mut sorted = merge_sort(mem.replace(mut self, List<T>.new()), mut less)
-    mem.swap(mut self, mut sorted)
+    self.sort_by(|a, b| key(a).cmp(key(b)))
+}
+
+/// Sorts the list by the key `key` computes once for each element; keys compare with `Ord`. The sort is stable.
+///
+/// ```
+/// let mut l = List<i32>.new()
+/// l.push(3)
+/// l.push(-5)
+/// l.push(1)
+/// l.sort_by_cached_key(|x| x.abs())
+/// assert_eq(l[0], 1)
+/// assert_eq(l[2], -5)
+/// ```
+fn List<T>.sort_by_cached_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
+    let n = self.len()
+    if n <= 1 {
+        return
+    }
+    let mut key = key
+    let mut keyed = List<(K, usize)>.with_capacity(n)
+    let mut i: usize = 0
+    while i < n {
+        keyed.push((key(&self[i]), i))
+        i = i + 1
+    }
+    keyed.sort_by(|a, b| a.0.cmp(b.0))
+    let mut dest = List<usize>.with_capacity(n)
+    i = 0
+    while i < n {
+        dest.push(0)
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        dest[keyed[i].1] = i
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        while dest[i] != i {
+            let j = dest[i]
+            self.swap(i, j)
+            let tmp = dest[i]
+            dest[i] = dest[j]
+            dest[j] = tmp
+        }
+        i = i + 1
+    }
 }
 
 /// Like `sort_by`, with no promise about the order of equal elements.
@@ -147,7 +357,13 @@ fn List<T>.sort_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
 /// assert_eq(l[2], 1)
 /// ```
 fn List<T>.sort_unstable_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
-    self.sort_by(f)
+    let n = self.len()
+    if n <= 1 {
+        return
+    }
+    let mut f = f
+    let depth_limit = 2 * floor_log2(n)
+    introsort_rec(mut self, 0, n, depth_limit, mut f)
 }
 
 /// Like `sort_by_key`, with no promise about the order of equal elements.
@@ -163,9 +379,7 @@ fn List<T>.sort_unstable_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
 /// ```
 fn List<T>.sort_unstable_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
     let mut key = key
-    let mut less = |a: &T, b: &T| key(a).cmp(key(b)).is_lt()
-    let mut sorted = merge_sort(mem.replace(mut self, List<T>.new()), mut less)
-    mem.swap(mut self, mut sorted)
+    self.sort_unstable_by(|a, b| key(a).cmp(key(b)))
 }
 
 /// Whether every element is not greater than the next one under the comparator `f`.
