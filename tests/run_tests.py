@@ -184,11 +184,14 @@ def resolve_burdin(repo_dir: Path):
     value = os.environ.get("BURDIN")
     if value:
         return str(Path(value).resolve())
-    for profile in ("debug", "release"):
+    candidates = []
+    for profile in ("ci", "debug", "release"):
         for name in ("burdin", "burdin.exe"):
             candidate = repo_dir / "target" / profile / name
             if candidate.is_file():
-                return str(candidate)
+                candidates.append(candidate)
+    if candidates:
+        return str(max(candidates, key=lambda p: p.stat().st_mtime_ns))
     return shutil.which("burdin")
 
 

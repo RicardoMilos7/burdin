@@ -54,10 +54,13 @@ def find_manager():
     value = os.environ.get("BURDIN_TOOLCHAIN_MANAGER")
     if value:
         return Path(value).resolve()
-    for profile in ("debug", "release"):
+    candidates = []
+    for profile in ("ci", "debug", "release"):
         candidate = harness.ROOT / "target" / profile / f"burdin-toolchain{EXE}"
         if candidate.is_file():
-            return candidate
+            candidates.append(candidate)
+    if candidates:
+        return max(candidates, key=lambda p: p.stat().st_mtime_ns)
     return None
 
 
@@ -743,7 +746,7 @@ with harness.temporary_dir("burdin-toolchain-") as work:
 
     # A compiler run directly, not through the proxy, says where `toolchain` and `+toolchain` belong (TC9).
     driver = harness.find_burdin()
-    if driver is not None and driver.stem == "burdin" and driver.parent.name in ("debug", "release"):
+    if driver is not None and driver.stem == "burdin" and driver.parent.name in ("ci", "debug", "release"):
         for args in (["toolchain", "list"], ["+nightly", "build"]):
             result = harness.run([driver, *args], env=env_for())
             check(result.returncode == 2, f"burdin {' '.join(args)} run on the compiler: status {result.returncode}")

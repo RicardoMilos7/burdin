@@ -191,6 +191,20 @@ pub(crate) fn try_fast_hit(target: &Path, options: &CompileOptions) -> Option<Fa
     let dir = burdin_query::workspace::target_dir(&package_dir).join("burdin").join(&options.profile.dir).join("bin");
     let fp_path = dir.join(format!("{stem}.fingerprint"));
     let exe_path = dir.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
+    let lock_path = burdin_query::workspace::lock_dir(&package_dir).ok()?.join("burdin.lock");
+    let has_lockfile = lock_path.is_file();
+    if has_lockfile {
+        // If `burdin.lock` was modified after the fingerprint was written, fall through so `sync_dependencies` can
+        // check out any updated pins; `Plan::is_fresh` still skips relinking when the sources did not change (TG8).
+        let lock_mtime = std::fs::metadata(&lock_path).ok()?.modified().ok()?;
+        let fp_mtime = std::fs::metadata(&fp_path).ok()?.modified().ok()?;
+        if lock_mtime > fp_mtime {
+            return None;
+        }
+    } else if !parsed_manifest.deps.is_empty() || !parsed_manifest.dev_deps.is_empty() {
+        // Without a lockfile, packages with dependencies must run `sync_dependencies` to resolve and write it (PKG8).
+        return None;
+    }
     let text = std::fs::read_to_string(&fp_path).ok()?;
     let mut lines = text.lines();
 
@@ -247,6 +261,7 @@ pub(crate) fn try_fast_hit(target: &Path, options: &CompileOptions) -> Option<Fa
     // Verify every file, directory listing, warning file, and finally the artifact itself.
     let mut warnings = String::new();
     let mut artifact_hash: Option<&str> = None;
+    let mut manifest_count = 0usize;
     for line in lines {
         if let Some(rest) = line
             .strip_prefix("manifest ")
@@ -254,6 +269,12 @@ pub(crate) fn try_fast_hit(target: &Path, options: &CompileOptions) -> Option<Fa
             .or_else(|| line.strip_prefix("input "))
             .or_else(|| line.strip_prefix("build-script "))
         {
+            if line.starts_with("manifest ") {
+                manifest_count += 1;
+                if manifest_count > 1 && !has_lockfile {
+                    return None;
+                }
+            }
             let (hash, rel) = rest.split_once(' ')?;
             let path = resolve_rel(&package_dir, rel);
             // A declared input directory is hashed recursively by `build.rs`; fall through to the front end.
