@@ -31,6 +31,7 @@ ones last; `burdin commands` lists every command alphabetically):
 | `clean` | remove a package's build output, and with `--cache` the caches | `spec/packages.md`, PKG19 |
 | `package` | write the package's reproducible archive to `target/package` | `spec/packages.md`, PKG20-PKG22 |
 | `vendor` | copy the git dependencies into `vendor/` for offline builds | `spec/packages.md`, PKG23-PKG24 |
+| `install` | build and install a package's binary targets into `<root>/bin` | `spec/packages.md`, `tests/check_install.py` |
 | `repl` | start an interactive session | `spec/repl.md` |
 | `watch` | rerun `check`, `build`, `test`, or `run` when the sources change | `spec/watch.md` |
 | `debug` | build with debug information and start a debugger | `spec/debug.md` |
@@ -57,7 +58,6 @@ These Cargo commands are in the plan, each owned by its issue. Until that lands,
 | `remove` | issue #360 |
 | `update`, `tree`, `metadata` | issue #346 |
 | `publish`, `yank`, `login`, `search` | issue #347, with the registry of #361 and #252 |
-| `install` | issue #348 |
 | `owner`, `logout`, `uninstall`, `info` | issue #473 |
 | feature selection (`--features`, `--all-features`) | issue #340 |
 | workspace member selection | issues #342 and #240 |
@@ -80,8 +80,6 @@ is still missing.
   hook.
 - **No registry client in the compiler.** Dependencies come from a path, a git repository, or the packages bundled
   with the compiler (`spec/packages.md`). The registry and its authentication are later issues (#252, #361).
-- **No arbitrary installation.** `burdin install`-style placement of third-party binaries is issue #348; `new` and
-  `init` create a package and nothing else.
 - **No configuration layered from the environment beyond the documented variables.** The build tool reads
   `burdin.toml` and the environment listed in BT5; there is no `cargo config`-style file or `RUSTFLAGS`
   equivalent.
@@ -114,7 +112,7 @@ is still missing.
   `burdin r app` is `burdin run app`. The aliases are: `b` build, `r` run, `t` test, `c` check, `n` new, `i` init,
   `a` add, `f` fmt, `l` lint, `fx` fix, `d` doc, `bn` bench, `w` watch, `rp` repl, `dbg` debug, `fz` fuzz,
   `cl` clean, `s` ssr, `rf` refactor, `xp` expand, `as` asm, `bl` bloat, `ex` explain, `pk` package, `v` vendor,
-  `bg` bindgen, and `h` help. `lsp`, `dap`, and `commands` have none.
+  `in` install, `bg` bindgen, and `h` help. `lsp`, `dap`, and `commands` have none.
 - Long options accept `--option value` and `--option=value`. A flag that takes no value rejects `--flag=value`.
   `-j4` is `-j 4`.
 

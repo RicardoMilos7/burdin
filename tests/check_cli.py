@@ -58,6 +58,7 @@ COMMANDS = [
     "explain",
     "package",
     "vendor",
+    "install",
     "bindgen",
     "lsp",
     "dap",
@@ -75,7 +76,6 @@ OUT_OF_SCOPE = [
     "yank",
     "login",
     "search",
-    "install",
     "owner",
     "logout",
     "uninstall",
@@ -112,6 +112,7 @@ Commands:
   explain   Print the reference entry for an error code [alias: ex]
   package   Write the package's reproducible archive to target/package [alias: pk]
   vendor    Copy the git dependencies into vendor/ for offline builds [alias: v]
+  install   Build and install a package's binary targets into <root>/bin [alias: in]
   bindgen   Generate bindings: a module from a C header or Rust crate, or a C header for a package [alias: bg]
   lsp       Run the language server on standard input and output
   dap       Run the debug adapter on standard input and output

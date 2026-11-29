@@ -167,7 +167,7 @@ pub(crate) struct FastHit {
 /// (`spec/target.md`, TG4). Returns `Some(FastHit)` only when every input recorded in `<name>.fingerprint` —
 /// compiler identity, settings, options, features, manifests, `src/` directory listings, source files, build inputs,
 /// Rust libraries, warnings, and the cached executable — matches the current invocation and disk state.
-pub(crate) fn try_fast_hit(target: &Path, options: &CompileOptions) -> Option<FastHit> {
+pub(crate) fn try_fast_hit_bin(target: &Path, options: &CompileOptions, bin: Option<&str>) -> Option<FastHit> {
     if !target.is_dir()
         || !target.join("burdin.toml").is_file()
         || burdin_tir::target::is_cross()
@@ -187,7 +187,7 @@ pub(crate) fn try_fast_hit(target: &Path, options: &CompileOptions) -> Option<Fa
     let package_dir = target.canonicalize().ok()?;
     let manifest_text = std::fs::read_to_string(package_dir.join("burdin.toml")).ok()?;
     let parsed_manifest = crate::package::parse_manifest_text(&manifest_text, &package_dir.join("burdin.toml")).ok()?;
-    let stem = parsed_manifest.name;
+    let stem = bin.map(str::to_string).unwrap_or(parsed_manifest.name);
     let dir = burdin_query::workspace::target_dir(&package_dir).join("burdin").join(&options.profile.dir).join("bin");
     let fp_path = dir.join(format!("{stem}.fingerprint"));
     let exe_path = dir.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
