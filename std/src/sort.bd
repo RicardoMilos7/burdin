@@ -15,7 +15,7 @@
 
 use cmp.Ordering
 
-const INSERTION_THRESHOLD: usize = 20
+priv const INSERTION_THRESHOLD: usize = 20
 
 priv fn floor_log2(n: usize): usize {
     let mut k: usize = 0
