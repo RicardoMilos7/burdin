@@ -7,7 +7,6 @@ use burdin_diag::{Code, Span};
 use burdin_syntax::ast;
 use burdin_tir::place::is_place_expr;
 use burdin_tir::{self as tir, AnyRef, LocalKind, Pat, Ty};
-use std::collections::HashMap;
 
 impl FnCx<'_> {
     /// `recv.name(args)` where `recv` has type `any I`: the method's slot in the vtable, with the arguments
@@ -174,7 +173,7 @@ impl FnCx<'_> {
         if !valid {
             return error_expr(span);
         }
-        self.scopes.push(HashMap::new());
+        self.scopes.push(Default::default());
         let id = self.declare("__any", value.ty.clone(), false, LocalKind::Scrutinee, scrutinee.span);
         let chain = self.any_chain(arms, expect);
         self.scopes.pop();

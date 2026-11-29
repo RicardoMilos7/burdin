@@ -34,12 +34,14 @@ cache. Every other build links into its output as it always did, without reading
 - a build with `--emit` or `--emit-ir`, which writes files of its own;
 - a build with `--pgo-use`, whose profile file is not an input the fingerprint reads;
 - `bench` and `fuzz` builds, which are not programs the user runs again;
-- a one-file target. A script's binary is cached by content instead (`spec/scripts.md`, SC5).
+- a one-file target for `burdin build`. For `burdin run`, a script's binary is cached by content under
+  `$BURDIN_HOME/cache/scripts/` (`spec/scripts.md`, SC5), and a plain one-file target is cached by content under
+  `$BURDIN_HOME/cache/files/` (issue #1122).
 
 Tests: `tests/check_target.py` (`-g` links every time, and the cache is left alone); the unit test
 `only_build_and_test_of_a_package_are_cached`.
 
-**TG3. The fingerprint.** A fingerprint file is text. Its first line is `burdin-artifact-v2`, so a change to the format
+**TG3. The fingerprint.** A fingerprint file is text. Its first line is `burdin-artifact-v3`, so a change to the format
 makes every older fingerprint mismatch. Then come one line per input, in this order:
 
 - `compiler <identity>`: the compiler's version, commit, LLVM version, and its own file's length and modification time
@@ -49,18 +51,24 @@ makes every older fingerprint mismatch. Then come one line per input, in this or
 - `settings <key>`: the profile's code generation settings as `spec/profiles.md` spells the cache key
   (`opt=<n>;debug=<b>;debug-assertions=<b>;overflow-checks=<b>;panic=<strategy>`), so two profiles that write the
   same directory are still told apart;
-- `package <name> overflow-checks=<b> debug-assertions=<b>` for each per-package override, in the manifest's order;
 - `options strip=<b> lto=<b> pgo-generate=<b> sanitize=<list>`, where `<list>` is `none` or the enabled
   sanitizers, comma-separated;
+- `features <spec>`: the requested feature flags (`--no-default-features`, `--all-features`, and sorted `--features`);
+- `package <name> overflow-checks=<b> debug-assertions=<b>` for each per-package override, in the manifest's order;
 - `link-lib <name>` for each `--link-lib`, in the order given;
 - `manifest <sha256> <path>` for the `burdin.toml` of each package in the closure;
-- `source <sha256> <path>` for each source file the front end read, hashed as it was checked, so the generated modules
-  of a build script and the output of `bindgen` are sources too. The embedded standard library is not listed; the
-  compiler identity covers it;
+- `dir <sha256> <path>` for the `src/` directory of each package in the closure (the SHA-256 of its sorted `.bd`
+  relative paths), so adding or removing a module file invalidates the cache;
+- `source <sha256> <path>` for each source file on disk the front end read, hashed as it was checked, so the generated
+  modules of a build script and the output of `bindgen` are sources too. Virtual in-memory modules (such as the
+  generated `features` module) are recorded as `virtual <sha256> <path>`. The embedded standard library is not listed;
+  the compiler identity covers it;
 - `input <sha256|missing> <path>` for each build input: the files `embed` read, the inputs a build script declared, and
   the sources of a Rust crate (the same list `--emit-deps` writes);
 - `rust-lib <sha256|missing> <name>` for each Rust shim library the program links. A system library is a name, not a
-  file, so it reads as `missing`.
+  file, so it reads as `missing`;
+- `warnings <sha256|none>`: the SHA-256 of the rendered human warnings saved beside the fingerprint in
+  `<name>.warnings` (or `none` when the build had no warnings).
 
 The last line is `artifact <sha256>`, the SHA-256 of the executable. A path inside the entry package is written relative
 to its directory, and any other path is written absolute. A path is resolved before it is written, so two spellings of
@@ -68,12 +76,18 @@ one file name it the same way. Hashes are of file contents, never of modificatio
 Tests: `tests/check_target.py` (the fingerprint's shape and lines; a relative and an absolute spelling of one package
 share an entry); the unit test `publishing_moves_the_staged_program_and_records_it`.
 
-**TG4. Freshness.** The front end always runs in full, so a cached build reports exactly the diagnostics, warnings,
-and build-script output an uncached build does. A type error with a cached program present fails the build and leaves
-the cache as it was. Only code generation and linking are skipped on a hit. A hit requires that the fingerprint file
-hold exactly the body computed for this build, and that the executable hash to the `artifact` line.
-Tests: `tests/check_target.py` (a type error with a cached program; a hit copies the program and does not rewrite the
-fingerprint).
+**TG4. Freshness.** Before running the front end for a cacheable `build` or `run` of a package directory (without
+`--locked`, `--const-steps`, `--emit-deps`, or non-default diagnostic formats when warnings were recorded), the driver
+reads the existing fingerprint and re-verifies every recorded line on disk: compiler identity, host, profile, settings,
+options, features, manifests, `src/` directory listings, source files, build inputs, Rust libraries, warnings file, and
+the executable's `artifact` hash (issue #1122). When every line matches, the driver skips the front end, code
+generation, and linking, replays any recorded warnings to standard error (unless `-q`), and copies or runs the cached
+executable. Under `-v`, it prints `phase cache: the executable is up to date, so the front end, codegen, and link are
+skipped`. Whenever anything changed — including a new `.bd` file in `src/`, a manifest or source edit, a build input, a
+profile or flag change, or a different compiler build — the full front end runs; a type error fails the build and leaves
+the cache untouched.
+Tests: `tests/check_target.py` (a fast hit skips the front end; a new module file forces a rebuild; warnings replay on a
+fast hit; a type error with a cached program leaves the cache untouched).
 
 **TG5. Publishing.** A build that must link writes its program to `bin/<name>.staging-<pid>[.exe]` (or `test/`), in the
 cache directory, which is created then. Then:

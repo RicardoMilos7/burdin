@@ -15,8 +15,8 @@ fn the_first_analysis_checks_everything_and_reports_nothing() {
     for name in ["main.main", "math.add", "math.mul", "main.total_area", "main.scaled", "report.describe"] {
         assert!(user.iter().any(|n| n == name), "`{name}` was not checked: {user:?}");
     }
-    // The standard library is checked too, once.
-    assert!(db.stats().body_checks > 1000, "{}", db.stats().body_checks);
+    // Reachable standard-library items are checked on demand (`spec/check.md`, CK13).
+    assert!(db.stats().body_checks > user.len(), "{}", db.stats().body_checks);
 }
 
 #[test]
@@ -27,7 +27,7 @@ fn an_analysis_with_no_edit_checks_and_parses_nothing() {
     assert!(db.stats().bodies_checked.is_empty(), "{:?}", db.stats().bodies_checked);
     assert!(db.stats().files_parsed.is_empty());
     assert!(db.stats().bodies_reparsed.is_empty());
-    assert!(db.stats().bodies_reused > 1000);
+    assert!(db.stats().bodies_reused > 10, "{}", db.stats().bodies_reused);
 }
 
 #[test]

@@ -42,6 +42,7 @@ mod prelude;
 mod resolve;
 mod serial;
 mod session;
+mod std_cache;
 #[cfg(test)]
 mod testutil;
 mod types;
@@ -178,6 +179,7 @@ pub fn check_cached<'a>(
     diags: &mut Diagnostics,
     cache: &mut CheckCache,
 ) -> Option<Program> {
+    let sema_start = std::time::Instant::now();
     let declarations = cache::declaration_fingerprint(packages, (entry_package, entry_module), mode, traces, sources);
     cache.begin(declarations);
     let mut sema = Sema::new(packages, entry_package, entry_module, mode, traces, sources);
@@ -194,5 +196,7 @@ pub fn check_cached<'a>(
     sema.register_extensions(diags);
     let (functions, consts, closures) = sema.settle(diags, cache)?;
     let r = sema.finish(functions, consts, closures, diags);
+    let bodies_time = cache.stats().check_bodies_time;
+    cache.record_timings(sema_start.elapsed().saturating_sub(bodies_time), bodies_time);
     Some(r)
 }

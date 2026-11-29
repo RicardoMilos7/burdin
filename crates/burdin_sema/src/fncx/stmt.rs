@@ -4,11 +4,10 @@ use super::FnCx;
 use burdin_diag::Code;
 use burdin_syntax::ast;
 use burdin_tir::{self as tir, Ty};
-use std::collections::HashMap;
 
 impl FnCx<'_> {
     pub(super) fn block(&mut self, b: &ast::Block, expect: Option<&Ty>) -> (tir::Block, Ty) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(Default::default());
         let mut stmts = Vec::new();
         let mut tail = None;
         let mut diverges = false;

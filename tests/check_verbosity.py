@@ -45,8 +45,33 @@ GOLDEN = FIXTURES / "golden"
 
 # The phases of a compiled build, in the order `-v` prints them.
 PHASES = ["dependencies", "load", "build scripts", "parse and check", "codegen", "link"]
-PHASE_LINE = re.compile(r"^phase ([a-z ]+): \d+\.\d{2} ms$")
+PHASE_LINE = re.compile(r"^phase ([a-z ]+): (\d+\.\d{2}) ms$")
 UNIT_LINE = re.compile(r"^  codegen unit (\d+) of (\d+): \d+\.\d{2} ms$")
+SUBPHASE_PATTERNS = [
+    ("parse", re.compile(r"^  parse \((\d+) files\): (\d+\.\d{2}) ms$")),
+    ("resolve", re.compile(r"^  resolve: (\d+\.\d{2}) ms$")),
+    ("check bodies", re.compile(r"^  check bodies \((\d+) checked, (\d+) cached\): (\d+\.\d{2}) ms$")),
+    ("memory checks", re.compile(r"^  memory checks: (\d+\.\d{2}) ms$")),
+    ("const eval", re.compile(r"^  const eval: (\d+\.\d{2}) ms$")),
+]
+
+
+def subphases_of(stderr: str) -> list:
+    """Returns `[(name, ms), ...]` for the indented front-end sub-phase lines under `parse and check`."""
+    found = []
+    for line in stderr.split("\n"):
+        for name, pattern in SUBPHASE_PATTERNS:
+            if m := pattern.match(line):
+                found.append((name, float(m.group(m.lastindex))))
+                break
+    return found
+
+
+def phase_ms(stderr: str, name: str):
+    for line in stderr.split("\n"):
+        if (m := PHASE_LINE.match(line)) and m.group(1) == name:
+            return float(m.group(2))
+    return None
 
 
 def clean_env(**extra):
@@ -173,7 +198,7 @@ with harness.temporary_dir("burdin-verbosity-") as work:
     check(phases_of(stderr) == PHASES, f"`build -v` phases are {phases_of(stderr)}, expected {PHASES}")
     check(units_of(stderr) == [(1, 1)], f"`build -v` of an unsplit program: units {units_of(stderr)}")
 
-    # A second build of the same package reuses the executable and says so.
+    # A second build of the same package reuses the executable without running the front end (TG4, issue #1122).
     cached = harness.run([burdin, "build", clean, "-o", work / "verbose-out2", "-v"], cwd=work, env=clean_env())
     stderr = harness.text(cached.stderr)
     check(cached.returncode == 0, f"the cached `build -v` exited {cached.returncode}")
@@ -181,9 +206,9 @@ with harness.temporary_dir("burdin-verbosity-") as work:
         any(line.startswith("phase cache: ") for line in stderr.split("\n")),
         f"a fresh cached executable is not reported: {stderr!r}",
     )
-    check(phases_of(stderr) == ["dependencies", "load", "build scripts", "parse and check"], "cached phases are wrong")
+    check(phases_of(stderr) == [], f"a fast cache hit should skip the front end, got phases {phases_of(stderr)}")
 
-    # `check -v` has the front end's phases and no codegen.
+    # `check -v` has the front end's phases and no codegen, with the five front-end sub-phases under parse and check.
     check_dir = fresh_fixture(work, "clean", "clean-check")
     check_verbose = harness.run([burdin, "check", check_dir, "-v"], cwd=work, env=clean_env())
     stderr = harness.text(check_verbose.stderr)
@@ -192,6 +217,20 @@ with harness.temporary_dir("burdin-verbosity-") as work:
         phases_of(stderr) == ["dependencies", "load", "build scripts", "parse and check"],
         f"`check -v` phases are {phases_of(stderr)}",
     )
+    subs = subphases_of(stderr)
+    expected_subs = [name for name, _ in SUBPHASE_PATTERNS]
+    check(
+        [name for name, _ in subs] == expected_subs,
+        f"`check -v` sub-phases are {[name for name, _ in subs]}, expected {expected_subs}:\n{stderr}",
+    )
+    total_ms = phase_ms(stderr, "parse and check")
+    if total_ms is not None and len(subs) == len(expected_subs):
+        sub_sum = sum(ms for _, ms in subs)
+        # Allow a small margin for `Db::from_workspace`, `SourceMap` setup, and rounding.
+        check(
+            sub_sum <= total_ms * 1.05 + 1.0 and sub_sum >= total_ms * 0.70 - 5.0,
+            f"`check -v` sub-phase sum {sub_sum:.2f} ms does not match parse and check {total_ms:.2f} ms",
+        )
 
     # `run -v` prints the same phases on standard error and the program's output on standard output.
     run_dir = fresh_fixture(work, "clean", "clean-run-verbose")

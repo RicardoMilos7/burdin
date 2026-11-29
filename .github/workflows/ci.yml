@@ -31,8 +31,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [lint, unit, build, bench, tools-lang, tools-run, tools-build, tools-pkg, tools-inspect,
-               flags, debug-1, debug-2, release-1, release-2]
+        part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg,
+               tools-inspect, check, flags, debug-1, debug-2, release-1, release-2]
     env:
       LLVM_SYS_211_PREFIX: /usr/lib/llvm-21
     steps:
@@ -151,10 +151,23 @@ jobs:
 
       - name: Unit tests
         if: matrix.part == 'unit'
-        run: cargo test --workspace
+        run: cargo test --workspace --profile ci --exclude burdin_lsp -- --skip parity_shard_
 
-      - name: Build
+      - name: Parity and LSP integration tests
+        if: matrix.part == 'parity'
+        run: |
+          cargo test --profile ci -p burdin_driver --test parity
+          cargo test --profile ci -p burdin_lsp
+
+      # `debug-1` builds and runs the plain opt-level 0 dev driver so debug-frame issues (such as stack depth) still
+      # show up; every other compiler-heavy part uses the optimized `ci` profile (issue #1112).
+      - name: Build (dev)
+        if: matrix.part == 'debug-1'
         run: cargo build
+
+      - name: Build (ci)
+        if: matrix.part != 'debug-1' && matrix.part != 'lint'
+        run: cargo build --profile ci
 
       # The dependency audit (issue #449): every crate in Cargo.lock is reviewed in
       # tests/dependencies.txt, every license is permissive, every direct requirement is an exact
@@ -309,7 +322,7 @@ jobs:
       # The standard library's documentation (issue #938): every public item documented and given an example,
       # and every example compiled and run.
       - name: Check standard library docs
-        if: matrix.part == 'tools-lang'
+        if: matrix.part == 'std-docs'
         run: python3 tests/check_std_docs.py
 
       # Build-script caching, declared and embedded inputs, --emit-deps, and the bindgen command line (issue #177).
@@ -447,7 +460,7 @@ jobs:
       # `burdin check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
       # reject exactly as a build does, without code generation or a linker (issue #237).
       - name: Check burdin check
-        if: matrix.part == 'tools-inspect'
+        if: matrix.part == 'check'
         run: python3 tests/check_check.py
 
       # The inspection commands: `burdin expand` (its golden outputs, and every conformance program of m17, m19, m20,
@@ -568,8 +581,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [lint, unit, build, bench, tools-lang, tools-run, tools-build, tools-pkg, tools-inspect,
-               flags, debug-1, debug-2, release-1, release-2]
+        part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg,
+               tools-inspect, check, flags, debug-1, debug-2, release-1, release-2]
     steps:
       - uses: actions/checkout@v4
 
@@ -656,10 +669,23 @@ jobs:
 
       - name: Unit tests
         if: matrix.part == 'unit'
-        run: cargo test --workspace
+        run: cargo test --workspace --profile ci --exclude burdin_lsp -- --skip parity_shard_
 
-      - name: Build
+      - name: Parity and LSP integration tests
+        if: matrix.part == 'parity'
+        run: |
+          cargo test --profile ci -p burdin_driver --test parity
+          cargo test --profile ci -p burdin_lsp
+
+      # `debug-1` builds and runs the plain opt-level 0 dev driver so debug-frame issues (such as stack depth) still
+      # show up; every other compiler-heavy part uses the optimized `ci` profile (issue #1112).
+      - name: Build (dev)
+        if: matrix.part == 'debug-1'
         run: cargo build
+
+      - name: Build (ci)
+        if: matrix.part != 'debug-1' && matrix.part != 'lint'
+        run: cargo build --profile ci
 
       # The dependency audit (issue #449): every crate in Cargo.lock is reviewed in
       # tests/dependencies.txt, every license is permissive, every direct requirement is an exact
@@ -814,7 +840,7 @@ jobs:
       # The standard library's documentation (issue #938): every public item documented and given an example,
       # and every example compiled and run.
       - name: Check standard library docs
-        if: matrix.part == 'tools-lang'
+        if: matrix.part == 'std-docs'
         run: python3 tests/check_std_docs.py
 
       # Build-script caching, declared and embedded inputs, --emit-deps, and the bindgen command line (issue #177).
@@ -952,7 +978,7 @@ jobs:
       # `burdin check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
       # reject exactly as a build does, without code generation or a linker (issue #237).
       - name: Check burdin check
-        if: matrix.part == 'tools-inspect'
+        if: matrix.part == 'check'
         run: python3 tests/check_check.py
 
       # The inspection commands: `burdin expand` (its golden outputs, and every conformance program of m17, m19, m20,
@@ -1058,8 +1084,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [lint, unit, build, bench, tools-lang, tools-run, tools-build, tools-pkg, tools-inspect,
-               flags, debug-1, debug-2, release-1, release-2]
+        part: [lint, unit, parity, build, bench, tools-lang, std-docs, tools-run, tools-build, tools-pkg,
+               tools-inspect, check, flags, debug-1, debug-2, release-1, release-2]
     defaults:
       run:
         shell: bash
@@ -1189,10 +1215,23 @@ jobs:
 
       - name: Unit tests
         if: matrix.part == 'unit'
-        run: cargo test --workspace
+        run: cargo test --workspace --profile ci --exclude burdin_lsp -- --skip parity_shard_
 
-      - name: Build
+      - name: Parity and LSP integration tests
+        if: matrix.part == 'parity'
+        run: |
+          cargo test --profile ci -p burdin_driver --test parity
+          cargo test --profile ci -p burdin_lsp
+
+      # `debug-1` builds and runs the plain opt-level 0 dev driver so debug-frame issues (such as stack depth) still
+      # show up; every other compiler-heavy part uses the optimized `ci` profile (issue #1112).
+      - name: Build (dev)
+        if: matrix.part == 'debug-1'
         run: cargo build
+
+      - name: Build (ci)
+        if: matrix.part != 'debug-1' && matrix.part != 'lint'
+        run: cargo build --profile ci
 
       # The dependency audit (issue #449): every crate in Cargo.lock is reviewed in
       # tests/dependencies.txt, every license is permissive, every direct requirement is an exact
@@ -1339,7 +1378,7 @@ jobs:
       # The standard library's documentation (issue #938): every public item documented and given an example,
       # and every example compiled and run.
       - name: Check standard library docs
-        if: matrix.part == 'tools-lang'
+        if: matrix.part == 'std-docs'
         run: python tests/check_std_docs.py
 
       # Build-script caching, declared and embedded inputs, --emit-deps, and the bindgen command line (issue #177).
@@ -1477,7 +1516,7 @@ jobs:
       # `burdin check`: the fixtures under tests/check and the whole conformance suite, which `check` must accept or
       # reject exactly as a build does, without code generation or a linker (issue #237).
       - name: Check burdin check
-        if: matrix.part == 'tools-inspect'
+        if: matrix.part == 'check'
         run: python tests/check_check.py
 
       # The inspection commands: `burdin expand` (its golden outputs, and every conformance program of m17, m19, m20,

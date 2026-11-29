@@ -59,6 +59,17 @@ if not WORKFLOW.is_file():
     sys.exit(1)
 text = harness.read_text(WORKFLOW)
 
+# The `ci` profile must stay in Cargo.toml with optimization on and debug assertions + overflow checks kept
+# (issue #1112).
+cargo_toml = harness.read_text(harness.ROOT / "Cargo.toml")
+if "[profile.ci]" not in cargo_toml:
+    add_problem("Cargo.toml: missing [profile.ci] (issue #1112)")
+else:
+    ci_section = cargo_toml.split("[profile.ci]", 1)[1].split("\n[", 1)[0]
+    for setting in ("opt-level = 2", "debug-assertions = true", "overflow-checks = true"):
+        if setting not in ci_section:
+            add_problem(f"Cargo.toml: [profile.ci] is missing `{setting}`")
+
 # The Rust toolchain is pinned so fmt and clippy are reproducible (issue #19).
 toolchain_file = harness.ROOT / "rust-toolchain.toml"
 if not toolchain_file.is_file():
@@ -361,7 +372,10 @@ required_steps = [
     "rustc --version",
     "cargo fmt --all --check",
     "cargo clippy --all-targets -- -D warnings",
-    "cargo test --workspace",
+    "cargo test --workspace --profile ci",
+    "cargo test --profile ci -p burdin_driver --test parity",
+    "cargo test --profile ci -p burdin_lsp",
+    "cargo build --profile ci",
     "cargo build",
     "cargo bench -p burdin_bench -- --smoke",
 ]

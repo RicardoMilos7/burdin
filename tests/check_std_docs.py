@@ -39,6 +39,7 @@ checks = 0
 BASELINE = harness.TESTS / "std_docs" / "no_example.txt"
 WRITE_BASELINE = "--write-baseline" in sys.argv[1:]
 NO_RUN = "--no-run" in sys.argv[1:]
+SELF_TEST = "--self-test" in sys.argv[1:]
 COMMON = ["--no-color", "--diagnostic-format=short"]
 TIMEOUT = 120
 
@@ -234,6 +235,106 @@ def run_example(example: Example):
         shutil.rmtree(work, ignore_errors=True)
 
 
+PLAIN_MAIN = re.compile(r"^(\s*)fn\s+main\s*\(\s*\)\s*\{", re.MULTILINE)
+
+
+def module_source(src: str):
+    """Turns a standalone runnable example into a module with `fn run()`, or returns None if it needs its own program
+    (for example `fn main(): Result<...>`, `extern "C" fn`, or `test`/`bench` blocks)."""
+    if re.search(r'^\s*(extern\s+"C"\s+fn|test\b|bench\b)', src, re.MULTILINE):
+        return None
+    matches = list(PLAIN_MAIN.finditer(src))
+    if len(matches) != 1:
+        return None
+    m = matches[0]
+    return src[: m.start()] + f"{m.group(1)}fn run() {{" + src[m.end() :]
+
+
+def is_batchable(example: Example, src: str) -> bool:
+    if any(a in example.attrs for a in ("ignore", "compile_fail", "should_panic", "no_run")):
+        return False
+    return module_source(src) is not None
+
+
+def run_batch(batch: list) -> list:
+    """Builds a batch of `(src, example)` pairs as one multi-module package and runs each example in its own
+    process (issue #1113). Falls back to per-example builds when the batch fails to compile, so every error is
+    reported against its exact doc comment and line."""
+    work = Path(tempfile.mkdtemp(prefix="burdin-std-batch-"))
+    try:
+        pkg = work / "batch"
+        src_dir = pkg / "src"
+        src_dir.mkdir(parents=True)
+        (pkg / "burdin.toml").write_text('[package]\nname = "batch"\n', encoding="utf-8")
+        uses = ["use std.env"]
+        dispatch = []
+        for idx, (src, _) in enumerate(batch):
+            mod = module_source(src)
+            assert mod is not None
+            (src_dir / f"ex_{idx}.bd").write_bytes(mod.encode("utf-8"))
+            uses.append(f"use ex_{idx}")
+            prefix = "if" if idx == 0 else "else if"
+            dispatch.append(f'    {prefix} which == "{idx}" {{ ex_{idx}.run() }}')
+        main_src = (
+            "\n".join(uses)
+            + "\n\nfn main() {\n    let args = env.args()\n    if args.len() < 2 { return }\n    let which = args[1]\n"
+            + "\n".join(dispatch)
+            + "\n}\n"
+        )
+        (src_dir / "main.bd").write_bytes(main_src.encode("utf-8"))
+        exe = work / ("batch.exe" if harness.PLATFORM == "windows" else "batch")
+        built = harness.run([burdin, "build", *COMMON, str(pkg), "-o", str(exe)], cwd=work, timeout=TIMEOUT)
+        if built.returncode != 0:
+            # Fall back to building each example on its own so the failing doc comment and line are reported accurately.
+            return [(ex, run_example(ex)) for _, ex in batch]
+        results = []
+        for idx, (_, ex) in enumerate(batch):
+            run_dir = work / f"run_{idx}"
+            run_dir.mkdir()
+            ran = harness.run([str(exe), str(idx)], cwd=run_dir, timeout=TIMEOUT)
+            if ran.returncode != 0:
+                stderr = harness.text(harness.normalize(ran.stderr)).strip()[:400]
+                results.append((ex, f"fails (status {ran.returncode}): {stderr}"))
+            else:
+                results.append((ex, None))
+        return results
+    except Exception as error:
+        return [(ex, f"could not run batch: {error}") for _, ex in batch]
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def run_self_test() -> int:
+    """Verifies batching behavior: duplicate type names in one batch, compile-error fallback with exact location,
+    and panic isolation across examples in one batch (issue #1113)."""
+    same_name_a = Example("struct Point { x: i32 }\nlet p = Point { x: 1 }\nassert_eq(p.x, 1)", [], 1, "a.bd:1", "a")
+    same_name_b = Example("struct Point { y: i32 }\nlet p = Point { y: 2 }\nassert_eq(p.y, 2)", [], 1, "b.bd:1", "b")
+    res_ok = run_batch([(program(same_name_a.text), same_name_a), (program(same_name_b.text), same_name_b)])
+    assert all(err is None for _, err in res_ok), f"same-name batch failed: {res_ok}"
+
+    bad_ex = Example("let x: i32 = \"not an int\"", [], 42, "bad.bd:10", "bad_fn")
+    res_bad = run_batch([(program(same_name_a.text), same_name_a), (program(bad_ex.text), bad_ex)])
+    by_owner = {ex.owner: err for ex, err in res_bad}
+    assert by_owner["a"] is None, f"good example in failing batch failed: {by_owner}"
+    assert by_owner["bad_fn"] is not None, "broken example in batch was not reported"
+
+    panic_ex = Example('panic("boom")', [], 7, "panic.bd:5", "panic_fn")
+    res_panic = run_batch([
+        (program(same_name_a.text), same_name_a),
+        (program(panic_ex.text), panic_ex),
+        (program(same_name_b.text), same_name_b),
+    ])
+    by_owner = {ex.owner: err for ex, err in res_panic}
+    assert by_owner["a"] is None and by_owner["b"] is None, f"panic stopped sibling examples: {by_owner}"
+    assert by_owner["panic_fn"] is not None, "panicking example was not reported"
+    print("check_std_docs batch self-test: 3 checks passed")
+    return 0
+
+
+if SELF_TEST:
+    sys.exit(run_self_test())
+
+
 # --- The checks ----------------------------------------------------------------------------------------------------------
 
 with harness.temporary_dir("burdin-std-docs-") as work:
@@ -298,10 +399,19 @@ for example in examples:
 print(f"{len(examples)} examples ({len(unique)} distinct) in the standard library documentation")
 
 if not NO_RUN:
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs_value()) as pool:
-        futures = {pool.submit(run_example, ex): (src, ex) for src, ex in unique.items()}
-        for future in concurrent.futures.as_completed(futures):
-            _, example = futures[future]
+    workers = jobs_value()
+    batchable = [(src, ex) for src, ex in unique.items() if is_batchable(ex, src)]
+    solo = [(src, ex) for src, ex in unique.items() if not is_batchable(ex, src)]
+    num_batches = max(1, min(len(batchable), workers * 4)) if batchable else 0
+    batches = [batchable[i::num_batches] for i in range(num_batches)] if num_batches else []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        batch_futures = [pool.submit(run_batch, b) for b in batches]
+        solo_futures = {pool.submit(run_example, ex): ex for _, ex in solo}
+        for future in concurrent.futures.as_completed(batch_futures):
+            for example, failure in future.result():
+                check(failure is None, f"example for {example.owner} at {example.where}:{example.line}: {failure}")
+        for future in concurrent.futures.as_completed(solo_futures):
+            example = solo_futures[future]
             failure = future.result()
             check(failure is None, f"example for {example.owner} at {example.where}:{example.line}: {failure}")
 

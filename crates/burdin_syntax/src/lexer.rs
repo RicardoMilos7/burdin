@@ -11,7 +11,15 @@ pub struct LexResult {
 }
 
 pub fn lex(file: FileId, text: &str, diags: &mut Diagnostics) -> LexResult {
-    let mut lexer = Lexer { file, src: text.as_bytes(), pos: 0, diags, tokens: Vec::new(), nl_before: false };
+    // Average Burdin source averages ~5 bytes per token; pre-sizing avoids repeated Vec growth and mprotect churn.
+    let mut lexer = Lexer {
+        file,
+        src: text.as_bytes(),
+        pos: 0,
+        diags,
+        tokens: Vec::with_capacity((text.len() / 5).max(16)),
+        nl_before: false,
+    };
     let truncated = lexer.run();
     let end = text.len() as u32;
     let nl_before = lexer.nl_before;
@@ -23,7 +31,14 @@ pub fn lex(file: FileId, text: &str, diags: &mut Diagnostics) -> LexResult {
 /// [`lex`] returns for that stretch, and the final `Eof` sits at `hi`. The query library uses it to reparse one
 /// function body (`burdin_query`, `spec/query.md`, QL6).
 pub fn lex_range(file: FileId, text: &str, lo: usize, hi: usize, diags: &mut Diagnostics) -> LexResult {
-    let mut lexer = Lexer { file, src: &text.as_bytes()[..hi], pos: lo, diags, tokens: Vec::new(), nl_before: false };
+    let mut lexer = Lexer {
+        file,
+        src: &text.as_bytes()[..hi],
+        pos: lo,
+        diags,
+        tokens: Vec::with_capacity(((hi.saturating_sub(lo)) / 5).max(16)),
+        nl_before: false,
+    };
     let truncated = lexer.run();
     let nl_before = lexer.nl_before;
     lexer.tokens.push(Token { kind: TokenKind::Eof, span: Span::new(file, hi as u32, hi as u32), nl_before });

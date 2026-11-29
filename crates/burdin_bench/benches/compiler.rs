@@ -294,6 +294,27 @@ fn measure(filter: Option<&str>) -> Vec<Measurement> {
             }
         }
     }
+    if enabled(filter, "std", "check") {
+        let stats = run_iterations(
+            || {
+                let mut db =
+                    Db::from_files(&[("main.bd", "fn main() {}\n")], Options { no_cache: true, ..Options::default() })
+                        .expect("the std check program opens");
+                let analysis = db.analyze().expect("the std check program analyzes");
+                assert!(
+                    analysis.diagnostics.is_empty(),
+                    "std check reported diagnostics:\n{}",
+                    analysis.diagnostics.render(db.sources())
+                );
+                black_box(analysis.program.as_ref().map_or(0, |p| p.functions.len()));
+            },
+            3,
+            15,
+        );
+        report("std", "check", stats);
+        measurements.push(measurement("std", "check", stats.median));
+    }
+
     measurements
 }
 
@@ -473,6 +494,18 @@ fn smoke() -> i32 {
         db.analyze().expect("the reverted smoke package analyzes");
     });
 
+    let std_check_time = time(|| {
+        let mut db = Db::from_files(&[("main.bd", "fn main() {}\n")], Options { no_cache: true, ..Options::default() })
+            .expect("the std smoke program opens");
+        let analysis = db.analyze().expect("the std smoke program analyzes");
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "std smoke reported diagnostics:\n{}",
+            analysis.diagnostics.render(db.sources())
+        );
+        black_box(analysis.program.as_ref().map_or(0, |p| p.functions.len()));
+    });
+
     println!("bench smoke: {SMOKE_UNITS} generated chunks");
     // The measured times on the reference machine are ~0.3 ms, 2 ms, 1 ms, and 45 ms. These budgets are
     // hundreds of times those, so a slow or busy runner passes and only a hang or an accidental quadratic
@@ -485,6 +518,7 @@ fn smoke() -> i32 {
         ("codegen", codegen_time, Duration::from_secs(10)),
         ("query-cold", query_cold_time, Duration::from_secs(30)),
         ("query-edit", query_edit_time, Duration::from_secs(5)),
+        ("std-check", std_check_time, Duration::from_secs(30)),
     ] {
         let verdict = if elapsed <= budget { "ok" } else { "OVER BUDGET" };
         println!("  {stage:<8} {:>10} (budget {:>6}) {verdict}", format_duration(elapsed), format_duration(budget));

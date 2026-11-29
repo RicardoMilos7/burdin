@@ -36,9 +36,8 @@ use crate::types::compatible;
 use burdin_diag::{Code, Diagnostics, SourceMap, Span};
 use burdin_syntax::ast;
 use burdin_tir::place::{place_root, through_view};
-use burdin_tir::{self as tir, IntTy, LocalId, LocalKind, Pat, Ty};
+use burdin_tir::{self as tir, FxHashMap as HashMap, IntTy, LocalId, LocalKind, Pat, Ty};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Which kind of loop a [`LoopScope`] is: only a `loop` takes a `break` value, because a `while` or `for` can end
@@ -178,7 +177,7 @@ impl<'a> FnCx<'a> {
             globals,
             diags,
             locals: Vec::new(),
-            scopes: vec![HashMap::new()],
+            scopes: vec![HashMap::default()],
             ret,
             ret_span: None,
             loops: Vec::new(),
@@ -197,7 +196,7 @@ impl<'a> FnCx<'a> {
             traces,
             write_place: false,
             reflect_loop_barrier: None,
-            reflect: HashMap::new(),
+            reflect: Default::default(),
             infer_returns: false,
             returned: Vec::new(),
         }

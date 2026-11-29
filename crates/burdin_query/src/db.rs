@@ -460,10 +460,14 @@ impl Db {
         // Files never parsed (a cold start) are independent and parsed together; a file that changed since it was
         // parsed is one editor edit, handled one at a time by `parse`, which tries the body-only reparse first.
         let stale: Vec<usize> = (0..self.files.len()).filter(|&slot| self.files[slot].parsed.is_none()).collect();
-        let jobs = job_count(stale.len(), self.options.jobs);
+        let total_bytes: usize = stale.iter().map(|&slot| self.files[slot].text.len()).sum();
+        // Spawning parser threads only pays off when there is enough source to amortize thread creation and per-thread
+        // allocator arenas (issue #1120).
+        const PARALLEL_PARSE_MIN_BYTES: usize = 256 * 1024;
+        let jobs = if total_bytes >= PARALLEL_PARSE_MIN_BYTES { job_count(stale.len(), self.options.jobs) } else { 1 };
         if jobs > 1 {
-            let texts: Vec<(FileId, String)> =
-                stale.iter().map(|&slot| (FileId(slot as u32), self.files[slot].text.to_string())).collect();
+            let texts: Vec<(FileId, &str)> =
+                stale.iter().map(|&slot| (FileId(slot as u32), &*self.files[slot].text)).collect();
             let next = std::sync::atomic::AtomicUsize::new(0);
             let slots: Vec<std::sync::Mutex<Option<(ast::File, Diagnostics)>>> =
                 texts.iter().map(|_| std::sync::Mutex::new(None)).collect();
@@ -472,9 +476,9 @@ impl Db {
                     scope.spawn(|| {
                         loop {
                             let index = next.fetch_add(1, Ordering::Relaxed);
-                            let Some((id, text)) = texts.get(index) else { break };
+                            let Some(&(id, text)) = texts.get(index) else { break };
                             let mut diags = Diagnostics::default();
-                            let ast = burdin_syntax::parse(*id, text, &mut diags);
+                            let ast = burdin_syntax::parse(id, text, &mut diags);
                             *slots[index].lock().expect("a parser thread panicked") = Some((ast, diags));
                         }
                     });
@@ -540,7 +544,9 @@ impl Db {
         self.check_cache.apply_edits(&edits, &self.sources);
         self.memory.apply_edits(&edits, &self.sources);
 
+        let parse_start = std::time::Instant::now();
         let parsed = self.parse_all()?;
+        self.last.timings.parse = parse_start.elapsed();
         let mut diags = Diagnostics::default();
         for p in &parsed {
             let mut file_diags = Diagnostics::default();
@@ -598,11 +604,15 @@ impl Db {
         self.last.body_checks = stats.checked.len();
         self.last.bodies_reused = stats.reused;
         self.last.passes = stats.passes;
+        self.last.timings.resolve = stats.resolve_time;
+        self.last.timings.check_bodies = stats.check_bodies_time;
         self.poll()?;
 
         // The memory checks run even when type checking failed, to report every error in the program.
+        let memory_start = std::time::Instant::now();
         let mut memory = Diagnostics::default();
         self.memory.check(&mut program, &mut memory, &mut self.last);
+        self.last.timings.memory_checks = memory_start.elapsed();
         self.counters.memory_checked += self.last.memory_checked.len();
         self.counters.memory_reused += self.last.memory_reused;
         diags.absorb(memory);
@@ -613,8 +623,10 @@ impl Db {
         // syntax errors there is no such program: it is never evaluated, and it is not returned (its tree is
         // partial).
         if !diags.has_errors() {
+            let const_start = std::time::Instant::now();
             let options = self.const_options();
             burdin_interp::evaluate(&mut program, options, &mut diags);
+            self.last.timings.const_eval = const_start.elapsed();
         }
         drop(packages);
         self.check_cache.evict(self.budget.bodies);
@@ -677,12 +689,12 @@ pub fn env_jobs() -> Option<usize> {
 }
 
 /// The worker count for a run, from the file count, the machine, and the request (0 is "whatever the machine
-/// has").
+/// has", capped at 4 by default so parser threads do not create excess allocator arenas; issue #1120).
 fn workers(files: usize, available: usize, requested: usize) -> usize {
     if files <= 1 {
         return 1;
     }
-    let workers = if requested == 0 { available } else { requested };
+    let workers = if requested == 0 { available.min(4) } else { requested };
     workers.max(1).min(files)
 }
 
@@ -722,7 +734,7 @@ mod tests {
         assert_eq!(workers(0, 8, 0), 1);
         assert_eq!(workers(1, 8, 0), 1);
         assert_eq!(workers(4, 8, 0), 4);
-        assert_eq!(workers(64, 8, 0), 8);
+        assert_eq!(workers(64, 8, 0), 4, "default parser threads are capped at 4");
         assert_eq!(workers(64, 8, 1), 1, "BURDIN_JOBS=1 is sequential");
         assert_eq!(workers(64, 8, 3), 3);
         assert_eq!(workers(2, 8, 99), 2, "never more workers than files");

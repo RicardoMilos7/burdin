@@ -56,17 +56,8 @@ impl Codegen<'_, '_> {
                 mark(tir::FuncId(i), &mut reachable, &mut pending);
             }
         }
-        // A `List` or its owning iterator is a struct of `std` with a `Drop` of its own, but every element type
-        // makes its own instance, so only the ones a reachable body mentions are rooted (see `Walker::note_ty`).
-        let drops = program
-            .structs
-            .iter()
-            .filter(|s| !is_list_struct(s))
-            .filter_map(|s| s.drop_method)
-            .chain(program.enums.iter().filter_map(|e| e.drop_method));
-        for drop in drops {
-            mark(drop, &mut reachable, &mut pending);
-        }
+        // A `Drop` implementation is reached when any reachable body mentions its type (see `Walker::note_ty`),
+        // keeping unused std types' destructors out of small programs (issue #1119).
         // A vtable entry is called indirectly, through the vtable's slot.
         for vtable in &program.any_vtables {
             for entry in &vtable.entries {
@@ -195,11 +186,12 @@ impl Walker<'_> {
                     let s = &self.program.structs[a.id];
                     (&s.derives, s.fields.iter().map(|f| &f.ty).collect())
                 };
-                // A list compares, clones, and drops through the compiler's own code; its `Drop` is reached only
-                // where a body mentions the type, since every element type makes an instance of its own.
-                if !is_enum && is_list_struct(&self.program.structs[a.id]) {
-                    self.out.extend(self.program.structs[a.id].drop_method);
-                } else {
+                // Every mentioned struct or enum's `Drop` is reachable; non-list types also reach their
+                // hand-written `eq`, `lt`, and `clone` methods.
+                let drop_method =
+                    if is_enum { self.program.enums[a.id].drop_method } else { self.program.structs[a.id].drop_method };
+                self.out.extend(drop_method);
+                if is_enum || !is_list_struct(&self.program.structs[a.id]) {
                     self.out.extend([derives.eq_method, derives.lt_method, derives.clone_method].into_iter().flatten());
                 }
                 for f in fields {

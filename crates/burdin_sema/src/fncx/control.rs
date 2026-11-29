@@ -6,7 +6,6 @@ use crate::types::compatible;
 use burdin_diag::{Code, Span};
 use burdin_syntax::ast;
 use burdin_tir::{self as tir, FnKind, FnSig, IntTy, LocalId, LocalKind, Pat, Ty};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Which kind of `for` loop a non-literal-range iterable produces.
@@ -130,7 +129,7 @@ impl FnCx<'_> {
         let (scrutinee, owned_temp) =
             if pattern_has_binding(pattern) { self.own_scrutinee_temp(value) } else { (value, None) };
         let owned = self.owns_scrutinee(&scrutinee);
-        self.scopes.push(HashMap::new());
+        self.scopes.push(Default::default());
         let pat = self.pattern(pattern, &scrutinee.ty, owned);
         // A pattern that always matches never ends the loop, so it is refused. `let ... else` refuses an `else` on
         // such a pattern the same way.
@@ -302,7 +301,7 @@ impl FnCx<'_> {
                 let iterator = self.method_call_on(value, &iter, &[], span, None);
                 return self.protocol_for(pattern, iterator, ty, body, label, span);
             }
-            self.scopes.push(HashMap::new());
+            self.scopes.push(Default::default());
             let var = match &pattern.kind {
                 ast::PatternKind::Binding { name, mutable } => {
                     Some(self.declare(&name.name, ty, *mutable, LocalKind::Owned, name.span))
@@ -391,7 +390,7 @@ impl FnCx<'_> {
                 (Ty::Error, ForKind::Array)
             }
         };
-        self.scopes.push(HashMap::new());
+        self.scopes.push(Default::default());
         if matches!(kind, ForKind::Range) {
             // A full pattern matches through the iteration protocol, like `.iter()` on the range value.
             if matches!(elem, Ty::Int(_))
@@ -494,7 +493,7 @@ impl FnCx<'_> {
         let mut ty = Ty::Never;
         let mut checked = Vec::new();
         for arm in arms {
-            self.scopes.push(HashMap::new());
+            self.scopes.push(Default::default());
             let pat = match &arm.pattern {
                 Some(p) => self.pattern(p, &scrutinee.ty, owned),
                 None => Pat::Wild,
@@ -749,7 +748,7 @@ impl FnCx<'_> {
         let (scrutinee, owned_temp) =
             if pattern_has_binding(pattern) { self.own_scrutinee_temp(value) } else { (value, None) };
         let owned = self.owns_scrutinee(&scrutinee);
-        self.scopes.push(HashMap::new());
+        self.scopes.push(Default::default());
         let pat = self.pattern(pattern, &scrutinee.ty, owned);
         let (then, then_ty) = self.block(then_block, if else_expr.is_some() { expect } else { None });
         self.scopes.pop();

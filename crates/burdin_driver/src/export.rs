@@ -74,10 +74,12 @@ pub(crate) fn run(target: &Path, out: &Path, guard: Option<&str>, diagnostics: &
     if header.functions.is_empty() {
         eprintln!("warning: {} exports no `extern \"C\"` function, so the header declares nothing", target.display());
     }
-    match crate::bindgen::write_file(&out.display().to_string(), &header.render()) {
+    let code = match crate::bindgen::write_file(&out.display().to_string(), &header.render()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => code,
-    }
+    };
+    crate::forget_on_exit(front);
+    code
 }
 
 /// The entry package's own modules, as file ids: the modules a build script generated under `target/` and the

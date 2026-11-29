@@ -87,7 +87,7 @@ def find_burdin():
     value = os.environ.get("BURDIN")
     if value:
         return Path(value).resolve()
-    for profile in ("debug", "release"):
+    for profile in ("ci", "debug", "release"):
         for name in ("burdin", "burdin.exe"):
             candidate = ROOT / "target" / profile / name
             if candidate.is_file() and os.access(candidate, os.X_OK):

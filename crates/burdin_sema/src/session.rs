@@ -158,7 +158,7 @@ pub(crate) struct Sema<'t> {
     pub(crate) fn_items: Vec<FnItem<'t>>,
     pub(crate) const_decls: Vec<NamedSrc<'t, ast::ConstDecl>>,
     /// Maps `(func_id, param_idx)` to the synthetic `ConstId` of its default argument (`spec/arguments.md`, AG2).
-    pub(crate) default_const_ids: std::collections::HashMap<(usize, usize), tir::ConstId>,
+    pub(crate) default_const_ids: tir::FxHashMap<(usize, usize), tir::ConstId>,
     /// The synthetic constants for default arguments, in allocation order (starting after `const_decls.len()`).
     pub(crate) default_consts: Vec<DefaultConst<'t>>,
     pub(crate) alias_decls: Vec<NamedSrc<'t, ast::TypeAliasDecl>>,
@@ -192,6 +192,11 @@ pub(crate) struct Sema<'t> {
     pub(crate) impl_needs_instance: bool,
     /// Where the paths, lines, and columns of trace frames come from.
     pub(crate) sources: &'t SourceMap,
+    /// Number of `resolve_all` passes completed so far in this `Sema` run.
+    pub(crate) resolve_passes: usize,
+    /// Parallel to `fn_items`: true once `resolve_all` resolved this signature with no `Ty::Error`, no diagnostics,
+    /// and no pending generic-instance requests, so subsequent `settle` passes skip re-resolving it (issue #1121).
+    pub(crate) sig_clean: Vec<bool>,
 }
 
 impl<'t> Sema<'t> {
@@ -260,7 +265,7 @@ impl<'t> Sema<'t> {
             src: AdtSrc::default(),
             fn_items: Vec::new(),
             const_decls: Vec::new(),
-            default_const_ids: std::collections::HashMap::new(),
+            default_const_ids: tir::FxHashMap::default(),
             default_consts: Vec::new(),
             alias_decls: Vec::new(),
             extern_srcs: Vec::new(),
@@ -278,6 +283,8 @@ impl<'t> Sema<'t> {
             instance_limit_reported: false,
             impl_needs_instance: false,
             sources,
+            resolve_passes: 0,
+            sig_clean: Vec::new(),
         }
     }
 
@@ -290,6 +297,7 @@ impl<'t> Sema<'t> {
         self.globals.param_spans.push(item.decl.params.iter().map(|p| p.span).collect());
         self.globals.ret_spans.push(item.decl.ret.as_ref().map(|r| r.span));
         self.fn_items.push(item);
+        self.sig_clean.push(false);
         id
     }
 
@@ -331,6 +339,7 @@ impl<'t> Sema<'t> {
         // What allocating an instance reports (a duplicate method, a bound that fails) is reported once, by the
         // pass that allocated it: the passes after it start from clean diagnostics.
         let mut alloc_diags = Diagnostics::default();
+        let mut bodies_time = std::time::Duration::ZERO;
         let checked = loop {
             loop {
                 sig_diags = Diagnostics::default();
@@ -342,7 +351,9 @@ impl<'t> Sema<'t> {
             body_diags = Diagnostics::default();
             // The concrete types of `impl Interface` returns come first: a body that calls one is checked against it.
             self.resolve_opaque_returns(&mut body_diags);
+            let bodies_start = std::time::Instant::now();
             let checked = self.check_bodies(&mut body_diags, cache)?;
+            bodies_time += bodies_start.elapsed();
             // Impl signatures and requirements may substitute generic instances, so they run inside the loop:
             // what they request is allocated by the drain below and checked again on the next pass.
             crate::validate::check_impl_requirements(&self.globals, &mut body_diags);
@@ -351,6 +362,7 @@ impl<'t> Sema<'t> {
                 break checked;
             }
         };
+        cache.record_timings(std::time::Duration::ZERO, bodies_time);
         diags.absorb(alloc_diags);
         // At the instance limit the instances that were never allocated are `Error` types, and the errors the
         // passes found follow from that; the limit is the one error worth reporting.

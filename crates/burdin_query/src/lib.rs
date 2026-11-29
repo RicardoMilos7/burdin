@@ -32,4 +32,4 @@ pub use api::{
 pub use burdin_sema::{Edition, EntryMode};
 pub use db::{Analysis, Budget, CancelHandle, Cancelled, Db, Options, Parsed, env_jobs};
 pub use navigate::{CallSite, FunctionInfo, LocalInfo, MatchCases, ModuleInfo, Occurrence, PackageInfo, TestInfo};
-pub use stats::{Counters, RevisionStats};
+pub use stats::{Counters, PhaseTimings, RevisionStats};

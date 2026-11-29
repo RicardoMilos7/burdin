@@ -240,7 +240,7 @@ impl FnCx<'_> {
             return error_expr(span);
         };
         let f = self.declare_hidden("__f", formatter_ty.clone(), true, LocalKind::Owned);
-        let mut scope = HashMap::new();
+        let mut scope: tir::FxHashMap<String, tir::LocalId> = tir::FxHashMap::default();
         scope.insert("__f".to_string(), f);
         self.scopes.push(scope);
         let f_expr = mk(tir::ExprKind::Local(f), formatter_ty.clone(), span);

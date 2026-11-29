@@ -19,26 +19,43 @@ fn binary_name() -> String {
     format!("{BINARY}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// Runs the target as a script when it is one. `None` when it is not a script, so `burdin run` takes its usual path.
+/// Runs a one-file target from a content-addressed cache when eligible (`spec/scripts.md`, SC5; `spec/target.md`,
+/// TG2; issue #1122). Scripts (shebang or inline manifest) live under `cache/scripts/`; plain one-file targets live
+/// under `cache/files/`. Returns `None` when the target is not a file or has flags that bypass caching (`-v`, `-g`,
+/// `--emit`, `--const-steps`, `--target`).
 pub(crate) fn run_script(args: &Args, options: &CompileOptions) -> Option<ExitCode> {
     let target = &args.target;
     if !target.is_file() {
         return None;
     }
     let text = std::fs::read_to_string(target).ok()?;
-    if !is_script(&text) {
+    if is_script(&text) {
+        return Some(run_cached(target, &text, args, options, "scripts"));
+    }
+    // Plain one-file target: cache under `cache/files/` when no flag needs a fresh front end or extra output.
+    if options.verbose
+        || options.debug
+        || options.profile.debug
+        || options.emit.is_some()
+        || options.emit_ir.is_some()
+        || options.emit_deps.is_some()
+        || options.pgo_use.is_some()
+        || options.const_steps.is_some()
+        || burdin_tir::target::is_cross()
+        || options.diagnostics.format != burdin_diag::DiagnosticFormat::Human
+    {
         return None;
     }
-    Some(run_cached(target, &text, args, options))
+    Some(run_cached(target, &text, args, options, "files"))
 }
 
 /// Whether a one-file target is a script: its first line is `#!`, or its leading doc block declares dependencies
-/// (SC3). A plain one-file target is unchanged and never cached.
+/// (SC3).
 pub(crate) fn is_script(text: &str) -> bool {
     text.starts_with("#!") || matches!(burdin_query::package::script_manifest(text), Ok(Some(_)))
 }
 
-fn run_cached(target: &Path, text: &str, args: &Args, options: &CompileOptions) -> ExitCode {
+fn run_cached(target: &Path, text: &str, args: &Args, options: &CompileOptions, bucket: &str) -> ExitCode {
     let key = match content_key(target, text, options) {
         Ok(key) => key,
         Err(message) => {
@@ -46,8 +63,7 @@ fn run_cached(target: &Path, text: &str, args: &Args, options: &CompileOptions) 
             return ExitCode::from(1);
         }
     };
-    let Some(cache) = burdin_query::package::home_dir().map(|home| home.join("cache").join("scripts").join(&key))
-    else {
+    let Some(cache) = burdin_query::package::home_dir().map(|home| home.join("cache").join(bucket).join(&key)) else {
         return build_uncached(target, args, options);
     };
     let exe = cache.join(binary_name());

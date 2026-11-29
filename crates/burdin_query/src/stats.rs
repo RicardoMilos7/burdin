@@ -1,6 +1,18 @@
 //! What the database did: per-revision and cumulative counters. They are the evidence for the incremental claims
 //! (`spec/query.md`, QL5): a test edits one function and asserts that exactly one body was checked.
 
+use std::time::Duration;
+
+/// Wall time of each sub-phase inside `Db::analyze`, reported under `-v` (`spec/build-tool.md`, BT8).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PhaseTimings {
+    pub parse: Duration,
+    pub resolve: Duration,
+    pub check_bodies: Duration,
+    pub memory_checks: Duration,
+    pub const_eval: Duration,
+}
+
 /// What one analysis did.
 #[derive(Clone, Debug, Default)]
 pub struct RevisionStats {
@@ -22,6 +34,8 @@ pub struct RevisionStats {
     pub memory_checked: Vec<String>,
     /// How many functions' move and borrow results were taken from the memo.
     pub memory_reused: usize,
+    /// Wall time of each front-end sub-phase in this revision.
+    pub timings: PhaseTimings,
 }
 
 /// What every analysis of a database did, summed.

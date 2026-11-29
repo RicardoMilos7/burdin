@@ -203,6 +203,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         if args.explain_ownership {
             show_ownership(&front, &args);
         }
+        crate::forget_on_exit(front);
         return ExitCode::from(1);
     }
     let shown = print_warnings(&front.diags, &front.sources, &args.diagnostics, options.report_clean);
@@ -224,6 +225,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
     if args.explain_ownership {
         show_ownership(&front, &args);
     }
+    crate::forget_on_exit(front);
     ExitCode::SUCCESS
 }
 

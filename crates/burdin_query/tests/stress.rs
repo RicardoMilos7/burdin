@@ -43,7 +43,7 @@ fn the_budget_evicts_bodies_and_the_next_analysis_is_still_right() {
     let mut db = open();
     db.analyze().unwrap();
     let full = db.remembered_bodies();
-    assert!(full > 1000, "the standard library alone is over a thousand bodies: {full}");
+    assert!(full > 50, "the analyzed program should exceed the eviction budget: {full}");
     db.set_budget(Budget { bodies: 50 });
     // A body edit runs an analysis, which evicts down to the budget at its end.
     db.set_file("math.bd", &replace(MATH, "a + b", "a + b + 0"));

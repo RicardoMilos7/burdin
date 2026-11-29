@@ -182,6 +182,8 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         burdin_inspect::bloat::render_human(&report, &title)
     };
     print!("{text}");
+    drop(dir);
+    crate::forget_on_exit((loaded, sources, program, diags));
     ExitCode::SUCCESS
 }
 

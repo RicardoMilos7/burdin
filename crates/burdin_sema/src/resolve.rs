@@ -96,7 +96,9 @@ impl Sema<'_> {
         // requests were allocated; resolve it before the signatures that use it (`spec/extensions.md`).
         self.refresh_extensions(diags);
         self.refresh_fn_bounds();
-        self.refresh_generic_bounds();
+        if self.resolve_passes > 0 {
+            self.refresh_generic_bounds();
+        }
         for id in 0..self.globals.structs.len() {
             // An `impl Interface` wrapper has no declaration: its field is set when its concrete type is known.
             let Some(entry) = &self.src.structs[id] else { continue };
@@ -231,16 +233,21 @@ impl Sema<'_> {
                 self.globals.interfaces[i].methods[k].bounds = refreshed;
             }
         }
-        for (i, item) in self.fn_items.iter().enumerate() {
-            let opaque = crate::opaque::impl_return(item.decl);
+        for i in 0..self.fn_items.len() {
+            if self.sig_clean[i] {
+                continue;
+            }
+            let diags_before = diags.len();
+            let reqs_before = self.globals.requests.borrow().len();
+            let opaque = crate::opaque::impl_return(self.fn_items[i].decl);
             let mut sig = fn_signature(
-                item.decl,
-                item.self_ty.as_ref(),
-                &item.subst,
-                &item.bounds,
-                item.module,
+                self.fn_items[i].decl,
+                self.fn_items[i].self_ty.as_ref(),
+                &self.fn_items[i].subst,
+                &self.fn_items[i].bounds,
+                self.fn_items[i].module,
                 &self.globals,
-                item.is_exported,
+                self.fn_items[i].is_exported,
                 opaque.is_some(),
                 diags,
             );
@@ -250,8 +257,8 @@ impl Sema<'_> {
                     &mut self.src.structs,
                     i,
                     ty,
-                    &item.subst,
-                    item.module,
+                    &self.fn_items[i].subst,
+                    self.fn_items[i].module,
                     diags,
                 );
             }
@@ -262,8 +269,14 @@ impl Sema<'_> {
                 p.own = true;
                 p.exclusive = true;
             }
+            let clean = opaque.is_none()
+                && diags.len() == diags_before
+                && self.globals.requests.borrow().len() == reqs_before
+                && !sig_has_error(&sig);
             self.globals.sigs[i] = sig;
+            self.sig_clean[i] = clean;
         }
+        self.resolve_passes += 1;
         for (i, c) in self.const_decls.iter().enumerate() {
             self.globals.const_tys[i] = self.globals.resolve_type(&c.decl.ty, None, c.module, diags);
         }
@@ -681,4 +694,28 @@ fn check_conversion_signatures(globals: &Globals, diags: &mut Diagnostics) {
 
 fn same_signature(a: &Signature, b: &Signature) -> bool {
     a.ret == b.ret && a.params.len() == b.params.len() && a.params.iter().zip(&b.params).all(|(x, y)| x.ty == y.ty)
+}
+
+fn sig_has_error(sig: &Signature) -> bool {
+    ty_has_error(&sig.ret) || sig.params.iter().any(|p| ty_has_error(&p.ty))
+}
+
+fn ty_has_error(ty: &Ty) -> bool {
+    match ty {
+        Ty::Error => true,
+        Ty::Ref { inner, .. }
+        | Ty::Slice(inner)
+        | Ty::Array(inner, _)
+        | Ty::CPtr(inner)
+        | Ty::IterMut(inner)
+        | Ty::SliceChunks(inner, _)
+        | Ty::SliceWindows(inner) => ty_has_error(inner),
+        Ty::Heap(inner, alloc) => ty_has_error(inner) || alloc.allocator_ty().is_some_and(ty_has_error),
+        Ty::MapIter(k, v) | Ty::MapIterMut(k, v) => ty_has_error(k) || ty_has_error(v),
+        Ty::Tuple(ts) => ts.iter().any(ty_has_error),
+        Ty::Fn { sig, .. } => ty_has_error(&sig.ret) || sig.params.iter().any(ty_has_error),
+        Ty::Any(a) => a.args.iter().any(ty_has_error),
+        Ty::Projection { self_ty, args, .. } => ty_has_error(self_ty) || args.iter().any(ty_has_error),
+        _ => false,
+    }
 }

@@ -285,8 +285,10 @@ fn document(target: &Path, args: &DocArgs) -> ExitCode {
             "error: {warnings} warning{} in doc comments (--deny-warnings)",
             if warnings == 1 { "" } else { "s" }
         );
+        crate::forget_on_exit((front, api));
         return ExitCode::from(1);
     }
+    crate::forget_on_exit((front, api));
     ExitCode::SUCCESS
 }
 

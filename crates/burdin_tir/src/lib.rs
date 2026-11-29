@@ -3,6 +3,7 @@
 //! panic locations).
 
 pub mod defs;
+pub mod fx;
 pub mod ioerror;
 pub mod ops;
 pub mod place;
@@ -14,6 +15,7 @@ pub mod ty;
 pub mod visit;
 
 pub use defs::*;
+pub use fx::{BuildFxHasher, FxHashMap, FxHashSet, FxHasher};
 pub use ops::*;
 pub use program::*;
 pub use query::TypeDefs;

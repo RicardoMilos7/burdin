@@ -225,6 +225,7 @@ fn stub(item: &FnItem) -> tir::Function {
         exported: item.is_exported,
         events: Vec::new(),
         internal: false,
+        body_checked: true,
     }
 }
 
@@ -346,6 +347,7 @@ fn check_function_with(
         exported: item.is_exported,
         events: Vec::new(),
         internal: item.decl.is_priv && globals.std_modules.contains(&item.module),
+        body_checked: true,
     };
     (function, candidates)
 }
