@@ -5,8 +5,7 @@
 use crate::generics::{Bound, Request};
 use crate::globals::{Globals, adt_key};
 use burdin_diag::{Code, Diagnostics, Span};
-use burdin_tir::{AnyIface, AnyMethod, AnyRef, AnyVTable, FuncId, Signature, Ty};
-use std::collections::HashMap;
+use burdin_tir::{AnyIface, AnyMethod, AnyRef, AnyVTable, FuncId, FxHashMap as HashMap, Signature, Ty};
 use std::rc::Rc;
 
 /// The existential state of one compilation. Interface instances are interned by `(interface, arguments)`;

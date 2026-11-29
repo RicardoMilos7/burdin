@@ -178,6 +178,7 @@ fn static_init(program: &mut Program) -> Option<FuncId> {
         exported: false,
         events: Vec::new(),
         internal: false,
+        body_checked: true,
     };
     let id = FuncId(program.functions.len());
     program.functions.push(func);

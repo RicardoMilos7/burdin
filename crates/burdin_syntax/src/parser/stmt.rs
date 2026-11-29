@@ -8,20 +8,22 @@ impl Parser<'_> {
     pub(super) fn block(&mut self) -> PResult<Block> {
         let open = self.open(&TokenKind::LBrace, true)?;
         let depth = self.nl_stack.len();
-        let mut stmts = Vec::new();
+        let base = self.stmt_scratch.len();
         loop {
             if self.at(&TokenKind::RBrace) {
                 break;
             }
             if self.at_eof() {
+                self.stmt_scratch.truncate(base);
                 return Err(self.unexpected("`}`"));
             }
             match self.stmt() {
                 Ok(stmt) => {
-                    stmts.push(stmt);
+                    self.stmt_scratch.push(stmt);
                     // A statement ends at a line break, `;`, or the closing brace.
                     if !(self.at(&TokenKind::RBrace) || self.eat(&TokenKind::Semi) || self.tok().nl_before) {
                         if self.at_eof() {
+                            self.stmt_scratch.truncate(base);
                             return Err(self.unexpected("`}`"));
                         }
                         self.unexpected("a line break or `}` after the statement");
@@ -31,7 +33,14 @@ impl Parser<'_> {
                 Err(Reported) => self.recover_stmt(depth),
             }
         }
-        let close = self.close(&TokenKind::RBrace)?;
+        let close = match self.close(&TokenKind::RBrace) {
+            Ok(tok) => tok,
+            Err(e) => {
+                self.stmt_scratch.truncate(base);
+                return Err(e);
+            }
+        };
+        let stmts: Vec<Stmt> = self.stmt_scratch.drain(base..).collect();
         Ok(Block { stmts, span: open.span.to(close.span) })
     }
 

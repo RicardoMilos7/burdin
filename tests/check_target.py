@@ -46,7 +46,7 @@ def check(condition: bool, message: str) -> None:
 burdin = harness.require_burdin()
 BROKEN = "/definitely-not-a-compiler"
 MANIFEST = '[package]\nname = "{name}"\nversion = "0.1.0"\n'
-FINGERPRINT_FORMAT = "burdin-artifact-v2"
+FINGERPRINT_FORMAT = "burdin-artifact-v3"
 
 
 def write(path: Path, content: str) -> None:
@@ -406,6 +406,66 @@ with harness.temporary_dir("burdin-target-") as work:
     check(
         burdin_run(["build", "--locked", "."], locked, home, broken=True).returncode == 0,
         "`build --locked` did not hit the cache",
+    )
+
+    # ---- TG4 fast hit: skips the front end, detects new module files, and replays warnings (issue #1122) ---
+    fast = make_package(work, "fast", program("fast-ok"))
+    check(burdin_run(["build", "."], fast, home).returncode == 0, "initial `fast` build failed")
+    fast_hit = burdin_run(["run", "-v", "."], fast, home, broken=True)
+    check(
+        fast_hit.returncode == 0 and harness.text(fast_hit.stdout).strip() == "fast-ok",
+        f"fast `run -v` failed: {stderr_of(fast_hit)}",
+    )
+    check(
+        "phase cache:" in stderr_of(fast_hit) and "phase parse and check" not in stderr_of(fast_hit),
+        f"fast hit did not skip the front end: {stderr_of(fast_hit)!r}",
+    )
+    # Adding a new `.bd` file under `src/` invalidates the `dir` listing fingerprint and forces a rebuild.
+    (fast / "src" / "extra.bd").write_text("fn helper(): i32 { 7 }\n", encoding="utf-8")
+    check(
+        burdin_run(["build", "."], fast, home, broken=True).returncode != 0,
+        "adding a new module file in `src/` did not force a rebuild",
+    )
+    check(burdin_run(["build", "."], fast, home).returncode == 0, "rebuild after adding `extra.bd` failed")
+
+    # Warnings are replayed on a fast hit with the same text and location.
+    warn_pkg = make_package(
+        work,
+        "warnpkg",
+        "struct Gadget { n: i32 }\n"
+        "Gadget { fn label(self): i32 { self.n } }\n"
+        "fn Gadget.label(self): i32 { 0 }\n"
+        "fn main() { let g = Gadget { n: 1 }\n println(g.label().to_string()) }\n",
+    )
+    w_first = burdin_run(["build", ".", "--color", "never"], warn_pkg, home)
+    check(w_first.returncode == 0, f"warning package failed to build: {stderr_of(w_first)}")
+    check("warning[E0215]" in stderr_of(w_first), f"warning package did not emit E0215: {stderr_of(w_first)}")
+    w_hit = burdin_run(["build", ".", "--color", "never"], warn_pkg, home, broken=True)
+    check(w_hit.returncode == 0, f"warning package fast hit failed: {stderr_of(w_hit)}")
+    check("warning[E0215]" in stderr_of(w_hit), f"warning was not replayed on fast hit: {stderr_of(w_hit)}")
+
+    # Plain one-file target caching under `$BURDIN_HOME/cache/files/` (TG2, issue #1122).
+    onefile = work / "onefile.bd"
+    onefile.write_text('fn main() {\n    println("one-v1")\n}\n', encoding="utf-8")
+    of1 = burdin_run(["run", str(onefile)], work, home)
+    check(
+        of1.returncode == 0 and harness.text(of1.stdout).strip() == "one-v1",
+        f"one-file initial run failed: {stderr_of(of1)}",
+    )
+    of2 = burdin_run(["run", str(onefile)], work, home, broken=True)
+    check(
+        of2.returncode == 0 and harness.text(of2.stdout).strip() == "one-v1",
+        f"one-file cache hit failed: {stderr_of(of2)}",
+    )
+    onefile.write_text('fn main() {\n    println("one-v2")\n}\n', encoding="utf-8")
+    check(
+        burdin_run(["run", str(onefile)], work, home, broken=True).returncode != 0,
+        "editing a one-file target did not invalidate its cache entry",
+    )
+    of3 = burdin_run(["run", str(onefile)], work, home)
+    check(
+        of3.returncode == 0 and harness.text(of3.stdout).strip() == "one-v2",
+        f"one-file rebuild failed: {stderr_of(of3)}",
     )
 
 if problems:

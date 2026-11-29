@@ -40,7 +40,7 @@ pub fn check(program: &mut Program, diags: &mut Diagnostics) {
         scoped_spawns: &scoped_spawns,
         internal: &internal,
     };
-    for func in functions.iter_mut().filter(|f| !f.symbolic) {
+    for func in functions.iter_mut().filter(|f| !f.symbolic && f.body_checked) {
         let (moved, debug_kills, events) = moves::check_function(func, env, diags);
         func.moved = moved;
         func.debug_kills = debug_kills;
@@ -52,7 +52,7 @@ pub fn check(program: &mut Program, diags: &mut Diagnostics) {
         closure.func.debug_kills = debug_kills;
         closure.func.events = events;
     }
-    for func in functions.iter_mut().filter(|f| !f.symbolic) {
+    for func in functions.iter_mut().filter(|f| !f.symbolic && f.body_checked) {
         let events = borrows::check(func, env, &[], diags);
         func.events.extend(events);
         func.events.sort_by_key(|e| (e.span.file.0, e.span.lo, e.span.hi));
@@ -81,6 +81,7 @@ pub fn check(program: &mut Program, diags: &mut Diagnostics) {
             exported: false,
             events: Vec::new(),
             internal: false,
+            body_checked: true,
         };
         moves::check_function(&func, env, diags);
         borrows::check(&func, env, &[], diags);

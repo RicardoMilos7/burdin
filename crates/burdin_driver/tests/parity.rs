@@ -163,24 +163,31 @@ fn cli_errors(output: &str) -> BTreeSet<DiagnosticKey> {
     errors
 }
 
-/// The error diagnostics the library reports.
-fn library_errors(db: &Db, analysis: &burdin_query::Analysis) -> BTreeSet<DiagnosticKey> {
+/// The error diagnostics the library reports, optionally mapping an in-memory `"main.bd"` path back to `real_path`.
+fn library_errors(db: &Db, analysis: &burdin_query::Analysis, real_path: Option<&str>) -> BTreeSet<DiagnosticKey> {
     let mut errors = BTreeSet::new();
     for diagnostic in analysis.diagnostics.iter().filter(|d| d.code.0.starts_with('E')) {
         let Some(path) = analysis.file_paths().get(diagnostic.span.file.0 as usize) else { continue };
         let Some((line, _)) = db.line_col(path, diagnostic.span.lo) else { continue };
-        errors.insert((path.to_string(), line, diagnostic.code.0.to_string()));
+        let reported = match real_path {
+            Some(real) if path == "main.bd" => real.to_string(),
+            _ => path.to_string(),
+        };
+        errors.insert((reported, line, diagnostic.code.0.to_string()));
     }
     errors
 }
 
-#[test]
-fn the_library_reports_the_command_lines_errors() {
+const SHARDS: usize = 4;
+
+fn run_shard(shard: usize) {
     let repo = repo_root();
     let binary = env!("CARGO_BIN_EXE_burdin");
-    let cases = cases(&repo);
-    assert!(cases.len() > 100, "the parity test found only {} failing tests", cases.len());
-    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8).min(cases.len());
+    let all = cases(&repo);
+    assert!(all.len() > 100, "the parity test found only {} failing tests", all.len());
+    let cases: Vec<(usize, Case)> = all.into_iter().enumerate().filter(|(idx, _)| idx % SHARDS == shard).collect();
+    let workers =
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 4).min(cases.len().max(1));
     let chunk = cases.len().div_ceil(workers);
     let mut failures: Vec<String> = std::thread::scope(|scope| {
         let handles: Vec<_> = cases
@@ -192,14 +199,16 @@ fn the_library_reports_the_command_lines_errors() {
                     .stack_size(64 * 1024 * 1024)
                     .spawn_scoped(scope, move || {
                         let mut failures = Vec::new();
-                        for case in part {
-                            // The command the driver would run; a bench or test build that fails to compile runs
-                            // nothing, so the binary side is only compared on its diagnostics.
+                        // Reuse one warm `Db` per `EntryMode` across single-file cases so the standard library's
+                        // parse and memo are reused (`spec/query.md`, issue #1114). Every 20th case and every
+                        // multi-file package still exercises `Db::open` from scratch.
+                        let mut warm_dbs: std::collections::HashMap<burdin_query::EntryMode, Db> =
+                            std::collections::HashMap::new();
+                        for (global_idx, case) in part {
                             let command = match case.mode {
                                 burdin_query::EntryMode::Build => "build",
                                 burdin_query::EntryMode::Test => "test",
                                 burdin_query::EntryMode::Bench => "bench",
-                                // No conformance test is a fuzz build; the arm is for completeness.
                                 burdin_query::EntryMode::Fuzz => "fuzz",
                             };
                             let output = Command::new(binary)
@@ -211,17 +220,49 @@ fn the_library_reports_the_command_lines_errors() {
                             let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
                             text.push_str(&String::from_utf8_lossy(&output.stderr));
                             let cli = cli_errors(&text);
-                            let mut db = Db::open(&case.target, Options { mode: case.mode, ..Options::default() })
-                                .unwrap_or_else(|error| {
-                                    panic!("the library cannot open {}: {error}", case.target.display())
-                                });
-                            let analysis = db.analyze().expect("a batch analysis is not cancelled");
-                            let library = library_errors(&db, &analysis);
+
+                            let use_warm = case.target.is_file() && global_idx % 20 != 0;
+                            let library = if use_warm {
+                                let src = std::fs::read_to_string(&case.target)
+                                    .unwrap_or_else(|e| panic!("cannot read {}: {e}", case.target.display()));
+                                // Single-file targets with inline script manifests or `embed` paths need `Db::open`.
+                                let needs_fresh = src.contains("embed(")
+                                    || src.starts_with("#!")
+                                    || burdin_query::package::script_manifest(&src).ok().flatten().is_some();
+                                if needs_fresh {
+                                    let mut db =
+                                        Db::open(&case.target, Options { mode: case.mode, ..Options::default() })
+                                            .unwrap_or_else(|error| {
+                                                panic!("the library cannot open {}: {error}", case.target.display())
+                                            });
+                                    let analysis = db.analyze().expect("a batch analysis is not cancelled");
+                                    library_errors(&db, &analysis, None)
+                                } else {
+                                    let db = warm_dbs.entry(case.mode).or_insert_with(|| {
+                                        let mut db = Db::from_files(
+                                            &[("main.bd", "fn main() {}\n")],
+                                            Options { mode: case.mode, ..Options::default() },
+                                        )
+                                        .expect("warm parity db opens");
+                                        let _ = db.analyze();
+                                        db
+                                    });
+                                    db.set_file("main.bd", &src);
+                                    let analysis = db.analyze().expect("a warm analysis is not cancelled");
+                                    let real = burdin_query::package::source_path_text(&case.target);
+                                    library_errors(db, &analysis, Some(&real))
+                                }
+                            } else {
+                                let mut db = Db::open(&case.target, Options { mode: case.mode, ..Options::default() })
+                                    .unwrap_or_else(|error| {
+                                        panic!("the library cannot open {}: {error}", case.target.display())
+                                    });
+                                let analysis = db.analyze().expect("a batch analysis is not cancelled");
+                                library_errors(&db, &analysis, None)
+                            };
                             if cli != library {
                                 failures.push(format!(
-                                    "{} ({}):
-  command line: {cli:?}
-  library:      {library:?}",
+                                    "{} ({}):\n  command line: {cli:?}\n  library:      {library:?}",
                                     case.target.display(),
                                     command
                                 ));
@@ -235,11 +276,32 @@ fn the_library_reports_the_command_lines_errors() {
         handles.into_iter().flat_map(|handle| handle.join().expect("a parity worker panicked")).collect()
     });
     failures.sort();
+    eprintln!("parity shard {shard}: checked {} cases", cases.len());
     assert!(
         failures.is_empty(),
-        "{} of {} failing tests disagree between the library and the command line:\n{}",
+        "parity shard {shard}: {} of {} failing tests disagree between the library and the command line:\n{}",
         failures.len(),
         cases.len(),
         failures.iter().take(5).cloned().collect::<Vec<_>>().join("\n")
     );
+}
+
+#[test]
+fn parity_shard_0() {
+    run_shard(0);
+}
+
+#[test]
+fn parity_shard_1() {
+    run_shard(1);
+}
+
+#[test]
+fn parity_shard_2() {
+    run_shard(2);
+}
+
+#[test]
+fn parity_shard_3() {
+    run_shard(3);
 }

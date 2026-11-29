@@ -179,6 +179,15 @@ problem list or a CI annotation step, so it has a contract of its own:
   cannot be read, 2 for a usage error.
 - The human and short formats are unchanged by this rule.
 
+**CK13. On-demand checking of dependency bodies.** Declarations, types, signatures, and impls are resolved for every
+loaded package, so name, type, and trait errors in the entry package are always reported. Every function body (plain
+and generic) in the entry package (`is_root`) is checked eagerly. Function bodies in dependency packages (the embedded
+standard library, official packages, and path or git dependencies) are checked on demand when reachable from the entry
+package — through calls, method calls, function values, constants, default arguments, exported functions, `any`
+vtables, allocator hooks, `Drop`/`Eq`/`Ord`/`Clone` methods of types mentioned in checked bodies, or `blocking` extern
+shims. Checking or testing a package directly makes it the entry package, so all of its bodies are checked eagerly.
+Code generation asserts that every reachable function it emits was body-checked (issue #1119).
+
 Tests: `tests/check_check.py` (the `machine-readable result` section): a clean program prints only the summary, a
 warning-only program prints its warning and a summary with `warnings` 1, a failing program's summary counts four errors
 with `--error-limit 2` showing two, a package reports one file per module, `--explain` adds no trace in JSON, the

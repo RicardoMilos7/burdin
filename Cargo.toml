@@ -38,3 +38,12 @@ libc = "=0.2.191"
 # The `burdin` command tree and its help (`crates/burdin_driver/src/cli.rs`). Only the builder API, without color or
 # terminal-size detection, keeps the crates it pulls in to clap_builder, clap_lex, anstyle, and strsim.
 clap = { version = "=4.6.8", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
+
+# Optimized compiler driver for CI (issue #1112): keeps debug assertions and overflow checks so CI still catches
+# every invariant a debug build catches, while running the front end ~5x faster than opt-level 0.
+[profile.ci]
+inherits = "dev"
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+incremental = false

@@ -50,6 +50,24 @@ use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// True for one-shot commands (`check`, `build`, `run`, `doc`, `expand`, `asm`, `bloat`, `bindgen`, `test`,
+/// `bench`, `fuzz`, `debug`) whose process exits right after the command finishes. Long-lived commands (`lsp`,
+/// `repl`, `watch`) and multi-member workspace builds leave this false so memory is reclaimed normally (issue #1117).
+static ONE_SHOT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_one_shot(enabled: bool) {
+    ONE_SHOT.store(enabled, Ordering::Relaxed);
+}
+
+/// Skips dropping `value` in a one-shot command: the OS reclaims the process memory at exit, avoiding ~15–20% of a
+/// check's wall time spent walking `drop_glue` over the AST and TIR trees (issue #1117).
+pub(crate) fn forget_on_exit<T>(value: T) {
+    if ONE_SHOT.load(Ordering::Relaxed) {
+        std::mem::forget(value);
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Args {
@@ -780,19 +798,40 @@ fn driver_main() -> ExitCode {
     let rest = &argv[1..];
     match command.as_str() {
         "fmt" => return fmt::run(rest),
-        "check" if !watch::asks_for_watch(rest) => return check::run(rest),
-        "asm" => return asm::run(rest),
-        "bloat" => return bloat::run(rest),
-        "expand" => return expand::run(rest),
+        "check" if !watch::asks_for_watch(rest) => {
+            set_one_shot(true);
+            return check::run(rest);
+        }
+        "asm" => {
+            set_one_shot(true);
+            return asm::run(rest);
+        }
+        "bloat" => {
+            set_one_shot(true);
+            return bloat::run(rest);
+        }
+        "expand" => {
+            set_one_shot(true);
+            return expand::run(rest);
+        }
         "explain" => return explain(rest),
         "commands" => return cli::commands(rest),
-        "bindgen" => return bindgen::run(rest),
+        "bindgen" => {
+            set_one_shot(true);
+            return bindgen::run(rest);
+        }
         "lint" => return lint::run(rest),
         "fix" => return fix::run(rest),
         "ssr" => return refactor::run_ssr(rest),
         "refactor" => return refactor::run_refactor(rest),
-        "doc" => return doc::run(rest),
-        "debug" => return debug::run(rest),
+        "doc" => {
+            set_one_shot(true);
+            return doc::run(rest);
+        }
+        "debug" => {
+            set_one_shot(true);
+            return debug::run(rest);
+        }
         "new" => return new::run(rest),
         "init" => return new::run_init(rest),
         "add" => return add::run(rest),
@@ -917,6 +956,7 @@ fn code_list() -> String {
 /// own `target/burdin/<profile>/`. The first build that fails stops the command.
 fn build(args: &Args, options: &CompileOptions) -> ExitCode {
     let workspace::Scope::Members { members, named, .. } = &args.scope else {
+        set_one_shot(true);
         return match compile(&args.target, Path::new("."), args.output.as_deref(), options) {
             Ok(_) => ExitCode::SUCCESS,
             Err(code) => code,
@@ -1002,6 +1042,7 @@ fn run(args: &Args, options: &CompileOptions) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    set_one_shot(true);
     let exe = match compile(&args.target, &dir.path, None, options) {
         Ok(compiled) => compiled.exe,
         Err(code) => return code,
@@ -1275,6 +1316,20 @@ pub(crate) fn front_end(
         }
     };
     phases.mark("parse and check");
+    if options.verbose {
+        let stats = db.stats();
+        let t = stats.timings;
+        eprintln!("  parse ({} files): {}", stats.files_parsed.len(), format_ms(t.parse));
+        eprintln!("  resolve: {}", format_ms(t.resolve));
+        eprintln!(
+            "  check bodies ({} checked, {} cached): {}",
+            stats.body_checks,
+            stats.bodies_reused,
+            format_ms(t.check_bodies),
+        );
+        eprintln!("  memory checks: {}", format_ms(t.memory_checks));
+        eprintln!("  const eval: {}", format_ms(t.const_eval));
+    }
     let (sources, parsed) = db.into_parts();
     Ok(FrontEnd {
         loaded,
@@ -1297,10 +1352,43 @@ pub(crate) fn compile(
     output: Option<&Path>,
     options: &CompileOptions,
 ) -> Result<Compiled, ExitCode> {
-    let FrontEnd { loaded, files, sources, program, diags, script_inputs, rust_libs, .. } =
+    // Pre-front-end freshness check (`spec/target.md`, TG4; issue #1122): if every input recorded in the fingerprint
+    // still matches on disk and the cached executable is intact, skip the front end, codegen, and link.
+    if let Some(hit) = artifact::try_fast_hit(target, options) {
+        let out_path = match output {
+            Some(path) => path.to_path_buf(),
+            None => output_dir.join(&hit.stem).with_extension(platform::exe_extension()),
+        };
+        if out_path.is_dir() {
+            eprintln!("error: the output path `{}` is a directory; pass `-o <file>`", out_path.display());
+            return Err(ExitCode::from(2));
+        }
+        if options.verbose {
+            eprintln!("compiling {}", target.display());
+            eprintln!("phase cache: the executable is up to date, so the front end, codegen, and link are skipped");
+        }
+        if !options.diagnostics.quiet && !hit.warnings.is_empty() {
+            eprint!("{}", hit.warnings);
+        }
+        copy_executable(&hit.cached_exe, &out_path)?;
+        return Ok(Compiled {
+            exe: out_path,
+            tests: Vec::new(),
+            test_sites: Vec::new(),
+            benches: Vec::new(),
+            bench_sites: Vec::new(),
+            fuzzes: Vec::new(),
+            fuzz_sites: Vec::new(),
+            build_inputs: Vec::new(),
+        });
+    }
+    let FrontEnd { loaded, files, parsed, sources, program, diags, script_inputs, rust_libs } =
         front_end(target, options, &SourceOverrides::new())?;
+    // `compile` never reads the syntax trees after checking; skip dropping 43+ ASTs in a one-shot build (issue #1117).
+    forget_on_exit(parsed);
     if diags.has_errors() {
         report_errors("compile", target, &diags, &sources, options.diagnostics, None);
+        forget_on_exit((loaded, files, sources, program, diags, script_inputs, rust_libs));
         return Err(ExitCode::from(1));
     }
     let mut program = program.expect("no errors means checking produced a program");
@@ -1329,6 +1417,19 @@ pub(crate) fn compile(
     // Warnings do not stop compilation, but they are printed before the build goes on (`spec/extensions.md`,
     // EX4: a shadowed extension method). They render like errors, with the `warning` severity.
     print_warnings(&diags, &sources, options.diagnostics, options.report_clean);
+    let recorded_warnings = if diags.is_empty() {
+        String::new()
+    } else {
+        let human = RenderOptions {
+            format: DiagnosticFormat::Human,
+            color: false,
+            width: 0,
+            error_limit: None,
+            hyperlinks: false,
+            ..RenderOptions::default()
+        };
+        diags.render_with(&sources, &human).text
+    };
 
     // The `[lib]` table says what this package writes: a library's artifact, or (the default) a program (`spec/library.md`).
     // A test, bench, or fuzz build is always a program, whatever the package's `[lib]` table says.
@@ -1379,7 +1480,9 @@ pub(crate) fn compile(
                 return Err(ExitCode::from(2));
             }
         }
-        None => write_executable(&program, &sources, &loaded, &files, &output, options, &rust_libs)?,
+        None => {
+            write_executable(&program, &sources, &loaded, &files, &output, options, &rust_libs, &recorded_warnings)?
+        }
     }
     if let Some(header) = library.as_ref().and_then(|library| library.c_header.as_deref()) {
         write_c_header(target, header, options)?;
@@ -1391,21 +1494,24 @@ pub(crate) fn compile(
     let test_sites = program.tests.iter().map(|test| site(test.span)).collect();
     let bench_sites = program.benches.iter().map(|bench| site(bench.span)).collect();
     let fuzz_sites = program.fuzzes.iter().map(|fuzz| site(fuzz.span)).collect();
-    Ok(Compiled {
+    let compiled = Compiled {
         exe: output,
-        tests: program.tests,
+        tests: std::mem::take(&mut program.tests),
         test_sites,
-        benches: program.benches,
+        benches: std::mem::take(&mut program.benches),
         bench_sites,
-        fuzzes: program.fuzzes,
+        fuzzes: std::mem::take(&mut program.fuzzes),
         fuzz_sites,
-        build_inputs: program.build_inputs,
-    })
+        build_inputs: std::mem::take(&mut program.build_inputs),
+    };
+    forget_on_exit((loaded, files, sources, program, diags, rust_libs));
+    Ok(compiled)
 }
 
 /// Writes the executable of the checked `program` to `output` (`spec/target.md`, TG4-TG6). A cacheable build copies
 /// the cached executable when its fingerprint matches; otherwise it links into a staging file and publishes that as
 /// the cache. Every other build links straight into `output`.
+#[allow(clippy::too_many_arguments)]
 fn write_executable(
     program: &burdin_tir::Program,
     sources: &SourceMap,
@@ -1414,9 +1520,11 @@ fn write_executable(
     output: &Path,
     options: &CompileOptions,
     rust_libs: &[String],
+    warnings: &str,
 ) -> Result<(), ExitCode> {
     let package_flags = package_flags(loaded, &options.profile);
-    let Some(plan) = artifact::Plan::for_build(loaded, files, sources, &program.build_inputs, rust_libs, options)
+    let Some(plan) =
+        artifact::Plan::for_build(loaded, files, sources, &program.build_inputs, rust_libs, warnings, options)
     else {
         return emit_program(program, sources, &loaded.stem, output, options, rust_libs, &package_flags);
     };

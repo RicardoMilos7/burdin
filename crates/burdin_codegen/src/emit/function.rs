@@ -79,6 +79,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let reach = self.reachable();
         for (i, f) in program.functions.iter().enumerate() {
             if reach.functions[i] {
+                assert!(f.body_checked, "codegen reached unchecked dependency function `{}` (issue #1119)", f.name);
                 self.function(self.functions[i], f)?;
             } else {
                 self.dead_function(self.functions[i])?;

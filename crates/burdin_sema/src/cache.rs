@@ -21,8 +21,7 @@ use crate::consteval::ConstExpr;
 use crate::generics::Request;
 use crate::globals::Globals;
 use burdin_diag::{Diagnostic, Diagnostics, FileId, SourceMap, Span};
-use burdin_tir::{self as tir, AnyVTable, FnSig, Ty, visit};
-use std::collections::{HashMap, HashSet};
+use burdin_tir::{self as tir, AnyVTable, FnSig, FxHashMap as HashMap, FxHashSet as HashSet, Ty, visit};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,12 +83,16 @@ pub struct CheckStats {
     pub reused: usize,
     /// How many passes over the bodies the run took (a pass that allocates a generic instance asks for another).
     pub passes: usize,
+    /// Wall time spent declaring, resolving signatures/impls, and finishing (everything in sema outside `check_bodies`).
+    pub resolve_time: std::time::Duration,
+    /// Wall time spent checking function and constant bodies (`Sema::check_bodies`).
+    pub check_bodies_time: std::time::Duration,
 }
 
 impl CheckStats {
     /// The names of the bodies checked from scratch, each once, in the order they were first checked.
     pub fn distinct_checked(&self) -> Vec<String> {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         self.checked.iter().filter(|name| seen.insert(name.as_str())).cloned().collect()
     }
 }
@@ -296,7 +299,7 @@ impl CheckCache {
     pub fn new() -> CheckCache {
         CheckCache {
             enabled: true,
-            entries: HashMap::new(),
+            entries: HashMap::default(),
             declarations: None,
             generation: 0,
             stats: CheckStats::default(),
@@ -326,6 +329,23 @@ impl CheckCache {
     /// What the last run checked and reused.
     pub fn stats(&self) -> &CheckStats {
         &self.stats
+    }
+
+    /// Records the wall time spent in resolution vs body checks for the revision that just ran.
+    pub(crate) fn record_timings(&mut self, resolve_time: std::time::Duration, check_bodies_time: std::time::Duration) {
+        self.stats.resolve_time = resolve_time;
+        self.stats.check_bodies_time = check_bodies_time;
+    }
+
+    /// Counts a body served from the persistent standard-library cache (`spec/query.md`, QL11) and advances the
+    /// pass chain identically to an empty-delta `run`, so incremental `CheckCache` entries stay valid across cold
+    /// and warm runs.
+    pub(crate) fn record_std_cache_hit(&mut self, pass: &mut Pass) {
+        self.stats.reused += 1;
+        let mut h = Fingerprinter::new();
+        h.fp(pass.chain);
+        Delta::default().absorb_into(&mut h);
+        pass.chain = h.finish_fp();
     }
 
     /// How many bodies are remembered.

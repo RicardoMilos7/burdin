@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 /// The first line of every fingerprint file (TG3). A change to the format changes this line, so every older
 /// fingerprint mismatches and its artifact is built again.
-const FORMAT: &str = "burdin-artifact-v2";
+const FORMAT: &str = "burdin-artifact-v3";
 
 /// The directory kind of a cacheable build, or `None` when the build is not cached (TG2). Only what `build`, `run`, and
 /// `test` produce for a package directory is cached. A debug build writes sidecar files beside its executable (the PDB,
@@ -47,6 +47,9 @@ pub(crate) struct Plan {
     /// Every input the program is built from, one per line, in a fixed order (TG3). A fingerprint file holds exactly
     /// this text followed by one `artifact` line.
     body: String,
+    /// Rendered human warnings from this build, saved beside the fingerprint and replayed on a pre-front-end hit
+    /// (`spec/target.md`, TG4; issue #1122).
+    warnings: String,
 }
 
 impl Plan {
@@ -57,7 +60,7 @@ impl Plan {
             Some(profile) => profile.join("objects").join(dir.file_name().unwrap_or_default()),
             None => dir.join("objects"),
         };
-        Plan { exe, dir, objects, name: name.to_string(), body }
+        Plan { exe, dir, objects, name: name.to_string(), body, warnings: String::new() }
     }
 
     /// The plan for a build of the entry package, or `None` when the build is not cached (TG2). The inputs are the
@@ -68,6 +71,7 @@ impl Plan {
         sources: &SourceMap,
         build_inputs: &[String],
         rust_libs: &[String],
+        warnings: &str,
         options: &CompileOptions,
     ) -> Option<Plan> {
         // A build for another platform is not cached: its executable cannot be told from the host's by the
@@ -88,8 +92,11 @@ impl Plan {
         let package_dir = package_dir?.canonicalize().ok()?;
         let dir =
             burdin_query::workspace::target_dir(&package_dir).join("burdin").join(&options.profile.dir).join(kind);
-        let body = fingerprint_body(loaded, files, sources, build_inputs, rust_libs, options, &package_dir, kind);
-        Some(Plan::new(dir, &loaded.stem, body))
+        let body =
+            fingerprint_body(loaded, files, sources, build_inputs, rust_libs, warnings, options, &package_dir, kind);
+        let mut plan = Plan::new(dir, &loaded.stem, body);
+        plan.warnings = warnings.to_string();
+        Some(plan)
     }
 
     /// Whether the cached executable was built from exactly this plan's inputs and is still intact (TG3, TG7): the
@@ -123,6 +130,11 @@ impl Plan {
     pub(crate) fn publish(&self, staged: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(self.fingerprint_path());
         std::fs::rename(staged, &self.exe)?;
+        if self.warnings.is_empty() {
+            let _ = std::fs::remove_file(self.warnings_path());
+        } else {
+            let _ = std::fs::write(self.warnings_path(), &self.warnings);
+        }
         let Ok(bytes) = std::fs::read(&self.exe) else {
             return Ok(());
         };
@@ -138,6 +150,217 @@ impl Plan {
     fn fingerprint_path(&self) -> PathBuf {
         self.dir.join(format!("{}.fingerprint", self.name))
     }
+
+    fn warnings_path(&self) -> PathBuf {
+        self.dir.join(format!("{}.warnings", self.name))
+    }
+}
+
+/// Result of a pre-front-end cache hit (`spec/target.md`, TG4; issue #1122).
+pub(crate) struct FastHit {
+    pub(crate) cached_exe: PathBuf,
+    pub(crate) stem: String,
+    pub(crate) warnings: String,
+}
+
+/// Checks whether a cacheable `build` or `run` of a package directory is already fresh before running the front end
+/// (`spec/target.md`, TG4). Returns `Some(FastHit)` only when every input recorded in `<name>.fingerprint` —
+/// compiler identity, settings, options, features, manifests, `src/` directory listings, source files, build inputs,
+/// Rust libraries, warnings, and the cached executable — matches the current invocation and disk state.
+pub(crate) fn try_fast_hit(target: &Path, options: &CompileOptions) -> Option<FastHit> {
+    if !target.is_dir()
+        || !target.join("burdin.toml").is_file()
+        || burdin_tir::target::is_cross()
+        || options.mode != EntryMode::Build
+        || options.debug
+        || options.profile.debug
+        || options.emit.is_some()
+        || options.emit_ir.is_some()
+        || options.emit_deps.is_some()
+        || options.pgo_use.is_some()
+        || options.const_steps.is_some()
+        || options.locked
+        || crate::library::dir_is_library(target)
+    {
+        return None;
+    }
+    let package_dir = target.canonicalize().ok()?;
+    let manifest_text = std::fs::read_to_string(package_dir.join("burdin.toml")).ok()?;
+    let parsed_manifest = crate::package::parse_manifest_text(&manifest_text, &package_dir.join("burdin.toml")).ok()?;
+    let stem = parsed_manifest.name;
+    let dir = burdin_query::workspace::target_dir(&package_dir).join("burdin").join(&options.profile.dir).join("bin");
+    let fp_path = dir.join(format!("{stem}.fingerprint"));
+    let exe_path = dir.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
+    let lock_path = burdin_query::workspace::lock_dir(&package_dir).ok()?.join("burdin.lock");
+    let has_lockfile = lock_path.is_file();
+    if has_lockfile {
+        // If `burdin.lock` was modified after the fingerprint was written, fall through so `sync_dependencies` can
+        // check out any updated pins; `Plan::is_fresh` still skips relinking when the sources did not change (TG8).
+        let lock_mtime = std::fs::metadata(&lock_path).ok()?.modified().ok()?;
+        let fp_mtime = std::fs::metadata(&fp_path).ok()?.modified().ok()?;
+        if lock_mtime > fp_mtime {
+            return None;
+        }
+    } else if !parsed_manifest.deps.is_empty() || !parsed_manifest.dev_deps.is_empty() {
+        // Without a lockfile, packages with dependencies must run `sync_dependencies` to resolve and write it (PKG8).
+        return None;
+    }
+    let text = std::fs::read_to_string(&fp_path).ok()?;
+    let mut lines = text.lines();
+
+    // Header and fixed configuration lines must match in exact order.
+    if lines.next()? != FORMAT {
+        return None;
+    }
+    if lines.next()? != format!("compiler {}", compiler_fingerprint()) {
+        return None;
+    }
+    if lines.next()? != format!("host {} {}", std::env::consts::OS, std::env::consts::ARCH) {
+        return None;
+    }
+    if lines.next()? != format!("profile {}", options.profile.dir) {
+        return None;
+    }
+    if lines.next()? != "kind bin" {
+        return None;
+    }
+    if lines.next()? != format!("name {stem}") {
+        return None;
+    }
+    if lines.next()? != format!("settings {}", options.profile.key()) {
+        return None;
+    }
+    let expected_opts = format!(
+        "options strip={} lto={} pgo-generate={} sanitize={}",
+        options.strip,
+        options.lto,
+        options.pgo_generate,
+        sanitizer_names(options.sanitize)
+    );
+    if lines.next()? != expected_opts {
+        return None;
+    }
+    if lines.next()? != format!("features {}", feature_key(&options.features)) {
+        return None;
+    }
+    for over in &options.profile.packages {
+        let expected = format!(
+            "package {} overflow-checks={:?} debug-assertions={:?}",
+            over.package, over.overflow_checks, over.debug_assertions
+        );
+        if lines.next()? != expected {
+            return None;
+        }
+    }
+    for lib in options.link_libs {
+        if lines.next()? != format!("link-lib {lib}") {
+            return None;
+        }
+    }
+
+    // Verify every file, directory listing, warning file, and finally the artifact itself.
+    let mut warnings = String::new();
+    let mut artifact_hash: Option<&str> = None;
+    let mut manifest_count = 0usize;
+    for line in lines {
+        if let Some(rest) = line
+            .strip_prefix("manifest ")
+            .or_else(|| line.strip_prefix("source "))
+            .or_else(|| line.strip_prefix("input "))
+            .or_else(|| line.strip_prefix("build-script "))
+        {
+            if line.starts_with("manifest ") {
+                manifest_count += 1;
+                if manifest_count > 1 && !has_lockfile {
+                    return None;
+                }
+            }
+            let (hash, rel) = rest.split_once(' ')?;
+            let path = resolve_rel(&package_dir, rel);
+            // A declared input directory is hashed recursively by `build.rs`; fall through to the front end.
+            if path.is_dir() || digest(&path) != hash {
+                return None;
+            }
+        } else if let Some(rest) = line.strip_prefix("dir ") {
+            let (hash, rel) = rest.split_once(' ')?;
+            let path = resolve_rel(&package_dir, rel);
+            if dir_bd_digest(&path) != hash {
+                return None;
+            }
+        } else if line.starts_with("virtual ") {
+            // Virtual in-memory modules (like the generated `features` module) depend solely on `features` + `manifest`.
+        } else if let Some(rest) = line.strip_prefix("rust-lib ") {
+            let (hash, lib) = rest.split_once(' ')?;
+            if digest(Path::new(lib)) != hash {
+                return None;
+            }
+        } else if let Some(w_hash) = line.strip_prefix("warnings ") {
+            if w_hash != "none" {
+                // Non-default diagnostic formats or custom limits/widths re-render via the front end.
+                if options.diagnostics.format != burdin_diag::DiagnosticFormat::Human
+                    || options.diagnostics.error_limit.is_some()
+                    || options.diagnostics.width.is_some()
+                {
+                    return None;
+                }
+                let w_path = dir.join(format!("{stem}.warnings"));
+                let w_text = std::fs::read_to_string(&w_path).ok()?;
+                if burdin_sha256::hex(w_text.as_bytes()) != w_hash {
+                    return None;
+                }
+                warnings = w_text;
+            }
+        } else {
+            let hash = line.strip_prefix("artifact ")?;
+            artifact_hash = Some(hash);
+        }
+    }
+    let recorded = artifact_hash?;
+    let exe_bytes = std::fs::read(&exe_path).ok()?;
+    if burdin_sha256::hex(&exe_bytes) != recorded {
+        return None;
+    }
+    Some(FastHit { cached_exe: exe_path, stem, warnings })
+}
+
+fn resolve_rel(package_dir: &Path, rel: &str) -> PathBuf {
+    let p = Path::new(rel);
+    if p.is_absolute() { p.to_path_buf() } else { package_dir.join(p) }
+}
+
+fn feature_key(req: &burdin_query::package::FeatureRequest) -> String {
+    let mut items = req.items.clone();
+    items.sort();
+    items.dedup();
+    format!("no_default={} all={} items={}", req.no_default_features, req.all_features, items.join(","))
+}
+
+/// SHA-256 of the sorted relative `.bd` paths under `src_dir`, so adding or removing a module file invalidates the
+/// pre-front-end cache (`spec/target.md`, TG3-TG4).
+fn dir_bd_digest(src_dir: &Path) -> String {
+    let mut files = Vec::new();
+    collect_bd_files(src_dir, src_dir, &mut files);
+    files.sort();
+    let mut hasher = burdin_sha256::Sha256::new();
+    for f in &files {
+        hasher.update(f.as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher.finish_hex()
+}
+
+fn collect_bd_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_bd_files(root, &path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("bd")
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            out.push(rel.display().to_string().replace('\\', "/"));
+        }
+    }
 }
 
 /// The fingerprint body of one build (TG3): the format, the compiler's identity, the host, the profile and kind, the
@@ -150,6 +373,7 @@ fn fingerprint_body(
     sources: &SourceMap,
     build_inputs: &[String],
     rust_libs: &[String],
+    warnings: &str,
     options: &CompileOptions,
     package_dir: &Path,
     kind: &str,
@@ -169,6 +393,7 @@ fn fingerprint_body(
             options.pgo_generate,
             sanitizer_names(options.sanitize)
         ),
+        format!("features {}", feature_key(&options.features)),
     ];
     for over in &options.profile.packages {
         lines.push(format!(
@@ -181,17 +406,27 @@ fn fingerprint_body(
         if let Some(dir) = &package.dir {
             let manifest = dir.join("burdin.toml");
             lines.push(format!("manifest {} {}", digest(&manifest), relative(package_dir, &manifest)));
+            let src_dir = dir.join("src");
+            if src_dir.is_dir() {
+                lines.push(format!("dir {} {}", dir_bd_digest(&src_dir), relative(package_dir, &src_dir)));
+            }
+            let build_bd = dir.join("build.bd");
+            if build_bd.is_file() {
+                lines.push(format!("build-script {} {}", digest(&build_bd), relative(package_dir, &build_bd)));
+            }
         }
     }
     for (id, file) in sources.iter() {
         // The embedded standard library has no file on disk; the compiler's identity covers it. Every other
         // in-memory module is hashed like a file it was read from: the generated `features` module changes with the
         // features a build enables, and that must change the fingerprint (`spec/packages.md`, PKG32).
-        if files.get(id.0 as usize).is_some_and(|(path, embedded)| *embedded && path.starts_with("<std>")) {
+        let is_embedded = files.get(id.0 as usize).is_some_and(|(_, embedded)| *embedded);
+        if is_embedded && files.get(id.0 as usize).is_some_and(|(path, _)| path.starts_with("<std>")) {
             continue;
         }
         let hash = burdin_sha256::hex(file.text.as_bytes());
-        lines.push(format!("source {hash} {}", relative(package_dir, Path::new(&file.path))));
+        let tag = if is_embedded { "virtual" } else { "source" };
+        lines.push(format!("{tag} {hash} {}", relative(package_dir, Path::new(&file.path))));
     }
     for input in build_inputs {
         let path = Path::new(input);
@@ -201,6 +436,12 @@ fn fingerprint_body(
         // A system library is a name, not a file: it is recorded as missing and its name is the input.
         lines.push(format!("rust-lib {} {lib}", digest(Path::new(lib))));
     }
+    let warnings_line = if warnings.is_empty() {
+        "warnings none".to_string()
+    } else {
+        format!("warnings {}", burdin_sha256::hex(warnings.as_bytes()))
+    };
+    lines.push(warnings_line);
     let mut body = lines.join("\n");
     body.push('\n');
     body

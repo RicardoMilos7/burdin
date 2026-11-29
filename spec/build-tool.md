@@ -154,12 +154,15 @@ BT2 holds.
   unchanged: a program's output under `run`, and `check --print-instances` or `--explain-ownership`.
 - `-v`/`--verbose` prints, to standard error, `compiling <target>`, then each phase of the compilation with its
   wall time, in this order: `dependencies` (the lockfile and git packages), `load` (the package and its modules),
-  `build scripts`, `parse and check` (parsing, name resolution, type checking, and the memory checks), and, for
-  `build` and `run` only, `codegen` followed by one `codegen unit <i> of <n>` line per unit, in unit order, and
-  `link`. `check` stops after `parse and check`. A fresh cached executable replaces `codegen` and `link` with
-  `phase cache: the executable is up to date, so codegen and link are skipped`. A failed compilation prints the
-  phases that finished, then its errors. The program's output and exit status are unchanged. The unit lines do not
-  depend on `-j`: the units are numbered by the split, not by the order their threads finish.
+  `build scripts`, `parse and check` (parsing, name resolution, type checking, and the memory checks) followed by
+  five indented sub-phase lines — `  parse (<n> files): <t>`, `  resolve: <t>`,
+  `  check bodies (<checked> checked, <cached> cached): <t>`, `  memory checks: <t>`, and `  const eval: <t>` — and,
+  for `build` and `run` only, `codegen` followed by one `codegen unit <i> of <n>` line per unit, in unit order, and
+  `link`. `check` stops after `parse and check` and its sub-phases. A fresh cached executable replaces the skipped
+  phases with `phase cache: ...` (skipping the front end, codegen, and link on a pre-check hit, or codegen and link on
+  a post-check hit). A failed compilation
+  prints the phases that finished, then its errors. The program's output and exit status are unchanged. The unit
+  lines do not depend on `-j`: the units are numbered by the split, not by the order their threads finish.
 - The two flags conflict (exit status 2). `-q` is valid only for `build`, `run`, and `check`; `-v` is also the test
   and bench runners' flag for their own output, and `burdin fuzz` rejects it. The timings vary from run to run, so
   the checks compare the phase names and the unit numbers, and golden text only for the quiet error output.

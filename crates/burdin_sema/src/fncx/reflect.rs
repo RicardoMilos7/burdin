@@ -194,7 +194,7 @@ impl FnCx<'_> {
         let Some(items) = items else { return Some(error_expr(span)) };
         let mut copies = Vec::with_capacity(items.len());
         for item in items {
-            self.scopes.push(HashMap::new());
+            self.scopes.push(Default::default());
             if let Some(name) = binding {
                 let local = self.declare(&name.name, item.ty.clone(), false, LocalKind::Owned, name.span);
                 self.reflect.insert(local, item);

@@ -64,6 +64,9 @@ pub struct Function {
     /// itself (an interpolated string's formatter, an eager `List` method, an integer's associated function), and
     /// the ownership events leave those calls out: the lens shows what the program wrote.
     pub internal: bool,
+    /// Whether this function's body was type-checked (`false` for unreachable dependency functions skipped on demand,
+    /// `spec/check.md` CK13). Memory checks skip unchecked bodies, and codegen asserts every reachable body is checked.
+    pub body_checked: bool,
 }
 
 /// A whole local whose location the debug information ends after `span`: the statement that moved it out

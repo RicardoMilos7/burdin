@@ -75,7 +75,7 @@ pub(crate) fn check(
     for _ in 0..=functions.len() {
         let mut changed = false;
         for i in 0..functions.len() {
-            if functions[i].symbolic {
+            if functions[i].symbolic || !functions[i].body_checked {
                 continue;
             }
             let origin = {
@@ -93,7 +93,7 @@ pub(crate) fn check(
         }
     }
     for i in 0..functions.len() {
-        if functions[i].symbolic {
+        if functions[i].symbolic || !functions[i].body_checked {
             continue;
         }
         let origin = {

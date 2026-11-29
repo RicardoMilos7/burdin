@@ -28,13 +28,14 @@ pub fn parse_file(file: FileId, lexed: LexResult, diags: &mut Diagnostics) -> Fi
         toks: lexed.tokens,
         pos: 0,
         diags,
-        nl_stack: Vec::new(),
-        open_delims: Vec::new(),
+        nl_stack: Vec::with_capacity(16),
+        open_delims: Vec::with_capacity(16),
         truncated: lexed.truncated,
         test_count: 0,
         bench_count: 0,
         select_count: 0,
-        bodies: Vec::new(),
+        bodies: Vec::with_capacity(32),
+        stmt_scratch: Vec::with_capacity(64),
     };
     p.file()
 }
@@ -58,6 +59,7 @@ pub fn parse_block(file: FileId, lexed: LexResult, diags: &mut Diagnostics) -> O
         bench_count: 0,
         select_count: 0,
         bodies: Vec::new(),
+        stmt_scratch: Vec::with_capacity(16),
     };
     let block = p.block().ok()?;
     let clean = p.at_eof() && p.diags.len() == before;
@@ -83,6 +85,9 @@ pub(super) struct Parser<'a> {
     select_count: usize,
     /// The block of every function and test body the file wrote, in source order ([`File::bodies`]).
     bodies: Vec<Span>,
+    /// Reusable scratch stack for `Parser::block` so nested blocks allocate an exact-size `Vec<Stmt>` once
+    /// instead of growing and over-allocating per block (issue #1120).
+    stmt_scratch: Vec<Stmt>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -124,17 +129,30 @@ impl Parser<'_> {
         self.at(&TokenKind::Eof)
     }
 
+    /// Advances past the current token and moves its [`TokenKind`] out without cloning (the parser never backtracks,
+    /// and `prev_span` only reads the preserved `Span`).
     fn bump(&mut self) -> Token {
-        let t = self.toks[self.pos].clone();
+        let span = self.toks[self.pos].span;
+        let nl_before = self.toks[self.pos].nl_before;
+        let kind = std::mem::replace(&mut self.toks[self.pos].kind, TokenKind::Eof);
         if self.pos + 1 < self.toks.len() {
             self.pos += 1;
         }
-        t
+        Token { kind, span, nl_before }
+    }
+
+    /// Advances past the current token without moving or cloning its [`TokenKind`].
+    fn advance(&mut self) -> Span {
+        let span = self.toks[self.pos].span;
+        if self.pos + 1 < self.toks.len() {
+            self.pos += 1;
+        }
+        span
     }
 
     fn eat(&mut self, kind: &TokenKind) -> bool {
         if self.at(kind) {
-            self.bump();
+            self.advance();
             true
         } else {
             false
@@ -170,14 +188,19 @@ impl Parser<'_> {
     }
 
     fn ident(&mut self, what: &str) -> PResult<Ident> {
-        match self.kind().clone() {
-            TokenKind::Ident(name) => {
-                let span = self.bump().span;
+        match self.kind() {
+            TokenKind::Ident(_) => {
+                let Token { kind: TokenKind::Ident(name), span, .. } = self.bump() else {
+                    unreachable!("checked above")
+                };
                 Ok(Ident { name, span })
             }
-            TokenKind::Reserved(word) => Err(self.error_here(format!(
-                "`{word}` is reserved for a later version of Burdin and cannot be used as a name"
-            ))),
+            TokenKind::Reserved(word) => {
+                let word = word.clone();
+                Err(self.error_here(format!(
+                    "`{word}` is reserved for a later version of Burdin and cannot be used as a name"
+                )))
+            }
             _ => Err(self.unexpected(what)),
         }
     }

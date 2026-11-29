@@ -40,6 +40,7 @@ impl Parser<'_> {
                     bench_count: 0,
                     select_count: 0,
                     bodies: Vec::new(),
+                    stmt_scratch: Vec::new(),
                 };
                 let expr = sub.expr().ok()?;
                 if !sub.at_eof() {

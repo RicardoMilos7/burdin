@@ -7,9 +7,10 @@
 
 use crate::generics::{Bound, GenericAdt, GenericFn, ImplInfo, InterfaceInfo, Request};
 use burdin_diag::{FileId, Span};
-use burdin_tir::{self as tir, AdtRef, Builtin, ConstId, FuncId, Signature, Ty};
+use burdin_tir::{
+    self as tir, AdtRef, Builtin, ConstId, FuncId, FxHashMap as HashMap, FxHashSet as HashSet, Signature, Ty,
+};
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 pub(crate) enum Callee {
     User(FuncId),
@@ -67,12 +68,12 @@ pub(crate) struct ModuleInfo {
     /// The derive names this module declares, with the `priv` flag.
     pub(crate) derive_priv: HashMap<String, bool>,
     /// Names this module re-exports with `pub use`, in each namespace, and the module aliases it re-exports.
-    pub(crate) pub_values: std::collections::HashSet<String>,
-    pub(crate) pub_types: std::collections::HashSet<String>,
-    pub(crate) pub_ifaces: std::collections::HashSet<String>,
-    pub(crate) pub_modules: std::collections::HashSet<String>,
-    pub(crate) pub_extensions: std::collections::HashSet<String>,
-    pub(crate) pub_derives: std::collections::HashSet<String>,
+    pub(crate) pub_values: HashSet<String>,
+    pub(crate) pub_types: HashSet<String>,
+    pub(crate) pub_ifaces: HashSet<String>,
+    pub(crate) pub_modules: HashSet<String>,
+    pub(crate) pub_extensions: HashSet<String>,
+    pub(crate) pub_derives: HashSet<String>,
     /// The modules this module imports whole (`use text`, `use text as t`), with the span of the `use`. Their
     /// extensions are brought in by `Sema::import_module_extensions`, after every `use` is resolved (EX2).
     pub(crate) module_imports: Vec<(usize, Span)>,

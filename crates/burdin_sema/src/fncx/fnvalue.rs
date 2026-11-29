@@ -335,6 +335,7 @@ impl FnCx<'_> {
             exported: false,
             events: Vec::new(),
             internal: false,
+            body_checked: true,
         };
         let closure = tir::Closure {
             name: func.name.clone(),

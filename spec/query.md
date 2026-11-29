@@ -202,6 +202,23 @@ in the partial program; a tool that needs its meaning (the line being typed) ask
 Tests: `position_queries_answer_beside_a_syntax_error` (`crates/burdin_query/tests/api.rs`) and the parser's
 `a_dangling_dot_keeps_its_receiver` and `an_unclosed_call_is_kept_with_the_arguments_read` (`burdin_syntax`).
 
+**QL11. Persistent standard-library cache** (issue #1118). Across invocations, the checker persists the checked
+standard-library constants and metadata so a warm run does not re-check the standard library's own items.
+
+- **Key.** A SHA-256 digest of the cache format version, the compiler version and build identity (the running binary's
+  size and modification time, or `BURDIN_STD_CACHE_BUILD_ID` when set), the target triple, the checking flags
+  (`traces` / release), and every standard-library module's path and source text. Any change to any of these produces
+  a different key and triggers a cold check.
+- **Location.** Read beside the toolchain first (`<exe_dir>/../lib/burdin/std-<key16>.bstd` when present and matching),
+  otherwise under `<cache_root>/std/<key16>.bstd`, where `<cache_root>` is `$BURDIN_HOME/cache` when `BURDIN_HOME` is
+  set, else `$XDG_CACHE_HOME/burdin`, else `$HOME/.cache/burdin`. `BURDIN_NO_STD_CACHE=1` disables reading and writing
+  the cache.
+- **Integrity.** Every cache file carries a magic header, the full 32-byte key, and a SHA-256 digest of its payload.
+  A corrupt, truncated, or mismatched file is ignored and rebuilt atomically (written to a temporary file and renamed).
+  Spans are remapped to the current `FileId`, so diagnostics pointing into `std` render with the exact file and line.
+- **Consumers.** `burdin_sema::check_cached` loads and populates the cache automatically, so `burdin check`,
+  `burdin build`, `burdin run`, `burdin lsp`, and `burdin repl` all share it.
+
 ## Tests and commands
 
 ```

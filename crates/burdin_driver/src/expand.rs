@@ -137,6 +137,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
             println!();
         }
     }
+    crate::forget_on_exit((loaded, files, parsed, sources, program, diags));
     ExitCode::SUCCESS
 }
 
