@@ -103,7 +103,17 @@ impl FeatureRequest {
 /// The entry package's dev-dependencies are loaded for every other mode (PKG26), and `request` selects its features
 /// (PKG29). The features of a one-file target are not selectable: a request other than the default is an error.
 pub fn load_selected(target: &Path, mode: EntryMode, request: &FeatureRequest) -> Result<Workspace, String> {
-    load_impl(target, mode.wants_main(), mode != EntryMode::Build, request, &HashMap::new())
+    load_selected_bin(target, mode, request, None)
+}
+
+/// Loads `target` for `mode`, selecting the named binary target when `bin` is `Some`.
+pub fn load_selected_bin(
+    target: &Path,
+    mode: EntryMode,
+    request: &FeatureRequest,
+    bin: Option<&str>,
+) -> Result<Workspace, String> {
+    load_impl(target, mode.wants_main(), mode != EntryMode::Build, request, &HashMap::new(), bin)
 }
 
 /// Loads the target: a `.bd` file, or a directory containing `burdin.toml`. A package directory must have a
@@ -170,6 +180,7 @@ fn empty_manifest(name: &str) -> Manifest {
         profiles: Vec::new(),
         include: None,
         exclude: Vec::new(),
+        bins: Vec::new(),
     }
 }
 
@@ -225,7 +236,7 @@ pub fn load_for_tests(target: &Path) -> Result<Workspace, String> {
 /// The official packages a package imports are found in that text, not in the copy on disk, so a `use json` that has
 /// not been saved yet still loads `json` (`spec/packages.md`, PKG15).
 pub fn load_for_tests_with_texts(target: &Path, texts: &HashMap<String, String>) -> Result<Workspace, String> {
-    load_impl(target, false, true, &FeatureRequest::default(), texts)
+    load_impl(target, false, true, &FeatureRequest::default(), texts, None)
 }
 
 /// Loads the packages `dirs` as the build's roots, for a command that selects members of a workspace
@@ -343,6 +354,7 @@ fn load_impl(
     dev: bool,
     request: &FeatureRequest,
     texts: &HashMap<String, String>,
+    bin: Option<&str>,
 ) -> Result<Workspace, String> {
     if target.is_dir() {
         let dir = target.canonicalize().map_err(|e| format!("cannot open {}: {e}", target.display()))?;
@@ -352,8 +364,48 @@ fn load_impl(
         let mut loader = Loader::new(lock);
         loader.texts = texts.clone();
         let root = loader.add_root(&dir)?;
+        let bins = discover_bin_targets(&dir, &loader.nodes[root].manifest)?;
+        let selected_bin = match bin {
+            Some(name) => {
+                let found = bins.iter().find(|b| b.name == name).cloned().ok_or_else(|| {
+                    let known: Vec<&str> = bins.iter().map(|b| b.name.as_str()).collect();
+                    if known.is_empty() {
+                        format!("package `{}` has no binary target `{name}`", loader.nodes[root].manifest.name)
+                    } else {
+                        format!(
+                            "package `{}` has no binary target `{name}`; its binaries are: {}",
+                            loader.nodes[root].manifest.name,
+                            known.join(", ")
+                        )
+                    }
+                })?;
+                Some(found)
+            }
+            None if require_entry && !lib_is_not_source(&loader.nodes[root].manifest.lib) => {
+                if bins.len() == 1 {
+                    Some(bins[0].clone())
+                } else {
+                    bins.iter().find(|b| b.path == dir.join("src/main.bd")).cloned()
+                }
+            }
+            None => None,
+        };
         loader.activate(root, dev, request)?;
-        let packages = loader.into_packages(None)?;
+        let mut packages = loader.into_packages(None)?;
+        if let Some(selected) = &selected_bin {
+            let entry_pkg = &mut packages[root];
+            // Isolate the selected binary from `src/main.bd` and any other explicit `[[bin]]` entry files.
+            let mut other_bins: Vec<PathBuf> =
+                bins.iter().filter(|b| b.name != selected.name).map(|b| b.path.clone()).collect();
+            other_bins.push(dir.join("src/main.bd"));
+            entry_pkg.modules.retain(|m| m.file != selected.path && !other_bins.iter().any(|other| other == &m.file));
+            entry_pkg.modules.push(ModuleFile {
+                path: vec!["main".to_string()],
+                file: selected.path.clone(),
+                text: None,
+            });
+            entry_pkg.modules.sort_by(|a, b| a.path.cmp(&b.path));
+        }
         let package = &packages[root];
         let main = package.modules.iter().position(|m| m.path == ["main"]);
         let entry_module = match main {
@@ -368,11 +420,13 @@ fn load_impl(
             // A library package tested on its own starts from the module other packages import, or any module.
             None => package.root_module.unwrap_or(0),
         };
-        let stem = package.name.clone();
-        let mut packages = packages;
+        let stem = selected_bin.map(|b| b.name).unwrap_or_else(|| package.name.clone());
         attach_std(&mut packages);
         Ok(Workspace { packages, entry_package: root, entry_module, stem })
     } else if target.is_file() {
+        if bin.is_some() {
+            return Err(format!("{}: a one-file target has no `[[bin]]` targets", source_path_text(target)));
+        }
         if !request.is_default() {
             return Err(format!(
                 "{}: a one-file target has no features: the feature flags need a package with a burdin.toml",
@@ -420,6 +474,7 @@ fn load_impl(
             profiles: Vec::new(),
             include: None,
             exclude: Vec::new(),
+            bins: Vec::new(),
         };
         // A script has no `src/` to scan, so its own text says which official packages it imports (PKG15).
         add_implicit_official_deps_in_text(&mut script_manifest, &text);
@@ -1123,6 +1178,21 @@ pub struct Feature {
     pub line: usize,
 }
 
+/// One `[[bin]]` target entry in `burdin.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinTarget {
+    pub name: String,
+    pub path: Option<String>,
+    pub line: usize,
+}
+
+/// A resolved binary target in a package on disk (`src/main.bd`, `src/bin/*.bd`, `src/bin/*/main.bd`, or `[[bin]]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedBin {
+    pub name: String,
+    pub path: PathBuf,
+}
+
 #[derive(Debug)]
 pub struct Manifest {
     pub name: String,
@@ -1161,6 +1231,8 @@ pub struct Manifest {
     pub include: Option<Vec<String>>,
     /// `[package] exclude`: the file patterns `burdin package` leaves out (PKG21).
     pub exclude: Vec<String>,
+    /// The `[[bin]]` targets declared in `burdin.toml`.
+    pub bins: Vec<BinTarget>,
 }
 
 impl Manifest {
@@ -1697,6 +1769,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
     let mut profiles: Vec<ProfileEntry> = Vec::new();
     let mut include: Option<Vec<String>> = None;
     let mut exclude: Vec<String> = Vec::new();
+    let mut raw_bins: Vec<(Option<String>, Option<String>, usize)> = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
         if line.is_empty() {
@@ -1706,6 +1779,14 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
         if line.starts_with('[') {
             if !line.ends_with(']') {
                 return Err(format!("{}: a section header must end with `]`", where_()));
+            }
+            if line.starts_with("[[") && line.ends_with("]]") {
+                let array = line[2..line.len() - 2].trim();
+                section = format!("[[{array}]]");
+                if array == "bin" {
+                    raw_bins.push((None, None, index + 1));
+                }
+                continue;
             }
             section = line[1..line.len() - 1].trim().to_string();
             if section == "features" {
@@ -1902,8 +1983,39 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
                 value: value.to_string(),
                 line: index + 1,
             }),
+            "[[bin]]" => {
+                if let Some((bin_name, bin_path, _)) = raw_bins.last_mut() {
+                    match key {
+                        "name" => {
+                            let parsed = parse_string(value).map_err(|e| format!("{}: {e}", where_()))?;
+                            if !is_bin_name(&parsed) {
+                                return Err(format!("{}: `{parsed}` is not a valid binary target name", where_()));
+                            }
+                            *bin_name = Some(parsed);
+                        }
+                        "path" => {
+                            let parsed = parse_string(value).map_err(|e| format!("{}: {e}", where_()))?;
+                            if parsed.is_empty() {
+                                return Err(format!("{}: `[[bin]]` `path` cannot be empty", where_()));
+                            }
+                            *bin_path = Some(parsed);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
+    }
+    let mut bins: Vec<BinTarget> = Vec::with_capacity(raw_bins.len());
+    for (bin_name, bin_path, line) in raw_bins {
+        let Some(bin_name) = bin_name else {
+            return Err(format!("{}:{line}: `[[bin]]` requires `name`", path.display()));
+        };
+        if bins.iter().any(|existing| existing.name == bin_name) {
+            return Err(format!("{}:{line}: duplicate `[[bin]]` target `{bin_name}`", path.display()));
+        }
+        bins.push(BinTarget { name: bin_name, path: bin_path, line });
     }
     let name = match &doc.name {
         Some((name, _)) if doc.package_seen => name.clone(),
@@ -1930,6 +2042,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
         profiles,
         include,
         exclude,
+        bins,
     };
     check_features(&manifest, path)?;
     Ok(manifest)
@@ -2280,6 +2393,9 @@ fn walk(dir: &Path, prefix: &mut Vec<String>, modules: &mut Vec<ModuleFile>) -> 
             continue;
         }
         if path.is_dir() {
+            if prefix.is_empty() && name == "bin" {
+                continue;
+            }
             if !is_ident(&name) {
                 return Err(format!("{}: a folder name must be a Burdin identifier", path.display()));
             }
@@ -2303,6 +2419,89 @@ pub fn is_ident(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else { return false };
     (first.is_ascii_alphabetic() || first == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Binary target names allow ASCII letters, digits, `_`, and `-` (starting with a letter or `_`).
+pub fn is_bin_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return false };
+    (first.is_ascii_alphabetic() || first == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Discovers all binary targets of a package directory (`[[bin]]`, `src/main.bd`, `src/bin/*.bd`, `src/bin/*/main.bd`).
+pub fn discover_bin_targets(dir: &Path, manifest: &Manifest) -> Result<Vec<ResolvedBin>, String> {
+    let mut targets: Vec<ResolvedBin> = Vec::new();
+    for bin in &manifest.bins {
+        let path = match &bin.path {
+            Some(rel) => {
+                let candidate = dir.join(rel);
+                if !candidate.is_file() {
+                    return Err(format!(
+                        "binary target `{}`: {} does not exist",
+                        bin.name,
+                        source_path_text(&candidate)
+                    ));
+                }
+                candidate
+            }
+            None => {
+                let bin_file = dir.join("src").join("bin").join(format!("{}.bd", bin.name));
+                let bin_dir_main = dir.join("src").join("bin").join(&bin.name).join("main.bd");
+                let main_file = dir.join("src").join("main.bd");
+                if bin_file.is_file() {
+                    bin_file
+                } else if bin_dir_main.is_file() {
+                    bin_dir_main
+                } else if bin.name == manifest.name && main_file.is_file() {
+                    main_file
+                } else {
+                    return Err(format!(
+                        "binary target `{}` has no source file: expected {}",
+                        bin.name,
+                        source_path_text(&bin_file)
+                    ));
+                }
+            }
+        };
+        targets.push(ResolvedBin { name: bin.name.clone(), path });
+    }
+    let default_main = dir.join("src").join("main.bd");
+    if default_main.is_file() && !targets.iter().any(|t| t.name == manifest.name || t.path == default_main) {
+        targets.push(ResolvedBin { name: manifest.name.clone(), path: default_main });
+    }
+    let bin_dir = dir.join("src").join("bin");
+    if bin_dir.is_dir() {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&bin_dir)
+            .map_err(|e| format!("cannot read {}: {e}", bin_dir.display()))?
+            .map(|e| e.map(|e| e.path()).map_err(|e| format!("cannot read {}: {e}", bin_dir.display())))
+            .collect::<Result<_, _>>()?;
+        entries.sort();
+        for entry in entries {
+            let Some(file_name) = entry.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if file_name.starts_with('.') {
+                continue;
+            }
+            if entry.is_file() {
+                if let Some(stem) = file_name.strip_suffix(".bd")
+                    && is_bin_name(stem)
+                    && !targets.iter().any(|t| t.name == stem || t.path == entry)
+                {
+                    targets.push(ResolvedBin { name: stem.to_string(), path: entry });
+                }
+            } else if entry.is_dir() {
+                let nested_main = entry.join("main.bd");
+                if nested_main.is_file()
+                    && is_bin_name(file_name)
+                    && !targets.iter().any(|t| t.name == file_name || t.path == nested_main)
+                {
+                    targets.push(ResolvedBin { name: file_name.to_string(), path: nested_main });
+                }
+            }
+        }
+    }
+    Ok(targets)
 }
 
 #[cfg(test)]
@@ -2341,7 +2540,7 @@ mod tests {
         fs::create_dir_all(temp.0.join("src")).unwrap();
         fs::write(temp.0.join("src").join("lib.bd"), "fn nothing() {}\n").unwrap();
         let dir = temp.0.canonicalize().unwrap();
-        let Err(error) = load_impl(&dir, true, false, &FeatureRequest::default(), &HashMap::new()) else {
+        let Err(error) = load_impl(&dir, true, false, &FeatureRequest::default(), &HashMap::new(), None) else {
             panic!("a package without `src/main.bd` must not load");
         };
         let expected = source_path_text(&dir.join("src/main.bd"));

@@ -304,6 +304,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("explain", "ex"),
     ("package", "pk"),
     ("vendor", "v"),
+    ("install", "in"),
     ("bindgen", "bg"),
     ("help", "h"),
 ];
@@ -356,6 +357,7 @@ pub(crate) fn command() -> Command {
             // Packaging, bindings, and editor tooling.
             package(),
             vendor(),
+            install(),
             bindgen(),
             lsp(),
             dap(),
@@ -1188,6 +1190,39 @@ fn vendor() -> Command {
         .after_help(
             "Resolves the graph, writing burdin.lock as a build does, then copies each git package into \
              vendor/<name>. A build with --offline then reads them without the network (spec/packages.md, PKG23-PKG24).",
+        )
+}
+
+fn install() -> Command {
+    Command::new("install")
+        .about("Build and install a package's binary targets into <root>/bin")
+        .override_usage(
+            "burdin install [--path <dir> | --git <url> [--branch <b> | --tag <t> | --rev <commit>]] [OPTIONS]\n       \
+             burdin install --list [--root <dir>]",
+        )
+        .args([
+            Arg::new("package").value_name("package").help("Package name (requires a registry; use --path or --git)"),
+            Arg::new("path").long("path").value_name("dir").help("Install from a local package directory"),
+            Arg::new("git").long("git").value_name("url").help("Install from a git repository URL"),
+            Arg::new("branch").long("branch").value_name("branch").help("Git branch to install (with --git)"),
+            Arg::new("tag").long("tag").value_name("tag").help("Git tag to install (with --git)"),
+            Arg::new("rev").long("rev").value_name("commit").help("Git commit or revision to install (with --git)"),
+            Arg::new("version").long("version").value_name("ver").help("Require a matching package version"),
+            Arg::new("bin").long("bin").value_name("name").action(ArgAction::Append).help("Install only the named binary target"),
+            flag("bins", "Install all binary targets (default)"),
+            Arg::new("root").long("root").value_name("dir").help("Directory to install packages into (default: BURDIN_HOME)"),
+            Arg::new("profile").long("profile").value_name("name").help("Build with the named profile (default: release)"),
+            Arg::new("force").short('f').long("force").action(ArgAction::SetTrue).help("Overwrite existing binaries"),
+            flag("locked", "Require burdin.lock to be up to date"),
+            flag("offline", "Run without accessing the network"),
+            flag("list", "List all installed packages and their binaries"),
+            flag("no-modify-path", "Do not add <root>/bin to PATH"),
+            compile_jobs(),
+        ])
+        .args(verbosity())
+        .after_help(
+            "Builds the selected binary targets in release mode, installs them into <root>/bin (default: $BURDIN_HOME/bin), \
+             and adds <root>/bin to your PATH unless --no-modify-path or BURDIN_NO_MODIFY_PATH is set.",
         )
 }
 

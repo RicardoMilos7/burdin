@@ -22,6 +22,7 @@ mod export;
 mod fix;
 mod fmt;
 mod fuzz_runner;
+mod install;
 mod library;
 mod linker;
 mod lint;
@@ -838,6 +839,7 @@ fn driver_main() -> ExitCode {
         "clean" => return clean::run(rest),
         "package" => return pack::run(rest),
         "vendor" => return vendor::run(rest),
+        "install" => return install::run(rest),
         "lsp" => return lsp(rest),
         "dap" => return dap(rest),
         "repl" => return repl::run(rest),
@@ -957,6 +959,41 @@ fn code_list() -> String {
 fn build(args: &Args, options: &CompileOptions) -> ExitCode {
     let workspace::Scope::Members { members, named, .. } = &args.scope else {
         set_one_shot(true);
+        if args.target.is_dir() && args.target.join("burdin.toml").is_file() {
+            match package_bin_targets(&args.target) {
+                Ok(bins) if bins.len() > 1 => {
+                    if args.output.is_some() {
+                        return cli::usage_error(
+                            "build",
+                            "`-o` names one file, and this package has multiple binary targets",
+                        );
+                    }
+                    for bin in bins {
+                        if let Err(code) = compile_bin(&args.target, Path::new("."), None, options, Some(&bin.name)) {
+                            return code;
+                        }
+                    }
+                    return ExitCode::SUCCESS;
+                }
+                Ok(bins) if bins.len() == 1 => {
+                    return match compile_bin(
+                        &args.target,
+                        Path::new("."),
+                        args.output.as_deref(),
+                        options,
+                        Some(&bins[0].name),
+                    ) {
+                        Ok(_) => ExitCode::SUCCESS,
+                        Err(code) => code,
+                    };
+                }
+                Ok(_) => {}
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::from(1);
+                }
+            }
+        }
         return match compile(&args.target, Path::new("."), args.output.as_deref(), options) {
             Ok(_) => ExitCode::SUCCESS,
             Err(code) => code,
@@ -964,9 +1001,10 @@ fn build(args: &Args, options: &CompileOptions) -> ExitCode {
     };
     let mut entries = Vec::new();
     for member in members {
-        // A member builds when it has a program's `src/main.bd`, or a static or shared `[lib]` (`spec/library.md`, LB10).
-        if member.dir.join("src").join("main.bd").is_file() || library::dir_is_library(&member.dir) {
-            entries.push(member);
+        // A member builds when it has a binary target (`src/main.bd`, `src/bin/*.bd`, `[[bin]]`), or a static or shared `[lib]` (`spec/library.md`, LB10).
+        let bins = package_bin_targets(&member.dir).unwrap_or_default();
+        if !bins.is_empty() || library::dir_is_library(&member.dir) {
+            entries.push((member, bins));
         } else if named.contains(&member.name) {
             eprintln!("error: `{}` has no src/main.bd to build, and `-p` names it", member.name);
             return ExitCode::from(1);
@@ -978,8 +1016,9 @@ fn build(args: &Args, options: &CompileOptions) -> ExitCode {
         eprintln!("error: no selected package has a src/main.bd to build");
         return ExitCode::from(1);
     }
+    let total_outputs: usize = entries.iter().map(|(_, bins)| bins.len().max(1)).sum();
     let one_file = args.output.is_some() || args.emit_ir.is_some() || args.emit_deps.is_some();
-    if one_file && entries.len() > 1 {
+    if one_file && total_outputs > 1 {
         return cli::usage_error(
             "build",
             "`-o`, `--emit-ir`, and `--emit-deps` name one file: select one package with `-p` (this build selects several)",
@@ -988,17 +1027,35 @@ fn build(args: &Args, options: &CompileOptions) -> ExitCode {
     // The profile is the one resolved from the target: a workspace root defines the profiles its members build with
     // (`spec/profiles.md`, `spec/workspaces.md`).
     let profile = &options.profile.dir;
-    for member in entries {
+    for (member, bins) in entries {
         let out_dir = burdin_query::workspace::target_dir(&member.dir).join("burdin").join(profile).join("bin");
         if let Err(e) = std::fs::create_dir_all(&out_dir) {
             eprintln!("error: cannot create {}: {e}", package::source_path_text(&out_dir));
             return ExitCode::from(1);
         }
-        if let Err(code) = compile(&member.dir, &out_dir, args.output.as_deref(), options) {
-            return code;
+        if bins.is_empty() {
+            if let Err(code) = compile(&member.dir, &out_dir, args.output.as_deref(), options) {
+                return code;
+            }
+        } else {
+            for bin in bins {
+                if let Err(code) = compile_bin(&member.dir, &out_dir, args.output.as_deref(), options, Some(&bin.name))
+                {
+                    return code;
+                }
+            }
         }
     }
     ExitCode::SUCCESS
+}
+
+fn package_bin_targets(dir: &Path) -> Result<Vec<package::ResolvedBin>, String> {
+    let manifest_path = dir.join("burdin.toml");
+    if !manifest_path.is_file() {
+        return Ok(Vec::new());
+    }
+    let manifest = package::parse_manifest(&manifest_path)?;
+    package::discover_bin_targets(dir, &manifest)
 }
 
 fn run(args: &Args, options: &CompileOptions) -> ExitCode {
@@ -1221,9 +1278,18 @@ pub(crate) fn front_end(
     options: &CompileOptions,
     overrides: &SourceOverrides,
 ) -> Result<FrontEnd, ExitCode> {
+    front_end_bin(target, options, overrides, None)
+}
+
+pub(crate) fn front_end_bin(
+    target: &Path,
+    options: &CompileOptions,
+    overrides: &SourceOverrides,
+    bin: Option<&str>,
+) -> Result<FrontEnd, ExitCode> {
     // A library is checked the way `burdin check --tests` checks one: its `main` is not required, and its tests are
     // checked (`spec/library.md`, LB3). Only a build or a check asks for that; `test`, `bench`, and `fuzz` already do.
-    let mode = if options.mode == EntryMode::Build && library::dir_is_library(target) {
+    let mode = if bin.is_none() && options.mode == EntryMode::Build && library::dir_is_library(target) {
         EntryMode::Test
     } else {
         options.mode
@@ -1234,7 +1300,7 @@ pub(crate) fn front_end(
     let mut phases = Phases::start(options.verbose);
     sync_dependencies(target, options.locked, options.offline)?;
     phases.mark("dependencies");
-    let mut loaded = match package::load_selected(target, mode, &options.features) {
+    let mut loaded = match package::load_selected_bin(target, mode, &options.features, bin) {
         Ok(loaded) => loaded,
         Err(message) => {
             eprintln!("error: {message}");
@@ -1352,9 +1418,19 @@ pub(crate) fn compile(
     output: Option<&Path>,
     options: &CompileOptions,
 ) -> Result<Compiled, ExitCode> {
+    compile_bin(target, output_dir, output, options, None)
+}
+
+pub(crate) fn compile_bin(
+    target: &Path,
+    output_dir: &Path,
+    output: Option<&Path>,
+    options: &CompileOptions,
+    bin: Option<&str>,
+) -> Result<Compiled, ExitCode> {
     // Pre-front-end freshness check (`spec/target.md`, TG4; issue #1122): if every input recorded in the fingerprint
     // still matches on disk and the cached executable is intact, skip the front end, codegen, and link.
-    if let Some(hit) = artifact::try_fast_hit(target, options) {
+    if let Some(hit) = artifact::try_fast_hit_bin(target, options, bin) {
         let out_path = match output {
             Some(path) => path.to_path_buf(),
             None => output_dir.join(&hit.stem).with_extension(platform::exe_extension()),
@@ -1383,7 +1459,7 @@ pub(crate) fn compile(
         });
     }
     let FrontEnd { loaded, files, parsed, sources, program, diags, script_inputs, rust_libs } =
-        front_end(target, options, &SourceOverrides::new())?;
+        front_end_bin(target, options, &SourceOverrides::new(), bin)?;
     // `compile` never reads the syntax trees after checking; skip dropping 43+ ASTs in a one-shot build (issue #1117).
     forget_on_exit(parsed);
     if diags.has_errors() {

@@ -460,6 +460,31 @@ changing a list relinks. `burdin check` and the other commands that do not link 
 name, a table for another platform does not, and the manifest errors), `tests/s3_tls/link` (the `tls` package builds and
 runs against the system OpenSSL with no `--link-lib`).
 
+## Binary targets and `burdin install`
+
+**PKG35. Binary targets (`[[bin]]` and `src/bin/*.bd`).** A package may declare binary targets with `[[bin]]`
+tables in `burdin.toml` (`name = "..."`, optional `path = "..."`) and by placing `.bd` files in `src/bin/<name>.bd` or
+`src/bin/<name>/main.bd`, in addition to `src/main.bd` (whose binary name is `[package] name`). Files under
+`src/bin/` are binary entry points, not library modules; when building one binary target, `src/main.bd` and the other
+binary entry files are excluded so their `main` functions do not collide, while the package's remaining modules under
+`src/` remain available.
+
+**PKG36. `burdin install`.** `burdin install --path <dir>` or `burdin install --git <url> [--branch <b> | --tag <t> | --rev <commit>]`
+builds the selected binary targets (`--bin <name>` or `--bins`, defaulting to all) in the `release` profile (or
+`--profile <name>`) and copies the executables into `<root>/bin`. `--version <ver>` checks that the resolved package's
+`[package] version` matches. Without `--force`, refusing to overwrite an existing binary in `<root>/bin` exits 1.
+`--list` prints the installed packages recorded in `<root>/installed.toml`. A bare package name without `--path` or
+`--git` reports that there is no package registry yet.
+
+**PKG37. Install root, cache, `PATH`, and the standard library.** The install root is `--root <dir>`, then
+`BURDIN_INSTALL_ROOT`, then `BURDIN_HOME` (or the platform application-data directory). Git sources are cached under
+`<home>/git/` (removed by `burdin clean --cache`), and path sources build under their `target/` directory. Unless
+`--no-modify-path`, `--root`, or `BURDIN_NO_MODIFY_PATH` is set, `burdin install` adds `<root>/bin` to the user's `PATH`
+(in `HKCU\Environment` on Windows, or the shell startup file on Unix) when it is not already present. Installed
+binaries are self-contained with respect to `std`: the standard library (`std`, `alloc`, `io`, `fs`, etc.) and any
+official packages are compiled statically into the executable, so no runtime `std` directory is needed. Tests:
+`tests/check_install.py` and `crates/burdin_driver/src/install.rs` unit tests.
+
 ## Not yet
 
 - Official packages in a script's inline manifest, a package registry, version requirements, and `burdin update` (re-resolving one dependency without deleting the
