@@ -93,6 +93,18 @@ Helix does not highlight Burdin code yet, but errors, completion, and navigation
 The server formats code with the same rules as `burdin fmt`. Ask your editor to format on save, or run `burdin fmt .` before
 you commit. Either way the result is the same, because there is only one style.
 
+## AI agent skill
+
+The repository includes an official [Agent Skills](https://agentskills.io) package in `skills/burdin/` (`SKILL.md` and `references/`) covering Burdin's syntax, ownership and borrowing rules, CLI workflow, standard library, official packages, and C FFI.
+
+Install it with:
+
+```console
+$ npx skills add RicardoMilos7/burdin
+```
+
+Or copy or symlink `skills/burdin` into `~/.agents/skills/burdin` (or `.agents/skills/burdin` inside a project).
+
 ## If something does not work
 
 - **No errors appear.** Check that `burdin lsp` starts from a terminal and that the folder has a `burdin.toml`, or is inside a
