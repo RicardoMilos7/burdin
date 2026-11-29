@@ -404,6 +404,7 @@ fn load_impl(
                 file: selected.path.clone(),
                 text: None,
             });
+            entry_pkg.modules.sort_by(|a, b| a.path.cmp(&b.path));
         }
         let package = &packages[root];
         let main = package.modules.iter().position(|m| m.path == ["main"]);
