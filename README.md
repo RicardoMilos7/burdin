@@ -86,6 +86,7 @@ The compiler has minimal direct Rust dependencies (`inkwell`, `libc`, and `clap`
 | [`docs/`](docs/) | User-facing reference documentation: error codes, lints, platform support, dependencies, diagnostics, and releasing. |
 | [`website/`](website/) | Source for the Burdin documentation website (Astro / Starlight). |
 | [`editors/`](editors/) | Editor integrations for VS Code, Neovim, and Helix. |
+| [`skills/`](skills/burdin/SKILL.md) | Official [Agent Skills](https://agentskills.io) package for Burdin (`SKILL.md` and `references/`). |
 | [`debuggers/`](debuggers/) | Pretty-printers for GDB, LLDB, and Windows Natvis. |
 
 ## Documentation index
@@ -205,6 +206,18 @@ All compilation and checking commands accept `--diagnostic-format <human|short|j
 | `1` | Diagnostics were reported, a source file or manifest could not be read, or one or more tests failed. |
 | `2` | Usage error, or a driver failure after loading (such as a codegen or linker failure). |
 | `<program>` | `run` forwards the executed program's exit status (128+signal on Unix). |
+
+## AI agent skill
+
+An official [Agent Skills](https://agentskills.io) package lives in [`skills/burdin/`](skills/burdin/SKILL.md) with concise guidance on Burdin's syntax, ownership and borrowing rules, CLI workflow, standard library, official packages, and C FFI.
+
+Install it with the `skills` CLI:
+
+```console
+$ npx skills add RicardoMilos7/burdin
+```
+
+Or copy/symlink `skills/burdin` into your user or project skills directory (such as `~/.agents/skills/burdin` or `.agents/skills/burdin`).
 
 ## Verification and testing
 
