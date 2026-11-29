@@ -2265,6 +2265,7 @@ List<T, A> where T: Clone, A: Allocator {
     /// assert_eq(l.len(), 2)
     /// ```
     fn extend_from_slice(mut self, values: [T]) {
+        self.reserve(values.len())
         for x in values {
             self.push(x.clone())
         }

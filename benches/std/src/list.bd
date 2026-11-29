@@ -1,0 +1,74 @@
+// `std/src/list.bd` and `List.extend_from_slice` (issue #1026): in-place `retain`, `reverse`, `dedup`,
+// `dedup_by_key`, `extend`, `resize`, and reserved `extend_from` / `extend_from_slice` on 1M elements.
+
+priv fn make_list(n: usize): List<i32> {
+    let mut xs = List<i32>.with_capacity(n)
+    let mut i: usize = 0
+    while i < n {
+        xs.push((i % 100) as i32)
+        i = i + 1
+    }
+    xs
+}
+
+bench "retain 1M" {
+    let mut xs = make_list(1000000)
+    xs.retain(|x| *x % 2 == 0)
+    black_box(xs)
+}
+
+bench "reverse 1M" {
+    let mut xs = make_list(1000000)
+    xs.reverse()
+    black_box(xs)
+}
+
+bench "dedup 1M" {
+    let mut xs = List<i32>.with_capacity(1000000)
+    let mut i: usize = 0
+    while i < 1000000 {
+        xs.push((i / 4) as i32)
+        i = i + 1
+    }
+    xs.dedup()
+    black_box(xs)
+}
+
+bench "dedup_by_key 1M" {
+    let mut xs = make_list(1000000)
+    xs.dedup_by_key(|x| *x / 10)
+    black_box(xs)
+}
+
+bench "extend 1M" {
+    let mut dst = List<i32>.with_capacity(1000000)
+    let src = make_list(1000000)
+    dst.extend(src)
+    black_box(dst)
+}
+
+bench "extend_from 1M" {
+    let mut dst = List<i32>.new()
+    let src = make_list(1000000)
+    dst.extend_from(src)
+    black_box(dst)
+}
+
+bench "extend_from_slice 1M" {
+    let mut dst = List<i32>.new()
+    let src = make_list(1000000)
+    dst.extend_from_slice(src.as_slice())
+    black_box(dst)
+}
+
+bench "resize grow 1M" {
+    let mut xs = List<i32>.new()
+    xs.resize(1000000, 42)
+    black_box(xs)
+}
+
+bench "resize shrink 1M" {
+    let mut xs = make_list(1000000)
+    xs.resize(1000, 0)
+    black_box(xs)
+}

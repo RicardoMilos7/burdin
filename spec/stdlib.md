@@ -1998,8 +1998,8 @@ Tests: `m24_stdlib/option_combinators`, `option_take_replace`, `result_combinato
 
 `std.list` declares these as extension methods on `List<T>` (a list with the default allocator; `extensions.md`), so
 the prelude makes them visible everywhere and the compiler's own methods (`push`, `pop`, `sort`, `contains`, `map`,
-`filter`, `find`, `get`, `first`, `drain`, `truncate`, `swap`, ...) win. They move elements with `pop`/`push`, so
-nothing is cloned unless the name says so, and every element is dropped exactly once.
+`filter`, `find`, `get`, `first`, `drain`, `truncate`, `swap`, ...) win. They work in place or move elements directly without
+allocating a scratch list, so nothing is cloned unless the name says so, and every element is dropped exactly once.
 
 ```
 fn List<T>.retain<F: FnMut(&T): bool>(mut self, f: F)      // keeps the accepted elements, in order
@@ -2020,7 +2020,7 @@ Its key type `K` is a parameter of the method, as `sort_by_key`'s is, so the clo
 does not support `==` (a struct that does not derive `Eq`) is E0141.
 
 Tests: `m24_stdlib/list_retain_reverse`, `list_dedup`, `list_dedup_by_key`, `list_dedup_by_key_needs_eq`, `list_position`, `list_extend_resize`, `list_drops`,
-`list_swap_out_of_bounds`.
+`list_allocations`, `list_swap_out_of_bounds`.
 
 ## Collecting and extending (issue #708)
 
