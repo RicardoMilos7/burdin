@@ -394,6 +394,11 @@ fn [T].is_sorted_by<F: FnMut(&T, &T): Ordering>(self, own f: F): bool {
 }
 
 /// Whether every byte is in the ASCII range (`0..128`).
+///
+/// ```
+/// assert(bytes_is_ascii("abc".as_bytes()))
+/// assert(!bytes_is_ascii("é".as_bytes()))
+/// ```
 fn bytes_is_ascii(bytes: [u8]): bool {
     let mut i: usize = 0
     while i < bytes.len() {
@@ -406,6 +411,11 @@ fn bytes_is_ascii(bytes: [u8]): bool {
 }
 
 /// A copy of `bytes` with `A-Z` lowered to `a-z`.
+///
+/// ```
+/// let low = bytes_to_ascii_lowercase("AB".as_bytes())
+/// assert_eq(low[1], 98)
+/// ```
 fn bytes_to_ascii_lowercase(bytes: [u8]): List<u8> {
     if bytes.len() == 0 {
         return List<u8>.new()
@@ -421,6 +431,11 @@ fn bytes_to_ascii_lowercase(bytes: [u8]): List<u8> {
 }
 
 /// A copy of `bytes` with `a-z` raised to `A-Z`.
+///
+/// ```
+/// let up = bytes_to_ascii_uppercase("ab".as_bytes())
+/// assert_eq(up[0], 65)
+/// ```
 fn bytes_to_ascii_uppercase(bytes: [u8]): List<u8> {
     if bytes.len() == 0 {
         return List<u8>.new()
@@ -436,6 +451,11 @@ fn bytes_to_ascii_uppercase(bytes: [u8]): List<u8> {
 }
 
 /// Whether two byte slices are equal when ASCII letters are compared without case.
+///
+/// ```
+/// assert(bytes_eq_ignore_ascii_case("Hi".as_bytes(), "hI".as_bytes()))
+/// assert(!bytes_eq_ignore_ascii_case("Hi".as_bytes(), "ho".as_bytes()))
+/// ```
 fn bytes_eq_ignore_ascii_case(a: [u8], b: [u8]): bool {
     if a.len() != b.len() {
         return false
