@@ -1,0 +1,99 @@
+// `std/src/sort.bd` (issue #1027): `sort_by` on 10, 1k, and 1M elements (sorted, reversed, and random), plus
+// `sort_unstable_by` and `sort_by_cached_key`.
+
+fn make_sorted(n: usize): List<i32> {
+    let mut xs = List<i32>.with_capacity(n)
+    let mut i: usize = 0
+    while i < n {
+        xs.push(i as i32)
+        i = i + 1
+    }
+    xs
+}
+
+fn make_reversed(n: usize): List<i32> {
+    let mut xs = List<i32>.with_capacity(n)
+    let mut i: usize = n
+    while i > 0 {
+        i = i - 1
+        xs.push(i as i32)
+    }
+    xs
+}
+
+fn make_random(n: usize): List<i32> {
+    let mut rng = Random.seeded(1027)
+    let mut xs = List<i32>.with_capacity(n)
+    let mut i: usize = 0
+    while i < n {
+        xs.push((rng.next_u64() & 0x7FFF_FFFF) as i32)
+        i = i + 1
+    }
+    xs
+}
+
+bench "sort_by 10 sorted" {
+    let mut xs = make_sorted(10)
+    xs.sort_by(|a, b| a.cmp(*b))
+    black_box(xs)
+}
+
+bench "sort_by 10 reversed" {
+    let mut xs = make_reversed(10)
+    xs.sort_by(|a, b| a.cmp(*b))
+    black_box(xs)
+}
+
+bench "sort_by 10 random" {
+    let mut xs = make_random(10)
+    xs.sort_by(|a, b| a.cmp(*b))
+    black_box(xs)
+}
+
+bench "sort_by 1k sorted" {
+    let mut xs = make_sorted(1000)
+    xs.sort_by(|a, b| a.cmp(*b))
+    black_box(xs)
+}
+
+bench "sort_by 1k reversed" {
+    let mut xs = make_reversed(1000)
+    xs.sort_by(|a, b| a.cmp(*b))
+    black_box(xs)
+}
+
+bench "sort_by 1k random" {
+    let mut xs = make_random(1000)
+    xs.sort_by(|a, b| a.cmp(*b))
+    black_box(xs)
+}
+
+bench "sort_by 1M sorted" {
+    let mut xs = make_sorted(1000000)
+    xs.sort_by(|a, b| a.cmp(*b))
+    black_box(xs)
+}
+
+bench "sort_by 1M reversed" {
+    let mut xs = make_reversed(1000000)
+    xs.sort_by(|a, b| a.cmp(*b))
+    black_box(xs)
+}
+
+bench "sort_by 1M random" {
+    let mut xs = make_random(1000000)
+    xs.sort_by(|a, b| a.cmp(*b))
+    black_box(xs)
+}
+
+bench "sort_unstable_by 1k random" {
+    let mut xs = make_random(1000)
+    xs.sort_unstable_by(|a, b| a.cmp(*b))
+    black_box(xs)
+}
+
+bench "sort_by_cached_key 1k random" {
+    let mut xs = make_random(1000)
+    xs.sort_by_cached_key(|x| *x % 997)
+    black_box(xs)
+}

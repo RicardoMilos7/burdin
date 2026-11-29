@@ -1,0 +1,84 @@
+//@ burdin-test passed=3 failed=0
+
+// `sort_by` allocates at most one scratch buffer regardless of `n` (0 for `n <= 20`, 1 for `n > 20`),
+// `sort_unstable_by` allocates nothing, and `sort_by_cached_key` computes each element's key once.
+
+fn make_reversed(n: usize): List<i32> {
+    let mut xs = List<i32>.with_capacity(n)
+    let mut i: usize = n
+    while i > 0 {
+        i = i - 1
+        xs.push(i as i32)
+    }
+    xs
+}
+
+test "sort_by makes constant allocations independent of n" {
+    let mut empty = make_reversed(0)
+    let cmp_empty = |a: &i32, b: &i32| a.cmp(*b)
+    let mut before = __alloc_count()
+    empty.sort_by(cmp_empty)
+    assert_eq(__alloc_count() - before, 0)?
+
+    let mut small = make_reversed(20)
+    let cmp_small = |a: &i32, b: &i32| a.cmp(*b)
+    before = __alloc_count()
+    small.sort_by(cmp_small)
+    assert_eq(__alloc_count() - before, 0)?
+    assert(small.is_sorted_by(|a, b| a.cmp(*b)))?
+
+    let mut medium = make_reversed(50)
+    let cmp_medium = |a: &i32, b: &i32| a.cmp(*b)
+    before = __alloc_count()
+    medium.sort_by(cmp_medium)
+    assert_eq(__alloc_count() - before, 1)?
+    assert(medium.is_sorted_by(|a, b| a.cmp(*b)))?
+
+    let mut large = make_reversed(500)
+    let cmp_large = |a: &i32, b: &i32| a.cmp(*b)
+    before = __alloc_count()
+    large.sort_by(cmp_large)
+    assert_eq(__alloc_count() - before, 1)?
+    assert(large.is_sorted_by(|a, b| a.cmp(*b)))?
+}
+
+test "sort_unstable_by makes zero allocations" {
+    let mut small = make_reversed(20)
+    let cmp_small = |a: &i32, b: &i32| a.cmp(*b)
+    let mut before = __alloc_count()
+    small.sort_unstable_by(cmp_small)
+    assert_eq(__alloc_count() - before, 0)?
+    assert(small.is_sorted_by(|a, b| a.cmp(*b)))?
+
+    let mut large = make_reversed(500)
+    let cmp_large = |a: &i32, b: &i32| a.cmp(*b)
+    before = __alloc_count()
+    large.sort_unstable_by(cmp_large)
+    assert_eq(__alloc_count() - before, 0)?
+    assert(large.is_sorted_by(|a, b| a.cmp(*b)))?
+}
+
+test "sort_by_cached_key computes each key once and is stable" {
+    let mut items = List<(i32, usize)>.with_capacity(64)
+    let mut i: usize = 0
+    while i < 64 {
+        items.push((((64 - i) % 7) as i32, i))
+        i = i + 1
+    }
+
+    let mut calls: usize = 0
+    items.sort_by_cached_key(|pair| {
+        calls = calls + 1
+        pair.0
+    })
+    assert_eq(calls, 64)?
+
+    i = 1
+    while i < items.len() {
+        assert(items[i - 1].0 <= items[i].0)?
+        if items[i - 1].0 == items[i].0 {
+            assert(items[i - 1].1 < items[i].1)?
+        }
+        i = i + 1
+    }
+}
