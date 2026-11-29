@@ -32,7 +32,7 @@ A function that only reads text takes a `str`. A `String` is passed to it as is,
 | Add text to the end | `s.push_str(text)`, or `s.push(c)` for one `char` |
 | Get a view for reading | `s.as_str()` |
 | Measure | `s.len()` (in bytes, for UTF-8 text) |
-| Trim, change case | `s.trim()`, `s.to_lowercase()`, `s.to_uppercase()` |
+| Trim, change case | `s.trim()`, `s.to_lowercase()`, `s.to_uppercase()`, `s.make_ascii_lowercase()` |
 | Split | `s.split(",")`, `s.split_whitespace()`, `s.lines()` (lazy iterators of `str` views; `.collect<List<String>>()` for owned strings) |
 | Look at characters | `s.chars()`, a lazy iterator over the characters (`to_char_list()` for a list) |
 | Test | `s.contains("x")`, `s.starts_with("x")` |

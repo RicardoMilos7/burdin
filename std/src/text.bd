@@ -1331,9 +1331,7 @@ fn str.bytes(self): [u8] {
 /// assert_eq(bytes.len(), 2)
 /// ```
 fn String.into_bytes(own self): List<u8> {
-    let mut out = List<u8>.with_capacity(self.len())
-    out.extend_from_slice(self.as_bytes())
-    out
+    __string_into_bytes(self)
 }
 
 /// Whether `needle` occurs in the text: the same as `contains`, under the name that says the needle is text.

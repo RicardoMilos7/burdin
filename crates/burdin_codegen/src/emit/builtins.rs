@@ -103,6 +103,21 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let s = self.builder.build_insert_value(s, cap, 2, "bytes.str").map_err(llvm_err)?.into_struct_value();
                 return Ok(Some(s.into()));
             }
+            // `__string_into_bytes(own s)`: `String` is `{ ptr, len, cap }`; repack into `List<u8>` (Global)
+            // `{ ptr, len, cap, {} }` without copying the buffer.
+            Builtin::StringIntoBytes => {
+                let s = self.expr_mode(&args[0], Mode::Move)?.expect("a string has a value").into_struct_value();
+                let ptr = self.builder.build_extract_value(s, 0, "str.ptr").map_err(llvm_err)?;
+                let len = self.builder.build_extract_value(s, 1, "str.len").map_err(llvm_err)?;
+                let cap = self.builder.build_extract_value(s, 2, "str.cap").map_err(llvm_err)?;
+                let list_ty = self.llvm_ty(ty).expect("List<u8> has an LLVM type").into_struct_type();
+                let list = list_ty.get_undef();
+                let list = self.builder.build_insert_value(list, ptr, 0, "").map_err(llvm_err)?.into_struct_value();
+                let list = self.builder.build_insert_value(list, len, 1, "").map_err(llvm_err)?.into_struct_value();
+                let list =
+                    self.builder.build_insert_value(list, cap, 2, "str.bytes").map_err(llvm_err)?.into_struct_value();
+                return Ok(Some(list.into()));
+            }
             Builtin::CStrToString => {
                 let ptr =
                     self.expr_mode(&args[0], Mode::Use)?.expect("a C string pointer has a value").into_pointer_value();

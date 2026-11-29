@@ -1,0 +1,109 @@
+//@ burdin-test passed=5 failed=0
+
+// `str.eq_ignore_ascii_case`, `String.make_ascii_lowercase`, `String.make_ascii_uppercase`, and `String.into_bytes`
+// allocate nothing, and each case conversion (`to_lowercase`, `to_uppercase`, `to_ascii_lowercase`,
+// `to_ascii_uppercase`) allocates at most once under `burdin test`'s checking allocator (issue #1024).
+
+test "eq_ignore_ascii_case allocates nothing" {
+    let a = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789!@#$%^&*()-=_+ÄäÉé"
+    let b = "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789!@#$%^&*()-=_+ÄäÉé"
+    let c = "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789!@#$%^&*()-=_+äÄéÉ"
+    let sa = String.from(a)
+
+    let before = __alloc_count()
+    assert(a.eq_ignore_ascii_case(b))?
+    assert(!a.eq_ignore_ascii_case(c))?
+    assert(sa.eq_ignore_ascii_case(b))?
+    assert(!sa.eq_ignore_ascii_case(c))?
+    assert("".eq_ignore_ascii_case(""))?
+    assert_eq(__alloc_count() - before, 0)?
+}
+
+test "ascii case conversions allocate once" {
+    let ascii = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789!@#$%^&*()-=_+"
+    let mixed = "ÄbÇdÉfĞhİjĶlMñÓpQrŠtUvWxYz0123456789"
+
+    let mut before = __alloc_count()
+    let low_ascii = ascii.to_ascii_lowercase()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(low_ascii.as_str(), "abcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-=_+")?
+
+    before = __alloc_count()
+    let up_ascii = ascii.to_ascii_uppercase()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(up_ascii.as_str(), "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-=_+")?
+
+    before = __alloc_count()
+    let low_mixed = mixed.to_ascii_lowercase()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(low_mixed.as_str(), "ÄbÇdÉfĞhİjĶlmñÓpqrŠtuvwxyz0123456789")?
+
+    before = __alloc_count()
+    let up_mixed = mixed.to_ascii_uppercase()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(up_mixed.as_str(), "ÄBÇDÉFĞHİJĶLMñÓPQRŠTUVWXYZ0123456789")?
+
+    before = __alloc_count()
+    let e1 = "".to_ascii_lowercase()
+    let e2 = "".to_ascii_uppercase()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(e1.len(), 0)?
+    assert_eq(e2.len(), 0)?
+}
+
+test "unicode case conversions allocate once" {
+    let ascii = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789!@#$%^&*()-=_+"
+    let non_ascii = "ÄbÇdÉfĞhJmÑóPqRšTuVwXYZ0123456789_Straße_ÉCOLE"
+
+    let mut before = __alloc_count()
+    let low_ascii = ascii.to_lowercase()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(low_ascii.as_str(), "abcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-=_+")?
+
+    before = __alloc_count()
+    let up_ascii = ascii.to_uppercase()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(up_ascii.as_str(), "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-=_+")?
+
+    before = __alloc_count()
+    let low_non = non_ascii.to_lowercase()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(low_non.as_str(), "äbçdéfğhjmñópqrštuvwxyz0123456789_straße_école")?
+
+    before = __alloc_count()
+    let up_non = non_ascii.to_uppercase()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(up_non.as_str(), "ÄBÇDÉFĞHJMÑÓPQRŠTUVWXYZ0123456789_STRAßE_ÉCOLE")?
+
+    before = __alloc_count()
+    let e1 = "".to_lowercase()
+    let e2 = "".to_uppercase()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(e1.len(), 0)?
+    assert_eq(e2.len(), 0)?
+}
+
+test "make_ascii_lowercase and make_ascii_uppercase convert in place without allocating" {
+    let mut s = String.from("Hello WöRLD 123!")
+    let mut empty = String.new()
+
+    let before = __alloc_count()
+    s.make_ascii_lowercase()
+    assert(s == "hello wörld 123!")?
+    s.make_ascii_uppercase()
+    assert(s == "HELLO WöRLD 123!")?
+    empty.make_ascii_lowercase()
+    empty.make_ascii_uppercase()
+    assert_eq(empty.len(), 0)?
+    assert_eq(__alloc_count() - before, 0)?
+}
+
+test "into_bytes adopts String buffer without allocating" {
+    let s = String.from("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789")
+    let before = __alloc_count()
+    let bytes = s.into_bytes()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(bytes.len(), 36)?
+    assert_eq(bytes[0], 65)?
+    assert_eq(bytes[35], 57)?
+}

@@ -393,6 +393,91 @@ fn [T].is_sorted_by<F: FnMut(&T, &T): Ordering>(self, own f: F): bool {
     true
 }
 
+/// Whether every byte is in the ASCII range (`0..128`).
+///
+/// ```
+/// assert(bytes_is_ascii("abc".as_bytes()))
+/// assert(!bytes_is_ascii("é".as_bytes()))
+/// ```
+fn bytes_is_ascii(bytes: [u8]): bool {
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] >= 128 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// A copy of `bytes` with `A-Z` lowered to `a-z`.
+///
+/// ```
+/// let low = bytes_to_ascii_lowercase("AB".as_bytes())
+/// assert_eq(low[1], 98)
+/// ```
+fn bytes_to_ascii_lowercase(bytes: [u8]): List<u8> {
+    if bytes.len() == 0 {
+        return List<u8>.new()
+    }
+    let mut out = List<u8>.with_capacity(bytes.len())
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        out.push(if b >= 65 && b <= 90 { b + 32 } else { b })
+        i = i + 1
+    }
+    out
+}
+
+/// A copy of `bytes` with `a-z` raised to `A-Z`.
+///
+/// ```
+/// let up = bytes_to_ascii_uppercase("ab".as_bytes())
+/// assert_eq(up[0], 65)
+/// ```
+fn bytes_to_ascii_uppercase(bytes: [u8]): List<u8> {
+    if bytes.len() == 0 {
+        return List<u8>.new()
+    }
+    let mut out = List<u8>.with_capacity(bytes.len())
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        out.push(if b >= 97 && b <= 122 { b - 32 } else { b })
+        i = i + 1
+    }
+    out
+}
+
+/// Whether two byte slices are equal when ASCII letters are compared without case.
+///
+/// ```
+/// assert(bytes_eq_ignore_ascii_case("Hi".as_bytes(), "hI".as_bytes()))
+/// assert(!bytes_eq_ignore_ascii_case("Hi".as_bytes(), "ho".as_bytes()))
+/// ```
+fn bytes_eq_ignore_ascii_case(a: [u8], b: [u8]): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x != y {
+            if (x ^ y) != 32 {
+                return false
+            }
+            let low = x | 32
+            if low < 97 || low > 122 {
+                return false
+            }
+        }
+        i = i + 1
+    }
+    true
+}
+
 /// Whether every byte is ASCII (at most `0x7F`).
 ///
 /// ```
@@ -400,14 +485,7 @@ fn [T].is_sorted_by<F: FnMut(&T, &T): Ordering>(self, own f: F): bool {
 /// assert(!"é".as_bytes().is_ascii())
 /// ```
 fn [u8].is_ascii(self): bool {
-    let mut i: usize = 0
-    while i < self.len() {
-        if self[i] >= 128 {
-            return false
-        }
-        i = i + 1
-    }
-    true
+    bytes_is_ascii(self)
 }
 
 /// The bytes with `A-Z` lowered to `a-z`; every other byte is copied.
@@ -417,17 +495,7 @@ fn [u8].is_ascii(self): bool {
 /// assert_eq(low[1], 98)
 /// ```
 fn [u8].to_ascii_lowercase(self): List<u8> {
-    if self.len() == 0 {
-        return List<u8>.new()
-    }
-    let mut out = List<u8>.with_capacity(self.len())
-    let mut i: usize = 0
-    while i < self.len() {
-        let b = self[i]
-        out.push(if b >= 65 && b <= 90 { b + 32 } else { b })
-        i = i + 1
-    }
-    out
+    bytes_to_ascii_lowercase(self)
 }
 
 /// The bytes with `a-z` raised to `A-Z`; every other byte is copied.
@@ -437,17 +505,7 @@ fn [u8].to_ascii_lowercase(self): List<u8> {
 /// assert_eq(up[0], 65)
 /// ```
 fn [u8].to_ascii_uppercase(self): List<u8> {
-    if self.len() == 0 {
-        return List<u8>.new()
-    }
-    let mut out = List<u8>.with_capacity(self.len())
-    let mut i: usize = 0
-    while i < self.len() {
-        let b = self[i]
-        out.push(if b >= 97 && b <= 122 { b - 32 } else { b })
-        i = i + 1
-    }
-    out
+    bytes_to_ascii_uppercase(self)
 }
 
 /// Whether the two byte slices are equal when ASCII letters are compared without case.
@@ -457,23 +515,5 @@ fn [u8].to_ascii_uppercase(self): List<u8> {
 /// assert(!"Hi".as_bytes().eq_ignore_ascii_case("ho".as_bytes()))
 /// ```
 fn [u8].eq_ignore_ascii_case(self, other: [u8]): bool {
-    if self.len() != other.len() {
-        return false
-    }
-    let mut i: usize = 0
-    while i < self.len() {
-        let a = self[i]
-        let b = other[i]
-        if a != b {
-            if (a ^ b) != 32 {
-                return false
-            }
-            let low = a | 32
-            if low < 97 || low > 122 {
-                return false
-            }
-        }
-        i = i + 1
-    }
-    true
+    bytes_eq_ignore_ascii_case(self, other)
 }

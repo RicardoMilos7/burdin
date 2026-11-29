@@ -79,6 +79,7 @@ pub(crate) fn builtin(name: &str) -> Option<Builtin> {
         "__alloc_count" => Builtin::AllocCount,
         "__view_as_text" => Builtin::ViewAsText,
         "__bytes_into_string" => Builtin::BytesIntoString,
+        "__string_into_bytes" => Builtin::StringIntoBytes,
         _ => {
             return RtOp::ALL
                 .iter()
@@ -208,6 +209,7 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
         | Builtin::CStrToString
         | Builtin::FloatStr
         | Builtin::BytesIntoString => Ty::String,
+        Builtin::StringIntoBytes => globals.list_of(Ty::Int(IntTy::U8)),
         Builtin::ViewAsText => Ty::Str,
         Builtin::ReadToString | Builtin::DnsLookup => globals.result_ty(Ty::String, os_code()),
         Builtin::WriteFile => globals.result_ty(Ty::Unit, os_code()),
@@ -338,6 +340,9 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
         }
         Builtin::BytesIntoString => {
             vec![ParamSig { own: true, ..ParamSig::plain(globals.list_of(Ty::Int(IntTy::U8))) }]
+        }
+        Builtin::StringIntoBytes => {
+            vec![ParamSig { own: true, ..ParamSig::plain(Ty::String) }]
         }
         // The environment primitives take the raw text; the `std` wrappers add the UTF-8 checks and the error
         // values (`spec/stdlib.md`, "Environment variables and the working directory").
@@ -904,6 +909,12 @@ mod tests {
         assert!(sig.params[0].own);
         assert_eq!(sig.params[0].ty, globals.list_of(Ty::Int(IntTy::U8)));
         assert_eq!(sig.ret, Ty::String);
+        assert_eq!(builtin("__string_into_bytes"), Some(Builtin::StringIntoBytes));
+        let sig = builtin_sig(Builtin::StringIntoBytes, &globals);
+        assert_eq!(sig.params.len(), 1);
+        assert!(sig.params[0].own);
+        assert_eq!(sig.params[0].ty, Ty::String);
+        assert_eq!(sig.ret, globals.list_of(Ty::Int(IntTy::U8)));
     }
 
     #[test]

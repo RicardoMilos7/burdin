@@ -821,6 +821,8 @@ fn str.to_uppercase(self): String
 fn str.to_ascii_lowercase(self): String
 fn str.to_ascii_uppercase(self): String
 fn str.eq_ignore_ascii_case(self, other: str): bool
+fn String.make_ascii_lowercase(mut self)                // converts ASCII A-Z in place
+fn String.make_ascii_uppercase(mut self)                // converts ASCII a-z in place
 fn List<String>.join(self, sep: str): String
 ```
 
@@ -828,7 +830,7 @@ When two standard modules extend different receivers under one name (`Option.rep
 keeps all of them; a module's own declaration or `use` of that name still hides the prelude's.
 
 Tests: `m24_stdlib/string_split`, `string_trim`, `string_lines_and_words`, `string_replace_join`,
-`string_search_and_affixes`, `string_case`, `string_empty_separator`, `string_empty_pattern`,
+`string_search_and_affixes`, `string_case`, `string_case_allocations`, `string_empty_separator`, `string_empty_pattern`,
 `string_split_alloc`, `string_split_borrow` (E0111), `string_split_escape` (E0122), `string_split_field` (E0120).
 
 ## Encodings (issue #414)
