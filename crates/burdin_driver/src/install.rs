@@ -6,7 +6,9 @@ use burdin_query::lockfile::GitRef;
 use burdin_query::package::{self, FeatureRequest, Manifest, ResolvedBin};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+#[cfg(windows)]
+use std::process::Command;
+use std::process::ExitCode;
 
 const INSTALLED_FILE: &str = "installed.toml";
 
@@ -623,6 +625,7 @@ fn normalize_path_entry(entry: &str) -> String {
 }
 
 /// Appends `dir` to a Windows `Path` registry value if not already present. Returns `None` when already present.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn with_windows_path_entry(current: &str, dir: &str) -> Option<String> {
     let target = normalize_path_entry(dir);
     let already = current
