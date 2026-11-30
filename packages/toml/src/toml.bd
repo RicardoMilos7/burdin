@@ -19,7 +19,7 @@
 /// assert_eq(span.line, 2)
 /// assert_eq(span.end - span.start, 3)
 /// ```
-struct Span: Copy {
+struct Span : Copy {
     line: usize,
     column: usize,
     start: usize,
@@ -34,7 +34,7 @@ struct Span: Copy {
 /// assert_eq(date.month, 11)
 /// assert_eq(date.day, 23)
 /// ```
-struct Date: Copy {
+struct Date : Copy {
     year: i32,
     month: u8,
     day: u8,
@@ -48,7 +48,7 @@ struct Date: Copy {
 /// assert_eq(time.hour, 7)
 /// assert_eq(time.nanosecond, 500000000)
 /// ```
-struct Time: Copy {
+struct Time : Copy {
     hour: u8,
     minute: u8,
     second: u8,
@@ -66,7 +66,7 @@ struct Time: Copy {
 ///     _ => assert(false),
 /// }
 /// ```
-enum Datetime: Copy {
+enum Datetime : Copy {
     OffsetDateTime(Date, Time, i32),
     LocalDateTime(Date, Time),
     LocalDate(Date),
@@ -681,7 +681,9 @@ Parser {
                 }
                 let origin = self.nodes[child].origin
                 if origin == ORIGIN_INLINE {
-                    return Result.Err(syntax_error(format("inline table '{name}' cannot be extended").as_str(), key.span))
+                    return Result.Err(
+                        syntax_error(format("inline table '{name}' cannot be extended").as_str(), key.span),
+                    )
                 }
                 if origin == ORIGIN_HEADER {
                     return Result.Err(syntax_error(format("table '{name}' is defined twice").as_str(), key.span))
@@ -747,7 +749,9 @@ Parser {
                     return Result.Err(syntax_error(format("'{name}' is not a table").as_str(), key.span))
                 }
                 if self.nodes[child].origin == ORIGIN_INLINE {
-                    return Result.Err(syntax_error(format("inline table '{name}' cannot be extended").as_str(), key.span))
+                    return Result.Err(
+                        syntax_error(format("inline table '{name}' cannot be extended").as_str(), key.span),
+                    )
                 }
                 Result.Ok(child)
             }
@@ -1964,7 +1968,7 @@ Writer {
     }
 }
 
-Writer: Serializer {
+Writer : Serializer {
     fn serialize_unit(mut self): Result<(), DeError> {
         Result.Err(DeError.new("TOML has no unit value"))
     }
@@ -2447,7 +2451,7 @@ Reader {
     }
 }
 
-Reader: Deserializer {
+Reader : Deserializer {
     fn deserialize_unit(mut self): Result<(), DeError> {
         Result.Err(DeError.new("TOML has no unit value"))
     }

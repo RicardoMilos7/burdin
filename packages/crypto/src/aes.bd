@@ -1065,7 +1065,9 @@ fn aes_gcm_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8]): Result<List<u8
         return Result.Err(CryptoError.InvalidNonceLength { expected: 12, got: nonce.len() })
     }
     if sealed.len() < 16 {
-        return Result.Err(CryptoError.InvalidLength { what: "a sealed message is at least 16 bytes (the tag)".to_string() })
+        return Result.Err(
+            CryptoError.InvalidLength { what: "a sealed message is at least 16 bytes (the tag)".to_string() },
+        )
     }
     let split = sealed.len() - 16
     let ciphertext = sealed[0..split]

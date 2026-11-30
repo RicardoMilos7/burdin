@@ -11,7 +11,7 @@
 /// assert(failure.is_verification())
 /// assert(!TlsError.Closed.is_verification())
 /// ```
-error enum TlsError: Clone, Debug {
+error enum TlsError : Clone, Debug {
     Io(IoError) from "I/O error: {0}",
     Handshake(String) "TLS handshake failed: {0}",
     Protocol(String) "TLS protocol error: {0}",

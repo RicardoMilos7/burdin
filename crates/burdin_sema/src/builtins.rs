@@ -226,7 +226,8 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
         Builtin::FileError => Ty::Int(IntTy::I32),
         Builtin::ReadDir => globals.result_ty(globals.list_of(Ty::String), os_code()),
         Builtin::DirOpen => globals.result_ty(Ty::Int(IntTy::U64), os_code()),
-        Builtin::DirNext => globals.result_ty(Ty::Bool, os_code()),
+        // `Ok(0)` at the end of the listing, or the entry's kind code (`std/src/fs.bd`, issue #1127).
+        Builtin::DirNext => globals.result_ty(Ty::Int(IntTy::U64), os_code()),
         Builtin::DirClose => Ty::Unit,
         Builtin::CreateDir | Builtin::RemoveDir | Builtin::RemoveFile | Builtin::RenamePath => {
             globals.result_ty(Ty::Unit, os_code())
@@ -862,7 +863,7 @@ mod tests {
         assert!(next.params[1].by_ref, "the primitive overwrites the caller's string");
         assert!(next.params[1].mut_param);
         assert!(next.params[1].exclusive);
-        assert_eq!(g.result_parts(&next.ret), Some((Ty::Bool, error)));
+        assert_eq!(g.result_parts(&next.ret), Some((Ty::Int(IntTy::U64), error)));
 
         let (close, _) = sig_of(Builtin::DirClose);
         assert_eq!(close.params.len(), 1);

@@ -21,7 +21,7 @@ use marker.{Send, Sync}
 /// assert(flag.load())
 /// ```
 struct AtomicBool {
-    cell: CPtr<u32>
+    cell: CPtr<u32>,
 }
 
 AtomicBool {
@@ -46,9 +46,7 @@ AtomicBool {
     /// assert(flag.load())
     /// ```
     fn load(self): bool {
-        unsafe {
-            __atomic_load_u32(self.cell) != 0
-        }
+        unsafe { __atomic_load_u32(self.cell) != 0 }
     }
 
     /// Writes `value`.
@@ -59,9 +57,7 @@ AtomicBool {
     /// assert(flag.load())
     /// ```
     fn store(self, value: bool) {
-        unsafe {
-            __atomic_store_u32(self.cell, if value { 1 } else { 0 })
-        }
+        unsafe { __atomic_store_u32(self.cell, if value { 1 } else { 0 }) }
     }
 
     /// Writes `value` and returns the value that was there.
@@ -72,9 +68,7 @@ AtomicBool {
     /// assert(flag.load())
     /// ```
     fn swap(self, value: bool): bool {
-        unsafe {
-            __atomic_swap_u32(self.cell, if value { 1 } else { 0 }) != 0
-        }
+        unsafe { __atomic_swap_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 
     /// Writes `new` if the flag holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it held
@@ -106,9 +100,7 @@ AtomicBool {
     /// assert(!flag.load())
     /// ```
     fn fetch_and(self, value: bool): bool {
-        unsafe {
-            __atomic_and_u32(self.cell, if value { 1 } else { 0 }) != 0
-        }
+        unsafe { __atomic_and_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 
     /// Sets the flag to `old || value` and returns the old value.
@@ -119,9 +111,7 @@ AtomicBool {
     /// assert(flag.load())
     /// ```
     fn fetch_or(self, value: bool): bool {
-        unsafe {
-            __atomic_or_u32(self.cell, if value { 1 } else { 0 }) != 0
-        }
+        unsafe { __atomic_or_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 
     /// Sets the flag to `old != value` and returns the old value.
@@ -132,23 +122,19 @@ AtomicBool {
     /// assert(!flag.load())
     /// ```
     fn fetch_xor(self, value: bool): bool {
-        unsafe {
-            __atomic_xor_u32(self.cell, if value { 1 } else { 0 }) != 0
-        }
+        unsafe { __atomic_xor_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 }
 
-AtomicBool: Drop {
+AtomicBool : Drop {
     fn drop(mut self) {
-        unsafe {
-            __dealloc(self.cell as CPtr<u8>, 4, 4)
-        }
+        unsafe { __dealloc(self.cell as CPtr<u8>, 4, 4) }
     }
 }
 
-unsafe AtomicBool: Send { }
+unsafe AtomicBool : Send {}
 
-unsafe AtomicBool: Sync { }
+unsafe AtomicBool : Sync {}
 
 /// A `i32` that tasks and threads can read and write without a lock.
 ///
@@ -158,7 +144,7 @@ unsafe AtomicBool: Sync { }
 /// assert_eq(counter.load(), 2)
 /// ```
 struct AtomicI32 {
-    cell: CPtr<u32>
+    cell: CPtr<u32>,
 }
 
 AtomicI32 {
@@ -183,9 +169,7 @@ AtomicI32 {
     /// assert_eq(x.load(), 3)
     /// ```
     fn load(self): i32 {
-        unsafe {
-            __atomic_load_u32(self.cell) as i32
-        }
+        unsafe { __atomic_load_u32(self.cell) as i32 }
     }
 
     /// Writes `value`.
@@ -196,9 +180,7 @@ AtomicI32 {
     /// assert_eq(x.load(), 9)
     /// ```
     fn store(self, value: i32) {
-        unsafe {
-            __atomic_store_u32(self.cell, value as u32)
-        }
+        unsafe { __atomic_store_u32(self.cell, value as u32) }
     }
 
     /// Writes `value` and returns the value that was there.
@@ -209,9 +191,7 @@ AtomicI32 {
     /// assert_eq(x.load(), 4)
     /// ```
     fn swap(self, value: i32): i32 {
-        unsafe {
-            __atomic_swap_u32(self.cell, value as u32) as i32
-        }
+        unsafe { __atomic_swap_u32(self.cell, value as u32) as i32 }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
@@ -241,9 +221,7 @@ AtomicI32 {
     /// assert_eq(x.load(), 7)
     /// ```
     fn fetch_add(self, value: i32): i32 {
-        unsafe {
-            __atomic_add_u32(self.cell, value as u32) as i32
-        }
+        unsafe { __atomic_add_u32(self.cell, value as u32) as i32 }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
@@ -254,9 +232,7 @@ AtomicI32 {
     /// assert_eq(x.load(), 3)
     /// ```
     fn fetch_sub(self, value: i32): i32 {
-        unsafe {
-            __atomic_sub_u32(self.cell, value as u32) as i32
-        }
+        unsafe { __atomic_sub_u32(self.cell, value as u32) as i32 }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
@@ -267,9 +243,7 @@ AtomicI32 {
     /// assert_eq(x.load(), 2)
     /// ```
     fn fetch_and(self, value: i32): i32 {
-        unsafe {
-            __atomic_and_u32(self.cell, value as u32) as i32
-        }
+        unsafe { __atomic_and_u32(self.cell, value as u32) as i32 }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
@@ -280,9 +254,7 @@ AtomicI32 {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_or(self, value: i32): i32 {
-        unsafe {
-            __atomic_or_u32(self.cell, value as u32) as i32
-        }
+        unsafe { __atomic_or_u32(self.cell, value as u32) as i32 }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
@@ -293,9 +265,7 @@ AtomicI32 {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_xor(self, value: i32): i32 {
-        unsafe {
-            __atomic_xor_u32(self.cell, value as u32) as i32
-        }
+        unsafe { __atomic_xor_u32(self.cell, value as u32) as i32 }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.
@@ -340,17 +310,15 @@ AtomicI32 {
     }
 }
 
-AtomicI32: Drop {
+AtomicI32 : Drop {
     fn drop(mut self) {
-        unsafe {
-            __dealloc(self.cell as CPtr<u8>, 4, 4)
-        }
+        unsafe { __dealloc(self.cell as CPtr<u8>, 4, 4) }
     }
 }
 
-unsafe AtomicI32: Send { }
+unsafe AtomicI32 : Send {}
 
-unsafe AtomicI32: Sync { }
+unsafe AtomicI32 : Sync {}
 
 /// A `u32` that tasks and threads can read and write without a lock.
 ///
@@ -360,7 +328,7 @@ unsafe AtomicI32: Sync { }
 /// assert_eq(counter.load(), 2)
 /// ```
 struct AtomicU32 {
-    cell: CPtr<u32>
+    cell: CPtr<u32>,
 }
 
 AtomicU32 {
@@ -385,9 +353,7 @@ AtomicU32 {
     /// assert_eq(x.load(), 3)
     /// ```
     fn load(self): u32 {
-        unsafe {
-            __atomic_load_u32(self.cell) as u32
-        }
+        unsafe { __atomic_load_u32(self.cell) as u32 }
     }
 
     /// Writes `value`.
@@ -398,9 +364,7 @@ AtomicU32 {
     /// assert_eq(x.load(), 9)
     /// ```
     fn store(self, value: u32) {
-        unsafe {
-            __atomic_store_u32(self.cell, value as u32)
-        }
+        unsafe { __atomic_store_u32(self.cell, value as u32) }
     }
 
     /// Writes `value` and returns the value that was there.
@@ -411,9 +375,7 @@ AtomicU32 {
     /// assert_eq(x.load(), 4)
     /// ```
     fn swap(self, value: u32): u32 {
-        unsafe {
-            __atomic_swap_u32(self.cell, value as u32) as u32
-        }
+        unsafe { __atomic_swap_u32(self.cell, value as u32) as u32 }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
@@ -443,9 +405,7 @@ AtomicU32 {
     /// assert_eq(x.load(), 7)
     /// ```
     fn fetch_add(self, value: u32): u32 {
-        unsafe {
-            __atomic_add_u32(self.cell, value as u32) as u32
-        }
+        unsafe { __atomic_add_u32(self.cell, value as u32) as u32 }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
@@ -456,9 +416,7 @@ AtomicU32 {
     /// assert_eq(x.load(), 3)
     /// ```
     fn fetch_sub(self, value: u32): u32 {
-        unsafe {
-            __atomic_sub_u32(self.cell, value as u32) as u32
-        }
+        unsafe { __atomic_sub_u32(self.cell, value as u32) as u32 }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
@@ -469,9 +427,7 @@ AtomicU32 {
     /// assert_eq(x.load(), 2)
     /// ```
     fn fetch_and(self, value: u32): u32 {
-        unsafe {
-            __atomic_and_u32(self.cell, value as u32) as u32
-        }
+        unsafe { __atomic_and_u32(self.cell, value as u32) as u32 }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
@@ -482,9 +438,7 @@ AtomicU32 {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_or(self, value: u32): u32 {
-        unsafe {
-            __atomic_or_u32(self.cell, value as u32) as u32
-        }
+        unsafe { __atomic_or_u32(self.cell, value as u32) as u32 }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
@@ -495,9 +449,7 @@ AtomicU32 {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_xor(self, value: u32): u32 {
-        unsafe {
-            __atomic_xor_u32(self.cell, value as u32) as u32
-        }
+        unsafe { __atomic_xor_u32(self.cell, value as u32) as u32 }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.
@@ -542,17 +494,15 @@ AtomicU32 {
     }
 }
 
-AtomicU32: Drop {
+AtomicU32 : Drop {
     fn drop(mut self) {
-        unsafe {
-            __dealloc(self.cell as CPtr<u8>, 4, 4)
-        }
+        unsafe { __dealloc(self.cell as CPtr<u8>, 4, 4) }
     }
 }
 
-unsafe AtomicU32: Send { }
+unsafe AtomicU32 : Send {}
 
-unsafe AtomicU32: Sync { }
+unsafe AtomicU32 : Sync {}
 
 /// A `i64` that tasks and threads can read and write without a lock.
 ///
@@ -562,7 +512,7 @@ unsafe AtomicU32: Sync { }
 /// assert_eq(counter.load(), 2)
 /// ```
 struct AtomicI64 {
-    cell: CPtr<u64>
+    cell: CPtr<u64>,
 }
 
 AtomicI64 {
@@ -587,9 +537,7 @@ AtomicI64 {
     /// assert_eq(x.load(), 3)
     /// ```
     fn load(self): i64 {
-        unsafe {
-            __atomic_load_u64(self.cell) as i64
-        }
+        unsafe { __atomic_load_u64(self.cell) as i64 }
     }
 
     /// Writes `value`.
@@ -600,9 +548,7 @@ AtomicI64 {
     /// assert_eq(x.load(), 9)
     /// ```
     fn store(self, value: i64) {
-        unsafe {
-            __atomic_store_u64(self.cell, value as u64)
-        }
+        unsafe { __atomic_store_u64(self.cell, value as u64) }
     }
 
     /// Writes `value` and returns the value that was there.
@@ -613,9 +559,7 @@ AtomicI64 {
     /// assert_eq(x.load(), 4)
     /// ```
     fn swap(self, value: i64): i64 {
-        unsafe {
-            __atomic_swap_u64(self.cell, value as u64) as i64
-        }
+        unsafe { __atomic_swap_u64(self.cell, value as u64) as i64 }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
@@ -645,9 +589,7 @@ AtomicI64 {
     /// assert_eq(x.load(), 7)
     /// ```
     fn fetch_add(self, value: i64): i64 {
-        unsafe {
-            __atomic_add_u64(self.cell, value as u64) as i64
-        }
+        unsafe { __atomic_add_u64(self.cell, value as u64) as i64 }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
@@ -658,9 +600,7 @@ AtomicI64 {
     /// assert_eq(x.load(), 3)
     /// ```
     fn fetch_sub(self, value: i64): i64 {
-        unsafe {
-            __atomic_sub_u64(self.cell, value as u64) as i64
-        }
+        unsafe { __atomic_sub_u64(self.cell, value as u64) as i64 }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
@@ -671,9 +611,7 @@ AtomicI64 {
     /// assert_eq(x.load(), 2)
     /// ```
     fn fetch_and(self, value: i64): i64 {
-        unsafe {
-            __atomic_and_u64(self.cell, value as u64) as i64
-        }
+        unsafe { __atomic_and_u64(self.cell, value as u64) as i64 }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
@@ -684,9 +622,7 @@ AtomicI64 {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_or(self, value: i64): i64 {
-        unsafe {
-            __atomic_or_u64(self.cell, value as u64) as i64
-        }
+        unsafe { __atomic_or_u64(self.cell, value as u64) as i64 }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
@@ -697,9 +633,7 @@ AtomicI64 {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_xor(self, value: i64): i64 {
-        unsafe {
-            __atomic_xor_u64(self.cell, value as u64) as i64
-        }
+        unsafe { __atomic_xor_u64(self.cell, value as u64) as i64 }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.
@@ -744,17 +678,15 @@ AtomicI64 {
     }
 }
 
-AtomicI64: Drop {
+AtomicI64 : Drop {
     fn drop(mut self) {
-        unsafe {
-            __dealloc(self.cell as CPtr<u8>, 8, 8)
-        }
+        unsafe { __dealloc(self.cell as CPtr<u8>, 8, 8) }
     }
 }
 
-unsafe AtomicI64: Send { }
+unsafe AtomicI64 : Send {}
 
-unsafe AtomicI64: Sync { }
+unsafe AtomicI64 : Sync {}
 
 /// A `u64` that tasks and threads can read and write without a lock.
 ///
@@ -764,7 +696,7 @@ unsafe AtomicI64: Sync { }
 /// assert_eq(counter.load(), 2)
 /// ```
 struct AtomicU64 {
-    cell: CPtr<u64>
+    cell: CPtr<u64>,
 }
 
 AtomicU64 {
@@ -789,9 +721,7 @@ AtomicU64 {
     /// assert_eq(x.load(), 3)
     /// ```
     fn load(self): u64 {
-        unsafe {
-            __atomic_load_u64(self.cell) as u64
-        }
+        unsafe { __atomic_load_u64(self.cell) as u64 }
     }
 
     /// Writes `value`.
@@ -802,9 +732,7 @@ AtomicU64 {
     /// assert_eq(x.load(), 9)
     /// ```
     fn store(self, value: u64) {
-        unsafe {
-            __atomic_store_u64(self.cell, value as u64)
-        }
+        unsafe { __atomic_store_u64(self.cell, value as u64) }
     }
 
     /// Writes `value` and returns the value that was there.
@@ -815,9 +743,7 @@ AtomicU64 {
     /// assert_eq(x.load(), 4)
     /// ```
     fn swap(self, value: u64): u64 {
-        unsafe {
-            __atomic_swap_u64(self.cell, value as u64) as u64
-        }
+        unsafe { __atomic_swap_u64(self.cell, value as u64) as u64 }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
@@ -847,9 +773,7 @@ AtomicU64 {
     /// assert_eq(x.load(), 7)
     /// ```
     fn fetch_add(self, value: u64): u64 {
-        unsafe {
-            __atomic_add_u64(self.cell, value as u64) as u64
-        }
+        unsafe { __atomic_add_u64(self.cell, value as u64) as u64 }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
@@ -860,9 +784,7 @@ AtomicU64 {
     /// assert_eq(x.load(), 3)
     /// ```
     fn fetch_sub(self, value: u64): u64 {
-        unsafe {
-            __atomic_sub_u64(self.cell, value as u64) as u64
-        }
+        unsafe { __atomic_sub_u64(self.cell, value as u64) as u64 }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
@@ -873,9 +795,7 @@ AtomicU64 {
     /// assert_eq(x.load(), 2)
     /// ```
     fn fetch_and(self, value: u64): u64 {
-        unsafe {
-            __atomic_and_u64(self.cell, value as u64) as u64
-        }
+        unsafe { __atomic_and_u64(self.cell, value as u64) as u64 }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
@@ -886,9 +806,7 @@ AtomicU64 {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_or(self, value: u64): u64 {
-        unsafe {
-            __atomic_or_u64(self.cell, value as u64) as u64
-        }
+        unsafe { __atomic_or_u64(self.cell, value as u64) as u64 }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
@@ -899,9 +817,7 @@ AtomicU64 {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_xor(self, value: u64): u64 {
-        unsafe {
-            __atomic_xor_u64(self.cell, value as u64) as u64
-        }
+        unsafe { __atomic_xor_u64(self.cell, value as u64) as u64 }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.
@@ -946,17 +862,15 @@ AtomicU64 {
     }
 }
 
-AtomicU64: Drop {
+AtomicU64 : Drop {
     fn drop(mut self) {
-        unsafe {
-            __dealloc(self.cell as CPtr<u8>, 8, 8)
-        }
+        unsafe { __dealloc(self.cell as CPtr<u8>, 8, 8) }
     }
 }
 
-unsafe AtomicU64: Send { }
+unsafe AtomicU64 : Send {}
 
-unsafe AtomicU64: Sync { }
+unsafe AtomicU64 : Sync {}
 
 /// A `isize` that tasks and threads can read and write without a lock.
 ///
@@ -966,7 +880,7 @@ unsafe AtomicU64: Sync { }
 /// assert_eq(counter.load(), 2)
 /// ```
 struct AtomicIsize {
-    cell: CPtr<u64>
+    cell: CPtr<u64>,
 }
 
 AtomicIsize {
@@ -991,9 +905,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 3)
     /// ```
     fn load(self): isize {
-        unsafe {
-            __atomic_load_u64(self.cell) as isize
-        }
+        unsafe { __atomic_load_u64(self.cell) as isize }
     }
 
     /// Writes `value`.
@@ -1004,9 +916,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 9)
     /// ```
     fn store(self, value: isize) {
-        unsafe {
-            __atomic_store_u64(self.cell, value as u64)
-        }
+        unsafe { __atomic_store_u64(self.cell, value as u64) }
     }
 
     /// Writes `value` and returns the value that was there.
@@ -1017,9 +927,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 4)
     /// ```
     fn swap(self, value: isize): isize {
-        unsafe {
-            __atomic_swap_u64(self.cell, value as u64) as isize
-        }
+        unsafe { __atomic_swap_u64(self.cell, value as u64) as isize }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
@@ -1049,9 +957,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 7)
     /// ```
     fn fetch_add(self, value: isize): isize {
-        unsafe {
-            __atomic_add_u64(self.cell, value as u64) as isize
-        }
+        unsafe { __atomic_add_u64(self.cell, value as u64) as isize }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
@@ -1062,9 +968,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 3)
     /// ```
     fn fetch_sub(self, value: isize): isize {
-        unsafe {
-            __atomic_sub_u64(self.cell, value as u64) as isize
-        }
+        unsafe { __atomic_sub_u64(self.cell, value as u64) as isize }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
@@ -1075,9 +979,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 2)
     /// ```
     fn fetch_and(self, value: isize): isize {
-        unsafe {
-            __atomic_and_u64(self.cell, value as u64) as isize
-        }
+        unsafe { __atomic_and_u64(self.cell, value as u64) as isize }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
@@ -1088,9 +990,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_or(self, value: isize): isize {
-        unsafe {
-            __atomic_or_u64(self.cell, value as u64) as isize
-        }
+        unsafe { __atomic_or_u64(self.cell, value as u64) as isize }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
@@ -1101,9 +1001,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_xor(self, value: isize): isize {
-        unsafe {
-            __atomic_xor_u64(self.cell, value as u64) as isize
-        }
+        unsafe { __atomic_xor_u64(self.cell, value as u64) as isize }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.
@@ -1148,17 +1046,15 @@ AtomicIsize {
     }
 }
 
-AtomicIsize: Drop {
+AtomicIsize : Drop {
     fn drop(mut self) {
-        unsafe {
-            __dealloc(self.cell as CPtr<u8>, 8, 8)
-        }
+        unsafe { __dealloc(self.cell as CPtr<u8>, 8, 8) }
     }
 }
 
-unsafe AtomicIsize: Send { }
+unsafe AtomicIsize : Send {}
 
-unsafe AtomicIsize: Sync { }
+unsafe AtomicIsize : Sync {}
 
 /// A `usize` that tasks and threads can read and write without a lock.
 ///
@@ -1168,7 +1064,7 @@ unsafe AtomicIsize: Sync { }
 /// assert_eq(counter.load(), 2)
 /// ```
 struct AtomicUsize {
-    cell: CPtr<u64>
+    cell: CPtr<u64>,
 }
 
 AtomicUsize {
@@ -1193,9 +1089,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 3)
     /// ```
     fn load(self): usize {
-        unsafe {
-            __atomic_load_u64(self.cell) as usize
-        }
+        unsafe { __atomic_load_u64(self.cell) as usize }
     }
 
     /// Writes `value`.
@@ -1206,9 +1100,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 9)
     /// ```
     fn store(self, value: usize) {
-        unsafe {
-            __atomic_store_u64(self.cell, value as u64)
-        }
+        unsafe { __atomic_store_u64(self.cell, value as u64) }
     }
 
     /// Writes `value` and returns the value that was there.
@@ -1219,9 +1111,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 4)
     /// ```
     fn swap(self, value: usize): usize {
-        unsafe {
-            __atomic_swap_u64(self.cell, value as u64) as usize
-        }
+        unsafe { __atomic_swap_u64(self.cell, value as u64) as usize }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
@@ -1251,9 +1141,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 7)
     /// ```
     fn fetch_add(self, value: usize): usize {
-        unsafe {
-            __atomic_add_u64(self.cell, value as u64) as usize
-        }
+        unsafe { __atomic_add_u64(self.cell, value as u64) as usize }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
@@ -1264,9 +1152,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 3)
     /// ```
     fn fetch_sub(self, value: usize): usize {
-        unsafe {
-            __atomic_sub_u64(self.cell, value as u64) as usize
-        }
+        unsafe { __atomic_sub_u64(self.cell, value as u64) as usize }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
@@ -1277,9 +1163,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 2)
     /// ```
     fn fetch_and(self, value: usize): usize {
-        unsafe {
-            __atomic_and_u64(self.cell, value as u64) as usize
-        }
+        unsafe { __atomic_and_u64(self.cell, value as u64) as usize }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
@@ -1290,9 +1174,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_or(self, value: usize): usize {
-        unsafe {
-            __atomic_or_u64(self.cell, value as u64) as usize
-        }
+        unsafe { __atomic_or_u64(self.cell, value as u64) as usize }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
@@ -1303,9 +1185,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_xor(self, value: usize): usize {
-        unsafe {
-            __atomic_xor_u64(self.cell, value as u64) as usize
-        }
+        unsafe { __atomic_xor_u64(self.cell, value as u64) as usize }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.
@@ -1350,14 +1230,12 @@ AtomicUsize {
     }
 }
 
-AtomicUsize: Drop {
+AtomicUsize : Drop {
     fn drop(mut self) {
-        unsafe {
-            __dealloc(self.cell as CPtr<u8>, 8, 8)
-        }
+        unsafe { __dealloc(self.cell as CPtr<u8>, 8, 8) }
     }
 }
 
-unsafe AtomicUsize: Send { }
+unsafe AtomicUsize : Send {}
 
-unsafe AtomicUsize: Sync { }
+unsafe AtomicUsize : Sync {}

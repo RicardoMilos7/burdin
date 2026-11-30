@@ -27,9 +27,9 @@ priv const BACKLOG: i32 = 128
 /// let a = SocketAddr.new(127, 0, 0, 1, 8080)
 /// assert_eq(format("{}", a), String.from("127.0.0.1:8080"))
 /// ```
-struct SocketAddr: Copy, Clone, Eq, Debug {
-    priv ip: u32
-    priv port: u16
+struct SocketAddr : Copy, Clone, Eq, Debug {
+    priv ip: u32,
+    priv port: u16,
 }
 
 SocketAddr {
@@ -102,7 +102,7 @@ SocketAddr {
             Option.Some((host, port)) => match parse_v4(host) {
                 Option.Some(addr) => Option.Some(SocketAddr { ip: addr.ip, port: port }),
                 Option.None => Option.None,
-            },
+            }
             Option.None => Option.None,
         }
         match parsed {
@@ -117,7 +117,7 @@ SocketAddr {
     }
 }
 
-SocketAddr: Display {
+SocketAddr : Display {
     fn fmt(self, mut f: Formatter) {
         f.pad_plain(self.to_text().as_str())
     }
@@ -162,7 +162,15 @@ priv fn parse_v4(text: str): Option<SocketAddr> {
         return Option.None
     }
     octets[3] = value as u8
-    Option.Some(SocketAddr { ip: ((octets[0] as u32) << 24) | ((octets[1] as u32) << 16) | ((octets[2] as u32) << 8) | (octets[3] as u32), port: 0 })
+    Option.Some(
+        SocketAddr {
+            ip: ((octets[0] as u32) << 24) |
+                ((octets[1] as u32) << 16) |
+                ((octets[2] as u32) << 8) |
+                (octets[3] as u32),
+            port: 0,
+        },
+    )
 }
 
 /// Splits `host:port` at the last colon. An empty host is the wildcard address for `bind`.
@@ -251,7 +259,14 @@ priv fn write_backoff(deadline: u64) {
 priv fn wait_socket(fd: i64, events: i32, deadline: u64, op: str, addr: str): Result<(), IoError> {
     let remaining = remaining(deadline)
     if deadline != 0 && remaining == 0 {
-        return Result.Err(IoError.Net { op: op.to_string(), addr: addr.to_string(), kind: IoErrorKind.TimedOut, os_code: Option.None })
+        return Result.Err(
+            IoError.Net {
+                op: op.to_string(),
+                addr: addr.to_string(),
+                kind: IoErrorKind.TimedOut,
+                os_code: Option.None,
+            },
+        )
     }
     match wait_io(fd, events, remaining) {
         0 => Result.Ok(()),
@@ -277,7 +292,7 @@ priv fn wait_socket(fd: i64, events: i32, deadline: u64, op: str, addr: str): Re
 /// assert_eq(peer.ip(), 2130706433)
 /// ```
 struct TcpListener {
-    priv fd: i64
+    priv fd: i64,
 }
 
 TcpListener {
@@ -305,7 +320,7 @@ TcpListener {
                     return Result.Err(failure)
                 }
                 Result.Ok(TcpListener { fd: fd })
-            },
+            }
             Option.None => Result.Err(net_invalid("bind", addr)),
         }
     }
@@ -380,7 +395,7 @@ TcpListener {
     }
 }
 
-TcpListener: Drop {
+TcpListener : Drop {
     fn drop(mut self) {
         if self.fd >= 0 {
             unsafe {
@@ -406,10 +421,10 @@ TcpListener: Drop {
 /// assert_eq(buf.len(), 4)
 /// ```
 struct TcpStream {
-    priv fd: i64
+    priv fd: i64,
     /// Zero for no timeout; otherwise the time one read or write may wait.
-    priv read_timeout: u64
-    priv write_timeout: u64
+    priv read_timeout: u64,
+    priv write_timeout: u64,
 }
 
 TcpStream {
@@ -478,7 +493,7 @@ TcpStream {
                     })
                 }
                 Result.Ok(TcpStream { fd: fd, read_timeout: 0, write_timeout: 0 })
-            },
+            }
             Option.None => Result.Err(net_invalid("connect", addr)),
         }
     }
@@ -634,7 +649,7 @@ TcpStream {
     }
 }
 
-TcpStream: Read {
+TcpStream : Read {
     /// Appends up to `max` bytes to `buf` and returns how many. Zero is the end of the stream (§`spec/io.md`, IO5).
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
         let deadline = deadline(self.read_timeout)
@@ -653,7 +668,7 @@ TcpStream: Read {
     }
 }
 
-TcpStream: Write {
+TcpStream : Write {
     /// Writes a prefix of `data` and returns how many bytes the socket took.
     fn write(mut self, data: [u8]): Result<usize, IoError> {
         let deadline = deadline(self.write_timeout)
@@ -683,7 +698,7 @@ TcpStream: Write {
     }
 }
 
-TcpStream: Drop {
+TcpStream : Drop {
     fn drop(mut self) {
         if self.fd >= 0 {
             unsafe {
@@ -707,8 +722,8 @@ TcpStream: Drop {
 /// assert_eq(n, 2)
 /// ```
 struct UdpSocket {
-    priv fd: i64
-    priv read_timeout: u64
+    priv fd: i64,
+    priv read_timeout: u64,
 }
 
 UdpSocket {
@@ -731,7 +746,7 @@ UdpSocket {
                     return Result.Err(failure)
                 }
                 Result.Ok(UdpSocket { fd: fd, read_timeout: 0 })
-            },
+            }
             Option.None => Result.Err(net_invalid("bind", addr)),
         }
     }
@@ -793,7 +808,7 @@ UdpSocket {
                     })
                 }
                 Result.Err(net_failure("send", addr))
-            },
+            }
             Option.None => Result.Err(net_invalid("send", addr)),
         }
     }
@@ -853,7 +868,7 @@ UdpSocket {
     }
 }
 
-UdpSocket: Drop {
+UdpSocket : Drop {
     fn drop(mut self) {
         if self.fd >= 0 {
             unsafe {
@@ -875,14 +890,12 @@ UdpSocket: Drop {
 fn lookup_host(host: str, port: u16): Result<List<SocketAddr>, IoError> {
     let text = match offload(|| __dns_lookup(host)) {
         Result.Ok(text) => text,
-        Result.Err(code) => {
-            return Result.Err(IoError.Net {
+        Result.Err(code) => { return Result.Err(IoError.Net {
                 op: "resolve".to_string(),
                 addr: host.to_string(),
                 kind: __io_kind(code),
                 os_code: Option.Some(code),
-            })
-        }
+            }) }
     }
     let mut addresses = List<SocketAddr>.new()
     let mut line = String.new()

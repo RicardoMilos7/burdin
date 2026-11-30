@@ -463,7 +463,9 @@ priv fn aead_seal(key: [u8], nonce: [u8], aad: [u8], plaintext: [u8]): Result<Li
 
 priv fn aead_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8]): Result<List<u8>, CryptoError> {
     if sealed.len() < 16 {
-        return Result.Err(CryptoError.InvalidLength { what: "a sealed message is at least 16 bytes (the tag)".to_string() })
+        return Result.Err(
+            CryptoError.InvalidLength { what: "a sealed message is at least 16 bytes (the tag)".to_string() },
+        )
     }
     let split = sealed.len() - 16
     let ciphertext = sealed[0..split]

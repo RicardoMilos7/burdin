@@ -116,7 +116,7 @@ def check_expand_goldens() -> None:
         ("SIZE + 1", "a `const` initializer stays a constant (INS2)"),
         ("n * 2", "an `if` with a compile-time condition is the branch it chose (INS2)"),
         ('"hi".shout()', "an extension call stays a method call: extensions are not values (INS3)"),
-        ("struct P: Clone, Eq {", "a built-in derive stays (INS5)"),
+        ("struct P : Clone, Eq {", "a built-in derive stays (INS5)"),
     ]:
         check(needle in out, f"expand expand_mix.bd: {why}: `{needle}` missing")
     for needle in ["a + b", "greet(times: 5)"]:

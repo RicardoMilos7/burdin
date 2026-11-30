@@ -21,14 +21,22 @@ What it checks (spec/doc.md has the rules, DC1-DC22, and names the checks that c
   * the coverage report and the `missing_docs` lint (issue #657): the golden report, and the lint and the report list
     the same undocumented items;
   * markup in a doc comment stays text; the output directory is never an unrelated directory, and a second run removes
-    the pages of items that are gone.
+    the pages of items that are gone;
+  * serving (DC26, DC27): `burdin doc --serve` and `burdin std` write the site, listen on a free port of 127.0.0.1
+    (or the one `--port` names), serve its pages with their types, redirect a directory to its `/`, and never serve a
+    file outside the site; `burdin std` keeps its site out of the working directory.
 """
 
 import difflib
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import harness
@@ -120,6 +128,12 @@ for label, args in [
     ("--std with -p", ["--std", "-p", "geometry"]),
     ("--std with --workspace", ["--std", "--workspace"]),
     ("--std with -o and --coverage", ["--std", "--coverage", "-o", "x"]),
+    ("--port without --serve", [str(GEOMETRY), "--port", "8080"]),
+    ("--open without --serve", [str(GEOMETRY), "--open"]),
+    ("--serve with --coverage", [str(GEOMETRY), "--serve", "--coverage"]),
+    ("--serve with json", [str(GEOMETRY), "--serve", "--output-format", "json"]),
+    ("--port out of range", [str(GEOMETRY), "--serve", "--port", "70000"]),
+    ("--port not a number", [str(GEOMETRY), "--serve", "--port", "http"]),
 ]:
     out, err, status = doc(args)
     check(status == 2, f"cli: {label}: expected exit status 2, got {status}: {err.strip()[:300]}")
@@ -530,6 +544,124 @@ with harness.temporary_dir("burdin-doc-output-") as work:
     check(status == 0 and (single / "target" / "doc" / "index.html").is_file(), f"output: a single file's default location: {status} {err.strip()[:200]}")
     single_index = page(single / "target" / "doc", "index.html")
     check("<h1><span class=\"kind\">package</span>" in single_index, "output: a one-file target's page is the overview")
+
+# --- Serving (DC26, DC27) ---------------------------------------------------------------------------------------------
+
+SERVING = re.compile(r"doc: serving (.+) at (http://127\.0\.0\.1:([0-9]+)/)")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+FETCH = urllib.request.build_opener(NoRedirect)
+
+
+def fetch(url: str, method: str = "GET"):
+    """The status, headers, and body of one request; an error status is an answer too."""
+    try:
+        with FETCH.open(urllib.request.Request(url, method=method), timeout=30) as response:
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read()
+
+
+def serve(args, cwd=None, env=None, command="doc"):
+    """Starts `burdin <command> <args>`, waits for its address, and returns the process, the directory it serves,
+    the base URL, the port, and what it printed before serving."""
+    process = subprocess.Popen(
+        [str(burdin), command, *args], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    printed = []
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        line = process.stderr.readline()
+        if not line:
+            break
+        text = harness.text(line).rstrip()
+        printed.append(text)
+        match = SERVING.search(text)
+        if match:
+            return process, Path(match.group(1)), match.group(2), int(match.group(3)), printed
+    process.kill()
+    process.wait()
+    return None, None, None, None, printed
+
+
+def stop(process) -> None:
+    process.kill()
+    process.wait()
+    process.stdout.close()
+    process.stderr.close()
+
+
+def check_served(base: str, site: Path, label: str) -> None:
+    status, headers, body = fetch(base)
+    check(status == 200 and headers.get("Content-Type", "").startswith("text/html"), f"{label}: / is {status}")
+    check(body == (site / "index.html").read_bytes(), f"{label}: / is the site's index.html")
+    status, headers, body = fetch(base + "search-index.js")
+    check(status == 200 and "javascript" in headers.get("Content-Type", ""), f"{label}: the search index: {status}")
+    status, headers, _ = fetch(base + "static/doc.css", method="HEAD")
+    check(status == 200 and "text/css" in headers.get("Content-Type", ""), f"{label}: HEAD of the stylesheet: {status}")
+    status, _, _ = fetch(base + "missing.html")
+    check(status == 404, f"{label}: a missing page is 404, got {status}")
+    status, _, _ = fetch(base + ".burdin-doc")
+    check(status == 404, f"{label}: the marker file is not served, got {status}")
+    status, _, _ = fetch(base + "%2e%2e/%2e%2e/%2e%2e/etc/passwd")
+    check(status in (400, 404), f"{label}: a path out of the site is refused, got {status}")
+    status, _, _ = fetch(base, method="POST")
+    check(status == 405, f"{label}: POST is refused, got {status}")
+
+
+with harness.temporary_dir("burdin-doc-serve-") as work:
+    # `burdin doc --serve` on a package: the site is written where `-o` says, then served on a free port.
+    site = work / "site"
+    process, served, base, port, printed = serve([str(GEOMETRY), "-o", str(site), "--serve", *COMMON])
+    if check(process is not None, f"serve: the address was never printed: {printed[-5:]}"):
+        try:
+            check(any("doc: wrote" in line for line in printed), f"serve: the site is written first: {printed}")
+            check(served == site.resolve(), f"serve: serves {served}, expected {site.resolve()}")
+            check(port != 0, "serve: a free port is chosen")
+            check_served(base, site, "serve")
+            # A directory is redirected to its `/`, so the relative links of its index resolve.
+            module = next(p.name for p in sorted(site.iterdir()) if p.is_dir() and (p / "index.html").is_file())
+            status, headers, _ = fetch(base + module)
+            check(status == 301 and headers.get("Location") == f"/{module}/", f"serve: /{module} redirects: {status}")
+            status, _, body = fetch(base + module + "/")
+            check(status == 200 and body == (site / module / "index.html").read_bytes(), f"serve: /{module}/: {status}")
+        finally:
+            stop(process)
+        # `--port` names the port; a port that is taken is an error with status 1.
+        process, _, base, again, printed = serve([str(GEOMETRY), "-o", str(site), "--serve", "--port", str(port), *COMMON])
+        if check(process is not None and again == port, f"serve: --port {port} is used: {printed[-3:]}"):
+            try:
+                taken = harness.run([burdin, "doc", str(GEOMETRY), "-o", str(work / "other"), "--serve", "--port", str(port), *COMMON], timeout=300)
+                check(taken.returncode == 1 and f"cannot listen on 127.0.0.1:{port}" in harness.text(taken.stderr), f"serve: a taken port: {taken.returncode} {harness.text(taken.stderr)[-300:]}")
+            finally:
+                stop(process)
+
+    # `burdin std`: the standard library, under BURDIN_HOME rather than the working directory.
+    home = work / "home"
+    env = dict(os.environ, BURDIN_HOME=str(home))
+    process, served, base, port, printed = serve([], cwd=work, env=env, command="std")
+    if check(process is not None, f"std: the address was never printed: {printed[-5:]}"):
+        try:
+            check(served.is_relative_to(home.resolve() / "cache" / "doc"), f"std: serves {served}, expected under BURDIN_HOME")
+            check(not (work / "target").exists(), "std: nothing is written to the working directory")
+            check_served(base, served, "std")
+            status, _, body = fetch(base + "deque/struct.Deque.html")
+            check(status == 200 and b'id="method.push_back"' in body, f"std: the Deque page is served: {status}")
+        finally:
+            stop(process)
+    for label, args in [
+        ("a target", ["src"]),
+        ("an unknown option", ["--private"]),
+        ("a bad port", ["--port", "x"]),
+    ]:
+        result = harness.run([burdin, "std", *args], cwd=work, env=env)
+        err = harness.text(result.stderr)
+        check(result.returncode == 2 and "usage: burdin std" in err, f"std cli: {label}: {result.returncode} {err.strip()[:300]}")
 
 print(f"Checked {checks} items.")
 if harness.report_problems(problems):

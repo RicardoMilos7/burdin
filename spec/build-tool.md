@@ -24,7 +24,8 @@ ones last; `burdin commands` lists every command alphabetically):
 | `fix` | apply the compiler's and the linter's machine-applicable fixes | `spec/fix.md` |
 | `ssr` | structural search and replace | `spec/refactor.md` |
 | `refactor` | extract, inline, change a signature, or move an item | `spec/refactor.md` |
-| `doc` | generate documentation as a site, JSON, or a coverage report | `spec/doc.md` |
+| `doc` | generate documentation as a site, JSON, or a coverage report, and serve the site with `--serve` | `spec/doc.md` |
+| `std` | serve the standard library's documentation on localhost | `spec/doc.md`, DC27 |
 | `new` | create a package directory (`--lib` or `--bin`) | `tests/check_new.py` |
 | `init` | write a package into an existing directory | `tests/check_new.py` |
 | `add` | add a path, git, or official dependency and update `burdin.lock` | `spec/packages.md` |
@@ -112,7 +113,7 @@ is still missing.
   `burdin r app` is `burdin run app`. The aliases are: `b` build, `r` run, `t` test, `c` check, `n` new, `i` init,
   `a` add, `f` fmt, `l` lint, `fx` fix, `d` doc, `bn` bench, `w` watch, `rp` repl, `dbg` debug, `fz` fuzz,
   `cl` clean, `s` ssr, `rf` refactor, `xp` expand, `as` asm, `bl` bloat, `ex` explain, `pk` package, `v` vendor,
-  `in` install, `bg` bindgen, and `h` help. `lsp`, `dap`, and `commands` have none.
+  `in` install, `bg` bindgen, and `h` help. `std`, `lsp`, `dap`, and `commands` have none.
 - Long options accept `--option value` and `--option=value`. A flag that takes no value rejects `--flag=value`.
   `-j4` is `-j 4`.
 

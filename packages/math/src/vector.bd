@@ -9,8 +9,8 @@
 /// assert_eq(v.norm(), 5.0)
 /// assert_eq(v.get(0), 3.0)
 /// ```
-struct Vector<const N: usize>: Copy, Clone {
-    data: [f64; N]
+struct Vector<const N: usize> : Copy, Clone {
+    data: [f64; N],
 }
 
 Vector<N> {
@@ -203,7 +203,7 @@ Vector<N> {
     }
 }
 
-Vector<N>: Add {
+Vector<N> : Add {
     fn add(self, other: Vector<N>): Vector<N> {
         let mut out = Vector<N>.zero()
         for i in 0..N {
@@ -213,7 +213,7 @@ Vector<N>: Add {
     }
 }
 
-Vector<N>: Sub {
+Vector<N> : Sub {
     fn sub(self, other: Vector<N>): Vector<N> {
         let mut out = Vector<N>.zero()
         for i in 0..N {
@@ -223,7 +223,7 @@ Vector<N>: Sub {
     }
 }
 
-Vector<N>: Neg {
+Vector<N> : Neg {
     fn neg(self): Vector<N> {
         let mut out = Vector<N>.zero()
         for i in 0..N {
@@ -233,13 +233,13 @@ Vector<N>: Neg {
     }
 }
 
-Vector<N>: Index<f64> {
+Vector<N> : Index<f64> {
     fn index(self, i: usize): &f64 {
         &self.data[i]
     }
 }
 
-Vector<N>: IndexMut<f64> {
+Vector<N> : IndexMut<f64> {
     fn index_mut(mut self, i: usize): &mut f64 {
         &mut self.data[i]
     }

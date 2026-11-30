@@ -1424,7 +1424,7 @@ Reader {
     }
 }
 
-Reader: Deserializer {
+Reader : Deserializer {
     fn deserialize_unit(mut self): Result<(), DeError> {
         self.reads = self.reads + 1
         let node = self.cur
@@ -1933,7 +1933,7 @@ Writer {
     }
 }
 
-Writer: Serializer {
+Writer : Serializer {
     fn serialize_unit(mut self): Result<(), DeError> {
         self.add_scalar("null".to_string())
     }

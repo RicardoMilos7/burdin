@@ -51,13 +51,13 @@ fn run(command: str): Result<i32, IoError> {
 /// assert(mode == Stdio.Inherit)
 /// assert(mode != Stdio.Piped)
 /// ```
-enum Stdio: Copy, Clone, Eq {
+enum Stdio : Copy, Clone, Eq {
     /// The child uses the parent's stream.
-    Inherit
+    Inherit,
     /// The parent gets a handle: `Child.stdin`, `Child.stdout`, or `Child.stderr`.
-    Piped
+    Piped,
     /// The stream is the system's null device.
-    Null
+    Null,
 }
 
 /// A program to start, with its arguments, environment, working directory, and standard streams. Build one with
@@ -80,15 +80,15 @@ enum Stdio: Copy, Clone, Eq {
 /// assert_eq(shell("exit 5", "exit 5").status().unwrap().code(), Option.Some(5))
 /// ```
 struct Command {
-    priv program: String
-    priv arguments: List<String>
-    priv environment: List<String>
-    priv removals: List<String>
-    priv clear_environment: bool
-    priv directory: Option<String>
-    priv stdin_mode: Stdio
-    priv stdout_mode: Stdio
-    priv stderr_mode: Stdio
+    priv program: String,
+    priv arguments: List<String>,
+    priv environment: List<String>,
+    priv removals: List<String>,
+    priv clear_environment: bool,
+    priv directory: Option<String>,
+    priv stdin_mode: Stdio,
+    priv stdout_mode: Stdio,
+    priv stderr_mode: Stdio,
 }
 
 Command {
@@ -238,9 +238,7 @@ Command {
     /// ```
     fn env_remove(mut self, key: str) {
         let mut i: usize = 0
-        while i < self.environment.len()
-            && !same_env_name(entry_name(self.environment[i].as_str()), key)
-        {
+        while i < self.environment.len() && !same_env_name(entry_name(self.environment[i].as_str()), key) {
             i = i + 1
         }
         if i < self.environment.len() {
@@ -476,13 +474,13 @@ Command {
 /// assert(child.wait().unwrap().success())
 /// ```
 struct Child {
-    priv command: String
-    priv pid: i32
-    priv process: usize
-    priv waited: bool
-    priv input: Option<ChildStdin>
-    priv output: Option<ChildStdout>
-    priv errors: Option<ChildStderr>
+    priv command: String,
+    priv pid: i32,
+    priv process: usize,
+    priv waited: bool,
+    priv input: Option<ChildStdin>,
+    priv output: Option<ChildStdout>,
+    priv errors: Option<ChildStderr>,
 }
 
 Child {
@@ -615,7 +613,9 @@ Child {
     /// ```
     fn wait(mut self): Result<ExitStatus, IoError> {
         if self.waited {
-            return Result.Err(IoError.Run { command: self.command.clone(), kind: IoErrorKind.Other, os_code: Option.None })
+            return Result.Err(
+                IoError.Run { command: self.command.clone(), kind: IoErrorKind.Other, os_code: Option.None },
+            )
         }
         self.waited = true
         // The handle's `Drop` closes the pipe at the end of this statement.
@@ -625,7 +625,9 @@ Child {
         }
         let raw = __process_wait(self.pid, self.process)
         if raw == -1 {
-            return Result.Err(IoError.Run { command: self.command.clone(), kind: IoErrorKind.Other, os_code: Option.None })
+            return Result.Err(
+                IoError.Run { command: self.command.clone(), kind: IoErrorKind.Other, os_code: Option.None },
+            )
         }
         Result.Ok(exit_status(raw))
     }
@@ -663,15 +665,11 @@ Child {
         let mut stdout_handle: usize = 0
         let mut stderr_handle: usize = 0
         match self.output.take() {
-            Option.Some(mut handle) => {
-                stdout_handle = handle.into_raw()
-            }
+            Option.Some(mut handle) => { stdout_handle = handle.into_raw() }
             Option.None => {}
         }
         match self.errors.take() {
-            Option.Some(mut handle) => {
-                stderr_handle = handle.into_raw()
-            }
+            Option.Some(mut handle) => { stderr_handle = handle.into_raw() }
             Option.None => {}
         }
         let mut stdout_text = String.new()
@@ -685,19 +683,15 @@ Child {
                     stdout_text = pair.0
                     stderr_text = pair.1
                 }
-                Result.Err(code) => {
-                    return Result.Err(IoError.Read {
+                Result.Err(code) => { return Result.Err(IoError.Read {
                         path: String.from("<child>"),
                         kind: failure_kind(code),
                         os_code: failure_code(code),
-                    })
-                }
+                    }) }
             }
         } else if stdout_handle != 0 {
             match __pipe_read_to_string(stdout_handle) {
-                Result.Ok(text) => {
-                    stdout_text = text
-                }
+                Result.Ok(text) => { stdout_text = text }
                 Result.Err(code) => {
                     __pipe_close(stdout_handle)
                     return Result.Err(IoError.Read {
@@ -710,9 +704,7 @@ Child {
             __pipe_close(stdout_handle)
         } else if stderr_handle != 0 {
             match __pipe_read_to_string(stderr_handle) {
-                Result.Ok(text) => {
-                    stderr_text = text
-                }
+                Result.Ok(text) => { stderr_text = text }
                 Result.Err(code) => {
                     __pipe_close(stderr_handle)
                     return Result.Err(IoError.Read {
@@ -732,7 +724,7 @@ Child {
     }
 }
 
-Child: Drop {
+Child : Drop {
     fn drop(mut self) {
         __process_close(self.process)
     }
@@ -766,7 +758,7 @@ Child: Drop {
 /// assert(out.stdout.len() > 0)
 /// ```
 struct ChildStdin {
-    priv handle: usize
+    priv handle: usize,
 }
 
 ChildStdin {
@@ -812,7 +804,7 @@ ChildStdin {
     }
 }
 
-ChildStdin: Drop {
+ChildStdin : Drop {
     fn drop(mut self) {
         if self.handle != 0 {
             __pipe_close(self.handle)
@@ -844,7 +836,7 @@ ChildStdin: Drop {
 /// assert(child.wait().unwrap().success())
 /// ```
 struct ChildStdout {
-    priv handle: usize
+    priv handle: usize,
 }
 
 ChildStdout {
@@ -923,7 +915,7 @@ ChildStdout {
     }
 }
 
-ChildStdout: Drop {
+ChildStdout : Drop {
     fn drop(mut self) {
         if self.handle != 0 {
             __pipe_close(self.handle)
@@ -955,7 +947,7 @@ ChildStdout: Drop {
 /// assert(child.wait().unwrap().success())
 /// ```
 struct ChildStderr {
-    priv handle: usize
+    priv handle: usize,
 }
 
 ChildStderr {
@@ -1033,7 +1025,7 @@ ChildStderr {
     }
 }
 
-ChildStderr: Drop {
+ChildStderr : Drop {
     fn drop(mut self) {
         if self.handle != 0 {
             __pipe_close(self.handle)
@@ -1060,9 +1052,9 @@ ChildStderr: Drop {
 /// let st = shell("exit 0", "exit 0").status().unwrap()
 /// assert(st.success())
 /// ```
-struct ExitStatus: Copy, Clone, Eq {
-    priv exit_code: Option<i32>
-    priv term_signal: Option<i32>
+struct ExitStatus : Copy, Clone, Eq {
+    priv exit_code: Option<i32>,
+    priv term_signal: Option<i32>,
 }
 
 ExitStatus {
@@ -1159,9 +1151,9 @@ ExitStatus {
 /// assert(out.status.success())
 /// ```
 struct Output {
-    status: ExitStatus
-    stdout: String
-    stderr: String
+    status: ExitStatus,
+    stdout: String,
+    stderr: String,
 }
 
 // ---- the spawn machinery ---------------------------------------------------------------
@@ -1216,12 +1208,20 @@ priv fn spawn_child(
 /// The kind of a process or pipe failure. Those primitives report 0 when the runtime path has no OS code, and 0
 /// is `Other` (`spec/errors.md`, ERR10-ERR11).
 priv fn failure_kind(code: i32): IoErrorKind {
-    if code > 0 { __io_kind(code) } else { IoErrorKind.Other }
+    if code > 0 {
+        __io_kind(code)
+    } else {
+        IoErrorKind.Other
+    }
 }
 
 /// The OS code of a process or pipe failure, when the primitive reported one.
 priv fn failure_code(code: i32): Option<i32> {
-    if code > 0 { Option.Some(code) } else { Option.None }
+    if code > 0 {
+        Option.Some(code)
+    } else {
+        Option.None
+    }
 }
 
 /// The primitive's stream mode: 0 inherited, 1 piped, 2 null.
@@ -1268,9 +1268,7 @@ priv fn child_environment(
     if !clear {
         let inherited = __env_list()
         for entry in inherited {
-            if listed(entry_name(entry.as_str()), overrides)
-                || listed(entry_name(entry.as_str()), removals)
-            {
+            if listed(entry_name(entry.as_str()), overrides) || listed(entry_name(entry.as_str()), removals) {
                 continue
             }
             environment.push(entry.clone())

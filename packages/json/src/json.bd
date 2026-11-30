@@ -174,7 +174,7 @@ Writer {
     }
 }
 
-Writer: Serializer {
+Writer : Serializer {
     fn serialize_unit(mut self): Result<(), DeError> {
         self.value_start()?
         self.out.push_str("null")
@@ -896,7 +896,7 @@ Parser {
     }
 }
 
-Parser: Deserializer {
+Parser : Deserializer {
     fn deserialize_unit(mut self): Result<(), DeError> {
         self.read_literal("null", "expected null")
     }

@@ -42,7 +42,7 @@ const MAX_ATTRIBUTES: usize = 1024
 /// assert_eq(attr.name.as_str(), "id")
 /// assert_eq(attr.value.as_str(), "a1")
 /// ```
-struct Attribute: Clone {
+struct Attribute : Clone {
     name: String,
     value: String,
     namespace: String,
@@ -103,7 +103,7 @@ Attribute {
 /// assert_eq(pi.target.as_str(), "xml-stylesheet")
 /// assert_eq(pi.data.as_str(), "href=\"s.css\"")
 /// ```
-struct Instruction: Clone {
+struct Instruction : Clone {
     target: String,
     data: String,
 }
@@ -115,7 +115,7 @@ struct Instruction: Clone {
 /// let doc = xml.Document.new(xml.Element.new("a")).with_declaration()
 /// assert_eq(doc.to_xml().unwrap().as_str(), "<?xml version=\"1.0\" encoding=\"UTF-8\"?><a/>")
 /// ```
-struct Declaration: Clone {
+struct Declaration : Clone {
     version: String,
     encoding: Option<String>,
     standalone: Option<bool>,
@@ -583,7 +583,8 @@ Element {
     fn attr_ns(self, namespace: str, local: str): Option<String> {
         let mut i: usize = 0
         while i < self.attributes.len() {
-            let found = !self.attributes[i].is_declaration()
+            let found =
+                !self.attributes[i].is_declaration()
                 && self.attributes[i].namespace.as_str() == namespace
                 && self.attributes[i].local_name().as_str() == local
             if found {
@@ -1376,7 +1377,9 @@ Parser {
         let version_at = self.pos
         let version = self.read_pseudo_attribute("version")?
         if version.as_str() != "1.0" {
-            return Result.Err(self.fail_at(format("unsupported XML version '{version}': only 1.0 is supported"), version_at))
+            return Result.Err(
+                self.fail_at(format("unsupported XML version '{version}': only 1.0 is supported"), version_at),
+            )
         }
         let mut encoding: Option<String> = Option.None
         let mut standalone: Option<bool> = Option.None
@@ -1447,7 +1450,9 @@ Parser {
             Result.Err(_) => return Result.Err(self.fail("expected a processing instruction target")),
         }
         if target.as_str().eq_ignore_ascii_case("xml") {
-            return Result.Err(self.fail_at("the XML declaration is only allowed at the very start of the document", target_at))
+            return Result.Err(
+                self.fail_at("the XML declaration is only allowed at the very start of the document", target_at),
+            )
         }
         if self.starts_with_at("?>") {
             self.pos = self.pos + 2
@@ -1523,13 +1528,7 @@ Parser {
             let mut count: usize = 0
             while self.pos < self.text.len() {
                 let b = self.peek()
-                let digit: i32 = if hex {
-                    __hex_value(b)
-                } else if b >= 48 && b <= 57 {
-                    (b - 48) as i32
-                } else {
-                    -1
-                }
+                let digit: i32 = if hex { __hex_value(b) } else if b >= 48 && b <= 57 { (b - 48) as i32 } else { -1 }
                 if digit < 0 {
                     break
                 }
@@ -1576,7 +1575,9 @@ Parser {
         } else if name.as_str() == "apos" {
             out.push('\'')
         } else {
-            return Result.Err(self.fail_at(format("undefined entity '&{name};': only the five predefined entities exist"), start))
+            return Result.Err(
+                self.fail_at(format("undefined entity '&{name};': only the five predefined entities exist"), start),
+            )
         }
         Result.Ok(())
     }
@@ -1730,7 +1731,9 @@ Parser {
             self.skip_ws()
             let value = self.read_attribute_value()?
             if raw.len() >= MAX_ATTRIBUTES {
-                return Result.Err(self.fail_at(format("more than {MAX_ATTRIBUTES} attributes in one element"), attribute_at))
+                return Result.Err(
+                    self.fail_at(format("more than {MAX_ATTRIBUTES} attributes in one element"), attribute_at),
+                )
             }
             if __has_raw(raw, attribute_name) {
                 let shown = attribute_name.clone()
@@ -1746,7 +1749,9 @@ Parser {
             if raw[i].name.as_str() == "xmlns" {
                 if raw[i].value.as_str() == XML_NAMESPACE {
                     self.scopes.truncate(base)
-                    return Result.Err(self.fail_at("the XML namespace cannot be the default namespace", raw[i].position))
+                    return Result.Err(
+                        self.fail_at("the XML namespace cannot be the default namespace", raw[i].position),
+                    )
                 }
                 self.scopes.push(Binding { prefix: String.new(), uri: raw[i].value.clone() })
             } else if raw[i].name.starts_with("xmlns:") {
@@ -1791,17 +1796,22 @@ Parser {
                         Option.Some(uri) => attribute.namespace = uri,
                         Option.None => {
                             self.scopes.truncate(base)
-                            return Result.Err(self.fail_at(
-                                format("the namespace prefix '{attribute_prefix}' is not declared"),
-                                raw[j].position,
-                            ))
+                            return Result.Err(
+                                self.fail_at(
+                                    format("the namespace prefix '{attribute_prefix}' is not declared"),
+                                    raw[j].position,
+                                ),
+                            )
                         }
                     }
                 }
                 // Two names that differ only in the prefix are one attribute when the prefixes name one namespace.
                 if element.has_same_expanded_name(attribute) {
                     self.scopes.truncate(base)
-                    let message = format("duplicate attribute '{}' after resolving its namespace", attribute.name.clone())
+                    let message = format(
+                        "duplicate attribute '{}' after resolving its namespace",
+                        attribute.name.clone(),
+                    )
                     return Result.Err(self.fail_at(message.as_str(), raw[j].position))
                 }
             }
@@ -1852,7 +1862,9 @@ Parser {
                 self.pos = self.pos + 1
                 if name != stack[top].name {
                     let open = stack[top].name.clone()
-                    return Result.Err(self.fail_at(format("the closing tag </{name}> does not match <{open}>"), close_at))
+                    return Result.Err(
+                        self.fail_at(format("the closing tag </{name}> does not match <{open}>"), close_at),
+                    )
                 }
                 let finished = match stack.pop() {
                     Option.Some(element) => element,
@@ -2091,7 +2103,7 @@ Writer {
     }
 }
 
-Writer: Serializer {
+Writer : Serializer {
     fn serialize_unit(mut self): Result<(), DeError> {
         self.leaf("")
     }
@@ -2455,7 +2467,7 @@ Reader {
     }
 }
 
-Reader: Deserializer {
+Reader : Deserializer {
     fn deserialize_unit(mut self): Result<(), DeError> {
         self.reads = self.reads + 1
         let slot = self.value

@@ -238,13 +238,13 @@ priv fn concat(a: str, b: str): String {
 /// assert_eq(it.next(), Option.Some('ñ'))
 /// assert_eq(it.next(), Option.None)
 /// ```
-struct Chars<S>: Clone {
-    priv text: S
-    priv front: usize
-    priv back: usize
+struct Chars<S> : Clone {
+    priv text: S,
+    priv front: usize,
+    priv back: usize,
 }
 
-Chars<str>: Iterator<char> {
+Chars<str> : Iterator<char> {
     /// The next character from the front, or `None` once the front meets the back.
     ///
     /// ```
@@ -262,7 +262,7 @@ Chars<str>: Iterator<char> {
     }
 }
 
-Chars<str>: DoubleEndedIterator<char> {
+Chars<str> : DoubleEndedIterator<char> {
     /// The next character from the back: it steps back over the continuation bytes (`10xxxxxx`) to the byte that
     /// starts the last character, and decodes forward from there.
     ///
@@ -295,13 +295,13 @@ Chars<str>: DoubleEndedIterator<char> {
 /// assert_eq(it.next(), Option.Some((1, 'ñ')))
 /// assert_eq(it.next(), Option.None)
 /// ```
-struct CharIndices<S>: Clone {
-    priv text: S
-    priv front: usize
-    priv back: usize
+struct CharIndices<S> : Clone {
+    priv text: S,
+    priv front: usize,
+    priv back: usize,
 }
 
-CharIndices<str>: Iterator<(usize, char)> {
+CharIndices<str> : Iterator<(usize, char)> {
     /// The next `(byte_offset, char)` pair from the front.
     ///
     /// ```
@@ -320,7 +320,7 @@ CharIndices<str>: Iterator<(usize, char)> {
     }
 }
 
-CharIndices<str>: DoubleEndedIterator<(usize, char)> {
+CharIndices<str> : DoubleEndedIterator<(usize, char)> {
     /// The next `(byte_offset, char)` pair from the back.
     ///
     /// ```
@@ -352,14 +352,14 @@ CharIndices<str>: DoubleEndedIterator<(usize, char)> {
 /// assert_eq(it.next().unwrap(), "b")
 /// assert(it.next().is_none())
 /// ```
-struct Split<S>: Clone {
-    priv text: S
-    priv sep: S
-    priv pos: usize
-    priv done: bool
+struct Split<S> : Clone {
+    priv text: S,
+    priv sep: S,
+    priv pos: usize,
+    priv done: bool,
 }
 
-Split<str>: Iterator<str> {
+Split<str> : Iterator<str> {
     /// The next piece before `sep`, or the remaining tail on the last step.
     ///
     /// ```
@@ -392,14 +392,14 @@ Split<str>: Iterator<str> {
 /// assert_eq(it.next().unwrap(), "a")
 /// assert(it.next().is_none())
 /// ```
-struct RSplit<S>: Clone {
-    priv text: S
-    priv sep: S
-    priv end: usize
-    priv done: bool
+struct RSplit<S> : Clone {
+    priv text: S,
+    priv sep: S,
+    priv end: usize,
+    priv done: bool,
 }
 
-RSplit<str>: Iterator<str> {
+RSplit<str> : Iterator<str> {
     /// The next piece from the back, scanning backward for `sep`.
     ///
     /// ```
@@ -434,16 +434,16 @@ RSplit<str>: Iterator<str> {
 /// assert_eq(it.next().unwrap(), "b")
 /// assert(it.next().is_none())
 /// ```
-struct SplitChar<S>: Clone {
-    priv text: S
-    priv sep: [u8; 4]
-    priv sep_len: usize
-    priv front: usize
-    priv back: usize
-    priv done: bool
+struct SplitChar<S> : Clone {
+    priv text: S,
+    priv sep: [u8; 4],
+    priv sep_len: usize,
+    priv front: usize,
+    priv back: usize,
+    priv done: bool,
 }
 
-SplitChar<str>: Iterator<str> {
+SplitChar<str> : Iterator<str> {
     /// The next piece from the front.
     ///
     /// ```
@@ -466,7 +466,7 @@ SplitChar<str>: Iterator<str> {
     }
 }
 
-SplitChar<str>: DoubleEndedIterator<str> {
+SplitChar<str> : DoubleEndedIterator<str> {
     /// The next piece from the back.
     ///
     /// ```
@@ -501,16 +501,16 @@ SplitChar<str>: DoubleEndedIterator<str> {
 /// assert_eq(it.next().unwrap(), "b")
 /// assert_eq(it.next().unwrap(), "a")
 /// ```
-struct RSplitChar<S>: Clone {
-    priv text: S
-    priv sep: [u8; 4]
-    priv sep_len: usize
-    priv front: usize
-    priv back: usize
-    priv done: bool
+struct RSplitChar<S> : Clone {
+    priv text: S,
+    priv sep: [u8; 4],
+    priv sep_len: usize,
+    priv front: usize,
+    priv back: usize,
+    priv done: bool,
 }
 
-RSplitChar<str>: Iterator<str> {
+RSplitChar<str> : Iterator<str> {
     /// The next piece from the back.
     ///
     /// ```
@@ -536,7 +536,7 @@ RSplitChar<str>: Iterator<str> {
     }
 }
 
-RSplitChar<str>: DoubleEndedIterator<str> {
+RSplitChar<str> : DoubleEndedIterator<str> {
     /// The next piece from the front.
     ///
     /// ```
@@ -567,13 +567,13 @@ RSplitChar<str>: DoubleEndedIterator<str> {
 /// assert_eq(it.next().unwrap(), "b")
 /// assert(it.next().is_none())
 /// ```
-struct SplitWhitespace<S>: Clone {
-    priv text: S
-    priv front: usize
-    priv back: usize
+struct SplitWhitespace<S> : Clone {
+    priv text: S,
+    priv front: usize,
+    priv back: usize,
 }
 
-SplitWhitespace<str>: Iterator<str> {
+SplitWhitespace<str> : Iterator<str> {
     /// The next non-white-space word from the front.
     ///
     /// ```
@@ -605,7 +605,7 @@ SplitWhitespace<str>: Iterator<str> {
     }
 }
 
-SplitWhitespace<str>: DoubleEndedIterator<str> {
+SplitWhitespace<str> : DoubleEndedIterator<str> {
     /// The next non-white-space word from the back.
     ///
     /// ```
@@ -654,13 +654,13 @@ SplitWhitespace<str>: DoubleEndedIterator<str> {
 /// assert_eq(it.next().unwrap(), "b")
 /// assert(it.next().is_none())
 /// ```
-struct Lines<S>: Clone {
-    priv text: S
-    priv front: usize
-    priv back: usize
+struct Lines<S> : Clone {
+    priv text: S,
+    priv front: usize,
+    priv back: usize,
 }
 
-Lines<str>: Iterator<str> {
+Lines<str> : Iterator<str> {
     /// The next line from the front.
     ///
     /// ```
@@ -691,7 +691,7 @@ Lines<str>: Iterator<str> {
     }
 }
 
-Lines<str>: DoubleEndedIterator<str> {
+Lines<str> : DoubleEndedIterator<str> {
     /// The next line from the back.
     ///
     /// ```
@@ -735,13 +735,13 @@ Lines<str>: DoubleEndedIterator<str> {
 /// assert_eq(it.next().unwrap().0, 4)
 /// assert(it.next().is_none())
 /// ```
-struct MatchIndices<S>: Clone {
-    priv text: S
-    priv needle: S
-    priv pos: usize
+struct MatchIndices<S> : Clone {
+    priv text: S,
+    priv needle: S,
+    priv pos: usize,
 }
 
-MatchIndices<str>: Iterator<(usize, str)> {
+MatchIndices<str> : Iterator<(usize, str)> {
     /// The next `(byte_offset, matched_str)` pair.
     ///
     /// ```

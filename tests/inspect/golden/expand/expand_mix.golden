@@ -3,13 +3,13 @@
 
 const SIZE: usize = 64
 
-struct P: Clone, Eq {
+struct P : Clone, Eq {
     x: i32,
     y: i32,
 }
 // Clone, Eq: built in; the compiler implements them structurally, so there is no source form
 
-P: Add {
+P : Add {
     fn add(self, other: P): P {
         P { x: self.x + other.x, y: self.y + other.y }
     }

@@ -127,12 +127,8 @@ fn factorial(n: u64): Option<u64> {
     let mut i: u64 = 2
     while i <= n {
         match result.checked_mul(i) {
-            Option.Some(next) => {
-                result = next
-            }
-            Option.None => {
-                return Option.None
-            }
+            Option.Some(next) => { result = next }
+            Option.None => { return Option.None }
         }
         i = i + 1
     }

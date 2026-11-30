@@ -9,10 +9,10 @@
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
-/// Meters: Add {
+/// Meters : Add {
 ///     fn add(self, other: Meters): Meters {
 ///         Meters { value: self.value + other.value }
 ///     }
@@ -28,10 +28,10 @@ interface Add {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Add {
+    /// Meters : Add {
     ///     fn add(self, other: Meters): Meters {
     ///         Meters { value: self.value + other.value }
     ///     }
@@ -49,10 +49,10 @@ interface Add {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
-/// Meters: Sub {
+/// Meters : Sub {
 ///     fn sub(self, other: Meters): Meters {
 ///         Meters { value: self.value - other.value }
 ///     }
@@ -68,10 +68,10 @@ interface Sub {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Sub {
+    /// Meters : Sub {
     ///     fn sub(self, other: Meters): Meters {
     ///         Meters { value: self.value - other.value }
     ///     }
@@ -89,10 +89,10 @@ interface Sub {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
-/// Meters: Mul {
+/// Meters : Mul {
 ///     fn mul(self, other: Meters): Meters {
 ///         Meters { value: self.value * other.value }
 ///     }
@@ -108,10 +108,10 @@ interface Mul {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Mul {
+    /// Meters : Mul {
     ///     fn mul(self, other: Meters): Meters {
     ///         Meters { value: self.value * other.value }
     ///     }
@@ -129,10 +129,10 @@ interface Mul {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
-/// Meters: Div {
+/// Meters : Div {
 ///     fn div(self, other: Meters): Meters {
 ///         Meters { value: self.value / other.value }
 ///     }
@@ -148,10 +148,10 @@ interface Div {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Div {
+    /// Meters : Div {
     ///     fn div(self, other: Meters): Meters {
     ///         Meters { value: self.value / other.value }
     ///     }
@@ -169,10 +169,10 @@ interface Div {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
-/// Meters: Rem {
+/// Meters : Rem {
 ///     fn rem(self, other: Meters): Meters {
 ///         Meters { value: self.value % other.value }
 ///     }
@@ -188,10 +188,10 @@ interface Rem {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Rem {
+    /// Meters : Rem {
     ///     fn rem(self, other: Meters): Meters {
     ///         Meters { value: self.value % other.value }
     ///     }
@@ -209,10 +209,10 @@ interface Rem {
 ///
 /// ```
 /// struct Bits {
-///     value: u8
+///     value: u8,
 /// }
 ///
-/// Bits: BitAnd {
+/// Bits : BitAnd {
 ///     fn bitand(self, other: Bits): Bits {
 ///         Bits { value: self.value & other.value }
 ///     }
@@ -228,10 +228,10 @@ interface BitAnd {
     ///
     /// ```
     /// struct Bits {
-    ///     value: u8
+    ///     value: u8,
     /// }
     ///
-    /// Bits: BitAnd {
+    /// Bits : BitAnd {
     ///     fn bitand(self, other: Bits): Bits {
     ///         Bits { value: self.value & other.value }
     ///     }
@@ -249,10 +249,10 @@ interface BitAnd {
 ///
 /// ```
 /// struct Bits {
-///     value: u8
+///     value: u8,
 /// }
 ///
-/// Bits: BitOr {
+/// Bits : BitOr {
 ///     fn bitor(self, other: Bits): Bits {
 ///         Bits { value: self.value | other.value }
 ///     }
@@ -268,10 +268,10 @@ interface BitOr {
     ///
     /// ```
     /// struct Bits {
-    ///     value: u8
+    ///     value: u8,
     /// }
     ///
-    /// Bits: BitOr {
+    /// Bits : BitOr {
     ///     fn bitor(self, other: Bits): Bits {
     ///         Bits { value: self.value | other.value }
     ///     }
@@ -289,10 +289,10 @@ interface BitOr {
 ///
 /// ```
 /// struct Bits {
-///     value: u8
+///     value: u8,
 /// }
 ///
-/// Bits: BitXor {
+/// Bits : BitXor {
 ///     fn bitxor(self, other: Bits): Bits {
 ///         Bits { value: self.value ^ other.value }
 ///     }
@@ -308,10 +308,10 @@ interface BitXor {
     ///
     /// ```
     /// struct Bits {
-    ///     value: u8
+    ///     value: u8,
     /// }
     ///
-    /// Bits: BitXor {
+    /// Bits : BitXor {
     ///     fn bitxor(self, other: Bits): Bits {
     ///         Bits { value: self.value ^ other.value }
     ///     }
@@ -329,10 +329,10 @@ interface BitXor {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
-/// Meters: Neg {
+/// Meters : Neg {
 ///     fn neg(self): Meters {
 ///         Meters { value: -self.value }
 ///     }
@@ -348,10 +348,10 @@ interface Neg {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Neg {
+    /// Meters : Neg {
     ///     fn neg(self): Meters {
     ///         Meters { value: -self.value }
     ///     }
@@ -369,10 +369,10 @@ interface Neg {
 ///
 /// ```
 /// struct Flag {
-///     on: bool
+///     on: bool,
 /// }
 ///
-/// Flag: Not {
+/// Flag : Not {
 ///     fn not(self): Flag {
 ///         Flag { on: !self.on }
 ///     }
@@ -388,10 +388,10 @@ interface Not {
     ///
     /// ```
     /// struct Flag {
-    ///     on: bool
+    ///     on: bool,
     /// }
     ///
-    /// Flag: Not {
+    /// Flag : Not {
     ///     fn not(self): Flag {
     ///         Flag { on: !self.on }
     ///     }
@@ -409,10 +409,10 @@ interface Not {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
-/// Meters: Eq {
+/// Meters : Eq {
 ///     fn eq(self, other: Meters): bool {
 ///         self.value == other.value
 ///     }
@@ -428,10 +428,10 @@ interface Eq {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Eq {
+    /// Meters : Eq {
     ///     fn eq(self, other: Meters): bool {
     ///         self.value == other.value
     ///     }
@@ -447,10 +447,10 @@ interface Eq {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Eq {
+    /// Meters : Eq {
     ///     fn eq(self, other: Meters): bool {
     ///         self.value == other.value
     ///     }
@@ -470,10 +470,10 @@ interface Eq {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
-/// Meters: Ord {
+/// Meters : Ord {
 ///     fn lt(self, other: Meters): bool {
 ///         self.value < other.value
 ///     }
@@ -489,10 +489,10 @@ interface Ord {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Ord {
+    /// Meters : Ord {
     ///     fn lt(self, other: Meters): bool {
     ///         self.value < other.value
     ///     }
@@ -509,10 +509,10 @@ interface Ord {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Ord {
+    /// Meters : Ord {
     ///     fn lt(self, other: Meters): bool {
     ///         self.value < other.value
     ///     }
@@ -531,10 +531,10 @@ interface Ord {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Ord {
+    /// Meters : Ord {
     ///     fn lt(self, other: Meters): bool {
     ///         self.value < other.value
     ///     }
@@ -553,10 +553,10 @@ interface Ord {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
-    /// Meters: Ord {
+    /// Meters : Ord {
     ///     fn lt(self, other: Meters): bool {
     ///         self.value < other.value
     ///     }
@@ -591,10 +591,10 @@ interface Index<T> {
     ///
     /// ```
     /// struct Row {
-    ///     items: List<i32>
+    ///     items: List<i32>,
     /// }
     ///
-    /// Row: Index<i32> {
+    /// Row : Index<i32> {
     ///     fn index(self, i: usize): &i32 {
     ///         &self.items[i]
     ///     }
@@ -635,10 +635,10 @@ interface IndexMut<T> {
     ///
     /// ```
     /// struct Row {
-    ///     items: List<i32>
+    ///     items: List<i32>,
     /// }
     ///
-    /// Row: IndexMut<i32> {
+    /// Row : IndexMut<i32> {
     ///     fn index_mut(mut self, i: usize): &mut i32 {
     ///         &mut self.items[i]
     ///     }

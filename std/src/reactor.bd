@@ -22,39 +22,37 @@ extern "C" {
 /// A wait: one task's registration with the reactor. The fields at offsets 0 (`next`) and 24 (`kind`) are read by
 /// the runtime, so the two pointers before `kind` and the field order must not change.
 priv struct Wait repr(C) {
-    next: CPtr<Wait>
-    waiter: CPtr<Waiter>
+    next: CPtr<Wait>,
+    waiter: CPtr<Waiter>,
     /// The descriptor being watched, or -1 for a timer or an offloaded call.
-    fd: i64
+    fd: i64,
     /// Written by the runtime: 1 ready, 2 completed.
-    kind: i32
+    kind: i32,
     /// The timer node while one is linked.
-    timer: CPtr<u8>
+    timer: CPtr<u8>,
     /// Who claimed the wait: 0 none, 1 ready, 2 completed, 3 timed out.
-    claimed: i32
+    claimed: i32,
 }
 
 /// One pending deadline, kept in a list sorted by deadline.
 priv struct Timer repr(C) {
-    deadline: u64
-    wait: CPtr<Wait>
-    prev: CPtr<Timer>
-    next: CPtr<Timer>
+    deadline: u64,
+    wait: CPtr<Wait>,
+    prev: CPtr<Timer>,
+    next: CPtr<Timer>,
 }
 
 /// The process-wide reactor: the runtime's event facility, the timer list, and its lock.
 priv struct Reactor repr(C) {
-    io: CPtr<u8>
-    lock: CPtr<u8>
-    timers: CPtr<Timer>
-    started: usize
+    io: CPtr<u8>,
+    lock: CPtr<u8>,
+    timers: CPtr<Timer>,
+    started: usize,
 }
 
 /// A fresh, unclaimed wait for `fd`; `events` is 1 for readable and 2 for writable, and is ignored for a timer.
 priv fn new_wait(fd: i64): Wait {
-    unsafe {
-        Wait { next: CPtr.null(), waiter: waiter_new(), fd: fd, kind: 0, timer: CPtr.null(), claimed: 0 }
-    }
+    unsafe { Wait { next: CPtr.null(), waiter: waiter_new(), fd: fd, kind: 0, timer: CPtr.null(), claimed: 0 } }
 }
 
 /// The reactor, created and started on first use.
@@ -79,9 +77,7 @@ priv fn reactor(): CPtr<Reactor> {
         __spin_unlock()
         // The thread is started outside the creation lock: it may need the scheduler's lock, which is taken under
         // this one by nothing else.
-        __thread_start(|| {
-            reactor_main(r)
-        })
+        __thread_start(|| { reactor_main(r) })
         r
     }
 }
@@ -345,9 +341,7 @@ priv fn offload_raw(own code: CPtr<u8>, own env: CPtr<u8>) {
 
 /// Whether the calling code runs on a scheduler task, which is what decides between a park and a block.
 priv fn in_task(): bool {
-    unsafe {
-        !current_worker().is_null()
-    }
+    unsafe { !current_worker().is_null() }
 }
 
 /// Sleeps for `nanos` on the reactor's timer, so a task does not hold its worker while it waits. Outside a task it

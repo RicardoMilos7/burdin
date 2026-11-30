@@ -509,7 +509,7 @@ checks (a `todo()` body has the type of anything) and is what `burdin fmt` write
 - **Implementing an interface.** A `refactor.rewrite` action "implement `Shape` for `Rect`" is offered with the range on
   the name of a struct or enum of the entry package, for each interface of the entry package that the type does not
   implement (an `impl` block or a `: Shape` derive list) and that has at least one method without a default body. It
-  writes `Rect: Shape { }` after the type with those methods (the interface's signatures, `todo()` bodies), and adds
+  writes `Rect : Shape { }` after the type (the header as `burdin fmt` writes it, issue #1136) with those methods (the interface's signatures, `todo()` bodies), and adds
   `use module.Shape` when the interface is in another file the type's file does not import. An interface with type
   parameters, associated types, or requirements is not offered: its implementation needs more than the signatures.
 

@@ -408,7 +408,7 @@ fn x25519_generate_secret(): List<u8> {
 
 // ----- Ed25519 ------------------------------------------------------------------------------------------------
 
-priv struct Point: Copy, Clone {
+priv struct Point : Copy, Clone {
     x: [i64; 16],
     y: [i64; 16],
     z: [i64; 16],

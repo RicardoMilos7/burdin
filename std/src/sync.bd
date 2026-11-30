@@ -19,21 +19,21 @@ use task.{Waiter, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_ne
 /// The type-erased state of a lock. Guarded by the scheduler's lock.
 priv struct LockHead repr(C) {
     /// 1 while a writer holds the lock.
-    writer: usize
+    writer: usize,
     /// The number of readers holding the lock.
-    readers: usize
+    readers: usize,
     /// The number of writers waiting. A new reader waits while there is one, so writers are not starved.
-    queued_writers: usize
+    queued_writers: usize,
     /// Everyone waiting for the lock to change.
-    waiters: CPtr<LockLink>
+    waiters: CPtr<LockLink>,
 }
 
 /// A waiter's registration with one lock: it is in the lock's list while `linked` is 1.
 priv struct LockLink repr(C) {
-    next: CPtr<LockLink>
-    waiter: CPtr<Waiter>
-    head: CPtr<LockHead>
-    linked: usize
+    next: CPtr<LockLink>,
+    waiter: CPtr<Waiter>,
+    head: CPtr<LockHead>,
+    linked: usize,
 }
 
 priv fn new_head(): CPtr<LockHead> {
@@ -48,9 +48,7 @@ priv fn new_head(): CPtr<LockHead> {
 }
 
 priv fn free_head(h: CPtr<LockHead>) {
-    unsafe {
-        __dealloc(h as CPtr<u8>, LockHead.size(), 8)
-    }
+    unsafe { __dealloc(h as CPtr<u8>, LockHead.size(), 8) }
 }
 
 // ---- the lock protocol (the scheduler's lock must be held, except where said) ----------------------------------------
@@ -203,17 +201,17 @@ priv fn release_read(h: CPtr<LockHead>) {
 /// assert_eq(doubled, 20)
 /// ```
 struct Mutex<T> {
-    head: CPtr<u8>
+    head: CPtr<u8>,
     /// The protected value, as the only element of a list: its storage is on the heap, so a view of it stays where it is
     /// when the mutex moves.
-    value: List<T>
+    value: List<T>,
 }
 
 // The mutex hands its value to one task at a time, so it may be shared when the value may move between tasks
 // (spec/shared.md, SH5).
-unsafe Mutex<T>: Send where T: Send { }
+unsafe Mutex<T> : Send where T: Send {}
 
-unsafe Mutex<T>: Sync where T: Send { }
+unsafe Mutex<T> : Sync where T: Send {}
 
 Mutex<T> {
     /// A mutex that holds `value`.
@@ -234,9 +232,7 @@ Mutex<T> {
     ///
     /// ```
     /// let counter = Mutex.new(0)
-    /// counter.lock(|v| {
-    ///     *v = *v + 5
-    /// })
+    /// counter.lock(|v| { *v = *v + 5 })
     /// assert_eq(counter.lock(|v| *v), 5)
     /// ```
     fn lock<R, F: FnOnce(&mut T): R>(self, own f: F): R {
@@ -295,11 +291,9 @@ Mutex<T> {
     }
 }
 
-Mutex<T>: Drop {
+Mutex<T> : Drop {
     fn drop(mut self) {
-        unsafe {
-            free_head(self.head as CPtr<LockHead>)
-        }
+        unsafe { free_head(self.head as CPtr<LockHead>) }
     }
 }
 
@@ -316,14 +310,14 @@ Mutex<T>: Drop {
 /// assert_eq(lock.read(|v| *v), 6)
 /// ```
 struct RwLock<T> {
-    head: CPtr<u8>
-    value: List<T>
+    head: CPtr<u8>,
+    value: List<T>,
 }
 
 // Several readers see the value at once, so sharing it needs the value to be `Sync` as well as `Send`.
-unsafe RwLock<T>: Send where T: Send { }
+unsafe RwLock<T> : Send where T: Send {}
 
-unsafe RwLock<T>: Sync where T: Send + Sync { }
+unsafe RwLock<T> : Sync where T: Send + Sync {}
 
 RwLock<T> {
     /// A lock that holds `value`.
@@ -394,9 +388,9 @@ RwLock<T> {
     /// ```
     /// let lock = RwLock.new(4)
     /// assert_eq(lock.try_write(|v| {
-    ///     *v = 5
-    ///     *v
-    /// }), Option.Some(5))
+    ///         *v = 5
+    ///         *v
+    ///     }), Option.Some(5))
     /// ```
     fn try_write<R, F: FnOnce(&mut T): R>(self, own f: F): Option<R> {
         unsafe {
@@ -437,10 +431,8 @@ RwLock<T> {
     }
 }
 
-RwLock<T>: Drop {
+RwLock<T> : Drop {
     fn drop(mut self) {
-        unsafe {
-            free_head(self.head as CPtr<LockHead>)
-        }
+        unsafe { free_head(self.head as CPtr<LockHead>) }
     }
 }

@@ -11,13 +11,13 @@
 // Constants of every materializable kind (spec/const-eval.md, CE3, CE2), including constants built from other
 // constants.
 
-struct Point: Copy, Clone, Eq {
+struct Point : Copy, Clone, Eq {
     x: i32,
     y: i32,
 }
 // Copy, Clone, Eq: built in; the compiler implements them structurally, so there is no source form
 
-enum Color: Copy, Clone, Eq {
+enum Color : Copy, Clone, Eq {
     Red,
     Green,
 }
