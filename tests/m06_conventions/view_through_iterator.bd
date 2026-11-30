@@ -1,0 +1,59 @@
+//@ run
+//> 1 2
+//> 30
+//> bc
+//> 3
+//> a
+
+// An iterator that holds a view of its source yields views *through* that view (spec/memory-rules.md, RT6): an item
+// borrows the collection, not the iterator. Two items stay usable together, a consumer may hold the best item while
+// it calls `next` again, and an item outlives the iterator it came from.
+
+struct Walk<S> {
+    source: S
+    pos: usize
+}
+
+Walk<[T]>: Iterator<&T> {
+    fn next(mut self): Option<&T> {
+        let k = self.pos
+        if k >= self.source.len() {
+            return Option.None
+        }
+        self.pos = k + 1
+        Option.Some(&self.source[k])
+    }
+}
+
+fn walk<T>(items: [T]): Walk<[T]> {
+    Walk { source: items, pos: 0 }
+}
+
+// The item outlives the iterator, a local of this function: it borrows `items`.
+fn first_of<T>(items: [T]): Option<&T> {
+    let mut it = walk(items)
+    it.next()
+}
+
+fn main() {
+    let xs = [1, 2, 3]
+    let mut it = walk(xs[0..3])
+    let a = it.next()
+    let b = it.next()
+    println("{*a.unwrap()} {*b.unwrap()}")
+
+    let words = List.from([String.from("a"), String.from("bc"), String.from("d")])
+    let longest = walk(words.as_slice()).max_by_key(|w| w.len())
+    let total = walk(xs[0..3]).fold(0, |acc, x| acc + *x) * 5
+    println("{total}")
+    println("{longest.unwrap()}")
+
+    let d = Deque<i32>.from([3, 4])
+    let mut dit = d.iter()
+    let c = dit.next()
+    let e = dit.next()
+    println("{*c.unwrap() + *e.unwrap() - 4}")
+
+    let held = first_of(words.as_slice())
+    println("{held.unwrap()}")
+}

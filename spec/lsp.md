@@ -240,14 +240,16 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   written (`[T]`, `[[T]]`, `[u8]`, `[String]`, `[str]`) and which fit when the element does (a one-capital-letter
   name is a type parameter and fits any element, so `[u8].is_ascii` is offered on `[u8]` only and `[T].first` on every
   slice). An array also has `clone` and `cmp`; a slice is an `Iterator` (`spec/iterators.md`, IT5), so it has the
-  adapters (`map`, `filter`, `fold`, ...) and `next_back` too, which an array does not (`xs.map(f)` is E0002;
-  `xs.iter().map(f)` is the spelling). A `List` is not viewed as a slice implicitly: it offers its own methods (its
-  `first`, `contains`, and `sort` are built in) and never an extension of `[T]` that needs `as_slice()`
-  (`list.binary_search(1)` is E0002, so it is not offered). A range offers `clone`, `cmp`, `iter`, and `into_iter`, a
-  tuple `clone` and `cmp`, and the compiler's own iterators (`RangeIter`, `MapIter`, `IterMut`,
-  `ListIntoIter`, `ArrayIntoIter`, `MapIntoIter`, `Chunks`, `ChunksExact`, `Windows`) the methods of `Iterator`. Hover,
-  definition, and signature help answer the same methods: `xs.len` lands in `builtins.bd`, `xs.first` in `slice.bd`,
-  and `xs.swap(` shows `fn swap(mut self, a: usize, b: usize)`. The element of an array literal receiver is read
+  adapters (`map`, `filter`, `fold`, ...) and `next_back` too. A `List` is not viewed as a slice implicitly: it offers
+  its own methods (its `first`, `contains`, and `sort` are built in) and never an extension of `[T]` that needs
+  `as_slice()` (`list.binary_search(1)` is E0002, so it is not offered). A range offers `clone`, `cmp`, `iter`, and
+  `into_iter`, a tuple `clone` and `cmp`, and the compiler's own iterators (`RangeIter`, `MapIter`, `IterMut`,
+  `ListIntoIter`, `ArrayIntoIter`, `MapIntoIter`, `Chunks`, `ChunksExact`, `Windows`) the methods of `Iterator`. An
+  `Iterable` that is not an iterator (an array, a `List`, a `Map`, a range, or any type with an `Iterable` impl block,
+  which `List` and `Map` have in `std`) offers every method of `Iterator` except `next` and `next_back`, because a call
+  reaches them through `iter()` (`spec/iterators.md`, IT10; issue #1129). Hover, definition, and signature help answer
+  the same methods: `xs.len` lands in `builtins.bd`, `xs.first` in `slice.bd`, `list.map` in `iter.bd`, and
+  `xs.swap(` shows `fn swap(mut self, a: usize, b: usize)`. The element of an array literal receiver is read
   from its first element when the typed tree does not hold it (`[1, 2].` is `[i32; _]`).
   `self.` in a method offers the members of the type the method belongs to (its impl block's type, or an extension
   method's receiver), whether or not the body parses. A value whose type is a generic parameter (`s: S`) offers the
@@ -378,6 +380,7 @@ Tests: `completion_offers_members_names_in_scope_and_imports`, `a_dependency_in_
 `arrays_and_slices_offer_the_slice_methods_and_a_list_does_not` (`fixtures/arrays`: an array local, an array literal,
 a `[i32]` and a `[u8]` parameter, and a `List`), `ranges_tuples_and_iterators_have_members` (`fixtures/receivers`),
 `array_and_slice_methods_answer_hover_definition_and_signature_help`,
+`iterator_adapters_on_an_iterable_answer_hover_and_definition` (`fixtures/arrays`: a `List`, an array, and a range),
 `a_bounded_receiver_offers_the_methods_of_its_bounds`, `a_bounded_receiver_completes_on_an_unfinished_line`,
 `hover_on_a_bounded_receiver_names_the_bounds`, `definition_of_a_bound_method_is_the_interface_method`
 (`bounds.rs`, `fixtures/bounds`); the `builtins.rs`, `index.rs`, `nav.rs`, and `official.rs` unit tests.

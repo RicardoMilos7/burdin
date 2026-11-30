@@ -1,9 +1,10 @@
 //! The iteration protocol (`spec/iterators.md`).
 //!
-//! `Iterator<T>` and `Iterable<T>` are ordinary generic interfaces declared by `std`. The built-in collections
-//! implement the protocol in the compiler instead of with impl blocks: a `List<T>`, an array, a slice, a range,
-//! `Chars`, and the compiler-known iterator types have a known item type, and `next`, `iter`, and `into_iter` are
-//! built-in methods (see `builtins::method` and `fncx::call`).
+//! `Iterator<T>` and `Iterable<T>` are ordinary generic interfaces declared by `std`. `List`, `Map`, and the ranges
+//! implement them with impl blocks in `std` like any other type, as do the iterators of `iter_mut()`, `map.iter()`,
+//! `chunks`, and `windows` (issue #1130). The types the compiler builds in implement the protocol here instead: an
+//! array and a slice have a known item type, and `next`, `iter`, and `into_iter` are built-in methods (see
+//! `builtins::method` and `fncx::call`).
 //!
 //! This module answers the questions the checker asks: what an iterator yields, what a collection iterates over,
 //! and whether a type implements `Iterator` or `Iterable` without an impl block.
@@ -13,17 +14,11 @@ use crate::globals::{Globals, adt_key};
 use burdin_tir::Ty;
 
 impl Globals {
-    /// The item type of one of the compiler-known iterators. A slice, an array, and a `List` yield their element
-    /// by value when it is `Copy` and as a shared view otherwise; a map yields a `(&K, &V)` pair.
+    /// The item type of the one iterator the compiler builds in, a slice: its element by value when it is `Copy`, and
+    /// a shared view otherwise. Every other iterator is a `std` struct with an impl block (issue #1130).
     pub(crate) fn builtin_iterator_item(&self, ty: &Ty, env: &crate::generics::Env) -> Option<Ty> {
         Some(match ty {
             Ty::Slice(elem) => Self::element_item(elem, env, self),
-            // `chunks`, `chunks_exact`, and `windows` yield views of the slice they were made from.
-            Ty::SliceChunks(elem, _) | Ty::SliceWindows(elem) => Ty::Slice(elem.clone()),
-            Ty::MapIter(key, value) => Ty::Tuple(vec![Self::shared_view(key), Self::shared_view(value)]),
-            // A mutable iterator yields a writable view of each element; a map's keys stay read-only (IT15).
-            Ty::IterMut(elem) => Self::mutable_view(elem),
-            Ty::MapIterMut(key, value) => Ty::Tuple(vec![Self::shared_view(key), Self::mutable_view(value)]),
             _ => return None,
         })
     }
@@ -37,15 +32,9 @@ impl Globals {
         }
     }
 
-    /// The item type of one of the compiler-known iterable collections: what `iter()` yields.
+    /// The item type of one of the compiler-known iterable collections, an array or a slice: what `iter()` yields.
+    /// `List` and `Map` answer through their impl blocks in `std` ([`Self::declared_item`]).
     pub(crate) fn builtin_iterable_item(&self, ty: &Ty, env: &crate::generics::Env) -> Option<Ty> {
-        // A `List` iterates through the slice view of its elements.
-        if let Some((elem, _)) = self.list_parts(ty) {
-            return Some(Self::element_item(&elem, env, self));
-        }
-        if let Some((key, value, _)) = self.map_parts(ty) {
-            return Some(Ty::Tuple(vec![Self::shared_view(&key), Self::shared_view(&value)]));
-        }
         Some(match ty {
             Ty::Array(elem, _) | Ty::Slice(elem) => Self::element_item(elem, env, self),
             _ => return None,
@@ -83,56 +72,24 @@ impl Globals {
         None
     }
 
-    /// Whether a built-in type implements `FromIterator<item>` without an impl block, or `None` for a struct or an
-    /// enum, which implements it with a block (`spec/iterators.md`, IT18). A `List` and a `Map` are built with the
-    /// default allocator only, so one that stores another allocator never implements it.
-    pub(crate) fn builtin_from_iterator(&self, ty: &Ty, args: &[Ty], env: &crate::generics::Env) -> Option<bool> {
+    /// Whether a `List<String>` collects `str` items, copying each (issue #1019). This is the one `FromIterator` the
+    /// compiler still provides: the list's impl block already has the `from_iter` that takes `String` items, and one
+    /// instance cannot have two members of one name (`spec/iterators.md`, IT18). `None` for every other case, which
+    /// the impl blocks in `std` decide.
+    pub(crate) fn builtin_from_iterator(&self, ty: &Ty, args: &[Ty], _env: &crate::generics::Env) -> Option<bool> {
         let [item] = args else { return None };
-        let iface = self.from_iterator_iface?;
-        let from_items =
-            |target: &Ty, items: Ty| self.satisfies_with(target, &Bound::User(iface, vec![items]), env, &[]);
-        if let Some((elem, alloc)) = self.list_parts(ty) {
-            return Some(
-                alloc.is_global()
-                    && !elem.is_second_class()
-                    && (elem == *item || (elem == Ty::String && *item == Ty::Str)),
-            );
+        if *item == Ty::Str
+            && let Some((Ty::String, alloc)) = self.list_parts(ty)
+        {
+            return Some(alloc.is_global());
         }
-        if let Some((key, value, alloc)) = self.map_parts(ty) {
-            return Some(
-                alloc.is_global()
-                    && *item == Ty::Tuple(vec![key.clone(), value.clone()])
-                    && !key.is_second_class()
-                    && !value.is_second_class()
-                    && self.has_key_eq_in(&key, env),
-            );
-        }
-        Some(match ty {
-            Ty::String => match item {
-                Ty::Char | Ty::Str | Ty::String => true,
-                Ty::Ref { inner, .. } => matches!(**inner, Ty::String | Ty::Str),
-                _ => false,
-            },
-            _ => {
-                if let Some(target) = self.option_payload(ty) {
-                    match self.option_payload(item) {
-                        Some(inner) => from_items(&target, inner),
-                        None => false,
-                    }
-                } else if let Some((target, error)) = self.result_parts(ty) {
-                    match self.result_parts(item) {
-                        Some((inner, item_error)) => error == item_error && from_items(&target, inner),
-                        None => false,
-                    }
-                } else {
-                    return None;
-                }
-            }
-        })
+        None
     }
 
-    /// The item type recorded by a user `Type: Iterator<T>` or `Type: Iterable<T>` block, for a concrete
-    /// instance or a type parameter with the bound in scope.
+    /// The item type recorded by a `Type: Iterator<T>` or `Type: Iterable<T>` block, for a concrete instance or a
+    /// type parameter with the bound in scope. The first block that matches the instance and whose `where` clause it
+    /// meets wins, so `List<T>: Iterable<T> where T: Copy` gives `List<i32>` its item before the `Iterable<&T>` block
+    /// for every other element does.
     pub(crate) fn declared_item(&self, ty: &Ty, iface: Option<usize>, env: &crate::generics::Env) -> Option<Ty> {
         let iface = iface?;
         // An `impl Interface` value has the item its interface names (`crate::opaque`).
@@ -156,25 +113,31 @@ impl Globals {
                 })
             }),
             _ => {
-                let key = adt_key(ty)?;
+                let key = adt_key(ty);
                 self.impls.iter().find_map(|info| {
                     if info.iface != iface {
                         return None;
                     }
                     let subst: Vec<(String, Ty)> = match info.head {
+                        crate::generics::Head::Builtin => self.builtin_impl_match(info, ty)?,
+                        _ if key.is_none() => return None,
                         crate::generics::Head::Plain(k) => {
-                            if k != key {
+                            if Some(k) != key {
                                 return None;
                             }
                             Vec::new()
                         }
-                        crate::generics::Head::Generic(template) => match self.adt_origin.get(&key) {
+                        crate::generics::Head::Generic(template) => match key.and_then(|key| self.adt_origin.get(&key))
+                        {
                             Some((t, args)) if *t == template => {
                                 self.match_impl_args(&info.params, &info.args, args)?
                             }
                             _ => return None,
                         },
                     };
+                    if !self.impl_wheres_met(info, &subst, env) {
+                        return None;
+                    }
                     info.iface_args.first().map(|a| self.subst_ty(a, &subst))
                 })
             }
@@ -189,10 +152,6 @@ impl Globals {
             _ => globals.is_copy(elem),
         };
         if copy { elem.clone() } else { Self::shared_view(elem) }
-    }
-
-    fn mutable_view(ty: &Ty) -> Ty {
-        Ty::Ref { mutable: true, inner: Box::new(ty.clone()) }
     }
 
     fn shared_view(ty: &Ty) -> Ty {
@@ -211,25 +170,22 @@ mod tests {
     }
 
     #[test]
-    fn builtin_collections_have_an_item_type() {
+    fn only_arrays_and_slices_are_built_in_iterables() {
         let mut g = crate::testutil::lang_globals();
+        assert_eq!(g.builtin_iterable_item(&Ty::Array(Box::new(i32_()), 3), &[]), Some(i32_()));
+        let shared = Ty::Ref { mutable: false, inner: Box::new(Ty::String) };
+        assert_eq!(g.builtin_iterable_item(&Ty::Slice(Box::new(Ty::String)), &[]), Some(shared));
+        // A map is `Iterable` through its impl block in `std` (issue #1130), not here.
         let map = g.test_map(Ty::Str, i32_());
-        let item = g.builtin_iterable_item(&map, &[]).expect("a map iterates");
-        assert_eq!(
-            item,
-            Ty::Tuple(vec![
-                Ty::Ref { mutable: false, inner: Box::new(Ty::Str) },
-                Ty::Ref { mutable: false, inner: Box::new(i32_()) }
-            ])
-        );
+        assert_eq!(g.builtin_iterable_item(&map, &[]), None);
     }
 
     #[test]
     fn iterators_report_their_item() {
         let g = Globals::default();
         assert_eq!(g.builtin_iterator_item(&Ty::Slice(Box::new(i32_())), &[]), Some(i32_()));
-        let map = Ty::MapIter(Box::new(Ty::Str), Box::new(i32_()));
-        assert!(g.builtin_iterator_item(&map, &[]).is_some());
+        // Every other iterator is a `std` struct that answers through its impl block (issue #1130).
+        assert_eq!(g.builtin_iterator_item(&Ty::String, &[]), None);
     }
 
     fn globals_with_from_iterator() -> Globals {
@@ -241,70 +197,47 @@ mod tests {
             bounds: vec![Vec::new()],
             requires: Vec::new(),
             assoc: Vec::new(),
+            assoc_bounds: Vec::new(),
             methods: Vec::new(),
         });
         g
     }
 
     #[test]
-    fn builtin_collections_are_built_from_their_items() {
+    fn maps_are_built_through_their_impl_block() {
         let mut g = globals_with_from_iterator();
         g.lang_map = Some(2);
         let pair = Ty::Tuple(vec![Ty::String, i32_()]);
         let map = g.test_map(Ty::String, i32_());
-        assert_eq!(g.builtin_from_iterator(&map, &[pair], &[]), Some(true));
-        assert_eq!(g.builtin_from_iterator(&map, &[Ty::String], &[]), Some(false), "a map is built from pairs");
+        // `Map<K, V>: FromIterator<(K, V)>` is a block in `std` (issue #1130), so the built-in check has no opinion.
+        assert_eq!(g.builtin_from_iterator(&map, &[pair], &[]), None);
+        assert_eq!(g.builtin_from_iterator(&map, &[Ty::String], &[]), None);
     }
 
     #[test]
-    fn a_string_is_built_from_text_items_only() {
-        let g = globals_with_from_iterator();
-        for item in [Ty::Char, Ty::Str, Ty::String, Ty::Ref { mutable: false, inner: Box::new(Ty::String) }] {
-            assert_eq!(g.builtin_from_iterator(&Ty::String, &[item], &[]), Some(true));
-        }
-        assert_eq!(g.builtin_from_iterator(&Ty::String, &[i32_()], &[]), Some(false));
-    }
-
-    #[test]
-    fn option_and_result_collect_through_their_payload() {
+    fn strings_options_and_results_are_built_through_their_impl_blocks() {
+        // `String`, `Option`, and `Result` implement `FromIterator` with blocks in `std` (`spec/iterators.md`, IT18),
+        // so the built-in check has no opinion on any of them.
         let mut g = globals_with_from_iterator();
         g.lang_option = Some(0);
         g.lang_result = Some(1);
-        let payload = Ty::String;
-        let option = g.test_option(payload.clone());
+        for item in [Ty::Char, Ty::Str, Ty::String, i32_()] {
+            assert_eq!(g.builtin_from_iterator(&Ty::String, std::slice::from_ref(&item), &[]), None);
+        }
+        let option = g.test_option(Ty::String);
         let option_item = g.test_option(Ty::Char);
-        assert_eq!(g.builtin_from_iterator(&option, &[option_item], &[]), Some(true));
-        assert_eq!(g.builtin_from_iterator(&option, &[Ty::Char], &[]), Some(false));
-        let result = g.test_result(payload, Ty::String);
+        assert_eq!(g.builtin_from_iterator(&option, &[option_item], &[]), None);
+        let result = g.test_result(Ty::String, Ty::String);
         let ok_item = g.test_result(Ty::Char, Ty::String);
-        assert_eq!(g.builtin_from_iterator(&result, &[ok_item], &[]), Some(true));
-        let other_error = g.test_result(Ty::Char, Ty::Bool);
-        assert_eq!(g.builtin_from_iterator(&result, &[other_error], &[]), Some(false), "the errors must agree");
-        // A struct or an enum answers through its impl blocks, so the built-in check has no opinion.
+        assert_eq!(g.builtin_from_iterator(&result, &[ok_item], &[]), None);
         assert_eq!(g.builtin_from_iterator(&i32_(), &[i32_()], &[]), None);
-    }
-
-    #[test]
-    fn mutable_iterators_yield_writable_views() {
-        let g = Globals::default();
-        let writable = |t: Ty| Ty::Ref { mutable: true, inner: Box::new(t) };
-        let shared = |t: Ty| Ty::Ref { mutable: false, inner: Box::new(t) };
-        // Every element is a `&mut T`, even a `Copy` one: that is what makes it writable (IT15).
-        assert_eq!(g.builtin_iterator_item(&Ty::IterMut(Box::new(i32_())), &[]), Some(writable(i32_())));
-        assert_eq!(g.builtin_iterator_item(&Ty::IterMut(Box::new(Ty::String)), &[]), Some(writable(Ty::String)));
-        // A map yields its keys read-only and its values writable.
-        let map = Ty::MapIterMut(Box::new(i32_()), Box::new(Ty::String));
-        assert_eq!(g.builtin_iterator_item(&map, &[]), Some(Ty::Tuple(vec![shared(i32_()), writable(Ty::String)])));
-        // They are iterators, not iterables: `for` reaches them through `iter_mut()`.
-        assert_eq!(g.builtin_iterable_item(&Ty::IterMut(Box::new(i32_())), &[]), None);
     }
 
     #[test]
     fn only_slices_walk_backwards() {
         let g = Globals::default();
         assert_eq!(g.builtin_double_ended_item(&Ty::Slice(Box::new(i32_())), &[]), Some(i32_()));
-        // The map iterators yield from the front only.
-        assert_eq!(g.builtin_double_ended_item(&Ty::MapIter(Box::new(Ty::Str), Box::new(i32_())), &[]), None);
+        assert_eq!(g.builtin_double_ended_item(&Ty::Array(Box::new(i32_()), 2), &[]), None);
     }
 
     #[test]
@@ -312,20 +245,7 @@ mod tests {
         let g = Globals { iterator_iface: Some(0), double_ended_iface: Some(1), ..Default::default() };
         let slice = Ty::Slice(Box::new(i32_()));
         assert_eq!(g.builtin_iface_args(&slice, 1, &[]), Some(vec![i32_()]));
-        let map = Ty::MapIter(Box::new(Ty::Str), Box::new(i32_()));
-        assert_eq!(g.builtin_iface_args(&map, 1, &[]), None, "a map iterator is not double-ended");
-    }
-
-    #[test]
-    fn slice_window_iterators_yield_slices() {
-        let g = Globals::default();
-        let i = Ty::Int(IntTy::I32);
-        let item = Ty::Slice(Box::new(i.clone()));
-        assert_eq!(g.builtin_iterator_item(&Ty::SliceChunks(Box::new(i.clone()), false), &[]), Some(item.clone()));
-        assert_eq!(g.builtin_iterator_item(&Ty::SliceChunks(Box::new(i.clone()), true), &[]), Some(item.clone()));
-        assert_eq!(g.builtin_iterator_item(&Ty::SliceWindows(Box::new(i.clone())), &[]), Some(item));
-        // They are iterators only: a `for` loop enters them through the protocol, and `iter()` is not theirs.
-        assert_eq!(g.builtin_iterable_item(&Ty::SliceChunks(Box::new(Ty::Int(IntTy::I32)), false), &[]), None);
+        assert_eq!(g.builtin_iface_args(&Ty::String, 1, &[]), None, "a string is not an iterator");
     }
 
     #[test]
@@ -338,6 +258,7 @@ mod tests {
             bounds: vec![Vec::new()],
             requires: Vec::new(),
             assoc: Vec::new(),
+            assoc_bounds: Vec::new(),
             methods: Vec::new(),
         });
         let env: &[(String, Vec<Bound>)] = &[("I".into(), vec![Bound::User(0, vec![i32_()])])];

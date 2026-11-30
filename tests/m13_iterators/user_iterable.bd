@@ -18,6 +18,8 @@ struct Countdown {
 }
 
 Countdown: Iterable<i32> {
+    type Iter = Countdown
+
     fn iter(self): Countdown {
         Countdown { from: self.from }
     }

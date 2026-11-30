@@ -1,0 +1,19 @@
+//@ compile-fail
+
+// A binding must meet the bounds its associated type declares: E0141 at the impl block (spec/associated-types.md,
+// AT2). associated_type_default.bd has the syntax error for a default.
+interface Source {
+    type Item: Display
+    fn get(self): Self.Item
+}
+
+struct Plain {}
+
+struct Wrapper {}
+
+Wrapper: Source { //~ E0141
+    type Item = Plain
+    fn get(self): Plain { Plain {} }
+}
+
+fn main() {}

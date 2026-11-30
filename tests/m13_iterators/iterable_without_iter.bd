@@ -1,12 +1,13 @@
 //@ compile-fail
 
-// `Iterable` promises `iter`; a `for` loop over the type needs it.
+// `Iterable` declares `type Iter` and `fn iter`; an impl must bind the one and the type must have the other
+// (spec/iterators.md, IT4). Both are reported at the impl, and a `for` loop over the type adds nothing.
 struct S {
     n: i32
 }
 
-S: Iterable<i32> {}
+S: Iterable<i32> {} //~ E0140 //~ E0144
 
 fn main() {
-    for x in (S { n: 1 }) {} //~ E0141
+    for x in (S { n: 1 }) {}
 }

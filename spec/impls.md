@@ -3,7 +3,9 @@
 An impl block on a generic type can name specific arguments, and `Drop` can be implemented for a generic type.
 Milestone 21 settles both, together with the rules for the built-in interfaces on generic types. This page is the
 exact behavior; the tests are `tests/m21_reflect/impl_*.bd`, `impl_modules/`, and `derive_conditional.bd`, and the
-Rust unit tests in `crates/burdin_sema/src/impl_match.rs` and `impl_tests.rs`. Rule IDs are IM1-IM9.
+Rust unit tests in `crates/burdin_sema/src/impl_match.rs` and `impl_tests.rs`. Rule IDs are IM1-IM12; IM10, impls on built-in types, is tested by `tests/m21_reflect/impl_builtin*.bd`, IM11,
+free parameters, by `tests/m21_reflect/impl_free_params*.bd`, and IM12, an interface method that is the type's own,
+by `tests/m21_reflect/impl_own_method*.bd`.
 
 ```
 Stack<T> { fn push(mut self, value: T) }       // every instance
@@ -83,6 +85,85 @@ issue #402, whose rule applies to both. The other interfaces are written by hand
 `serialization.md` describes. When #402 lands, the `where` clauses
 of such a block follow IM2: the block covers an instance when the bounds hold, which is the conditional rule (`T: Eq`).
 
+## IM10. Interfaces on built-in types
+
+A built-in type can implement an interface: a slice, an array, a tuple, or a built-in type's name (`String`, `str`,
+`i32`, `bool`, and the others), written as the head of an ordinary impl block.
+
+```
+[T]: Describe { fn describe(self): String { ... } }          // every slice
+[T; N]: Make where T: Make { fn make(): [T; N] { ... } }     // every array; `N` is a usize const parameter
+i32: Describe { ... }
+String: FromIterator<char> { fn from_iter<I: Iterator<char>>(own iter: I): String { ... } }
+```
+
+- **The head is a pattern.** The names in it that no type goes by are the impl's parameters, as in IM1, and a name
+  written as an array's length is a `usize` const parameter (`spec/const-generics.md`, CG4). The block covers the
+  types the head matches, when its `where` clause holds (IM2). A name written twice in the head is E0007, as in IM1.
+- **Only interfaces, and only this package's.** A built-in type belongs to no package, so a block on one implements
+  an interface the same package declares: a package writes `[T]: Describe` for its own `Describe`, and the standard
+  library writes the blocks for its own interfaces. Implementing another package's interface for a built-in type is
+  E0142. Inherent methods (`i32 { ... }`) and `Drop` are E0003, since a built-in type cannot have methods of its own
+  (an extension method, `spec/extensions.md`, adds one to a module instead), and the built-in interfaces of IM8,
+  `From`, and `TryFrom` keep their rules (E0142). `Send` and `Sync` follow from the type's parts (`spec/shared.md`), so
+  a block for either is E0281.
+- **Coherence.** Two blocks of one interface whose heads and interface arguments unify are E0143 (IM4), and two blocks
+  whose heads unify cannot both define a method of one name (E0007).
+- **Method resolution.** The block's methods are the type's: every module sees them, without a `use`, and a call
+  finds them before the compiler's own methods and before any extension method. Where two blocks of one interface
+  apply to one type through their `where` clauses (`List<T>: Iterable<T> where T: Copy` beside
+  `List<T>: Iterable<&T>`), the block whose clause holds is the one called. An array receiver also finds the
+  methods of a block on its slice, through the same view it takes for the slice methods. The interface's default
+  methods apply to a covered type unless the block defines them. A function without `self` is called on the type:
+  `String.from_iter(it)`, or `T.make()` in a generic body whose `T` becomes `i32`.
+- **Bounds.** A bound `T: Describe` is met by a covered type (IM5), in a generic call and as a `where` clause alike.
+
+## IM11. Free parameters
+
+An impl may name a parameter that its head does not: one written only in the interface's arguments, which the `where`
+clause may bound.
+
+```
+Option<C>: FromIterator<Option<T>> where C: FromIterator<T> { ... }   // `T` is free
+String: FromIterator<T> where T: TextPiece { ... }
+```
+
+- **Conformance.** The block covers a type when its head matches (IM2) and the interface's arguments a bound asks for
+  match the block's, which says what each free parameter stands for; then the `where` clause must hold with every
+  parameter known. `Option<List<i32>>` meets `FromIterator<Option<i32>>`, with `T = i32` and `List<i32>:
+  FromIterator<i32>`, and does not meet `FromIterator<Option<String>>`.
+- **Methods.** Each method of the block takes the free parameters as type parameters of its own, before the ones it
+  declares, so a call infers them from its arguments (IT13's inference from an `Iterator` bound included). The
+  clauses on a free parameter are its bounds, and a clause on another name that mentions one (`where C:
+  FromIterator<T>`) is checked at the call too, once the parameter is known (E0141). The body is checked against the
+  clauses on the type's symbolic instance, where `C` is still a name, and again in each instance a call makes.
+- **Coherence.** One block with a free parameter is one member per method on each type it covers, so a type can
+  collect several kinds of items with one `from_iter` (two blocks would be E0007, IM4).
+- **Names.** A free parameter may have the name of one of the type's own parameters (`T` in `Option<C>:
+  FromIterator<Option<T>>`, where `Option` declares `T`). The type's identity instance would map `C` to `T` and
+  capture it, so such a block's bodies are checked on the instance whose arguments are its pattern (`Option<C>`).
+- A plain type (a struct or enum without parameters) cannot have a free parameter yet (E9000), and its impl takes no `where`
+  clause (E9000).
+
+## IM12. The type's own method
+
+An interface method with no default may be the implementing type's own method instead of a method of the impl block:
+a method of the same name declared in an inherent block of the type (or of the instances the impl covers), with the
+interface method's signature under the impl's arguments.
+
+```
+List<T, A> { fn iter(self): [T] { ... } }
+List<T, A>: Iterable<T> where T: Copy, A: Allocator { type Iter = [T] }      // `iter` is the list's own
+List<T, A>: Iterable<&T> where A: Allocator { type Iter = [T] }
+```
+
+This is what lets two impls of one interface on one type share a method: a type has one member of each name (IM4),
+so the two `Iterable` blocks of `List` cannot each define `iter`. The method is checked like one written in the
+block: a different signature is E0003 at the method, as the signature check of every impl method. A type with no
+method of that name at all is E0140 at the impl block. The check runs once every method of the type is known, so the
+inherent block may come before or after the impl. An impl on a built-in type (IM10) still defines its methods in the
+block.
+
 ## IM9. Errors
 
 | Code | Meaning |
@@ -91,6 +172,8 @@ of such a block follow IM2: the block covers an instance when the bounds hold, w
 | E0007 | A name repeated in an impl header, or two methods of one name on one instance |
 | E0131 | A `Drop` impl for specific arguments or with a `where` clause, or one that is not exactly one `drop` |
 | E0141 | An argument that does not meet a bound of the type |
+| E0142 | An impl of another package's interface for a built-in type (IM10) |
+| E0281 | `Send` or `Sync` implemented for a built-in type (IM10) |
 | E0143 | An impl that overlaps an earlier impl of the same interface |
 
 ## Tests
@@ -98,4 +181,9 @@ of such a block follow IM2: the block covers an instance when the bounds hold, w
 `impl_specific` (specific methods, an interface for specific instances, mixed and nested patterns), `impl_modules`
 (the type in another module, named through a module path), `impl_specific_drop` (`Drop` for a generic struct and
 enum), `impl_specific_invalid` (E0003, E0007, E0141, E0143, bodies of unused impls), `impl_drop_invalid` (E0007,
-E0131), and `derive_conditional` (IM8).
+E0131), `derive_conditional` (IM8), `impl_builtin` (IM10: slices, arrays with a const length, scalars,
+`String`, default methods, associated functions, bounds, and the array view), and `impl_builtin_invalid` (IM10's
+E0003, E0007, E0140, E0142, E0143), `impl_free_params` (IM11: a generic struct and a built-in type with a free
+parameter, inference at the call, and a nested bound), and `impl_free_params_invalid` (IM11's E0141 at the call), `impl_free_params_captured` (IM11: a free parameter
+named like the type's own), `impl_own_method` (IM12: an inherent method that is the
+interface method, through a bound), and `impl_own_method_missing` (IM12's E0003 and E0140).

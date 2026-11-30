@@ -98,6 +98,8 @@ impl Fmt<'_> {
             TokenKind::Extern => self.extern_item()?,
             TokenKind::Reserved(word) if word == "derive" => self.derive_decl()?,
             TokenKind::Ident(_) | TokenKind::SelfType if !is_priv => self.impl_block()?,
+            // `[T]: Interface { ... }` and `(A, B): Interface { ... }` (`spec/impls.md`, IM10).
+            TokenKind::LBracket | TokenKind::LParen if !is_priv => self.impl_block()?,
             _ => return Err(self.error("expected an item")),
         };
         parts.push(body);
@@ -415,12 +417,17 @@ impl Fmt<'_> {
             let blank_before = self.blank_before();
             let lead = self.start_of_line();
             let mut parts = vec![lead];
-            // An associated type: `type Name` in an interface, `type Name = Ty` in an implementation
-            // (`spec/associated-types.md`, AT1-AT2).
+            // An associated type: `type Name` or `type Name: Bound` in an interface, `type Name = Ty` in an
+            // implementation (`spec/associated-types.md`, AT1-AT2).
             if self.at(&TokenKind::Type) {
                 parts.push(self.tok_doc());
                 parts.push(space());
                 parts.push(self.ident()?);
+                if self.at(&TokenKind::Colon) {
+                    parts.push(self.tok_doc());
+                    parts.push(space());
+                    parts.push(self.bounds()?);
+                }
                 if self.at(&TokenKind::Eq) {
                     parts.push(space());
                     parts.push(self.tok_doc());

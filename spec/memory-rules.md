@@ -271,6 +271,30 @@ Tests: `m06_conventions/view_lifetime_ok`, `view_of_earlier_local_ok`;
 errors: `view_outlives_temporary`, `view_outlives_inner_local`, `view_outlives_string` (all in `m06_conventions`,
 E0123).
 
+**RT6 Views through a held view (issue #1130).** A parameter whose type is second-class holds views of other
+storage: a struct generic over its source (`Chars<str>`, `DequeIter<&Deque<i32>, i32>`, SC3) is passed by reference,
+but what its views reach is not its own storage. The origin check tells the two apart. A returned view reaches the
+parameter's *own storage* when it borrows the parameter's place (`&self.pos`, an element of an owned field, a pointee of a
+`CPtr` field the parameter holds); it reaches *through* the parameter when it is read from a view the parameter holds
+(`self.text[a..b]`, `&self.source[k]`, `&(*(self.source.ptr + k)).0`, or the result of such a call on a field). A
+function whose every returned view reaches its parameters only through views they hold returns views *through* its
+parameters (`Signature.ret_through`), and a call of it borrows what the argument's views borrow instead of the argument:
+
+- A shared result (`&T`, `str`, `[T]`, or an aggregate of them) takes no loan on the argument. The result holds the
+  loans the argument holds (RF2), so the collection stays borrowed while the result is live, and the argument (an
+  iterator) may be used again, moved, or dropped. `let a = it.next(); let b = it.next()` keeps both, and a consumer
+  such as `max_by_key` may hold the best item while it calls `next` again.
+- A mutable result (`&mut T`, or an aggregate that holds one) would let two calls hand out the same element twice, which
+  no local check can rule out. Only `next` and `next_back` of an `unsafe` impl of `Iterator` or `DoubleEndedIterator`
+  get the rule for one (`unsafe IterMut<&mut List<T, A>>: Iterator<&mut T> { ... }`): `unsafe` is the promise that
+  every item is a different element (US). Any other mutable result borrows its argument exclusively, as before, so an
+  iterator without the promise is *lending*: its item must be dead before the next `next`.
+
+A view that reaches its parameter's own storage keeps the plain rule (RF5): the call borrows the argument. RT2, RT5,
+and the conflict rules apply unchanged to the loans the result holds.
+Tests: `m06_conventions/view_through_iterator` (run), `view_through_mut_iterator` (run); errors:
+`view_through_own_storage` (E0111), `view_through_mut_without_unsafe` (E0111), `view_through_mutate_source` (E0111).
+
 ## 7. Iteration (IT)
 
 **IT1 Borrow.** `for pattern in C { ... }` borrows `C` shared for the whole loop, from the start of the loop to the
@@ -411,7 +435,10 @@ Calling an `extern` function, calling an `unsafe fn` or an `unsafe` interface me
 (holding, passing, dereferencing, or casting a `CPtr`) require an `unsafe` block or an `unsafe fn` body (E0161). The
 body of an `unsafe fn` is an unsafe context; the caller still needs one. An implementation of an `unsafe` interface
 method must repeat the marker (E0003). Inside `unsafe` all the rules above still apply; `unsafe` only enables those
-operations.
+operations. An `unsafe` impl block is a promise the compiler cannot check: for `Send` and `Sync`, that the type is
+safe to move or share across threads (`shared.md`, SH5); for `Iterator` and `DoubleEndedIterator`, that `next` and
+`next_back` never yield the same element twice, which lets their mutable items borrow the collection instead of the
+iterator (RT6).
 Tests: `m08_modules/unsafe_required`, `cptr_requires_unsafe`, `cptr_operations`, `unsafe_fn`,
 `unsafe_fn_call_requires_unsafe`, `m07_generics/unsafe_interface_method`, `m07_generics/unsafe_interface_mismatch`.
 

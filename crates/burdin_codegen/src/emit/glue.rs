@@ -89,13 +89,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 format!("Map<{},{}>", self.structural_key_in(&k, seen), self.structural_key_in(&v, seen))
             }
             Ty::Heap(inner, _) => format!("Heap<{}>", self.structural_key_in(inner, seen)),
-            Ty::MapIter(k, v) => {
-                format!("MapIter<{},{}>", self.structural_key_in(k, seen), self.structural_key_in(v, seen))
-            }
-            Ty::IterMut(inner) => format!("IterMut<{}>", self.structural_key_in(inner, seen)),
-            Ty::MapIterMut(k, v) => {
-                format!("MapIterMut<{},{}>", self.structural_key_in(k, seen), self.structural_key_in(v, seen))
-            }
             Ty::Ref { mutable, inner } => {
                 format!("&{}{}", if *mutable { "mut " } else { "" }, self.structural_key_in(inner, seen))
             }
@@ -247,15 +240,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             // A projection is resolved before code generation and owns nothing on its own.
             Ty::Param(_) | Ty::Const(_) | Ty::Projection { .. } | Ty::TryFromError { .. } => Ok(()),
             // A reference, a slice, or a raw pointer is a view of someone else's storage: dropping it does
-            // nothing. A `MapIter` only borrows its map; the chunks and windows iterators only borrow their slice.
-            Ty::Ref { .. }
-            | Ty::Slice(_)
-            | Ty::CPtr(_)
-            | Ty::MapIter(..)
-            | Ty::IterMut(_)
-            | Ty::MapIterMut(..)
-            | Ty::SliceChunks(..)
-            | Ty::SliceWindows(..) => Ok(()),
+            // nothing.
+            Ty::Ref { .. } | Ty::Slice(_) | Ty::CPtr(_) => Ok(()),
 
             // A closure owns its capture record; its destructor drops the moved-in captures and frees it.
             Ty::Fn { .. } => {

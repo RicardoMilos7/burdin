@@ -168,7 +168,7 @@ fn rt_sig(op: RtOp, globals: &Globals) -> Signature {
         RtOp::NetLastPeer => (Vec::new(), u64_ty()),
         RtOp::NetLastError => (Vec::new(), i32_ty()),
     };
-    Signature { params, ret, has_self: false, ret_origins: Vec::new() }
+    Signature::new(params, ret, false)
 }
 
 /// The signature of an atomic primitive (`spec/shared.md`, SH7): a raw pointer to a word of the width's unsigned
@@ -188,7 +188,7 @@ fn atomic_sig(op: burdin_tir::AtomicOp, width: burdin_tir::AtomicWidth) -> Signa
         AtomicOp::Fence => (Vec::new(), Ty::Unit),
         _ => (vec![ptr(), value()], word()),
     };
-    Signature { params, ret, has_self: false, ret_origins: Vec::new() }
+    Signature::new(params, ret, false)
 }
 
 pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
@@ -426,12 +426,11 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
         | Builtin::RawRead
         | Builtin::RawWrite
         | Builtin::SliceRaw
-        | Builtin::IterMutRaw
         | Builtin::IntStep
         | Builtin::HashKey => Vec::new(),
         _ => vec![ParamSig::plain(Ty::Str)],
     };
-    Signature { params, ret, has_self: false, ret_origins: Vec::new() }
+    Signature::new(params, ret, false)
 }
 
 pub(crate) fn int_ty(name: &str) -> Option<IntTy> {
@@ -484,17 +483,6 @@ fn alloc_result(g: &Globals) -> Ty {
     g.result_ty(Ty::Unit, g.alloc_error_ty.clone().unwrap_or(Ty::Error))
 }
 
-/// The built-in methods of a `Map<K, V, A>` (`recv`): its iterators, whose views read the table in place. Every
-/// other method of a map is written in Burdin in `std/src/std.bd`.
-fn map_method(_g: &Globals, name: &str, _recv: &Ty, k: &Ty, v: &Ty) -> Option<(Method, Vec<ParamSig>, Ty)> {
-    let (k, v) = (&Box::new(k.clone()), &Box::new(v.clone()));
-    Some(match (name, ()) {
-        ("iter", ()) => (Method::Iter, vec![], Ty::MapIter(k.clone(), v.clone())),
-        ("iter_mut", ()) => (Method::IterMut, vec![], Ty::MapIterMut(k.clone(), v.clone())),
-        _ => return None,
-    })
-}
-
 /// The built-in method `name` on a receiver of type `recv`: which method it is, its parameters after the
 /// receiver, and its result. `None` when `recv` has no such method.
 pub(crate) fn method(g: &Globals, name: &str, recv: &Ty) -> Option<(Method, Vec<ParamSig>, Ty)> {
@@ -503,8 +491,9 @@ pub(crate) fn method(g: &Globals, name: &str, recv: &Ty) -> Option<(Method, Vec<
     if matches!(recv, Ty::Float(_)) {
         return float_method(name, recv);
     }
-    if let Some((k, v, _)) = g.map_parts(recv) {
-        return map_method(g, name, recv, &k, &v);
+    // A map has no built-in methods: its iterators are `std`'s `MapEntries` and `MapEntriesMut` too.
+    if g.map_parts(recv).is_some() {
+        return None;
     }
     let plain = |ty: Ty| ParamSig::plain(ty);
     let elem = |t: &Ty| t.clone();
@@ -541,15 +530,6 @@ pub(crate) fn method(g: &Globals, name: &str, recv: &Ty) -> Option<(Method, Vec<
         ("copy_from_slice", Ty::Slice(t)) => (Method::SliceCopyFromSlice, vec![plain(Ty::Slice(t.clone()))], Ty::Unit),
         ("clone_from_slice", Ty::Slice(t)) => {
             (Method::SliceCloneFromSlice, vec![plain(Ty::Slice(t.clone()))], Ty::Unit)
-        }
-        ("chunks", Ty::Slice(t)) => {
-            (Method::SliceChunks, vec![plain(Ty::Int(IntTy::Usize))], Ty::SliceChunks(t.clone(), false))
-        }
-        ("chunks_exact", Ty::Slice(t)) => {
-            (Method::SliceChunks, vec![plain(Ty::Int(IntTy::Usize))], Ty::SliceChunks(t.clone(), true))
-        }
-        ("windows", Ty::Slice(t)) => {
-            (Method::SliceWindows, vec![plain(Ty::Int(IntTy::Usize))], Ty::SliceWindows(t.clone()))
         }
         // `[T].__sort_by(less)`: the insertion sort behind `std`'s `sort_by`, which takes an `Ordering`
         // comparator and adapts it to this `bool` one. The closure is the borrowing wrapper `std` builds, so
@@ -595,7 +575,10 @@ pub(crate) fn method(g: &Globals, name: &str, recv: &Ty) -> Option<(Method, Vec<
         ("iter", Ty::Array(elem, _)) => (Method::Iter, vec![], Ty::Slice(elem.clone())),
         ("iter", Ty::Slice(_)) => (Method::Iter, vec![], recv.clone()),
         // The mutable iterators yield `&mut T` and borrow the collection exclusively (IT15).
-        ("iter_mut", Ty::Array(elem, _)) => (Method::IterMut, vec![], Ty::IterMut(elem.clone())),
+        // An array's is `std`'s `IterMut<&mut [T; N]>`, built in place by the call (`fncx::call`).
+        ("iter_mut", Ty::Array(..)) => {
+            (Method::IterMut, vec![], g.iter_mut_ty(Ty::Ref { mutable: true, inner: Box::new(recv.clone()) }))
+        }
         ("into_iter", Ty::Array(elem, n)) => (Method::IntoIter, vec![], g.array_into_iter_ty((**elem).clone(), *n)),
         _ => return None,
     })
@@ -1089,10 +1072,10 @@ mod tests {
         assert_eq!(method("last", &slice).unwrap().0, Method::SliceLast);
         assert!(method("to_list", &slice).is_some());
 
-        // The window iterators carry their element and, for chunks, the exactness flag.
-        assert_eq!(method("chunks", &slice).unwrap().2, Ty::SliceChunks(Box::new(i32_.clone()), false));
-        assert_eq!(method("chunks_exact", &slice).unwrap().2, Ty::SliceChunks(Box::new(i32_.clone()), true));
-        assert_eq!(method("windows", &slice).unwrap().2, Ty::SliceWindows(Box::new(i32_.clone())));
+        // The window iterators are `std`'s `Chunks`, `ChunksExact`, and `Windows`, reached as extension methods.
+        for name in ["chunks", "chunks_exact", "windows"] {
+            assert!(method(name, &slice).is_none(), "`{name}` is written in `std`");
+        }
 
         // The mutating methods take the indices and the value they are given.
         assert_eq!(method("swap", &slice).unwrap().0, Method::SliceSwap);
@@ -1113,14 +1096,11 @@ mod tests {
         assert!(Method::SliceCloneFromSlice.mutates_receiver());
         assert!(Method::SliceSortBy.mutates_receiver());
         assert!(!Method::SliceGet.mutates_receiver());
-        assert!(!Method::SliceChunks.mutates_receiver());
 
         assert!(Method::AsSlice.result_borrows_receiver());
         assert!(Method::SliceGet.result_borrows_receiver());
         assert!(Method::SliceGetRange.result_borrows_receiver());
         assert!(Method::SliceLast.result_borrows_receiver());
-        assert!(Method::SliceChunks.result_borrows_receiver());
-        assert!(Method::SliceWindows.result_borrows_receiver());
         assert!(!Method::SliceToList.result_borrows_receiver());
 
         assert!(Method::SliceSortBy.owns_argument(1));
@@ -1217,19 +1197,16 @@ mod tests {
     }
 
     #[test]
-    fn a_maps_only_built_in_methods_are_its_iterators() {
+    fn a_map_has_no_built_in_methods() {
         let i32_ = Ty::Int(IntTy::I32);
         let mut g = lang_globals();
         let m = g.test_map(Ty::String, i32_.clone());
         let method = |name: &str| super::method(&g, name, &m);
-        let (found, params, ret) = method("iter").expect("iter");
-        assert_eq!(found, Method::Iter);
-        assert!(params.is_empty());
-        assert_eq!(ret, Ty::MapIter(Box::new(Ty::String), Box::new(i32_.clone())));
-        let (found, _, _) = method("iter_mut").expect("iter_mut");
-        assert_eq!(found, Method::IterMut);
-        // Every other method is written in Burdin in `std`, so the compiler's table has no entry for it.
+        // Every method, the iterators included (issue #1130), is written in Burdin in `std`, so the compiler's table
+        // has no entry for it.
         for name in [
+            "iter",
+            "iter_mut",
             "insert",
             "get",
             "get_mut",

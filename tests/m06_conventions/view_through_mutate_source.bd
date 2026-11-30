@@ -1,0 +1,25 @@
+//@ compile-fail
+
+// An item that borrows through the iterator still borrows the collection (spec/memory-rules.md, RT6): while it is
+// live the collection cannot change, even after the iterator is gone.
+
+struct Walk<S> {
+    source: S
+    pos: usize
+}
+
+Walk<&List<T>>: Iterator<&T> {
+    fn next(mut self): Option<&T> {
+        let k = self.pos
+        self.pos = k + 1
+        self.source.get(k)
+    }
+}
+
+fn main() {
+    let mut xs = List.from([1, 2])
+    let mut it = Walk { source: &xs, pos: 0 }
+    let a = it.next()
+    xs.push(3) //~ E0111
+    println("{*a.unwrap()}")
+}

@@ -64,12 +64,17 @@ fn lengths<I: Iterator<List<i32>>>(own items: I): usize {
     items.count()
 }
 
+fn sum_of<C: Iterable<i32>>(xs: C): i32 {
+    xs.iter().fold(0, |a: i32, b: i32| a + b)
+}
+
 fn main() {
     let mut it = [1, 2].into_iter()
     println("{first_of(mut it)}")
     println(named(Dog { id: 1 }))
     println("{heavy(Dog { id: 2 })}")
     println(shown(7))
+    println("{sum_of([1, 2, 3])}")
     let shelf = Shelf { item: Dog { id: 3 } }
     println(shelf.label())
 }

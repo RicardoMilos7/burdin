@@ -107,6 +107,11 @@ fn a_bounded_receiver_offers_the_methods_of_its_bounds() {
     let nested = s.complete("items.count", 6);
     assert_offers(&nested, &["count", "map", "next"], "`I: Iterator<List<i32>>`");
 
+    // An `Iterable` bound gives `iter()`; the adapters an `Iterable` type takes directly are not the bound's (E0141).
+    let iterable = s.complete("xs.iter", 3);
+    assert_offers(&iterable, &["iter"], "`C: Iterable<i32>`");
+    assert_withholds(&iterable, &["fold", "map", "next", "len"], "`C: Iterable<i32>`");
+
     // A `let` without an annotation hides the parameter: `x` is an `i32` there.
     let shadowed = s.complete("x.abs", 2);
     assert_offers(&shadowed, &["abs", "pow"], "a shadowing `let x`");

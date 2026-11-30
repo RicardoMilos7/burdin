@@ -1,0 +1,21 @@
+//@ compile-fail
+
+// The type's own method must have the interface method's signature (E0003), and a type with no method of the name
+// at all is E0140 at the impl block (spec/impls.md, IM12).
+interface Sized2 {
+    fn size(self): i32
+}
+
+struct Wrong { n: i32 }
+
+Wrong {
+    fn size(self): i64 { 0 } //~ E0003
+}
+
+Wrong: Sized2 {}
+
+struct Missing {}
+
+Missing: Sized2 {} //~ E0140
+
+fn main() {}

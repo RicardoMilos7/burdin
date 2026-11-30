@@ -2,12 +2,19 @@
 //> true
 //> 3
 
+// An interface with no methods can be boxed, and the box downcast back (spec/existentials.md, AN6). `Iterable` was
+// such a marker before it declared `type Iter`; an interface with an associated type is not object-safe (AT5), so the
+// marker is declared here.
+interface Sequence {}
+
+List<i32>: Sequence {}
+
 fn main() {
     let mut list: List<i32> = List<i32>.new()
     list.push(1)
     list.push(2)
     list.push(3)
-    let boxed: any Iterable<i32> = list
+    let boxed: any Sequence = list
     println(boxed.is<List<i32>>().to_string())
     match boxed.downcast<List<i32>>() {
         Option.Some(values) => println(values.len().to_string()),

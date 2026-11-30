@@ -21,7 +21,21 @@ impl FnCx<'_> {
         span: Span,
         expect: Option<&Ty>,
     ) -> tir::Expr {
-        self.generic_call_impl(g, id, args, None, explicit, span, expect)
+        self.generic_call_impl(g, id, args, None, explicit, &[], span, expect)
+    }
+
+    /// A call to a generic function with some type arguments already known: an associated function of an impl
+    /// block on a built-in type knows the impl's names from the type it is called on (`String.from_iter(it)`).
+    pub(super) fn generic_call_seeded(
+        &mut self,
+        g: usize,
+        id: &ast::Ident,
+        args: &[ast::Arg],
+        seed: &[(String, Ty)],
+        span: Span,
+        expect: Option<&Ty>,
+    ) -> tir::Expr {
+        self.generic_call_impl(g, id, args, None, &[], seed, span, expect)
     }
 
     /// A call to a generic function whose arguments are already checked, one expression per `args` entry (the
@@ -36,7 +50,7 @@ impl FnCx<'_> {
         span: Span,
         expect: Option<&Ty>,
     ) -> tir::Expr {
-        self.generic_call_impl(g, id, args, Some(checked), &[], span, expect)
+        self.generic_call_impl(g, id, args, Some(checked), &[], &[], span, expect)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -47,6 +61,7 @@ impl FnCx<'_> {
         args: &[ast::Arg],
         pre: Option<Vec<tir::Expr>>,
         explicit: &[ast::Type],
+        seed: &[(String, Ty)],
         span: Span,
         expect: Option<&Ty>,
     ) -> tir::Expr {
@@ -79,6 +94,11 @@ impl FnCx<'_> {
             Some(bindings) => bindings,
             None => return self.args_then_error(args, span),
         };
+        for (n, t) in seed {
+            if !bindings.iter().any(|(m, _)| m == n) {
+                bindings.push((n.clone(), t.clone()));
+            }
+        }
         for (i, p) in pattern.params.iter().enumerate() {
             let Some(ai) = slots[i] else { continue };
             let hint = generic_hint(globals, &p.ty, &info.params, &info.bounds, &bindings);

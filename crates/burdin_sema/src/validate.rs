@@ -12,6 +12,7 @@ use burdin_tir::Ty;
 fn impl_instance(globals: &Globals, info: &crate::generics::ImplInfo) -> Option<(bool, usize)> {
     match info.head {
         Head::Plain(key) => Some(key),
+        Head::Builtin => None,
         Head::Generic(template) => {
             let identity = globals.generic_adts[template].identity;
             let own = globals.adt_instances.get(&(template, info.args.clone())).copied();
@@ -20,13 +21,73 @@ fn impl_instance(globals: &Globals, info: &crate::generics::ImplInfo) -> Option<
     }
 }
 
-/// E0141: an impl of an interface must also implement everything the interface requires.
-pub(crate) fn check_impl_requirements(globals: &Globals, diags: &mut Diagnostics) {
-    for info in &globals.impls {
-        let Some((is_enum, id)) = impl_instance(globals, info) else { continue };
-        let ty =
-            if is_enum { Ty::Enum(globals.enum_refs[id].clone()) } else { Ty::Struct(globals.struct_refs[id].clone()) };
+/// An impl block's methods by name, with their functions and the spans they are declared at.
+type ImplMethods = Vec<(String, burdin_tir::FuncId, burdin_diag::Span)>;
+
+/// The type an impl block's methods take as `Self`, and those methods by name with their functions and spans:
+/// the struct or enum instance's methods table, or the methods of an impl on a built-in type
+/// (`spec/impls.md`, IM10), whose `Self` is the head with the impl's parameters in it.
+fn impl_self_and_methods(
+    globals: &Globals,
+    index: usize,
+    info: &crate::generics::ImplInfo,
+) -> Option<(Ty, ImplMethods)> {
+    if info.head == Head::Builtin {
+        let methods = globals
+            .extensions
+            .iter()
+            .filter(|e| e.from_impl == Some(index))
+            .filter_map(|e| Some((e.name.clone(), e.func?, e.span)))
+            .collect();
+        return Some((info.args.first()?.clone(), methods));
+    }
+    let key = impl_instance(globals, info)?;
+    let (is_enum, id) = key;
+    let ty =
+        if is_enum { Ty::Enum(globals.enum_refs[id].clone()) } else { Ty::Struct(globals.struct_refs[id].clone()) };
+    let methods = globals.interfaces[info.iface]
+        .methods
+        .iter()
+        .filter_map(|m| {
+            let func = *globals.methods.get(&(key, m.name.clone()))?;
+            let span = *globals.method_spans.get(&(key, m.name.clone()))?;
+            Some((m.name.clone(), func, span))
+        })
+        .collect();
+    Some((ty, methods))
+}
+
+/// E0140: the implementing type must have every method of the interface that has no default, either in the impl block
+/// or as its own method (`spec/impls.md`, IM12). It runs once every signature is resolved, so the type's own methods
+/// are known whichever block comes first. A built-in head's methods are the block's own, which
+/// `check_missing_methods` already checked.
+pub(crate) fn check_impl_methods(globals: &Globals, diags: &mut Diagnostics) {
+    for (index, info) in globals.impls.iter().enumerate() {
+        if info.head == Head::Builtin {
+            continue;
+        }
+        let Some((_, methods)) = impl_self_and_methods(globals, index, info) else { continue };
         let iface = &globals.interfaces[info.iface];
+        for m in iface.methods.iter().filter(|m| !m.has_default) {
+            if !methods.iter().any(|(n, ..)| *n == m.name) {
+                let d = diags.error(
+                    Code::MISSING_INTERFACE_METHOD,
+                    info.span,
+                    format!("this implementation of `{}` is missing the method `{}`", iface.name, m.name),
+                );
+                d.label(info.span, format!("missing `{}`", m.name));
+            }
+        }
+    }
+}
+
+/// E0141: an impl of an interface must also implement everything the interface requires, and bind each associated
+/// type to a type that meets its declared bounds.
+pub(crate) fn check_impl_requirements(globals: &Globals, diags: &mut Diagnostics) {
+    for (index, info) in globals.impls.iter().enumerate() {
+        let Some((ty, _)) = impl_self_and_methods(globals, index, info) else { continue };
+        let iface = &globals.interfaces[info.iface];
+        check_assoc_bounds(globals, info, &ty, diags);
         // A generic interface's `requires` bounds name its parameters; the impl's arguments replace them.
         let subst: Vec<(String, Ty)> = iface.params.iter().cloned().zip(info.iface_args.iter().cloned()).collect();
         for r in &iface.requires {
@@ -46,20 +107,44 @@ pub(crate) fn check_impl_requirements(globals: &Globals, diags: &mut Diagnostics
     }
 }
 
+/// E0141: each associated type an impl binds meets the bounds its interface declares on it (`type Iter: Iterator<T>`,
+/// `spec/associated-types.md`, AT2).
+fn check_assoc_bounds(globals: &Globals, info: &crate::generics::ImplInfo, ty: &Ty, diags: &mut Diagnostics) {
+    let iface = &globals.interfaces[info.iface];
+    let mut subst: Vec<(String, Ty)> = iface.params.iter().cloned().zip(info.iface_args.iter().cloned()).collect();
+    subst.push(("Self".to_string(), ty.clone()));
+    for (k, name) in iface.assoc.iter().enumerate() {
+        let Some((_, binding)) = info.assoc.iter().find(|(n, _)| n == name) else { continue };
+        if *binding == Ty::Error {
+            continue;
+        }
+        for b in &iface.assoc_bounds[k] {
+            let bound = globals.subst_bound(b, &subst);
+            if !globals.satisfies(binding, &bound, &info.wheres) {
+                diags.error(
+                    Code::BOUND_NOT_SATISFIED,
+                    info.span,
+                    format!(
+                        "`{}` requires its associated type `{name}` to implement `{}`, which `{binding}` does not",
+                        iface.name,
+                        globals.bound_name(&bound)
+                    ),
+                );
+            }
+        }
+    }
+}
+
 /// E0003: a method in a `Type: Interface` implementation must have the interface method's signature: the same
 /// receiver and conventions, the same parameter types, and the same return type (issue #68).
 pub(crate) fn check_impl_signatures(globals: &Globals, diags: &mut Diagnostics) {
-    for info in &globals.impls {
-        let Some((is_enum, id)) = impl_instance(globals, info) else { continue };
-        let key = (is_enum, id);
-        let self_ty =
-            if is_enum { Ty::Enum(globals.enum_refs[id].clone()) } else { Ty::Struct(globals.struct_refs[id].clone()) };
+    for (index, info) in globals.impls.iter().enumerate() {
+        let Some((self_ty, methods)) = impl_self_and_methods(globals, index, info) else { continue };
         let mut env: Vec<(String, Ty)> = vec![("Self".to_string(), self_ty)];
         // A generic interface's parameters stand for the impl's arguments in every method signature.
         env.extend(globals.interfaces[info.iface].params.iter().cloned().zip(info.iface_args.iter().cloned()));
         for expected in &globals.interfaces[info.iface].methods {
-            let Some(&func) = globals.methods.get(&(key, expected.name.clone())) else { continue };
-            let Some(&span) = globals.method_spans.get(&(key, expected.name.clone())) else { continue };
+            let Some(&(_, func, span)) = methods.iter().find(|(n, ..)| *n == expected.name) else { continue };
             // A method with its own type parameters (`fn map<U>`) has no single concrete signature to compare; its
             // calls are checked against the bounds instead.
             if expected.generic || globals.method_templates.contains_key(&func) {

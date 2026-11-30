@@ -1,0 +1,16 @@
+// Impl blocks on built-in types: a slice, an array with a const length, a tuple, and a scalar (spec/impls.md, IM10).
+[T]:Describe{
+fn describe(self):String{"slice".to_string()}
+}
+
+[T;N]:Make where T:Make{
+    fn make():[T;N]{[T.make();N]}
+}
+
+(A,B):Describe where A:Display,B:Display {
+    fn describe(self): String {
+        "{self.0} {self.1}"
+    }
+}
+
+i32:Make{fn make():i32{7}}

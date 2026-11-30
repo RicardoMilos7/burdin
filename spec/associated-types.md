@@ -4,9 +4,9 @@ An interface may name a type that each implementation chooses. The interface wri
 (`Self.Name`, `T.Name`, or `<T as Interface>.Name`) reads the implementation's choice back. Issue #393 settles the
 feature; milestone 21 (`tests/m21_reflect/`) carries its tests. Rule IDs are AT1-AT7.
 
-The stage 1 iteration decision (`spec/stage1-subset.md`, item 2) keeps `Iterator<T>` generic and `Iterable<T>` a
-marker. Associated types are the general feature the design's `Iterator` sketch implies; they are implemented here
-without changing `Iterator<T>`, so a later milestone may still decide whether the pointer-like iterators use them.
+The stage 1 iteration decision (`spec/stage1-subset.md`, item 2) keeps `Iterator<T>` generic. `Iterable<T>` uses an
+associated type for the iterator `iter()` returns (`type Iter: Iterator<T>`, `spec/iterators.md`, IT4), which is
+what made the bounds of AT1 necessary.
 
 ```
 interface Container {
@@ -34,11 +34,20 @@ fn make(): <Counter as Container>.Item { 3 }
 
 ## AT1. Declaration
 
-An interface body may contain `type Name`. It is a member of the interface, in the same namespace as its methods: a
-name may not be both a method and an associated type, nor two associated types, and the second occurrence is E0007.
-Stage 1 gives an associated type no bound and no default. `type Name: Bound`, `type Name = Ty`, and a bound or
-default written any other way are a parse error (E0001) with a message saying to write `type Name`. The names are
-stored on `InterfaceInfo::assoc` in declaration order.
+An interface body may contain `type Name` or `type Name: Bound + Bound`. It is a member of the interface, in the
+same namespace as its methods: a name may not be both a method and an associated type, nor two associated types, and
+the second occurrence is E0007. An associated type takes no default: `type Name = Ty` (with or without bounds) is a
+parse error (E0001) with a message saying to bind it in each implementation. The names are stored on
+`InterfaceInfo::assoc` in declaration order, and the bounds on `InterfaceInfo::assoc_bounds`, parallel to it.
+
+The bounds are resolved with the interface's type parameters in scope (`type Iter: Iterator<T>` in
+`interface Iterable<T>`). They mean two things:
+
+- Every binding must meet them (AT2).
+- A projection of the type meets them (AT3): in `fn f<C: Iterable<i32>>(c: C)`, the type of `c.iter()` is
+  `<C as Iterable<i32>>.Iter`, which is an `Iterator<i32>`, so `next` and the adapters apply to it. The bounds are read
+  with the interface's parameters replaced by the projection's arguments and `Self` by its self type, beside the
+  bounds a `where` clause puts on the projection (AT7).
 
 ## AT2. Binding
 
@@ -51,6 +60,7 @@ exactly once. The errors are:
 | A binding names an associated type the interface does not declare | E0144 | that binding |
 | The same associated type is bound twice | E0007 | the second binding (the first is kept) |
 | A `type` entry in a block with no interface (inherent, `Drop`, `From`, `TryFrom`, a built-in interface) | E0144 | each entry |
+| A binding that does not meet a bound the declaration states (AT1) | E0141 | the impl block line |
 
 Each binding is resolved in the impl's scope: the impl's type parameters stand for themselves (`Ty::Param`) and
 `Self` stands for the impl's target type. A non-generic impl resolves to its one type; a generic impl resolves to
@@ -111,7 +121,8 @@ runtime value (it is unreachable there).
 
 An interface that declares any associated type cannot be used as `any I`: a vtable is a fixed set of method slots and
 cannot answer which type `Self.Item` is for a value whose concrete type it does not name. `any I` on such an interface
-is E0202, and the message names the interface and its first associated type. The check is part of
+is E0202, and the message names the interface and its first associated type. `Iterable<T>` is such an interface
+(`type Iter`), so `any Iterable<T>` is E0202; `any Iterator<T>` is the object-safe alternative. The check is part of
 `any_not_object_safe_in` in `crates/burdin_sema/src/any.rs` (see `spec/existentials.md`, AN2).
 
 ## AT6. Default methods
@@ -152,15 +163,19 @@ and E0002 for an impl whose predicate fails); the unit test `satisfies_reads_the
 
 | Code | Meaning |
 | --- | --- |
-| E0001 | A bound or a default written on an associated type declaration |
+| E0001 | A default written on an associated type declaration |
 | E0007 | A member name declared twice in one interface; an associated type bound twice in one impl |
-| E0141 | A qualified projection on a type that does not implement the named interface |
+| E0141 | A qualified projection on a type that does not implement the named interface; a binding that does not meet the declared bounds |
 | E0144 | A missing binding, a binding of a name the interface does not declare, or a binding in a block with no interface |
 | E0145 | A projection no interface can answer, or one more than one interface answers |
 | E0202 | `any` on an interface that declares an associated type |
 
 ## Tests
 
+- `tests/m21_reflect/associated_type_bounds.bd` — bounds on an associated type: a projection used as its bounds in
+  generic code (a method of the bound and formatting), and a generic interface whose bound names its parameter.
+  `associated_type_bounds_errors.bd` — E0141 for a binding that does not meet the bound. `associated_type_default.bd`
+  — E0001 for a default.
 - `tests/m21_reflect/associated_types.bd` — a concrete binding, `Self.Item` in an interface default method and in an
   impl method, a generic impl, a generic function returning `T.Item`, a qualified `<Counter as Container>.Item`, a
   projection in a generic struct's field and in a generic alias, a generic interface's associated type, a

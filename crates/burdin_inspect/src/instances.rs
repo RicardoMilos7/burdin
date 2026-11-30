@@ -149,20 +149,10 @@ fn adts_in(ty: &Ty, out: &mut Vec<String>) {
             sig.params.iter().for_each(|p| adts_in(p, out));
             adts_in(&sig.ret, out);
         }
-        Ty::Ref { inner, .. }
-        | Ty::Slice(inner)
-        | Ty::Array(inner, _)
-        | Ty::CPtr(inner)
-        | Ty::IterMut(inner)
-        | Ty::SliceChunks(inner, _)
-        | Ty::SliceWindows(inner) => adts_in(inner, out),
+        Ty::Ref { inner, .. } | Ty::Slice(inner) | Ty::Array(inner, _) | Ty::CPtr(inner) => adts_in(inner, out),
         Ty::Heap(t, a) => {
             adts_in(t, out);
             alloc(a, out);
-        }
-        Ty::MapIter(a, b) | Ty::MapIterMut(a, b) => {
-            adts_in(a, out);
-            adts_in(b, out);
         }
         Ty::Any(a) => a.args.iter().for_each(|t| adts_in(t, out)),
         Ty::Tuple(items) => items.iter().for_each(|t| adts_in(t, out)),

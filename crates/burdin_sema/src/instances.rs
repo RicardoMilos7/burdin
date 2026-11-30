@@ -121,10 +121,17 @@ impl<'t> Sema<'t> {
         for imp in &impls {
             // The block applies to the instances its arguments match (`spec/impls.md`, IM1).
             let Some(isubst) = self.globals.match_impl_args(&imp.params, &imp.args, &args) else { continue };
+            // A clause that names a free parameter (IM11) depends on the call, so each method checks it there.
+            let mentions_free = |n: &String, bounds: &[Bound]| {
+                imp.free.contains(n)
+                    || bounds.iter().any(|b| imp.free.iter().any(|f| self.globals.bound_mentions(b, f)))
+            };
             let met = symbolic
                 || imp.wheres.iter().all(|(n, bounds)| {
                     let arg = isubst.iter().find(|(m, _)| m == n).map(|(_, t)| t);
-                    arg.is_none_or(|arg| bounds.iter().all(|b| self.globals.satisfies_with(arg, b, &[], &isubst)))
+                    mentions_free(n, bounds)
+                        || arg
+                            .is_none_or(|arg| bounds.iter().all(|b| self.globals.satisfies_with(arg, b, &[], &isubst)))
                 });
             if !met {
                 continue;
@@ -142,9 +149,13 @@ impl<'t> Sema<'t> {
             // The instance an impl on specific arguments is declared for is the one that checks its bodies; the
             // type's identity instance checks the impls that cover every instance.
             let own = !crate::impl_match::is_plain_pattern(&imp.args) && imp.args == args;
-            let check_body = !symbolic || identity || own;
+            // A free parameter named like one of the type's own parameters (`T` in `Option<C>: FromIterator<Option<T>>`,
+            // where `Option` declares `T`) would be captured on the identity instance, which maps `C` to `T`; such a
+            // block is checked on the instance whose arguments are its pattern (`Option<C>`) instead (IM11).
+            let captured = imp.free.iter().any(|f| params.contains(f));
+            let check_body = !symbolic || (identity && !captured) || own || (captured && imp.args == args);
             if imp.is_drop {
-                let scope = MethodScope { subst: &isubst, bounds: &env, symbolic, check_body };
+                let scope = MethodScope { subst: &isubst, bounds: &env, free: &imp.free, symbolic, check_body };
                 self.register_generic_drop(imp.decl, imp.module, &ty, &scope, diags);
                 continue;
             }
@@ -152,7 +163,7 @@ impl<'t> Sema<'t> {
                 let args: Vec<Ty> = imp.iface_args.iter().map(|a| self.globals.subst_ty(a, &isubst)).collect();
                 (i, args)
             });
-            let scope = MethodScope { subst: &isubst, bounds: &env, symbolic, check_body };
+            let scope = MethodScope { subst: &isubst, bounds: &env, free: &imp.free, symbolic, check_body };
             self.register_methods(imp.decl, imp.module, iface, &ty, scope, diags);
         }
     }
@@ -271,6 +282,7 @@ impl<'t> Sema<'t> {
             base_bounds,
             params: method_params,
             bounds: method_bounds,
+            free_bounds: Vec::new(),
             is_unsafe: decl.is_unsafe,
         };
         let index = self.tpl.methods.len();

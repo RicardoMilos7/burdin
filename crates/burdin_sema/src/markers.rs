@@ -35,6 +35,7 @@ impl Globals {
                 && match info.head {
                     Head::Plain(k) => k == key,
                     Head::Generic(template) => self.adt_origin.get(&key).is_some_and(|(t, _)| *t == template),
+                    Head::Builtin => false,
                 }
         })
     }
@@ -122,13 +123,6 @@ impl Globals {
                 self.part_why("the element", t, sync, env, seen).or_else(|| self.alloc_why(a, sync, env, seen))
             }
             Ty::Tuple(ts) => ts.iter().find_map(|t| self.part_why("an element", t, sync, env, seen)),
-            // These point into another collection, so they behave like the shared or exclusive views they hold.
-            Ty::MapIter(k, v) | Ty::MapIterMut(k, v) => {
-                self.part_why("the key", k, sync, env, seen).or_else(|| self.part_why("the value", v, sync, env, seen))
-            }
-            Ty::IterMut(t) | Ty::SliceChunks(t, _) | Ty::SliceWindows(t) => {
-                self.part_why("the element", t, sync, env, seen)
-            }
             Ty::Struct(_) | Ty::Enum(_) => self.adt_why(ty, iface, sync, env, seen),
         }
     }
@@ -209,7 +203,11 @@ impl Globals {
     ) -> (Code, String) {
         if let Bound::Projected(projection, inner) = bound {
             let value = self.subst_ty(projection, subst);
-            return self.bound_unmet(&value, inner, env, &format!("`{projection}`"));
+            let inner = self.subst_bound(inner, subst);
+            // A clause on a concrete type (an impl's `where C: Gather<T>` for `C = String`, `spec/impls.md`, IM11) is
+            // required by the call, not by the type it names.
+            let whose = if self.ty_has_param(projection) { format!("`{projection}`") } else { subject.to_string() };
+            return self.bound_unmet(&value, &inner, env, &whose);
         }
         self.bound_unmet(ty, bound, env, subject)
     }

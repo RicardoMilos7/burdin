@@ -182,7 +182,7 @@ fn static_init(program: &mut Program) -> Option<FuncId> {
     };
     let id = FuncId(program.functions.len());
     program.functions.push(func);
-    program.signatures.push(Signature { params: Vec::new(), ret: Ty::Unit, has_self: false, ret_origins: Vec::new() });
+    program.signatures.push(Signature::new(Vec::new(), Ty::Unit, false));
     Some(id)
 }
 

@@ -208,10 +208,21 @@ impl<'a> Resolver<'a> {
         std_module(self.p, package, name)
     }
 
-    /// A member (field, variant, or method) of a type.
+    /// A member (field, variant, or method) of a type. An `Iterable` also has the `Iterator` adapters and consumers,
+    /// which a call reaches through `iter()` (`spec/iterators.md`, IT10).
     fn member(&mut self, from: &str, owner: &str, name: &str) -> Option<Symbol> {
         let owners = Owners::of(owner);
-        self.find(from, name, |i| owners.owns(i.owner.as_deref()) && i.kind != Kind::Impl)
+        if let Some(own) = self.find(from, name, |i| owners.owns(i.owner.as_deref()) && i.kind != Kind::Impl) {
+            return Some(own);
+        }
+        let iterable = match &owners {
+            Owners::Sequence { array, .. } => *array,
+            Owners::Named(base) => self.find(from, &format!("{base}: Iterable"), |i| i.kind == Kind::Impl).is_some(),
+        };
+        if !iterable {
+            return None;
+        }
+        self.find(from, name, crate::edit::is_iterable_adapter)
     }
 
     /// A member of a value of type `ty`: a member of the type, or, when `ty` is a generic parameter of the function
