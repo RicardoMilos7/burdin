@@ -80,7 +80,11 @@ Set<T> : FromIterator<T> where T: Eq {
     }
 }
 
-Set<T, A> where T: Eq, A: Allocator {
+Set<T, A>
+where
+    T: Eq,
+    A: Allocator,
+{
     /// An empty set that stores `alloc` and takes its memory from it.
     ///
     /// ```
@@ -226,7 +230,11 @@ Set<T, A> where T: Eq, A: Allocator {
     }
 }
 
-Set<T, A> : Iterable<&T> where T: Eq, A: Allocator {
+Set<T, A> : Iterable<&T>
+where
+    T: Eq,
+    A: Allocator,
+{
     /// An iterator over views of the elements.
     fn iter(self): SetIter<MapEntries<T, bool>, T> {
         SetIter { inner: self.map.iter() }

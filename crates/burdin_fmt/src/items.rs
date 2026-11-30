@@ -286,7 +286,15 @@ impl Fmt<'_> {
         self.depth += 1;
         let (members, close) = self.brace_entries(|f| {
             let lead = f.start_of_line();
-            let mut parts = vec![lead, f.ident()?];
+            let mut parts = vec![lead];
+            if !is_error
+                && f.at_word("default")
+                && f.toks.get(f.pos + 1).is_some_and(|t| matches!(t.kind, TokenKind::Ident(_)) && !t.nl_before)
+            {
+                parts.push(f.tok_doc());
+                parts.push(space());
+            }
+            parts.push(f.ident()?);
             if f.at(&TokenKind::LParen) {
                 let list = f.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| f.ty())?;
                 parts.push(f.list_doc(list, false));

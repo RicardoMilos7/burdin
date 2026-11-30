@@ -39,6 +39,12 @@ struct DocArgs {
     packages: Vec<String>,
     workspace: bool,
     exclude: Vec<String>,
+    /// `--serve`: after writing the site, serve it on `127.0.0.1` until stopped (DC26).
+    serve: bool,
+    /// `--port`: the port to serve on; left out (or 0), a free port the system picks.
+    port: Option<u16>,
+    /// `--open`: open the served site in the default browser.
+    open: bool,
 }
 
 fn parse(argv: &[String]) -> Result<DocArgs, String> {
@@ -56,6 +62,9 @@ fn parse(argv: &[String]) -> Result<DocArgs, String> {
         packages: Vec::new(),
         workspace: false,
         exclude: Vec::new(),
+        serve: false,
+        port: None,
+        open: false,
     };
     let mut target = None;
     let mut it = argv.iter();
@@ -80,6 +89,15 @@ fn parse(argv: &[String]) -> Result<DocArgs, String> {
             "-p" | "--package" => args.packages.push(option_value(&mut it, inline, a, "a package name")?),
             "--workspace" => args.workspace = flag_without_value(a, inline)?,
             "--exclude" => args.exclude.push(option_value(&mut it, inline, a, "a member name")?),
+            "--serve" => args.serve = flag_without_value(a, inline)?,
+            "--open" => args.open = flag_without_value(a, inline)?,
+            "--port" => {
+                let value = option_value(&mut it, inline, a, "a port number")?;
+                let port: u16 = value
+                    .parse()
+                    .map_err(|_| format!("`--port` needs a port number from 0 to 65535, got `{value}`"))?;
+                args.port = Some(port);
+            }
             "--private" => args.private = flag_without_value(a, inline)?,
             "--coverage" => args.coverage = flag_without_value(a, inline)?,
             "--deny-warnings" => args.deny_warnings = flag_without_value(a, inline)?,
@@ -130,6 +148,17 @@ fn parse(argv: &[String]) -> Result<DocArgs, String> {
     if args.coverage && args.out.is_some() {
         return Err("`--coverage` prints a report and does not take `-o`".to_string());
     }
+    if args.serve {
+        if args.coverage {
+            return Err("`--serve` serves the site and does not take `--coverage`".to_string());
+        }
+        if args.format == Format::Json {
+            return Err("`--serve` serves the html site and does not take `--output-format json`".to_string());
+        }
+    } else if args.port.is_some() || args.open {
+        let flag = if args.port.is_some() { "--port" } else { "--open" };
+        return Err(format!("`{flag}` needs `--serve`"));
+    }
     Ok(args)
 }
 
@@ -153,6 +182,13 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
     let workspace::Scope::Members { members, .. } = scope else {
         return document(&args.target, &args);
     };
+    // `--serve` serves one site, so it needs one package (DC26).
+    if args.serve && members.len() > 1 {
+        return crate::cli::usage_error(
+            "doc",
+            "`--serve` serves one site: select one package with `-p` (this selects several)",
+        );
+    }
     // `-o` names one place, so it needs one package (WS12).
     if args.out.is_some() && members.len() > 1 {
         return crate::cli::usage_error(
@@ -278,6 +314,11 @@ fn document(target: &Path, args: &DocArgs) -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
+            if args.serve && !(warnings > 0 && args.deny_warnings) {
+                // The compiler's trees are not needed while serving: free them before the server starts.
+                drop((front, api, pages));
+                return crate::serve::serve(&out, args.port.unwrap_or(0), args.open);
+            }
         }
     }
     if warnings > 0 && args.deny_warnings {
@@ -290,6 +331,62 @@ fn document(target: &Path, args: &DocArgs) -> ExitCode {
     }
     crate::forget_on_exit((front, api));
     ExitCode::SUCCESS
+}
+
+/// `burdin std [-o <dir>] [--port <n>] [--open]`: the standard library's site, written to a cache directory and
+/// served on `127.0.0.1` (DC27). It is `burdin doc --std --serve` with the site kept out of the working directory.
+pub(crate) fn run_std(argv: &[String]) -> ExitCode {
+    let mut forwarded = vec!["--std".to_string(), "--serve".to_string()];
+    let mut out = None;
+    let mut it = argv.iter();
+    while let Some(raw) = it.next() {
+        let (a, inline) = match raw.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+            _ => (raw.as_str(), None),
+        };
+        match a {
+            "-o" | "--out" => match option_value(&mut it, inline, a, "a directory") {
+                Ok(dir) => out = Some(dir),
+                Err(message) => return crate::cli::usage_error("std", &message),
+            },
+            "--port" => match option_value(&mut it, inline, a, "a port number") {
+                Ok(port) if port.parse::<u16>().is_ok() => forwarded.extend(["--port".to_string(), port]),
+                Ok(port) => {
+                    let message = format!("`--port` needs a port number from 0 to 65535, got `{port}`");
+                    return crate::cli::usage_error("std", &message);
+                }
+                Err(message) => return crate::cli::usage_error("std", &message),
+            },
+            "--open" => match flag_without_value(a, inline) {
+                Ok(_) => forwarded.push("--open".to_string()),
+                Err(message) => return crate::cli::usage_error("std", &message),
+            },
+            _ if a.starts_with('-') => return crate::cli::usage_error("std", &format!("unknown option `{a}`")),
+            _ => {
+                return crate::cli::usage_error(
+                    "std",
+                    &format!("`burdin std` serves the standard library and takes no target, got `{a}`"),
+                );
+            }
+        }
+    }
+    let out = out.map(PathBuf::from).unwrap_or_else(std_cache_dir);
+    if let Err(e) = std::fs::create_dir_all(&out) {
+        eprintln!("error: cannot create {}: {e}", out.display());
+        return ExitCode::from(2);
+    }
+    forwarded.extend(["-o".to_string(), crate::source_path_text(&out)]);
+    run(&forwarded)
+}
+
+/// Where `burdin std` keeps the site: `<BURDIN_HOME>/cache/doc/std-<version>`, or the same name under the system's
+/// temporary directory when there is no home. Every run rewrites it, so it always matches this compiler.
+fn std_cache_dir() -> PathBuf {
+    let name = format!("std-{}", env!("CARGO_PKG_VERSION"));
+    match burdin_query::package::home_dir() {
+        Some(home) => home.join("cache").join("doc").join(name),
+        None => std::env::temp_dir().join("burdin-doc").join(name),
+    }
 }
 
 /// `<package>/target/doc` for a package directory, `target/doc` beside the file for a single file, and

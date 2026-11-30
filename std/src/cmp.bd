@@ -286,7 +286,11 @@ fn Option<T>.cmp(self, other: Option<T>): Ordering where T: Ord {
 /// let b: Result<i32, i32> = Result.Err(0)
 /// assert_eq(a.cmp(b), Ordering.Less)
 /// ```
-fn Result<T, E>.cmp(self, other: Result<T, E>): Ordering where T: Ord, E: Ord {
+fn Result<T, E>.cmp(self, other: Result<T, E>): Ordering
+where
+    T: Ord,
+    E: Ord,
+{
     match self {
         Result.Ok(a) => match other {
             Result.Ok(b) => ord_cmp(a, b),

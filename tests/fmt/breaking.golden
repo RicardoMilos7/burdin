@@ -52,11 +52,29 @@ fn generic<Key, Value, Hasher>(map: HashMap<Key, Value, Hasher>, key: Key): Opti
 where
     Key: Hash + Eq + Clone + Display,
     Value: Clone + Debug,
-    Hasher: Default
+    Hasher: Default,
 {
     map.get(key)
 }
 
 fn short_where<T>(x: T): T where T: Copy {
     x
+}
+
+fn two_bounds<A, B>(a: A, b: B): A
+where
+    A: Copy,
+    B: Clone,
+{
+    a
+}
+
+FilterIter<I, T, F>: Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(&T): bool,
+{
+    fn next(mut self): Option<T> {
+        None
+    }
 }

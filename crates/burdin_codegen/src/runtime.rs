@@ -93,6 +93,19 @@ const FIONBIO: i32 = 0x8004_667e_u32 as i32;
 const FIND_DATA_WORDS: u32 = 40;
 /// `FILE_ATTRIBUTE_REPARSE_POINT`, the bit that marks a link or junction on Windows.
 const FILE_ATTRIBUTE_REPARSE_POINT: u64 = 0x400;
+/// `FILE_ATTRIBUTE_DIRECTORY`, the bit that marks a directory in `WIN32_FIND_DATAA.dwFileAttributes`.
+const FILE_ATTRIBUTE_DIRECTORY: u64 = 0x10;
+/// The `d_type` values of `struct dirent`, the same on Linux and macOS.
+const DT_UNKNOWN: u64 = 0;
+const DT_DIR: u64 = 4;
+const DT_REG: u64 = 8;
+const DT_LNK: u64 = 10;
+/// The kind codes `dir_next` reports: `metadata`'s kind flags, plus "another kind" and "the listing did not say".
+const KIND_FILE: u64 = 1;
+const KIND_DIR: u64 = 2;
+const KIND_LINK: u64 = 4;
+const KIND_OTHER: u64 = 8;
+const KIND_UNKNOWN: u64 = 16;
 /// `INVALID_FILE_ATTRIBUTES`, what `GetFileAttributesA` returns on failure.
 const INVALID_FILE_ATTRIBUTES: u64 = 0xFFFF_FFFF;
 /// `MOVEFILE_REPLACE_EXISTING`: `MoveFileExA` replaces an existing destination, as POSIX `rename` does.
@@ -295,7 +308,8 @@ pub(crate) struct Runtime<'ctx> {
     pub read_dir: FunctionValue<'ctx>,
     /// `(path, path_len, out: *u64) -> i32`: opens a directory for `dir_next`; 0, or the OS error code.
     pub dir_open: FunctionValue<'ctx>,
-    /// `(handle: u64, out: *String) -> i32`: the next name into `out`; 0, -1 at the end, or the OS error code.
+    /// `(handle: u64, out: *String, kind: *u64) -> i32`: the next name into `out` and its kind code into `kind`; 0,
+    /// -1 at the end, or the OS error code.
     pub dir_next: FunctionValue<'ctx>,
     /// `(handle: u64)`: closes a directory handle.
     pub dir_close: FunctionValue<'ctx>,
@@ -5166,14 +5180,19 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(f)
     }
 
-    /// `dir_next(handle: u64, out: *String) -> i32`: replaces `out` with the next name in the listing, skipping `.`
-    /// and `..`; 0 for a name, -1 at the end, or the OS error code. `out`'s buffer is reused and grows only when the
-    /// name does not fit.
+    /// `dir_next(handle: u64, out: *String, kind: *u64) -> i32`: replaces `out` with the next name in the listing,
+    /// skipping `.` and `..`, and stores the entry's kind code in `kind`; 0 for a name, -1 at the end, or the OS
+    /// error code. `out`'s buffer is reused and grows only when the name does not fit.
+    ///
+    /// The kind is what the listing itself reports, with no further system call (issue #1127): `d_type` on Unix,
+    /// `dwFileAttributes` on Windows. The codes are `metadata`'s kind flags (1 file, 2 directory, 4 link) plus 8 for
+    /// any other kind and 16 when the system did not say (`DT_UNKNOWN`), so `std` asks `metadata` instead.
     fn dir_next(&mut self) -> GenResult<FunctionValue<'ctx>> {
         let (usize_ty, ptr_ty, i32_ty, i64_ty) = (self.usize_ty, self.ptr_ty, self.i32(), self.i64());
         let strlen = libc(self.module, "strlen", usize_ty.fn_type(&[ptr_ty.into()], false));
-        let f = self.function("burdin_rt_dir_next", i32_ty.fn_type(&[i64_ty.into(), ptr_ty.into()], false));
-        let (handle, out) = (Self::int_param(f, 0), Self::ptr_param(f, 1));
+        let params = [i64_ty.into(), ptr_ty.into(), ptr_ty.into()];
+        let f = self.function("burdin_rt_dir_next", i32_ty.fn_type(&params, false));
+        let (handle, out, kind_out) = (Self::int_param(f, 0), Self::ptr_param(f, 1), Self::ptr_param(f, 2));
         let end_code = i32_ty.const_all_ones();
         let entry = self.block(f, "dir_next.entry");
         let set = self.block(f, "dir_next.set");
@@ -5218,6 +5237,25 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             let skip = self.is_dot_or_dotdot(name, nlen)?;
             self.b.build_conditional_branch(skip, advance, set).map_err(llvm_err)?;
             self.b.position_at_end(set);
+            // Any reparse point is a link, as `metadata` reports it; otherwise the directory bit decides.
+            let attrs = self.b.build_load(i32_ty, data, "find.attrs").map_err(llvm_err)?.into_int_value();
+            let reparse =
+                self.b.build_and(attrs, i32_ty.const_int(FILE_ATTRIBUTE_REPARSE_POINT, false), "").map_err(llvm_err)?;
+            let is_link =
+                self.b.build_int_compare(IntPredicate::NE, reparse, i32_ty.const_zero(), "").map_err(llvm_err)?;
+            let dir_bit =
+                self.b.build_and(attrs, i32_ty.const_int(FILE_ATTRIBUTE_DIRECTORY, false), "").map_err(llvm_err)?;
+            let is_dir =
+                self.b.build_int_compare(IntPredicate::NE, dir_bit, i32_ty.const_zero(), "").map_err(llvm_err)?;
+            let plain = self
+                .b
+                .build_select(is_dir, i64_ty.const_int(KIND_DIR, false), i64_ty.const_int(KIND_FILE, false), "")
+                .map_err(llvm_err)?;
+            let code = self
+                .b
+                .build_select(is_link, i64_ty.const_int(KIND_LINK, false).into(), plain, "dir.kind")
+                .map_err(llvm_err)?;
+            self.b.build_store(kind_out, code).map_err(llvm_err)?;
             self.string_set(f, out, name, nlen)?;
         } else {
             let readdir = libc(self.module, "readdir", ptr_ty.fn_type(&[ptr_ty.into()], false));
@@ -5247,6 +5285,22 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             let skip = self.is_dot_or_dotdot(name, nlen)?;
             self.b.build_conditional_branch(skip, scan, set).map_err(llvm_err)?;
             self.b.position_at_end(set);
+            let type_at = self.offset(ent, usize_ty.const_int(self.sys.dirent_type_offset, false))?;
+            let d_type = self.b.build_load(self.i8(), type_at, "d_type").map_err(llvm_err)?.into_int_value();
+            let mut code = i64_ty.const_int(KIND_OTHER, false);
+            for (dt, kind) in [(DT_UNKNOWN, KIND_UNKNOWN), (DT_REG, KIND_FILE), (DT_DIR, KIND_DIR), (DT_LNK, KIND_LINK)]
+            {
+                let hit = self
+                    .b
+                    .build_int_compare(IntPredicate::EQ, d_type, self.i8().const_int(dt, false), "")
+                    .map_err(llvm_err)?;
+                code = self
+                    .b
+                    .build_select(hit, i64_ty.const_int(kind, false), code, "dir.kind")
+                    .map_err(llvm_err)?
+                    .into_int_value();
+            }
+            self.b.build_store(kind_out, code).map_err(llvm_err)?;
             self.string_set(f, out, name, nlen)?;
         }
         self.b.build_return(Some(&i32_ty.const_zero())).map_err(llvm_err)?;

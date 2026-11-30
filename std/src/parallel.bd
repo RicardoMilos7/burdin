@@ -474,7 +474,11 @@ struct ParMap<I, T, U, F: Fn(T): U> {
     f: F,
 }
 
-ParMap<I, T, U, F> : ParallelIterator<U> where I: ParallelIterator<T>, F: Fn(T): U + Send + Sync {
+ParMap<I, T, U, F> : ParallelIterator<U>
+where
+    I: ParallelIterator<T>,
+    F: Fn(T): U + Send + Sync,
+{
     fn __par_len(self): usize {
         self.inner.__par_len()
     }
@@ -496,7 +500,11 @@ struct ParFilter<I, T, F: Fn(&T): bool> {
     f: F,
 }
 
-ParFilter<I, T, F> : ParallelIterator<T> where I: ParallelIterator<T>, F: Fn(&T): bool + Send + Sync {
+ParFilter<I, T, F> : ParallelIterator<T>
+where
+    I: ParallelIterator<T>,
+    F: Fn(&T): bool + Send + Sync,
+{
     fn __par_len(self): usize {
         self.inner.__par_len()
     }
@@ -524,7 +532,11 @@ struct ParFilterMap<I, T, U, F: Fn(T): Option<U>> {
     f: F,
 }
 
-ParFilterMap<I, T, U, F> : ParallelIterator<U> where I: ParallelIterator<T>, F: Fn(T): Option<U> + Send + Sync {
+ParFilterMap<I, T, U, F> : ParallelIterator<U>
+where
+    I: ParallelIterator<T>,
+    F: Fn(T): Option<U> + Send + Sync,
+{
     fn __par_len(self): usize {
         self.inner.__par_len()
     }
@@ -672,11 +684,26 @@ fn List<T>.par_iter(self): ParSlice<[T]> {
     ParSlice { xs: self.as_slice() }
 }
 
-ParMap<I, T, U, F> : ParallelValues<U> where I: ParallelIterator<T>, F: Fn(T): U + Send + Sync, U: Send {}
+ParMap<I, T, U, F> : ParallelValues<U>
+where
+    I: ParallelIterator<T>,
+    F: Fn(T): U + Send + Sync,
+    U: Send,
+{}
 
-ParFilter<I, T, F> : ParallelValues<T> where I: ParallelValues<T>, F: Fn(&T): bool + Send + Sync, T: Send {}
+ParFilter<I, T, F> : ParallelValues<T>
+where
+    I: ParallelValues<T>,
+    F: Fn(&T): bool + Send + Sync,
+    T: Send,
+{}
 
-ParFilterMap<I, T, U, F> : ParallelValues<U> where I: ParallelIterator<T>, F: Fn(T): Option<U> + Send + Sync, U: Send {}
+ParFilterMap<I, T, U, F> : ParallelValues<U>
+where
+    I: ParallelIterator<T>,
+    F: Fn(T): Option<U> + Send + Sync,
+    U: Send,
+{}
 
 /// The items of a list, moved out one by one. An item the pipeline never asks for (a `take` or an early `any`) is
 /// dropped with the list.
@@ -720,11 +747,23 @@ fn List<T>.par_into_iter(own self): ParList<T> where T: Send {
     ParList { slots: slots }
 }
 
-ParMap<I, T, U, F> : IndexedParallelIterator<U> where I: IndexedParallelIterator<T>, F: Fn(T): U + Send + Sync {}
+ParMap<I, T, U, F> : IndexedParallelIterator<U>
+where
+    I: IndexedParallelIterator<T>,
+    F: Fn(T): U + Send + Sync,
+{}
 
-ParEnumerate<I, T> : ParallelValues<(usize, T)> where I: IndexedParallelIterator<T> + ParallelValues<T>, T: Send {}
+ParEnumerate<I, T> : ParallelValues<(usize, T)>
+where
+    I: IndexedParallelIterator<T> + ParallelValues<T>,
+    T: Send,
+{}
 
-ParWindow<I, T> : ParallelValues<T> where I: IndexedParallelIterator<T> + ParallelValues<T>, T: Send {}
+ParWindow<I, T> : ParallelValues<T>
+where
+    I: IndexedParallelIterator<T> + ParallelValues<T>,
+    T: Send,
+{}
 
 /// The items of a slice, by exclusive reference. Every position is handed out at most once, so the references do not
 /// overlap; `xs` keeps the pipeline borrowing the slice exclusively for as long as it lives (E0111 for a second use).

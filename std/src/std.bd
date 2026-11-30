@@ -1955,7 +1955,11 @@ Map<K, V, A> {
     }
 }
 
-Map<K, V, A> where K: Eq, A: Allocator {
+Map<K, V, A>
+where
+    K: Eq,
+    A: Allocator,
+{
     /// The slot holding `key` (and `true`), or the empty slot where it belongs (and `false`). The table must have
     /// slots.
     priv fn find_slot(self, key: K, hash: u64): (bool, usize) {
@@ -2405,7 +2409,11 @@ ArrayIntoIter<T, N> : Iterator<T> {
     }
 }
 
-List<T, A> where T: Clone, A: Allocator {
+List<T, A>
+where
+    T: Clone,
+    A: Allocator,
+{
     /// Appends a clone of every element of `values`.
     ///
     /// ```
@@ -2422,7 +2430,11 @@ List<T, A> where T: Clone, A: Allocator {
     }
 }
 
-List<T, A> where T: Eq, A: Allocator {
+List<T, A>
+where
+    T: Eq,
+    A: Allocator,
+{
     /// Whether some element equals `value`.
     ///
     /// ```
@@ -2436,7 +2448,11 @@ List<T, A> where T: Eq, A: Allocator {
     }
 }
 
-List<T, A> where T: Ord, A: Allocator {
+List<T, A>
+where
+    T: Ord,
+    A: Allocator,
+{
     /// Sorts the elements in ascending order.
     ///
     /// ```
@@ -2452,7 +2468,11 @@ List<T, A> where T: Ord, A: Allocator {
     }
 }
 
-List<T, A> : Debug where T: Debug, A: Allocator {
+List<T, A> : Debug
+where
+    T: Debug,
+    A: Allocator,
+{
     fn debug(self, mut f: Formatter) {
         f.write_str("[")
         let mut first = true
@@ -2467,7 +2487,11 @@ List<T, A> : Debug where T: Debug, A: Allocator {
     }
 }
 
-List<T, A> : Eq where T: Eq, A: Allocator {
+List<T, A> : Eq
+where
+    T: Eq,
+    A: Allocator,
+{
     fn eq(self, other: List<T, A>): bool {
         if self.len != other.len {
             return false
@@ -2485,14 +2509,50 @@ List<T, A> : Eq where T: Eq, A: Allocator {
     }
 }
 
-unsafe Map<K, V, A> : Send where K: Send, V: Send, A: Send {}
-unsafe Map<K, V, A> : Sync where K: Sync, V: Sync, A: Sync {}
+unsafe Map<K, V, A> : Send
+where
+    K: Send,
+    V: Send,
+    A: Send,
+{}
+unsafe Map<K, V, A> : Sync
+where
+    K: Sync,
+    V: Sync,
+    A: Sync,
+{}
 
-unsafe MapIntoIter<K, V, A> : Send where K: Send, V: Send, A: Send {}
-unsafe MapIntoIter<K, V, A> : Sync where K: Sync, V: Sync, A: Sync {}
+unsafe MapIntoIter<K, V, A> : Send
+where
+    K: Send,
+    V: Send,
+    A: Send,
+{}
+unsafe MapIntoIter<K, V, A> : Sync
+where
+    K: Sync,
+    V: Sync,
+    A: Sync,
+{}
 
-unsafe List<T, A> : Send where T: Send, A: Send {}
-unsafe List<T, A> : Sync where T: Sync, A: Sync {}
+unsafe List<T, A> : Send
+where
+    T: Send,
+    A: Send,
+{}
+unsafe List<T, A> : Sync
+where
+    T: Sync,
+    A: Sync,
+{}
 
-unsafe ListIntoIter<T, A> : Send where T: Send, A: Send {}
-unsafe ListIntoIter<T, A> : Sync where T: Sync, A: Sync {}
+unsafe ListIntoIter<T, A> : Send
+where
+    T: Send,
+    A: Send,
+{}
+unsafe ListIntoIter<T, A> : Sync
+where
+    T: Sync,
+    A: Sync,
+{}

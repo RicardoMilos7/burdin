@@ -261,7 +261,11 @@ fn Map<K, V>.update<F: FnOnce(&mut V)>(mut self, key: K, own change: F): bool wh
 /// m.extend_iter([(1, 2), (3, 4)].into_iter())
 /// assert_eq(m.len(), 2)
 /// ```
-fn Map<K, V, A>.extend_iter<I: Iterator<(K, V)>>(mut self, own iter: I) where K: Eq, A: Allocator {
+fn Map<K, V, A>.extend_iter<I: Iterator<(K, V)>>(mut self, own iter: I)
+where
+    K: Eq,
+    A: Allocator,
+{
     let mut iter = iter
     loop {
         match iter.next() {

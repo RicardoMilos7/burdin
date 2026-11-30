@@ -728,7 +728,11 @@ struct MapIter<I, T, U, F: FnMut(T): U> {
     f: F,
 }
 
-MapIter<I, T, U, F> : Iterator<U> where I: Iterator<T>, F: FnMut(T): U {
+MapIter<I, T, U, F> : Iterator<U>
+where
+    I: Iterator<T>,
+    F: FnMut(T): U,
+{
     fn next(mut self): Option<U> {
         match self.inner.next() {
             Option.Some(x) => Option.Some(self.f(x)),
@@ -748,7 +752,11 @@ struct FilterIter<I, T, F: FnMut(&T): bool> {
     f: F,
 }
 
-FilterIter<I, T, F> : Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
+FilterIter<I, T, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(&T): bool,
+{
     fn next(mut self): Option<T> {
         loop {
             match self.inner.next() {
@@ -847,7 +855,11 @@ struct ZipIter<I, T, J, U> : Clone {
     second: J,
 }
 
-ZipIter<I, T, J, U> : Iterator<(T, U)> where I: Iterator<T>, J: Iterator<U> {
+ZipIter<I, T, J, U> : Iterator<(T, U)>
+where
+    I: Iterator<T>,
+    J: Iterator<U>,
+{
     fn next(mut self): Option<(T, U)> {
         match self.first.next() {
             Option.Some(x) => {
@@ -873,7 +885,11 @@ struct ChainIter<I, J, T> : Clone {
     first_done: bool,
 }
 
-ChainIter<I, J, T> : Iterator<T> where I: Iterator<T>, J: Iterator<T> {
+ChainIter<I, J, T> : Iterator<T>
+where
+    I: Iterator<T>,
+    J: Iterator<T>,
+{
     fn next(mut self): Option<T> {
         if !self.first_done {
             match self.first.next() {
@@ -898,7 +914,12 @@ struct FlatMapIter<I, T, J, U, F: FnMut(T): J> {
     current: Option<J>,
 }
 
-FlatMapIter<I, T, J, U, F> : Iterator<U> where I: Iterator<T>, J: Iterator<U>, F: FnMut(T): J {
+FlatMapIter<I, T, J, U, F> : Iterator<U>
+where
+    I: Iterator<T>,
+    J: Iterator<U>,
+    F: FnMut(T): J,
+{
     fn next(mut self): Option<U> {
         loop {
             match self.current.take() {
@@ -937,7 +958,11 @@ struct FlattenIter<I, J, U> : Clone {
     current: Option<J>,
 }
 
-FlattenIter<I, J, U> : Iterator<U> where I: Iterator<J>, J: Iterator<U> {
+FlattenIter<I, J, U> : Iterator<U>
+where
+    I: Iterator<J>,
+    J: Iterator<U>,
+{
     fn next(mut self): Option<U> {
         loop {
             match self.current.take() {
@@ -973,7 +998,11 @@ struct ClonedIter<I, U> : Clone {
     inner: I,
 }
 
-ClonedIter<I, U> : Iterator<U> where I: Iterator<&U>, U: Clone {
+ClonedIter<I, U> : Iterator<U>
+where
+    I: Iterator<&U>,
+    U: Clone,
+{
     fn next(mut self): Option<U> {
         match self.inner.next() {
             Option.Some(x) => Option.Some((*x).clone()),
@@ -996,7 +1025,11 @@ struct CopiedIter<I, U> : Clone {
     inner: I,
 }
 
-CopiedIter<I, U> : Iterator<U> where I: Iterator<&U>, U: Copy {
+CopiedIter<I, U> : Iterator<U>
+where
+    I: Iterator<&U>,
+    U: Copy,
+{
     fn next(mut self): Option<U> {
         match self.inner.next() {
             Option.Some(x) => Option.Some(*x),
@@ -1058,7 +1091,11 @@ RevIter<I, T> : DoubleEndedIterator<T> where I: Iterator<T> + DoubleEndedIterato
     }
 }
 
-MapIter<I, T, U, F> : DoubleEndedIterator<U> where I: DoubleEndedIterator<T>, F: FnMut(T): U {
+MapIter<I, T, U, F> : DoubleEndedIterator<U>
+where
+    I: DoubleEndedIterator<T>,
+    F: FnMut(T): U,
+{
     fn next_back(mut self): Option<U> {
         match self.inner.next_back() {
             Option.Some(x) => Option.Some(self.f(x)),
@@ -1067,7 +1104,11 @@ MapIter<I, T, U, F> : DoubleEndedIterator<U> where I: DoubleEndedIterator<T>, F:
     }
 }
 
-FilterIter<I, T, F> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, F: FnMut(&T): bool {
+FilterIter<I, T, F> : DoubleEndedIterator<T>
+where
+    I: DoubleEndedIterator<T>,
+    F: FnMut(&T): bool,
+{
     fn next_back(mut self): Option<T> {
         loop {
             match self.inner.next_back() {
@@ -1082,7 +1123,11 @@ FilterIter<I, T, F> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, F:
     }
 }
 
-InspectIter<I, T, F> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, F: FnMut(&T) {
+InspectIter<I, T, F> : DoubleEndedIterator<T>
+where
+    I: DoubleEndedIterator<T>,
+    F: FnMut(&T),
+{
     fn next_back(mut self): Option<T> {
         match self.inner.next_back() {
             Option.Some(x) => {
@@ -1094,7 +1139,11 @@ InspectIter<I, T, F> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, F
     }
 }
 
-ChainIter<I, J, T> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, J: DoubleEndedIterator<T> {
+ChainIter<I, J, T> : DoubleEndedIterator<T>
+where
+    I: DoubleEndedIterator<T>,
+    J: DoubleEndedIterator<T>,
+{
     fn next_back(mut self): Option<T> {
         match self.second.next_back() {
             Option.Some(x) => Option.Some(x),
@@ -1103,7 +1152,11 @@ ChainIter<I, J, T> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, J: 
     }
 }
 
-ClonedIter<I, U> : DoubleEndedIterator<U> where I: DoubleEndedIterator<&U>, U: Clone {
+ClonedIter<I, U> : DoubleEndedIterator<U>
+where
+    I: DoubleEndedIterator<&U>,
+    U: Clone,
+{
     fn next_back(mut self): Option<U> {
         match self.inner.next_back() {
             Option.Some(x) => Option.Some((*x).clone()),
@@ -1112,7 +1165,11 @@ ClonedIter<I, U> : DoubleEndedIterator<U> where I: DoubleEndedIterator<&U>, U: C
     }
 }
 
-CopiedIter<I, U> : DoubleEndedIterator<U> where I: DoubleEndedIterator<&U>, U: Copy {
+CopiedIter<I, U> : DoubleEndedIterator<U>
+where
+    I: DoubleEndedIterator<&U>,
+    U: Copy,
+{
     fn next_back(mut self): Option<U> {
         match self.inner.next_back() {
             Option.Some(x) => Option.Some(*x),
@@ -1133,7 +1190,11 @@ struct TakeWhileIter<I, T, F: FnMut(&T): bool> {
     done: bool,
 }
 
-TakeWhileIter<I, T, F> : Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
+TakeWhileIter<I, T, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(&T): bool,
+{
     fn next(mut self): Option<T> {
         if self.done {
             return Option.None
@@ -1163,7 +1224,11 @@ struct SkipWhileIter<I, T, F: FnMut(&T): bool> {
     skipping: bool,
 }
 
-SkipWhileIter<I, T, F> : Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
+SkipWhileIter<I, T, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(&T): bool,
+{
     fn next(mut self): Option<T> {
         loop {
             match self.inner.next() {
@@ -1195,7 +1260,11 @@ struct MapWhileIter<I, T, U, F: FnMut(T): Option<U>> {
     done: bool,
 }
 
-MapWhileIter<I, T, U, F> : Iterator<U> where I: Iterator<T>, F: FnMut(T): Option<U> {
+MapWhileIter<I, T, U, F> : Iterator<U>
+where
+    I: Iterator<T>,
+    F: FnMut(T): Option<U>,
+{
     fn next(mut self): Option<U> {
         if self.done {
             return Option.None
@@ -1257,7 +1326,11 @@ struct InspectIter<I, T, F: FnMut(&T)> {
     f: F,
 }
 
-InspectIter<I, T, F> : Iterator<T> where I: Iterator<T>, F: FnMut(&T) {
+InspectIter<I, T, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(&T),
+{
     fn next(mut self): Option<T> {
         match self.inner.next() {
             Option.Some(x) => {

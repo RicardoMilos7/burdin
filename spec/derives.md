@@ -145,8 +145,12 @@ Worked examples (these are the expected values in that test):
 
 ## `Default`
 
-`Type.default()` is the associated function that returns the type's default value. The derive is for structs only;
-on an enum it is not implemented in stage 0 (`E9000`, stage 1). The derive requires every field to have a default:
+`Type.default()` is the associated function that returns the type's default value. On a struct, the derive requires
+every field to have a default. On an enum, exactly one variant must be marked `default` (e.g. `default Idle` or
+`default Value(i32)`), and every field of that variant must have a default (other variants' fields need not have a
+default). Deriving `Default` on an enum with no `default` variant, marking more than one variant `default`, or
+marking a variant `default` on an enum that does not derive `Default` is `E0130`. The derive requires each
+checked field to have a default:
 
 - integers and floats: `0` / `0.0`; `bool`: `false`; `char`: `'\0'`; `()`: `()`;
 - a nested struct that derives `Default`: its `default()`;
@@ -192,7 +196,7 @@ either interface by hand instead (SER3).
 | `Eq`, `Ord` | `m07_generics/derives`, `derive_values` |
 | `Eq` on `List` | `m24_stdlib/list_equality`, `list_equality_needs_eq` |
 | `Hash` | `m07_generics/derives`, `derive_values` |
-| `Default` | `m07_generics/derives`, `derive_values` |
+| `Default` | `m07_generics/derives`, `derive_values`, `derive_enum_default`, `derive_enum_default_errors` (E0130) |
 | Requirement failures | `m07_generics/derive_field_not_eq` (E0130), `m05_ownership/copy_with_drop` (E0130) |
 | Interface coverage | `m24_stdlib/interfaces_text`, `interfaces_list`, `interfaces_map`, `interfaces_option_result`, `interfaces_tuples_arrays`, `interfaces_ranges_ordering`, `interfaces_std_containers`, `interfaces_time_path`, `interfaces_iterable`, `interfaces_missing` |
 | `Debug` | `m14_format/debug_derive`, `debug_manual` |

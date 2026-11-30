@@ -1288,19 +1288,21 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     let Some(name) = self.place_ptr(&args[1])? else {
                         return Err("the directory entry name is not a place".into());
                     };
+                    // The kind code stays 0 at the end of the listing, which is `Ok(0)`.
+                    let kind = self.alloca(i64_ty.into(), "dir.kind")?;
+                    self.builder.build_store(kind, i64_ty.const_zero()).map_err(llvm_err)?;
                     let status = self
                         .builder
-                        .build_call(self.rt.dir_next, &[handle.into(), name.into()], "")
+                        .build_call(self.rt.dir_next, &[handle.into(), name.into(), kind.into()], "")
                         .map_err(llvm_err)?
                         .try_as_basic_value()
                         .basic()
                         .expect("dir_next returns a status")
                         .into_int_value();
-                    let zero = self.cx.i32_type().const_zero();
-                    let found = self.builder.build_int_compare(IntPredicate::EQ, status, zero, "").map_err(llvm_err)?;
-                    (status, found.into())
+                    let code = self.builder.build_load(i64_ty, kind, "").map_err(llvm_err)?;
+                    (status, code)
                 };
-                // `dir_next` reports -1 at the end of the listing, which is `Ok(false)`.
+                // `dir_next` reports -1 at the end of the listing, which is `Ok(0)`.
                 let ok = self
                     .builder
                     .build_int_compare(IntPredicate::SLE, status, self.cx.i32_type().const_zero(), "")

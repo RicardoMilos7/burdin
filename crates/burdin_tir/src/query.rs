@@ -472,8 +472,13 @@ mod tests {
         let with_string = EnumDef {
             name: "E".into(),
             variants: vec![
-                VariantDef { name: "Unit".into(), shape: VariantShape::Unit, fields: vec![] },
-                VariantDef { name: "Text".into(), shape: VariantShape::Tuple, fields: vec![field("s", Ty::String)] },
+                VariantDef { default_span: None, name: "Unit".into(), shape: VariantShape::Unit, fields: vec![] },
+                VariantDef {
+                    default_span: None,
+                    name: "Text".into(),
+                    shape: VariantShape::Tuple,
+                    fields: vec![field("s", Ty::String)],
+                },
             ],
             derives: Derives { hash: true, ..Derives::default() },
             drop_method: None,

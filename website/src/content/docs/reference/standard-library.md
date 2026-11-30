@@ -11,6 +11,9 @@ The full names and signatures are in the
 [standard library specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/stdlib.md). This page is the map:
 what each area is for, and the type to start with.
 
+The generated reference for every item, with search, is available offline: `burdin std` serves it on `127.0.0.1` and
+prints the address (`burdin std --open` also opens a browser).
+
 ## Printing and input
 
 - **Output.** `println`, `print`, `eprintln`, `eprint`, and `format`. Each takes a literal with `{...}` placeholders. See
@@ -70,8 +73,9 @@ See [closures and iterators](/guide/closures-and-iterators/).
 - **Time.** Instants, durations, wall-clock time, and `sleep`.
 - **Random numbers.** `Random.seeded(seed)` for a repeatable sequence, `Random.from_entropy()` for a fresh one, and
   `shuffle` for lists.
-- **Paths, directories, and files.** Path manipulation, directory listing (`read_dir`, or `read_dir_iter` to read
-  names one at a time), walking (`walk`, `walk_glob`), metadata, and file handles that read and write text and bytes.
+- **Paths, directories, and files.** Path manipulation, directory listing (`read_dir`, `read_dir_iter` to read
+  names one at a time, or `read_dir_entries` for `DirEntry` values that carry each entry's kind without a
+  `metadata` call), walking (`walk`, `walk_glob`), metadata, and file handles that read and write text and bytes.
 - **Environment and processes.** `env.get`, `env.set`, and the working directory, `process.exit`, and child processes.
 
 ## Networking

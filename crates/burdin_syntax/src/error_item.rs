@@ -61,7 +61,7 @@ fn lower_error_enum(e: ErrorEnumDecl, id: FileId, diags: &mut Diagnostics) -> Ve
         name: e.name,
         generics: e.generics,
         derives: e.derives,
-        variants: e.variants.into_iter().map(|v| Variant { name: v.name, kind: v.kind }).collect(),
+        variants: e.variants.into_iter().map(|v| Variant { default_span: None, name: v.name, kind: v.kind }).collect(),
         span: e.span,
     }));
     for text in sources {

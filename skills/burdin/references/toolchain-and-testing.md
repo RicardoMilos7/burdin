@@ -50,7 +50,8 @@ geo = { path = "../geo" }
 | `burdin fmt .` | `f` | Format code in Burdin's single canonical style (`--check`) |
 | `burdin lint .` | `l` | Run lints (`--fix` to apply safe fixes, `--explain <lint>`) |
 | `burdin fix .` | `fx` | Apply machine-applicable compiler + linter fixes |
-| `burdin doc .` | `d` | Generate HTML + JSON documentation site |
+| `burdin doc .` | `d` | Generate HTML + JSON documentation site (`--serve [--port <n>]` to serve it on localhost) |
+| `burdin std` | — | Serve the standard library docs on `127.0.0.1` (a free port unless `--port`), offline; also `burdin doc --std --output-format json` for machine-readable API |
 | `burdin expand .` | `xp` | Show source after comptime, derives, defaults, and operators |
 | `burdin explain <code>` | `ex` | Print reference entry for an error code (e.g. `E0100`) |
 | `burdin lsp` | — | Start the Language Server Protocol server on stdio |

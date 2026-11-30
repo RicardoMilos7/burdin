@@ -52,7 +52,7 @@ by a string), `bench` (item start, followed by a string; [`bench.md`](bench.md),
 by a name and a parameter list; [`fuzz.md`](fuzz.md), FZ1),
 `requires` (after an interface name), `repr` (after a struct
 name), `from` (after an error variant's payload), `pub` (immediately before `use`), `select` (an expression start,
-followed by `{` on the same line, `channels.md` CH6), `default` (the head of a `select` arm), `blocking` (before `fn`
+followed by `{` on the same line, `channels.md` CH6), `default` (the head of a `select` arm or before an enum variant), `blocking` (before `fn`
 or `unsafe fn` inside an `extern "C" { ... }` block, `io.md` IO4; before a `fn` anywhere else it is reported as
 E0290), and `Fn`/`FnMut`/`FnOnce` (a closure type when followed by `(`). The attribute names of a test item (`ignore`,
 `timeout`, `should_panic`, `should_fail`) are contextual only inside the `[...]` after the test name; the checker rejects an
@@ -144,7 +144,7 @@ GenericParam  = IDENT [ ":" Bounds ] [ "=" Type ]   (* a default: only on a stru
                                                         parameters, `spec/allocators.md`, AL5 *)
               | "const" IDENT ":" Type ;                (* a const parameter: `spec/const-generics.md`, CG1 *)
 Bounds        = TypePath { "+" TypePath } ;
-WhereClause   = "where" WherePred { "," WherePred } ;
+WhereClause   = "where" WherePred { "," WherePred } [ "," ] ;   (* the trailing comma only before a body's `{` *)
 WherePred     = Type ":" Bounds ;
 
 StructItem    = "struct" IDENT [ GenericParams ] [ Derives ] [ "repr(C)" ] "{" [ FieldList ] "}" ;
@@ -160,7 +160,7 @@ DeriveItem    = "derive" IDENT "{" { ImplFn } "}" ;
 
 EnumItem      = "enum" IDENT [ GenericParams ] [ Derives ] "{" [ VariantList ] "}" ;
 VariantList   = Variant { Sep Variant } [ Sep ] ;
-Variant       = IDENT [ "(" Type { "," Type } [ "," ] ")" | "{" [ FieldList ] "}" ] ;
+Variant       = [ "default" ] IDENT [ "(" Type { "," Type } [ "," ] ")" | "{" [ FieldList ] "}" ] ;
 
 (* An error enum is an ordinary enum whose variants also carry a required message template, and optionally a
    `from` (the variant must then be a tuple variant with exactly one field). `spec/errors.md`, ERR1-ERR3. *)
