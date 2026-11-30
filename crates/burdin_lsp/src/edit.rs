@@ -1,7 +1,7 @@
 //! Help while editing (`spec/lsp.md`, LS11-LS15): hover, completion, signature help, inlay hints, semantic tokens,
 //! and formatting through `burdin fmt`.
 
-use crate::index::{FileIndex, Item, KEYWORDS, Kind, Tk, Tok};
+use crate::index::{FileIndex, GenericParam, Item, KEYWORDS, Kind, Tk, Tok};
 use crate::json::Json;
 use crate::nav::{Owners, Resolver, SymKind, base_type, enclosing_brace, leading_dot, literal_owner, sequence_element};
 use crate::official::OfficialIndex;
@@ -45,14 +45,35 @@ pub fn hover(server: &mut Server, params: &Json) -> Reply {
     let (mut markdown, at) = {
         let mut r = Resolver::new(&mut server.packages[i]);
         let tok = r.index(&path).and_then(|ix| ix.ident_at(offset).map(|t| Loc::new(&path, t.lo, t.hi)));
-        let (markdown, at) = match r.symbol_at(&path, offset) {
-            Some(symbol) => {
-                let code = match symbol.kind {
-                    SymKind::Local => format!("let {}: {}", symbol.name, symbol.ty.clone().unwrap_or_default()),
-                    SymKind::Parameter => format!("{}: {}", symbol.name, symbol.ty.clone().unwrap_or_default()),
+        let symbol = match generic_hover(&mut r, &path, offset) {
+            Some(markdown) => Err(markdown),
+            None => Ok(r.symbol_at(&path, offset)),
+        };
+        let (markdown, at) = match symbol {
+            // A generic parameter, or a method its bounds provide (issue #1134).
+            Err(markdown) => (markdown, tok),
+            Ok(Some(symbol)) => {
+                // A local or parameter declared with a generic parameter has that type, and the bounds say what it
+                // can do; the analysis would give an instance's type (issue #1134).
+                let generic = matches!(symbol.kind, SymKind::Local | SymKind::Parameter)
+                    .then(|| r.index(&path))
+                    .flatten()
+                    .and_then(|ix| ix.declared_generic(symbol.def.hi, &symbol.name));
+                let ty = match &generic {
+                    Some(param) => param.name.clone(),
+                    None => symbol.ty.clone().unwrap_or_default(),
+                };
+                let mut code = match symbol.kind {
+                    SymKind::Local => format!("let {}: {ty}", symbol.name),
+                    SymKind::Parameter => format!("{}: {ty}", symbol.name),
                     SymKind::Module => format!("module {}", symbol.name),
                     SymKind::Item(_) => symbol.detail.clone().unwrap_or_default(),
                 };
+                if let Some(param) = &generic
+                    && !param.bounds.is_empty()
+                {
+                    code.push_str(&format!("\nwhere {}", generic_text(r.p.text(&path).unwrap_or(""), param)));
+                }
                 let mut text = format!("```burdin\n{code}\n```");
                 match (symbol.kind, &symbol.owner) {
                     (SymKind::Item(Kind::Method | Kind::InterfaceMethod), Some(owner)) => {
@@ -76,7 +97,7 @@ pub fn hover(server: &mut Server, params: &Json) -> Reply {
                 }
                 (text, tok)
             }
-            None => match r.p.current_typed().and_then(|a| a.type_at(&path, offset)) {
+            Ok(None) => match r.p.current_typed().and_then(|a| a.type_at(&path, offset)) {
                 Some(typed) => (format!("```burdin\n{}\n```", typed.ty), Some(Loc::from(&typed.at))),
                 None => return Ok(Json::Null),
             },
@@ -93,6 +114,43 @@ pub fn hover(server: &mut Server, params: &Json) -> Reply {
         out.set("range", server.range_of(&at));
     }
     Ok(out)
+}
+
+/// The hover of a name that only the generic parameters around it explain (issue #1134): a generic parameter itself
+/// (`T` in `fn f<T: Named>(x: T)` and in its body), with its bounds as written; or a method the compiler provides through
+/// a bound (`x.to_string` with `T: Display`), which no declaration names. `None` for any other name.
+fn generic_hover(r: &mut Resolver, path: &str, offset: u32) -> Option<String> {
+    let ix = r.index(path)?;
+    let ti = ix.token_at(offset)?;
+    let ti =
+        if ix.tokens[ti].ident().is_some() { ti } else { ti.checked_sub(1).filter(|&p| ix.tokens[p].hi == offset)? };
+    let name = ix.tokens[ti].ident()?.to_string();
+    if !dot_before(&ix, ti) {
+        let param = ix.generic_param(offset, &name)?;
+        // A value of the same name is not the type.
+        let value = ix.declared_generic(ix.tokens[ti].hi, &name).is_some()
+            || ix.tokens.get(ti + 1).is_some_and(|t| t.kind == Tk::Dot);
+        if value {
+            return None;
+        }
+        let text = r.p.text(path).unwrap_or("");
+        return Some(format!("```burdin\n{}\n```\n\ngeneric parameter", generic_text(text, &param)));
+    }
+    let all = r.all_items();
+    let param = generic_receiver(&ix, &all, ti.checked_sub(2)?)?;
+    let bounds: Vec<String> = param.bounds.iter().map(|(b, _)| b.clone()).collect();
+    // A method a bound declares is an item, which the ordinary hover shows.
+    let interfaces = with_required(&all, &bounds);
+    let declared = all.iter().any(|(_, i)| {
+        i.kind == Kind::InterfaceMethod && i.name == name && i.owner.as_ref().is_some_and(|o| interfaces.contains(o))
+    });
+    if declared {
+        return None;
+    }
+    interfaces.iter().find_map(|iface| {
+        let (provided, detail, docs) = provided_method(iface, &param.name)?;
+        (provided == name).then(|| format!("```burdin\n{detail}\n```\n\nprovided by `{iface}`\n\n---\n\n{docs}"))
+    })
 }
 
 /// The ownership a local or parameter took part in, as a hover section (`spec/lsp.md`, LS11/LS13). It reads the
@@ -1144,6 +1202,12 @@ fn member_completions(
         return;
     }
     let all = r.all_items();
+    // A value declared with a generic parameter has what its bounds give, whatever an instance's analysis says.
+    if let Some(param) = generic_receiver(ix, &all, ti) {
+        let bounds: Vec<String> = param.bounds.into_iter().map(|(name, _)| name).collect();
+        bound_members(&all, &param.name, &bounds, out);
+        return;
+    }
     let ty = receiver_ty.or_else(|| receiver_type(Answering::of(r.p, path).as_ref(), ix, &all, path, text, ti));
     // A literal's spelling says its type when the analysis has not seen it yet.
     let ty = match (ty, literal_type(text, &receiver)) {
@@ -1151,9 +1215,10 @@ fn member_completions(
         (None, Some(literal)) => literal.to_string(),
         (None, None) => return,
     };
-    match ix.bounds_of(receiver.lo, &base_type(&ty)) {
+    let param = base_type(&ty);
+    match ix.bounds_of(receiver.lo, &param) {
         // A generic parameter (`s: S` with `S: Serializer`): the methods of its bounds.
-        Some(bounds) => bound_members(&all, &bounds, out),
+        Some(bounds) => bound_members(&all, &param, &bounds, out),
         None => value_members(&all, &ty, out),
     }
 }
@@ -1626,7 +1691,13 @@ fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
             out.item(item, 1);
         }
     }
-    for iface in &interfaces {
+    interface_members(all, &interfaces, owner, out);
+}
+
+/// The methods with a `self` receiver that the interfaces declare, those they require included, and the ones the
+/// compiler provides through them (`to_string` through `Display`); `owner` is the type they are offered on.
+fn interface_members(all: &[(String, Item)], interfaces: &[String], owner: &str, out: &mut Completions) {
+    for iface in &with_required(all, interfaces) {
         for (_, item) in
             all.iter().filter(|(_, i)| i.kind == Kind::InterfaceMethod && i.owner.as_deref() == Some(iface))
         {
@@ -1634,13 +1705,7 @@ fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
                 out.item(item, 1);
             }
         }
-        let provided = match iface.as_str() {
-            "Display" => Some(("to_string", "fn to_string(self): String".to_string(), "The text `Display` writes.")),
-            "Clone" => Some(("clone", format!("fn clone(self): {owner}"), "A copy, through `Clone`.")),
-            "Ord" => Some(("cmp", format!("fn cmp(self, other: {owner}): Ordering"), "The order, through `Ord`.")),
-            _ => None,
-        };
-        if let Some((name, detail, docs)) = provided {
+        if let Some((name, detail, docs)) = provided_method(iface, owner) {
             out.add(name, 2, &detail, Some(docs), 1);
         }
     }
@@ -1656,17 +1721,72 @@ pub(crate) fn is_iterable_adapter(item: &Item) -> bool {
         && takes_self(&item.detail)
 }
 
-/// The methods with a `self` receiver that the interfaces a generic parameter is bounded by declare (`S: Serializer`
-/// gives `serialize_unit`, `serialize_i32`, ...), so `s.` in a body offers what `s` can do.
-fn bound_members(all: &[(String, Item)], bounds: &[String], out: &mut Completions) {
-    for (_, item) in all
-        .iter()
-        .filter(|(_, i)| i.kind == Kind::InterfaceMethod && i.owner.as_ref().is_some_and(|o| bounds.contains(o)))
-    {
-        if takes_self(&item.detail) {
-            out.item(item, 1);
+/// The method the compiler provides on a type through one of the interfaces it implements: its name, its
+/// declaration, and what it does.
+pub(crate) fn provided_method(iface: &str, owner: &str) -> Option<(&'static str, String, &'static str)> {
+    match iface {
+        "Display" => Some(("to_string", "fn to_string(self): String".to_string(), "The text `Display` writes.")),
+        "Clone" => Some(("clone", format!("fn clone(self): {owner}"), "A copy, through `Clone`.")),
+        "Ord" => Some(("cmp", format!("fn cmp(self, other: {owner}): Ordering"), "The order, through `Ord`.")),
+        _ => None,
+    }
+}
+
+/// The interfaces, and every interface one of them requires, directly or not (`Heavy requires Named` makes a `T:
+/// Heavy` a `Named` too), each once, in the order they are reached.
+pub(crate) fn with_required(all: &[(String, Item)], interfaces: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for iface in interfaces {
+        if !out.contains(iface) {
+            out.push(iface.clone());
         }
     }
+    let mut next = 0;
+    while let Some(iface) = out.get(next).cloned() {
+        if let Some((_, decl)) = all.iter().find(|(_, i)| i.kind == Kind::Interface && i.name == iface) {
+            for required in &decl.requires {
+                if !out.contains(required) {
+                    out.push(required.clone());
+                }
+            }
+        }
+        next += 1;
+    }
+    out
+}
+
+/// The members of a value whose type is the generic parameter `param`: the methods its bounds declare or require
+/// (`S: Serializer` gives `serialize_unit`, `serialize_i32`, ...), so `s.` in a body offers what `s` can do, and
+/// nothing an instance happens to have beside them. An `Iterable` bound gives `iter()` and not the `Iterator` adapters
+/// an `Iterable` type takes directly: the compiler checks a generic body against the bound alone (E0141).
+fn bound_members(all: &[(String, Item)], param: &str, bounds: &[String], out: &mut Completions) {
+    interface_members(all, bounds, param, out);
+}
+
+/// The generic parameter the value that ends at token `ti` is declared with (issue #1134): a parameter or local
+/// annotated `x: T`, or a field of `self` declared `item: T`, when `T` is a generic parameter in scope there. A generic
+/// body's analysis is an instance's (`x: Dog` for `x: T`), so its members would be the instance's; the bounds are what
+/// the body may use.
+pub(crate) fn generic_receiver(ix: &FileIndex, all: &[(String, Item)], ti: usize) -> Option<GenericParam> {
+    let tok = ix.tokens.get(ti)?;
+    let name = tok.ident()?;
+    if !dot_before(ix, ti) {
+        return ix.declared_generic(tok.hi, name);
+    }
+    // `self.item`: the field's declared type, in the impl block around it.
+    if ti >= 2 && ix.tokens[ti - 2].kind == Tk::SelfValue {
+        let owner = ix.self_owner(tok.lo)?;
+        let ty = field_type(all, &base_type(&owner), name)?;
+        return ix.generic_param(tok.lo, ty.trim());
+    }
+    None
+}
+
+/// The text of a generic parameter with its bounds as written: `T: Iterator<i32> + Clone`, or `T` alone.
+pub(crate) fn generic_text(text: &str, param: &GenericParam) -> String {
+    let bounds: Vec<&str> =
+        param.bounds.iter().filter_map(|(_, (lo, hi))| text.get(*lo as usize..*hi as usize)).collect();
+    if bounds.is_empty() { param.name.clone() } else { format!("{}: {}", param.name, bounds.join(" + ")) }
 }
 
 /// The names in the `: A, B` list of a struct's or enum's declaration head (`struct Pair<T: Ord>: Clone, Eq`): what
@@ -1777,8 +1897,8 @@ fn scope_completions(r: &mut Resolver, official: &OfficialIndex, site: &Site<'_>
     let Site { path, ix, offset, prefix, imports } = *site;
     if scope == Scope::Types {
         // A generic parameter of the function around the cursor is a type.
-        for (name, _) in ix.generic_params(offset) {
-            out.add(&name, 25, "generic parameter", None, 0);
+        for param in ix.generic_params(offset) {
+            out.add(&param.name, 25, "generic parameter", None, 0);
         }
     }
     // Locals and parameters of the function around the cursor, declared before it.

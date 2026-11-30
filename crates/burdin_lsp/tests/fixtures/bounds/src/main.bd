@@ -1,0 +1,80 @@
+/// Something with a name.
+interface Named {
+    /// The name.
+    fn name(self): String
+
+    /// The name, shouted.
+    fn shout(self): String {
+        let mut s = self.name()
+        s.push_str("!")
+        s
+    }
+}
+
+/// A named thing with a weight; anything `Heavy` is `Named` too.
+interface Heavy requires Named {
+    /// The weight.
+    fn weight(self): i32
+}
+
+struct Dog {
+    id: i32,
+}
+
+Dog: Named {
+    fn name(self): String { String.from("dog") }
+}
+
+Dog: Heavy {
+    fn weight(self): i32 { 3 }
+}
+
+struct Shelf<T> {
+    item: T,
+}
+
+Shelf<T> where T: Heavy {
+    fn label(self): String {
+        self.item.shout()
+    }
+}
+
+fn first_of<I: Iterator<i32>>(mut it: I): i32 {
+    let first = it.next()
+    first.unwrap_or(0)
+}
+
+fn named<T>(x: T): String where T: Named {
+    x.shout()
+}
+
+fn heavy<T: Heavy>(x: T): i32 {
+    let w = x.weight()
+    let x = w + 1
+    x.abs()
+}
+
+fn shown<T: Display + Clone>(x: T): String {
+    let copy = x.clone()
+    copy.to_string()
+}
+
+/// Never called, so no instance of it is ever checked.
+fn lengths<I: Iterator<List<i32>>>(own items: I): usize {
+    items.count()
+}
+
+fn sum_of<C: Iterable<i32>>(xs: C): i32 {
+    xs.iter().fold(0, |a: i32, b: i32| a + b)
+}
+
+fn main() {
+    let mut it = [1, 2].into_iter()
+    println("{first_of(mut it)}")
+    println(named(Dog { id: 1 }))
+    println("{heavy(Dog { id: 2 })}")
+    println(shown(7))
+    println("{sum_of([1, 2, 3])}")
+    let shelf = Shelf { item: Dog { id: 3 } }
+    println(shelf.label())
+}
