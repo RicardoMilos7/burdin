@@ -10,7 +10,7 @@
 /// assert(err == CryptoError.AuthenticationFailed)
 /// assert(err != CryptoError.InvalidPadding)
 /// ```
-error enum CryptoError: Eq, Debug {
+error enum CryptoError : Eq, Debug {
     InvalidKeyLength { expected: usize, got: usize } "invalid key length: expected {expected} bytes, got {got}",
     InvalidNonceLength { expected: usize, got: usize } "invalid nonce length: expected {expected} bytes, got {got}",
     InvalidLength { what: String } "invalid length: {what}",

@@ -15,7 +15,7 @@ use unicode.to_char
 ///     Result.Err(e) => assert_eq(e, DecodeError.InvalidCharacter { index: 0 }),
 /// }
 /// ```
-error enum DecodeError: Eq, Debug {
+error enum DecodeError : Eq, Debug {
     InvalidLength "invalid length",
     InvalidCharacter { index: usize } "invalid character at byte {index}",
     InvalidUtf8 { index: usize } "invalid UTF-8 at byte {index}",
@@ -32,7 +32,7 @@ error enum DecodeError: Eq, Debug {
 ///     Result.Err(e) => assert_eq(e, Utf8Error.Invalid { index: 0 }),
 /// }
 /// ```
-error enum Utf8Error: Eq, Debug {
+error enum Utf8Error : Eq, Debug {
     Invalid { index: usize } "invalid UTF-8 at byte {index}",
 }
 

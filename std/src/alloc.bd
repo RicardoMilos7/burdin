@@ -63,7 +63,7 @@ interface Allocator {
 /// ```
 struct Global {}
 
-Global: Allocator {
+Global : Allocator {
     /// Returns null when the C heap has no block of `size` bytes.
     fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
         unsafe { __try_alloc(size, align) }
@@ -159,7 +159,7 @@ Arena {
     }
 }
 
-Arena: Allocator {
+Arena : Allocator {
     /// Bump-allocates `size` bytes rounded up to eight, growing by a block when the current one is exhausted. It
     /// returns null, and changes nothing, when the request cannot be rounded or the C heap has no block to give.
     fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
@@ -228,7 +228,7 @@ Arena: Allocator {
     }
 }
 
-Arena: Drop {
+Arena : Drop {
     fn drop(mut self) {
         self.reset()
     }

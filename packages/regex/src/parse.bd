@@ -12,7 +12,7 @@ priv const MAX_REPEAT: u32 = 1000
 priv const MAX_DEPTH: usize = 100
 
 /// A zero-width test (RX5, RX14).
-priv enum Assertion: Copy, Clone, Eq, Debug {
+priv enum Assertion : Copy, Clone, Eq, Debug {
     TextStart,
     TextEnd,
     LineStart,
@@ -22,7 +22,7 @@ priv enum Assertion: Copy, Clone, Eq, Debug {
 }
 
 /// One node of the tree. `Char` holds the lower-case form of the character when `fold` is set (RX6).
-priv enum Node: Copy, Clone, Eq, Debug {
+priv enum Node : Copy, Clone, Eq, Debug {
     Empty,
     Char(char, bool),
     Any(bool),

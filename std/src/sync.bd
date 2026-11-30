@@ -209,9 +209,9 @@ struct Mutex<T> {
 
 // The mutex hands its value to one task at a time, so it may be shared when the value may move between tasks
 // (spec/shared.md, SH5).
-unsafe Mutex<T>: Send where T: Send {}
+unsafe Mutex<T> : Send where T: Send {}
 
-unsafe Mutex<T>: Sync where T: Send {}
+unsafe Mutex<T> : Sync where T: Send {}
 
 Mutex<T> {
     /// A mutex that holds `value`.
@@ -291,7 +291,7 @@ Mutex<T> {
     }
 }
 
-Mutex<T>: Drop {
+Mutex<T> : Drop {
     fn drop(mut self) {
         unsafe { free_head(self.head as CPtr<LockHead>) }
     }
@@ -315,9 +315,9 @@ struct RwLock<T> {
 }
 
 // Several readers see the value at once, so sharing it needs the value to be `Sync` as well as `Send`.
-unsafe RwLock<T>: Send where T: Send {}
+unsafe RwLock<T> : Send where T: Send {}
 
-unsafe RwLock<T>: Sync where T: Send + Sync {}
+unsafe RwLock<T> : Sync where T: Send + Sync {}
 
 RwLock<T> {
     /// A lock that holds `value`.
@@ -431,7 +431,7 @@ RwLock<T> {
     }
 }
 
-RwLock<T>: Drop {
+RwLock<T> : Drop {
     fn drop(mut self) {
         unsafe { free_head(self.head as CPtr<LockHead>) }
     }

@@ -13,7 +13,7 @@ use fmt.{Debug, Formatter}
 /// h.write_u8(9)
 /// assert_eq(h.clone().finish(), h.finish())
 /// ```
-struct Hasher: Copy, Clone, Eq, Debug {
+struct Hasher : Copy, Clone, Eq, Debug {
     state: u64,
 }
 

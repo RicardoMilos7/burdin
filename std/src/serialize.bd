@@ -694,7 +694,7 @@ struct DeError {
     path: String,
 }
 
-DeError: Display {
+DeError : Display {
     fn fmt(self, mut f: Formatter) {
         f.write_str(self.message.as_str())
         if self.path.len() > 0 {
@@ -704,7 +704,7 @@ DeError: Display {
     }
 }
 
-DeError: Error {}
+DeError : Error {}
 
 DeError {
     /// An error at the value itself, with no path.
@@ -1730,7 +1730,7 @@ TextSerializer {
     }
 }
 
-TextSerializer: Serializer {
+TextSerializer : Serializer {
     fn serialize_unit(mut self): Result<(), DeError> {
         self.value_start()?
         self.out.push_str("()")
@@ -2232,7 +2232,7 @@ TextDeserializer {
     }
 }
 
-TextDeserializer: Deserializer {
+TextDeserializer : Deserializer {
     fn deserialize_unit(mut self): Result<(), DeError> {
         self.expect_byte(40)?
         self.expect_byte(41)

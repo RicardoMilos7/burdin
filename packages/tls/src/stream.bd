@@ -40,7 +40,7 @@ struct TlsStream {
 }
 
 // The stream is one mutable state machine: it can move to another task, but two tasks cannot share it.
-unsafe TlsStream: Send {}
+unsafe TlsStream : Send {}
 
 TlsStream {
     /// Runs the client handshake over `tcp`, verifying the server's certificate against the configuration's trust
@@ -420,7 +420,7 @@ TlsStream {
     }
 }
 
-TlsStream: Read {
+TlsStream : Read {
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
         match self.recv(mut buf, max) {
             Result.Ok(n) => Result.Ok(n),
@@ -429,7 +429,7 @@ TlsStream: Read {
     }
 }
 
-TlsStream: Write {
+TlsStream : Write {
     fn write(mut self, data: [u8]): Result<usize, IoError> {
         match self.send(data) {
             Result.Ok(n) => Result.Ok(n),
@@ -445,7 +445,7 @@ TlsStream: Write {
     }
 }
 
-TlsStream: Drop {
+TlsStream : Drop {
     fn drop(mut self) {
         if self.handshaken && !self.closed && !self.dead {
             self.closed = true

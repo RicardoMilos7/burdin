@@ -111,7 +111,7 @@ Stdout {
     }
 }
 
-Stdout: Write {
+Stdout : Write {
     /// Appends `data` to the standard-output buffer, which `print` and `println` share, so the bytes stay in the
     /// order the program wrote them. They reach the operating system when the buffer fills (or, on a terminal,
     /// after a line), at `flush`, or at a flush point of `print`. All of `data` is taken, and a write error is
@@ -139,7 +139,7 @@ Stderr {
     }
 }
 
-Stderr: Write {
+Stderr : Write {
     /// Writes `data` unbuffered: the bytes reach the operating system during the call and appear before a later
     /// panic message. All of `data` is taken, and a write error is ignored.
     fn write(mut self, data: [u8]): Result<usize, IoError> {
@@ -164,7 +164,7 @@ Stdin {
     }
 }
 
-Stdin: Read {
+Stdin : Read {
     /// Appends up to `max` bytes to `buf`. A read takes what the runtime has buffered, reading one block from the
     /// operating system when the buffer is empty, so it returns as soon as some input is there and never waits for
     /// `max` bytes. `Ok(0)` is the end of the input (or a `max` of 0).
@@ -206,7 +206,7 @@ Stdin: Read {
     }
 }
 
-Stdin: BufRead {
+Stdin : BufRead {
     /// Appends bytes to `buf` up to and including the first `delim`, or up to the end of the input.
     fn read_until(mut self, delim: u8, mut buf: List<u8>): Result<usize, IoError> {
         let mut total: usize = 0

@@ -1,0 +1,39 @@
+// The ` : ` in derive lists and implementation headers (issue #1136).
+struct Point : Copy, Eq {
+    x: i32,
+    y: i32,
+}
+struct Wrap<T> : Clone {
+    value: T,
+}
+enum Shade : Eq {
+    Light,
+    Dark,
+}
+struct Plain {
+    a: i32,
+}
+
+Point : Display {
+    fn fmt(self, f: &mut Formatter): Result<()> {
+        f.write("p")
+    }
+}
+
+Wrap<T> : Display where T: Display {
+    fn fmt(self, f: &mut Formatter): Result<()> {
+        self.value.fmt(f)
+    }
+}
+
+unsafe Point : Send {}
+
+Plain {
+    fn get(self): i32 {
+        self.a
+    }
+}
+
+fn pick<T: Clone>(x: &T): T {
+    x.clone()
+}

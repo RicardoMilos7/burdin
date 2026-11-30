@@ -27,7 +27,7 @@ priv const BACKLOG: i32 = 128
 /// let a = SocketAddr.new(127, 0, 0, 1, 8080)
 /// assert_eq(format("{}", a), String.from("127.0.0.1:8080"))
 /// ```
-struct SocketAddr: Copy, Clone, Eq, Debug {
+struct SocketAddr : Copy, Clone, Eq, Debug {
     priv ip: u32,
     priv port: u16,
 }
@@ -117,7 +117,7 @@ SocketAddr {
     }
 }
 
-SocketAddr: Display {
+SocketAddr : Display {
     fn fmt(self, mut f: Formatter) {
         f.pad_plain(self.to_text().as_str())
     }
@@ -395,7 +395,7 @@ TcpListener {
     }
 }
 
-TcpListener: Drop {
+TcpListener : Drop {
     fn drop(mut self) {
         if self.fd >= 0 {
             unsafe {
@@ -649,7 +649,7 @@ TcpStream {
     }
 }
 
-TcpStream: Read {
+TcpStream : Read {
     /// Appends up to `max` bytes to `buf` and returns how many. Zero is the end of the stream (§`spec/io.md`, IO5).
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
         let deadline = deadline(self.read_timeout)
@@ -668,7 +668,7 @@ TcpStream: Read {
     }
 }
 
-TcpStream: Write {
+TcpStream : Write {
     /// Writes a prefix of `data` and returns how many bytes the socket took.
     fn write(mut self, data: [u8]): Result<usize, IoError> {
         let deadline = deadline(self.write_timeout)
@@ -698,7 +698,7 @@ TcpStream: Write {
     }
 }
 
-TcpStream: Drop {
+TcpStream : Drop {
     fn drop(mut self) {
         if self.fd >= 0 {
             unsafe {
@@ -868,7 +868,7 @@ UdpSocket {
     }
 }
 
-UdpSocket: Drop {
+UdpSocket : Drop {
     fn drop(mut self) {
         if self.fd >= 0 {
             unsafe {

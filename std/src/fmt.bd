@@ -16,7 +16,7 @@ use text.chars
 ///     text: String,
 /// }
 ///
-/// Name: Display {
+/// Name : Display {
 ///     fn fmt(self, mut f: Formatter) {
 ///         f.pad(self.text)
 ///     }
@@ -35,7 +35,7 @@ interface Display {
     ///     text: String,
     /// }
     ///
-    /// Name: Display {
+    /// Name : Display {
     ///     fn fmt(self, mut f: Formatter) {
     ///         f.pad(self.text)
     ///     }
@@ -57,7 +57,7 @@ interface Display {
 ///     text: String,
 /// }
 ///
-/// Name: Debug {
+/// Name : Debug {
 ///     fn debug(self, mut f: Formatter) {
 ///         f.write_str("Name(")
 ///         f.write_str(self.text)
@@ -78,7 +78,7 @@ interface Debug {
     ///     text: String,
     /// }
     ///
-    /// Name: Debug {
+    /// Name : Debug {
     ///     fn debug(self, mut f: Formatter) {
     ///         f.write_str("Name(")
     ///         f.write_str(self.text)
@@ -101,7 +101,7 @@ interface Debug {
 ///     name: String,
 /// }
 ///
-/// Tag: Display {
+/// Tag : Display {
 ///     fn fmt(self, mut f: Formatter) {
 ///         f.write_str("<")
 ///         f.write_str(self.name)

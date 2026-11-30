@@ -71,7 +71,7 @@ struct MapIntoValues<I, K, V> {
     priv inner: I,
 }
 
-MapKeys<I, K, V>: Iterator<&K> where I: Iterator<(&K, &V)> {
+MapKeys<I, K, V> : Iterator<&K> where I: Iterator<(&K, &V)> {
     /// The next key, or `None` when the map is exhausted.
     fn next(mut self): Option<&K> {
         match self.inner.next() {
@@ -81,7 +81,7 @@ MapKeys<I, K, V>: Iterator<&K> where I: Iterator<(&K, &V)> {
     }
 }
 
-MapValues<I, K, V>: Iterator<&V> where I: Iterator<(&K, &V)> {
+MapValues<I, K, V> : Iterator<&V> where I: Iterator<(&K, &V)> {
     /// The next value, or `None` when the map is exhausted.
     fn next(mut self): Option<&V> {
         match self.inner.next() {
@@ -91,7 +91,7 @@ MapValues<I, K, V>: Iterator<&V> where I: Iterator<(&K, &V)> {
     }
 }
 
-MapIntoKeys<I, K, V>: Iterator<K> where I: Iterator<(K, V)> {
+MapIntoKeys<I, K, V> : Iterator<K> where I: Iterator<(K, V)> {
     /// The next key, or `None` when the map is exhausted. The value is dropped.
     fn next(mut self): Option<K> {
         match self.inner.next() {
@@ -101,7 +101,7 @@ MapIntoKeys<I, K, V>: Iterator<K> where I: Iterator<(K, V)> {
     }
 }
 
-MapIntoValues<I, K, V>: Iterator<V> where I: Iterator<(K, V)> {
+MapIntoValues<I, K, V> : Iterator<V> where I: Iterator<(K, V)> {
     /// The next value, or `None` when the map is exhausted. The key is dropped.
     fn next(mut self): Option<V> {
         match self.inner.next() {

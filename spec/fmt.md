@@ -82,9 +82,11 @@ line is never added between two statements, except FM9 puts one between the grou
 - `struct`, `enum`, `error enum`, `interface` and an `impl` block put every field, variant, or member on its own
   line, even when the declaration would fit on one line, except an empty body, which is `{}`. A `struct` or `enum`
   member always ends with a comma, and a blank line between two members is kept.
-- An `impl` block `Type: Interface where bounds { ... }` follows the same `where` rule as a function.
-- The interfaces after a struct's or enum's name are written `Name<T>: A, B`, with no space before `:` and one
-  after it and after each comma, all on the declaration's line. `repr(...)`, `const`, `type`, `extern`, `test`, `derive` and attribute lists keep their
+- An `impl` block `Type : Interface where bounds { ... }` follows the same `where` rule as a function. Its header
+  takes one space before `:` and one after it (issue #1136).
+- The interfaces after a struct's or enum's name are written `Name<T> : A, B`, with one space before `:`, one after
+  it, and one after each comma, all on the declaration's line (issue #1136). Every other `:` (a parameter, a field, a
+  return type, a bound in `<...>` or a `where` clause) keeps no space before it. `repr(...)`, `const`, `type`, `extern`, `test`, `derive` and attribute lists keep their
   tokens and take one space between them.
 
 ## FM6: statements and blocks

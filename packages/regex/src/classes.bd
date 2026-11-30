@@ -2,7 +2,7 @@
 // sets, and the case-insensitive test. A class is a list of items; a character is in it when one item holds it.
 
 /// One member of a class. A predicate item's `bool` is whether it is negated (`\D`, `\P{L}`).
-priv enum ClassItem: Copy, Clone, Eq, Debug {
+priv enum ClassItem : Copy, Clone, Eq, Debug {
     Range(u32, u32),
     Digit(bool),
     Word(bool),

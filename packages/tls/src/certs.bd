@@ -80,8 +80,8 @@ struct Certificate {
 }
 
 // An X.509 object that nobody mutates is safe to share between threads (its reference count is atomic).
-unsafe Certificate: Send {}
-unsafe Certificate: Sync {}
+unsafe Certificate : Send {}
+unsafe Certificate : Sync {}
 
 /// Every certificate in a PEM text, in order. Text with no certificate gives an empty list.
 priv fn read_pem_certificates(pem: str): List<Certificate> {
@@ -388,7 +388,7 @@ Certificate {
     }
 }
 
-Certificate: Drop {
+Certificate : Drop {
     fn drop(mut self) {
         if target.os() == target.Os.Windows {
             unsafe {
@@ -457,8 +457,8 @@ struct PrivateKey {
     priv handle: CPtr<EvpPkey>,
 }
 
-unsafe PrivateKey: Send {}
-unsafe PrivateKey: Sync {}
+unsafe PrivateKey : Send {}
+unsafe PrivateKey : Sync {}
 
 PrivateKey {
     /// Reads a PEM private key (PKCS#8, or the older RSA and EC forms). An encrypted key is `TlsError.BadKey`: the
@@ -602,7 +602,7 @@ PrivateKey {
     }
 }
 
-PrivateKey: Drop {
+PrivateKey : Drop {
     fn drop(mut self) {
         if target.os() == target.Os.Windows {
             unsafe {

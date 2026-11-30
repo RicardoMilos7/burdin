@@ -42,7 +42,7 @@ const MAX_ATTRIBUTES: usize = 1024
 /// assert_eq(attr.name.as_str(), "id")
 /// assert_eq(attr.value.as_str(), "a1")
 /// ```
-struct Attribute: Clone {
+struct Attribute : Clone {
     name: String,
     value: String,
     namespace: String,
@@ -103,7 +103,7 @@ Attribute {
 /// assert_eq(pi.target.as_str(), "xml-stylesheet")
 /// assert_eq(pi.data.as_str(), "href=\"s.css\"")
 /// ```
-struct Instruction: Clone {
+struct Instruction : Clone {
     target: String,
     data: String,
 }
@@ -115,7 +115,7 @@ struct Instruction: Clone {
 /// let doc = xml.Document.new(xml.Element.new("a")).with_declaration()
 /// assert_eq(doc.to_xml().unwrap().as_str(), "<?xml version=\"1.0\" encoding=\"UTF-8\"?><a/>")
 /// ```
-struct Declaration: Clone {
+struct Declaration : Clone {
     version: String,
     encoding: Option<String>,
     standalone: Option<bool>,
@@ -2103,7 +2103,7 @@ Writer {
     }
 }
 
-Writer: Serializer {
+Writer : Serializer {
     fn serialize_unit(mut self): Result<(), DeError> {
         self.leaf("")
     }
@@ -2467,7 +2467,7 @@ Reader {
     }
 }
 
-Reader: Deserializer {
+Reader : Deserializer {
     fn deserialize_unit(mut self): Result<(), DeError> {
         self.reads = self.reads + 1
         let slot = self.value

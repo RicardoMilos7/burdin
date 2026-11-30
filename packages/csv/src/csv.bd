@@ -342,7 +342,7 @@ Writer {
     }
 }
 
-Writer: Serializer {
+Writer : Serializer {
     fn serialize_unit(mut self): Result<(), DeError> {
         self.cell(String.new())
     }
@@ -977,7 +977,7 @@ Reader {
     }
 }
 
-Reader: Deserializer {
+Reader : Deserializer {
     fn deserialize_unit(mut self): Result<(), DeError> {
         let cell = self.next_cell()?
         if cell.text.len() != 0 {

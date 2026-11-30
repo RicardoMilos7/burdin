@@ -29,7 +29,7 @@ priv const DOT: u8 = 46
 /// let parent = p.parent().unwrap()
 /// assert_eq(parent.as_str(), "/home/user")
 /// ```
-struct Path: Clone, Eq {
+struct Path : Clone, Eq {
     text: String,
     is_windows: bool,
 }
@@ -506,13 +506,13 @@ Path {
     }
 }
 
-Path: Display {
+Path : Display {
     fn fmt(self, mut f: Formatter) {
         f.write_str(self.text.as_str())
     }
 }
 
-Path: Debug {
+Path : Debug {
     fn debug(self, mut f: Formatter) {
         f.write_str("Path(")
         self.text.as_str().debug(mut f)

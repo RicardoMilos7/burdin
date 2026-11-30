@@ -260,9 +260,9 @@ struct Channel<T: Send> {
 
 // A channel is a handle that any task may use: the queue is guarded by the scheduler's lock, and the values in it move
 // from the sender to one receiver (spec/shared.md, SH5).
-unsafe Channel<T>: Send where T: Send {}
+unsafe Channel<T> : Send where T: Send {}
 
-unsafe Channel<T>: Sync where T: Send {}
+unsafe Channel<T> : Sync where T: Send {}
 
 priv fn new_head(capacity: usize): CPtr<u8> {
     unsafe {
@@ -590,7 +590,7 @@ Channel<T> {
     }
 }
 
-Channel<T>: Drop {
+Channel<T> : Drop {
     fn drop(mut self) {
         unsafe {
             let h = self.head as CPtr<Head>
@@ -631,13 +631,13 @@ struct ChannelIter<T> {
     channel: Channel<T>,
 }
 
-ChannelIter<T>: Iterator<T> {
+ChannelIter<T> : Iterator<T> {
     fn next(mut self): Option<T> {
         self.channel.recv()
     }
 }
 
-Channel<T>: Iterable<T> {
+Channel<T> : Iterable<T> {
     /// An iterator that receives (so it removes values from the channel) until the channel is closed and empty.
     fn iter(self): ChannelIter<T> {
         ChannelIter { channel: self.clone() }
@@ -724,7 +724,7 @@ __Select {
     }
 }
 
-__Select: Drop {
+__Select : Drop {
     fn drop(mut self) {
         unsafe {
             __dealloc(self.links, Link.size() * self.capacity, 8)

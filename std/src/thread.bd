@@ -163,11 +163,11 @@ Thread<T> {
     }
 }
 
-unsafe Thread<T>: Send where T: Send {}
+unsafe Thread<T> : Send where T: Send {}
 
-unsafe Thread<T>: Sync where T: Send {}
+unsafe Thread<T> : Sync where T: Send {}
 
-Thread<T>: Drop {
+Thread<T> : Drop {
     fn drop(mut self) {
         if self.joined {
             return

@@ -12,7 +12,7 @@ use parse.{Assertion, Node, Parsed}
 priv const MAX_INSTRUCTIONS: usize = 100000
 
 /// One instruction. A `Char` holds the lower-case character when its flag is set (RX6).
-priv enum Inst: Copy, Clone, Eq, Debug {
+priv enum Inst : Copy, Clone, Eq, Debug {
     Char(char, bool),
     Any(bool),
     Class(usize),

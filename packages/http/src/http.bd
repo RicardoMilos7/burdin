@@ -36,7 +36,7 @@ priv const MAX_REDIRECT_LIMIT: usize = 64
 /// assert(failure.is_timeout())
 /// assert(!http.HttpError.ConnectionClosed.is_timeout())
 /// ```
-error enum HttpError: Clone, Debug {
+error enum HttpError : Clone, Debug {
     InvalidUrl(String) "invalid URL: {0}",
     UnsupportedScheme(String) "unsupported URL scheme '{0}': only http and https are supported",
     Tls(TlsError) "https connection failed: {0}",
@@ -194,7 +194,7 @@ priv fn __has_list_token(text: str, token: str): bool {
 ///     _ => assert(false),
 /// }
 /// ```
-enum Method: Clone, Eq, Debug {
+enum Method : Clone, Eq, Debug {
     Get,
     Head,
     Post,
@@ -293,7 +293,7 @@ Method {
     }
 }
 
-Method: Display {
+Method : Display {
     fn fmt(self, mut f: Formatter) {
         f.pad_plain(self.to_text().as_str())
     }
@@ -309,7 +309,7 @@ Method: Display {
 /// assert_eq(field.name.as_str(), "Accept")
 /// assert_eq(field.value.as_str(), "*/*")
 /// ```
-struct Header: Clone, Eq, Debug {
+struct Header : Clone, Eq, Debug {
     name: String,
     value: String,
 }
@@ -325,7 +325,7 @@ struct Header: Clone, Eq, Debug {
 /// assert_eq(headers.len(), 2)
 /// assert_eq(headers.get("accept").unwrap().as_str(), "text/html")
 /// ```
-struct Headers: Clone, Debug {
+struct Headers : Clone, Debug {
     priv items: List<Header>,
 }
 
@@ -590,7 +590,7 @@ Headers {
 /// assert_eq(url.port, 8443)
 /// assert_eq(url.path.as_str(), "/a/b")
 /// ```
-struct Url: Clone, Eq, Debug {
+struct Url : Clone, Eq, Debug {
     scheme: String,
     host: String,
     port: u16,
@@ -915,7 +915,7 @@ Url {
     }
 }
 
-Url: Display {
+Url : Display {
     fn fmt(self, mut f: Formatter) {
         f.pad_plain(self.to_text().as_str())
     }
@@ -933,7 +933,7 @@ Url: Display {
 /// assert_eq(request.headers.len(), 1)
 /// assert_eq(request.body.len(), 8)
 /// ```
-struct Request: Clone {
+struct Request : Clone {
     method: Method,
     url: Url,
     headers: Headers,
@@ -1106,7 +1106,7 @@ Request {
 /// assert_eq(parsed.status, 404)
 /// assert_eq(parsed.minor, 0)
 /// ```
-struct ResponseHead: Clone, Debug {
+struct ResponseHead : Clone, Debug {
     /// The minor version of `HTTP/1.x`: 0 or 1.
     minor: u8,
     status: u16,
@@ -1249,7 +1249,7 @@ fn parse_response_head(head: [u8]): Result<ResponseHead, HttpError> {
 /// assert(http.Framing.Length(5) == http.Framing.Length(5))
 /// assert(http.Framing.Chunked != http.Framing.UntilClose)
 /// ```
-enum Framing: Copy, Clone, Eq, Debug {
+enum Framing : Copy, Clone, Eq, Debug {
     /// There is no body: the response to `HEAD`, a `1xx`, `204`, or `304`.
     None,
     /// Exactly this many bytes.
@@ -1708,7 +1708,7 @@ priv fn __to_io(failure: HttpError): IoError {
     }
 }
 
-BodyReader<R>: Read where R: Read {
+BodyReader<R> : Read where R: Read {
     /// `read_body` with the failure turned into an `IoError`: `UnexpectedEof` for a body cut short, `TimedOut` for a
     /// timeout, and `InvalidData` for malformed framing.
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
@@ -1723,7 +1723,7 @@ BodyReader<R>: Read where R: Read {
 
 /// The time one `Client.send` may take in all (HC13): when it started and the total limit, if there is one. Every
 /// wait inside the call (connecting, writing, reading the head, reading the body) is cut to what is left.
-priv struct Budget: Copy, Clone {
+priv struct Budget : Copy, Clone {
     started: Instant,
     total: Option<Duration>,
 }
@@ -1947,7 +1947,7 @@ Conn {
     }
 }
 
-Conn: Read {
+Conn : Read {
     /// Reads from the socket with the read timeout, cut to what is left of the total limit.
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
         self.stream.set_read_timeout(self.budget.limit(self.read_timeout))
@@ -2109,7 +2109,7 @@ Body {
     }
 }
 
-Body: Read {
+Body : Read {
     /// `read_http` with the failure turned into an `IoError`: `UnexpectedEof` for a body cut short, `TimedOut` for a
     /// timeout, and `InvalidData` for malformed framing.
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
@@ -2261,7 +2261,7 @@ priv struct Failure {
 /// assert_eq(client.max_redirects, 10)
 /// assert(client.follow_redirects)
 /// ```
-struct Client: Clone {
+struct Client : Clone {
     /// How long connecting may take. `None` waits as long as the system does.
     connect_timeout: Option<Duration>,
     /// How long one read or write may wait for the peer. Also bounds waiting for the first byte of the response.

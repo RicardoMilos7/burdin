@@ -44,7 +44,7 @@ Threads {
 
 /// A step of the empty-transition walk: follow an instruction, or restore a capture slot when the walk returns from
 /// the branch that set it.
-priv enum Work: Copy, Clone, Eq, Debug {
+priv enum Work : Copy, Clone, Eq, Debug {
     Visit(usize),
     Restore(usize, Option<usize>),
 }

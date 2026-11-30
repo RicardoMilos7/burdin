@@ -40,7 +40,7 @@ fn random_seed(): u64 {
 /// let mut replay = first.clone()
 /// assert_eq(first.next_u64(), replay.next_u64())
 /// ```
-struct Random: Clone, Eq {
+struct Random : Clone, Eq {
     priv s0: u64,
     priv s1: u64,
     priv s2: u64,

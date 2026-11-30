@@ -23,7 +23,7 @@ use text.truncate
 /// assert(kind == FileKind.Dir)
 /// remove_dir("burdin-doc-kind").unwrap()
 /// ```
-enum FileKind: Copy, Clone, Eq, Debug {
+enum FileKind : Copy, Clone, Eq, Debug {
     File,
     Dir,
     Symlink,
@@ -39,7 +39,7 @@ enum FileKind: Copy, Clone, Eq, Debug {
 /// assert(m.kind == FileKind.File)
 /// remove_file("burdin-doc-meta-struct.txt").unwrap()
 /// ```
-struct Metadata: Clone, Copy, Eq, Debug {
+struct Metadata : Clone, Copy, Eq, Debug {
     /// The size in bytes.
     size: u64,
     /// The system's mode bits: the file kind and the permission bits, as `stat` reports them.
@@ -421,7 +421,7 @@ priv struct DirHandle {
     id: u64,
 }
 
-DirHandle: Drop {
+DirHandle : Drop {
     fn drop(mut self) {
         __dir_close(self.id)
     }
@@ -628,7 +628,7 @@ struct ReadDir {
     priv done: bool,
 }
 
-ReadDir: Iterator<Result<String, IoError>> {
+ReadDir : Iterator<Result<String, IoError>> {
     fn next(mut self): Option<Result<String, IoError>> {
         if self.done {
             return Option.None
@@ -685,7 +685,7 @@ fn read_dir_iter(path: str): Result<ReadDir, IoError> {
 /// assert(entry.is_file())
 /// remove_dir_all("burdin-doc-dir-entry").unwrap()
 /// ```
-struct DirEntry: Clone, Eq, Debug {
+struct DirEntry : Clone, Eq, Debug {
     /// The entry's name, as `read_dir` lists it.
     name: String,
     /// The directory's path joined with the name (`Path.join`).
@@ -761,7 +761,7 @@ struct DirEntries {
     priv done: bool,
 }
 
-DirEntries: Iterator<Result<DirEntry, IoError>> {
+DirEntries : Iterator<Result<DirEntry, IoError>> {
     fn next(mut self): Option<Result<DirEntry, IoError>> {
         if self.done {
             return Option.None
@@ -1230,7 +1230,7 @@ File {
     }
 }
 
-File: Read {
+File : Read {
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
         let fd = self.fd
         let buf_ptr = unsafe { (&mut buf) as CPtr<List<u8>> }
@@ -1248,7 +1248,7 @@ File: Read {
     }
 }
 
-File: Write {
+File : Write {
     fn write(mut self, data: [u8]): Result<usize, IoError> {
         let fd = self.fd
         match offload(|| __file_write(fd, data)) {
@@ -1270,7 +1270,7 @@ File: Write {
     }
 }
 
-File: Seek {
+File : Seek {
     fn seek(mut self, from: SeekFrom): Result<u64, IoError> {
         let (offset, whence) = match from {
             SeekFrom.Start(n) => (n as i64, 0),
@@ -1285,7 +1285,7 @@ File: Seek {
     }
 }
 
-File: Drop {
+File : Drop {
     fn drop(mut self) {
         if self.fd >= 0 {
             let closed = __file_close(self.fd)

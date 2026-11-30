@@ -14,7 +14,7 @@ use sha512.{sha384, sha512}
 /// assert_eq(HashAlg.Sha256.output_len(), 32)
 /// assert_eq(HashAlg.Sha3_512.name().as_str(), "SHA3-512")
 /// ```
-enum HashAlg: Copy, Clone, Eq, Debug {
+enum HashAlg : Copy, Clone, Eq, Debug {
     Md5,
     Sha1,
     Sha224,

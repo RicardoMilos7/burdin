@@ -474,7 +474,7 @@ struct ParMap<I, T, U, F: Fn(T): U> {
     f: F,
 }
 
-ParMap<I, T, U, F>: ParallelIterator<U>
+ParMap<I, T, U, F> : ParallelIterator<U>
 where
     I: ParallelIterator<T>,
     F: Fn(T): U + Send + Sync,
@@ -500,7 +500,7 @@ struct ParFilter<I, T, F: Fn(&T): bool> {
     f: F,
 }
 
-ParFilter<I, T, F>: ParallelIterator<T>
+ParFilter<I, T, F> : ParallelIterator<T>
 where
     I: ParallelIterator<T>,
     F: Fn(&T): bool + Send + Sync,
@@ -532,7 +532,7 @@ struct ParFilterMap<I, T, U, F: Fn(T): Option<U>> {
     f: F,
 }
 
-ParFilterMap<I, T, U, F>: ParallelIterator<U>
+ParFilterMap<I, T, U, F> : ParallelIterator<U>
 where
     I: ParallelIterator<T>,
     F: Fn(T): Option<U> + Send + Sync,
@@ -558,7 +558,7 @@ struct ParEnumerate<I, T> {
     inner: I,
 }
 
-ParEnumerate<I, T>: ParallelIterator<(usize, T)> where I: IndexedParallelIterator<T> {
+ParEnumerate<I, T> : ParallelIterator<(usize, T)> where I: IndexedParallelIterator<T> {
     fn __par_len(self): usize {
         self.inner.__par_len()
     }
@@ -616,7 +616,7 @@ ParWindow<I, T> where I: IndexedParallelIterator<T> {
     }
 }
 
-ParWindow<I, T>: ParallelIterator<T> where I: IndexedParallelIterator<T> {
+ParWindow<I, T> : ParallelIterator<T> where I: IndexedParallelIterator<T> {
     fn __par_len(self): usize {
         let n = self.inner.__par_len()
         let mut len: usize = 0
@@ -650,7 +650,7 @@ struct ParSlice<V> {
     xs: V,
 }
 
-ParSlice<[T]>: ParallelIterator<&T> where T: Sync {
+ParSlice<[T]> : ParallelIterator<&T> where T: Sync {
     fn __par_len(self): usize {
         self.xs.len()
     }
@@ -659,7 +659,7 @@ ParSlice<[T]>: ParallelIterator<&T> where T: Sync {
     }
 }
 
-ParSlice<[T]>: IndexedParallelIterator<&T> where T: Sync {}
+ParSlice<[T]> : IndexedParallelIterator<&T> where T: Sync {}
 
 /// A pipeline over the items of a slice, by shared reference.
 ///
@@ -684,21 +684,21 @@ fn List<T>.par_iter(self): ParSlice<[T]> {
     ParSlice { xs: self.as_slice() }
 }
 
-ParMap<I, T, U, F>: ParallelValues<U>
+ParMap<I, T, U, F> : ParallelValues<U>
 where
     I: ParallelIterator<T>,
     F: Fn(T): U + Send + Sync,
     U: Send,
 {}
 
-ParFilter<I, T, F>: ParallelValues<T>
+ParFilter<I, T, F> : ParallelValues<T>
 where
     I: ParallelValues<T>,
     F: Fn(&T): bool + Send + Sync,
     T: Send,
 {}
 
-ParFilterMap<I, T, U, F>: ParallelValues<U>
+ParFilterMap<I, T, U, F> : ParallelValues<U>
 where
     I: ParallelIterator<T>,
     F: Fn(T): Option<U> + Send + Sync,
@@ -718,7 +718,7 @@ struct ParList<T> {
     slots: List<Mutex<Option<T>>>,
 }
 
-ParList<T>: ParallelIterator<T> where T: Send {
+ParList<T> : ParallelIterator<T> where T: Send {
     fn __par_len(self): usize {
         self.slots.len()
     }
@@ -727,9 +727,9 @@ ParList<T>: ParallelIterator<T> where T: Send {
     }
 }
 
-ParList<T>: IndexedParallelIterator<T> where T: Send {}
+ParList<T> : IndexedParallelIterator<T> where T: Send {}
 
-ParList<T>: ParallelValues<T> where T: Send {}
+ParList<T> : ParallelValues<T> where T: Send {}
 
 /// A pipeline over the items of a list, moved out of it.
 ///
@@ -747,19 +747,19 @@ fn List<T>.par_into_iter(own self): ParList<T> where T: Send {
     ParList { slots: slots }
 }
 
-ParMap<I, T, U, F>: IndexedParallelIterator<U>
+ParMap<I, T, U, F> : IndexedParallelIterator<U>
 where
     I: IndexedParallelIterator<T>,
     F: Fn(T): U + Send + Sync,
 {}
 
-ParEnumerate<I, T>: ParallelValues<(usize, T)>
+ParEnumerate<I, T> : ParallelValues<(usize, T)>
 where
     I: IndexedParallelIterator<T> + ParallelValues<T>,
     T: Send,
 {}
 
-ParWindow<I, T>: ParallelValues<T>
+ParWindow<I, T> : ParallelValues<T>
 where
     I: IndexedParallelIterator<T> + ParallelValues<T>,
     T: Send,
@@ -871,7 +871,7 @@ struct ParRange {
     len: usize,
 }
 
-ParRange: ParallelIterator<i64> {
+ParRange : ParallelIterator<i64> {
     fn __par_len(self): usize {
         self.len
     }
@@ -880,9 +880,9 @@ ParRange: ParallelIterator<i64> {
     }
 }
 
-ParRange: IndexedParallelIterator<i64> {}
+ParRange : IndexedParallelIterator<i64> {}
 
-ParRange: ParallelValues<i64> {}
+ParRange : ParallelValues<i64> {}
 
 /// A pipeline over the integers `start..end` (empty when `end <= start`).
 ///

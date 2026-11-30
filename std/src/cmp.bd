@@ -16,7 +16,7 @@ use fmt.{Debug, Formatter}
 /// assert(o != Ordering.Greater)
 /// assert(o.is_lt())
 /// ```
-enum Ordering: Copy, Clone, Eq, Ord, Hash, Debug {
+enum Ordering : Copy, Clone, Eq, Ord, Hash, Debug {
     Less,
     Equal,
     Greater,
@@ -249,11 +249,11 @@ fn max_by_key<T, K: Ord, F: FnMut(&T): K>(own a: T, own b: T, own key: F): T {
 ///     Option.None => panic("empty"),
 /// }
 /// ```
-struct Reverse<T>: Copy, Clone, Eq, Debug {
+struct Reverse<T> : Copy, Clone, Eq, Debug {
     value: T,
 }
 
-Reverse<T>: Ord where T: Ord {
+Reverse<T> : Ord where T: Ord {
     fn lt(self, other: Reverse<T>): bool {
         other.value < self.value
     }

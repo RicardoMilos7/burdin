@@ -34,7 +34,7 @@ struct Regex {
 /// assert_eq(m.end(), 3)
 /// assert_eq(m.as_str(), "bb")
 /// ```
-struct Match: Clone, Eq, Debug {
+struct Match : Clone, Eq, Debug {
     span_start: usize,
     span_end: usize,
     text: String,
@@ -48,7 +48,7 @@ struct Match: Clone, Eq, Debug {
 /// assert_eq(caps.len(), 3)
 /// assert_eq(caps.get(2).unwrap().as_str(), "b")
 /// ```
-struct Captures: Debug {
+struct Captures : Debug {
     priv spans: List<Option<Match>>,
     priv names: List<Option<String>>,
 }

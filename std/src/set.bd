@@ -72,7 +72,7 @@ Set<T> where T: Eq {
     }
 }
 
-Set<T>: FromIterator<T> where T: Eq {
+Set<T> : FromIterator<T> where T: Eq {
     fn from_iter<I: Iterator<T>>(own iter: I): Set<T> {
         let mut set = Set<T>.new()
         set.extend_iter(iter)
@@ -230,7 +230,7 @@ where
     }
 }
 
-Set<T, A>: Iterable<&T>
+Set<T, A> : Iterable<&T>
 where
     T: Eq,
     A: Allocator,
@@ -241,7 +241,7 @@ where
     }
 }
 
-SetIter<I, T>: Iterator<&T> where I: Iterator<(&T, &bool)> {
+SetIter<I, T> : Iterator<&T> where I: Iterator<(&T, &bool)> {
     fn next(mut self): Option<&T> {
         match self.inner.next() {
             Option.Some((key, _)) => Option.Some(key),
@@ -405,13 +405,13 @@ Set<T> where T: Eq {
     }
 }
 
-Set<T>: Eq where T: Eq {
+Set<T> : Eq where T: Eq {
     fn eq(self, other: Set<T>): bool {
         self.map.len() == other.map.len() && self.is_subset(other)
     }
 }
 
-Set<T>: Debug where T: Eq + Debug {
+Set<T> : Debug where T: Eq + Debug {
     fn debug(self, mut f: Formatter) {
         f.write_str("{{")
         let mut first = true
