@@ -1,0 +1,83 @@
+//@ run
+//> Safe
+//> 0
+//> 0:
+//> empty
+//> 0
+//> default
+
+// `Default` on an enum picks the single variant marked `default` and defaults its fields.
+// Other variants need not implement `Default`.
+
+struct NoDefault {
+    n: i32
+}
+
+enum Mode: Default, Debug, Eq {
+    Fast
+    default Safe
+}
+
+enum Counter: Default {
+    Stopped(NoDefault)
+    default Running(i32)
+}
+
+enum Record: Default {
+    Empty
+    default Named { count: i32, label: String }
+}
+
+enum Maybe<T>: Default {
+    default Nothing
+    Just(T)
+}
+
+enum Boxed<T>: Default {
+    Empty
+    default Full(T)
+}
+
+// `default` as a variant name still works when not followed by another identifier.
+enum NamedDefault {
+    default
+    Other
+}
+
+fn make<T: Default>(): T {
+    T.default()
+}
+
+fn main() {
+    let m = Mode.default()
+    println("{m:?}")
+
+    let c = Counter.default()
+    match c {
+        Counter.Running(n) => println("{n}"),
+        Counter.Stopped(_) => println("stopped"),
+    }
+
+    let r = Record.default()
+    match r {
+        Record.Named { count, label } => println("{count}:{label}"),
+        Record.Empty => println("empty"),
+    }
+
+    let mb: Maybe<NoDefault> = make()
+    match mb {
+        Maybe.Nothing => println("empty"),
+        Maybe.Just(_) => println("just"),
+    }
+
+    let bx = Boxed<i32>.default()
+    match bx {
+        Boxed.Full(n) => println("{n}"),
+        Boxed.Empty => println("empty"),
+    }
+
+    match NamedDefault.default {
+        NamedDefault.default => println("default"),
+        NamedDefault.Other => println("other"),
+    }
+}

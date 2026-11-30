@@ -154,6 +154,9 @@ impl Mapper<'_> {
     }
 
     fn variant(&mut self, v: &mut Variant) {
+        if let Some(s) = &mut v.default_span {
+            (self.f)(s);
+        }
         self.ident(&mut v.name);
         self.variant_kind(&mut v.kind);
     }

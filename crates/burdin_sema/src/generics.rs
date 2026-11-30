@@ -1365,6 +1365,17 @@ impl Globals {
                 let s = &self.structs[a.id];
                 s.derives.default && s.fields.iter().all(|f| self.has_default(&f.ty))
             }
+            Ty::Enum(a) => {
+                let e = &self.enums[a.id];
+                if !e.derives.default {
+                    return false;
+                }
+                let mut defaults = e.variants.iter().filter(|v| v.default_span.is_some());
+                match (defaults.next(), defaults.next()) {
+                    (Some(v), None) => v.fields.iter().all(|f| self.has_default(&f.ty)),
+                    _ => false,
+                }
+            }
             _ => false,
         }
     }

@@ -45,6 +45,7 @@ pub(crate) fn parse_derives(list: &[ast::Type]) -> tir::Derives {
             "Ord" => d.eq = true,
             "Copy" => d.copy_span = Some(t.span),
             "Clone" => d.clone_span = Some(t.span),
+            "Default" => d.default_span = Some(t.span),
             _ => {}
         }
     }
@@ -62,6 +63,7 @@ pub(crate) fn validate_derives(globals: &Globals, diags: &mut Diagnostics) {
         None => true,
     };
     let mut fields: Vec<(Ty, Span)> = Vec::new();
+    let mut default_fields: Vec<(Ty, Span)> = Vec::new();
     for i in 0..globals.structs.len() {
         if !checked((false, i)) {
             continue;
@@ -70,7 +72,7 @@ pub(crate) fn validate_derives(globals: &Globals, diags: &mut Diagnostics) {
         let ty = Ty::Struct(globals.struct_refs[i].clone());
         fields.clear();
         fields.extend(s.fields.iter().filter(|f| !globals.ty_has_param(&f.ty)).map(|f| (f.ty.clone(), f.span)));
-        check_derives(globals, diags, &ty, &s.derives, &fields);
+        check_derives(globals, diags, &ty, &s.derives, &fields, &fields);
     }
     for i in 0..globals.enums.len() {
         if !checked((true, i)) {
@@ -78,6 +80,39 @@ pub(crate) fn validate_derives(globals: &Globals, diags: &mut Diagnostics) {
         }
         let e = &globals.enums[i];
         let ty = Ty::Enum(globals.enum_refs[i].clone());
+        let default_variants: Vec<(usize, Span)> =
+            e.variants.iter().enumerate().filter_map(|(vi, v)| v.default_span.map(|s| (vi, s))).collect();
+        if e.derives.default {
+            if default_variants.is_empty()
+                && let Some(span) = e.derives.default_span
+            {
+                let d =
+                    diags.error(Code::DERIVE_REQUIREMENT, span, "`Default` on an enum requires a `default` variant");
+                d.label(span, "no variant is marked `default`");
+                d.help("mark one variant with `default`, e.g. `default VariantName`");
+            } else if default_variants.len() > 1 {
+                let first_span = default_variants[0].1;
+                for &(_, dup_span) in &default_variants[1..] {
+                    let d = diags.error(
+                        Code::DERIVE_REQUIREMENT,
+                        dup_span,
+                        "only one variant of an enum can be marked `default`",
+                    );
+                    d.label(dup_span, "second `default` variant here");
+                    d.label(first_span, "first `default` variant here");
+                }
+            }
+        } else {
+            for &(_, vspan) in &default_variants {
+                let d = diags.error(
+                    Code::DERIVE_REQUIREMENT,
+                    vspan,
+                    "`default` on an enum variant requires `: Default` on the enum",
+                );
+                d.label(vspan, "`default` variant on an enum that does not derive `Default`");
+                d.help(format!("add `: Default` to `enum {}`", e.name));
+            }
+        }
         fields.clear();
         fields.extend(
             e.variants
@@ -86,7 +121,17 @@ pub(crate) fn validate_derives(globals: &Globals, diags: &mut Diagnostics) {
                 .filter(|f| !globals.ty_has_param(&f.ty))
                 .map(|f| (f.ty.clone(), f.span)),
         );
-        check_derives(globals, diags, &ty, &e.derives, &fields);
+        default_fields.clear();
+        if default_variants.len() == 1 {
+            default_fields.extend(
+                e.variants[default_variants[0].0]
+                    .fields
+                    .iter()
+                    .filter(|f| !globals.ty_has_param(&f.ty))
+                    .map(|f| (f.ty.clone(), f.span)),
+            );
+        }
+        check_derives(globals, diags, &ty, &e.derives, &fields, &default_fields);
     }
 }
 
@@ -96,6 +141,7 @@ pub(crate) fn check_derives(
     ty: &Ty,
     derives: &tir::Derives,
     fields: &[(Ty, Span)],
+    default_fields: &[(Ty, Span)],
 ) {
     if derives.copy {
         if globals.has_drop_impl(ty)
@@ -122,20 +168,20 @@ pub(crate) fn check_derives(
     // interface) is the next phase (spec/serialization.md, SER12). The generated body calls the per-shape helpers
     // directly, so it is correct for the types a type can hold today, including a concrete `i32` field that has no
     // `Serialize` impl yet.
-    type Requirement = (bool, &'static str, fn(&Globals, &Ty) -> bool);
-    let requirements: [Requirement; 6] = [
-        (derives.clone, "Clone", Globals::is_clone),
-        (derives.eq, "Eq", Globals::has_eq),
-        (derives.ord, "Ord", Globals::has_ord),
-        (derives.hash, "Hash", Globals::has_hash),
-        (derives.default, "Default", Globals::has_default),
-        (derives.debug, "Debug", Globals::has_debug),
+    type Requirement<'a> = (bool, &'static str, fn(&Globals, &Ty) -> bool, &'a [(Ty, Span)]);
+    let requirements: [Requirement<'_>; 6] = [
+        (derives.clone, "Clone", Globals::is_clone, fields),
+        (derives.eq, "Eq", Globals::has_eq, fields),
+        (derives.ord, "Ord", Globals::has_ord, fields),
+        (derives.hash, "Hash", Globals::has_hash, fields),
+        (derives.default, "Default", Globals::has_default, default_fields),
+        (derives.debug, "Debug", Globals::has_debug, fields),
     ];
-    for (derived, name, holds) in requirements {
+    for (derived, name, holds, check_fields) in requirements {
         if !derived {
             continue;
         }
-        for (fty, span) in fields {
+        for (fty, span) in check_fields {
             if !holds(globals, fty) {
                 let d = diags.error(
                     Code::DERIVE_REQUIREMENT,
