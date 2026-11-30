@@ -38,6 +38,7 @@ mod rust_build;
 mod rust_interop;
 mod sanitize;
 mod scripts;
+mod serve;
 mod test_runner;
 mod vendor;
 mod watch;
@@ -828,6 +829,10 @@ fn driver_main() -> ExitCode {
         "doc" => {
             set_one_shot(true);
             return doc::run(rest);
+        }
+        "std" => {
+            set_one_shot(true);
+            return doc::run_std(rest);
         }
         "debug" => {
             set_one_shot(true);
