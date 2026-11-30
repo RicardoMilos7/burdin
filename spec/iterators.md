@@ -15,30 +15,61 @@ interface Iterator<T> {
     ...
 }
 
-interface Iterable<T> { }
+interface Iterable<T> {
+    type Iter: Iterator<T>
+    fn iter(self): Self.Iter
+}
 ```
 
 `Iterator<T>` is the stateful object a chain is made of (IT14 adds the second interface, `DoubleEndedIterator<T>`): `next` borrows the iterator exclusively, advances it, and
-returns the next item, or `Option.None` once it is exhausted. `Iterable<T>` is a marker: a type implements it to say that
-`for` accepts it, and the compiler checks that the type provides `iter(self): I` where `I: Iterator<T>`. A type may
-implement one or both. Any later call to `next` after it returned `Option.None` is unspecified but must not misbehave: the
+returns the next item, or `Option.None` once it is exhausted. `Iterable<T>` is a collection `for` accepts: its implementation
+binds `Iter` to the iterator `iter()` returns, which must be an `Iterator<T>` (E0141 at the impl block,
+`associated-types.md`, AT2), and the type must have `iter` (E0140), in the block or as its own method (`impls.md`,
+IM12). Because the iterator type is named, generic code with an `Iterable<T>` bound can call `c.iter()` and drive the
+result by hand: its type is `<C as Iterable<T>>.Iter`, which is an `Iterator<T>` (AT1). A type may implement one or
+both.
+
+**Why two interfaces.** An iterator is a cursor: `next` changes it, so it is consumed as it goes, and most iterators
+are views of something else. A collection is not a cursor: it is walked many times, by many loops at once, and stays
+whole. `Iterable<T>` is how a collection hands out a fresh cursor; `Iterator<T>` is the cursor. With one interface,
+a `List` would have to be its own cursor, so `for` would consume it (or every collection would carry a position),
+and two loops over one collection could not coexist. `Iterable` declares an associated type rather than a second
+parameter because the iterator is decided by the collection, not chosen by a caller: one `List<T>` instance has one
+`iter()`. One consequence: `any Iterable<T>` is not object-safe (E0202, `associated-types.md`, AT5); box the iterator
+(`any Iterator<T>`) instead. Any later call to `next` after it returned `Option.None` is unspecified but must not misbehave: the
 built-in iterators keep returning `Option.None`.
 
-**IT5 Built-in implementations.** The compiler knows the protocol for its own types; they need no impl block and no
-method of their own:
+**IT5 Built-in implementations.** The compiler knows the protocol for the types it builds in (arrays, slices, and
+its own iterators); they need no impl block and no method of their own. `List`, `Map`, and the ranges are `std`
+structs, and they implement `Iterable` with ordinary impl blocks in `std/src/std.bd` (issue #1130), which is what a
+bound, `burdin doc`, and the language server see:
 
 | Type | `iter()` gives | `next()` yields | `into_iter()` gives |
 | --- | --- | --- | --- |
 | `[T; N]` | `[T]` (a view of the array) | `T` if `Copy`, else `&T` | `ArrayIntoIter<T, N>` |
 | `[T]` | itself | `T` if `Copy`, else `&T` | `[T]` |
 | `List<T>` | `[T]` (a view of the list) | `T` if `Copy`, else `&T` | `ListIntoIter<T>` |
-| `Map<K, V>` | `MapIter<K, V>` | `(&K, &V)` | `MapIntoIter<K, V>` (moves entries) |
+| `Map<K, V>` | `MapEntries<&Map<K, V>>` | `(&K, &V)` | `MapIntoIter<K, V>` (moves entries) |
 | `Range<T>` | `RangeIter<T>` | `T` | `RangeIter<T>` |
 
-`ArrayIntoIter`, `MapIntoIter`, `MapIter`, and `RangeIter` are compiler-known iterator types. `ListIntoIter` is an ordinary struct of `std` (`std/src/std.bd`) that implements `Iterator<T>`; the compiler knows it only as a lang item (`spec/stdlib.md`, "Compiler-known types"). The
-owning ones (`ArrayIntoIter`, `ListIntoIter`, `MapIntoIter`) drop the items they have not yielded; `MapIntoIter`
-also clears each entry it moves out, so the map's storage is never dropped twice. `MapIter` and `RangeIter` only
-read their source and have no drop glue. `s.chars()` is an iterator: it returns a `Chars<str>`, an ordinary `std` struct
+A `List` yields what its slice view yields, which depends on whether the element is `Copy`. One impl block cannot say
+that and there are no negative bounds, so `std` writes two: `List<T, A>: Iterable<T> where T: Copy` and
+`List<T, A>: Iterable<&T>`. Both bind `type Iter = [T]` and use the list's own `iter` (`impls.md`, IM12), since a
+type has one method of each name. The item of a `List` (in a `for`, in the direct chaining of IT10, and against a bound) is
+the one of the first block whose `where` clause the element meets, so `List<i32>` is an `Iterable<i32>` and
+`List<String>` an `Iterable<&String>`. The `&T` block's pattern also covers a list of `Copy` elements, so `List<i32>`
+also meets an `Iterable<&i32>` bound; nothing in stage 1 iterates through that bound's item, so this is accepted.
+`Map<K, V, A>: Iterable<(&K, &V)>` is one block, with `type Iter = MapEntries<&Map<K, V, A>>`.
+
+Every iterator is an ordinary struct of `std` with an impl block of `Iterator` (issue #1130); the compiler knows
+`ArrayIntoIter`, `ListIntoIter`, `MapIntoIter`, `RangeIter`, and `IterMut` only as lang items (`spec/stdlib.md`,
+"Compiler-known types"). The owning ones (`ArrayIntoIter`, `ListIntoIter`, `MapIntoIter`) drop the items they have not
+yielded; `MapIntoIter` also clears each entry it moves out, so the map's storage is never dropped twice. The borrowing
+ones (`MapEntries`, `MapEntriesMut`, `IterMut`, `Chunks`, `ChunksExact`, `Windows`, `RangeIter`) only read or write
+their source and have no drop glue. A borrowing iterator is generic over the view of its source (`MapEntries<S>` with
+`S = &Map<K, V>`), so its instance is second-class (SC3) and keeps the source borrowed, and its items borrow the
+source, not the iterator (`memory-rules.md`, RT6): two items may be live at once, and a consumer such as `max_by_key`
+may hold one while it calls `next` again. `s.chars()` is an iterator: it returns a `Chars<str>`, an ordinary `std` struct
 generic over its text (`stdlib.md`, issue #1083) that decodes one character per `next` or `next_back` and allocates
 nothing. It is an iterator only, not `Iterable`, so `for c in s.chars()` enters through the protocol (IT8) and the
 adapters apply to it directly. Like every view it is second-class (SC2/SC3), and the text stays borrowed until the
@@ -46,8 +77,9 @@ iterator's last use. `List.drain(range)` also yields a `ListIntoIter<T>`: it rem
 the range from the list and hands the removed elements over in a buffer with the default allocator
 (`stdlib.md`).
 
-`[T].chunks(n)`, `[T].chunks_exact(n)`, and `[T].windows(n)` return compiler-known iterators (`Chunks<T>`,
-`ChunksExact<T>`, `Windows<T>`) that borrow the slice and yield `[T]` views (`spec/stdlib.md`, "Slices"). They are
+`[T].chunks(n)`, `[T].chunks_exact(n)`, and `[T].windows(n)` are extension methods of `std` that return
+`Chunks<[T]>`, `ChunksExact<[T]>`, and `Windows<[T]>`, which borrow the slice and yield `[T]` views (`spec/stdlib.md`,
+"Slices"); a size of zero panics. They are
 iterators only, not `Iterable`: `for chunk in xs.chunks(n)` enters through the protocol (IT8), and `iter()` is not
 one of their methods. Like every view they are second-class (SC2), and the source stays borrowed until the last
 use of the iterator or of a view it yielded. The slice's own `last` and `to_list` win over the `Iterator` defaults
@@ -56,19 +88,21 @@ of the same name (EX3): an `Iterator` method a receiver's own table also provide
 **IT6 `next`.** `it.next()` requires a mutable place (E0113), like any `mut self` receiver, and returns
 `Option<T>`. On a type parameter the call goes through the `Iterator` bound; on a user type it is the `next` method
 of its impl; on a built-in iterator it is the compiler's own implementation. Calling `next` directly on an
-`Iterable` that is not itself an iterator is E0002; call `.iter()` first.
+`Iterable` that is not itself an iterator is E0002; call `.iter()` first. On a type parameter with an `Iterable<T>`
+bound, `c.iter()` gives `<C as Iterable<T>>.Iter`, and `next` on it goes through that projection's `Iterator<T>`
+bound (IT4).
 
 **IT7 `iter` and `into_iter`.** `iter()` borrows the collection (`self`), so the collection stays usable and the
 items that are not `Copy` are yielded as shared views of it. `into_iter()` takes the collection (`own self`), so
-using the collection afterwards is E0100, and the items are yielded by value. `List` and `Map` implement both in the
-compiler; `Map.into_iter()` yields owned `(K, V)` pairs and moves each entry out as it goes. For a user type, the
-program writes both methods itself; `for` only requires `iter`.
+using the collection afterwards is E0100, and the items are yielded by value. `List` and `Map` declare both as
+methods (`Map.iter` is built into the compiler); `Map.into_iter()` yields owned `(K, V)` pairs and moves each entry out as it goes. For a user type, the
+program writes both methods itself; `for` only requires `iter`, which `Iterable` declares.
 
 **IT8 `for` over the protocol.** `for pattern in e { ... }`, when `e` is not one of the built-in `for` forms,
 follows the protocol:
 
-1. If the type implements `Iterable<T>`, the loop calls `e.iter()` and requires its result to be an
-   `Iterator<T>` returning the same `T` (E0141).
+1. If the type implements `Iterable<T>`, the loop calls `e.iter()`. Its result is an `Iterator<T>` by the bound on
+   `Iter`; a binding that is not was already reported at the impl block (E0141, IT4), and the loop adds no error.
 2. Otherwise, if the type is itself an `Iterator<T>`, the loop consumes it.
 3. Otherwise the loop is E0003.
 
@@ -304,9 +338,9 @@ Returning a chain from a function is allowed when it derives from view-typed par
 
 | Type | `iter_mut()` gives | `next()` yields |
 | --- | --- | --- |
-| `[T; N]` (a mutable place) | `IterMut<T>` | `&mut T` |
-| `List<T>` | `IterMut<T>` | `&mut T` |
-| `Map<K, V>` | `MapIterMut<K, V>` | `(&K, &mut V)` |
+| `[T; N]` (a mutable place) | `IterMut<&mut [T; N]>` | `&mut T` |
+| `List<T>` | `IterMut<&mut List<T>>` | `&mut T` |
+| `Map<K, V>` | `MapEntriesMut<&mut Map<K, V>>` | `(&K, &mut V)` |
 | `Deque<T>` | `DequeIterMut<&mut Deque<T>, T>` | `&mut T` |
 
   A map's keys stay read-only (assigning through `&K` is E0005), and the order of a map walk is unspecified. `Deque`
@@ -378,20 +412,27 @@ fn evens(xs: List<i32>): List<i32> { xs.into_iter().filter(|x| *x % 2 == 0).coll
 
 Only `collect` takes an explicit target. The other `Iterator<T>` defaults and the adapters keep their refusal (TA5).
 
-**IT18 Built-in targets.** The compiler implements `FromIterator` for these types without an impl block, and
-`Type.from_iter(it)` is the call of a `std` function that builds it (`list_from_iter` and the others in `iter.bd`):
+**IT18 Built-in targets.** These types implement `FromIterator` with impl blocks in `std`, and `Type.from_iter(it)` calls
+the block's `from_iter`. `List<T>: FromIterator<T>` and `Map<K, V>: FromIterator<(K, V)> where K: Eq` are in
+`std/src/std.bd` (issue #1130), written for the default allocator only (IT22); `Option` and `Result` are there too
+(IT19). `String: FromIterator<T> where T: TextPiece` is in `std/src/iter.bd`: `TextPiece` is a `std` interface with one
+method, `push_onto(self, mut out: String)`, implemented by `char`, `str`, and `String` (`&String` meets it through its
+target), so one block covers every kind of piece (`spec/impls.md`, IM10, IM11). The compiler implements only
+`List<String>` from `str` items, which cannot be a second block because the `List<T>` block already gives
+`List<String>` its one `from_iter`:
 
 | Target | Items | Rule |
 | --- | --- | --- |
 | `List<T>` | `T` (or `str` when `T` is `String`) | in order; `T` must be an owned type, so a chain of views is not a target (E0141), except `List<String>` collects `str` views by copying each into a `String` (issue #1019) |
 | `Map<K, V>` | `(K, V)` | `K: Eq`, and neither type a view; a later pair replaces the value of an earlier one with the same key, like `insert`, and the replaced value is dropped |
-| `String` | `char`, `str`, `String`, or `&String` | the pieces are appended in order |
+| `String` | any `T: TextPiece`: `char`, `str`, `String`, or `&String` | the pieces are appended in order |
 | `Set<T>`, `Deque<T>`, `PriorityHeap<T>` | `T` | by their `std` impl blocks; a set keeps one of each element, a heap orders by `Ord` |
 
 Anything else is E0141: a `String` from integers, a `Map` from items that are not pairs, a `List<i64>` from `i32` items.
 
 **IT19 `Option` and `Result`.** `Option<C>` implements `FromIterator<Option<T>>` and `Result<C, E>` implements
-`FromIterator<Result<T, E>>` whenever `C: FromIterator<T>`. The iterator is read until its first `Option.None` or `Result.Err`, which
+`FromIterator<Result<T, E>>` whenever `C: FromIterator<T>`: the blocks `Option<C>: FromIterator<Option<T>> where C:
+FromIterator<T>` and its `Result` twin in `std/src/std.bd`, whose `T` is a free parameter (`spec/impls.md`, IM11). The iterator is read until its first `Option.None` or `Result.Err`, which
 is the result, and it is not asked for another item. When every item is `Option.Some`/`Result.Ok`, the payloads are gathered in a list
 and then handed to `C.from_iter`, so the target is built only on success and the gathered items of a failed collection
 are dropped at once. The rule nests: `Result<Option<List<i32>>, E>` is a target for items of type

@@ -330,7 +330,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             | Ty::Projection { .. }
             | Ty::Error
             | Ty::TryFromError { .. } => self.debug_unspecified(&Self::debug_name(ty)),
-            Ty::SliceChunks(..) | Ty::SliceWindows(..) => self.debug_unspecified(&Self::debug_name(ty)),
             Ty::Bool => self.debug_basic("bool", 8, DW_ATE_BOOLEAN),
             Ty::Char => self.debug_basic("char", 32, DW_ATE_UTF),
             Ty::Int(i) => {
@@ -449,14 +448,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             // An enum is `{ tag: i32, payload }`, where the payload is a union with one member per variant, so a
             // debugger and the printers can name the active variant from the tag (`spec/debug.md`, DBG5).
             Ty::Enum(adt) => self.debug_enum(adt),
-            Ty::IterMut(..) => {
-                let name = Self::debug_name(ty);
-                self.debug_words(&name, &[("ptr", 8), ("len", 8)])
-            }
-            Ty::MapIter(..) | Ty::MapIterMut(..) => {
-                let name = Self::debug_name(ty);
-                self.debug_words(&name, &[("ptr", 8), ("len", 8), ("cap", 8), ("index", 8)])
-            }
         }
     }
 

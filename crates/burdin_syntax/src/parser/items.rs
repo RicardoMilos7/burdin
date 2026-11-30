@@ -122,6 +122,9 @@ impl Parser<'_> {
             TokenKind::Extern => Ok(Some(self.extern_item(is_priv, start)?)),
             TokenKind::Reserved(word) if word == "derive" => Ok(Some(Item::Derive(self.derive_decl(is_priv, start)?))),
             TokenKind::Ident(_) | TokenKind::SelfType if !is_priv => Ok(Some(Item::Impl(self.impl_block(start)?))),
+            // `[T]: Interface { ... }` and `(A, B): Interface { ... }`: an impl block on a built-in slice, array, or
+            // tuple type (`spec/impls.md`, IM10).
+            TokenKind::LBracket | TokenKind::LParen if !is_priv => Ok(Some(Item::Impl(self.impl_block(start)?))),
             _ => Err(self.unexpected("an item")),
         }
     }
@@ -674,25 +677,26 @@ impl Parser<'_> {
             if self.at_eof() {
                 return Err(self.unexpected("`}`"));
             }
-            // `type Name`: an associated type (`spec/associated-types.md`, AT1). Stage 1 gives it no bound and no
-            // default, so `type Name: Bound` and `type Name = Ty` are rejected here.
+            // `type Name` or `type Name: Bound + Bound`: an associated type (`spec/associated-types.md`, AT1). It
+            // takes no default, so `type Name = Ty` is rejected here.
             if self.at(&TokenKind::Type) {
                 let at = self.span();
                 self.bump();
                 let name = self.ident("an associated type name")?;
-                if self.at(&TokenKind::Colon) || self.at(&TokenKind::Eq) {
+                let bounds = if self.eat(&TokenKind::Colon) { self.bounds()? } else { Vec::new() };
+                if self.at(&TokenKind::Eq) {
                     let bad = self.span();
                     self.bump();
                     let _ = self.ty()?;
                     self.diags.error(
                         Code::SYNTAX,
                         bad,
-                        "an associated type takes no bound and no default; write `type Name` and bind it in each \
-                         implementation (`type Name = Type`)",
+                        "an associated type takes no default; write `type Name` (or `type Name: Bound`) and bind it \
+                         in each implementation (`type Name = Type`)",
                     );
                     continue;
                 }
-                associated.push(AssocTypeDecl { span: at.to(name.span), name });
+                associated.push(AssocTypeDecl { span: at.to(self.prev_span()), name, bounds });
                 continue;
             }
             let fn_start = self.span();

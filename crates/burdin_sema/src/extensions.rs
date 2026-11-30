@@ -23,18 +23,18 @@ impl<'t> Sema<'t> {
     }
 
     fn register_extension(&mut self, id: usize, diags: &mut Diagnostics) {
-        let decl = self.extension_srcs[id].decl;
-        let module = self.extension_srcs[id].module;
-        let f = &decl.func;
+        let src = &self.extension_srcs[id];
+        let (recv_ast, f, module, from_impl) = (src.recv, src.func, src.module, src.from_impl);
         let name = f.name.name.clone();
-        let recv_src = match receiver_params(&self.globals, module, &decl.recv) {
+        let recv_src = match receiver_params(&self.globals, module, recv_ast, from_impl.is_some()) {
             Ok(params) => params,
             Err(message) => {
-                diags.error(Code::INVALID_EXTENSION, decl.recv.span, message);
+                diags.error(Code::INVALID_EXTENSION, recv_ast.span, message);
                 return;
             }
         };
-        if !matches!(f.params.first().map(|p| &p.kind), Some(ast::ParamKind::SelfParam)) {
+        // A method of an impl block may be an associated function, without `self` (`String.from_iter(it)`).
+        if from_impl.is_none() && !matches!(f.params.first().map(|p| &p.kind), Some(ast::ParamKind::SelfParam)) {
             diags.error(
                 Code::INVALID_EXTENSION,
                 f.name.span,
@@ -46,13 +46,25 @@ impl<'t> Sema<'t> {
         // own `<...>` list follows them. Bounds come from the method's inline bounds and its `where` clause.
         let mut params: Vec<String> = Vec::new();
         let mut recv_params: Vec<String> = Vec::new();
-        for (param, span) in recv_src {
+        let mut const_params: Vec<String> = Vec::new();
+        for (param, span, is_const) in recv_src {
             if params.contains(&param) {
                 diags.error(Code::DUPLICATE_NAME, span, format!("type parameter `{param}` is declared twice"));
                 continue;
             }
+            if is_const {
+                const_params.push(param.clone());
+            }
             params.push(param.clone());
             recv_params.push(param);
+        }
+        // The free parameters of the impl block a method comes from (`spec/impls.md`, IM11): a call infers them.
+        if let Some(index) = from_impl {
+            for name in self.globals.impls[index].free.clone() {
+                if !params.contains(&name) {
+                    params.push(name);
+                }
+            }
         }
         for g in &f.generics {
             if params.contains(&g.name.name) {
@@ -66,9 +78,10 @@ impl<'t> Sema<'t> {
             params.push(g.name.name.clone());
         }
         let subst: Vec<(String, Ty)> = params.iter().map(|p| (p.clone(), param_ty(p))).collect();
-        let bounds = extension_bounds(f, &params, &subst, module, &self.globals, diags);
-        let recv = self.globals.resolve_type_in(&decl.recv, None, &subst, module, diags);
-        let internal = self.globals.qualified(module, &format!("ext.{}.{name}", receiver_text(&decl.recv)));
+        let bounds = self.extension_param_bounds(id, &params, &const_params, &subst, diags);
+        let recv = self.globals.resolve_type_in(recv_ast, None, &subst, module, diags);
+        let kind = if from_impl.is_some() { "impl" } else { "ext" };
+        let internal = self.globals.qualified(module, &format!("{kind}.{}.{name}", receiver_text(recv_ast)));
         let (func, generic) = if params.is_empty() {
             let func = self.push_fn(FnItem::plain(f, internal, module, Some(recv.clone())));
             (Some(func), None)
@@ -110,16 +123,46 @@ impl<'t> Sema<'t> {
         info.func = func;
     }
 
+    /// The bounds of an extension's parameters, in the order of `params`: the method's own, the impl block's `where`
+    /// clause for a method of an impl on a built-in type, and `usize` for a const parameter that names an array's
+    /// length (`[T; N]`, `spec/const-generics.md`, CG4).
+    pub(crate) fn extension_param_bounds(
+        &self,
+        id: usize,
+        params: &[String],
+        const_params: &[String],
+        subst: &[(String, Ty)],
+        diags: &mut Diagnostics,
+    ) -> Vec<Vec<Bound>> {
+        let src = &self.extension_srcs[id];
+        let mut bounds = extension_bounds(src.func, src.wheres, params, subst, src.module, &self.globals, diags);
+        for (p, bs) in params.iter().zip(bounds.iter_mut()) {
+            if const_params.contains(p) {
+                bs.insert(0, Bound::ConstOf(Ty::Int(burdin_tir::IntTy::Usize)));
+            }
+        }
+        bounds
+    }
+
+    /// The const parameters an extension's receiver declares (`N` in `[T; N]`).
+    pub(crate) fn extension_const_params(&self, id: usize) -> Vec<String> {
+        let src = &self.extension_srcs[id];
+        match receiver_params(&self.globals, src.module, src.recv, src.from_impl.is_some()) {
+            Ok(params) => params.into_iter().filter(|(_, _, c)| *c).map(|(p, ..)| p).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// Resolves each extension's receiver again, after instances were allocated. A receiver that names a generic
     /// type is an instance, which may not exist in the first pass; `resolve_all` repeats until it does.
     pub(crate) fn refresh_extensions(&mut self, diags: &mut Diagnostics) {
         for id in 0..self.globals.extensions.len() {
             let Some(func) = self.globals.extensions[id].func else { continue };
-            let decl = self.extension_srcs[id].decl;
+            let recv_ast = self.extension_srcs[id].recv;
             let module = self.extension_srcs[id].module;
             let params = self.globals.extensions[id].params.clone();
             let subst: Vec<(String, Ty)> = params.iter().map(|p| (p.clone(), param_ty(p))).collect();
-            let recv = self.globals.resolve_type_in(&decl.recv, None, &subst, module, diags);
+            let recv = self.globals.resolve_type_in(recv_ast, None, &subst, module, diags);
             self.globals.extensions[id].recv = recv.clone();
             self.fn_items[func.0].self_ty = Some(recv.clone());
             if let Some(g) = self.globals.extensions[id].generic {
@@ -289,13 +332,19 @@ pub(crate) fn extension_applies(globals: &Globals, ext: &ExtensionInfo, recv_ty:
 /// (`String`, `List<T>`, `sh.Square`) or a slice (`[T]`, `[[T]]`, `[List<T>]`). The type arguments written on it
 /// that are ordinary names not bound to a type are its parameters. The error message explains a receiver shape
 /// the grammar accepts but an extension cannot use.
-fn receiver_params(
+pub(crate) fn receiver_params(
     globals: &Globals,
     module: usize,
     ty: &ast::Type,
-) -> Result<Vec<(String, burdin_diag::Span)>, &'static str> {
+    impl_head: bool,
+) -> Result<Vec<(String, burdin_diag::Span, bool)>, &'static str> {
     let mut out = Vec::new();
     match &ty.kind {
+        // The head of an impl block on a built-in type may also be an array or a tuple
+        // (`spec/impls.md`, IM10).
+        ast::TypeKind::Array(..) | ast::TypeKind::Tuple(_) if impl_head => {
+            collect_receiver_params(globals, module, ty, &mut out)
+        }
         ast::TypeKind::Path(segments) if !segments.is_empty() => {
             if segments[..segments.len() - 1].iter().any(|s| !s.args.is_empty()) {
                 return Err("type arguments belong on the type name at the end of an extension method's receiver path");
@@ -321,14 +370,14 @@ fn collect_receiver_params(
     globals: &Globals,
     module: usize,
     ty: &ast::Type,
-    out: &mut Vec<(String, burdin_diag::Span)>,
+    out: &mut Vec<(String, burdin_diag::Span, bool)>,
 ) {
     match &ty.kind {
         ast::TypeKind::Path(segments) if !segments.is_empty() => {
             let last = segments.last().expect("a path has a segment");
             if segments.len() == 1 && last.args.is_empty() {
                 if receiver_param(globals, module, ty).is_some() {
-                    out.push((last.name.name.clone(), last.name.span));
+                    out.push((last.name.name.clone(), last.name.span, false));
                 }
                 return;
             }
@@ -340,7 +389,16 @@ fn collect_receiver_params(
         | ast::TypeKind::Any(inner)
         | ast::TypeKind::Impl(inner)
         | ast::TypeKind::Ref { ty: inner, .. } => collect_receiver_params(globals, module, inner, out),
-        ast::TypeKind::Array(elem, _) => collect_receiver_params(globals, module, elem, out),
+        ast::TypeKind::Array(elem, len) => {
+            collect_receiver_params(globals, module, elem, out);
+            // A length that is a name no constant in scope binds is a const parameter: `N` in `[T; N]`.
+            if let ast::ExprKind::Name { name, args } = &len.kind
+                && args.is_empty()
+                && !globals.modules[module].values.contains_key(&name.name)
+            {
+                out.push((name.name.clone(), name.span, true));
+            }
+        }
         ast::TypeKind::Tuple(elems) => {
             for elem in elems {
                 collect_receiver_params(globals, module, elem, out);
@@ -377,6 +435,7 @@ fn receiver_param(globals: &Globals, module: usize, arg: &ast::Type) -> Option<S
 /// each `where` predicate on one of the parameters (`where T: Ord`).
 pub(crate) fn extension_bounds(
     f: &ast::FnDecl,
+    impl_wheres: &[ast::WherePred],
     params: &[String],
     subst: &[(String, Ty)],
     module: usize,
@@ -392,7 +451,7 @@ pub(crate) fn extension_bounds(
             }
         }
     }
-    for pred in &f.where_clause {
+    for pred in impl_wheres.iter().chain(&f.where_clause) {
         let index = match &pred.ty.kind {
             ast::TypeKind::Path(segments) if segments.len() == 1 && segments[0].args.is_empty() => {
                 params.iter().position(|p| *p == segments[0].name.name)
@@ -477,6 +536,7 @@ mod tests {
             generic: None,
             func: Some(FuncId(0)),
             span: burdin_diag::Span::new(burdin_diag::FileId(0), 0, 0),
+            from_impl: None,
         }
     }
 

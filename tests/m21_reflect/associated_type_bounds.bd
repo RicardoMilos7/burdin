@@ -1,0 +1,59 @@
+//@ run
+//> 7
+//> [a]
+//> 3
+
+// An associated type may declare bounds (`type Item: Display`): every binding meets them, and a projection of the
+// type meets them, so generic code can use it as that bound (spec/associated-types.md, AT1, AT2).
+interface Source {
+    type Item: Display + Clone
+    fn get(self): Self.Item
+}
+
+struct Number { n: i32 }
+
+Number: Source {
+    type Item = i32
+    fn get(self): i32 { self.n }
+}
+
+struct Label { text: String }
+
+Label: Source {
+    type Item = String
+    fn get(self): String { "[{self.text}]" }
+}
+
+fn show<S: Source>(s: S) {
+    let item = s.get()
+    let copy = item.clone()
+    println("{copy}")
+}
+
+// A generic interface's bound names its parameters, which the impl's arguments replace.
+interface Walk<T> {
+    type Steps: Iterator<T>
+    fn steps(self): Self.Steps
+}
+
+struct Three {}
+
+Three: Walk<i32> {
+    type Steps = RangeIter<i32>
+    fn steps(self): RangeIter<i32> { (0..3).iter() }
+}
+
+fn count<W: Walk<i32>>(w: W): i32 {
+    let mut steps = w.steps()
+    let mut n = 0
+    while steps.next().is_some() {
+        n = n + 1
+    }
+    n
+}
+
+fn main() {
+    show(Number { n: 7 })
+    show(Label { text: "a".to_string() })
+    println("{}", count(Three {}))
+}

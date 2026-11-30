@@ -25,8 +25,8 @@ impl Sema<'_> {
             } else {
                 let Some(ext) = self.globals.extensions.iter().position(|e| e.generic == Some(g)) else { continue };
                 let subst: Vec<(String, Ty)> = params.iter().map(|p| (p.clone(), param_ty(p))).collect();
-                let bounds =
-                    crate::extensions::extension_bounds(decl, &params, &subst, module, &self.globals, &mut quiet);
+                let consts = self.extension_const_params(ext);
+                let bounds = self.extension_param_bounds(ext, &params, &consts, &subst, &mut quiet);
                 self.globals.extensions[ext].bounds = bounds.clone();
                 bounds
             };
@@ -35,13 +35,18 @@ impl Sema<'_> {
         }
         for t in 0..self.tpl.methods.len() {
             let template = &self.tpl.methods[t];
-            let bounds = crate::declare::method_bounds(
+            // The impl's free parameters (IM11) lead the method's own and keep the bounds they were given.
+            let free = &template.params[..template.free_bounds.len()];
+            let mut base = template.base_subst.clone();
+            base.extend(free.iter().map(|p| (p.clone(), param_ty(p))));
+            let mut bounds = template.free_bounds.clone();
+            bounds.extend(crate::declare::method_bounds(
                 template.decl,
-                &template.base_subst,
+                &base,
                 &self.globals,
                 template.module,
                 &mut quiet,
-            );
+            ));
             let Some((identity, entry)) =
                 self.globals.method_templates.iter_mut().find(|(_, m)| m.template == t).map(|(k, m)| (*k, m))
             else {
@@ -566,7 +571,11 @@ pub(crate) fn fn_signature(
         Some(t) => globals.resolve_type_bounded(t, self_ty, subst, bounds, module, diags),
         None => Ty::Unit,
     };
-    Signature { params, ret, has_self, ret_origins: Vec::new() }
+    let mut sig = Signature::new(params, ret, has_self);
+    // `next` and `next_back` of an `unsafe` impl of `Iterator` or `DoubleEndedIterator` promise distinct items
+    // (`spec/memory-rules.md`, RT6).
+    sig.distinct_items = globals.distinct_item_fns.contains(&(f.name.span.file.0, f.name.span.lo));
+    sig
 }
 
 /// The signature of an `extern "C"` function: every parameter is passed by value, and only C-compatible types may
@@ -620,7 +629,7 @@ fn extern_signature(f: &ast::FnDecl, module: usize, globals: &Globals, diags: &m
     if ret != Ty::Unit && ret != Ty::Error && !is_c_abi_value(&ret) {
         diags.error(Code::C_ABI, f.name.span, c_abi_rejection(&ret, "returned by a C function"));
     }
-    Signature { params, ret, has_self: false, ret_origins: Vec::new() }
+    Signature::new(params, ret, false)
 }
 
 /// Whether a type has the same representation in Burdin and in C: integers, floats, and raw pointers. A Burdin
@@ -708,15 +717,8 @@ fn sig_has_error(sig: &Signature) -> bool {
 fn ty_has_error(ty: &Ty) -> bool {
     match ty {
         Ty::Error => true,
-        Ty::Ref { inner, .. }
-        | Ty::Slice(inner)
-        | Ty::Array(inner, _)
-        | Ty::CPtr(inner)
-        | Ty::IterMut(inner)
-        | Ty::SliceChunks(inner, _)
-        | Ty::SliceWindows(inner) => ty_has_error(inner),
+        Ty::Ref { inner, .. } | Ty::Slice(inner) | Ty::Array(inner, _) | Ty::CPtr(inner) => ty_has_error(inner),
         Ty::Heap(inner, alloc) => ty_has_error(inner) || alloc.allocator_ty().is_some_and(ty_has_error),
-        Ty::MapIter(k, v) | Ty::MapIterMut(k, v) => ty_has_error(k) || ty_has_error(v),
         Ty::Tuple(ts) => ts.iter().any(ty_has_error),
         Ty::Fn { sig, .. } => ty_has_error(&sig.ret) || sig.params.iter().any(ty_has_error),
         Ty::Any(a) => a.args.iter().any(ty_has_error),

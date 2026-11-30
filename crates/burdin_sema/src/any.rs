@@ -152,6 +152,8 @@ impl Globals {
                 ret: self.subst_ty(&m.sig.ret, &subst),
                 has_self: m.sig.has_self,
                 ret_origins: Vec::new(),
+                ret_through: false,
+                distinct_items: false,
             };
             out.push(AnyMethod { name: m.name.clone(), sig, is_unsafe: m.is_unsafe });
         }

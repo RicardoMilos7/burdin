@@ -1,0 +1,25 @@
+//@ compile-fail
+
+// Without `unsafe`, an iterator's mutable items borrow the iterator (spec/memory-rules.md, RT6): the compiler cannot
+// see that `next` yields a different element each time, so the iterator is lending.
+
+struct Cursor<S> {
+    source: S
+    pos: usize
+}
+
+Cursor<&mut List<T>>: Iterator<&mut T> {
+    fn next(mut self): Option<&mut T> {
+        let k = self.pos
+        self.pos = k + 1
+        self.source.get_mut(k)
+    }
+}
+
+fn main() {
+    let mut xs = List.from([1, 2, 3])
+    let mut it = Cursor { source: &mut xs, pos: 0 }
+    let a = it.next()
+    let b = it.next() //~ E0111
+    println("{*a.unwrap()} {*b.unwrap()}")
+}

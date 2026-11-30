@@ -1,0 +1,5 @@
+interface Source<T> {
+    type Item  :Display+Clone
+    type Steps:   Iterator<T>
+    fn get(self): Self.Item
+}

@@ -56,8 +56,12 @@ pub(crate) struct MethodTemplate<'t> {
     /// What the enclosing impl or interface stands for, method parameters excluded.
     pub(crate) base_subst: Vec<(String, Ty)>,
     pub(crate) base_bounds: Vec<(String, Vec<Bound>)>,
+    /// The method's type parameters: the impl's free parameters (`spec/impls.md`, IM11), then its own.
     pub(crate) params: Vec<String>,
     pub(crate) bounds: Vec<Vec<Bound>>,
+    /// The bounds of the impl's free parameters, which lead `params`; the method's own bounds are resolved from
+    /// its declaration again, these are kept.
+    pub(crate) free_bounds: Vec<Vec<Bound>>,
     pub(crate) is_unsafe: bool,
 }
 
@@ -74,6 +78,8 @@ pub(crate) struct ImplTemplate<'t> {
     /// instances these match.
     pub(crate) args: Vec<Ty>,
     pub(crate) wheres: Vec<(String, Vec<Bound>)>,
+    /// The parameters that occur only in the interface's arguments and the `where` clause (IM11).
+    pub(crate) free: Vec<String>,
     pub(crate) iface: Option<usize>,
     /// The interface's type arguments, resolved with the impl's parameter names.
     pub(crate) iface_args: Vec<Ty>,
@@ -126,10 +132,17 @@ pub(crate) struct NamedSrc<'t, T> {
     pub(crate) module: usize,
 }
 
-/// One extension method declaration, parallel to [`Globals::extensions`].
+/// One extension method declaration, parallel to [`Globals::extensions`]: a `fn Type.name(...)` item, or a method
+/// of an impl block on a built-in type (`spec/impls.md`, IM10), which is registered the same way.
 pub(crate) struct ExtensionSrc<'t> {
-    pub(crate) decl: &'t ast::ExtensionDecl,
+    /// The receiver type as written: the extension's, or the impl block's head.
+    pub(crate) recv: &'t ast::Type,
+    pub(crate) func: &'t ast::FnDecl,
+    /// The impl block's own `where` clause, which every one of its methods carries; empty for an extension.
+    pub(crate) wheres: &'t [ast::WherePred],
     pub(crate) module: usize,
+    /// The [`Globals::impls`] entry of the block a method comes from, `None` for an extension item.
+    pub(crate) from_impl: Option<usize>,
 }
 
 /// One `derive` declaration (`spec/reflection.md`, RFL8).
@@ -348,6 +361,7 @@ impl<'t> Sema<'t> {
                     break;
                 }
             }
+            crate::validate::check_impl_methods(&self.globals, &mut sig_diags);
             body_diags = Diagnostics::default();
             // The concrete types of `impl Interface` returns come first: a body that calls one is checked against it.
             self.resolve_opaque_returns(&mut body_diags);

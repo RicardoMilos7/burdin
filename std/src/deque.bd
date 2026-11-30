@@ -336,6 +336,8 @@ Deque<T> : FromIterator<T> {
 }
 
 Deque<T> : Iterable<&T> {
+    type Iter = DequeIter<&Deque<T>, T>
+
     /// An iterator over views of the elements, from the front to the back.
     fn iter(self): DequeIter<&Deque<T>, T> {
         DequeIter { source: &self, next_index: 0, end_index: self.len() }

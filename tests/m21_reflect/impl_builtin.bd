@@ -1,0 +1,124 @@
+//@ run
+//> slice of 2
+//> slice of 3
+//> slice of 4
+//> int 5
+//> int 9
+//> text hi
+//> int 5 and int 5
+//> 7
+//> 7
+//> 7 7 7
+//> (1, true)
+//> pair 1 and 2
+//> found 3
+
+// A built-in type implements an interface with an ordinary impl block: a slice (`[T]`), an array of any length
+// (`[T; N]`, where `N` is a usize const parameter), a tuple, or a built-in type's name. The block's methods are the
+// type's in every module, an array finds its slice's methods through a view, the interface's default methods apply,
+// and a function without `self` is called on the type (spec/impls.md, IM10).
+
+interface Describe {
+    fn describe(self): String
+    fn twice(self): String {
+        "{self.describe()} and {self.describe()}"
+    }
+}
+
+interface Make {
+    fn make(): Self
+}
+
+interface Locate<T> {
+    fn locate(self, wanted: T): Option<usize>
+}
+
+[T]: Describe {
+    fn describe(self): String {
+        "slice of {self.len()}"
+    }
+}
+
+i32: Describe {
+    fn describe(self): String {
+        "int {self}"
+    }
+}
+
+String: Describe {
+    fn describe(self): String {
+        "text {self}"
+    }
+}
+
+(A, B): Describe where A: Display, B: Display {
+    fn describe(self): String {
+        "pair {self.0} and {self.1}"
+    }
+}
+
+i32: Make {
+    fn make(): i32 {
+        7
+    }
+}
+
+bool: Make {
+    fn make(): bool {
+        true
+    }
+}
+
+[T; N]: Make where T: Make {
+    fn make(): [T; N] {
+        [T.make(); N]
+    }
+}
+
+(A, B): Make where A: Make, B: Make {
+    fn make(): (A, B) {
+        (A.make(), B.make())
+    }
+}
+
+[T]: Locate<T> where T: Eq + Copy {
+    fn locate(self, wanted: T): Option<usize> {
+        for i in 0..self.len() {
+            if self[i] == wanted {
+                return .Some(i)
+            }
+        }
+        Option.None
+    }
+}
+
+fn show<T: Describe>(x: T): String {
+    x.describe()
+}
+
+fn build<T: Make>(): T {
+    T.make()
+}
+
+fn main() {
+    let xs = [1, 2, 3, 4]
+    println(xs[0..2].describe())
+    println(xs[1..4].describe())
+    println(xs.describe())
+    println(5.describe())
+    println(show(9))
+    println(show("hi".to_string()))
+    println(5.twice())
+    println("{i32.make()}")
+    let n: i32 = build()
+    println("{n}")
+    let arr: [i32; 3] = build()
+    println("{arr[0]} {arr[1]} {arr[2]}")
+    let made: (i32, bool) = build()
+    println("({made.0 - 6}, {made.1})")
+    println((1, 2).describe())
+    match xs.locate(4) {
+        Option.Some(i) => println("found {i}"),
+        Option.None => println("missing"),
+    }
+}

@@ -528,6 +528,14 @@ with harness.temporary_dir("burdin-lint-cli-") as work:
     manifest('\n[lint]\nunused_variables = "loud"\n')
     expect_status("[lint] unknown level", ["pkg", *COMMON], 2, "burdin.toml:6")
 
+# The standard library and every official package lint clean: no error from the compiler (their generic bodies are
+# checked as a package's own code here, which an ordinary build of a program does not do for `std`) and no warning.
+for package in [harness.ROOT / "std", *sorted(p.parent for p in (harness.ROOT / "packages").glob("*/burdin.toml"))]:
+    checks += 1
+    output, status = lint(COMMON, package)
+    if status != 0 or "no warnings in" not in output:
+        add_problem(f"`burdin lint` in {package.relative_to(harness.ROOT)} is not clean (exit {status}):\n{output.strip()[:1500]}")
+
 print(f"Checked {checks} items: {examples} documented examples and {fixtures} fixtures")
 
 if harness.report_problems(problems):

@@ -1,0 +1,29 @@
+//@ compile-fail
+
+// A view of the iterator's own storage borrows the iterator (spec/memory-rules.md, RT6): here `next` returns an
+// element of a list the iterator owns, so its item must be dead before the next call.
+
+struct Buffered<S> {
+    source: S
+    buffer: List<i32>
+    pos: usize
+}
+
+Buffered<[i32]>: Iterator<&i32> {
+    fn next(mut self): Option<&i32> {
+        let k = self.pos
+        if k >= self.buffer.len() {
+            return Option.None
+        }
+        self.pos = k + 1
+        self.buffer.get(k)
+    }
+}
+
+fn main() {
+    let xs = [1, 2]
+    let mut it = Buffered { source: xs[0..2], buffer: List.from([5, 6]), pos: 0 }
+    let a = it.next()
+    let b = it.next() //~ E0111
+    println("{*a.unwrap()} {*b.unwrap()}")
+}

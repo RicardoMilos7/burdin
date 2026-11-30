@@ -26,11 +26,21 @@ struct Origin {
     locals: BTreeSet<usize>,
     /// The value borrows from a temporary, which dies at the end of its statement.
     temp: bool,
+    /// The parameters in `params` whose *own* storage the value may borrow: their place, an owned field, or a
+    /// pointee of a pointer they hold. A parameter in `params` but not here is reached only through a view it holds
+    /// (memory-rules.md, RT6).
+    direct: BTreeSet<usize>,
 }
 
 impl Origin {
+    /// What a view the parameter holds may borrow: reached through the parameter, not its own storage (RT6).
     fn param(index: usize) -> Origin {
         Origin { params: BTreeSet::from([index]), ..Origin::default() }
+    }
+
+    /// The parameter's own storage: its place, an owned field of it, or a pointee of a pointer it holds.
+    fn param_storage(index: usize) -> Origin {
+        Origin { params: BTreeSet::from([index]), direct: BTreeSet::from([index]), ..Origin::default() }
     }
 
     /// A value that lives in the storage of a local, an owned parameter, or a temporary.
@@ -47,6 +57,7 @@ impl Origin {
         self.params.extend(other.params.iter().copied());
         self.locals.extend(other.locals.iter().copied());
         self.temp |= other.temp;
+        self.direct.extend(other.direct.iter().copied());
     }
 
     /// The parameters a second-class result derives from, if the signature can say it: none for static data
@@ -56,6 +67,11 @@ impl Origin {
             return Vec::new();
         }
         self.params.iter().copied().collect()
+    }
+
+    /// Whether every parameter this value borrows from is reached only through a view it holds (RT6).
+    fn through_only(&self) -> bool {
+        self.direct.is_empty()
     }
 
     /// Whether returning this value would return storage of the function itself (RT2).
@@ -83,8 +99,10 @@ pub(crate) fn check(
                 analyzer.body()
             };
             let summary = origin.summary();
-            if sigs[i].ret_origins != summary {
+            let through = !origin.escapes() && origin.through_only();
+            if sigs[i].ret_origins != summary || sigs[i].ret_through != through {
                 sigs[i].ret_origins = summary;
+                sigs[i].ret_through = through;
                 changed = true;
             }
         }
@@ -218,8 +236,8 @@ impl<'a> Analyzer<'a> {
     fn local_storage(&self, id: LocalId) -> Origin {
         let local = &self.f.locals[id.0];
         match local.kind {
-            LocalKind::BorrowedParam => Origin::param(self.param_index(id)),
-            LocalKind::OwnParam if local.ty.is_second_class() => Origin::param(self.param_index(id)),
+            LocalKind::BorrowedParam => Origin::param_storage(self.param_index(id)),
+            LocalKind::OwnParam if local.ty.is_second_class() => Origin::param_storage(self.param_index(id)),
             LocalKind::View => self.bindings[id.0].clone().unwrap_or_else(|| Origin::local(id)),
             _ => Origin::local(id),
         }
@@ -229,11 +247,20 @@ impl<'a> Analyzer<'a> {
         self.f.params.iter().position(|p| *p == id).unwrap_or(0)
     }
 
-    /// The origin of a local's value: a view binding stands for the storage it views.
+    /// The origin of a local's value: a view binding stands for the storage it views. The value of a second-class
+    /// parameter is the views it holds, which reach the caller's storage through the parameter (RT6).
     fn local_value(&self, id: LocalId) -> Origin {
         match &self.bindings[id.0] {
             Some(origin) => origin.clone(),
-            None => self.local_storage(id),
+            None => {
+                let local = &self.f.locals[id.0];
+                let param = matches!(local.kind, LocalKind::BorrowedParam | LocalKind::OwnParam);
+                if param && local.ty.is_second_class() {
+                    Origin::param(self.param_index(id))
+                } else {
+                    self.local_storage(id)
+                }
+            }
         }
     }
 
@@ -421,6 +448,8 @@ impl<'a> Analyzer<'a> {
             K::Local(id) => self.local_storage(*id),
             // A static is storage that lives for the whole program, so a view of it is static data (RT4).
             K::Static(_) => Origin::default(),
+            // A field of a referent is the referent's storage, which the reference views.
+            K::Field(base, _) if matches!(base.ty, tir::Ty::Ref { .. }) => self.expr(base),
             K::Field(base, _) => self.place_origin(base),
             // Indexing a slice looks through to whatever the slice views; indexing an array or a list names the
             // collection's own storage.
@@ -591,9 +620,21 @@ impl<'a> Analyzer<'a> {
                 Origin::temp()
             }
             K::Call(f, args, _) => {
+                let sig = &self.sigs[f.0];
+                let through = sig.ret_through;
+                let borrowed: Vec<bool> = sig.params.iter().map(|p| !p.own).collect();
                 let mut storages = Vec::with_capacity(args.len());
-                for arg in args {
-                    storages.push(self.argument_storage(arg));
+                for (i, arg) in args.iter().enumerate() {
+                    // A callee that may return a view of a borrowed argument's own storage (a struct that holds
+                    // views and owned data) borrows the argument's place, not only what its views borrow (RT6).
+                    let aggregate = arg.ty.is_second_class() && !is_view(&arg.ty);
+                    if aggregate && !through && borrowed.get(i).copied().unwrap_or(false) {
+                        let mut origin = self.place_origin(arg);
+                        origin.join(&self.expr(arg));
+                        storages.push(origin);
+                    } else {
+                        storages.push(self.argument_storage(arg));
+                    }
                 }
                 let sig = &self.sigs[f.0];
                 if !sig.ret.is_second_class() {
@@ -619,7 +660,7 @@ impl<'a> Analyzer<'a> {
                     // The text views the bytes it was made from.
                     tir::Builtin::ViewAsText => origins.into_iter().next().unwrap_or_default(),
                     // The view derives from the storage that holds the pointer, like a dereference of it.
-                    tir::Builtin::SliceRaw | tir::Builtin::IterMutRaw => self.place_origin(&args[0]),
+                    tir::Builtin::SliceRaw => self.place_origin(&args[0]),
                     // An empty container owns its (empty) buffer; storing it borrows nothing. The same holds for
                     // a container with a stored allocator.
                     // A value read out of raw memory is whatever was stored there; unsafe code answers for it.
@@ -649,8 +690,6 @@ impl<'a> Analyzer<'a> {
                         | tir::Method::SliceGet
                         | tir::Method::SliceGetRange
                         | tir::Method::SliceLast
-                        | tir::Method::SliceChunks
-                        | tir::Method::SliceWindows
                         | tir::Method::MapGet
                         | tir::Method::MapGetMut
                         | tir::Method::MapGetOrInsert
@@ -679,8 +718,6 @@ impl<'a> Analyzer<'a> {
                     | tir::Method::SliceGet
                     | tir::Method::SliceGetRange
                     | tir::Method::SliceLast
-                    | tir::Method::SliceChunks
-                    | tir::Method::SliceWindows
                     | tir::Method::MapGet
                     | tir::Method::MapGetMut
                     | tir::Method::MapGetOrInsert
@@ -850,6 +887,11 @@ impl<'a> Analyzer<'a> {
             K::Continue(_) => Origin::default(),
         }
     }
+}
+
+/// A view itself (`&T`, `&mut T`, `[T]`, `str`), as opposed to a value that holds views.
+fn is_view(ty: &tir::Ty) -> bool {
+    matches!(ty, tir::Ty::Ref { .. } | tir::Ty::Slice(_) | tir::Ty::Str)
 }
 
 #[cfg(test)]

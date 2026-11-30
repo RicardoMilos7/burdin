@@ -177,6 +177,9 @@ impl<'p, 'c> Interp<'p, 'c> {
                 "new_in" => ListModel::Builtin(Builtin::MapNewIn),
                 "len" => ListModel::Method(Method::Len),
                 "into_iter" => ListModel::Method(Method::IntoIter),
+                // The borrowing iterators read the table through `CPtr`; the interpreter walks its own entries.
+                "iter" => ListModel::Method(Method::Iter),
+                "iter_mut" => ListModel::Method(Method::IterMut),
                 "insert" => ListModel::Method(Method::MapInsert),
                 "get" => ListModel::Method(Method::MapGet),
                 "get_mut" => ListModel::Method(Method::MapGetMut),
@@ -236,7 +239,8 @@ impl<'p, 'c> Interp<'p, 'c> {
             })
         } else if (name.starts_with("std.ListIntoIter<")
             || name.starts_with("std.ArrayIntoIter<")
-            || name.starts_with("std.MapIntoIter<"))
+            || name.starts_with("std.MapIntoIter<")
+            || name.starts_with("std.MapEntries<"))
             && method == "next"
         {
             Some(ListModel::Method(Method::IterNext))

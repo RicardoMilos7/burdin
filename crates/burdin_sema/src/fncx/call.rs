@@ -129,8 +129,7 @@ impl FnCx<'_> {
                     }
                     None if id.name == "__read" => return self.raw_read_call(args, span),
                     None if id.name == "__write" => return self.raw_write_call(args, span),
-                    None if id.name == "__slice_raw" => return self.slice_raw_call(args, span, false),
-                    None if id.name == "__iter_mut_raw" => return self.slice_raw_call(args, span, true),
+                    None if id.name == "__slice_raw" => return self.slice_raw_call(args, span),
                     None if id.name == "__int_step" => return self.int_step_call(args, span),
                     None if id.name == "__hash_key" => return self.hash_key_call(args, span),
                     None if id.name == "__closure_own" => return self.closure_own_call(args, span),
@@ -818,8 +817,8 @@ impl FnCx<'_> {
     }
 
     /// `__slice_raw(p, n)`: the `[T]` view of `n` elements at `p` (`unsafe`).
-    fn slice_raw_call(&mut self, args: &[ast::Arg], span: Span, iter_mut: bool) -> tir::Expr {
-        let name = if iter_mut { "__iter_mut_raw" } else { "__slice_raw" };
+    fn slice_raw_call(&mut self, args: &[ast::Arg], span: Span) -> tir::Expr {
+        let name = "__slice_raw";
         self.reject_named_args(name, args);
         if args.len() != 2 {
             self.diags.error(
@@ -844,12 +843,11 @@ impl FnCx<'_> {
             self.expr(&args[1].expr, None);
             return error_expr(span);
         };
-        let ty = if iter_mut { Ty::IterMut(inner.clone()) } else { Ty::Slice(inner.clone()) };
+        let ty = Ty::Slice(inner.clone());
         let usize_ty = Ty::Int(IntTy::Usize);
         let n = self.expr(&args[1].expr, Some(&usize_ty));
         let n = self.coerce_arg(n, &usize_ty);
-        let op = if iter_mut { Builtin::IterMutRaw } else { Builtin::SliceRaw };
-        mk(tir::ExprKind::Builtin(op, vec![p, n]), ty, span)
+        mk(tir::ExprKind::Builtin(Builtin::SliceRaw, vec![p, n]), ty, span)
     }
 
     /// `__hash_key(&k)`: the structural hash of the value `k` references (`std`'s `Map`).
@@ -1670,6 +1668,11 @@ impl FnCx<'_> {
         if let Some(e) = self.builtin_format_method(recv.clone(), name, args, span) {
             return e;
         }
+        // A method of an impl block on a built-in type is the type's own, so it comes before the compiler's
+        // (`spec/impls.md`, IM10).
+        if let Some(e) = self.builtin_impl_method_call(recv.clone(), name, explicit, args, span, expect) {
+            return e;
+        }
         // The iteration protocol: `next`, `sum`, the eager `List` helpers, and the `Iterator` default methods.
         if let Some(e) = self.iterator_method(recv.clone(), name, explicit, args, span, expect) {
             return e;
@@ -1687,6 +1690,9 @@ impl FnCx<'_> {
                 let view = self.array_slice_view(recv.clone(), &elem, n, span);
                 if method(self.globals, &name.name, &view.ty).is_some() {
                     return self.method_call_on(view, name, args, span, expect);
+                }
+                if let Some(e) = self.builtin_impl_method_call(view.clone(), name, explicit, args, span, expect) {
+                    return e;
                 }
                 if let Some(e) = self.extension_call(view, name, args, span) {
                     return e;
@@ -1787,6 +1793,14 @@ impl FnCx<'_> {
         let Some(mut checked) = self.args(&name.name, &params, args, receiver_place, span) else {
             return error_expr(span);
         };
+        // An array's `iter_mut()` is `std`'s `IterMut { source: &mut array, pos: 0 }` (`spec/iterators.md`, IT15).
+        if m == Method::IterMut && matches!(recv.ty, Ty::Array(..)) {
+            let recv_span = recv.span;
+            let source_ty = Ty::Ref { mutable: true, inner: Box::new(recv.ty.clone()) };
+            let source = mk(tir::ExprKind::Ref { place: Box::new(recv), mutable: true }, source_ty, recv_span);
+            let zero = mk(tir::ExprKind::Int(0), Ty::Int(IntTy::Usize), span);
+            return mk(tir::ExprKind::Struct(vec![(0, source), (1, zero)]), ret, span);
+        }
         checked.insert(0, recv);
         mk(tir::ExprKind::Method(m, checked), ret, span)
     }
@@ -1937,7 +1951,7 @@ impl FnCx<'_> {
         self.args_then_error(args, span)
     }
 
-    fn extension_call_inner(
+    pub(super) fn extension_call_inner(
         &mut self,
         ext: &crate::globals::ExtensionInfo,
         recv: tir::Expr,
@@ -2391,6 +2405,10 @@ impl FnCx<'_> {
                 );
             }
             return self.param_assoc_call(ty, name, args, span, expect);
+        }
+        // An associated function of an impl block on a built-in type (`spec/impls.md`, IM10).
+        if let Some(call) = self.builtin_impl_assoc_call(ty, name, args, span, expect) {
+            return call;
         }
         // `String.deserialize(mut d)`, `List<T>.deserialize(mut d)`, and the other built-in types (SER14).
         if let Some(call) = self.builtin_deserialize_call(ty, name, args, span) {

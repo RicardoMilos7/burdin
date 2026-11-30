@@ -1,0 +1,40 @@
+//@ run
+//> 2
+
+// A free parameter may share its name with a parameter of the type: `Option` declares `T`, and this block's free
+// parameter is also `T`. The block is checked on the instance whose arguments are its pattern (`Option<C>`), so `C`
+// is not renamed to `T` and the call infers `helper`'s `C` from the return type (spec/impls.md, IM11).
+interface Build<T> {
+    fn build<I: Iterator<T>>(own iter: I): Self
+}
+
+struct Count { n: i32 }
+
+Count: Build<i32> {
+    fn build<I: Iterator<i32>>(own iter: I): Count {
+        let mut it = iter
+        Count { n: it.count() as i32 }
+    }
+}
+
+fn helper<T, C: Build<T>, I: Iterator<Option<T>>>(own iter: I): Option<C> {
+    let mut items = List<T>.new()
+    for x in iter {
+        match x {
+            Option.Some(v) => items.push(v),
+            Option.None => return Option.None,
+        }
+    }
+    Option.Some(C.build(items.into_iter()))
+}
+
+Option<C>: Build<Option<T>> where C: Build<T> {
+    fn build<I: Iterator<Option<T>>>(own iter: I): Option<C> {
+        helper(iter)
+    }
+}
+
+fn main() {
+    let m: Option<Count> = Option<Count>.build([Option.Some(1), Option.Some(2)].into_iter())
+    println("{}", m.unwrap().n)
+}

@@ -225,8 +225,10 @@ impl FnCx<'_> {
             || self.globals.iterable_item(base, &self.bounds).is_some()
     }
 
-    /// `from_iter` on a built-in collection (`List`, `Map`, `String`, `Option`, `Result`) and `from` on a `List` or a
-    /// `Map` (`spec/iterators.md`, IT18): a call to the `std` function that builds it. `None` when `ty` and `name`
+    /// `from_iter` and `from` on a `List` or a `Map` (`spec/iterators.md`, IT18): a call to the `std` function that
+    /// builds it, which is what the impl block's `from_iter` calls too. The compiler keeps the call to report a list
+    /// with another allocator, and to collect `str` items into a `List<String>` (issue #1019). `String`, `Option`,
+    /// and `Result` are built through their impl blocks in `std`. `None` when `ty` and `name`
     /// are not one of those, so the ordinary associated-function lookup runs next. The target is `ty`, so the
     /// function's type arguments come from it and from the argument.
     pub(super) fn builtin_collection_call(
@@ -245,9 +247,6 @@ impl FnCx<'_> {
             (t, true) if self.globals.list_parts(t).is_some() => "list_from",
             (t, false) if self.globals.map_parts(t).is_some() => "map_from_iter",
             (t, true) if self.globals.map_parts(t).is_some() => "map_from",
-            (t, false) if self.globals.option_payload(t).is_some() => "option_from_iter",
-            (t, false) if self.globals.result_parts(t).is_some() => "result_from_iter",
-            (Ty::String, false) => "",
             _ => return None,
         };
         let stored = match (self.globals.list_parts(ty), self.globals.map_parts(ty)) {
@@ -344,32 +343,7 @@ impl FnCx<'_> {
         arg: tir::Expr,
         span: Span,
     ) -> tir::Expr {
-        let std_name = if *ty == Ty::String {
-            let Some(item) = self.globals.iterator_item(&arg.ty, &self.bounds) else {
-                if arg.ty != Ty::Error {
-                    self.diags.error(
-                        Code::BOUND_NOT_SATISFIED,
-                        span,
-                        format!("`{}` needs an iterator, but this is a `{}`", name.name, arg.ty),
-                    );
-                }
-                return error_expr(span);
-            };
-            match &item {
-                Ty::Char => "string_from_chars",
-                Ty::Str => "string_from_strs",
-                Ty::String => "string_from_strings",
-                Ty::Ref { inner, .. } if **inner == Ty::String => "string_from_string_views",
-                _ => {
-                    self.diags.error(
-                        Code::BOUND_NOT_SATISFIED,
-                        span,
-                        format!("a `String` is built from `char`, `str`, or `String` items, but this iterator yields `{item}`"),
-                    );
-                    return error_expr(span);
-                }
-            }
-        } else if std_name == "list_from_iter"
+        let std_name = if std_name == "list_from_iter"
             && self.globals.list_parts(ty).is_some_and(|(elem, _)| elem == Ty::String)
             && self.globals.iterator_item(&arg.ty, &self.bounds) == Some(Ty::Str)
         {
@@ -608,14 +582,10 @@ impl FnCx<'_> {
             self.bounds.push((pseudo, vec![Bound::User(iface, vec![item.clone()])]));
             return mk(tir::ExprKind::Call(SYMBOLIC_CALL, vec![iterable], Vec::new()), ty, span);
         }
+        // `iter` is a method of `Iterable`; an impl on a type without one was already reported there (E0140).
         if let Some(key) = adt_key(&iterable.ty)
             && !self.globals.methods.contains_key(&(key, "iter".to_string()))
         {
-            self.diags.error(
-                Code::BOUND_NOT_SATISFIED,
-                span,
-                format!("`{}` implements `Iterable` but has no `iter` method", iterable.ty),
-            );
             return error_expr(span);
         }
         let name = ast::Ident { name: "iter".to_string(), span };

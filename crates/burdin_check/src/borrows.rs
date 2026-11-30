@@ -709,7 +709,11 @@ impl<'a> Checker<'a> {
         // A second-class result derived from an argument keeps that argument borrowed until the last use of the
         // result (RF5). When the result is first-class, any temporary unheld loan created for an argument (such as
         // `StringAsStr(s)` in `if s.is_empty() { s = ... }`) ends when the call returns.
-        if !self.skip_result_loan && sig.ret.is_second_class() {
+        // A result that reaches its arguments only through views they hold borrows what those views borrow, which
+        // the binding takes over from the arguments' holders; the arguments themselves stay free. A mutable result
+        // gets that only from an iterator that promises distinct items (memory-rules.md, RT6).
+        let through = sig.ret_through && (sig.distinct_items || !self.holds_mut_view(&sig.ret, 0));
+        if !self.skip_result_loan && sig.ret.is_second_class() && !through {
             for &index in &sig.ret_origins {
                 let Some(param) = sig.params.get(index) else { continue };
                 // A result that derives from an `own` parameter borrows from a value the callee drops, which the
@@ -736,6 +740,27 @@ impl<'a> Checker<'a> {
 }
 
 impl Checker<'_> {
+    /// Whether a value of this type may hold a mutable view: a `&mut`, or a struct, enum, tuple, or array holding one.
+    fn holds_mut_view(&self, ty: &Ty, depth: usize) -> bool {
+        if depth > 16 {
+            return true;
+        }
+        match ty {
+            Ty::Ref { mutable: true, .. } => true,
+            Ty::Ref { inner, .. } | Ty::Slice(inner) | Ty::Array(inner, _) => self.holds_mut_view(inner, depth + 1),
+            Ty::Tuple(items) => items.iter().any(|t| self.holds_mut_view(t, depth + 1)),
+            Ty::Struct(adt) if ty.is_second_class() => {
+                self.env.defs.structs[adt.id].fields.iter().any(|f| self.holds_mut_view(&f.ty, depth + 1))
+            }
+            Ty::Enum(adt) if ty.is_second_class() => self.env.defs.enums[adt.id]
+                .variants
+                .iter()
+                .flat_map(|v| &v.fields)
+                .any(|f| self.holds_mut_view(&f.ty, depth + 1)),
+            _ => false,
+        }
+    }
+
     /// `Scope.spawn(f)` (spec/tasks.md, TK7): the task runs until the scope ends, so what it borrows stays borrowed
     /// until then. The loans the closure took are pinned to the end of the body. The task may borrow only places that
     /// outlive the body (its own captures); borrowing a local of the body, or the same mutable place from a loop that

@@ -2,7 +2,7 @@
 //! slice (`swap`, `fill`, `copy_from_slice`, `clone_from_slice`), and the `chunks` and `windows` iterators
 //! (`spec/stdlib.md`, "Slices"). The algorithms built on `swap` live in `std/src/slice.bd`.
 
-use super::{Codegen, GenResult, Mode, llvm_err, undef};
+use super::{Codegen, GenResult, Mode, llvm_err};
 use burdin_diag::Span;
 use burdin_tir::{self as tir, Ty};
 use inkwell::IntPredicate;
@@ -70,7 +70,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             tir::Method::SliceFill => self.slice_fill(args),
             tir::Method::SliceCopyFromSlice => self.slice_copy(args, span, false),
             tir::Method::SliceCloneFromSlice => self.slice_copy(args, span, true),
-            tir::Method::SliceChunks | tir::Method::SliceWindows => self.slice_windows_value(m, args, ty, span),
             tir::Method::SliceSortBy => self.slice_sort_by(args),
             _ => Err(format!("unsupported slice method {m:?}")),
         }
@@ -300,53 +299,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
         self.builder.position_at_end(end);
         Ok(None)
-    }
-
-    /// `xs.chunks(n)`, `xs.chunks_exact(n)`, and `xs.windows(n)`: the iterator value `{ ptr, len, size, 0 }`.
-    /// A size of zero panics here, when the iterator is made.
-    fn slice_windows_value(
-        &mut self,
-        m: tir::Method,
-        args: &'a [tir::Expr],
-        ty: &Ty,
-        span: Span,
-    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
-        let (ptr, len) = self.slice_parts(&args[0])?;
-        let size = self.usize_value(&args[1])?;
-        let zero = self.usize_ty.const_zero();
-        let non_zero = self.builder.build_int_compare(IntPredicate::NE, size, zero, "").map_err(llvm_err)?;
-        let message = if m == tir::Method::SliceWindows {
-            "windows: window size must be non-zero"
-        } else {
-            "chunks: chunk size must be non-zero"
-        };
-        self.check(non_zero, message, span)?;
-        let tt = match ty {
-            Ty::SliceChunks(..) | Ty::SliceWindows(..) => self.slice_iter_ty(),
-            other => return Err(format!("a chunks iterator of type `{other}`")),
-        };
-        let mut agg = undef(tt.into()).into_struct_value();
-        agg = self
-            .builder
-            .build_insert_value(agg, BasicValueEnum::from(ptr), 0, "")
-            .map_err(llvm_err)?
-            .into_struct_value();
-        agg = self
-            .builder
-            .build_insert_value(agg, BasicValueEnum::from(len), 1, "")
-            .map_err(llvm_err)?
-            .into_struct_value();
-        agg = self
-            .builder
-            .build_insert_value(agg, BasicValueEnum::from(size), 2, "")
-            .map_err(llvm_err)?
-            .into_struct_value();
-        agg = self
-            .builder
-            .build_insert_value(agg, BasicValueEnum::from(zero), 3, "")
-            .map_err(llvm_err)?
-            .into_struct_value();
-        Ok(Some(agg.into()))
     }
 
     /// `xs.__sort_by(less)`: insertion sort with byte swaps. The comparator receives views of two elements and

@@ -117,6 +117,7 @@ impl Mapper<'_> {
                 i.requires.iter_mut().for_each(|t| self.ty(t));
                 for a in &mut i.associated {
                     self.ident(&mut a.name);
+                    a.bounds.iter_mut().for_each(|t| self.ty(t));
                     (self.f)(&mut a.span);
                 }
                 i.methods.iter_mut().for_each(|m| self.fn_decl(&mut m.decl));

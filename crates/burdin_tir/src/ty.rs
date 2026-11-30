@@ -273,21 +273,6 @@ pub enum Ty {
     Any(AnyRef),
     /// `CPtr<T>`: a raw C pointer. It has no destructor and is copied like a number.
     CPtr(Box<Ty>),
-    /// A borrowing iterator over a `Map<K, V>`: a copy of the map's three words and the next slot. It yields
-    /// `(&K, &V)` and holds a loan on the map for its whole life.
-    MapIter(Box<Ty>, Box<Ty>),
-    /// A mutable iterator over the elements of a `List<T>` or an array `[T; N]` (`iter_mut()`): the address of the
-    /// next element and the number left, like a slice. It yields `&mut T` and holds an exclusive loan on the
-    /// collection for its whole life (spec/iterators.md, IT15).
-    IterMut(Box<Ty>),
-    /// A mutable iterator over a `Map<K, V>` (`iter_mut()`): the same state as [`Ty::MapIter`]. It yields
-    /// `(&K, &mut V)` and holds an exclusive loan on the map.
-    MapIterMut(Box<Ty>, Box<Ty>),
-    /// The iterator `[T].chunks(n)` returns: the slice view, the chunk size, and the next index. The flag is
-    /// `true` for `chunks_exact`, which stops before a short last chunk. It is second-class: it views its source.
-    SliceChunks(Box<Ty>, bool),
-    /// The iterator `[T].windows(n)` returns: the slice view, the window size, and the next index.
-    SliceWindows(Box<Ty>),
     /// A tuple of two or more elements (or one, written with a trailing comma).
     Tuple(Vec<Ty>),
     Struct(AdtRef),
@@ -348,10 +333,6 @@ impl Ty {
             // A closure with borrow captures points at the storage it captured (CL3).
             Ty::Fn { borrowed, .. } => *borrowed,
             Ty::Array(t, _) => t.is_second_class(),
-            // An owning iterator holds its elements; a borrowing one points at its source.
-            Ty::MapIter(..) | Ty::IterMut(_) | Ty::MapIterMut(..) => true,
-            // A chunks or windows iterator views the slice it was made from.
-            Ty::SliceChunks(..) | Ty::SliceWindows(..) => true,
             // A `Shared<T>` owns its heaped value, like a `Heap`.
             Ty::Tuple(ts) => ts.iter().any(Ty::is_second_class),
             Ty::Struct(a) | Ty::Enum(a) => a.second_class,
@@ -392,12 +373,6 @@ impl fmt::Display for Ty {
             Ty::Heap(t, a) => write!(f, "Heap<{t}, {a}>"),
             Ty::Any(a) => write!(f, "any {}", a.name),
             Ty::CPtr(t) => write!(f, "CPtr<{t}>"),
-            Ty::MapIter(k, v) => write!(f, "MapIter<{k}, {v}>"),
-            Ty::IterMut(t) => write!(f, "IterMut<{t}>"),
-            Ty::MapIterMut(k, v) => write!(f, "MapIterMut<{k}, {v}>"),
-            Ty::SliceChunks(t, false) => write!(f, "Chunks<{t}>"),
-            Ty::SliceChunks(t, true) => write!(f, "ChunksExact<{t}>"),
-            Ty::SliceWindows(t) => write!(f, "Windows<{t}>"),
             Ty::Tuple(elems) => {
                 f.write_str("(")?;
                 for (i, t) in elems.iter().enumerate() {

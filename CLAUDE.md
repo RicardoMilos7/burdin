@@ -131,7 +131,8 @@ python3 tests/check_fuzz.py              check `burdin fuzz` and `burdin test --
                                          libFuzzer's runtime)
 python3 tests/check_interpret.py         check `burdin test --interpret`: one fixture per strict-check class,
                                          and std code run in the interpreter
-python3 tests/check_lint.py              check `burdin lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, and the manifest
+python3 tests/check_lint.py              check `burdin lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
+                                         that std and every official package lint clean
 python3 tests/check_fix.py               check `burdin fix`: suggestions, rounds, conflicts, the dirty tree, and `--migrate`
 python3 tests/check_ssr.py               check `burdin ssr`: patterns, type constraints, resolution, search, and skipped matches
 python3 tests/check_refactor.py          check `burdin refactor`: every refactoring and its refusal

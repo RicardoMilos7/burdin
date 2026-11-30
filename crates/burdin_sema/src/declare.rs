@@ -94,6 +94,7 @@ impl<'t> Sema<'t> {
                 bounds: Vec::new(),
                 requires: Vec::new(),
                 assoc: Vec::new(),
+                assoc_bounds: Vec::new(),
                 methods: Vec::new(),
             });
             self.tpl.ifaces.push(i);
@@ -324,14 +325,20 @@ impl<'t> Sema<'t> {
                 }
             }
             let mut assoc: Vec<String> = Vec::new();
+            let mut assoc_bounds: Vec<Vec<Bound>> = Vec::new();
             for a in &decl.associated {
                 if !assoc.contains(&a.name.name) {
                     assoc.push(a.name.name.clone());
+                    // A bound sees the interface's parameters (`type Iter: Iterator<T>`).
+                    assoc_bounds.push(
+                        a.bounds.iter().filter_map(|t| self.globals.resolve_bound(t, &subst, module, diags)).collect(),
+                    );
                 }
             }
             self.globals.interfaces[i].bounds = bounds;
             self.globals.interfaces[i].requires = requires;
             self.globals.interfaces[i].assoc = assoc;
+            self.globals.interfaces[i].assoc_bounds = assoc_bounds;
             self.globals.interfaces[i].methods = methods;
         }
         // Generic functions were named before imports; their bounds may name imported interfaces.
@@ -655,9 +662,16 @@ impl<'t> Sema<'t> {
             generic: None,
             func: None,
             span: e.func.name.span,
+            from_impl: None,
         });
         self.globals.modules[module].extensions.entry(name).or_default().push(id);
-        self.extension_srcs.push(crate::session::ExtensionSrc { decl: e, module });
+        self.extension_srcs.push(crate::session::ExtensionSrc {
+            recv: &e.recv,
+            func: &e.func,
+            wheres: &[],
+            module,
+            from_impl: None,
+        });
     }
 
     /// Registers the functions of an `extern "C"` block. A symbol is declared once: a second declaration with the
@@ -717,7 +731,11 @@ impl<'t> Sema<'t> {
     pub(crate) fn declare_identities(&mut self, diags: &mut Diagnostics) {
         for g in 0..self.globals.generic_adts.len() {
             let args: Vec<Ty> = self.globals.generic_adts[g].params.iter().map(|p| param_ty(p)).collect();
-            self.allocate_adt(g, args.clone(), diags);
+            // An impl head may already have needed it (`IterMut<&mut List<T, A>>` names the identity of `List`), and a
+            // second instance of the same arguments would be a different type with the same spelling.
+            if !self.globals.adt_instances.contains_key(&(g, args.clone())) {
+                self.allocate_adt(g, args.clone(), diags);
+            }
             self.globals.generic_adts[g].identity = self.globals.adt_instances[&(g, args)];
         }
         // Default methods of interfaces are checked once with `Self` as a type parameter and the interface's own

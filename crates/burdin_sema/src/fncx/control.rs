@@ -344,20 +344,11 @@ impl FnCx<'_> {
                 if iterator.ty == Ty::Error {
                     return iterator;
                 }
+                // `type Iter: Iterator<T>` makes `iter()` yield the items; an impl that binds an iterator of
+                // other items was already reported there (E0141, `spec/iterators.md`, IT4).
                 match self.globals.iterator_item(&iterator.ty, &self.bounds) {
                     Some(got) if got == item => {}
-                    _ => {
-                        let got = iterator.ty.clone();
-                        self.diags.error(
-                            Code::BOUND_NOT_SATISFIED,
-                            span,
-                            format!(
-                                "`iter()` of `{}` returns `{got}`, which is not an `Iterator<{item}>`",
-                                iterable.ty
-                            ),
-                        );
-                        return error_expr(span);
-                    }
+                    _ => return error_expr(span),
                 }
                 return self.protocol_for(pattern, iterator, item, body, label, span);
             }
