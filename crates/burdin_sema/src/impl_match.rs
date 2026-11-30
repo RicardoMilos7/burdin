@@ -57,7 +57,54 @@ impl Globals {
                 return None;
             }
         }
-        params.iter().map(|n| bindings.iter().find(|(m, _)| m == n).cloned()).collect()
+        // A free parameter (`spec/impls.md`, IM11) is not in the pattern; it stands for itself until the
+        // interface's arguments bind it.
+        Some(
+            params
+                .iter()
+                .map(|n| {
+                    bindings
+                        .iter()
+                        .find(|(m, _)| m == n)
+                        .cloned()
+                        .unwrap_or_else(|| (n.clone(), Ty::Param(n.as_str().into())))
+                })
+                .collect(),
+        )
+    }
+
+    /// Binds an impl's free parameters (IM11) by matching its interface arguments, with the head's substitution
+    /// applied, against the arguments a bound asks for. Returns the completed substitution, in the order of
+    /// `info.params`, or `None` when the arguments do not match.
+    pub(crate) fn bind_free_params(
+        &self,
+        info: &crate::generics::ImplInfo,
+        subst: Vec<(String, Ty)>,
+        wanted: &[Ty],
+    ) -> Option<Vec<(String, Ty)>> {
+        if info.free.is_empty() || wanted.len() != info.iface_args.len() {
+            return Some(subst);
+        }
+        let mut bindings = Vec::new();
+        for (have, want) in info.iface_args.iter().zip(wanted) {
+            let have = self.subst_ty(have, &subst);
+            if !self.match_pattern(&have, want, &mut bindings) {
+                return None;
+            }
+        }
+        // Only the free parameters are variables here: any other name stands for itself.
+        if bindings.iter().any(|(n, t)| !info.free.contains(n) && *t != Ty::Param(n.as_str().into())) {
+            return None;
+        }
+        Some(
+            subst
+                .into_iter()
+                .map(|(n, t)| match bindings.iter().find(|(m, _)| *m == n) {
+                    Some((_, bound)) if info.free.contains(&n) => (n, bound.clone()),
+                    _ => (n, t),
+                })
+                .collect(),
+        )
     }
 
     fn match_pattern(&self, pat: &Ty, act: &Ty, bindings: &mut Vec<(String, Ty)>) -> bool {

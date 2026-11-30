@@ -379,7 +379,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let d = self.builder.build_int_s_extend_or_bit_cast(d, x.get_type(), "").map_err(llvm_err)?;
                 return Ok(Some(self.builder.build_int_add(x, d, "step").map_err(llvm_err)?.into()));
             }
-            Builtin::SliceRaw | Builtin::IterMutRaw => {
+            Builtin::SliceRaw => {
                 let p = self.expr_mode(&args[0], Mode::Use)?;
                 let p = self.need(p, &args[0].ty).into_pointer_value();
                 let n = self.usize_value(&args[1])?;
@@ -1651,8 +1651,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         if let Method::Float(op) = m {
             return self.float_method(op, args);
         }
-        // `iter_mut` builds the same value as `iter`: the mutable iterators share the borrowing ones' layout.
-        if matches!(m, Method::Iter | Method::IterMut | Method::IntoIter) {
+        if matches!(m, Method::Iter | Method::IntoIter) {
             return self.iter_value(args, m == Method::IntoIter);
         }
         if m == Method::IterNext {
@@ -1759,8 +1758,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 | Method::SliceFill
                 | Method::SliceCopyFromSlice
                 | Method::SliceCloneFromSlice
-                | Method::SliceChunks
-                | Method::SliceWindows
         ) {
             return self.slice_method(m, args, ty, span);
         }

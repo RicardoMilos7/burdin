@@ -353,8 +353,6 @@ fn storage(p: &Program, ty: &Ty) -> Option<(u64, u64)> {
         Ty::Float(FloatTy::F64) => (8, 8),
         Ty::Str | Ty::Slice(_) | Ty::Any(_) => (16, 8),
         Ty::Fn { .. } | Ty::String => (24, 8),
-        // A chunks or windows iterator keeps the slice view and two indices.
-        Ty::SliceChunks(..) | Ty::SliceWindows(..) => (32, 8),
         // A container with a stored allocator carries its value after its buffer words (`spec/allocators.md`).
         Ty::Heap(_, a) => container(p, (8, 8), a),
         Ty::CPtr(_) | Ty::Ref { .. } => (8, 8),
@@ -364,8 +362,6 @@ fn storage(p: &Program, ty: &Ty) -> Option<(u64, u64)> {
         }
         Ty::Tuple(ts) => product(&ts.iter().map(|t| member(p, t)).collect::<Vec<_>>()),
         Ty::Struct(a) => product(&p.structs[a.id].fields.iter().map(|f| member(p, &f.ty)).collect::<Vec<_>>()),
-        Ty::MapIter(..) | Ty::MapIterMut(..) => (32, 8),
-        Ty::IterMut(_) => (16, 8),
         Ty::Enum(a) => {
             let mut size = 0;
             let mut align = 1;
@@ -857,7 +853,7 @@ impl<'p> Interp<'p, '_> {
                 *self.place_mut(&a, span)? = vb;
                 Value::Unit
             }
-            Builtin::RawRead | Builtin::RawWrite | Builtin::SliceRaw | Builtin::IterMutRaw => {
+            Builtin::RawRead | Builtin::RawWrite | Builtin::SliceRaw => {
                 return Err(impure("reading or writing raw memory", span));
             }
             Builtin::HashKey => {
@@ -1392,40 +1388,6 @@ impl<'p> Interp<'p, '_> {
                         }
                     }
                     other => return Err(internal(format!("`get` on {other:?}"), span)),
-                }
-            }
-            Method::SliceChunks | Method::SliceWindows => {
-                let v = self.eval(recv, Mode::Use)?.deref();
-                let n = self.eval(&args[1], Mode::Use)?.deref().int().max(0) as usize;
-                let name = if m == Method::SliceWindows { "windows" } else { "chunks" };
-                if n == 0 {
-                    return Err(panic(format!("{name}: size must be non-zero"), span));
-                }
-                let exact = matches!(ty, Ty::SliceChunks(_, true));
-                match &v {
-                    Value::Slice(xs, base, end) => {
-                        let len = end - base;
-                        let mut items = VecDeque::new();
-                        if m == Method::SliceWindows {
-                            let mut start = 0;
-                            while start + n <= len {
-                                items.push_back(Value::Slice(xs.clone(), base + start, base + start + n));
-                                start += 1;
-                            }
-                        } else {
-                            let mut start = 0;
-                            while start < len {
-                                let take = (len - start).min(n);
-                                if exact && take < n {
-                                    break;
-                                }
-                                items.push_back(Value::Slice(xs.clone(), base + start, base + start + take));
-                                start += take;
-                            }
-                        }
-                        Value::Items(items)
-                    }
-                    other => return Err(internal(format!("`{name}` on {other:?}"), span)),
                 }
             }
             Method::SliceSwap

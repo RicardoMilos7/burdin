@@ -640,8 +640,12 @@ fn arrays_and_slices_offer_the_slice_methods_and_a_list_does_not() {
         for name in SLICE_METHODS.iter().chain(SLICE_BUILTINS).chain(&["iter_mut", "clone"]) {
             assert!(items.iter().any(|l| l == name), "{what}: {name} missing: {items:?}");
         }
-        // An array is not itself an iterator: `xs.map(...)` is E0002, and `xs.iter().map(...)` is the spelling.
-        assert!(excludes(items, &["map", "filter", "is_ascii", "join", "concat"]), "{what}: {items:?}");
+        // An array is `Iterable`, so the adapters apply to it directly through `iter()` (`spec/iterators.md`, IT10),
+        // but it is not itself an iterator: `next` and `next_back` are not offered.
+        for name in ["map", "filter", "fold", "count"] {
+            assert!(items.iter().any(|l| l == name), "{what}: {name} missing: {items:?}");
+        }
+        assert!(excludes(items, &["next", "next_back", "is_ascii", "join", "concat"]), "{what}: {items:?}");
     }
     // A slice parameter is an `Iterator` (`spec/iterators.md`, IT5), so the adapters apply to it directly; it has no
     // `iter_mut`, and its element type picks the specialised extensions.
@@ -669,6 +673,12 @@ fn arrays_and_slices_offer_the_slice_methods_and_a_list_does_not() {
         assert!(list.iter().any(|l| l == name), "{name}: {list:?}");
     }
     assert!(excludes(&list, &["binary_search", "split_at", "ends_with", "rotate_left"]), "{list:?}");
+    // A `List` is `Iterable` by its impl blocks in `std` (issue #1130), so it has the `Iterator` adapters directly
+    // (issue #1129), but not `next`.
+    for name in ["map", "filter", "fold", "any", "enumerate"] {
+        assert!(list.iter().any(|l| l == name), "{name}: {list:?}");
+    }
+    assert!(excludes(&list, &["next", "next_back"]), "{list:?}");
 }
 
 /// The labels completion offers after `line`, typed as the first statement of the function that starts with `header`.
@@ -870,7 +880,7 @@ fn array_and_slice_methods_answer_hover_definition_and_signature_help() {
     assert!(search.contains("binary_search"), "{search}");
     let iter_mut = hover_text(&mut s, "ys.iter_mut()", 3);
     assert!(
-        iter_mut.contains("fn iter_mut(mut self): IterMut<T>") && iter_mut.contains("method of `[T; N]`"),
+        iter_mut.contains("fn iter_mut(mut self): IterMut<&mut [T; N]>") && iter_mut.contains("method of `[T; N]`"),
         "{iter_mut}"
     );
     // Definition: a built-in lands in `builtins.bd`, an extension in `slice.bd`.
@@ -891,19 +901,48 @@ fn array_and_slice_methods_answer_hover_definition_and_signature_help() {
     assert_eq!(s.client.shutdown(), 0);
 }
 
+/// Hover and definition answer an `Iterator` adapter called directly on an `Iterable` (`spec/iterators.md`, IT10): a
+/// `List`, an array, and a range reach `Iterator.map` and `Iterator.fold` in `std/src/iter.bd` (issue #1129).
+#[test]
+fn iterator_adapters_on_an_iterable_answer_hover_and_definition() {
+    let mut s = open_fixture("arrays");
+    let edited = s.text.replace(
+        "    println(",
+        "    let a = list.map(|x| x + 1).count()\n    let b = xs.fold(0, |acc, x| acc + x)\n    let r = 0..3\n    let c = r.filter(|x| *x > 0).count()\n    println(",
+    );
+    s.edit(&edited);
+    for (needle, delta, label) in
+        [("list.map(", 5, "fn map"), ("xs.fold(", 3, "fn fold"), ("r.filter(", 2, "fn filter")]
+    {
+        let hover = s.call("textDocument/hover", needle, delta);
+        let text = hover.at(&["contents", "value"]).as_str().unwrap_or("").to_string();
+        assert!(text.contains(label), "`{needle}`: {text}");
+        let location = s.call("textDocument/definition", needle, delta);
+        assert!(
+            location.get("uri").as_str().is_some_and(|u| u.ends_with("/iter.bd")),
+            "`{needle}`: {}",
+            location.to_text()
+        );
+    }
+    assert_eq!(s.client.shutdown(), 0);
+}
+
 /// Ranges, tuples, `chars()`, and the result of `iter()` complete too (issue #1039; `spec/lsp.md`, LS12): the members the
 /// compiler gives them without a declaration, and the `Iterator` adapters on its own iterators.
 #[test]
 fn ranges_tuples_and_iterators_have_members() {
-    let cases: [(&str, &[&str], &[&str]); 5] = [
-        // A range clones, compares, and gives its iterator; it is not an iterator (`r.map(...)` is E0002).
-        ("r", &["clone", "cmp", "iter", "into_iter"], &["map", "filter", "contains"]),
+    let cases: [(&str, &[&str], &[&str]); 6] = [
+        // A range clones, compares, and gives its iterator; it is `Iterable`, so the adapters apply to it directly
+        // (`spec/iterators.md`, IT10), but it is not an iterator itself.
+        ("r", &["clone", "cmp", "iter", "into_iter", "map", "filter"], &["next", "contains"]),
         ("t", &["clone", "cmp"], &["iter", "map"]),
         // `chars()` is a `Chars<str>` iterator (issue #1083): the adapters and `next_back`, and no list methods.
         ("ch", &["next", "next_back", "map", "count"], &["push", "len", "into_iter"]),
         // `[1, 2].iter()` is a slice, an iterator too.
         ("it", &["map", "fold", "first", "len", "contains"], &["iter_mut", "clone"]),
         ("unit", &[], &["clone", "map"]),
+        // A `Map` is `Iterable` by its impl block in `std` (issue #1130): the adapters, not `next` (issue #1129).
+        ("m", &["insert", "len", "map", "filter", "fold"], &["next", "next_back"]),
     ];
     for (name, expected, absent) in cases {
         let mut s = open_fixture("receivers");

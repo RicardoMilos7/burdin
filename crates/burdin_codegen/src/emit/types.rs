@@ -60,13 +60,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             Ty::Slice(_) => self.str_ty.into(),
             Ty::Array(elem, n) => self.llvm_ty(elem)?.array_type(*n as u32).into(),
             Ty::Tuple(_) | Ty::Struct(_) => self.product_ty(&self.field_tys(ty)).into(),
-            // An iterator over a list or a map keeps the collection's three words and the next index.
-            Ty::MapIter(..) | Ty::MapIterMut(..) => self.iter_seq_ty().into(),
-            // A mutable list or array iterator is the next element's address and the number left, like a slice.
-            Ty::IterMut(_) => self.str_ty.into(),
-            // The chunks and windows iterators keep the slice view (pointer and length), the chunk or window
-            // size, and the next index.
-            Ty::SliceChunks(..) | Ty::SliceWindows(..) => self.slice_iter_ty().into(),
             Ty::Enum(a) => self.enum_ty(a.id).into(),
         })
     }
@@ -101,13 +94,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 )
             }
         }
-    }
-
-    /// The `{ ptr, len, size, index }` layout of the chunks and windows iterators: the slice view, the chunk or
-    /// window size, and the next index.
-    pub(super) fn slice_iter_ty(&self) -> StructType<'ctx> {
-        let ptr = self.cx.ptr_type(AddressSpace::default());
-        self.cx.struct_type(&[ptr.into(), self.usize_ty.into(), self.usize_ty.into(), self.usize_ty.into()], false)
     }
 
     /// A `Heap<T>` is its pointer, or `{ ptr, allocator }` when the allocator is stored.

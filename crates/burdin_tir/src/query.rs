@@ -161,7 +161,6 @@ impl TypeDefs<'_> {
             Ty::CPtr(_) => true,
             // An iterator advances through its state, so it is never copied or cloned. A map entry owns its key
             // and views its map, so it is moved into the operation that consumes it.
-            Ty::MapIter(..) | Ty::IterMut(_) | Ty::MapIterMut(..) | Ty::SliceChunks(..) | Ty::SliceWindows(..) => false,
             // A closure owns its capture record, so it is never copied or cloned (CL10).
             Ty::Fn { .. } => false,
             Ty::String => prop == Property::Clone,
@@ -235,7 +234,6 @@ impl TypeDefs<'_> {
             | Ty::Projection { .. }
             | Ty::TryFromError { .. }
             | Ty::CPtr(_) => false,
-            Ty::MapIter(..) | Ty::IterMut(_) | Ty::MapIterMut(..) | Ty::SliceChunks(..) | Ty::SliceWindows(..) => false,
             // A closure's capture record is heap-allocated and may own its captures.
             Ty::Fn { .. } => true,
             // A box owns its heap allocation and the value inside it (AN1/AN7).

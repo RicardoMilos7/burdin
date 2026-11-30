@@ -4,7 +4,7 @@ use alloc.{Allocator, Global}
 use env.get
 use fmt.{Debug, Display, Formatter}
 use fs.append
-use iter.{DoubleEndedIterator, Iterable, Iterator}
+use iter.{DoubleEndedIterator, FromIterator, Iterable, Iterator, list_from_iter, map_from_iter, option_from_iter, result_from_iter}
 use marker.{Send, Sync}
 use mem.drop
 use reactor.offload_raw
@@ -1365,7 +1365,7 @@ List<T, A> {
     /// }
     /// assert_eq(l[0], 2)
     /// ```
-    fn iter_mut(mut self): IterMut<T> { unsafe { __iter_mut_raw(self.ptr, self.len) } }
+    fn iter_mut(mut self): IterMut<&mut List<T, A>> { IterMut { source: &mut self, pos: 0 } }
 
     /// Moves the elements from `at` on into a new list with the default allocator.
     ///
@@ -1539,6 +1539,83 @@ MapIntoIter<K, V, A>: Iterator<(K, V)> {
     }
 }
 
+/// The iterator of `map.iter()`: each entry as `(&K, &V)`, in the order of the table's slots. `S` is the view of the
+/// map it walks (`&Map<K, V>`), so the iterator is second-class and keeps the map borrowed; its items borrow the map,
+/// not the iterator (spec/memory-rules.md, RT6).
+///
+/// ```
+/// let mut m = Map<i32, i32>.new()
+/// m.insert(1, 2)
+/// let mut it = m.iter()
+/// let (k, v) = it.next().unwrap()
+/// assert_eq((*k, *v), (1, 2))
+/// assert(it.next().is_none())
+/// ```
+struct MapEntries<S> {
+    priv source: S
+    priv pos: usize
+}
+
+MapEntries<&Map<K, V, A>>: Iterator<(&K, &V)> where A: Allocator {
+    /// The next entry, or `None` after the last.
+    ///
+    /// ```
+    /// let mut m = Map<i32, i32>.new()
+    /// m.insert(3, 4)
+    /// let (k, v) = m.iter().next().unwrap()
+    /// assert_eq(*k + *v, 7)
+    /// ```
+    fn next(mut self): Option<(&K, &V)> {
+        while self.pos < self.source.cap {
+            let at = self.pos
+            self.pos = at + 1
+            if unsafe { (*(self.source.ptr + at)).2 } != 0 {
+                return Option.Some(unsafe { (&(*(self.source.ptr + at)).0, &(*(self.source.ptr + at)).1) })
+            }
+        }
+        Option.None
+    }
+}
+
+/// The iterator of `map.iter_mut()`: each entry as `(&K, &mut V)`, in the order of the table's slots. `S` is the
+/// exclusive view of the map it walks. Its impl is `unsafe`: it never yields one slot twice, so the items borrow the
+/// map, not the iterator (spec/memory-rules.md, RT6).
+///
+/// ```
+/// let mut m = Map<i32, i32>.new()
+/// m.insert(1, 2)
+/// let mut it = m.iter_mut()
+/// let (_, v) = it.next().unwrap()
+/// *v = 5
+/// assert_eq(*m.get(1).unwrap(), 5)
+/// ```
+struct MapEntriesMut<S> {
+    priv source: S
+    priv pos: usize
+}
+
+unsafe MapEntriesMut<&mut Map<K, V, A>>: Iterator<(&K, &mut V)> where A: Allocator {
+    /// The next entry, or `None` after the last.
+    ///
+    /// ```
+    /// let mut m = Map<i32, i32>.new()
+    /// m.insert(3, 4)
+    /// let (_, v) = m.iter_mut().next().unwrap()
+    /// *v = 0
+    /// assert_eq(m.get(3), Option.Some(&0))
+    /// ```
+    fn next(mut self): Option<(&K, &mut V)> {
+        while self.pos < self.source.cap {
+            let at = self.pos
+            self.pos = at + 1
+            if unsafe { (*(self.source.ptr + at)).2 } != 0 {
+                return Option.Some(unsafe { (&(*(self.source.ptr + at)).0, &mut (*(self.source.ptr + at)).1) })
+            }
+        }
+        Option.None
+    }
+}
+
 /// One slot of a map's table: the key, the value, and the key's hash (zero marks an empty slot).
 ///
 /// ```
@@ -1607,6 +1684,36 @@ Map<K, V> {
 }
 
 Map<K, V, A> {
+    /// An iterator over the entries as `(&K, &V)`, in no particular order. It borrows the map.
+    ///
+    /// ```
+    /// let mut m = Map<String, i32>.new()
+    /// m.insert("a".to_string(), 1)
+    /// let mut total = 0
+    /// for (_, v) in m.iter() {
+    ///     total = total + *v
+    /// }
+    /// assert_eq(total, 1)
+    /// ```
+    fn iter(self): MapEntries<&Map<K, V, A>> {
+        MapEntries { source: &self, pos: 0 }
+    }
+
+    /// An iterator over the entries as `(&K, &mut V)`, to change the values in place, in no particular order. It
+    /// borrows the map exclusively; the keys stay read-only.
+    ///
+    /// ```
+    /// let mut m = Map<String, i32>.new()
+    /// m.insert("a".to_string(), 1)
+    /// for (_, v) in m.iter_mut() {
+    ///     *v = *v + 1
+    /// }
+    /// assert_eq(*m.get("a".to_string()).unwrap(), 2)
+    /// ```
+    fn iter_mut(mut self): MapEntriesMut<&mut Map<K, V, A>> {
+        MapEntriesMut { source: &mut self, pos: 0 }
+    }
+
     /// An empty map that takes its table from `alloc`.
     ///
     /// ```
@@ -2043,6 +2150,212 @@ ListIntoIter<T, A>: Iterator<T> {
     }
 }
 
+/// The iterator of `iter_mut()` on a list or an array: a writable view of each element, in order. `S` is the exclusive
+/// view of the collection it walks (`&mut List<T>`, `&mut [T; N]`), so the iterator is second-class and keeps the
+/// collection borrowed (spec/iterators.md, IT15). Its impls are `unsafe`: they never yield one element twice, so the
+/// items borrow the collection, not the iterator (spec/memory-rules.md, RT6).
+///
+/// ```
+/// let mut l = List.from([1, 2])
+/// let mut it = l.iter_mut()
+/// let a = it.next().unwrap()
+/// let b = it.next().unwrap()
+/// *a = *a + *b
+/// assert_eq(l[0], 3)
+/// ```
+struct IterMut<S> {
+    priv source: S
+    priv pos: usize
+}
+
+unsafe IterMut<&mut List<T, A>>: Iterator<&mut T> where A: Allocator {
+    /// A writable view of the next element, or `None` after the last.
+    ///
+    /// ```
+    /// let mut l = List.from([5])
+    /// let mut it = l.iter_mut()
+    /// *it.next().unwrap() = 6
+    /// assert_eq(l[0], 6)
+    /// ```
+    fn next(mut self): Option<&mut T> {
+        let at = self.pos
+        if at >= self.source.len {
+            return Option.None
+        }
+        self.pos = at + 1
+        Option.Some(unsafe { &mut *(self.source.ptr + at) })
+    }
+}
+
+unsafe IterMut<&mut [T; N]>: Iterator<&mut T> {
+    /// A writable view of the next element, or `None` after the last.
+    ///
+    /// ```
+    /// let mut a = [1, 2]
+    /// let mut it = a.iter_mut()
+    /// *it.next().unwrap() = 7
+    /// assert_eq(a[0], 7)
+    /// ```
+    fn next(mut self): Option<&mut T> {
+        let at = self.pos
+        if at >= N {
+            return Option.None
+        }
+        self.pos = at + 1
+        Option.Some(&mut self.source[at])
+    }
+}
+
+/// The iterator of `chunks(n)` on a slice: views of `n` elements at a time, in order; the last one may be shorter.
+/// `S` is the slice it walks, so a `Chunks<[T]>` is second-class and keeps the slice's source borrowed.
+///
+/// ```
+/// let xs = [1, 2, 3]
+/// let mut it = xs[0..3].chunks(2)
+/// assert_eq(it.next().unwrap().len(), 2)
+/// assert_eq(it.next().unwrap().len(), 1)
+/// assert(it.next().is_none())
+/// ```
+struct Chunks<S> {
+    priv source: S
+    priv size: usize
+    priv pos: usize
+}
+
+Chunks<[T]>: Iterator<[T]> {
+    /// The next chunk, or `None` once the slice is used up.
+    ///
+    /// ```
+    /// let xs = [1, 2, 3]
+    /// let mut it = xs[0..3].chunks(3)
+    /// assert_eq(it.next().unwrap()[2], 3)
+    /// ```
+    fn next(mut self): Option<[T]> {
+        let at = self.pos
+        let len = self.source.len()
+        if at >= len {
+            return Option.None
+        }
+        let mut end = at + self.size
+        if end > len {
+            end = len
+        }
+        self.pos = end
+        Option.Some(self.source[at..end])
+    }
+}
+
+/// The iterator of `chunks_exact(n)` on a slice: views of exactly `n` elements, in order. The elements left over
+/// at the end, fewer than `n`, are not yielded.
+///
+/// ```
+/// let xs = [1, 2, 3]
+/// let mut it = xs[0..3].chunks_exact(2)
+/// assert_eq(it.next().unwrap().len(), 2)
+/// assert(it.next().is_none())
+/// ```
+struct ChunksExact<S> {
+    priv source: S
+    priv size: usize
+    priv pos: usize
+}
+
+ChunksExact<[T]>: Iterator<[T]> {
+    /// The next full chunk, or `None` when fewer than `n` elements are left.
+    ///
+    /// ```
+    /// let xs = [1, 2, 3, 4]
+    /// let mut it = xs[0..4].chunks_exact(2)
+    /// it.next()
+    /// assert_eq(it.next().unwrap()[0], 3)
+    /// ```
+    fn next(mut self): Option<[T]> {
+        let at = self.pos
+        if at + self.size > self.source.len() {
+            return Option.None
+        }
+        self.pos = at + self.size
+        Option.Some(self.source[at..at + self.size])
+    }
+}
+
+/// The iterator of `windows(n)` on a slice: every run of `n` consecutive elements, as a view, from the front.
+///
+/// ```
+/// let xs = [1, 2, 3]
+/// let mut it = xs[0..3].windows(2)
+/// assert_eq(it.next().unwrap()[1], 2)
+/// assert_eq(it.next().unwrap()[1], 3)
+/// assert(it.next().is_none())
+/// ```
+struct Windows<S> {
+    priv source: S
+    priv size: usize
+    priv pos: usize
+}
+
+Windows<[T]>: Iterator<[T]> {
+    /// The next window, or `None` when fewer than `n` elements are left from the current start.
+    ///
+    /// ```
+    /// let xs = [1, 2]
+    /// let mut it = xs[0..2].windows(2)
+    /// assert_eq(it.next().unwrap().len(), 2)
+    /// assert(it.next().is_none())
+    /// ```
+    fn next(mut self): Option<[T]> {
+        let at = self.pos
+        if at + self.size > self.source.len() {
+            return Option.None
+        }
+        self.pos = at + 1
+        Option.Some(self.source[at..at + self.size])
+    }
+}
+
+/// Views of `n` elements at a time, in order; the last may be shorter. Panics when `n` is zero.
+///
+/// ```
+/// let xs = [1, 2, 3, 4, 5]
+/// let mut sizes: usize = 0
+/// for chunk in xs[0..5].chunks(2) {
+///     sizes = sizes * 10 + chunk.len()
+/// }
+/// assert_eq(sizes, 221)
+/// ```
+fn [T].chunks(self, n: usize): Chunks<[T]> {
+    if n == 0 {
+        panic("chunks: chunk size must be non-zero")
+    }
+    Chunks { source: self, size: n, pos: 0 }
+}
+
+/// Views of exactly `n` elements, in order; the elements left over at the end are left out. Panics when `n` is zero.
+///
+/// ```
+/// let xs = [1, 2, 3, 4, 5]
+/// assert_eq(xs[0..5].chunks_exact(2).count(), 2)
+/// ```
+fn [T].chunks_exact(self, n: usize): ChunksExact<[T]> {
+    if n == 0 {
+        panic("chunks: chunk size must be non-zero")
+    }
+    ChunksExact { source: self, size: n, pos: 0 }
+}
+
+/// Every run of `n` consecutive elements, as views. Panics when `n` is zero.
+///
+/// ```
+/// let xs = [1, 2, 3, 4]
+/// assert_eq(xs[0..4].windows(3).count(), 2)
+/// ```
+fn [T].windows(self, n: usize): Windows<[T]> {
+    if n == 0 {
+        panic("windows: window size must be non-zero")
+    }
+    Windows { source: self, size: n, pos: 0 }
+}
+
 /// The values from `start` up to, but not including, `end`: `start..end`. It is a value of its own, not an iterator;
 /// `iter()` and `for` walk it.
 ///
@@ -2152,9 +2465,108 @@ RangeInclusive<T> {
     }
 }
 
-Range<T>: Iterable<T> where T: Ord {}
+// A `List` iterates through the slice view `iter()` returns, which yields an element by value when it is `Copy` and as
+// a shared view otherwise (spec/iterators.md, IT5). The two cases are two blocks: the checker takes the item type from
+// the first block whose `where` clause the element meets, so the `Copy` block comes first.
 
-RangeInclusive<T>: Iterable<T> where T: Ord {}
+/// A list of `Copy` elements yields each element by value.
+///
+/// ```
+/// let mut total = 0
+/// for x in List.from([1, 2, 3]) {
+///     total = total + x
+/// }
+/// assert_eq(total, 6)
+/// ```
+List<T, A>: Iterable<T> where T: Copy, A: Allocator {
+    type Iter = [T]
+}
+
+/// A list of elements that are not `Copy` yields a shared view of each element.
+///
+/// ```
+/// let words = List.from([String.from("a"), String.from("bc")])
+/// assert_eq(words.map(|w| w.len()).sum(), 3)
+/// ```
+List<T, A>: Iterable<&T> where A: Allocator {
+    type Iter = [T]
+}
+
+/// A map yields a shared view of each key and value, in no particular order.
+///
+/// ```
+/// let mut m = Map<String, i32>.new()
+/// m.insert(String.from("a"), 1)
+/// assert_eq(m.map(|entry| *entry.1).sum(), 1)
+/// ```
+Map<K, V, A>: Iterable<(&K, &V)> where A: Allocator {
+    type Iter = MapEntries<&Map<K, V, A>>
+}
+
+// `List<T>.from_iter` and `Map<K, V>.from_iter` build with the default allocator, so these blocks cover only the
+// instances that use it (spec/iterators.md, IT18, IT22).
+
+List<T>: FromIterator<T> {
+    /// Every item, in order. A `List<String>` also collects `str` items, copying each into a `String` (issue #1019);
+    /// the compiler provides that case, because one list cannot have two `from_iter` members.
+    ///
+    /// ```
+    /// let xs = List<i32>.from_iter([1, 2].into_iter())
+    /// assert_eq(xs[1], 2)
+    /// ```
+    fn from_iter<I: Iterator<T>>(own iter: I): List<T> {
+        list_from_iter(iter)
+    }
+}
+
+Map<K, V>: FromIterator<(K, V)> where K: Eq {
+    /// Every pair, in order; a pair whose key is already there replaces the earlier value, like `insert`.
+    ///
+    /// ```
+    /// let m = Map<i32, i32>.from_iter([(1, 1), (1, 2)].into_iter())
+    /// assert_eq(m.len(), 1)
+    /// ```
+    fn from_iter<I: Iterator<(K, V)>>(own iter: I): Map<K, V> {
+        map_from_iter(iter)
+    }
+}
+
+// `Option` and `Result` collect into any collection: `T` names the items inside them, which only the iterator says
+// (spec/impls.md, IM11).
+
+Option<C>: FromIterator<Option<T>> where C: FromIterator<T> {
+    /// `Some` of the collected items, or `None` at the first `None` item, which stops the iterator there.
+    ///
+    /// ```
+    /// let all: Option<List<i32>> = [Option.Some(1), Option.Some(2)].into_iter().collect()
+    /// assert_eq(all.unwrap().len(), 2)
+    /// let gap: Option<List<i32>> = [Option.Some(1), Option.None].into_iter().collect()
+    /// assert(gap.is_none())
+    /// ```
+    fn from_iter<I: Iterator<Option<T>>>(own iter: I): Option<C> {
+        option_from_iter(iter)
+    }
+}
+
+Result<C, E>: FromIterator<Result<T, E>> where C: FromIterator<T> {
+    /// `Ok` of the collected items, or the first `Err` item, which stops the iterator there.
+    ///
+    /// ```
+    /// let parsed: Result<List<i32>, ParseIntError> = ["1", "2"].into_iter().map(|s| i32.parse(s)).collect()
+    /// assert_eq(parsed.unwrap()[1], 2)
+    /// ```
+    fn from_iter<I: Iterator<Result<T, E>>>(own iter: I): Result<C, E> {
+        result_from_iter(iter)
+    }
+}
+
+Range<T>: Iterable<T> where T: Ord {
+    type Iter = RangeIter<T>
+}
+
+RangeInclusive<T>: Iterable<T> where T: Ord {
+    type Iter = RangeIterInclusive<T>
+}
 
 RangeIter<T>: Iterator<T> where T: Ord {
     fn next(mut self): Option<T> {

@@ -257,8 +257,6 @@ pub enum Builtin {
     /// `__slice_raw(p, n)`: the `[T]` view of the `n` elements at `p`. It borrows from nothing the checker can see;
     /// `unsafe` is the promise that the memory outlives the view.
     SliceRaw,
-    /// `__iter_mut_raw(p, n)`: the `IterMut<T>` over the `n` elements at `p` (`unsafe`).
-    IterMutRaw,
     /// `__int_step(x, delta)`: the integer `x` moved by `delta` (1 or -1), wrapping. `std`'s range iterators step
     /// with it, since `T` has no arithmetic of its own.
     IntStep,
@@ -729,10 +727,6 @@ pub enum Method {
     SliceCopyFromSlice,
     /// `[T].clone_from_slice(other)`: clones every element of `other` into the receiver.
     SliceCloneFromSlice,
-    /// `[T].chunks(n)` and `[T].chunks_exact(n)`: the iterator over fixed-size windows of the slice.
-    SliceChunks,
-    /// `[T].windows(n)`: the iterator over the overlapping windows of the slice.
-    SliceWindows,
     /// `[T].__sort_by(less)`: sorts the slice in place with a comparator that says whether its first argument is
     /// strictly less. Insertion sort, so the sort is stable. `std`'s `sort_by`/`sort`/`sort_by_key` call it.
     SliceSortBy,
@@ -832,8 +826,6 @@ impl Method {
                 | Method::SliceGet
                 | Method::SliceLast
                 | Method::SliceGetRange
-                | Method::SliceChunks
-                | Method::SliceWindows
         )
     }
 }

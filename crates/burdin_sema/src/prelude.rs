@@ -30,6 +30,7 @@ impl Sema<'_> {
         self.globals.lang_map_into_iter = find(&self.globals, "MapIntoIter");
         self.globals.lang_manually_drop = find(&self.globals, "ManuallyDrop");
         self.globals.lang_array_into_iter = find(&self.globals, "ArrayIntoIter");
+        self.globals.lang_iter_mut = find(&self.globals, "IterMut");
         for (slot, name) in ["Range", "RangeInclusive", "RangeIter", "RangeIterInclusive"].into_iter().enumerate() {
             self.globals.lang_range[slot] = find(&self.globals, name);
         }

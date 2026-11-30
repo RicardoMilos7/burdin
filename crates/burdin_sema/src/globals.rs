@@ -102,6 +102,9 @@ pub(crate) struct ExtensionInfo {
     pub(crate) func: Option<FuncId>,
     /// The method name, where diagnostics point.
     pub(crate) span: burdin_diag::Span,
+    /// The [`Globals::impls`] entry of the impl block on a built-in type this method belongs to; `None` for an
+    /// extension method.
+    pub(crate) from_impl: Option<usize>,
 }
 
 /// One package of the compilation: the package being built and its dependencies.
@@ -199,8 +202,13 @@ pub(crate) struct Globals {
     pub(crate) enum_pkg: Vec<usize>,
     /// Whether each struct or enum (an instance included) is package-private.
     pub(crate) adt_priv: HashMap<(bool, usize), bool>,
-    /// Every extension method declaration of the program, in declaration order.
+    /// Every extension method declaration of the program, in declaration order, followed by the methods of impl
+    /// blocks on built-in types.
     pub(crate) extensions: Vec<ExtensionInfo>,
+    /// The methods of impl blocks on built-in types (`[T]: Describe { ... }`), by name: [`Globals::extensions`]
+    /// entries that every module sees, because a method belongs to its type (`spec/impls.md`, IM10). An entry
+    /// whose function takes no `self` is an associated function (`String.from_iter(it)`).
+    pub(crate) builtin_impl_methods: HashMap<String, Vec<usize>>,
     /// Methods by the type they belong to (`(false, struct)` or `(true, enum)`) and name.
     pub(crate) methods: HashMap<((bool, usize), String), FuncId>,
     /// Whether each method is package-private.
@@ -267,6 +275,10 @@ pub(crate) struct Globals {
     pub(crate) std_modules: Vec<usize>,
     /// The `std.Iterator<T>` and `std.Iterable<T>` interfaces, when the standard library declares them.
     pub(crate) iterator_iface: Option<usize>,
+    /// The `next` and `next_back` methods of `unsafe` impls of `Iterator` and `DoubleEndedIterator`, by the file and
+    /// offset of their names: their mutable items borrow the collection, not the iterator (`spec/memory-rules.md`,
+    /// RT6).
+    pub(crate) distinct_item_fns: std::collections::HashSet<(u32, u32)>,
     pub(crate) iterable_iface: Option<usize>,
     /// The `std` parallel-iteration interfaces whose default methods are instantiated on demand (spec/parallel.md,
     /// PR13), not registered on every impl block.
@@ -308,6 +320,8 @@ pub(crate) struct Globals {
     /// `std`'s `ManuallyDrop`: a wrapper whose value is never dropped by glue.
     pub(crate) lang_manually_drop: Option<usize>,
     pub(crate) lang_array_into_iter: Option<usize>,
+    /// `std`'s `IterMut<S>`, which an array's `iter_mut()` builds (`spec/iterators.md`, IT15).
+    pub(crate) lang_iter_mut: Option<usize>,
     /// `std`'s ranges and their iterators, by `Range`, `RangeInclusive`, `RangeIter`, `RangeIterInclusive`.
     pub(crate) lang_range: [Option<usize>; 4],
     pub(crate) lang_result: Option<usize>,

@@ -171,8 +171,8 @@ ErrorVariant  = Variant [ "from" ] STRING ;
 InterfaceItem = "interface" IDENT [ GenericParams ] [ "requires" Bounds ] "{" { InterfaceMember } "}" ;
 InterfaceMember = InterfaceFn | AssociatedType ;
 InterfaceFn   = MemberFnSig [ Block ] ;                 (* a body makes it a default method *)
-(* `type Name` declares an associated type; it takes no bound and no default in stage 1 (`associated-types.md`, AT1). *)
-AssociatedType = "type" IDENT ;
+(* `type Name` declares an associated type; it may have bounds but no default (`associated-types.md`, AT1). *)
+AssociatedType = "type" IDENT [ ":" Bounds ] ;
 
 ImplBlock     = [ "unsafe" ] Type [ ":" TypePath ] [ WhereClause ] "{" { ImplItem } "}" ;
                 (* `unsafe` is required for `Send` and `Sync` and allowed for nothing else (E0281); spec/shared.md SH5 *)

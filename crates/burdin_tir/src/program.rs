@@ -211,11 +211,23 @@ pub struct Signature {
     /// is static, one parameter for a view, and possibly several for a struct, enum, or tuple that holds views of
     /// more than one (RT3a). Inferred from the body by the return-origin check.
     pub ret_origins: Vec<usize>,
+    /// Every returned view reaches its origin parameters only through views they hold, never their own storage, so
+    /// a call borrows what the arguments' views borrow, not the arguments (memory-rules.md, RT6). Inferred from the
+    /// body by the return-origin check, with `ret_origins`.
+    pub ret_through: bool,
+    /// `next` or `next_back` of an `unsafe` impl of `Iterator` or `DoubleEndedIterator`: the impl promises distinct
+    /// items, so a mutable item returned through the iterator's view borrows the collection (RT6).
+    pub distinct_items: bool,
 }
 
 impl Signature {
     /// What a signature is before its types are resolved.
     pub fn placeholder() -> Signature {
-        Signature { params: Vec::new(), ret: Ty::Error, has_self: false, ret_origins: Vec::new() }
+        Signature::new(Vec::new(), Ty::Error, false)
+    }
+
+    /// A signature whose return origins are still to be inferred.
+    pub fn new(params: Vec<ParamSig>, ret: Ty, has_self: bool) -> Signature {
+        Signature { params, ret, has_self, ret_origins: Vec::new(), ret_through: false, distinct_items: false }
     }
 }

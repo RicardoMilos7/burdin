@@ -54,7 +54,9 @@ CountdownIter: Iterator<i32> {
     }
 }
 
-Countdown: Iterable<i32> {}
+Countdown: Iterable<i32> {
+    type Iter = CountdownIter
+}
 
 Countdown {
     fn iter(self): CountdownIter {

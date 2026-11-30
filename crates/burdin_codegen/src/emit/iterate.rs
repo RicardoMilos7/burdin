@@ -6,7 +6,8 @@ use inkwell::IntPredicate;
 use inkwell::values::{BasicValueEnum, PointerValue, StructValue};
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
-    /// `xs.iter()`, `xs.iter_mut()`, and `xs.into_iter()`: builds the iterator value of the receiver's type.
+    /// `xs.iter()` and `xs.into_iter()`: builds the iterator value of the receiver's type. A map's iterators and the
+    /// mutable ones are `std` structs, built by their own methods (issue #1130).
     pub(super) fn iter_value(
         &mut self,
         args: &'a [burdin_tir::Expr],
@@ -61,12 +62,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                         fields.push((4, a));
                     }
                     Ok(Some(self.seq_value(&alloc, &fields)?.into()))
-                } else if self.map_info(&recv_ty).is_some() {
-                    let cap = self.builder.build_extract_value(s, 2, "iter.cap").map_err(llvm_err)?;
-                    let zero = self.usize_ty.const_zero().into();
-                    Ok(Some(
-                        self.seq_value(&burdin_tir::Alloc::Global, &[(0, base), (1, len), (2, cap), (3, zero)])?.into(),
-                    ))
                 } else {
                     let _ = st;
                     Ok(Some(self.make_str(base, len)?.into()))
@@ -109,24 +104,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             Ty::Slice(elem) => {
                 let elem = (**elem).clone();
                 self.next_slice(&args[0], &elem, &item, ty)
-            }
-            // A mutable list or array iterator walks the same `{ptr, len}` state as a slice; its item is always the
-            // element's address.
-            Ty::IterMut(elem) => {
-                let elem = (**elem).clone();
-                self.next_slice(&args[0], &elem, &item, ty)
-            }
-            Ty::MapIter(k, v) | Ty::MapIterMut(k, v) => {
-                let (k, v) = ((**k).clone(), (**v).clone());
-                self.next_map(&args[0], &k, &v, &item, ty, false, &burdin_tir::Alloc::Global)
-            }
-            Ty::SliceChunks(elem, exact) => {
-                let (elem, exact) = ((**elem).clone(), *exact);
-                self.next_chunks(&args[0], &elem, exact, false, ty)
-            }
-            Ty::SliceWindows(elem) => {
-                let elem = (**elem).clone();
-                self.next_chunks(&args[0], &elem, false, true, ty)
             }
             other => Err(format!("`next` on `{other}` has no built-in implementation")),
         }
@@ -331,168 +308,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.builder.build_store(index_ptr, next).map_err(llvm_err)?;
         if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
             let some = self.some_value(elem, value);
-            self.builder.build_store(out, some).map_err(llvm_err)?;
-        }
-        self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
-        self.builder.position_at_end(end);
-        self.load_option(out, ty)
-    }
-
-    /// `MapIter` and `MapIntoIter`: scans for the next live slot. The borrowing form yields `(&K, &V)`; the
-    /// owning form moves the key and value out and zeroes the slot's hash word.
-    #[allow(clippy::too_many_arguments)]
-    fn next_map(
-        &mut self,
-        recv: &'a burdin_tir::Expr,
-        key: &Ty,
-        value: &Ty,
-        item: &Ty,
-        ty: &Ty,
-        owning: bool,
-        alloc: &burdin_tir::Alloc,
-    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
-        let Some(slot) = self.place_ptr(recv)? else {
-            self.expr_mode(recv, Mode::Use)?;
-            return Ok(None);
-        };
-        let seq_ty = self.iter_seq_ty_for(alloc);
-        let data_field = self.builder.build_struct_gep(seq_ty, slot, 0, "iter.ptr").map_err(llvm_err)?;
-        let base = self.builder.build_load(self.ptr_ty(), data_field, "").map_err(llvm_err)?.into_pointer_value();
-        let cap_field = self.builder.build_struct_gep(seq_ty, slot, 2, "iter.cap").map_err(llvm_err)?;
-        let cap = self.builder.build_load(self.usize_ty, cap_field, "").map_err(llvm_err)?.into_int_value();
-        let index_ptr = self.builder.build_struct_gep(seq_ty, slot, 3, "iter.index").map_err(llvm_err)?;
-        let entry = Self::map_entry_ty(key, value);
-        let entry_t = self.llvm_ty(&entry).expect("a map entry has a type").into_struct_type();
-        let out = self.option_slot(ty, "next.out")?;
-        let header = self.new_block("map.next.cond");
-        let body = self.new_block("map.next.body");
-        let found = self.new_block("map.next.found");
-        let advance = self.new_block("map.next.advance");
-        let none_bb = self.new_block("map.next.none");
-        let end = self.new_block("map.next.end");
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
-        self.builder.position_at_end(header);
-        let index = self.builder.build_load(self.usize_ty, index_ptr, "").map_err(llvm_err)?.into_int_value();
-        let more = self.builder.build_int_compare(IntPredicate::ULT, index, cap, "").map_err(llvm_err)?;
-        self.builder.build_conditional_branch(more, body, none_bb).map_err(llvm_err)?;
-        self.builder.position_at_end(body);
-        // SAFETY (LLVM): index < cap.
-        let ent = unsafe { self.builder.build_in_bounds_gep(entry_t, base, &[index], "map.slot") }.map_err(llvm_err)?;
-        let hash_field = self.builder.build_struct_gep(entry_t, ent, 2, "map.hash").map_err(llvm_err)?;
-        let hash = self.builder.build_load(self.cx.i64_type(), hash_field, "").map_err(llvm_err)?.into_int_value();
-        let live = self
-            .builder
-            .build_int_compare(IntPredicate::NE, hash, self.cx.i64_type().const_zero(), "")
-            .map_err(llvm_err)?;
-        self.builder.build_conditional_branch(live, found, advance).map_err(llvm_err)?;
-        self.builder.position_at_end(advance);
-        let next = self.builder.build_int_add(index, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
-        self.builder.build_store(index_ptr, next).map_err(llvm_err)?;
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
-        self.builder.position_at_end(found);
-        let key_ptr = self.builder.build_struct_gep(entry_t, ent, 0, "map.key").map_err(llvm_err)?;
-        let value_ptr = self.builder.build_struct_gep(entry_t, ent, 1, "map.value").map_err(llvm_err)?;
-        let mut payload = Vec::new();
-        if owning {
-            let kt = self.llvm_ty(key).expect("a map key has a type");
-            let vt = self.llvm_ty(value).expect("a map value has a type");
-            payload.push(self.builder.build_load(kt, key_ptr, "key").map_err(llvm_err)?);
-            payload.push(self.builder.build_load(vt, value_ptr, "value").map_err(llvm_err)?);
-            // A moved entry is no longer live: its drop glue must skip it.
-            self.builder.build_store(hash_field, self.cx.i64_type().const_zero()).map_err(llvm_err)?;
-        } else {
-            payload.push(BasicValueEnum::from(key_ptr));
-            payload.push(BasicValueEnum::from(value_ptr));
-        }
-        let next = self.builder.build_int_add(index, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
-        self.builder.build_store(index_ptr, next).map_err(llvm_err)?;
-        if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
-            let mut tuple = undef(self.llvm_ty(item).expect("a map item has a type")).into_struct_value();
-            for (i, v) in payload.iter().enumerate() {
-                tuple = self.builder.build_insert_value(tuple, *v, i as u32, "").map_err(llvm_err)?.into_struct_value();
-            }
-            let some = self.some_value(item, Some(tuple.into()));
-            self.builder.build_store(out, some).map_err(llvm_err)?;
-        }
-        self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
-        self.builder.position_at_end(none_bb);
-        if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
-            self.builder.build_store(out, self.option_ty(item).const_zero()).map_err(llvm_err)?;
-        }
-        self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
-        self.builder.position_at_end(end);
-        self.load_option(out, ty)
-    }
-
-    /// `chunks`, `chunks_exact`, and `windows`: yields a slice view of the next chunk or window and advances.
-    /// A chunk advances by its length (the last one may be shorter); a window advances by one element.
-    fn next_chunks(
-        &mut self,
-        recv: &'a burdin_tir::Expr,
-        elem: &Ty,
-        exact: bool,
-        windows: bool,
-        ty: &Ty,
-    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
-        let Some(slot) = self.place_ptr(recv)? else {
-            self.expr_mode(recv, Mode::Use)?;
-            return Ok(None);
-        };
-        let tt = self.slice_iter_ty();
-        let ptr_field = self.builder.build_struct_gep(tt, slot, 0, "windows.ptr").map_err(llvm_err)?;
-        let base = self.builder.build_load(self.ptr_ty(), ptr_field, "").map_err(llvm_err)?.into_pointer_value();
-        let len_field = self.builder.build_struct_gep(tt, slot, 1, "windows.len").map_err(llvm_err)?;
-        let len = self.builder.build_load(self.usize_ty, len_field, "").map_err(llvm_err)?.into_int_value();
-        let size_field = self.builder.build_struct_gep(tt, slot, 2, "windows.size").map_err(llvm_err)?;
-        let size = self.builder.build_load(self.usize_ty, size_field, "").map_err(llvm_err)?.into_int_value();
-        let index_ptr = self.builder.build_struct_gep(tt, slot, 3, "windows.index").map_err(llvm_err)?;
-        let index = self.builder.build_load(self.usize_ty, index_ptr, "").map_err(llvm_err)?.into_int_value();
-        let Some(item) = self.option_payload_ty(ty) else {
-            return Err("an iterator's `next` returns an `Option`".into());
-        };
-        let item = &item;
-        let item = item.clone();
-        let out = self.option_slot(ty, "windows.out")?;
-        // `index` never passes `len`: a chunk advances by what it yielded, and a window stops before the end.
-        let remaining = self.builder.build_int_sub(len, index, "").map_err(llvm_err)?;
-        let done = if windows || exact {
-            self.builder.build_int_compare(IntPredicate::ULT, remaining, size, "").map_err(llvm_err)?
-        } else {
-            self.builder
-                .build_int_compare(IntPredicate::EQ, remaining, self.usize_ty.const_zero(), "")
-                .map_err(llvm_err)?
-        };
-        let none_bb = self.new_block("windows.none");
-        let some_bb = self.new_block("windows.some");
-        let end = self.new_block("windows.end");
-        self.builder.build_conditional_branch(done, none_bb, some_bb).map_err(llvm_err)?;
-        self.builder.position_at_end(none_bb);
-        if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
-            self.builder.build_store(out, self.option_ty(&item).const_zero()).map_err(llvm_err)?;
-        }
-        self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
-        self.builder.position_at_end(some_bb);
-        let take = if windows || exact {
-            size
-        } else {
-            // The last chunk of `chunks` is shorter when the length is not a multiple of the size.
-            let short = self.builder.build_int_compare(IntPredicate::ULT, remaining, size, "").map_err(llvm_err)?;
-            self.builder.build_select(short, remaining, size, "").map_err(llvm_err)?.into_int_value()
-        };
-        let value = match self.llvm_ty(elem) {
-            Some(elem_t) => {
-                // SAFETY (LLVM): `index + take <= len`.
-                let p = unsafe { self.builder.build_in_bounds_gep(elem_t, base, &[index], "window.ptr") }
-                    .map_err(llvm_err)?;
-                Some(self.make_str(p.into(), take.into())?.into())
-            }
-            None => None,
-        };
-        let advance = if windows { self.usize_ty.const_int(1, false) } else { take };
-        let next = self.builder.build_int_add(index, advance, "").map_err(llvm_err)?;
-        self.builder.build_store(index_ptr, next).map_err(llvm_err)?;
-        if let (Some(out), Some(_)) = (out, self.llvm_ty(ty)) {
-            let some = self.some_value(&item, value);
             self.builder.build_store(out, some).map_err(llvm_err)?;
         }
         self.builder.build_unconditional_branch(end).map_err(llvm_err)?;

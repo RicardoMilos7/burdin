@@ -1,0 +1,9 @@
+//@ compile-fail
+
+// An associated type may declare bounds but no default; each implementation binds it (spec/associated-types.md,
+// AT1).
+interface Defaulted {
+    type Item: Display = i32 //~ E0001
+}
+
+fn main() {}

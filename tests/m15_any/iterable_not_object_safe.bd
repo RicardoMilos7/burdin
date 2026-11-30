@@ -1,0 +1,8 @@
+//@ compile-fail
+
+// `Iterable<T>` declares the associated type `Iter` (spec/iterators.md, IT4), so it cannot be boxed: a vtable cannot
+// say which iterator `iter()` returns (spec/associated-types.md, AT5).
+fn main() {
+    let list = List.from([1, 2, 3])
+    let boxed: any Iterable<i32> = list //~ E0202
+}

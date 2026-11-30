@@ -248,6 +248,8 @@ PriorityHeap<T>: FromIterator<T> where T: Ord {
 }
 
 PriorityHeap<T>: Iterable<&T> where T: Ord {
+    type Iter = PriorityHeapIter<&PriorityHeap<T>, T>
+
     /// An iterator over views of the elements, from the highest priority to the lowest.
     fn iter(self): PriorityHeapIter<&PriorityHeap<T>, T> {
         PriorityHeapIter { source: &self, next_index: 0 }

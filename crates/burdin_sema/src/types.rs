@@ -709,16 +709,6 @@ impl Globals {
                 let alloc = self.container_alloc(args.get(1), subst, bounds, module, diags);
                 Ty::Heap(Box::new(inner), alloc)
             }
-            // The iterator `map.iter()` returns, which yields `(&K, &V)`. `std` needs its name to write the
-            // iterator of a type built on a map (`Set`); `MapIter` itself is the standard library's adapter.
-            ("MapEntries", 2) => Ty::MapIter(
-                Box::new(self.resolve_type_bounded(&args[0], self_ty, subst, bounds, module, diags)),
-                Box::new(self.resolve_type_bounded(&args[1], self_ty, subst, bounds, module, diags)),
-            ),
-            // The mutable iterator `list.iter_mut()` returns; `std` names it to write `List.iter_mut`.
-            ("IterMut", 1) => {
-                Ty::IterMut(Box::new(self.resolve_type_bounded(&args[0], self_ty, subst, bounds, module, diags)))
-            }
             ("CPtr", 1) => {
                 Ty::CPtr(Box::new(self.resolve_type_bounded(&args[0], self_ty, subst, bounds, module, diags)))
             }
@@ -833,16 +823,7 @@ impl Globals {
             Ty::Struct(_) | Ty::Enum(_) => {
                 self.has_derived_eq_in(ty, env) || self.implements_eq_iface(ty, env) || self.eq_from_order(ty, env)
             }
-            Ty::Heap(_, _)
-            | Ty::CPtr(_)
-            | Ty::Fn { .. }
-            | Ty::MapIter(..)
-            | Ty::IterMut(_)
-            | Ty::MapIterMut(..)
-            | Ty::SliceChunks(..)
-            | Ty::SliceWindows(..)
-            | Ty::TryFromError { .. }
-            | Ty::Any(_) => false,
+            Ty::Heap(_, _) | Ty::CPtr(_) | Ty::Fn { .. } | Ty::TryFromError { .. } | Ty::Any(_) => false,
             Ty::Ref { .. } | Ty::Slice(_) => false,
         }
     }

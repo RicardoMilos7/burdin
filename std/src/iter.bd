@@ -4,8 +4,9 @@
 // `Iterator<T>` is the stateful object a chain is made of: `next` advances it and returns its next item.
 // `Iterable<T>` is a marker: a type implements it to say that `for` accepts it, and the compiler checks that the
 // type provides `iter(self)` (borrowing) and, when it is used, `into_iter(own self)` (consuming) returning an
-// `Iterator<T>`. The built-in collections implement both in the compiler; these declarations give user types the
-// same surface, with the lazy adapters written here as default methods.
+// `Iterator<T>`. `List`, `Map`, and the ranges implement `Iterable` with impl blocks in `std/src/std.bd`; arrays,
+// slices, and the compiler-known iterators implement the protocol in the compiler. These declarations give user types
+// the same surface, with the lazy adapters written here as default methods.
 //
 use cmp.Ordering
 use option.take
@@ -763,10 +764,22 @@ interface DoubleEndedIterator<T> {
 /// assert_eq(total, 6)
 /// ```
 interface Iterable<T> {
+    /// The iterator `iter` returns. It yields the items, so it must be an `Iterator<T>`.
+    type Iter: Iterator<T>
+
+    /// An iterator over the items. It borrows the collection, which stays usable afterwards.
+    ///
+    /// ```
+    /// let xs = List.from([1, 2, 3])
+    /// let mut it = xs.iter()
+    /// assert_eq(it.next(), Option.Some(1))
+    /// assert_eq(xs.len(), 3)
+    /// ```
+    fn iter(self): Self.Iter
 }
 
-/// A type that can be built from the items of an iterator. `Iterator.collect` calls `from_iter`; the built-in
-/// `List`, `Map`, `String`, `Option`, and `Result` implement it in the compiler (spec/iterators.md, IT16).
+/// A type that can be built from the items of an iterator. `Iterator.collect` calls `from_iter`; `List`, `Map`,
+/// `String`, `Option`, and `Result` implement it with impl blocks in `std` (spec/iterators.md, IT16, IT18).
 ///
 /// ```
 /// let s: Set<i32> = [3, 3].into_iter().collect()
@@ -1441,10 +1454,12 @@ priv fn iter_cycle<I: Iterator<T> + Clone, T>(own it: I): CycleIter<I, T> {
     CycleIter { original: original, current: it }
 }
 
-// The `FromIterator` implementations of the built-in collections (spec/iterators.md, IT18). The compiler resolves
-// `List<T>.from_iter(it)`, `Map<K, V>.from_iter(it)`, `String.from_iter(it)`, `Option<C>.from_iter(it)`, and
-// `Result<C, E>.from_iter(it)` to these functions, and `List<T>.from(array)` and `Map<K, V>.from(array)` to the
-// `list_from` and `map_from` pair at the end.
+// The `FromIterator` implementations of the built-in collections (spec/iterators.md, IT18). The `List`, `Map`,
+// `Option`, and `Result` impl blocks in `std/src/std.bd` call `list_from_iter`, `map_from_iter`, `option_from_iter`,
+// and `result_from_iter`, and the `String` block is below with `TextPiece`. The compiler resolves
+// `List<T>.from_iter(it)` and `Map<K, V>.from_iter(it)` to the same functions, so it can report a list with another
+// allocator and collect `str` items into a `List<String>` (issue #1019), and `List<T>.from(array)` and
+// `Map<K, V>.from(array)` to the `list_from` and `map_from` pair at the end.
 
 /// `List<T>.from_iter(it)`: every item, in order.
 priv fn list_from_iter<T, I: Iterator<T>>(own iter: I): List<T> {
@@ -1494,65 +1509,64 @@ priv fn map_from_iter<K: Eq, V, I: Iterator<(K, V)>>(own iter: I): Map<K, V> {
     }
 }
 
-/// `String.from_iter(it)` over `char` items.
-priv fn string_from_chars<I: Iterator<char>>(own iter: I): String {
-    let mut it = iter
-    let mut out = String.new()
-    loop {
-        match it.next() {
-            Option.Some(c) => {
-                out.push(c)
-            }
-            Option.None => {
-                return out
-            }
-        }
+/// A piece of text a `String` is built from: a `char`, a `str`, a `String`, or a view of one (`&String` meets the
+/// bound through its target). `String.from_iter` and `collect()` into a `String` take any iterator of pieces
+/// (spec/iterators.md, IT18).
+///
+/// ```
+/// let s: String = ["ab", "c"].into_iter().collect()
+/// assert_eq(s.as_str(), "abc")
+/// ```
+interface TextPiece {
+    /// Appends this piece to `out`.
+    ///
+    /// ```
+    /// let mut out = String.new()
+    /// 'x'.push_onto(mut out)
+    /// "yz".push_onto(mut out)
+    /// assert_eq(out.as_str(), "xyz")
+    /// ```
+    fn push_onto(self, mut out: String)
+}
+
+char: TextPiece {
+    fn push_onto(self, mut out: String) {
+        out.push(self)
     }
 }
 
-/// `String.from_iter(it)` over `str` items.
-priv fn string_from_strs<I: Iterator<str>>(own iter: I): String {
-    let mut it = iter
-    let mut out = String.new()
-    loop {
-        match it.next() {
-            Option.Some(s) => {
-                out.push_str(s)
-            }
-            Option.None => {
-                return out
-            }
-        }
+str: TextPiece {
+    fn push_onto(self, mut out: String) {
+        out.push_str(self)
     }
 }
 
-/// `String.from_iter(it)` over `String` items, which are consumed.
-priv fn string_from_strings<I: Iterator<String>>(own iter: I): String {
-    let mut it = iter
-    let mut out = String.new()
-    loop {
-        match it.next() {
-            Option.Some(s) => {
-                out.push_str(s)
-            }
-            Option.None => {
-                return out
-            }
-        }
+String: TextPiece {
+    fn push_onto(self, mut out: String) {
+        out.push_str(self.as_str())
     }
 }
 
-/// `String.from_iter(it)` over views of `String` items.
-priv fn string_from_string_views<I: Iterator<&String>>(own iter: I): String {
-    let mut it = iter
-    let mut out = String.new()
-    loop {
-        match it.next() {
-            Option.Some(s) => {
-                out.push_str(*s)
-            }
-            Option.None => {
-                return out
+String: FromIterator<T> where T: TextPiece {
+    /// Every piece, in order.
+    ///
+    /// ```
+    /// let s = String.from_iter(['h', 'i'].into_iter())
+    /// assert_eq(s, "hi")
+    /// let words = List.from([String.from("a"), String.from("b")])
+    /// assert_eq(String.from_iter(words.iter()), "ab")
+    /// ```
+    fn from_iter<I: Iterator<T>>(own iter: I): String {
+        let mut it = iter
+        let mut out = String.new()
+        loop {
+            match it.next() {
+                Option.Some(piece) => {
+                    piece.push_onto(mut out)
+                }
+                Option.None => {
+                    return out
+                }
             }
         }
     }

@@ -267,6 +267,9 @@ pub struct InterfaceDecl {
 #[derive(Debug, Clone)]
 pub struct AssocTypeDecl {
     pub name: Ident,
+    /// `type Iter: Iterator<T>`: what every binding must implement, and what a projection of it may be used as
+    /// (`spec/associated-types.md`, AT1).
+    pub bounds: Vec<Type>,
     pub span: Span,
 }
 

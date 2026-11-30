@@ -131,7 +131,8 @@ unsafe Wrapper<T>: Send where T: Send { }     // the condition is a `where` clau
 * An `unsafe` impl replaces the derivation for that type: the compiler no longer looks at the fields. For a generic
   type, the `where` clause decides for which type arguments the promise holds; for others the type is not `Send`.
 * **E0281** is an invalid marker implementation: `Send` or `Sync` without `unsafe`, `unsafe` on an interface other than
-  those two, or a body that contains methods.
+  those two, `Iterator`, and `DoubleEndedIterator` (whose `unsafe` impl promises distinct items, `memory-rules.md`,
+  RT6), or a body that contains methods.
 
 The standard library uses these blocks for the atomics, `Mutex<T>`, `RwLock<T>`, `Channel<T>`, and the task types.
 

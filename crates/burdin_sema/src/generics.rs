@@ -83,6 +83,10 @@ pub(crate) struct InterfaceInfo {
     /// The associated types declared as `type Name` in the interface body, in declaration order
     /// (`spec/associated-types.md`, AT1).
     pub assoc: Vec<String>,
+    /// The bounds of each of `assoc`, parallel to it (`type Iter: Iterator<T>`), written with the interface's
+    /// parameters as `Ty::Param`. Every binding must meet them, and a projection of the type meets them
+    /// (`spec/associated-types.md`, AT1).
+    pub assoc_bounds: Vec<Vec<Bound>>,
     pub methods: Vec<IfaceMethod>,
 }
 
@@ -127,6 +131,9 @@ pub(crate) struct GenericFn {
 pub(crate) enum Head {
     Plain((bool, usize)),
     Generic(usize),
+    /// A built-in type (`[T]`, `String`, `i32`): the one entry of [`ImplInfo::args`] is the head as written, with
+    /// the impl's names as `Ty::Param` (`spec/impls.md`, IM10).
+    Builtin,
 }
 
 /// One `Type: Interface { ... }` block, for answering "does this type implement that interface".
@@ -142,6 +149,10 @@ pub(crate) struct ImplInfo {
     /// is not generic.
     pub args: Vec<Ty>,
     pub wheres: Vec<(String, Vec<Bound>)>,
+    /// The parameters that occur only in the interface's arguments and the `where` clause, not in the type
+    /// (`T` in `Option<C>: FromIterator<Option<T>> where C: FromIterator<T>`): a bound with the interface binds them,
+    /// and each method takes them as type parameters of its own (`spec/impls.md`, IM11).
+    pub free: Vec<String>,
     /// The associated type bindings of the block (`type Item = T`), resolved with the impl's type parameters as
     /// `Ty::Param` (`spec/associated-types.md`, AT2).
     pub assoc: Vec<(String, Ty)>,
@@ -179,9 +190,6 @@ pub(crate) enum Request {
 
 /// The function id that stands for a call inside symbolic code, which has no code to call.
 pub(crate) const SYMBOLIC_CALL: FuncId = FuncId(usize::MAX);
-
-/// The `where` clauses of one impl block: each parameter name and the bounds it must meet.
-type Wheres<'a> = [(String, Vec<Bound>)];
 
 impl Globals {
     /// E0141: the arguments of a generic type instantiation must meet the bounds on its parameters. An argument
@@ -308,6 +316,14 @@ impl Globals {
             Ty::Const(i128::from(n))
         };
         self.adt_instance_ty(template, vec![elem, len])
+    }
+
+    /// `IterMut<source>`: the mutable iterator over the collection `source` views exclusively.
+    pub(crate) fn iter_mut_ty(&self, source: Ty) -> Ty {
+        match self.lang_iter_mut {
+            Some(template) => self.adt_instance_ty(template, vec![source]),
+            None => Ty::Error,
+        }
     }
 
     /// `Range<inner>` or `RangeInclusive<inner>`.
@@ -571,6 +587,12 @@ impl Globals {
     }
 
     /// A bound with the type parameters in `subst` replaced (a user interface's arguments).
+    /// Whether the type parameter `name` occurs in `bound`.
+    pub(crate) fn bound_mentions(&self, bound: &Bound, name: &str) -> bool {
+        let probe = [(name.to_string(), Ty::Param("\u{0}probe".into()))];
+        self.subst_bound(bound, &probe) != *bound
+    }
+
     pub(crate) fn subst_bound(&self, bound: &Bound, subst: &[(String, Ty)]) -> Bound {
         match bound {
             Bound::User(i, args) => Bound::User(*i, args.iter().map(|a| self.subst_ty(a, subst)).collect()),
@@ -618,15 +640,27 @@ impl Globals {
                 .filter(|(n, _)| n == &**name)
                 .flat_map(|(_, bs)| bs.iter().filter(|b| !matches!(b, Bound::Projected(..))).cloned())
                 .collect(),
-            Ty::Projection { .. } => env
-                .iter()
-                .flat_map(|(_, bs)| {
-                    bs.iter().filter_map(|b| match b {
-                        Bound::Projected(p, inner) if p == ty => Some((**inner).clone()),
-                        _ => None,
+            Ty::Projection { self_ty, iface, args, name, .. } => {
+                let mut bounds: Vec<Bound> = env
+                    .iter()
+                    .flat_map(|(_, bs)| {
+                        bs.iter().filter_map(|b| match b {
+                            Bound::Projected(p, inner) if p == ty => Some((**inner).clone()),
+                            _ => None,
+                        })
                     })
-                })
-                .collect(),
+                    .collect();
+                // The bounds the interface declares on the associated type (`type Iter: Iterator<T>`), with its
+                // parameters replaced by the projection's arguments (`spec/associated-types.md`, AT1).
+                if let Some(info) = self.interfaces.get(*iface)
+                    && let Some(k) = info.assoc.iter().position(|a| a == &**name)
+                {
+                    let mut subst: Vec<(String, Ty)> = info.params.iter().cloned().zip(args.iter().cloned()).collect();
+                    subst.push(("Self".to_string(), (**self_ty).clone()));
+                    bounds.extend(info.assoc_bounds[k].iter().map(|b| self.subst_bound(b, &subst)));
+                }
+                bounds
+            }
             _ => Vec::new(),
         }
     }
@@ -1063,43 +1097,67 @@ impl Globals {
 
     /// Whether some impl block of `iface` covers the struct or enum `ty`, with its `where` clauses met.
     pub(crate) fn impl_blocks_cover(&self, ty: &Ty, iface: usize, args: &[Ty], env: &Env) -> bool {
-        let Some(key) = adt_key(ty) else { return false };
+        let key = adt_key(ty);
         self.impls.iter().any(|info| {
             if info.iface != iface {
                 return false;
             }
-            let (subst, wheres): (Vec<(String, Ty)>, &Wheres<'_>) = match info.head {
+            if info.head == Head::Builtin {
+                let Some(subst) = self.builtin_impl_match(info, ty) else { return false };
+                let Some(subst) = self.bind_free_params(info, subst, args) else { return false };
+                let have: Vec<Ty> = info.iface_args.iter().map(|a| self.subst_ty(a, &subst)).collect();
+                return self.bound_args_match(&have, args) && self.impl_wheres_met(info, &subst, env);
+            }
+            let Some(key) = key else { return false };
+            let subst: Vec<(String, Ty)> = match info.head {
                 Head::Plain(k) => {
                     if k != key {
                         return false;
                     }
-                    (Vec::new(), &info.wheres)
+                    Vec::new()
                 }
                 Head::Generic(template) => match self.adt_origin.get(&key) {
                     Some((t, cargs)) if *t == template => match self.match_impl_args(&info.params, &info.args, cargs) {
-                        Some(subst) => (subst, &info.wheres),
+                        Some(subst) => subst,
                         None => return false,
                     },
                     _ => return false,
                 },
+                Head::Builtin => unreachable!("a built-in head is matched above"),
             };
+            let Some(subst) = self.bind_free_params(info, subst, args) else { return false };
             let have: Vec<Ty> = info.iface_args.iter().map(|a| self.subst_ty(a, &subst)).collect();
-            if !self.bound_args_match(&have, args) {
-                return false;
-            }
-            wheres.iter().all(|(n, bounds)| match info.params.iter().position(|p| p == n).and_then(|i| subst.get(i)) {
-                // A `where` bound may name the impl's other parameters (`F: Fn(T): U`), so the check uses them.
-                Some((_, arg)) => bounds.iter().all(|b| self.satisfies_with(arg, b, env, &subst)),
-                None => true,
-            })
+            self.bound_args_match(&have, args) && self.impl_wheres_met(info, &subst, env)
+        })
+    }
+
+    /// The substitution of an impl block on a built-in type when its head covers `ty` (`spec/impls.md`, IM10).
+    pub(crate) fn builtin_impl_match(&self, info: &ImplInfo, ty: &Ty) -> Option<Vec<(String, Ty)>> {
+        if *ty == Ty::Error {
+            return None;
+        }
+        self.match_impl_args(&info.params, &info.args, std::slice::from_ref(ty))
+    }
+
+    /// Whether an impl block's `where` clauses hold for a substitution of its parameters, with the bounds of `env`
+    /// in scope for an argument that is a type parameter.
+    pub(crate) fn impl_wheres_met(&self, info: &ImplInfo, subst: &[(String, Ty)], env: &Env) -> bool {
+        info.wheres.iter().all(|(n, bounds)| match info.params.iter().position(|p| p == n).and_then(|i| subst.get(i)) {
+            // A `where` bound may name the impl's other parameters (`F: Fn(T): U`), so the check uses them.
+            Some((_, arg)) => bounds.iter().all(|b| self.satisfies_with(arg, b, env, subst)),
+            None => true,
         })
     }
 
     /// The substitution of an impl block's parameters when the block covers the concrete type `ty`, or `None` when
     /// it does not apply (`spec/impls.md`, IM1-IM2).
     fn impl_match(&self, info: &ImplInfo, ty: &Ty) -> Option<Vec<(String, Ty)>> {
+        if info.head == Head::Builtin {
+            return self.builtin_impl_match(info, ty);
+        }
         let key = adt_key(ty)?;
         match info.head {
+            Head::Builtin => None,
             Head::Plain(k) => (k == key).then(Vec::new),
             Head::Generic(template) => {
                 let (t, cargs) = self.adt_origin.get(&key)?;
@@ -1395,11 +1453,7 @@ impl Globals {
                     let sig = &m.sig;
                     let params = sig.params.iter().map(|p| self.subst_param(p, &subst)).collect();
                     let ret = self.subst_ty(&sig.ret, &subst);
-                    return Some((
-                        Signature { params, ret, has_self: sig.has_self, ret_origins: Vec::new() },
-                        sig.has_self,
-                        m.is_unsafe,
-                    ));
+                    return Some((Signature::new(params, ret, sig.has_self), sig.has_self, m.is_unsafe));
                 }
             }
         }
@@ -1719,6 +1773,7 @@ mod tests {
             bounds: Vec::new(),
             requires: vec![Bound::Eq],
             assoc: Vec::new(),
+            assoc_bounds: Vec::new(),
             methods: Vec::new(),
         });
         assert_eq!(g.bound_closure(&Bound::User(0, Vec::new())), vec![Bound::User(0, Vec::new()), Bound::Eq]);
@@ -1765,6 +1820,7 @@ mod tests {
             bounds: vec![Vec::new()],
             requires: Vec::new(),
             assoc: Vec::new(),
+            assoc_bounds: Vec::new(),
             methods: vec![
                 method("get", false, Vec::new(), Vec::new()),
                 method(

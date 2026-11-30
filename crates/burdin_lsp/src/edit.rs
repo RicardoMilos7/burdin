@@ -1573,27 +1573,13 @@ fn type_members(all: &[(String, Item)], name: &str, out: &mut Completions) {
     }
 }
 
-/// The iterator types the compiler provides (`spec/iterators.md`, IT5), which `Iterator`'s methods apply to, and the
-/// ones among them that also take items from the back.
-const COMPILER_ITERATORS: &[&str] = &[
-    "RangeIter",
-    "MapIter",
-    "MapIterMut",
-    "IterMut",
-    "ListIntoIter",
-    "ArrayIntoIter",
-    "MapIntoIter",
-    "Chunks",
-    "ChunksExact",
-    "Windows",
-];
-const DOUBLE_ENDED: &[&str] = &["RangeIter", "IterMut", "ListIntoIter", "ArrayIntoIter"];
-
 /// The fields and methods of a value of type `ty`: its own, its extension methods, the methods of the
 /// interfaces it implements, and the ones an implementation or a derive provides (`to_string` through `Display`,
 /// `clone` through `Clone`, `cmp` through `Ord`). An array or a slice has the methods of `[T]` (the compiler's and
 /// the extensions of `std/src/slice.bd` that fit its element), and a slice is an `Iterator`, so it has the adapters;
-/// an array needs `iter()` first, and a `List` needs `as_slice()` (`spec/stdlib.md`, "Slices").
+/// a `List` needs `as_slice()` for the slice extensions (`spec/stdlib.md`, "Slices"). An `Iterable` (an array, a
+/// `List`, a `Map`, a range, or any type with an `Iterable` block) has the `Iterator` adapters and consumers directly,
+/// but not `next` or `next_back` (`spec/iterators.md`, IT10).
 fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
     let owners = Owners::of(ty);
     let owner = base_type(ty);
@@ -1616,8 +1602,9 @@ fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
         }
         Owners::Sequence { array: true, .. } | Owners::Named(_) => {}
     }
-    // The types the compiler knows without declaring them: tuples and arrays clone and compare, a range does too and
-    // gives its iterator, and its own iterators are `Iterator`s (`spec/iterators.md`, IT5; `spec/stdlib.md`).
+    // The types the compiler knows without declaring them: tuples and arrays clone and compare, and a range does too
+    // and gives its iterator (`spec/stdlib.md`). Every iterator is a `std` struct whose impl blocks say what it
+    // implements (issue #1130).
     let shown = ty.trim().trim_start_matches('&').trim();
     let range = matches!(owner, "Range" | "RangeInclusive");
     let tuple = shown.starts_with('(') && shown != "()";
@@ -1629,15 +1616,15 @@ fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
         out.add("iter", 2, "fn iter(self): RangeIter", Some("Iterates over the range."), 1);
         out.add("into_iter", 2, "fn into_iter(own self): RangeIter", Some("Iterates over the range."), 1);
     }
-    if COMPILER_ITERATORS.contains(&owner) {
-        interfaces.push("Iterator".to_string());
-    }
-    if DOUBLE_ENDED.contains(&owner) {
-        interfaces.push("DoubleEndedIterator".to_string());
-    }
     // `struct Point: Clone, Ord` in the type's declaration.
     if let Some((_, decl)) = all.iter().find(|(_, i)| i.kind.is_type() && i.name == owner) {
         interfaces.extend(declared_interfaces(&decl.detail));
+    }
+    let iterable = matches!(owners, Owners::Sequence { array: true, .. }) || interfaces.iter().any(|i| i == "Iterable");
+    if iterable && !interfaces.iter().any(|i| i == "Iterator") {
+        for (_, item) in all.iter().filter(|(_, i)| is_iterable_adapter(i)) {
+            out.item(item, 1);
+        }
     }
     for iface in &interfaces {
         for (_, item) in
@@ -1657,6 +1644,16 @@ fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
             out.add(name, 2, &detail, Some(docs), 1);
         }
     }
+}
+
+/// Whether an item is one of the `Iterator` methods an `Iterable` takes directly by calling `iter()` first: every
+/// method with a `self` receiver except `next` and `next_back`, which would make the collection a cursor
+/// (`spec/iterators.md`, IT10).
+pub(crate) fn is_iterable_adapter(item: &Item) -> bool {
+    item.kind == Kind::InterfaceMethod
+        && item.owner.as_deref() == Some("Iterator")
+        && !matches!(item.name.as_str(), "next" | "next_back")
+        && takes_self(&item.detail)
 }
 
 /// The methods with a `self` receiver that the interfaces a generic parameter is bounded by declare (`S: Serializer`

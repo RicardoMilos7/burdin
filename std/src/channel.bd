@@ -632,6 +632,8 @@ ChannelIter<T>: Iterator<T> {
 }
 
 Channel<T>: Iterable<T> {
+    type Iter = ChannelIter<T>
+
     /// An iterator that receives (so it removes values from the channel) until the channel is closed and empty.
     fn iter(self): ChannelIter<T> {
         ChannelIter { channel: self.clone() }

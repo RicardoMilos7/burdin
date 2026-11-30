@@ -49,11 +49,6 @@ impl Globals {
             | Ty::Heap(_, _)
             | Ty::Any(_)
             | Ty::CPtr(_)
-            | Ty::MapIter(..)
-            | Ty::IterMut(_)
-            | Ty::MapIterMut(..)
-            | Ty::SliceChunks(..)
-            | Ty::SliceWindows(..)
             | Ty::Param(_)
             | Ty::Const(_)
             | Ty::Projection { .. }

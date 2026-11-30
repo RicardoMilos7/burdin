@@ -53,7 +53,7 @@ language can express it; the issue named moves it), or **blocked** (it needs the
 | `Ty::ArrayIntoIter` | moved | Done in #1017: `struct ArrayIntoIter<T, const N: usize> { data: ManuallyDrop<[T; N]>, pos }` is an ordinary `std` struct in `std/src/std.bd` with `Drop` and `Iterator<T>` written in Burdin. `ManuallyDrop<T>` is a lang item (`LangItem::ManuallyDrop`): drop glue never drops its value, so the iterator drops only the elements it did not yield. `array.into_iter()` stays a compiler method (an array cannot be an extension receiver) that returns this struct. |
 | `Ty::RangeIter`, `Ty::Range` | moved | Done in #1017: `Range<T>`, `RangeInclusive<T>`, `RangeIter<T>`, and `RangeIterInclusive<T>` are ordinary `std` structs (lang items `Range`, `RangeInclusive`, `RangeIter`, `RangeIterInclusive`). A range literal builds the struct; the iterators step with the `__int_step(x, delta)` intrinsic, so they stop after the last value without overflowing; `for` over a range with a plain binding still lowers to a counted loop. |
 | `Ty::MapIntoIter` | moved | `struct MapIntoIter<K, V, A> { ptr, len, cap, pos, alloc }` in `std` (lang item `MapIntoIter`), a plain struct implementing `Iterator<(K, V)>` and `Drop`; `Map.into_iter`, `into_keys`, `into_values`, and `drain` produce it. |
-| `Ty::MapIter`, `Ty::MapIterMut`, `Ty::IterMut`, `Ty::SliceChunks`, `Ty::SliceWindows` | stays | They hold a view, and a struct field cannot (SC2, E0120); the language keeps that rule (#1074 was closed as not planned). A stored `CPtr` would let the iterator outlive its collection. |
+| `Ty::MapIter`, `Ty::MapIterMut`, `Ty::IterMut`, `Ty::SliceChunks`, `Ty::SliceWindows` | moved | Done in #1130, the `Chars` way (#1083): `MapEntries<S>`, `MapEntriesMut<S>`, `IterMut<S>`, `Chunks<S>`, `ChunksExact<S>`, and `Windows<S>` are ordinary `std` structs generic over the view of their source (`MapEntries<&Map<K, V>>`, `IterMut<&mut List<T>>`, `Chunks<[T]>`), so an instance is second-class (`memory-rules.md`, SC3) and keeps its source borrowed with no `CPtr` stored. Their items borrow the source, not the iterator (RT6); the mutable ones are `unsafe` impls, the promise that no element is yielded twice. `Map.iter`, `iter_mut`, and `List.iter_mut` are written in Burdin, `chunks`, `chunks_exact`, and `windows` are slice extension methods, and an array's `iter_mut()` builds an `IterMut<&mut [T; N]>` (lang item `IterMut`). `Ty` has no variant for any of them, and `__iter_mut_raw` is gone. |
 | `Ty::Chars` | removed | `str.chars()` and `String.chars()` return a `Chars<str>` (`std/src/text.bd`): an ordinary `std` struct generic over its text, `struct Chars<S> { text: S, front: usize, back: usize }`, with `Iterator<char>` and `DoubleEndedIterator<char>` written in Burdin (issue #1083). #1017 first made `chars()` return a `List<char>` copy, because a struct with a `str` field is E0120; a struct generic over its source may hold the view, and its `Chars<str>` instance is second-class (`memory-rules.md` SC3), so the iterator is lazy and allocates nothing. `to_char_list()` gives the list. |
 
 Every type, function, and method the compiler provides is declared once, without a body, in `std/src/builtins.bd`
@@ -1143,7 +1143,7 @@ struct Map<K, V, A = Global> {
     fn contains_key(self, key: K): bool
     fn clear(mut self)
     fn len(self): usize
-    fn iter(self): MapIter<K, V>          // yields (&K, &V)
+    fn iter(self): MapEntries<&Map<K, V, A>>   // yields (&K, &V)
     fn into_iter(own self): MapIntoIter<K, V, A>   // consumes the map, yielding (K, V)
 }
 ```
@@ -1260,7 +1260,7 @@ struct Set<T: Eq, A: Allocator = Global> {
     fn extend(mut self, own items: List<T>)
     fn extend_iter<I: Iterator<T>>(mut self, own iter: I)   // issue #708
     fn into_list(own self): List<T>                // consumes the set, in no particular order
-    fn iter(self): SetIter<MapEntries<T, bool>, T> // yields &T; `for x in set` borrows the set
+    fn iter(self): SetIter<MapEntries<&Map<T, bool, A>>, T> // yields &T; `for x in set` borrows the set
 }
 
 // with `T: Clone`, the default allocator, and the result uses the default allocator
@@ -1277,8 +1277,8 @@ fn is_disjoint(self, other: Set<T>): bool
 ```
 
 `Set<T>` implements `Eq` (same elements, regardless of order), `Debug` (`{1, 2, 3}`, in iteration order),
-`Iterable<&T>`, and, for the default allocator, `FromIterator<T>` (issue #708). `MapEntries<K, V>` is the nameable type of the iterator `map.iter()` returns, added so a library type
-can wrap it. Operations that copy elements need `Clone`; they return a set that uses the default allocator.
+`Iterable<&T>`, and, for the default allocator, `FromIterator<T>` (issue #708). `MapEntries<&Map<K, V>>` is the type of the iterator `map.iter()` returns, which a library type can
+wrap. Operations that copy elements need `Clone`; they return a set that uses the default allocator.
 
 Tests: `m24_stdlib/set_basic`, `set_construction`, `set_algebra`, `set_iteration`, `set_strings_and_drops`, `set_allocator`,
 `set_needs_eq`.
@@ -1784,7 +1784,7 @@ stops after the upper endpoint without computing `upper + 1`, so it does not ove
 `any`, `all`, `find`, `to_list`, and, from issue #708, `collect`; and, from issue #706, `enumerate`, `zip`, `chain`, `flat_map`, `take_while`,
 `skip_while`, `map_while`, `step_by`, `inspect`, and `peekable`; and, from issue #707, `last`, `nth`, `position`,
 `for_each`, `reduce`, `partition`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `try_fold`, and `try_for_each`), the
-marker `Iterable<T>`, and `DoubleEndedIterator<T>` (`next_back`). The adapters that need a particular kind of source are
+`Iterable<T>` (`type Iter: Iterator<T>` and `fn iter(self): Self.Iter`), and `DoubleEndedIterator<T>` (`next_back`). The adapters that need a particular kind of source are
 compiler-resolved functions on any iterator: `flatten`, `cloned`, `copied`, `cycle`, and `rev` (`iterators.md`, IT13,
 IT14). The compiler implements both for arrays, slices, `List`, `Map`, and ranges, and adds `sum` and `product`
 for iterators of integers or floats; `std` also holds the functions behind `min`, `max`, `eq`, and `cmp` between
@@ -1796,9 +1796,9 @@ work with `for` and the adapters. The rules, the item types, and the second-clas
 ### Mutable iteration (issue #709)
 
 ```
-fn List<T>.iter_mut(mut self): IterMut<T>               // built in; yields &mut T
-fn [T; N].iter_mut(mut self): IterMut<T>                // built in; the array must be a mutable place
-fn Map<K, V>.iter_mut(mut self): MapIterMut<K, V>       // built in; yields (&K, &mut V)
+fn List<T>.iter_mut(mut self): IterMut<&mut List<T, A>>        // in std; yields &mut T
+fn [T; N].iter_mut(mut self): IterMut<&mut [T; N]>             // built in; the array must be a mutable place
+fn Map<K, V>.iter_mut(mut self): MapEntriesMut<&mut Map<K, V, A>>   // in std; yields (&K, &mut V)
 fn Deque<T>.iter_mut(mut self): DequeIterMut<&mut Deque<T>, T>   // in std; yields &mut T
 for x in mut xs { ... }                                  // the same as `for x in xs.iter_mut() { ... }`
 ```

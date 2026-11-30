@@ -1,0 +1,19 @@
+//@ compile-fail
+
+// The `Copy` block gives a list of `i32` its item, and a list of `String` meets only the block for views, so each
+// list is an `Iterable` of exactly one item type (issue #1130; IT5).
+
+fn sum_all<C: Iterable<i32>>(c: C): i32 {
+    0
+}
+
+fn owned<C: Iterable<String>>(c: C): i32 {
+    0
+}
+
+fn main() {
+    let words = List.from([String.from("a")])
+    let a = sum_all(List.from([1.5, 2.5])) //~ E0141
+    let b = owned(words) //~ E0141
+    println("{a} {b}")
+}

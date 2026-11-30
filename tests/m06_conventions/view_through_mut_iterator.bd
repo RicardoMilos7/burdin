@@ -1,0 +1,42 @@
+//@ run
+//> 10 20 3
+//> 2 1
+
+// The mutable items of an `unsafe` impl of `Iterator` borrow the collection, not the iterator: `unsafe` promises that
+// `next` never yields one element twice (spec/memory-rules.md, RT6), so two items may be live together.
+
+struct Cursor<S> {
+    source: S
+    pos: usize
+}
+
+unsafe Cursor<&mut List<T>>: Iterator<&mut T> {
+    fn next(mut self): Option<&mut T> {
+        let k = self.pos
+        self.pos = k + 1
+        self.source.get_mut(k)
+    }
+}
+
+fn cursor<T>(mut items: List<T>): Cursor<&mut List<T>> {
+    Cursor { source: &mut items, pos: 0 }
+}
+
+fn main() {
+    let mut xs = List.from([1, 2, 3])
+    let mut it = cursor(mut xs)
+    let a = it.next().unwrap()
+    let b = it.next().unwrap()
+    *a = 10
+    *b = 20
+    println("{xs[0]} {xs[1]} {xs[2]}")
+
+    let mut ys = List.from([1, 2])
+    let mut cur = cursor(mut ys)
+    let first = cur.next().unwrap()
+    let second = cur.next().unwrap()
+    let saved = *first
+    *first = *second
+    *second = saved
+    println("{ys[0]} {ys[1]}")
+}
