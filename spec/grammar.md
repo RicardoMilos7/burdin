@@ -144,7 +144,7 @@ GenericParam  = IDENT [ ":" Bounds ] [ "=" Type ]   (* a default: only on a stru
                                                         parameters, `spec/allocators.md`, AL5 *)
               | "const" IDENT ":" Type ;                (* a const parameter: `spec/const-generics.md`, CG1 *)
 Bounds        = TypePath { "+" TypePath } ;
-WhereClause   = "where" WherePred { "," WherePred } ;
+WhereClause   = "where" WherePred { "," WherePred } [ "," ] ;   (* the trailing comma only before a body's `{` *)
 WherePred     = Type ":" Bounds ;
 
 StructItem    = "struct" IDENT [ GenericParams ] [ Derives ] [ "repr(C)" ] "{" [ FieldList ] "}" ;

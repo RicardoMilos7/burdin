@@ -176,11 +176,11 @@ interface Write {
 /// ```
 enum SeekFrom: Clone, Copy, Eq, Debug {
     /// This many bytes after the start.
-    Start(u64)
+    Start(u64),
     /// This many bytes after the end; a negative offset is before it.
-    End(i64)
+    End(i64),
     /// This many bytes after the current position; a negative offset is before it.
-    Current(i64)
+    Current(i64),
 }
 
 /// A source or sink with a position that can move.
@@ -296,8 +296,8 @@ interface BufRead requires Read {
 /// assert(lines.next().is_none())
 /// ```
 struct Lines<R> {
-    inner: R
-    done: bool
+    inner: R,
+    done: bool,
 }
 
 Lines<R>: Iterator<Result<String, IoError>> where R: BufRead {
@@ -358,8 +358,8 @@ fn copy<R: Read, W: Write>(mut from: R, mut to: W): Result<u64, IoError> {
 /// assert_eq(buf.len(), 2)
 /// ```
 struct Cursor {
-    priv data: List<u8>
-    priv pos: usize
+    priv data: List<u8>,
+    priv pos: usize,
 }
 
 Cursor {
@@ -502,10 +502,10 @@ BytesMut: Write {
 /// assert_eq(r.read_line().unwrap(), Option.Some(String.from("l1")))
 /// ```
 struct BufReader<R: Read> {
-    priv inner: R
-    priv buf: List<u8>
-    priv pos: usize
-    priv cap: usize
+    priv inner: R,
+    priv buf: List<u8>,
+    priv pos: usize,
+    priv cap: usize,
 }
 
 BufReader<R> where R: Read {
@@ -650,9 +650,9 @@ BufReader<R>: Seek where R: Read + Seek {
 struct BufWriter<W: Write> {
     // The wrapped writer is the only element of this list. `into_inner` takes it out, and a `Drop` type cannot give
     // up a field, so the list stands in for an `Option` that can lend the writer as a mutable place.
-    priv inner: List<W>
-    priv buf: List<u8>
-    priv cap: usize
+    priv inner: List<W>,
+    priv buf: List<u8>,
+    priv cap: usize,
 }
 
 BufWriter<W> where W: Write {
@@ -732,15 +732,9 @@ BufWriter<W> where W: Write {
         let mut failure: Option<IoError> = Option.None
         while done < pending.len() && failure.is_none() {
             match self.inner[0].write(pending[done..pending.len()]) {
-                Result.Ok(0) => {
-                    failure = Option.Some(IoError.WriteZero)
-                }
-                Result.Ok(n) => {
-                    done = done + n
-                }
-                Result.Err(e) => {
-                    failure = Option.Some(e)
-                }
+                Result.Ok(0) => { failure = Option.Some(IoError.WriteZero) }
+                Result.Ok(n) => { done = done + n }
+                Result.Err(e) => { failure = Option.Some(e) }
             }
         }
         let mut i = done

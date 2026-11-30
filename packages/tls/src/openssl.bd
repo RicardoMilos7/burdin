@@ -140,7 +140,12 @@ extern "C" {
     priv fn BIO_ctrl_pending(bio: CPtr<Bio>): usize
 
     // Certificates and keys.
-    priv fn PEM_read_bio_X509(bio: CPtr<Bio>, certificate: CPtr<CPtr<X509>>, callback: CPtr<CVoid>, data: CPtr<CVoid>): CPtr<
+    priv fn PEM_read_bio_X509(
+        bio: CPtr<Bio>,
+        certificate: CPtr<CPtr<X509>>,
+        callback: CPtr<CVoid>,
+        data: CPtr<CVoid>,
+    ): CPtr<
         X509,
     >
     priv fn PEM_read_bio_PrivateKey(

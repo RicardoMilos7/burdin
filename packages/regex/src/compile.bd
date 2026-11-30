@@ -5,22 +5,22 @@
 // whole match. A repetition is unrolled: `x{2,4}` is two copies of `x` and two optional copies.
 
 use classes.CharClass
-use parse.{Assertion, Node, Parsed}
 use errors.RegexError
+use parse.{Assertion, Node, Parsed}
 
 /// The most instructions a program may have (RX7).
 priv const MAX_INSTRUCTIONS: usize = 100000
 
 /// One instruction. A `Char` holds the lower-case character when its flag is set (RX6).
 priv enum Inst: Copy, Clone, Eq, Debug {
-    Char(char, bool)
-    Any(bool)
-    Class(usize)
-    Assert(Assertion)
-    Split(usize, usize)
-    Jmp(usize)
-    Save(usize)
-    Match
+    Char(char, bool),
+    Any(bool),
+    Class(usize),
+    Assert(Assertion),
+    Split(usize, usize),
+    Jmp(usize),
+    Save(usize),
+    Match,
 }
 
 /// A compiled pattern: the instructions, the classes they index, and the number of capture slots (two per group,
@@ -104,11 +104,7 @@ Compiler {
                     self.node(child)
                     self.code.push(Inst.Jmp(split))
                     let exit = self.code.len()
-                    self.code[split] = if greedy {
-                        Inst.Split(split + 1, exit)
-                    } else {
-                        Inst.Split(exit, split + 1)
-                    }
+                    self.code[split] = if greedy { Inst.Split(split + 1, exit) } else { Inst.Split(exit, split + 1) }
                 } else {
                     // The plus: `min - 1` copies, then the last copy loops back to itself.
                     let mut i: u32 = 1
@@ -121,11 +117,7 @@ Compiler {
                     let split = self.code.len()
                     self.code.push(Inst.Split(0, 0))
                     let exit = self.code.len()
-                    self.code[split] = if greedy {
-                        Inst.Split(top, exit)
-                    } else {
-                        Inst.Split(exit, top)
-                    }
+                    self.code[split] = if greedy { Inst.Split(top, exit) } else { Inst.Split(exit, top) }
                 }
             }
             Option.Some(most) => {
@@ -146,11 +138,7 @@ Compiler {
                 let mut k: usize = 0
                 while k < splits.len() {
                     let at = splits[k]
-                    self.code[at] = if greedy {
-                        Inst.Split(at + 1, exit)
-                    } else {
-                        Inst.Split(exit, at + 1)
-                    }
+                    self.code[at] = if greedy { Inst.Split(at + 1, exit) } else { Inst.Split(exit, at + 1) }
                     k = k + 1
                 }
             }

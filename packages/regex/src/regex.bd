@@ -518,16 +518,12 @@ Captures {
 
     /// The text of the group a reference names by number or by name, empty when there is no such group.
     priv fn reference(self, key: str): String {
-        let index = if all_digits(key) {
-            parse_index(key)
-        } else {
-            name_index(self.names.as_slice(), key)
-        }
+        let index = if all_digits(key) { parse_index(key) } else { name_index(self.names.as_slice(), key) }
         match index {
             Option.Some(i) => match self.get(i) {
                 Option.Some(m) => m.as_str().to_string(),
                 Option.None => String.new(),
-            },
+            }
             Option.None => String.new(),
         }
     }
@@ -539,7 +535,7 @@ priv fn span_of(text: str, start: Option<usize>, end: Option<usize>): Option<Mat
         Option.Some(s) => match end {
             Option.Some(e) => Option.Some(Match { span_start: s, span_end: e, text: text[s..e].to_string() }),
             Option.None => Option.None,
-        },
+        }
         Option.None => Option.None,
     }
 }
@@ -567,7 +563,24 @@ priv fn name_index(names: [Option<String>], name: str): Option<usize> {
 /// The characters `Regex.escape` puts a backslash before (RX13).
 priv fn is_meta(c: char): bool {
     match c {
-        '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$' | '#' | '&' | '-' | '~' => true,
+        '\\'
+            | '.'
+            | '+'
+            | '*'
+            | '?'
+            | '('
+            | ')'
+            | '|'
+            | '['
+            | ']'
+            | '{'
+            | '}'
+            | '^'
+            | '$'
+            | '#'
+            | '&'
+            | '-'
+            | '~' => true,
         _ => false,
     }
 }

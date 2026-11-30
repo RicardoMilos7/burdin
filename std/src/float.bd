@@ -32,8 +32,8 @@ use unicode.{is_ascii_digit, to_ascii_lowercase}
 /// }
 /// ```
 error enum ParseFloatError: Eq, Debug {
-    Empty "cannot parse a float from an empty string"
-    Invalid "invalid float"
+    Empty "cannot parse a float from an empty string",
+    Invalid "invalid float",
 }
 
 extern "C" {

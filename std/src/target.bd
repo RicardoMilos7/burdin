@@ -8,9 +8,9 @@
 /// assert(o == Os.Linux || o == Os.MacOs || o == Os.Windows)
 /// ```
 enum Os: Copy, Clone, Eq {
-    Linux
-    MacOs
-    Windows
+    Linux,
+    MacOs,
+    Windows,
 }
 
 /// A processor architecture.
@@ -21,8 +21,8 @@ enum Os: Copy, Clone, Eq {
 /// ```
 enum Arch: Copy, Clone, Eq {
     // lint: allow(non_pascal_case)
-    X86_64
-    Aarch64
+    X86_64,
+    Aarch64,
 }
 
 /// The operating system the program is compiled for.

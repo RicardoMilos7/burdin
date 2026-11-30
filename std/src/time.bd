@@ -38,7 +38,7 @@ priv fn scale(n: u64, factor: u64): u64 {
 /// assert_eq(format("{}", d), String.from("1.5s"))
 /// ```
 struct Duration: Copy, Clone, Eq, Ord, Hash, Default {
-    priv nanos: u64
+    priv nanos: u64,
 }
 
 Duration {
@@ -331,7 +331,7 @@ Duration: Debug {
 /// assert(a < b)
 /// ```
 struct Instant: Copy, Clone, Eq, Ord, Hash, Debug {
-    priv nanos: u64
+    priv nanos: u64,
 }
 
 Instant {
@@ -425,7 +425,7 @@ Instant {
 /// assert(SystemTime.from_unix_secs(1) > t)
 /// ```
 struct SystemTime: Copy, Clone, Eq, Ord, Hash, Debug {
-    priv nanos: i64
+    priv nanos: i64,
 }
 
 SystemTime {
@@ -565,13 +565,13 @@ SystemTime {
 /// assert(Weekday.Friday == Weekday.Friday)
 /// ```
 enum Weekday: Copy, Clone, Eq, Ord, Hash, Debug {
-    Monday
-    Tuesday
-    Wednesday
-    Thursday
-    Friday
-    Saturday
-    Sunday
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
 }
 
 Weekday: Display {
@@ -599,19 +599,19 @@ Weekday: Display {
 /// assert_eq(dt.day, 17)
 /// ```
 struct DateTime: Copy, Clone, Eq, Ord, Hash, Debug {
-    year: i32
+    year: i32,
     /// 1 to 12.
-    month: u32
+    month: u32,
     /// 1 to the length of the month.
-    day: u32
+    day: u32,
     /// 0 to 23.
-    hour: u32
+    hour: u32,
     /// 0 to 59.
-    minute: u32
+    minute: u32,
     /// 0 to 59.
-    second: u32
+    second: u32,
     /// 0 to 999,999,999.
-    nanosecond: u32
+    nanosecond: u32,
 }
 
 /// Whether `year` is a leap year.
@@ -622,7 +622,7 @@ priv fn is_leap(year: i64): bool {
 /// The number of days in `month` (1 to 12) of `year`.
 priv fn days_in_month(year: i64, month: u32): u32 {
     match month {
-        2 => if is_leap(year) { 29 } else { 28 },
+        2 => if is_leap(year) { 29 } else { 28 }
         4 => 30,
         6 => 30,
         9 => 30,
@@ -900,10 +900,10 @@ interface Clock {
 /// The clock of the operating system. It is zero-sized.
 ///
 /// ```
-/// let clock = SystemClock { }
+/// let clock = SystemClock {}
 /// assert(clock.system_time().unix_secs() > 0)
 /// ```
-struct SystemClock { }
+struct SystemClock {}
 
 SystemClock: Clock {
     fn now(self): Instant {
@@ -927,8 +927,8 @@ SystemClock: Clock {
 /// assert_eq(clock.now().duration_since(start), Duration.from_millis(250))
 /// ```
 struct ManualClock {
-    priv instant: Instant
-    priv system: SystemTime
+    priv instant: Instant,
+    priv system: SystemTime,
 }
 
 ManualClock {

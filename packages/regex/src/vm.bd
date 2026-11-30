@@ -45,8 +45,8 @@ Threads {
 /// A step of the empty-transition walk: follow an instruction, or restore a capture slot when the walk returns from
 /// the branch that set it.
 priv enum Work: Copy, Clone, Eq, Debug {
-    Visit(usize)
-    Restore(usize, Option<usize>)
+    Visit(usize),
+    Restore(usize, Option<usize>),
 }
 
 /// The scratch state of one search: two thread lists (the current one and the next one, chosen by index), the
@@ -104,14 +104,20 @@ Pike {
 
     /// Adds a thread for `pc` and for every instruction it reaches without consuming a character, in priority order.
     /// `prev` and `next` are the characters on either side of `pos`, for the assertions.
-    priv fn add(mut self, prog: &Program, which: usize, start_pc: usize, pos: usize, prev: Option<char>, next: Option<char>) {
+    priv fn add(
+        mut self,
+        prog: &Program,
+        which: usize,
+        start_pc: usize,
+        pos: usize,
+        prev: Option<char>,
+        next: Option<char>,
+    ) {
         self.stack.push(Work.Visit(start_pc))
         loop {
             match self.stack.pop() {
                 Option.None => break,
-                Option.Some(Work.Restore(slot, old)) => {
-                    self.caps[slot] = old
-                }
+                Option.Some(Work.Restore(slot, old)) => { self.caps[slot] = old }
                 Option.Some(Work.Visit(pc)) => {
                     if self.lists[which].contains(pc) {
                         continue
@@ -161,11 +167,11 @@ priv fn assertion_holds(kind: Assertion, prev: Option<char>, next: Option<char>,
         Assertion.LineStart => match prev {
             Option.None => true,
             Option.Some(c) => c == '\n',
-        },
+        }
         Assertion.LineEnd => match next {
             Option.None => true,
             Option.Some(c) => c == '\n',
-        },
+        }
         Assertion.WordBoundary => word_at(prev) != word_at(next),
         Assertion.NotWordBoundary => word_at(prev) == word_at(next),
     }

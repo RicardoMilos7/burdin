@@ -10,7 +10,7 @@
 /// assert_eq(v.get(0), 3.0)
 /// ```
 struct Vector<const N: usize>: Copy, Clone {
-    data: [f64; N]
+    data: [f64; N],
 }
 
 Vector<N> {

@@ -19,7 +19,7 @@ use text.chars
 /// assert_eq(b.len(), 3)
 /// ```
 struct BytesMut {
-    data: List<u8>
+    data: List<u8>,
 }
 
 /// A read-only run of bytes. Clones and slices share the same storage.
@@ -30,9 +30,9 @@ struct BytesMut {
 /// assert_eq(b.to_text(), Result.Ok(String.from("hey")))
 /// ```
 struct Bytes: Clone {
-    data: Shared<List<u8>>
-    start: usize
-    len: usize
+    data: Shared<List<u8>>,
+    start: usize,
+    len: usize,
 }
 
 BytesMut {

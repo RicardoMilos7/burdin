@@ -13,7 +13,7 @@
 /// }
 /// assert_eq(send_to_task(String.from("moved")), String.from("moved"))
 /// ```
-interface Send { }
+interface Send {}
 
 /// A type that several tasks or threads may use at once through shared views (`&T`).
 ///
@@ -23,4 +23,4 @@ interface Send { }
 /// }
 /// assert_eq(share(5), 5)
 /// ```
-interface Sync { }
+interface Sync {}

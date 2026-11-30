@@ -1011,7 +1011,7 @@ impl Parser<'_> {
             self.expect(&TokenKind::Colon)?;
             let bounds = self.bounds()?;
             preds.push(WherePred { ty, bounds });
-            if !self.eat(&TokenKind::Comma) {
+            if !self.eat(&TokenKind::Comma) || self.at(&TokenKind::LBrace) {
                 break;
             }
         }

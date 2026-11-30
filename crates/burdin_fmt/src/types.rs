@@ -275,8 +275,9 @@ impl Fmt<'_> {
         Ok(concat(parts))
     }
 
-    /// `where T: A, U: B`, as the document of the whole clause: on the line of the signature when it fits, otherwise
-    /// `where` on a line of its own with one predicate per line. `body` is what follows (` {`).
+    /// `where T: A, U: B`, as the document of the whole clause. One predicate stays on the line of the signature
+    /// when it fits; two or more always break: `where` on a line of its own, one predicate per line with a trailing
+    /// comma, and the `{` of the body on its own line (spec/fmt.md, issue #1135).
     pub fn where_clause(&mut self) -> R<D> {
         let kw = self.tok_doc();
         let mut preds = Vec::new();
@@ -289,14 +290,22 @@ impl Fmt<'_> {
                 let after = self.dropped();
                 pred = concat(vec![pred, after]);
                 preds.push(pred);
+                if self.at(&TokenKind::LBrace) {
+                    break;
+                }
             } else {
                 preds.push(pred);
                 break;
             }
         }
-        let joined = self.plain_join(preds, ",");
+        let many = preds.len() > 1;
+        let mut joined = self.plain_join(preds, ",");
+        if self.at(&TokenKind::LBrace) {
+            joined = concat(vec![joined, if_break(text(","), Doc::Nil)]);
+        }
         let end = if self.at(&TokenKind::LBrace) { Doc::Line } else { Doc::Nil };
-        Ok(group(concat(vec![Doc::Line, kw, indent(concat(vec![Doc::Line, joined])), end])))
+        let doc = concat(vec![Doc::Line, kw, indent(concat(vec![Doc::Line, joined])), end]);
+        Ok(if many { broken_group(doc) } else { group(doc) })
     }
 
     // ----- patterns --------------------------------------------------------------------------------------------

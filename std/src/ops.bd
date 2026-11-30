@@ -9,7 +9,7 @@
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
 /// Meters: Add {
@@ -28,7 +28,7 @@ interface Add {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Add {
@@ -49,7 +49,7 @@ interface Add {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
 /// Meters: Sub {
@@ -68,7 +68,7 @@ interface Sub {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Sub {
@@ -89,7 +89,7 @@ interface Sub {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
 /// Meters: Mul {
@@ -108,7 +108,7 @@ interface Mul {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Mul {
@@ -129,7 +129,7 @@ interface Mul {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
 /// Meters: Div {
@@ -148,7 +148,7 @@ interface Div {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Div {
@@ -169,7 +169,7 @@ interface Div {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
 /// Meters: Rem {
@@ -188,7 +188,7 @@ interface Rem {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Rem {
@@ -209,7 +209,7 @@ interface Rem {
 ///
 /// ```
 /// struct Bits {
-///     value: u8
+///     value: u8,
 /// }
 ///
 /// Bits: BitAnd {
@@ -228,7 +228,7 @@ interface BitAnd {
     ///
     /// ```
     /// struct Bits {
-    ///     value: u8
+    ///     value: u8,
     /// }
     ///
     /// Bits: BitAnd {
@@ -249,7 +249,7 @@ interface BitAnd {
 ///
 /// ```
 /// struct Bits {
-///     value: u8
+///     value: u8,
 /// }
 ///
 /// Bits: BitOr {
@@ -268,7 +268,7 @@ interface BitOr {
     ///
     /// ```
     /// struct Bits {
-    ///     value: u8
+    ///     value: u8,
     /// }
     ///
     /// Bits: BitOr {
@@ -289,7 +289,7 @@ interface BitOr {
 ///
 /// ```
 /// struct Bits {
-///     value: u8
+///     value: u8,
 /// }
 ///
 /// Bits: BitXor {
@@ -308,7 +308,7 @@ interface BitXor {
     ///
     /// ```
     /// struct Bits {
-    ///     value: u8
+    ///     value: u8,
     /// }
     ///
     /// Bits: BitXor {
@@ -329,7 +329,7 @@ interface BitXor {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
 /// Meters: Neg {
@@ -348,7 +348,7 @@ interface Neg {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Neg {
@@ -369,7 +369,7 @@ interface Neg {
 ///
 /// ```
 /// struct Flag {
-///     on: bool
+///     on: bool,
 /// }
 ///
 /// Flag: Not {
@@ -388,7 +388,7 @@ interface Not {
     ///
     /// ```
     /// struct Flag {
-    ///     on: bool
+    ///     on: bool,
     /// }
     ///
     /// Flag: Not {
@@ -409,7 +409,7 @@ interface Not {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
 /// Meters: Eq {
@@ -428,7 +428,7 @@ interface Eq {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Eq {
@@ -447,7 +447,7 @@ interface Eq {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Eq {
@@ -470,7 +470,7 @@ interface Eq {
 ///
 /// ```
 /// struct Meters {
-///     value: i32
+///     value: i32,
 /// }
 ///
 /// Meters: Ord {
@@ -489,7 +489,7 @@ interface Ord {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Ord {
@@ -509,7 +509,7 @@ interface Ord {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Ord {
@@ -531,7 +531,7 @@ interface Ord {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Ord {
@@ -553,7 +553,7 @@ interface Ord {
     ///
     /// ```
     /// struct Meters {
-    ///     value: i32
+    ///     value: i32,
     /// }
     ///
     /// Meters: Ord {
@@ -591,7 +591,7 @@ interface Index<T> {
     ///
     /// ```
     /// struct Row {
-    ///     items: List<i32>
+    ///     items: List<i32>,
     /// }
     ///
     /// Row: Index<i32> {
@@ -635,7 +635,7 @@ interface IndexMut<T> {
     ///
     /// ```
     /// struct Row {
-    ///     items: List<i32>
+    ///     items: List<i32>,
     /// }
     ///
     /// Row: IndexMut<i32> {

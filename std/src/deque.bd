@@ -16,8 +16,8 @@ use ops.{Index, IndexMut}
 /// assert_eq(d.len(), 1)
 /// ```
 struct Deque<T>: Default {
-    front: List<T>
-    back: List<T>
+    front: List<T>,
+    back: List<T>,
 }
 
 /// The iterator of `deque.iter()`: it yields a view of each element from the front to the back. `D` is the view of
@@ -32,9 +32,9 @@ struct Deque<T>: Default {
 /// assert_eq(total, 6)
 /// ```
 struct DequeIter<D, T> {
-    source: D
-    next_index: usize
-    end_index: usize
+    source: D,
+    next_index: usize,
+    end_index: usize,
 }
 
 /// The iterator of `deque.iter_mut()`: it yields a writable view of each element from the front to the back. `D` is
@@ -48,8 +48,8 @@ struct DequeIter<D, T> {
 /// assert_eq(*d.front().unwrap(), 2)
 /// ```
 struct DequeIterMut<D, T> {
-    source: D
-    next_index: usize
+    source: D,
+    next_index: usize,
 }
 
 /// What `DequeIter` needs from the deque it walks.

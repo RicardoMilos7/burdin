@@ -204,7 +204,9 @@ priv unsafe fn use_identity(ctx: CPtr<SslCtx>, chain: List<Certificate>, key: Pr
                 return Result.Err(TlsError.BadCertificate("cannot use an intermediate certificate".to_string()))
             }
             if SSL_CTX_ctrl(ctx, SSL_CTRL_EXTRA_CHAIN_CERT, 0, chain[at].handle as CPtr<u8>) != 1 {
-                return Result.Err(TlsError.BadCertificate(or_else(error_text(), "cannot use an intermediate certificate")))
+                return Result.Err(
+                    TlsError.BadCertificate(or_else(error_text(), "cannot use an intermediate certificate")),
+                )
             }
             at = at + 1
         }

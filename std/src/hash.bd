@@ -14,7 +14,7 @@ use fmt.{Debug, Formatter}
 /// assert_eq(h.clone().finish(), h.finish())
 /// ```
 struct Hasher: Copy, Clone, Eq, Debug {
-    state: u64
+    state: u64,
 }
 
 Hasher {
