@@ -97,7 +97,8 @@ Run commands against a single `.bd` file or a package directory (`.`, containing
   `burdin lint . --fix`, `burdin fix .` (applies compiler + linter safe fixes)
 - **Projects & deps:** `burdin new <name>` (`--lib`), `burdin init`,
   `burdin add <pkg> --path <dir>` (or `--git <url>`), `burdin vendor`
-- **Docs & inspect:** `burdin doc .`, `burdin explain <E-code>`,
+- **Docs & inspect:** `burdin doc .` (`--serve` to browse it), `burdin std` (serves
+  the standard library's docs on localhost, offline), `burdin explain <E-code>`,
   `burdin expand .`, `burdin asm <fn>`, `burdin bloat .`, `burdin lsp`
 
 See [Toolchain, Packages, and Testing](./references/toolchain-and-testing.md)

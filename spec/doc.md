@@ -210,6 +210,8 @@ burdin doc <file.bd | package directory> [-o <dir | file>] [--output-format html
            [--coverage] [--deny-warnings] [--const-steps <n>] [diagnostics]
 burdin doc <workspace> -p <member>... | --workspace [--exclude <member>]... [the same options]
 burdin doc --std [the same options]
+burdin doc [<target> | --std] --serve [--port <n>] [--open] [the same options]
+burdin std [--port <n>] [--open] [-o <dir>]
 ```
 
 **DC21b. Members.** In a manifest-level workspace (`spec/workspaces.md`, WS12), `-p`, `--workspace`, and `--exclude`
@@ -254,3 +256,25 @@ lacks one is listed in `tests/std_docs/no_example.txt`, a list that may only shr
 site is not committed: the website builds it from `burdin doc --std`. Compiler-internal names are never documented
 (DC7): the `__` helpers that the `select` desugaring calls stay public but are left out of the site (spec/channels.md).
 Tests: `check_std_docs.py` (run by `check_ci.py`; `--no-run` skips the examples).
+
+**DC26. Serving.** `burdin doc --serve` writes the HTML site as usual (DC23, DC24) and then serves that directory over
+HTTP on `127.0.0.1` until the process is stopped: it prints `doc: serving <dir> at http://127.0.0.1:<port>/` to standard
+error. `--port <n>` names the port; without it (or with `0`) the system picks a free one, so two servers never
+collide. `--open` also opens the address in the default browser (`xdg-open`, `open`, or `start`); a browser that cannot
+be started is a warning. The server answers `GET` and `HEAD` with the files of the site and their content types,
+`/` and a directory's `/` with its `index.html`, and a directory named without its `/` with a redirect to it (status 301), so
+relative links resolve. It never serves a file outside the directory or a dot file such as `.burdin-doc` (404 or 400),
+and refuses other methods (405). `--serve` with `--coverage` or `--output-format json`, `--port` or `--open` without
+`--serve`, a port that is not a number from 0 to 65535, and `--serve` with several workspace members are usage errors
+(status 2). A port that cannot be bound is an error with status 1. With `--deny-warnings` and a warning, nothing is
+served and the status is 1.
+Tests: `check_doc.py` (the serving section: the pages, the types, `HEAD`, the redirect, 404s, a path out of the site,
+`POST`, `--port`, a taken port; the command line section: the usage errors), `serve.rs` unit tests (path resolution).
+
+**DC27. `burdin std`.** `burdin std` is `burdin doc --std --serve` for offline lookup: it documents the standard
+library this compiler carries and serves it the same way (DC26), taking `--port` and `--open`. The site is written to
+`<BURDIN_HOME>/cache/doc/std-<version>` (or `burdin-doc/std-<version>` in the system's temporary directory when there is
+no home), never the working directory, and is rewritten on every run so it matches the compiler; `-o <dir>` writes it
+elsewhere. A target, or any other option, is a usage error (status 2).
+Tests: `check_doc.py` (the serving section: `burdin std` under `BURDIN_HOME`, the Deque page, the usage errors),
+`check_cli.py` (the command list).

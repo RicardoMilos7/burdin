@@ -44,6 +44,7 @@ COMMANDS = [
     "lint",
     "fix",
     "doc",
+    "std",
     "bench",
     "watch",
     "repl",
@@ -98,6 +99,7 @@ Commands:
   lint      Report common mistakes and style issues, and fix them [alias: l]
   fix       Apply the machine-applicable fixes of the compiler and the linter across a package [alias: fx]
   doc       Generate the documentation of a package [alias: d]
+  std       Serve the standard library's documentation on localhost
   bench     Build and measure the `bench` blocks of a file or package [alias: bn]
   watch     Rerun check, build, test, or run whenever the sources change [alias: w]
   repl      Start an interactive session [alias: rp]

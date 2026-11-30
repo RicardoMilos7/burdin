@@ -11,6 +11,9 @@ The full names and signatures are in the
 [standard library specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/stdlib.md). This page is the map:
 what each area is for, and the type to start with.
 
+The generated reference for every item, with search, is available offline: `burdin std` serves it on `127.0.0.1` and
+prints the address (`burdin std --open` also opens a browser).
+
 ## Printing and input
 
 - **Output.** `println`, `print`, `eprintln`, `eprint`, and `format`. Each takes a literal with `{...}` placeholders. See

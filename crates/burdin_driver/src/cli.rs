@@ -340,6 +340,7 @@ pub(crate) fn command() -> Command {
             lint(),
             fix(),
             doc(),
+            std(),
             // Measure, iterate, and explore.
             bench(),
             watch(),
@@ -1068,7 +1069,8 @@ fn doc() -> Command {
             .override_usage(
                 "burdin doc [file.bd | package directory | workspace root] [OPTIONS]
        \n                 burdin doc <workspace root> -p <member>... | --workspace [--exclude <member>]... [OPTIONS]
-       \n                 burdin doc --std [OPTIONS]",
+       \n                 burdin doc --std [OPTIONS]
+       \n                 burdin doc [<target> | --std] --serve [--port <n>] [--open] [OPTIONS]",
             )
             .arg(target_or_here())
             .args(member_selection())
@@ -1080,6 +1082,9 @@ fn doc() -> Command {
                 option("output-format", "html|json", "A static site (default: html) or the documented API as JSON"),
                 flag("std", "Document the standard library the compiler carries, instead of a target")
                     .conflicts_with("target"),
+                flag("serve", "After writing the html site, serve it on 127.0.0.1 until stopped (Ctrl-C)"),
+                option("port", "n", "The port --serve listens on (default: a free port the system picks)"),
+                flag("open", "Open the served site in the default browser (with --serve)"),
                 flag("private", "Document `priv` items, fields, and methods too"),
                 flag("coverage", "Print how much of the public interface is documented, per module"),
                 flag("deny-warnings", "Exit with status 1 when a doc comment has a broken link"),
@@ -1088,6 +1093,24 @@ fn doc() -> Command {
             ])
             .after_help("The behavior is spec/doc.md."),
     )
+}
+
+fn std() -> Command {
+    Command::new("std")
+        .about("Serve the standard library's documentation on localhost")
+        .override_usage("burdin std [--port <n>] [--open] [-o <dir>]")
+        .args([
+            option("port", "n", "The port to listen on (default: a free port the system picks)"),
+            flag("open", "Open the site in the default browser"),
+            Arg::new("out").short('o').long("out").value_name("dir").help(
+                "Where to write the site (default: $BURDIN_HOME/cache/doc/std-<version>, rewritten on every run)",
+            ),
+        ])
+        .after_help(
+            "Generates the documentation of the standard library this compiler carries and serves it on 127.0.0.1 \
+             until stopped (Ctrl-C); the address is printed to standard error. It is `burdin doc --std --serve` with \
+             the site kept out of the working directory. The behavior is spec/doc.md (DC27).",
+        )
 }
 
 fn new() -> Command {
