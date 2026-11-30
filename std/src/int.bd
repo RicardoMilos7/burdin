@@ -74,15 +74,23 @@ fn i8.checked_pow(self, exp: u32): Option<i8> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -601,18 +609,16 @@ priv fn i8_parse_radix(s: str, radix: u32): Result<i8, ParseIntError> {
                 if scaled.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
+                let next = if negative { scaled.unwrap().checked_sub(digit) } else { scaled.unwrap().checked_add(digit) }
                 if next.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -771,15 +777,23 @@ fn i16.checked_pow(self, exp: u32): Option<i16> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -1306,18 +1320,16 @@ priv fn i16_parse_radix(s: str, radix: u32): Result<i16, ParseIntError> {
                 if scaled.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
+                let next = if negative { scaled.unwrap().checked_sub(digit) } else { scaled.unwrap().checked_add(digit) }
                 if next.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -1476,15 +1488,23 @@ fn i32.checked_pow(self, exp: u32): Option<i32> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -2011,18 +2031,16 @@ priv fn i32_parse_radix(s: str, radix: u32): Result<i32, ParseIntError> {
                 if scaled.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
+                let next = if negative { scaled.unwrap().checked_sub(digit) } else { scaled.unwrap().checked_add(digit) }
                 if next.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -2181,15 +2199,23 @@ fn i64.checked_pow(self, exp: u32): Option<i64> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -2716,18 +2742,16 @@ priv fn i64_parse_radix(s: str, radix: u32): Result<i64, ParseIntError> {
                 if scaled.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
+                let next = if negative { scaled.unwrap().checked_sub(digit) } else { scaled.unwrap().checked_add(digit) }
                 if next.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -2782,16 +2806,7 @@ fn i64.to_string_radix(self, radix: u32): String {
 /// ```
 fn i64.to_le_bytes(self): [u8; 8] {
     let v: u64 = self as u64
-    [
-        ((v >> 0) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 56) & 255) as u8,
-    ]
+    [((v >> 0) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 56) & 255) as u8]
 }
 
 /// The bytes in big-endian order.
@@ -2802,16 +2817,7 @@ fn i64.to_le_bytes(self): [u8; 8] {
 /// ```
 fn i64.to_be_bytes(self): [u8; 8] {
     let v: u64 = self as u64
-    [
-        ((v >> 56) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 0) & 255) as u8,
-    ]
+    [((v >> 56) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 0) & 255) as u8]
 }
 
 /// The bytes in the byte order of the target, which is little-endian on every supported platform.
@@ -2826,29 +2832,13 @@ fn i64.to_ne_bytes(self): [u8; 8] {
 
 /// The value whose little-endian bytes are `b`.
 priv fn i64_from_le_bytes(b: [u8; 8]): i64 {
-    let v: u64 =
-        ((b[0] as u64) << 0) |
-        ((b[1] as u64) << 8) |
-        ((b[2] as u64) << 16) |
-        ((b[3] as u64) << 24) |
-        ((b[4] as u64) << 32) |
-        ((b[5] as u64) << 40) |
-        ((b[6] as u64) << 48) |
-        ((b[7] as u64) << 56)
+    let v: u64 = ((b[0] as u64) << 0) | ((b[1] as u64) << 8) | ((b[2] as u64) << 16) | ((b[3] as u64) << 24) | ((b[4] as u64) << 32) | ((b[5] as u64) << 40) | ((b[6] as u64) << 48) | ((b[7] as u64) << 56)
     v as i64
 }
 
 /// The value whose big-endian bytes are `b`.
 priv fn i64_from_be_bytes(b: [u8; 8]): i64 {
-    let v: u64 =
-        ((b[0] as u64) << 56) |
-        ((b[1] as u64) << 48) |
-        ((b[2] as u64) << 40) |
-        ((b[3] as u64) << 32) |
-        ((b[4] as u64) << 24) |
-        ((b[5] as u64) << 16) |
-        ((b[6] as u64) << 8) |
-        ((b[7] as u64) << 0)
+    let v: u64 = ((b[0] as u64) << 56) | ((b[1] as u64) << 48) | ((b[2] as u64) << 40) | ((b[3] as u64) << 32) | ((b[4] as u64) << 24) | ((b[5] as u64) << 16) | ((b[6] as u64) << 8) | ((b[7] as u64) << 0)
     v as i64
 }
 
@@ -2920,15 +2910,23 @@ fn i128.checked_pow(self, exp: u32): Option<i128> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -3455,18 +3453,16 @@ priv fn i128_parse_radix(s: str, radix: u32): Result<i128, ParseIntError> {
                 if scaled.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
+                let next = if negative { scaled.unwrap().checked_sub(digit) } else { scaled.unwrap().checked_add(digit) }
                 if next.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -3521,24 +3517,7 @@ fn i128.to_string_radix(self, radix: u32): String {
 /// ```
 fn i128.to_le_bytes(self): [u8; 16] {
     let v: u128 = self as u128
-    [
-        ((v >> 0) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 56) & 255) as u8,
-        ((v >> 64) & 255) as u8,
-        ((v >> 72) & 255) as u8,
-        ((v >> 80) & 255) as u8,
-        ((v >> 88) & 255) as u8,
-        ((v >> 96) & 255) as u8,
-        ((v >> 104) & 255) as u8,
-        ((v >> 112) & 255) as u8,
-        ((v >> 120) & 255) as u8,
-    ]
+    [((v >> 0) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 56) & 255) as u8, ((v >> 64) & 255) as u8, ((v >> 72) & 255) as u8, ((v >> 80) & 255) as u8, ((v >> 88) & 255) as u8, ((v >> 96) & 255) as u8, ((v >> 104) & 255) as u8, ((v >> 112) & 255) as u8, ((v >> 120) & 255) as u8]
 }
 
 /// The bytes in big-endian order.
@@ -3549,24 +3528,7 @@ fn i128.to_le_bytes(self): [u8; 16] {
 /// ```
 fn i128.to_be_bytes(self): [u8; 16] {
     let v: u128 = self as u128
-    [
-        ((v >> 120) & 255) as u8,
-        ((v >> 112) & 255) as u8,
-        ((v >> 104) & 255) as u8,
-        ((v >> 96) & 255) as u8,
-        ((v >> 88) & 255) as u8,
-        ((v >> 80) & 255) as u8,
-        ((v >> 72) & 255) as u8,
-        ((v >> 64) & 255) as u8,
-        ((v >> 56) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 0) & 255) as u8,
-    ]
+    [((v >> 120) & 255) as u8, ((v >> 112) & 255) as u8, ((v >> 104) & 255) as u8, ((v >> 96) & 255) as u8, ((v >> 88) & 255) as u8, ((v >> 80) & 255) as u8, ((v >> 72) & 255) as u8, ((v >> 64) & 255) as u8, ((v >> 56) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 0) & 255) as u8]
 }
 
 /// The bytes in the byte order of the target, which is little-endian on every supported platform.
@@ -3581,45 +3543,13 @@ fn i128.to_ne_bytes(self): [u8; 16] {
 
 /// The value whose little-endian bytes are `b`.
 priv fn i128_from_le_bytes(b: [u8; 16]): i128 {
-    let v: u128 =
-        ((b[0] as u128) << 0) |
-        ((b[1] as u128) << 8) |
-        ((b[2] as u128) << 16) |
-        ((b[3] as u128) << 24) |
-        ((b[4] as u128) << 32) |
-        ((b[5] as u128) << 40) |
-        ((b[6] as u128) << 48) |
-        ((b[7] as u128) << 56) |
-        ((b[8] as u128) << 64) |
-        ((b[9] as u128) << 72) |
-        ((b[10] as u128) << 80) |
-        ((b[11] as u128) << 88) |
-        ((b[12] as u128) << 96) |
-        ((b[13] as u128) << 104) |
-        ((b[14] as u128) << 112) |
-        ((b[15] as u128) << 120)
+    let v: u128 = ((b[0] as u128) << 0) | ((b[1] as u128) << 8) | ((b[2] as u128) << 16) | ((b[3] as u128) << 24) | ((b[4] as u128) << 32) | ((b[5] as u128) << 40) | ((b[6] as u128) << 48) | ((b[7] as u128) << 56) | ((b[8] as u128) << 64) | ((b[9] as u128) << 72) | ((b[10] as u128) << 80) | ((b[11] as u128) << 88) | ((b[12] as u128) << 96) | ((b[13] as u128) << 104) | ((b[14] as u128) << 112) | ((b[15] as u128) << 120)
     v as i128
 }
 
 /// The value whose big-endian bytes are `b`.
 priv fn i128_from_be_bytes(b: [u8; 16]): i128 {
-    let v: u128 =
-        ((b[0] as u128) << 120) |
-        ((b[1] as u128) << 112) |
-        ((b[2] as u128) << 104) |
-        ((b[3] as u128) << 96) |
-        ((b[4] as u128) << 88) |
-        ((b[5] as u128) << 80) |
-        ((b[6] as u128) << 72) |
-        ((b[7] as u128) << 64) |
-        ((b[8] as u128) << 56) |
-        ((b[9] as u128) << 48) |
-        ((b[10] as u128) << 40) |
-        ((b[11] as u128) << 32) |
-        ((b[12] as u128) << 24) |
-        ((b[13] as u128) << 16) |
-        ((b[14] as u128) << 8) |
-        ((b[15] as u128) << 0)
+    let v: u128 = ((b[0] as u128) << 120) | ((b[1] as u128) << 112) | ((b[2] as u128) << 104) | ((b[3] as u128) << 96) | ((b[4] as u128) << 88) | ((b[5] as u128) << 80) | ((b[6] as u128) << 72) | ((b[7] as u128) << 64) | ((b[8] as u128) << 56) | ((b[9] as u128) << 48) | ((b[10] as u128) << 40) | ((b[11] as u128) << 32) | ((b[12] as u128) << 24) | ((b[13] as u128) << 16) | ((b[14] as u128) << 8) | ((b[15] as u128) << 0)
     v as i128
 }
 
@@ -3691,15 +3621,23 @@ fn isize.checked_pow(self, exp: u32): Option<isize> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -4226,18 +4164,16 @@ priv fn isize_parse_radix(s: str, radix: u32): Result<isize, ParseIntError> {
                 if scaled.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
+                let next = if negative { scaled.unwrap().checked_sub(digit) } else { scaled.unwrap().checked_add(digit) }
                 if next.is_none() {
                     return Result.Err(ParseIntError.Invalid)
                 }
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -4292,16 +4228,7 @@ fn isize.to_string_radix(self, radix: u32): String {
 /// ```
 fn isize.to_le_bytes(self): [u8; 8] {
     let v: usize = self as usize
-    [
-        ((v >> 0) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 56) & 255) as u8,
-    ]
+    [((v >> 0) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 56) & 255) as u8]
 }
 
 /// The bytes in big-endian order.
@@ -4312,16 +4239,7 @@ fn isize.to_le_bytes(self): [u8; 8] {
 /// ```
 fn isize.to_be_bytes(self): [u8; 8] {
     let v: usize = self as usize
-    [
-        ((v >> 56) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 0) & 255) as u8,
-    ]
+    [((v >> 56) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 0) & 255) as u8]
 }
 
 /// The bytes in the byte order of the target, which is little-endian on every supported platform.
@@ -4336,29 +4254,13 @@ fn isize.to_ne_bytes(self): [u8; 8] {
 
 /// The value whose little-endian bytes are `b`.
 priv fn isize_from_le_bytes(b: [u8; 8]): isize {
-    let v: usize =
-        ((b[0] as usize) << 0) |
-        ((b[1] as usize) << 8) |
-        ((b[2] as usize) << 16) |
-        ((b[3] as usize) << 24) |
-        ((b[4] as usize) << 32) |
-        ((b[5] as usize) << 40) |
-        ((b[6] as usize) << 48) |
-        ((b[7] as usize) << 56)
+    let v: usize = ((b[0] as usize) << 0) | ((b[1] as usize) << 8) | ((b[2] as usize) << 16) | ((b[3] as usize) << 24) | ((b[4] as usize) << 32) | ((b[5] as usize) << 40) | ((b[6] as usize) << 48) | ((b[7] as usize) << 56)
     v as isize
 }
 
 /// The value whose big-endian bytes are `b`.
 priv fn isize_from_be_bytes(b: [u8; 8]): isize {
-    let v: usize =
-        ((b[0] as usize) << 56) |
-        ((b[1] as usize) << 48) |
-        ((b[2] as usize) << 40) |
-        ((b[3] as usize) << 32) |
-        ((b[4] as usize) << 24) |
-        ((b[5] as usize) << 16) |
-        ((b[6] as usize) << 8) |
-        ((b[7] as usize) << 0)
+    let v: usize = ((b[0] as usize) << 56) | ((b[1] as usize) << 48) | ((b[2] as usize) << 40) | ((b[3] as usize) << 32) | ((b[4] as usize) << 24) | ((b[5] as usize) << 16) | ((b[6] as usize) << 8) | ((b[7] as usize) << 0)
     v as isize
 }
 
@@ -4430,15 +4332,23 @@ fn u8.checked_pow(self, exp: u32): Option<u8> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -4907,7 +4817,9 @@ priv fn u8_parse_radix(s: str, radix: u32): Result<u8, ParseIntError> {
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -5061,15 +4973,23 @@ fn u16.checked_pow(self, exp: u32): Option<u16> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -5546,7 +5466,9 @@ priv fn u16_parse_radix(s: str, radix: u32): Result<u16, ParseIntError> {
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -5700,15 +5622,23 @@ fn u32.checked_pow(self, exp: u32): Option<u32> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -6185,7 +6115,9 @@ priv fn u32_parse_radix(s: str, radix: u32): Result<u32, ParseIntError> {
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -6339,15 +6271,23 @@ fn u64.checked_pow(self, exp: u32): Option<u64> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -6824,7 +6764,9 @@ priv fn u64_parse_radix(s: str, radix: u32): Result<u64, ParseIntError> {
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -6876,16 +6818,7 @@ fn u64.to_string_radix(self, radix: u32): String {
 /// ```
 fn u64.to_le_bytes(self): [u8; 8] {
     let v: u64 = self
-    [
-        ((v >> 0) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 56) & 255) as u8,
-    ]
+    [((v >> 0) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 56) & 255) as u8]
 }
 
 /// The bytes in big-endian order.
@@ -6896,16 +6829,7 @@ fn u64.to_le_bytes(self): [u8; 8] {
 /// ```
 fn u64.to_be_bytes(self): [u8; 8] {
     let v: u64 = self
-    [
-        ((v >> 56) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 0) & 255) as u8,
-    ]
+    [((v >> 56) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 0) & 255) as u8]
 }
 
 /// The bytes in the byte order of the target, which is little-endian on every supported platform.
@@ -6920,26 +6844,12 @@ fn u64.to_ne_bytes(self): [u8; 8] {
 
 /// The value whose little-endian bytes are `b`.
 priv fn u64_from_le_bytes(b: [u8; 8]): u64 {
-    ((b[0] as u64) << 0) |
-        ((b[1] as u64) << 8) |
-        ((b[2] as u64) << 16) |
-        ((b[3] as u64) << 24) |
-        ((b[4] as u64) << 32) |
-        ((b[5] as u64) << 40) |
-        ((b[6] as u64) << 48) |
-        ((b[7] as u64) << 56)
+    ((b[0] as u64) << 0) | ((b[1] as u64) << 8) | ((b[2] as u64) << 16) | ((b[3] as u64) << 24) | ((b[4] as u64) << 32) | ((b[5] as u64) << 40) | ((b[6] as u64) << 48) | ((b[7] as u64) << 56)
 }
 
 /// The value whose big-endian bytes are `b`.
 priv fn u64_from_be_bytes(b: [u8; 8]): u64 {
-    ((b[0] as u64) << 56) |
-        ((b[1] as u64) << 48) |
-        ((b[2] as u64) << 40) |
-        ((b[3] as u64) << 32) |
-        ((b[4] as u64) << 24) |
-        ((b[5] as u64) << 16) |
-        ((b[6] as u64) << 8) |
-        ((b[7] as u64) << 0)
+    ((b[0] as u64) << 56) | ((b[1] as u64) << 48) | ((b[2] as u64) << 40) | ((b[3] as u64) << 32) | ((b[4] as u64) << 24) | ((b[5] as u64) << 16) | ((b[6] as u64) << 8) | ((b[7] as u64) << 0)
 }
 
 /// The value whose native-endian bytes are `b`.
@@ -7010,15 +6920,23 @@ fn u128.checked_pow(self, exp: u32): Option<u128> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -7495,7 +7413,9 @@ priv fn u128_parse_radix(s: str, radix: u32): Result<u128, ParseIntError> {
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -7547,24 +7467,7 @@ fn u128.to_string_radix(self, radix: u32): String {
 /// ```
 fn u128.to_le_bytes(self): [u8; 16] {
     let v: u128 = self
-    [
-        ((v >> 0) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 56) & 255) as u8,
-        ((v >> 64) & 255) as u8,
-        ((v >> 72) & 255) as u8,
-        ((v >> 80) & 255) as u8,
-        ((v >> 88) & 255) as u8,
-        ((v >> 96) & 255) as u8,
-        ((v >> 104) & 255) as u8,
-        ((v >> 112) & 255) as u8,
-        ((v >> 120) & 255) as u8,
-    ]
+    [((v >> 0) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 56) & 255) as u8, ((v >> 64) & 255) as u8, ((v >> 72) & 255) as u8, ((v >> 80) & 255) as u8, ((v >> 88) & 255) as u8, ((v >> 96) & 255) as u8, ((v >> 104) & 255) as u8, ((v >> 112) & 255) as u8, ((v >> 120) & 255) as u8]
 }
 
 /// The bytes in big-endian order.
@@ -7575,24 +7478,7 @@ fn u128.to_le_bytes(self): [u8; 16] {
 /// ```
 fn u128.to_be_bytes(self): [u8; 16] {
     let v: u128 = self
-    [
-        ((v >> 120) & 255) as u8,
-        ((v >> 112) & 255) as u8,
-        ((v >> 104) & 255) as u8,
-        ((v >> 96) & 255) as u8,
-        ((v >> 88) & 255) as u8,
-        ((v >> 80) & 255) as u8,
-        ((v >> 72) & 255) as u8,
-        ((v >> 64) & 255) as u8,
-        ((v >> 56) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 0) & 255) as u8,
-    ]
+    [((v >> 120) & 255) as u8, ((v >> 112) & 255) as u8, ((v >> 104) & 255) as u8, ((v >> 96) & 255) as u8, ((v >> 88) & 255) as u8, ((v >> 80) & 255) as u8, ((v >> 72) & 255) as u8, ((v >> 64) & 255) as u8, ((v >> 56) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 0) & 255) as u8]
 }
 
 /// The bytes in the byte order of the target, which is little-endian on every supported platform.
@@ -7607,42 +7493,12 @@ fn u128.to_ne_bytes(self): [u8; 16] {
 
 /// The value whose little-endian bytes are `b`.
 priv fn u128_from_le_bytes(b: [u8; 16]): u128 {
-    ((b[0] as u128) << 0) |
-        ((b[1] as u128) << 8) |
-        ((b[2] as u128) << 16) |
-        ((b[3] as u128) << 24) |
-        ((b[4] as u128) << 32) |
-        ((b[5] as u128) << 40) |
-        ((b[6] as u128) << 48) |
-        ((b[7] as u128) << 56) |
-        ((b[8] as u128) << 64) |
-        ((b[9] as u128) << 72) |
-        ((b[10] as u128) << 80) |
-        ((b[11] as u128) << 88) |
-        ((b[12] as u128) << 96) |
-        ((b[13] as u128) << 104) |
-        ((b[14] as u128) << 112) |
-        ((b[15] as u128) << 120)
+    ((b[0] as u128) << 0) | ((b[1] as u128) << 8) | ((b[2] as u128) << 16) | ((b[3] as u128) << 24) | ((b[4] as u128) << 32) | ((b[5] as u128) << 40) | ((b[6] as u128) << 48) | ((b[7] as u128) << 56) | ((b[8] as u128) << 64) | ((b[9] as u128) << 72) | ((b[10] as u128) << 80) | ((b[11] as u128) << 88) | ((b[12] as u128) << 96) | ((b[13] as u128) << 104) | ((b[14] as u128) << 112) | ((b[15] as u128) << 120)
 }
 
 /// The value whose big-endian bytes are `b`.
 priv fn u128_from_be_bytes(b: [u8; 16]): u128 {
-    ((b[0] as u128) << 120) |
-        ((b[1] as u128) << 112) |
-        ((b[2] as u128) << 104) |
-        ((b[3] as u128) << 96) |
-        ((b[4] as u128) << 88) |
-        ((b[5] as u128) << 80) |
-        ((b[6] as u128) << 72) |
-        ((b[7] as u128) << 64) |
-        ((b[8] as u128) << 56) |
-        ((b[9] as u128) << 48) |
-        ((b[10] as u128) << 40) |
-        ((b[11] as u128) << 32) |
-        ((b[12] as u128) << 24) |
-        ((b[13] as u128) << 16) |
-        ((b[14] as u128) << 8) |
-        ((b[15] as u128) << 0)
+    ((b[0] as u128) << 120) | ((b[1] as u128) << 112) | ((b[2] as u128) << 104) | ((b[3] as u128) << 96) | ((b[4] as u128) << 88) | ((b[5] as u128) << 80) | ((b[6] as u128) << 72) | ((b[7] as u128) << 64) | ((b[8] as u128) << 56) | ((b[9] as u128) << 48) | ((b[10] as u128) << 40) | ((b[11] as u128) << 32) | ((b[12] as u128) << 24) | ((b[13] as u128) << 16) | ((b[14] as u128) << 8) | ((b[15] as u128) << 0)
 }
 
 /// The value whose native-endian bytes are `b`.
@@ -7713,15 +7569,23 @@ fn usize.checked_pow(self, exp: u32): Option<usize> {
     while e > 0 {
         if e & 1 == 1 {
             match result.checked_mul(base) {
-                Option.Some(v) => { result = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    result = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
         e = e >> 1
         if e > 0 {
             match base.checked_mul(base) {
-                Option.Some(v) => { base = v }
-                Option.None => { return Option.None }
+                Option.Some(v) => {
+                    base = v
+                }
+                Option.None => {
+                    return Option.None
+                }
             }
         }
     }
@@ -8198,7 +8062,9 @@ priv fn usize_parse_radix(s: str, radix: u32): Result<usize, ParseIntError> {
                 value = next.unwrap()
                 seen_digit = true
             }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
+            Option.None => {
+                return Result.Err(ParseIntError.Invalid)
+            }
         }
     }
     if !seen_digit {
@@ -8250,16 +8116,7 @@ fn usize.to_string_radix(self, radix: u32): String {
 /// ```
 fn usize.to_le_bytes(self): [u8; 8] {
     let v: usize = self
-    [
-        ((v >> 0) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 56) & 255) as u8,
-    ]
+    [((v >> 0) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 56) & 255) as u8]
 }
 
 /// The bytes in big-endian order.
@@ -8270,16 +8127,7 @@ fn usize.to_le_bytes(self): [u8; 8] {
 /// ```
 fn usize.to_be_bytes(self): [u8; 8] {
     let v: usize = self
-    [
-        ((v >> 56) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 0) & 255) as u8,
-    ]
+    [((v >> 56) & 255) as u8, ((v >> 48) & 255) as u8, ((v >> 40) & 255) as u8, ((v >> 32) & 255) as u8, ((v >> 24) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, ((v >> 0) & 255) as u8]
 }
 
 /// The bytes in the byte order of the target, which is little-endian on every supported platform.
@@ -8294,26 +8142,12 @@ fn usize.to_ne_bytes(self): [u8; 8] {
 
 /// The value whose little-endian bytes are `b`.
 priv fn usize_from_le_bytes(b: [u8; 8]): usize {
-    ((b[0] as usize) << 0) |
-        ((b[1] as usize) << 8) |
-        ((b[2] as usize) << 16) |
-        ((b[3] as usize) << 24) |
-        ((b[4] as usize) << 32) |
-        ((b[5] as usize) << 40) |
-        ((b[6] as usize) << 48) |
-        ((b[7] as usize) << 56)
+    ((b[0] as usize) << 0) | ((b[1] as usize) << 8) | ((b[2] as usize) << 16) | ((b[3] as usize) << 24) | ((b[4] as usize) << 32) | ((b[5] as usize) << 40) | ((b[6] as usize) << 48) | ((b[7] as usize) << 56)
 }
 
 /// The value whose big-endian bytes are `b`.
 priv fn usize_from_be_bytes(b: [u8; 8]): usize {
-    ((b[0] as usize) << 56) |
-        ((b[1] as usize) << 48) |
-        ((b[2] as usize) << 40) |
-        ((b[3] as usize) << 32) |
-        ((b[4] as usize) << 24) |
-        ((b[5] as usize) << 16) |
-        ((b[6] as usize) << 8) |
-        ((b[7] as usize) << 0)
+    ((b[0] as usize) << 56) | ((b[1] as usize) << 48) | ((b[2] as usize) << 40) | ((b[3] as usize) << 32) | ((b[4] as usize) << 24) | ((b[5] as usize) << 16) | ((b[6] as usize) << 8) | ((b[7] as usize) << 0)
 }
 
 /// The value whose native-endian bytes are `b`.
