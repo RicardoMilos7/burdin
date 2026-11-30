@@ -70,6 +70,15 @@ pub struct Item {
     pub is_priv: bool,
 }
 
+/// A generic parameter in scope, with the bounds written for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GenericParam {
+    pub name: String,
+    /// Each bound's interface name (`Iterator` for `Iterator<i32>`, `Display` for `fmt.Display`) and the span of its
+    /// spelling.
+    pub bounds: Vec<(String, (u32, u32))>,
+}
+
 /// A `use` declaration.
 #[derive(Clone, Debug)]
 pub struct Use {
@@ -287,16 +296,37 @@ impl FileIndex {
             .find_map(|i| i.owner.clone())
     }
 
-    /// The generic parameters the function around a byte offset declares, each with the names of its bounds: from its
-    /// `<...>` list and its `where` clause (`fn f<S: Serializer + Clone>(...)`, `where S: Serializer`). Read from the
-    /// tokens, so it holds while the body does not parse.
-    pub fn generic_params(&self, offset: u32) -> Vec<(String, Vec<String>)> {
-        let Some(f) = self.function_around(offset) else { return Vec::new() };
-        let Some(body) = f.body else { return Vec::new() };
-        let Some(name) = self.tokens.iter().position(|t| t.lo == f.name_span.0) else { return Vec::new() };
+    /// The generic parameters in scope at a byte offset, each with its bounds: those of the impl block or interface
+    /// around it (`Shelf<T> where T: Heavy { ... }`, `interface Source<T: Clone>`), then those of the function around
+    /// it, from its `<...>` list and its `where` clause (`fn f<S: Serializer + Clone>(...)`, `where S: Serializer`). A
+    /// function's parameter hides one of the same name around it. Read from the tokens, so it holds while the body does
+    /// not parse.
+    pub fn generic_params(&self, offset: u32) -> Vec<GenericParam> {
+        let mut out: Vec<GenericParam> = Vec::new();
+        let around = |i: &&Item| i.span.0 <= offset && offset <= i.span.1;
+        for container in self.items.iter().filter(|i| matches!(i.kind, Kind::Impl | Kind::Interface)).filter(around) {
+            let Some(name) = self.tokens.iter().position(|t| t.lo == container.name_span.0) else { continue };
+            // An impl block's type is its whole name (`Shelf<T>`), so only its `where` clause can bound a parameter.
+            let after = self.tokens.iter().position(|t| t.lo >= container.name_span.1).unwrap_or(self.tokens.len());
+            let Some(body) = self.tokens[after..].iter().find(|t| t.kind == Tk::LBrace) else { continue };
+            let list = container.kind == Kind::Interface;
+            replace_params(&mut out, self.head_params(name, list, body.lo));
+        }
+        if let Some(f) = self.function_around(offset)
+            && let Some(body) = f.body
+            && let Some(name) = self.tokens.iter().position(|t| t.lo == f.name_span.0)
+        {
+            replace_params(&mut out, self.head_params(name, true, body.0));
+        }
+        out
+    }
+
+    /// The generic parameters a declaration's head declares: the `<...>` list right after its name at token `name`
+    /// (when `list`), and the `where` clause before byte `end`. A parameter bounded in both places is listed once.
+    fn head_params(&self, name: usize, list: bool, end: u32) -> Vec<GenericParam> {
         let mut out = Vec::new();
         let mut i = name + 1;
-        if self.tokens.get(i).is_some_and(|t| t.kind == Tk::Lt) {
+        if list && self.tokens.get(i).is_some_and(|t| t.kind == Tk::Lt) {
             let mut depth = 0;
             let mut close = None;
             for (j, t) in self.tokens.iter().enumerate().skip(i) {
@@ -320,18 +350,61 @@ impl FileIndex {
         // The `where` clause, between the signature and the body.
         let clause: Vec<Tok> = self.tokens[i.min(self.tokens.len())..]
             .iter()
-            .take_while(|t| t.lo < body.0)
+            .take_while(|t| t.lo < end)
             .skip_while(|t| t.kind != Tk::Keyword("where"))
             .skip(1)
             .cloned()
             .collect();
-        out.extend(parse_params(&clause));
+        for param in parse_params(&clause) {
+            match out.iter_mut().find(|p| p.name == param.name) {
+                Some(p) => p.bounds.extend(param.bounds),
+                None => out.push(param),
+            }
+        }
         out
     }
 
-    /// The bounds of a generic parameter of the function around a byte offset, or `None` when `param` is not one.
+    /// The generic parameter `param` in scope at a byte offset, or `None` when it is not one.
+    pub fn generic_param(&self, offset: u32, param: &str) -> Option<GenericParam> {
+        self.generic_params(offset).into_iter().find(|p| p.name == param)
+    }
+
+    /// The names of the bounds of a generic parameter in scope at a byte offset, or `None` when `param` is not one.
     pub fn bounds_of(&self, offset: u32, param: &str) -> Option<Vec<String>> {
-        self.generic_params(offset).into_iter().find(|(name, _)| name == param).map(|(_, bounds)| bounds)
+        self.generic_param(offset, param).map(|p| p.bounds.into_iter().map(|(name, _)| name).collect())
+    }
+
+    /// The generic parameter the value `name` used at byte `at` is declared with, when its last binding before `at`
+    /// names one as its whole type: a parameter `x: T`, or `let x: T`. A `let` or `for` binding without that
+    /// annotation (`let x = ...`) says nothing, and hides an earlier one that did.
+    pub fn declared_generic(&self, at: u32, name: &str) -> Option<GenericParam> {
+        let function = self.function_around(at)?;
+        let body = function.body?.0;
+        let binding = (2..self.tokens.len()).rev().find(|&j| {
+            let t = &self.tokens[j];
+            if t.ident() != Some(name) || t.lo < function.span.0 || t.hi > at {
+                return false;
+            }
+            let prev = &self.tokens[j - 1].kind;
+            if t.lo < body {
+                // A parameter of the signature: `(x: T`, `, mut x: T`.
+                matches!(prev, Tk::LParen | Tk::Comma | Tk::Keyword("mut" | "own"))
+                    && self.tokens.get(j + 1).is_some_and(|c| c.kind == Tk::Colon)
+            } else {
+                // `let x`, `let mut x`, `for x`.
+                let introducer = |k: &Tk| matches!(k, Tk::Keyword("let" | "for"));
+                introducer(prev) || (*prev == Tk::Keyword("mut") && introducer(&self.tokens[j - 2].kind))
+            }
+        })?;
+        if self.tokens.get(binding + 1)?.kind != Tk::Colon {
+            return None;
+        }
+        let ty = self.tokens.get(binding + 2)?.ident()?;
+        // `x: T` alone, not `x: T.Item` or `x: Wrapper<T>`.
+        if self.tokens.get(binding + 3).is_some_and(|t| matches!(t.kind, Tk::Dot | Tk::Lt)) {
+            return None;
+        }
+        self.generic_param(at, ty)
     }
 
     /// The type a parameter of the function around a byte offset is declared with, by its base name (`s: S` gives
@@ -395,13 +468,14 @@ impl FileIndex {
 /// The parameters of a generic list or a `where` clause, each with the names of its bounds: `S: Serializer + Clone,
 /// T: Ord` gives `S` with `Serializer` and `Clone`, and `T` with `Ord`. Bounds are the last name of each `+`-separated
 /// path; the arguments inside `<...>` are not read.
-fn parse_params(tokens: &[Tok]) -> Vec<(String, Vec<String>)> {
+fn parse_params(tokens: &[Tok]) -> Vec<GenericParam> {
     // A comma after the last token closes the last parameter.
     let closing = Tok { kind: Tk::Comma, lo: 0, hi: 0 };
-    let mut out = Vec::new();
+    let mut out: Vec<GenericParam> = Vec::new();
     let mut name: Option<String> = None;
-    let mut bounds: Vec<String> = Vec::new();
-    let mut last: Option<String> = None;
+    let mut bounds: Vec<(String, (u32, u32))> = Vec::new();
+    // The bound being read: the last name of its path, and its span so far.
+    let mut current: Option<(String, (u32, u32))> = None;
     let mut in_bounds = false;
     let mut depth = 0i32;
     for t in tokens.iter().chain(std::iter::once(&closing)) {
@@ -409,25 +483,49 @@ fn parse_params(tokens: &[Tok]) -> Vec<(String, Vec<String>)> {
             Tk::Lt => depth += 1,
             Tk::Gt => depth -= 1,
             Tk::Comma if depth == 0 => {
-                bounds.extend(last.take());
+                bounds.extend(current.take());
                 if let Some(n) = name.take() {
-                    out.push((n, std::mem::take(&mut bounds)));
+                    match out.iter_mut().find(|p| p.name == n) {
+                        Some(p) => p.bounds.append(&mut bounds),
+                        None => out.push(GenericParam { name: n, bounds: std::mem::take(&mut bounds) }),
+                    }
                 }
+                bounds.clear();
                 in_bounds = false;
+                continue;
             }
             Tk::Colon if depth == 0 && !in_bounds => in_bounds = true,
             Tk::Ident(word) if depth == 0 => {
                 if !in_bounds {
                     name.get_or_insert_with(|| word.clone());
+                } else if let Some((last, (_, hi))) = &mut current {
+                    *last = word.clone();
+                    *hi = t.hi;
                 } else {
-                    last = Some(word.clone());
+                    current = Some((word.clone(), (t.lo, t.hi)));
                 }
+                continue;
             }
-            Tk::Other if depth == 0 && in_bounds => bounds.extend(last.take()),
+            Tk::Other if depth == 0 && in_bounds => {
+                bounds.extend(current.take());
+                continue;
+            }
             _ => {}
+        }
+        // A bound's type arguments and the dots of its path belong to its spelling.
+        if let Some((_, (_, hi))) = &mut current {
+            *hi = t.hi;
         }
     }
     out
+}
+
+/// Adds a declaration's generic parameters to those around it; one of the same name hides the outer one.
+fn replace_params(out: &mut Vec<GenericParam>, inner: Vec<GenericParam>) {
+    for param in inner {
+        out.retain(|p| p.name != param.name);
+        out.push(param);
+    }
 }
 
 struct Builder<'a> {
@@ -695,6 +793,13 @@ fn flatten(tokens: &[Token], out: &mut Vec<Tok>) {
             TokenKind::RBracket => Tk::RBracket,
             TokenKind::Lt => Tk::Lt,
             TokenKind::Gt => Tk::Gt,
+            // `>>` closes two generic argument lists (`Iterator<List<i32>>`) as often as it shifts, and the generic
+            // parameters are read by counting brackets one at a time.
+            TokenKind::Shr => {
+                out.push(Tok { kind: Tk::Gt, lo: t.span.lo, hi: t.span.lo + 1 });
+                out.push(Tok { kind: Tk::Gt, lo: t.span.lo + 1, hi: t.span.hi });
+                continue;
+            }
             TokenKind::Reserved(_) => Tk::Keyword("derive"),
             other => match keyword_text(other) {
                 Some(word) => Tk::Keyword(word),
@@ -747,5 +852,53 @@ mod tests {
         assert!(!is_identifier("fn"));
         assert!(!is_identifier("2x"));
         assert!(!is_identifier("_"));
+    }
+
+    /// The bounds of each generic parameter in scope at the first `needle`, as `name: A + B` with each bound spelled.
+    fn params_at(text: &str, needle: &str) -> Vec<String> {
+        let ix = index(text);
+        let at = text.find(needle).unwrap() as u32;
+        ix.generic_params(at)
+            .iter()
+            .map(|p| {
+                let bounds: Vec<&str> =
+                    p.bounds.iter().map(|(_, (lo, hi))| &text[*lo as usize..*hi as usize]).collect();
+                format!("{}: {}", p.name, bounds.join(" + "))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn generic_parameters_come_from_the_function_its_where_clause_and_the_block_around_it() {
+        let text = "interface Source<T: Clone> {\n    fn get(self): T\n    fn twice(self): T { self.get() }\n}\n\
+                    Shelf<T> where T: Heavy + std.fmt.Display {\n    fn label<U: Named>(self, u: U): T where U: Clone {\n        u\n    }\n}\n\
+                    fn f<I: Iterator<List<i32>>, J>(it: I, j: J): i32 where J: Ord {\n    0\n}\n";
+        assert_eq!(params_at(text, "self.get"), vec!["T: Clone"]);
+        assert_eq!(params_at(text, "        u"), vec!["T: Heavy + std.fmt.Display", "U: Named + Clone"]);
+        // `>>` closes both lists, so `J` and its `where` bound are still read.
+        assert_eq!(params_at(text, "    0"), vec!["I: Iterator<List<i32>>", "J: Ord"]);
+        let ix = index(text);
+        let names: Vec<String> =
+            ix.bounds_of(text.find("        u").unwrap() as u32, "T").unwrap().into_iter().collect();
+        assert_eq!(names, vec!["Heavy", "Display"]);
+    }
+
+    #[test]
+    fn a_function_parameter_hides_the_one_of_the_block_around_it() {
+        let text = "Shelf<T> where T: Heavy {\n    fn swap<T: Named>(self, t: T) {\n        t\n    }\n}\n";
+        assert_eq!(params_at(text, "        t"), vec!["T: Named"]);
+    }
+
+    #[test]
+    fn a_value_is_declared_with_a_generic_parameter_until_a_let_hides_it() {
+        let text = "fn f<T: Named>(mut x: T, n: i32) {\n    x.name()\n    let y: T = x\n    y.name()\n    \
+                    let x = 1\n    x.abs()\n    g(n)\n    n.abs()\n}\n";
+        let ix = index(text);
+        let at = |needle: &str| text.find(needle).unwrap() as u32 + 1;
+        assert_eq!(ix.declared_generic(at("x.name"), "x").map(|p| p.name), Some("T".to_string()));
+        assert_eq!(ix.declared_generic(at("y.name"), "y").map(|p| p.name), Some("T".to_string()));
+        assert_eq!(ix.declared_generic(at("x.abs"), "x"), None);
+        // `n: i32` is not generic, and passing `n` to a call does not declare it again.
+        assert_eq!(ix.declared_generic(at("n.abs"), "n"), None);
     }
 }

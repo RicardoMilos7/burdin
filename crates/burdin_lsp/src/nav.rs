@@ -4,9 +4,11 @@
 //! A name is resolved in this order: a declaration written at the position; a local's binding; the analysis's answer
 //! for an expression (a local, a parameter, a function or method, a constant); a member after a `.` (of a module, of a
 //! type, or of a value whose type the analysis knows); a name in a `use` declaration; a field name in a struct
-//! literal; and finally a type, function, constant, or variant of that name visible from the file.
+//! literal; and finally a type, function, constant, or variant of that name visible from the file. A member of a value
+//! declared with a generic parameter is resolved through the parameter's bounds before the analysis is asked, since
+//! the analysis types a generic body as one of its instances.
 
-use crate::edit::Answering;
+use crate::edit::{Answering, generic_receiver, with_required};
 use crate::index::{FileIndex, Item, Kind, Tk};
 use crate::json::Json;
 use crate::project::{Loc, Package};
@@ -216,11 +218,18 @@ impl<'a> Resolver<'a> {
     /// around `at`, a method one of its bounds declares (`s.serialize_unit` with `S: Serializer`).
     fn member_of(&mut self, from: &str, ix: &FileIndex, at: u32, ty: &str, name: &str) -> Option<Symbol> {
         if let Some(bounds) = ix.bounds_of(at, &base_type(ty)) {
-            return self.find(from, name, |i| {
-                i.kind == Kind::InterfaceMethod && i.owner.as_ref().is_some_and(|owner| bounds.contains(owner))
-            });
+            return self.bound_member(from, &bounds, name);
         }
         self.member(from, ty, name)
+    }
+
+    /// The method `name` that the bounds of a generic parameter declare, or one of the interfaces they require.
+    fn bound_member(&mut self, from: &str, bounds: &[String], name: &str) -> Option<Symbol> {
+        let all = self.all_items();
+        let interfaces = with_required(&all, bounds);
+        self.find(from, name, |i| {
+            i.kind == Kind::InterfaceMethod && i.owner.as_ref().is_some_and(|owner| interfaces.contains(owner))
+        })
     }
 
     /// The declaration item an analysis definition (a whole function or constant declaration) stands for.
@@ -272,6 +281,15 @@ impl<'a> Resolver<'a> {
             return ty
                 .and_then(|ty| self.member(path, &ty, &name))
                 .or_else(|| self.find(path, &name, |i| i.kind == Kind::Variant));
+        }
+        // A member of a value declared with a generic parameter (`x.name` with `x: T` and `T: Named`) is a method of
+        // its bounds. The analysis would name the method of whichever instance it checked (issue #1134).
+        if prev_dot {
+            let all = self.all_items();
+            if let Some(param) = generic_receiver(&ix, &all, ti - 2) {
+                let bounds: Vec<String> = param.bounds.into_iter().map(|(name, _)| name).collect();
+                return self.bound_member(path, &bounds, &name);
+            }
         }
         // The analysis's answer for an expression.
         if let Some(analysis) = self.p.current_typed()

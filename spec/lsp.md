@@ -164,7 +164,10 @@ had one answers, with positions mapped through the edit.
 `self` and `Self` name the type of the method (or impl block) around them, so `self.name` and `self.area(` resolve to
 that type's member whether or not the body parses. A value of a generic parameter's type (`s: S` with `S: Serializer`)
 resolves its methods through the bounds (the interface's declaration), and a parameter's declared type answers when no
-analysis does. The callee of a call still being written resolves like a complete one: a method named with missing
+analysis does. A value declared with a generic parameter (a parameter `x: T`, a `let x: T`, or a field of `self`
+declared `item: T`) resolves through the bounds even when an analysis answers: the analysis types a generic body as one
+of its instances, so it would name the instance's method (`Dog.weight`) where the body may only call the bound's
+(`Heavy.weight`; issue #1134). The callee of a call still being written resolves like a complete one: a method named with missing
 arguments, with an unclosed list, or without its call (`a.append()`, `a.append(`, `sq.grow`), and a function named the
 same way (issue #851).
 Tests: `definition_finds_functions_types_methods_fields_locals_and_modules`,
@@ -206,6 +209,12 @@ named without a call drops its receiver from the tree, and unclosed text has no 
 for those. A member named after a dot is never resolved through a local or parameter that shares its name when it is
 itself a member: in `resp.body.read_to_string()`, `body` is the field, and a `let body` on the same line is not its
 declaration. The method's signature shows in a nested chain as it does on a one-level call.
+A local or parameter declared with a generic parameter shows that parameter and its bounds as written (`x: T` and
+`where T: Named`), not the type of an instance; a generic parameter itself, in the signature or the body, shows `T:
+Iterator<i32>` and "generic parameter". A method of such a value shows the bound's declaration ("method of `Heavy`",
+the interfaces a bound `requires` included), and one the compiler provides through a bound (`to_string` through
+`Display`, `clone` through `Clone`, `cmp` through `Ord`) shows its signature and "provided by" the interface (issue
+#1134).
 Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_incomplete_call` (`fixtures/incomplete`),
 `hover_on_a_method_of_a_nested_receiver_shows_its_signature` (`fixtures/nested`),
 `the_ownership_lens_shows_moves_and_drops_and_a_hover_lists_them`
@@ -244,7 +253,12 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   method's receiver), whether or not the body parses. A value whose type is a generic parameter (`s: S`) offers the
   methods of the parameter's bounds (`S: Serializer` gives `serialize_bool`, `serialize_unit`, ...), read from the
   function's `<...>` list or `where` clause; with no analysis to answer, the parameter's declared type says what it is
-  (issue #852). A member chain whose last member is still missing (`resp.body.`, `client.send(req).`) is typed from the
+  (issue #852). The bounds of the impl block or interface around the function count too (`Shelf<T> where T: Heavy`),
+  a bound brings the interfaces it `requires` and their default methods, and the methods the compiler provides through
+  a bound (`to_string` through `Display`, `clone` through `Clone`, `cmp` through `Ord`) are offered. A value declared
+  with a generic parameter (`x: T`, `let x: T`, a field of `self` declared `item: T`) offers only what its bounds give,
+  even when an analysis types it: that analysis is an instance's, and its fields and methods (`Dog`'s `id`) are not
+  the body's to use. A later `let x` without an annotation hides the parameter (issue #1134). A member chain whose last member is still missing (`resp.body.`, `client.send(req).`) is typed from the
   declarations when the typed tree does not hold its receiver (the analysis of the text with the dangling dot types it
   `{error}`): the root's type (a local, a parameter, or `self`), then each field's declared type and each method's
   return type, so the list appears on the keystroke that types the dot (issue #879). A name that is an official
@@ -363,8 +377,10 @@ Tests: `completion_offers_members_names_in_scope_and_imports`, `a_dependency_in_
 `a_member_of_an_unloaded_official_package_adds_its_use`,
 `arrays_and_slices_offer_the_slice_methods_and_a_list_does_not` (`fixtures/arrays`: an array local, an array literal,
 a `[i32]` and a `[u8]` parameter, and a `List`), `ranges_tuples_and_iterators_have_members` (`fixtures/receivers`),
-`array_and_slice_methods_answer_hover_definition_and_signature_help`; the `builtins.rs`, `nav.rs`, and
-`official.rs` unit tests.
+`array_and_slice_methods_answer_hover_definition_and_signature_help`,
+`a_bounded_receiver_offers_the_methods_of_its_bounds`, `a_bounded_receiver_completes_on_an_unfinished_line`,
+`hover_on_a_bounded_receiver_names_the_bounds`, `definition_of_a_bound_method_is_the_interface_method`
+(`bounds.rs`, `fixtures/bounds`); the `builtins.rs`, `index.rs`, `nav.rs`, and `official.rs` unit tests.
 
 **LS13. Signature help and inlay hints.** Inside a call's argument list, signature help shows the callee's signature
 with each parameter's label range and the active parameter (counting commas at the call's depth; a method's `self` is
