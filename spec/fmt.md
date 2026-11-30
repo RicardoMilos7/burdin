@@ -76,8 +76,9 @@ line is never added between two statements, except FM9 puts one between the grou
 ## FM5: items
 
 - `fn`: `fn name<T>(params): Type where bounds {`. The parameters break one per line when the signature is too long;
-  the return type stays on the line of the closing parenthesis. A `where` clause stays on the signature's line when it
-  fits; otherwise `where` starts a new line indented one level and the bounds go one per line.
+  the return type stays on the line of the closing parenthesis. A `where` clause with one bound stays on the signature's
+  line when it fits; with two or more bounds, or when it does not fit, `where` starts a new line, the bounds go one per
+  line indented one level with a trailing comma, and the `{` of the body goes on a line of its own (issue #1135).
 - `struct`, `enum`, `error enum`, `interface` and an `impl` block put every field, variant, or member on its own
   line, even when the declaration would fit on one line, except an empty body, which is `{}`. A `struct` or `enum`
   member always ends with a comma, and a blank line between two members is kept.
