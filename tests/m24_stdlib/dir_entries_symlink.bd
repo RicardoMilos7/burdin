@@ -1,0 +1,38 @@
+//@ run
+//@ skip-platform: windows
+//> dir Dir true false
+//> link Symlink false true
+//> walk ["dir", "dir/f.txt", "link"]
+
+// A symbolic link is listed with its own kind, never its target's (issue #1127): `read_dir_entries` reports
+// `Symlink` for a link to a directory, and `walk` lists the link without walking into it.
+
+extern "C" {
+    fn symlink(target: CPtr<CChar>, path: CPtr<CChar>): i32
+}
+
+fn main() {
+    create_dir_all("links/dir").unwrap()
+    write_file("links/dir/f.txt", "x").unwrap()
+    let target = CString.from("dir")
+    let path = CString.from("links/link")
+    let status = unsafe { symlink(target.as_ptr(), path.as_ptr()) }
+    if status != 0 {
+        panic("symlink failed")
+    }
+
+    let mut entries = List<DirEntry>.new()
+    for entry in read_dir_entries("links").unwrap() {
+        entries.push(entry.unwrap())
+    }
+    for wanted in ["dir", "link"] {
+        for entry in entries.iter() {
+            if entry.name == String.from(wanted) {
+                println("{} {:?} {} {}", wanted, entry.kind, entry.is_dir(), entry.is_symlink())
+            }
+        }
+    }
+    println("walk {:?}", walk("links").unwrap())
+
+    remove_dir_all("links").unwrap()
+}

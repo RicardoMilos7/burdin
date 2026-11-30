@@ -287,6 +287,10 @@ fn metadata(path: str): Result<Metadata, IoError> {
     }
 }
 
+/// The code `__dir_next` reports when the listing does not say what kind an entry is (`DT_UNKNOWN`); the other
+/// codes are `file_kind`'s flags, with 8 for another kind.
+priv const KIND_UNKNOWN: u64 = 16
+
 priv fn file_kind(flags: u64): FileKind {
     if flags & 4 != 0 {
         FileKind.Symlink
@@ -448,15 +452,15 @@ priv fn walk_level(
     // The loop takes no view of `full` or `name`: a view used in a loop is live for the whole loop (RF2), which would
     // forbid the `mut` passes. `walk_entry` takes them.
     loop {
-        match __dir_next(dir.id, mut name) {
-            Result.Ok(true) => {}
-            Result.Ok(false) => break,
+        let kind = match __dir_next(dir.id, mut name) {
+            Result.Ok(0) => break,
+            Result.Ok(kind) => kind,
             Result.Err(code) => {
                 full.truncate(dir_end)
                 return Result.Err(walk_error(full, code))
             }
         }
-        if walk_entry(mut full, start, base, name, pattern, glob, mut out)? {
+        if walk_entry(mut full, start, base, name, kind, pattern, glob, mut out)? {
             walk_level(mut full, base, sep, pattern, glob, mut name, mut out)?
         }
     }
@@ -464,13 +468,15 @@ priv fn walk_level(
     Result.Ok(())
 }
 
-/// Puts `name` after the directory's path in `full`, reads its metadata, and adds its relative path to `out` when it
-/// is kept. The result says whether to walk into it: a directory, and with `glob` one a match can lie under.
+/// Puts `name` after the directory's path in `full` and adds its relative path to `out` when it is kept. `kind` is
+/// the listing's kind code; only when the listing did not report one is the entry's metadata read (issue #1127). The
+/// result says whether to walk into it: a directory, and with `glob` one a match can lie under.
 priv fn walk_entry(
     mut full: String,
     start: usize,
     base: usize,
     name: String,
+    kind: u64,
     pattern: [u8],
     glob: bool,
     mut out: List<String>,
@@ -478,9 +484,13 @@ priv fn walk_entry(
     full.truncate(start)
     full.push_str(name.as_str())
     let path = full.as_str()
-    let flags = match __metadata(path) {
-        Result.Ok((_, _, _, _, flags)) => flags,
-        Result.Err(code) => return Result.Err(read_error(path, code)),
+    let flags = if kind == KIND_UNKNOWN {
+        match __metadata(path) {
+            Result.Ok((_, _, _, _, flags)) => flags,
+            Result.Err(code) => return Result.Err(read_error(path, code)),
+        }
+    } else {
+        kind
     }
     let rel = path[base..path.len()]
     if !glob || glob_match(pattern, 0, rel.as_bytes(), 0) {
@@ -626,11 +636,11 @@ ReadDir: Iterator<Result<String, IoError>> {
             })
         }
         match step {
-            Result.Ok(true) => Option.Some(Result.Ok(name)),
-            Result.Ok(false) => {
+            Result.Ok(0) => {
                 self.done = true
                 Option.None
             }
+            Result.Ok(_) => Option.Some(Result.Ok(name)),
             Result.Err(code) => {
                 self.done = true
                 Option.Some(Result.Err(read_error(self.path.as_str(), code)))
@@ -662,6 +672,166 @@ fn read_dir_iter(path: str): Result<ReadDir, IoError> {
     }
 }
 
+/// One entry of a directory listing (`read_dir_entries`): its name, its path, and its kind as the listing reported
+/// it. The kind is the entry itself, like `metadata`'s: a symbolic link is `FileKind.Symlink`, never its target.
+///
+/// ```
+/// create_dir("burdin-doc-dir-entry").unwrap()
+/// write("burdin-doc-dir-entry/one.txt", "x".as_bytes()).unwrap()
+/// let entry = read_dir_entries("burdin-doc-dir-entry").unwrap().next().unwrap().unwrap()
+/// assert_eq(entry.name, String.from("one.txt"))
+/// assert(entry.is_file())
+/// remove_dir_all("burdin-doc-dir-entry").unwrap()
+/// ```
+struct DirEntry: Clone, Eq, Debug {
+    /// The entry's name, as `read_dir` lists it.
+    name: String
+    /// The directory's path joined with the name (`Path.join`).
+    path: String
+    kind: FileKind
+}
+
+DirEntry {
+    /// Whether the entry is a regular file.
+    ///
+    /// ```
+    /// create_dir("burdin-doc-entry-file").unwrap()
+    /// write("burdin-doc-entry-file/f.txt", "x".as_bytes()).unwrap()
+    /// assert(read_dir_entries("burdin-doc-entry-file").unwrap().next().unwrap().unwrap().is_file())
+    /// remove_dir_all("burdin-doc-entry-file").unwrap()
+    /// ```
+    fn is_file(self): bool {
+        self.kind == FileKind.File
+    }
+
+    /// Whether the entry is a directory. A symbolic link to a directory is not.
+    ///
+    /// ```
+    /// create_dir_all("burdin-doc-entry-dir/inner").unwrap()
+    /// assert(read_dir_entries("burdin-doc-entry-dir").unwrap().next().unwrap().unwrap().is_dir())
+    /// remove_dir_all("burdin-doc-entry-dir").unwrap()
+    /// ```
+    fn is_dir(self): bool {
+        self.kind == FileKind.Dir
+    }
+
+    /// Whether the entry is a symbolic link.
+    ///
+    /// ```
+    /// create_dir("burdin-doc-entry-link").unwrap()
+    /// write("burdin-doc-entry-link/f.txt", "x".as_bytes()).unwrap()
+    /// assert(!read_dir_entries("burdin-doc-entry-link").unwrap().next().unwrap().unwrap().is_symlink())
+    /// remove_dir_all("burdin-doc-entry-link").unwrap()
+    /// ```
+    fn is_symlink(self): bool {
+        self.kind == FileKind.Symlink
+    }
+
+    /// The entry's full metadata (`metadata` of its path): one more system call, for the size and the times.
+    ///
+    /// ```
+    /// create_dir("burdin-doc-entry-meta").unwrap()
+    /// write("burdin-doc-entry-meta/f.txt", "abc".as_bytes()).unwrap()
+    /// let entry = read_dir_entries("burdin-doc-entry-meta").unwrap().next().unwrap().unwrap()
+    /// assert_eq(entry.metadata().unwrap().size, 3)
+    /// remove_dir_all("burdin-doc-entry-meta").unwrap()
+    /// ```
+    fn metadata(self): Result<Metadata, IoError> {
+        metadata(self.path.as_str())
+    }
+}
+
+/// The entries of one directory, read lazily (`read_dir_entries`). Each item is a `DirEntry`, or the error that
+/// ended the listing; the iterator yields nothing after an error. Dropping it closes the directory.
+///
+/// ```
+/// create_dir("burdin-doc-dir-entries").unwrap()
+/// write("burdin-doc-dir-entries/one.txt", "x".as_bytes()).unwrap()
+/// let mut entries = read_dir_entries("burdin-doc-dir-entries").unwrap()
+/// assert(entries.next().unwrap().unwrap().is_file())
+/// assert(entries.next().is_none())
+/// remove_dir_all("burdin-doc-dir-entries").unwrap()
+/// ```
+struct DirEntries {
+    priv dir: DirHandle
+    priv path: String
+    priv name: String
+    priv done: bool
+}
+
+DirEntries: Iterator<Result<DirEntry, IoError>> {
+    fn next(mut self): Option<Result<DirEntry, IoError>> {
+        if self.done {
+            return Option.None
+        }
+        let id = self.dir.id
+        let name_ptr = unsafe { (&mut self.name) as CPtr<String> }
+        let step = unsafe {
+            offload(|| unsafe {
+                __dir_next(id, mut *name_ptr)
+            })
+        }
+        let code = match step {
+            Result.Ok(0) => {
+                self.done = true
+                return Option.None
+            }
+            Result.Ok(code) => code,
+            Result.Err(code) => {
+                self.done = true
+                return Option.Some(Result.Err(read_error(self.path.as_str(), code)))
+            }
+        }
+        let name = self.name.clone()
+        let path = String.from(Path.new(self.path.as_str()).join(name.as_str()).as_str())
+        // The listing reports the kind on almost every file system; only when it does not is the entry read.
+        let kind = if code == KIND_UNKNOWN {
+            match metadata(path.as_str()) {
+                Result.Ok(info) => info.kind,
+                Result.Err(failure) => return Option.Some(Result.Err(failure)),
+            }
+        } else {
+            file_kind(code)
+        }
+        Option.Some(Result.Ok(DirEntry { name, path, kind }))
+    }
+}
+
+/// The entries of the directory `path`, read one at a time as the iterator is advanced, each with its name, its
+/// path, and its kind. The kind comes from the listing itself (`d_type` on Unix, the find data's attributes on
+/// Windows), so telling files from directories costs no system call per entry; only a file system that does not
+/// report kinds makes an entry read its metadata. The names and their order are `read_dir`'s; opening a missing
+/// path or a file is an error here, and a failure later in the listing is an `Err` item.
+///
+/// ```
+/// create_dir_all("burdin-doc-read-dir-entries/sub").unwrap()
+/// write("burdin-doc-read-dir-entries/a.txt", "x".as_bytes()).unwrap()
+/// let mut dirs = 0
+/// let mut files = 0
+/// for entry in read_dir_entries("burdin-doc-read-dir-entries").unwrap() {
+///     let entry = entry.unwrap()
+///     if entry.is_dir() {
+///         dirs = dirs + 1
+///     } else if entry.is_file() {
+///         files = files + 1
+///     }
+/// }
+/// assert_eq(dirs, 1)
+/// assert_eq(files, 1)
+/// remove_dir_all("burdin-doc-read-dir-entries").unwrap()
+/// ```
+fn read_dir_entries(path: str): Result<DirEntries, IoError> {
+    match offload(|| __dir_open(path)) {
+        Result.Ok(id) => Result.Ok(DirEntries {
+            dir: DirHandle { id: id },
+            path: path.to_string(),
+            name: String.new(),
+            done: false,
+        }),
+        Result.Err(code) => Result.Err(read_error(path, code)),
+    }
+}
+
 Path {
     /// The names in this directory (`read_dir`).
     ///
@@ -685,6 +855,18 @@ Path {
     /// ```
     fn read_dir_iter(self): Result<ReadDir, IoError> {
         read_dir_iter(self.as_str())
+    }
+
+    /// The entries in this directory with their kinds, read lazily (`read_dir_entries`).
+    ///
+    /// ```
+    /// create_dir("burdin-doc-path-entries").unwrap()
+    /// write("burdin-doc-path-entries/one.txt", "x".as_bytes()).unwrap()
+    /// assert_eq(Path.unix("burdin-doc-path-entries").read_dir_entries().unwrap().count(), 1)
+    /// remove_dir_all("burdin-doc-path-entries").unwrap()
+    /// ```
+    fn read_dir_entries(self): Result<DirEntries, IoError> {
+        read_dir_entries(self.as_str())
     }
 
     /// This path's metadata (`metadata`).

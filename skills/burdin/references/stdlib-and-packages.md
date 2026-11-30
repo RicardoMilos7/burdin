@@ -17,7 +17,7 @@ Reach `std` modules by name (no `burdin.toml` entry required):
 | --- | --- |
 | `io` | `read_to_string`, `write_file`, `stdin()`, `stdout()`, `stderr()` |
 | `rw` | `Read`, `Write`, `Seek`, `BufRead`, `BufReader`, `BufWriter`, `Cursor`, `copy` |
-| `fs` | `File`, `OpenOptions`, `read`, `write`, `append`, `exists`, `read_dir`, `create_dir_all`, `walk`, `metadata` |
+| `fs` | `File`, `OpenOptions`, `read`, `write`, `append`, `exists`, `read_dir`, `read_dir_entries` (`DirEntry`), `create_dir_all`, `walk`, `metadata` |
 | `time` | `Duration`, `Instant`, `SystemTime`, `DateTime`, `sleep` |
 | `random` | `Random.seeded(seed)`, `Random.from_entropy()` |
 | `env` | `args()`, `get`, `set`, `remove`, `current_dir`, `set_current_dir` |

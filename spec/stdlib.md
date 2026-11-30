@@ -1459,6 +1459,17 @@ Metadata { fn is_file(self): bool    fn is_dir(self): bool    fn is_symlink(self
 fn read_dir(path: str): Result<List<String>, IoError>
 fn read_dir_iter(path: str): Result<ReadDir, IoError>
 struct ReadDir                // Iterator<Result<String, IoError>>; dropping it closes the directory
+fn read_dir_entries(path: str): Result<DirEntries, IoError>
+struct DirEntries             // Iterator<Result<DirEntry, IoError>>; dropping it closes the directory
+struct DirEntry: Clone, Eq, Debug {
+    name: String              // as `read_dir` lists it
+    path: String              // the directory's path joined with the name (`Path.join`)
+    kind: FileKind            // the entry itself, as the listing reports it
+}
+DirEntry {
+    fn is_file(self): bool    fn is_dir(self): bool    fn is_symlink(self): bool
+    fn metadata(self): Result<Metadata, IoError>
+}
 fn create_dir(path: str): Result<(), IoError>          fn create_dir_all(path: str): Result<(), IoError>
 fn remove_dir(path: str): Result<(), IoError>          fn remove_dir_all(path: str): Result<(), IoError>
 fn remove_file(path: str): Result<(), IoError>
@@ -1470,6 +1481,7 @@ fn walk_glob(root: str, pattern: str): Result<List<String>, IoError>
 
 Path {   // extension methods, the same operations with the receiver as the path
     fn read_dir(self): Result<List<String>, IoError>        fn read_dir_iter(self): Result<ReadDir, IoError>
+    fn read_dir_entries(self): Result<DirEntries, IoError>
     fn metadata(self): Result<Metadata, IoError>
     fn canonicalize(self): Result<String, IoError>          fn walk(self): Result<List<String>, IoError>
     fn walk_glob(self, pattern: str): Result<List<String>, IoError>
@@ -1477,7 +1489,7 @@ Path {   // extension methods, the same operations with the receiver as the path
 ```
 
 Every function is impure: a compile-time evaluation that reaches one fails with E0224. A read that only inspects the
-file system (`read_dir`, `read_dir_iter`, `metadata`, `canonicalize`, `walk`, `walk_glob`) reports `IoError.Read`; one that changes it
+file system (`read_dir`, `read_dir_iter`, `read_dir_entries`, `DirEntry.metadata`, `metadata`, `canonicalize`, `walk`, `walk_glob`) reports `IoError.Read`; one that changes it
 (`create_dir`, `create_dir_all`, `remove_dir`, `remove_dir_all`, `remove_file`, `rename`) reports `IoError.Write`.
 Each error carries the portable kind and the OS code (`errors.md`, ERR10-ERR11). `rename` names its destination `to`
 in the error. `remove_dir_all` on a path that is not a directory has kind `NotADirectory` and no OS code, because
@@ -1489,6 +1501,13 @@ in the error. `remove_dir_all` on a path that is not a directory has kind `NotAD
   caller that stops early does not read the rest. Opening a missing path or a file is an error at once; a failure
   later in the listing is an `Err` item, after which the iterator yields nothing. Dropping the `ReadDir` closes the
   directory.
+- `read_dir_entries` is `read_dir_iter` with each entry's kind (issue #1127): the same names in the same order, each
+  as a `DirEntry` with its name, its path, and its `FileKind`. The kind is what the listing itself reports (`d_type`
+  on Unix, `dwFileAttributes` in `WIN32_FIND_DATAA` on Windows), so telling files from directories costs no system
+  call per entry. It is the entry's own kind, as `metadata` reports it: a symbolic link is `Symlink`, and on Windows
+  every reparse point is. Only when the file system does not report a kind (`DT_UNKNOWN`) does the entry read its
+  metadata, and a failure there is that entry's `Err` item. `DirEntry.metadata` reads the full metadata of the path
+  when the size or the times are needed. Opening, errors, and dropping are `read_dir_iter`'s.
 - `create_dir` creates one directory and requires the parent to exist; an existing directory is an error.
   `create_dir_all` creates every missing parent, treats an existing directory as success, and reports a path that
   exists as a file.
@@ -1515,10 +1534,12 @@ in the error. `remove_dir_all` on a path that is not a directory has kind `NotAD
   fails the walk only when the pattern can reach into it.
 - The walk reads each directory lazily into one reused name buffer and builds every path in one reused buffer, so it
   allocates only the paths it returns: nothing for an entry `walk_glob` does not keep (issue #1021). It runs as one
-  `offload` (`io.md`, IO3), and sorts the result in place with a heapsort, which allocates nothing.
+  `offload` (`io.md`, IO3), and sorts the result in place with a heapsort, which allocates nothing. It takes each
+  entry's kind from the listing, as `read_dir_entries` does, and reads an entry's metadata only when the file system
+  did not report a kind (issue #1127).
 
 Tests: `m24_stdlib/dir_basic`, `dir_errors`, `dir_canonicalize`, `dir_walk`, `dir_glob_prune`, `dir_glob_utf8`,
-`dir_read_dir_iter`, `fs_allocations`.
+`dir_read_dir_iter`, `dir_read_dir_entries`, `dir_entries_symlink`, `fs_allocations`.
 
 ## Files and file handles (issue #702)
 
@@ -2684,7 +2705,7 @@ lists them by rule).
 | Numeric `From`, `into`, and `as` (FR1-FR6) | `m24_stdlib/from_numeric`, `from_as_lossy`, `into_numeric`, `from_lossy`, `from_arity`, `into_no_target`, `into_no_impl`, `into_method_wins`, `from_bound_*` |
 | Interface coverage | `m24_stdlib/interfaces_text`, `interfaces_list`, `interfaces_map`, `interfaces_option_result`, `interfaces_tuples_arrays`, `interfaces_ranges_ordering`, `interfaces_std_containers`, `interfaces_time_path`, `interfaces_iterable`, `interfaces_missing` |
 | Paths | `m24_stdlib/path_unix`, `path_windows`, `path_edit`, `path_display_debug`, `path_exists` |
-| Directories, metadata, and walking | `m24_stdlib/dir_basic`, `dir_errors`, `dir_canonicalize`, `dir_walk`, `dir_glob_prune`, `dir_glob_utf8`, `dir_read_dir_iter`, `fs_allocations` |
+| Directories, metadata, and walking | `m24_stdlib/dir_basic`, `dir_errors`, `dir_canonicalize`, `dir_walk`, `dir_glob_prune`, `dir_glob_utf8`, `dir_read_dir_iter`, `dir_read_dir_entries`, `dir_entries_symlink`, `fs_allocations` |
 | Files and file handles | `m24_stdlib/file_handles`, `file_errors`, `file_const` |
 | Time | `m24_stdlib/time_duration`, `time_instant`, `time_duration_underflow`, `time_duration_negative_float`, `time_calendar`, `time_clock`, `time_const`, `time_const_impure` |
 | Random numbers | `m24_stdlib/random_seeded`, `random_properties`, `random_entropy`, `random_below_zero`, `random_range_empty`, `time_const`, `time_const_impure` |
