@@ -18,7 +18,7 @@ struct Point {
     y: i32,
 }
 
-Point: Describe {
+Point : Describe {
     fn describe(self): String {
         let mut out = String.from("Point")
         out.push_str("(")
@@ -44,7 +44,7 @@ struct Pair {
     b: String,
 }
 
-Pair: Describe {
+Pair : Describe {
     fn describe(self): String {
         let mut out = String.from("Pair")
         out.push_str("(")
@@ -67,7 +67,7 @@ Pair: Describe {
 
 struct Empty {}
 
-Empty: Describe {
+Empty : Describe {
     fn describe(self): String {
         let mut out = String.from("Empty")
         out.push_str("(")

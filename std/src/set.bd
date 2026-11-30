@@ -16,7 +16,7 @@ use iter.{FromIterator, Iterable, Iterator}
 /// assert(s.contains(3))
 /// ```
 struct Set<T: Eq, A: Allocator = Global> {
-    map: Map<T, bool, A>
+    map: Map<T, bool, A>,
 }
 
 /// The iterator of `set.iter()`: it yields a view of each element, once, in no particular order. It borrows the
@@ -31,7 +31,7 @@ struct Set<T: Eq, A: Allocator = Global> {
 /// assert_eq(total, 6)
 /// ```
 struct SetIter<I, T> {
-    inner: I
+    inner: I,
 }
 
 Set<T> where T: Eq {
@@ -72,7 +72,7 @@ Set<T> where T: Eq {
     }
 }
 
-Set<T>: FromIterator<T> where T: Eq {
+Set<T> : FromIterator<T> where T: Eq {
     fn from_iter<I: Iterator<T>>(own iter: I): Set<T> {
         let mut set = Set<T>.new()
         set.extend_iter(iter)
@@ -84,7 +84,7 @@ Set<T, A> where T: Eq, A: Allocator {
     /// An empty set that stores `alloc` and takes its memory from it.
     ///
     /// ```
-    /// let mut s = Set<i32, Global>.new_in(Global { })
+    /// let mut s = Set<i32, Global>.new_in(Global {})
     /// s.insert(4)
     /// assert_eq(s.len(), 1)
     /// ```
@@ -181,7 +181,7 @@ Set<T, A> where T: Eq, A: Allocator {
             match items.pop() {
                 Option.Some(x) => {
                     let _ = self.insert(x)
-                },
+                }
                 Option.None => break,
             }
         }
@@ -226,14 +226,14 @@ Set<T, A> where T: Eq, A: Allocator {
     }
 }
 
-Set<T, A>: Iterable<&T> where T: Eq, A: Allocator {
+Set<T, A> : Iterable<&T> where T: Eq, A: Allocator {
     /// An iterator over views of the elements.
     fn iter(self): SetIter<MapEntries<T, bool>, T> {
         SetIter { inner: self.map.iter() }
     }
 }
 
-SetIter<I, T>: Iterator<&T> where I: Iterator<(&T, &bool)> {
+SetIter<I, T> : Iterator<&T> where I: Iterator<(&T, &bool)> {
     fn next(mut self): Option<&T> {
         match self.inner.next() {
             Option.Some((key, _)) => Option.Some(key),
@@ -397,13 +397,13 @@ Set<T> where T: Eq {
     }
 }
 
-Set<T>: Eq where T: Eq {
+Set<T> : Eq where T: Eq {
     fn eq(self, other: Set<T>): bool {
         self.map.len() == other.map.len() && self.is_subset(other)
     }
 }
 
-Set<T>: Debug where T: Eq + Debug {
+Set<T> : Debug where T: Eq + Debug {
     fn debug(self, mut f: Formatter) {
         f.write_str("{{")
         let mut first = true

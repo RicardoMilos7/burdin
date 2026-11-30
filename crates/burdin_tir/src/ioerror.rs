@@ -192,7 +192,7 @@ mod tests {
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with("//"))
-            .map(|line| line.split_whitespace().next().expect("a variant name").to_string())
+            .map(|line| line.split_whitespace().next().expect("a variant name").trim_end_matches(',').to_string())
             .collect()
     }
 

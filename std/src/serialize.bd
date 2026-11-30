@@ -689,12 +689,12 @@ interface Deserialize {
 /// ```
 struct DeError {
     /// The description, including a `line L, column C: ` prefix for a syntax error.
-    message: String
+    message: String,
     /// The path to the offending value, outermost segment first; empty at the value itself.
-    path: String
+    path: String,
 }
 
-DeError: Display {
+DeError : Display {
     fn fmt(self, mut f: Formatter) {
         f.write_str(self.message.as_str())
         if self.path.len() > 0 {
@@ -704,7 +704,7 @@ DeError: Display {
     }
 }
 
-DeError: Error { }
+DeError : Error {}
 
 DeError {
     /// An error at the value itself, with no path.
@@ -1618,7 +1618,10 @@ priv fn serialize_value_result<T: Serialize, E: Serialize, S: Serializer>(
     serialize_result(mut s, value)
 }
 
-priv fn serialize_value_tuple2<A: Serialize, B: Serialize, S: Serializer>(value: (A, B), mut s: S): Result<(), DeError> {
+priv fn serialize_value_tuple2<A: Serialize, B: Serialize, S: Serializer>(value: (A, B), mut s: S): Result<
+    (),
+    DeError,
+> {
     serialize_tuple2(mut s, value)
 }
 
@@ -1645,9 +1648,9 @@ priv fn serialize_value_tuple4<A: Serialize, B: Serialize, C: Serialize, D: Seri
 /// One open container in the test format's writer (spec/serialization.md, SER13).
 priv struct Frame {
     // 0 = sequence, 1 = map, 2 = struct, 3 = variant payload.
-    kind: i32
-    count: usize
-    pending: bool
+    kind: i32,
+    count: usize,
+    pending: bool,
 }
 
 /// The test format's writer. It builds the text in `out` and tracks the open containers so it can place separators.
@@ -1658,8 +1661,8 @@ priv struct Frame {
 /// assert_eq(s.finish(), String.from("false"))
 /// ```
 struct TextSerializer {
-    priv out: String
-    priv frames: List<Frame>
+    priv out: String,
+    priv frames: List<Frame>,
 }
 
 TextSerializer {
@@ -1727,7 +1730,7 @@ TextSerializer {
     }
 }
 
-TextSerializer: Serializer {
+TextSerializer : Serializer {
     fn serialize_unit(mut self): Result<(), DeError> {
         self.value_start()?
         self.out.push_str("()")
@@ -1973,8 +1976,8 @@ TextSerializer: Serializer {
 /// assert_eq(d.deserialize_i32().unwrap(), 7)
 /// ```
 struct TextDeserializer {
-    priv text: String
-    priv pos: usize
+    priv text: String,
+    priv pos: usize,
 }
 
 TextDeserializer {
@@ -2229,7 +2232,7 @@ TextDeserializer {
     }
 }
 
-TextDeserializer: Deserializer {
+TextDeserializer : Deserializer {
     fn deserialize_unit(mut self): Result<(), DeError> {
         self.expect_byte(40)?
         self.expect_byte(41)

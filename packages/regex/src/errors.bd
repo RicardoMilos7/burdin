@@ -12,7 +12,7 @@
 ///     }
 /// }
 /// ```
-error enum RegexError: Eq, Debug {
+error enum RegexError : Eq, Debug {
     Syntax { at: usize, message: String } "invalid regex at byte {at}: {message}",
 }
 

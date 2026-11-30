@@ -12,7 +12,28 @@ priv fn at_pole(x: f64): bool {
 priv fn stirling_log_gamma(x: f64): f64 {
     let inv = 1.0 / x
     let inv2 = inv * inv
-    let series = inv * (1.0 / 12.0 + inv2 * (-1.0 / 360.0 + inv2 * (1.0 / 1260.0 + inv2 * (-1.0 / 1680.0 + inv2 * (1.0 / 1188.0 + inv2 * (-691.0 / 360360.0 + inv2 * (1.0 / 156.0)))))))
+    let series =
+        inv *
+        (
+            1.0 / 12.0 +
+                inv2 *
+                    (
+                        -1.0 / 360.0 +
+                            inv2 *
+                                (
+                                    1.0 / 1260.0 +
+                                        inv2 *
+                                            (
+                                                -1.0 / 1680.0 +
+                                                    inv2 *
+                                                        (
+                                                            1.0 / 1188.0 +
+                                                                inv2 * (-691.0 / 360360.0 + inv2 * (1.0 / 156.0))
+                                                        )
+                                            )
+                                )
+                    )
+        )
     (x - 0.5) * x.ln() - x + 0.5 * (2.0 * f64.PI).ln() + series
 }
 

@@ -170,23 +170,15 @@ let mut e = exp
 while e > 0 {{
     if e & 1 == 1 {{
         match result.checked_mul(base) {{
-            Option.Some(v) => {{
-                result = v
-            }}
-            Option.None => {{
-                return Option.None
-            }}
+            Option.Some(v) => {{ result = v }}
+            Option.None => {{ return Option.None }}
         }}
     }}
     e = e >> 1
     if e > 0 {{
         match base.checked_mul(base) {{
-            Option.Some(v) => {{
-                base = v
-            }}
-            Option.None => {{
-                return Option.None
-            }}
+            Option.Some(v) => {{ base = v }}
+            Option.None => {{ return Option.None }}
         }}
     }}
 }}
@@ -506,7 +498,11 @@ n""")
             if scaled.is_none() {{
                 return Result.Err(ParseIntError.Invalid)
             }}
-            let next = if negative {{ scaled.unwrap().checked_sub(digit) }} else {{ scaled.unwrap().checked_add(digit) }}
+            let next = if negative {{
+                scaled.unwrap().checked_sub(digit)
+            }} else {{
+                scaled.unwrap().checked_add(digit)
+            }}
             if next.is_none() {{
                 return Result.Err(ParseIntError.Invalid)
             }}
@@ -540,9 +536,7 @@ let mut seen_digit = false
         Option.Some(d) => {{{accumulate}
             seen_digit = true
         }}
-        Option.None => {{
-            return Result.Err(ParseIntError.Invalid)
-        }}
+        Option.None => {{ return Result.Err(ParseIntError.Invalid) }}
     }}
 }}
 if !seen_digit {{
@@ -580,23 +574,51 @@ while i > 0 {{
 out""")
 
     # ---- bytes ----
-    le_items = ", ".join(f"((v >> {8 * i}) & 255) as u8" for i in range(nbytes))
-    be_items = ", ".join(f"((v >> {8 * (nbytes - 1 - i)}) & 255) as u8" for i in range(nbytes))
+    le_items = array_literal([f"((v >> {8 * i}) & 255) as u8" for i in range(nbytes)])
+    be_items = array_literal([f"((v >> {8 * (nbytes - 1 - i)}) & 255) as u8" for i in range(nbytes)])
     fn(f"to_le_bytes(self): [u8; {nbytes}]", "The bytes in little-endian order.", f"""
 let v: {u} = {to_u}
-[{le_items}]""")
+{le_items}""")
     fn(f"to_be_bytes(self): [u8; {nbytes}]", "The bytes in big-endian order.", f"""
 let v: {u} = {to_u}
-[{be_items}]""")
+{be_items}""")
     fn(f"to_ne_bytes(self): [u8; {nbytes}]", "The bytes in the byte order of the target, which is little-endian on every supported platform.", "self.to_le_bytes()")
-    from_le = f"(b[0] as {u}) << 0" if nbytes == 1 else " | ".join(f"((b[{i}] as {u}) << {8 * i})" for i in range(nbytes))
-    from_be = f"(b[0] as {u}) << 0" if nbytes == 1 else " | ".join(f"((b[{i}] as {u}) << {8 * (nbytes - 1 - i)})" for i in range(nbytes))
-    le_body = f"let v: {u} = {from_le}\nv as {t}" if signed else from_le
-    be_body = f"let v: {u} = {from_be}\nv as {t}" if signed else from_be
+    if nbytes == 1:
+        from_le = from_be = [f"(b[0] as {u}) << 0"]
+    else:
+        from_le = [f"((b[{i}] as {u}) << {8 * i})" for i in range(nbytes)]
+        from_be = [f"((b[{i}] as {u}) << {8 * (nbytes - 1 - i)})" for i in range(nbytes)]
+    le_body = f"{or_chain(from_le, f'let v: {u} = ')}\nv as {t}" if signed else or_chain(from_le, "")
+    be_body = f"{or_chain(from_be, f'let v: {u} = ')}\nv as {t}" if signed else or_chain(from_be, "")
     sfn("from_le_bytes", f"b: [u8; {nbytes}]", t, "The value whose little-endian bytes are `b`.", le_body)
     sfn("from_be_bytes", f"b: [u8; {nbytes}]", t, "The value whose big-endian bytes are `b`.", be_body)
     sfn("from_ne_bytes", f"b: [u8; {nbytes}]", t, "The value whose native-endian bytes are `b`.", f"{t}_from_le_bytes(b)")
     return "\n".join(out)
+
+
+# The line width of `burdin fmt` (spec/fmt.md): the generated file is already formatted, so it stays a fixed point of
+# `burdin fmt std` (issue #1136).
+WIDTH = 120
+
+
+def array_literal(items: list) -> str:
+    """`[a, b]` in a function body when it fits on one line, otherwise one element per line, as `burdin fmt` writes it."""
+    one_line = f"[{', '.join(items)}]"
+    if len("    " + one_line) <= WIDTH:
+        return one_line
+    return "[\n" + "".join(f"    {item},\n" for item in items) + "]"
+
+
+def or_chain(items: list, prefix: str) -> str:
+    """`prefix a | b | c` in a function body when it fits on one line, otherwise broken after each `|` as `burdin fmt`
+    writes it: under a `let`, every operand on its own line one level in; as a tail expression, the first operand stays
+    on the first line."""
+    one_line = prefix + " | ".join(items)
+    if len("    " + one_line) <= WIDTH:
+        return one_line
+    if prefix:
+        return prefix.rstrip() + "\n" + " |\n".join(f"    {item}" for item in items)
+    return items[0] + " |\n" + " |\n".join(f"    {item}" for item in items[1:])
 
 
 def render() -> str:

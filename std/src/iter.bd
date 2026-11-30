@@ -179,12 +179,8 @@ interface Iterator<T> {
         let mut f = f
         loop {
             match self.next() {
-                Option.Some(x) => {
-                    acc = f(acc, x)
-                }
-                Option.None => {
-                    return acc
-                }
+                Option.Some(x) => { acc = f(acc, x) }
+                Option.None => { return acc }
             }
         }
     }
@@ -198,12 +194,8 @@ interface Iterator<T> {
         let mut n: usize = 0
         loop {
             match self.next() {
-                Option.Some(_) => {
-                    n = n + 1
-                }
-                Option.None => {
-                    return n
-                }
+                Option.Some(_) => { n = n + 1 }
+                Option.None => { return n }
             }
         }
     }
@@ -222,9 +214,7 @@ interface Iterator<T> {
                         return true
                     }
                 }
-                Option.None => {
-                    return false
-                }
+                Option.None => { return false }
             }
         }
     }
@@ -243,9 +233,7 @@ interface Iterator<T> {
                         return false
                     }
                 }
-                Option.None => {
-                    return true
-                }
+                Option.None => { return true }
             }
         }
     }
@@ -264,9 +252,7 @@ interface Iterator<T> {
                         return Option.Some(x)
                     }
                 }
-                Option.None => {
-                    return Option.None
-                }
+                Option.None => { return Option.None }
             }
         }
     }
@@ -280,12 +266,8 @@ interface Iterator<T> {
         let mut result: Option<T> = Option.None
         loop {
             match self.next() {
-                Option.Some(x) => {
-                    result = Option.Some(x)
-                }
-                Option.None => {
-                    return result
-                }
+                Option.Some(x) => { result = Option.Some(x) }
+                Option.None => { return result }
             }
         }
     }
@@ -306,9 +288,7 @@ interface Iterator<T> {
                     }
                     left = left - 1
                 }
-                Option.None => {
-                    return Option.None
-                }
+                Option.None => { return Option.None }
             }
         }
     }
@@ -329,9 +309,7 @@ interface Iterator<T> {
                     }
                     i = i + 1
                 }
-                Option.None => {
-                    return Option.None
-                }
+                Option.None => { return Option.None }
             }
         }
     }
@@ -347,12 +325,8 @@ interface Iterator<T> {
         let mut f = f
         loop {
             match self.next() {
-                Option.Some(x) => {
-                    f(x)
-                }
-                Option.None => {
-                    return
-                }
+                Option.Some(x) => { f(x) }
+                Option.None => { return }
             }
         }
     }
@@ -369,12 +343,8 @@ interface Iterator<T> {
                 let mut acc = first
                 loop {
                     match self.next() {
-                        Option.Some(x) => {
-                            acc = f(acc, x)
-                        }
-                        Option.None => {
-                            return Option.Some(acc)
-                        }
+                        Option.Some(x) => { acc = f(acc, x) }
+                        Option.None => { return Option.Some(acc) }
                     }
                 }
             }
@@ -402,9 +372,7 @@ interface Iterator<T> {
                         no.push(x)
                     }
                 }
-                Option.None => {
-                    return (yes, no)
-                }
+                Option.None => { return (yes, no) }
             }
         }
     }
@@ -426,9 +394,7 @@ interface Iterator<T> {
                                 best = x
                             }
                         }
-                        Option.None => {
-                            return Option.Some(best)
-                        }
+                        Option.None => { return Option.Some(best) }
                     }
                 }
             }
@@ -453,9 +419,7 @@ interface Iterator<T> {
                                 best = x
                             }
                         }
-                        Option.None => {
-                            return Option.Some(best)
-                        }
+                        Option.None => { return Option.Some(best) }
                     }
                 }
             }
@@ -483,9 +447,7 @@ interface Iterator<T> {
                                 best_key = k
                             }
                         }
-                        Option.None => {
-                            return Option.Some(best)
-                        }
+                        Option.None => { return Option.Some(best) }
                     }
                 }
             }
@@ -513,9 +475,7 @@ interface Iterator<T> {
                                 best_key = k
                             }
                         }
-                        Option.None => {
-                            return Option.Some(best)
-                        }
+                        Option.None => { return Option.Some(best) }
                     }
                 }
             }
@@ -539,17 +499,11 @@ interface Iterator<T> {
             match self.next() {
                 Option.Some(x) => {
                     match f(acc, x) {
-                        Result.Ok(next) => {
-                            acc = next
-                        }
-                        Result.Err(e) => {
-                            return Result.Err(e)
-                        }
+                        Result.Ok(next) => { acc = next }
+                        Result.Err(e) => { return Result.Err(e) }
                     }
                 }
-                Option.None => {
-                    return Result.Ok(acc)
-                }
+                Option.None => { return Result.Ok(acc) }
             }
         }
     }
@@ -574,14 +528,10 @@ interface Iterator<T> {
                 Option.Some(x) => {
                     match f(x) {
                         Result.Ok(_) => {}
-                        Result.Err(e) => {
-                            return Result.Err(e)
-                        }
+                        Result.Err(e) => { return Result.Err(e) }
                     }
                 }
-                Option.None => {
-                    return Result.Ok(())
-                }
+                Option.None => { return Result.Ok(()) }
             }
         }
     }
@@ -610,12 +560,8 @@ interface Iterator<T> {
         let mut out: List<T> = List<T>.new()
         loop {
             match self.next() {
-                Option.Some(x) => {
-                    out.push(x)
-                }
-                Option.None => {
-                    return out
-                }
+                Option.Some(x) => { out.push(x) }
+                Option.None => { return out }
             }
         }
     }
@@ -634,9 +580,7 @@ priv fn iter_min<T: Ord, I: Iterator<T>>(own it: I): Option<T> {
                             best = x
                         }
                     }
-                    Option.None => {
-                        return Option.Some(best)
-                    }
+                    Option.None => { return Option.Some(best) }
                 }
             }
         }
@@ -657,9 +601,7 @@ priv fn iter_max<T: Ord, I: Iterator<T>>(own it: I): Option<T> {
                             best = x
                         }
                     }
-                    Option.None => {
-                        return Option.Some(best)
-                    }
+                    Option.None => { return Option.Some(best) }
                 }
             }
         }
@@ -680,14 +622,10 @@ priv fn iter_eq<T: Eq, I: Iterator<T>, J: Iterator<T>>(own a: I, own b: J): bool
                             return false
                         }
                     }
-                    Option.None => {
-                        return false
-                    }
+                    Option.None => { return false }
                 }
             }
-            Option.None => {
-                return b.next().is_none()
-            }
+            Option.None => { return b.next().is_none() }
         }
     }
 }
@@ -706,9 +644,7 @@ priv fn iter_cmp<T: Ord, I: Iterator<T>, J: Iterator<T>>(own a: I, own b: J): Or
                             return order
                         }
                     }
-                    Option.None => {
-                        return Ordering.Greater
-                    }
+                    Option.None => { return Ordering.Greater }
                 }
             }
             Option.None => {
@@ -762,8 +698,7 @@ interface DoubleEndedIterator<T> {
 /// }
 /// assert_eq(total, 6)
 /// ```
-interface Iterable<T> {
-}
+interface Iterable<T> {}
 
 /// A type that can be built from the items of an iterator. `Iterator.collect` calls `from_iter`; the built-in
 /// `List`, `Map`, `String`, `Option`, and `Result` implement it in the compiler (spec/iterators.md, IT16).
@@ -789,11 +724,11 @@ interface FromIterator<T> {
 /// assert_eq(tripled[1], 6)
 /// ```
 struct MapIter<I, T, U, F: FnMut(T): U> {
-    inner: I
-    f: F
+    inner: I,
+    f: F,
 }
 
-MapIter<I, T, U, F>: Iterator<U> where I: Iterator<T>, F: FnMut(T): U {
+MapIter<I, T, U, F> : Iterator<U> where I: Iterator<T>, F: FnMut(T): U {
     fn next(mut self): Option<U> {
         match self.inner.next() {
             Option.Some(x) => Option.Some(self.f(x)),
@@ -809,11 +744,11 @@ MapIter<I, T, U, F>: Iterator<U> where I: Iterator<T>, F: FnMut(T): U {
 /// assert_eq(evens.len(), 2)
 /// ```
 struct FilterIter<I, T, F: FnMut(&T): bool> {
-    inner: I
-    f: F
+    inner: I,
+    f: F,
 }
 
-FilterIter<I, T, F>: Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
+FilterIter<I, T, F> : Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
     fn next(mut self): Option<T> {
         loop {
             match self.inner.next() {
@@ -822,9 +757,7 @@ FilterIter<I, T, F>: Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
                         return Option.Some(x)
                     }
                 }
-                Option.None => {
-                    return Option.None
-                }
+                Option.None => { return Option.None }
             }
         }
     }
@@ -836,12 +769,12 @@ FilterIter<I, T, F>: Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
 /// let head = [1, 2, 3].into_iter().take(2).to_list()
 /// assert_eq(head.len(), 2)
 /// ```
-struct TakeIter<I, T>: Clone {
-    inner: I
-    remaining: usize
+struct TakeIter<I, T> : Clone {
+    inner: I,
+    remaining: usize,
 }
 
-TakeIter<I, T>: Iterator<T> where I: Iterator<T> {
+TakeIter<I, T> : Iterator<T> where I: Iterator<T> {
     fn next(mut self): Option<T> {
         if self.remaining == 0 {
             return Option.None
@@ -857,12 +790,12 @@ TakeIter<I, T>: Iterator<T> where I: Iterator<T> {
 /// let rest = [1, 2, 3].into_iter().skip(1).to_list()
 /// assert_eq(rest[0], 2)
 /// ```
-struct SkipIter<I, T>: Clone {
-    inner: I
-    remaining: usize
+struct SkipIter<I, T> : Clone {
+    inner: I,
+    remaining: usize,
 }
 
-SkipIter<I, T>: Iterator<T> where I: Iterator<T> {
+SkipIter<I, T> : Iterator<T> where I: Iterator<T> {
     fn next(mut self): Option<T> {
         loop {
             if self.remaining == 0 {
@@ -871,9 +804,7 @@ SkipIter<I, T>: Iterator<T> where I: Iterator<T> {
             self.remaining = self.remaining - 1
             match self.inner.next() {
                 Option.Some(_) => {}
-                Option.None => {
-                    return Option.None
-                }
+                Option.None => { return Option.None }
             }
         }
     }
@@ -886,12 +817,12 @@ SkipIter<I, T>: Iterator<T> where I: Iterator<T> {
 /// assert_eq(pairs[1].0, 1)
 /// assert_eq(pairs[1].1, 'b')
 /// ```
-struct EnumerateIter<I, T>: Clone {
-    inner: I
-    index: usize
+struct EnumerateIter<I, T> : Clone {
+    inner: I,
+    index: usize,
 }
 
-EnumerateIter<I, T>: Iterator<(usize, T)> where I: Iterator<T> {
+EnumerateIter<I, T> : Iterator<(usize, T)> where I: Iterator<T> {
     fn next(mut self): Option<(usize, T)> {
         match self.inner.next() {
             Option.Some(x) => {
@@ -911,12 +842,12 @@ EnumerateIter<I, T>: Iterator<(usize, T)> where I: Iterator<T> {
 /// assert_eq(pairs[1].0, 2)
 /// assert_eq(pairs[1].1, 'b')
 /// ```
-struct ZipIter<I, T, J, U>: Clone {
-    first: I
-    second: J
+struct ZipIter<I, T, J, U> : Clone {
+    first: I,
+    second: J,
 }
 
-ZipIter<I, T, J, U>: Iterator<(T, U)> where I: Iterator<T>, J: Iterator<U> {
+ZipIter<I, T, J, U> : Iterator<(T, U)> where I: Iterator<T>, J: Iterator<U> {
     fn next(mut self): Option<(T, U)> {
         match self.first.next() {
             Option.Some(x) => {
@@ -936,22 +867,18 @@ ZipIter<I, T, J, U>: Iterator<(T, U)> where I: Iterator<T>, J: Iterator<U> {
 /// let all = [1].into_iter().chain([2, 3].into_iter()).to_list()
 /// assert_eq(all.len(), 3)
 /// ```
-struct ChainIter<I, J, T>: Clone {
-    first: I
-    second: J
-    first_done: bool
+struct ChainIter<I, J, T> : Clone {
+    first: I,
+    second: J,
+    first_done: bool,
 }
 
-ChainIter<I, J, T>: Iterator<T> where I: Iterator<T>, J: Iterator<T> {
+ChainIter<I, J, T> : Iterator<T> where I: Iterator<T>, J: Iterator<T> {
     fn next(mut self): Option<T> {
         if !self.first_done {
             match self.first.next() {
-                Option.Some(x) => {
-                    return Option.Some(x)
-                }
-                Option.None => {
-                    self.first_done = true
-                }
+                Option.Some(x) => { return Option.Some(x) }
+                Option.None => { self.first_done = true }
             }
         }
         self.second.next()
@@ -966,12 +893,12 @@ ChainIter<I, J, T>: Iterator<T> where I: Iterator<T>, J: Iterator<T> {
 /// assert_eq(pairs[3], 20)
 /// ```
 struct FlatMapIter<I, T, J, U, F: FnMut(T): J> {
-    inner: I
-    f: F
-    current: Option<J>
+    inner: I,
+    f: F,
+    current: Option<J>,
 }
 
-FlatMapIter<I, T, J, U, F>: Iterator<U> where I: Iterator<T>, J: Iterator<U>, F: FnMut(T): J {
+FlatMapIter<I, T, J, U, F> : Iterator<U> where I: Iterator<T>, J: Iterator<U>, F: FnMut(T): J {
     fn next(mut self): Option<U> {
         loop {
             match self.current.take() {
@@ -987,12 +914,8 @@ FlatMapIter<I, T, J, U, F>: Iterator<U> where I: Iterator<T>, J: Iterator<U>, F:
                 }
                 Option.None => {
                     match self.inner.next() {
-                        Option.Some(x) => {
-                            self.current = Option.Some(self.f(x))
-                        }
-                        Option.None => {
-                            return Option.None
-                        }
+                        Option.Some(x) => { self.current = Option.Some(self.f(x)) }
+                        Option.None => { return Option.None }
                     }
                 }
             }
@@ -1009,12 +932,12 @@ FlatMapIter<I, T, J, U, F>: Iterator<U> where I: Iterator<T>, J: Iterator<U>, F:
 /// }
 /// assert_eq(total, 1)
 /// ```
-struct FlattenIter<I, J, U>: Clone {
-    inner: I
-    current: Option<J>
+struct FlattenIter<I, J, U> : Clone {
+    inner: I,
+    current: Option<J>,
 }
 
-FlattenIter<I, J, U>: Iterator<U> where I: Iterator<J>, J: Iterator<U> {
+FlattenIter<I, J, U> : Iterator<U> where I: Iterator<J>, J: Iterator<U> {
     fn next(mut self): Option<U> {
         loop {
             match self.current.take() {
@@ -1030,12 +953,8 @@ FlattenIter<I, J, U>: Iterator<U> where I: Iterator<J>, J: Iterator<U> {
                 }
                 Option.None => {
                     match self.inner.next() {
-                        Option.Some(it) => {
-                            self.current = Option.Some(it)
-                        }
-                        Option.None => {
-                            return Option.None
-                        }
+                        Option.Some(it) => { self.current = Option.Some(it) }
+                        Option.None => { return Option.None }
                     }
                 }
             }
@@ -1050,11 +969,11 @@ FlattenIter<I, J, U>: Iterator<U> where I: Iterator<J>, J: Iterator<U> {
 /// let copies = names.iter().cloned().to_list()
 /// assert_eq(copies[0], String.from("a"))
 /// ```
-struct ClonedIter<I, U>: Clone {
-    inner: I
+struct ClonedIter<I, U> : Clone {
+    inner: I,
 }
 
-ClonedIter<I, U>: Iterator<U> where I: Iterator<&U>, U: Clone {
+ClonedIter<I, U> : Iterator<U> where I: Iterator<&U>, U: Clone {
     fn next(mut self): Option<U> {
         match self.inner.next() {
             Option.Some(x) => Option.Some((*x).clone()),
@@ -1073,11 +992,11 @@ ClonedIter<I, U>: Iterator<U> where I: Iterator<&U>, U: Clone {
 /// }
 /// assert_eq(total, 3)
 /// ```
-struct CopiedIter<I, U>: Clone {
-    inner: I
+struct CopiedIter<I, U> : Clone {
+    inner: I,
 }
 
-CopiedIter<I, U>: Iterator<U> where I: Iterator<&U>, U: Copy {
+CopiedIter<I, U> : Iterator<U> where I: Iterator<&U>, U: Copy {
     fn next(mut self): Option<U> {
         match self.inner.next() {
             Option.Some(x) => Option.Some(*x),
@@ -1096,12 +1015,12 @@ CopiedIter<I, U>: Iterator<U> where I: Iterator<&U>, U: Copy {
 /// }
 /// assert_eq(total, 7)
 /// ```
-struct CycleIter<I, T>: Clone {
-    original: I
-    current: I
+struct CycleIter<I, T> : Clone {
+    original: I,
+    current: I,
 }
 
-CycleIter<I, T>: Iterator<T> where I: Iterator<T> + Clone {
+CycleIter<I, T> : Iterator<T> where I: Iterator<T> + Clone {
     fn next(mut self): Option<T> {
         match self.current.next() {
             Option.Some(x) => Option.Some(x),
@@ -1123,23 +1042,23 @@ CycleIter<I, T>: Iterator<T> where I: Iterator<T> + Clone {
 /// }
 /// assert_eq(seen[0], 3)
 /// ```
-struct RevIter<I, T>: Clone {
-    inner: I
+struct RevIter<I, T> : Clone {
+    inner: I,
 }
 
-RevIter<I, T>: Iterator<T> where I: DoubleEndedIterator<T> {
+RevIter<I, T> : Iterator<T> where I: DoubleEndedIterator<T> {
     fn next(mut self): Option<T> {
         self.inner.next_back()
     }
 }
 
-RevIter<I, T>: DoubleEndedIterator<T> where I: Iterator<T> + DoubleEndedIterator<T> {
+RevIter<I, T> : DoubleEndedIterator<T> where I: Iterator<T> + DoubleEndedIterator<T> {
     fn next_back(mut self): Option<T> {
         self.inner.next()
     }
 }
 
-MapIter<I, T, U, F>: DoubleEndedIterator<U> where I: DoubleEndedIterator<T>, F: FnMut(T): U {
+MapIter<I, T, U, F> : DoubleEndedIterator<U> where I: DoubleEndedIterator<T>, F: FnMut(T): U {
     fn next_back(mut self): Option<U> {
         match self.inner.next_back() {
             Option.Some(x) => Option.Some(self.f(x)),
@@ -1148,7 +1067,7 @@ MapIter<I, T, U, F>: DoubleEndedIterator<U> where I: DoubleEndedIterator<T>, F: 
     }
 }
 
-FilterIter<I, T, F>: DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, F: FnMut(&T): bool {
+FilterIter<I, T, F> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, F: FnMut(&T): bool {
     fn next_back(mut self): Option<T> {
         loop {
             match self.inner.next_back() {
@@ -1157,15 +1076,13 @@ FilterIter<I, T, F>: DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, F: 
                         return Option.Some(x)
                     }
                 }
-                Option.None => {
-                    return Option.None
-                }
+                Option.None => { return Option.None }
             }
         }
     }
 }
 
-InspectIter<I, T, F>: DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, F: FnMut(&T) {
+InspectIter<I, T, F> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, F: FnMut(&T) {
     fn next_back(mut self): Option<T> {
         match self.inner.next_back() {
             Option.Some(x) => {
@@ -1177,7 +1094,7 @@ InspectIter<I, T, F>: DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, F:
     }
 }
 
-ChainIter<I, J, T>: DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, J: DoubleEndedIterator<T> {
+ChainIter<I, J, T> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, J: DoubleEndedIterator<T> {
     fn next_back(mut self): Option<T> {
         match self.second.next_back() {
             Option.Some(x) => Option.Some(x),
@@ -1186,7 +1103,7 @@ ChainIter<I, J, T>: DoubleEndedIterator<T> where I: DoubleEndedIterator<T>, J: D
     }
 }
 
-ClonedIter<I, U>: DoubleEndedIterator<U> where I: DoubleEndedIterator<&U>, U: Clone {
+ClonedIter<I, U> : DoubleEndedIterator<U> where I: DoubleEndedIterator<&U>, U: Clone {
     fn next_back(mut self): Option<U> {
         match self.inner.next_back() {
             Option.Some(x) => Option.Some((*x).clone()),
@@ -1195,7 +1112,7 @@ ClonedIter<I, U>: DoubleEndedIterator<U> where I: DoubleEndedIterator<&U>, U: Cl
     }
 }
 
-CopiedIter<I, U>: DoubleEndedIterator<U> where I: DoubleEndedIterator<&U>, U: Copy {
+CopiedIter<I, U> : DoubleEndedIterator<U> where I: DoubleEndedIterator<&U>, U: Copy {
     fn next_back(mut self): Option<U> {
         match self.inner.next_back() {
             Option.Some(x) => Option.Some(*x),
@@ -1211,12 +1128,12 @@ CopiedIter<I, U>: DoubleEndedIterator<U> where I: DoubleEndedIterator<&U>, U: Co
 /// assert_eq(head.len(), 2)
 /// ```
 struct TakeWhileIter<I, T, F: FnMut(&T): bool> {
-    inner: I
-    f: F
-    done: bool
+    inner: I,
+    f: F,
+    done: bool,
 }
 
-TakeWhileIter<I, T, F>: Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
+TakeWhileIter<I, T, F> : Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
     fn next(mut self): Option<T> {
         if self.done {
             return Option.None
@@ -1241,12 +1158,12 @@ TakeWhileIter<I, T, F>: Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
 /// assert_eq(rest.len(), 3)
 /// ```
 struct SkipWhileIter<I, T, F: FnMut(&T): bool> {
-    inner: I
-    f: F
-    skipping: bool
+    inner: I,
+    f: F,
+    skipping: bool,
 }
 
-SkipWhileIter<I, T, F>: Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
+SkipWhileIter<I, T, F> : Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
     fn next(mut self): Option<T> {
         loop {
             match self.inner.next() {
@@ -1257,9 +1174,7 @@ SkipWhileIter<I, T, F>: Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
                     self.skipping = false
                     return Option.Some(x)
                 }
-                Option.None => {
-                    return Option.None
-                }
+                Option.None => { return Option.None }
             }
         }
     }
@@ -1268,16 +1183,19 @@ SkipWhileIter<I, T, F>: Iterator<T> where I: Iterator<T>, F: FnMut(&T): bool {
 /// The lazy `map_while` chain.
 ///
 /// ```
-/// let doubled = [1, 2, -1, 4].into_iter().map_while(|x| if x > 0 { Option.Some(x * 2) } else { Option.None }).to_list()
+/// let doubled = [1, 2, -1, 4]
+///     .into_iter()
+///     .map_while(|x| if x > 0 { Option.Some(x * 2) } else { Option.None })
+///     .to_list()
 /// assert_eq(doubled.len(), 2)
 /// ```
 struct MapWhileIter<I, T, U, F: FnMut(T): Option<U>> {
-    inner: I
-    f: F
-    done: bool
+    inner: I,
+    f: F,
+    done: bool,
 }
 
-MapWhileIter<I, T, U, F>: Iterator<U> where I: Iterator<T>, F: FnMut(T): Option<U> {
+MapWhileIter<I, T, U, F> : Iterator<U> where I: Iterator<T>, F: FnMut(T): Option<U> {
     fn next(mut self): Option<U> {
         if self.done {
             return Option.None
@@ -1302,13 +1220,13 @@ MapWhileIter<I, T, U, F>: Iterator<U> where I: Iterator<T>, F: FnMut(T): Option<
 /// assert_eq(picked.len(), 3)
 /// assert_eq(picked[1], 3)
 /// ```
-struct StepByIter<I, T>: Clone {
-    inner: I
-    step: usize
-    first: bool
+struct StepByIter<I, T> : Clone {
+    inner: I,
+    step: usize,
+    first: bool,
 }
 
-StepByIter<I, T>: Iterator<T> where I: Iterator<T> {
+StepByIter<I, T> : Iterator<T> where I: Iterator<T> {
     fn next(mut self): Option<T> {
         if self.first {
             self.first = false
@@ -1318,9 +1236,7 @@ StepByIter<I, T>: Iterator<T> where I: Iterator<T> {
         while skipped < self.step {
             match self.inner.next() {
                 Option.Some(_) => {}
-                Option.None => {
-                    return Option.None
-                }
+                Option.None => { return Option.None }
             }
             skipped = skipped + 1
         }
@@ -1337,11 +1253,11 @@ StepByIter<I, T>: Iterator<T> where I: Iterator<T> {
 /// assert_eq(count, 3)
 /// ```
 struct InspectIter<I, T, F: FnMut(&T)> {
-    inner: I
-    f: F
+    inner: I,
+    f: F,
 }
 
-InspectIter<I, T, F>: Iterator<T> where I: Iterator<T>, F: FnMut(&T) {
+InspectIter<I, T, F> : Iterator<T> where I: Iterator<T>, F: FnMut(&T) {
     fn next(mut self): Option<T> {
         match self.inner.next() {
             Option.Some(x) => {
@@ -1361,9 +1277,9 @@ InspectIter<I, T, F>: Iterator<T> where I: Iterator<T>, F: FnMut(&T) {
 /// assert(it.peek().is_none())
 /// ```
 struct PeekIter<I, T> {
-    inner: I
-    buffer: List<T>
-    looked: bool
+    inner: I,
+    buffer: List<T>,
+    looked: bool,
 }
 
 PeekIter<I, T> where I: Iterator<T> {
@@ -1377,9 +1293,7 @@ PeekIter<I, T> where I: Iterator<T> {
     fn peek(mut self): Option<&T> {
         if !self.looked {
             match self.inner.next() {
-                Option.Some(x) => {
-                    self.buffer.push(x)
-                }
+                Option.Some(x) => { self.buffer.push(x) }
                 Option.None => {}
             }
             self.looked = true
@@ -1391,7 +1305,7 @@ PeekIter<I, T> where I: Iterator<T> {
     }
 }
 
-PeekIter<I, T>: Iterator<T> where I: Iterator<T> {
+PeekIter<I, T> : Iterator<T> where I: Iterator<T> {
     fn next(mut self): Option<T> {
         match self.buffer.pop() {
             Option.Some(x) => {
@@ -1452,12 +1366,8 @@ priv fn list_from_iter<T, I: Iterator<T>>(own iter: I): List<T> {
     let mut out = List<T>.new()
     loop {
         match it.next() {
-            Option.Some(x) => {
-                out.push(x)
-            }
-            Option.None => {
-                return out
-            }
+            Option.Some(x) => { out.push(x) }
+            Option.None => { return out }
         }
     }
 }
@@ -1468,12 +1378,8 @@ priv fn list_string_from_str_iter<I: Iterator<str>>(own iter: I): List<String> {
     let mut out = List<String>.new()
     loop {
         match it.next() {
-            Option.Some(s) => {
-                out.push(String.from(s))
-            }
-            Option.None => {
-                return out
-            }
+            Option.Some(s) => { out.push(String.from(s)) }
+            Option.None => { return out }
         }
     }
 }
@@ -1484,12 +1390,8 @@ priv fn map_from_iter<K: Eq, V, I: Iterator<(K, V)>>(own iter: I): Map<K, V> {
     let mut out = Map<K, V>.new()
     loop {
         match it.next() {
-            Option.Some((k, v)) => {
-                out.insert(k, v)
-            }
-            Option.None => {
-                return out
-            }
+            Option.Some((k, v)) => { out.insert(k, v) }
+            Option.None => { return out }
         }
     }
 }
@@ -1500,12 +1402,8 @@ priv fn string_from_chars<I: Iterator<char>>(own iter: I): String {
     let mut out = String.new()
     loop {
         match it.next() {
-            Option.Some(c) => {
-                out.push(c)
-            }
-            Option.None => {
-                return out
-            }
+            Option.Some(c) => { out.push(c) }
+            Option.None => { return out }
         }
     }
 }
@@ -1516,12 +1414,8 @@ priv fn string_from_strs<I: Iterator<str>>(own iter: I): String {
     let mut out = String.new()
     loop {
         match it.next() {
-            Option.Some(s) => {
-                out.push_str(s)
-            }
-            Option.None => {
-                return out
-            }
+            Option.Some(s) => { out.push_str(s) }
+            Option.None => { return out }
         }
     }
 }
@@ -1532,12 +1426,8 @@ priv fn string_from_strings<I: Iterator<String>>(own iter: I): String {
     let mut out = String.new()
     loop {
         match it.next() {
-            Option.Some(s) => {
-                out.push_str(s)
-            }
-            Option.None => {
-                return out
-            }
+            Option.Some(s) => { out.push_str(s) }
+            Option.None => { return out }
         }
     }
 }
@@ -1548,12 +1438,8 @@ priv fn string_from_string_views<I: Iterator<&String>>(own iter: I): String {
     let mut out = String.new()
     loop {
         match it.next() {
-            Option.Some(s) => {
-                out.push_str(*s)
-            }
-            Option.None => {
-                return out
-            }
+            Option.Some(s) => { out.push_str(*s) }
+            Option.None => { return out }
         }
     }
 }
@@ -1567,17 +1453,11 @@ priv fn option_from_iter<T, C: FromIterator<T>, I: Iterator<Option<T>>>(own iter
         match it.next() {
             Option.Some(item) => {
                 match item {
-                    Option.Some(x) => {
-                        items.push(x)
-                    }
-                    Option.None => {
-                        return Option.None
-                    }
+                    Option.Some(x) => { items.push(x) }
+                    Option.None => { return Option.None }
                 }
             }
-            Option.None => {
-                return Option.Some(C.from_iter(items.into_iter()))
-            }
+            Option.None => { return Option.Some(C.from_iter(items.into_iter())) }
         }
     }
 }
@@ -1591,17 +1471,11 @@ priv fn result_from_iter<T, E, C: FromIterator<T>, I: Iterator<Result<T, E>>>(ow
         match it.next() {
             Option.Some(item) => {
                 match item {
-                    Result.Ok(x) => {
-                        items.push(x)
-                    }
-                    Result.Err(e) => {
-                        return Result.Err(e)
-                    }
+                    Result.Ok(x) => { items.push(x) }
+                    Result.Err(e) => { return Result.Err(e) }
                 }
             }
-            Option.None => {
-                return Result.Ok(C.from_iter(items.into_iter()))
-            }
+            Option.None => { return Result.Ok(C.from_iter(items.into_iter())) }
         }
     }
 }

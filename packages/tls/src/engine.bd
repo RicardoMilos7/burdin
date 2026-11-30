@@ -99,7 +99,7 @@ priv struct Engine {
     host: String,
 }
 
-unsafe Engine: Send {}
+unsafe Engine : Send {}
 
 /// The step a `win_*` call of schannel.bd asked for.
 priv fn step_of(next: u32, count: usize): Step {
@@ -544,7 +544,7 @@ Engine {
     }
 }
 
-Engine: Drop {
+Engine : Drop {
     fn drop(mut self) {
         if target.os() == target.Os.Windows {
             unsafe { win_free(self.ssl as CPtr<WinConn>) }

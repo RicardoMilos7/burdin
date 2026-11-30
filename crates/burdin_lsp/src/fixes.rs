@@ -705,7 +705,7 @@ pub fn implement_interfaces(server: &mut Server, i: usize, path: &str, lo: u32, 
         }
         let methods: Vec<String> =
             required.iter().map(|m| format!("    {} {{\n        todo()\n    }}", m.detail)).collect();
-        let block = format!("\n\n{header}: {} {{\n{}\n}}", iface.name, methods.join("\n\n"));
+        let block = format!("\n\n{header} : {} {{\n{}\n}}", iface.name, methods.join("\n\n"));
         let mut edits = vec![(ty.span.1, ty.span.1, block)];
         let imported = file.uses.iter().any(|u| {
             u.items.iter().any(|(n, _)| *n == iface.name) || u.path.last().is_some_and(|(n, _)| *n == iface.name)

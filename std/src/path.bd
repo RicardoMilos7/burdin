@@ -7,8 +7,8 @@
 // symbolic links or makes a path absolute.
 
 use fmt.{Debug, Display, Formatter}
-use target.{Os, os}
 use std.CString
+use target.{Os, os}
 
 // Every operation below reads the path's bytes by offset. The separators, the drive colon, and the dots it looks for
 // are ASCII, and no byte of a multi-byte UTF-8 character is ASCII, so a byte offset found next to one of them is always
@@ -29,9 +29,9 @@ priv const DOT: u8 = 46
 /// let parent = p.parent().unwrap()
 /// assert_eq(parent.as_str(), "/home/user")
 /// ```
-struct Path: Clone, Eq {
-    text: String
-    is_windows: bool
+struct Path : Clone, Eq {
+    text: String,
+    is_windows: bool,
 }
 
 // `access` is the POSIX name; the Windows C runtime spells it `_access`. Only the one for the target is called.
@@ -210,7 +210,11 @@ Path {
     /// assert_eq(Path.windows("a").separator(), '\\')
     /// ```
     fn separator(self): char {
-        if self.is_windows { '\\' } else { '/' }
+        if self.is_windows {
+            '\\'
+        } else {
+            '/'
+        }
     }
 
     /// Whether the path names a place without needing a working directory: it starts with `/` on Unix; on Windows it
@@ -502,13 +506,13 @@ Path {
     }
 }
 
-Path: Display {
+Path : Display {
     fn fmt(self, mut f: Formatter) {
         f.write_str(self.text.as_str())
     }
 }
 
-Path: Debug {
+Path : Debug {
     fn debug(self, mut f: Formatter) {
         f.write_str("Path(")
         self.text.as_str().debug(mut f)

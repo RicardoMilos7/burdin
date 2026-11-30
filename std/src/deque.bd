@@ -15,9 +15,9 @@ use ops.{Index, IndexMut}
 /// d.push_back(1)
 /// assert_eq(d.len(), 1)
 /// ```
-struct Deque<T>: Default {
-    front: List<T>
-    back: List<T>
+struct Deque<T> : Default {
+    front: List<T>,
+    back: List<T>,
 }
 
 /// The iterator of `deque.iter()`: it yields a view of each element from the front to the back. `D` is the view of
@@ -32,9 +32,9 @@ struct Deque<T>: Default {
 /// assert_eq(total, 6)
 /// ```
 struct DequeIter<D, T> {
-    source: D
-    next_index: usize
-    end_index: usize
+    source: D,
+    next_index: usize,
+    end_index: usize,
 }
 
 /// The iterator of `deque.iter_mut()`: it yields a writable view of each element from the front to the back. `D` is
@@ -48,8 +48,8 @@ struct DequeIter<D, T> {
 /// assert_eq(*d.front().unwrap(), 2)
 /// ```
 struct DequeIterMut<D, T> {
-    source: D
-    next_index: usize
+    source: D,
+    next_index: usize,
 }
 
 /// What `DequeIter` needs from the deque it walks.
@@ -68,7 +68,7 @@ interface DequeLen {
     fn deque_len(self): usize
 }
 
-Deque<T>: DequeLen {
+Deque<T> : DequeLen {
     fn deque_len(self): usize {
         self.front.len() + self.back.len()
     }
@@ -300,7 +300,7 @@ Deque<T> {
     }
 }
 
-Deque<T>: Index<T> {
+Deque<T> : Index<T> {
     fn index(self, i: usize): &T {
         let f = self.front.len()
         if i >= f + self.back.len() {
@@ -314,7 +314,7 @@ Deque<T>: Index<T> {
     }
 }
 
-Deque<T>: IndexMut<T> {
+Deque<T> : IndexMut<T> {
     fn index_mut(mut self, i: usize): &mut T {
         let f = self.front.len()
         if i >= f + self.back.len() {
@@ -327,7 +327,7 @@ Deque<T>: IndexMut<T> {
     }
 }
 
-Deque<T>: FromIterator<T> {
+Deque<T> : FromIterator<T> {
     fn from_iter<I: Iterator<T>>(own iter: I): Deque<T> {
         let mut out = Deque<T>.new()
         out.extend_iter(iter)
@@ -335,7 +335,7 @@ Deque<T>: FromIterator<T> {
     }
 }
 
-Deque<T>: Iterable<&T> {
+Deque<T> : Iterable<&T> {
     /// An iterator over views of the elements, from the front to the back.
     fn iter(self): DequeIter<&Deque<T>, T> {
         DequeIter { source: &self, next_index: 0, end_index: self.len() }
@@ -359,7 +359,7 @@ Deque<T> {
     }
 }
 
-DequeIterMut<D, T>: Iterator<&mut T> where D: IndexMut<T> + DequeLen {
+DequeIterMut<D, T> : Iterator<&mut T> where D: IndexMut<T> + DequeLen {
     fn next(mut self): Option<&mut T> {
         if self.next_index >= self.source.deque_len() {
             return Option.None
@@ -370,7 +370,7 @@ DequeIterMut<D, T>: Iterator<&mut T> where D: IndexMut<T> + DequeLen {
     }
 }
 
-DequeIter<D, T>: Iterator<&T> where D: Index<T> + DequeLen {
+DequeIter<D, T> : Iterator<&T> where D: Index<T> + DequeLen {
     fn next(mut self): Option<&T> {
         if self.next_index >= self.end_index {
             return Option.None
@@ -381,7 +381,7 @@ DequeIter<D, T>: Iterator<&T> where D: Index<T> + DequeLen {
     }
 }
 
-DequeIter<D, T>: DoubleEndedIterator<&T> where D: Index<T> + DequeLen {
+DequeIter<D, T> : DoubleEndedIterator<&T> where D: Index<T> + DequeLen {
     fn next_back(mut self): Option<&T> {
         if self.next_index >= self.end_index {
             return Option.None
@@ -409,7 +409,7 @@ Deque<T> where T: Clone {
     }
 }
 
-Deque<T>: Eq where T: Eq {
+Deque<T> : Eq where T: Eq {
     fn eq(self, other: Deque<T>): bool {
         if self.len() != other.len() {
             return false
@@ -425,7 +425,7 @@ Deque<T>: Eq where T: Eq {
     }
 }
 
-Deque<T>: Debug where T: Debug {
+Deque<T> : Debug where T: Debug {
     fn debug(self, mut f: Formatter) {
         f.write_str("[")
         let mut first = true

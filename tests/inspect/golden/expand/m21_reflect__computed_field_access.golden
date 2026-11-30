@@ -28,7 +28,7 @@ struct Counter {
     high: i32,
 }
 
-Counter: Bump {
+Counter : Bump {
     fn bump(mut self) {
         { self.low = self.low + 1 }
         { self.high = self.high + 1 }

@@ -19,7 +19,7 @@ use slice.{contains, sort}
 /// let b = Bad.Oops
 /// assert_eq(format("{}", b), String.from("something went wrong"))
 /// ```
-interface Error requires Display { }
+interface Error requires Display {}
 
 /// The dynamic error of `Result<T>`: an owned box holding any error, the context messages `.context` added
 /// (outermost first), and the frames a debug build records when the error was created and propagated
@@ -35,10 +35,10 @@ interface Error requires Display { }
 /// }
 /// ```
 struct AnyError {
-    value: any Error
-    frames: List<TraceFrame>
+    value: any Error,
+    frames: List<TraceFrame>,
     /// The `message: ` prefixes of `.context`, outermost first; empty when none was added.
-    context: String
+    context: String,
 }
 
 /// One recorded error site: the function the error passed through and the source file, line, and column
@@ -49,10 +49,10 @@ struct AnyError {
 /// assert_eq(format("{}", frame), String.from("at main (main.bd:3:5)"))
 /// ```
 struct TraceFrame {
-    func: String
-    file: String
-    line: i32
-    col: i32
+    func: String,
+    file: String,
+    line: i32,
+    col: i32,
 }
 
 /// One field of a struct, as `Type.fields` describes it (`spec/reflection.md`, RFL2). `type_name` is the field's
@@ -69,10 +69,10 @@ struct TraceFrame {
 /// }
 /// assert_eq(names, String.from("xy"))
 /// ```
-struct FieldInfo: Clone, Eq, Debug {
-    name: String
-    type_name: String
-    index: usize
+struct FieldInfo : Clone, Eq, Debug {
+    name: String,
+    type_name: String,
+    index: usize,
 }
 
 /// One variant of an enum, as `Type.variants` describes it (`spec/reflection.md`, RFL2). `arity` is the number
@@ -89,13 +89,13 @@ struct FieldInfo: Clone, Eq, Debug {
 /// }
 /// assert_eq(total, 1)
 /// ```
-struct VariantInfo: Clone, Eq, Debug {
-    name: String
-    index: usize
-    arity: usize
+struct VariantInfo : Clone, Eq, Debug {
+    name: String,
+    index: usize,
+    arity: usize,
 }
 
-AnyError: Display {
+AnyError : Display {
     fn fmt(self, mut f: Formatter) {
         if self.context.len() > 0 {
             f.write_str(self.context)
@@ -105,7 +105,7 @@ AnyError: Display {
     }
 }
 
-AnyError: Error { }
+AnyError : Error {}
 
 AnyError {
     /// Whether the error holds a `T`.
@@ -161,7 +161,7 @@ AnyError {
     }
 }
 
-TraceFrame: Display {
+TraceFrame : Display {
     fn fmt(self, mut f: Formatter) {
         f.write_str("at ")
         f.write_str(self.func)
@@ -192,11 +192,7 @@ priv fn error_frame(own e: AnyError, func: str, file: str, line: i32, col: i32):
 
 /// `.context(message)`: keeps the boxed source error and its frames, and adds one more context message in front.
 priv fn error_context(own e: AnyError, message: str): AnyError {
-    let context = if e.context.len() == 0 {
-        message.to_string()
-    } else {
-        format("{message}: {e.context}")
-    }
+    let context = if e.context.len() == 0 { message.to_string() } else { format("{message}: {e.context}") }
     AnyError { value: e.value, frames: e.frames, context }
 }
 
@@ -209,57 +205,59 @@ priv fn error_context(own e: AnyError, message: str): AnyError {
 /// assert(kind == IoErrorKind.InvalidInput)
 /// assert(kind != IoErrorKind.Interrupted)
 /// ```
-enum IoErrorKind: Copy, Clone, Eq, Debug {
-    NotFound
-    PermissionDenied
-    AlreadyExists
-    IsADirectory
-    NotADirectory
-    DirectoryNotEmpty
-    InvalidInput
-    InvalidData
-    UnexpectedEof
-    Interrupted
-    BrokenPipe
-    WouldBlock
-    TimedOut
-    ConnectionRefused
-    ConnectionReset
-    ConnectionAborted
-    NotConnected
-    AddrInUse
-    AddrNotAvailable
-    NetworkUnreachable
-    HostUnreachable
-    Other
+enum IoErrorKind : Copy, Clone, Eq, Debug {
+    NotFound,
+    PermissionDenied,
+    AlreadyExists,
+    IsADirectory,
+    NotADirectory,
+    DirectoryNotEmpty,
+    InvalidInput,
+    InvalidData,
+    UnexpectedEof,
+    Interrupted,
+    BrokenPipe,
+    WouldBlock,
+    TimedOut,
+    ConnectionRefused,
+    ConnectionReset,
+    ConnectionAborted,
+    NotConnected,
+    AddrInUse,
+    AddrNotAvailable,
+    NetworkUnreachable,
+    HostUnreachable,
+    Other,
 }
 
-IoErrorKind: Display {
+IoErrorKind : Display {
     fn fmt(self, mut f: Formatter) {
-        f.write_str(match self {
-            IoErrorKind.NotFound => "not found",
-            IoErrorKind.PermissionDenied => "permission denied",
-            IoErrorKind.AlreadyExists => "already exists",
-            IoErrorKind.IsADirectory => "is a directory",
-            IoErrorKind.NotADirectory => "not a directory",
-            IoErrorKind.DirectoryNotEmpty => "directory not empty",
-            IoErrorKind.InvalidInput => "invalid input",
-            IoErrorKind.InvalidData => "invalid data",
-            IoErrorKind.UnexpectedEof => "unexpected end of file",
-            IoErrorKind.Interrupted => "interrupted",
-            IoErrorKind.BrokenPipe => "broken pipe",
-            IoErrorKind.WouldBlock => "would block",
-            IoErrorKind.TimedOut => "timed out",
-            IoErrorKind.ConnectionRefused => "connection refused",
-            IoErrorKind.ConnectionReset => "connection reset",
-            IoErrorKind.ConnectionAborted => "connection aborted",
-            IoErrorKind.NotConnected => "not connected",
-            IoErrorKind.AddrInUse => "address already in use",
-            IoErrorKind.AddrNotAvailable => "address not available",
-            IoErrorKind.NetworkUnreachable => "network unreachable",
-            IoErrorKind.HostUnreachable => "host unreachable",
-            IoErrorKind.Other => "other",
-        })
+        f.write_str(
+            match self {
+                IoErrorKind.NotFound => "not found",
+                IoErrorKind.PermissionDenied => "permission denied",
+                IoErrorKind.AlreadyExists => "already exists",
+                IoErrorKind.IsADirectory => "is a directory",
+                IoErrorKind.NotADirectory => "not a directory",
+                IoErrorKind.DirectoryNotEmpty => "directory not empty",
+                IoErrorKind.InvalidInput => "invalid input",
+                IoErrorKind.InvalidData => "invalid data",
+                IoErrorKind.UnexpectedEof => "unexpected end of file",
+                IoErrorKind.Interrupted => "interrupted",
+                IoErrorKind.BrokenPipe => "broken pipe",
+                IoErrorKind.WouldBlock => "would block",
+                IoErrorKind.TimedOut => "timed out",
+                IoErrorKind.ConnectionRefused => "connection refused",
+                IoErrorKind.ConnectionReset => "connection reset",
+                IoErrorKind.ConnectionAborted => "connection aborted",
+                IoErrorKind.NotConnected => "not connected",
+                IoErrorKind.AddrInUse => "address already in use",
+                IoErrorKind.AddrNotAvailable => "address not available",
+                IoErrorKind.NetworkUnreachable => "network unreachable",
+                IoErrorKind.HostUnreachable => "host unreachable",
+                IoErrorKind.Other => "other",
+            },
+        )
     }
 }
 
@@ -273,16 +271,16 @@ IoErrorKind: Display {
 /// let err = IoError.Read { path: String.from("cfg.toml"), kind: IoErrorKind.NotFound, os_code: Option.None }
 /// assert_eq(err.kind(), IoErrorKind.NotFound)
 /// ```
-error enum IoError: Clone, Eq, Debug {
-    Read { path: String, kind: IoErrorKind, os_code: Option<i32> } "cannot read {path}: {kind}"
-    Write { path: String, kind: IoErrorKind, os_code: Option<i32> } "cannot write {path}: {kind}"
-    Run { command: String, kind: IoErrorKind, os_code: Option<i32> } "cannot run {command}: {kind}"
-    Net { op: String, addr: String, kind: IoErrorKind, os_code: Option<i32> } "cannot {op} {addr}: {kind}"
-    UnexpectedEof "unexpected end of input"
-    WriteZero "the writer accepted no bytes"
-    InvalidData "the bytes are not valid text"
-    Seek "seek to a position before the start"
-    InvalidInput "invalid open options"
+error enum IoError : Clone, Eq, Debug {
+    Read { path: String, kind: IoErrorKind, os_code: Option<i32> } "cannot read {path}: {kind}",
+    Write { path: String, kind: IoErrorKind, os_code: Option<i32> } "cannot write {path}: {kind}",
+    Run { command: String, kind: IoErrorKind, os_code: Option<i32> } "cannot run {command}: {kind}",
+    Net { op: String, addr: String, kind: IoErrorKind, os_code: Option<i32> } "cannot {op} {addr}: {kind}",
+    UnexpectedEof "unexpected end of input",
+    WriteZero "the writer accepted no bytes",
+    InvalidData "the bytes are not valid text",
+    Seek "seek to a position before the start",
+    InvalidInput "invalid open options",
 }
 
 IoError {
@@ -324,10 +322,10 @@ IoError {
             IoError.Run { command: _, kind: _, os_code } => os_code,
             IoError.Net { op: _, addr: _, kind: _, os_code } => os_code,
             IoError.UnexpectedEof
-            | IoError.WriteZero
-            | IoError.InvalidData
-            | IoError.Seek
-            | IoError.InvalidInput => Option.None,
+                | IoError.WriteZero
+                | IoError.InvalidData
+                | IoError.Seek
+                | IoError.InvalidInput => Option.None,
         }
     }
 }
@@ -340,8 +338,8 @@ IoError {
 ///     Result.Err(e) => assert_eq(e, ParseIntError.Invalid),
 /// }
 /// ```
-error enum ParseIntError: Eq, Debug {
-    Invalid "invalid integer"
+error enum ParseIntError : Eq, Debug {
+    Invalid "invalid integer",
 }
 
 /// The error type of `T.try_from(value)` for an integer `T` (spec/stdlib.md, "Conversions").
@@ -353,8 +351,8 @@ error enum ParseIntError: Eq, Debug {
 ///     Result.Err(e) => assert_eq(e, TryFromIntError.OutOfRange),
 /// }
 /// ```
-error enum TryFromIntError: Eq, Debug {
-    OutOfRange "out of range integral type conversion attempted"
+error enum TryFromIntError : Eq, Debug {
+    OutOfRange "out of range integral type conversion attempted",
 }
 
 /// The error type of `assert`, `assert_eq`, and `assert_ne` in a `burdin test` build.
@@ -364,13 +362,38 @@ error enum TryFromIntError: Eq, Debug {
 /// assert_eq(format("{}", e), String.from("assertion failed: x > 0 at main.bd:3:5"))
 /// ```
 error enum AssertError {
-    Failed { condition: String, location: String } "assertion failed: {condition} at {location}"
-    FailedMsg { condition: String, message: String, location: String }
-        "assertion failed: {condition} at {location}: {message}"
-    FailedEq { condition: String, left: String, right: String, location: String } "assertion failed: {condition} at {location}: {left} != {right}"
-    FailedEqMsg { condition: String, left: String, right: String, message: String, location: String } "assertion failed: {condition} at {location}: {left} != {right}: {message}"
-    FailedNe { condition: String, left: String, right: String, location: String } "assertion failed: {condition} at {location}: {left} == {right}"
-    FailedNeMsg { condition: String, left: String, right: String, message: String, location: String } "assertion failed: {condition} at {location}: {left} == {right}: {message}"
+    Failed { condition: String, location: String } "assertion failed: {condition} at {location}",
+    FailedMsg {
+        condition: String,
+        message: String,
+        location: String,
+    } "assertion failed: {condition} at {location}: {message}",
+    FailedEq {
+        condition: String,
+        left: String,
+        right: String,
+        location: String,
+    } "assertion failed: {condition} at {location}: {left} != {right}",
+    FailedEqMsg {
+        condition: String,
+        left: String,
+        right: String,
+        message: String,
+        location: String,
+    } "assertion failed: {condition} at {location}: {left} != {right}: {message}",
+    FailedNe {
+        condition: String,
+        left: String,
+        right: String,
+        location: String,
+    } "assertion failed: {condition} at {location}: {left} == {right}",
+    FailedNeMsg {
+        condition: String,
+        left: String,
+        right: String,
+        message: String,
+        location: String,
+    } "assertion failed: {condition} at {location}: {left} == {right}: {message}",
 }
 
 /// A borrowed C string: a pointer to NUL-terminated bytes. `CStr.to_string(ptr)` copies them into a `String`.
@@ -427,7 +450,7 @@ fn assert_ne<T: Eq>(a: T, b: T) {
 /// ```
 /// assert_snapshot(42)
 /// ```
-fn assert_snapshot<T: Debug>(value: T) { }
+fn assert_snapshot<T: Debug>(value: T) {}
 
 /// `assert_snapshot(value)`: the `Debug` text, recorded for the runner with the call's `path:line:col`.
 priv fn snapshot_debug<T: Debug>(value: T, location: str, inline: bool) {
@@ -626,9 +649,7 @@ fn unimplemented(): ! {
 /// performs the C call from the arguments it marshals, then calls this function with the thunk and the block. The
 /// thunk runs on the helper pool, so the calling task parks instead of holding a worker.
 priv fn offload_blocking(own code: CPtr<u8>, own env: CPtr<u8>) {
-    unsafe {
-        offload_raw(code, env)
-    }
+    unsafe { offload_raw(code, env) }
 }
 
 /// The error type of the `try_` allocating operations (spec/allocators.md, AL11). The variants are in the order the
@@ -639,9 +660,9 @@ priv fn offload_blocking(own code: CPtr<u8>, own env: CPtr<u8>) {
 /// assert_eq(e, AllocError.OutOfMemory)
 /// assert(AllocError.CapacityOverflow != AllocError.OutOfMemory)
 /// ```
-error enum AllocError: Eq, Debug {
-    CapacityOverflow "capacity overflow"
-    OutOfMemory "out of memory"
+error enum AllocError : Eq, Debug {
+    CapacityOverflow "capacity overflow",
+    OutOfMemory "out of memory",
 }
 
 /// A value that may be absent: `Some(T)` holds one, `None` holds nothing. The compiler knows this enum by name
@@ -654,9 +675,9 @@ error enum AllocError: Eq, Debug {
 /// assert(a.is_some())
 /// assert(b.is_none())
 /// ```
-enum Option<T>: Copy, Clone, Eq, Ord, Hash, Debug {
-    None
-    Some(T)
+enum Option<T> : Copy, Clone, Eq, Ord, Hash, Debug {
+    None,
+    Some(T),
 }
 
 /// The outcome of an operation that can fail: `Ok(T)` holds the value, `Err(E)` the error. `Result<T>` with one
@@ -668,9 +689,9 @@ enum Option<T>: Copy, Clone, Eq, Ord, Hash, Debug {
 /// assert(a.is_ok())
 /// assert(b.is_err())
 /// ```
-enum Result<T, E = AnyError>: Copy, Clone, Eq, Ord, Hash, Debug {
-    Ok(T)
-    Err(E)
+enum Result<T, E = AnyError> : Copy, Clone, Eq, Ord, Hash, Debug {
+    Ok(T),
+    Err(E),
 }
 
 /// The cell a `Shared<T>` points at: the number of live handles, then the value.
@@ -681,8 +702,8 @@ enum Result<T, E = AnyError>: Copy, Clone, Eq, Ord, Hash, Debug {
 /// assert_eq(*b.get(), 5)
 /// ```
 struct SharedCell<T> {
-    strong: usize
-    value: T
+    strong: usize,
+    value: T,
 }
 
 /// A reference-counted owner: a handle to a heap cell that holds a value and the number of handles. `clone` shares the
@@ -695,7 +716,7 @@ struct SharedCell<T> {
 /// assert_eq(b.get().len(), 2)
 /// ```
 struct Shared<T> {
-    cell: CPtr<SharedCell<T>>
+    cell: CPtr<SharedCell<T>>,
 }
 
 Shared<T> {
@@ -750,7 +771,7 @@ Shared<T> {
     }
 }
 
-Shared<T>: Drop {
+Shared<T> : Drop {
     fn drop(mut self) {
         unsafe {
             if __atomic_sub_u64(&(*self.cell).strong as CPtr<u64>, 1) == 1 {
@@ -761,9 +782,9 @@ Shared<T>: Drop {
     }
 }
 
-unsafe Shared<T>: Send where T: Send + Sync { }
+unsafe Shared<T> : Send where T: Send + Sync {}
 
-unsafe Shared<T>: Sync where T: Send + Sync { }
+unsafe Shared<T> : Sync where T: Send + Sync {}
 
 /// An owned, NUL-terminated copy of some bytes in the C heap, for passing text to C. It frees the buffer when dropped,
 /// and `clone` copies it.
@@ -775,8 +796,8 @@ unsafe Shared<T>: Sync where T: Send + Sync { }
 /// assert_eq(text, String.from("hi"))
 /// ```
 struct CString {
-    ptr: CPtr<CChar>
-    len: usize
+    ptr: CPtr<CChar>,
+    len: usize,
 }
 
 CString {
@@ -831,11 +852,9 @@ CString {
     }
 }
 
-CString: Drop {
+CString : Drop {
     fn drop(mut self) {
-        unsafe {
-            __dealloc(self.ptr as CPtr<u8>, self.len + 1, 1)
-        }
+        unsafe { __dealloc(self.ptr as CPtr<u8>, self.len + 1, 1) }
     }
 }
 
@@ -847,13 +866,13 @@ CString: Drop {
 /// assert_eq(l.len(), 1)
 /// ```
 struct List<T, A: Allocator = Global> {
-    ptr: CPtr<T>
-    len: usize
-    cap: usize
-    alloc: A
+    ptr: CPtr<T>,
+    len: usize,
+    cap: usize,
+    alloc: A,
 }
 
-List<T, A>: Drop {
+List<T, A> : Drop {
     fn drop(mut self) {
         unsafe {
             let mut i: usize = 0
@@ -870,7 +889,11 @@ List<T, A>: Drop {
 
 priv fn list_bytes(n: usize, size: usize): usize {
     let bytes = n * size
-    if bytes == 0 { 1 } else { bytes }
+    if bytes == 0 {
+        1
+    } else {
+        bytes
+    }
 }
 
 priv fn list_oob(index: usize, len: usize) {
@@ -885,7 +908,7 @@ List<T> {
     /// assert_eq(l.len(), 0)
     /// ```
     fn new(): List<T> {
-        List { ptr: unsafe { CPtr<T>.null() }, len: 0, cap: 0, alloc: Global { } }
+        List { ptr: unsafe { CPtr<T>.null() }, len: 0, cap: 0, alloc: Global {} }
     }
 
     /// An empty list with room for `n` elements.
@@ -919,7 +942,7 @@ List<T, A> {
     /// An empty list that takes its buffer from `alloc`.
     ///
     /// ```
-    /// let l = List<i32, Global>.new_in(Global { })
+    /// let l = List<i32, Global>.new_in(Global {})
     /// assert_eq(l.len(), 0)
     /// ```
     fn new_in(own alloc: A): List<T, A> {
@@ -929,7 +952,7 @@ List<T, A> {
     /// An empty list with room for `n` elements, taken from `alloc`.
     ///
     /// ```
-    /// let l = List<i32, Global>.with_capacity_in(8, Global { })
+    /// let l = List<i32, Global>.with_capacity_in(8, Global {})
     /// assert(l.capacity() >= 8)
     /// ```
     fn with_capacity_in(n: usize, own alloc: A): List<T, A> {
@@ -941,7 +964,7 @@ List<T, A> {
     /// `Ok` with room for `n` elements taken from `alloc`, or the reason there is none.
     ///
     /// ```
-    /// match List<i32, Global>.try_with_capacity_in(8, Global { }) {
+    /// match List<i32, Global>.try_with_capacity_in(8, Global {}) {
     ///     Result.Ok(l) => assert_eq(l.len(), 0),
     ///     Result.Err(_) => panic("no memory"),
     /// }
@@ -959,14 +982,18 @@ List<T, A> {
     /// l.push(1)
     /// assert_eq(l.len(), 1)
     /// ```
-    fn len(self): usize { self.len }
+    fn len(self): usize {
+        self.len
+    }
     /// The number of elements the buffer holds before it grows.
     ///
     /// ```
     /// let l = List<i32>.with_capacity(10)
     /// assert(l.capacity() >= 10)
     /// ```
-    fn capacity(self): usize { self.cap }
+    fn capacity(self): usize {
+        self.cap
+    }
     /// Whether the list has no elements.
     ///
     /// ```
@@ -975,12 +1002,18 @@ List<T, A> {
     /// l.push(1)
     /// assert(!l.is_empty())
     /// ```
-    fn is_empty(self): bool { self.len == 0 }
+    fn is_empty(self): bool {
+        self.len == 0
+    }
 
     /// Moves the buffer to `cap` elements (`cap >= len`); `Err` leaves the list unchanged.
     priv fn set_capacity(mut self, cap: usize): Result<(), AllocError> {
-        if cap == self.cap { return Result.Ok(()) }
-        if T.size() > 0 && cap > 18446744073709551615 / T.size() { return Result.Err(AllocError.CapacityOverflow) }
+        if cap == self.cap {
+            return Result.Ok(())
+        }
+        if T.size() > 0 && cap > 18446744073709551615 / T.size() {
+            return Result.Err(AllocError.CapacityOverflow)
+        }
         unsafe {
             if cap == 0 {
                 self.alloc.deallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), 8)
@@ -991,9 +1024,16 @@ List<T, A> {
             let block = if self.cap == 0 {
                 self.alloc.allocate(list_bytes(cap, T.size()), 8)
             } else {
-                self.alloc.reallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), list_bytes(cap, T.size()), 8)
+                self.alloc.reallocate(
+                    self.ptr as CPtr<u8>,
+                    list_bytes(self.cap, T.size()),
+                    list_bytes(cap, T.size()),
+                    8,
+                )
             }
-            if block.is_null() { return Result.Err(AllocError.OutOfMemory) }
+            if block.is_null() {
+                return Result.Err(AllocError.OutOfMemory)
+            }
             self.ptr = block as CPtr<T>
             self.cap = cap
         }
@@ -1001,7 +1041,9 @@ List<T, A> {
     }
 
     priv fn want(self, additional: usize): Result<usize, AllocError> {
-        if additional > 18446744073709551615 - self.len { return Result.Err(AllocError.CapacityOverflow) }
+        if additional > 18446744073709551615 - self.len {
+            return Result.Err(AllocError.CapacityOverflow)
+        }
         Result.Ok(self.len + additional)
     }
 
@@ -1016,7 +1058,9 @@ List<T, A> {
     /// ```
     fn try_reserve(mut self, additional: usize): Result<(), AllocError> {
         let want = self.want(additional)?
-        if want <= self.cap { return Result.Ok(()) }
+        if want <= self.cap {
+            return Result.Ok(())
+        }
         let doubled = self.cap * 2
         self.set_capacity(if doubled < want { want } else { doubled })
     }
@@ -1032,7 +1076,9 @@ List<T, A> {
     /// ```
     fn try_reserve_exact(mut self, additional: usize): Result<(), AllocError> {
         let want = self.want(additional)?
-        if want <= self.cap { return Result.Ok(()) }
+        if want <= self.cap {
+            return Result.Ok(())
+        }
         self.set_capacity(want)
     }
 
@@ -1045,11 +1091,13 @@ List<T, A> {
     /// ```
     fn reserve(mut self, additional: usize) {
         match self.try_reserve(additional) {
-            Result.Ok(_) => { },
-            Result.Err(e) => panic(match e {
-                AllocError.CapacityOverflow => "reserve: capacity overflow",
-                AllocError.OutOfMemory => "out of memory",
-            }),
+            Result.Ok(_) => {}
+            Result.Err(e) => panic(
+                match e {
+                    AllocError.CapacityOverflow => "reserve: capacity overflow",
+                    AllocError.OutOfMemory => "out of memory",
+                },
+            ),
         }
     }
 
@@ -1062,11 +1110,13 @@ List<T, A> {
     /// ```
     fn reserve_exact(mut self, additional: usize) {
         match self.try_reserve_exact(additional) {
-            Result.Ok(_) => { },
-            Result.Err(e) => panic(match e {
-                AllocError.CapacityOverflow => "reserve: capacity overflow",
-                AllocError.OutOfMemory => "out of memory",
-            }),
+            Result.Ok(_) => {}
+            Result.Err(e) => panic(
+                match e {
+                    AllocError.CapacityOverflow => "reserve: capacity overflow",
+                    AllocError.OutOfMemory => "out of memory",
+                },
+            ),
         }
     }
 
@@ -1094,7 +1144,7 @@ List<T, A> {
         if self.len == self.cap {
             let doubled = self.cap * 2
             match self.set_capacity(if doubled < 4 { 4 } else { doubled }) {
-                Result.Ok(_) => { },
+                Result.Ok(_) => {}
                 Result.Err(_) => panic("out of memory"),
             }
         }
@@ -1111,7 +1161,9 @@ List<T, A> {
     /// assert_eq(l.pop(), Option.None)
     /// ```
     fn pop(mut self): Option<T> {
-        if self.len == 0 { return Option.None }
+        if self.len == 0 {
+            return Option.None
+        }
         self.len = self.len - 1
         Option.Some(unsafe { __read(self.ptr + self.len) })
     }
@@ -1123,7 +1175,9 @@ List<T, A> {
     /// l.push(1)
     /// assert_eq(l.as_slice().len(), 1)
     /// ```
-    fn as_slice(self): [T] { unsafe { __slice_raw(self.ptr, self.len) } }
+    fn as_slice(self): [T] {
+        unsafe { __slice_raw(self.ptr, self.len) }
+    }
     /// A view of the elements, to walk in order.
     ///
     /// ```
@@ -1136,7 +1190,9 @@ List<T, A> {
     /// }
     /// assert_eq(n, 3)
     /// ```
-    fn iter(self): [T] { unsafe { __slice_raw(self.ptr, self.len) } }
+    fn iter(self): [T] {
+        unsafe { __slice_raw(self.ptr, self.len) }
+    }
 
     /// A reference to the element at `index`, or `None` past the end.
     ///
@@ -1147,7 +1203,11 @@ List<T, A> {
     /// assert(l.get(1).is_none())
     /// ```
     fn get(self, index: usize): Option<&T> {
-        if index < self.len { Option.Some(unsafe { &*(self.ptr + index) }) } else { Option.None }
+        if index < self.len {
+            Option.Some(unsafe { &*(self.ptr + index) })
+        } else {
+            Option.None
+        }
     }
     /// A mutable reference to the element at `index`, or `None` past the end.
     ///
@@ -1156,12 +1216,16 @@ List<T, A> {
     /// l.push(5)
     /// match l.get_mut(0) {
     ///     Option.Some(x) => *x = 6,
-    ///     Option.None => { },
+    ///     Option.None => {}
     /// }
     /// assert_eq(l[0], 6)
     /// ```
     fn get_mut(mut self, index: usize): Option<&mut T> {
-        if index < self.len { Option.Some(unsafe { &mut *(self.ptr + index) }) } else { Option.None }
+        if index < self.len {
+            Option.Some(unsafe { &mut *(self.ptr + index) })
+        } else {
+            Option.None
+        }
     }
     /// A reference to the first element, or `None` when the list is empty.
     ///
@@ -1171,7 +1235,9 @@ List<T, A> {
     /// l.push(2)
     /// assert_eq(*l.first().unwrap(), 1)
     /// ```
-    fn first(self): Option<&T> { self.get(0) }
+    fn first(self): Option<&T> {
+        self.get(0)
+    }
     /// A mutable reference to the first element, or `None` when the list is empty.
     ///
     /// ```
@@ -1179,11 +1245,13 @@ List<T, A> {
     /// l.push(1)
     /// match l.first_mut() {
     ///     Option.Some(x) => *x = 7,
-    ///     Option.None => { },
+    ///     Option.None => {}
     /// }
     /// assert_eq(l[0], 7)
     /// ```
-    fn first_mut(mut self): Option<&mut T> { self.get_mut(0) }
+    fn first_mut(mut self): Option<&mut T> {
+        self.get_mut(0)
+    }
     /// A reference to the last element, or `None` when the list is empty.
     ///
     /// ```
@@ -1192,7 +1260,13 @@ List<T, A> {
     /// l.push(2)
     /// assert_eq(*l.last().unwrap(), 2)
     /// ```
-    fn last(self): Option<&T> { if self.len == 0 { Option.None } else { self.get(self.len - 1) } }
+    fn last(self): Option<&T> {
+        if self.len == 0 {
+            Option.None
+        } else {
+            self.get(self.len - 1)
+        }
+    }
     /// A mutable reference to the last element, or `None` when the list is empty.
     ///
     /// ```
@@ -1200,12 +1274,14 @@ List<T, A> {
     /// l.push(1)
     /// match l.last_mut() {
     ///     Option.Some(x) => *x = 7,
-    ///     Option.None => { },
+    ///     Option.None => {}
     /// }
     /// assert_eq(l[0], 7)
     /// ```
     fn last_mut(mut self): Option<&mut T> {
-        if self.len == 0 { return Option.None }
+        if self.len == 0 {
+            return Option.None
+        }
         let i = self.len - 1
         self.get_mut(i)
     }
@@ -1217,7 +1293,9 @@ List<T, A> {
     /// l.clear()
     /// assert_eq(l.len(), 0)
     /// ```
-    fn clear(mut self) { self.truncate(0) }
+    fn clear(mut self) {
+        self.truncate(0)
+    }
 
     /// Keeps the first `len` elements and drops the rest.
     ///
@@ -1229,7 +1307,9 @@ List<T, A> {
     /// assert_eq(l.len(), 1)
     /// ```
     fn truncate(mut self, len: usize) {
-        if len >= self.len { return }
+        if len >= self.len {
+            return
+        }
         let old = self.len
         self.len = len
         let mut i = len
@@ -1250,11 +1330,13 @@ List<T, A> {
     /// assert_eq(l.len(), 3)
     /// ```
     fn insert(mut self, index: usize, own value: T) {
-        if index > self.len { list_oob(index, self.len) }
+        if index > self.len {
+            list_oob(index, self.len)
+        }
         if self.len == self.cap {
             let doubled = self.cap * 2
             match self.set_capacity(if doubled < 4 { 4 } else { doubled }) {
-                Result.Ok(_) => { },
+                Result.Ok(_) => {}
                 Result.Err(_) => panic("out of memory"),
             }
         }
@@ -1279,7 +1361,9 @@ List<T, A> {
     /// assert_eq(l.len(), 1)
     /// ```
     fn remove(mut self, index: usize): T {
-        if index >= self.len { list_oob(index, self.len) }
+        if index >= self.len {
+            list_oob(index, self.len)
+        }
         unsafe {
             let out = __read(self.ptr + index)
             let mut i = index
@@ -1302,8 +1386,12 @@ List<T, A> {
     /// assert_eq(l[0], 2)
     /// ```
     fn swap(mut self, a: usize, b: usize) {
-        if a >= self.len || b >= self.len { panic("swap: index out of bounds") }
-        if a == b { return }
+        if a >= self.len || b >= self.len {
+            panic("swap: index out of bounds")
+        }
+        if a == b {
+            return
+        }
         unsafe {
             let x = __read(self.ptr + a)
             __write(self.ptr + a, __read(self.ptr + b))
@@ -1322,11 +1410,15 @@ List<T, A> {
     /// assert_eq(l[0], 3)
     /// ```
     fn swap_remove(mut self, index: usize): T {
-        if index >= self.len { panic("swap_remove: index out of bounds") }
+        if index >= self.len {
+            panic("swap_remove: index out of bounds")
+        }
         unsafe {
             let out = __read(self.ptr + index)
             self.len = self.len - 1
-            if index != self.len { __write(self.ptr + index, __read(self.ptr + self.len)) }
+            if index != self.len {
+                __write(self.ptr + index, __read(self.ptr + self.len))
+            }
             out
         }
     }
@@ -1365,7 +1457,9 @@ List<T, A> {
     /// }
     /// assert_eq(l[0], 2)
     /// ```
-    fn iter_mut(mut self): IterMut<T> { unsafe { __iter_mut_raw(self.ptr, self.len) } }
+    fn iter_mut(mut self): IterMut<T> {
+        unsafe { __iter_mut_raw(self.ptr, self.len) }
+    }
 
     /// Moves the elements from `at` on into a new list with the default allocator.
     ///
@@ -1379,7 +1473,9 @@ List<T, A> {
     /// assert_eq(tail.len(), 2)
     /// ```
     fn split_off(mut self, at: usize): List<T> {
-        if at > self.len { panic("split_off: index out of bounds") }
+        if at > self.len {
+            panic("split_off: index out of bounds")
+        }
         let mut out = List<T>.with_capacity(self.len - at)
         unsafe {
             let mut i = at
@@ -1427,12 +1523,16 @@ List<T, A> {
     /// ```
     fn drain_inclusive(mut self, range: RangeInclusive<usize>): ListIntoIter<T> {
         let hi = range.end
-        if hi >= self.len { panic("drain: range out of bounds") }
+        if hi >= self.len {
+            panic("drain: range out of bounds")
+        }
         self.drain_range(range.start, hi + 1)
     }
 
     priv fn drain_range(mut self, lo: usize, hi: usize): ListIntoIter<T> {
-        if lo > hi || hi > self.len { panic("drain: range out of bounds") }
+        if lo > hi || hi > self.len {
+            panic("drain: range out of bounds")
+        }
         let mut out = List<T>.with_capacity(hi - lo)
         unsafe {
             let mut i = lo
@@ -1465,7 +1565,9 @@ List<T, A> {
     /// ```
     fn into_iter(own self): ListIntoIter<T, A> {
         let mut me = self
-        let it = unsafe { ListIntoIter { ptr: me.ptr, len: me.len, cap: me.cap, pos: 0, alloc: __read(&me.alloc as CPtr<A>) } }
+        let it = unsafe {
+            ListIntoIter { ptr: me.ptr, len: me.len, cap: me.cap, pos: 0, alloc: __read(&me.alloc as CPtr<A>) }
+        }
         // The iterator now owns the buffer and the allocator. Moving `me` over its own storage ends its life
         // without running its drop, so the allocator is dropped once (by the iterator), not twice.
         unsafe { __write(&me as CPtr<List<T, A>>, me) }
@@ -1482,10 +1584,10 @@ List<T, A> {
 /// assert_eq(*m.get("a".to_string()).unwrap(), 1)
 /// ```
 struct Map<K, V, A: Allocator = Global> {
-    ptr: CPtr<(K, V, u64)>
-    len: usize
-    cap: usize
-    alloc: A
+    ptr: CPtr<(K, V, u64)>,
+    len: usize,
+    cap: usize,
+    alloc: A,
 }
 
 /// The owning iterator of a `Map`: it yields the entries and drops the ones it did not yield. `pos` is the next slot
@@ -1499,14 +1601,14 @@ struct Map<K, V, A: Allocator = Global> {
 /// assert_eq(it.next(), Option.None)
 /// ```
 struct MapIntoIter<K, V, A: Allocator = Global> {
-    ptr: CPtr<(K, V, u64)>
-    len: usize
-    cap: usize
-    pos: usize
-    alloc: A
+    ptr: CPtr<(K, V, u64)>,
+    len: usize,
+    cap: usize,
+    pos: usize,
+    alloc: A,
 }
 
-MapIntoIter<K, V, A>: Drop {
+MapIntoIter<K, V, A> : Drop {
     fn drop(mut self) {
         unsafe {
             while self.pos < self.cap {
@@ -1522,7 +1624,7 @@ MapIntoIter<K, V, A>: Drop {
     }
 }
 
-MapIntoIter<K, V, A>: Iterator<(K, V)> {
+MapIntoIter<K, V, A> : Iterator<(K, V)> {
     fn next(mut self): Option<(K, V)> {
         unsafe {
             while self.pos < self.cap {
@@ -1554,7 +1656,9 @@ priv fn map_table_bytes<K, V>(cap: usize): usize {
 /// The smallest power-of-two slot count (at least eight) that holds `needed` entries without passing the 3/4 load
 /// factor; `Err` past the limit of 2^62 entries.
 priv fn map_capacity_for(needed: usize): Result<usize, AllocError> {
-    if needed > 4611686018427387904 { return Result.Err(AllocError.CapacityOverflow) }
+    if needed > 4611686018427387904 {
+        return Result.Err(AllocError.CapacityOverflow)
+    }
     let mut cap: usize = 8
     while needed > cap - cap / 4 {
         cap = cap * 2
@@ -1565,7 +1669,11 @@ priv fn map_capacity_for(needed: usize): Result<usize, AllocError> {
 /// The hash a map stores for a key: the structural hash, with zero (the empty-slot mark) moved to one.
 priv fn map_hash<K>(key: &K): u64 {
     let h = unsafe { __hash_key(key) }
-    if h == 0 { 1 } else { h }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
 }
 
 Map<K, V> {
@@ -1576,7 +1684,7 @@ Map<K, V> {
     /// assert_eq(m.len(), 0)
     /// ```
     fn new(): Map<K, V> {
-        Map { ptr: unsafe { CPtr<MapSlot<K, V>>.null() }, len: 0, cap: 0, alloc: Global { } }
+        Map { ptr: unsafe { CPtr<MapSlot<K, V>>.null() }, len: 0, cap: 0, alloc: Global {} }
     }
 
     /// An empty map with room for `n` entries.
@@ -1610,7 +1718,7 @@ Map<K, V, A> {
     /// An empty map that takes its table from `alloc`.
     ///
     /// ```
-    /// let m = Map<String, i32, Global>.new_in(Global { })
+    /// let m = Map<String, i32, Global>.new_in(Global {})
     /// assert_eq(m.len(), 0)
     /// ```
     fn new_in(own alloc: A): Map<K, V, A> {
@@ -1624,7 +1732,9 @@ Map<K, V, A> {
     /// m.insert("a".to_string(), 1)
     /// assert_eq(m.len(), 1)
     /// ```
-    fn len(self): usize { self.len }
+    fn len(self): usize {
+        self.len
+    }
 
     /// Consumes the map: the iterator yields the entries `(key, value)` and drops the ones it did not yield.
     ///
@@ -1683,10 +1793,14 @@ Map<K, V, A> {
 
     /// Moves the live entries into a fresh table of `new_cap` slots (a power of two); `Err` leaves the map as it was.
     priv fn rehash(mut self, new_cap: usize): Result<(), AllocError> {
-        if new_cap > usize.MAX / MapSlot<K, V>.size() { return Result.Err(AllocError.CapacityOverflow) }
+        if new_cap > usize.MAX / MapSlot<K, V>.size() {
+            return Result.Err(AllocError.CapacityOverflow)
+        }
         unsafe {
             let block = self.alloc.allocate(map_table_bytes<K, V>(new_cap), 8)
-            if block.is_null() { return Result.Err(AllocError.OutOfMemory) }
+            if block.is_null() {
+                return Result.Err(AllocError.OutOfMemory)
+            }
             let base = block as CPtr<MapSlot<K, V>>
             let mut i: usize = 0
             while i < new_cap {
@@ -1725,9 +1839,13 @@ Map<K, V, A> {
     /// }
     /// ```
     fn try_reserve(mut self, additional: usize): Result<(), AllocError> {
-        if additional > usize.MAX - self.len { return Result.Err(AllocError.CapacityOverflow) }
+        if additional > usize.MAX - self.len {
+            return Result.Err(AllocError.CapacityOverflow)
+        }
         let cap = map_capacity_for(self.len + additional)?
-        if cap > self.cap { return self.rehash(cap) }
+        if cap > self.cap {
+            return self.rehash(cap)
+        }
         Result.Ok(())
     }
 
@@ -1740,11 +1858,13 @@ Map<K, V, A> {
     /// ```
     fn reserve(mut self, additional: usize) {
         match self.try_reserve(additional) {
-            Result.Ok(_) => { },
-            Result.Err(e) => panic(match e {
-                AllocError.CapacityOverflow => "Map reserve: capacity overflow",
-                AllocError.OutOfMemory => "out of memory",
-            }),
+            Result.Ok(_) => {}
+            Result.Err(e) => panic(
+                match e {
+                    AllocError.CapacityOverflow => "Map reserve: capacity overflow",
+                    AllocError.OutOfMemory => "out of memory",
+                },
+            ),
         }
     }
 
@@ -1773,7 +1893,7 @@ Map<K, V, A> {
                     let _ = self.rehash(cap)
                 }
             }
-            Result.Err(_) => { },
+            Result.Err(_) => {}
         }
     }
 
@@ -1786,7 +1906,9 @@ Map<K, V, A> {
         unsafe {
             loop {
                 let h = (*(self.ptr + j)).2
-                if h == 0 { break }
+                if h == 0 {
+                    break
+                }
                 let home = (h as usize) & mask
                 // The entry stays when its home is in the cyclic interval (hole, j]; otherwise the hole moved past it.
                 let stays = if hole < j { home > hole && home <= j } else { home > hole || home <= j }
@@ -1841,8 +1963,12 @@ Map<K, V, A> where K: Eq, A: Allocator {
         let mut i = (hash as usize) & mask
         loop {
             let h = unsafe { (*(self.ptr + i)).2 }
-            if h == 0 { return (false, i) }
-            if h == hash && unsafe { (*(self.ptr + i)).0 == key } { return (true, i) }
+            if h == 0 {
+                return (false, i)
+            }
+            if h == hash && unsafe { (*(self.ptr + i)).0 == key } {
+                return (true, i)
+            }
             i = (i + 1) & mask
         }
     }
@@ -1852,11 +1978,13 @@ Map<K, V, A> where K: Eq, A: Allocator {
         if self.cap == 0 || (self.len + 1) * 4 > self.cap * 3 {
             let cap: usize = if self.cap == 0 { 8 } else { self.cap * 2 }
             match self.rehash(cap) {
-                Result.Ok(_) => { },
-                Result.Err(e) => panic(match e {
-                    AllocError.CapacityOverflow => "Map capacity overflow",
-                    AllocError.OutOfMemory => "out of memory",
-                }),
+                Result.Ok(_) => {}
+                Result.Err(e) => panic(
+                    match e {
+                        AllocError.CapacityOverflow => "Map capacity overflow",
+                        AllocError.OutOfMemory => "out of memory",
+                    },
+                ),
             }
         }
     }
@@ -1929,10 +2057,16 @@ Map<K, V, A> where K: Eq, A: Allocator {
     /// assert(m.get("b".to_string()).is_none())
     /// ```
     fn get(self, key: K): Option<&V> {
-        if self.cap == 0 { return Option.None }
+        if self.cap == 0 {
+            return Option.None
+        }
         let hash = map_hash(&key)
         let (found, at) = self.find_slot(key, hash)
-        if found { Option.Some(unsafe { &(*(self.ptr + at)).1 }) } else { Option.None }
+        if found {
+            Option.Some(unsafe { &(*(self.ptr + at)).1 })
+        } else {
+            Option.None
+        }
     }
 
     /// A mutable reference to the value stored under `key`, or `None`.
@@ -1942,15 +2076,21 @@ Map<K, V, A> where K: Eq, A: Allocator {
     /// m.insert("a".to_string(), 1)
     /// match m.get_mut("a".to_string()) {
     ///     Option.Some(v) => *v = 2,
-    ///     Option.None => { },
+    ///     Option.None => {}
     /// }
     /// assert_eq(*m.get("a".to_string()).unwrap(), 2)
     /// ```
     fn get_mut(mut self, key: K): Option<&mut V> {
-        if self.cap == 0 { return Option.None }
+        if self.cap == 0 {
+            return Option.None
+        }
         let hash = map_hash(&key)
         let (found, at) = self.find_slot(key, hash)
-        if found { Option.Some(unsafe { &mut (*(self.ptr + at)).1 }) } else { Option.None }
+        if found {
+            Option.Some(unsafe { &mut (*(self.ptr + at)).1 })
+        } else {
+            Option.None
+        }
     }
 
     /// Whether the map has an entry for `key`.
@@ -1962,7 +2102,9 @@ Map<K, V, A> where K: Eq, A: Allocator {
     /// assert(!m.contains_key("b".to_string()))
     /// ```
     fn contains_key(self, key: K): bool {
-        if self.cap == 0 { return false }
+        if self.cap == 0 {
+            return false
+        }
         let hash = map_hash(&key)
         let (found, _) = self.find_slot(key, hash)
         found
@@ -1977,10 +2119,14 @@ Map<K, V, A> where K: Eq, A: Allocator {
     /// assert_eq(m.len(), 0)
     /// ```
     fn remove_entry(mut self, key: K): Option<(K, V)> {
-        if self.cap == 0 { return Option.None }
+        if self.cap == 0 {
+            return Option.None
+        }
         let hash = map_hash(&key)
         let (found, at) = self.find_slot(key, hash)
-        if !found { return Option.None }
+        if !found {
+            return Option.None
+        }
         let (k, v, _) = unsafe { __read(self.ptr + at) }
         self.shift_delete(at)
         self.len = self.len - 1
@@ -2013,14 +2159,14 @@ Map<K, V, A> where K: Eq, A: Allocator {
 /// assert_eq(it.next(), Option.None)
 /// ```
 struct ListIntoIter<T, A: Allocator = Global> {
-    ptr: CPtr<T>
-    len: usize
-    cap: usize
-    pos: usize
-    alloc: A
+    ptr: CPtr<T>,
+    len: usize,
+    cap: usize,
+    pos: usize,
+    alloc: A,
 }
 
-ListIntoIter<T, A>: Drop {
+ListIntoIter<T, A> : Drop {
     fn drop(mut self) {
         unsafe {
             while self.pos < self.len {
@@ -2034,9 +2180,11 @@ ListIntoIter<T, A>: Drop {
     }
 }
 
-ListIntoIter<T, A>: Iterator<T> {
+ListIntoIter<T, A> : Iterator<T> {
     fn next(mut self): Option<T> {
-        if self.pos >= self.len { return Option.None }
+        if self.pos >= self.len {
+            return Option.None
+        }
         let at = self.pos
         self.pos = at + 1
         Option.Some(unsafe { __read(self.ptr + at) })
@@ -2051,9 +2199,9 @@ ListIntoIter<T, A>: Iterator<T> {
 /// assert_eq(r.start, 1)
 /// assert_eq(r.end, 4)
 /// ```
-struct Range<T>: Copy, Clone, Eq, Ord, Hash {
-    start: T
-    end: T
+struct Range<T> : Copy, Clone, Eq, Ord, Hash {
+    start: T,
+    end: T,
 }
 
 /// The values from `start` up to and including `end`: `start..=end`.
@@ -2063,9 +2211,9 @@ struct Range<T>: Copy, Clone, Eq, Ord, Hash {
 /// assert_eq(r.start, 1)
 /// assert_eq(r.end, 4)
 /// ```
-struct RangeInclusive<T>: Copy, Clone, Eq, Ord, Hash {
-    start: T
-    end: T
+struct RangeInclusive<T> : Copy, Clone, Eq, Ord, Hash {
+    start: T,
+    end: T,
 }
 
 /// The iterator of a `Range`: the next value, the end, and whether the walk is over.
@@ -2076,10 +2224,10 @@ struct RangeInclusive<T>: Copy, Clone, Eq, Ord, Hash {
 /// assert_eq(it.next(), Option.Some(1))
 /// assert_eq(it.next(), Option.None)
 /// ```
-struct RangeIter<T>: Clone {
-    cur: T
-    end: T
-    done: bool
+struct RangeIter<T> : Clone {
+    cur: T,
+    end: T,
+    done: bool,
 }
 
 /// The iterator of a `RangeInclusive`.
@@ -2090,10 +2238,10 @@ struct RangeIter<T>: Clone {
 /// assert_eq(it.next(), Option.Some(1))
 /// assert_eq(it.next(), Option.None)
 /// ```
-struct RangeIterInclusive<T>: Clone {
-    cur: T
-    end: T
-    done: bool
+struct RangeIterInclusive<T> : Clone {
+    cur: T,
+    end: T,
+    done: bool,
 }
 
 Range<T> {
@@ -2152,11 +2300,11 @@ RangeInclusive<T> {
     }
 }
 
-Range<T>: Iterable<T> where T: Ord {}
+Range<T> : Iterable<T> where T: Ord {}
 
-RangeInclusive<T>: Iterable<T> where T: Ord {}
+RangeInclusive<T> : Iterable<T> where T: Ord {}
 
-RangeIter<T>: Iterator<T> where T: Ord {
+RangeIter<T> : Iterator<T> where T: Ord {
     fn next(mut self): Option<T> {
         if self.done || self.cur >= self.end {
             self.done = true
@@ -2168,7 +2316,7 @@ RangeIter<T>: Iterator<T> where T: Ord {
     }
 }
 
-RangeIter<T>: DoubleEndedIterator<T> where T: Ord {
+RangeIter<T> : DoubleEndedIterator<T> where T: Ord {
     fn next_back(mut self): Option<T> {
         if self.done || self.cur >= self.end {
             self.done = true
@@ -2179,7 +2327,7 @@ RangeIter<T>: DoubleEndedIterator<T> where T: Ord {
     }
 }
 
-RangeIterInclusive<T>: Iterator<T> where T: Ord {
+RangeIterInclusive<T> : Iterator<T> where T: Ord {
     fn next(mut self): Option<T> {
         if self.done || self.cur > self.end {
             self.done = true
@@ -2195,7 +2343,7 @@ RangeIterInclusive<T>: Iterator<T> where T: Ord {
     }
 }
 
-RangeIterInclusive<T>: DoubleEndedIterator<T> where T: Ord {
+RangeIterInclusive<T> : DoubleEndedIterator<T> where T: Ord {
     fn next_back(mut self): Option<T> {
         if self.done || self.cur > self.end {
             self.done = true
@@ -2219,7 +2367,7 @@ RangeIterInclusive<T>: DoubleEndedIterator<T> where T: Ord {
 /// assert_eq(m.value, 5)
 /// ```
 struct ManuallyDrop<T> {
-    value: T
+    value: T,
 }
 
 /// The owning iterator of an array: it yields the elements in order and drops the ones it did not yield.
@@ -2229,11 +2377,11 @@ struct ManuallyDrop<T> {
 /// assert_eq(it.next(), Option.Some(1))
 /// ```
 struct ArrayIntoIter<T, const N: usize> {
-    data: ManuallyDrop<[T; N]>
-    pos: usize
+    data: ManuallyDrop<[T; N]>,
+    pos: usize,
 }
 
-ArrayIntoIter<T, N>: Drop {
+ArrayIntoIter<T, N> : Drop {
     fn drop(mut self) {
         unsafe {
             let base = &self.data.value as CPtr<[T; N]> as CPtr<T>
@@ -2245,9 +2393,11 @@ ArrayIntoIter<T, N>: Drop {
     }
 }
 
-ArrayIntoIter<T, N>: Iterator<T> {
+ArrayIntoIter<T, N> : Iterator<T> {
     fn next(mut self): Option<T> {
-        if self.pos >= N { return Option.None }
+        if self.pos >= N {
+            return Option.None
+        }
         let at = self.pos
         self.pos = at + 1
         let base = unsafe { &self.data.value as CPtr<[T; N]> as CPtr<T> }
@@ -2302,12 +2452,14 @@ List<T, A> where T: Ord, A: Allocator {
     }
 }
 
-List<T, A>: Debug where T: Debug, A: Allocator {
+List<T, A> : Debug where T: Debug, A: Allocator {
     fn debug(self, mut f: Formatter) {
         f.write_str("[")
         let mut first = true
         for x in self.iter() {
-            if !first { f.write_str(", ") }
+            if !first {
+                f.write_str(", ")
+            }
             first = false
             x.debug(mut f)
         }
@@ -2315,28 +2467,32 @@ List<T, A>: Debug where T: Debug, A: Allocator {
     }
 }
 
-List<T, A>: Eq where T: Eq, A: Allocator {
+List<T, A> : Eq where T: Eq, A: Allocator {
     fn eq(self, other: List<T, A>): bool {
-        if self.len != other.len { return false }
+        if self.len != other.len {
+            return false
+        }
         let mine = self.as_slice()
         let theirs = other.as_slice()
         let mut i: usize = 0
         while i < self.len {
-            if mine[i] != theirs[i] { return false }
+            if mine[i] != theirs[i] {
+                return false
+            }
             i = i + 1
         }
         true
     }
 }
 
-unsafe Map<K, V, A>: Send where K: Send, V: Send, A: Send { }
-unsafe Map<K, V, A>: Sync where K: Sync, V: Sync, A: Sync { }
+unsafe Map<K, V, A> : Send where K: Send, V: Send, A: Send {}
+unsafe Map<K, V, A> : Sync where K: Sync, V: Sync, A: Sync {}
 
-unsafe MapIntoIter<K, V, A>: Send where K: Send, V: Send, A: Send { }
-unsafe MapIntoIter<K, V, A>: Sync where K: Sync, V: Sync, A: Sync { }
+unsafe MapIntoIter<K, V, A> : Send where K: Send, V: Send, A: Send {}
+unsafe MapIntoIter<K, V, A> : Sync where K: Sync, V: Sync, A: Sync {}
 
-unsafe List<T, A>: Send where T: Send, A: Send { }
-unsafe List<T, A>: Sync where T: Sync, A: Sync { }
+unsafe List<T, A> : Send where T: Send, A: Send {}
+unsafe List<T, A> : Sync where T: Sync, A: Sync {}
 
-unsafe ListIntoIter<T, A>: Send where T: Send, A: Send { }
-unsafe ListIntoIter<T, A>: Sync where T: Sync, A: Sync { }
+unsafe ListIntoIter<T, A> : Send where T: Send, A: Send {}
+unsafe ListIntoIter<T, A> : Sync where T: Sync, A: Sync {}

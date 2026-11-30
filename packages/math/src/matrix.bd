@@ -13,8 +13,8 @@ use vector.Vector
 /// assert_eq(m.get(1, 0), 3.0)
 /// assert_eq(m.det(), -2.0)
 /// ```
-struct Matrix<const R: usize, const C: usize>: Copy, Clone {
-    data: [f64; R * C]
+struct Matrix<const R: usize, const C: usize> : Copy, Clone {
+    data: [f64; R * C],
 }
 
 /// Converts a `DynMatrix` of the shape `RR` by `CC` into a fixed-size matrix. The caller has checked the shape.
@@ -310,7 +310,7 @@ Matrix<R, C> {
     }
 }
 
-Matrix<R, C>: Add {
+Matrix<R, C> : Add {
     fn add(self, other: Matrix<R, C>): Matrix<R, C> {
         let mut out = Matrix<R, C>.zero()
         for i in 0..R * C {
@@ -320,7 +320,7 @@ Matrix<R, C>: Add {
     }
 }
 
-Matrix<R, C>: Sub {
+Matrix<R, C> : Sub {
     fn sub(self, other: Matrix<R, C>): Matrix<R, C> {
         let mut out = Matrix<R, C>.zero()
         for i in 0..R * C {
@@ -330,7 +330,7 @@ Matrix<R, C>: Sub {
     }
 }
 
-Matrix<R, C>: Neg {
+Matrix<R, C> : Neg {
     fn neg(self): Matrix<R, C> {
         self.scale(-1.0)
     }

@@ -14,7 +14,7 @@
 /// it returns null.
 ///
 /// ```
-/// let mut xs = List<i32, Global>.new_in(Global { })
+/// let mut xs = List<i32, Global>.new_in(Global {})
 /// xs.extend_iter([1, 2].into_iter())
 /// assert_eq(xs.len(), 2)
 /// ```
@@ -23,7 +23,7 @@ interface Allocator {
     ///
     /// ```
     /// unsafe {
-    ///     let mut g = Global { }
+    ///     let mut g = Global {}
     ///     let block = g.allocate(8, 8)
     ///     g.deallocate(block, 8, 8)
     /// }
@@ -34,7 +34,7 @@ interface Allocator {
     ///
     /// ```
     /// unsafe {
-    ///     let mut g = Global { }
+    ///     let mut g = Global {}
     ///     let block = g.allocate(8, 8)
     ///     let bigger = g.reallocate(block, 8, 32, 8)
     ///     g.deallocate(bigger, 32, 8)
@@ -45,7 +45,7 @@ interface Allocator {
     ///
     /// ```
     /// unsafe {
-    ///     let mut g = Global { }
+    ///     let mut g = Global {}
     ///     let block = g.allocate(16, 8)
     ///     g.deallocate(block, 16, 8)
     /// }
@@ -57,13 +57,13 @@ interface Allocator {
 /// C heap. It is zero-sized, so `List<T>` has the same layout as `List<T, Global>`.
 ///
 /// ```
-/// let mut xs = List<i32, Global>.new_in(Global { })
+/// let mut xs = List<i32, Global>.new_in(Global {})
 /// xs.push(3)
 /// assert_eq(xs[0], 3)
 /// ```
-struct Global { }
+struct Global {}
 
-Global: Allocator {
+Global : Allocator {
     /// Returns null when the C heap has no block of `size` bytes.
     fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
         unsafe { __try_alloc(size, align) }
@@ -91,17 +91,17 @@ Global: Allocator {
 /// ```
 struct Arena {
     /// The blocks that are already full of handed-out memory.
-    blocks: List<CPtr<u8>>
+    blocks: List<CPtr<u8>>,
     /// The start of the current block, which `reset` and `drop` free.
-    block: CPtr<u8>
+    block: CPtr<u8>,
     /// The next byte of the current block.
-    current: CPtr<u8>
+    current: CPtr<u8>,
     /// How many bytes of the current block are left.
-    remaining: usize
+    remaining: usize,
     /// How many bytes this arena has handed out since its last reset, for tests and diagnostics.
-    used: usize
+    used: usize,
     /// The size of a new block when the request fits the default.
-    chunk: usize
+    chunk: usize,
 }
 
 Arena {
@@ -119,7 +119,7 @@ Arena {
                 current: CPtr.null(),
                 remaining: 0,
                 used: 0,
-                chunk: 4096
+                chunk: 4096,
             }
         }
     }
@@ -159,7 +159,7 @@ Arena {
     }
 }
 
-Arena: Allocator {
+Arena : Allocator {
     /// Bump-allocates `size` bytes rounded up to eight, growing by a block when the current one is exhausted. It
     /// returns null, and changes nothing, when the request cannot be rounded or the C heap has no block to give.
     fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
@@ -228,7 +228,7 @@ Arena: Allocator {
     }
 }
 
-Arena: Drop {
+Arena : Drop {
     fn drop(mut self) {
         self.reset()
     }

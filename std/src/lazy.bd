@@ -15,7 +15,7 @@ use option.take
 /// assert_eq(cell.get().unwrap().len(), 5)
 /// ```
 struct Once<T> {
-    value: List<T>
+    value: List<T>,
 }
 
 Once<T> {
@@ -108,8 +108,8 @@ Once<T> {
 /// assert_eq(*answer.force(), 42)
 /// ```
 struct Lazy<T, F: FnOnce(): T> {
-    value: List<T>
-    init: Option<F>
+    value: List<T>,
+    init: Option<F>,
 }
 
 Lazy<T, F> where F: FnOnce(): T {
@@ -135,10 +135,8 @@ Lazy<T, F> where F: FnOnce(): T {
     fn force(mut self): &T {
         if self.value.len() == 0 {
             match self.init.take() {
-                Option.Some(f) => {
-                    self.value.push(f())
-                }
-                Option.None => panic("Lazy was initialized twice")
+                Option.Some(f) => { self.value.push(f()) }
+                Option.None => panic("Lazy was initialized twice"),
             }
         }
         &self.value[0]

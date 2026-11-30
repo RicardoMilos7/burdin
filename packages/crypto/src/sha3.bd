@@ -53,7 +53,32 @@ priv const KECCAK_ROT: [u32; 24] = [
     20,
     44,
 ]
-priv const KECCAK_PI: [usize; 24] = [10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1]
+priv const KECCAK_PI: [usize; 24] = [
+    10,
+    7,
+    11,
+    17,
+    18,
+    3,
+    5,
+    16,
+    8,
+    21,
+    24,
+    4,
+    15,
+    23,
+    19,
+    13,
+    12,
+    2,
+    20,
+    14,
+    22,
+    9,
+    6,
+    1,
+]
 
 /// The Keccak-f[1600] permutation.
 priv fn keccak_f(mut state: [u64; 25]) {

@@ -45,7 +45,7 @@ use marker.{Send, Sync}
 BOOL = """
 /// A flag that tasks and threads can read and write without a lock.
 struct AtomicBool {
-    cell: CPtr<u32>
+    cell: CPtr<u32>,
 }
 
 AtomicBool {
@@ -60,23 +60,17 @@ AtomicBool {
 
     /// The current value.
     fn load(self): bool {
-        unsafe {
-            __atomic_load_u32(self.cell) != 0
-        }
+        unsafe { __atomic_load_u32(self.cell) != 0 }
     }
 
     /// Writes `value`.
     fn store(self, value: bool) {
-        unsafe {
-            __atomic_store_u32(self.cell, if value { 1 } else { 0 })
-        }
+        unsafe { __atomic_store_u32(self.cell, if value { 1 } else { 0 }) }
     }
 
     /// Writes `value` and returns the value that was there.
     fn swap(self, value: bool): bool {
-        unsafe {
-            __atomic_swap_u32(self.cell, if value { 1 } else { 0 }) != 0
-        }
+        unsafe { __atomic_swap_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 
     /// Writes `new` if the flag holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it held
@@ -96,43 +90,35 @@ AtomicBool {
 
     /// Sets the flag to `old && value` and returns the old value.
     fn fetch_and(self, value: bool): bool {
-        unsafe {
-            __atomic_and_u32(self.cell, if value { 1 } else { 0 }) != 0
-        }
+        unsafe { __atomic_and_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 
     /// Sets the flag to `old || value` and returns the old value.
     fn fetch_or(self, value: bool): bool {
-        unsafe {
-            __atomic_or_u32(self.cell, if value { 1 } else { 0 }) != 0
-        }
+        unsafe { __atomic_or_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 
     /// Sets the flag to `old != value` and returns the old value.
     fn fetch_xor(self, value: bool): bool {
-        unsafe {
-            __atomic_xor_u32(self.cell, if value { 1 } else { 0 }) != 0
-        }
+        unsafe { __atomic_xor_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 }
 
-AtomicBool: Drop {
+AtomicBool : Drop {
     fn drop(mut self) {
-        unsafe {
-            __dealloc(self.cell as CPtr<u8>, 4, 4)
-        }
+        unsafe { __dealloc(self.cell as CPtr<u8>, 4, 4) }
     }
 }
 
-unsafe AtomicBool: Send { }
+unsafe AtomicBool : Send {}
 
-unsafe AtomicBool: Sync { }
+unsafe AtomicBool : Sync {}
 """
 
 INT = """
 /// A `{ty}` that tasks and threads can read and write without a lock.
 struct {name} {
-    cell: CPtr<{word}>
+    cell: CPtr<{word}>,
 }
 
 {name} {
@@ -147,23 +133,17 @@ struct {name} {
 
     /// The current value.
     fn load(self): {ty} {
-        unsafe {
-            __atomic_load_{word}(self.cell) as {ty}
-        }
+        unsafe { __atomic_load_{word}(self.cell) as {ty} }
     }
 
     /// Writes `value`.
     fn store(self, value: {ty}) {
-        unsafe {
-            __atomic_store_{word}(self.cell, value as {word})
-        }
+        unsafe { __atomic_store_{word}(self.cell, value as {word}) }
     }
 
     /// Writes `value` and returns the value that was there.
     fn swap(self, value: {ty}): {ty} {
-        unsafe {
-            __atomic_swap_{word}(self.cell, value as {word}) as {ty}
-        }
+        unsafe { __atomic_swap_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
@@ -181,37 +161,27 @@ struct {name} {
 
     /// Adds `value` (wrapping around on overflow) and returns the value that was there.
     fn fetch_add(self, value: {ty}): {ty} {
-        unsafe {
-            __atomic_add_{word}(self.cell, value as {word}) as {ty}
-        }
+        unsafe { __atomic_add_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
     fn fetch_sub(self, value: {ty}): {ty} {
-        unsafe {
-            __atomic_sub_{word}(self.cell, value as {word}) as {ty}
-        }
+        unsafe { __atomic_sub_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
     fn fetch_and(self, value: {ty}): {ty} {
-        unsafe {
-            __atomic_and_{word}(self.cell, value as {word}) as {ty}
-        }
+        unsafe { __atomic_and_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
     fn fetch_or(self, value: {ty}): {ty} {
-        unsafe {
-            __atomic_or_{word}(self.cell, value as {word}) as {ty}
-        }
+        unsafe { __atomic_or_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
     fn fetch_xor(self, value: {ty}): {ty} {
-        unsafe {
-            __atomic_xor_{word}(self.cell, value as {word}) as {ty}
-        }
+        unsafe { __atomic_xor_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.
@@ -243,17 +213,15 @@ struct {name} {
     }
 }
 
-{name}: Drop {
+{name} : Drop {
     fn drop(mut self) {
-        unsafe {
-            __dealloc(self.cell as CPtr<u8>, {bytes}, {bytes})
-        }
+        unsafe { __dealloc(self.cell as CPtr<u8>, {bytes}, {bytes}) }
     }
 }
 
-unsafe {name}: Send { }
+unsafe {name} : Send {}
 
-unsafe {name}: Sync { }
+unsafe {name} : Sync {}
 """
 
 

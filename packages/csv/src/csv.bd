@@ -93,7 +93,9 @@ Writer {
     fn with_options(delimiter: char, has_headers: bool): Result<Writer, DeError> {
         let code = delimiter as u32
         if code >= 128 || code == 34 || code == 10 || code == 13 {
-            return Result.Err(DeError.new("the delimiter must be an ASCII character other than a quote or a line break"))
+            return Result.Err(
+                DeError.new("the delimiter must be an ASCII character other than a quote or a line break"),
+            )
         }
         let mut writer = Writer.new()
         writer.delim = code as u8
@@ -340,7 +342,7 @@ Writer {
     }
 }
 
-Writer: Serializer {
+Writer : Serializer {
     fn serialize_unit(mut self): Result<(), DeError> {
         self.cell(String.new())
     }
@@ -586,7 +588,9 @@ Reader {
     fn with_options(text: str, delimiter: char, has_headers: bool): Result<Reader, DeError> {
         let code = delimiter as u32
         if code >= 128 || code == 34 || code == 10 || code == 13 {
-            return Result.Err(DeError.new("the delimiter must be an ASCII character other than a quote or a line break"))
+            return Result.Err(
+                DeError.new("the delimiter must be an ASCII character other than a quote or a line break"),
+            )
         }
         let mut reader = Reader.new(text)
         reader.delim = code as u8
@@ -846,7 +850,9 @@ Reader {
             if self.pos < size {
                 let next = self.peek()
                 if next != self.delim && next != 10 && next != 13 {
-                    return Result.Err(self.fail("expected a delimiter or the end of the record after the closing quote"))
+                    return Result.Err(
+                        self.fail("expected a delimiter or the end of the record after the closing quote"),
+                    )
                 }
             }
             return Result.Ok(Cell { text: out, quoted: true, pos: start })
@@ -971,7 +977,7 @@ Reader {
     }
 }
 
-Reader: Deserializer {
+Reader : Deserializer {
     fn deserialize_unit(mut self): Result<(), DeError> {
         let cell = self.next_cell()?
         if cell.text.len() != 0 {

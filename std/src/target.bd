@@ -7,10 +7,10 @@
 /// let o: Os = os()
 /// assert(o == Os.Linux || o == Os.MacOs || o == Os.Windows)
 /// ```
-enum Os: Copy, Clone, Eq {
-    Linux
-    MacOs
-    Windows
+enum Os : Copy, Clone, Eq {
+    Linux,
+    MacOs,
+    Windows,
 }
 
 /// A processor architecture.
@@ -19,10 +19,10 @@ enum Os: Copy, Clone, Eq {
 /// let a: Arch = arch()
 /// assert(a == Arch.X86_64 || a == Arch.Aarch64)
 /// ```
-enum Arch: Copy, Clone, Eq {
+enum Arch : Copy, Clone, Eq {
     // lint: allow(non_pascal_case)
-    X86_64
-    Aarch64
+    X86_64,
+    Aarch64,
 }
 
 /// The operating system the program is compiled for.

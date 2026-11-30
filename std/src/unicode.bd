@@ -202,8 +202,15 @@ fn char.is_alphabetic(self): bool {
         return true
     }
     // Greek and Coptic.
-    if in_range(n, 880, 883) || in_range(n, 886, 887) || in_range(n, 891, 893) || n == 895 || n == 902 || in_range(n, 904, 906)
-        || n == 908 || in_range(n, 910, 929) || in_range(n, 931, 1013) {
+    if in_range(n, 880, 883)
+        || in_range(n, 886, 887)
+        || in_range(n, 891, 893)
+        || n == 895
+        || n == 902
+        || in_range(n, 904, 906)
+        || n == 908
+        || in_range(n, 910, 929)
+        || in_range(n, 931, 1013) {
         return true
     }
     // Greek (continued), Cyrillic, and Armenian.
@@ -219,7 +226,10 @@ fn char.is_alphabetic(self): bool {
         return true
     }
     // Hiragana, Katakana, CJK ideographs, and Hangul syllables.
-    if in_range(n, 12353, 12438) || in_range(n, 12449, 12538) || in_range(n, 19968, 40959) || in_range(n, 44032, 55203) {
+    if in_range(n, 12353, 12438)
+        || in_range(n, 12449, 12538)
+        || in_range(n, 19968, 40959)
+        || in_range(n, 44032, 55203) {
         return true
     }
     // Fullwidth Latin letters.
@@ -241,8 +251,16 @@ fn char.is_numeric(self): bool {
     }
     // Superscript and fraction forms, then the decimal digit blocks of Arabic, Devanagari, Bengali, Thai, and the
     // fullwidth digits.
-    n == 178 || n == 179 || n == 185 || in_range(n, 188, 190) || in_range(n, 1632, 1641) || in_range(n, 1776, 1785)
-        || in_range(n, 2406, 2415) || in_range(n, 2534, 2543) || in_range(n, 3664, 3673) || in_range(n, 65296, 65305)
+    n == 178
+        || n == 179
+        || n == 185
+        || in_range(n, 188, 190)
+        || in_range(n, 1632, 1641)
+        || in_range(n, 1776, 1785)
+        || in_range(n, 2406, 2415)
+        || in_range(n, 2534, 2543)
+        || in_range(n, 3664, 3673)
+        || in_range(n, 65296, 65305)
 }
 
 /// Whether the character is a letter or a digit.
@@ -267,8 +285,17 @@ fn char.is_alphanumeric(self): bool {
 /// ```
 fn char.is_whitespace(self): bool {
     let n = self as u32
-    in_range(n, 9, 13) || n == 32 || n == 133 || n == 160 || n == 5760 || in_range(n, 8192, 8202) || n == 8232 || n == 8233
-        || n == 8239 || n == 8287 || n == 12288
+    in_range(n, 9, 13)
+        || n == 32
+        || n == 133
+        || n == 160
+        || n == 5760
+        || in_range(n, 8192, 8202)
+        || n == 8232
+        || n == 8233
+        || n == 8239
+        || n == 8287
+        || n == 12288
 }
 
 /// Whether the character is a control character (`0`-`31` and `127`-`159`).

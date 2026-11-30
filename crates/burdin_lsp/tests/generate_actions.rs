@@ -237,7 +237,7 @@ fn an_interface_is_implemented_with_the_methods_that_have_no_default() {
     let fixed = apply_action(client, &uri, &text, "refactor.rewrite", "implement `Shape` for `Square`", range);
     assert!(
         fixed.contains(
-            "struct Square {\n    side: i32,\n}\n\nSquare: Shape {\n    fn area(self): i32 {\n        todo()\n    }\n\n    fn ready(self): bool {\n        todo()\n    }\n}\n"
+            "struct Square {\n    side: i32,\n}\n\nSquare : Shape {\n    fn area(self): i32 {\n        todo()\n    }\n\n    fn ready(self): bool {\n        todo()\n    }\n}\n"
         ),
         "{fixed}"
     );
@@ -249,13 +249,13 @@ fn a_generic_type_is_implemented_too() {
     assert_eq!(codes(&mut client, &uri, 2), Vec::<String>::new());
     let range = range_of(&text, "Boxed");
     let fixed = apply_action(client, &uri, &text, "refactor.rewrite", "implement `Shape` for `Boxed`", range);
-    assert!(fixed.contains("\n\nBoxed<T>: Shape {\n    fn area(self): i32 {"), "{fixed}");
+    assert!(fixed.contains("\n\nBoxed<T> : Shape {\n    fn area(self): i32 {"), "{fixed}");
 }
 
 #[test]
 fn an_interface_the_type_already_implements_is_not_offered() {
     let body = format!(
-        "{SHAPE}struct Square {{\n    side: i32,\n}}\n\nSquare: Shape {{\n    fn area(self): i32 {{\n        1\n    }}\n\n    fn ready(self): bool {{\n        true\n    }}\n}}\n"
+        "{SHAPE}struct Square {{\n    side: i32,\n}}\n\nSquare : Shape {{\n    fn area(self): i32 {{\n        1\n    }}\n\n    fn ready(self): bool {{\n        true\n    }}\n}}\n"
     );
     let (mut client, uri, text) = open(&body);
     assert_eq!(codes(&mut client, &uri, 2), Vec::<String>::new());

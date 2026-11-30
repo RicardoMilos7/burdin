@@ -12,15 +12,15 @@ use option.take
 /// The state shared by a running thread and its handle. `lock` guards every field after it; `done_cv` wakes the thread
 /// that is joining.
 priv struct ThreadState repr(C) {
-    lock: CPtr<u8>
-    done_cv: CPtr<u8>
-    done: usize
+    lock: CPtr<u8>,
+    done_cv: CPtr<u8>,
+    done: usize,
     /// The result is in the slot after the record.
-    stored: usize
+    stored: usize,
     /// The handle is gone: nobody will read the result.
-    detached: usize
+    detached: usize,
     /// Owners of the record: the running thread until it returns, and the handle until it is joined or dropped.
-    refs: usize
+    refs: usize,
 }
 
 /// The handle of a thread started by `spawn`. `join` waits for the thread and returns its result. Dropping the handle
@@ -31,8 +31,8 @@ priv struct ThreadState repr(C) {
 /// assert_eq(handle.join(), String.from("hi"))
 /// ```
 struct Thread<T> {
-    state: CPtr<u8>
-    joined: bool
+    state: CPtr<u8>,
+    joined: bool,
 }
 
 /// Runs `f` on a new operating-system thread and returns its handle. The closure moves its captures into the thread,
@@ -108,9 +108,7 @@ priv fn free_thread_state(st: CPtr<ThreadState>) {
 /// assert_eq(handle.join(), 1)
 /// ```
 fn yield_now() {
-    unsafe {
-        __thread_yield()
-    }
+    unsafe { __thread_yield() }
 }
 
 Thread<T> {
@@ -165,11 +163,11 @@ Thread<T> {
     }
 }
 
-unsafe Thread<T>: Send where T: Send { }
+unsafe Thread<T> : Send where T: Send {}
 
-unsafe Thread<T>: Sync where T: Send { }
+unsafe Thread<T> : Sync where T: Send {}
 
-Thread<T>: Drop {
+Thread<T> : Drop {
     fn drop(mut self) {
         if self.joined {
             return

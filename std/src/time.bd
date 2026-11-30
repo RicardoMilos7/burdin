@@ -37,8 +37,8 @@ priv fn scale(n: u64, factor: u64): u64 {
 /// assert_eq(d.as_secs(), 1)
 /// assert_eq(format("{}", d), String.from("1.5s"))
 /// ```
-struct Duration: Copy, Clone, Eq, Ord, Hash, Default {
-    priv nanos: u64
+struct Duration : Copy, Clone, Eq, Ord, Hash, Default {
+    priv nanos: u64,
 }
 
 Duration {
@@ -255,7 +255,7 @@ Duration {
     }
 }
 
-Duration: Add {
+Duration : Add {
     /// The sum. It panics when the sum does not fit.
     fn add(self, other: Duration): Duration {
         match self.checked_add(other) {
@@ -265,7 +265,7 @@ Duration: Add {
     }
 }
 
-Duration: Sub {
+Duration : Sub {
     /// The difference. It panics when `other` is longer.
     fn sub(self, other: Duration): Duration {
         match self.checked_sub(other) {
@@ -299,7 +299,7 @@ priv fn scaled(value: u64, unit: u64, digits: u32, suffix: str): String {
     out
 }
 
-Duration: Display {
+Duration : Display {
     /// Writes the duration in its largest whole unit: `1.5s`, `250ms`, `42µs`, `7ns`. Width, fill, and alignment
     /// apply; the precision does not.
     fn fmt(self, mut f: Formatter) {
@@ -316,7 +316,7 @@ Duration: Display {
     }
 }
 
-Duration: Debug {
+Duration : Debug {
     fn debug(self, mut f: Formatter) {
         self.fmt(mut f)
     }
@@ -330,8 +330,8 @@ Duration: Debug {
 /// let b = Instant.from_start(Duration.from_secs(2))
 /// assert(a < b)
 /// ```
-struct Instant: Copy, Clone, Eq, Ord, Hash, Debug {
-    priv nanos: u64
+struct Instant : Copy, Clone, Eq, Ord, Hash, Debug {
+    priv nanos: u64,
 }
 
 Instant {
@@ -424,8 +424,8 @@ Instant {
 /// assert_eq(t.unix_secs(), 0)
 /// assert(SystemTime.from_unix_secs(1) > t)
 /// ```
-struct SystemTime: Copy, Clone, Eq, Ord, Hash, Debug {
-    priv nanos: i64
+struct SystemTime : Copy, Clone, Eq, Ord, Hash, Debug {
+    priv nanos: i64,
 }
 
 SystemTime {
@@ -564,17 +564,17 @@ SystemTime {
 /// assert(Weekday.Monday < Weekday.Sunday)
 /// assert(Weekday.Friday == Weekday.Friday)
 /// ```
-enum Weekday: Copy, Clone, Eq, Ord, Hash, Debug {
-    Monday
-    Tuesday
-    Wednesday
-    Thursday
-    Friday
-    Saturday
-    Sunday
+enum Weekday : Copy, Clone, Eq, Ord, Hash, Debug {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
 }
 
-Weekday: Display {
+Weekday : Display {
     fn fmt(self, mut f: Formatter) {
         let name = match self {
             Weekday.Monday => "Monday",
@@ -598,20 +598,20 @@ Weekday: Display {
 /// assert_eq(format("{}", dt), String.from("2026-11-17T09:41:07Z"))
 /// assert_eq(dt.day, 17)
 /// ```
-struct DateTime: Copy, Clone, Eq, Ord, Hash, Debug {
-    year: i32
+struct DateTime : Copy, Clone, Eq, Ord, Hash, Debug {
+    year: i32,
     /// 1 to 12.
-    month: u32
+    month: u32,
     /// 1 to the length of the month.
-    day: u32
+    day: u32,
     /// 0 to 23.
-    hour: u32
+    hour: u32,
     /// 0 to 59.
-    minute: u32
+    minute: u32,
     /// 0 to 59.
-    second: u32
+    second: u32,
     /// 0 to 999,999,999.
-    nanosecond: u32
+    nanosecond: u32,
 }
 
 /// Whether `year` is a leap year.
@@ -622,7 +622,7 @@ priv fn is_leap(year: i64): bool {
 /// The number of days in `month` (1 to 12) of `year`.
 priv fn days_in_month(year: i64, month: u32): u32 {
     match month {
-        2 => if is_leap(year) { 29 } else { 28 },
+        2 => if is_leap(year) { 29 } else { 28 }
         4 => 30,
         6 => 30,
         9 => 30,
@@ -859,7 +859,7 @@ DateTime {
     }
 }
 
-DateTime: Display {
+DateTime : Display {
     /// Writes the date and time as ISO 8601 in UTC: `2026-11-17T09:41:07Z`, with the fraction of a second
     /// (without trailing zeros) before the `Z` when it is not zero.
     fn fmt(self, mut f: Formatter) {
@@ -900,12 +900,12 @@ interface Clock {
 /// The clock of the operating system. It is zero-sized.
 ///
 /// ```
-/// let clock = SystemClock { }
+/// let clock = SystemClock {}
 /// assert(clock.system_time().unix_secs() > 0)
 /// ```
-struct SystemClock { }
+struct SystemClock {}
 
-SystemClock: Clock {
+SystemClock : Clock {
     fn now(self): Instant {
         Instant.now()
     }
@@ -927,8 +927,8 @@ SystemClock: Clock {
 /// assert_eq(clock.now().duration_since(start), Duration.from_millis(250))
 /// ```
 struct ManualClock {
-    priv instant: Instant
-    priv system: SystemTime
+    priv instant: Instant,
+    priv system: SystemTime,
 }
 
 ManualClock {
@@ -966,7 +966,7 @@ ManualClock {
     }
 }
 
-ManualClock: Clock {
+ManualClock : Clock {
     fn now(self): Instant {
         self.instant
     }

@@ -138,7 +138,7 @@ fn Option<T>.xor(own self, own other: Option<T>): Option<T> {
         Option.Some(x) => match other {
             Option.Some(_) => Option.None,
             Option.None => Option.Some(x),
-        },
+        }
         Option.None => other,
     }
 }
@@ -155,7 +155,7 @@ fn Option<T>.zip<U>(own self, own other: Option<U>): Option<(T, U)> {
         Option.Some(a) => match other {
             Option.Some(b) => Option.Some((a, b)),
             Option.None => Option.None,
-        },
+        }
         Option.None => Option.None,
     }
 }
@@ -268,7 +268,7 @@ fn Option<T>.filter<F: FnOnce(&T): bool>(own self, own f: F): Option<T> {
             } else {
                 Option.None
             }
-        },
+        }
         Option.None => Option.None,
     }
 }

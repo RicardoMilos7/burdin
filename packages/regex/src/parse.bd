@@ -12,26 +12,26 @@ priv const MAX_REPEAT: u32 = 1000
 priv const MAX_DEPTH: usize = 100
 
 /// A zero-width test (RX5, RX14).
-priv enum Assertion: Copy, Clone, Eq, Debug {
-    TextStart
-    TextEnd
-    LineStart
-    LineEnd
-    WordBoundary
-    NotWordBoundary
+priv enum Assertion : Copy, Clone, Eq, Debug {
+    TextStart,
+    TextEnd,
+    LineStart,
+    LineEnd,
+    WordBoundary,
+    NotWordBoundary,
 }
 
 /// One node of the tree. `Char` holds the lower-case form of the character when `fold` is set (RX6).
-priv enum Node: Copy, Clone, Eq, Debug {
-    Empty
-    Char(char, bool)
-    Any(bool)
-    Class(usize)
-    Assert(Assertion)
-    Capture(usize, usize)
-    Seq(usize, usize)
-    Alt(usize, usize)
-    Repeat(usize, u32, Option<u32>, bool)
+priv enum Node : Copy, Clone, Eq, Debug {
+    Empty,
+    Char(char, bool),
+    Any(bool),
+    Class(usize),
+    Assert(Assertion),
+    Capture(usize, usize),
+    Seq(usize, usize),
+    Alt(usize, usize),
+    Repeat(usize, u32, Option<u32>, bool),
 }
 
 /// A parsed pattern: the arena, the classes, the root, and the groups. `names[i]` names group `i + 1`.
@@ -47,8 +47,8 @@ priv struct Parsed {
 
 /// One item of a bracket class: a single character (which may start a range), or a set of items.
 priv enum ClassAtom {
-    Char(char)
-    Items(List<ClassItem>)
+    Char(char),
+    Items(List<ClassItem>),
 }
 
 priv struct Parser {
@@ -269,7 +269,9 @@ Parser {
         let node = self.add(Node.Repeat(atom, min, max, greedy))
         self.skip_verbose()
         match self.peek() {
-            Option.Some('*') | Option.Some('?') | Option.Some('{') => Result.Err(self.fail(self.offset(), "nothing to repeat")),
+            Option.Some('*') | Option.Some('?') | Option.Some('{') => Result.Err(
+                self.fail(self.offset(), "nothing to repeat"),
+            ),
             Option.Some('+') => Result.Err(self.fail(self.offset(), "possessive quantifiers are not supported")),
             _ => Result.Ok(node),
         }
@@ -331,7 +333,7 @@ Parser {
                         self.bump()
                     }
                     Option.None => break,
-                },
+                }
                 Option.None => break,
             }
         }
@@ -359,20 +361,12 @@ Parser {
             }
             '^' => {
                 self.bump()
-                let kind = if self.multi {
-                    Assertion.LineStart
-                } else {
-                    Assertion.TextStart
-                }
+                let kind = if self.multi { Assertion.LineStart } else { Assertion.TextStart }
                 Result.Ok(self.add(Node.Assert(kind)))
             }
             '$' => {
                 self.bump()
-                let kind = if self.multi {
-                    Assertion.LineEnd
-                } else {
-                    Assertion.TextEnd
-                }
+                let kind = if self.multi { Assertion.LineEnd } else { Assertion.TextEnd }
                 Result.Ok(self.add(Node.Assert(kind)))
             }
             '*' | '+' | '?' | '{' => Result.Err(self.fail(self.offset(), "nothing to repeat")),
@@ -404,9 +398,7 @@ Parser {
                 Option.None => false,
             }
             match self.peek() {
-                Option.Some(':') => {
-                    self.bump()
-                }
+                Option.Some(':') => { self.bump() }
                 Option.Some('P') => {
                     if self.peek_at(1) == Option.Some('=') {
                         return Result.Err(self.fail(open, "backreferences are not supported"))
@@ -422,7 +414,9 @@ Parser {
                     name = Option.Some(self.group_name(open)?)
                     capture = true
                 }
-                Option.Some('=') | Option.Some('!') => return Result.Err(self.fail(open, "lookaround is not supported")),
+                Option.Some('=') | Option.Some('!') => return Result.Err(
+                    self.fail(open, "lookaround is not supported"),
+                ),
                 Option.Some('>') => return Result.Err(self.fail(open, "atomic groups are not supported")),
                 Option.Some('i') | Option.Some('m') | Option.Some('s') | Option.Some('x') | Option.Some('-') => {
                     let scoped = self.flags(open)?
@@ -523,18 +517,10 @@ Parser {
                     self.bump()
                     return Result.Ok(true)
                 }
-                Option.Some('i') => {
-                    self.icase = on
-                }
-                Option.Some('m') => {
-                    self.multi = on
-                }
-                Option.Some('s') => {
-                    self.dotall = on
-                }
-                Option.Some('x') => {
-                    self.verbose = on
-                }
+                Option.Some('i') => { self.icase = on }
+                Option.Some('m') => { self.multi = on }
+                Option.Some('s') => { self.dotall = on }
+                Option.Some('x') => { self.verbose = on }
                 Option.Some('-') => {
                     if !on {
                         return Result.Err(self.fail(at, "unknown group flag"))
@@ -676,7 +662,7 @@ Parser {
                             self.bump()
                         }
                         Option.None => return Result.Err(self.fail(at, "invalid hex escape")),
-                    },
+                    }
                 }
             }
             if digits == 0 {
@@ -692,7 +678,7 @@ Parser {
                             self.bump()
                         }
                         Option.None => return Result.Err(self.fail(at, "invalid hex escape")),
-                    },
+                    }
                     Option.None => return Result.Err(self.fail(at, "invalid hex escape")),
                 }
                 digits = digits + 1
@@ -729,7 +715,10 @@ Parser {
             match atom {
                 ClassAtom.Items(items) => class.items.append(items),
                 ClassAtom.Char(lo) => {
-                    let is_range = self.peek() == Option.Some('-') && self.peek_at(1).is_some() && self.peek_at(1) != Option.Some(']')
+                    let is_range =
+                        self.peek() == Option.Some('-')
+                        && self.peek_at(1).is_some()
+                        && self.peek_at(1) != Option.Some(']')
                     if is_range {
                         let dash = self.offset()
                         self.bump()

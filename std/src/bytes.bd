@@ -19,7 +19,7 @@ use text.chars
 /// assert_eq(b.len(), 3)
 /// ```
 struct BytesMut {
-    data: List<u8>
+    data: List<u8>,
 }
 
 /// A read-only run of bytes. Clones and slices share the same storage.
@@ -29,10 +29,10 @@ struct BytesMut {
 /// assert_eq(b.len(), 3)
 /// assert_eq(b.to_text(), Result.Ok(String.from("hey")))
 /// ```
-struct Bytes: Clone {
-    data: Shared<List<u8>>
-    start: usize
-    len: usize
+struct Bytes : Clone {
+    data: Shared<List<u8>>,
+    start: usize,
+    len: usize,
 }
 
 BytesMut {
@@ -222,7 +222,7 @@ BytesMut {
     }
 }
 
-BytesMut: Index<u8> {
+BytesMut : Index<u8> {
     fn index(self, i: usize): &u8 {
         if i >= self.data.len() {
             panic("BytesMut index out of bounds")
@@ -231,7 +231,7 @@ BytesMut: Index<u8> {
     }
 }
 
-BytesMut: IndexMut<u8> {
+BytesMut : IndexMut<u8> {
     fn index_mut(mut self, i: usize): &mut u8 {
         if i >= self.data.len() {
             panic("BytesMut index out of bounds")
@@ -240,13 +240,13 @@ BytesMut: IndexMut<u8> {
     }
 }
 
-BytesMut: Eq {
+BytesMut : Eq {
     fn eq(self, other: BytesMut): bool {
         same_bytes(self.as_slice(), other.as_slice())
     }
 }
 
-BytesMut: Debug {
+BytesMut : Debug {
     fn debug(self, mut f: Formatter) {
         debug_bytes("BytesMut", self.as_slice(), mut f)
     }
@@ -393,7 +393,7 @@ Bytes {
     }
 }
 
-Bytes: Index<u8> {
+Bytes : Index<u8> {
     fn index(self, i: usize): &u8 {
         if i >= self.len {
             panic("Bytes index out of bounds")
@@ -403,13 +403,13 @@ Bytes: Index<u8> {
     }
 }
 
-Bytes: Eq {
+Bytes : Eq {
     fn eq(self, other: Bytes): bool {
         same_bytes(self.as_slice(), other.as_slice())
     }
 }
 
-Bytes: Debug {
+Bytes : Debug {
     fn debug(self, mut f: Formatter) {
         debug_bytes("Bytes", self.as_slice(), mut f)
     }

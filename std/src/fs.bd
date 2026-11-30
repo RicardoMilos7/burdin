@@ -23,11 +23,11 @@ use text.truncate
 /// assert(kind == FileKind.Dir)
 /// remove_dir("burdin-doc-kind").unwrap()
 /// ```
-enum FileKind: Copy, Clone, Eq, Debug {
-    File
-    Dir
-    Symlink
-    Other
+enum FileKind : Copy, Clone, Eq, Debug {
+    File,
+    Dir,
+    Symlink,
+    Other,
 }
 
 /// What the system reports about one path: the entry itself, without following a symbolic link.
@@ -39,16 +39,16 @@ enum FileKind: Copy, Clone, Eq, Debug {
 /// assert(m.kind == FileKind.File)
 /// remove_file("burdin-doc-meta-struct.txt").unwrap()
 /// ```
-struct Metadata: Clone, Copy, Eq, Debug {
+struct Metadata : Clone, Copy, Eq, Debug {
     /// The size in bytes.
-    size: u64
+    size: u64,
     /// The system's mode bits: the file kind and the permission bits, as `stat` reports them.
-    mode: u32
+    mode: u32,
     /// The modification time, in seconds since the Unix epoch.
-    modified: i64
+    modified: i64,
     /// The access time, in seconds since the Unix epoch.
-    accessed: i64
-    kind: FileKind
+    accessed: i64,
+    kind: FileKind,
 }
 
 Metadata {
@@ -146,7 +146,7 @@ fn create_dir_all(path: str): Result<(), IoError> {
             }
             match Path.new(path).parent() {
                 Option.Some(parent) if parent.as_str().len() > 0 => {
-                    create_dir_all(parent.as_str())?;
+                    create_dir_all(parent.as_str())?
                     create_dir(path)
                 }
                 _ => Result.Err(failure),
@@ -206,7 +206,9 @@ fn remove_dir_all(path: str): Result<(), IoError> {
     }
     if !info.is_dir() {
         // `std` sees the kind itself here; no system call failed.
-        return Result.Err(IoError.Write { path: path.to_string(), kind: IoErrorKind.NotADirectory, os_code: Option.None })
+        return Result.Err(
+            IoError.Write { path: path.to_string(), kind: IoErrorKind.NotADirectory, os_code: Option.None },
+        )
     }
     remove_entry(path)
 }
@@ -412,10 +414,10 @@ priv fn sift_down(mut xs: List<String>, start: usize, end: usize) {
 
 /// An open directory listing; dropping it closes the handle, on every return.
 priv struct DirHandle {
-    id: u64
+    id: u64,
 }
 
-DirHandle: Drop {
+DirHandle : Drop {
     fn drop(mut self) {
         __dir_close(self.id)
     }
@@ -507,7 +509,11 @@ priv fn glob_sep(b: u8): bool {
 priv fn glob_next(text: [u8], i: usize): usize {
     let b = text[i]
     let width: usize = if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
-    if i + width > text.len() { text.len() } else { i + width }
+    if i + width > text.len() {
+        text.len()
+    } else {
+        i + width
+    }
 }
 
 /// Whether `text[ti..]` matches `pattern[pi..]`, with `*`, `?`, and `**` as `walk_glob` describes. Both are bytes:
@@ -607,12 +613,12 @@ priv fn glob_may_descend(pattern: [u8], pi: usize, text: [u8], ti: usize): bool 
 /// remove_dir_all("burdin-doc-entries").unwrap()
 /// ```
 struct ReadDir {
-    priv dir: DirHandle
-    priv path: String
-    priv done: bool
+    priv dir: DirHandle,
+    priv path: String,
+    priv done: bool,
 }
 
-ReadDir: Iterator<Result<String, IoError>> {
+ReadDir : Iterator<Result<String, IoError>> {
     fn next(mut self): Option<Result<String, IoError>> {
         if self.done {
             return Option.None
@@ -620,11 +626,7 @@ ReadDir: Iterator<Result<String, IoError>> {
         let id = self.dir.id
         let mut name = String.new()
         let name_ptr = unsafe { (&mut name) as CPtr<String> }
-        let step = unsafe {
-            offload(|| unsafe {
-                __dir_next(id, mut *name_ptr)
-            })
-        }
+        let step = unsafe { offload(|| unsafe { __dir_next(id, mut *name_ptr) }) }
         match step {
             Result.Ok(true) => Option.Some(Result.Ok(name)),
             Result.Ok(false) => {
@@ -740,12 +742,20 @@ Path {
 /// The kind of a file failure. The primitives report 0 when no system call gave a code, which is `Other`
 /// (`spec/errors.md`, ERR10-ERR11).
 priv fn io_error_kind(code: i32): IoErrorKind {
-    if code > 0 { __io_kind(code) } else { IoErrorKind.Other }
+    if code > 0 {
+        __io_kind(code)
+    } else {
+        IoErrorKind.Other
+    }
 }
 
 /// The OS code of a file failure, when the primitive reported one.
 priv fn io_error_code(code: i32): Option<i32> {
-    if code > 0 { Option.Some(code) } else { Option.None }
+    if code > 0 {
+        Option.Some(code)
+    } else {
+        Option.None
+    }
 }
 
 /// The options that open a file. Every option starts off; `open` rejects a set with no access and the combinations
@@ -757,12 +767,12 @@ priv fn io_error_code(code: i32): Option<i32> {
 /// assert(options.open("burdin-doc-missing-file.txt").is_err())
 /// ```
 struct OpenOptions {
-    priv read: bool
-    priv write: bool
-    priv append: bool
-    priv truncate: bool
-    priv create: bool
-    priv create_new: bool
+    priv read: bool,
+    priv write: bool,
+    priv append: bool,
+    priv truncate: bool,
+    priv create: bool,
+    priv create_new: bool,
 }
 
 OpenOptions {
@@ -931,9 +941,9 @@ OpenOptions {
 /// remove_file("burdin-doc-file.txt").unwrap()
 /// ```
 struct File {
-    priv fd: i32
+    priv fd: i32,
     /// The path the handle was opened with, named by every error the handle reports.
-    priv path: String
+    priv path: String,
 }
 
 File {
@@ -1042,15 +1052,11 @@ File {
     }
 }
 
-File: Read {
+File : Read {
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
         let fd = self.fd
         let buf_ptr = unsafe { (&mut buf) as CPtr<List<u8>> }
-        match unsafe {
-            offload(|| unsafe {
-                __file_read(fd, mut *buf_ptr, max)
-            })
-        } {
+        match unsafe { offload(|| unsafe { __file_read(fd, mut *buf_ptr, max) }) } {
             Result.Ok(n) => Result.Ok(n),
             Result.Err(_) => {
                 let code = __file_error()
@@ -1064,7 +1070,7 @@ File: Read {
     }
 }
 
-File: Write {
+File : Write {
     fn write(mut self, data: [u8]): Result<usize, IoError> {
         let fd = self.fd
         match offload(|| __file_write(fd, data)) {
@@ -1086,7 +1092,7 @@ File: Write {
     }
 }
 
-File: Seek {
+File : Seek {
     fn seek(mut self, from: SeekFrom): Result<u64, IoError> {
         let (offset, whence) = match from {
             SeekFrom.Start(n) => (n as i64, 0),
@@ -1101,7 +1107,7 @@ File: Seek {
     }
 }
 
-File: Drop {
+File : Drop {
     fn drop(mut self) {
         if self.fd >= 0 {
             let closed = __file_close(self.fd)
@@ -1204,9 +1210,9 @@ fn copy_file(from: str, to: str): Result<u64, IoError> {
 
 /// Why `copy_fds` stopped: the failing side and the code `__file_error` reported, or a write that took nothing.
 priv enum CopyFailure {
-    Read(i32)
-    Write(i32)
-    WriteZero
+    Read(i32),
+    Write(i32),
+    WriteZero,
 }
 
 // The operating system's own copy calls. Each is called only on its system, behind a compile-time `if`, so the others
@@ -1214,7 +1220,14 @@ priv enum CopyFailure {
 extern "C" {
     /// Linux: copies up to `len` bytes between descriptors in the kernel, advancing both offsets when the offset
     /// pointers are null. Returns the count, 0 at the end, or -1.
-    priv fn copy_file_range(fd_in: i32, off_in: CPtr<i64>, fd_out: i32, off_out: CPtr<i64>, len: usize, flags: u32): isize
+    priv fn copy_file_range(
+        fd_in: i32,
+        off_in: CPtr<i64>,
+        fd_out: i32,
+        off_out: CPtr<i64>,
+        len: usize,
+        flags: u32,
+    ): isize
     /// macOS: copies what `flags` names (`COPYFILE_DATA`: the contents) between descriptors. Returns 0 or -1.
     priv fn fcopyfile(from: i32, to: i32, state: CPtr<u8>, flags: u32): i32
 }

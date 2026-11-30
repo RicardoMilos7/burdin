@@ -174,13 +174,13 @@ interface Write {
 /// assert_eq(c.seek(SeekFrom.Current(2)).unwrap(), 3)
 /// assert_eq(c.seek(SeekFrom.End(0)).unwrap(), 5)
 /// ```
-enum SeekFrom: Clone, Copy, Eq, Debug {
+enum SeekFrom : Clone, Copy, Eq, Debug {
     /// This many bytes after the start.
-    Start(u64)
+    Start(u64),
     /// This many bytes after the end; a negative offset is before it.
-    End(i64)
+    End(i64),
     /// This many bytes after the current position; a negative offset is before it.
-    Current(i64)
+    Current(i64),
 }
 
 /// A source or sink with a position that can move.
@@ -296,11 +296,11 @@ interface BufRead requires Read {
 /// assert(lines.next().is_none())
 /// ```
 struct Lines<R> {
-    inner: R
-    done: bool
+    inner: R,
+    done: bool,
 }
 
-Lines<R>: Iterator<Result<String, IoError>> where R: BufRead {
+Lines<R> : Iterator<Result<String, IoError>> where R: BufRead {
     fn next(mut self): Option<Result<String, IoError>> {
         if self.done {
             return Option.None
@@ -358,8 +358,8 @@ fn copy<R: Read, W: Write>(mut from: R, mut to: W): Result<u64, IoError> {
 /// assert_eq(buf.len(), 2)
 /// ```
 struct Cursor {
-    priv data: List<u8>
-    priv pos: usize
+    priv data: List<u8>,
+    priv pos: usize,
 }
 
 Cursor {
@@ -414,7 +414,7 @@ Cursor {
     }
 }
 
-Cursor: Read {
+Cursor : Read {
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
         let mut n: usize = 0
         while n < max && self.pos < self.data.len() {
@@ -426,7 +426,7 @@ Cursor: Read {
     }
 }
 
-Cursor: BufRead {
+Cursor : BufRead {
     fn read_until(mut self, delim: u8, mut buf: List<u8>): Result<usize, IoError> {
         let mut n: usize = 0
         while self.pos < self.data.len() {
@@ -442,7 +442,7 @@ Cursor: BufRead {
     }
 }
 
-Cursor: Write {
+Cursor : Write {
     fn write(mut self, data: [u8]): Result<usize, IoError> {
         while self.data.len() < self.pos {
             self.data.push(0)
@@ -465,7 +465,7 @@ Cursor: Write {
     }
 }
 
-Cursor: Seek {
+Cursor : Seek {
     fn seek(mut self, from: SeekFrom): Result<u64, IoError> {
         let target = match from {
             SeekFrom.Start(n) => n as i64,
@@ -482,7 +482,7 @@ Cursor: Seek {
 
 // ---- the byte buffer as a sink ----
 
-BytesMut: Write {
+BytesMut : Write {
     fn write(mut self, data: [u8]): Result<usize, IoError> {
         self.extend(data)
         Result.Ok(data.len())
@@ -502,10 +502,10 @@ BytesMut: Write {
 /// assert_eq(r.read_line().unwrap(), Option.Some(String.from("l1")))
 /// ```
 struct BufReader<R: Read> {
-    priv inner: R
-    priv buf: List<u8>
-    priv pos: usize
-    priv cap: usize
+    priv inner: R,
+    priv buf: List<u8>,
+    priv pos: usize,
+    priv cap: usize,
 }
 
 BufReader<R> where R: Read {
@@ -576,7 +576,7 @@ BufReader<R> where R: Read {
     }
 }
 
-BufReader<R>: Read where R: Read {
+BufReader<R> : Read where R: Read {
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
         if max == 0 {
             return Result.Ok(0)
@@ -599,7 +599,7 @@ BufReader<R>: Read where R: Read {
     }
 }
 
-BufReader<R>: BufRead where R: Read {
+BufReader<R> : BufRead where R: Read {
     fn read_until(mut self, delim: u8, mut buf: List<u8>): Result<usize, IoError> {
         let mut total: usize = 0
         loop {
@@ -622,7 +622,7 @@ BufReader<R>: BufRead where R: Read {
     }
 }
 
-BufReader<R>: Seek where R: Read + Seek {
+BufReader<R> : Seek where R: Read + Seek {
     fn seek(mut self, from: SeekFrom): Result<u64, IoError> {
         // The wrapped reader is ahead of this one by the buffered bytes, so a relative seek starts behind it.
         let target = match from {
@@ -650,9 +650,9 @@ BufReader<R>: Seek where R: Read + Seek {
 struct BufWriter<W: Write> {
     // The wrapped writer is the only element of this list. `into_inner` takes it out, and a `Drop` type cannot give
     // up a field, so the list stands in for an `Option` that can lend the writer as a mutable place.
-    priv inner: List<W>
-    priv buf: List<u8>
-    priv cap: usize
+    priv inner: List<W>,
+    priv buf: List<u8>,
+    priv cap: usize,
 }
 
 BufWriter<W> where W: Write {
@@ -732,15 +732,9 @@ BufWriter<W> where W: Write {
         let mut failure: Option<IoError> = Option.None
         while done < pending.len() && failure.is_none() {
             match self.inner[0].write(pending[done..pending.len()]) {
-                Result.Ok(0) => {
-                    failure = Option.Some(IoError.WriteZero)
-                }
-                Result.Ok(n) => {
-                    done = done + n
-                }
-                Result.Err(e) => {
-                    failure = Option.Some(e)
-                }
+                Result.Ok(0) => { failure = Option.Some(IoError.WriteZero) }
+                Result.Ok(n) => { done = done + n }
+                Result.Err(e) => { failure = Option.Some(e) }
             }
         }
         let mut i = done
@@ -755,7 +749,7 @@ BufWriter<W> where W: Write {
     }
 }
 
-BufWriter<W>: Write where W: Write {
+BufWriter<W> : Write where W: Write {
     fn write(mut self, data: [u8]): Result<usize, IoError> {
         if self.buf.len() + data.len() > self.cap {
             self.flush_buf()?
@@ -777,14 +771,14 @@ BufWriter<W>: Write where W: Write {
     }
 }
 
-BufWriter<W>: Seek where W: Write + Seek {
+BufWriter<W> : Seek where W: Write + Seek {
     fn seek(mut self, from: SeekFrom): Result<u64, IoError> {
         self.flush_buf()?
         self.inner[0].seek(from)
     }
 }
 
-BufWriter<W>: Drop {
+BufWriter<W> : Drop {
     fn drop(mut self) {
         let _ = self.flush_buf()
     }

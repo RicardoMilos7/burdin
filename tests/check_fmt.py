@@ -14,7 +14,7 @@ For every fixture this script checks, through the command line only:
 It also checks directories and packages (dependency grouping from burdin.toml, `target` and hidden directories
 skipped), syntax errors (diagnostics, exit status 2, files untouched, other files still formatted), the exit
 statuses for usage errors, `--range`, and a set of tricky sources: comments in awkward places and the shapes of
-input a formatter commonly gets wrong.
+input a formatter commonly gets wrong. Last, it checks that std/ and packages/ are formatted (issue #1136).
 
 Needs a built driver. BURDIN selects it, like tests/run_tests.py.
 """
@@ -296,6 +296,17 @@ for name, source in TRICKY.items():
             check(comment in out, f"tricky `{name}`: the comment {comment!r} was lost")
 check(stdout_text(format_stdin("")) == "", "an empty file stays empty")
 check(stdout_text(format_stdin("\n\n\n")) == "", "a file of blank lines becomes empty")
+
+# --- The standard library and the official packages are formatted -------------------------------------------------
+
+# They are kept in the one style (issue #1136); the generated std files come out formatted from their templates.
+REPO = ROOT.parent
+result = fmt("--check", str(REPO / "std"), str(REPO / "packages"))
+check(
+    result.returncode == 0,
+    "std/ and packages/ are not formatted: run `burdin fmt std packages` (for std/src/int.bd and std/src/atomic.bd, "
+    f"fix the generator in tests/): {stdout_text(result).strip()[:500]}",
+)
 
 print(f"Checked burdin fmt ({checks} checks)")
 

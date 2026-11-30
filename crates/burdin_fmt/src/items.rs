@@ -236,12 +236,12 @@ impl Fmt<'_> {
         Ok(self.members_doc(open, members, close, ","))
     }
 
-    /// `: A, B` after a struct or enum name, when the next token is `:`: the interfaces the declaration implements.
+    /// ` : A, B` after a struct or enum name, when the next token is `:`: the interfaces the declaration implements.
     fn derives(&mut self) -> R<D> {
         if !self.at(&TokenKind::Colon) {
             return Ok(Doc::Nil);
         }
-        let mut parts = vec![self.tok_doc(), space(), self.ty()?];
+        let mut parts = vec![space(), self.tok_doc(), space(), self.ty()?];
         while self.at(&TokenKind::Comma) {
             parts.push(self.tok_doc());
             parts.push(space());
@@ -457,10 +457,11 @@ impl Fmt<'_> {
         Ok(concat(parts))
     }
 
-    /// `Type { methods }` and `Type: Interface where ... { methods }`; the cursor is at the type.
+    /// `Type { methods }` and `Type : Interface where ... { methods }`; the cursor is at the type.
     fn impl_block(&mut self) -> R<D> {
         let mut parts = vec![self.ty()?];
         if self.at(&TokenKind::Colon) {
+            parts.push(space());
             parts.push(self.tok_doc());
             parts.push(space());
             parts.push(self.ty()?);

@@ -10,10 +10,10 @@
 /// assert_eq(m.get(1, 0), 3.0)
 /// assert_eq(m.rows(), 2)
 /// ```
-struct DynMatrix: Clone {
+struct DynMatrix : Clone {
     nrows: usize,
     ncols: usize,
-    data: List<f64>
+    data: List<f64>,
 }
 
 /// `count` zeros.
@@ -458,7 +458,7 @@ DynMatrix {
     }
 }
 
-DynMatrix: Add {
+DynMatrix : Add {
     fn add(self, other: DynMatrix): DynMatrix {
         if self.nrows != other.nrows || self.ncols != other.ncols {
             panic("DynMatrix add: the shapes differ")
@@ -473,7 +473,7 @@ DynMatrix: Add {
     }
 }
 
-DynMatrix: Sub {
+DynMatrix : Sub {
     fn sub(self, other: DynMatrix): DynMatrix {
         if self.nrows != other.nrows || self.ncols != other.ncols {
             panic("DynMatrix sub: the shapes differ")
@@ -488,7 +488,7 @@ DynMatrix: Sub {
     }
 }
 
-DynMatrix: Neg {
+DynMatrix : Neg {
     fn neg(self): DynMatrix {
         self.scale(-1.0)
     }

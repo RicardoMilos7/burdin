@@ -35,66 +35,66 @@ priv const FAIRNESS: usize = 61
 /// A task's record. A task spawned with a handle has the slot for its result right after the record, in the same
 /// allocation. `next` links the record into a queue.
 priv struct Task repr(C) {
-    next: CPtr<Task>
-    ctx: CPtr<u8>
+    next: CPtr<Task>,
+    ctx: CPtr<u8>,
     /// The task that is parked waiting for this one to finish, or null.
-    waiter: CPtr<Task>
+    waiter: CPtr<Task>,
     /// The scope the task belongs to, or null.
-    scope: CPtr<ScopeState>
-    done: usize
+    scope: CPtr<ScopeState>,
+    done: usize,
     /// The result is in the slot.
-    stored: usize
+    stored: usize,
     /// The handle is gone: nobody will read the result.
-    detached: usize
+    detached: usize,
     /// Owners of the record: the scheduler until the task finishes, and the handle until it is joined or dropped.
-    refs: usize
+    refs: usize,
 }
 
 /// A first-in first-out queue of tasks, with its own lock.
 priv struct Queue repr(C) {
-    lock: CPtr<u8>
-    head: CPtr<Task>
-    tail: CPtr<Task>
-    len: usize
+    lock: CPtr<u8>,
+    head: CPtr<Task>,
+    tail: CPtr<Task>,
+    len: usize,
 }
 
 /// A worker thread's record. `main_ctx` must stay the first field: the runtime switches to it when a task's body
 /// returns (spec/tasks.md, TK2).
 priv struct Worker repr(C) {
-    main_ctx: CPtr<u8>
-    id: usize
-    sched: CPtr<Sched>
-    queue: CPtr<Queue>
+    main_ctx: CPtr<u8>,
+    id: usize,
+    sched: CPtr<Sched>,
+    queue: CPtr<Queue>,
     /// The task this worker is running, or null while it is in its own loop.
-    current: CPtr<Task>
-    action: usize
+    current: CPtr<Task>,
+    action: usize,
     /// The lock to release once the task that parked has switched away.
-    unlock: CPtr<u8>
-    tick: usize
+    unlock: CPtr<u8>,
+    tick: usize,
 }
 
 /// The scheduler: the workers, the shared queue, and the locks. `state_lock` guards every task's `done`, `waiter`,
 /// `stored`, `detached`, and `refs`, and every scope's counters. `park_lock` and `park_cv` put idle workers to sleep.
 priv struct Sched repr(C) {
-    count: usize
-    workers: CPtr<CPtr<Worker>>
-    shared: CPtr<Queue>
-    state_lock: CPtr<u8>
-    done_cv: CPtr<u8>
-    park_lock: CPtr<u8>
-    park_cv: CPtr<u8>
-    sleepers: usize
+    count: usize,
+    workers: CPtr<CPtr<Worker>>,
+    shared: CPtr<Queue>,
+    state_lock: CPtr<u8>,
+    done_cv: CPtr<u8>,
+    park_lock: CPtr<u8>,
+    park_cv: CPtr<u8>,
+    sleepers: usize,
     /// How many worker threads have claimed their record.
-    started: usize
+    started: usize,
     /// Counts every change to any channel (a value queued or taken, a close), under `state_lock`. A `select` reads
     /// it before it looks at its cases, so a change between the look and the wait is never missed (channel.bd).
-    epoch: usize
+    epoch: usize,
 }
 
 /// The state of a `scope`: how many of its tasks have not finished, and the task waiting for them.
 priv struct ScopeState repr(C) {
-    pending: usize
-    waiter: CPtr<Task>
+    pending: usize,
+    waiter: CPtr<Task>,
 }
 
 // ---- configuration and start ---------------------------------------------------------------------------------
@@ -176,9 +176,7 @@ priv fn scheduler(): CPtr<Sched> {
         // thread runs; each thread claims the next worker record itself.
         i = 0
         while i < count {
-            __thread_start(|| {
-                worker_start()
-            })
+            __thread_start(|| { worker_start() })
             i = i + 1
         }
         __spin_unlock()
@@ -475,9 +473,7 @@ priv fn new_task(extra: usize): CPtr<Task> {
 /// Parks the running task until the lock of `unlock` is released by its worker, which happens after the task has
 /// switched away. The caller holds `unlock` and has recorded itself where a waker will find it.
 priv fn park(w: CPtr<Worker>, unlock: CPtr<u8>) {
-    unsafe {
-        switch_out(w, ACTION_PARK, unlock)
-    }
+    unsafe { switch_out(w, ACTION_PARK, unlock) }
 }
 
 // ---- spawn and join ---------------------------------------------------------------------------------------------
@@ -490,8 +486,8 @@ priv fn park(w: CPtr<Worker>, unlock: CPtr<u8>) {
 /// assert_eq(h.join(), 9)
 /// ```
 struct JoinHandle<T> {
-    task: CPtr<u8>
-    joined: bool
+    task: CPtr<u8>,
+    joined: bool,
 }
 
 /// Runs `f` as a task on the scheduler and returns its handle. The closure moves its captures into the task, and the
@@ -600,11 +596,11 @@ JoinHandle<T> {
 
 // The handle moves between tasks, and its `is_finished` may be called from several at once; both are safe when the result
 // may move (spec/shared.md, SH5).
-unsafe JoinHandle<T>: Send where T: Send { }
+unsafe JoinHandle<T> : Send where T: Send {}
 
-unsafe JoinHandle<T>: Sync where T: Send { }
+unsafe JoinHandle<T> : Sync where T: Send {}
 
-JoinHandle<T>: Drop {
+JoinHandle<T> : Drop {
     fn drop(mut self) {
         if self.joined {
             return
@@ -638,15 +634,13 @@ JoinHandle<T>: Drop {
 /// ```
 /// let base = 10
 /// let total = task.scope(|s| {
-///     s.spawn(|| {
-///         assert(base > 0)
-///     })
+///     s.spawn(|| { assert(base > 0) })
 ///     base + 1
 /// })
 /// assert_eq(total, 11)
 /// ```
 struct Scope {
-    state: CPtr<u8>
+    state: CPtr<u8>,
 }
 
 /// Runs `f` with a handle for starting scoped tasks, then waits for all of them. The tasks may borrow what `f` may
@@ -656,9 +650,7 @@ struct Scope {
 /// ```
 /// let base = 10
 /// let total = task.scope(|s| {
-///     s.spawn(|| {
-///         assert(base > 0)
-///     })
+///     s.spawn(|| { assert(base > 0) })
 ///     base + 1
 /// })
 /// assert_eq(total, 11)
@@ -678,9 +670,9 @@ fn scope<R, F: FnMut(Scope): R>(own f: F): R {
 
 // A scope handle is shared by the tasks of its scope, which start nested tasks through it; the scheduler's lock guards
 // the count it updates.
-unsafe Scope: Send { }
+unsafe Scope : Send {}
 
-unsafe Scope: Sync { }
+unsafe Scope : Sync {}
 
 Scope {
     /// Starts a task that runs `f`. Unlike `spawn`, `f` may borrow: the scope waits for the task, so the borrowed
@@ -690,17 +682,13 @@ Scope {
     /// ```
     /// let base = 10
     /// let total = task.scope(|s| {
-    ///     s.spawn(|| {
-    ///         assert(base > 0)
-    ///     })
+    ///     s.spawn(|| { assert(base > 0) })
     ///     base + 1
     /// })
     /// assert_eq(total, 11)
     /// ```
     fn spawn<F: FnMut(): () + Send>(self, own f: F) {
-        unsafe {
-            spawn_scoped(self.state as CPtr<ScopeState>, __closure_own(f))
-        }
+        unsafe { spawn_scoped(self.state as CPtr<ScopeState>, __closure_own(f)) }
     }
 }
 
@@ -749,8 +737,8 @@ priv fn scope_wait(state: CPtr<ScopeState>) {
 /// A blocked task or thread. `task` is the parked task, or null when the waiter is a thread or is not parked.
 /// `notified` is set by whoever wakes it. Both are guarded by `state_lock`.
 priv struct Waiter repr(C) {
-    task: CPtr<u8>
-    notified: usize
+    task: CPtr<u8>,
+    notified: usize,
 }
 
 /// A fresh waiter, not notified.
@@ -764,29 +752,21 @@ priv fn waiter_new(): CPtr<Waiter> {
 }
 
 priv fn waiter_free(w: CPtr<Waiter>) {
-    unsafe {
-        __dealloc(w as CPtr<u8>, Waiter.size(), 8)
-    }
+    unsafe { __dealloc(w as CPtr<u8>, Waiter.size(), 8) }
 }
 
 /// Takes the lock that guards every channel and every waiter.
 priv fn sched_lock() {
-    unsafe {
-        __mutex_lock((*scheduler()).state_lock)
-    }
+    unsafe { __mutex_lock((*scheduler()).state_lock) }
 }
 
 priv fn sched_unlock() {
-    unsafe {
-        __mutex_unlock((*scheduler()).state_lock)
-    }
+    unsafe { __mutex_unlock((*scheduler()).state_lock) }
 }
 
 /// The channel change counter. The lock must be held.
 priv fn sched_epoch(): usize {
-    unsafe {
-        (*scheduler()).epoch
-    }
+    unsafe { (*scheduler()).epoch }
 }
 
 /// Counts one change to a channel. The lock must be held.
