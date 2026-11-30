@@ -12,6 +12,8 @@
 pub(crate) struct SysLayout {
     /// The offset of `d_name` in a `struct dirent`. Windows has no `dirent`; its listing reads `WIN32_FIND_DATAA`.
     pub dirent_name_offset: u64,
+    /// The offset of `d_type` in a `struct dirent`, the entry's kind as the listing reports it (issue #1127).
+    pub dirent_type_offset: u64,
     /// The size of a `struct stat`, in whole 8-byte words, so the buffer is 8-byte aligned.
     pub stat_words: u32,
     /// The fields the runtime reads from `struct stat`.
@@ -50,6 +52,7 @@ impl SysLayout {
             // `_stat64` and `WIN32_FIND_DATAA` are the same on x86-64 and arm64.
             SysLayout {
                 dirent_name_offset: 0,
+                dirent_type_offset: 0,
                 stat_words: 7,
                 stat_size_offset: 24,
                 stat_mode_offset: 6,
@@ -74,6 +77,7 @@ impl SysLayout {
             // The 64-bit-inode `struct stat` and `struct dirent`, the same on Intel and Apple silicon.
             SysLayout {
                 dirent_name_offset: 21,
+                dirent_type_offset: 20,
                 stat_words: 18,
                 stat_size_offset: 96,
                 stat_mode_offset: 4,
@@ -99,6 +103,7 @@ impl SysLayout {
             let (stat_words, stat_mode_offset) = if aarch64 { (16, 16) } else { (18, 24) };
             SysLayout {
                 dirent_name_offset: 19,
+                dirent_type_offset: 18,
                 stat_words,
                 stat_size_offset: 48,
                 stat_mode_offset,
@@ -139,6 +144,7 @@ mod tests {
     fn the_host_layout_is_the_host_c_layout() {
         let l = SysLayout::host();
         assert_eq!(l.dirent_name_offset, std::mem::offset_of!(libc::dirent, d_name) as u64);
+        assert_eq!(l.dirent_type_offset, std::mem::offset_of!(libc::dirent, d_type) as u64);
         assert_eq!(l.stat_words, (std::mem::size_of::<libc::stat>() as u32).div_ceil(8));
         assert_eq!(l.stat_size_offset, std::mem::offset_of!(libc::stat, st_size) as u64);
         assert_eq!(l.stat_mode_offset, std::mem::offset_of!(libc::stat, st_mode) as u64);

@@ -160,8 +160,9 @@ pub enum Builtin {
     /// `__dir_open(path) -> Result<u64, i32>`: opens a directory for `__dir_next` and returns its handle (issue
     /// #1021). The handle must be closed with `__dir_close`.
     DirOpen,
-    /// `__dir_next(handle, mut name) -> Result<bool, i32>`: replaces `name` with the next entry's name, without
-    /// `.` and `..`, and returns `true`, or `false` at the end of the listing. `name`'s buffer is reused, so a walk
+    /// `__dir_next(handle, mut name) -> Result<u64, i32>`: replaces `name` with the next entry's name, without
+    /// `.` and `..`, and returns the entry's kind as the listing reports it (1 file, 2 directory, 4 link, 8 another
+    /// kind, 16 not reported; issue #1127), or `0` at the end of the listing. `name`'s buffer is reused, so a walk
     /// allocates nothing per entry once it is large enough.
     DirNext,
     /// `__dir_close(handle)`: closes a handle `__dir_open` returned.
