@@ -69,7 +69,7 @@ where
     a
 }
 
-FilterIter<I, T, F>: Iterator<T>
+FilterIter<I, T, F> : Iterator<T>
 where
     I: Iterator<T>,
     F: FnMut(&T): bool,
