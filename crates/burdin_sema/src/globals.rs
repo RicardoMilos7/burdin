@@ -305,7 +305,7 @@ pub(crate) struct Globals {
     /// containers on the C heap only.
     pub(crate) allocator_iface: Option<usize>,
     pub(crate) global_alloc_ty: Option<Ty>,
-    /// The `std.Error` interface (the marker that makes a type an error type) and the `std.AnyError` struct (the
+    /// The `std.anyerror.Error` interface (the marker that makes a type an error type) and the `std.anyerror.AnyError` struct (the
     /// dynamic error value). Both are `None` when the standard library does not declare them (`spec/errors.md`,
     /// ERR4).
     pub(crate) error_iface: Option<usize>,
@@ -351,9 +351,9 @@ pub(crate) struct Globals {
     /// The standard library's error types for its own primitives (`spec/errors.md`, ERR10-ERR11).
     pub(crate) io_error_kind_ty: Option<Ty>,
     pub(crate) parse_int_error_ty: Option<Ty>,
-    /// `std.AllocError`, the error of a fallible allocation (`spec/allocators.md`, AL11).
+    /// `std.alloc.AllocError`, the error of a fallible allocation (`spec/allocators.md`, AL11).
     pub(crate) alloc_error_ty: Option<Ty>,
-    /// `std.TryFromIntError`, the error of `T.try_from(v)` for an integer `T` (spec/stdlib.md, "Conversions").
+    /// `std.int.TryFromIntError`, the error of `T.try_from(v)` for an integer `T` (spec/stdlib.md, "Conversions").
     pub(crate) try_from_int_error_ty: Option<Ty>,
     /// The generic method template each registered generic method stands for.
     pub(crate) method_templates: HashMap<FuncId, crate::generics::GenericMethod>,
@@ -578,7 +578,7 @@ impl Globals {
         })
     }
 
-    /// Whether `ty` is the dynamic error value `std.AnyError` (`spec/errors.md`, ERR4).
+    /// Whether `ty` is the dynamic error value `std.anyerror.AnyError` (`spec/errors.md`, ERR4).
     pub(crate) fn is_error_ty(&self, ty: &Ty) -> bool {
         self.error_ty.as_ref().is_some_and(|error| error == ty)
     }
@@ -691,7 +691,12 @@ impl Globals {
         let info = &self.modules[module];
         let pkg = &self.packages[info.package];
         let path = info.path.join(".");
-        if pkg.is_root {
+        if pkg.is_root && pkg.name == "std" && path != "std" {
+            // The standard library opened as the package being built (`burdin doc --std`, a tool on `std/`) names
+            // its items as it does when it is a dependency (`std.list.List`), which is what the compiler's checks
+            // of the standard library's own types read.
+            format!("std.{path}")
+        } else if pkg.is_root {
             path
         } else if pkg.root_module == Some(module) || path.is_empty() {
             pkg.name.clone()

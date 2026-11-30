@@ -67,7 +67,7 @@ impl Codegen<'_, '_> {
         // A `blocking` extern call goes through the standard library's offload shim, which no expression names
         // (`spec/io.md`, IO4). It is only rooted when the program actually declares one.
         if program.externs.iter().any(|e| e.blocking)
-            && let Some(shim) = program.functions.iter().position(|f| f.name == "std.offload_blocking")
+            && let Some(shim) = program.functions.iter().position(|f| f.name == "std.reactor.offload_blocking")
         {
             mark(tir::FuncId(shim), &mut reachable, &mut pending);
         }
@@ -106,7 +106,7 @@ impl Codegen<'_, '_> {
     }
 }
 
-/// Whether the struct is a `std.List`, `std.ListIntoIter`, or `std.MapIntoIter` instance.
+/// Whether the struct is a `List`, `ListIntoIter`, or `MapIntoIter` instance.
 fn is_list_struct(s: &tir::StructDef) -> bool {
     matches!(s.lang, Some(tir::LangItem::List | tir::LangItem::ListIntoIter | tir::LangItem::MapIntoIter))
 }

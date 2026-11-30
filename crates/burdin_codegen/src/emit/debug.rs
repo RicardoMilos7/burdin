@@ -802,8 +802,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             "RangeIter",
             "RangeIterInclusive",
         ];
-        match full.strip_prefix("std.") {
-            Some(rest) if LANG.iter().any(|n| rest.split('<').next() == Some(n)) => rest.to_string(),
+        match burdin_tir::std_plain_name(full) {
+            Some(plain) if LANG.iter().any(|n| plain.split('<').next() == Some(n)) => plain.to_string(),
             _ => full.to_string(),
         }
     }

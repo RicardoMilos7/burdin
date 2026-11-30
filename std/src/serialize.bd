@@ -10,8 +10,8 @@
 // keys, struct, and externally tagged enum variant. A format may reject a shape it cannot represent.
 
 use alloc.Allocator
+use anyerror.Error
 use fmt.{Display, Formatter}
-use std.Error
 use text.chars
 
 /// The format side of writing: a writer implements this interface. Each method borrows the writer exclusively for

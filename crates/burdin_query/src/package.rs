@@ -492,7 +492,7 @@ fn load_impl(
 /// The standard library, embedded in the driver so that every program has it without a manifest entry.
 /// A project that declares its own `std` package keeps it instead.
 fn std_package() -> PackageFiles {
-    let sources: [(&str, &'static str); 42] = [
+    let sources: [(&str, &'static str); 48] = [
         ("std", include_str!("../../../std/src/std.bd")),
         ("alloc", include_str!("../../../std/src/alloc.bd")),
         ("io", include_str!("../../../std/src/io.bd")),
@@ -513,7 +513,7 @@ fn std_package() -> PackageFiles {
         ("unicode", include_str!("../../../std/src/unicode.bd")),
         ("text", include_str!("../../../std/src/text.bd")),
         ("sort", include_str!("../../../std/src/sort.bd")),
-        ("mapops", include_str!("../../../std/src/mapops.bd")),
+        ("map", include_str!("../../../std/src/map.bd")),
         ("encoding", include_str!("../../../std/src/encoding.bd")),
         ("float", include_str!("../../../std/src/float.bd")),
         ("bytes", include_str!("../../../std/src/bytes.bd")),
@@ -535,6 +535,12 @@ fn std_package() -> PackageFiles {
         ("slice", include_str!("../../../std/src/slice.bd")),
         ("serialize", include_str!("../../../std/src/serialize.bd")),
         ("parallel", include_str!("../../../std/src/parallel.bd")),
+        ("anyerror", include_str!("../../../std/src/anyerror.bd")),
+        ("assert", include_str!("../../../std/src/assert.bd")),
+        ("reflect", include_str!("../../../std/src/reflect.bd")),
+        ("cstring", include_str!("../../../std/src/cstring.bd")),
+        ("range", include_str!("../../../std/src/range.bd")),
+        ("array", include_str!("../../../std/src/array.bd")),
     ];
     let modules: Vec<ModuleFile> = sources
         .iter()

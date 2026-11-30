@@ -4,7 +4,7 @@
 // `Iterator<T>` is the stateful object a chain is made of: `next` advances it and returns its next item.
 // `Iterable<T>` is a marker: a type implements it to say that `for` accepts it, and the compiler checks that the
 // type provides `iter(self)` (borrowing) and, when it is used, `into_iter(own self)` (consuming) returning an
-// `Iterator<T>`. `List`, `Map`, and the ranges implement `Iterable` with impl blocks in `std/src/std.bd`; arrays,
+// `Iterator<T>`. `List`, `Map`, and the ranges implement `Iterable` with impl blocks in `list.bd`, `map.bd`, and `range.bd`; arrays,
 // slices, and the compiler-known iterators implement the protocol in the compiler. These declarations give user types
 // the same surface, with the lazy adapters written here as default methods.
 //
@@ -1443,7 +1443,7 @@ priv fn iter_cycle<I: Iterator<T> + Clone, T>(own it: I): CycleIter<I, T> {
 }
 
 // The `FromIterator` implementations of the built-in collections (spec/iterators.md, IT18). The `List`, `Map`,
-// `Option`, and `Result` impl blocks in `std/src/std.bd` call `list_from_iter`, `map_from_iter`, `option_from_iter`,
+// `Option`, and `Result` impl blocks in `list.bd`, `map.bd`, and `option.bd` call `list_from_iter`, `map_from_iter`, `option_from_iter`,
 // and `result_from_iter`, and the `String` block is below with `TextPiece`. The compiler resolves
 // `List<T>.from_iter(it)` and `Map<K, V>.from_iter(it)` to the same functions, so it can report a list with another
 // allocator and collect `str` items into a `List<String>` (issue #1019), and `List<T>.from(array)` and

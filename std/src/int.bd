@@ -7,9 +7,35 @@
 // `min`, `max`, `abs`, `to_string`, `parse`) win. `u32.MAX`, `u32.from_le_bytes(b)`, and the other associated names
 // are the `<type>_<name>` constants and functions below: the compiler maps `T.name` to `T_name`.
 
-use std.ParseIntError
+use anyerror.Error
+use fmt.{Debug, Display, Formatter}
 use text.chars
 use unicode.to_digit
+
+/// The error type of `i32.parse` and the other integer parsers.
+///
+/// ```
+/// match i32.parse("x") {
+///     Result.Ok(_) => assert(false),
+///     Result.Err(e) => assert_eq(e, ParseIntError.Invalid),
+/// }
+/// ```
+error enum ParseIntError : Eq, Debug {
+    Invalid "invalid integer",
+}
+
+/// The error type of `T.try_from(value)` for an integer `T` (spec/stdlib.md, "Conversions").
+///
+/// ```
+/// let big: i32 = 300
+/// match u8.try_from(big) {
+///     Result.Ok(_) => assert(false),
+///     Result.Err(e) => assert_eq(e, TryFromIntError.OutOfRange),
+/// }
+/// ```
+error enum TryFromIntError : Eq, Debug {
+    OutOfRange "out of range integral type conversion attempted",
+}
 
 // ---- i8 ----
 

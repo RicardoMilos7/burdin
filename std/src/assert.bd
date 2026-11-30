@@ -1,0 +1,294 @@
+// Assertions and the panicking placeholders (spec/stdlib.md): `assert`, `assert_eq`, `assert_ne`, their debug-only
+// forms, snapshots, the test-mode forms `burdin test` binds instead (spec/errors.md, ERR9), and `unreachable`,
+// `todo`, and `unimplemented`.
+
+use anyerror.Error
+use env.get
+use fmt.{Debug, Display, Formatter}
+use fs.append
+
+/// The error type of `assert`, `assert_eq`, and `assert_ne` in a `burdin test` build.
+///
+/// ```
+/// let e = AssertError.Failed { condition: String.from("x > 0"), location: String.from("main.bd:3:5") }
+/// assert_eq(format("{}", e), String.from("assertion failed: x > 0 at main.bd:3:5"))
+/// ```
+error enum AssertError {
+    Failed { condition: String, location: String } "assertion failed: {condition} at {location}",
+    FailedMsg {
+        condition: String,
+        message: String,
+        location: String,
+    } "assertion failed: {condition} at {location}: {message}",
+    FailedEq {
+        condition: String,
+        left: String,
+        right: String,
+        location: String,
+    } "assertion failed: {condition} at {location}: {left} != {right}",
+    FailedEqMsg {
+        condition: String,
+        left: String,
+        right: String,
+        message: String,
+        location: String,
+    } "assertion failed: {condition} at {location}: {left} != {right}: {message}",
+    FailedNe {
+        condition: String,
+        left: String,
+        right: String,
+        location: String,
+    } "assertion failed: {condition} at {location}: {left} == {right}",
+    FailedNeMsg {
+        condition: String,
+        left: String,
+        right: String,
+        message: String,
+        location: String,
+    } "assertion failed: {condition} at {location}: {left} == {right}: {message}",
+}
+
+/// Panics with `assertion failed` when `cond` is false. With a message, `assert(cond, "text {x}")` formats it
+/// and panics with that instead.
+///
+/// ```
+/// assert(1 < 2)
+/// ```
+fn assert(cond: bool) {
+    if !cond {
+        panic("assertion failed")
+    }
+}
+
+/// Panics when the two values differ.
+///
+/// ```
+/// assert_eq(2 + 2, 4)
+/// ```
+fn assert_eq<T: Eq>(a: T, b: T) {
+    if a != b {
+        panic("assertion failed: the two values differ")
+    }
+}
+
+/// Panics when the two values are equal. With a message, `assert_ne(a, b, "text {x}")` formats it and panics
+/// with that instead.
+///
+/// ```
+/// assert_ne(1, 2)
+/// ```
+fn assert_ne<T: Eq>(a: T, b: T) {
+    if a == b {
+        panic("assertion failed: the two values are equal")
+    }
+}
+
+/// Records the `Debug` text of `value` as a snapshot, which `burdin test` compares with the one it keeps for this
+/// call: in `snapshots/<module>__<test>.snap` next to the test's file, or in the call itself when the second
+/// argument is an inline snapshot, `assert_snapshot(value, @"...")`. `display: true` records the `Display` text
+/// instead. A missing or different snapshot fails the test; `burdin test --bless` accepts the new text
+/// (`spec/test-runner.md`, "Snapshot tests"). Outside `burdin test` the call formats the value and does nothing
+/// else. The compiler routes every call to `snapshot_debug` or `snapshot_display` with its location.
+///
+/// ```
+/// assert_snapshot(42)
+/// ```
+fn assert_snapshot<T: Debug>(value: T) {}
+
+// lint: allow(dead_code)
+/// `assert_snapshot(value)`: the `Debug` text, recorded for the runner with the call's `path:line:col`.
+priv fn snapshot_debug<T: Debug>(value: T, location: str, inline: bool) {
+    snapshot_record(format("{value:?}"), location, inline)
+}
+
+// lint: allow(dead_code)
+/// `assert_snapshot(value, display: true)`: the `Display` text.
+priv fn snapshot_display<T: Display>(value: T, location: str, inline: bool) {
+    snapshot_record(format("{value}"), location, inline)
+}
+
+/// Appends one record to the file `burdin test` names in `BURDIN_SNAPSHOTS`: a header line
+/// `snapshot <inline 0|1> <byte length> <location>`, the text, and a newline. The runner compares the records
+/// after the test process ends, so a test sees no difference between a matching and a differing snapshot.
+priv fn snapshot_record(text: String, location: str, inline: bool) {
+    match get("BURDIN_SNAPSHOTS") {
+        Option.Some(path) => {
+            let kind = if inline { 1 } else { 0 }
+            let record = format("snapshot {kind} {text.len()} {location}\n{text}\n")
+            match append(path, record.as_bytes()) {
+                Result.Ok(()) => {}
+                Result.Err(e) => panic("cannot record a snapshot in {path}: {e}"),
+            }
+        }
+        Option.None => {}
+    }
+}
+
+/// `assert` for a condition that is checked only in a debug build: a release build drops the check without
+/// evaluating the condition or formatting the message.
+///
+/// ```
+/// debug_assert(1 < 2)
+/// ```
+fn debug_assert(cond: bool) {
+    if !cond {
+        panic("assertion failed")
+    }
+}
+
+/// `assert_eq` for a debug build; a release build drops the check without evaluating the values.
+///
+/// ```
+/// debug_assert_eq(2 + 2, 4)
+/// ```
+fn debug_assert_eq<T: Eq>(a: T, b: T) {
+    if a != b {
+        panic("assertion failed: the two values differ")
+    }
+}
+
+/// `assert_ne` for a debug build; a release build drops the check without evaluating the values.
+///
+/// ```
+/// debug_assert_ne(1, 2)
+/// ```
+fn debug_assert_ne<T: Eq>(a: T, b: T) {
+    if a == b {
+        panic("assertion failed: the two values are equal")
+    }
+}
+
+// lint: allow(dead_code)
+/// The test-mode `assert`: a false condition is an error instead of a panic, so `burdin test` reports the test
+/// as failed and keeps running the others. `burdin test` binds this as `assert`; normal builds use the panicking
+/// version above. The compiler appends the message (empty when none was written), the call's source text, and
+/// the call's location at the call site (`spec/errors.md`, ERR9).
+priv fn test_assert(cond: bool, message: str, condition: str, location: str): Result<(), AssertError> {
+    if cond {
+        Result.Ok(())
+    } else if message.len() == 0 {
+        Result.Err(AssertError.Failed { condition: condition.to_string(), location: location.to_string() })
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: condition.to_string(),
+            message: message.to_string(),
+            location: location.to_string(),
+        })
+    }
+}
+
+// lint: allow(dead_code)
+/// The test-mode `assert_eq`. The compiler appends the message, the call's source text, and its location, as
+/// for `assert`.
+priv fn test_assert_eq<T: Eq + Debug>(
+    a: T,
+    b: T,
+    message: str,
+    condition: str,
+    location: str,
+): Result<(), AssertError> {
+    if a == b {
+        Result.Ok(())
+    } else {
+        let left = format("{a:?}")
+        let right = format("{b:?}")
+        if message.len() == 0 {
+            Result.Err(AssertError.FailedEq {
+                condition: condition.to_string(),
+                left,
+                right,
+                location: location.to_string(),
+            })
+        } else {
+            Result.Err(AssertError.FailedEqMsg {
+                condition: condition.to_string(),
+                left,
+                right,
+                message: message.to_string(),
+                location: location.to_string(),
+            })
+        }
+    }
+}
+
+// lint: allow(dead_code)
+/// The test-mode `assert_ne`. The compiler appends the message, the call's source text, and its location, as
+/// for `assert`.
+priv fn test_assert_ne<T: Eq + Debug>(
+    a: T,
+    b: T,
+    message: str,
+    condition: str,
+    location: str,
+): Result<(), AssertError> {
+    if a != b {
+        Result.Ok(())
+    } else {
+        let left = format("{a:?}")
+        let right = format("{b:?}")
+        if message.len() == 0 {
+            Result.Err(AssertError.FailedNe {
+                condition: condition.to_string(),
+                left,
+                right,
+                location: location.to_string(),
+            })
+        } else {
+            Result.Err(AssertError.FailedNeMsg {
+                condition: condition.to_string(),
+                left,
+                right,
+                message: message.to_string(),
+                location: location.to_string(),
+            })
+        }
+    }
+}
+
+/// Panics. `unreachable()` marks a branch the program promises never runs.
+///
+/// ```
+/// fn pick(n: i32): i32 {
+///     if n > 0 {
+///         n
+///     } else {
+///         unreachable()
+///     }
+/// }
+/// assert_eq(pick(3), 3)
+/// ```
+fn unreachable(): ! {
+    panic("unreachable")
+}
+
+/// Panics with `not yet implemented`, for a function whose body is still to be written.
+///
+/// ```
+/// fn pending(flag: bool): i32 {
+///     if flag {
+///         1
+///     } else {
+///         todo()
+///     }
+/// }
+/// assert_eq(pending(true), 1)
+/// ```
+fn todo(): ! {
+    panic("not yet implemented")
+}
+
+/// Panics with `not implemented`, for a function that is declared but not supported.
+///
+/// ```
+/// fn pending(flag: bool): i32 {
+///     if flag {
+///         1
+///     } else {
+///         unimplemented()
+///     }
+/// }
+/// assert_eq(pending(true), 1)
+/// ```
+fn unimplemented(): ! {
+    panic("not implemented")
+}

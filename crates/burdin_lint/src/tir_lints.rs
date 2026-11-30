@@ -414,7 +414,7 @@ impl An<'_> {
                 self.call(e, *fid, args, receiver_of_eager);
                 // `List.iter` and `List.into_iter` are methods of `std` now, not compiler methods.
                 let name = &self.program.functions[fid.0].name;
-                if name.starts_with("std.List<")
+                if name.starts_with("std.list.List<")
                     && (name.ends_with(".iter") || name.ends_with(".into_iter"))
                     && let Some(recv) = args.first()
                 {

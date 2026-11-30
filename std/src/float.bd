@@ -13,9 +13,10 @@
 // `round`, `round_ties_even`, `trunc`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`,
 // `tanh`, `hypot`, `mul_add`, `copysign`, and `to_bits` are the compiler's.
 
+use anyerror.Error
 use cmp.Ordering
+use cstring.CString
 use fmt.{Debug, Display, Formatter}
-use std.{CString, Error}
 use text.chars
 use unicode.{is_ascii_digit, to_ascii_lowercase}
 

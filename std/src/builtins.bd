@@ -647,11 +647,11 @@ struct char {}
 /// The character as a one-character `String`.
 fn char.to_string(self): String
 
-// `Map<K, V>` is an ordinary struct of `std/src/std.bd`, and its methods, its iterators included, are written in
+// `Map<K, V>` is an ordinary struct of `std/src/map.bd`, and its methods, its iterators included, are written in
 // Burdin there.
 
-// `Option` and `Result` are ordinary enums of `std/src/std.bd`, and their methods are written in Burdin in
-// `std/src/option.bd`. `context` is the one method of them the compiler provides (`spec/errors.md`, ERR6).
+// `Option` and `Result` are ordinary enums of `std/src/option.bd`, and their methods are written in Burdin there.
+// `context` is the one method of them the compiler provides (`spec/errors.md`, ERR6).
 
 /// Prefixes a context message to the error.
 fn Result<T, E>.context(own self, message: str): Result<T, AnyError>

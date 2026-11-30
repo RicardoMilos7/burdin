@@ -14,6 +14,7 @@
 // panicking task left behind.
 
 use marker.{Send, Sync}
+use mem.drop
 use task.{Waiter, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_new, waiter_notify}
 
 /// The type-erased state of a lock. Guarded by the scheduler's lock.
@@ -436,3 +437,95 @@ RwLock<T> : Drop {
         unsafe { free_head(self.head as CPtr<LockHead>) }
     }
 }
+
+/// The cell a `Shared<T>` points at: the number of live handles, then the value.
+///
+/// ```
+/// let a = Shared.new(5)
+/// let b = a.clone()
+/// assert_eq(*b.get(), 5)
+/// ```
+struct SharedCell<T> {
+    strong: usize,
+    value: T,
+}
+
+/// A reference-counted owner: a handle to a heap cell that holds a value and the number of handles. `clone` shares the
+/// cell, and the last handle to drop drops the value and frees the cell (`spec/allocators.md`, AL8; `spec/shared.md`).
+///
+/// ```
+/// let a = Shared.new(String.from("hi"))
+/// let b = a.clone()
+/// assert_eq(a.strong_count(), 2)
+/// assert_eq(b.get().len(), 2)
+/// ```
+struct Shared<T> {
+    cell: CPtr<SharedCell<T>>,
+}
+
+Shared<T> {
+    /// Moves `value` into a new cell whose count is one.
+    ///
+    /// ```
+    /// let s = Shared.new(5)
+    /// assert_eq(*s.get(), 5)
+    /// ```
+    fn new(own value: T): Shared<T> {
+        unsafe {
+            let cell = __alloc(SharedCell<T>.size(), 8) as CPtr<SharedCell<T>>
+            (*cell).strong = 1
+            __write(&(*cell).value as CPtr<T>, value)
+            Shared { cell: cell }
+        }
+    }
+
+    /// Borrows the value.
+    ///
+    /// ```
+    /// let s = Shared.new(String.from("abc"))
+    /// assert_eq(s.get().len(), 3)
+    /// ```
+    fn get(self): &T {
+        unsafe { &(*self.cell).value }
+    }
+
+    /// The number of live handles.
+    ///
+    /// ```
+    /// let s = Shared.new(1)
+    /// let t = s.clone()
+    /// assert_eq(t.strong_count(), 2)
+    /// ```
+    fn strong_count(self): usize {
+        unsafe { __atomic_load_u64(&(*self.cell).strong as CPtr<u64>) as usize }
+    }
+
+    /// Another handle to the same cell: the count goes up and no value is copied, so `T` need not be `Clone`.
+    ///
+    /// ```
+    /// let s = Shared.new(1)
+    /// let t = s.clone()
+    /// assert_eq(*t.get(), 1)
+    /// ```
+    fn clone(self): Shared<T> {
+        unsafe {
+            __atomic_add_u64(&(*self.cell).strong as CPtr<u64>, 1)
+            Shared { cell: self.cell }
+        }
+    }
+}
+
+Shared<T> : Drop {
+    fn drop(mut self) {
+        unsafe {
+            if __atomic_sub_u64(&(*self.cell).strong as CPtr<u64>, 1) == 1 {
+                drop(__read(&(*self.cell).value as CPtr<T>))
+                __dealloc(self.cell as CPtr<u8>, SharedCell<T>.size(), 8)
+            }
+        }
+    }
+}
+
+unsafe Shared<T> : Send where T: Send + Sync {}
+
+unsafe Shared<T> : Sync where T: Send + Sync {}

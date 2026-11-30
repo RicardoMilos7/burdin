@@ -1509,9 +1509,12 @@ impl<'t> Sema<'t> {
         // standard library does this, for the types whose copy is not a field-by-field one (`Shared`, `CString`).
         if has_self && decl.name.name == "clone" && decl.params.len() == 1 {
             let pkg = &self.globals.packages[self.globals.package_of(module)];
-            let named = ["CString", "Shared", "List", "Map", "Heap"]
-                .iter()
-                .any(|n| self_ty.to_string().strip_prefix("std.").is_some_and(|s| s.split('<').next() == Some(n)));
+            // The type's own name, without its module (`std.sync.Shared<T>`, or `sync.Shared<T>` when `std` is the
+            // package being built) and its type arguments.
+            let full = self_ty.to_string();
+            let head = full.split('<').next().unwrap_or(&full);
+            let plain = head.rsplit('.').next().unwrap_or(head);
+            let named = ["CString", "Shared", "List", "Map", "Heap"].contains(&plain);
             if pkg.name == "std" && named {
                 match key.0 {
                     false => self.globals.structs[key.1].derives.clone_method = Some(id),

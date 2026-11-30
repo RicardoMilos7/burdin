@@ -354,3 +354,11 @@ priv fn sleep_async(nanos: u64) {
         let _ = wait_io(-1, 0, nanos)
     }
 }
+
+// lint: allow(dead_code)
+/// The shim a call to a `blocking` extern goes through (`spec/io.md`, IO4). The compiler generates a thunk that
+/// performs the C call from the arguments it marshals, then calls this function with the thunk and the block. The
+/// thunk runs on the helper pool, so the calling task parks instead of holding a worker.
+priv fn offload_blocking(own code: CPtr<u8>, own env: CPtr<u8>) {
+    unsafe { offload_raw(code, env) }
+}

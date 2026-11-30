@@ -6,8 +6,8 @@
 // tested on any system. Every operation is lexical: only `exists` looks at the file system, and nothing here resolves
 // symbolic links or makes a path absolute.
 
+use cstring.CString
 use fmt.{Debug, Display, Formatter}
-use std.CString
 use target.{Os, os}
 
 // Every operation below reads the path's bytes by offset. The separators, the drive colon, and the dots it looks for

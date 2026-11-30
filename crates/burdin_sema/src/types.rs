@@ -28,11 +28,9 @@ pub(crate) fn generic_args_missing<S: AsRef<str>>(
     diags: &mut Diagnostics,
 ) {
     let join = |names: &[S]| names.iter().map(AsRef::as_ref).collect::<Vec<&str>>().join(", ");
-    // A type of the std root (`Map`, `List`, ...) is written by its plain name, not as `std.Map`.
-    let name = match name.strip_prefix("std.") {
-        Some(rest) if !rest.contains('.') => rest,
-        _ => name,
-    };
+    // A `std` type that used to be declared in the root (`Map`, `List`, ...) is written by its plain name, not as
+    // `std.map.Map`.
+    let name = burdin_tir::std_plain_name(name).unwrap_or(name);
     diags.error(
         Code::TYPE_MISMATCH,
         span,

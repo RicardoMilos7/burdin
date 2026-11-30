@@ -18,7 +18,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// The `Result` a fallible operation returns, for its status word `status` (an `i32`). `Ok` carries `ok` when
     /// the `Ok` type has a runtime value; otherwise the error is the `AllocError` variant the status names. `result`
     /// is the `Result<T, AllocError>` type of the expression. `AllocError` declares `CapacityOverflow` first and
-    /// `OutOfMemory` second (`std.bd`), which is the order this function relies on.
+    /// `OutOfMemory` second (`std/src/alloc.bd`), which is the order this function relies on.
     pub(super) fn try_result(
         &mut self,
         status: IntValue<'ctx>,

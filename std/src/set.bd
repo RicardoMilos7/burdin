@@ -7,7 +7,7 @@
 use alloc.{Allocator, Global}
 use fmt.{Debug, Formatter}
 use iter.{FromIterator, Iterable, Iterator}
-use std.MapEntries
+use map.MapEntries
 
 /// A set of distinct values.
 ///

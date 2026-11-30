@@ -7,11 +7,11 @@
 // impure: a constant evaluation that reaches one fails with E0224.
 
 use fmt.{Debug, Formatter}
+use io.{IoError, IoErrorKind}
 use iter.Iterator
 use path.Path
 use reactor.offload
 use rw.{Read, Seek, SeekFrom, Write}
-use std.{IoError, IoErrorKind}
 use target.{Os, os}
 use text.truncate
 

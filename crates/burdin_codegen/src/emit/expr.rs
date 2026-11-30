@@ -39,7 +39,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             self.builder.build_store(slot, value).map_err(llvm_err)?;
         }
         let thunk = self.blocking_thunk(id)?;
-        let shim = self.module.get_function("burdin.std.offload_blocking").ok_or(
+        let shim = self.module.get_function("burdin.std.reactor.offload_blocking").ok_or(
             "a `blocking` extern needs the standard library's `offload_blocking` function (`spec/io.md`, IO4)",
         )?;
         let thunk_ptr = thunk.as_global_value().as_pointer_value();

@@ -1,0 +1,82 @@
+// C strings for calling C (spec/stdlib.md): the borrowed `CStr` and the owned, NUL-terminated `CString`.
+
+/// A borrowed C string: a pointer to NUL-terminated bytes. `CStr.to_string(ptr)` copies them into a `String`.
+///
+/// ```
+/// let owned = CString.from("hi")
+/// let text = unsafe { CStr.to_string(owned.as_ptr()) }
+/// assert_eq(text, String.from("hi"))
+/// ```
+type CStr = CPtr<CChar>
+
+/// An owned, NUL-terminated copy of some bytes in the C heap, for passing text to C. It frees the buffer when dropped,
+/// and `clone` copies it.
+///
+/// ```
+/// let owned = CString.from("hi")
+/// let copy = owned.clone()
+/// let text = unsafe { CStr.to_string(copy.as_ptr()) }
+/// assert_eq(text, String.from("hi"))
+/// ```
+struct CString {
+    ptr: CPtr<CChar>,
+    len: usize,
+}
+
+CString {
+    /// Copies the bytes of `s` and appends a NUL.
+    ///
+    /// ```
+    /// let c = CString.from("hello")
+    /// assert(!unsafe { c.as_ptr().is_null() })
+    /// ```
+    fn from(s: str): CString {
+        let bytes = s.as_bytes()
+        let n = bytes.len()
+        unsafe {
+            let ptr = __alloc(n + 1, 1) as CPtr<CChar>
+            let mut i: usize = 0
+            while i < n {
+                *(ptr + i) = bytes[i] as CChar
+                i = i + 1
+            }
+            *(ptr + n) = 0
+            CString { ptr: ptr, len: n }
+        }
+    }
+
+    /// The address of the NUL-terminated bytes; the `CString` must outlive its use.
+    ///
+    /// ```
+    /// let c = CString.from("hello")
+    /// assert(!unsafe { c.as_ptr().is_null() })
+    /// ```
+    fn as_ptr(self): CPtr<CChar> {
+        unsafe { self.ptr }
+    }
+
+    /// A deep copy of the NUL-terminated buffer.
+    ///
+    /// ```
+    /// let c = CString.from("hello")
+    /// let d = c.clone()
+    /// assert(!unsafe { d.as_ptr().is_null() })
+    /// ```
+    fn clone(self): CString {
+        unsafe {
+            let ptr = __alloc(self.len + 1, 1) as CPtr<CChar>
+            let mut i: usize = 0
+            while i <= self.len {
+                *(ptr + i) = *(self.ptr + i)
+                i = i + 1
+            }
+            CString { ptr: ptr, len: self.len }
+        }
+    }
+}
+
+CString : Drop {
+    fn drop(mut self) {
+        unsafe { __dealloc(self.ptr as CPtr<u8>, self.len + 1, 1) }
+    }
+}

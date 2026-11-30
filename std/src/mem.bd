@@ -46,3 +46,14 @@ fn take<T: Default>(mut place: T): T {
 fn drop<T>(own value: T) {
     let _ = value
 }
+
+/// A value that drop glue never drops: whoever holds one decides what becomes of the value inside, by reading it out
+/// with `__read` or dropping it by hand.
+///
+/// ```
+/// let m = ManuallyDrop { value: 5 }
+/// assert_eq(m.value, 5)
+/// ```
+struct ManuallyDrop<T> {
+    value: T,
+}

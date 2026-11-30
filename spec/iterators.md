@@ -41,7 +41,8 @@ built-in iterators keep returning `Option.None`.
 
 **IT5 Built-in implementations.** The compiler knows the protocol for the types it builds in (arrays, slices, and
 its own iterators); they need no impl block and no method of their own. `List`, `Map`, and the ranges are `std`
-structs, and they implement `Iterable` with ordinary impl blocks in `std/src/std.bd` (issue #1130), which is what a
+structs, and they implement `Iterable` with ordinary impl blocks in `std/src/list.bd`, `std/src/map.bd`, and
+`std/src/range.bd` (issues #1130, #1132), which is what a
 bound, `burdin doc`, and the language server see:
 
 | Type | `iter()` gives | `next()` yields | `into_iter()` gives |
@@ -414,8 +415,8 @@ Only `collect` takes an explicit target. The other `Iterator<T>` defaults and th
 
 **IT18 Built-in targets.** These types implement `FromIterator` with impl blocks in `std`, and `Type.from_iter(it)` calls
 the block's `from_iter`. `List<T>: FromIterator<T>` and `Map<K, V>: FromIterator<(K, V)> where K: Eq` are in
-`std/src/std.bd` (issue #1130), written for the default allocator only (IT22); `Option` and `Result` are there too
-(IT19). `String: FromIterator<T> where T: TextPiece` is in `std/src/iter.bd`: `TextPiece` is a `std` interface with one
+`std/src/list.bd` and `std/src/map.bd` (issues #1130, #1132), written for the default allocator only (IT22); `Option`
+and `Result` have theirs in `std/src/option.bd` (IT19). `String: FromIterator<T> where T: TextPiece` is in `std/src/iter.bd`: `TextPiece` is a `std` interface with one
 method, `push_onto(self, mut out: String)`, implemented by `char`, `str`, and `String` (`&String` meets it through its
 target), so one block covers every kind of piece (`spec/impls.md`, IM10, IM11). The compiler implements only
 `List<String>` from `str` items, which cannot be a second block because the `List<T>` block already gives
@@ -432,7 +433,7 @@ Anything else is E0141: a `String` from integers, a `Map` from items that are no
 
 **IT19 `Option` and `Result`.** `Option<C>` implements `FromIterator<Option<T>>` and `Result<C, E>` implements
 `FromIterator<Result<T, E>>` whenever `C: FromIterator<T>`: the blocks `Option<C>: FromIterator<Option<T>> where C:
-FromIterator<T>` and its `Result` twin in `std/src/std.bd`, whose `T` is a free parameter (`spec/impls.md`, IM11). The iterator is read until its first `Option.None` or `Result.Err`, which
+FromIterator<T>` and its `Result` twin in `std/src/option.bd`, whose `T` is a free parameter (`spec/impls.md`, IM11). The iterator is read until its first `Option.None` or `Result.Err`, which
 is the result, and it is not asked for another item. When every item is `Option.Some`/`Result.Ok`, the payloads are gathered in a list
 and then handed to `C.from_iter`, so the target is built only on success and the gathered items of a failed collection
 are dropped at once. The rule nests: `Result<Option<List<i32>>, E>` is a target for items of type

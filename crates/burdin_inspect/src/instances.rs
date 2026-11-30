@@ -123,12 +123,12 @@ pub fn is_instance(name: &str) -> bool {
 
 fn is_lang_type(name: &str) -> bool {
     [
-        "std.Option<",
-        "std.Result<",
-        "std.Shared<",
-        "std.SharedCell<",
-        "std.List<",
-        "std.ListIntoIter<",
+        "std.option.Option<",
+        "std.option.Result<",
+        "std.sync.Shared<",
+        "std.sync.SharedCell<",
+        "std.list.List<",
+        "std.list.ListIntoIter<",
         "std.option.ext.Option<",
         "std.option.ext.Result<",
     ]
