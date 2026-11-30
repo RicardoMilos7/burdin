@@ -157,7 +157,9 @@ fn hkdf_extract(alg: HashAlg, salt: [u8], ikm: [u8]): List<u8> {
 fn hkdf_expand(alg: HashAlg, prk: [u8], info: [u8], length: usize): Result<List<u8>, CryptoError> {
     let hash_len = alg.output_len()
     if length > 255 * hash_len {
-        return Result.Err(CryptoError.InvalidLength { what: "HKDF output longer than 255 times the digest size".to_string() })
+        return Result.Err(
+            CryptoError.InvalidLength { what: "HKDF output longer than 255 times the digest size".to_string() },
+        )
     }
     let (ipad, opad) = hmac_pads(alg, prk)
     let mut out = List<u8>.new()

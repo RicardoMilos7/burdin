@@ -16,7 +16,17 @@
 use iter.{Iterable, Iterator}
 use marker.{Send, Sync}
 use option.take
-use task.{Waiter, sched_bump, sched_epoch, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_new, waiter_notify}
+use task.{
+    Waiter,
+    sched_bump,
+    sched_epoch,
+    sched_lock,
+    sched_unlock,
+    waiter_block,
+    waiter_free,
+    waiter_new,
+    waiter_notify,
+}
 
 /// What `try_send` reports: the value was queued, the channel is full, or it is closed. A value that was not queued
 /// comes back in the result.
@@ -30,9 +40,9 @@ use task.{Waiter, sched_bump, sched_epoch, sched_lock, sched_unlock, waiter_bloc
 /// }
 /// ```
 enum TrySend<T> {
-    Sent
-    Full(T)
-    Closed(T)
+    Sent,
+    Full(T),
+    Closed(T),
 }
 
 /// What `try_recv` reports: a value, no value yet, or a closed and empty channel.
@@ -45,34 +55,34 @@ enum TrySend<T> {
 /// }
 /// ```
 enum TryRecv<T> {
-    Value(T)
-    Empty
-    Closed
+    Value(T),
+    Empty,
+    Closed,
 }
 
 /// The type-erased part of a channel: the counts and the queue of nodes (a node is a pointer to the next node, then an
 /// `Option<T>` holding the value), and the two lists of waiters. Guarded by the scheduler's lock.
 priv struct Head repr(C) {
-    refs: usize
-    closed: usize
-    len: usize
+    refs: usize,
+    closed: usize,
+    len: usize,
     /// The capacity, or 0 for an unbounded channel.
-    cap: usize
-    first: CPtr<u8>
-    last: CPtr<u8>
+    cap: usize,
+    first: CPtr<u8>,
+    last: CPtr<u8>,
     /// Waiters for a value or a close.
-    recv_links: CPtr<Link>
+    recv_links: CPtr<Link>,
     /// Waiters for room or a close.
-    send_links: CPtr<Link>
+    send_links: CPtr<Link>,
 }
 
 /// A waiter's registration with one channel: it is in the channel's list of receivers or senders while `linked` is 1.
 priv struct Link repr(C) {
-    next: CPtr<Link>
-    waiter: CPtr<Waiter>
-    head: CPtr<Head>
-    send: usize
-    linked: usize
+    next: CPtr<Link>,
+    waiter: CPtr<Waiter>,
+    head: CPtr<Head>,
+    send: usize,
+    linked: usize,
 }
 
 /// The size of a node's header, where the `Option<T>` starts.
@@ -245,14 +255,14 @@ priv fn recv_ready<T>(h: CPtr<Head>, mut slot: Option<T>): bool {
 /// ch.close()
 /// ```
 struct Channel<T: Send> {
-    head: CPtr<u8>
+    head: CPtr<u8>,
 }
 
 // A channel is a handle that any task may use: the queue is guarded by the scheduler's lock, and the values in it move
 // from the sender to one receiver (spec/shared.md, SH5).
-unsafe Channel<T>: Send where T: Send { }
+unsafe Channel<T>: Send where T: Send {}
 
-unsafe Channel<T>: Sync where T: Send { }
+unsafe Channel<T>: Sync where T: Send {}
 
 priv fn new_head(capacity: usize): CPtr<u8> {
     unsafe {
@@ -280,9 +290,7 @@ Channel<T> {
         if capacity == 0 {
             panic("Channel.bounded: the capacity must be at least 1")
         }
-        unsafe {
-            Channel { head: new_head(capacity) }
-        }
+        unsafe { Channel { head: new_head(capacity) } }
     }
 
     /// A channel with no limit: `send` never waits.
@@ -294,9 +302,7 @@ Channel<T> {
     /// assert_eq(ch.len(), 2)
     /// ```
     fn unbounded(): Channel<T> {
-        unsafe {
-            Channel { head: new_head(0) }
-        }
+        unsafe { Channel { head: new_head(0) } }
     }
 
     /// Moves `value` into the channel, waiting while a bounded channel is full. Returns `Ok(())` when the value was
@@ -404,7 +410,7 @@ Channel<T> {
             sched_unlock()
             match slot.take() {
                 Option.None => TrySend.Sent,
-                Option.Some(v) => if done && closed { TrySend.Closed(v) } else { TrySend.Full(v) },
+                Option.Some(v) => if done && closed { TrySend.Closed(v) } else { TrySend.Full(v) }
             }
         }
     }
@@ -432,7 +438,7 @@ Channel<T> {
             sched_unlock()
             match slot {
                 Option.Some(v) => TryRecv.Value(v),
-                Option.None => if done { TryRecv.Closed } else { TryRecv.Empty },
+                Option.None => if done { TryRecv.Closed } else { TryRecv.Empty }
             }
         }
     }
@@ -622,7 +628,7 @@ Channel<T>: Drop {
 /// assert_eq(it.next(), Option.None)
 /// ```
 struct ChannelIter<T> {
-    channel: Channel<T>
+    channel: Channel<T>,
 }
 
 ChannelIter<T>: Iterator<T> {
@@ -643,10 +649,10 @@ Channel<T>: Iterable<T> {
 /// What a `select` waits with: one registration per channel case. The cases are added once; each `wait` registers them
 /// all, blocks until some channel changes, and removes them.
 struct __Select {
-    waiter: CPtr<u8>
-    links: CPtr<u8>
-    count: usize
-    capacity: usize
+    waiter: CPtr<u8>,
+    links: CPtr<u8>,
+    count: usize,
+    capacity: usize,
 }
 
 fn __select_new(cases: usize): __Select {
@@ -658,16 +664,12 @@ fn __select_new(cases: usize): __Select {
 __Select {
     /// Adds a receive case on `channel`.
     fn add_recv<T>(mut self, channel: Channel<T>) {
-        unsafe {
-            self.add(channel.head as CPtr<Head>, 0)
-        }
+        unsafe { self.add(channel.head as CPtr<Head>, 0) }
     }
 
     /// Adds a send case on `channel`.
     fn add_send<T>(mut self, channel: Channel<T>) {
-        unsafe {
-            self.add(channel.head as CPtr<Head>, 1)
-        }
+        unsafe { self.add(channel.head as CPtr<Head>, 1) }
     }
 
     priv fn add(mut self, head: CPtr<Head>, send: usize) {

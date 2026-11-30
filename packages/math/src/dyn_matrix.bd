@@ -13,7 +13,7 @@
 struct DynMatrix: Clone {
     nrows: usize,
     ncols: usize,
-    data: List<f64>
+    data: List<f64>,
 }
 
 /// `count` zeros.

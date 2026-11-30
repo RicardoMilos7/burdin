@@ -352,13 +352,24 @@ extern "C" {
     priv fn ApplyControlToken(context: CPtr<SecHandle>, input: CPtr<SecBufferDesc>): u32
     priv fn FreeContextBuffer(buffer: CPtr<u8>): u32
     priv fn EncryptMessage(context: CPtr<SecHandle>, quality: u32, message: CPtr<SecBufferDesc>, sequence: u32): u32
-    priv fn DecryptMessage(context: CPtr<SecHandle>, message: CPtr<SecBufferDesc>, sequence: u32, quality: CPtr<u32>): u32
+    priv fn DecryptMessage(
+        context: CPtr<SecHandle>,
+        message: CPtr<SecBufferDesc>,
+        sequence: u32,
+        quality: CPtr<u32>,
+    ): u32
 
     // crypt32.dll
     priv fn CertCreateCertificateContext(encoding: u32, data: CPtr<u8>, size: u32): CPtr<CertContext>
     priv fn CertFreeCertificateContext(cert: CPtr<CertContext>): i32
     priv fn CertDuplicateCertificateContext(cert: CPtr<CertContext>): CPtr<CertContext>
-    priv fn CertOpenStore(provider: CPtr<u8>, encoding: u32, crypt_provider: usize, flags: u32, parameter: CPtr<u8>): CPtr<
+    priv fn CertOpenStore(
+        provider: CPtr<u8>,
+        encoding: u32,
+        crypt_provider: usize,
+        flags: u32,
+        parameter: CPtr<u8>,
+    ): CPtr<
         u8,
     >
     priv fn CertCloseStore(store: CPtr<u8>, flags: u32): i32
@@ -389,7 +400,12 @@ extern "C" {
         status: CPtr<ChainPolicyStatus>,
     ): i32
     priv fn CertSetCertificateContextProperty(cert: CPtr<CertContext>, property: u32, flags: u32, data: CPtr<u8>): i32
-    priv fn CertGetCertificateContextProperty(cert: CPtr<CertContext>, property: u32, data: CPtr<u8>, size: CPtr<u32>): i32
+    priv fn CertGetCertificateContextProperty(
+        cert: CPtr<CertContext>,
+        property: u32,
+        data: CPtr<u8>,
+        size: CPtr<u32>,
+    ): i32
     priv fn CertNameToStrA(encoding: u32, name: CPtr<Blob>, kind: u32, buffer: CPtr<u8>, size: u32): u32
     priv fn CertVerifyTimeValidity(time: CPtr<u8>, info: CPtr<CertInfo>): i32
     priv fn CryptImportPublicKeyInfoEx2(
@@ -1186,7 +1202,9 @@ priv unsafe fn config_set_identity(
     let imported = import_key((*block).der, (*block).len, (&name[0]) as CPtr<u16>, name.len())
     if imported.is_none() {
         if is_ed25519(copy_bytes((*block).der, (*block).len)[0..(*block).len]) {
-            return Result.Err(TlsError.Unsupported("Ed25519 private keys cannot be used by SChannel on Windows".to_string()))
+            return Result.Err(
+                TlsError.Unsupported("Ed25519 private keys cannot be used by SChannel on Windows".to_string()),
+            )
         }
         return Result.Err(TlsError.BadKey("the key cannot be used by the system".to_string()))
     }

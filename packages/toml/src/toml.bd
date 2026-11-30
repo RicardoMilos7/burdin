@@ -681,7 +681,9 @@ Parser {
                 }
                 let origin = self.nodes[child].origin
                 if origin == ORIGIN_INLINE {
-                    return Result.Err(syntax_error(format("inline table '{name}' cannot be extended").as_str(), key.span))
+                    return Result.Err(
+                        syntax_error(format("inline table '{name}' cannot be extended").as_str(), key.span),
+                    )
                 }
                 if origin == ORIGIN_HEADER {
                     return Result.Err(syntax_error(format("table '{name}' is defined twice").as_str(), key.span))
@@ -747,7 +749,9 @@ Parser {
                     return Result.Err(syntax_error(format("'{name}' is not a table").as_str(), key.span))
                 }
                 if self.nodes[child].origin == ORIGIN_INLINE {
-                    return Result.Err(syntax_error(format("inline table '{name}' cannot be extended").as_str(), key.span))
+                    return Result.Err(
+                        syntax_error(format("inline table '{name}' cannot be extended").as_str(), key.span),
+                    )
                 }
                 Result.Ok(child)
             }

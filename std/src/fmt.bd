@@ -13,7 +13,7 @@ use text.chars
 ///
 /// ```
 /// struct Name {
-///     text: String
+///     text: String,
 /// }
 ///
 /// Name: Display {
@@ -32,7 +32,7 @@ interface Display {
     ///
     /// ```
     /// struct Name {
-    ///     text: String
+    ///     text: String,
     /// }
     ///
     /// Name: Display {
@@ -54,7 +54,7 @@ interface Display {
 ///
 /// ```
 /// struct Name {
-///     text: String
+///     text: String,
 /// }
 ///
 /// Name: Debug {
@@ -75,7 +75,7 @@ interface Debug {
     ///
     /// ```
     /// struct Name {
-    ///     text: String
+    ///     text: String,
     /// }
     ///
     /// Name: Debug {
@@ -98,7 +98,7 @@ interface Debug {
 ///
 /// ```
 /// struct Tag {
-///     name: String
+///     name: String,
 /// }
 ///
 /// Tag: Display {
@@ -115,19 +115,19 @@ interface Debug {
 /// }
 /// ```
 struct Formatter {
-    priv out: String
-    priv fill: char
+    priv out: String,
+    priv fill: char,
     // 0 = not written, 1 = left, 2 = center, 3 = right.
-    priv align: i32
-    priv plus: bool
-    priv alt: bool
-    priv zero: bool
-    priv has_width: bool
-    priv width: usize
-    priv has_precision: bool
-    priv precision: usize
+    priv align: i32,
+    priv plus: bool,
+    priv alt: bool,
+    priv zero: bool,
+    priv has_width: bool,
+    priv width: usize,
+    priv has_precision: bool,
+    priv precision: usize,
     // 10, 16 (lower-case hex), 17 (upper-case hex), 2, or 8.
-    priv radix: i32
+    priv radix: i32,
 }
 
 Formatter {
@@ -749,9 +749,7 @@ priv fn debug_option<T: Debug>(o: Option<T>, mut f: Formatter) {
             x.debug(mut f)
             f.write_str(")")
         }
-        Option.None => {
-            f.write_str("None")
-        }
+        Option.None => { f.write_str("None") }
     }
 }
 

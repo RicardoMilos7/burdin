@@ -14,7 +14,7 @@ use vector.Vector
 /// assert_eq(m.det(), -2.0)
 /// ```
 struct Matrix<const R: usize, const C: usize>: Copy, Clone {
-    data: [f64; R * C]
+    data: [f64; R * C],
 }
 
 /// Converts a `DynMatrix` of the shape `RR` by `CC` into a fixed-size matrix. The caller has checked the shape.

@@ -37,23 +37,23 @@ priv const MAX_REDIRECT_LIMIT: usize = 64
 /// assert(!http.HttpError.ConnectionClosed.is_timeout())
 /// ```
 error enum HttpError: Clone, Debug {
-    InvalidUrl(String)                       "invalid URL: {0}"
-    UnsupportedScheme(String)                "unsupported URL scheme '{0}': only http and https are supported"
-    Tls(TlsError)                            "https connection failed: {0}"
-    InvalidMethod(String)                    "invalid method: {0}"
-    InvalidHeader(String)                    "invalid header: {0}"
-    InvalidRequest(String)                   "invalid request: {0}"
-    Connect { addr: String, reason: String } "cannot connect to {addr}: {reason}"
-    Timeout { phase: String }                "timed out while {phase}"
-    Io { op: String, reason: String }        "I/O error while {op}: {reason}"
-    ConnectionClosed                         "the connection closed before a response was received"
-    BadResponse(String)                      "malformed response: {0}"
-    BadBody(String)                          "malformed body: {0}"
-    BodyTruncated                            "the connection closed before the whole body arrived"
-    BodyTooLarge { limit: usize }            "the response body is larger than {limit} bytes"
-    TooManyRedirects { limit: usize }        "too many redirects (the limit is {limit})"
-    RedirectLoop(String)                     "redirect loop: {0} was already visited"
-    BadRedirect(String)                      "invalid redirect: {0}"
+    InvalidUrl(String) "invalid URL: {0}",
+    UnsupportedScheme(String) "unsupported URL scheme '{0}': only http and https are supported",
+    Tls(TlsError) "https connection failed: {0}",
+    InvalidMethod(String) "invalid method: {0}",
+    InvalidHeader(String) "invalid header: {0}",
+    InvalidRequest(String) "invalid request: {0}",
+    Connect { addr: String, reason: String } "cannot connect to {addr}: {reason}",
+    Timeout { phase: String } "timed out while {phase}",
+    Io { op: String, reason: String } "I/O error while {op}: {reason}",
+    ConnectionClosed "the connection closed before a response was received",
+    BadResponse(String) "malformed response: {0}",
+    BadBody(String) "malformed body: {0}",
+    BodyTruncated "the connection closed before the whole body arrived",
+    BodyTooLarge { limit: usize } "the response body is larger than {limit} bytes",
+    TooManyRedirects { limit: usize } "too many redirects (the limit is {limit})",
+    RedirectLoop(String) "redirect loop: {0} was already visited",
+    BadRedirect(String) "invalid redirect: {0}",
 }
 
 HttpError {
@@ -132,9 +132,12 @@ priv fn __io_failure(op: str, failure: IoError): HttpError {
         IoErrorKind.InvalidData => match failure {
             // A TLS failure after the handshake arrives through `Read` and `Write` as an `IoError` that carries the TLS
             // message in `addr` (`TlsError.to_io`): keep the message.
-            IoError.Net { op: _, addr, kind: _, os_code: _ } => HttpError.Io { op: op.to_string(), reason: addr.clone() },
+            IoError.Net { op: _, addr, kind: _, os_code: _ } => HttpError.Io {
+                op: op.to_string(),
+                reason: addr.clone(),
+            },
             else => HttpError.Io { op: op.to_string(), reason: IoErrorKind.InvalidData.to_string() },
-        },
+        }
         other => HttpError.Io { op: op.to_string(), reason: other.to_string() },
     }
 }
@@ -192,15 +195,15 @@ priv fn __has_list_token(text: str, token: str): bool {
 /// }
 /// ```
 enum Method: Clone, Eq, Debug {
-    Get
-    Head
-    Post
-    Put
-    Delete
-    Options
-    Patch
-    Trace
-    Custom(String)
+    Get,
+    Head,
+    Post,
+    Put,
+    Delete,
+    Options,
+    Patch,
+    Trace,
+    Custom(String),
 }
 
 Method {
@@ -307,8 +310,8 @@ Method: Display {
 /// assert_eq(field.value.as_str(), "*/*")
 /// ```
 struct Header: Clone, Eq, Debug {
-    name: String
-    value: String
+    name: String,
+    value: String,
 }
 
 /// A list of header fields. Names compare without regard to case and keep the spelling they were added with; a name
@@ -323,7 +326,7 @@ struct Header: Clone, Eq, Debug {
 /// assert_eq(headers.get("accept").unwrap().as_str(), "text/html")
 /// ```
 struct Headers: Clone, Debug {
-    priv items: List<Header>
+    priv items: List<Header>,
 }
 
 Headers {
@@ -588,11 +591,11 @@ Headers {
 /// assert_eq(url.path.as_str(), "/a/b")
 /// ```
 struct Url: Clone, Eq, Debug {
-    scheme: String
-    host: String
-    port: u16
-    path: String
-    query: Option<String>
+    scheme: String,
+    host: String,
+    port: u16,
+    path: String,
+    query: Option<String>,
 }
 
 /// Whether `text` is a scheme: a letter and then letters, digits, `+`, `-`, and `.`.
@@ -731,7 +734,8 @@ Url {
             return Result.Err(__bad_url("the host is missing", text))
         }
         for b in host_text.bytes() {
-            let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95
+            let ok =
+                (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95
             if !ok {
                 return Result.Err(__bad_url("the host has a character a host name cannot have", text))
             }
@@ -774,7 +778,11 @@ Url {
     /// assert_eq(http.Url.parse("http://example.test/").unwrap().default_port(), 80)
     /// ```
     fn default_port(self): u16 {
-        if self.is_https() { 443 } else { 80 }
+        if self.is_https() {
+            443
+        } else {
+            80
+        }
     }
 
     /// `host`, or `host:port` when the port is not the scheme's default: the value of the `Host` header.
@@ -835,7 +843,9 @@ Url {
     /// assert(!url.same_origin(http.Url.parse("https://example.test/a").unwrap()))
     /// ```
     fn same_origin(self, other: Url): bool {
-        self.scheme.as_str() == other.scheme.as_str() && self.host.as_str() == other.host.as_str() && self.port == other.port
+        self.scheme.as_str() == other.scheme.as_str()
+            && self.host.as_str() == other.host.as_str()
+            && self.port == other.port
     }
 
     /// The URL as text. The default port is left out.
@@ -924,12 +934,12 @@ Url: Display {
 /// assert_eq(request.body.len(), 8)
 /// ```
 struct Request: Clone {
-    method: Method
-    url: Url
-    headers: Headers
-    body: List<u8>
+    method: Method,
+    url: Url,
+    headers: Headers,
+    body: List<u8>,
     /// The first problem a builder call found (a bad header), reported when the request is sent.
-    priv problem: Option<HttpError>
+    priv problem: Option<HttpError>,
 }
 
 Request {
@@ -943,7 +953,9 @@ Request {
     /// ```
     fn new(own method: Method, url: str): Result<Request, HttpError> {
         let parsed = Url.parse(url)?
-        Result.Ok(Request { method: method, url: parsed, headers: Headers.new(), body: List<u8>.new(), problem: Option.None })
+        Result.Ok(
+            Request { method: method, url: parsed, headers: Headers.new(), body: List<u8>.new(), problem: Option.None },
+        )
     }
 
     /// A `GET` request for `url`. The URL must be an absolute `http` or `https` URL.
@@ -1096,10 +1108,10 @@ Request {
 /// ```
 struct ResponseHead: Clone, Debug {
     /// The minor version of `HTTP/1.x`: 0 or 1.
-    minor: u8
-    status: u16
-    reason: String
-    headers: Headers
+    minor: u8,
+    status: u16,
+    reason: String,
+    headers: Headers,
 }
 
 priv fn __bad_response(reason: str): HttpError {
@@ -1239,13 +1251,13 @@ fn parse_response_head(head: [u8]): Result<ResponseHead, HttpError> {
 /// ```
 enum Framing: Copy, Clone, Eq, Debug {
     /// There is no body: the response to `HEAD`, a `1xx`, `204`, or `304`.
-    None
+    None,
     /// Exactly this many bytes.
-    Length(u64)
+    Length(u64),
     /// `Transfer-Encoding: chunked`.
-    Chunked
+    Chunked,
     /// Everything up to the end of the connection.
-    UntilClose
+    UntilClose,
 }
 
 /// The digits of a `Content-Length` value as a number; a sign, a space inside, an empty value, and a value that does
@@ -1363,18 +1375,18 @@ priv const CHUNK_DONE: i32 = 4
 /// assert(reader.is_complete())
 /// ```
 struct BodyReader<R> {
-    priv source: R
-    priv framing: Framing
+    priv source: R,
+    priv framing: Framing,
     /// Bytes taken from `source` and not used yet are `buffer[start..]`.
-    priv buffer: List<u8>
-    priv start: usize
+    priv buffer: List<u8>,
+    priv start: usize,
     /// For `Length` the body bytes left; for `Chunked` the bytes left in the current chunk.
-    priv remaining: u64
-    priv state: i32
+    priv remaining: u64,
+    priv state: i32,
     /// Set when the framing says the whole body, trailers included, has been read.
-    priv complete: bool
-    priv trailers: Headers
-    priv delivered: u64
+    priv complete: bool,
+    priv trailers: Headers,
+    priv delivered: u64,
 }
 
 BodyReader<R> where R: Read {
@@ -1490,7 +1502,7 @@ BodyReader<R> where R: Read {
                 // A TLS connection that ends without a `close_notify` (HC17): the body was cut, not finished.
                 IoErrorKind.UnexpectedEof => Result.Err(HttpError.BodyTruncated),
                 else => Result.Err(__io_failure("reading the response body", failure)),
-            },
+            }
         }
     }
 
@@ -1668,7 +1680,9 @@ priv fn __parse_chunk_size(line: str): Result<u64, HttpError> {
     for c in digits.chars() {
         match c.to_digit(16) {
             Option.Some(d) => value = value * 16 + (d as u64),
-            Option.None => return Result.Err(HttpError.BadBody(format("a chunk size is not hexadecimal: {:?}", digits))),
+            Option.None => return Result.Err(
+                HttpError.BadBody(format("a chunk size is not hexadecimal: {:?}", digits)),
+            ),
         }
     }
     Result.Ok(value)
@@ -1710,8 +1724,8 @@ BodyReader<R>: Read where R: Read {
 /// The time one `Client.send` may take in all (HC13): when it started and the total limit, if there is one. Every
 /// wait inside the call (connecting, writing, reading the head, reading the body) is cut to what is left.
 priv struct Budget: Copy, Clone {
-    started: Instant
-    total: Option<Duration>
+    started: Instant,
+    total: Option<Duration>,
 }
 
 Budget {
@@ -1740,13 +1754,13 @@ Budget {
     priv fn limit(self, limit: Option<Duration>): Option<Duration> {
         let capped = match self.remaining() {
             Option.Some(left) => match limit {
-                Option.Some(l) => if l < left { Option.Some(l) } else { Option.Some(left) },
+                Option.Some(l) => if l < left { Option.Some(l) } else { Option.Some(left) }
                 Option.None => Option.Some(left),
-            },
+            }
             Option.None => limit,
         }
         match capped {
-            Option.Some(d) => if d.is_zero() { Option.Some(Duration.from_nanos(1)) } else { Option.Some(d) },
+            Option.Some(d) => if d.is_zero() { Option.Some(Duration.from_nanos(1)) } else { Option.Some(d) }
             Option.None => Option.None,
         }
     }
@@ -1759,8 +1773,8 @@ Budget {
 /// because a stream has to be taken out of its place to be used, and put back: a `match` binding would move it out for
 /// good and close it.)
 priv struct Transport {
-    plain: Option<TcpStream>
-    secure: Option<TlsStream>
+    plain: Option<TcpStream>,
+    secure: Option<TlsStream>,
 }
 
 Transport {
@@ -1859,7 +1873,7 @@ Transport {
                     Result.Err(failure) => match failure.kind() {
                         IoErrorKind.TimedOut => true,
                         else => false,
-                    },
+                    }
                 }
                 self.plain = Option.Some(stream)
                 alive
@@ -1877,9 +1891,9 @@ Transport {
 /// assert_eq(client.idle_connections(), 0)
 /// ```
 struct Idle {
-    key: String
-    priv stream: Transport
-    since: Instant
+    key: String,
+    priv stream: Transport,
+    since: Instant,
 }
 
 /// The pool all the clones of one `Client` share, and every response body that hands a connection back to it.
@@ -1897,16 +1911,16 @@ priv type Pool = Shared<Mutex<List<Idle>>>
 /// println("{} bytes", text.len())
 /// ```
 struct Conn {
-    priv stream: Transport
-    priv key: String
-    priv pool: Pool
-    priv max_idle: usize
-    priv read_timeout: Option<Duration>
-    priv budget: Budget
+    priv stream: Transport,
+    priv key: String,
+    priv pool: Pool,
+    priv max_idle: usize,
+    priv read_timeout: Option<Duration>,
+    priv budget: Budget,
     /// Whether the connection came out of the pool (HC15) rather than being opened for this request.
-    priv reused: bool
+    priv reused: bool,
     /// False once the response said `Connection: close` (or was `HTTP/1.0` without `keep-alive`).
-    priv keep_alive: bool
+    priv keep_alive: bool,
 }
 
 Conn {
@@ -1920,16 +1934,16 @@ Conn {
         let limit = me.max_idle
         let entry = Idle { key: me.key.clone(), stream: me.stream, since: Instant.now() }
         me.pool.get().lock(|list| {
-            let mut count: usize = 0
-            for other in list.iter() {
-                if other.key.as_str() == entry.key.as_str() {
-                    count = count + 1
+                let mut count: usize = 0
+                for other in list.iter() {
+                    if other.key.as_str() == entry.key.as_str() {
+                        count = count + 1
+                    }
                 }
-            }
-            if count < limit {
-                list.push(entry)
-            }
-        })
+                if count < limit {
+                    list.push(entry)
+                }
+            })
     }
 }
 
@@ -1954,12 +1968,12 @@ Conn: Read {
 /// println("{} bytes", text.len())
 /// ```
 struct Body {
-    priv reader: Option<BodyReader<Conn>>
-    priv trailers: Headers
+    priv reader: Option<BodyReader<Conn>>,
+    priv trailers: Headers,
     /// The failure that ended the body early, if any; every later read reports it again.
-    priv failure: Option<HttpError>
+    priv failure: Option<HttpError>,
     /// The most `Response.bytes` and `Response.text` accept.
-    priv limit: usize
+    priv limit: usize,
 }
 
 Body {
@@ -2115,16 +2129,16 @@ Body: Read {
 /// assert(response.is_success())
 /// ```
 struct Response {
-    status: u16
-    reason: String
+    status: u16,
+    reason: String,
     /// The minor version of the `HTTP/1.x` the server answered with.
-    minor: u8
-    headers: Headers
+    minor: u8,
+    headers: Headers,
     /// The URL the response came from: the last one, when redirects were followed.
-    url: Url
+    url: Url,
     /// How many redirects were followed to get here.
-    redirects: usize
-    body: Body
+    redirects: usize,
+    body: Body,
 }
 
 Response {
@@ -2231,11 +2245,11 @@ Response {
 
 /// What a failed attempt knows, for deciding whether to repeat it (HC14, HC15).
 priv struct Failure {
-    cause: HttpError
+    cause: HttpError,
     /// Whether the connection came out of the pool, so a failure may only mean the server closed it while it was idle.
-    reused: bool
+    reused: bool,
     /// Whether any byte of the response arrived. A request that got a response is never repeated.
-    received: bool
+    received: bool,
 }
 
 /// An HTTP client: its settings are public fields, set after `Client.new()`. Clones of a client share one connection
@@ -2249,36 +2263,36 @@ priv struct Failure {
 /// ```
 struct Client: Clone {
     /// How long connecting may take. `None` waits as long as the system does.
-    connect_timeout: Option<Duration>
+    connect_timeout: Option<Duration>,
     /// How long one read or write may wait for the peer. Also bounds waiting for the first byte of the response.
-    read_timeout: Option<Duration>
+    read_timeout: Option<Duration>,
     /// How long a whole `send` may take, redirects, retries, and the body included. `None` for no limit.
-    total_timeout: Option<Duration>
-    follow_redirects: bool
+    total_timeout: Option<Duration>,
+    follow_redirects: bool,
     /// The most redirects one `send` follows; one more is `TooManyRedirects`.
-    max_redirects: usize
+    max_redirects: usize,
     /// The most times a safe request is repeated after a connection failure (and, with `retry_on_503`, a `503`).
-    max_retries: usize
+    max_retries: usize,
     /// The wait before the first repeat; each repeat waits twice as long as the one before, up to `max_backoff`.
-    retry_backoff: Duration
-    max_backoff: Duration
+    retry_backoff: Duration,
+    max_backoff: Duration,
     /// Whether a `503` answer to a safe request is repeated, after the `Retry-After` it names (seconds, at most
     /// `max_backoff`) or the backoff.
-    retry_on_503: bool
-    user_agent: String
+    retry_on_503: bool,
+    user_agent: String,
     /// How many idle connections to keep per host and port; 0 turns reuse off and sends `Connection: close`.
-    max_idle_per_host: usize
+    max_idle_per_host: usize,
     /// How long an idle connection may wait in the pool before it is no longer used.
-    idle_timeout: Duration
+    idle_timeout: Duration,
     /// The most `Response.bytes` and `Response.text` read.
-    max_body: usize
-    priv pool: Pool
+    max_body: usize,
+    priv pool: Pool,
     /// The configuration of `https` connections set by `tls_config`, `trust`, or `insecure_skip_verify` (HC17); `None`
     /// means the default, which verifies against the system's trust store.
-    priv tls: Option<Shared<ClientConfig>>
+    priv tls: Option<Shared<ClientConfig>>,
     /// The default configuration: built on the first `https` connection (loading the system trust store is not free),
     /// then shared by every clone. Empty until then.
-    tls_default: Shared<Mutex<List<Shared<ClientConfig>>>>
+    tls_default: Shared<Mutex<List<Shared<ClientConfig>>>>,
 }
 
 /// `config` with `http/1.1` as the only ALPN protocol: this package speaks HTTP/1.1 and nothing else.
@@ -2559,7 +2573,11 @@ Client {
             delay = delay.times(2)
             i = i + 1
         }
-        if delay < self.max_backoff { delay } else { self.max_backoff }
+        if delay < self.max_backoff {
+            delay
+        } else {
+            self.max_backoff
+        }
     }
 
     /// The wait before repeating after a `503`: the seconds of its `Retry-After` when it has them, else the backoff,
@@ -2653,8 +2671,7 @@ Client {
         if use_pool {
             let idle = self.checkout(key.as_str())
             match idle {
-                Option.Some(stream) => {
-                    return Result.Ok(Conn {
+                Option.Some(stream) => { return Result.Ok(Conn {
                         stream: stream,
                         key: key.clone(),
                         pool: self.pool.clone(),
@@ -2663,8 +2680,7 @@ Client {
                         budget: budget,
                         reused: true,
                         keep_alive: true,
-                    })
-                }
+                    }) }
                 Option.None => {}
             }
         }
@@ -2692,9 +2708,11 @@ Client {
                 })
             }
             Result.Err(failure) => match failure.kind() {
-                IoErrorKind.TimedOut => Result.Err(HttpError.Timeout { phase: format("connecting to {}", address.clone()) }),
+                IoErrorKind.TimedOut => Result.Err(
+                    HttpError.Timeout { phase: format("connecting to {}", address.clone()) },
+                ),
                 other => Result.Err(HttpError.Connect { addr: address, reason: other.to_string() }),
-            },
+            }
         }
     }
 
@@ -2705,8 +2723,12 @@ Client {
             Option.None => {}
         }
         let existing: Option<Shared<ClientConfig>> = self.tls_default.get().lock(|slot| {
-            if slot.len() > 0 { Option.Some(slot[0].clone()) } else { Option.None }
-        })
+                if slot.len() > 0 {
+                    Option.Some(slot[0].clone())
+                } else {
+                    Option.None
+                }
+            })
         match existing {
             Option.Some(config) => return Result.Ok(config),
             Option.None => {}
@@ -2716,10 +2738,10 @@ Client {
         let built = Shared.new(__default_tls()?)
         let stored = built.clone()
         self.tls_default.get().lock(|slot| {
-            if slot.len() == 0 {
-                slot.push(stored.clone())
-            }
-        })
+                if slot.len() == 0 {
+                    slot.push(stored.clone())
+                }
+            })
         Result.Ok(built)
     }
 
@@ -2738,9 +2760,9 @@ Client {
                 TlsError.Io(cause) => match cause.kind() {
                     IoErrorKind.TimedOut => Result.Err(HttpError.Timeout { phase: phase }),
                     other => Result.Err(HttpError.Io { op: phase, reason: other.to_string() }),
-                },
+                }
                 other => Result.Err(HttpError.Tls(other)),
-            },
+            }
         }
     }
 
@@ -2751,17 +2773,17 @@ Client {
         loop {
             let wanted = key.to_string()
             let found: Option<Idle> = self.pool.get().lock(|list| {
-                list.retain(|entry| entry.since.elapsed() < max_age)
-                let mut taken: Option<Idle> = Option.None
-                let mut i = list.len()
-                while i > 0 && taken.is_none() {
-                    i = i - 1
-                    if list[i].key == wanted {
-                        taken = Option.Some(list.remove(i))
+                    list.retain(|entry| entry.since.elapsed() < max_age)
+                    let mut taken: Option<Idle> = Option.None
+                    let mut i = list.len()
+                    while i > 0 && taken.is_none() {
+                        i = i - 1
+                        if list[i].key == wanted {
+                            taken = Option.Some(list.remove(i))
+                        }
                     }
-                }
-                taken
-            })
+                    taken
+                })
             match found {
                 Option.None => return Option.None,
                 Option.Some(idle) => {
@@ -2785,7 +2807,9 @@ Client {
         match conn.stream.write_all(wire[0..wire.len()]) {
             Result.Ok(_) => {}
             Result.Err(failure) => {
-                return Result.Err(Failure { cause: __io_failure("sending the request", failure), reused: reused, received: false })
+                return Result.Err(
+                    Failure { cause: __io_failure("sending the request", failure), reused: reused, received: false },
+                )
             }
         }
         let mut buffer = List<u8>.new()
@@ -2837,10 +2861,12 @@ Client {
                     // A TLS connection cut without a `close_notify` is a closed connection (HC17).
                     let cause = match failure.kind() {
                         IoErrorKind.UnexpectedEof => if received {
-                            HttpError.BadResponse("the connection closed in the middle of the response head".to_string())
+                            HttpError.BadResponse(
+                                "the connection closed in the middle of the response head".to_string(),
+                            )
                         } else {
                             HttpError.ConnectionClosed
-                        },
+                        }
                         else => __io_failure("waiting for the response", failure),
                     }
                     return Result.Err(Failure { cause: cause, reused: reused, received: received })
@@ -2863,7 +2889,8 @@ Client {
             Result.Err(e) => return Result.Err(Failure { cause: e, reused: reused, received: true }),
         }
         let mut conn = conn
-        conn.keep_alive = keeps_alive(head.minor, head.headers.clone()) && !request.headers.has_token("Connection", "close")
+        conn.keep_alive =
+            keeps_alive(head.minor, head.headers.clone()) && !request.headers.has_token("Connection", "close")
         let reader = BodyReader.new(conn, framing, rest)
         Result.Ok(Response {
             status: head.status,
