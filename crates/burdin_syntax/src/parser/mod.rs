@@ -1187,4 +1187,29 @@ static: Display {
             diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
         );
     }
+
+    #[test]
+    fn enum_default_variant_marker() {
+        let (file, diags) = parse_str(
+            "enum Mode: Default {
+    Fast
+    default Safe
+}
+enum Kw {
+    default
+    Other
+}
+",
+        );
+        assert!(diags.is_empty(), "{:?}", diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>());
+        let Item::Enum(mode) = &file.items[0] else { panic!("expected enum") };
+        assert!(mode.variants[0].default_span.is_none());
+        assert_eq!(mode.variants[0].name.name, "Fast");
+        assert!(mode.variants[1].default_span.is_some());
+        assert_eq!(mode.variants[1].name.name, "Safe");
+
+        let Item::Enum(kw) = &file.items[1] else { panic!("expected enum") };
+        assert!(kw.variants[0].default_span.is_none());
+        assert_eq!(kw.variants[0].name.name, "default");
+    }
 }

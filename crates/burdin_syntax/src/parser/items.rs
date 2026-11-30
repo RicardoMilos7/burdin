@@ -328,9 +328,21 @@ impl Parser<'_> {
         let mut variants = Vec::new();
         if !self.at(&TokenKind::RBrace) {
             loop {
+                let default_span = if matches!(self.kind(), TokenKind::Ident(w) if w == "default")
+                    && self
+                        .toks
+                        .get(self.pos + 1)
+                        .is_some_and(|t| matches!(t.kind, TokenKind::Ident(_)) && !t.nl_before)
+                {
+                    let span = self.span();
+                    self.bump();
+                    Some(span)
+                } else {
+                    None
+                };
                 let vname = self.ident("a variant name")?;
                 let kind = self.variant_kind()?;
-                variants.push(Variant { name: vname, kind });
+                variants.push(Variant { default_span, name: vname, kind });
                 if !self.brace_list_sep("variant")? {
                     break;
                 }

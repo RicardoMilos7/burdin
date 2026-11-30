@@ -176,7 +176,12 @@ impl Sema<'_> {
                         (tir::VariantShape::Struct, fields)
                     }
                 };
-                variants.push(tir::VariantDef { name: v.name.name.clone(), shape, fields });
+                variants.push(tir::VariantDef {
+                    default_span: v.default_span,
+                    name: v.name.name.clone(),
+                    shape,
+                    fields,
+                });
             }
             let derives = parse_derives(&entry.decl.derives);
             let e = &mut self.globals.enums[id];

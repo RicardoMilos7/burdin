@@ -1,0 +1,27 @@
+//@ compile-fail
+
+struct NoDefault {
+    n: i32
+}
+
+enum MissingMarker: Default { //~ E0130
+    A
+    B
+}
+
+enum TwoMarkers: Default {
+    default A
+    default B //~ E0130
+}
+
+enum NoDerive {
+    A
+    default B //~ E0130
+}
+
+enum FieldNotDefault: Default {
+    Ok
+    default Bad(NoDefault) //~ E0130
+}
+
+fn main() {}

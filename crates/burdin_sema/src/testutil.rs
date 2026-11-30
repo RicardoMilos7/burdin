@@ -30,6 +30,7 @@ impl Globals {
         }
         let field = |ty: Ty| FieldDef { name: "0".into(), ty, span: Span::new(FileId(0), 0, 0), is_priv: false };
         let variant = |name: &str, fields: Vec<Ty>| VariantDef {
+            default_span: None,
             name: name.into(),
             shape: if fields.is_empty() { VariantShape::Unit } else { VariantShape::Tuple },
             fields: fields.into_iter().map(field).collect(),

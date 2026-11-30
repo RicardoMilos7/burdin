@@ -200,6 +200,7 @@ pub enum VariantKind {
 
 #[derive(Debug, Clone)]
 pub struct Variant {
+    pub default_span: Option<Span>,
     pub name: Ident,
     pub kind: VariantKind,
 }

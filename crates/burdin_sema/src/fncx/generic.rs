@@ -971,6 +971,14 @@ impl FnCx<'_> {
                     .map(|(i, f)| (i, self.default_expr(&f.ty, span)))
                     .collect(),
             ),
+            Ty::Enum(a) => {
+                let e = &self.globals.enums[a.id];
+                let Some((idx, v)) = e.variants.iter().enumerate().find(|(_, v)| v.default_span.is_some()) else {
+                    return error_expr(span);
+                };
+                let parts = v.fields.iter().enumerate().map(|(i, f)| (i, self.default_expr(&f.ty, span))).collect();
+                K::Variant(idx, parts)
+            }
             _ => return error_expr(span),
         };
         mk(kind, ty.clone(), span)

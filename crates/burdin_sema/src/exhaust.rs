@@ -377,7 +377,7 @@ mod tests {
 
     fn variant(name: &str, fields: Vec<FieldDef>) -> VariantDef {
         let shape = if fields.is_empty() { VariantShape::Unit } else { VariantShape::Tuple };
-        VariantDef { name: name.into(), shape, fields }
+        VariantDef { default_span: None, name: name.into(), shape, fields }
     }
 
     fn enum_def(name: &str, variants: Vec<VariantDef>) -> EnumDef {
