@@ -8,9 +8,9 @@
 // A socket descriptor is an `i64`, because a Windows `SOCKET` is pointer-sized.
 
 use fmt.{Debug, Display, Formatter}
+use io.{IoError, IoErrorKind}
 use reactor.{offload, wait_io}
 use rw.{Read, Write}
-use std.{IoError, IoErrorKind}
 use text.chars
 use time.Duration
 

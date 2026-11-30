@@ -26,12 +26,16 @@ test it. A folder under `tests/` named `m` or `s` followed by a number is a mile
 
 | Module | What it holds | Spec | Tests |
 |---|---|---|---|
-| `std` | The prelude: `assert`, `format`, `Error`, `AnyError`, `Result` helpers, output | [stdlib](../spec/stdlib.md), [errors](../spec/errors.md) | [m24_stdlib](../tests/m24_stdlib/), [m16_errors](../tests/m16_errors/) |
+| `std` | The root module: it declares nothing and re-exports the names that used to live there (`std.IoError`, `std.List`) | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `alloc` | Allocators, `Arena`, `AllocError` | [allocators](../spec/allocators.md) | [m23_allocators](../tests/m23_allocators/) |
+| `anyerror` | `Error`, `AnyError`, and `TraceFrame` | [errors](../spec/errors.md) | [m16_errors](../tests/m16_errors/) |
+| `array` | `ArrayIntoIter` and `iter_mut()` on an array | [iterators](../spec/iterators.md) | [m13_iterators](../tests/m13_iterators/) |
+| `assert` | `assert`, `assert_eq`, `assert_ne`, snapshots, the debug-only and test-mode forms, `unreachable`, `todo` | [stdlib](../spec/stdlib.md), [test runner](../spec/test-runner.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `atomic` | `AtomicBool` and the integer atomics | [shared](../spec/shared.md) | [s2_shared](../tests/s2_shared/) |
 | `bytes` | `Bytes` and `BytesMut`, byte buffers | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `channel` | `Channel<T>`, `select` helpers | [channels](../spec/channels.md) | [s2_channels](../tests/s2_channels/) |
 | `cmp` | `Ordering`, `Reverse`, `min`, `max`, and `clamp` | [derives](../spec/derives.md) | [m24_stdlib](../tests/m24_stdlib/) |
+| `cstring` | `CStr` and `CString`, C strings | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `deque` | `Deque<T>`, a double-ended queue | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `encoding` | Base64, hex, URL percent-encoding, and UTF-8 | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `env` | Environment variables, arguments, and the current directory | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
@@ -40,25 +44,27 @@ test it. A folder under `tests/` named `m` or `s` followed by a number is a mile
 | `fs` | Files, directories, metadata, and `OpenOptions` | [io](../spec/io.md) | [s2_io](../tests/s2_io/), [m24_stdlib](../tests/m24_stdlib/) |
 | `hash` | `Hash`, `Hasher`, and hashing | [derives](../spec/derives.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `heap` | `PriorityHeap<T>`, ordered by `Ord` | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
-| `int` | Integer methods: checked, wrapping, saturating, bits | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
+| `int` | Integer methods: checked, wrapping, saturating, bits; `ParseIntError` and `TryFromIntError` | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `io` | `IoError`, `IoErrorKind`, the standard streams, and whole-file helpers | [io](../spec/io.md) | [s2_io](../tests/s2_io/) |
 | `iter` | `Iterator`, `Iterable`, and the adapters | [iterators](../spec/iterators.md) | [m13_iterators](../tests/m13_iterators/) |
 | `lazy` | `Lazy` and `Once`, lazily computed values | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
-| `list` | `List<T>` | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
-| `mapops` | The rest of `Map<K, V>`: entries, views, construction | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
+| `list` | `List<T>`, `ListIntoIter`, `IterMut`, and the list's convenience methods | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
+| `map` | `Map<K, V>`, its iterators, entries, views, and construction | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `marker` | The `Send` and `Sync` markers | [shared](../spec/shared.md) | [s2_shared](../tests/s2_shared/) |
-| `mem` | `swap`, `replace`, `take`, and `drop` | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
+| `mem` | `swap`, `replace`, `take`, `drop`, and `ManuallyDrop` | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `net` | `SocketAddr`, TCP and UDP sockets | [io](../spec/io.md) | [s2_io](../tests/s2_io/) |
 | `ops` | The operator interfaces and `Index` | [operators](../spec/operators.md) | [m19_operators](../tests/m19_operators/) |
-| `option` | `Option<T>` | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
+| `option` | `Option<T>` and `Result<T, E>` | [stdlib](../spec/stdlib.md), [errors](../spec/errors.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `path` | Paths, with their extension methods on `Path` | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `process` | `Command`, `Child`, `Output`, and exit status | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `random` | `Random`, a seeded generator | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
+| `range` | `Range<T>`, `RangeInclusive<T>`, and their iterators | [iterators](../spec/iterators.md) | [m13_iterators](../tests/m13_iterators/) |
 | `reactor` | The I/O reactor and the helper pool | [io](../spec/io.md) | [s2_io](../tests/s2_io/) |
+| `reflect` | `FieldInfo` and `VariantInfo` | [reflection](../spec/reflection.md) | [m21_reflect](../tests/m21_reflect/) |
 | `rw` | `Read`, `Write`, `Seek`, `BufRead`, `Cursor`, and buffered I/O | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `serialize` | `Serialize` and `Deserialize`, the test format | [serialization](../spec/serialization.md) | [s3_serialize](../tests/s3_serialize/) |
 | `set` | `Set<T>` | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
-| `slice` | Slice methods, `join`, `concat`, and `chunks` | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
+| `slice` | Slice methods, `join`, `concat`, and `chunks` with `Chunks`, `ChunksExact`, and `Windows` | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `sort` | Sorting | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `sync` | `Mutex<T>`, `RwLock<T>`, and `Shared<T>` | [shared](../spec/shared.md) | [s2_shared](../tests/s2_shared/) |
 | `target` | The operating system and architecture the program is compiled for | [constant evaluation](../spec/const-eval.md) | [m20_const](../tests/m20_const/) |

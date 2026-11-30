@@ -1,0 +1,154 @@
+// Errors (spec/errors.md): the `Error` marker interface, the dynamic `AnyError` with its trace frames, and the
+// helpers the compiler calls to build one.
+
+use fmt.{Display, Formatter}
+
+/// A type that is an error: `Display` is required, and a value of the type converts into the dynamic `AnyError`.
+///
+/// ```
+/// error enum Bad {
+///     Oops "something went wrong"
+/// }
+/// let b = Bad.Oops
+/// assert_eq(format("{}", b), String.from("something went wrong"))
+/// ```
+interface Error requires Display {}
+
+/// The dynamic error of `Result<T>`: an owned box holding any error, the context messages `.context` added
+/// (outermost first), and the frames a debug build records when the error was created and propagated
+/// (`spec/errors.md`, ERR4 and ERR7).
+///
+/// ```
+/// fn read_cfg(): Result<i32, IoError> {
+///     Result.Err(IoError.Read { path: String.from("cfg.toml"), kind: IoErrorKind.NotFound, os_code: Option.None })
+/// }
+/// match read_cfg().context("loading") {
+///     Result.Ok(_) => assert(false),
+///     Result.Err(e) => assert_eq(format("{}", e), String.from("loading: cannot read cfg.toml: not found")),
+/// }
+/// ```
+struct AnyError {
+    value: any Error,
+    frames: List<TraceFrame>,
+    /// The `message: ` prefixes of `.context`, outermost first; empty when none was added.
+    context: String,
+}
+
+/// One recorded error site: the function the error passed through and the source file, line, and column
+/// (`spec/debug.md`, DBG3). A release build records no frames at all.
+///
+/// ```
+/// let frame = TraceFrame { func: String.from("main"), file: String.from("main.bd"), line: 3, col: 5 }
+/// assert_eq(format("{}", frame), String.from("at main (main.bd:3:5)"))
+/// ```
+struct TraceFrame {
+    func: String,
+    file: String,
+    line: i32,
+    col: i32,
+}
+
+AnyError : Display {
+    fn fmt(self, mut f: Formatter) {
+        if self.context.len() > 0 {
+            f.write_str(self.context)
+            f.write_str(": ")
+        }
+        self.value.fmt(mut f)
+    }
+}
+
+AnyError : Error {}
+
+AnyError {
+    /// Whether the error holds a `T`.
+    ///
+    /// ```
+    /// fn read_cfg(): Result<i32, IoError> {
+    ///     Result.Err(IoError.Read { path: String.from("cfg.toml"), kind: IoErrorKind.NotFound, os_code: Option.None })
+    /// }
+    /// match read_cfg().context("loading") {
+    ///     Result.Ok(_) => assert(false),
+    ///     Result.Err(e) => assert(e.is<IoError>()),
+    /// }
+    /// ```
+    fn is<T: Error>(self): bool {
+        self.value.is<T>()
+    }
+
+    /// The value the error holds, when it is a `T`. It consumes the error.
+    ///
+    /// ```
+    /// fn read_cfg(): Result<i32, IoError> {
+    ///     Result.Err(IoError.Read { path: String.from("cfg.toml"), kind: IoErrorKind.NotFound, os_code: Option.None })
+    /// }
+    /// match read_cfg().context("loading") {
+    ///     Result.Ok(_) => assert(false),
+    ///     Result.Err(e) => {
+    ///         let inner = e.downcast<IoError>().unwrap()
+    ///         assert_eq(inner.kind(), IoErrorKind.NotFound)
+    ///     }
+    /// }
+    /// ```
+    fn downcast<T: Error>(own self): Option<T> {
+        self.value.downcast<T>()
+    }
+
+    /// Prints the recorded trace frames, one per line, to standard error (`spec/debug.md`, DBG3): each frame's
+    /// `at <func> (<file>:<line>:<col>)` form. Nothing prints when there are no frames, which is every release
+    /// build. The wrappers of `fn main(): Result<T>` and of a failing test call it after the message.
+    ///
+    /// ```
+    /// fn read_cfg(): Result<i32, IoError> {
+    ///     Result.Err(IoError.Read { path: String.from("cfg.toml"), kind: IoErrorKind.NotFound, os_code: Option.None })
+    /// }
+    /// match read_cfg().context("loading") {
+    ///     Result.Ok(_) => assert(false),
+    ///     Result.Err(e) => e.print_trace(),
+    /// }
+    /// ```
+    fn print_trace(self) {
+        for frame in self.frames {
+            eprintln("{frame}")
+        }
+    }
+}
+
+TraceFrame : Display {
+    fn fmt(self, mut f: Formatter) {
+        f.write_str("at ")
+        f.write_str(self.func)
+        f.write_str(" (")
+        f.write_str(self.file)
+        f.write_str(":{self.line}:{self.col})")
+    }
+}
+
+// lint: allow(dead_code)
+/// A dynamic error with no frames: what a release build records, and what an error with tracing disabled uses.
+priv fn error_plain(own value: any Error): AnyError {
+    AnyError { value, frames: List<TraceFrame>.new(), context: String.new() }
+}
+
+// lint: allow(dead_code)
+/// A dynamic error with a creation frame (a debug build).
+priv fn error_at(own value: any Error, func: str, file: str, line: i32, col: i32): AnyError {
+    let mut frames = List<TraceFrame>.new()
+    frames.push(TraceFrame { func: func.to_string(), file: file.to_string(), line, col })
+    AnyError { value, frames, context: String.new() }
+}
+
+// lint: allow(dead_code)
+/// A dynamic error with one more propagation frame (a debug build).
+priv fn error_frame(own e: AnyError, func: str, file: str, line: i32, col: i32): AnyError {
+    let mut e = e
+    e.frames.push(TraceFrame { func: func.to_string(), file: file.to_string(), line, col })
+    e
+}
+
+// lint: allow(dead_code)
+/// `.context(message)`: keeps the boxed source error and its frames, and adds one more context message in front.
+priv fn error_context(own e: AnyError, message: str): AnyError {
+    let context = if e.context.len() == 0 { message.to_string() } else { format("{message}: {e.context}") }
+    AnyError { value: e.value, frames: e.frames, context }
+}

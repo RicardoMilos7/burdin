@@ -343,6 +343,57 @@ impl Ty {
     }
 }
 
+/// The standard library types that used to be declared in the `std` root module. They are ordinary Burdin types, each
+/// now declared in the standard module of its subject (`std.list.List`, `std.io.IoError`), and messages and debuggers
+/// still show them by their plain name, as they did before the move.
+pub const STD_PLAIN_TYPES: [&str; 33] = [
+    "AllocError",
+    "AnyError",
+    "ArrayIntoIter",
+    "AssertError",
+    "CStr",
+    "CString",
+    "Chunks",
+    "ChunksExact",
+    "FieldInfo",
+    "IoError",
+    "IoErrorKind",
+    "IterMut",
+    "List",
+    "ListIntoIter",
+    "ManuallyDrop",
+    "Map",
+    "MapEntries",
+    "MapEntriesMut",
+    "MapIntoIter",
+    "MapSlot",
+    "Option",
+    "ParseIntError",
+    "Range",
+    "RangeInclusive",
+    "RangeIter",
+    "RangeIterInclusive",
+    "Result",
+    "Shared",
+    "SharedCell",
+    "TraceFrame",
+    "TryFromIntError",
+    "VariantInfo",
+    "Windows",
+];
+
+/// `name` without its standard module when it names one of `STD_PLAIN_TYPES`: `std.list.List<i32>` is
+/// `List<i32>`. The type arguments keep their own spelling. Any other name is `None`.
+pub fn std_plain_name(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("std.")?;
+    let head = &rest[..rest.find('<').unwrap_or(rest.len())];
+    let (module, plain) = head.split_once('.')?;
+    if module.is_empty() || plain.contains('.') || !STD_PLAIN_TYPES.contains(&plain) {
+        return None;
+    }
+    Some(&rest[module.len() + 1..])
+}
+
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -414,6 +465,16 @@ impl fmt::Display for Ty {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn std_plain_names_drop_the_module() {
+        assert_eq!(std_plain_name("std.list.List<i32>"), Some("List<i32>"));
+        assert_eq!(std_plain_name("std.option.Option<std.list.List<i32>>"), Some("Option<std.list.List<i32>>"));
+        assert_eq!(std_plain_name("std.io.IoError"), Some("IoError"));
+        assert_eq!(std_plain_name("std.set.Set<i32>"), None);
+        assert_eq!(std_plain_name("std.List<i32>"), None);
+        assert_eq!(std_plain_name("app.list.List<i32>"), None);
+    }
 
     #[test]
     fn integer_widths_and_ranges() {

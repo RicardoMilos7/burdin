@@ -9,9 +9,9 @@
 use bytes.BytesMut
 use encoding.{from_utf8, to_utf8}
 use fmt.{Debug, Formatter}
+use io.IoError
 use iter.Iterator
 use mem
-use std.IoError
 
 // ---- the interfaces ----
 

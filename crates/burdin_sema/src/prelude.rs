@@ -9,18 +9,20 @@ use crate::globals::{Global, OpIfaces, TypeName};
 use crate::session::Sema;
 
 impl Sema<'_> {
-    /// Finds `std`'s `Option` and `Result` enums, which the language itself knows, as soon as the types are declared:
-    /// signatures are resolved before the prelude is installed and write both names.
+    /// Finds the `std` types the compiler looks up by name (`Option`, `Result`, `List`, `Map`, the ranges, ...) as
+    /// soon as the types are declared: signatures are resolved before the prelude is installed and write these names.
+    /// They are ordinary Burdin types, each declared in the standard module of its subject (`option`, `list`, `map`,
+    /// `range`, ...), so every module of `std` is searched; imports are not resolved yet, so only a declaration
+    /// matches.
     pub(crate) fn find_lang_items(&mut self) {
         let Some(std_id) = self.globals.packages.iter().position(|p| p.name == "std") else { return };
-        let Some(root) = (0..self.globals.modules.len())
-            .find(|&m| self.globals.modules[m].package == std_id && self.globals.modules[m].path == ["std"])
-        else {
-            return;
-        };
-        let find = |globals: &crate::globals::Globals, name: &str| match globals.modules[root].types.get(name) {
-            Some(TypeName::GenericAdt(g)) => Some(*g),
-            _ => None,
+        let std_modules: Vec<usize> =
+            (0..self.globals.modules.len()).filter(|&m| self.globals.modules[m].package == std_id).collect();
+        let find = |globals: &crate::globals::Globals, name: &str| {
+            std_modules.iter().find_map(|&m| match globals.modules[m].types.get(name) {
+                Some(TypeName::GenericAdt(g)) => Some(*g),
+                _ => None,
+            })
         };
         self.globals.lang_option = find(&self.globals, "Option");
         self.globals.lang_result = find(&self.globals, "Result");
@@ -95,14 +97,14 @@ impl Sema<'_> {
         self.globals.error_iface = find_iface(&self.globals, "Error");
         let error_ty = self.globals.std_adt_ty("AnyError");
         self.globals.error_ty = error_ty;
-        if let Some(&std_module) = std_modules.iter().find(|&&m| self.globals.modules[m].path == ["std"]) {
-            // `exported_value` also finds `priv` declarations, which is how the compiler reaches these helpers.
-            let func = |globals: &crate::globals::Globals, name: &str| match globals.exported_value(std_module, name) {
+        {
+            // `exported_value` also finds `priv` declarations, which is how the compiler reaches these helpers. They
+            // live in the standard module of their subject (`error`, `assert`), so every module of `std` is searched.
+            let func = |globals: &crate::globals::Globals, name: &str| match std_value(globals, &std_modules, name) {
                 Some(Global::Func(f)) => Some(f),
                 _ => None,
             };
-            let generic = |globals: &crate::globals::Globals, name: &str| match globals.exported_value(std_module, name)
-            {
+            let generic = |globals: &crate::globals::Globals, name: &str| match std_value(globals, &std_modules, name) {
                 Some(Global::Generic(g)) => Some(g),
                 _ => None,
             };
@@ -232,14 +234,12 @@ impl Sema<'_> {
     /// definitions live in `std` behind names the prelude does not otherwise use; this replaces the prelude's
     /// panicking bindings wherever they were installed and leaves a module's own `assert` alone.
     fn install_test_assertions(&mut self, std_modules: &[usize]) {
-        let Some(&std_module) = std_modules.iter().find(|&&m| self.globals.modules[m].path == ["std"]) else {
-            return;
-        };
+        let Some(&std_module) = std_modules.first() else { return };
         for (public, hidden) in
             [("assert", "test_assert"), ("assert_eq", "test_assert_eq"), ("assert_ne", "test_assert_ne")]
         {
-            let Some(test_global) = self.globals.exported_value(std_module, hidden) else { continue };
-            let panicking = self.globals.exported_value(std_module, public);
+            let Some(test_global) = std_value(&self.globals, std_modules, hidden) else { continue };
+            let panicking = std_value(&self.globals, std_modules, public);
             for module in 0..self.globals.modules.len() {
                 if self.globals.modules[module].package == self.globals.modules[std_module].package {
                     continue;
@@ -251,6 +251,11 @@ impl Sema<'_> {
             }
         }
     }
+}
+
+/// The value `name` that some module of the standard library declares, `priv` ones included.
+fn std_value(globals: &crate::globals::Globals, std_modules: &[usize], name: &str) -> Option<Global> {
+    std_modules.iter().find_map(|&m| globals.exported_value(m, name))
 }
 
 /// Whether two global names refer to the same item.

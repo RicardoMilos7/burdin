@@ -1,0 +1,43 @@
+// What `Type.fields` and `Type.variants` describe (spec/reflection.md, RFL2).
+
+use fmt.{Debug, Formatter}
+
+/// One field of a struct, as `Type.fields` describes it (`spec/reflection.md`, RFL2). `type_name` is the field's
+/// type as the checker prints it. The names are `String`s because a struct cannot hold a view.
+///
+/// ```
+/// struct Point {
+///     x: i32
+///     y: i32
+/// }
+/// let mut names = String.from("")
+/// for field in Point.fields {
+///     names.push_str(field.name)
+/// }
+/// assert_eq(names, String.from("xy"))
+/// ```
+struct FieldInfo : Clone, Eq, Debug {
+    name: String,
+    type_name: String,
+    index: usize,
+}
+
+/// One variant of an enum, as `Type.variants` describes it (`spec/reflection.md`, RFL2). `arity` is the number
+/// of fields the variant carries.
+///
+/// ```
+/// enum Shape {
+///     Dot
+///     Line(i32)
+/// }
+/// let mut total: usize = 0
+/// for variant in Shape.variants {
+///     total = total + variant.arity
+/// }
+/// assert_eq(total, 1)
+/// ```
+struct VariantInfo : Clone, Eq, Debug {
+    name: String,
+    index: usize,
+    arity: usize,
+}

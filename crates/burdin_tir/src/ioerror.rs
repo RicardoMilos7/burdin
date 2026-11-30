@@ -1,9 +1,9 @@
-//! The mapping from an operating system's error code to `std.IoErrorKind` (`spec/errors.md`, ERR11).
+//! The mapping from an operating system's error code to `std.io.IoErrorKind` (`spec/errors.md`, ERR11).
 //!
 //! The program's table is the one of the platform it is built for (`platform`); the compiler's own is `host_platform`,
 //! which compile-time evaluation uses because it runs on the host. Each
 //! entry pairs the platform's own code with the *name* of a kind: names, not variant indices, so reordering
-//! `std.IoErrorKind` cannot silently change a classification. A code no table lists is `Other`.
+//! `std.io.IoErrorKind` cannot silently change a classification. A code no table lists is `Other`.
 //!
 //! On Unix the code is `errno` and the numbers are the host C library's; the unit tests check the table that
 //! belongs to the host against `libc`'s constants. On Windows it is the Win32 error code (`GetLastError`), which
@@ -17,7 +17,7 @@ pub enum Platform {
     Windows,
 }
 
-/// The portable kinds, in the order `std.IoErrorKind` declares them (`spec/errors.md`, ERR11).
+/// The portable kinds, in the order `std.io.IoErrorKind` declares them (`spec/errors.md`, ERR11).
 pub const KINDS: [&str; 22] = [
     "NotFound",
     "PermissionDenied",
@@ -179,10 +179,10 @@ const WINDOWS: &[(i32, &str)] = &[
 mod tests {
     use super::*;
 
-    /// `std/src/std.bd`'s `enum IoErrorKind` block, as source text.
-    const STD: &str = include_str!("../../../std/src/std.bd");
+    /// `std/src/io.bd`'s `enum IoErrorKind` block, as source text.
+    const STD: &str = include_str!("../../../std/src/io.bd");
 
-    /// The variant names of `std.IoErrorKind`, in declaration order.
+    /// The variant names of `std.io.IoErrorKind`, in declaration order.
     fn declared_kinds() -> Vec<String> {
         let start = STD.find("enum IoErrorKind").expect("std declares IoErrorKind");
         let body = &STD[start..];

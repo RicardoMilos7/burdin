@@ -1,14 +1,985 @@
-// Convenience methods for `List<T>` (spec/stdlib.md).
+// `List<T>` (spec/stdlib.md): the growable array, its owning iterator `ListIntoIter`, the `iter_mut()` iterator
+// `IterMut`, and their implementations, then the convenience methods.
 //
-// They are extension methods on `List<T>`, a list that uses the default allocator (spec/extensions.md): the
-// prelude makes them visible in every module, and the methods the compiler provides (`push`, `pop`, `sort`, `map`,
-// `find`, ...) win. `retain`, `reverse`, `dedup`, `dedup_by_key`, `extend`, and `resize` work in place or move
-// elements directly without cloning or allocating a scratch list, so a `List` of non-`Copy` values works and each
-// element is dropped once.
+// The convenience methods are extension methods on `List<T>`, a list that uses the default allocator
+// (spec/extensions.md): the prelude makes them visible in every module, and the list's own methods (`push`, `pop`,
+// `sort`, ...) and the iterator adapters (`map`, `find`, ...) win. `retain`, `reverse`, `dedup`, `dedup_by_key`,
+// `extend`, and `resize` work in place or move elements directly without cloning or allocating a scratch list, so a
+// `List` of non-`Copy` values works and each element is dropped once.
 
-use alloc.Allocator
-use iter.Iterator
+use alloc.{AllocError, Allocator, Global}
+use fmt.{Debug, Formatter}
+use iter.{FromIterator, Iterable, Iterator, list_from_iter}
+use marker.{Send, Sync}
 use mem.drop
+use slice.{contains, sort}
+
+/// A growable, owned array. `A` is where its buffer comes from (`Global` unless it was made with `new_in`).
+///
+/// ```
+/// let mut l = List<i32>.new()
+/// l.push(1)
+/// assert_eq(l.len(), 1)
+/// ```
+struct List<T, A: Allocator = Global> {
+    ptr: CPtr<T>,
+    len: usize,
+    cap: usize,
+    alloc: A,
+}
+
+List<T, A> : Drop {
+    fn drop(mut self) {
+        unsafe {
+            let mut i: usize = 0
+            while i < self.len {
+                drop(__read(self.ptr + i))
+                i = i + 1
+            }
+            if self.cap > 0 {
+                self.alloc.deallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), 8)
+            }
+        }
+    }
+}
+
+priv fn list_bytes(n: usize, size: usize): usize {
+    let bytes = n * size
+    if bytes == 0 {
+        1
+    } else {
+        bytes
+    }
+}
+
+priv fn list_oob(index: usize, len: usize) {
+    panic(format("index out of bounds: the index is {} and the length is {}", index, len))
+}
+
+List<T> {
+    /// An empty list.
+    ///
+    /// ```
+    /// let l = List<i32>.new()
+    /// assert_eq(l.len(), 0)
+    /// ```
+    fn new(): List<T> {
+        List { ptr: unsafe { CPtr<T>.null() }, len: 0, cap: 0, alloc: Global {} }
+    }
+
+    /// An empty list with room for `n` elements.
+    ///
+    /// ```
+    /// let l = List<i32>.with_capacity(10)
+    /// assert_eq(l.len(), 0)
+    /// ```
+    fn with_capacity(n: usize): List<T> {
+        let mut out = List<T>.new()
+        out.reserve_exact(n)
+        out
+    }
+
+    /// `Ok` with room for `n` elements, or the reason there is none.
+    ///
+    /// ```
+    /// match List<i32>.try_with_capacity(4) {
+    ///     Result.Ok(l) => assert_eq(l.len(), 0),
+    ///     Result.Err(_) => panic("no memory"),
+    /// }
+    /// ```
+    fn try_with_capacity(n: usize): Result<List<T>, AllocError> {
+        let mut out = List<T>.new()
+        out.try_reserve_exact(n)?
+        Result.Ok(out)
+    }
+}
+
+List<T, A> {
+    /// An empty list that takes its buffer from `alloc`.
+    ///
+    /// ```
+    /// let l = List<i32, Global>.new_in(Global {})
+    /// assert_eq(l.len(), 0)
+    /// ```
+    fn new_in(own alloc: A): List<T, A> {
+        List { ptr: unsafe { CPtr<T>.null() }, len: 0, cap: 0, alloc: alloc }
+    }
+
+    /// An empty list with room for `n` elements, taken from `alloc`.
+    ///
+    /// ```
+    /// let l = List<i32, Global>.with_capacity_in(8, Global {})
+    /// assert(l.capacity() >= 8)
+    /// ```
+    fn with_capacity_in(n: usize, own alloc: A): List<T, A> {
+        let mut out = List<T, A>.new_in(alloc)
+        out.reserve_exact(n)
+        out
+    }
+
+    /// `Ok` with room for `n` elements taken from `alloc`, or the reason there is none.
+    ///
+    /// ```
+    /// match List<i32, Global>.try_with_capacity_in(8, Global {}) {
+    ///     Result.Ok(l) => assert_eq(l.len(), 0),
+    ///     Result.Err(_) => panic("no memory"),
+    /// }
+    /// ```
+    fn try_with_capacity_in(n: usize, own alloc: A): Result<List<T, A>, AllocError> {
+        let mut out = List<T, A>.new_in(alloc)
+        out.try_reserve_exact(n)?
+        Result.Ok(out)
+    }
+
+    /// The number of elements.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// assert_eq(l.len(), 1)
+    /// ```
+    fn len(self): usize {
+        self.len
+    }
+    /// The number of elements the buffer holds before it grows.
+    ///
+    /// ```
+    /// let l = List<i32>.with_capacity(10)
+    /// assert(l.capacity() >= 10)
+    /// ```
+    fn capacity(self): usize {
+        self.cap
+    }
+    /// Whether the list has no elements.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// assert(l.is_empty())
+    /// l.push(1)
+    /// assert(!l.is_empty())
+    /// ```
+    fn is_empty(self): bool {
+        self.len == 0
+    }
+
+    /// Moves the buffer to `cap` elements (`cap >= len`); `Err` leaves the list unchanged.
+    priv fn set_capacity(mut self, cap: usize): Result<(), AllocError> {
+        if cap == self.cap {
+            return Result.Ok(())
+        }
+        if T.size() > 0 && cap > 18446744073709551615 / T.size() {
+            return Result.Err(AllocError.CapacityOverflow)
+        }
+        unsafe {
+            if cap == 0 {
+                self.alloc.deallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), 8)
+                self.ptr = CPtr<T>.null()
+                self.cap = 0
+                return Result.Ok(())
+            }
+            let block = if self.cap == 0 {
+                self.alloc.allocate(list_bytes(cap, T.size()), 8)
+            } else {
+                self.alloc.reallocate(
+                    self.ptr as CPtr<u8>,
+                    list_bytes(self.cap, T.size()),
+                    list_bytes(cap, T.size()),
+                    8,
+                )
+            }
+            if block.is_null() {
+                return Result.Err(AllocError.OutOfMemory)
+            }
+            self.ptr = block as CPtr<T>
+            self.cap = cap
+        }
+        Result.Ok(())
+    }
+
+    priv fn want(self, additional: usize): Result<usize, AllocError> {
+        if additional > 18446744073709551615 - self.len {
+            return Result.Err(AllocError.CapacityOverflow)
+        }
+        Result.Ok(self.len + additional)
+    }
+
+    /// Makes room for `additional` more elements; `Err` leaves the list as it was.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// match l.try_reserve(10) {
+    ///     Result.Ok(_) => assert(l.capacity() >= 10),
+    ///     Result.Err(_) => panic("no memory"),
+    /// }
+    /// ```
+    fn try_reserve(mut self, additional: usize): Result<(), AllocError> {
+        let want = self.want(additional)?
+        if want <= self.cap {
+            return Result.Ok(())
+        }
+        let doubled = self.cap * 2
+        self.set_capacity(if doubled < want { want } else { doubled })
+    }
+
+    /// Like `try_reserve`, without growing past what is asked for.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// match l.try_reserve_exact(10) {
+    ///     Result.Ok(_) => assert(l.capacity() >= 10),
+    ///     Result.Err(_) => panic("no memory"),
+    /// }
+    /// ```
+    fn try_reserve_exact(mut self, additional: usize): Result<(), AllocError> {
+        let want = self.want(additional)?
+        if want <= self.cap {
+            return Result.Ok(())
+        }
+        self.set_capacity(want)
+    }
+
+    /// Makes room for `additional` more elements; panics when it cannot.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.reserve(10)
+    /// assert(l.capacity() >= 10)
+    /// ```
+    fn reserve(mut self, additional: usize) {
+        match self.try_reserve(additional) {
+            Result.Ok(_) => {}
+            Result.Err(e) => panic(
+                match e {
+                    AllocError.CapacityOverflow => "reserve: capacity overflow",
+                    AllocError.OutOfMemory => "out of memory",
+                },
+            ),
+        }
+    }
+
+    /// Like `reserve`, without growing past what is asked for.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.reserve_exact(10)
+    /// assert(l.capacity() >= 10)
+    /// ```
+    fn reserve_exact(mut self, additional: usize) {
+        match self.try_reserve_exact(additional) {
+            Result.Ok(_) => {}
+            Result.Err(e) => panic(
+                match e {
+                    AllocError.CapacityOverflow => "reserve: capacity overflow",
+                    AllocError.OutOfMemory => "out of memory",
+                },
+            ),
+        }
+    }
+
+    ///
+    /// ```
+    /// let mut l = List<i32>.with_capacity(100)
+    /// l.push(1)
+    /// l.shrink_to_fit()
+    /// assert_eq(l.len(), 1)
+    /// ```
+    fn shrink_to_fit(mut self) {
+        let n = self.len
+        let _ = self.set_capacity(n)
+    }
+
+    /// Appends `value`.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// assert_eq(l.len(), 2)
+    /// ```
+    fn push(mut self, own value: T) {
+        if self.len == self.cap {
+            let doubled = self.cap * 2
+            match self.set_capacity(if doubled < 4 { 4 } else { doubled }) {
+                Result.Ok(_) => {}
+                Result.Err(_) => panic("out of memory"),
+            }
+        }
+        unsafe { __write(self.ptr + self.len, value) }
+        self.len = self.len + 1
+    }
+
+    /// Removes and returns the last element, or `None` when the list is empty.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// assert_eq(l.pop(), Option.Some(1))
+    /// assert_eq(l.pop(), Option.None)
+    /// ```
+    fn pop(mut self): Option<T> {
+        if self.len == 0 {
+            return Option.None
+        }
+        self.len = self.len - 1
+        Option.Some(unsafe { __read(self.ptr + self.len) })
+    }
+
+    /// The elements as a slice.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// assert_eq(l.as_slice().len(), 1)
+    /// ```
+    fn as_slice(self): [T] {
+        unsafe { __slice_raw(self.ptr, self.len) }
+    }
+    /// A view of the elements, to walk in order.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// let mut n = 0
+    /// for x in l.iter() {
+    ///     n = n + x
+    /// }
+    /// assert_eq(n, 3)
+    /// ```
+    fn iter(self): [T] {
+        unsafe { __slice_raw(self.ptr, self.len) }
+    }
+
+    /// A reference to the element at `index`, or `None` past the end.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(5)
+    /// assert_eq(*l.get(0).unwrap(), 5)
+    /// assert(l.get(1).is_none())
+    /// ```
+    fn get(self, index: usize): Option<&T> {
+        if index < self.len {
+            Option.Some(unsafe { &*(self.ptr + index) })
+        } else {
+            Option.None
+        }
+    }
+    /// A mutable reference to the element at `index`, or `None` past the end.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(5)
+    /// match l.get_mut(0) {
+    ///     Option.Some(x) => *x = 6,
+    ///     Option.None => {}
+    /// }
+    /// assert_eq(l[0], 6)
+    /// ```
+    fn get_mut(mut self, index: usize): Option<&mut T> {
+        if index < self.len {
+            Option.Some(unsafe { &mut *(self.ptr + index) })
+        } else {
+            Option.None
+        }
+    }
+    /// A reference to the first element, or `None` when the list is empty.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// assert_eq(*l.first().unwrap(), 1)
+    /// ```
+    fn first(self): Option<&T> {
+        self.get(0)
+    }
+    /// A mutable reference to the first element, or `None` when the list is empty.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// match l.first_mut() {
+    ///     Option.Some(x) => *x = 7,
+    ///     Option.None => {}
+    /// }
+    /// assert_eq(l[0], 7)
+    /// ```
+    fn first_mut(mut self): Option<&mut T> {
+        self.get_mut(0)
+    }
+    /// A reference to the last element, or `None` when the list is empty.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// assert_eq(*l.last().unwrap(), 2)
+    /// ```
+    fn last(self): Option<&T> {
+        if self.len == 0 {
+            Option.None
+        } else {
+            self.get(self.len - 1)
+        }
+    }
+    /// A mutable reference to the last element, or `None` when the list is empty.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// match l.last_mut() {
+    ///     Option.Some(x) => *x = 7,
+    ///     Option.None => {}
+    /// }
+    /// assert_eq(l[0], 7)
+    /// ```
+    fn last_mut(mut self): Option<&mut T> {
+        if self.len == 0 {
+            return Option.None
+        }
+        let i = self.len - 1
+        self.get_mut(i)
+    }
+
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.clear()
+    /// assert_eq(l.len(), 0)
+    /// ```
+    fn clear(mut self) {
+        self.truncate(0)
+    }
+
+    /// Keeps the first `len` elements and drops the rest.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// l.truncate(1)
+    /// assert_eq(l.len(), 1)
+    /// ```
+    fn truncate(mut self, len: usize) {
+        if len >= self.len {
+            return
+        }
+        let old = self.len
+        self.len = len
+        let mut i = len
+        while i < old {
+            unsafe { drop(__read(self.ptr + i)) }
+            i = i + 1
+        }
+    }
+
+    /// Inserts `value` at `index`, moving the elements after it up. Panics when `index` is past the end.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(3)
+    /// l.insert(1, 2)
+    /// assert_eq(l[1], 2)
+    /// assert_eq(l.len(), 3)
+    /// ```
+    fn insert(mut self, index: usize, own value: T) {
+        if index > self.len {
+            list_oob(index, self.len)
+        }
+        if self.len == self.cap {
+            let doubled = self.cap * 2
+            match self.set_capacity(if doubled < 4 { 4 } else { doubled }) {
+                Result.Ok(_) => {}
+                Result.Err(_) => panic("out of memory"),
+            }
+        }
+        unsafe {
+            let mut i = self.len
+            while i > index {
+                __write(self.ptr + i, __read(self.ptr + (i - 1)))
+                i = i - 1
+            }
+            __write(self.ptr + index, value)
+        }
+        self.len = self.len + 1
+    }
+
+    /// Removes and returns the element at `index`, moving the ones after it down. Panics when `index` is out of range.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// assert_eq(l.remove(0), 1)
+    /// assert_eq(l.len(), 1)
+    /// ```
+    fn remove(mut self, index: usize): T {
+        if index >= self.len {
+            list_oob(index, self.len)
+        }
+        unsafe {
+            let out = __read(self.ptr + index)
+            let mut i = index
+            while i + 1 < self.len {
+                __write(self.ptr + i, __read(self.ptr + (i + 1)))
+                i = i + 1
+            }
+            self.len = self.len - 1
+            out
+        }
+    }
+
+    /// Exchanges the elements at `a` and `b`.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// l.swap(0, 1)
+    /// assert_eq(l[0], 2)
+    /// ```
+    fn swap(mut self, a: usize, b: usize) {
+        if a >= self.len || b >= self.len {
+            panic("swap: index out of bounds")
+        }
+        if a == b {
+            return
+        }
+        unsafe {
+            let x = __read(self.ptr + a)
+            __write(self.ptr + a, __read(self.ptr + b))
+            __write(self.ptr + b, x)
+        }
+    }
+
+    /// Removes and returns the element at `index`, filling its place with the last element.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// l.push(3)
+    /// assert_eq(l.swap_remove(0), 1)
+    /// assert_eq(l[0], 3)
+    /// ```
+    fn swap_remove(mut self, index: usize): T {
+        if index >= self.len {
+            panic("swap_remove: index out of bounds")
+        }
+        unsafe {
+            let out = __read(self.ptr + index)
+            self.len = self.len - 1
+            if index != self.len {
+                __write(self.ptr + index, __read(self.ptr + self.len))
+            }
+            out
+        }
+    }
+
+    /// Moves every element of `other` to the end of this list.
+    ///
+    /// ```
+    /// let mut a = List<i32>.new()
+    /// a.push(1)
+    /// let mut b = List<i32>.new()
+    /// b.push(2)
+    /// a.append(b)
+    /// assert_eq(a.len(), 2)
+    /// ```
+    fn append(mut self, own other: List<T, A>) {
+        let mut other = other
+        self.reserve(other.len)
+        unsafe {
+            let mut i: usize = 0
+            while i < other.len {
+                __write(self.ptr + (self.len + i), __read(other.ptr + i))
+                i = i + 1
+            }
+        }
+        self.len = self.len + other.len
+        other.len = 0
+    }
+
+    /// An iterator over mutable references to the elements.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// for x in l.iter_mut() {
+    ///     *x = *x + 1
+    /// }
+    /// assert_eq(l[0], 2)
+    /// ```
+    fn iter_mut(mut self): IterMut<&mut List<T, A>> {
+        IterMut { source: &mut self, pos: 0 }
+    }
+
+    /// Moves the elements from `at` on into a new list with the default allocator.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// l.push(3)
+    /// let tail = l.split_off(1)
+    /// assert_eq(l.len(), 1)
+    /// assert_eq(tail.len(), 2)
+    /// ```
+    fn split_off(mut self, at: usize): List<T> {
+        if at > self.len {
+            panic("split_off: index out of bounds")
+        }
+        let mut out = List<T>.with_capacity(self.len - at)
+        unsafe {
+            let mut i = at
+            while i < self.len {
+                __write(out.ptr + (i - at), __read(self.ptr + i))
+                i = i + 1
+            }
+        }
+        out.len = self.len - at
+        self.len = at
+        out
+    }
+
+    /// Removes `lo..hi` and returns the removed elements as an owning iterator.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// l.push(3)
+    /// let mut n = 0
+    /// for x in l.drain(0..2) {
+    ///     n = n + x
+    /// }
+    /// assert_eq(n, 3)
+    /// assert_eq(l.len(), 1)
+    /// ```
+    fn drain(mut self, range: Range<usize>): ListIntoIter<T> {
+        self.drain_range(range.start, range.end)
+    }
+
+    /// `drain(lo..=hi)`.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// l.push(3)
+    /// let mut n = 0
+    /// for x in l.drain_inclusive(0..=1) {
+    ///     n = n + x
+    /// }
+    /// assert_eq(n, 3)
+    /// assert_eq(l.len(), 1)
+    /// ```
+    fn drain_inclusive(mut self, range: RangeInclusive<usize>): ListIntoIter<T> {
+        let hi = range.end
+        if hi >= self.len {
+            panic("drain: range out of bounds")
+        }
+        self.drain_range(range.start, hi + 1)
+    }
+
+    priv fn drain_range(mut self, lo: usize, hi: usize): ListIntoIter<T> {
+        if lo > hi || hi > self.len {
+            panic("drain: range out of bounds")
+        }
+        let mut out = List<T>.with_capacity(hi - lo)
+        unsafe {
+            let mut i = lo
+            while i < hi {
+                __write(out.ptr + (i - lo), __read(self.ptr + i))
+                i = i + 1
+            }
+            out.len = hi - lo
+            let mut j = hi
+            while j < self.len {
+                __write(self.ptr + (j - (hi - lo)), __read(self.ptr + j))
+                j = j + 1
+            }
+        }
+        self.len = self.len - (hi - lo)
+        out.into_iter()
+    }
+
+    /// Consumes the list, yielding its elements in order.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// l.push(2)
+    /// let mut n = 0
+    /// for x in l.into_iter() {
+    ///     n = n + x
+    /// }
+    /// assert_eq(n, 3)
+    /// ```
+    fn into_iter(own self): ListIntoIter<T, A> {
+        let mut me = self
+        let it = unsafe {
+            ListIntoIter { ptr: me.ptr, len: me.len, cap: me.cap, pos: 0, alloc: __read(&me.alloc as CPtr<A>) }
+        }
+        // The iterator now owns the buffer and the allocator. Moving `me` over its own storage ends its life
+        // without running its drop, so the allocator is dropped once (by the iterator), not twice.
+        unsafe { __write(&me as CPtr<List<T, A>>, me) }
+        it
+    }
+}
+
+/// The owning iterator of a `List`: it yields the elements and drops the ones it did not yield.
+///
+/// ```
+/// let mut l = List<i32>.new()
+/// l.push(1)
+/// let mut it = l.into_iter()
+/// assert_eq(it.next(), Option.Some(1))
+/// assert_eq(it.next(), Option.None)
+/// ```
+struct ListIntoIter<T, A: Allocator = Global> {
+    ptr: CPtr<T>,
+    len: usize,
+    cap: usize,
+    pos: usize,
+    alloc: A,
+}
+
+ListIntoIter<T, A> : Drop {
+    fn drop(mut self) {
+        unsafe {
+            while self.pos < self.len {
+                drop(__read(self.ptr + self.pos))
+                self.pos = self.pos + 1
+            }
+            if self.cap > 0 {
+                self.alloc.deallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), 8)
+            }
+        }
+    }
+}
+
+ListIntoIter<T, A> : Iterator<T> {
+    fn next(mut self): Option<T> {
+        if self.pos >= self.len {
+            return Option.None
+        }
+        let at = self.pos
+        self.pos = at + 1
+        Option.Some(unsafe { __read(self.ptr + at) })
+    }
+}
+
+/// The iterator of `iter_mut()` on a list or an array: a writable view of each element, in order. `S` is the exclusive
+/// view of the collection it walks (`&mut List<T>`, `&mut [T; N]`), so the iterator is second-class and keeps the
+/// collection borrowed (spec/iterators.md, IT15). Its impls are `unsafe`: they never yield one element twice, so the
+/// items borrow the collection, not the iterator (spec/memory-rules.md, RT6).
+///
+/// ```
+/// let mut l = List.from([1, 2])
+/// let mut it = l.iter_mut()
+/// let a = it.next().unwrap()
+/// let b = it.next().unwrap()
+/// *a = *a + *b
+/// assert_eq(l[0], 3)
+/// ```
+struct IterMut<S> {
+    priv source: S,
+    priv pos: usize,
+}
+
+unsafe IterMut<&mut List<T, A>> : Iterator<&mut T> where A: Allocator {
+    /// A writable view of the next element, or `None` after the last.
+    ///
+    /// ```
+    /// let mut l = List.from([5])
+    /// let mut it = l.iter_mut()
+    /// *it.next().unwrap() = 6
+    /// assert_eq(l[0], 6)
+    /// ```
+    fn next(mut self): Option<&mut T> {
+        let at = self.pos
+        if at >= self.source.len {
+            return Option.None
+        }
+        self.pos = at + 1
+        Option.Some(unsafe { &mut *(self.source.ptr + at) })
+    }
+}
+
+// A `List` iterates through the slice view `iter()` returns, which yields an element by value when it is `Copy` and as
+// a shared view otherwise (spec/iterators.md, IT5). The two cases are two blocks: the checker takes the item type from
+// the first block whose `where` clause the element meets, so the `Copy` block comes first.
+
+/// A list of `Copy` elements yields each element by value.
+///
+/// ```
+/// let mut total = 0
+/// for x in List.from([1, 2, 3]) {
+///     total = total + x
+/// }
+/// assert_eq(total, 6)
+/// ```
+List<T, A> : Iterable<T>
+where
+    T: Copy,
+    A: Allocator,
+{
+    type Iter = [T]
+}
+
+/// A list of elements that are not `Copy` yields a shared view of each element.
+///
+/// ```
+/// let words = List.from([String.from("a"), String.from("bc")])
+/// assert_eq(words.map(|w| w.len()).sum(), 3)
+/// ```
+List<T, A> : Iterable<&T> where A: Allocator {
+    type Iter = [T]
+}
+
+// `List<T>.from_iter` and `Map<K, V>.from_iter` build with the default allocator, so these blocks cover only the
+// instances that use it (spec/iterators.md, IT18, IT22).
+
+List<T> : FromIterator<T> {
+    /// Every item, in order. A `List<String>` also collects `str` items, copying each into a `String` (issue #1019);
+    /// the compiler provides that case, because one list cannot have two `from_iter` members.
+    ///
+    /// ```
+    /// let xs = List<i32>.from_iter([1, 2].into_iter())
+    /// assert_eq(xs[1], 2)
+    /// ```
+    fn from_iter<I: Iterator<T>>(own iter: I): List<T> {
+        list_from_iter(iter)
+    }
+}
+
+List<T, A>
+where
+    T: Clone,
+    A: Allocator,
+{
+    /// Appends a clone of every element of `values`.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// let a = [1, 2]
+    /// l.extend_from_slice(a[0..2])
+    /// assert_eq(l.len(), 2)
+    /// ```
+    fn extend_from_slice(mut self, values: [T]) {
+        self.reserve(values.len())
+        for x in values {
+            self.push(x.clone())
+        }
+    }
+}
+
+List<T, A>
+where
+    T: Eq,
+    A: Allocator,
+{
+    /// Whether some element equals `value`.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(1)
+    /// assert(l.contains(1))
+    /// assert(!l.contains(2))
+    /// ```
+    fn contains(self, value: T): bool {
+        self.as_slice().contains(value)
+    }
+}
+
+List<T, A>
+where
+    T: Ord,
+    A: Allocator,
+{
+    /// Sorts the elements in ascending order.
+    ///
+    /// ```
+    /// let mut l = List<i32>.new()
+    /// l.push(2)
+    /// l.push(1)
+    /// l.sort()
+    /// assert_eq(l[0], 1)
+    /// ```
+    fn sort(mut self) {
+        let mut view = self.as_slice()
+        view.sort()
+    }
+}
+
+List<T, A> : Debug
+where
+    T: Debug,
+    A: Allocator,
+{
+    fn debug(self, mut f: Formatter) {
+        f.write_str("[")
+        let mut first = true
+        for x in self.iter() {
+            if !first {
+                f.write_str(", ")
+            }
+            first = false
+            x.debug(mut f)
+        }
+        f.write_str("]")
+    }
+}
+
+List<T, A> : Eq
+where
+    T: Eq,
+    A: Allocator,
+{
+    fn eq(self, other: List<T, A>): bool {
+        if self.len != other.len {
+            return false
+        }
+        let mine = self.as_slice()
+        let theirs = other.as_slice()
+        let mut i: usize = 0
+        while i < self.len {
+            if mine[i] != theirs[i] {
+                return false
+            }
+            i = i + 1
+        }
+        true
+    }
+}
+
+unsafe List<T, A> : Send
+where
+    T: Send,
+    A: Send,
+{}
+unsafe List<T, A> : Sync
+where
+    T: Sync,
+    A: Sync,
+{}
+
+unsafe ListIntoIter<T, A> : Send
+where
+    T: Send,
+    A: Send,
+{}
+unsafe ListIntoIter<T, A> : Sync
+where
+    T: Sync,
+    A: Sync,
+{}
+
+// ---- convenience methods ----
 
 /// Keeps the elements `f` accepts, in order, and drops the rest. `f` sees a view of each element.
 ///

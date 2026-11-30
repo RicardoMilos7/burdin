@@ -456,10 +456,10 @@ with harness.temporary_dir("burdin-doc-std-") as work:
     check("<h1>" in deque and "Deque" in deque and 'id="method.push_back"' in deque, "std: the Deque page lists its methods")
     # `List` and `Map` implement the iteration protocol with impl blocks in std (issues #1129, #1130), so their pages
     # list `Iterable` and `FromIterator` like any other collection's.
-    list_page = page(site, "std/struct.List.html")
+    list_page = page(site, "list/struct.List.html")
     for impl in ["Iterable&lt;T&gt;", "Iterable&lt;&amp;T&gt;", "FromIterator&lt;T&gt;"]:
         check(f'id="impl.{impl}"' in list_page, f"std: the List page lists `{impl}`")
-    map_page = page(site, "std/struct.Map.html")
+    map_page = page(site, "map/struct.Map.html")
     for impl in ["Iterable&lt;(&amp;K, &amp;V)&gt;", "FromIterator&lt;(K, V)&gt;"]:
         check(f'id="impl.{impl}"' in map_page, f"std: the Map page lists `{impl}`")
     iterator = page(site, "iter/interface.Iterator.html")

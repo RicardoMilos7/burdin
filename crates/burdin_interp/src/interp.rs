@@ -169,7 +169,7 @@ impl<'p, 'c> Interp<'p, 'c> {
         let name = &self.p.functions[f.0].name;
         let method = name.rsplit(">.").next().unwrap_or("");
         let method = method.split('<').next().unwrap_or(method);
-        let op = if name.starts_with("std.Map<") {
+        let op = if name.starts_with("std.map.Map<") {
             Some(match method {
                 "new" => ListModel::Builtin(Builtin::MapNew),
                 "with_capacity" => ListModel::Builtin(Builtin::MapWithCapacity),
@@ -195,7 +195,7 @@ impl<'p, 'c> Interp<'p, 'c> {
                 "clear" => ListModel::Method(Method::Clear),
                 _ => return self.no_list_model(f),
             })
-        } else if name.starts_with("std.List<") {
+        } else if name.starts_with("std.list.List<") {
             Some(match method {
                 "new" => ListModel::Builtin(Builtin::ListNew),
                 "with_capacity" => ListModel::Builtin(Builtin::ListWithCapacity),
@@ -237,10 +237,10 @@ impl<'p, 'c> Interp<'p, 'c> {
                 "sort" => ListModel::Method(Method::ListSort),
                 _ => return self.no_list_model(f),
             })
-        } else if (name.starts_with("std.ListIntoIter<")
-            || name.starts_with("std.ArrayIntoIter<")
-            || name.starts_with("std.MapIntoIter<")
-            || name.starts_with("std.MapEntries<"))
+        } else if (name.starts_with("std.list.ListIntoIter<")
+            || name.starts_with("std.array.ArrayIntoIter<")
+            || name.starts_with("std.map.MapIntoIter<")
+            || name.starts_with("std.map.MapEntries<"))
             && method == "next"
         {
             Some(ListModel::Method(Method::IterNext))
@@ -308,7 +308,7 @@ impl<'p, 'c> Interp<'p, 'c> {
             return *op;
         }
         let name = &self.p.functions[f.0].name;
-        let op = name.strip_prefix("std.Shared<").and_then(|rest| match rest.rsplit(">.").next()? {
+        let op = name.strip_prefix("std.sync.Shared<").and_then(|rest| match rest.rsplit(">.").next()? {
             "new" => Some(SharedOp::New),
             "get" => Some(SharedOp::Get),
             "strong_count" => Some(SharedOp::StrongCount),

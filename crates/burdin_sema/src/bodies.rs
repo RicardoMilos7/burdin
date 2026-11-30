@@ -177,7 +177,7 @@ impl Sema<'_> {
             }
         }
         if self.globals.externs.iter().any(|e| e.blocking)
-            && let Some(shim) = self.fn_items.iter().position(|f| f.name == "std.offload_blocking")
+            && let Some(shim) = self.fn_items.iter().position(|f| f.name == "std.reactor.offload_blocking")
         {
             demand.enqueue(tir::FuncId(shim));
         }

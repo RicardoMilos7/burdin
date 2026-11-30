@@ -143,7 +143,7 @@ compiler:
 1. The call site stores every argument in an 8-byte-slot block on its stack (integers, floats, and pointers all fit).
 2. A generated thunk `void (ptr block, i1 owned)` loads the arguments, calls the C function, and stores the result in
    the slot after the arguments.
-3. The call site calls the standard library's `std.offload_blocking(thunk, block)`, which submits the thunk to the
+3. The call site calls the standard library's `std.reactor.offload_blocking(thunk, block)`, which submits the thunk to the
    pool and waits, and then reads the result from its own block.
 
 The rules:

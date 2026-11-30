@@ -1,0 +1,61 @@
+// The iterators of arrays (spec/iterators.md): `into_iter()` yields the elements by value, and `iter_mut()` a
+// writable view of each. `array.into_iter()` and `array.iter_mut()` stay compiler methods, since an array cannot be
+// an extension receiver; they return these structs.
+
+use iter.Iterator
+use list.IterMut
+use mem.drop
+
+unsafe IterMut<&mut [T; N]> : Iterator<&mut T> {
+    /// A writable view of the next element, or `None` after the last.
+    ///
+    /// ```
+    /// let mut a = [1, 2]
+    /// let mut it = a.iter_mut()
+    /// *it.next().unwrap() = 7
+    /// assert_eq(a[0], 7)
+    /// ```
+    fn next(mut self): Option<&mut T> {
+        let at = self.pos
+        if at >= N {
+            return Option.None
+        }
+        self.pos = at + 1
+        Option.Some(&mut self.source[at])
+    }
+}
+
+/// The owning iterator of an array: it yields the elements in order and drops the ones it did not yield.
+///
+/// ```
+/// let mut it = [1, 2, 3].into_iter()
+/// assert_eq(it.next(), Option.Some(1))
+/// ```
+struct ArrayIntoIter<T, const N: usize> {
+    data: ManuallyDrop<[T; N]>,
+    pos: usize,
+}
+
+ArrayIntoIter<T, N> : Drop {
+    fn drop(mut self) {
+        unsafe {
+            let base = &self.data.value as CPtr<[T; N]> as CPtr<T>
+            while self.pos < N {
+                drop(__read(base + self.pos))
+                self.pos = self.pos + 1
+            }
+        }
+    }
+}
+
+ArrayIntoIter<T, N> : Iterator<T> {
+    fn next(mut self): Option<T> {
+        if self.pos >= N {
+            return Option.None
+        }
+        let at = self.pos
+        self.pos = at + 1
+        let base = unsafe { &self.data.value as CPtr<[T; N]> as CPtr<T> }
+        Option.Some(unsafe { __read(base + at) })
+    }
+}

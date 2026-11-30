@@ -65,7 +65,7 @@ fn definition_finds_functions_types_methods_fields_locals_and_modules() {
     assert_eq!(definition(&mut g, true, "Color.Green", 0, 6), "src/shapes.bd:36:Green");
     assert_eq!(definition(&mut g, true, "Rect { w, h }", 0, 7), "src/shapes.bd:17:w", "shorthand names the parameter");
     // The standard library is opened from a materialized copy.
-    assert_eq!(definition(&mut g, false, "assert_eq", 0, 0), "std/std.bd:434:assert_eq");
+    assert_eq!(definition(&mut g, false, "assert_eq", 0, 0), "std/assert.bd:68:assert_eq");
     // Nothing to find on a keyword, a literal, or a comment.
     assert_eq!(definition(&mut g, false, "fn main", 0, 0), "none");
     assert_eq!(definition(&mut g, false, "\"área\"", 0, 2), "none");
@@ -269,11 +269,11 @@ fn definition_resolves_the_callee_of_an_incomplete_call() {
         g.main = (uri.clone(), edited);
         if result.is_null() { "none".to_string() } else { place(g, &result) }
     };
-    // `append` is a method of the standard library's `List`, which `std/std.bd` declares.
+    // `append` is a method of the standard library's `List`, which `std/list.bd` declares.
     let list = "    println";
     for call in ["    a.append()\n    println", "    a.append(\n    println", "    a.append(List<i32>.\n    println"] {
         let got = ask(&mut g, &declared, list, call, "append");
-        assert!(got.starts_with("std/std.bd:") && got.ends_with(":append"), "`{call}`: {got}");
+        assert!(got.starts_with("std/list.bd:") && got.ends_with(":append"), "`{call}`: {got}");
     }
     // A function of the file, named with an unclosed list: `sq.grow(` in `main`.
     let grow_line = declared.lines().position(|l| l.contains("fn grow")).unwrap() + 1;

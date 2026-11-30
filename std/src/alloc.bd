@@ -5,6 +5,9 @@
 // are ordinary Burdin values. A container stores the allocator value it was given, so an arena (and everything
 // allocated in it) lives exactly as long as the containers that own it.
 
+use anyerror.Error
+use fmt.{Debug, Display, Formatter}
+
 /// An allocator: where a container's buffer comes from. `size` is at least one byte and `align` is a power of
 /// two no larger than eight (every Burdin type's alignment).
 ///
@@ -232,4 +235,17 @@ Arena : Drop {
     fn drop(mut self) {
         self.reset()
     }
+}
+
+/// The error type of the `try_` allocating operations (spec/allocators.md, AL11). The variants are in the order the
+/// compiler's fallible operations report them: `CapacityOverflow` is 0 and `OutOfMemory` is 1.
+///
+/// ```
+/// let e = AllocError.OutOfMemory
+/// assert_eq(e, AllocError.OutOfMemory)
+/// assert(AllocError.CapacityOverflow != AllocError.OutOfMemory)
+/// ```
+error enum AllocError : Eq, Debug {
+    CapacityOverflow "capacity overflow",
+    OutOfMemory "out of memory",
 }

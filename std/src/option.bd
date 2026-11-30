@@ -4,7 +4,68 @@
 // takes `own self` consumes the value; `take` and `replace` take `mut self` and leave the place usable. The
 // panics of `unwrap` and `expect` report the location of the call to `panic` in this file.
 
+use anyerror.AnyError
+use fmt.{Debug, Formatter}
+use iter.{FromIterator, Iterator, option_from_iter, result_from_iter}
 use mem
+
+/// A value that may be absent: `Some(T)` holds one, `None` holds nothing. The compiler knows this enum by name
+/// (`?`, `orelse`, and the methods of the built-in types return it); the variants are `Option.None` and
+/// `Option.Some(value)`, and `None` takes its type from the context.
+///
+/// ```
+/// let a: Option<i32> = Option.Some(2)
+/// let b: Option<i32> = Option.None
+/// assert(a.is_some())
+/// assert(b.is_none())
+/// ```
+enum Option<T> : Copy, Clone, Eq, Ord, Hash, Debug {
+    None,
+    Some(T),
+}
+
+/// The outcome of an operation that can fail: `Ok(T)` holds the value, `Err(E)` the error. `Result<T>` with one
+/// argument means `Result<T, AnyError>`. The compiler knows this enum by name, for `?`, `orelse`, and `context`.
+///
+/// ```
+/// let a: Result<i32, String> = Result.Ok(2)
+/// let b: Result<i32, String> = Result.Err(String.from("no"))
+/// assert(a.is_ok())
+/// assert(b.is_err())
+/// ```
+enum Result<T, E = AnyError> : Copy, Clone, Eq, Ord, Hash, Debug {
+    Ok(T),
+    Err(E),
+}
+
+// `Option` and `Result` collect into any collection: `T` names the items inside them, which only the iterator says
+// (spec/impls.md, IM11).
+
+Option<C> : FromIterator<Option<T>> where C: FromIterator<T> {
+    /// `Some` of the collected items, or `None` at the first `None` item, which stops the iterator there.
+    ///
+    /// ```
+    /// let all: Option<List<i32>> = [Option.Some(1), Option.Some(2)].into_iter().collect()
+    /// assert_eq(all.unwrap().len(), 2)
+    /// let gap: Option<List<i32>> = [Option.Some(1), Option.None].into_iter().collect()
+    /// assert(gap.is_none())
+    /// ```
+    fn from_iter<I: Iterator<Option<T>>>(own iter: I): Option<C> {
+        option_from_iter(iter)
+    }
+}
+
+Result<C, E> : FromIterator<Result<T, E>> where C: FromIterator<T> {
+    /// `Ok` of the collected items, or the first `Err` item, which stops the iterator there.
+    ///
+    /// ```
+    /// let parsed: Result<List<i32>, ParseIntError> = ["1", "2"].into_iter().map(|s| i32.parse(s)).collect()
+    /// assert_eq(parsed.unwrap()[1], 2)
+    /// ```
+    fn from_iter<I: Iterator<Result<T, E>>>(own iter: I): Result<C, E> {
+        result_from_iter(iter)
+    }
+}
 
 // ---- Option ----
 

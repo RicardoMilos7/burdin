@@ -7,9 +7,9 @@
 // operating system; the builder, the environment merge, the Windows command line, and the error values are
 // Burdin. Every function here is impure: a constant evaluation that reaches one fails with E0224.
 
+use io.{IoError, IoErrorKind}
 use mem.replace
 use option.take
-use std.{IoError, IoErrorKind}
 use target.{Os, os}
 use text.chars
 use unicode.to_lowercase
