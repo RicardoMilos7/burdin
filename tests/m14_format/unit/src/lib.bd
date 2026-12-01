@@ -1,0 +1,6 @@
+//@ burdin-test passed=15 failed=0
+
+// The run-and-compare programs of m14_format as `test` items (issue #1145): each formatted line is built with an
+// interpolated literal or `format` and compared with `assert_eq`, in place of the expected output line it printed.
+// `tests/README.md` ("Unit packages") describes the layout. The output functions themselves (`print`, `eprintln`)
+// stay a program, `format_positional.bd`.

@@ -1,0 +1,27 @@
+struct Point {
+    x: i32
+    y: i32
+}
+
+fn twice(n: i32): i32 {
+    n * 2
+}
+
+test "any expression in a hole" {
+    let p = Point { x: 3, y: 4 }
+    let xs = [10, 20, 30]
+    let name = String.from("burdin")
+    assert_eq("sum: {p.x + p.y}".as_str(), "sum: 7")?
+    assert_eq("call: {twice(p.y)}".as_str(), "call: 8")?
+    assert_eq("index: {xs[1]}".as_str(), "index: 20")?
+    assert_eq("method: {name.len()}".as_str(), "method: 6")?
+    assert_eq("string in a hole: {name}!".as_str(), "string in a hole: burdin!")?
+    assert_eq("nested: {"inner {p.x}"}".as_str(), "nested: inner 3")?
+    assert_eq("cast: {p.x as i64 * 1000000000000}".as_str(), "cast: 3000000000000")?
+    assert_eq("tuple field: {(1, 2).1}".as_str(), "tuple field: 2")?
+    assert_eq("if: {if p.x > 2 { "big" } else { "small" }}".as_str(), "if: big")?
+    assert_eq("{p.x}{p.y}".as_str(), "34")?
+    let owned = format("{name}/{p.x}")
+    assert_eq(owned.as_str(), "burdin/3")?
+    assert_eq("{name} still usable: {name}".as_str(), "burdin still usable: burdin")?
+}

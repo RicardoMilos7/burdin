@@ -1,0 +1,10 @@
+test "names and expressions in holes" {
+    let name = "world"
+    assert_eq("hello {name}".as_str(), "hello world")?
+    let a = 1
+    let b = 2
+    assert_eq("{a} + {b} = {a + b}".as_str(), "1 + 2 = 3")?
+    let flag = true
+    let c = 'x'
+    assert_eq("flag: {flag}, ch: {c}".as_str(), "flag: true, ch: x")?
+}

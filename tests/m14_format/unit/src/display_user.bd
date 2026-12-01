@@ -1,0 +1,91 @@
+struct Point {
+    x: i32
+    y: i32
+}
+
+Point: Display {
+    fn fmt(self, mut f: Formatter) {
+        f.write_str("(")
+        self.x.fmt(mut f)
+        f.write_str(", ")
+        self.y.fmt(mut f)
+        f.write_str(")")
+    }
+}
+
+struct Name {
+    text: String
+}
+
+// A type that honors the placeholder's width, fill, alignment, and precision through `pad`.
+Name: Display {
+    fn fmt(self, mut f: Formatter) {
+        f.pad(self.text)
+    }
+}
+
+enum Level {
+    Low
+    High
+}
+
+Level: Display {
+    fn fmt(self, mut f: Formatter) {
+        match self {
+            Level.Low => {
+                f.pad("low")
+            }
+            Level.High => {
+                f.pad("high")
+            }
+        }
+    }
+}
+
+struct Wrapper<T> {
+    inner: T
+}
+
+Wrapper<T>: Display where T: Display {
+    fn fmt(self, mut f: Formatter) {
+        f.write_str("[")
+        self.inner.fmt(mut f)
+        f.write_str("]")
+    }
+}
+
+fn show<T: Display>(value: T): String {
+    "show: {value}"
+}
+
+fn describe<T: Display>(value: T): String {
+    value.to_string()
+}
+
+test "a user Display in interpolation" {
+    let p = Point { x: 1, y: -2 }
+    assert_eq("p = {p}".as_str(), "p = (1, -2)")?
+    assert_eq("p again: {p} and {p}".as_str(), "p again: (1, -2) and (1, -2)")?
+    let n = Name { text: String.from("burdin") }
+    assert_eq("[{n}] [{n:10}] [{n:>10}] [{n:^10}] [{n:*<9}] [{n:.3}]".as_str(), "[burdin] [burdin    ] [    burdin] [  burdin  ] [burdin***] [bur]")?
+    assert_eq("[{Level.Low}] [{Level.High:>6}] [{Level.Low:^7}]".as_str(), "[low] [  high] [  low  ]")?
+    let w = Wrapper { inner: Wrapper { inner: 7 } }
+    assert_eq("{w}".as_str(), "[[7]]")?
+}
+
+test "a Display bound in generic functions" {
+    let p = Point { x: 1, y: -2 }
+    let w = Wrapper { inner: Wrapper { inner: 7 } }
+    assert_eq(show(p).as_str(), "show: (1, -2)")?
+    assert_eq(show(5).as_str(), "show: 5")?
+    assert_eq(show("text").as_str(), "show: text")?
+    assert_eq(show(Level.High).as_str(), "show: high")?
+    assert_eq(show(2.5).as_str(), "show: 2.5")?
+    assert_eq(p.to_string().as_str(), "(1, -2)")?
+    assert_eq(describe(p).as_str(), "(1, -2)")?
+    assert_eq(describe(w).as_str(), "[[7]]")?
+    assert_eq(describe(1.25).as_str(), "1.25")?
+    let text = p.to_string()
+    assert_eq("{text} has {text.len()} bytes".as_str(), "(1, -2) has 7 bytes")?
+    assert_eq(format("{} / {}", p, Level.Low).as_str(), "(1, -2) / low")?
+}

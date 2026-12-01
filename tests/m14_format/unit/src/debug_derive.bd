@@ -1,0 +1,60 @@
+struct Point: Debug, Copy {
+    x: i32
+    y: f64
+}
+
+struct Person: Debug {
+    name: String
+    age: u8
+    home: Point
+    tags: List<String>
+}
+
+enum Shape: Debug {
+    Dot
+    Circle(f64)
+    Rect { w: i32, h: i32 }
+    Pair(Point, Point)
+}
+
+struct Wrapper<T>: Debug {
+    value: T
+    maybe: Option<T>
+}
+
+struct Empty: Debug {
+}
+
+enum Tree: Debug {
+    Leaf
+    Node(Heap<Tree>, i32)
+}
+
+fn dump<T: Debug>(value: T): String {
+    "{value:?}"
+}
+
+test "derived Debug of structs, enums, generics, and recursion" {
+    let p = Point { x: 1, y: 2.5 }
+    assert_eq("{p:?}".as_str(), "Point {{ x: 1, y: 2.5 }}")?
+    let mut tags: List<String> = List<String>.new()
+    tags.push(String.from("a"))
+    tags.push(String.from("b\"q"))
+    let person = Person { name: String.from("Ana"), age: 30, home: p, tags: tags }
+    assert_eq("{person:?}".as_str(), "Person {{ name: \"Ana\", age: 30, home: Point {{ x: 1, y: 2.5 }}, tags: [\"a\", \"b\\\"q\"] }}")?
+    assert_eq("{Shape.Dot:?} {Shape.Circle(1.5):?} {Shape.Rect { w: 2, h: 3 }:?}".as_str(), "Dot Circle(1.5) Rect {{ w: 2, h: 3 }}")?
+    assert_eq("{Shape.Pair(p, p):?}".as_str(), "Pair(Point {{ x: 1, y: 2.5 }}, Point {{ x: 1, y: 2.5 }})")?
+    assert_eq("{Wrapper { value: 7, maybe: Option.Some(8) }:?}".as_str(), "Wrapper {{ value: 7, maybe: Some(8) }}")?
+    assert_eq("{Wrapper { value: "s", maybe: Option.Some("t") }:?}".as_str(), "Wrapper {{ value: \"s\", maybe: Some(\"t\") }}")?
+    assert_eq("{Empty {}:?}".as_str(), "Empty")?
+    assert_eq(dump(p).as_str(), "Point {{ x: 1, y: 2.5 }}")?
+    assert_eq(dump(Shape.Rect { w: 0, h: 0 }).as_str(), "Rect {{ w: 0, h: 0 }}")?
+    assert_eq(dump(Wrapper { value: p, maybe: Option.Some(p) }).as_str(), "Wrapper {{ value: Point {{ x: 1, y: 2.5 }}, maybe: Some(Point {{ x: 1, y: 2.5 }}) }}")?
+    let tree = Tree.Node(Heap.new(Tree.Node(Heap.new(Tree.Leaf), 1)), 2)
+    assert_eq("{tree:?}".as_str(), "Node(Node(Leaf, 1), 2)")?
+    assert_eq(dump(5).as_str(), "5")?
+    assert_eq(dump("str").as_str(), "\"str\"")?
+    assert_eq(dump(1.0).as_str(), "1.0")?
+    let s = format("{p:?}")
+    assert_eq(s.len(), 22)?
+}

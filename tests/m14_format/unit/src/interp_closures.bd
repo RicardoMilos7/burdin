@@ -1,0 +1,42 @@
+fn apply<F: Fn(i32): String>(f: F, n: i32): String {
+    f(n)
+}
+
+test "interpolation inside closures" {
+    let prefix = String.from("n=")
+    let show = |n: i32| format("{prefix}{n}")
+    assert_eq(show(5).as_str(), "n=5")?
+    assert_eq(apply(|k: i32| "k is {k}", 9).as_str(), "k is 9")?
+    let width = 6
+    let pad = |n: i32| "[{n:>6}]"
+    assert_eq(pad(42).as_str(), "[    42]")?
+    let mut total = 0
+    let mut lines = List<String>.new()
+    let mut add = |n: i32| {
+        total = total + n
+        lines.push("total is now {total}")
+    }
+    add(3)
+    add(4)
+    assert_eq(lines[0].as_str(), "total is now 3")?
+    assert_eq(lines[1].as_str(), "total is now 7")?
+    assert_eq("done with {total}".as_str(), "done with 7")?
+}
+
+test "interpolation in loops" {
+    let names = ["a", "b", "c"]
+    let count: usize = 3
+    let mut lines = List<String>.new()
+    for i in 0..count {
+        lines.push("{i}: {names[i]}")
+    }
+    assert_eq(lines[0].as_str(), "0: a")?
+    assert_eq(lines[1].as_str(), "1: b")?
+    assert_eq(lines[2].as_str(), "2: c")?
+    let mut out = String.new()
+    for item in names.iter() {
+        out.push_str("<{item}>")
+    }
+    out.push_str("end")
+    assert_eq(out.as_str(), "<a><b><c>end")?
+}
