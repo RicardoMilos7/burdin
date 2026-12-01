@@ -2874,3 +2874,204 @@ test "yaml" {
             "pair 1 2",
         ]))?
 }
+
+// One section of packages/yaml/README.md per test: the block and flow forms, how a scalar is read, the string forms,
+// anchors, what the safe subset rejects, and how the writer writes every shape.
+
+priv struct TestServer : Serialize, Deserialize, Debug, Eq {
+    host: String,
+    port: u16,
+    tls: bool,
+}
+
+priv struct TestSite : Serialize, Deserialize, Debug {
+    name: String,
+    servers: List<TestServer>,
+    note: Option<String>,
+}
+
+priv struct TestNums : Serialize, Deserialize, Debug {
+    i: i64,
+    u: u16,
+    f: f64,
+    b: bool,
+}
+
+priv struct TestText : Serialize, Deserialize, Debug {
+    s: String,
+}
+
+priv struct TestPair : Serialize, Deserialize, Debug {
+    base: TestServer,
+    other: TestServer,
+}
+
+priv enum TestShape : Serialize, Deserialize, Debug {
+    Dot,
+    Circle(f64),
+    Rect(i32, i32),
+}
+
+priv struct TestShapes : Serialize, Deserialize, Debug {
+    shapes: List<TestShape>,
+}
+
+priv fn test_server(host: str, port: u16, tls: bool): TestServer {
+    TestServer { host: host.to_string(), port, tls }
+}
+
+priv fn test_text(text: str): String {
+    // Bound to a local first: moving the field straight out of the temporary double-frees it (#1163).
+    let read = from_str<TestText>(text).unwrap()
+    read.s
+}
+
+priv fn test_nums_error(text: str): String {
+    from_str<TestNums>(text).unwrap_err().to_string()
+}
+
+priv fn test_write_text(s: str): String {
+    to_string(TestText { s: s.to_string() }).unwrap()
+}
+
+test "block and flow collections, and the compact forms" {
+    let block = "---\nname: edge # the site\nservers:\n- host: a\n  port: 80\n  tls: true\n-   host: b\n    port: 81\n    tls: false\nnote:\n...\n"
+    let site = from_str<TestSite>(block).unwrap()
+    assert_eq(site.name.as_str(), "edge")?
+    assert_eq(site.servers.len(), 2)?
+    assert_eq(site.servers[1], test_server("b", 81, false))?
+    assert(site.note.is_none())?
+    let flow = "name: f\nservers: [\n  {{host: c, port: 1, tls: true}},  # one\n  {{host: d, port: 2, tls: false}},\n]\nnote: ~\n"
+    let flowed = from_str<TestSite>(flow).unwrap()
+    assert_eq(flowed.servers[0], test_server("c", 1, true))?
+    assert_eq(flowed.servers[1], test_server("d", 2, false))?
+    let nested = from_str<List<List<i32>>>("- - 1\n  - 2\n- [3]\n- []\n").unwrap()
+    assert_eq(nested.len(), 3)?
+    assert_eq(nested[0][1], 2)?
+    assert_eq(nested[1][0], 3)?
+    assert_eq(nested[2].len(), 0)?
+    let crlf = from_str<TestText>("s: a\r\n").unwrap()
+    assert_eq(crlf.s.as_str(), "a")?
+}
+
+test "an unquoted scalar converts to the type the program asks for" {
+    let nums = from_str<TestNums>("i: 0x1F\nu: 007\nf: .5\nb: True\n").unwrap()
+    assert(nums.i == 31 && nums.u == 7 && nums.f == 0.5 && nums.b)?
+    let signs = from_str<TestNums>("i: +5\nu: 0o17\nf: 3\nb: FALSE\n").unwrap()
+    assert(signs.i == 5 && signs.u == 15 && signs.f == 3.0 && !signs.b)?
+    assert(from_str<TestNums>("i: -12\nu: 0\nf: -.inf\nb: false\n").unwrap().f == f64.NEG_INFINITY)?
+    assert(from_str<TestNums>("i: 0\nu: 0\nf: .NaN\nb: false\n").unwrap().f.is_nan())?
+    assert_eq(from_str<TestNums>("i: 0\nu: 0\nf: -1.5e3\nb: true\n").unwrap().f, -1500.0)?
+    assert(test_nums_error("i: 0\nu: 0\nf: 0\nb: yes\n").contains("expected a boolean at b"))?
+    assert(test_nums_error("i: 0\nu: 70000\nf: 0\nb: true\n").contains("a number that does not fit in u16 at u"))?
+    assert(test_nums_error("i: 0\nu: \"80\"\nf: 0\nb: true\n").contains("at u"))?
+    assert(test_nums_error("i: 1_000\nu: 0\nf: 0\nb: true\n").contains("at i"))?
+    assert(test_nums_error("i: 0\nu: 0\nf: 1e400\nb: true\n").contains("at f"))?
+    assert(test_nums_error("i: 0\nu: 0\nf: 0\n").contains("missing field 'b'"))?
+    assert(test_nums_error("i: 0\nu: 0\nf: 0\nb: true\nx: 1\n").contains("unknown field 'x'"))?
+    assert_eq(test_text("s: 123\n").as_str(), "123")?
+    assert_eq(test_text("s: null\n").as_str(), "null")?
+    assert_eq(test_text("s:\n").as_str(), "")?
+    assert_eq(test_text("s: !!str true\n").as_str(), "true")?
+}
+
+test "plain, quoted, and block scalars" {
+    assert_eq(test_text("s: one\n  two\n\n  three\n").as_str(), "one two\nthree")?
+    assert_eq(test_text("s: 'it''s'\n").as_str(), "it's")?
+    assert_eq(test_text("s: \"a\\tb\\x41\\u00e9\\\\\"\n").as_str(), "a\tbAé\\")?
+    assert_eq(test_text("s: |\n  a\n  b\n").as_str(), "a\nb\n")?
+    assert_eq(test_text("s: |-\n  a\n  b\n").as_str(), "a\nb")?
+    assert_eq(test_text("s: |+\n  a\n\n").as_str(), "a\n\n")?
+    assert_eq(test_text("s: >\n  a\n  b\n\n  c\n").as_str(), "a b\nc\n")?
+    assert_eq(test_text("s: |2\n   x\n").as_str(), " x\n")?
+}
+
+test "anchors and aliases copy the anchored node" {
+    let pair = from_str<TestPair>("base: &b\n  host: h\n  port: 1\n  tls: true\nother: *b\n").unwrap()
+    assert_eq(pair.other, test_server("h", 1, true))?
+    let list = from_str<List<String>>("- &x hello\n- *x\n- &x bye\n- *x\n").unwrap()
+    assert_eq(list.join(",").as_str(), "hello,hello,bye,bye")?
+    assert(from_str<List<String>>("- *x\n- &x a\n").is_err())?
+    assert(from_str<List<List<String>>>("- &a [*a]\n").is_err())?
+}
+
+test "everything outside the safe subset is an error" {
+    assert(from_str<TestText>("s: !!python/object:os.system x\n").is_err())?
+    assert(from_str<TestText>("s: !Custom x\n").is_err())?
+    assert(from_str<TestText>("%YAML 1.2\n---\ns: x\n").is_err())?
+    assert(from_str<TestText>("s: x\n---\ns: y\n").is_err())?
+    assert(from_str<TestText>("s: x\n...\ns: y\n").is_err())?
+    assert(from_str<Map<String, String>>("<<: {{a: b}}\n").is_err())?
+    assert(from_str<Map<String, String>>("? [a]\n: b\n").is_err())?
+    assert(from_str<Map<String, String>>("a: b: c\n").is_err())?
+    assert(from_str<Map<String, String>>("a: x\na: y\n").is_err())?
+    assert(from_str<TestText>("s: x\ns: y\n").is_err())?
+    assert(from_str<Map<String, Map<String, String>>>("a:\n\tb: c\n").is_err())?
+    assert(from_str<TestText>("s: @x\n").is_err())?
+    assert(from_str<TestText>("s: \"open\n").is_err())?
+    assert(from_str<TestText>("s: \"\\q\"\n").is_err())?
+    assert(from_str<TestText>("s: \"\\ud800\"\n").is_err())?
+    assert(from_str<List<String>>("[a, b\n").is_err())?
+    assert(from_str<List<i32>>("items:\n").is_err())?
+    let mut deep = String.new()
+    let mut i: usize = 0
+    while i < 150 {
+        deep.push_str("[")
+        i = i + 1
+    }
+    assert(from_str<List<i32>>(deep.as_str()).is_err())?
+    let bomb = "a: &a [x, x, x, x, x, x, x, x, x, x]\nb: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nc: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\nd: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]\ne: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]\nf: [*e, *e, *e, *e, *e, *e, *e, *e, *e, *e]\n"
+    assert(from_str<Map<String, List<String>>>(bomb).is_err())?
+}
+
+test "the writer writes block style and quotes only what needs it" {
+    let mut servers = List<TestServer>.new()
+    servers.push(test_server("a", 80, true))
+    let site = TestSite { name: "edge".to_string(), servers, note: Option.None }
+    assert_eq(
+        to_string(site).unwrap().as_str(),
+        "name: edge\nservers:\n  - host: a\n    port: 80\n    tls: true\nnote: null\n",
+    )?
+    assert_eq(test_write_text("plain text").as_str(), "s: plain text\n")?
+    assert_eq(test_write_text("").as_str(), "s: \"\"\n")?
+    assert_eq(test_write_text("yes").as_str(), "s: \"yes\"\n")?
+    assert_eq(test_write_text("Null").as_str(), "s: \"Null\"\n")?
+    assert_eq(test_write_text("123").as_str(), "s: \"123\"\n")?
+    assert_eq(test_write_text("a: b").as_str(), "s: \"a: b\"\n")?
+    assert_eq(test_write_text("x #y").as_str(), "s: \"x #y\"\n")?
+    assert_eq(test_write_text("[x]").as_str(), "s: \"[x]\"\n")?
+    assert_eq(test_write_text("trailing ").as_str(), "s: \"trailing \"\n")?
+    assert_eq(test_write_text("two\nlines\t\"q\"\\").as_str(), "s: \"two\\nlines\\t\\\"q\\\"\\\\\"\n")?
+    assert_eq(test_write_text("/path").as_str(), "s: /path\n")?
+    assert_eq(test_write_text("éa").as_str(), "s: éa\n")?
+    for s in ["plain text", "", "yes", "123", "a: b", "x #y", "trailing ", "two\nlines\t\"q\"\\", "-", "?", ".inf"] {
+        assert_eq(test_text(test_write_text(s).as_str()).as_str(), s)?
+    }
+}
+
+test "the writer's numbers, collections, maps, and variants" {
+    let nums = TestNums { i: -3, u: 65535, f: f64.INFINITY, b: false }
+    assert_eq(to_string(nums).unwrap().as_str(), "i: -3\nu: 65535\nf: .inf\nb: false\n")?
+    let mut more = TestNums { i: 0, u: 0, f: f64.NAN, b: true }
+    assert_eq(to_string(more).unwrap().as_str(), "i: 0\nu: 0\nf: .nan\nb: true\n")?
+    more = TestNums { i: 0, u: 0, f: 0.25, b: true }
+    assert_eq(to_string(more).unwrap().as_str(), "i: 0\nu: 0\nf: 0.25\nb: true\n")?
+    let mut map = Map<String, i32>.new()
+    map.insert("b".to_string(), 2)
+    map.insert("a".to_string(), 1)
+    assert_eq(to_string(map).unwrap().as_str(), "a: 1\nb: 2\n")?
+    assert_eq(to_string(Map<String, i32>.new()).unwrap().as_str(), "{{}}\n")?
+    assert_eq(to_string(List<i32>.new()).unwrap().as_str(), "[]\n")?
+    let mut shapes = List<TestShape>.new()
+    shapes.push(TestShape.Dot)
+    shapes.push(TestShape.Circle(1.5))
+    shapes.push(TestShape.Rect(1, 2))
+    let text = to_string(TestShapes { shapes }).unwrap()
+    assert_eq(text.as_str(), "shapes:\n  - Dot\n  - Circle: 1.5\n  - Rect:\n      - 1\n      - 2\n")?
+    let back = from_str<TestShapes>(text.as_str()).unwrap()
+    match back.shapes[2] {
+        TestShape.Rect(w, h) => assert(w == 1 && h == 2)?,
+        _ => assert(false)?,
+    }
+    assert(from_str<TestShape>("Square\n").unwrap_err().to_string().contains("unknown variant 'Square'"))?
+}
