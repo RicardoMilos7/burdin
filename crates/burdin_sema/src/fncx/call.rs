@@ -1377,9 +1377,6 @@ impl FnCx<'_> {
             if id.name == "Heap" && name.name == "new_in" {
                 return self.heap_new_in(args, span);
             }
-            if (id.name == "List" || id.name == "Map") && name.name == "from" {
-                return self.untyped_collection_from(&id.name, name, args, expect, span);
-            }
         }
         // `CPtr.null()`, typed by the expected type.
         if let ast::ExprKind::Name { name: id, args: type_args } = &recv.kind
@@ -1540,16 +1537,8 @@ impl FnCx<'_> {
         if matches!(
             name.name.as_str(),
             "insert" | "get" | "get_mut" | "get_or" | "get_or_insert" | "remove" | "remove_entry" | "contains_key"
-        ) && let Some((key, _, _)) = self.globals.map_parts(&recv.ty)
-            && !self.globals.has_key_eq_in(&key, &self.bounds)
+        ) && self.map_key_unusable(&recv.ty, span)
         {
-            self.diags.error(
-                Code::BOUND_NOT_SATISFIED,
-                span,
-                format!(
-                    "cannot use `{key}` as a map key: it needs `Eq`, and a hand-written `Eq` implementation also needs `Hash`"
-                ),
-            );
             return self.args_then_error(args, span);
         }
         // `xs.drain(lo..=hi)` on a `List` is the inclusive form, a separate method of `std`'s `List`.
@@ -2143,7 +2132,8 @@ impl FnCx<'_> {
 
     /// The constructors of a `List` that depend on the allocator (`spec/allocators.md`, AL5): `new_in` and its
     /// siblings take the allocator type from the value even when `List<T>` was written with the default one, and
-    /// `new`, `with_capacity`, and `try_with_capacity` exist for the default allocator only (E0272). `None` leaves
+    /// `new`, `with_capacity`, `try_with_capacity`, `from`, and `from_iter` exist for the default allocator only
+    /// (E0272). `None` leaves
     /// the call to the ordinary associated-function lookup.
     fn list_constructor(
         &mut self,
@@ -2165,6 +2155,17 @@ impl FnCx<'_> {
                     Code::MISSING_ALLOCATOR,
                     span,
                     format!("a `{ty}` stores an allocator, so it is made with `List.new_in(alloc)`{then}"),
+                );
+                Some(self.args_then_error(args, span))
+            }
+            "from" | "from_iter" if !written.is_global() => {
+                self.diags.error(
+                    Code::MISSING_ALLOCATOR,
+                    span,
+                    format!(
+                        "`{}` builds a `{ty}` with the default allocator, which this type does not use; make it with `new_in` and add the items with `extend_iter`",
+                        name.name
+                    ),
                 );
                 Some(self.args_then_error(args, span))
             }
@@ -2193,7 +2194,7 @@ impl FnCx<'_> {
 
     /// The constructors of a `Map` that depend on the allocator (`spec/allocators.md`, AL5): `new_in` takes the
     /// allocator type from the value even when `Map<K, V>` was written with the default one, and `new`,
-    /// `with_capacity`, and `try_with_capacity` exist for the default allocator only (E0272). `None` leaves the call
+    /// `with_capacity`, `try_with_capacity`, `from`, and `from_iter` exist for the default allocator only (E0272). `None` leaves the call
     /// to the ordinary associated-function lookup.
     #[allow(clippy::too_many_arguments)]
     fn map_constructor(
@@ -2220,6 +2221,18 @@ impl FnCx<'_> {
                 );
                 Some(self.args_then_error(args, span))
             }
+            "from" | "from_iter" if !written.is_global() => {
+                self.diags.error(
+                    Code::MISSING_ALLOCATOR,
+                    span,
+                    format!(
+                        "`{}` builds a `{ty}` with the default allocator, which this type does not use; make it with `new_in` and add the items with `extend_iter`",
+                        name.name
+                    ),
+                );
+                Some(self.args_then_error(args, span))
+            }
+            "from" | "from_iter" if self.map_key_unusable(ty, span) => Some(self.args_then_error(args, span)),
             "new_in" if written.is_global() => {
                 if args.is_empty() {
                     return None;
@@ -2240,6 +2253,22 @@ impl FnCx<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Reports E0141 when `ty` is a `Map` whose key has no `==` (or a hand-written one without a derived `Hash`):
+    /// the operations that look a key up or store one, `from` and `from_iter` included, are a missing bound then,
+    /// not a missing function.
+    pub(super) fn map_key_unusable(&mut self, ty: &Ty, span: Span) -> bool {
+        let Some((key, _, _)) = self.globals.map_parts(ty) else { return false };
+        if self.globals.has_key_eq_in(&key, &self.bounds) {
+            return false;
+        }
+        self.diags.error(
+            Code::BOUND_NOT_SATISFIED,
+            span,
+            format!("cannot use `{key}` as a map key: it needs `Eq`, and a hand-written `Eq` implementation also needs `Hash`"),
+        );
+        true
     }
 
     /// `Heap.new_in(alloc, value)`: one heap allocation through the allocator value.
@@ -2414,8 +2443,8 @@ impl FnCx<'_> {
         if let Some(call) = self.builtin_deserialize_call(ty, name, args, span) {
             return call;
         }
-        // `from_iter` of the built-in collections and `from` of a `List` or `Map` (`spec/iterators.md`, IT18).
-        if let Some(call) = self.builtin_collection_call(ty, name, args, span) {
+        // `List<String>.from_iter` over `str` items (`spec/iterators.md`, IT18, issue #1019).
+        if let Some(call) = self.list_string_from_iter(ty, name, args, span) {
             return call;
         }
         // `T.from(v)` for a scalar `T`: the built-in pairs of `From` (spec/stdlib.md, FR2).

@@ -107,8 +107,10 @@ follows the protocol:
 2. Otherwise, if the type is itself an `Iterator<T>`, the loop consumes it.
 3. Otherwise the loop is E0003.
 
-A type that implements both is iterated through `iter()`, because `for` borrows its source (IT1). The loop lowers
-to exactly:
+A type that implements both is iterated through `iter()`, because `for` borrows its source (IT1). When `iter()`
+returns a slice, as `List`'s does (`type Iter = [T]`), the loop is the built-in `for` over that slice, so
+`for x in xs` is exactly `for x in xs.iter()` and yields read-only element places like an array or slice loop (issue
+#1131). Otherwise the loop lowers to exactly:
 
 ```
 let mut __iter = e
@@ -448,11 +450,16 @@ List<T>)` keeps its meaning; the names differ because the language has no overlo
 that takes a chain. Unlike `collect`, `extend_iter` works for every allocator (IT22).
 
 **IT21 `from` an array.** `List<T>.from([a, b, c])` and `Map<K, V>.from([(k, v), ...])`, and `Set<T>.from`,
-`Deque<T>.from`, and `PriorityHeap<T>.from`, build a collection from an array literal, moving the elements. `List.from`
-and `Map.from` also work without type arguments, taking them from the array or the expected type; the other three need
-the type arguments written or an expected type for a `Set`. The elements of the array take their type from the expected
-type, so `let xs: List<i64> = List.from([1, 2, 3])` is a list of `i64`. A map key is an owned value, so
-`Map.from([("a", 1)])` is E0120 at the call, because a `str` is a view: write `String.from("a")`.
+`Deque<T>.from`, and `PriorityHeap<T>.from`, build a collection from an array literal, moving the elements. Each is an
+ordinary associated function in `std` (`List<T> { fn from<const N: usize>(own items: [T; N]): List<T> }`, and
+`Map<K, V> where K: Eq { fn from... }` for the map, issue #1131), so like any associated function of a generic type it
+also works without type arguments, taking them from the array or the expected type; one that sits in a block for the
+default-argument instance (`List<T>` of `List<T, A = Global>`) is found the same way. The elements of the array take
+their type from the expected type, so `let xs: List<i64> = List.from([1, 2, 3])` is a list of `i64`. A map key is an
+owned value, so `Map.from([("a", 1)])` is E0120 at the call, because a `str` is a view: write `String.from("a")`. A key
+without `==` is E0141, as for `insert`. When the instance inferred for a call without type arguments does not meet the
+`where` clause of the block that declares the function, the call is reported like the same call written with the type
+arguments (`m24_stdlib/assoc_inferred_where_unmet`).
 
 **IT22 Allocators.** `from_iter`, `collect`, and `from` build a collection that uses the default allocator, because a
 constructor has no allocator value to store (`allocators.md`, AL4). `List<T, A>.from_iter(it)` and the other

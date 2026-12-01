@@ -1445,9 +1445,8 @@ priv fn iter_cycle<I: Iterator<T> + Clone, T>(own it: I): CycleIter<I, T> {
 // The `FromIterator` implementations of the built-in collections (spec/iterators.md, IT18). The `List`, `Map`,
 // `Option`, and `Result` impl blocks in `list.bd`, `map.bd`, and `option.bd` call `list_from_iter`, `map_from_iter`, `option_from_iter`,
 // and `result_from_iter`, and the `String` block is below with `TextPiece`. The compiler resolves
-// `List<T>.from_iter(it)` and `Map<K, V>.from_iter(it)` to the same functions, so it can report a list with another
-// allocator and collect `str` items into a `List<String>` (issue #1019), and `List<T>.from(array)` and
-// `Map<K, V>.from(array)` to the `list_from` and `map_from` pair at the end.
+// `List<String>.from_iter(it)` over `str` items to `list_string_from_str_iter` (issue #1019): one list cannot have
+// two `from_iter` members.
 
 /// `List<T>.from_iter(it)`: every item, in order.
 priv fn list_from_iter<T, I: Iterator<T>>(own iter: I): List<T> {
@@ -1578,14 +1577,4 @@ priv fn result_from_iter<T, E, C: FromIterator<T>, I: Iterator<Result<T, E>>>(ow
             Option.None => { return Result.Ok(C.from_iter(items.into_iter())) }
         }
     }
-}
-
-/// `List<T>.from([a, b, c])`: the elements of an array.
-priv fn list_from<T, const N: usize>(own items: [T; N]): List<T> {
-    list_from_iter(items.into_iter())
-}
-
-/// `Map<K, V>.from([(k, v), ...])`: the pairs of an array, a later pair replacing an earlier one with the same key.
-priv fn map_from<K: Eq, V, const N: usize>(own items: [(K, V); N]): Map<K, V> {
-    map_from_iter(items.into_iter())
 }

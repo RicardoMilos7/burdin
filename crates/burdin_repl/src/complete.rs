@@ -72,10 +72,12 @@ pub(crate) fn candidates(db: &mut Db, analysis: &Analysis, before: &str, prefix:
             out.push(name);
         }
     }
-    // The standard library's root is visible everywhere.
-    for name in module_items(db, "<std>/std.bd", true) {
-        if name.starts_with(prefix) {
-            out.push(name);
+    // The public names of every standard module are visible everywhere (the prelude).
+    for module in burdin_query::package::std_module_names() {
+        for name in module_items(db, &format!("<std>/{module}.bd"), true) {
+            if name.starts_with(prefix) {
+                out.push(name);
+            }
         }
     }
     for name in KEYWORDS.iter().chain(PRIMITIVES.iter()) {

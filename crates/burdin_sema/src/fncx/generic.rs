@@ -641,10 +641,18 @@ impl FnCx<'_> {
         }
         // An associated function: its type arguments come from its own parameters first, then from the expected
         // type (issue #65).
+        let errors_before = self.diags.error_count();
         let (is_enum, id) = globals.generic_adts[g].identity;
         let identity = if is_enum { globals.enum_refs[id].clone() } else { globals.struct_refs[id].clone() };
         let key = (is_enum, id);
-        let method = globals.methods.get(&(key, name.name.clone())).copied();
+        // A function of a block for the instance with the default arguments (`List<T> { fn from(...) }` of
+        // `List<T, A = Global>`) gives the parameters to infer from just as well; the call below resolves the
+        // instance's own function.
+        let method = globals
+            .methods
+            .get(&(key, name.name.clone()))
+            .copied()
+            .or_else(|| globals.default_instance_method(g, &name.name));
         // Only a method with type parameters of its own takes type arguments (TA5).
         if !explicit.is_empty() && !method.is_some_and(|f| globals.method_templates.contains_key(&f)) {
             return self.reject_type_args(&name.name, explicit, args, span);
@@ -671,11 +679,26 @@ impl FnCx<'_> {
             let _ = self.args(&name.name, &pattern.params, args, None, span);
             return error_expr(span);
         }
+        // The expected type fixes the parameters it names, so `let xs: List<i64> = List.from([1, 2])` types the
+        // array's literals from it.
+        let mut expected = Vec::new();
+        if let Some(e) = expect {
+            let identity_ty = if is_enum { Ty::Enum(identity.clone()) } else { Ty::Struct(identity.clone()) };
+            globals.unify(&identity_ty, e, &mut expected);
+        }
         let mut checked = Vec::new();
         let info = &globals.generic_adts[g];
         for (a, p) in args.iter().zip(&pattern.params) {
+            // An array parameter's symbolic length (`[T; N]`) comes from the literal, so only its element type is
+            // the hint.
+            let from_expected = match globals.subst_ty(&p.ty, &expected) {
+                Ty::Array(elem, n) if n >= crate::consteval::SYM_LEN => Ty::Array(elem, 0),
+                other => other,
+            };
             // A closure argument to a type parameter uses the type's `Fn` bound (CL9).
-            let hint = if globals.ty_has_param(&p.ty) {
+            let hint = if !expected.is_empty() && !globals.ty_has_param(&from_expected) {
+                Some(from_expected)
+            } else if globals.ty_has_param(&p.ty) {
                 let bound_param = match &p.ty {
                     Ty::Param(name) => info.params.iter().position(|n| n == &**name),
                     _ => None,
@@ -697,7 +720,18 @@ impl FnCx<'_> {
             return error_expr(span);
         }
         let Some(actual) = crate::globals::adt_key(&ty) else { return error_expr(span) };
-        let Some(&func) = globals.methods.get(&(actual, name.name.clone())) else { return error_expr(span) };
+        let Some(&func) = globals.methods.get(&(actual, name.name.clone())) else {
+            // The inferred instance does not meet the `where` clause of the block that declares the function. An
+            // error already reported for the call (an argument, or a bound of the type itself) is the reason.
+            if self.diags.error_count() == errors_before && !self.map_key_unusable(&ty, span) {
+                self.diags.error(
+                    Code::UNKNOWN_NAME,
+                    name.span,
+                    format!("`{ty}` has no function or variant `{}`", name.name),
+                );
+            }
+            return error_expr(span);
+        };
         if let Some(info) = globals.method_templates.get(&func).cloned() {
             return self.generic_assoc_method_call(info, &name.name, explicit, args, Some(checked), span, expect);
         }

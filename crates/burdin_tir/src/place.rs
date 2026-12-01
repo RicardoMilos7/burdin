@@ -187,10 +187,6 @@ pub fn place_mentions(e: &Expr, out: &mut Vec<Place>) {
             place_mentions(slice, out);
             place_mentions_block(body, out);
         }
-        K::ForList { list, body, .. } => {
-            place_mentions(list, out);
-            place_mentions_block(body, out);
-        }
         K::ForMap { map, body, .. } => {
             place_mentions(map, out);
             place_mentions_block(body, out);

@@ -491,10 +491,6 @@ pub(crate) fn method(g: &Globals, name: &str, recv: &Ty) -> Option<(Method, Vec<
     if matches!(recv, Ty::Float(_)) {
         return float_method(name, recv);
     }
-    // A map has no built-in methods: its iterators are `std`'s `MapEntries` and `MapEntriesMut` too.
-    if g.map_parts(recv).is_some() {
-        return None;
-    }
     let plain = |ty: Ty| ParamSig::plain(ty);
     let elem = |t: &Ty| t.clone();
     Some(match (name, recv) {

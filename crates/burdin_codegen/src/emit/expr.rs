@@ -228,7 +228,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             | K::ForRangeValue { .. }
             | K::ForArray { .. }
             | K::ForSlice { .. }
-            | K::ForList { .. }
             | K::ForMap { .. } => {
                 self.loop_expr(e, None, None)?;
                 None

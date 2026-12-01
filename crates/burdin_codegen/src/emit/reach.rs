@@ -107,10 +107,6 @@ impl Codegen<'_, '_> {
 }
 
 /// Whether the struct is a `List`, `ListIntoIter`, or `MapIntoIter` instance.
-fn is_list_struct(s: &tir::StructDef) -> bool {
-    matches!(s.lang, Some(tir::LangItem::List | tir::LangItem::ListIntoIter | tir::LangItem::MapIntoIter))
-}
-
 fn mark(id: tir::FuncId, reachable: &mut [bool], pending: &mut Vec<usize>) {
     if let Some(slot) = reachable.get_mut(id.0)
         && !*slot
@@ -186,14 +182,13 @@ impl Walker<'_> {
                     let s = &self.program.structs[a.id];
                     (&s.derives, s.fields.iter().map(|f| &f.ty).collect())
                 };
-                // Every mentioned struct or enum's `Drop` is reachable; non-list types also reach their
-                // hand-written `eq`, `lt`, and `clone` methods.
+                // Every mentioned struct or enum's `Drop` is reachable, and so are its hand-written `eq`, `lt`, and
+                // `clone` methods: a derived comparison of a containing type calls them (`List` and `Map` included,
+                // whose `Eq` is `std`'s).
                 let drop_method =
                     if is_enum { self.program.enums[a.id].drop_method } else { self.program.structs[a.id].drop_method };
                 self.out.extend(drop_method);
-                if is_enum || !is_list_struct(&self.program.structs[a.id]) {
-                    self.out.extend([derives.eq_method, derives.lt_method, derives.clone_method].into_iter().flatten());
-                }
+                self.out.extend([derives.eq_method, derives.lt_method, derives.clone_method].into_iter().flatten());
                 for f in fields {
                     self.note_ty(f);
                 }
@@ -242,7 +237,6 @@ impl Walker<'_> {
             }
             K::ForArray { array, body, .. }
             | K::ForSlice { slice: array, body, .. }
-            | K::ForList { list: array, body, .. }
             | K::ForMap { map: array, body, .. } => {
                 self.expr(array);
                 self.block(body);

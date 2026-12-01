@@ -5,7 +5,6 @@
 use super::{FnCx, LoopScope, error_expr, mk};
 use crate::generics::{Bound, Request, SYMBOLIC_CALL};
 use crate::globals::adt_key;
-use crate::types::check_storable;
 use burdin_diag::{Code, Span};
 use burdin_syntax::ast;
 use burdin_tir::place::{is_place_expr, place_root};
@@ -225,137 +224,35 @@ impl FnCx<'_> {
             || self.globals.iterable_item(base, &self.bounds).is_some()
     }
 
-    /// `from_iter` and `from` on a `List` or a `Map` (`spec/iterators.md`, IT18): a call to the `std` function that
-    /// builds it, which is what the impl block's `from_iter` calls too. The compiler keeps the call to report a list
-    /// with another allocator, and to collect `str` items into a `List<String>` (issue #1019). `String`, `Option`,
-    /// and `Result` are built through their impl blocks in `std`. `None` when `ty` and `name`
-    /// are not one of those, so the ordinary associated-function lookup runs next. The target is `ty`, so the
-    /// function's type arguments come from it and from the argument.
-    pub(super) fn builtin_collection_call(
+    /// `List<String>.from_iter(it)` (`spec/iterators.md`, IT18): a `List<String>` also collects `str` items, copying
+    /// each into a `String` (issue #1019). One list cannot have two `from_iter` members, so the compiler picks the
+    /// `std` function by the item type of the iterator. `None` for every other type and name: `from` and `from_iter`
+    /// of a `List` or a `Map` are then ordinary associated functions of `std`.
+    pub(super) fn list_string_from_iter(
         &mut self,
         ty: &Ty,
         name: &ast::Ident,
         args: &[ast::Arg],
         span: Span,
     ) -> Option<tir::Expr> {
-        let from_array = name.name == "from";
-        if name.name != "from_iter" && !from_array {
+        if name.name != "from_iter" || args.len() != 1 {
             return None;
         }
-        let std_name = match (ty, from_array) {
-            (t, false) if self.globals.list_parts(t).is_some() => "list_from_iter",
-            (t, true) if self.globals.list_parts(t).is_some() => "list_from",
-            (t, false) if self.globals.map_parts(t).is_some() => "map_from_iter",
-            (t, true) if self.globals.map_parts(t).is_some() => "map_from",
-            _ => return None,
-        };
-        let stored = match (self.globals.list_parts(ty), self.globals.map_parts(ty)) {
-            (Some((_, alloc)), _) => Some(alloc),
-            (None, Some((_, _, alloc))) => Some(alloc),
-            _ => None,
-        };
-        if let Some(alloc) = stored
-            && !alloc.is_global()
-        {
-            self.diags.error(
-                Code::MISSING_ALLOCATOR,
-                span,
-                format!(
-                    "`{}` builds a `{ty}` with the default allocator, which this type does not use; make it with `new_in` and add the items with `extend_iter`",
-                    name.name
-                ),
-            );
-            return Some(self.args_then_error(args, span));
+        let (Ty::String, alloc) = self.globals.list_parts(ty)? else { return None };
+        if !alloc.is_global() {
+            return None;
         }
-        if args.len() != 1 {
-            self.diags.error(
-                Code::ARG_COUNT,
-                span,
-                format!("`{}` takes 1 argument, but {} were given", name.name, args.len()),
-            );
-            return Some(self.args_then_error(args, span));
-        }
-        if let Some((key, value, _)) = self.globals.map_parts(ty) {
-            check_storable(&key, span, "a `Map` key", self.diags);
-            check_storable(&value, span, "a `Map` value", self.diags);
-        }
-        let hint = if from_array { self.array_hint(ty) } else { None };
-        let arg = self.expr(&args[0].expr, hint.as_ref());
-        Some(self.collection_from(ty, std_name, name, args, arg, span))
-    }
-
-    /// The element type hint for the array `List<T>.from` and `Map<K, V>.from` take: an array of `T`, or of `(K, V)`.
-    fn array_hint(&self, ty: &Ty) -> Option<Ty> {
-        if let Some((elem, _)) = self.globals.list_parts(ty) {
-            return Some(Ty::Array(Box::new(elem), 0));
-        }
-        self.globals.map_parts(ty).map(|(key, value, _)| Ty::Array(Box::new(Ty::Tuple(vec![key, value])), 0))
-    }
-
-    /// `List.from(array)` and `Map.from(array)` written without type arguments: the types come from the array and
-    /// from the expected type.
-    pub(super) fn untyped_collection_from(
-        &mut self,
-        collection: &str,
-        name: &ast::Ident,
-        args: &[ast::Arg],
-        expect: Option<&Ty>,
-        span: Span,
-    ) -> tir::Expr {
-        if args.len() != 1 {
-            self.diags.error(
-                Code::ARG_COUNT,
-                span,
-                format!("`{collection}.from` takes 1 argument, but {} were given", args.len()),
-            );
-            return self.args_then_error(args, span);
-        }
-        let hint = expect.and_then(|ty| self.array_hint(ty));
-        let arg = self.expr(&args[0].expr, hint.as_ref());
-        if collection == "Map"
-            && let Ty::Array(pair, _) = &arg.ty
-            && let Ty::Tuple(parts) = &**pair
-            && let [key, value] = parts.as_slice()
-        {
-            check_storable(key, span, "a `Map` key", self.diags);
-            check_storable(value, span, "a `Map` value", self.diags);
-        }
-        let std_name = if collection == "List" { "list_from" } else { "map_from" };
-        let ty = expect.filter(|ty| {
-            (collection == "List" && self.globals.list_parts(ty).is_some())
-                || (collection == "Map" && self.globals.map_parts(ty).is_some())
-        });
-        let Some(g) = self.globals.std_generic(std_name) else {
-            self.diags.error(Code::UNKNOWN_NAME, name.span, format!("`{collection}.from` needs the standard library"));
-            return error_expr(span);
-        };
-        self.generic_call_checked(g, name, args, vec![arg], span, ty)
-    }
-
-    /// The call of the `std` function `std_name` with the checked argument `arg`; a `String` picks the function by
-    /// the item type of the iterator.
-    fn collection_from(
-        &mut self,
-        ty: &Ty,
-        std_name: &str,
-        name: &ast::Ident,
-        args: &[ast::Arg],
-        arg: tir::Expr,
-        span: Span,
-    ) -> tir::Expr {
-        let std_name = if std_name == "list_from_iter"
-            && self.globals.list_parts(ty).is_some_and(|(elem, _)| elem == Ty::String)
-            && self.globals.iterator_item(&arg.ty, &self.bounds) == Some(Ty::Str)
-        {
+        let arg = self.expr(&args[0].expr, None);
+        let std_name = if self.globals.iterator_item(&arg.ty, &self.bounds) == Some(Ty::Str) {
             "list_string_from_str_iter"
         } else {
-            std_name
+            "list_from_iter"
         };
         let Some(g) = self.globals.std_generic(std_name) else {
             self.diags.error(Code::UNKNOWN_NAME, name.span, format!("`{}` needs the standard library", name.name));
-            return error_expr(span);
+            return Some(error_expr(span));
         };
-        self.generic_call_checked(g, name, args, vec![arg], span, Some(ty))
+        Some(self.generic_call_checked(g, name, args, vec![arg], span, Some(ty)))
     }
 
     /// `it.sum()` and `it.product()`: the sum or product of an iterator of integers or floats, written as an

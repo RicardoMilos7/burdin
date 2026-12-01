@@ -800,14 +800,6 @@ impl Globals {
     /// Whether `==` and `!=` apply to values of `ty`, with the bounds of the type parameters in scope. A derived
     /// `Eq` on `Wrapper<T>` holds when the fields do, which is what a `T: Eq` bound provides (issue #69).
     pub(crate) fn has_eq_in(&self, ty: &Ty, env: &crate::generics::Env) -> bool {
-        // A list compares by length and then element by element, in order (`spec/stdlib.md`, "List").
-        if let Some((elem, _)) = self.list_parts(ty) {
-            return self.has_eq_in(&elem, env);
-        }
-        // A map compares by its entries, whatever the iteration order.
-        if let Some((k, v, _)) = self.map_parts(ty) {
-            return self.has_eq_in(&k, env) && self.has_eq_in(&v, env);
-        }
         match ty {
             Ty::Const(_) | Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) | Ty::Error | Ty::Never => true,
             // Text compares by value; `String` and `str` compare byte for byte.
@@ -817,7 +809,8 @@ impl Globals {
             // A fixed-size array compares element by element.
             Ty::Array(t, _) => self.has_eq_in(t, env),
             // A derived `Eq` or a hand-written `Eq` implementation: a derive is the type's own implementation of the
-            // interface (`spec/derives.md`, issue #918).
+            // interface (`spec/derives.md`, issue #918). `List` and `Map` are `std` structs with `Eq` implementations
+            // whose `where` clauses ask the same of their elements.
             Ty::Struct(_) | Ty::Enum(_) => {
                 self.has_derived_eq_in(ty, env) || self.implements_eq_iface(ty, env) || self.eq_from_order(ty, env)
             }

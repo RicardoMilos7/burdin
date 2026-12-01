@@ -703,17 +703,6 @@ impl<'a> Checker<'a> {
                 self.end_scope(body.close, body_falls);
                 self.finish_loop(entry, body_falls);
             }
-            K::ForList { pat, list, body } => {
-                self.expr(list, Mode::Use);
-                let entry = self.states.clone();
-                self.open_loop(label);
-                self.scopes.push(Vec::new());
-                let elem = self.env.defs.list_parts(&list.ty).map_or(Ty::Error, |(elem, _)| elem.clone());
-                self.bind_pattern(pat, &elem, &mut Vec::new(), None, list.span);
-                let body_falls = self.block(body, Mode::Use);
-                self.end_scope(body.close, body_falls);
-                self.finish_loop(entry, body_falls);
-            }
             K::ForMap { pat, map, body } => {
                 self.expr(map, Mode::Use);
                 let entry = self.states.clone();
@@ -994,7 +983,6 @@ impl<'a> Checker<'a> {
             | K::ForRange { .. }
             | K::ForArray { .. }
             | K::ForSlice { .. }
-            | K::ForList { .. }
             | K::ForMap { .. } => self.loop_expr(e, None),
             K::Labeled(label, inner) => self.loop_expr(inner, Some(label.as_str())),
             K::Match(scrutinee, arms) => {

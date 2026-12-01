@@ -1,0 +1,27 @@
+//@ compile-fail
+
+// An associated function called without type arguments infers them from its arguments. When the inferred instance
+// does not meet the `where` clause of the block that declares the function, the call is reported like the same call
+// written with the type arguments (issue #1131): E0002 for an ordinary block, E0141 for a map key without `==`.
+
+struct Plain {
+    id: i32,
+}
+
+struct Holder<T> {
+    value: T,
+}
+
+Holder<T> where T: Eq {
+    fn make(own value: T): Holder<T> {
+        Holder { value: value }
+    }
+}
+
+fn main() {
+    let written = Holder<Plain>.make(Plain { id: 1 }) //~ E0002
+    let inferred = Holder.make(Plain { id: 2 }) //~ E0002
+    let keys = Map.from([(Plain { id: 3 }, 1)]) //~ E0141
+    let ok = Holder.make(4)
+    println("{ok.value}")
+}

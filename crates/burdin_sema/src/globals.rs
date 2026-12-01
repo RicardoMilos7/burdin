@@ -757,9 +757,12 @@ impl Globals {
         if path.len() == 1 {
             return self.packages[dep].root_module;
         }
+        // A package without a root module (`std`) is reached through its modules directly: `std.io.IoError`.
+        let Some(root) = self.packages[dep].root_module else {
+            return self.find_module_in_package(dep, &path[1..]);
+        };
         // A dependency's non-root modules are private: only the aliases its root module re-exports with
         // `pub use <module>` are reachable (issue #81).
-        let root = self.packages[dep].root_module?;
         let name = &path[1];
         let target = *self.modules[root].modules.get(name)?;
         if !self.modules[root].pub_modules.contains(name) {

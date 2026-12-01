@@ -117,9 +117,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             K::ForSlice { pat, slice, body } => {
                 self.for_slice(pat, slice, body, label)?;
             }
-            K::ForList { pat, list, body } => {
-                self.for_list(pat, list, body, label)?;
-            }
             K::ForMap { pat, map, body } => {
                 self.for_map(pat, map, body, label)?;
             }
@@ -442,62 +439,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         Ok(())
     }
 
-    /// `for pattern in list`: binds each element in order; the list is borrowed.
-    pub(super) fn for_list(
-        &mut self,
-        pat: &'a Pat,
-        list: &'a tir::Expr,
-        body: &'a tir::Block,
-        label: Option<&str>,
-    ) -> GenResult<()> {
-        let Some((elem, _)) = self.list_info(&list.ty) else {
-            self.expr_mode(list, Mode::Use)?;
-            return Ok(());
-        };
-        let elem = (*elem).clone();
-        let v = self.expr_mode(list, Mode::Use)?;
-        // `for` borrows the list (IT1): a list that is not a place is a temporary of the statement, dropped with
-        // its elements after the loop (DR5).
-        if !is_place(list) {
-            self.add_temp_value(v, &list.ty)?;
-        }
-        let s = self.need(v, &list.ty).into_struct_value();
-        let base = self.builder.build_extract_value(s, 0, "list.ptr").map_err(llvm_err)?.into_pointer_value();
-        let len = self.builder.build_extract_value(s, 1, "list.len").map_err(llvm_err)?.into_int_value();
-        let counter = self.alloca(self.usize_ty.into(), "for.index")?;
-        self.builder.build_store(counter, self.usize_ty.const_zero()).map_err(llvm_err)?;
-        let header = self.new_block("for.cond");
-        let body_bb = self.new_block("for.body");
-        let latch = self.new_block("for.next");
-        let exit = self.new_block("for.end");
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
-
-        self.builder.position_at_end(header);
-        let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
-        let go = self.builder.build_int_compare(IntPredicate::ULT, i, len, "").map_err(llvm_err)?;
-        self.builder.build_conditional_branch(go, body_bb, exit).map_err(llvm_err)?;
-
-        self.builder.position_at_end(body_bb);
-        let elem_ptr = match self.llvm_ty(&elem) {
-            Some(t) => {
-                // SAFETY (LLVM): i < len.
-                Some(unsafe { self.builder.build_in_bounds_gep(t, base, &[i], "") }.map_err(llvm_err)?)
-            }
-            None => None,
-        };
-        self.pat_bind(pat, elem_ptr, &elem, None, &mut Vec::new())?;
-        self.loop_body(body, latch, exit, label, None)?;
-        self.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
-
-        self.builder.position_at_end(latch);
-        let i = self.builder.build_load(self.usize_ty, counter, "i").map_err(llvm_err)?.into_int_value();
-        let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
-        self.builder.build_store(counter, next).map_err(llvm_err)?;
-        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
-        self.builder.position_at_end(exit);
-        Ok(())
-    }
-
     /// `for pattern in map`: binds each live `(key, value)` pair; the map is borrowed. The hash table's slots are
     /// scanned in order and empty ones are skipped, so the iteration order is unspecified.
     pub(super) fn for_map(
@@ -516,7 +457,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let entry = Self::map_entry_ty(key, value);
         let entry_t = self.llvm_ty(&entry).expect("a map entry has a type").into_struct_type();
         let v = self.expr_mode(map, Mode::Use)?;
-        // Borrowed like a list: a map that is not a place is a temporary of the statement.
+        // `for` borrows the map (IT1): a map that is not a place is a temporary of the statement, dropped with its
+        // entries after the loop (DR5).
         if !is_place(map) {
             self.add_temp_value(v, &map.ty)?;
         }

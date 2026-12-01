@@ -1,6 +1,7 @@
 // `Map<K, V>` (spec/stdlib.md, "Map"): the hash table and its iterators, then its views and construction.
 
 use alloc.{AllocError, Allocator, Global}
+use fmt.{Debug, Formatter}
 use iter.{FromIterator, Iterable, Iterator, map_from_iter}
 use marker.{Send, Sync}
 use mem
@@ -219,6 +220,20 @@ Map<K, V> {
         let mut out = Map<K, V>.new()
         out.try_reserve(n)?
         Result.Ok(out)
+    }
+}
+
+Map<K, V> where K: Eq {
+    /// The pairs of an array; a later pair replaces the value of an earlier one with the same key, like `insert`.
+    /// Written without type arguments, `Map.from([(1, 10)])` takes them from the array.
+    ///
+    /// ```
+    /// let m = Map.from([(1, 10), (2, 20), (1, 30)])
+    /// assert_eq(m.len(), 2)
+    /// assert_eq(*m.get(1).unwrap(), 30)
+    /// ```
+    fn from<const N: usize>(own items: [(K, V); N]): Map<K, V> {
+        map_from_iter(items.into_iter())
     }
 }
 
@@ -711,6 +726,62 @@ Map<K, V> : FromIterator<(K, V)> where K: Eq {
     /// ```
     fn from_iter<I: Iterator<(K, V)>>(own iter: I): Map<K, V> {
         map_from_iter(iter)
+    }
+}
+
+/// Two maps are equal when they hold the same keys with equal values, whatever the order of their entries.
+///
+/// ```
+/// let a = Map.from([(1, 10), (2, 20)])
+/// let b = Map.from([(2, 20), (1, 10)])
+/// assert(a == b)
+/// assert(a != Map.from([(1, 10)]))
+/// ```
+Map<K, V, A> : Eq
+where
+    K: Eq,
+    V: Eq,
+    A: Allocator,
+{
+    fn eq(self, other: Map<K, V, A>): bool {
+        if self.len() != other.len() {
+            return false
+        }
+        for (key, value) in self.iter() {
+            match other.get(*key) {
+                Option.Some(theirs) => if *theirs != *value { return false }
+                Option.None => return false,
+            }
+        }
+        true
+    }
+}
+
+/// A map prints its entries as `{key: value, ...}`, in no particular order.
+///
+/// ```
+/// let m = Map.from([(1, 10)])
+/// assert_eq("{m:?}", "{{1: 10}}")
+/// ```
+Map<K, V, A> : Debug
+where
+    K: Debug,
+    V: Debug,
+    A: Allocator,
+{
+    fn debug(self, mut f: Formatter) {
+        f.write_str("{{")
+        let mut first = true
+        for (key, value) in self.iter() {
+            if !first {
+                f.write_str(", ")
+            }
+            first = false
+            key.debug(mut f)
+            f.write_str(": ")
+            value.debug(mut f)
+        }
+        f.write_str("}}")
     }
 }
 

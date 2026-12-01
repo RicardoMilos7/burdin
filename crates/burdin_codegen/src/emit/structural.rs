@@ -16,12 +16,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     }
 
     /// The hand-written `eq` (or, with `ordering`, `lt`) of a struct or enum that implements the interface instead
-    /// of deriving it.
+    /// of deriving it. `List` and `Map` are such structs: `std` implements their `Eq`.
     fn user_comparison(&self, ty: &Ty, ordering: bool) -> Option<inkwell::values::FunctionValue<'ctx>> {
-        // A list compares through the compiler's own code (`list_eq`).
-        if self.list_info(ty).is_some() {
-            return None;
-        }
         let derives = match ty {
             Ty::Struct(a) => &self.program.structs[a.id].derives,
             Ty::Enum(a) => &self.program.enums[a.id].derives,
@@ -62,16 +58,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let a = self.builder.build_load(t, l, "").map_err(llvm_err)?.into_float_value();
                 let b = self.builder.build_load(t, r, "").map_err(llvm_err)?.into_float_value();
                 self.builder.build_float_compare(FloatPredicate::OEQ, a, b, "").map_err(llvm_err)
-            }
-            // A map compares by its entries, whatever the iteration order (`spec/stdlib.md`, "Map").
-            Ty::Struct(_) if self.map_info(ty).is_some() => {
-                let (key, value, alloc) = self.map_info(ty).expect("a map");
-                self.map_eq(l, r, &key, &value, &alloc)
-            }
-            // A list compares by length and then its elements in order (`spec/stdlib.md`, "List").
-            Ty::Struct(_) if self.list_info(ty).is_some() => {
-                let (elem, alloc) = self.list_info(ty).expect("a list");
-                self.list_eq(l, r, &elem, &alloc)
             }
             Ty::Tuple(_) | Ty::Struct(_) => {
                 let st = t.into_struct_type();

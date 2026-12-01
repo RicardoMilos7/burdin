@@ -528,11 +528,11 @@ mod tests {
         assert_eq!(toolchain_std_dir_in(None), None);
         let src = toolchain.join("lib").join("std").join("src");
         std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("std.bd"), "// std\n").unwrap();
+        std::fs::write(src.join("list.bd"), "// std\n").unwrap();
         assert_eq!(toolchain_std_dir_in(Some(&toolchain)), Some(src.clone()));
         let dirs = [Some(std_dir()), Some(src.clone())];
-        assert_eq!(std_path_in(&src.join("std.bd"), &dirs).as_deref(), Some("<std>/std.bd"));
-        assert_eq!(std_path_in(&toolchain.join("std.bd"), &dirs), None);
+        assert_eq!(std_path_in(&src.join("list.bd"), &dirs).as_deref(), Some("<std>/list.bd"));
+        assert_eq!(std_path_in(&toolchain.join("list.bd"), &dirs), None);
         std::fs::remove_dir_all(&toolchain).unwrap();
     }
 }

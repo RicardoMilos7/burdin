@@ -1,0 +1,70 @@
+//@ run
+//> true false true
+//> true false
+//> {1: [1, 2]}
+//> true true
+//> 6 3
+//> 2
+//> 3 [1, 2]
+//> 2 true
+
+// `List` and `Map` compare and print through their `std` implementations of `Eq` and `Debug`, like any other
+// type (issue #1131): a map is equal to another with the same entries in any order, a derived `Eq` compares a list
+// or map field through them, and a generic function bounded by `Eq` or `Debug` accepts them. `for` over a list is
+// `for` over its `iter()` slice, and `List.from` and `Map.from` are ordinary `std` functions whose type arguments
+// come from the array or from the expected type.
+
+struct Inventory : Eq, Debug {
+    names: List<String>,
+    counts: Map<String, i32>,
+}
+
+fn same<T: Eq>(a: T, b: T): bool {
+    a == b
+}
+
+fn show<T: Debug>(value: T): String {
+    "{value:?}"
+}
+
+fn make(): List<i32> {
+    List.from([1, 2, 3])
+}
+
+fn main() {
+    let a = Map.from([(1, 10), (2, 20), (3, 30)])
+    let b = Map.from([(3, 30), (1, 10), (2, 20)])
+    let c = Map.from([(1, 10), (2, 20), (3, 31)])
+    println("{a == b} {a == c} {a != c}")
+
+    let first = Inventory { names: List.from([String.from("bolt")]), counts: Map.from([(String.from("bolt"), 4)]) }
+    let second = Inventory { names: List.from([String.from("bolt")]), counts: Map.from([(String.from("bolt"), 4)]) }
+    let third = Inventory { names: List.from([String.from("bolt")]), counts: Map.from([(String.from("bolt"), 5)]) }
+    println("{first == second} {first == third}")
+
+    let nested = Map.from([(1, List.from([1, 2]))])
+    println("{show(nested)}")
+    println("{same(nested, Map.from([(1, List.from([1, 2]))]))} {same(List.from([1]), List.from([1]))}")
+
+    // A temporary list lives until the loop ends; a list of `String` yields each element as a view.
+    let mut total = 0
+    for x in make() {
+        total = total + x
+    }
+    let words = List.from([String.from("a"), String.from("bc")])
+    let mut letters: usize = 0
+    for w in words {
+        letters = letters + w.len()
+    }
+    println("{total} {letters}")
+
+    let wide: List<i64> = List.from([1, 2])
+    println("{wide.len()}")
+
+    let d: Deque<i64> = Deque.from([1, 2, 3])
+    let untyped = List.from([1, 2])
+    println("{d.len()} {untyped:?}")
+
+    let later = Map.from([(1, 10), (1, 20), (2, 30)])
+    println("{later.len()} {*later.get(1).unwrap() == 20}")
+}

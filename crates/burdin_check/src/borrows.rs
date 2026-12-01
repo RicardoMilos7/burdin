@@ -578,12 +578,6 @@ impl<'a> Checker<'a> {
                 self.add_loan(slice, false);
                 self.loop_block(body);
             }
-            K::ForList { list, body, .. } => {
-                // The loop borrows the collection for as long as it runs, so the body cannot change it.
-                self.access_place(list, Access::Read);
-                self.add_loan(list, false);
-                self.loop_block(body);
-            }
             K::ForMap { map, body, .. } => {
                 // The loop borrows the collection for as long as it runs, so the body cannot change it.
                 self.access_place(map, Access::Read);
@@ -949,10 +943,6 @@ fn locals_used(e: &tir::Expr, out: &mut Vec<LocalId>) {
             locals_used(slice, out);
             locals_used_block(body, out);
         }
-        K::ForList { list, body, .. } => {
-            locals_used(list, out);
-            locals_used_block(body, out);
-        }
         K::ForMap { map, body, .. } => {
             locals_used(map, out);
             locals_used_block(body, out);
@@ -1082,10 +1072,6 @@ fn uses_expr(e: &tir::Expr, stmt: usize, last: &mut [Option<usize>]) {
         }
         K::ForSlice { slice, body, .. } => {
             uses_expr(slice, stmt, last);
-            uses_block(body, stmt, last);
-        }
-        K::ForList { list, body, .. } => {
-            uses_expr(list, stmt, last);
             uses_block(body, stmt, last);
         }
         K::ForMap { map, body, .. } => {

@@ -7,7 +7,6 @@ program, then copies its public names into every module (the prelude). A project
 
 | Module | Contents |
 | --- | --- |
-| `std.bd` | the root module: nothing is declared in it, and it re-exports the names that used to be declared there (`std.IoError`, `std.List`, ...) |
 | `anyerror.bd` | the `Error` marker interface and the dynamic `AnyError` with its `TraceFrame`s, and the helpers the compiler calls to build one (`spec/errors.md`) |
 | `assert.bd` | `assert`, `assert_eq`, `assert_ne`, `assert_snapshot`, the `debug_assert` forms, the test-mode `test_assert` forms with `AssertError`, `unreachable`, `todo`, and `unimplemented` |
 | `option.bd` | the `Option<T>` and `Result<T, E>` enums, their methods, and their `FromIterator` implementations |

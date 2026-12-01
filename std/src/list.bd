@@ -92,6 +92,18 @@ List<T> {
         out.try_reserve_exact(n)?
         Result.Ok(out)
     }
+
+    /// The elements of an array, in order. Written without type arguments, `List.from([1, 2])` takes them from the
+    /// array.
+    ///
+    /// ```
+    /// let l = List.from([1, 2, 3])
+    /// assert_eq(l.len(), 3)
+    /// assert_eq(l[2], 3)
+    /// ```
+    fn from<const N: usize>(own items: [T; N]): List<T> {
+        list_from_iter(items.into_iter())
+    }
 }
 
 List<T, A> {

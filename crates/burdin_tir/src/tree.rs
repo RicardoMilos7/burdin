@@ -347,12 +347,6 @@ pub enum ExprKind {
         slice: Box<Expr>,
         body: Block,
     },
-    /// `for pattern in list`: iterate a `List<T>`, borrowing it.
-    ForList {
-        pat: Pat,
-        list: Box<Expr>,
-        body: Block,
-    },
     /// `for pattern in map`: iterate a `Map<K, V>` as `(key, value)` pairs, borrowing it.
     ForMap {
         pat: Pat,
