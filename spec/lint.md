@@ -228,7 +228,10 @@ Tests: `fix/style.bd`, `fix/style.fixed.bd`.
 **LN27. Generic functions.** A generic function is checked once per instance, and the instances give the same finding
 the same span. A finding is reported once, at its place in the source; a finding that depends on the type
 (`redundant_clone`, `borrow_could_own`, `unused_mut`) is reported only when every instance agrees.
-Tests: `generic/instances.bd`.
+What the generic body itself requires counts even when no instance does: calling a type parameter bounded by `FnMut`
+needs a mutable place (E0113), so `unused_mut` never reports the binding called, nor one a closure in that function
+captures and calls, even when every instance is given a closure that changes nothing.
+Tests: `generic/instances.bd`, `generic/fnmut_param.bd`.
 
 ## `--fix`
 
