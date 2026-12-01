@@ -299,7 +299,7 @@ from `I: Iterator<(A, B)>` / `I: Iterator<(A, B, C)>`, and the double-ended cons
 - **Not provided:** `map_into` is omitted because Burdin does not define a `From`/`Into` conversion interface; use
   `map` instead.
 
-Tests: `tests/m24_stdlib/iter_std_adapters.bd`, `iter_std_consumers.bd`, `iter_itertools_grouping.bd`,
+Tests: `std/src/iter.bd`, `iter_std_consumers.bd`, `iter_itertools_grouping.bd`,
 `iter_itertools_dedup_ok.bd`, `iter_itertools_combine.bd`, `iter_itertools_combinatorics.bd`,
 `iter_itertools_sort_extrema.bd`, `iter_itertools_maps.bd`, `iter_itertools_misc.bd`, and `iter_zip_eq_mismatch.bd`.
 
@@ -405,13 +405,12 @@ Returning a chain from a function is allowed when it derives from view-typed par
   CE6), like `get_mut`.
 - *Drops.* A mutable iterator owns nothing and has no drop glue. Writing `*x = v` drops the element it replaces.
 
-Tests: `tests/m13_iterators/`; the adapters of IT9, IT13, and IT14 are covered by `tests/m24_stdlib/iter_zip`,
-`iter_chain`, `iter_flat_map`, `iter_flatten`, `iter_cloned_copied`, `iter_cycle`, `iter_rev`, `iter_adapters_drops`,
-`iter_adapters_no_leaks`, and `iter_adapters_const`; errors: `iter_zip_from_temporary` (E0123),
-`iter_zip_in_struct_field`, `iter_chain_in_collection` (E0120), `iter_chain_while_mutating_second`,
-`iter_zip_while_mutating_first` (E0111), `iter_rev_needs_double_ended`, `iter_rev_through_adapter`,
-`iter_cloned_needs_clone`, `iter_cycle_needs_clone`, `iter_chain_item_mismatch` (E0141), `iter_cloned_needs_views`,
-`iter_flatten_needs_iterators`, `iter_zip_needs_iterator` (E0003).
+Tests: `tests/m13_iterators/`; the adapters of IT9, IT13, and IT14 are covered by `std/src/iter.bd`,
+`m24_stdlib/iter_adapters_no_leaks`, and `std/src/iter.bd`; errors: `m24_stdlib/iter_zip_from_temporary` (E0123),
+`m24_stdlib/iter_zip_in_struct_field`, `m24_stdlib/iter_chain_in_collection` (E0120), `m24_stdlib/iter_chain_while_mutating_second`,
+`m24_stdlib/iter_zip_while_mutating_first` (E0111), `m24_stdlib/iter_rev_needs_double_ended`, `m24_stdlib/iter_rev_through_adapter`,
+`m24_stdlib/iter_cloned_needs_clone`, `m24_stdlib/iter_cycle_needs_clone`, `m24_stdlib/iter_chain_item_mismatch` (E0141), `m24_stdlib/iter_cloned_needs_views`,
+`m24_stdlib/iter_flatten_needs_iterators`, `m24_stdlib/iter_zip_needs_iterator` (E0003).
 Mutable iteration (IT15) is covered by `tests/m24_stdlib/iter_mut_*`.
 
 ## Collecting and extending (issue #708; IT16-IT22)
@@ -430,7 +429,7 @@ interface FromIterator<T> {
 
 A type implements it with a `Type: FromIterator<T> { ... }` block, and `Type.from_iter(it)` builds a value from every
 item `it` yields, in order. `Set<T>`, `Deque<T>`, and `PriorityHeap<T>` implement it in `std`, a program implements it
-for its own types (`m24_stdlib/collect_user_type`), and a generic function can build any implementer with
+for its own types (`std/src/iter.bd`), and a generic function can build any implementer with
 `C.from_iter(it)` where `C: FromIterator<T>`. The method has a type parameter of its own (`I`), so a call through a bound
 matches `I` against the argument (the checker's symbolic call), and a call on a concrete type is an ordinary generic
 associated function.

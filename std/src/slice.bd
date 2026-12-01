@@ -164,6 +164,7 @@ fn [T].binary_search(self, value: T): Result<usize, usize> where T: Ord {
 /// assert_eq(xs.binary_search_by(|x| (*x).cmp(3)), Result.Ok(1))
 /// ```
 fn [T].binary_search_by<F: FnMut(&T): Ordering>(self, own compare: F): Result<usize, usize> {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut compare = compare
     let mut low: usize = 0
     let mut high = self.len()
@@ -186,6 +187,7 @@ fn [T].binary_search_by<F: FnMut(&T): Ordering>(self, own compare: F): Result<us
 /// assert_eq(xs.binary_search_by_key(4, |x| *x), Result.Err(2))
 /// ```
 fn [T].binary_search_by_key<K: Ord, F: FnMut(&T): K>(self, key: K, own key_of: F): Result<usize, usize> {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut key_of = key_of
     self.binary_search_by(|x: &T| key_of(x).cmp(key))
 }
@@ -371,8 +373,9 @@ fn [T].sort_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
 /// assert_eq(xs[2], 3)
 /// ```
 fn [T].sort_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut key = key
-    let mut less = |a: &T, b: &T| key(a).cmp(key(b)).is_lt()
+    let less = |a: &T, b: &T| key(a).cmp(key(b)).is_lt()
     self.__sort_by(less)
 }
 
@@ -383,6 +386,7 @@ fn [T].sort_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
 /// assert(xs.is_sorted_by(|a, b| (*a).cmp(*b)))
 /// ```
 fn [T].is_sorted_by<F: FnMut(&T, &T): Ordering>(self, own f: F): bool {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     let mut i: usize = 1
     while i < self.len() {
@@ -667,4 +671,816 @@ fn [T].windows(self, n: usize): Windows<[T]> {
         panic("windows: window size must be non-zero")
     }
     Windows { source: self, size: n, pos: 0 }
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// A `List<T>` is viewed as a slice with `as_slice()` and with a range (`spec/stdlib.md`, "Slices"). The view
+// borrows the list, so the borrow checker rejects growing the list while the view is used (E0111), and a
+// mutating slice method writes into the list's own buffer.
+
+priv fn show(xs: [i32]) {
+    let mut out = String.new()
+    let mut first = true
+    let mut i: usize = 0
+    while i < xs.len() {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(xs[i].to_string())
+        first = false
+        i = i + 1
+    }
+    testout.line(format("{}", out))
+}
+
+test "list as slice" {
+    let mut xs = List<i32>.new()
+    xs.push(10)
+    xs.push(20)
+    xs.push(30)
+    let all = xs.as_slice()
+    testout.line(format("{} {:?} {:?}", all.len(), all.first(), all.last()))
+    let mid = xs[1..3]
+    show(mid)
+    testout.line(format("{:?}", all.binary_search(20)))
+
+    // A mutable view writes into the list.
+    let mut reversed = xs[0..3]
+    reversed.reverse()
+    show(xs.as_slice())
+    let mut head = xs[0..2]
+    head.fill(7)
+    show(xs.as_slice())
+
+    let (left, right) = xs.as_slice().split_at_mut(2)
+    testout.line(format("{} {}", left.len(), right.len()))
+
+    // A stored `Range<usize>` works with the checked slicing form.
+    let middle: Range<usize> = 1..3
+    match xs.as_slice().get(middle) {
+        Option.Some(part) => testout.line(format("{} {}", part.len(), part[0])),
+        Option.None => testout.line(format("none")),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "3 Some(10) Some(30)",
+            "20 30",
+            "Ok(1)",
+            "30 20 10",
+            "7 7 10",
+            "2 1",
+            "2 7",
+        ]))?
+}
+
+// An array has every slice method through an implicit view of its elements (`spec/stdlib.md`, "Slices"): the
+// method call takes `arr[0..N]`, so the elements are borrowed like any other slice view and a mutating method
+// needs the array binding to be mutable.
+
+priv fn show_slice_arrays(xs: [i32]) {
+    let mut out = String.new()
+    let mut first = true
+    let mut i: usize = 0
+    while i < xs.len() {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(xs[i].to_string())
+        first = false
+        i = i + 1
+    }
+    testout.line(format("{}", out))
+}
+
+test "slice arrays" {
+    let mut arr = [4, 2, 9, 1]
+    testout.line(format("{} {} {:?}", arr.len(), arr.is_empty(), arr.first()))
+    testout.line(format("{} {}", arr.contains(9), arr.contains(7)))
+    arr.sort()
+    show_slice_arrays(arr[0..4])
+    arr.reverse()
+    testout.line(format("{} {}", arr[0], arr[3]))
+    let mut first = true
+    for chunk in arr.chunks(3) {
+        if !first {
+            testout.text(format(" "))
+        }
+        testout.text(format("{chunk.len()}"))
+        first = false
+    }
+    testout.line(format(""))
+    let (head, tail) = arr.split_at(2)
+    show_slice_arrays(head)
+    show_slice_arrays(tail)
+    let copy = arr.to_list()
+    testout.line(format("{}", copy.len()))
+    match arr.get(1..3) {
+        Option.Some(part) => testout.line(format("{:?}", part.first())),
+        Option.None => testout.line(format("none")),
+    }
+    // A temporary array is materialized for the view.
+    testout.line(format("{:?}", [7, 8, 9].first()))
+    assert_eq(testout.taken(), testout.lines([
+            "4 false Some(4)",
+            "true false",
+            "1 2 4 9",
+            "9 1",
+            "3 1",
+            "9 4",
+            "2 1",
+            "4",
+            "Some(4)",
+            "Some(7)",
+        ]))?
+}
+
+// `binary_search`, `binary_search_by`, and `binary_search_by_key` (`spec/stdlib.md`, "Slices"). `Ok` is the
+// index of a matching element; `Err` is the index where the value would be inserted. A search of a slice that
+// is not sorted gives an unspecified result.
+
+test "slice binary search" {
+    let arr = [1, 2, 3, 5, 8, 9]
+    let xs = arr[0..6]
+    testout.line(
+        format(
+            "{:?} {:?} {:?} {:?} {:?} {:?}",
+            xs.binary_search(5),
+            xs.binary_search(4),
+            xs.binary_search(1),
+            xs.binary_search(9),
+            xs.binary_search(0),
+            xs.binary_search(10),
+        ),
+    )
+    testout.line(format("{:?}", xs.binary_search_by(|x: &i32| x.cmp(8))))
+    let two = [1, 2, 4, 4]
+    testout.line(format("{:?} {:?}", two[0..4].binary_search_by_key(4, |x: &i32| *x), two[0..4].binary_search(2)))
+
+    // Duplicates: any matching index is `Ok`, and a missing value reports its insertion point.
+    let duplicates = [0, 0, 2, 2, 2, 3]
+    match duplicates[0..6].binary_search(2) {
+        Result.Ok(at) => testout.line(format("{}", duplicates[at])),
+        Result.Err(_) => testout.line(format("missing")),
+    }
+    testout.line(format("{:?}", duplicates[0..6].binary_search(1)))
+
+    // A single element and an empty slice.
+    testout.line(format("{:?}", arr[2..3].binary_search(3)))
+    assert_eq(testout.taken(), testout.lines([
+            "Ok(3) Err(3) Ok(0) Ok(5) Err(0) Err(6)",
+            "Ok(4)",
+            "Ok(2) Ok(1)",
+            "2",
+            "Err(2)",
+            "Ok(0)",
+        ]))?
+}
+
+// `[u8]` has the ASCII helpers (`spec/stdlib.md`, "Slices"): `is_ascii`, `to_ascii_lowercase`,
+// `to_ascii_uppercase`, and `eq_ignore_ascii_case`. Bytes at or above 128 are not ASCII and are copied
+// unchanged by the case conversions.
+
+priv fn show_slice_bytes_ascii(xs: [u8]) {
+    let mut out = String.new()
+    let mut first = true
+    let mut i: usize = 0
+    while i < xs.len() {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(xs[i].to_string())
+        first = false
+        i = i + 1
+    }
+    testout.line(format("{}", out))
+}
+
+test "slice bytes ascii" {
+    let bytes: [u8; 4] = [104, 105, 32, 33]
+    testout.line(format("{}", bytes.is_ascii()))
+    let high: [u8; 2] = [65, 200]
+    testout.line(format("{}", high.is_ascii()))
+
+    let upper: [u8; 3] = [72, 105, 200]
+    show_slice_bytes_ascii(upper[0..3].to_ascii_lowercase().as_slice())
+    let lower: [u8; 3] = [104, 73, 200]
+    show_slice_bytes_ascii(lower[0..3].to_ascii_uppercase().as_slice())
+
+    let all_caps: [u8; 3] = [65, 66, 67]
+    let all_lower: [u8; 3] = [97, 98, 99]
+    testout.line(format("{}", all_caps[0..3].eq_ignore_ascii_case(all_lower[0..3])))
+    let other: [u8; 3] = [97, 98, 100]
+    testout.line(format("{}", all_caps[0..3].eq_ignore_ascii_case(other[0..3])))
+    testout.line(format("{}", all_caps[0..3].eq_ignore_ascii_case(all_caps[0..2])))
+    assert_eq(testout.taken(), testout.lines(["true", "false", "104 105 200", "72 73 200", "true", "false", "false"]))?
+}
+
+// `chunks`, `chunks_exact`, and `windows` yield views of the slice (spec/stdlib.md, "Slices"). The last chunk
+// of `chunks` may be short; `chunks_exact` leaves it out; a window moves one element at a time.
+
+priv fn show_parts(xs: [i32], sep: str) {
+    let mut i: usize = 0
+    while i < xs.len() {
+        if i > 0 {
+            testout.text(format("{}", sep))
+        }
+        testout.text(format("{}", xs[i].to_string()))
+        i = i + 1
+    }
+}
+
+test "slice chunks" {
+    let arr = [1, 2, 3, 4, 5, 6, 7]
+    let xs = arr[0..7]
+
+    let mut first = true
+    for chunk in xs.chunks(2) {
+        if !first {
+            testout.text(format(" / "))
+        }
+        show_parts(chunk, " ")
+        first = false
+    }
+    testout.line(format(""))
+
+    first = true
+    for chunk in xs.chunks_exact(2) {
+        if !first {
+            testout.text(format(" / "))
+        }
+        show_parts(chunk, " ")
+        first = false
+    }
+    testout.line(format(""))
+
+    first = true
+    for chunk in xs.chunks(10) {
+        if !first {
+            testout.text(format(" / "))
+        }
+        show_parts(chunk, " ")
+        first = false
+    }
+    testout.line(format(""))
+
+    let mut exact_count: usize = 0
+    for chunk in xs.chunks_exact(10) {
+        exact_count = exact_count + 1
+        show_parts(chunk, " ")
+    }
+    if exact_count == 0 {
+        testout.line(format("no exact chunks"))
+    }
+
+    first = true
+    for window in xs.windows(3) {
+        if !first {
+            testout.text(format(" | "))
+        }
+        show_parts(window, " ")
+        first = false
+    }
+    testout.line(format(""))
+
+    first = true
+    for window in xs.windows(7) {
+        if !first {
+            testout.text(format(" | "))
+        }
+        show_parts(window, " ")
+        first = false
+    }
+    testout.line(format(""))
+
+    let mut window_count: usize = 0
+    for window in xs.windows(8) {
+        window_count = window_count + 1
+        show_parts(window, " ")
+    }
+    if window_count == 0 {
+        testout.line(format("no windows"))
+    }
+
+    let mut empty_chunks: usize = 0
+    for chunk in arr[2..2].chunks(2) {
+        empty_chunks = empty_chunks + 1
+        show_parts(chunk, " ")
+    }
+    let mut empty_windows: usize = 0
+    for window in arr[2..2].windows(2) {
+        empty_windows = empty_windows + 1
+        show_parts(window, " ")
+    }
+    testout.line(format("{} {}", empty_chunks, empty_windows))
+
+    // A chunks iterator bound to a local still walks the slice.
+    let parts = xs.chunks(3)
+    let mut index: usize = 0
+    for part in parts {
+        if index == 1 {
+            show_parts(part, " ")
+            testout.line(format(""))
+        }
+        index = index + 1
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "1 2 / 3 4 / 5 6 / 7",
+            "1 2 / 3 4 / 5 6",
+            "1 2 3 4 5 6 7",
+            "no exact chunks",
+            "1 2 3 | 2 3 4 | 3 4 5 | 4 5 6 | 5 6 7",
+            "1 2 3 4 5 6 7",
+            "no windows",
+            "0 0",
+            "4 5 6",
+        ]))?
+}
+
+// The read methods run at compile time: a slice is a copy of the values it views in the interpreter, so
+// `len`, `get` (both forms), `last`, `to_list`, `chunks`, and indexing work in a `const`
+// (spec/stdlib.md, "Slices"). The methods that write through a slice are E0224 (`slice_const_write`).
+
+priv fn total(): i32 {
+    let arr = [1, 2, 3, 4]
+    let xs = arr[0..4]
+    let mut sum = 0
+    for chunk in xs.chunks(2) {
+        for x in chunk {
+            sum = sum + x
+        }
+    }
+    sum
+}
+
+priv fn through_get(): i32 {
+    let arr = [10, 20, 30]
+    let xs = arr[0..3]
+    let mut sum = 0
+    let mut i: usize = 0
+    while i < xs.len() {
+        sum = sum + *xs.get(i).unwrap()
+        i = i + 1
+    }
+    sum
+}
+
+priv fn first_of(): i32 {
+    let arr = [7, 8]
+    let list = arr[0..2].to_list()
+    list[0]
+}
+
+priv fn sliced(): i32 {
+    let arr = [1, 2, 3, 4, 5]
+    let xs = arr[0..5]
+    let mid = xs.get(1..4).unwrap()
+    mid[0] + *mid.last().unwrap()
+}
+
+priv const A: i32 = total()
+
+priv const B: i32 = through_get()
+
+priv const C: i32 = first_of()
+
+priv const D: i32 = sliced()
+
+test "slice const read" {
+    testout.line(format("{} {} {} {}", A, B, C, D))
+    assert_eq(testout.taken(), testout.lines(["10 60 7 6"]))?
+}
+
+// The mutating slice methods move and clone elements without losing or duplicating a drop: `sort_by` only
+// swaps bytes, `fill` drops each old element before storing a clone, `clone_from_slice` does the same for
+// every element, and `to_list` clones into a list that drops its own copies
+// (spec/stdlib.md, "Slices"; memory-rules.md, DR).
+
+priv struct Token : Clone {
+    id: i32,
+}
+
+Token : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_slice_drops() {
+    {
+        let mut arr = [Token { id: 3 }, Token { id: 1 }, Token { id: 2 }]
+        let mut xs = arr[0..3]
+        xs.sort_by(|a: &Token, b: &Token| a.id.cmp(b.id))
+        testout.line(format("{} {} {}", xs[0].id, xs[1].id, xs[2].id))
+    }
+    {
+        let mut arr = [Token { id: 3 }, Token { id: 1 }, Token { id: 2 }]
+        let mut xs = arr[0..3]
+        xs.fill(Token { id: 9 })
+        testout.line(format("filled"))
+        testout.line(format("{} {} {}", xs[0].id, xs[1].id, xs[2].id))
+    }
+    {
+        let mut dest = [Token { id: 1 }, Token { id: 2 }]
+        let mut xs = dest[0..2]
+        let src = [Token { id: 7 }, Token { id: 8 }]
+        xs.clone_from_slice(src[0..2])
+        testout.line(format("{} {}", dest[0].id, dest[1].id))
+    }
+    {
+        let arr = [Token { id: 3 }, Token { id: 4 }]
+        let list = arr[0..2].to_list()
+        testout.line(format("{} {}", list[0].id, list[1].id))
+    }
+}
+
+test "slice drops" {
+    run_slice_drops()
+    assert_eq(testout.taken(), testout.lines([
+            "1 2 3",
+            "drop 1",
+            "drop 2",
+            "drop 3",
+            "drop 3",
+            "drop 1",
+            "drop 2",
+            "drop 9",
+            "filled",
+            "9 9 9",
+            "drop 9",
+            "drop 9",
+            "drop 9",
+            "drop 1",
+            "drop 2",
+            "7 8",
+            "drop 7",
+            "drop 8",
+            "drop 7",
+            "drop 8",
+            "3 4",
+            "drop 3",
+            "drop 4",
+            "drop 3",
+            "drop 4",
+        ]))?
+}
+
+// Edge cases of the slice methods (spec/stdlib.md, "Slices"): the halves of `split_at_mut` are mutable views
+// of the same storage, the methods accept an empty slice, a rotation of zero is a no-op, and the sorts are
+// stable (elements that compare equal keep their order).
+
+priv struct Item {
+    key: i32,
+    tag: i32,
+}
+
+test "slice edges" {
+    // Both halves of one mutable view can be reordered.
+    let mut arr = [4, 3, 2, 1]
+    let mut xs = arr[0..4]
+    let (mut head, mut tail) = xs.split_at_mut(2)
+    head.sort()
+    tail.reverse()
+    testout.line(format("{} {} {} {}", arr[0], arr[1], arr[2], arr[3]))
+
+    // Every mutating method accepts an empty slice; none of them panics on one.
+    let empty_arr = [9]
+    let empty = empty_arr[0..0]
+    testout.line(format("{} {} {:?} {:?}", empty.len(), empty.is_empty(), empty.first(), empty.last()))
+    let mut e = empty_arr[0..0]
+    e.reverse()
+    e.sort()
+    e.fill(5)
+    e.rotate_left(0)
+    e.rotate_right(0)
+    let source = empty_arr[0..0]
+    e.copy_from_slice(source)
+    let (a, b) = e.split_at(0)
+    testout.line(format("{} {}", a.len(), b.len()))
+
+    // `sort_by_key` is stable: equal keys keep their original order.
+    let mut items = [
+        Item { key: 2, tag: 1 },
+        Item { key: 1, tag: 2 },
+        Item { key: 2, tag: 3 },
+        Item { key: 1, tag: 4 },
+    ]
+    let mut view = items[0..4]
+    view.sort_by_key(|x: &Item| x.key)
+    testout.line(format("{} {} {} {}", items[0].tag, items[1].tag, items[2].tag, items[3].tag))
+    assert_eq(testout.taken(), testout.lines(["3 4 1 2", "0 true None None", "0 0", "2 4 1 3"]))?
+}
+
+// `join` on a slice of texts and `concat` on a slice of slices (`spec/stdlib.md`, "Slices"). Both build an
+// owned value: a `String` or a `List<T>` of clones.
+
+priv fn show_slice_join_concat(xs: [i32]) {
+    let mut out = String.new()
+    let mut first = true
+    let mut i: usize = 0
+    while i < xs.len() {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(xs[i].to_string())
+        first = false
+        i = i + 1
+    }
+    testout.line(format("{}", out))
+}
+
+test "slice join concat" {
+    let words = ["alpha", "beta", "gamma"]
+    testout.line(format("{}", words[0..3].join(", ")))
+    testout.line(format("[{}]", words[0..0].join(", ")))
+
+    let mut owned = List<String>.new()
+    owned.push(String.from("x"))
+    owned.push(String.from("y"))
+    testout.line(format("{}", owned.as_slice().join("+")))
+
+    let one = [1, 2]
+    let two = [3, 4, 5]
+    let nested = [one[0..2], two[0..3]]
+    show_slice_join_concat(nested[0..2].concat().as_slice())
+    assert_eq(testout.taken(), testout.lines(["alpha, beta, gamma", "[]", "x+y", "1 2 3 4 5"]))?
+}
+
+// The read methods of a slice: `len`, `is_empty`, `first`, `last`, the checked `get` (an index and a range),
+// `contains`, `starts_with`, `ends_with`, `split_at`, `split_first`, `split_last`, `to_list`, and slicing a
+// slice (spec/stdlib.md, "Slices").
+
+priv fn show_slice_read(xs: [i32]) {
+    let mut out = String.new()
+    let mut first = true
+    let mut i: usize = 0
+    while i < xs.len() {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(xs[i].to_string())
+        first = false
+        i = i + 1
+    }
+    testout.line(format("{}", out))
+}
+
+test "slice read" {
+    let arr = [3, 1, 4, 1, 5, 9, 2, 6]
+    let xs = arr[0..8]
+    testout.line(format("{} {}", xs.len(), xs.is_empty()))
+    testout.line(format("{}", arr[2..2].is_empty()))
+    testout.line(format("{:?} {:?}", xs.first(), arr[2..2].first()))
+    testout.line(format("{:?} {:?}", xs.last(), arr[2..2].last()))
+    testout.line(format("{:?} {:?} {:?}", xs.get(0), xs.get(7), xs.get(8)))
+    match xs.get(2..5) {
+        Option.Some(part) => show_slice_read(part),
+        Option.None => testout.line(format("none")),
+    }
+    match xs.get(5..=7) {
+        Option.Some(part) => show_slice_read(part),
+        Option.None => testout.line(format("none")),
+    }
+    match xs.get(5..2) {
+        Option.Some(_) => testout.line(format("bad")),
+        Option.None => testout.line(format("None")),
+    }
+    match xs.get(3..=9) {
+        Option.Some(_) => testout.line(format("bad")),
+        Option.None => testout.line(format("None")),
+    }
+    match xs.get(8..8) {
+        Option.Some(part) => testout.line(format("{}", part.len())),
+        Option.None => testout.line(format("bad")),
+    }
+    testout.line(format("{} {}", xs.contains(4), xs.contains(7)))
+    testout.line(format("{} {}", xs.starts_with(arr[0..3]), xs.starts_with(arr[1..3])))
+    testout.line(format("{} {}", xs.ends_with(arr[5..8]), xs.ends_with(arr[0..2])))
+    let (head, tail) = xs.split_at(3)
+    show_slice_read(head)
+    show_slice_read(tail)
+    match xs.split_first() {
+        Option.Some((first, rest)) => testout.line(format("{} {}", *first, rest.len())),
+        Option.None => testout.line(format("none")),
+    }
+    match xs.split_last() {
+        Option.Some((last, rest)) => testout.line(format("{} {}", *last, rest.len())),
+        Option.None => testout.line(format("none")),
+    }
+    match arr[2..2].split_first() {
+        Option.Some(_) => testout.line(format("bad")),
+        Option.None => testout.line(format("none")),
+    }
+    let copy = xs.to_list()
+    testout.line(format("{} {}", copy.len(), copy[0]))
+    // Slicing a slice moves by elements, not bytes.
+    let inner = xs[2..6]
+    show_slice_read(inner[1..3])
+    assert_eq(testout.taken(), testout.lines([
+            "8 false",
+            "true",
+            "Some(3) None",
+            "Some(6) None",
+            "Some(3) Some(6) None",
+            "4 1 5",
+            "9 2 6",
+            "None",
+            "None",
+            "0",
+            "true false",
+            "true false",
+            "true false",
+            "3 1 4",
+            "1 5 9 2 6",
+            "3 7",
+            "6 7",
+            "none",
+            "8 3",
+            "1 5",
+        ]))?
+}
+
+// Slices of `String` work with every method that needs only comparison, swapping, or cloning: sorting moves
+// the three words of each value, `fill` and `to_list` clone, and `join` builds one text.
+
+test "slice strings" {
+    let mut arr = [String.from("pear"), String.from("apple"), String.from("fig")]
+    let mut xs = arr[0..3]
+    xs.sort_by(|a: &String, b: &String| a.cmp(*b))
+    testout.line(format("{} {} {}", xs[0], xs[1], xs[2]))
+    testout.line(format("{}", xs.contains(String.from("fig"))))
+    testout.line(format("{:?} {:?}", xs.first(), xs.last()))
+    testout.line(format("{}", xs.join(", ")))
+
+    for part in xs.chunks(1) {
+        testout.line(format("{}", part[0]))
+    }
+
+    xs.fill(String.from("kiwi"))
+    testout.line(format("{} {} {}", xs[0], xs[1], xs[2]))
+    let copy = xs.to_list()
+    testout.line(format("{}", copy[0]))
+    testout.line(format("{} {}", copy.len(), arr.len()))
+    assert_eq(testout.taken(), testout.lines([
+            "apple fig pear",
+            "true",
+            "Some(\"apple\") Some(\"pear\")",
+            "apple, fig, pear",
+            "apple",
+            "fig",
+            "pear",
+            "kiwi kiwi kiwi",
+            "kiwi",
+            "3 3",
+        ]))?
+}
+
+// The methods that write through a slice: `swap`, `reverse`, `rotate_left`, `rotate_right`, `fill`,
+// `copy_from_slice`, `clone_from_slice`, `sort`, `sort_by`, `sort_by_key`, and `split_at_mut`
+// (spec/stdlib.md, "Slices").
+
+priv fn show_slice_write(xs: [i32]) {
+    let mut out = String.new()
+    let mut first = true
+    let mut i: usize = 0
+    while i < xs.len() {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(xs[i].to_string())
+        first = false
+        i = i + 1
+    }
+    testout.line(format("{}", out))
+}
+
+test "slice write" {
+    let mut arr = [5, 2, 8, 1, 9, 3]
+    let mut xs = arr[0..6]
+    xs.swap(0, 5)
+    show_slice_write(xs)
+    xs.reverse()
+    show_slice_write(xs)
+    xs.sort()
+    show_slice_write(xs)
+    xs.sort_by(|a: &i32, b: &i32| b.cmp(*a))
+    show_slice_write(xs)
+    xs.sort_by_key(|a: &i32| *a % 4)
+    show_slice_write(xs)
+    xs.rotate_left(2)
+    show_slice_write(xs)
+    xs.rotate_right(3)
+    show_slice_write(xs)
+    xs.fill(7)
+    show_slice_write(xs)
+    let source = [1, 2, 3, 4, 5, 6]
+    xs.copy_from_slice(source[0..6])
+    show_slice_write(xs)
+    let other = [9, 8, 7, 6, 5, 4]
+    xs.clone_from_slice(other[0..6])
+    show_slice_write(xs)
+
+    // An array takes the methods through its implicit slice view.
+    let mut plain = [3, 1, 2]
+    plain.sort()
+    show_slice_write(plain[0..3])
+
+    // Two halves of one slice can each be sorted.
+    let mut left = xs[0..3]
+    let mut right = xs[3..6]
+    left.sort()
+    right.sort()
+    show_slice_write(xs)
+    let (head, tail) = xs.split_at_mut(2)
+    testout.line(format("{} {}", head.len(), tail.len()))
+    testout.line(format("{}", xs.is_sorted_by(|a: &i32, b: &i32| a.cmp(*b))))
+    xs.sort()
+    testout.line(format("{}", xs.is_sorted_by(|a: &i32, b: &i32| a.cmp(*b))))
+    xs.reverse()
+    testout.line(format("{}", xs.is_sorted_by(|a: &i32, b: &i32| b.cmp(*a))))
+    assert_eq(testout.taken(), testout.lines([
+            "3 2 8 1 9 5",
+            "5 9 1 8 2 3",
+            "1 2 3 5 8 9",
+            "9 8 5 3 2 1",
+            "8 9 5 1 2 3",
+            "5 1 2 3 8 9",
+            "3 8 9 5 1 2",
+            "7 7 7 7 7 7",
+            "1 2 3 4 5 6",
+            "9 8 7 6 5 4",
+            "1 2 3",
+            "7 8 9 4 5 6",
+            "2 4",
+            "false",
+            "true",
+            "true",
+        ]))?
+}
+
+// A chunk size of zero has no meaning; making the iterator panics.
+
+test "slice chunks zero" [should_panic("chunks: chunk size must be non-zero")] {
+    let arr = [1, 2, 3]
+    println("before")
+    for chunk in arr[0..3].chunks(0) {
+        println("{}", chunk.len())
+    }
+}
+
+// `clone_from_slice` needs two slices of the same length.
+
+test "slice clone length" [should_panic("clone_from_slice: source and destination lengths differ")] {
+    let mut arr = [1, 2, 3]
+    let mut xs = arr[0..3]
+    let source = [7, 8]
+    println("before")
+    xs.clone_from_slice(source[0..2])
+}
+
+// `copy_from_slice` needs two slices of the same length.
+
+test "slice copy length" [should_panic("copy_from_slice: source and destination lengths differ")] {
+    let mut arr = [1, 2, 3]
+    let mut xs = arr[0..3]
+    let source = [7, 8]
+    println("before")
+    xs.copy_from_slice(source[0..2])
+}
+
+// `rotate_left` panics when the rotation is past the end.
+
+test "slice rotate bounds" [should_panic("rotate_left: index out of bounds")] {
+    let mut arr = [1, 2, 3]
+    let mut xs = arr[0..3]
+    println("before")
+    xs.rotate_left(4)
+}
+
+// `split_at` panics when the split point is past the end.
+
+test "slice split at bounds" [should_panic("split_at: index out of bounds")] {
+    let arr = [1, 2, 3]
+    println("before")
+    let (head, tail) = arr[0..3].split_at(4)
+    println("{} {}", head.len(), tail.len())
+}
+
+// `swap` panics when either index is past the end.
+
+test "slice swap bounds" [should_panic("swap: index out of bounds")] {
+    let mut arr = [1, 2, 3]
+    let mut xs = arr[0..3]
+    println("before")
+    xs.swap(0, 3)
+}
+
+// A window size of zero has no meaning; making the iterator panics.
+
+test "slice windows zero" [should_panic("windows: window size must be non-zero")] {
+    let arr = [1, 2, 3]
+    println("before")
+    for window in arr[0..3].windows(0) {
+        println("{}", window.len())
+    }
 }

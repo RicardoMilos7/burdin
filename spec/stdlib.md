@@ -436,8 +436,7 @@ The exact semantics:
 method is `E0002`, an unknown constant `E0002`, a wrong argument count `E0004`, and a wrong argument type `E0003`;
 `f64.pow` and `f64.cmp` are `E0002`, and the integer functions do not apply to floats.
 
-Tests: `m24_stdlib/float_math`, `float_constants`, `float_predicates`, `float_min_max`, `float_bits`,
-`float_clamp_abort`, `float_clamp_nan_abort`, `float_unknown_names`.
+Tests: `std/src/float.bd`, `m24_stdlib/float_unknown_names`.
 
 ## Conversions (issue #274)
 
@@ -591,8 +590,7 @@ Armenian, Hebrew, Arabic, Devanagari, Thai, Hiragana, Katakana, Hangul, CJK, and
 another script is not alphabetic and has no case. Case conversion maps one character to one character, so `ß` has no
 uppercase form here and `İ`/`ı` are unchanged; Latin-1, Latin Extended-A, Greek, and Cyrillic letters convert.
 
-Tests: `m24_stdlib/char_ascii`, `char_control`, `char_unicode_classes`, `char_case`, `char_digits_and_code_points`,
-`char_bad_radix`.
+Tests: `std/src/unicode.bd`.
 
 ## Operators
 
@@ -1141,14 +1139,11 @@ second-class (it holds the slice view), and `for chunk in xs.chunks(n)` binds ea
 compile time the read methods work (a slice is a copy of the values it views in the interpreter); the writing
 methods are E0224, because a compile-time view is not the storage it views.
 
-Tests: `m24_stdlib/slice_read`, `slice_write`, `slice_chunks`, `slice_arrays`, `list_as_slice`,
-`slice_bytes_ascii`, `slice_join_concat`, `slice_binary_search`, `slice_strings`, `slice_edges`, `slice_drops`,
-`slice_chunks_zero`, `slice_windows_zero`, `slice_split_at_bounds`, `slice_rotate_bounds`, `slice_swap_bounds`,
-`slice_copy_length`, `slice_clone_length`, `slice_chunks_borrow` (E0111), `slice_split_at_mut_borrow` (E0111),
-`slice_as_slice_borrow` (E0111), `slice_array_view_borrow` (E0111), `slice_fill_needs_clone` (E0141),
-`slice_to_list_needs_clone` (E0141), `slice_copy_needs_copy` (E0141), `slice_sort_needs_ord` (E0141),
-`slice_reverse_immutable` (E0113), `slice_view_immutable_list` (E0113), `slice_write_exclusivity` (E0110),
-`slice_const_write` (E0224), and `slice_const_read` (the reads at compile time).
+Tests: `std/src/slice.bd`, `m24_stdlib/slice_chunks_borrow` (E0111), `m24_stdlib/slice_split_at_mut_borrow` (E0111),
+`m24_stdlib/slice_as_slice_borrow` (E0111), `m24_stdlib/slice_array_view_borrow` (E0111), `m24_stdlib/slice_fill_needs_clone` (E0141),
+`m24_stdlib/slice_to_list_needs_clone` (E0141), `m24_stdlib/slice_copy_needs_copy` (E0141), `m24_stdlib/slice_sort_needs_ord` (E0141),
+`m24_stdlib/slice_reverse_immutable` (E0113), `m24_stdlib/slice_view_immutable_list` (E0113), `m24_stdlib/slice_write_exclusivity` (E0110),
+`m24_stdlib/slice_const_write` (E0224), and `std/src/slice.bd` (the reads at compile time).
 
 ## `Map<K, V>`
 
@@ -1343,7 +1338,7 @@ bounds` past the end), `Eq` (same length and equal elements), `Debug` (`[1, 2, 3
 shared view `&X` satisfies an interface bound that `X` satisfies. `DequeIterMut<D, T>` needs `D: IndexMut<T> + DequeLen`,
 and a mutable view `&mut X` satisfies the bounds `X` does as well.
 
-Tests: `std/src/deque.bd`, `m24_stdlib/iter_mut_deque`.
+Tests: `std/src/deque.bd`, `std/src/iter.bd`.
 
 ## `PriorityHeap<T>` (issue #192)
 
@@ -1961,9 +1956,9 @@ and is not implemented by this section.
 The primitive behind `Hasher.write` is `x.hash_from(state)`: it is declared for exactly the types `x.hash()` is, it
 evaluates `x` once, and `x.hash()` is `x.hash_from(0xcbf29ce484222325)`.
 
-Tests: `m24_stdlib/hash_values` (HS1, HS2), `hash_hasher` (HS3), `hash_seeded` (HS4), `hash_generic` (HS2, bounds),
-`hash_map_consistent` (HS1), `hash_case_insensitive` (HS5, workaround), `hash_const` (HS1), `hash_float`
-(HS2, E0141), `hash_float_derive` (HS2, E0130).
+Tests: `std/src/hash.bd` (HS1, HS2), `std/src/hash.bd` (HS3), `std/src/hash.bd` (HS4), `std/src/hash.bd` (HS2, bounds),
+`std/src/hash.bd` (HS1), `std/src/hash.bd` (HS5, workaround), `std/src/hash.bd` (HS1), `m24_stdlib/hash_float`
+(HS2, E0141), `m24_stdlib/hash_float_derive` (HS2, E0130).
 
 ## `Option<T>` and `Result<T, E>`
 
@@ -2009,7 +2004,7 @@ The comparator receives two views; write `a.cmp(*b)` for whole elements, or comp
 comparator that is not a total order (it says both `a < b` and `b < a`, or is not transitive) cannot lose, duplicate, or
 corrupt an element and cannot panic or loop: the result is some permutation of the input, in an unspecified order.
 
-Tests: `m24_stdlib/sort_by`, `sort_by_key`, `sort_unstable`, `sort_inconsistent_comparator`, `sort_drops`, `sort_allocations`, `sort_algorithms`.
+Tests: `std/src/sort.bd`, `m24_stdlib/sort_allocations`, `std/src/sort.bd`.
 
 ### `Option` and `Result` combinators (issue #481)
 
@@ -2109,11 +2104,11 @@ Set<T, A>.extend_iter    Deque<T>.extend_iter    PriorityHeap<T>.extend_iter    
 `String.from_iter` accepts items of `char`, `str`, `String`, and `&String`; `String.extend_iter` takes `char` items, because
 an extension cannot pick its body by item type. A `Map` built from pairs keeps the last value of a repeated key.
 
-Tests: `m24_stdlib/collect_basic`, `collect_adapters`, `collect_result_option`, `collect_drops`, `collect_user_type`,
-`collect_allocator`, `collect_const`, `collect_views`, `extend_iter`, `from_array`, and the compile-fail cases
-`collect_needs_target` (E0003), `collect_not_from_iterator` (E0141), `collect_allocator_target` (E0272, E0141),
-`collect_map_needs_eq` (E0141), `collect_view_target` (E0141), and `from_array_view_key` (E0120). The explicit target
-(`it.collect<C>()`) is `m24_stdlib/collect_explicit` (runs), with the refusals in `collect_explicit_errors` (E0003 for
+Tests: `std/src/iter.bd`, `m24_stdlib/collect_result_option`, `std/src/iter.bd`,
+`m24_stdlib/collect_allocator`, `std/src/iter.bd`, `m24_stdlib/extend_iter`, `m24_stdlib/from_array`, and the compile-fail cases
+`m24_stdlib/collect_needs_target` (E0003), `m24_stdlib/collect_not_from_iterator` (E0141), `m24_stdlib/collect_allocator_target` (E0272, E0141),
+`m24_stdlib/collect_map_needs_eq` (E0141), `m24_stdlib/collect_view_target` (E0141), and `m24_stdlib/from_array_view_key` (E0120). The explicit target
+(`it.collect<C>()`) is `std/src/iter.bd` (runs), with the refusals in `m24_stdlib/collect_explicit_errors` (E0003 for
 the arity and a closure value, E0141 for a target that is not `FromIterator`).
 
 ## Errors
@@ -2744,7 +2739,7 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Operators and `Index` | `m19_operators/*` (`operators.md`) |
 | `String`, `str`, slicing, ordering | `std/src/text`, `m09_stdlib/unit/src/slice_inclusive`, `m06_conventions/str_views`, `slice_views` |
 | `List` | `std/src/list`, `m06_conventions/for_borrows_list` |
-| Slices and arrays | `m24_stdlib/slice_read`, `slice_write`, `slice_chunks`, `slice_arrays`, `list_as_slice`, `slice_bytes_ascii`, `slice_join_concat`, `slice_binary_search`, `slice_strings`, `slice_edges`, `slice_drops`, `slice_chunks_borrow`, `slice_split_at_mut_borrow`, `slice_as_slice_borrow`, `slice_array_view_borrow`, `slice_fill_needs_clone`, `slice_to_list_needs_clone`, `slice_copy_needs_copy`, `slice_sort_needs_ord`, `slice_reverse_immutable`, `slice_view_immutable_list`, `slice_write_exclusivity`, `slice_const_write`, `slice_const_read`, `slice_chunks_zero`, `slice_windows_zero`, `slice_split_at_bounds`, `slice_rotate_bounds`, `slice_swap_bounds`, `slice_copy_length`, `slice_clone_length` |
+| Slices and arrays | `std/src/slice.bd`, `m24_stdlib/slice_chunks_borrow`, `m24_stdlib/slice_split_at_mut_borrow`, `m24_stdlib/slice_as_slice_borrow`, `m24_stdlib/slice_array_view_borrow`, `m24_stdlib/slice_fill_needs_clone`, `m24_stdlib/slice_to_list_needs_clone`, `m24_stdlib/slice_copy_needs_copy`, `m24_stdlib/slice_sort_needs_ord`, `m24_stdlib/slice_reverse_immutable`, `m24_stdlib/slice_view_immutable_list`, `m24_stdlib/slice_write_exclusivity`, `m24_stdlib/slice_const_write`, `std/src/slice.bd` |
 | `List` capacity, access, and bulk edits | `std/src/list.bd`, `m24_stdlib/list_leaks`, `std/src/list.bd`, `m24_stdlib/list_get_mut_immutable`, `m24_stdlib/list_extend_from_slice_needs_clone`, `m24_stdlib/list_capacity_stored_allocator`, `m24_stdlib/list_with_capacity_in_not_allocator`, `m24_stdlib/list_drain_not_range`, `m24_stdlib/list_append_wrong_allocator`, `m24_stdlib/list_get_mut_borrow`, `std/src/list.bd` |
 | `Map` | `std/src/map`, `m09_stdlib/unit/src/word_count` |
 | Iteration | `m13_iterators/*` (`iterators.md`); `m06_conventions/return_aggregate_two_sources` and its error tests (RT3a) |
@@ -2752,13 +2747,13 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Channels and `select` | `s2_channels/producer_consumer`, `close_semantics`, `bounded_capacity`, `select_priority`, `select_default`, `select_send`, `stress_mpmc`, `select_stress` |
 | Networking and asynchronous I/O | `s2_io/net_tcp_echo`, `net_tcp_messages`, `net_tcp_timeout`, `net_tcp_refused`, `net_udp`, `net_lookup_host`, `file_in_task`, `file_fifo_offload`, `blocking_parks_worker`, `timer_parks_task`, `stress_files`, `stress_connections` (`io.md` lists them by rule) |
 | `Ordering`, `cmp`, `Reverse` | `std/src/cmp.bd`, `reverse` |
-| Hashing | `m24_stdlib/hash_values`, `hash_hasher`, `hash_seeded`, `hash_generic`, `hash_map_consistent`, `hash_case_insensitive`, `hash_const`, `hash_float`, `hash_float_derive` |
+| Hashing | `std/src/hash.bd`, `m24_stdlib/hash_float`, `m24_stdlib/hash_float_derive` |
 | `Heap` | `m05_ownership/heap_tree_eval` |
 | `Option`, `Result`, `?`, `orelse` | `std/src/option`, `m09_stdlib/unit/src/question_and_from`, `m16_errors/dynamic_result`, `orelse_closure` |
 | Characters of a text | `m24_stdlib/text_characters` |
-| Iterator consumers | `m24_stdlib/iter_last_nth_position`, `iter_for_each_reduce`, `iter_partition`, `iter_min_max`, `iter_min_max_ord`, `iter_min_max_drops`, `iter_min_needs_ord`, `iter_eq_cmp`, `iter_sum_product`, `iter_product_needs_number`, `iter_sum_overflow`, `iter_product_overflow`, `iter_try_fold`, `iter_consumers_user_iterator` |
-| Iterator adapters | `m24_stdlib/iter_enumerate`, `iter_take_skip_while`, `iter_step_by`, `iter_step_by_zero`, `iter_inspect_peekable`, `iter_zip`, `iter_chain`, `iter_flat_map`, `iter_flatten`, `iter_cloned_copied`, `iter_cycle`, `iter_rev`, `iter_adapters_drops`, `iter_adapters_no_leaks`, `iter_adapters_const`; errors `iter_zip_from_temporary`, `iter_zip_in_struct_field`, `iter_chain_in_collection`, `iter_chain_while_mutating_second`, `iter_zip_while_mutating_first`, `iter_rev_needs_double_ended`, `iter_rev_through_adapter`, `iter_cloned_needs_clone`, `iter_cloned_needs_views`, `iter_cycle_needs_clone`, `iter_chain_item_mismatch`, `iter_flatten_needs_iterators`, `iter_zip_needs_iterator` |
-| Sorting | `m24_stdlib/sort_by`, `sort_by_key`, `sort_unstable`, `sort_inconsistent_comparator`, `sort_drops`, `sort_allocations`, `sort_algorithms` |
+| Iterator consumers | `std/src/iter.bd`, `m24_stdlib/iter_min_needs_ord`, `std/src/iter.bd`, `m24_stdlib/iter_product_needs_number`, `m24_stdlib/iter_sum_overflow`, `m24_stdlib/iter_product_overflow`, `std/src/iter.bd` |
+| Iterator adapters | `std/src/iter.bd`, `m24_stdlib/iter_adapters_no_leaks`, `std/src/iter.bd`; errors `m24_stdlib/iter_zip_from_temporary`, `m24_stdlib/iter_zip_in_struct_field`, `m24_stdlib/iter_chain_in_collection`, `m24_stdlib/iter_chain_while_mutating_second`, `m24_stdlib/iter_zip_while_mutating_first`, `m24_stdlib/iter_rev_needs_double_ended`, `m24_stdlib/iter_rev_through_adapter`, `m24_stdlib/iter_cloned_needs_clone`, `m24_stdlib/iter_cloned_needs_views`, `m24_stdlib/iter_cycle_needs_clone`, `m24_stdlib/iter_chain_item_mismatch`, `m24_stdlib/iter_flatten_needs_iterators`, `m24_stdlib/iter_zip_needs_iterator` |
+| Sorting | `std/src/sort.bd`, `m24_stdlib/sort_allocations`, `std/src/sort.bd` |
 | Text helpers | `m24_stdlib/string_split`, `string_trim`, `string_lines_and_words`, `string_replace_join`, `string_search_and_affixes`, `string_case`, `string_empty_separator`, `string_empty_pattern` |
 | String bytes, UTF-8, and checked slicing | `m24_stdlib/string_bytes`, `string_utf8_validation`, `string_from_utf8_lossy`, `string_utf8_file`, `string_find_all`, `string_checked_slice`, `string_bytes_second_class`, `string_view_as_text_unsafe` |
 | String capacity and editing | `m24_stdlib/string_capacity`, `string_editing`, `string_edit_const`, `string_edit_boundary_aborts`, `string_edit_bounds_aborts`, `string_truncate_bounds_aborts`, `string_plus_unsupported` |
@@ -2773,17 +2768,17 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Fallible conversions (`TryFrom`, `try_from`) | `m24_stdlib/try_from_int`, `try_from_user`, `try_from_from_sources`, `try_from_str`, `try_from_error`, `try_from_expect_aborts`, and the `try_from_*` compile-fail cases |
 | Fallible allocation (`AllocError`, `try_` forms, AL11) | `m24_stdlib/try_alloc_list`, `try_alloc_out_of_memory`, `try_alloc_reserve`, `try_alloc_map_string`, `try_alloc_arena`, `try_alloc_infallible_aborts`, `try_alloc_stored_aborts`, `try_alloc_test_no_leak` |
 | Numeric `From`, `into`, and `as` (FR1-FR6) | `m24_stdlib/from_numeric`, `from_as_lossy`, `into_numeric`, `from_lossy`, `from_arity`, `into_no_target`, `into_no_impl`, `into_method_wins`, `from_bound_*` |
-| Interface coverage | `m24_stdlib/interfaces_text`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `m24_stdlib/interfaces_time_path`, `m24_stdlib/interfaces_iterable`, `m24_stdlib/interfaces_missing` |
+| Interface coverage | `m24_stdlib/interfaces_text`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `m24_stdlib/interfaces_time_path`, `std/src/iter.bd`, `m24_stdlib/interfaces_missing` |
 | Paths | `std/src/path.bd` |
 | Directories, metadata, and walking | `m24_stdlib/dir_basic`, `dir_errors`, `dir_canonicalize`, `dir_walk`, `dir_glob_prune`, `dir_glob_utf8`, `dir_read_dir_iter`, `dir_read_dir_entries`, `dir_entries_symlink`, `fs_allocations` |
 | Files and file handles | `m24_stdlib/file_handles`, `file_errors`, `file_const` |
 | Time | `m24_stdlib/time_duration`, `time_instant`, `time_duration_underflow`, `time_duration_negative_float`, `time_calendar`, `time_clock`, `time_const`, `time_const_impure` |
 | Random numbers | `std/src/random.bd`, `m24_stdlib/time_const`, `m24_stdlib/time_const_impure` |
-| Float parsing | `m24_stdlib/float_parse`, `float_round_trip` |
-| Float functions | `m24_stdlib/float_math`, `float_constants`, `float_predicates`, `float_min_max`, `float_bits`, `float_clamp_abort`, `float_clamp_nan_abort`, `float_unknown_names` |
-| Characters | `m24_stdlib/char_ascii`, `char_control`, `char_unicode_classes`, `char_case`, `char_digits_and_code_points`, `char_bad_radix` |
+| Float parsing | `std/src/float.bd` |
+| Float functions | `std/src/float.bd`, `m24_stdlib/float_unknown_names` |
+| Characters | `std/src/unicode.bd` |
 | `PriorityHeap` | `std/src/heap.bd`, `m24_stdlib/heap_equal_priorities`, `m24_stdlib/heap_min_heap`, `std/src/heap.bd`, `m24_stdlib/heap_needs_ord`, `std/src/heap.bd` |
-| Mutable iteration | `m24_stdlib/iter_mut_list`, `iter_mut_array`, `iter_mut_map`, `iter_mut_deque`, `iter_mut_adapters`, `iter_mut_drops`, `iter_mut_mutates_collection`, `iter_mut_nested_loops`, `iter_mut_hold_past_loop`, `iter_mut_immutable`, `iter_mut_map_key_readonly`, `iter_mut_no_iter_mut`, `iter_mut_const` |
+| Mutable iteration | `std/src/iter.bd`, `m24_stdlib/iter_mut_mutates_collection`, `m24_stdlib/iter_mut_nested_loops`, `m24_stdlib/iter_mut_hold_past_loop`, `m24_stdlib/iter_mut_immutable`, `m24_stdlib/iter_mut_map_key_readonly`, `m24_stdlib/iter_mut_no_iter_mut`, `m24_stdlib/iter_mut_const` |
 | `Deque` | `std/src/deque.bd` |
 | `Set` | `std/src/set.bd`, `m24_stdlib/set_needs_eq` |
 | Roundout (containers, text, paths, time, random together) | `std/src/map.bd`, `std/src/list.bd`, `m24_stdlib/roundout_text_and_time` |

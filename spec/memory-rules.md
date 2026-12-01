@@ -123,7 +123,7 @@ carries no mutability of its own. The compiler's slice methods that write (`swap
 it exclusively. A slice expression or a `List.as_slice()` call may be the receiver when the place it views is
 mutable: `xs[0..2].sort()` needs a mutable `xs` (E0113 otherwise). A `mut` slice parameter may call the writing
 methods, but `xs[0] = v` is still E0005, so the mutation surface is exactly the methods that take `mut self`.
-Tests: `m24_stdlib/slice_write`, `slice_reverse_immutable` (E0113), `slice_view_immutable_list` (E0113).
+Tests: `std/src/slice.bd`, `m24_stdlib/slice_reverse_immutable` (E0113), `m24_stdlib/slice_view_immutable_list` (E0113).
 
 ## 3. Parameter conventions (CV)
 
@@ -246,7 +246,7 @@ while an aggregate that holds several views is exactly their union. An origin th
 E0122 (RT2).
 Tests: `m06_conventions/return_aggregate_two_sources` (run); errors: `return_aggregate_two_sources_borrow`,
 `return_aggregate_first_source_borrow` (E0111), `return_option_ref_two_sources` (E0121);
-`m24_stdlib/iter_zip`, `iter_chain` (the chains), `iter_chain_while_mutating_second`, `iter_zip_while_mutating_first`.
+`std/src/iter.bd` (the chains), `m24_stdlib/iter_chain_while_mutating_second`, `m24_stdlib/iter_zip_while_mutating_first`.
 
 **RT4 Static.** String literals are static views. A literal can be returned from any function, whatever its parameters,
 in any returned expression: a tail expression, `return`, a block, an `if` branch, or a `match` arm. The same holds for
@@ -319,8 +319,8 @@ exclusively from the start of the loop until the last use of the iterator or of 
 access to `C` or a place overlapping it inside the body, a `push`, a read, or another loop over `C`, is E0111 (RF3). A
 view of an element copied into a local that outlives the loop (`held = x`) holds the loan until its last use. Keys
 of a `Map` are `&K`: writing through one is E0005. A `for` without `mut` is unchanged (IT1, IT2).
-Tests: `m24_stdlib/iter_mut_list`, `iter_mut_array`, `iter_mut_map`, `iter_mut_deque`; errors: `iter_mut_mutates_collection`,
-`iter_mut_nested_loops`, `iter_mut_hold_past_loop`, `iter_mut_immutable` (E0113), `iter_mut_map_key_readonly` (E0005).
+Tests: `std/src/iter.bd`; errors: `m24_stdlib/iter_mut_mutates_collection`,
+`m24_stdlib/iter_mut_nested_loops`, `m24_stdlib/iter_mut_hold_past_loop`, `m24_stdlib/iter_mut_immutable` (E0113), `m24_stdlib/iter_mut_map_key_readonly` (E0005).
 
 **IT4-IT12 The protocol.** Stage 1 adds `Iterator<T>` and `Iterable<T>` in `std`, compiler-known `iter`, `into_iter`,
 and `next` for arrays, slices, `List`, `Map`, and ranges, user-defined `for` loops, the lazy adapters, and

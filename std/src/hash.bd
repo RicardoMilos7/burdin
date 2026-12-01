@@ -4,7 +4,10 @@
 // time: it holds the running state, and `write_u64` is the whole step, `state = (state ^ x) * 0x100000001b3` (mod 2^64).
 // `write(value)` and `write_str(text)` fold with the compiler's `hash_from`, which hashes a whole value from a state.
 
+use encoding.to_utf8
 use fmt.{Debug, Formatter}
+use set.Set
+use unicode.{eq_ignore_ascii_case, to_ascii_lowercase}
 
 /// A running hash: the FNV-1a state of the parts written so far. A hasher is a plain value; copy it to branch.
 ///
@@ -149,4 +152,333 @@ fn hash_seeded<T: Hash>(seed: u64, value: T): u64 {
     let mut h = Hasher.with_seed(seed)
     h.write(value)
     h.finish()
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// A type cannot customize its hash (HS5), so another notion of equality is built from `Hasher`: hash the lower-cased
+// bytes, and compare with the same normalization. This is a hand-written table of buckets keyed that way, and a `Map`
+// keyed on the normalized text.
+
+priv fn fold_hash(text: str): u64 {
+    let mut h = Hasher.new()
+    h.write_str(text.to_ascii_lowercase())
+    h.finish()
+}
+
+priv struct Table {
+    buckets: List<List<String>>,
+}
+
+Table {
+    fn new(): Table {
+        let mut buckets = List<List<String>>.new()
+        let mut i: usize = 0
+        while i < 4 {
+            buckets.push(List<String>.new())
+            i = i + 1
+        }
+        Table { buckets }
+    }
+
+    fn add(mut self, text: str): bool {
+        let slot = (fold_hash(text) % 4) as usize
+        for known in self.buckets[slot].iter() {
+            if known.eq_ignore_ascii_case(text) {
+                return false
+            }
+        }
+        self.buckets[slot].push(text.to_string())
+        true
+    }
+}
+
+test "hash case insensitive" {
+    testout.line(
+        format(
+            "{fold_hash("Hello") == fold_hash("hELLO")} {fold_hash("Hello") == "hello".hash()} {fold_hash("Hello") == "Hello".hash()}",
+        ),
+    )
+
+    let mut table = Table.new()
+    table.add("Hello")
+    table.add("hello")
+    table.add("HELLO")
+    table.add("World")
+    let mut total: usize = 0
+    for bucket in table.buckets.iter() {
+        total = total + bucket.len()
+    }
+    testout.line(format("{total}"))
+
+    let mut keyed = Map<String, i32>.new()
+    keyed.insert("Hello".to_ascii_lowercase(), 1)
+    keyed.insert("HELLO".to_ascii_lowercase(), 2)
+    keyed.insert("World".to_ascii_lowercase(), 3)
+    testout.line(format("{keyed.len()} {keyed.get("hello".to_string()).unwrap()}"))
+    assert_eq(testout.taken(), testout.lines(["true true false", "2", "2 2"]))?
+}
+
+// A hash computed at compile time is the same stable value the compiled program computes (HS1): `Hasher`, `hash_of`,
+// and `hash_from` all run in a `const`.
+
+priv const BUILT: u64 = {
+    let mut h = Hasher.new()
+    h.write_str("abc")
+    h.write(7)
+    h.finish()
+}
+
+priv const DIRECT: u64 = { hash_of("abc") }
+
+priv fn runtime_built(): u64 {
+    let mut h = Hasher.new()
+    h.write_str("abc")
+    h.write(7)
+    h.finish()
+}
+
+test "hash const" {
+    testout.line(format("{BUILT} {BUILT == runtime_built()}"))
+    testout.line(format("{DIRECT} {DIRECT == "abc".hash()}"))
+    assert_eq(testout.taken(), testout.lines(["18165194896842380836 true", "16654208175385433931 true"]))?
+}
+
+// `Hash` works as a bound (HS2): `hash()`, `hash_from`, `Hasher.write`, and `hash_of` accept a type parameter, and a
+// generic struct derives `Hash` when its parameter is `Hash`.
+
+priv struct Tag : Eq, Hash {
+    name: String,
+    id: i32,
+}
+
+priv struct Wrapper<T> : Eq, Hash {
+    inner: T,
+}
+
+priv fn fingerprint<T: Hash>(value: T): u64 {
+    let mut h = Hasher.new()
+    h.write(value)
+    h.finish()
+}
+
+priv fn seeded_in<T: Hash>(seed: u64, value: T): u64 {
+    let mut h = Hasher.with_seed(seed)
+    h.write(value)
+    h.finish()
+}
+
+priv fn same<T: Hash>(a: T, b: T): bool {
+    hash_of(a) == b.hash()
+}
+
+priv fn from_state<T: Hash>(value: T, state: u64): u64 {
+    value.hash_from(state)
+}
+
+test "hash generic" {
+    let tag = Tag { name: String.from("abc"), id: 7 }
+    testout.line(format("{fingerprint(tag)} {fingerprint(tag) == hash_of(tag)}"))
+    testout.line(format("{seeded_in(3, "abc")}"))
+    let w1 = Wrapper { inner: String.from("x") }
+    let w2 = Wrapper { inner: String.from("y") }
+    testout.line(format("{same(w1, Wrapper { inner: String.from("x") })} {same(w1, w2)}"))
+    testout.line(format("{from_state("c", "ab".hash()) == "abc".hash()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "18165194896842380836 true",
+            "3753867429526904406",
+            "true false",
+            "true",
+        ]))?
+}
+
+// `Hasher` is the hash of HS1 one part at a time (HS3): `write_u64` is the fold step, `write_str` and `write_bytes`
+// fold one word per byte, `write` folds a whole value as `hash()` does but from the current state, and writes
+// concatenate with no separator. `finish` does not consume or reset the hasher.
+
+priv struct TagInHashHasher : Eq, Hash {
+    name: String,
+    id: i32,
+}
+
+test "hash hasher" {
+    let mut h = Hasher.new()
+    testout.line(format("{h.finish()}"))
+    h.write_u8(1)
+    h.write_u32(2)
+    testout.line(format("{h.finish()}"))
+
+    let mut g = Hasher.new()
+    g.write_u64(7)
+    let seven: u64 = 7
+    testout.line(format("{g.finish()} {g.finish() == seven.hash()}"))
+
+    let mut a = Hasher.new()
+    a.write_str("abc")
+    let bytes = "abc".to_utf8()
+    let mut b = Hasher.new()
+    b.write_bytes(bytes[0..bytes.len()])
+    let mut whole = Hasher.new()
+    whole.write("abc")
+    testout.line(
+        format("{a.finish()} {a.finish() == b.finish()} {a.finish() == "abc".hash()} {a.finish() == whole.finish()}"),
+    )
+
+    let mut split = Hasher.new()
+    split.write_str("ab")
+    split.write_str("c")
+    testout.line(format("{split.finish() == a.finish()}"))
+
+    let tag = TagInHashHasher { name: String.from("a"), id: 1 }
+    let mut c = Hasher.new()
+    c.write_u32(1)
+    c.write_str("a")
+    let t = (1, "a")
+    let mut e = Hasher.new()
+    e.write(tag)
+    testout.line(format("{c.finish()} {c.finish() == t.hash()} {e.finish() == tag.hash()}"))
+
+    // A value written after another continues from the state the first left.
+    let mut d = Hasher.new()
+    d.write(3)
+    d.write("abc")
+    let continued = "abc".hash_from(Hasher.new().finish())
+    testout.line(format("{d.finish()} {d.finish() == hash_seeded(3, "abc")}"))
+    let first = "ab".hash()
+    testout.line(format("{"c".hash_from(first) == "abc".hash()} {continued == "abc".hash()}"))
+
+    // `Hasher` is a `Copy` value: a copy branches, and the original is unchanged by writes to the copy.
+    let start = Hasher.new()
+    let mut branch = start
+    branch.write_u8(9)
+    testout.line(format("{start.finish()} {start == Hasher.new()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "14695981039346656037",
+            "589729691727335466",
+            "12638149817160282822 true",
+            "16654208175385433931 true true true",
+            "true",
+            "589763776587810007 true true",
+            "3753867429526904406 true",
+            "true true",
+            "14695981039346656037 true",
+        ]))?
+}
+
+// Equal values hash alike, and `Map` and `Set` still take any `==` key (HS1, HS5): a key whose hash a program can read
+// is found through the table.
+
+priv struct Key : Eq, Hash {
+    name: String,
+    id: i32,
+}
+
+test "hash map consistent" {
+    let a = Key { name: String.from("ann"), id: 1 }
+    let b = Key { name: String.from("ann"), id: 1 }
+    let c = Key { name: String.from("ann"), id: 2 }
+    testout.line(format("{a == b && a.hash() == b.hash()} {a != c && a.hash() != c.hash()}"))
+
+    let mut ages = Map<Key, i32>.new()
+    ages.insert(Key { name: String.from("ann"), id: 1 }, 30)
+    ages.insert(Key { name: String.from("ann"), id: 2 }, 31)
+    ages.insert(Key { name: String.from("bob"), id: 1 }, 40)
+    testout.line(format("{ages.len()} {*ages.get(b).unwrap() == 30}"))
+
+    let mut seen = Set<String>.new()
+    for name in ["x", "y", "z"] {
+        seen.insert(name.to_string())
+    }
+    let mut order = List<usize>.new()
+    let mut i: usize = 0
+    for name in ["x", "y", "z"] {
+        if seen.contains(name.to_string()) {
+            order.push(i)
+        }
+        i = i + 1
+    }
+    testout.line(format("{order[0]} {order[1]} {order[2]}"))
+    assert_eq(testout.taken(), testout.lines(["true true", "3 true", "0 1 2"]))?
+}
+
+// A seed is folded before anything else (HS4): `with_seed(s)` is `new()` then `write_u64(s)`, `hash_seeded` is the
+// seeded hash of a value, and different seeds give different sequences. A bloom filter uses three seeds as three
+// hash functions. The seed is not a secret: this resists nothing.
+
+priv fn bit(seed: u64, text: str): u64 {
+    hash_seeded(seed, text) % 64
+}
+
+priv fn has(filter: u64, b: u64): bool {
+    ((filter >> b) & 1) == 1
+}
+
+test "hash seeded" {
+    testout.line(format("{Hasher.with_seed(0).finish()} {Hasher.with_seed(1).finish()} {Hasher.with_seed(2).finish()}"))
+    testout.line(format("{hash_seeded(0, "abc")} {hash_seeded(1, "abc")} {hash_seeded(2, "abc")}"))
+
+    let mut h = Hasher.new()
+    h.write_u64(2)
+    testout.line(format("{h == Hasher.with_seed(2)} {hash_seeded(2, "abc") != hash_seeded(3, "abc")}"))
+    testout.line(format("{hash_of("abc") == "abc".hash()}"))
+
+    let mut filter: u64 = 0
+    for word in ["abc", "hello"] {
+        testout.line(format("{bit(1, word)} {bit(2, word)} {bit(3, word)}"))
+        filter = filter | (1 << bit(1, word)) | (1 << bit(2, word)) | (1 << bit(3, word))
+    }
+    let present = has(filter, bit(1, "abc")) && has(filter, bit(2, "abc")) && has(filter, bit(3, "abc"))
+    let absent = has(filter, bit(1, "world")) && has(filter, bit(2, "world")) && has(filter, bit(3, "world"))
+    testout.line(format("{present} {absent}"))
+    assert_eq(testout.taken(), testout.lines([
+            "12638153115695167455 12638152016183539244 12638155314718423877",
+            "3375784916657917937 14596296649692061188 8049584617586722283",
+            "true true",
+            "true",
+            "4 43 22",
+            "44 43 58",
+            "true false",
+        ]))?
+}
+
+// `str` and `String` are `Hash`: they fold their UTF-8 bytes, one word per byte, with no length (HS2), starting
+// from the FNV-1a offset basis (HS1). The expected values come from that fold, not from the compiler.
+
+priv struct TagInHashValues : Eq, Hash {
+    name: String,
+    id: i32,
+}
+
+test "hash values" {
+    testout.line(format("{"".hash()}"))
+    let owned = String.from("abc")
+    testout.line(format("{"abc".hash()} {owned.hash()} {"abc".hash() == owned.hash()}"))
+    testout.line(format("{"hello".hash()}"))
+    testout.line(format("{"é".hash()}"))
+
+    let tag = TagInHashValues { name: String.from("abc"), id: 7 }
+    let pair = (String.from("abc"), 7)
+    testout.line(format("{tag.hash()} {pair.hash()}"))
+
+    let some: Option<String> = Option.Some(String.from("abc"))
+    let none: Option<String> = Option.None
+    testout.line(format("{some.hash()} {none.hash()}"))
+
+    testout.line(format("{true.hash()} {'a'.hash()}"))
+    let wide: i32 = -1
+    let narrow: i8 = -1
+    testout.line(format("{wide.hash()} {narrow.hash()}"))
+    let byte: u8 = 255
+    testout.line(format("{byte.hash()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "14695981039346656037",
+            "16654208175385433931 16654208175385433931 true",
+            "11831194018420276491",
+            "775207407765167617",
+            "18165194896842380836 18165194896842380836",
+            "14596296649692061188 12638153115695167455",
+            "12638152016183539244 12638187200555641996",
+            "5808589858502755950 5808589858502755950",
+            "12638352127299873646",
+        ]))?
 }
