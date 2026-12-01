@@ -295,6 +295,18 @@ impl<'a> Checker<'a> {
             }
             tir::Stmt::Expr(e) => self.expr(e, Mode::Move),
         }
+        // Any loan created by this statement that no used binding holds and no scoped task pinned ends with the
+        // statement (RF2 / DR5), even inside a nested block whose statements share `self.stmt`.
+        let mut i = start;
+        while i < self.loans.len() {
+            let loan = &self.loans[i];
+            let held = loan.holders.iter().any(|h| self.last_use[h.0].is_some());
+            if !loan.pinned && !held {
+                self.loans.remove(i);
+            } else {
+                i += 1;
+            }
+        }
     }
 
     /// Gives the loans created by a `let` initializer to the bindings that hold them, and extends loans held by
