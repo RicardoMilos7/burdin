@@ -123,11 +123,31 @@ stopping at the first error) and no others. The `test` item's attributes (`[igno
 `[should_panic]`, `[should_fail]`) and the `burdin test` flags are specified in
 [`spec/test-runner.md`](../spec/test-runner.md).
 
+## Tests in the sources
+
+The tests of the standard library and of the official packages live in their sources, next to the code they test:
+the tests of `List` are `test` items at the end of `std/src/list.bd`, the time types' are in `std/src/time.bd`, and the
+`regex` package's are in `packages/regex/src/regex.bd` (issues #940 and #941). A test's helpers are `priv`.
+`tests/check_source_tests.py` copies `std/` and each `packages/<name>/` to a temporary directory and runs their `test`
+items with `burdin test`, in debug and with `--release`, under the checking allocator; it also fails when a test is
+not discovered. The doc examples are checked by `tests/check_std_docs.py` and the package scripts instead.
+
+```
+python3 tests/check_source_tests.py              # std and every official package that has tests
+python3 tests/check_source_tests.py std regex    # only these
+python3 tests/check_source_tests.py --release    # optimized
+python3 tests/check_source_tests.py --list       # the test count of each library
+```
+
+A change to an official package's files changes its checksum, so the `burdin.lock` of a conformance package that uses
+it (`tests/s3_regex/usage/burdin.lock`) is re-pinned by its next build and committed with the change.
+
 ## Unit packages
 
 Behavior that a `test` item can observe is tested with `test` items run by `burdin test`, not with programs whose
-stdout is compared (issue #1145; the standard library's coverage is issue #940 and the official packages' is issue
-#941). Each such folder has one *unit package*, `<folder>/unit`: a `burdin.toml`, a `src/lib.bd` that carries the
+stdout is compared (issue #1145). A test of a library item goes in that library's source ([Tests in the
+sources](#tests-in-the-sources)); a test of the language itself, which has no source file, goes in a unit package.
+Each such folder has one *unit package*, `<folder>/unit`: a `burdin.toml`, a `src/lib.bd` that carries the
 folder's one `//@ burdin-test passed=N failed=0` directive, and one module per topic in `src/` (usually named after the
 program it replaced, so `m02_basics/while_let.bd` became `m02_basics/unit/src/while_let.bd`). The conformance runner
 runs it like any other `burdin-test` case, in debug and in release, so every test also runs under the checking
@@ -769,13 +789,13 @@ rule; the existing tests listed in that section remain the main coverage, and th
 | 4. Static literals (#25) | `m06_conventions/static_literals`, `const_is_not_a_place` |
 | 5. Pattern bindings and `*h` (#26) | `m05_ownership/heap_move_whole_then_field`, `match_borrowed_binding_readonly`, `match_borrowed_binding_move` |
 | 6. `for` borrows; ranges (#27) | `m06_conventions/for_borrow_forms`, `range_forms`, `for_mutate_array`, `for_mutate_map`, `for_binding_readonly` |
-| 7a. Numeric and `String` names (#28) | `m09_stdlib/unit/src/strings`, `unknown_stdlib_names` |
+| 7a. Numeric and `String` names (#28) | `std/src/text`, `unknown_stdlib_names` |
 | 7b. `List`, `Map`, `Heap` names (#29) | `m09_stdlib/unknown_stdlib_names` (and the existing `list_ops`, `map_ops`) |
-| 7c. File, process, environment names (#30) | `m09_stdlib/unit/src/file_io`, `m09_stdlib/unit/src/std_helpers`, `unknown_stdlib_names` |
+| 7c. File, process, environment names (#30) | `std/src/io`, `m09_stdlib/unit/src/std_helpers`, `unknown_stdlib_names` |
 | 7d. C bridge names (#31) | `m08_modules/cptr_null_arguments`, `cstr_roundtrip`, `extern_signature` |
 | 8. `main` returns unit (#32) | `m02_basics/main_returns_value`, `main_takes_parameter` |
 | 9. Panic output and flush (#33) | `m02_basics/panic_reports_location`, `panic_runs_no_drops` |
-| 10. Binary-safe file I/O (#34) | `m09_stdlib/unit/src/file_io` |
+| 10. Binary-safe file I/O (#34) | `std/src/io` |
 | 11. `Drop` declaration (#35) | `m05_ownership/drop_signature`, `drop_derive` |
 | 12. Literals and division (#36) | `m02_basics/unit/src/division`, `m02_basics/literal_suffix`, `m02_basics/unit/src/literal_inference` |
 | 13. Declaration layout (#37) | `m04_data/unit/src/declaration_layout` |
@@ -785,7 +805,7 @@ rule; the existing tests listed in that section remain the main coverage, and th
 
 Settling them also fixed four implementation gaps: `Drop` now rejects a read-only or `own` receiver (E0003),
 `CPtr.null` rejects arguments (E0004), `<`/`<=`/`>`/`>=` work on `str` and `String` (they previously crashed in
-code generation; `m09_stdlib/unit/src/strings`), and an invalid `extern "C"` type or convention has its own code, E0162
+code generation; `std/src/text`), and an invalid `extern "C"` type or convention has its own code, E0162
 (`m08_modules/extern_signature`).
 
 ## Intentional choices and deviations
@@ -805,7 +825,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 - **One implicit conversion (deviation).** A `String` passed where `str` is expected is borrowed as a `str`; no other
   conversion is implicit, and it applies at every position that has a `str` type. The design says "no implicit conversions".
   Decision 2; [memory rules](../spec/memory-rules.md) IC1; `m06_conventions/str_views.bd`,
-  `m06_conventions/string_str_conversion.bd`, `m09_stdlib/unit/src/strings.bd`.
+  `m06_conventions/string_str_conversion.bd`, `std/src/text.bd`.
 - **Views are copyable without deriving `Copy` (deviation).** `&T`, `str`, `[T]`, and `CPtr<T>` are Copy; `&mut T` is
   not. The design makes copying explicit except for `Copy` types and does not derive `Copy` on these. Decision 3;
   `m06_conventions/references_basic.bd`, `views_are_copy.bd`, `str_views.bd`, `slice_views.bd`; RF4.
@@ -910,27 +930,27 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 - **`String` length is byte-based, and slicing keeps the text valid UTF-8.** `s.len()` is bytes and `chars()` iterates
   Unicode scalar values. `s[a..b]` on `str` or `String` panics unless both ends are character boundaries (issue #916),
   so a `str` is always valid UTF-8; `get(a, b)` is the `Option.None` form. The design says UTF-8 but does not define `len`.
-  `m09_stdlib/unit/src/strings.bd`, `m09_stdlib/unit/src/file_io.bd`, `m24_stdlib/string_slice_boundary`,
+  `std/src/text.bd`, `std/src/io.bd`, `m24_stdlib/string_slice_boundary`,
   `string_slice_start_aborts`, `string_slice_end_aborts`, `string_slice_const_aborts`; decision 7.
 - **`String` and `str` compare by bytes.** `==`/`!=` and `<`/`<=`/`>`/`>=` require both operands to have the same
   type; there is no conversion in an operator. `List<String>.sort()` uses the same order.
-  `m09_stdlib/unit/src/strings.bd`; [standard library](../spec/stdlib.md).
+  `std/src/text.bd`; [standard library](../spec/stdlib.md).
 - **`Map` is a hash table; its iteration order is unspecified.** The design names a hash map, and the implementation
   is open addressing with linear probing in the map's three-word buffer: a zero hash marks an empty slot, growth
   rehashes at a 3/4 load factor, and removal shifts the rest of the probe cluster back. Any type with `==` is a key
   (no `Hash` requirement): integers, floats, text, tuples, structs, enums, `Option`, `Result`, and ranges hash
   structurally. Iteration scans the slots, so tests sum or sort instead of depending on order
-  (`m09_stdlib/unit/src/collections.bd`, `m09_stdlib/unit/src/map_key_types.bd`, `m09_stdlib/unit/src/word_count.bd`).
+  (`std/src/map.bd`, `m09_stdlib/unit/src/word_count.bd`).
 - **`Option` and `Result` expose a subset (deviation).** The tests use `unwrap`, `expect`, `is_some`, `is_none`,
   `orelse`, and `?` (and `is_ok`/`is_err` exist); the design's `map`, `and_then`, `unwrap_or`, `ok_or`, and the rest
-  are not implemented until stage 1 (issue #481). `m09_stdlib/unit/src/option_result_basics.bd`.
+  are not implemented until stage 1 (issue #481). `std/src/option.bd`.
 - **Only `wrapping_*` and `checked_*` exist.** The design also lists `saturating_*` and `overflowing_*`; the stage 0
   subset narrows the set. `m02_basics/unit/src/casts_and_numeric_methods.bd`.
 - **128-bit integers arrived after stage 0 (issue #273).** Stage 0 stops at `i64`/`u64`, as the stage 0 subset says.
   `i128` and `u128` are now implemented; the rules are in `spec/int128.md` (I128-1 to I128-13), and `tests/int128/`
   and the two checks in `tests/check_bindgen.py` witness them.
 - **File I/O is binary-safe.** No newline translation on Windows and no UTF-8 normalization. Decision 10;
-  `m09_stdlib/unit/src/file_io.bd`.
+  `std/src/io.bd`.
 - **`env.args()` puts the program name first.** The design names `std.env.args()` but not its contents. Decision 7;
   `m09_stdlib/env_args.bd`.
 - **C bridge surface.** `CPtr<T>` (with `null`, `is_null`, load/store through `*p`, `==`/`!=`, offsets `p ± n` and

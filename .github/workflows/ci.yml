@@ -433,6 +433,12 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_regex.py
 
+      - name: Run the tests in the std and package sources
+        if: matrix.part == 'tools-pkg'
+        run: |
+          python3 tests/check_source_tests.py
+          python3 tests/check_source_tests.py --release
+
       - name: Check the http package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_http.py
@@ -950,6 +956,12 @@ jobs:
       - name: Check the regex package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_regex.py
+
+      - name: Run the tests in the std and package sources
+        if: matrix.part == 'tools-pkg'
+        run: |
+          python3 tests/check_source_tests.py
+          python3 tests/check_source_tests.py --release
 
       - name: Check the http package
         if: matrix.part == 'tools-pkg'
@@ -1488,6 +1500,12 @@ jobs:
       - name: Check the regex package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_regex.py
+
+      - name: Run the tests in the std and package sources
+        if: matrix.part == 'tools-pkg'
+        run: |
+          python tests/check_source_tests.py
+          python tests/check_source_tests.py --release
 
       - name: Check the http package
         if: matrix.part == 'tools-pkg'

@@ -239,6 +239,11 @@ impl Sema<'_> {
     /// `assert(...)?` in a test or in a helper that returns `Result` reports a failure to the runner. The
     /// definitions live in `std` behind names the prelude does not otherwise use; this replaces the prelude's
     /// panicking bindings wherever they were installed and leaves a module's own `assert` alone.
+    ///
+    /// The modules of `std` itself get no prelude, so a `test` item in `std/src/list.bd` would otherwise have no
+    /// assertions: every standard module but the one that declares them gets the test forms under the public names
+    /// when it binds nothing by those names (`spec/test-runner.md`, "Tests in the standard library"). No `std` code
+    /// outside a `test` item calls an assertion, and a normal build strips the tests, so this changes nothing else.
     fn install_test_assertions(&mut self, std_modules: &[usize]) {
         let Some(&std_module) = std_modules.first() else { return };
         for (public, hidden) in
@@ -248,6 +253,10 @@ impl Sema<'_> {
             let panicking = std_value(&self.globals, std_modules, public);
             for module in 0..self.globals.modules.len() {
                 if self.globals.modules[module].package == self.globals.modules[std_module].package {
+                    let declares = self.globals.exported_value(module, hidden).is_some();
+                    if !declares && !self.globals.modules[module].values.contains_key(public) {
+                        self.globals.modules[module].values.insert(public.to_string(), test_global);
+                    }
                     continue;
                 }
                 let current = self.globals.modules[module].values.get(public).copied();

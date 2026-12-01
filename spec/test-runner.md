@@ -122,6 +122,18 @@ The target is a `.bd` file or a package directory.
 - `--doc` drops the `test` blocks instead of adding anything: only the doc tests are selected, listed, and run, and
   no `test` block is compiled. Every other option applies to the doc tests like any other test.
 
+### Tests in the standard library
+
+The standard library is a package (`std/burdin.toml`), so `burdin test std` runs the `test` items in its sources: a
+module's tests sit at the end of its own file, next to the code they test. The modules of `std` get no prelude, so
+in a test build every standard module except `assert.bd`, the one that declares them, is given the test forms of
+`assert`, `assert_eq`, and `assert_ne` under those names, the same `Result`-returning forms every other module gets;
+a module that binds one of those names itself keeps its own. A normal build strips the tests and gives `std` no
+assertions, so the embedded library is unchanged. A test's helper types and functions are `priv`, so they never reach
+the prelude. The doc tests of `std` are named `<owner> (line N)`; `burdin test std --skip "(line "` runs only the
+`test` items. An official package's tests live in its sources the same way (`packages/crypto/src/`), and
+`tests/check_source_tests.py` runs both in a copy of each library.
+
 ### The full path
 
 Every test has a *full path*, which is what filters match and what `--list` prints:
