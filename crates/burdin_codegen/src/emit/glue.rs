@@ -605,8 +605,16 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             .map_err(llvm_err)?
             .into_int_value();
         let align = self.value_align(elem);
-        let size = self.usize_ty.const_int(self.elem_size(elem), false);
-        let _ = size;
+        // A list with no capacity has no buffer (`std/src/list.bd`: `cap == 0` means a null `ptr`, and `drop` frees only
+        // when `cap > 0`), so its clone allocates nothing either. Allocating a byte here leaked it: `drop` never freed
+        // it, and the first `push` replaced it with a new buffer.
+        let empty =
+            self.builder.build_int_compare(IntPredicate::EQ, cap, usize_ty.const_zero(), "").map_err(llvm_err)?;
+        let entry = self.builder.get_insert_block().expect("a clone is emitted inside a function");
+        let allocate = self.new_block("seq.clone.alloc");
+        let done = self.new_block("seq.clone.done");
+        self.builder.build_conditional_branch(empty, done, allocate).map_err(llvm_err)?;
+        self.builder.position_at_end(allocate);
         let new_base = self.alloc_in(alloc, dst_alloc_addr, at_least_one, align, None)?;
         if let Some(elem_t) = self.llvm_ty(elem) {
             let index = self.alloca(usize_ty.into(), "clone.i")?;
@@ -629,6 +637,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
             self.builder.position_at_end(exit);
         }
+        let allocated = self.builder.get_insert_block().expect("a clone is emitted inside a function");
+        self.builder.build_unconditional_branch(done).map_err(llvm_err)?;
+        self.builder.position_at_end(done);
+        let buffer = self.builder.build_phi(ptr_ty, "seq.clone.ptr").map_err(llvm_err)?;
+        buffer.add_incoming(&[(&ptr_ty.const_null(), entry), (&new_base, allocated)]);
+        let new_base = buffer.as_basic_value().into_pointer_value();
         let dst_ptr_field = field(self, dst, 0)?;
         let dst_len_field = field(self, dst, 1)?;
         let dst_cap_field = field(self, dst, 2)?;
