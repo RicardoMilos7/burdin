@@ -1,0 +1,51 @@
+// `std/src/rw.bd` (issue #1036): reading a 100 MiB file whole with `read_to_string` and line by line with `lines()`
+// through a `BufReader`, and the same through an in-memory `Cursor`. The file lives under `target/`, which git
+// ignores; the first call of a body writes it, during the warmup, and later calls only check that it is there.
+
+const ROOT: str = "target/stdbench-rw"
+const TEXT: str = "target/stdbench-rw/text.txt"
+
+// 64 bytes per line: 63 characters and a newline. 1,638,400 lines = 100 MiB.
+const LINE_64: str = "the quick brown fox jumps over the lazy dog 0123456789 abcdefgh\n"
+
+fn text_file(): str {
+    if !exists(TEXT) {
+        create_dir_all(ROOT).unwrap()
+        let mut w = BufWriter.with_capacity(65536, File.create(TEXT).unwrap())
+        let block = LINE_64.repeat(1024)
+        let mut i = 0
+        while i < 1600 {
+            w.write_text(block.as_str()).unwrap()
+            i = i + 1
+        }
+        w.flush().unwrap()
+    }
+    TEXT
+}
+
+bench "read_to_string 100 MiB file" {
+    let mut f = File.open(text_file()).unwrap()
+    black_box(f.read_to_string().unwrap())
+}
+
+bench "lines 100 MiB file" {
+    let f = File.open(text_file()).unwrap()
+    let mut total: usize = 0
+    for line in BufReader.new(f).lines() {
+        total = total + line.unwrap().len()
+    }
+    black_box(total)
+}
+
+bench "read_to_string 1 MiB cursor" {
+    let mut c = Cursor.from_text(LINE_64.repeat(16384).as_str())
+    black_box(c.read_to_string().unwrap())
+}
+
+bench "lines 1 MiB cursor" {
+    let mut total: usize = 0
+    for line in Cursor.from_text(LINE_64.repeat(16384).as_str()).lines() {
+        total = total + line.unwrap().len()
+    }
+    black_box(total)
+}

@@ -209,9 +209,12 @@ struct BufWriter<W: Write> {                         // Write, and Seek when W i
 - **Reading appends.** `read` appends at most `max` bytes to the caller's list and returns how many it appended, so
   no read allocates a buffer of its own. `Result.Ok(0)` is the end of the input (or a `max` of 0). A reader may append fewer
   bytes than asked for. `read_exact` keeps reading until `count` bytes have been appended, and a source that ends
-  first is `IoError.UnexpectedEof`; the bytes it did produce stay in the list. `read_to_end` appends everything left
-  and returns the count. `read_to_string` collects it as text, and bytes that are not valid UTF-8 are
-  `IoError.InvalidData` (the file functions above do not check, as they return what the file holds).
+  first is `IoError.UnexpectedEof`; the bytes it did produce stay in the list, and the list reserves `count` first.
+  `read_to_end` appends everything left and returns the count; each read fills the room the list has, and when there
+  is none the list grows by a chunk that starts at 4 KiB and doubles up to 64 KiB (`Cursor` reserves exactly what is
+  left, and `BufReader` hands over its buffer and then reads past it). `read_to_string` collects it as text, and bytes
+  that are not valid UTF-8 are `IoError.InvalidData` (the file functions above do not check, as they return what the
+  file holds). The list the bytes were read into becomes the `String` without a copy (issue #1036).
 - **Writing takes a prefix.** `write` takes a prefix of `data` and returns its length. `write_all` calls it until every
   byte is taken, and a sink that takes none of a non-empty `data` is `IoError.WriteZero`. `write_text` writes the
   UTF-8 bytes of a string and `write_line` adds one `\n`. `flush` pushes what the writer holds to what it wraps; a
@@ -219,8 +222,9 @@ struct BufWriter<W: Write> {                         // Write, and Seek when W i
 - **`BufRead`.** `read_until` appends up to and including the first `delim` byte, or up to the end of the input, and
   returns how many bytes it appended (`0` at the end). `read_line` is the one `Stdin` provides, for any
   buffered reader: it drops the `\n` and the `\r` of a `\r\n`, returns `Result.Ok(Option.None)` at the end, accepts a last line with
-  no terminator, and reports bytes that are not valid UTF-8 as `IoError.InvalidData`. `lines` yields each line as a
-  `Result`, and stops after the first error.
+  no terminator, and reports bytes that are not valid UTF-8 as `IoError.InvalidData`. The line's list, with the
+  terminator truncated off, becomes the `String`, so a line from a `Cursor`, or from a `BufReader` that holds the whole
+  line, costs one allocation. `lines` yields each line as a `Result`, and stops after the first error.
 - **`Cursor`** holds a `List<u8>` and a position. It reads and `read_until`s from the position, writes over the bytes
   at the position (growing the list at the end, and filling the gap with zeros when the position is past the end),
   and seeks. `Seek.position` is `seek(SeekFrom.Current(0))`.
@@ -230,21 +234,23 @@ struct BufWriter<W: Write> {                         // Write, and Seek when W i
 - **`BufReader`** asks the wrapped reader for its capacity at a time, so many small reads cost one inner read; a read
   of at least the capacity, with nothing buffered, goes straight to the wrapped reader. `capacity` 0 panics. A seek
   counts the buffered bytes, so `Current` is relative to what the program has read, and then discards the buffer.
-  `into_inner` returns the wrapped reader and drops what was buffered.
+  `into_inner` returns the wrapped reader and drops what was buffered. Its buffer is allocated once, at the capacity,
+  on the first fill.
 - **`BufWriter`** holds writes until the next one would overflow the capacity, then writes the buffer to the wrapped
   writer; a write of at least the capacity goes straight through after the buffer is flushed. `capacity` 0 panics.
   `flush` writes the buffer and flushes the wrapped writer. A failed write leaves the bytes the wrapped writer did not
   take in the buffer. **Dropping a `BufWriter` flushes the buffer and ignores a failure**; call `flush` or
   `into_inner` to see one. `into_inner` flushes, returns the writer, and leaves nothing for the drop to write twice.
-  A seek flushes first.
+  A seek flushes first. Its buffer is allocated once, at the capacity, on the first buffered write, and is reused
+  across flushes. `write_text` and `write_line` write the text's bytes without copying them.
 - **`copy`** moves the bytes through one buffer of 64 KiB, allocated once per call, and does not flush `to`
-  (`fs.copy_file` uses the same size; issue #1021).
+  (`fs.copy_file` uses the same constant, `COPY_CHUNK`; issue #1021).
 - **`BytesMut`** implements `Write`: writing appends to the buffer. The standard-stream handles implement the
   interfaces too (see "Streams"). File handles are issue #702, which will implement `Read`, `Write`, and `Seek`.
 
 The tests are `m24_stdlib/rw_cursor_read`, `rw_cursor_write_seek`, `rw_read_exact_eof`, `rw_read_chunks`, `rw_write_all`,
 `rw_bufreader_lines`, `rw_bufreader_buffering`, `rw_bufwriter`, `rw_bufwriter_drop`, `rw_seek_buffered`, `rw_copy`,
-`rw_bytesmut_write`, `rw_error_propagation`, `rw_reader_needs_read`, `rw_bufreader_capacity_zero`, and
+`rw_bytesmut_write`, `rw_error_propagation`, `rw_reader_needs_read`, `rw_bufreader_capacity_zero`, `rw_allocations`, and
 `rw_bufwriter_capacity_zero`; the stream handles are covered by `io_stdout_handle`, `io_stdout_write_bytes`,
 `io_stderr_write_bytes`, `io_stdin_read_line`, `io_stdin_read_to_string`, `io_stdin_read_bytes`, and
 `io_stdin_buffered_lines`.

@@ -11,7 +11,7 @@ use io.{IoError, IoErrorKind}
 use iter.Iterator
 use path.Path
 use reactor.offload
-use rw.{Read, Seek, SeekFrom, Write}
+use rw.{COPY_CHUNK, Read, Seek, SeekFrom, Write}
 use target.{Os, os}
 use text.truncate
 
@@ -1316,7 +1316,7 @@ fn read(path: str): Result<List<u8>, IoError> {
     let mut bytes = List<u8>.with_capacity(size + 1)
     loop {
         let room = bytes.capacity() - bytes.len()
-        let n = file.read(mut bytes, if room > 0 { room } else { 65536 })?
+        let n = file.read(mut bytes, if room > 0 { room } else { COPY_CHUNK })?
         if n == 0 {
             return Result.Ok(bytes)
         }
@@ -1453,10 +1453,10 @@ priv fn copy_fds(from: i32, to: i32): Result<u64, CopyFailure> {
 /// The portable copy: the rest of `from` into `to` through one 64 KiB buffer, counting from `total`.
 priv fn copy_chunks(from: i32, to: i32, total: u64): Result<u64, CopyFailure> {
     let mut total = total
-    let mut chunk = List<u8>.with_capacity(65536)
+    let mut chunk = List<u8>.with_capacity(COPY_CHUNK)
     loop {
         chunk.clear()
-        let n = match __file_read(from, mut chunk, 65536) {
+        let n = match __file_read(from, mut chunk, COPY_CHUNK) {
             Result.Ok(n) => n,
             Result.Err(_) => return Result.Err(CopyFailure.Read(__file_error())),
         }

@@ -7,7 +7,7 @@
 // outward through any depth of wrappers.
 
 use bytes.BytesMut
-use encoding.{from_utf8, to_utf8}
+use encoding.to_utf8
 use fmt.{Debug, Formatter}
 use io.IoError
 use iter.Iterator
@@ -46,6 +46,7 @@ interface Read {
     /// assert_eq(buf.len(), 2)
     /// ```
     fn read_exact(mut self, mut buf: List<u8>, count: usize): Result<(), IoError> {
+        buf.reserve(count)
         let mut left = count
         while left > 0 {
             let n = self.read(mut buf, left)?
@@ -57,7 +58,9 @@ interface Read {
         Result.Ok(())
     }
 
-    /// Appends everything left to `buf` and returns how many bytes that was.
+    /// Appends everything left to `buf` and returns how many bytes that was. Each read fills the room `buf` already
+    /// has; when there is none, `buf` grows by a chunk that starts at 4 KiB and doubles up to 64 KiB, so a long input
+    /// costs few reads and few reallocations, and a short one a single allocation.
     ///
     /// ```
     /// let mut src = Cursor.from_text("abc")
@@ -66,8 +69,16 @@ interface Read {
     /// ```
     fn read_to_end(mut self, mut buf: List<u8>): Result<usize, IoError> {
         let mut total: usize = 0
+        let mut chunk = READ_CHUNK_MIN
         loop {
-            let n = self.read(mut buf, 4096)?
+            if buf.capacity() == buf.len() {
+                buf.reserve(chunk)
+                if chunk < COPY_CHUNK {
+                    chunk = chunk * 2
+                }
+            }
+            let room = buf.capacity() - buf.len()
+            let n = self.read(mut buf, room)?
             if n == 0 {
                 return Result.Ok(total)
             }
@@ -75,7 +86,8 @@ interface Read {
         }
     }
 
-    /// Reads everything left as text. The bytes must be valid UTF-8, or the result is `IoError.InvalidData`.
+    /// Reads everything left as text. The bytes must be valid UTF-8, or the result is `IoError.InvalidData`. The
+    /// buffer the bytes were read into becomes the `String`, so the text is not copied.
     ///
     /// ```
     /// let mut src = Cursor.from_text("abc")
@@ -84,7 +96,7 @@ interface Read {
     fn read_to_string(mut self): Result<String, IoError> {
         let mut bytes = List<u8>.new()
         self.read_to_end(mut bytes)?
-        match from_utf8(bytes[0..bytes.len()]) {
+        match String.from_utf8(bytes) {
             Result.Ok(text) => Result.Ok(text),
             Result.Err(_) => Result.Err(IoError.InvalidData),
         }
@@ -147,8 +159,7 @@ interface Write {
     /// assert_eq(sink.get_ref().len(), 2)
     /// ```
     fn write_text(mut self, text: str): Result<(), IoError> {
-        let bytes = text.to_utf8()
-        self.write_all(bytes[0..bytes.len()])
+        self.write_all(text.as_bytes())
     }
 
     /// Writes `text` and one `\n`.
@@ -160,9 +171,7 @@ interface Write {
     /// ```
     fn write_line(mut self, text: str): Result<(), IoError> {
         self.write_text(text)?
-        let mut newline = List<u8>.new()
-        newline.push(10)
-        self.write_all(newline[0..1])
+        self.write_all("\n".as_bytes())
     }
 }
 
@@ -245,7 +254,8 @@ interface BufRead requires Read {
 
     /// Reads one line without its terminator: the `\n`, and the `\r` of a `\r\n` pair, are dropped. `Ok(None)` is the
     /// end of the input, and the last line may have no terminator. The bytes must be valid UTF-8
-    /// (`IoError.InvalidData`).
+    /// (`IoError.InvalidData`). The line's buffer becomes the `String`, so a line costs one allocation when the
+    /// source can size it (a `Cursor`, or a `BufReader` that holds the whole line).
     ///
     /// ```
     /// let mut r = Cursor.from_text("one\ntwo")
@@ -266,7 +276,8 @@ interface BufRead requires Read {
                 end = end - 1
             }
         }
-        match from_utf8(bytes[0..end]) {
+        bytes.truncate(end)
+        match String.from_utf8(bytes) {
             Result.Ok(text) => Result.Ok(Option.Some(text)),
             Result.Err(_) => Result.Err(IoError.InvalidData),
         }
@@ -320,8 +331,11 @@ Lines<R> : Iterator<Result<String, IoError>> where R: BufRead {
 }
 
 /// The size of `copy`'s buffer, which `fs.copy_file` uses too (issue #1021): large enough that copying a file costs
-/// few system calls, and allocated once per copy.
+/// few system calls, and allocated once per copy. It is also the largest chunk `read_to_end` grows by.
 priv const COPY_CHUNK: usize = 65536
+
+/// The first chunk `read_to_end` grows an empty buffer by; it doubles up to `COPY_CHUNK`.
+priv const READ_CHUNK_MIN: usize = 4096
 
 /// Copies every byte `from` has left into `to` and returns how many it copied. It does not flush `to`. The bytes go
 /// through one buffer of 64 KiB, allocated once.
@@ -412,51 +426,89 @@ Cursor {
     fn into_inner(own self): List<u8> {
         self.data
     }
+
+    /// How many bytes are left from the position to the end; 0 when the position is past the end.
+    priv fn remaining(self): usize {
+        if self.pos < self.data.len() {
+            self.data.len() - self.pos
+        } else {
+            0
+        }
+    }
+}
+
+/// The smaller of `a` and `b`.
+priv fn smaller(a: usize, b: usize): usize {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+/// The end of the run that starts at `start` and goes through the first `delim`, or to the end of `data`.
+priv fn through(data: [u8], start: usize, delim: u8): usize {
+    let mut i = start
+    while i < data.len() {
+        if data[i] == delim {
+            return i + 1
+        }
+        i = i + 1
+    }
+    data.len()
 }
 
 Cursor : Read {
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
-        let mut n: usize = 0
-        while n < max && self.pos < self.data.len() {
-            buf.push(self.data[self.pos])
-            self.pos = self.pos + 1
-            n = n + 1
+        let n = smaller(max, self.remaining())
+        if n == 0 {
+            return Result.Ok(0)
         }
+        buf.extend_from_slice(self.data[self.pos..self.pos + n])
+        self.pos = self.pos + n
         Result.Ok(n)
+    }
+
+    /// The rest of the data is known, so `buf` grows once, by exactly that much.
+    fn read_to_end(mut self, mut buf: List<u8>): Result<usize, IoError> {
+        let n = self.remaining()
+        self.read(mut buf, n)
     }
 }
 
 Cursor : BufRead {
     fn read_until(mut self, delim: u8, mut buf: List<u8>): Result<usize, IoError> {
-        let mut n: usize = 0
-        while self.pos < self.data.len() {
-            let b = self.data[self.pos]
-            buf.push(b)
-            self.pos = self.pos + 1
-            n = n + 1
-            if b == delim {
-                break
-            }
+        if self.remaining() == 0 {
+            return Result.Ok(0)
         }
-        Result.Ok(n)
+        let start = self.pos
+        let stop = through(self.data.as_slice(), start, delim)
+        buf.extend_from_slice(self.data[start..stop])
+        self.pos = stop
+        Result.Ok(stop - start)
     }
 }
 
 Cursor : Write {
     fn write(mut self, data: [u8]): Result<usize, IoError> {
-        while self.data.len() < self.pos {
-            self.data.push(0)
-        }
-        let mut i: usize = 0
-        while i < data.len() {
-            if self.pos < self.data.len() {
-                self.data[self.pos] = data[i]
-            } else {
-                self.data.push(data[i])
+        // A position past the end is filled with zeros first; the room for the zeros and the new bytes is reserved
+        // together, so the buffer grows at most once.
+        if self.data.len() < self.pos {
+            let room = self.pos - self.data.len() + data.len()
+            self.data.reserve(room)
+            while self.data.len() < self.pos {
+                self.data.push(0)
             }
-            self.pos = self.pos + 1
+        }
+        // The bytes over existing data replace it in place; the rest are appended in one step.
+        let over = smaller(data.len(), self.data.len() - self.pos)
+        let mut i: usize = 0
+        while i < over {
+            self.data[self.pos + i] = data[i]
             i = i + 1
         }
+        self.data.extend_from_slice(data[over..data.len()])
+        self.pos = self.pos + data.len()
         Result.Ok(data.len())
     }
 
@@ -570,6 +622,8 @@ BufReader<R> where R: Read {
         if self.pos >= self.buf.len() {
             self.buf.clear()
             self.pos = 0
+            // The buffer is allocated once, at its full size, the first time it is filled.
+            self.buf.reserve_exact(self.cap)
             self.inner.read(mut self.buf, self.cap)?
         }
         Result.Ok(self.buf.len() - self.pos)
@@ -585,17 +639,20 @@ BufReader<R> : Read where R: Read {
             return self.inner.read(mut buf, max)
         }
         let have = self.fill()?
-        let mut n = max
-        if have < n {
-            n = have
-        }
-        let mut i: usize = 0
-        while i < n {
-            buf.push(self.buf[self.pos + i])
-            i = i + 1
-        }
+        let n = smaller(max, have)
+        buf.extend_from_slice(self.buf[self.pos..self.pos + n])
         self.pos = self.pos + n
         Result.Ok(n)
+    }
+
+    /// What is buffered goes to `buf` first; the rest is read straight from the wrapped reader, past the buffer.
+    fn read_to_end(mut self, mut buf: List<u8>): Result<usize, IoError> {
+        let have = self.buffered()
+        buf.extend_from_slice(self.buf[self.pos..self.buf.len()])
+        self.buf.clear()
+        self.pos = 0
+        let rest = self.inner.read_to_end(mut buf)?
+        Result.Ok(have + rest)
     }
 }
 
@@ -607,15 +664,12 @@ BufReader<R> : BufRead where R: Read {
             if have == 0 {
                 return Result.Ok(total)
             }
-            let mut found = false
-            while self.pos < self.buf.len() && !found {
-                let b = self.buf[self.pos]
-                buf.push(b)
-                self.pos = self.pos + 1
-                total = total + 1
-                found = b == delim
-            }
-            if found {
+            let start = self.pos
+            let stop = through(self.buf.as_slice(), start, delim)
+            buf.extend_from_slice(self.buf[start..stop])
+            self.pos = stop
+            total = total + (stop - start)
+            if self.buf[stop - 1] == delim {
                 return Result.Ok(total)
             }
         }
@@ -727,7 +781,8 @@ BufWriter<W> where W: Write {
             return Result.Ok(())
         }
         // The pending bytes move out of the buffer while they are written, so the call borrows no other part of `self`.
-        let pending = mem.replace(mut self.buf, List<u8>.new())
+        // The same allocation moves back afterwards, so flushing never allocates.
+        let mut pending = mem.replace(mut self.buf, List<u8>.new())
         let mut done: usize = 0
         let mut failure: Option<IoError> = Option.None
         while done < pending.len() && failure.is_none() {
@@ -737,11 +792,15 @@ BufWriter<W> where W: Write {
                 Result.Err(e) => { failure = Option.Some(e) }
             }
         }
-        let mut i = done
-        while i < pending.len() {
-            self.buf.push(pending[i])
+        // The bytes the writer did not take move to the front, in place.
+        let left = pending.len() - done
+        let mut i: usize = 0
+        while done > 0 && i < left {
+            pending[i] = pending[done + i]
             i = i + 1
         }
+        pending.truncate(left)
+        self.buf = pending
         match failure {
             Option.Some(e) => Result.Err(e),
             Option.None => Result.Ok(()),
@@ -757,11 +816,10 @@ BufWriter<W> : Write where W: Write {
         if data.len() >= self.cap {
             return self.inner[0].write(data)
         }
-        let mut i: usize = 0
-        while i < data.len() {
-            self.buf.push(data[i])
-            i = i + 1
-        }
+        // The buffer is allocated once, at its full size, the first time it holds bytes.
+        let room = self.cap - self.buf.len()
+        self.buf.reserve_exact(room)
+        self.buf.extend_from_slice(data)
         Result.Ok(data.len())
     }
 
