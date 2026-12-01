@@ -252,12 +252,10 @@ struct BufWriter<W: Write> {                         // Write, and Seek when W i
 - **`BytesMut`** implements `Write`: writing appends to the buffer. The standard-stream handles implement the
   interfaces too (see "Streams"). File handles are issue #702, which will implement `Read`, `Write`, and `Seek`.
 
-The tests are `m24_stdlib/rw_cursor_read`, `rw_cursor_write_seek`, `rw_read_exact_eof`, `rw_read_chunks`, `rw_write_all`,
-`rw_bufreader_lines`, `rw_bufreader_buffering`, `rw_bufwriter`, `rw_bufwriter_drop`, `rw_seek_buffered`, `rw_copy`,
-`rw_bytesmut_write`, `rw_error_propagation`, `rw_reader_needs_read`, `rw_bufreader_capacity_zero`, `rw_allocations`, and
-`rw_bufwriter_capacity_zero`; the stream handles are covered by `io_stdout_handle`, `io_stdout_write_bytes`,
-`io_stderr_write_bytes`, `io_stdin_read_line`, `io_stdin_read_to_string`, `io_stdin_read_bytes`, `io_stdin_blocks`, and
-`io_stdin_buffered_lines`.
+The tests are `std/src/rw.bd`, `m24_stdlib/rw_reader_needs_read`, `std/src/rw.bd`, `m24_stdlib/rw_allocations`, and
+`std/src/rw.bd`; the stream handles are covered by `m24_stdlib/io_stdout_handle`, `m24_stdlib/io_stdout_write_bytes`,
+`m24_stdlib/io_stderr_write_bytes`, `m24_stdlib/io_stdin_read_line`, `m24_stdlib/io_stdin_read_to_string`, `m24_stdlib/io_stdin_read_bytes`, `m24_stdlib/io_stdin_blocks`, and
+`m24_stdlib/io_stdin_buffered_lines`.
 
 ## Numbers and parsing
 
@@ -338,8 +336,8 @@ and then into one buffer of exactly the text's length that becomes the `String`,
 `Display` and `{:x}`, `{:b}`, and `{:o}` formatting use the same writer. A value past 64 bits is cut into chunks with
 one 128-bit division each, and the digits of a chunk use 64-bit division. `parse_radix` reads the text's bytes in
 place and allocates nothing. `count_ones`, `leading_zeros`, and `trailing_zeros` are shared the same way and run
-without a loop over the bits. Tests: `m24_stdlib/int_radix_every_type` (every type's minimum and maximum in every radix
-from 2 to 36), `int_radix_allocations`, `int_bit_counts`; benchmarks: `benches/std/src/int.bd`.
+without a loop over the bits. Tests: `std/src/int.bd` (every type's minimum and maximum in every radix
+from 2 to 36), `m24_stdlib/int_radix_allocations`, `std/src/int.bd`; benchmarks: `benches/std/src/int.bd`.
 
 `N` is the size of the type in bytes (1, 2, 4, or 8). The target is little-endian everywhere Burdin runs, so `ne` is
 `le`. The `from_*_bytes` functions are the one case of an associated function that is not `parse`: `T.name(...)` on an
@@ -495,11 +493,10 @@ same function for every integer source, written `T.try_from(v)` and returning `R
 
 Conversions from `char`, and a `try_from` for other primitive types, are not part of this section.
 
-Tests: `m24_stdlib/try_from_bound_run`, `try_from_bound_arity`, `try_from_bound_body_mismatch`, `try_from_bound_call`,
-`try_from_bound_no_bound`, `try_from_bound_projection`, `try_from_bound_wrong_source`; `m24_stdlib/try_from_int`, `try_from_user`, `try_from_from_sources`, `try_from_str`, `try_from_error`,
-`try_from_expect_aborts`, `try_from_bad_return`, `try_from_missing_method`, `try_from_orphan`, `try_from_bad_source`,
-`try_from_arity`, `try_from_duplicate`, `try_from_member_clash`, `try_from_int_float`, `try_from_int_arity`,
-`try_from_no_source`, `try_from_no_impl`, `try_from_derive`, `try_from_any`, `try_from_question_missing`.
+Tests: `std/src/int.bd`, `m24_stdlib/try_from_bound_arity`, `m24_stdlib/try_from_bound_body_mismatch`, `m24_stdlib/try_from_bound_call`,
+`m24_stdlib/try_from_bound_no_bound`, `m24_stdlib/try_from_bound_projection`, `m24_stdlib/try_from_bound_wrong_source`; `std/src/int.bd`, `m24_stdlib/try_from_user`, `std/src/int.bd`, `m24_stdlib/try_from_str`, `std/src/int.bd`, `m24_stdlib/try_from_bad_return`, `m24_stdlib/try_from_missing_method`, `m24_stdlib/try_from_orphan`, `m24_stdlib/try_from_bad_source`,
+`m24_stdlib/try_from_arity`, `m24_stdlib/try_from_duplicate`, `m24_stdlib/try_from_member_clash`, `m24_stdlib/try_from_int_float`, `m24_stdlib/try_from_int_arity`,
+`m24_stdlib/try_from_no_source`, `m24_stdlib/try_from_no_impl`, `m24_stdlib/try_from_derive`, `m24_stdlib/try_from_any`, `m24_stdlib/try_from_question_missing`.
 
 ## Numeric conversions: `From`, `into`, and `as`
 
@@ -550,10 +547,10 @@ same rules.
 - **FR8.** The bound's type argument may be a type parameter (`fn f<T: From<U>, U>(...)`); it is substituted when the
   function is instantiated, as any bound argument is.
 
-Tests: `m24_stdlib/from_numeric`, `from_as_lossy`, `into_numeric`, `from_lossy`, `from_literal`, `from_literal_range`,
-`from_arity`, `into_no_target`,
-`into_no_impl`, `into_method_wins`, `from_bound_run`, `from_bound_call`, `from_bound_wrong_source`, `from_bound_no_bound`,
-`from_bound_arity`, `from_bound_into_no_bound`.
+Tests: `std/src/int.bd`, `m24_stdlib/from_lossy`, `std/src/int.bd`, `m24_stdlib/from_literal_range`,
+`m24_stdlib/from_arity`, `m24_stdlib/into_no_target`,
+`m24_stdlib/into_no_impl`, `std/src/int.bd`, `m24_stdlib/from_bound_call`, `m24_stdlib/from_bound_wrong_source`, `m24_stdlib/from_bound_no_bound`,
+`m24_stdlib/from_bound_arity`, `m24_stdlib/from_bound_into_no_bound`.
 
 ## Characters (issue #416)
 
@@ -720,9 +717,8 @@ array or a slice of `[u8]` checks only the range, since its elements are not cha
 an end is not a character boundary. `as_bytes()` is the byte view for byte-level work, and `is_char_boundary` tests a
 single offset.
 
-Tests: `m24_stdlib/string_bytes`, `string_utf8_validation`, `string_from_utf8_lossy`, `string_utf8_file`,
-`string_find_all`, `string_checked_slice`, and the compile-fail cases `string_bytes_second_class` (E0120) and
-`string_view_as_text_unsafe` (E0161).
+Tests: `std/src/text.bd`, and the compile-fail cases `m24_stdlib/string_bytes_second_class` (E0120) and
+`m24_stdlib/string_view_as_text_unsafe` (E0161).
 ### String capacity and editing (issue #714)
 
 ```
@@ -767,9 +763,9 @@ texts and borrows both operands. The comparisons `==`, `!=`, `<`, `<=`, `>`, `>=
 `s += "x"` is E0003. `push_str`, `format`, the interpolated string literal, and `join` are the other ways to build text.
 The rule is `operators.md` OP14.
 
-Tests: `m24_stdlib/string_capacity`, `string_editing`, `string_edit_const`, and the abort cases
-`string_edit_boundary_aborts` (a non-boundary insert), `string_edit_bounds_aborts` (a reversed range), and
-`string_truncate_bounds_aborts` (a length past the end); `string_plus_unsupported` (E0003) pins `"a" + "b"`, and the
+Tests: `std/src/text.bd`, and the abort cases
+`std/src/text.bd` (a non-boundary insert), `std/src/text.bd` (a reversed range), and
+`std/src/text.bd` (a length past the end); `m24_stdlib/string_plus_unsupported` (E0003) pins `"a" + "b"`, and the
 mixed forms are in `m19_operators/string_str_operators` and `string_str_mixed_compile_fail`.
 
 ### Characters of a text (issue #193)
@@ -791,7 +787,7 @@ fn str.slice_chars(self, start: usize, end: usize): String   // by character ind
 fn List<char>.collect_string(self): String
 ```
 
-Tests: `m24_stdlib/text_characters` (a text with one-, two-, and three-byte characters), and the non-ASCII cases of
+Tests: `std/src/text.bd` (a text with one-, two-, and three-byte characters), and the non-ASCII cases of
 `string_*` and `char_*`.
 
 ### Text helpers (issues #415, #1019)
@@ -846,9 +842,8 @@ fn List<String>.join(self, sep: str): String
 When two standard modules extend different receivers under one name (`Option.replace`, `str.replace`), the prelude
 keeps all of them; a module's own declaration or `use` of that name still hides the prelude's.
 
-Tests: `m24_stdlib/string_split`, `string_trim`, `string_lines_and_words`, `string_replace_join`,
-`string_search_and_affixes`, `string_case`, `string_case_allocations`, `string_empty_separator`, `string_empty_pattern`,
-`string_split_alloc`, `string_split_borrow` (E0111), `string_split_escape` (E0122), `string_split_field` (E0120).
+Tests: `std/src/text.bd`, `m24_stdlib/string_case_allocations`, `std/src/text.bd`,
+`m24_stdlib/string_split_alloc`, `m24_stdlib/string_split_borrow` (E0111), `m24_stdlib/string_split_escape` (E0122), `m24_stdlib/string_split_field` (E0120).
 
 ## Encodings (issue #414)
 
@@ -1554,8 +1549,8 @@ in the error. `remove_dir_all` on a path that is not a directory has kind `NotAD
   entry's kind from the listing, as `read_dir_entries` does, and reads an entry's metadata only when the file system
   did not report a kind (issue #1127).
 
-Tests: `m24_stdlib/dir_basic`, `dir_errors`, `dir_canonicalize`, `dir_walk`, `dir_glob_prune`, `dir_glob_utf8`,
-`dir_read_dir_iter`, `dir_read_dir_entries`, `dir_entries_symlink`, `fs_allocations`.
+Tests: `std/src/fs.bd`, `m24_stdlib/dir_glob_utf8`,
+`std/src/fs.bd`, `m24_stdlib/dir_entries_symlink`, `m24_stdlib/fs_allocations`.
 
 ## Files and file handles (issue #702)
 
@@ -1624,7 +1619,7 @@ fn exists(path: str): bool
   `exists` is `Path.exists`.
 - Every operation is impure: a compile-time evaluation that reaches one fails with E0224.
 
-Tests: `m24_stdlib/file_handles`, `file_errors`, `file_const`.
+Tests: `std/src/fs.bd`, `m24_stdlib/file_const`.
 
 ## Time (issue #195)
 
@@ -1730,8 +1725,7 @@ ManualClock {
   system, so a compile-time evaluation that reaches one fails with E0224 (`const-eval.md`, CE6). The rest is pure and
   works in a `const`.
 
-Tests: the `test` items of `std/src/time.bd`, `m24_stdlib/time_duration`, `time_instant`, `time_duration_underflow`, `time_duration_negative_float`, `time_calendar`,
-`time_clock`, `time_const`, `time_const_impure`, `time_net_allocations`.
+Tests: the `test` items of `std/src/time.bd`, `m24_stdlib/time_const_impure`, `m24_stdlib/time_net_allocations`.
 
 ## Random numbers (issue #195)
 
@@ -1771,7 +1765,7 @@ Random {
 - **Compile time.** `random_seed` and `from_entropy` fail with E0224 at compile time; `seeded` and every draw are
   pure and work there (`const-eval.md`, CE6).
 
-Tests: `std/src/random.bd` (known answers from an independent implementation), `std/src/random.bd`, `m24_stdlib/time_const`, `m24_stdlib/time_const_impure`.
+Tests: `std/src/random.bd` (known answers from an independent implementation), `std/src/random.bd`, `std/src/time.bd`, `m24_stdlib/time_const_impure`.
 
 ## Roundout tests (issue #196)
 
@@ -2105,7 +2099,7 @@ Set<T, A>.extend_iter    Deque<T>.extend_iter    PriorityHeap<T>.extend_iter    
 an extension cannot pick its body by item type. A `Map` built from pairs keeps the last value of a repeated key.
 
 Tests: `std/src/iter.bd`, `m24_stdlib/collect_result_option`, `std/src/iter.bd`,
-`m24_stdlib/collect_allocator`, `std/src/iter.bd`, `m24_stdlib/extend_iter`, `m24_stdlib/from_array`, and the compile-fail cases
+`m24_stdlib/collect_allocator`, `std/src/iter.bd`, `m24_stdlib/extend_iter`, `std/src/int.bd`, and the compile-fail cases
 `m24_stdlib/collect_needs_target` (E0003), `m24_stdlib/collect_not_from_iterator` (E0141), `m24_stdlib/collect_allocator_target` (E0272, E0141),
 `m24_stdlib/collect_map_needs_eq` (E0141), `m24_stdlib/collect_view_target` (E0141), and `m24_stdlib/from_array_view_key` (E0120). The explicit target
 (`it.collect<C>()`) is `std/src/iter.bd` (runs), with the refusals in `m24_stdlib/collect_explicit_errors` (E0003 for
@@ -2302,8 +2296,8 @@ directory. A change is visible to a child started with `process.run`.
 
 None of these runs at compile time: a compile-time evaluation that reaches one fails with E0224 (`const-eval.md`, CE6).
 
-Tests: `m24_stdlib/env_vars`, `env_bytes_unix`, `env_bytes_windows`, `env_cwd`, `env_child_unix`, `env_bad_calls`,
-`env_test_mode`, `env_allocations`.
+Tests: `std/src/env.bd`, `m24_stdlib/env_bytes_unix`, `m24_stdlib/env_bytes_windows`, `std/src/env.bd`, `m24_stdlib/env_child_unix`, `m24_stdlib/env_bad_calls`,
+`m24_stdlib/env_test_mode`, `m24_stdlib/env_allocations`.
 
 ### Child processes (issue #419)
 
@@ -2750,30 +2744,30 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Hashing | `std/src/hash.bd`, `m24_stdlib/hash_float`, `m24_stdlib/hash_float_derive` |
 | `Heap` | `m05_ownership/heap_tree_eval` |
 | `Option`, `Result`, `?`, `orelse` | `std/src/option`, `m09_stdlib/unit/src/question_and_from`, `m16_errors/dynamic_result`, `orelse_closure` |
-| Characters of a text | `m24_stdlib/text_characters` |
+| Characters of a text | `std/src/text.bd` |
 | Iterator consumers | `std/src/iter.bd`, `m24_stdlib/iter_min_needs_ord`, `std/src/iter.bd`, `m24_stdlib/iter_product_needs_number`, `m24_stdlib/iter_sum_overflow`, `m24_stdlib/iter_product_overflow`, `std/src/iter.bd` |
 | Iterator adapters | `std/src/iter.bd`, `m24_stdlib/iter_adapters_no_leaks`, `std/src/iter.bd`; errors `m24_stdlib/iter_zip_from_temporary`, `m24_stdlib/iter_zip_in_struct_field`, `m24_stdlib/iter_chain_in_collection`, `m24_stdlib/iter_chain_while_mutating_second`, `m24_stdlib/iter_zip_while_mutating_first`, `m24_stdlib/iter_rev_needs_double_ended`, `m24_stdlib/iter_rev_through_adapter`, `m24_stdlib/iter_cloned_needs_clone`, `m24_stdlib/iter_cloned_needs_views`, `m24_stdlib/iter_cycle_needs_clone`, `m24_stdlib/iter_chain_item_mismatch`, `m24_stdlib/iter_flatten_needs_iterators`, `m24_stdlib/iter_zip_needs_iterator` |
 | Sorting | `std/src/sort.bd`, `m24_stdlib/sort_allocations`, `std/src/sort.bd` |
-| Text helpers | `m24_stdlib/string_split`, `string_trim`, `string_lines_and_words`, `string_replace_join`, `string_search_and_affixes`, `string_case`, `string_empty_separator`, `string_empty_pattern` |
-| String bytes, UTF-8, and checked slicing | `m24_stdlib/string_bytes`, `string_utf8_validation`, `string_from_utf8_lossy`, `string_utf8_file`, `string_find_all`, `string_checked_slice`, `string_bytes_second_class`, `string_view_as_text_unsafe` |
-| String capacity and editing | `m24_stdlib/string_capacity`, `string_editing`, `string_edit_const`, `string_edit_boundary_aborts`, `string_edit_bounds_aborts`, `string_truncate_bounds_aborts`, `string_plus_unsupported` |
+| Text helpers | `std/src/text.bd` |
+| String bytes, UTF-8, and checked slicing | `std/src/text.bd`, `m24_stdlib/string_bytes_second_class`, `m24_stdlib/string_view_as_text_unsafe` |
+| String capacity and editing | `std/src/text.bd`, `m24_stdlib/string_plus_unsupported` |
 | Map in-place operations | `std/src/map.bd`, `m24_stdlib/map_get_or_insert_borrow`, `m24_stdlib/map_get_mut_needs_eq` |
 | Map views, updates, and construction | `std/src/map.bd`, `map_borrowed_key`, `map_borrowed_key_type`, `m24_stdlib/map_get_or_needs_eq`, `m24_stdlib/map_with_capacity_allocator` |
 | Encodings | `std/src/encoding.bd`, `m24_stdlib/encoding_allocations` |
-| Readers and writers | `m24_stdlib/rw_cursor_read`, `rw_cursor_write_seek`, `rw_read_exact_eof`, `rw_read_chunks`, `rw_write_all`, `rw_bufreader_lines`, `rw_bufreader_buffering`, `rw_bufwriter`, `rw_bufwriter_drop`, `rw_seek_buffered`, `rw_copy`, `rw_bytesmut_write`, `rw_error_propagation`, `rw_reader_needs_read`, `rw_bufreader_capacity_zero`, `rw_bufwriter_capacity_zero` |
+| Readers and writers | `std/src/rw.bd`, `m24_stdlib/rw_reader_needs_read`, `std/src/rw.bd` |
 | Byte buffers | `std/src/bytes.bd`, `std/src/sync.bd`, `m24_stdlib/shared_get_view_outlives` |
 | `Once` and `Lazy` | `std/src/lazy.bd` |
-| Integer functions | `m24_stdlib/int_constants`, `int_arithmetic`, `int_bits`, `int_bit_counts`, `int_bytes`, `int_unknown_names`, `int_ilog_zero`, `int_isqrt_negative`, `int_next_power_overflow` |
-| Integer radix and parse range | `m24_stdlib/int_radix`, `int_radix_every_type`, `int_radix_allocations`, `int_parse_range`, `int_radix_bad_radix`, `int_parse_radix_bad_radix` |
-| Fallible conversions (`TryFrom`, `try_from`) | `m24_stdlib/try_from_int`, `try_from_user`, `try_from_from_sources`, `try_from_str`, `try_from_error`, `try_from_expect_aborts`, and the `try_from_*` compile-fail cases |
-| Fallible allocation (`AllocError`, `try_` forms, AL11) | `m24_stdlib/try_alloc_list`, `try_alloc_out_of_memory`, `try_alloc_reserve`, `try_alloc_map_string`, `try_alloc_arena`, `try_alloc_infallible_aborts`, `try_alloc_stored_aborts`, `try_alloc_test_no_leak` |
-| Numeric `From`, `into`, and `as` (FR1-FR6) | `m24_stdlib/from_numeric`, `from_as_lossy`, `into_numeric`, `from_lossy`, `from_arity`, `into_no_target`, `into_no_impl`, `into_method_wins`, `from_bound_*` |
-| Interface coverage | `m24_stdlib/interfaces_text`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `m24_stdlib/interfaces_time_path`, `std/src/iter.bd`, `m24_stdlib/interfaces_missing` |
+| Integer functions | `std/src/int.bd`, `m24_stdlib/int_unknown_names`, `std/src/int.bd` |
+| Integer radix and parse range | `std/src/int.bd`, `m24_stdlib/int_radix_allocations`, `std/src/int.bd` |
+| Fallible conversions (`TryFrom`, `try_from`) | `std/src/int.bd`, `m24_stdlib/try_from_user`, `std/src/int.bd`, `m24_stdlib/try_from_str`, `std/src/int.bd`, and the `try_from_*` compile-fail cases |
+| Fallible allocation (`AllocError`, `try_` forms, AL11) | `std/src/alloc.bd`, `m24_stdlib/try_alloc_test_no_leak` |
+| Numeric `From`, `into`, and `as` (FR1-FR6) | `std/src/int.bd`, `m24_stdlib/from_lossy`, `m24_stdlib/from_arity`, `m24_stdlib/into_no_target`, `m24_stdlib/into_no_impl`, `std/src/int.bd`, `from_bound_*` |
+| Interface coverage | `std/src/text.bd`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `std/src/time.bd`, `std/src/iter.bd`, `m24_stdlib/interfaces_missing` |
 | Paths | `std/src/path.bd` |
-| Directories, metadata, and walking | `m24_stdlib/dir_basic`, `dir_errors`, `dir_canonicalize`, `dir_walk`, `dir_glob_prune`, `dir_glob_utf8`, `dir_read_dir_iter`, `dir_read_dir_entries`, `dir_entries_symlink`, `fs_allocations` |
-| Files and file handles | `m24_stdlib/file_handles`, `file_errors`, `file_const` |
-| Time | `m24_stdlib/time_duration`, `time_instant`, `time_duration_underflow`, `time_duration_negative_float`, `time_calendar`, `time_clock`, `time_const`, `time_const_impure` |
-| Random numbers | `std/src/random.bd`, `m24_stdlib/time_const`, `m24_stdlib/time_const_impure` |
+| Directories, metadata, and walking | `std/src/fs.bd`, `m24_stdlib/dir_glob_utf8`, `std/src/fs.bd`, `m24_stdlib/dir_entries_symlink`, `m24_stdlib/fs_allocations` |
+| Files and file handles | `std/src/fs.bd`, `m24_stdlib/file_const` |
+| Time | `std/src/time.bd`, `m24_stdlib/time_const_impure` |
+| Random numbers | `std/src/random.bd`, `std/src/time.bd`, `m24_stdlib/time_const_impure` |
 | Float parsing | `std/src/float.bd` |
 | Float functions | `std/src/float.bd`, `m24_stdlib/float_unknown_names` |
 | Characters | `std/src/unicode.bd` |
@@ -2781,13 +2775,13 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Mutable iteration | `std/src/iter.bd`, `m24_stdlib/iter_mut_mutates_collection`, `m24_stdlib/iter_mut_nested_loops`, `m24_stdlib/iter_mut_hold_past_loop`, `m24_stdlib/iter_mut_immutable`, `m24_stdlib/iter_mut_map_key_readonly`, `m24_stdlib/iter_mut_no_iter_mut`, `m24_stdlib/iter_mut_const` |
 | `Deque` | `std/src/deque.bd` |
 | `Set` | `std/src/set.bd`, `m24_stdlib/set_needs_eq` |
-| Roundout (containers, text, paths, time, random together) | `std/src/map.bd`, `std/src/list.bd`, `m24_stdlib/roundout_text_and_time` |
+| Roundout (containers, text, paths, time, random together) | `std/src/map.bd`, `std/src/list.bd`, `std/src/text.bd` |
 | `List` convenience methods | `std/src/list.bd` |
 | `Option` and `Result` combinators | `std/src/option.bd` |
-| Files, processes, environment | `std/src/io`, `m09_stdlib/env_args`, `m09_stdlib/exit_code`, `std/src/process`, `m16_errors/std_errors`, `m24_stdlib/io_error_kinds`, `io_error_kind_display`, `io_error_kind_mapping` |
-| Environment variables and the working directory | `m24_stdlib/env_vars`, `env_bytes_unix`, `env_bytes_windows`, `env_cwd`, `env_child_unix`, `env_bad_calls`, `env_test_mode`, `env_allocations` |
+| Files, processes, environment | `std/src/io`, `m09_stdlib/env_args`, `m09_stdlib/exit_code`, `std/src/process`, `m16_errors/std_errors`, `std/src/io.bd` |
+| Environment variables and the working directory | `std/src/env.bd`, `m24_stdlib/env_bytes_unix`, `m24_stdlib/env_bytes_windows`, `std/src/env.bd`, `m24_stdlib/env_child_unix`, `m24_stdlib/env_bad_calls`, `m24_stdlib/env_test_mode`, `m24_stdlib/env_allocations` |
 | Child processes | `m24_stdlib/process_command`, `process_pipes`, `process_windows`, `process_bad_calls`, `process_test_mode`, `m20_const/purity_process` |
-| Memory helpers and assertions | `m09_stdlib/unit/src/std_helpers`, `std/src/mem.bd`, `m24_stdlib/mem_drop_moves`, `m24_stdlib/mem_take_needs_default`, `m24_stdlib/assert_messages`, `m24_stdlib/assert_ne_passes`, `m24_stdlib/assert_needs_eq`, `m24_stdlib/assert_message_bad_args`, `m24_stdlib/assert_ne_aborts`, `m24_stdlib/assert_message_aborts`, `m24_stdlib/assert_eq_message_aborts`, `m24_stdlib/debug_assert_release`, `m24_stdlib/debug_assert_aborts`, `m24_stdlib/debug_assert_eq_aborts`, `m24_stdlib/todo_aborts`, `m24_stdlib/unimplemented_aborts`, `m10_test_runner/assert_messages_typed`, `m10_test_runner/*`, `m16_errors/assert_typed` |
+| Memory helpers and assertions | `m09_stdlib/unit/src/std_helpers`, `std/src/mem.bd`, `m24_stdlib/mem_drop_moves`, `m24_stdlib/mem_take_needs_default`, `std/src/assert.bd`, `m24_stdlib/assert_needs_eq`, `m24_stdlib/assert_message_bad_args`, `std/src/assert.bd`, `m24_stdlib/debug_assert_release`, `m24_stdlib/debug_assert_aborts`, `m24_stdlib/debug_assert_eq_aborts`, `std/src/assert.bd`, `m24_stdlib/unimplemented_aborts`, `m10_test_runner/assert_messages_typed`, `m10_test_runner/*`, `m16_errors/assert_typed` |
 | Error declarations and conversions | `m16_errors/error_keyword`, `error_display`, `error_message_specs`, `error_bad_template`, `error_bad_from`, `error_duplicate_from`, `error_from_conversion`, `error_missing_conversion`, `error_not_display` |
 | Dynamic errors, `main`, assertions | `m16_errors/dynamic_error_downcast`, `error_context_chain`, `error_context_non_error`, `traces_debug`, `main_result_ok`, `main_result_err`, `main_result_typed`, `main_result_alias`, `assert_typed`, `std_errors` |
 | C bridge | `m08_modules/extern_libc`, `cstr_roundtrip`, `cptr_operations`, `cptr_null_arguments`, `c_out_parameter`, `c_abi_structs`, `cstring_clone`, `cstr_is_an_alias`, `export_c_abi`, `m11_llvm/llvm_return_42` |

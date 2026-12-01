@@ -460,7 +460,7 @@ priv fn run_sort_algorithms() {
             i = i + 1
         }
         xs.sort_by(|a, b| a.key.cmp(b.key))
-        assert(check_stable_sorted(xs))
+        testout.check(check_stable_sorted(xs))
     }
     testout.line(format("stable ok"))
 
@@ -483,10 +483,10 @@ priv fn run_sort_algorithms() {
         rev.sort_unstable_by(|a, b| a.cmp(*b))
         eq.sort_unstable_by(|a, b| a.cmp(*b))
         rand.sort_unstable_by(|a, b| a.cmp(*b))
-        assert(sorted.is_sorted_by(|a, b| a.cmp(*b)))
-        assert(rev.is_sorted_by(|a, b| a.cmp(*b)))
-        assert(eq.is_sorted_by(|a, b| a.cmp(*b)))
-        assert(rand.is_sorted_by(|a, b| a.cmp(*b)))
+        testout.check(sorted.is_sorted_by(|a, b| a.cmp(*b)))
+        testout.check(rev.is_sorted_by(|a, b| a.cmp(*b)))
+        testout.check(eq.is_sorted_by(|a, b| a.cmp(*b)))
+        testout.check(rand.is_sorted_by(|a, b| a.cmp(*b)))
     }
     testout.line(format("unstable ok"))
 
@@ -500,7 +500,7 @@ priv fn run_sort_algorithms() {
         i = i + 1
     }
     cached.sort_by_cached_key(|x| x.key)
-    assert(check_stable_sorted(cached))
+    testout.check(check_stable_sorted(cached))
     testout.line(format("cached ok"))
 
     // Non-total-order comparator on sort_unstable_by with n > 20 (triggers heapsort fallback).
@@ -518,15 +518,15 @@ priv fn run_sort_algorithms() {
     for x in bad {
         sum = sum + x
     }
-    assert_eq(bad.len(), 64)
-    assert_eq(sum, expected_sum)
+    testout.check_eq(bad.len(), 64)
+    testout.check_eq(sum, expected_sum)
     bad.sort_unstable_by(|a, _b| if *a % 2 == 0 { Ordering.Less } else { Ordering.Greater })
     sum = 0
     for x in bad {
         sum = sum + x
     }
-    assert_eq(bad.len(), 64)
-    assert_eq(sum, expected_sum)
+    testout.check_eq(bad.len(), 64)
+    testout.check_eq(sum, expected_sum)
     testout.line(format("inconsistent ok"))
 
     // Drop count for sort_unstable_by and sort_by_cached_key (50 + 50 = 100 drops, no double drops).

@@ -2,6 +2,8 @@
 // their lines here instead of standard output, then compare them with what the program was expected to print.
 // Every item is `priv`, so no program outside `std` sees this module.
 
+use fmt.Debug
+
 // 16 KiB in 64 rows of 256 bytes: nested, because code generation of one long array literal takes memory quadratic
 // in its length (issue #1156).
 priv static mut OUTPUT: [[u8; 256]; 64] = [[0; 256]; 64]
@@ -50,4 +52,19 @@ priv fn lines<const N: usize>(expected: [str; N]): String {
         all.push('\n')
     }
     all
+}
+
+/// Panics when `cond` is false. A helper outside a `test` item asserts with this: there the test-mode `assert`
+/// returns a `Result` that nothing checks (#1162).
+priv fn check(cond: bool) {
+    if !cond {
+        panic("assertion failed")
+    }
+}
+
+/// Panics when the two values differ.
+priv fn check_eq<T: Eq + Debug>(a: T, b: T) {
+    if a != b {
+        panic("assertion failed: {a:?} != {b:?}")
+    }
 }

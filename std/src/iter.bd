@@ -7179,45 +7179,45 @@ test "iter inspect peekable" {
 test "iter itertools combinatorics" {
     // combinations
     let c = [1, 2, 3, 4].into_iter().combinations(2).to_list()
-    assert_eq(c.len(), 6)
-    assert_eq(c[0][0], 1)
-    assert_eq(c[0][1], 2)
-    assert_eq(c[5][0], 3)
-    assert_eq(c[5][1], 4)
+    assert_eq(c.len(), 6)?
+    assert_eq(c[0][0], 1)?
+    assert_eq(c[0][1], 2)?
+    assert_eq(c[5][0], 3)?
+    assert_eq(c[5][1], 4)?
 
     let c0 = [1, 2].into_iter().combinations(0).to_list()
-    assert_eq(c0.len(), 1)
-    assert_eq(c0[0].len(), 0)
+    assert_eq(c0.len(), 1)?
+    assert_eq(c0[0].len(), 0)?
 
     let c_over = [1, 2].into_iter().combinations(3).to_list()
-    assert_eq(c_over.len(), 0)
+    assert_eq(c_over.len(), 0)?
 
     // combinations_with_replacement
     let cwr = [1, 2, 3].into_iter().combinations_with_replacement(2).to_list()
-    assert_eq(cwr.len(), 6)
-    assert_eq(cwr[0][0], 1)
-    assert_eq(cwr[0][1], 1)
-    assert_eq(cwr[5][0], 3)
-    assert_eq(cwr[5][1], 3)
+    assert_eq(cwr.len(), 6)?
+    assert_eq(cwr[0][0], 1)?
+    assert_eq(cwr[0][1], 1)?
+    assert_eq(cwr[5][0], 3)?
+    assert_eq(cwr[5][1], 3)?
 
     // permutations
     let p = [1, 2, 3].into_iter().permutations(2).to_list()
-    assert_eq(p.len(), 6)
-    assert_eq(p[0][0], 1)
-    assert_eq(p[0][1], 2)
-    assert_eq(p[5][0], 3)
-    assert_eq(p[5][1], 2)
+    assert_eq(p.len(), 6)?
+    assert_eq(p[0][0], 1)?
+    assert_eq(p[0][1], 2)?
+    assert_eq(p[5][0], 3)?
+    assert_eq(p[5][1], 2)?
 
     let p3 = [1, 2, 3].into_iter().permutations(3).to_list()
-    assert_eq(p3.len(), 6)
+    assert_eq(p3.len(), 6)?
 
     // powerset
     let ps = [1, 2, 3].into_iter().powerset().to_list()
-    assert_eq(ps.len(), 8)
-    assert_eq(ps[0].len(), 0)
-    assert_eq(ps[7].len(), 3)
-    assert_eq(ps[7][0], 1)
-    assert_eq(ps[7][2], 3)
+    assert_eq(ps.len(), 8)?
+    assert_eq(ps[0].len(), 0)?
+    assert_eq(ps[7].len(), 3)?
+    assert_eq(ps[7][0], 1)?
+    assert_eq(ps[7][2], 3)?
 
     testout.line(format("ok"))
     assert_eq(testout.taken(), testout.lines(["ok"]))?
@@ -7228,25 +7228,25 @@ test "iter itertools combinatorics" {
 test "iter itertools combine" {
     // interleave & interleave_shortest
     let il = [1, 3, 5].into_iter().interleave([2, 4].into_iter()).to_list()
-    assert_eq(il.len(), 5)
-    assert_eq(il[0], 1)
-    assert_eq(il[1], 2)
-    assert_eq(il[4], 5)
+    assert_eq(il.len(), 5)?
+    assert_eq(il[0], 1)?
+    assert_eq(il[1], 2)?
+    assert_eq(il[4], 5)?
 
     let il2 = [1].into_iter().interleave([2, 4, 6].into_iter()).to_list()
-    assert_eq(il2.len(), 4)
-    assert_eq(il2[3], 6)
+    assert_eq(il2.len(), 4)?
+    assert_eq(il2[3], 6)?
 
     let ils = [1, 3, 5, 7].into_iter().interleave_shortest([2, 4].into_iter()).to_list()
-    assert_eq(ils.len(), 5)
-    assert_eq(ils[4], 5)
+    assert_eq(ils.len(), 5)?
+    assert_eq(ils[4], 5)?
 
     // intersperse & intersperse_with
     let sp = [1, 2, 3].into_iter().intersperse(0).to_list()
-    assert_eq(sp.len(), 5)
-    assert_eq(sp[1], 0)
-    assert_eq(sp[3], 0)
-    assert_eq(sp[4], 3)
+    assert_eq(sp.len(), 5)?
+    assert_eq(sp[1], 0)?
+    assert_eq(sp[3], 0)?
+    assert_eq(sp[4], 3)?
 
     let mut sep_n = 100
     let spw = [1, 2, 3]
@@ -7256,53 +7256,53 @@ test "iter itertools combine" {
             sep_n
         })
         .to_list()
-    assert_eq(spw.len(), 5)
-    assert_eq(spw[1], 101)
-    assert_eq(spw[3], 102)
+    assert_eq(spw.len(), 5)?
+    assert_eq(spw[1], 101)?
+    assert_eq(spw[3], 102)?
 
     // zip_longest & zip_eq
     let zl = [1, 2].into_iter().zip_longest(['a', 'b', 'c'].into_iter()).to_list()
-    assert_eq(zl.len(), 3)
-    assert_eq(zl[0], EitherOrBoth.Both(1, 'a'))
-    assert_eq(zl[1], EitherOrBoth.Both(2, 'b'))
+    assert_eq(zl.len(), 3)?
+    assert_eq(zl[0], EitherOrBoth.Both(1, 'a'))?
+    assert_eq(zl[1], EitherOrBoth.Both(2, 'b'))?
     let zl2: EitherOrBoth<i32, char> = EitherOrBoth.Right('c')
-    assert_eq(zl[2], zl2)
+    assert_eq(zl[2], zl2)?
 
     let ze = [1, 2, 3].into_iter().zip_eq([10, 20, 30].into_iter()).to_list()
-    assert_eq(ze.len(), 3)
-    assert_eq(ze[2], (3, 30))
+    assert_eq(ze.len(), 3)?
+    assert_eq(ze[2], (3, 30))?
 
     // cartesian_product
     let cp = [1, 2].into_iter().cartesian_product(['a', 'b', 'c'].iter()).to_list()
-    assert_eq(cp.len(), 6)
-    assert_eq(cp[0], (1, 'a'))
-    assert_eq(cp[2], (1, 'c'))
-    assert_eq(cp[5], (2, 'c'))
+    assert_eq(cp.len(), 6)?
+    assert_eq(cp[0], (1, 'a'))?
+    assert_eq(cp[2], (1, 'c'))?
+    assert_eq(cp[5], (2, 'c'))?
 
     // multi_cartesian_product
     let mut lists = List<List<i32>>.new()
     lists.push(List.from([1, 2]))
     lists.push(List.from([10, 20]))
     let mcp = lists.into_iter().map(|l| l.into_iter()).multi_cartesian_product().to_list()
-    assert_eq(mcp.len(), 4)
-    assert_eq(mcp[0][0], 1)
-    assert_eq(mcp[0][1], 10)
-    assert_eq(mcp[3][0], 2)
-    assert_eq(mcp[3][1], 20)
+    assert_eq(mcp.len(), 4)?
+    assert_eq(mcp[0][0], 1)?
+    assert_eq(mcp[0][1], 10)?
+    assert_eq(mcp[3][0], 2)?
+    assert_eq(mcp[3][1], 20)?
 
     // merge & merge_by
     let m = [1, 4, 7].into_iter().merge([2, 3, 8].into_iter()).to_list()
-    assert_eq(m.len(), 6)
-    assert_eq(m[0], 1)
-    assert_eq(m[1], 2)
-    assert_eq(m[2], 3)
-    assert_eq(m[3], 4)
-    assert_eq(m[5], 8)
+    assert_eq(m.len(), 6)?
+    assert_eq(m[0], 1)?
+    assert_eq(m[1], 2)?
+    assert_eq(m[2], 3)?
+    assert_eq(m[3], 4)?
+    assert_eq(m[5], 8)?
 
     let mb = [7, 4, 1].into_iter().merge_by([8, 3, 2].into_iter(), |a, b| *a >= *b).to_list()
-    assert_eq(mb.len(), 6)
-    assert_eq(mb[0], 8)
-    assert_eq(mb[5], 1)
+    assert_eq(mb.len(), 6)?
+    assert_eq(mb[0], 8)?
+    assert_eq(mb[5], 1)?
 
     // kmerge & kmerge_by
     let mut ks = List<List<i32>>.new()
@@ -7310,30 +7310,30 @@ test "iter itertools combine" {
     ks.push(List.from([2, 6]))
     ks.push(List.from([3, 4, 7, 8]))
     let km = ks.into_iter().map(|l| l.into_iter()).kmerge().to_list()
-    assert_eq(km.len(), 9)
-    assert_eq(km[0], 1)
-    assert_eq(km[3], 4)
-    assert_eq(km[8], 9)
+    assert_eq(km.len(), 9)?
+    assert_eq(km[0], 1)?
+    assert_eq(km[3], 4)?
+    assert_eq(km[8], 9)?
 
     let mut ksd = List<List<i32>>.new()
     ksd.push(List.from([9, 5, 1]))
     ksd.push(List.from([6, 2]))
     let kmb = ksd.into_iter().map(|l| l.into_iter()).kmerge_by(|a, b| *a >= *b).to_list()
-    assert_eq(kmb.len(), 5)
-    assert_eq(kmb[0], 9)
-    assert_eq(kmb[4], 1)
+    assert_eq(kmb.len(), 5)?
+    assert_eq(kmb[0], 9)?
+    assert_eq(kmb[4], 1)?
 
     // merge_join_by
     let mj = [1, 2, 4].into_iter().merge_join_by([2, 3, 4, 5].into_iter(), |a, b| (*a).cmp(*b)).to_list()
-    assert_eq(mj.len(), 5)
+    assert_eq(mj.len(), 5)?
     let e0: EitherOrBoth<i32, i32> = EitherOrBoth.Left(1)
     let e2: EitherOrBoth<i32, i32> = EitherOrBoth.Right(3)
     let e4: EitherOrBoth<i32, i32> = EitherOrBoth.Right(5)
-    assert_eq(mj[0], e0)
-    assert_eq(mj[1], EitherOrBoth.Both(2, 2))
-    assert_eq(mj[2], e2)
-    assert_eq(mj[3], EitherOrBoth.Both(4, 4))
-    assert_eq(mj[4], e4)
+    assert_eq(mj[0], e0)?
+    assert_eq(mj[1], EitherOrBoth.Both(2, 2))?
+    assert_eq(mj[2], e2)?
+    assert_eq(mj[3], EitherOrBoth.Both(4, 4))?
+    assert_eq(mj[4], e4)?
 
     testout.line(format("ok"))
     assert_eq(testout.taken(), testout.lines(["ok"]))?
@@ -7344,51 +7344,51 @@ test "iter itertools combine" {
 test "iter itertools dedup ok" {
     // unique & unique_by
     let u = [1, 2, 1, 3, 2, 4].into_iter().unique().to_list()
-    assert_eq(u.len(), 4)
-    assert_eq(u[0], 1)
-    assert_eq(u[1], 2)
-    assert_eq(u[2], 3)
-    assert_eq(u[3], 4)
+    assert_eq(u.len(), 4)?
+    assert_eq(u[0], 1)?
+    assert_eq(u[1], 2)?
+    assert_eq(u[2], 3)?
+    assert_eq(u[3], 4)?
 
     let ub = [1, 3, 2, 4, 5].into_iter().unique_by(|x| *x % 2).to_list()
-    assert_eq(ub.len(), 2)
-    assert_eq(ub[0], 1)
-    assert_eq(ub[1], 2)
+    assert_eq(ub.len(), 2)?
+    assert_eq(ub[0], 1)?
+    assert_eq(ub[1], 2)?
 
     // duplicates & duplicates_by
     let d = [1, 2, 1, 3, 2, 1, 4].into_iter().duplicates().to_list()
-    assert_eq(d.len(), 2)
-    assert_eq(d[0], 1)
-    assert_eq(d[1], 2)
+    assert_eq(d.len(), 2)?
+    assert_eq(d[0], 1)?
+    assert_eq(d[1], 2)?
 
     let db = [1, 2, 3, 4, 5].into_iter().duplicates_by(|x| *x % 2).to_list()
-    assert_eq(db.len(), 2)
-    assert_eq(db[0], 3)
-    assert_eq(db[1], 4)
+    assert_eq(db.len(), 2)?
+    assert_eq(db[0], 3)?
+    assert_eq(db[1], 4)?
 
     // dedup, dedup_by, dedup_with_count, dedup_by_with_count
     let dd = [1, 1, 2, 2, 2, 1, 1].into_iter().dedup().to_list()
-    assert_eq(dd.len(), 3)
-    assert_eq(dd[0], 1)
-    assert_eq(dd[1], 2)
-    assert_eq(dd[2], 1)
+    assert_eq(dd.len(), 3)?
+    assert_eq(dd[0], 1)?
+    assert_eq(dd[1], 2)?
+    assert_eq(dd[2], 1)?
 
     let ddb = [1, 3, 2, 4, 5].into_iter().dedup_by(|a, b| *a % 2 == *b % 2).to_list()
-    assert_eq(ddb.len(), 3)
-    assert_eq(ddb[0], 1)
-    assert_eq(ddb[1], 2)
-    assert_eq(ddb[2], 5)
+    assert_eq(ddb.len(), 3)?
+    assert_eq(ddb[0], 1)?
+    assert_eq(ddb[1], 2)?
+    assert_eq(ddb[2], 5)?
 
     let ddc = [1, 1, 2, 2, 2, 1].into_iter().dedup_with_count().to_list()
-    assert_eq(ddc.len(), 3)
-    assert_eq(ddc[0], (2, 1))
-    assert_eq(ddc[1], (3, 2))
-    assert_eq(ddc[2], (1, 1))
+    assert_eq(ddc.len(), 3)?
+    assert_eq(ddc[0], (2, 1))?
+    assert_eq(ddc[1], (3, 2))?
+    assert_eq(ddc[2], (1, 1))?
 
     let ddbc = [1, 3, 2, 4].into_iter().dedup_by_with_count(|a, b| *a % 2 == *b % 2).to_list()
-    assert_eq(ddbc.len(), 2)
-    assert_eq(ddbc[0], (2, 1))
-    assert_eq(ddbc[1], (2, 2))
+    assert_eq(ddbc.len(), 2)?
+    assert_eq(ddbc[0], (2, 1))?
+    assert_eq(ddbc[1], (2, 2))?
 
     // filter_ok, filter_map_ok, map_ok, fold_ok, process_results, try_collect
     let mut rs = List<Result<i32, i32>>.new()
@@ -7398,39 +7398,39 @@ test "iter itertools dedup ok" {
     rs.push(Result.Ok(4))
 
     let fok = rs.clone().into_iter().filter_ok(|x| *x % 2 == 0).to_list()
-    assert_eq(fok.len(), 3)
-    assert_eq(fok[0], Result.Ok(2))
-    assert_eq(fok[1], Result.Err(99))
-    assert_eq(fok[2], Result.Ok(4))
+    assert_eq(fok.len(), 3)?
+    assert_eq(fok[0], Result.Ok(2))?
+    assert_eq(fok[1], Result.Err(99))?
+    assert_eq(fok[2], Result.Ok(4))?
 
     let fmok = rs.clone().into_iter().filter_map_ok(|x| if x > 1 { Option.Some(x * 10) } else { Option.None }).to_list()
-    assert_eq(fmok.len(), 3)
-    assert_eq(fmok[0], Result.Ok(20))
-    assert_eq(fmok[1], Result.Err(99))
-    assert_eq(fmok[2], Result.Ok(40))
+    assert_eq(fmok.len(), 3)?
+    assert_eq(fmok[0], Result.Ok(20))?
+    assert_eq(fmok[1], Result.Err(99))?
+    assert_eq(fmok[2], Result.Ok(40))?
 
     let mok = rs.clone().into_iter().map_ok(|x| x + 1).to_list()
-    assert_eq(mok[0], Result.Ok(2))
-    assert_eq(mok[2], Result.Err(99))
+    assert_eq(mok[0], Result.Ok(2))?
+    assert_eq(mok[2], Result.Err(99))?
 
     let fold_err = rs.clone().into_iter().fold_ok(0, |acc, x| acc + x)
-    assert_eq(fold_err, Result.Err(99))
+    assert_eq(fold_err, Result.Err(99))?
 
     let mut all_ok = List<Result<i32, i32>>.new()
     all_ok.push(Result.Ok(10))
     all_ok.push(Result.Ok(20))
     all_ok.push(Result.Ok(30))
-    assert_eq(all_ok.clone().into_iter().fold_ok(0, |acc, x| acc + x), Result.Ok(60))
+    assert_eq(all_ok.clone().into_iter().fold_ok(0, |acc, x| acc + x), Result.Ok(60))?
 
     let pr_ok = all_ok.clone().into_iter().process_results(|it| it.sum())
-    assert_eq(pr_ok, Result.Ok(60))
+    assert_eq(pr_ok, Result.Ok(60))?
     let pr_err = rs.clone().into_iter().process_results(|it| it.sum())
-    assert_eq(pr_err, Result.Err(99))
+    assert_eq(pr_err, Result.Err(99))?
 
     let tc_ok = all_ok.into_iter().try_collect()
-    assert_eq(tc_ok.unwrap().len(), 3)
+    assert_eq(tc_ok.unwrap().len(), 3)?
     let tc_err = rs.into_iter().try_collect()
-    assert_eq(tc_err, Result.Err(99))
+    assert_eq(tc_err, Result.Err(99))?
 
     testout.line(format("ok"))
     assert_eq(testout.taken(), testout.lines(["ok"]))?
@@ -7441,11 +7441,11 @@ test "iter itertools dedup ok" {
 test "iter itertools grouping" {
     // chunks (includes shorter trailing chunk)
     let cs = [1, 2, 3, 4, 5].into_iter().chunks(2).to_list()
-    assert_eq(cs.len(), 3)
-    assert_eq(cs[0].len(), 2)
-    assert_eq(cs[1][0], 3)
-    assert_eq(cs[2].len(), 1)
-    assert_eq(cs[2][0], 5)
+    assert_eq(cs.len(), 3)?
+    assert_eq(cs[0].len(), 2)?
+    assert_eq(cs[1][0], 3)?
+    assert_eq(cs[2].len(), 1)?
+    assert_eq(cs[2][0], 5)?
 
     // batching
     let bs = [1, 2, 3, 4, 5]
@@ -7460,46 +7460,46 @@ test "iter itertools grouping" {
             }
         })
         .to_list()
-    assert_eq(bs.len(), 3)
-    assert_eq(bs[0], 3)
-    assert_eq(bs[1], 7)
-    assert_eq(bs[2], 5)
+    assert_eq(bs.len(), 3)?
+    assert_eq(bs[0], 3)?
+    assert_eq(bs[1], 7)?
+    assert_eq(bs[2], 5)?
 
     // tuples
     let ts = [1, 2, 3, 4, 5].into_iter().tuples().to_list()
-    assert_eq(ts.len(), 2)
-    assert_eq(ts[0], (1, 2))
-    assert_eq(ts[1], (3, 4))
+    assert_eq(ts.len(), 2)?
+    assert_eq(ts[0], (1, 2))?
+    assert_eq(ts[1], (3, 4))?
 
     // tuple_windows
     let tw = [1, 2, 3, 4].into_iter().tuple_windows().to_list()
-    assert_eq(tw.len(), 3)
-    assert_eq(tw[0], (1, 2))
-    assert_eq(tw[1], (2, 3))
-    assert_eq(tw[2], (3, 4))
+    assert_eq(tw.len(), 3)?
+    assert_eq(tw[0], (1, 2))?
+    assert_eq(tw[1], (2, 3))?
+    assert_eq(tw[2], (3, 4))?
 
     // circular_tuple_windows
     let ctw = [1, 2, 3].into_iter().circular_tuple_windows().to_list()
-    assert_eq(ctw.len(), 3)
-    assert_eq(ctw[0], (1, 2))
-    assert_eq(ctw[1], (2, 3))
-    assert_eq(ctw[2], (3, 1))
+    assert_eq(ctw.len(), 3)?
+    assert_eq(ctw[0], (1, 2))?
+    assert_eq(ctw[1], (2, 3))?
+    assert_eq(ctw[2], (3, 1))?
 
     // tuple_combinations
     let tc = [1, 2, 3, 4].into_iter().tuple_combinations().to_list()
-    assert_eq(tc.len(), 6)
-    assert_eq(tc[0], (1, 2))
-    assert_eq(tc[5], (3, 4))
+    assert_eq(tc.len(), 6)?
+    assert_eq(tc[0], (1, 2))?
+    assert_eq(tc[5], (3, 4))?
 
     // chunk_by
     let groups = [1, 1, 2, 2, 2, 1].into_iter().chunk_by(|x| *x).to_list()
-    assert_eq(groups.len(), 3)
-    assert_eq(groups[0].0, 1)
-    assert_eq(groups[0].1.len(), 2)
-    assert_eq(groups[1].0, 2)
-    assert_eq(groups[1].1.len(), 3)
-    assert_eq(groups[2].0, 1)
-    assert_eq(groups[2].1.len(), 1)
+    assert_eq(groups.len(), 3)?
+    assert_eq(groups[0].0, 1)?
+    assert_eq(groups[0].1.len(), 2)?
+    assert_eq(groups[1].0, 2)?
+    assert_eq(groups[1].1.len(), 3)?
+    assert_eq(groups[2].0, 1)?
+    assert_eq(groups[2].1.len(), 1)?
 
     // coalesce
     let coal = [1, 1, 2, 3, 3, 3]
@@ -7512,15 +7512,15 @@ test "iter itertools grouping" {
             }
         })
         .to_list()
-    assert_eq(coal.len(), 3)
-    assert_eq(coal[0], 4)
-    assert_eq(coal[1], 6)
-    assert_eq(coal[2], 3)
+    assert_eq(coal.len(), 3)?
+    assert_eq(coal[0], 4)?
+    assert_eq(coal[1], 6)?
+    assert_eq(coal[2], 3)?
 
     // tree_reduce
-    assert_eq([1, 2, 3, 4, 5].into_iter().tree_reduce(|a, b| a + b), Option.Some(15))
+    assert_eq([1, 2, 3, 4, 5].into_iter().tree_reduce(|a, b| a + b), Option.Some(15))?
     let empty = List<i32>.new()
-    assert(empty.into_iter().tree_reduce(|a, b| a + b).is_none())
+    assert(empty.into_iter().tree_reduce(|a, b| a + b).is_none())?
 
     testout.line(format("ok"))
     assert_eq(testout.taken(), testout.lines(["ok"]))?
@@ -7537,71 +7537,71 @@ test "iter itertools maps" {
                 Either.Right(x * 10)
             }
         })
-    assert_eq(evens.len(), 2)
-    assert_eq(evens[0], 2)
-    assert_eq(odds.len(), 3)
-    assert_eq(odds[0], 10)
+    assert_eq(evens.len(), 2)?
+    assert_eq(evens[0], 2)?
+    assert_eq(odds.len(), 3)?
+    assert_eq(odds[0], 10)?
 
     // into_group_map & into_group_map_by
     let gm = [(1, 10), (2, 20), (1, 30)].into_iter().into_group_map()
-    assert_eq(gm.len(), 2)
-    assert_eq((*gm.get(1).unwrap()).len(), 2)
-    assert_eq((*gm.get(1).unwrap())[1], 30)
+    assert_eq(gm.len(), 2)?
+    assert_eq((*gm.get(1).unwrap()).len(), 2)?
+    assert_eq((*gm.get(1).unwrap())[1], 30)?
 
     let gmb = [1, 2, 3, 4, 5].into_iter().into_group_map_by(|x| *x % 2)
-    assert_eq((*gmb.get(0).unwrap()).len(), 2)
-    assert_eq((*gmb.get(1).unwrap()).len(), 3)
+    assert_eq((*gmb.get(0).unwrap()).len(), 2)?
+    assert_eq((*gmb.get(1).unwrap()).len(), 3)?
 
     // into_grouping_map & into_grouping_map_by
     let gsums = [(1, 10), (2, 20), (1, 30)].into_iter().into_grouping_map().fold(0, |acc, _k, v| acc + v)
-    assert_eq(*gsums.get(1).unwrap(), 40)
-    assert_eq(*gsums.get(2).unwrap(), 20)
+    assert_eq(*gsums.get(1).unwrap(), 40)?
+    assert_eq(*gsums.get(2).unwrap(), 20)?
 
     let gred = [(1, 10), (1, 5), (2, 7)].into_iter().into_grouping_map().reduce(|a, _k, b| a + b)
-    assert_eq(*gred.get(1).unwrap(), 15)
+    assert_eq(*gred.get(1).unwrap(), 15)?
 
     let gcnt = [(1, 'a'), (1, 'b'), (2, 'c')].into_iter().into_grouping_map().count()
-    assert_eq(*gcnt.get(1).unwrap(), 2)
+    assert_eq(*gcnt.get(1).unwrap(), 2)?
 
     let gby = [1, 2, 3, 4].into_iter().into_grouping_map_by(|x| *x % 2).fold(0, |acc, _k, v| acc + v)
-    assert_eq(*gby.get(0).unwrap(), 6)
-    assert_eq(*gby.get(1).unwrap(), 4)
+    assert_eq(*gby.get(0).unwrap(), 6)?
+    assert_eq(*gby.get(1).unwrap(), 4)?
 
     // counts & counts_by
     let cnts = [1, 2, 1, 3, 1, 2].into_iter().counts()
-    assert_eq(*cnts.get(1).unwrap(), 3)
-    assert_eq(*cnts.get(2).unwrap(), 2)
-    assert_eq(*cnts.get(3).unwrap(), 1)
+    assert_eq(*cnts.get(1).unwrap(), 3)?
+    assert_eq(*cnts.get(2).unwrap(), 2)?
+    assert_eq(*cnts.get(3).unwrap(), 1)?
 
     let cntsb = [1, 2, 3, 4, 5].into_iter().counts_by(|x| *x % 2)
-    assert_eq(*cntsb.get(1).unwrap(), 3)
+    assert_eq(*cntsb.get(1).unwrap(), 3)?
 
     // next_tuple & collect_tuple
     let mut nt = [1, 2, 3].into_iter()
-    assert_eq(nt.next_tuple(), Option.Some((1, 2)))
-    assert(nt.next_tuple().is_none())
-    assert_eq([10, 20].into_iter().collect_tuple(), Option.Some((10, 20)))
-    assert([10, 20, 30].into_iter().collect_tuple().is_none())
+    assert_eq(nt.next_tuple(), Option.Some((1, 2)))?
+    assert(nt.next_tuple().is_none())?
+    assert_eq([10, 20].into_iter().collect_tuple(), Option.Some((10, 20)))?
+    assert([10, 20, 30].into_iter().collect_tuple().is_none())?
 
     // multiunzip
     let (a3, b3, c3) = [(1, 'a', true), (2, 'b', false)].into_iter().multiunzip()
-    assert_eq(a3[1], 2)
-    assert_eq(b3[0], 'a')
-    assert_eq(c3[1], false)
+    assert_eq(a3[1], 2)?
+    assert_eq(b3[0], 'a')?
+    assert_eq(c3[1], false)?
 
     // concat
     let mut nested = List<List<i32>>.new()
     nested.push(List.from([1, 2]))
     nested.push(List.from([3, 4, 5]))
     let flat = nested.into_iter().map(|l| l.into_iter()).concat()
-    assert_eq(flat.len(), 5)
-    assert_eq(flat[4], 5)
+    assert_eq(flat.len(), 5)?
+    assert_eq(flat[4], 5)?
 
     // join, format, format_with
-    assert_eq([1, 2, 3].into_iter().join(", "), String.from("1, 2, 3"))
-    assert_eq(format("{}", [1, 2, 3].into_iter().format("-")), String.from("1-2-3"))
+    assert_eq([1, 2, 3].into_iter().join(", "), String.from("1, 2, 3"))?
+    assert_eq(format("{}", [1, 2, 3].into_iter().format("-")), String.from("1-2-3"))?
     let fw = format("{}", [1, 2, 3].into_iter().format_with(":", |x, f| { (*f).write_str(format("[{}]", x).as_str()) }))
-    assert_eq(fw, String.from("[1]:[2]:[3]"))
+    assert_eq(fw, String.from("[1]:[2]:[3]"))?
 
     testout.line(format("ok"))
     assert_eq(testout.taken(), testout.lines(["ok"]))?
@@ -7613,9 +7613,9 @@ test "iter itertools misc" {
     // take_while_ref
     let mut pk = [1, 2, 3, 4].into_iter().peekable()
     let taken = pk.take_while_ref(|x| *x < 3).to_list()
-    assert_eq(taken.len(), 2)
-    assert_eq(pk.next(), Option.Some(3))
-    assert_eq(pk.next(), Option.Some(4))
+    assert_eq(taken.len(), 2)?
+    assert_eq(pk.next(), Option.Some(3))?
+    assert_eq(pk.next(), Option.Some(4))?
 
     // while_some
     let mut opts = List<Option<i32>>.new()
@@ -7624,95 +7624,95 @@ test "iter itertools misc" {
     opts.push(Option.None)
     opts.push(Option.Some(30))
     let ws = opts.clone().into_iter().while_some().to_list()
-    assert_eq(ws.len(), 2)
-    assert_eq(ws[1], 20)
+    assert_eq(ws.len(), 2)?
+    assert_eq(ws[1], 20)?
 
     // fold_options
-    assert(opts.into_iter().fold_options(0, |acc, x| acc + x).is_none())
+    assert(opts.into_iter().fold_options(0, |acc, x| acc + x).is_none())?
     let mut all_some = List<Option<i32>>.new()
     all_some.push(Option.Some(1))
     all_some.push(Option.Some(2))
     all_some.push(Option.Some(3))
-    assert_eq(all_some.into_iter().fold_options(0, |acc, x| acc + x), Option.Some(6))
+    assert_eq(all_some.into_iter().fold_options(0, |acc, x| acc + x), Option.Some(6))?
 
     // pad_using
     let pad = [10, 20].into_iter().pad_using(4, |i| (i as i32) * 100).to_list()
-    assert_eq(pad.len(), 4)
-    assert_eq(pad[0], 10)
-    assert_eq(pad[2], 200)
-    assert_eq(pad[3], 300)
+    assert_eq(pad.len(), 4)?
+    assert_eq(pad[0], 10)?
+    assert_eq(pad[2], 200)?
+    assert_eq(pad[3], 300)?
 
     // with_position
     let wp1 = [42].into_iter().with_position().to_list()
-    assert_eq(wp1[0], Position.Only(42))
+    assert_eq(wp1[0], Position.Only(42))?
     let wp3 = [1, 2, 3].into_iter().with_position().to_list()
-    assert_eq(wp3[0], Position.First(1))
-    assert_eq(wp3[1], Position.Middle(2))
-    assert_eq(wp3[2], Position.Last(3))
+    assert_eq(wp3[0], Position.First(1))?
+    assert_eq(wp3[1], Position.Middle(2))?
+    assert_eq(wp3[2], Position.Last(3))?
 
     // positions & find_position
     let pos = [10, 21, 30, 41].into_iter().positions(|x| x % 2 == 1).to_list()
-    assert_eq(pos.len(), 2)
-    assert_eq(pos[0], 1)
-    assert_eq(pos[1], 3)
-    assert_eq([10, 20, 30].into_iter().find_position(|x| *x == 20), Option.Some((1, 20)))
+    assert_eq(pos.len(), 2)?
+    assert_eq(pos[0], 1)?
+    assert_eq(pos[1], 3)?
+    assert_eq([10, 20, 30].into_iter().find_position(|x| *x == 20), Option.Some((1, 20)))?
 
     // find_or_last & find_or_first
-    assert_eq([1, 2, 3].into_iter().find_or_last(|x| *x == 2), Option.Some(2))
-    assert_eq([1, 2, 3].into_iter().find_or_last(|x| *x > 9), Option.Some(3))
-    assert_eq([1, 2, 3].into_iter().find_or_first(|x| *x > 9), Option.Some(1))
+    assert_eq([1, 2, 3].into_iter().find_or_last(|x| *x == 2), Option.Some(2))?
+    assert_eq([1, 2, 3].into_iter().find_or_last(|x| *x > 9), Option.Some(3))?
+    assert_eq([1, 2, 3].into_iter().find_or_first(|x| *x > 9), Option.Some(1))?
 
     // exactly_one & at_most_one
     let eo_ok: Result<i32, Option<(i32, i32)>> = Result.Ok(7)
     let eo_two: Result<i32, Option<(i32, i32)>> = Result.Err(Option.Some((7, 8)))
     let eo_zero: Result<i32, Option<(i32, i32)>> = Result.Err(Option.None)
-    assert_eq([7].into_iter().exactly_one(), eo_ok)
-    assert_eq([7, 8].into_iter().exactly_one(), eo_two)
+    assert_eq([7].into_iter().exactly_one(), eo_ok)?
+    assert_eq([7, 8].into_iter().exactly_one(), eo_two)?
     let empty = List<i32>.new()
-    assert_eq(empty.clone().into_iter().exactly_one(), eo_zero)
+    assert_eq(empty.clone().into_iter().exactly_one(), eo_zero)?
 
     let amo_zero: Result<Option<i32>, (i32, i32)> = Result.Ok(Option.None)
     let amo_one: Result<Option<i32>, (i32, i32)> = Result.Ok(Option.Some(7))
     let amo_two: Result<Option<i32>, (i32, i32)> = Result.Err((7, 8))
-    assert_eq(empty.into_iter().at_most_one(), amo_zero)
-    assert_eq([7].into_iter().at_most_one(), amo_one)
-    assert_eq([7, 8].into_iter().at_most_one(), amo_two)
+    assert_eq(empty.into_iter().at_most_one(), amo_zero)?
+    assert_eq([7].into_iter().at_most_one(), amo_one)?
+    assert_eq([7, 8].into_iter().at_most_one(), amo_two)?
 
     // all_equal, all_equal_value, all_unique, contains
-    assert([5, 5, 5].into_iter().all_equal())
-    assert(![5, 5, 6].into_iter().all_equal())
+    assert([5, 5, 5].into_iter().all_equal())?
+    assert(![5, 5, 6].into_iter().all_equal())?
     let aev_ok: Result<i32, Option<(i32, i32)>> = Result.Ok(5)
     let aev_err: Result<i32, Option<(i32, i32)>> = Result.Err(Option.Some((5, 6)))
-    assert_eq([5, 5, 5].into_iter().all_equal_value(), aev_ok)
-    assert_eq([5, 6].into_iter().all_equal_value(), aev_err)
-    assert([1, 2, 3].into_iter().all_unique())
-    assert(![1, 2, 1].into_iter().all_unique())
-    assert([1, 2, 3].into_iter().contains(2))
-    assert(![1, 2, 3].into_iter().contains(9))
+    assert_eq([5, 5, 5].into_iter().all_equal_value(), aev_ok)?
+    assert_eq([5, 6].into_iter().all_equal_value(), aev_err)?
+    assert([1, 2, 3].into_iter().all_unique())?
+    assert(![1, 2, 1].into_iter().all_unique())?
+    assert([1, 2, 3].into_iter().contains(2))?
+    assert(![1, 2, 3].into_iter().contains(9))?
 
     // tail, dropping, dropping_back
     let tl = [1, 2, 3, 4, 5].into_iter().tail(3).to_list()
-    assert_eq(tl.len(), 3)
-    assert_eq(tl[0], 3)
-    assert_eq(tl[2], 5)
+    assert_eq(tl.len(), 3)?
+    assert_eq(tl[0], 3)?
+    assert_eq(tl[2], 5)?
 
     let dr = [1, 2, 3, 4].into_iter().dropping(2).to_list()
-    assert_eq(dr.len(), 2)
-    assert_eq(dr[0], 3)
+    assert_eq(dr.len(), 2)?
+    assert_eq(dr[0], 3)?
 
     let drb = [1, 2, 3, 4].iter().dropping_back(2).to_list()
-    assert_eq(drb.len(), 2)
-    assert_eq(drb[1], 2)
+    assert_eq(drb.len(), 2)?
+    assert_eq(drb[1], 2)?
 
     // tee
     let (ta, mut tb) = [1, 2, 3].into_iter().tee()
-    assert_eq(ta.sum(), 6)
-    assert_eq(tb.count(), 3)
+    assert_eq(ta.sum(), 6)?
+    assert_eq(tb.count(), 3)?
 
     // update
     let upd = [1, 2, 3].into_iter().update(|x| *x = *x + 10).to_list()
-    assert_eq(upd[0], 11)
-    assert_eq(upd[2], 13)
+    assert_eq(upd[0], 11)?
+    assert_eq(upd[2], 13)?
 
     // fold_while
     let fw_res = [1, 2, 10, 4].into_iter().fold_while(0, |acc, x| {
@@ -7722,9 +7722,9 @@ test "iter itertools misc" {
                 FoldWhile.Continue(acc + x)
             }
         })
-    assert_eq(fw_res, FoldWhile.Done(3))
-    assert(fw_res.is_done())
-    assert_eq(fw_res.into_inner(), 3)
+    assert_eq(fw_res, FoldWhile.Done(3))?
+    assert(fw_res.is_done())?
+    assert_eq(fw_res.into_inner(), 3)?
 
     testout.line(format("ok"))
     assert_eq(testout.taken(), testout.lines(["ok"]))?
@@ -7735,74 +7735,74 @@ test "iter itertools misc" {
 test "iter itertools sort extrema" {
     // sorted, sorted_by, sorted_by_key
     let s = [3, 1, 4, 1, 5, 2].into_iter().sorted().to_list()
-    assert_eq(s[0], 1)
-    assert_eq(s[1], 1)
-    assert_eq(s[5], 5)
+    assert_eq(s[0], 1)?
+    assert_eq(s[1], 1)?
+    assert_eq(s[5], 5)?
 
     let sb = [1, 3, 2].into_iter().sorted_by(|a, b| (*b).cmp(*a)).to_list()
-    assert_eq(sb[0], 3)
-    assert_eq(sb[2], 1)
+    assert_eq(sb[0], 3)?
+    assert_eq(sb[2], 1)?
 
     let sbk = [-3, 1, -2].into_iter().sorted_by_key(|x| (*x).abs()).to_list()
-    assert_eq(sbk[0], 1)
-    assert_eq(sbk[1], -2)
-    assert_eq(sbk[2], -3)
+    assert_eq(sbk[0], 1)?
+    assert_eq(sbk[1], -2)?
+    assert_eq(sbk[2], -3)?
 
     // sorted_unstable, sorted_unstable_by, sorted_unstable_by_key
     let su = [3, 1, 2].into_iter().sorted_unstable().to_list()
-    assert_eq(su[0], 1)
-    assert_eq(su[2], 3)
+    assert_eq(su[0], 1)?
+    assert_eq(su[2], 3)?
 
     let sub = [1, 3, 2].into_iter().sorted_unstable_by(|a, b| (*b).cmp(*a)).to_list()
-    assert_eq(sub[0], 3)
+    assert_eq(sub[0], 3)?
 
     let subk = [-3, 1, -2].into_iter().sorted_unstable_by_key(|x| (*x).abs()).to_list()
-    assert_eq(subk[0], 1)
+    assert_eq(subk[0], 1)?
 
     // minmax, minmax_by, minmax_by_key
     let empty = List<i32>.new()
-    assert_eq(empty.into_iter().minmax(), MinMaxResult.NoElements)
-    assert_eq([7].into_iter().minmax(), MinMaxResult.OneElement(7))
-    assert_eq([3, 1, 4, 1, 5].into_iter().minmax(), MinMaxResult.MinMax(1, 5))
-    assert_eq([3, 1, 5].into_iter().minmax_by(|a, b| (*b).cmp(*a)), MinMaxResult.MinMax(5, 1))
-    assert_eq([-5, 1, 3].into_iter().minmax_by_key(|x| (*x).abs()), MinMaxResult.MinMax(1, -5))
+    assert_eq(empty.into_iter().minmax(), MinMaxResult.NoElements)?
+    assert_eq([7].into_iter().minmax(), MinMaxResult.OneElement(7))?
+    assert_eq([3, 1, 4, 1, 5].into_iter().minmax(), MinMaxResult.MinMax(1, 5))?
+    assert_eq([3, 1, 5].into_iter().minmax_by(|a, b| (*b).cmp(*a)), MinMaxResult.MinMax(5, 1))?
+    assert_eq([-5, 1, 3].into_iter().minmax_by_key(|x| (*x).abs()), MinMaxResult.MinMax(1, -5))?
 
     // position_min, position_max, and _by / _by_key
-    assert_eq([3, 1, 4, 1, 5].into_iter().position_min(), Option.Some(1))
-    assert_eq([3, 5, 4, 5, 1].into_iter().position_max(), Option.Some(3))
-    assert_eq([3, 1, 5].into_iter().position_min_by(|a, b| (*b).cmp(*a)), Option.Some(2))
-    assert_eq([3, 1, 5].into_iter().position_max_by(|a, b| (*b).cmp(*a)), Option.Some(1))
-    assert_eq([-5, 1, 3].into_iter().position_min_by_key(|x| (*x).abs()), Option.Some(1))
-    assert_eq([1, -5, 3].into_iter().position_max_by_key(|x| (*x).abs()), Option.Some(1))
+    assert_eq([3, 1, 4, 1, 5].into_iter().position_min(), Option.Some(1))?
+    assert_eq([3, 5, 4, 5, 1].into_iter().position_max(), Option.Some(3))?
+    assert_eq([3, 1, 5].into_iter().position_min_by(|a, b| (*b).cmp(*a)), Option.Some(2))?
+    assert_eq([3, 1, 5].into_iter().position_max_by(|a, b| (*b).cmp(*a)), Option.Some(1))?
+    assert_eq([-5, 1, 3].into_iter().position_min_by_key(|x| (*x).abs()), Option.Some(1))?
+    assert_eq([1, -5, 3].into_iter().position_max_by_key(|x| (*x).abs()), Option.Some(1))?
 
     // k_smallest, k_smallest_by, k_smallest_by_key
     let ks = [5, 2, 4, 1, 3].into_iter().k_smallest(3).to_list()
-    assert_eq(ks.len(), 3)
-    assert_eq(ks[0], 1)
-    assert_eq(ks[1], 2)
-    assert_eq(ks[2], 3)
+    assert_eq(ks.len(), 3)?
+    assert_eq(ks[0], 1)?
+    assert_eq(ks[1], 2)?
+    assert_eq(ks[2], 3)?
 
     let ksb = [5, 2, 4, 1, 3].into_iter().k_smallest_by(2, |a, b| (*a).cmp(*b)).to_list()
-    assert_eq(ksb[0], 1)
-    assert_eq(ksb[1], 2)
+    assert_eq(ksb[0], 1)?
+    assert_eq(ksb[1], 2)?
 
     let ksbk = [-5, 2, -1, 3].into_iter().k_smallest_by_key(2, |x| (*x).abs()).to_list()
-    assert_eq(ksbk[0], -1)
-    assert_eq(ksbk[1], 2)
+    assert_eq(ksbk[0], -1)?
+    assert_eq(ksbk[1], 2)?
 
     // k_largest, k_largest_by, k_largest_by_key
     let kl = [5, 2, 4, 1, 3].into_iter().k_largest(2).to_list()
-    assert_eq(kl.len(), 2)
-    assert_eq(kl[0], 5)
-    assert_eq(kl[1], 4)
+    assert_eq(kl.len(), 2)?
+    assert_eq(kl[0], 5)?
+    assert_eq(kl[1], 4)?
 
     let klb = [5, 2, 4, 1, 3].into_iter().k_largest_by(2, |a, b| (*a).cmp(*b)).to_list()
-    assert_eq(klb[0], 5)
-    assert_eq(klb[1], 4)
+    assert_eq(klb[0], 5)?
+    assert_eq(klb[1], 4)?
 
     let klbk = [-5, 2, -1, 3].into_iter().k_largest_by_key(2, |x| (*x).abs()).to_list()
-    assert_eq(klbk[0], -5)
-    assert_eq(klbk[1], 3)
+    assert_eq(klbk[0], -5)?
+    assert_eq(klbk[1], 3)?
 
     testout.line(format("ok"))
     assert_eq(testout.taken(), testout.lines(["ok"]))?
@@ -8410,24 +8410,24 @@ test "iter std adapters" {
         .into_iter()
         .filter_map(|x| if x % 2 == 0 { Option.Some(x * 10) } else { Option.None })
         .to_list()
-    assert_eq(fm.len(), 2)
-    assert_eq(fm[0], 20)
-    assert_eq(fm[1], 40)
+    assert_eq(fm.len(), 2)?
+    assert_eq(fm[0], 20)?
+    assert_eq(fm[1], 40)?
 
     let fm_rev = [1, 2, 3, 4]
         .iter()
         .filter_map(|x| if x % 2 == 1 { Option.Some(x + 100) } else { Option.None })
         .rev()
         .to_list()
-    assert_eq(fm_rev.len(), 2)
-    assert_eq(fm_rev[0], 103)
-    assert_eq(fm_rev[1], 101)
+    assert_eq(fm_rev.len(), 2)?
+    assert_eq(fm_rev[0], 103)?
+    assert_eq(fm_rev[1], 101)?
 
     // fuse stops permanently after first None
     let mut fused = (Toggle { step: 0 }).fuse()
-    assert_eq(fused.next(), Option.Some(1))
-    assert(fused.next().is_none())
-    assert(fused.next().is_none())
+    assert_eq(fused.next(), Option.Some(1))?
+    assert(fused.next().is_none())?
+    assert(fused.next().is_none())?
 
     // scan threads mutable state and stops on None
     let scanned = [1, 2, 3, 4]
@@ -8441,43 +8441,43 @@ test "iter std adapters" {
             }
         })
         .to_list()
-    assert_eq(scanned.len(), 3)
-    assert_eq(scanned[0], 1)
-    assert_eq(scanned[1], 3)
-    assert_eq(scanned[2], 6)
+    assert_eq(scanned.len(), 3)?
+    assert_eq(scanned[0], 1)?
+    assert_eq(scanned[1], 3)?
+    assert_eq(scanned[2], 6)?
 
     // by_ref borrows iterator so it remains usable afterwards
     let mut it = [10, 20, 30, 40].into_iter()
     let head = it.by_ref().take(2).to_list()
-    assert_eq(head.len(), 2)
-    assert_eq(head[0], 10)
-    assert_eq(head[1], 20)
-    assert_eq(it.next(), Option.Some(30))
-    assert_eq(it.next(), Option.Some(40))
-    assert(it.next().is_none())
+    assert_eq(head.len(), 2)?
+    assert_eq(head[0], 10)?
+    assert_eq(head[1], 20)?
+    assert_eq(it.next(), Option.Some(30))?
+    assert_eq(it.next(), Option.Some(40))?
+    assert(it.next().is_none())?
 
     // map_windows
     let wins = [1, 2, 3, 4, 5].into_iter().map_windows(3, |w| w[0] + w[1] + w[2]).to_list()
-    assert_eq(wins.len(), 3)
-    assert_eq(wins[0], 6)
-    assert_eq(wins[1], 9)
-    assert_eq(wins[2], 12)
+    assert_eq(wins.len(), 3)?
+    assert_eq(wins[0], 6)?
+    assert_eq(wins[1], 9)?
+    assert_eq(wins[2], 12)?
     let short_wins = [1, 2].into_iter().map_windows(3, |w| w[0]).to_list()
-    assert_eq(short_wins.len(), 0)
+    assert_eq(short_wins.len(), 0)?
 
     // array_chunks drops trailing incomplete chunk
     let chunks = [1, 2, 3, 4, 5].into_iter().array_chunks(2).to_list()
-    assert_eq(chunks.len(), 2)
-    assert_eq(chunks[0][0], 1)
-    assert_eq(chunks[0][1], 2)
-    assert_eq(chunks[1][0], 3)
-    assert_eq(chunks[1][1], 4)
+    assert_eq(chunks.len(), 2)?
+    assert_eq(chunks[0][0], 1)?
+    assert_eq(chunks[0][1], 2)?
+    assert_eq(chunks[1][0], 3)?
+    assert_eq(chunks[1][1], 4)?
 
     // size_hint and try_len
     let hint = [1, 2, 3].into_iter().size_hint()
-    assert_eq(hint.0, 0)
-    assert(hint.1.is_none())
-    assert([1, 2, 3].into_iter().try_len().is_err())
+    assert_eq(hint.0, 0)?
+    assert(hint.1.is_none())?
+    assert([1, 2, 3].into_iter().try_len().is_err())?
 
     testout.line(format("ok"))
     assert_eq(testout.taken(), testout.lines(["ok"]))?
@@ -8490,14 +8490,14 @@ test "iter std consumers" {
     assert_eq(
         [1, 2, 3, 4].into_iter().find_map(|x| if x > 2 { Option.Some(x * 5) } else { Option.None }),
         Option.Some(15),
-    )
-    assert(([1, 2].into_iter().find_map(|x| if x > 5 { Option.Some(x) } else { Option.None })).is_none())
+    )?
+    assert(([1, 2].into_iter().find_map(|x| if x > 5 { Option.Some(x) } else { Option.None })).is_none())?
 
     // try_find
     let tf_ok: Result<Option<i32>, String> = [1, 2, 3]
         .into_iter()
         .try_find(|x|: Result<bool, String> { Result.Ok(*x == 2) })
-    assert_eq(tf_ok.unwrap(), Option.Some(2))
+    assert_eq(tf_ok.unwrap(), Option.Some(2))?
     let tf_err: Result<Option<i32>, i32> = [1, 2, 3].into_iter().try_find(|x|: Result<bool, i32> {
             if *x == 2 {
                 Result.Err(99)
@@ -8505,13 +8505,13 @@ test "iter std consumers" {
                 Result.Ok(false)
             }
         })
-    assert_eq(tf_err, Result.Err(99))
+    assert_eq(tf_err, Result.Err(99))?
 
     // try_reduce
     let tr_ok: Result<Option<i32>, i32> = [1, 2, 3, 4]
         .into_iter()
         .try_reduce(|a, b|: Result<i32, i32> { Result.Ok(a + b) })
-    assert_eq(tr_ok.unwrap(), Option.Some(10))
+    assert_eq(tr_ok.unwrap(), Option.Some(10))?
     let tr_err: Result<Option<i32>, i32> = [1, 2, 3].into_iter().try_reduce(|a, b|: Result<i32, i32> {
             if b == 3 {
                 Result.Err(-1)
@@ -8519,14 +8519,14 @@ test "iter std consumers" {
                 Result.Ok(a + b)
             }
         })
-    assert_eq(tr_err, Result.Err(-1))
+    assert_eq(tr_err, Result.Err(-1))?
     let empty = List<i32>.new()
     let tr_empty: Result<Option<i32>, i32> = empty.into_iter().try_reduce(|a, b|: Result<i32, i32> { Result.Ok(a + b) })
-    assert_eq(tr_empty.unwrap(), Option.None)
+    assert_eq(tr_empty.unwrap(), Option.None)?
 
     // rfold & try_rfold
     let rf = [1, 2, 3].iter().rfold(0, |acc, x| acc * 10 + x)
-    assert_eq(rf, 321)
+    assert_eq(rf, 321)?
     let trf: Result<i32, i32> = [1, 2, 3].iter().try_rfold(0, |acc, x|: Result<i32, i32> {
             if x == 2 {
                 Result.Err(acc)
@@ -8534,59 +8534,59 @@ test "iter std consumers" {
                 Result.Ok(acc + x)
             }
         })
-    assert_eq(trf, Result.Err(3))
+    assert_eq(trf, Result.Err(3))?
 
     // rfind & rposition
-    assert_eq([1, 2, 3, 2, 1].iter().rfind(|x| *x == 2), Option.Some(2))
-    assert_eq([10, 20, 30, 20, 10].iter().rposition(|x| x == 20), Option.Some(3))
-    assert(([1, 2, 3].iter().rposition(|x| x == 9)).is_none())
+    assert_eq([1, 2, 3, 2, 1].iter().rfind(|x| *x == 2), Option.Some(2))?
+    assert_eq([10, 20, 30, 20, 10].iter().rposition(|x| x == 20), Option.Some(3))?
+    assert(([1, 2, 3].iter().rposition(|x| x == 9)).is_none())?
 
     // nth_back
-    assert_eq([10, 20, 30, 40].iter().nth_back(0), Option.Some(40))
-    assert_eq([10, 20, 30, 40].iter().nth_back(2), Option.Some(20))
-    assert(([10, 20].iter().nth_back(5)).is_none())
+    assert_eq([10, 20, 30, 40].iter().nth_back(0), Option.Some(40))?
+    assert_eq([10, 20, 30, 40].iter().nth_back(2), Option.Some(20))?
+    assert(([10, 20].iter().nth_back(5)).is_none())?
 
     // advance_by & advance_back_by
     let mut a = [1, 2, 3, 4].into_iter()
-    assert_eq(a.advance_by(2), Result.Ok(()))
-    assert_eq(a.next(), Option.Some(3))
-    assert_eq(a.advance_by(5), Result.Err(4))
+    assert_eq(a.advance_by(2), Result.Ok(()))?
+    assert_eq(a.next(), Option.Some(3))?
+    assert_eq(a.advance_by(5), Result.Err(4))?
 
-    assert_eq([1, 2, 3].iter().advance_back_by(2), Result.Ok(()))
-    assert_eq([1, 2, 3].iter().advance_back_by(5), Result.Err(2))
+    assert_eq([1, 2, 3].iter().advance_back_by(2), Result.Ok(()))?
+    assert_eq([1, 2, 3].iter().advance_back_by(5), Result.Err(2))?
 
     // unzip
     let (ls, rs) = [(1, 'a'), (2, 'b'), (3, 'c')].into_iter().unzip()
-    assert_eq(ls.len(), 3)
-    assert_eq(ls[2], 3)
-    assert_eq(rs[1], 'b')
+    assert_eq(ls.len(), 3)?
+    assert_eq(ls[2], 3)?
+    assert_eq(rs[1], 'b')?
 
     // cmp_by, partial_cmp, partial_cmp_by, eq_by, ne, lt, le, gt, ge
-    assert_eq([1, 2].into_iter().cmp_by([1, 3].into_iter(), |x, y| x.cmp(y)), Ordering.Less)
-    assert_eq([1, 2].into_iter().partial_cmp([1, 2].into_iter()), Option.Some(Ordering.Equal))
+    assert_eq([1, 2].into_iter().cmp_by([1, 3].into_iter(), |x, y| x.cmp(y)), Ordering.Less)?
+    assert_eq([1, 2].into_iter().partial_cmp([1, 2].into_iter()), Option.Some(Ordering.Equal))?
     assert_eq(
         [1, 2].into_iter().partial_cmp_by([1, 2].into_iter(), |x, y| Option.Some(x.cmp(y))),
         Option.Some(Ordering.Equal),
-    )
-    assert([1, 2].into_iter().partial_cmp_by([1, 2].into_iter(), |_a, _b|: Option<Ordering> { Option.None }).is_none())
-    assert([1, 2, 3].into_iter().eq_by([2, 4, 6].into_iter(), |x, y| x * 2 == y))
-    assert([1, 2].into_iter().ne([1, 3].into_iter()))
-    assert(![1, 2].into_iter().ne([1, 2].into_iter()))
-    assert([1, 2].into_iter().lt([1, 3].into_iter()))
-    assert([1, 2].into_iter().le([1, 2].into_iter()))
-    assert([1, 3].into_iter().gt([1, 2].into_iter()))
-    assert([1, 2].into_iter().ge([1, 2].into_iter()))
+    )?
+    assert([1, 2].into_iter().partial_cmp_by([1, 2].into_iter(), |_a, _b|: Option<Ordering> { Option.None }).is_none())?
+    assert([1, 2, 3].into_iter().eq_by([2, 4, 6].into_iter(), |x, y| x * 2 == y))?
+    assert([1, 2].into_iter().ne([1, 3].into_iter()))?
+    assert(![1, 2].into_iter().ne([1, 2].into_iter()))?
+    assert([1, 2].into_iter().lt([1, 3].into_iter()))?
+    assert([1, 2].into_iter().le([1, 2].into_iter()))?
+    assert([1, 3].into_iter().gt([1, 2].into_iter()))?
+    assert([1, 2].into_iter().ge([1, 2].into_iter()))?
 
     // is_sorted, is_sorted_by, is_sorted_by_key
-    assert([1, 2, 2, 3].into_iter().is_sorted())
-    assert(![1, 3, 2].into_iter().is_sorted())
-    assert([3, 2, 1].into_iter().is_sorted_by(|x, y| (*y).cmp(*x)))
-    assert([1, -2, 3, -4].into_iter().is_sorted_by_key(|x| x.abs()))
-    assert(![1, -5, 3].into_iter().is_sorted_by_key(|x| x.abs()))
+    assert([1, 2, 2, 3].into_iter().is_sorted())?
+    assert(![1, 3, 2].into_iter().is_sorted())?
+    assert([3, 2, 1].into_iter().is_sorted_by(|x, y| (*y).cmp(*x)))?
+    assert([1, -2, 3, -4].into_iter().is_sorted_by_key(|x| x.abs()))?
+    assert(![1, -5, 3].into_iter().is_sorted_by_key(|x| x.abs()))?
 
     // is_partitioned
-    assert([2, 4, 6, 1, 3].into_iter().is_partitioned(|x| x % 2 == 0))
-    assert(![2, 1, 4].into_iter().is_partitioned(|x| x % 2 == 0))
+    assert([2, 4, 6, 1, 3].into_iter().is_partitioned(|x| x % 2 == 0))?
+    assert(![2, 1, 4].into_iter().is_partitioned(|x| x % 2 == 0))?
 
     testout.line(format("ok"))
     assert_eq(testout.taken(), testout.lines(["ok"]))?

@@ -12,6 +12,7 @@
 use fmt.{Debug, Display, Formatter}
 use int.{abs_diff, div_euclid, rem_euclid}
 use ops.{Add, Sub}
+use random.Random
 use reactor.{in_task, sleep_async}
 
 priv const NANOS_PER_SECOND: u64 = 1_000_000_000
@@ -1277,4 +1278,325 @@ test "sleep waits at least the duration" {
     let before = Instant.now()
     sleep(Duration.from_millis(5))
     assert(before.elapsed() >= Duration.from_millis(5))?
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// The time and path types (`spec/stdlib.md`, "Interface coverage"): `Duration` is Copy, Clone, Eq, Ord, Hash,
+// Default, Display, and Debug; `Instant` and `SystemTime` are Copy, Clone, Eq, Ord, Hash, Debug; `Weekday` is
+// Copy, Clone, Eq, Ord, Hash, Debug, and Display; `Path` is Clone, Eq, Debug, and Display.
+
+priv struct DurationHolder : Copy, Clone, Eq, Ord, Hash, Default, Debug {
+    value: Duration,
+}
+
+priv struct InstantHolder : Copy, Clone, Eq, Ord, Hash, Debug {
+    value: Instant,
+}
+
+test "interfaces time path" {
+    let one = DurationHolder { value: Duration.from_secs(1) }
+    let two = DurationHolder { value: Duration.from_secs(2) }
+    testout.line(
+        format(
+            "{} {} {}",
+            one == one.clone(),
+            one < two,
+            one.hash() == DurationHolder { value: Duration.from_secs(1) }.hash(),
+        ),
+    )
+    testout.line(
+        format("{} {}", DurationHolder.default().value.as_secs() == 0, format("{}", one.value).as_str() == "1s"),
+    )
+    let now = InstantHolder { value: Instant.now() }
+    testout.line(
+        format(
+            "{} {} {}",
+            now == now.clone(),
+            now.value <= Instant.now(),
+            format("{:?}", Weekday.Monday).as_str() == "Monday",
+        ),
+    )
+    assert_eq(testout.taken(), testout.lines(["true true true", "true true", "true true true"]))?
+}
+
+// `SystemTime` is nanoseconds since the Unix epoch, and `DateTime` is the same moment as a calendar date and a
+// time of day in UTC. The conversions are exact for the whole proleptic Gregorian calendar, before 1970 too
+// (spec/stdlib.md, "Time").
+
+test "time calendar" {
+    let t = SystemTime.from_unix_secs(1_700_000_000)
+    let dt = t.to_utc()
+    testout.line(format("{dt} {dt.weekday()} {dt.ordinal()} {dt.is_leap_year()}"))
+    testout.line(format("{SystemTime.unix_epoch().to_utc()} {SystemTime.unix_epoch().to_utc().weekday()}"))
+    testout.line(format("{SystemTime.from_unix_secs(-1).to_utc()} {SystemTime.from_unix_secs(-86_400).to_utc()}"))
+    testout.line(format("{DateTime.from_unix_secs(951_782_400)} {DateTime.from_unix_secs(951_782_400).weekday()}"))
+    testout.line(format("{DateTime.from_unix_secs(4_107_542_400)} {DateTime.from_unix_secs(-2_208_988_800)}"))
+    let frac = SystemTime.from_unix_nanos(1_700_000_000_123_450_000).to_utc()
+    let pattern = "%H:%M:%S.%f"
+    testout.line(format("{frac} {frac.nanosecond} {frac.format(pattern)}"))
+    testout.line(
+        format(
+            "{SystemTime.from_unix_nanos(-1).to_utc()} {SystemTime.from_unix_nanos(-1).subsec_nanos()} {SystemTime.from_unix_nanos(-1).unix_secs()}",
+        ),
+    )
+    let leap = DateTime.new(2024, 2, 29, 23, 59, 59, 0).unwrap()
+    testout.line(format("{leap} {leap.is_leap_year()} {leap.ordinal()} {leap.weekday()} {leap.to_unix_secs()}"))
+    testout.line(
+        format(
+            "{DateTime.new(2023, 2, 29, 0, 0, 0, 0):?} {DateTime.new(1900, 2, 29, 0, 0, 0, 0).is_none()} {DateTime.new(2000, 2, 29, 0, 0, 0, 0).is_some()}",
+        ),
+    )
+    testout.line(
+        format(
+            "{DateTime.new(2024, 13, 1, 0, 0, 0, 0).is_none()} {DateTime.new(2024, 0, 1, 0, 0, 0, 0).is_none()} {DateTime.new(2024, 4, 31, 0, 0, 0, 0).is_none()}",
+        ),
+    )
+    testout.line(
+        format(
+            "{DateTime.new(2024, 4, 30, 24, 0, 0, 0).is_none()} {DateTime.new(2024, 4, 30, 0, 60, 0, 0).is_none()} {DateTime.new(2024, 4, 30, 0, 0, 60, 0).is_none()} {DateTime.new(2024, 4, 30, 0, 0, 0, 1_000_000_000).is_none()}",
+        ),
+    )
+    let a = DateTime.new(2026, 11, 17, 9, 41, 7, 0).unwrap()
+    let b = DateTime.new(2026, 11, 17, 9, 41, 8, 0).unwrap()
+    testout.line(format("{a < b} {a == a} {a.to_system_time().unix_secs()} {a.to_system_time().to_utc() == a}"))
+    testout.line(format("{}", a.format("%Y/%m/%d %H-%M-%S day %j 100%% %q %")))
+    testout.line(format("{DateTime.new(5, 1, 2, 3, 4, 5, 0).unwrap()}"))
+    let mut all_round = true
+    let mut secs: i64 = -4_000_000_000
+    while secs < 4_000_000_000 {
+        if DateTime.from_unix_secs(secs).to_unix_secs() != secs {
+            all_round = false
+        }
+        secs = secs + 99_999_937
+    }
+    testout.line(format("{all_round}"))
+    testout.line(
+        format(
+            "{SystemTime.from_unix_secs(10).duration_since(SystemTime.from_unix_secs(4)):?} {SystemTime.from_unix_secs(4).duration_since(SystemTime.from_unix_secs(10)):?}",
+        ),
+    )
+    testout.line(
+        format(
+            "{SystemTime.from_unix_secs(10).checked_add(Duration.from_secs(5)).unwrap().unix_secs()} {SystemTime.from_unix_secs(10).checked_sub(Duration.from_secs(15)).unwrap().unix_secs()}",
+        ),
+    )
+    assert_eq(testout.taken(), testout.lines([
+            "2023-11-14T22:13:20Z Tuesday 318 false",
+            "1970-01-01T00:00:00Z Thursday",
+            "1969-12-31T23:59:59Z 1969-12-31T00:00:00Z",
+            "2000-02-29T00:00:00Z Tuesday",
+            "2100-03-01T00:00:00Z 1900-01-01T00:00:00Z",
+            "2023-11-14T22:13:20.12345Z 123450000 22:13:20.123450000",
+            "1969-12-31T23:59:59.999999999Z 999999999 -1",
+            "2024-02-29T23:59:59Z true 60 Thursday 1709251199",
+            "None true true",
+            "true true true",
+            "true true true true",
+            "true true 1794908467 true",
+            "2026/11/17 09-41-07 day 321 100% %q %",
+            "0005-01-02T03:04:05Z",
+            "true",
+            "Some(6s) None",
+            "15 -5",
+        ]))?
+}
+
+// `Clock` is what time-dependent code takes as a parameter. `SystemClock` reads the operating system and
+// `ManualClock` moves only when it is told to, so a test decides what time it is (spec/stdlib.md, "Time").
+
+priv struct Timer {
+    started: Instant,
+    limit: Duration,
+}
+
+priv fn start_timer<C: Clock>(clock: C, limit: Duration): Timer {
+    Timer { started: clock.now(), limit: limit }
+}
+
+priv fn expired<C: Clock>(timer: Timer, clock: C): bool {
+    clock.now().duration_since(timer.started) >= timer.limit
+}
+
+priv fn measure<C: Clock>(clock: C, since: Instant): Duration {
+    clock.now().duration_since(since)
+}
+
+test "time clock" {
+    let first = Instant.now()
+    let second = Instant.now()
+    testout.line(format("monotonic {second >= first}"))
+    sleep(Duration.from_millis(20))
+    let waited = first.elapsed()
+    // The system may wake a sleeper a little early or late, so the bounds are loose.
+    testout.line(format("sleep {waited >= Duration.from_millis(15) && waited < Duration.from_secs(30)}"))
+    sleep(Duration.zero())
+    testout.line(format("wall clock after 2020 {SystemTime.now().unix_secs() > 1_577_836_800}"))
+    let real = SystemClock {}
+    let began = real.now()
+    testout.line(format("real elapsed {measure(real, began) < Duration.from_secs(30)}"))
+
+    let mut clock = ManualClock.new(SystemTime.from_unix_secs(1_700_000_000))
+    let start = clock.now()
+    testout.line(format("manual {measure(clock, start)}"))
+    clock.advance(Duration.from_millis(1500))
+    testout.line(format("manual {measure(clock, start)}"))
+    let at = clock.system_time().unix_secs()
+    clock.advance(Duration.from_secs(2))
+    testout.line(format("manual system {at} {clock.system_time().unix_secs()}"))
+    clock.set_system_time(SystemTime.from_unix_secs(100))
+    testout.line(format("jump {clock.system_time().unix_secs()} {measure(clock, start)}"))
+
+    let mut c = ManualClock.new(SystemTime.unix_epoch())
+    let timer = start_timer(c, Duration.from_millis(250))
+    c.advance(Duration.from_millis(250))
+    testout.line(format("generic {c.now().since_start()} {c.now().duration_since(timer.started)}"))
+    let mut d = ManualClock.new(SystemTime.unix_epoch())
+    let t2 = start_timer(d, Duration.from_secs(1))
+    let early = expired(t2, d)
+    d.advance(Duration.from_secs(1))
+    testout.line(format("expired {early} {expired(t2, d)}"))
+    assert_eq(testout.taken(), testout.lines([
+            "monotonic true",
+            "sleep true",
+            "wall clock after 2020 true",
+            "real elapsed true",
+            "manual 0ns",
+            "manual 1.5s",
+            "manual system 1700000001 1700000003",
+            "jump 100 3.5s",
+            "generic 250ms 250ms",
+            "expired false true",
+        ]))?
+}
+
+// Everything that does not read a clock is pure, so it runs at compile time: durations, calendar arithmetic, and a
+// seeded generator all work in a `const` (spec/const-eval.md, CE6; spec/stdlib.md,
+// "Time" and "Random numbers").
+
+priv const TIMEOUT: Duration = Duration.from_millis(1500)
+
+priv const EPOCH_2023: DateTime = DateTime.from_unix_secs(1_700_000_000)
+
+priv fn first_values(seed: u64): (u64, u64) {
+    let mut r = Random.seeded(seed)
+    (r.next_u64(), r.below(10))
+}
+
+priv const BUILT: Duration = Duration.from_secs(1) + Duration.from_millis(500)
+
+priv const DRAWN: (u64, u64) = first_values(42)
+
+priv const SUM: u64 = {
+    let mut r = Random.seeded(1)
+    let mut total: u64 = 0
+    for i in 0..4 {
+        total = total + r.below(3)
+    }
+    total
+}
+
+test "time const" {
+    testout.line(format("{TIMEOUT} {BUILT}"))
+    testout.line(format("{EPOCH_2023} {EPOCH_2023.weekday()}"))
+    testout.line(format("{DRAWN.0} {DRAWN.1} {SUM}"))
+    assert_eq(testout.taken(), testout.lines(["1.5s 1.5s", "2023-11-14T22:13:20Z Tuesday", "1546998764402558742 2 6"]))?
+}
+
+// A `Duration` is a non-negative length of time with nanosecond precision: it is built from a unit, read back in any
+// unit, added and subtracted, compared, and written in its largest whole unit (spec/stdlib.md, "Time").
+
+test "time duration" {
+    let d = Duration.from_millis(1500)
+    testout.line(format("{d} {d:?}"))
+    testout.line(
+        format(
+            "{Duration.from_micros(250_000)} {Duration.from_nanos(42_000)} {Duration.from_nanos(7)} {Duration.zero()}",
+        ),
+    )
+    let three = Duration.from_secs(3)
+    testout.line(format("{three.as_secs()} {three.as_millis()} {three.as_micros()} {three.as_nanos()}"))
+    testout.line(format("{d.as_secs()} {d.subsec_millis()} {d.subsec_micros()} {d.subsec_nanos()} {d.as_secs_f64()}"))
+    let a = Duration.from_secs(2)
+    let b = Duration.from_millis(500)
+    testout.line(format("{a + b} {a - b} {a.times(3)} {a.divide(3)} {b.saturating_sub(a)} {a.abs_diff(b)}"))
+    testout.line(format("{b < a} {a == Duration.from_millis(2000)} {Duration.zero().is_zero()} {a.is_zero()}"))
+    testout.line(format("{a.checked_sub(b):?} {b.checked_sub(a):?} {a.checked_add(b):?}"))
+    testout.line(format("{Duration.from_nanos(u64.MAX).checked_add(Duration.from_nanos(1)):?}"))
+    testout.line(format("{Duration.from_secs(1)} {Duration.from_secs(90)} {Duration.from_nanos(1_000_000_001)}"))
+    testout.line(
+        format(
+            "{Duration.from_millis(1)} {Duration.from_micros(1500)} {Duration.from_micros(999)} {Duration.from_micros(1001)}",
+        ),
+    )
+    testout.line(format("{Duration.from_secs_f64(2.5)} {Duration.from_secs_f64(0.000001)} {Duration.default()}"))
+    testout.line(format("[{d:>8}] [{d:<8}] [{d:^8}] [{d:*>8}]"))
+    let mut total = Duration.zero()
+    let steps: [u64; 3] = [100, 200, 300]
+    for ms in steps {
+        total = total + Duration.from_millis(ms)
+    }
+    testout.line(format("{total}"))
+    assert_eq(testout.taken(), testout.lines([
+            "1.5s 1.5s",
+            "250ms 42µs 7ns 0ns",
+            "3 3000 3000000 3000000000",
+            "1 500 500000 500000000 1.5",
+            "2.5s 1.5s 6s 666.666666ms 0ns 1.5s",
+            "true true true false",
+            "Some(1.5s) None Some(2.5s)",
+            "None",
+            "1s 90s 1.000000001s",
+            "1ms 1.5ms 999µs 1.001ms",
+            "2.5s 1µs 0ns",
+            "[    1.5s] [1.5s    ] [  1.5s  ] [****1.5s]",
+            "600ms",
+        ]))?
+}
+
+// An `Instant` is a position on the monotonic clock: it can be built at a distance from the clock's start, moved
+// by a `Duration` with `checked_add` and `checked_sub` (`None` when the result does not fit), and compared with
+// another instant; only the difference between two means anything.
+
+priv fn show(i: Option<Instant>): String {
+    match i {
+        Option.Some(v) => v.since_start().to_string(),
+        Option.None => String.from("None"),
+    }
+}
+
+test "time instant" {
+    let ten = Instant.from_start(Duration.from_secs(10))
+    testout.line(format("{ten.since_start()} {ten.duration_since(Instant.from_start(Duration.zero()))}"))
+    testout.line(
+        format(
+            "{show(ten.checked_add(Duration.from_secs(2)))} {show(ten.checked_sub(Duration.from_secs(3)))} {show(ten.checked_sub(Duration.from_secs(11)))}",
+        ),
+    )
+
+    let five = Instant.from_start(Duration.from_secs(5))
+    testout.line(format("{five < ten} {five == Instant.from_start(Duration.from_secs(5))}"))
+    testout.line(format("{five.duration_since(ten)} {ten.duration_since(five)}"))
+    testout.line(format("{show(Instant.from_start(Duration.from_nanos(u64.MAX)).checked_add(Duration.from_nanos(1)))}"))
+
+    let moved = five.checked_add(Duration.from_secs(5)).unwrap()
+    testout.line(format("{ten.since_start() - five.since_start() - Duration.from_secs(3)} {moved != ten}"))
+    assert_eq(testout.taken(), testout.lines(["10s 10s", "12s 7s None", "true true", "0ns 5s", "None", "2s false"]))?
+}
+
+// A negative number of seconds is not a `Duration` (spec/stdlib.md, "Time").
+
+test "time duration negative float" [should_panic("Duration.from_secs_f64: the value is negative or NaN")] {
+    println("before")
+    let d = Duration.from_secs_f64(-1.0)
+    println("{d}")
+}
+
+// A `Duration` is never negative: the `-` operator panics when the right side is longer, in a release build too (spec/stdlib.md, "Time").
+// `checked_sub` and `saturating_sub` are the ways to ask for a result anyway.
+
+test "time duration underflow" [should_panic("Duration: the difference is negative")] {
+    println("before")
+    let d = Duration.from_secs(1) - Duration.from_secs(2)
+    println("{d}")
 }

@@ -12,6 +12,7 @@ The file's tests are written by hand: everything from the line `TESTS_MARKER` to
 the integer functions live in the file they test (tests/README.md, "Tests in the sources").
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -642,11 +643,46 @@ def or_chain(items: list, prefix: str) -> str:
     return items[0] + " |\n" + " |\n".join(f"    {item}" for item in items[1:])
 
 
+def use_names(line: str):
+    """`use m.{a, b}` -> ("m", {"a", "b"}); `use m.a` -> ("m", {"a"}); anything else -> None."""
+    m = re.match(r"^use ([a-z_]+)\.(?:\{(.*)\}|([A-Za-z_][A-Za-z0-9_]*))$", line)
+    if m is None:
+        return None
+    return m.group(1), {n.strip() for n in (m.group(2) or m.group(3)).split(",")}
+
+
+def merge_uses(header: str, current: str) -> str:
+    """The header with the names the current file imports beyond it: the hand-written tests may need more."""
+    wanted = {}
+    for line in current.split("\n"):
+        parsed = use_names(line)
+        if parsed:
+            wanted.setdefault(parsed[0], set()).update(parsed[1])
+    lines = header.split("\n")
+    uses = [i for i, l in enumerate(lines) if use_names(l)]
+    if not uses:
+        return header
+    have = {}
+    for i in uses:
+        module, names = use_names(lines[i])
+        have[module] = names
+    for module, names in wanted.items():
+        have.setdefault(module, set()).update(names)
+    key = lambda n: (n.lower(), n)
+    rendered = []
+    for module in sorted(have):
+        names = sorted(have[module], key=key)
+        rendered.append(f"use {module}.{names[0]}" if len(names) == 1 else f"use {module}.{{{', '.join(names)}}}")
+    return "\n".join(lines[:uses[0]] + rendered + lines[uses[-1] + 1:])
+
+
 def render() -> str:
-    """The generated functions, then the hand-written tests the current file holds after `TESTS_MARKER`."""
-    text = HEADER + "\n" + "\n".join(gen(*spec) for spec in TYPES)
+    """The generated functions, then the hand-written tests the current file holds after `TESTS_MARKER`, with the
+    imports those tests need added to the header's."""
     current = OUT.read_text(encoding="utf-8").replace("\r\n", "\n") if OUT.exists() else ""
     at = current.find(TESTS_MARKER + "\n")
+    header = merge_uses(HEADER, current) if at >= 0 else HEADER
+    text = header + "\n" + "\n".join(gen(*spec) for spec in TYPES)
     if at >= 0:
         text += "\n" + current[at:]
     return text

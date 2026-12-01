@@ -9,9 +9,24 @@
 // match, and character-index helpers return lazy iterators that yield `str` views (or `(usize, str)` / `(usize, char)`)
 // with no per-piece allocation.
 
+use fmt.{Debug, Formatter}
+use io.read_to_string
 use iter.{DoubleEndedIterator, Iterator}
 use mem
-use unicode.{is_whitespace, len_utf8}
+use path.Path
+use random.Random
+use set.Set
+use time.{DateTime, Duration, ManualClock}
+use unicode.{
+    eq_ignore_ascii_case,
+    is_ascii,
+    is_whitespace,
+    len_utf8,
+    to_ascii_lowercase,
+    to_ascii_uppercase,
+    to_lowercase,
+    to_uppercase,
+}
 
 /// Whether the bytes of `needle` are in `text` at byte offset `at`. The caller keeps `at + needle.len()` within the
 /// text. It compares bytes rather than slices of the text: a slice that splits a character panics (`spec/stdlib.md`),
@@ -1238,6 +1253,7 @@ fn String.remove(mut self, at: usize): char {
 /// assert_eq(s, String.from("ab2"))
 /// ```
 fn String.retain<F: FnMut(char): bool>(mut self, own f: F) {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     let mut kept = String.with_capacity(self.len())
     for c in self.chars() {
@@ -1497,4 +1513,732 @@ test "find_str finds the first occurrence" {
 
 test "slicing inside a character aborts" [should_panic] {
     let _ = "héllo"[0..2]
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// `String` and `str` implement Clone, Eq, Ord, Hash, Default, Debug, and Display (`spec/stdlib.md`,
+// "Interface coverage"). A struct holding a `String` derives all of them.
+
+priv struct TextHolder : Clone, Eq, Ord, Hash, Default, Debug {
+    text: String,
+}
+
+test "interfaces text" {
+    let a = TextHolder { text: String.from("a") }
+    let b = TextHolder { text: String.from("b") }
+    let empty = TextHolder.default()
+    testout.line(
+        format(
+            "{} {} {} {}",
+            a.hash() == TextHolder { text: String.from("a") }.hash(),
+            a < b,
+            a == a.clone(),
+            empty.text.len() == 0,
+        ),
+    )
+    testout.line(format("{:?}", a))
+    // `str` is a view, so it is Copy, and it hashes like the `String` with the same bytes.
+    let view: str = a.text.as_str()
+    let copied: str = view
+    testout.line(format("{} {} {}", copied == view, "text".hash() == String.from("text").hash(), view < "b"))
+    let empty = str.default()
+    testout.line(format("{} {}", empty.len() == 0, format("{:?}", view)))
+    assert_eq(testout.taken(), testout.lines([
+            "true true true true",
+            "TextHolder {{ text: \"a\" }}",
+            "true true true",
+            "true \"a\"",
+        ]))?
+}
+
+// The text, path, time, and random helpers in one small program: normalize the words of a line with Unicode case
+// mapping, name an output file from an input path, stamp it with a manual clock, and shuffle with a seed.
+
+test "roundout text and time" {
+    let line = "École  STRASSE λόγος école"
+    let mut seen = Set<String>.new()
+    let mut words = List<String>.new()
+    for word in line.split_whitespace() {
+        let lower = word.to_lowercase()
+        if seen.insert(lower.clone()) {
+            words.push(lower)
+        }
+    }
+    testout.line(format("{words[0]} {words[1]} {words[2]}"))
+    testout.line(format("{words.len()} {words[0].starts_with("é")} {words[0].is_ascii()}"))
+
+    let input = Path.unix("in/report.TXT")
+    let name = input.file_name().unwrap()
+    let lower_ext = input.with_extension(input.extension().unwrap().to_lowercase())
+    testout.line(format("{name} -> {lower_ext.file_name().unwrap()} -> {lower_ext.file_stem().unwrap()}"))
+    let out = Path.unix("data").join("2026").join("report").with_extension("csv")
+    testout.line(format("{out}"))
+
+    let mut clock = ManualClock.new(DateTime.new(2026, 11, 17, 9, 41, 7, 0).unwrap().to_system_time())
+    let start = clock.now()
+    let stamp = clock.system_time().to_utc()
+    clock.advance(Duration.from_millis(1500))
+    testout.line(format("{stamp} {clock.now().duration_since(start)}"))
+
+    let mut random = Random.seeded(7)
+    let mut deck: List<i32> = [1, 2, 3, 4, 5].into_iter().collect()
+    random.shuffle(mut deck)
+    let mut total = 0
+    for card in deck.iter() {
+        total = total + card
+    }
+    deck.sort()
+    testout.line(format("{deck[0] == 1 && deck[4] == 5} {total - 10}"))
+    assert_eq(testout.taken(), testout.lines([
+            "école strasse λόγος",
+            "3 true false",
+            "report.TXT -> report.txt -> report",
+            "data/2026/report.csv",
+            "2026-11-17T09:41:07Z 1.5s",
+            "true 5",
+        ]))?
+}
+
+// `as_bytes` is a `[u8]` view of the text's storage, so it copies nothing; `bytes` is the iterator spelling and
+// `into_bytes` copies the bytes into an owned list. `len` counts bytes, not characters.
+
+test "string bytes" {
+    let s = String.from("aé😀z")
+    testout.line(format("{} {}", s.len(), s.as_bytes().len()))
+
+    let mut bytes = List<u8>.new()
+    for byte in s.bytes() {
+        bytes.push(byte)
+    }
+    testout.line(format("{:?}", bytes))
+
+    let view = "aé😀z"
+    testout.line(format("{}", view.as_bytes().len()))
+
+    testout.line(format("{}", s.into_bytes().len()))
+    assert_eq(testout.taken(), testout.lines(["8 8", "[97, 195, 169, 240, 159, 152, 128, 122]", "8", "8"]))?
+}
+
+// `with_capacity` makes an empty string with a buffer large enough for its argument, `reserve` grows the buffer to
+// hold the requested number of bytes, `shrink_to_fit` shrinks it to the length, and `clear` empties the string
+// without giving the buffer back. The exact capacity is an implementation detail, so the test compares it.
+
+test "string capacity" {
+    let empty = String.with_capacity(16)
+    testout.line(format("{} {}", empty.len(), empty.capacity() >= 16))
+
+    let mut s = String.with_capacity(4)
+    s.push_str("abc")
+    s.reserve(100)
+    testout.line(format("{} {}", s.len(), s.capacity() >= 103))
+
+    s.shrink_to_fit()
+    testout.line(format("{}", s.len()))
+    testout.line(format("{}", s.capacity() == s.len()))
+
+    s.clear()
+    testout.line(format("{}", s.len()))
+    testout.line(format("{}", s.capacity() > 0))
+
+    testout.line(format("{}", String.with_capacity(0).capacity()))
+    assert_eq(testout.taken(), testout.lines(["0 true", "3 true", "3", "true", "0", "true", "0"]))?
+}
+
+// Whole-string case conversion applies the character mappings; the ASCII versions leave every other character alone.
+
+test "string case" {
+    testout.line(format("{"Straße ÉCOLE".to_lowercase()}"))
+    testout.line(format("{"héllo жз".to_uppercase()}"))
+    testout.line(format("{"Hello WöRLD".to_ascii_lowercase()}"))
+    let s = String.from("Hello wöRLD")
+    testout.line(format("{s.to_ascii_uppercase()}"))
+    testout.line(format("{"Hello".eq_ignore_ascii_case("hELLO")} {"Hello".eq_ignore_ascii_case("hELLa")}"))
+    assert_eq(testout.taken(), testout.lines(["straße école", "HÉLLO ЖЗ", "hello wörld", "HELLO WöRLD", "true false"]))?
+}
+
+// `get(from, to)` is the checked slice: it returns `None` when the range is reversed, past the end, or either end
+// splits a character, and a view otherwise. `s[a..b]` stays the unchecked byte slice.
+
+test "string checked slice" {
+    let s = "añb"
+    testout.line(
+        format(
+            "{:?} {:?} {:?} {:?} {:?} {:?}",
+            s.get(0, 3),
+            s.get(0, 2),
+            s.get(2, 3),
+            s.get(3, 1),
+            s.get(4, 4),
+            s.get(0, 5),
+        ),
+    )
+    let owned = String.from("añb")
+    testout.line(
+        format(
+            "{:?} {:?} {:?} {:?} {:?} {:?}",
+            owned.get(0, 3),
+            owned.get(0, 2),
+            owned.get(2, 3),
+            owned.get(3, 1),
+            owned.get(4, 4),
+            owned.get(0, 5),
+        ),
+    )
+    testout.line(
+        format(
+            "{:?} {:?} {:?} {:?}",
+            "foobar".strip_prefix("foo"),
+            "foobar".strip_prefix("bar"),
+            "foobar".strip_suffix("bar"),
+            "foobar".strip_suffix("foo"),
+        ),
+    )
+    assert_eq(testout.taken(), testout.lines([
+            "Some(\"añ\") None None None Some(\"\") None",
+            "Some(\"añ\") None None None Some(\"\") None",
+            "Some(\"bar\") None Some(\"foo\") None",
+        ]))?
+}
+
+// The editing operations are pure string-buffer work, so they also run at compile time.
+
+priv const EDITED: String = {
+    let mut s = String.from("ab")
+    s.insert(1, 'é')
+    s
+}
+
+test "string edit const" {
+    testout.line(format("{EDITED}"))
+    testout.line(format("{}", EDITED.len()))
+    assert_eq(testout.taken(), testout.lines(["aéb", "4"]))?
+}
+
+// `insert` and `insert_str` take a byte index on a character boundary and shift the tail; `pop` and `remove` take a
+// character out and return it; `truncate` shortens; `retain` keeps the characters its predicate accepts;
+// `replace_range`, `drain`, and `split_off` edit a byte range. Every index is a character boundary.
+
+test "string editing" {
+    let mut s = String.from("aéb")
+    s.insert(3, '😀')
+    testout.line(format("{s}"))
+
+    let last = s.pop()
+    testout.line(format("{:?} {s}", last))
+
+    s.insert_str(1, "ñ")
+    testout.line(format("{s}"))
+
+    let removed = s.remove(1)
+    testout.line(format("{:?} {s}", removed))
+
+    s.truncate(3)
+    testout.line(format("{s}"))
+
+    let mut kept = String.from("aé😀b")
+    kept.retain(|c| c.is_ascii())
+    testout.line(format("{kept}"))
+
+    let mut ranged = String.from("hello")
+    ranged.replace_range(1, 3, "É")
+    testout.line(format("{ranged}"))
+
+    let drained = ranged.drain(1, 3)
+    testout.line(format("{:?} {ranged}", drained))
+
+    let tail = ranged.split_off(1)
+    testout.line(format("{:?} {ranged}", tail))
+    assert_eq(testout.taken(), testout.lines([
+            "aé😀b",
+            "Some('b') aé😀",
+            "añé😀",
+            "'ñ' aé😀",
+            "aé",
+            "ab",
+            "hÉlo",
+            "\"É\" hlo",
+            "\"lo\" h",
+        ]))?
+}
+
+// `rfind`, `rfind_str`, `match_indices`, `find_all`, and `contains_str` search the bytes; a match of a valid
+// pattern in valid text starts on a character boundary, and the offsets are byte offsets.
+
+test "string find all" {
+    testout.line(format("{:?} {:?}", "añbñ".rfind('ñ'), String.from("añbñ").rfind('ñ')))
+    testout.line(format("{:?} {:?} {:?}", "añbñ".rfind_str("ñ"), "añbñ".rfind_str(""), "añbñ".rfind_str("x")))
+    testout.line(format("{:?}", "ababab".match_indices("ab").map(|p| (p.0, String.from(p.1))).to_list()))
+    testout.line(format("{:?}", "añbñ".find_all("ñ").map(|p| (p.0, String.from(p.1))).to_list()))
+    testout.line(
+        format(
+            "{} {} {}",
+            "añbñ".contains_str("ñb"),
+            "añbñ".contains_str("zz"),
+            String.from("añbñ").contains_str("bñ"),
+        ),
+    )
+    testout.line(format("{:?}", String.from("añbñ").match_indices("ñ").map(|p| (p.0, String.from(p.1))).to_list()))
+    assert_eq(testout.taken(), testout.lines([
+            "Some(4) Some(4)",
+            "Some(4) Some(6) None",
+            "[(0, \"ab\"), (2, \"ab\"), (4, \"ab\")]",
+            "[(1, \"ñ\"), (4, \"ñ\")]",
+            "true false true",
+            "[(1, \"ñ\"), (4, \"ñ\")]",
+        ]))?
+}
+
+// `String.from_utf8_lossy` keeps every well-formed sequence and replaces each byte that is not part of one with
+// U+FFFD REPLACEMENT CHARACTER, so it never fails.
+
+priv fn bytes(values: [i32]): List<u8> {
+    let mut out = List<u8>.new()
+    for value in values {
+        out.push(value as u8)
+    }
+    out
+}
+
+priv fn lossy(values: [i32]): String {
+    let data = bytes(values)
+    String.from_utf8_lossy(data[0..data.len()])
+}
+
+test "string from utf8 lossy" {
+    let bad_lead = [97, 255, 98]
+    testout.line(format("{}", lossy(bad_lead[0..3])))
+    let cut_off = [240, 159, 152]
+    testout.line(format("{}", lossy(cut_off[0..3])))
+    let overlong = [192, 128]
+    testout.line(format("{}", lossy(overlong[0..2])))
+    let valid = [97, 195, 169, 240, 159, 152, 128, 122]
+    testout.line(format("{}", lossy(valid[0..8])))
+    let trailing = [195, 169, 255]
+    testout.line(format("{}", lossy(trailing[0..3])))
+    assert_eq(testout.taken(), testout.lines(["a�b", "���", "��", "aé😀z", "é�"]))?
+}
+
+// `split_whitespace` drops the white space and the empty runs; `lines` splits at line feeds, removes a carriage return
+// in front of one, and does not make a last empty line out of a final line break.
+
+test "string lines and words" {
+    testout.line(format("{" a  b\tc ".split_whitespace().collect<List<String>>():?}"))
+    testout.line(format("{"x\r\ny\n\nz\n".lines().collect<List<String>>():?}"))
+    testout.line(format("{"only".lines().collect<List<String>>():?}"))
+    testout.line(format("{"".lines().collect<List<String>>():?}"))
+    let s = String.from("hé llo")
+    testout.line(format("{s.split_whitespace().collect<List<String>>():?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "[\"a\", \"b\", \"c\"]",
+            "[\"x\", \"y\", \"\", \"z\"]",
+            "[\"only\"]",
+            "[]",
+            "[\"hé\", \"llo\"]",
+        ]))?
+}
+
+// `replace` swaps every non-overlapping occurrence, left to right; `join` puts a separator between the strings of a
+// list; `repeat` writes the text several times.
+
+test "string replace join" {
+    testout.line(format("{"aXbXc".replace("X", "--")}"))
+    testout.line(format("{"héllo".replace("é", "e")}"))
+    testout.line(format("{"aaaa".replace("aa", "a")}a"))
+    testout.line(format("{"abc".replace("z", "y")}"))
+
+    let mut parts = List<String>.new()
+    parts.push(String.from("a"))
+    parts.push(String.from("b"))
+    parts.push(String.from("c"))
+    testout.line(format("{parts.join(", ")}"))
+    testout.line(format("{parts.join("")}"))
+    testout.line(format("[{List<String>.new().join(", ")}]"))
+    let mut one = List<String>.new()
+    one.push(String.from("x"))
+    testout.line(format("{one.join("--")}"))
+    assert_eq(testout.taken(), testout.lines(["a--b--c", "hello", "aaa", "abc", "a, b, c", "abc", "[]", "x"]))?
+}
+
+// `contains`, `ends_with`, and the prefix and suffix helpers work on whole strings, including multi-byte ones.
+
+test "string search and affixes" {
+    testout.line(
+        format("{"hello".contains("ell")} {"hello".ends_with("llo")} {"".contains("")} {"hello".contains("xyz")}"),
+    )
+    testout.line(format("{"añb".contains("ñ")} {"añb".ends_with("ñb")} {"añb".ends_with("a")}"))
+    testout.line(
+        format(
+            "{"foobar".strip_prefix("foo"):?} {"foobar".strip_prefix("bar"):?} {"foobar".strip_suffix("bar"):?} {"foobar".strip_suffix("foo"):?}",
+        ),
+    )
+    testout.line(format("[{"ab".repeat(3)}] [{"ab".repeat(0)}]"))
+    assert_eq(testout.taken(), testout.lines([
+            "true true true false",
+            "true true false",
+            "Some(\"bar\") None Some(\"foo\") None",
+            "[ababab] []",
+        ]))?
+}
+
+// `s[a..b]` and `s[a..=b]` on `str` and `String` are views when both ends are character boundaries: the start and
+// the end of the text, and any byte that does not continue a multi-byte character (issue #916). The ends below all
+// fall on boundaries, so each slice is whole characters. A `[u8]` slice of the bytes checks only its range.
+
+priv const HEAD: str = "añb"[0..1]
+
+test "string slice boundary" {
+    let s = "añb"
+    testout.line(
+        format("{} {} {} {} {} {} {}", s[0..1], s[1..3], s[0..4], s[3..4], s[1..=2], s[4..4].len(), s[0..0].len()),
+    )
+    let owned = String.from("añb")
+    testout.line(format("{} {}", owned[1..3], owned[0..=0]))
+    testout.line(format("{}", "😀!"[0..4]))
+    testout.line(format("{}", s.as_bytes()[1..3].len()))
+    testout.line(format("{}", owned[1..4]))
+    testout.line(format("{HEAD}"))
+    assert_eq(testout.taken(), testout.lines(["a ñ añb b ñ 0 0", "ñ a", "😀", "2", "ñb", "a"]))?
+}
+
+// `split` keeps the empty pieces between separators; `rsplit` gives the same pieces last first. A separator may be
+// a character or a longer string, and a multi-byte separator is matched on character boundaries.
+
+test "string split" {
+    testout.line(format("{"a,b,,c".split(",").collect<List<String>>():?}"))
+    testout.line(format("{"a,b,,c".rsplit(",").collect<List<String>>():?}"))
+    testout.line(format("{"añb, c".split(", ").collect<List<String>>():?}"))
+    testout.line(format("{"añb".split_char('ñ').collect<List<String>>():?}"))
+    testout.line(format("{"añb".rsplit_char('ñ').collect<List<String>>():?}"))
+    testout.line(format("{",".split(",").collect<List<String>>():?}"))
+    testout.line(format("{"abc".split(",").collect<List<String>>():?}"))
+    let s = String.from("x--y")
+    testout.line(format("{s.split("--").collect<List<String>>():?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "[\"a\", \"b\", \"\", \"c\"]",
+            "[\"c\", \"\", \"b\", \"a\"]",
+            "[\"añb\", \"c\"]",
+            "[\"a\", \"b\"]",
+            "[\"b\", \"a\"]",
+            "[\"\", \"\"]",
+            "[\"abc\"]",
+            "[\"x\", \"y\"]",
+        ]))?
+}
+
+// Lazy text iterators (`Split`, `RSplit`, `SplitChar`, `RSplitChar`, `SplitWhitespace`, `Lines`, `MatchIndices`,
+// `CharIndices`) yield `str` views or pairs directly, work on both `str` and `String` via the read-only `str`
+// extension fallback, and support `DoubleEndedIterator` where order is symmetric (issue #1019).
+
+priv fn join_views(own it: Split<str>): String {
+    let mut it = it
+    let mut out = String.new()
+    let mut first = true
+    loop {
+        match it.next() {
+            Option.Some(piece) => {
+                if !first {
+                    out.push('|')
+                }
+                out.push_str(piece)
+                first = false
+            }
+            Option.None => break,
+        }
+    }
+    out
+}
+
+test "string split lazy" {
+    let text = String.from("a,b,,c")
+    testout.line(format("{text.split(",").count()}"))
+    testout.line(format("{join_views(text.split(","))}"))
+
+    let mut rev_out = String.new()
+    let mut first = true
+    for piece in text.rsplit(",") {
+        if !first {
+            rev_out.push('|')
+        }
+        rev_out.push_str(piece)
+        first = false
+    }
+    testout.line(format("{rev_out}"))
+
+    // DoubleEndedIterator on `split_char`, `rsplit_char`, `split_whitespace`, `lines`, and `char_indices`.
+    let mut sc = "a,b,c".split_char(',')
+    let sc_count = sc.clone().count()
+    let sc_back = String.from(sc.next_back().unwrap())
+    let sc_front = sc.next().unwrap()
+    testout.line(format("{sc_count} {sc_back} {sc_front}"))
+
+    let parts: List<String> = "a,b,c".split_char(',').collect()
+    testout.line(format("{parts.join("|")}"))
+    let rparts: List<String> = "a,b,c".rsplit_char(',').collect()
+    testout.line(format("{rparts.join("|")}"))
+
+    let words_rev: List<String> = " alpha  beta\tgamma ".split_whitespace().rev().collect()
+    testout.line(format("{words_rev.join("|")}"))
+
+    let mut lines = "line1\r\nline2\nline3\n".lines()
+    let last_line = String.from(lines.next_back().unwrap())
+    let first_line = lines.next().unwrap()
+    testout.line(format("{last_line}|{first_line}"))
+
+    let mut m_count: usize = 0
+    let mut m_first_off: usize = 0
+    let mut m_first_txt = String.new()
+    let mut m_last_off: usize = 0
+    let mut m_last_txt = String.new()
+    for (at, hit) in "ab--ab".find_all("ab") {
+        if m_count == 0 {
+            m_first_off = at
+            m_first_txt = String.from(hit)
+        }
+        m_last_off = at
+        m_last_txt = String.from(hit)
+        m_count = m_count + 1
+    }
+    testout.line(format("{m_count} {m_first_off}:{m_first_txt} {m_last_off}:{m_last_txt}"))
+
+    let mut ci = "éλx".char_indices()
+    let (back_off, back_c) = ci.next_back().unwrap()
+    let (front_off, front_c) = ci.next().unwrap()
+    testout.line(format("{back_off}:{back_c} {front_off}:{front_c}"))
+
+    // O(1) `is_char_boundary` on ASCII, multi-byte, start, end, and past-end.
+    testout.line(
+        format(
+            "{} {} {} {} {}",
+            "éx".is_char_boundary(0),
+            "éx".is_char_boundary(2),
+            "éx".is_char_boundary(1),
+            "éx".is_char_boundary(3),
+            "éx".is_char_boundary(4),
+        ),
+    )
+
+    // Optimized string editing and rebuilding.
+    let mut ed = String.from("ac")
+    ed.insert(1, 'b')
+    let ins_s = ed.clone()
+    let _ = ed.remove(1)
+    let rem_s = ed.clone()
+    let _ = ed.pop()
+    let mut pop_s = String.from("abc")
+    let _ = pop_s.pop()
+    testout.line(
+        format(
+            "{}|{}|{}|{}|{}",
+            "abc".reverse_chars(),
+            "aéλx".slice_chars(1, 3),
+            pop_s,
+            ins_s,
+            rem_s,
+        ),
+    )
+
+    // Capacity reservations avoid growth on `repeat`, `replace`, and `join`.
+    let rep = "ab".repeat(10)
+    let repl = "a-b-c".replace("-", "+")
+    let joined = parts.join("-")
+    testout.line(format("{} {} {}", rep.capacity() >= 20, repl.capacity() >= 5, joined.capacity() >= 5))
+    assert_eq(testout.taken(), testout.lines([
+            "4",
+            "a|b||c",
+            "c||b|a",
+            "3 c a",
+            "a|b|c",
+            "c|b|a",
+            "gamma|beta|alpha",
+            "line3|line1",
+            "2 0:ab 4:ab",
+            "4:x 0:é",
+            "true true false true false",
+            "cba|éλ|ab|abc|ac",
+            "true true true",
+        ]))?
+}
+
+// `trim` removes Unicode white space from the ends, character by character, so a multi-byte character next to the
+// white space is kept whole.
+
+test "string trim" {
+    testout.line(format("[{"  hé llo \n".trim()}]"))
+    testout.line(format("[{"  x ".trim_start()}]"))
+    testout.line(format("[{"  x ".trim_end()}]"))
+    testout.line(format("[{"   ".trim()}]"))
+    let s = String.from("\t a \r\n")
+    testout.line(format("[{s.trim()}]"))
+    testout.line(format("[{"　中文　".trim()}]"))
+    assert_eq(testout.taken(), testout.lines(["[hé llo]", "[x ]", "[  x]", "[]", "[a]", "[中文]"]))?
+}
+
+// Invalid UTF-8 read through `fs.read` is reported by the offset of its first bad byte, and text read from a
+// file with `\r\n` line endings is split at the line feeds with the carriage returns removed.
+
+priv fn bytes_string_utf8_file(values: [i32]): List<u8> {
+    let mut out = List<u8>.new()
+    for value in values {
+        out.push(value as u8)
+    }
+    out
+}
+
+test "string utf8 file" {
+    let raw = [97, 98, 255, 100]
+    let bad = bytes_string_utf8_file(raw[0..4])
+    fs.write("bad.bin", bad[0..bad.len()]).unwrap()
+    let read = fs.read("bad.bin").unwrap()
+    match String.from_utf8(read) {
+        Result.Ok(text) => testout.line(format("unexpectedly valid: {text}")),
+        Result.Err(reason) => testout.line(format("{reason}")),
+    }
+
+    let raw_lines = [97, 98, 13, 10, 99, 100, 13, 10]
+    let lines = bytes_string_utf8_file(raw_lines[0..8])
+    fs.write("lines.txt", lines[0..lines.len()]).unwrap()
+    let text = read_to_string("lines.txt").unwrap()
+    testout.line(format("{:?}", text.lines().collect<List<String>>()))
+
+    let raw_text = [195, 169, 99, 111, 108, 101]
+    let text = bytes_string_utf8_file(raw_text[0..6])
+    fs.write("text.txt", text[0..text.len()]).unwrap()
+    let back = fs.read("text.txt").unwrap()
+    testout.line(format("{}", String.from_utf8(back).unwrap()))
+    assert_eq(testout.taken(), testout.lines(["invalid UTF-8 at byte 2", "[\"ab\", \"cd\"]", "école"]))?
+}
+
+// `String.from_utf8` and `str.from_utf8` accept exactly the well-formed UTF-8 sequences and report the offset of
+// the first byte that is not part of one: a bad lead or continuation byte, an overlong form, a surrogate, a value
+// past U+10FFFF, or a sequence cut off by the end.
+
+priv fn bytes_string_utf8_validation(values: [i32]): List<u8> {
+    let mut out = List<u8>.new()
+    for value in values {
+        out.push(value as u8)
+    }
+    out
+}
+
+test "string utf8 validation" {
+    let valid = [97, 195, 169, 240, 159, 152, 128, 122]
+    let bom = bytes_string_utf8_validation(valid[0..8])
+    testout.line(format("{:?}", str.from_utf8(bom[0..bom.len()])))
+    testout.line(format("{:?}", String.from_utf8(bom)))
+
+    let bad_lead = [97, 255]
+    testout.line(format("{:?}", String.from_utf8(bytes_string_utf8_validation(bad_lead[0..2]))))
+    let cut_off = [97, 195]
+    testout.line(format("{:?}", String.from_utf8(bytes_string_utf8_validation(cut_off[0..2]))))
+    let bad_cont = [97, 195, 65]
+    testout.line(format("{:?}", String.from_utf8(bytes_string_utf8_validation(bad_cont[0..3]))))
+    let late = [97, 98, 240, 159, 152]
+    testout.line(format("{:?}", String.from_utf8(bytes_string_utf8_validation(late[0..5]))))
+    let overlong = [224, 128, 128]
+    testout.line(format("{:?}", String.from_utf8(bytes_string_utf8_validation(overlong[0..3]))))
+    let surrogate = [237, 160, 128]
+    testout.line(format("{:?}", String.from_utf8(bytes_string_utf8_validation(surrogate[0..3]))))
+    let too_high = [244, 144, 128, 128]
+    testout.line(format("{:?}", String.from_utf8(bytes_string_utf8_validation(too_high[0..4]))))
+    let stray = [128]
+    testout.line(format("{:?}", String.from_utf8(bytes_string_utf8_validation(stray[0..1]))))
+    assert_eq(testout.taken(), testout.lines([
+            "Ok(\"aé😀z\")",
+            "Ok(\"aé😀z\")",
+            "Err(Invalid {{ index: 1 }})",
+            "Err(Invalid {{ index: 1 }})",
+            "Err(Invalid {{ index: 1 }})",
+            "Err(Invalid {{ index: 2 }})",
+            "Err(Invalid {{ index: 0 }})",
+            "Err(Invalid {{ index: 0 }})",
+            "Err(Invalid {{ index: 0 }})",
+            "Err(Invalid {{ index: 0 }})",
+        ]))?
+}
+
+// These helpers count and index text by character, where `len` and slicing count bytes. The text mixes one-, two-,
+// and three-byte characters.
+
+test "text characters" {
+    let s = "añb→λ文x"
+    testout.line(format("{s.char_count()} {s.len()}"))
+    testout.line(format("{"abc".is_ascii()} {s.is_ascii()}"))
+    testout.line(
+        format(
+            "{"añ".is_char_boundary(0)} {"añ".is_char_boundary(1)} {"añ".is_char_boundary(2)} {"añ".is_char_boundary(3)}",
+        ),
+    )
+    testout.line(format("{"aλ".nth_char(1):?} {"aλ".nth_char(2):?}"))
+    testout.line(format("{"hé中x".char_indices().to_list():?}"))
+    testout.line(format("{"é文x".reverse_chars()}"))
+    testout.line(format("{"aéλ中".slice_chars(1, 3)}"))
+    let letters = "añb".to_char_list()
+    testout.line(format("{letters.collect_string()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "7 13",
+            "true false",
+            "true true false true",
+            "Some('λ') None",
+            "[(0, 'h'), (1, 'é'), (3, '中'), (6, 'x')]",
+            "x文é",
+            "éλ",
+            "añb",
+        ]))?
+}
+
+// `insert_str` panics when its byte index splits a character.
+
+test "string edit boundary aborts" [should_panic("insert_str: the index is not a character boundary")] {
+    let mut s = String.from("é")
+    s.insert_str(1, "x")
+    println("{s}")
+}
+
+// `replace_range` panics when its range is reversed or past the end.
+
+test "string edit bounds aborts" [should_panic("replace_range: the range is out of bounds")] {
+    let mut s = String.from("abc")
+    s.replace_range(2, 1, "x")
+    println("{s}")
+}
+
+test "string empty pattern" [should_panic("replace: the pattern is empty")] {
+    println("before")
+    println("{"abc".replace("", "x")}")
+}
+
+test "string empty separator" [should_panic("split: the separator is empty")] {
+    println("before")
+    println("{"abc".split("").count()}")
+}
+
+// The end of a slice that splits a multi-byte character panics instead of making a half-character `str` (issue
+// #916). `s[1..2]` ends inside `ñ`, so `chars()` never sees a non-UTF-8 text.
+
+test "string slice end aborts" [should_panic("slice: the index is not a character boundary")] {
+    let s = "añb"
+    println("before")
+    let bad = s[1..2]
+    for c in bad.chars() {
+        println(c.to_string())
+    }
+}
+
+// A slice of a `String` whose start splits a multi-byte character panics (issue #916). Byte 2 of "añb" is the second
+// byte of `ñ`, so the slice is refused before any text is made from it.
+
+test "string slice start aborts" [should_panic("slice: the index is not a character boundary")] {
+    let owned = String.from("añb")
+    println("before")
+    let bad = owned[2..3]
+    println("{bad}")
+}
+
+// `truncate` panics when the new length is past the end (`truncate` is `replace_range` to the end).
+
+test "string truncate bounds aborts" [should_panic("replace_range: the range is out of bounds")] {
+    let mut s = String.from("abc")
+    s.truncate(9)
+    println("{s}")
 }

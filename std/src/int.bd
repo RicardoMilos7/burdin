@@ -8,7 +8,11 @@
 // are the `<type>_<name>` constants and functions below: the compiler maps `T.name` to `T_name`.
 
 use anyerror.Error
+use deque.Deque
 use fmt.{Debug, Display, Formatter, radix_text}
+use heap.PriorityHeap
+use set.Set
+use unicode.to_uppercase
 
 /// The error type of `i32.parse` and the other integer parsers.
 ///
@@ -7472,3 +7476,1188 @@ priv fn usize_from_ne_bytes(b: [u8; 8]): usize {
 }
 
 // Tests, written by hand: tests/gen_int_std.py keeps everything from this line on.
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// A collection is built from an array literal with `from`: `List.from`, `Map.from`, and, with the type arguments
+// written, `Set<T>.from`, `Deque<T>.from`, and `PriorityHeap<T>.from`. The element type comes from the array, or from
+// the expected type (IT21).
+
+test "from array" {
+    let list = List.from([1, 2, 3])
+    testout.line(format("{list:?}"))
+
+    // The expected type decides the literal's element type.
+    let wide: List<i64> = List.from([1, 2, 3])
+    testout.line(format("{wide:?}"))
+
+    let map = Map.from([(String.from("a"), 1), (String.from("b"), 2)])
+    testout.line(format("{map.len()} {*map.get(String.from("a")).unwrap() == 1}"))
+
+    let typed = Map<i32, i32>.from([(1, 1), (2, 2), (1, 3)])
+    testout.line(format("{typed.len()}"))
+
+    let deque = Deque<i32>.from([1, 2, 3])
+    testout.line(format("{deque:?}"))
+
+    let heap = PriorityHeap<i32>.from([1, 3, 2])
+    testout.line(format("{heap.into_sorted_list():?}"))
+
+    let set = Set<String>.from([String.from("x"), String.from("y"), String.from("x")])
+    let copy = List<i32>.from([7, 7])
+    testout.line(format("{set.len()} {copy.len()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "[1, 2, 3]",
+            "[1, 2, 3]",
+            "2 true",
+            "2",
+            "[1, 2, 3]",
+            "[3, 2, 1]",
+            "2 2",
+        ]))?
+}
+
+// `as` keeps its behavior for the pairs without a built-in `From` impl (spec/stdlib.md, FR3): truncation and
+// rounding are not `From` conversions, so these casts still happen.
+
+test "from as lossy" {
+    let big: i32 = 300
+    testout.line(format("{}", big as u8))
+    let neg: i64 = -1
+    testout.line(format("{}", neg as u32))
+    let wide: i64 = 4294967297
+    testout.line(format("{}", wide as i32))
+    let fraction: f64 = 2.9
+    testout.line(format("{}", fraction as i32))
+    assert_eq(testout.taken(), testout.lines(["44", "4294967295", "1", "2"]))?
+}
+
+// `T: From<S>` (spec/stdlib.md, FR7): `T.from(v)` and `v.into()` in the body of a generic function. The function is
+// instantiated for a built-in pair (`i64` from `i32`) and for a user `From` block (`Meters`).
+
+priv struct Meters {
+    value: i32,
+}
+
+Meters : From<i32> {
+    fn from(v: i32): Meters {
+        Meters { value: v * 2 }
+    }
+}
+
+priv fn widen<T: From<i32>>(v: i32): T {
+    T.from(v)
+}
+
+priv fn convert<T: From<i32>>(v: i32): T {
+    v.into()
+}
+
+test "from bound run" {
+    let a: i64 = widen<i64>(5)
+    let m: Meters = widen<Meters>(21)
+    testout.line(format("{} {}", a, m.value))
+    let c: Meters = convert<Meters>(7)
+    testout.line(format("{}", c.value))
+    assert_eq(testout.taken(), testout.lines(["5 42", "14"]))?
+}
+
+// An integer literal given to `T.from(v)` takes the integer type `T` (spec/stdlib.md, FR2), so `u8.from(5)` converts a
+// `u8`. A minus sign before the literal is part of it. The conversion runs at compile time too.
+
+priv const G: u8 = u8.from(255)
+
+test "from literal" {
+    let a = u8.from(5)
+    let b = i64.from(5)
+    let c = usize.from(5)
+    let d = i8.from(-5)
+    let e = u16.from(200)
+    let f = f64.from(5) == 5.0
+    testout.line(format("{} {} {} {} {} {}", a, b, c, d, e, f))
+    testout.line(format("{}", G))
+    assert_eq(testout.taken(), testout.lines(["5 5 5 -5 200 true", "255"]))?
+}
+
+// The built-in `From` pairs (spec/stdlib.md, "Numeric conversions", FR1): `T.from(v)` is the exact conversion, and it
+// agrees with `as` on the same pair (FR3).
+
+test "from numeric" {
+    let small: i8 = -5
+    let byte: u8 = 200
+    testout.line(format("{} {} {}", i64.from(small), i32.from(byte), u16.from(byte)))
+    let n: i32 = 42
+    let wide: f64 = f64.from(n)
+    let half: f32 = 1.5
+    testout.line(format("{} {}", wide == 42.0, f64.from(half) == 1.5))
+    let letter: char = 'A'
+    let code: u8 = 65
+    testout.line(format("{} {}", u32.from(letter), char.from(code)))
+    testout.line(format("{} {}", i64.from(true), i32.from(false)))
+    let same: i32 = 7
+    testout.line(format("{} {}", i32.from(same), usize.from(byte)))
+    testout.line(format("{}", (small as i64) == i64.from(small)))
+    assert_eq(testout.taken(), testout.lines(["-5 200 200", "true true", "65 A", "1 0", "7 200", "true"]))?
+}
+
+test "int arithmetic" {
+    let two: u32 = 2
+    testout.line(format("{}", two.pow(10)))
+    testout.line(format("{:?}", two.checked_pow(31)))
+    testout.line(format("{:?}", two.checked_pow(32)))
+    testout.line(format("{}", two.wrapping_pow(33)))
+    testout.line(format("{}", two.saturating_pow(40)))
+    let neg: i32 = -3
+    testout.line(format("{}", neg.pow(3)))
+    testout.line(format("{}", neg.saturating_pow(41)))
+    testout.line(format("{}", neg.saturating_pow(40)))
+    let hi: u8 = 250
+    testout.line(format("{} {}", hi.saturating_add(10), hi.saturating_sub(251)))
+    testout.line(format("{:?} {:?}", hi.overflowing_add(10), hi.overflowing_sub(1)))
+    testout.line(format("{}", hi.saturating_mul(2)))
+    let lo: i8 = -128
+    testout.line(format("{} {}", lo.saturating_sub(1), lo.saturating_add(-1)))
+    testout.line(format("{:?} {:?}", lo.checked_neg(), lo.checked_div(-1)))
+    testout.line(format("{} {}", lo.wrapping_neg(), lo.unsigned_abs()))
+    let zero: i32 = 0
+    testout.line(format("{:?} {:?}", neg.checked_div(zero), neg.checked_rem(zero)))
+    testout.line(format("{:?} {:?}", neg.checked_div(2), neg.checked_rem(2)))
+    let n7: i32 = -7
+    testout.line(format("{} {}", n7.div_euclid(3), n7.rem_euclid(3)))
+    testout.line(format("{} {}", n7.div_euclid(-3), n7.rem_euclid(-3)))
+    let p7: i32 = 7
+    testout.line(format("{} {}", p7.div_euclid(-3), p7.rem_euclid(-3)))
+    testout.line(format("{} {}", p7.signum(), n7.signum()))
+    testout.line(format("{} {}", p7.is_positive(), n7.is_negative()))
+    testout.line(format("{} {}", n7.abs_diff(p7), p7.abs_diff(n7)))
+    let a: u8 = 5
+    testout.line(format("{} {}", a.abs_diff(9), a.div_euclid(2)))
+    testout.line(format("{:?} {:?}", a.checked_neg(), zero.checked_neg()))
+    let u0: u32 = 0
+    testout.line(format("{:?}", u0.checked_neg()))
+    testout.line(format("{} {}", p7.checked_shl(31).is_some(), p7.checked_shl(32).is_none()))
+    testout.line(format("{} {}", p7.wrapping_shl(33), p7.wrapping_shr(33)))
+    assert_eq(testout.taken(), testout.lines([
+            "1024",
+            "Some(2147483648)",
+            "None",
+            "0",
+            "4294967295",
+            "-27",
+            "-2147483648",
+            "2147483647",
+            "255 0",
+            "(4, true) (249, false)",
+            "255",
+            "-128 -128",
+            "None None",
+            "-128 128",
+            "None None",
+            "Some(-1) Some(-1)",
+            "-3 2",
+            "3 2",
+            "-2 1",
+            "1 -1",
+            "true true",
+            "14 14",
+            "4 2",
+            "None Some(0)",
+            "Some(0)",
+            "true true",
+            "14 3",
+        ]))?
+}
+
+// `count_ones`, `leading_zeros`, and `trailing_zeros` of every integer type share one routine each over the type's
+// bits zero-extended to a `u128` (issue #1034): a population count without a loop, a bit width LLVM turns into one
+// instruction, and the lowest 1 bit isolated. Each type's zero, one, minimum, maximum, and a few patterns.
+
+priv fn bits_i8() {
+    let values: [i8; 9] = [0, 1, i8.MAX, i8.MIN, 64, i8.MIN, 90, -6, 24]
+    let mut out = String.from("i8")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 8)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_i16() {
+    let values: [i16; 9] = [0, 1, i16.MAX, i16.MIN, 16384, i16.MIN, 90, -6, 384]
+    let mut out = String.from("i16")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 16)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_i32() {
+    let values: [i32; 9] = [0, 1, i32.MAX, i32.MIN, 1073741824, i32.MIN, 90, -6, 98304]
+    let mut out = String.from("i32")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 32)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_i64() {
+    let values: [i64; 9] = [0, 1, i64.MAX, i64.MIN, 4611686018427387904, i64.MIN, 90, -6, 6442450944]
+    let mut out = String.from("i64")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 64)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_i128() {
+    let values: [i128; 9] = [
+        0,
+        1,
+        i128.MAX,
+        i128.MIN,
+        85070591730234615865843651857942052864,
+        i128.MIN,
+        90,
+        -6,
+        27670116110564327424,
+    ]
+    let mut out = String.from("i128")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 128)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_isize() {
+    let values: [isize; 9] = [0, 1, isize.MAX, isize.MIN, 4611686018427387904, isize.MIN, 90, -6, 6442450944]
+    let mut out = String.from("isize")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 64)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_u8() {
+    let values: [u8; 9] = [0, 1, u8.MAX, 0, 64, 128, 90, 6, 24]
+    let mut out = String.from("u8")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 8)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_u16() {
+    let values: [u16; 9] = [0, 1, u16.MAX, 0, 16384, 32768, 90, 6, 384]
+    let mut out = String.from("u16")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 16)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_u32() {
+    let values: [u32; 9] = [0, 1, u32.MAX, 0, 1073741824, 2147483648, 90, 6, 98304]
+    let mut out = String.from("u32")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 32)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_u64() {
+    let values: [u64; 9] = [0, 1, u64.MAX, 0, 4611686018427387904, 9223372036854775808, 90, 6, 6442450944]
+    let mut out = String.from("u64")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 64)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_u128() {
+    let values: [u128; 9] = [
+        0,
+        1,
+        u128.MAX,
+        0,
+        85070591730234615865843651857942052864,
+        170141183460469231731687303715884105728,
+        90,
+        6,
+        27670116110564327424,
+    ]
+    let mut out = String.from("u128")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 128)
+    }
+    testout.line(format("{}", out))
+}
+
+priv fn bits_usize() {
+    let values: [usize; 9] = [0, 1, usize.MAX, 0, 4611686018427387904, 9223372036854775808, 90, 6, 6442450944]
+    let mut out = String.from("usize")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        testout.check_eq(v.count_ones() + v.count_zeros(), 64)
+    }
+    testout.line(format("{}", out))
+}
+
+test "int bit counts" {
+    bits_i8()
+    bits_i16()
+    bits_i32()
+    bits_i64()
+    bits_i128()
+    bits_isize()
+    bits_u8()
+    bits_u16()
+    bits_u32()
+    bits_u64()
+    bits_u128()
+    bits_usize()
+    assert_eq(testout.taken(), testout.lines([
+            "i8 0/8/8 1/7/0 7/1/0 1/0/7 1/1/6 1/0/7 4/1/1 6/0/1 2/3/3",
+            "i16 0/16/16 1/15/0 15/1/0 1/0/15 1/1/14 1/0/15 4/9/1 14/0/1 2/7/7",
+            "i32 0/32/32 1/31/0 31/1/0 1/0/31 1/1/30 1/0/31 4/25/1 30/0/1 2/15/15",
+            "i64 0/64/64 1/63/0 63/1/0 1/0/63 1/1/62 1/0/63 4/57/1 62/0/1 2/31/31",
+            "i128 0/128/128 1/127/0 127/1/0 1/0/127 1/1/126 1/0/127 4/121/1 126/0/1 2/63/63",
+            "isize 0/64/64 1/63/0 63/1/0 1/0/63 1/1/62 1/0/63 4/57/1 62/0/1 2/31/31",
+            "u8 0/8/8 1/7/0 8/0/0 0/8/8 1/1/6 1/0/7 4/1/1 2/5/1 2/3/3",
+            "u16 0/16/16 1/15/0 16/0/0 0/16/16 1/1/14 1/0/15 4/9/1 2/13/1 2/7/7",
+            "u32 0/32/32 1/31/0 32/0/0 0/32/32 1/1/30 1/0/31 4/25/1 2/29/1 2/15/15",
+            "u64 0/64/64 1/63/0 64/0/0 0/64/64 1/1/62 1/0/63 4/57/1 2/61/1 2/31/31",
+            "u128 0/128/128 1/127/0 128/0/0 0/128/128 1/1/126 1/0/127 4/121/1 2/125/1 2/63/63",
+            "usize 0/64/64 1/63/0 64/0/0 0/64/64 1/1/62 1/0/63 4/57/1 2/61/1 2/31/31",
+        ]))?
+}
+
+test "int bits" {
+    let a: u32 = 0xF0F0
+    testout.line(format("{} {}", a.count_ones(), a.count_zeros()))
+    testout.line(format("{} {}", a.leading_zeros(), a.trailing_zeros()))
+    let z: u8 = 0
+    testout.line(format("{} {} {}", z.count_ones(), z.leading_zeros(), z.trailing_zeros()))
+    let n: i32 = -1
+    testout.line(format("{} {} {}", n.count_ones(), n.leading_zeros(), n.trailing_zeros()))
+    let r: u8 = 0x81
+    testout.line(format("{} {}", r.rotate_left(1), r.rotate_right(1)))
+    testout.line(format("{} {}", r.rotate_left(9), r.rotate_left(0)))
+    testout.line(format("{}", r.reverse_bits()))
+    let s: u32 = 0x12345678
+    testout.line(format("{} {}", s.swap_bytes(), s.swap_bytes().swap_bytes()))
+    let neg: i16 = -2
+    testout.line(format("{} {}", neg.swap_bytes(), neg.rotate_left(4)))
+    testout.line(format("{}", neg.reverse_bits()))
+    let p: u32 = 64
+    testout.line(format("{} {}", p.is_power_of_two(), (p + 1).is_power_of_two()))
+    let q: u32 = 65
+    testout.line(format("{} {}", q.next_power_of_two(), p.next_power_of_two()))
+    let big: u8 = 129
+    testout.line(format("{:?} {:?}", big.checked_next_power_of_two(), p.checked_next_power_of_two()))
+    let sq: u64 = 1000000
+    testout.line(format("{} {}", sq.isqrt(), (sq - 1).isqrt()))
+    let m: i32 = 2147483647
+    testout.line(format("{}", m.isqrt()))
+    let l: u32 = 1000
+    testout.line(format("{} {} {}", l.ilog2(), l.ilog10(), (l - 1).ilog10()))
+    let one: i64 = 1
+    testout.line(format("{} {}", one.ilog2(), one.ilog10()))
+    assert_eq(testout.taken(), testout.lines([
+            "8 24",
+            "16 4",
+            "0 8 8",
+            "32 0 0",
+            "3 192",
+            "3 129",
+            "129",
+            "2018915346 305419896",
+            "-257 -17",
+            "32767",
+            "true false",
+            "128 64",
+            "None Some(64)",
+            "1000 999",
+            "46340",
+            "9 3 2",
+            "0 0",
+        ]))?
+}
+
+priv fn show(b: [u8; 4]) {
+    testout.line(format("{} {} {} {}", b[0], b[1], b[2], b[3]))
+}
+
+test "int bytes" {
+    let v: u32 = 0x01020304
+    show(v.to_le_bytes())
+    show(v.to_be_bytes())
+    show(v.to_ne_bytes())
+    testout.line(format("{}", u32.from_le_bytes(v.to_le_bytes())))
+    testout.line(format("{}", u32.from_be_bytes([1, 2, 3, 4])))
+    testout.line(format("{}", u32.from_le_bytes([1, 2, 3, 4])))
+    testout.line(format("{}", u32.from_ne_bytes(v.to_ne_bytes())))
+    let n: i32 = -2
+    show(n.to_be_bytes())
+    testout.line(format("{}", i32.from_be_bytes([255, 255, 255, 254])))
+    testout.line(format("{}", i32.from_le_bytes(n.to_le_bytes())))
+    let w: u64 = 0x0102030405060708
+    let wb = w.to_be_bytes()
+    testout.line(format("{} {} {}", wb[0], wb[7], u64.from_be_bytes(wb)))
+    let h: i16 = -300
+    let hb = h.to_le_bytes()
+    testout.line(format("{} {} {}", hb[0], hb[1], i16.from_le_bytes(hb)))
+    let b: u8 = 200
+    let bb = b.to_be_bytes()
+    testout.line(format("{} {}", bb[0], u8.from_le_bytes(bb)))
+    let big: i64 = -1
+    testout.line(format("{}", i64.from_be_bytes(big.to_be_bytes())))
+    assert_eq(testout.taken(), testout.lines([
+            "4 3 2 1",
+            "1 2 3 4",
+            "4 3 2 1",
+            "16909060",
+            "16909060",
+            "67305985",
+            "16909060",
+            "255 255 255 254",
+            "-2",
+            "-2",
+            "1 8 72623859790382856",
+            "212 254 -300",
+            "200 200",
+            "-1",
+        ]))?
+}
+
+test "int constants" {
+    testout.line(format("{} {}", i8.MIN, i8.MAX))
+    testout.line(format("{} {}", i16.MIN, i16.MAX))
+    testout.line(format("{} {}", i32.MIN, i32.MAX))
+    testout.line(format("{} {}", i64.MIN, i64.MAX))
+    testout.line(format("{} {}", u8.MIN, u8.MAX))
+    testout.line(format("{} {}", u16.MIN, u16.MAX))
+    testout.line(format("{} {}", u32.MIN, u32.MAX))
+    testout.line(format("{} {}", u64.MIN, u64.MAX))
+    testout.line(format("{} {} {} {}", u8.BITS, u16.BITS, i32.BITS, usize.BITS))
+    let m: i32 = i32.MAX
+    testout.line(format("{}", m.checked_add(1).is_none()))
+    assert_eq(testout.taken(), testout.lines([
+            "-128 127",
+            "-32768 32767",
+            "-2147483648 2147483647",
+            "-9223372036854775808 9223372036854775807",
+            "0 255",
+            "0 65535",
+            "0 4294967295",
+            "0 18446744073709551615",
+            "8 16 32 64",
+            "true",
+        ]))?
+}
+
+// `parse` rejects a number that does not fit the type instead of keeping its low bits.
+
+test "int parse range" {
+    testout.line(format("{} {}", i32.parse("2147483647").is_ok(), i32.parse("2147483648").is_ok()))
+    testout.line(format("{} {}", i32.parse("-2147483648").is_ok(), i32.parse("-2147483649").is_ok()))
+    testout.line(format("{} {}", u8.parse("255").is_ok(), u8.parse("256").is_ok()))
+    testout.line(format("{} {}", i8.parse("-128").is_ok(), i8.parse("-129").is_ok()))
+    testout.line(format("{} {}", i16.parse("32767").is_ok(), i16.parse("32768").is_ok()))
+    testout.line(format("{} {}", u32.parse("4294967295").is_ok(), u32.parse("4294967296").is_ok()))
+    testout.line(format("{} {}", i64.parse("9223372036854775807").is_ok(), i64.parse("9223372036854775808").is_ok()))
+    testout.line(format("{} {}", u64.parse("18446744073709551615").is_ok(), u64.parse("18446744073709551616").is_ok()))
+    testout.line(format("{}", i32.parse("4294967297").is_ok()))
+    assert_eq(testout.taken(), testout.lines([
+            "true false",
+            "true false",
+            "true false",
+            "true false",
+            "true false",
+            "true false",
+            "true false",
+            "true false",
+            "false",
+        ]))?
+}
+
+// `to_string_radix` writes a number in base 2 to 36 with lowercase digits, and `parse_radix` reads one back. A
+// failure of any kind is `ParseIntError.Invalid`.
+
+test "int radix" {
+    let n: i32 = 255
+    testout.line(
+        format("{} {} {} {}", n.to_string_radix(2), n.to_string_radix(8), n.to_string_radix(16), n.to_string_radix(36)),
+    )
+    let neg: i32 = -255
+    testout.line(format("{} {}", neg.to_string_radix(16), neg.to_string_radix(2)))
+    let zero: u8 = 0
+    testout.line(format("{}", zero.to_string_radix(2)))
+    let min: i64 = i64.MIN
+    testout.line(format("{}", min.to_string_radix(16)))
+    let max: u64 = u64.MAX
+    testout.line(format("{} {}", max.to_string_radix(16), max.to_string_radix(36)))
+    testout.line(format("{} {}", i32.parse_radix("ff", 16).unwrap(), i32.parse_radix("FF", 16).unwrap()))
+    testout.line(format("{} {}", i32.parse_radix("-ff", 16).unwrap(), i32.parse_radix("zz", 36).unwrap()))
+    testout.line(format("{} {}", u8.parse_radix("11111111", 2).unwrap(), i8.parse_radix("-80", 16).unwrap()))
+    testout.line(format("{}", i64.parse_radix("-8000000000000000", 16).unwrap()))
+    testout.line(format("{}", u64.parse_radix("ffffffffffffffff", 16).unwrap()))
+    // Bad input: nothing, a stray sign or space, a digit of a bigger base, a value out of range.
+    testout.line(
+        format(
+            "{} {} {} {}",
+            i32.parse_radix("", 10).is_err(),
+            i32.parse_radix("-", 10).is_err(),
+            i32.parse_radix("+5", 10).is_err(),
+            i32.parse_radix(" 5", 10).is_err(),
+        ),
+    )
+    testout.line(
+        format(
+            "{} {} {}",
+            i32.parse_radix("12", 2).is_err(),
+            i32.parse_radix("g", 16).is_err(),
+            u8.parse_radix("-1", 10).is_err(),
+        ),
+    )
+    testout.line(
+        format(
+            "{} {} {}",
+            u8.parse_radix("100", 16).is_err(),
+            i8.parse_radix("80", 16).is_err(),
+            i64.parse_radix("8000000000000000", 16).is_err(),
+        ),
+    )
+    testout.line(
+        format("{} {}", u64.parse_radix("10000000000000000", 16).is_err(), i32.parse_radix("2147483648", 10).is_err()),
+    )
+    assert_eq(testout.taken(), testout.lines([
+            "11111111 377 ff 73",
+            "-ff -11111111",
+            "0",
+            "-8000000000000000",
+            "ffffffffffffffff 3w5e11264sgsf",
+            "255 255",
+            "-255 1295",
+            "255 -128",
+            "-9223372036854775808",
+            "18446744073709551615",
+            "true true true true",
+            "true true true",
+            "true true true",
+            "true true",
+        ]))?
+}
+
+// Every integer type's `to_string_radix` and `parse_radix` share one digit writer and one parser over a `u128`
+// magnitude (issue #1034). This checks each type's minimum and maximum in every radix from 2 to 36, read back in
+// either case, and that one past either end, and one more digit, is rejected.
+
+priv fn check_i8() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = i8.MIN.to_string_radix(radix)
+        let hi = i8.MAX.to_string_radix(radix)
+        testout.check_eq(i8.parse_radix(lo.as_str(), radix).unwrap(), i8.MIN)
+        testout.check_eq(i8.parse_radix(hi.as_str(), radix).unwrap(), i8.MAX)
+        testout.check_eq(i8.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i8.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format("i8 {} {} {}", i8.MIN.to_string_radix(2), i8.MAX.to_string_radix(36), i8.MIN.to_string_radix(7)),
+    )
+    testout.check(i8.parse_radix("80", 16).is_err())
+    testout.check(i8.parse_radix("-81", 16).is_err())
+    testout.check_eq(i8.parse_radix("-0", 10).unwrap(), 0)
+    testout.check(i8.parse_radix("11111110", 2).is_err())
+}
+
+priv fn check_i16() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = i16.MIN.to_string_radix(radix)
+        let hi = i16.MAX.to_string_radix(radix)
+        testout.check_eq(i16.parse_radix(lo.as_str(), radix).unwrap(), i16.MIN)
+        testout.check_eq(i16.parse_radix(hi.as_str(), radix).unwrap(), i16.MAX)
+        testout.check_eq(i16.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i16.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format("i16 {} {} {}", i16.MIN.to_string_radix(2), i16.MAX.to_string_radix(36), i16.MIN.to_string_radix(7)),
+    )
+    testout.check(i16.parse_radix("8000", 16).is_err())
+    testout.check(i16.parse_radix("-8001", 16).is_err())
+    testout.check_eq(i16.parse_radix("-0", 10).unwrap(), 0)
+    testout.check(i16.parse_radix("1111111111111110", 2).is_err())
+}
+
+priv fn check_i32() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = i32.MIN.to_string_radix(radix)
+        let hi = i32.MAX.to_string_radix(radix)
+        testout.check_eq(i32.parse_radix(lo.as_str(), radix).unwrap(), i32.MIN)
+        testout.check_eq(i32.parse_radix(hi.as_str(), radix).unwrap(), i32.MAX)
+        testout.check_eq(i32.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i32.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format("i32 {} {} {}", i32.MIN.to_string_radix(2), i32.MAX.to_string_radix(36), i32.MIN.to_string_radix(7)),
+    )
+    testout.check(i32.parse_radix("80000000", 16).is_err())
+    testout.check(i32.parse_radix("-80000001", 16).is_err())
+    testout.check_eq(i32.parse_radix("-0", 10).unwrap(), 0)
+    testout.check(i32.parse_radix("11111111111111111111111111111110", 2).is_err())
+}
+
+priv fn check_i64() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = i64.MIN.to_string_radix(radix)
+        let hi = i64.MAX.to_string_radix(radix)
+        testout.check_eq(i64.parse_radix(lo.as_str(), radix).unwrap(), i64.MIN)
+        testout.check_eq(i64.parse_radix(hi.as_str(), radix).unwrap(), i64.MAX)
+        testout.check_eq(i64.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i64.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format("i64 {} {} {}", i64.MIN.to_string_radix(2), i64.MAX.to_string_radix(36), i64.MIN.to_string_radix(7)),
+    )
+    testout.check(i64.parse_radix("8000000000000000", 16).is_err())
+    testout.check(i64.parse_radix("-8000000000000001", 16).is_err())
+    testout.check_eq(i64.parse_radix("-0", 10).unwrap(), 0)
+    testout.check(i64.parse_radix("1111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
+}
+
+priv fn check_i128() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = i128.MIN.to_string_radix(radix)
+        let hi = i128.MAX.to_string_radix(radix)
+        testout.check_eq(i128.parse_radix(lo.as_str(), radix).unwrap(), i128.MIN)
+        testout.check_eq(i128.parse_radix(hi.as_str(), radix).unwrap(), i128.MAX)
+        testout.check_eq(i128.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i128.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format("i128 {} {} {}", i128.MIN.to_string_radix(2), i128.MAX.to_string_radix(36), i128.MIN.to_string_radix(7)),
+    )
+    testout.check(i128.parse_radix("80000000000000000000000000000000", 16).is_err())
+    testout.check(i128.parse_radix("-80000000000000000000000000000001", 16).is_err())
+    testout.check_eq(i128.parse_radix("-0", 10).unwrap(), 0)
+    testout.check(
+        i128
+            .parse_radix(
+                "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110",
+                2,
+            )
+            .is_err(),
+    )
+}
+
+priv fn check_isize() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = isize.MIN.to_string_radix(radix)
+        let hi = isize.MAX.to_string_radix(radix)
+        testout.check_eq(isize.parse_radix(lo.as_str(), radix).unwrap(), isize.MIN)
+        testout.check_eq(isize.parse_radix(hi.as_str(), radix).unwrap(), isize.MAX)
+        testout.check_eq(isize.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), isize.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format(
+            "isize {} {} {}",
+            isize.MIN.to_string_radix(2),
+            isize.MAX.to_string_radix(36),
+            isize.MIN.to_string_radix(7),
+        ),
+    )
+    testout.check(isize.parse_radix("8000000000000000", 16).is_err())
+    testout.check(isize.parse_radix("-8000000000000001", 16).is_err())
+    testout.check_eq(isize.parse_radix("-0", 10).unwrap(), 0)
+    testout.check(isize.parse_radix("1111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
+}
+
+priv fn check_u8() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = u8.MIN.to_string_radix(radix)
+        let hi = u8.MAX.to_string_radix(radix)
+        testout.check_eq(u8.parse_radix(lo.as_str(), radix).unwrap(), u8.MIN)
+        testout.check_eq(u8.parse_radix(hi.as_str(), radix).unwrap(), u8.MAX)
+        testout.check_eq(u8.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u8.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format("u8 {} {} {}", u8.MIN.to_string_radix(2), u8.MAX.to_string_radix(36), u8.MIN.to_string_radix(7)),
+    )
+    testout.check(u8.parse_radix("100", 16).is_err())
+    testout.check(u8.parse_radix("-0", 10).is_err())
+    testout.check(u8.parse_radix("111111110", 2).is_err())
+}
+
+priv fn check_u16() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = u16.MIN.to_string_radix(radix)
+        let hi = u16.MAX.to_string_radix(radix)
+        testout.check_eq(u16.parse_radix(lo.as_str(), radix).unwrap(), u16.MIN)
+        testout.check_eq(u16.parse_radix(hi.as_str(), radix).unwrap(), u16.MAX)
+        testout.check_eq(u16.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u16.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format("u16 {} {} {}", u16.MIN.to_string_radix(2), u16.MAX.to_string_radix(36), u16.MIN.to_string_radix(7)),
+    )
+    testout.check(u16.parse_radix("10000", 16).is_err())
+    testout.check(u16.parse_radix("-0", 10).is_err())
+    testout.check(u16.parse_radix("11111111111111110", 2).is_err())
+}
+
+priv fn check_u32() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = u32.MIN.to_string_radix(radix)
+        let hi = u32.MAX.to_string_radix(radix)
+        testout.check_eq(u32.parse_radix(lo.as_str(), radix).unwrap(), u32.MIN)
+        testout.check_eq(u32.parse_radix(hi.as_str(), radix).unwrap(), u32.MAX)
+        testout.check_eq(u32.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u32.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format("u32 {} {} {}", u32.MIN.to_string_radix(2), u32.MAX.to_string_radix(36), u32.MIN.to_string_radix(7)),
+    )
+    testout.check(u32.parse_radix("100000000", 16).is_err())
+    testout.check(u32.parse_radix("-0", 10).is_err())
+    testout.check(u32.parse_radix("111111111111111111111111111111110", 2).is_err())
+}
+
+priv fn check_u64() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = u64.MIN.to_string_radix(radix)
+        let hi = u64.MAX.to_string_radix(radix)
+        testout.check_eq(u64.parse_radix(lo.as_str(), radix).unwrap(), u64.MIN)
+        testout.check_eq(u64.parse_radix(hi.as_str(), radix).unwrap(), u64.MAX)
+        testout.check_eq(u64.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u64.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format("u64 {} {} {}", u64.MIN.to_string_radix(2), u64.MAX.to_string_radix(36), u64.MIN.to_string_radix(7)),
+    )
+    testout.check(u64.parse_radix("10000000000000000", 16).is_err())
+    testout.check(u64.parse_radix("-0", 10).is_err())
+    testout.check(u64.parse_radix("11111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
+}
+
+priv fn check_u128() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = u128.MIN.to_string_radix(radix)
+        let hi = u128.MAX.to_string_radix(radix)
+        testout.check_eq(u128.parse_radix(lo.as_str(), radix).unwrap(), u128.MIN)
+        testout.check_eq(u128.parse_radix(hi.as_str(), radix).unwrap(), u128.MAX)
+        testout.check_eq(u128.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u128.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format("u128 {} {} {}", u128.MIN.to_string_radix(2), u128.MAX.to_string_radix(36), u128.MIN.to_string_radix(7)),
+    )
+    testout.check(u128.parse_radix("100000000000000000000000000000000", 16).is_err())
+    testout.check(u128.parse_radix("-0", 10).is_err())
+    testout.check(
+        u128
+            .parse_radix(
+                "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110",
+                2,
+            )
+            .is_err(),
+    )
+}
+
+priv fn check_usize() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = usize.MIN.to_string_radix(radix)
+        let hi = usize.MAX.to_string_radix(radix)
+        testout.check_eq(usize.parse_radix(lo.as_str(), radix).unwrap(), usize.MIN)
+        testout.check_eq(usize.parse_radix(hi.as_str(), radix).unwrap(), usize.MAX)
+        testout.check_eq(usize.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), usize.MAX)
+        radix = radix + 1
+    }
+    testout.line(
+        format(
+            "usize {} {} {}",
+            usize.MIN.to_string_radix(2),
+            usize.MAX.to_string_radix(36),
+            usize.MIN.to_string_radix(7),
+        ),
+    )
+    testout.check(usize.parse_radix("10000000000000000", 16).is_err())
+    testout.check(usize.parse_radix("-0", 10).is_err())
+    testout.check(usize.parse_radix("11111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
+}
+
+test "int radix every type" {
+    check_i8()
+    check_i16()
+    check_i32()
+    check_i64()
+    check_i128()
+    check_isize()
+    check_u8()
+    check_u16()
+    check_u32()
+    check_u64()
+    check_u128()
+    check_usize()
+    let zero: u8 = 0
+    let one: i128 = 1
+    let z: u32 = 35
+    let ten: i16 = 36
+    let big: u64 = 1295
+    testout.line(
+        format(
+            "radix {} {} {} {} {}",
+            zero.to_string_radix(36),
+            one.to_string_radix(2),
+            z.to_string_radix(36),
+            ten.to_string_radix(36),
+            big.to_string_radix(36),
+        ),
+    )
+    testout.line(format("done"))
+    assert_eq(testout.taken(), testout.lines([
+            "i8 -10000000 3j -242",
+            "i16 -1000000000000000 pa7 -164351",
+            "i32 -10000000000000000000000000000000 zik0zj -104134211162",
+            "i64 -1000000000000000000000000000000000000000000000000000000000000000 1y2p0ij32e8e7 -22341010611245052052301",
+            "i128 -10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 7ksyyizzkutudzbv8aqztecjj -1406241064412313155000336513424310163013142502",
+            "isize -1000000000000000000000000000000000000000000000000000000000000000 1y2p0ij32e8e7 -22341010611245052052301",
+            "u8 0 73 0",
+            "u16 0 1ekf 0",
+            "u32 0 1z141z3 0",
+            "u64 0 3w5e11264sgsf 0",
+            "u128 0 f5lxx1zz5pnorynqglhzmsp33 0",
+            "usize 0 3w5e11264sgsf 0",
+            "radix 0 1 z 10 zz",
+            "done",
+        ]))?
+}
+
+// A receiver with an `into` method of its own calls that method, not the conversion into the expected type
+// (spec/stdlib.md, FR4).
+
+priv struct Count {
+    n: i32,
+}
+
+Count {
+    fn into(own self): i32 {
+        self.n + 2
+    }
+}
+
+test "into method wins" {
+    let c = Count { n: 5 }
+    let total: i32 = c.into()
+    testout.line(format("{}", total))
+    assert_eq(testout.taken(), testout.lines(["7"]))?
+}
+
+// `into` converts to the type the context expects (spec/stdlib.md, FR4): a built-in pair, a user `From` block, a
+// typed `let`, an argument, and a return value.
+
+priv struct MetersInIntoNumeric {
+    value: i32,
+}
+
+MetersInIntoNumeric : From<i32> {
+    fn from(v: i32): MetersInIntoNumeric {
+        MetersInIntoNumeric { value: v * 2 }
+    }
+}
+
+priv fn widen_into_numeric(v: i64): i64 {
+    v
+}
+
+priv fn to_u32(b: u8): u32 {
+    b.into()
+}
+
+test "into numeric" {
+    let n: i32 = 21
+    let m: MetersInIntoNumeric = n.into()
+    let small: i8 = -5
+    let letter: u8 = 65
+    let code: u32 = letter.into()
+    testout.line(format("{} {} {}", m.value, widen_into_numeric(small.into()), code))
+    testout.line(format("{}", to_u32(letter)))
+    let big: i32 = 300
+    let wide: i64 = big.into()
+    testout.line(format("{}", wide))
+    let flag: bool = true
+    let bit: i32 = flag.into()
+    testout.line(format("{}", bit))
+    assert_eq(testout.taken(), testout.lines(["42 -5 65", "65", "300", "1"]))?
+}
+
+// `T: TryFrom<S>` (spec/stdlib.md, TF7): `T.try_from(v)` in a generic body, and its error named through the bound as
+// `<T as TryFrom<i32>>.Error` (TF9). The function is instantiated for an integer target (`i64`, `u8`) and for a user
+// `TryFrom` block (`Percent`).
+
+priv struct Percent {
+    value: u8,
+}
+
+priv enum PercentError : Debug {
+    Negative,
+    TooLarge,
+}
+
+Percent : TryFrom<i32> {
+    fn try_from(v: i32): Result<Percent, PercentError> {
+        if v < 0 {
+            return Result.Err(PercentError.Negative)
+        }
+        if v > 100 {
+            return Result.Err(PercentError.TooLarge)
+        }
+        Result.Ok(Percent { value: v as u8 })
+    }
+}
+
+priv fn convert_try_from_bound_run<T: TryFrom<i32>>(v: i32): Result<T, <T as TryFrom<i32>>.Error> {
+    T.try_from(v)
+}
+
+priv fn fits<T: TryFrom<i32>>(v: i32): bool {
+    match T.try_from(v) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    }
+}
+
+test "try from bound run" {
+    let a: Result<i64, TryFromIntError> = convert_try_from_bound_run<i64>(5)
+    testout.line(format("{:?}", a))
+    let b: Result<Percent, PercentError> = convert_try_from_bound_run<Percent>(50)
+    testout.line(format("{}", b.is_ok()))
+    match convert_try_from_bound_run<Percent>(150) {
+        Result.Ok(_) => testout.line(format("ok")),
+        Result.Err(e) => testout.line(format("{:?}", e)),
+    }
+    testout.line(format("{:?}", convert_try_from_bound_run<u8>(300)))
+    testout.line(format("{} {} {} {}", fits<u8>(200), fits<u8>(300), fits<Percent>(100), fits<Percent>(-1)))
+    assert_eq(testout.taken(), testout.lines([
+            "Ok(5)",
+            "true",
+            "TooLarge",
+            "Err(OutOfRange)",
+            "true false true false",
+        ]))?
+}
+
+// `TryFromIntError` is an ordinary error enum (spec/errors.md, ERR1-ERR2): its message is the one `Display` prints,
+// it is `Eq` and `Debug`, and `Result` helpers see its `Err`. A conversion that fits is `Ok` and carries the value.
+
+test "try from error" {
+    let big: i32 = 300
+    match u8.try_from(big) {
+        Result.Ok(b) => testout.line(format("{}", b)),
+        Result.Err(e) => {
+            testout.line(format("{}", e))
+            testout.line(format("{}", e == TryFromIntError.OutOfRange))
+            testout.line(format("{:?}", e))
+        }
+    }
+    testout.line(format("{} {}", u8.try_from(big).is_ok(), u8.try_from(big).is_err()))
+    let fits: i32 = 255
+    match u8.try_from(fits) {
+        Result.Ok(b) => testout.line(format("{}", b)),
+        Result.Err(e) => testout.line(format("{}", e)),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "out of range integral type conversion attempted",
+            "true",
+            "OutOfRange",
+            "false true",
+            "255",
+        ]))?
+}
+
+// A type converts from each source type once (spec/errors.md, ERR3; spec/stdlib.md, "Conversions"). `From` and
+// `TryFrom` are separate blocks, so one type can have both for one source, and `Type.from(v)` and `Type.try_from(v)`
+// each pick the block of that method for the argument's type.
+
+priv struct Small {
+    v: i32,
+}
+
+priv struct Wide {
+    v: i64,
+}
+
+priv struct Total {
+    v: i64,
+}
+
+Total : From<Small> {
+    fn from(s: Small): Total {
+        Total { v: s.v as i64 }
+    }
+}
+
+Total : From<Wide> {
+    fn from(w: Wide): Total {
+        Total { v: w.v * 2 }
+    }
+}
+
+Total : From<i32> {
+    fn from(n: i32): Total {
+        Total { v: n as i64 + 1000 }
+    }
+}
+
+Total : TryFrom<i32> {
+    fn try_from(n: i32): Result<Total, TryFromIntError> {
+        let small = u8.try_from(n)?
+        Result.Ok(Total { v: small as i64 })
+    }
+}
+
+test "try from from sources" {
+    let a = Total.from(Small { v: 3 })
+    let b = Total.from(Wide { v: 10 })
+    testout.line(format("{} {}", a.v, b.v))
+    testout.line(format("{}", Total.from(7).v))
+    match Total.try_from(5) {
+        Result.Ok(t) => testout.line(format("{}", t.v)),
+        Result.Err(e) => testout.line(format("{:?}", e)),
+    }
+    match Total.try_from(9000) {
+        Result.Ok(t) => testout.line(format("{}", t.v)),
+        Result.Err(e) => testout.line(format("{:?}", e)),
+    }
+    assert_eq(testout.taken(), testout.lines(["3 20", "1007", "5", "OutOfRange"]))?
+}
+
+// `T.try_from(v)` for an integer `T` and an integer `v` of any type (spec/stdlib.md, "Conversions"): `Ok` of the
+// converted value when it fits, and `Err(TryFromIntError.OutOfRange)` when it does not. The value is evaluated once.
+
+priv struct Ticker {
+    n: i64,
+}
+
+Ticker {
+    fn next(mut self): i64 {
+        self.n = self.n + 1
+        self.n
+    }
+}
+
+priv const FOLDED: Result<u8, TryFromIntError> = u8.try_from(300)
+
+priv const SIGNED: Result<i8, TryFromIntError> = i8.try_from(-5)
+
+test "try from int" {
+    // The first values that fit each type's range, and the first that do not.
+    let fits: i32 = 127
+    let over: i32 = 128
+    testout.line(format("{:?} {:?}", i8.try_from(fits), i8.try_from(over)))
+    let under: i32 = -128
+    let below: i32 = -129
+    testout.line(format("{:?} {:?}", i8.try_from(under), i8.try_from(below)))
+    let top: i32 = 255
+    let neg: i32 = -1
+    testout.line(format("{:?} {:?}", u8.try_from(top), u8.try_from(neg)))
+
+    // A value too large for a narrower signed type, and the largest signed value into an unsigned one.
+    let big: i64 = 4294967296
+    let limit: i64 = 4294967295
+    testout.line(format("{:?} {:?}", i32.try_from(big), u32.try_from(limit)))
+    let max: i64 = i64.MAX
+    testout.line(format("{:?} {:?}", i64.try_from(u64.MAX), u64.try_from(max)))
+
+    // The unsigned minimum into a signed type, and a negative value into an unsigned one.
+    testout.line(format("{:?} {:?}", i64.try_from(u64.MIN), usize.try_from(i64.MIN)))
+    testout.line(format("{:?} {:?}", u64.try_from(u64.MAX), i64.try_from(i64.MIN)))
+
+    // A narrow source always fits a wider target; a wider source may not fit a narrower one.
+    let hundred: u8 = 100
+    testout.line(format("{:?} {:?}", i8.try_from(hundred), u16.try_from(i16.MIN)))
+
+    // The conversion evaluates its argument once: each call makes one tick, and a value that does not fit still ticks.
+    let mut t = Ticker { n: 0 }
+    testout.line(format("{:?} {}", u8.try_from(t.next()), t.n))
+    testout.line(format("{:?} {}", u8.try_from(t.next()), t.n))
+    let mut u = Ticker { n: 299 }
+    testout.line(format("{:?} {}", u8.try_from(u.next()), u.n))
+
+    // The same conversion runs at compile time.
+    testout.line(format("{:?} {:?}", FOLDED, SIGNED))
+    assert_eq(testout.taken(), testout.lines([
+            "Ok(127) Err(OutOfRange)",
+            "Ok(-128) Err(OutOfRange)",
+            "Ok(255) Err(OutOfRange)",
+            "Err(OutOfRange) Ok(4294967295)",
+            "Err(OutOfRange) Ok(9223372036854775807)",
+            "Ok(0) Err(OutOfRange)",
+            "Ok(18446744073709551615) Ok(-9223372036854775808)",
+            "Ok(100) Err(OutOfRange)",
+            "Ok(1) 1",
+            "Ok(2) 2",
+            "Err(OutOfRange) 300",
+            "Err(OutOfRange) Ok(-5)",
+        ]))?
+}
+
+test "int ilog zero" [should_panic("ilog2 of a number that is not positive")] {
+    let z: u32 = 0
+    println("before")
+    println("{}", z.ilog2())
+}
+
+test "int isqrt negative" [should_panic("isqrt of a negative number")] {
+    let n: i32 = -4
+    println("before")
+    println("{}", n.isqrt())
+}
+
+test "int next power overflow" [should_panic("next_power_of_two overflowed")] {
+    let n: u8 = 200
+    println("before")
+    println("{}", n.next_power_of_two())
+}
+
+test "int parse radix bad radix" [should_panic("parse_radix: radix must be 2 to 36")] {
+    println("before")
+    println("{}", i32.parse_radix("1", 1).is_ok())
+}
+
+test "int radix bad radix" [should_panic("to_string_radix: radix must be 2 to 36")] {
+    let n: i32 = 5
+    println("before")
+    println("{}", n.to_string_radix(37))
+}
+
+// `expect` on the `Err` of a conversion panics with the message it is given (spec/stdlib.md, "Conversions").
+
+test "try from expect aborts" [should_panic("panic: the byte")] {
+    println("before")
+    let big: i64 = 1000
+    let b = u8.try_from(big).expect("the byte")
+    println("after {}", b)
+}

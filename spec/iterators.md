@@ -505,7 +505,7 @@ implement `FromIterator`); `Set<T, A>` with another allocator is E0141 too. To f
 make it with `new_in` and call `extend_iter`, which is generic over the allocator (`m24_stdlib/collect_allocator`). There
 is no `collect_in`.
 
-Tests: `tests/m24_stdlib/collect_*`, `extend_iter`, and `from_array` (listed in `stdlib.md`, "Collecting and extending").
+Tests: `tests/m24_stdlib/collect_*`, `m24_stdlib/extend_iter`, and `std/src/int.bd` (listed in `stdlib.md`, "Collecting and extending").
 
 **IT23 Generic interfaces and their default methods (issue #390).** These rules apply to every generic interface, the
 standard ones included:

@@ -930,8 +930,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 - **`String` length is byte-based, and slicing keeps the text valid UTF-8.** `s.len()` is bytes and `chars()` iterates
   Unicode scalar values. `s[a..b]` on `str` or `String` panics unless both ends are character boundaries (issue #916),
   so a `str` is always valid UTF-8; `get(a, b)` is the `Option.None` form. The design says UTF-8 but does not define `len`.
-  `std/src/text.bd`, `std/src/io.bd`, `m24_stdlib/string_slice_boundary`,
-  `string_slice_start_aborts`, `string_slice_end_aborts`, `string_slice_const_aborts`; decision 7.
+  `std/src/text.bd`, `std/src/io.bd`, `std/src/text.bd`, `m24_stdlib/string_slice_const_aborts`; decision 7.
 - **`String` and `str` compare by bytes.** `==`/`!=` and `<`/`<=`/`>`/`>=` require both operands to have the same
   type; there is no conversion in an operator. `List<String>.sort()` uses the same order.
   `std/src/text.bd`; [standard library](../spec/stdlib.md).
