@@ -1,0 +1,19 @@
+fn zero(): i32 {
+    0
+}
+
+test "division truncates toward zero" {
+    assert_eq(-7 / 2, -3)?
+    assert_eq(7 / -2, -3)?
+    assert_eq(-7 % 2, -1)?
+    assert_eq(7 % -2, 1)?
+    let a: i32 = 7
+    let b: i32 = 2
+    assert_eq(a / b, 3)?
+    assert_eq(a % b, 1)?
+}
+
+test "division by zero aborts" [should_panic("division by zero")] {
+    let r = 10 / zero()
+    let _ = r
+}

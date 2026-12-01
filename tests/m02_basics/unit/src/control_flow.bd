@@ -1,0 +1,61 @@
+fn classify(n: i32): str {
+    if n < 0 { "negative" } else if n == 0 { "zero" } else { "positive" }
+}
+
+test "if as an expression" {
+    assert_eq(classify(-5), "negative")?
+    assert_eq(classify(0), "zero")?
+    assert_eq(classify(9), "positive")?
+}
+
+test "while, loop, continue, and break" {
+    let mut i = 0
+    let mut sum = 0
+    while i < 5 {
+        sum = sum + i
+        i = i + 1
+    }
+    assert_eq(sum, 10)?
+
+    let mut seen = List<i32>.new()
+    let mut n = 0
+    loop {
+        n = n + 1
+        if n == 3 { continue }
+        if n > 5 { break }
+        seen.push(n)
+    }
+    assert_eq(seen.len(), 4)?
+    assert_eq(seen[0], 1)?
+    assert_eq(seen[1], 2)?
+    assert_eq(seen[2], 4)?
+    assert_eq(seen[3], 5)?
+}
+
+test "for over exclusive and inclusive ranges" {
+    let mut seen = List<i32>.new()
+    for k in 0..3 {
+        seen.push(k)
+    }
+    assert_eq(seen.len(), 3)?
+    assert_eq(seen[0], 0)?
+    assert_eq(seen[1], 1)?
+    assert_eq(seen[2], 2)?
+    let mut inclusive = List<i32>.new()
+    for k in 0..=3 {
+        inclusive.push(k)
+    }
+    assert_eq(inclusive.len(), 4)?
+    assert_eq(inclusive[0], 0)?
+    assert_eq(inclusive[1], 1)?
+    assert_eq(inclusive[2], 2)?
+    assert_eq(inclusive[3], 3)?
+
+    let mut total = 0
+    for k in 1..=100 {
+        total = total + k
+    }
+    assert_eq(total, 5050)?
+    let label = if total > 5000 { "big" } else { "small" }
+    assert_eq(label, "big")?
+}

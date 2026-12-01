@@ -1,39 +1,31 @@
-//@ run
-//> 3
-//> 2
-//> 1
-//> done
-//> 6
-//> 10
-//> 7
-//> 0
-
 // `while let pattern = value { ... }` repeats its body for as long as the value matches the pattern (issue #487,
 // `spec/grammar.md` rule 8.11). The value is evaluated again before each pass, the pattern binds only in the body, a
 // `continue` goes on with the next value, a `break` leaves the loop, and a label names the loop.
-
-fn show(n: i32) {
-    println(n.to_string())
-}
 
 // The numbers below `limit` in order, from `n`: `Some(n)` while `n` is below `limit`.
 fn below(limit: i32, n: i32): Option<i32> {
     if n < limit { Option.Some(n) } else { Option.None }
 }
 
-fn main() {
-    // A stack, popped until it is empty.
+test "a stack popped until it is empty" {
     let mut stack = List<i32>.new()
     stack.push(1)
     stack.push(2)
     stack.push(3)
+    let mut popped = List<i32>.new()
     while let Option.Some(top) = stack.pop() {
-        show(top)
+        popped.push(top)
     }
-    println("done")
+    assert_eq(popped.len(), 3)?
+    assert_eq(popped[0], 3)?
+    assert_eq(popped[1], 2)?
+    assert_eq(popped[2], 1)?
+    assert(stack.is_empty())?
+}
 
-    // The value is evaluated again before each pass: `i` is read by every call. The odd values are skipped with
-    // `continue`; the first pass that takes the total past 5 is the last one.
+test "the value is evaluated again before each pass" {
+    // `i` is read by every call. The odd values are skipped with `continue`; the first pass that takes the total
+    // past 5 is the last one.
     let mut i = 0
     let mut total = 0
     while let Option.Some(v) = below(10, i) {
@@ -46,10 +38,10 @@ fn main() {
             break
         }
     }
-    show(total)
+    assert_eq(total, 6)?
+}
 
-    // A labeled `while let` is left by a `continue` from a loop nested in it: the inner loop stops at the first
-    // column past the row, and the outer loop then goes on with the next row.
+test "a labeled while let is left by a continue from a nested loop" {
     let mut row = 0
     let mut pairs = 0
     'rows: while let Option.Some(r) = below(4, row) {
@@ -63,19 +55,25 @@ fn main() {
             pairs = pairs + 1
         }
     }
-    show(pairs)
+    assert_eq(pairs, 10)?
+}
 
-    // A place is a scrutinee too: the body changes it, and the next pass matches the new value.
+test "a place is a scrutinee too" {
+    // The body changes it, and the next pass matches the new value.
+    let mut seen = List<i32>.new()
     let mut slot = Option.Some(7)
     while let Option.Some(x) = slot {
-        show(x)
+        seen.push(x)
         slot = Option.None
     }
+    assert_eq(seen.len(), 1)?
+    assert_eq(seen[0], 7)?
+}
 
-    // A pattern that never matches runs no pass.
+test "a pattern that never matches runs no pass" {
     let mut runs = 0
     while let Option.Some(_) = below(0, 0) {
         runs = runs + 1
     }
-    show(runs)
+    assert_eq(runs, 0)?
 }

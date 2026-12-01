@@ -633,7 +633,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     `break 1` there is E0003. A labeled `break` carries its value to the loop it names. The value is computed
     before the scopes being left are dropped, and its view origin joins the loop's result (RT2/RT5: a view of a
     loop-body local is E0123 or E0122 when it escapes). Issue #276; `spec/grammar.md` rule 8.10,
-    `spec/memory-rules.md` DR6, RT2, and RT5, `m02_basics/break_value`, `break_value_errors`,
+    `spec/memory-rules.md` DR6, RT2, and RT5, `m02_basics/unit/src/break_value`, `m02_basics/break_value_errors`,
     `m05_ownership/break_value_moves`, `break_value_drops`, `m06_conventions/break_value_view`.
 
 33. **Method-level type parameters.** A method, associated function, or extension method declares parameters of its
@@ -737,7 +737,7 @@ rule; the existing tests listed in that section remain the main coverage, and th
 | 9. Panic output and flush (#33) | `m02_basics/panic_reports_location`, `panic_runs_no_drops` |
 | 10. Binary-safe file I/O (#34) | `m09_stdlib/file_io_binary` |
 | 11. `Drop` declaration (#35) | `m05_ownership/drop_signature`, `drop_derive` |
-| 12. Literals and division (#36) | `m02_basics/division_truncates`, `literal_suffix`, `literal_inference` |
+| 12. Literals and division (#36) | `m02_basics/unit/src/division`, `m02_basics/literal_suffix`, `m02_basics/unit/src/literal_inference` |
 | 13. Declaration layout (#37) | `m04_data/declaration_layout` |
 | 14. Temporary drop timing (#38) | `m05_ownership/drop_block_tail` |
 | 15. Derive outputs (#39) | `m07_generics/derive_values` |
@@ -827,7 +827,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   (`m08_modules/reexports`, `reexports_hidden`). A re-export never widens a package-private item, and a public
   signature or field may not name a package-private type (E0150; `public_signature_leaks.bd`).
 - **`as` also converts `char` to an integer.** The design says `as` converts between numeric types; stage 0 follows
-  Rust and allows `c as i32` (`m09_stdlib/tokenizer.bd`, `m02_basics/casts_and_numeric_methods.bd`).
+  Rust and allows `c as i32` (`m09_stdlib/tokenizer.bd`, `m02_basics/unit/src/casts_and_numeric_methods.bd`).
 - **The linter is separate from the compiler.** The design's warnings (`else` on a same-package enum, "use `.iter()`")
   are `burdin lint` lints (stage 3), not compiler warnings: `burdin build` and `burdin test` never print them and no
   conformance test depends on one. Lints have their own codes, `L0000`-`L0017`, which are not part of the `E` registry
@@ -885,7 +885,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   `orelse`, and `?` (and `is_ok`/`is_err` exist); the design's `map`, `and_then`, `unwrap_or`, `ok_or`, and the rest
   are not implemented until stage 1 (issue #481). `m09_stdlib/option_result_basics.bd`.
 - **Only `wrapping_*` and `checked_*` exist.** The design also lists `saturating_*` and `overflowing_*`; the stage 0
-  subset narrows the set. `m02_basics/casts_and_numeric_methods.bd`.
+  subset narrows the set. `m02_basics/unit/src/casts_and_numeric_methods.bd`.
 - **128-bit integers arrived after stage 0 (issue #273).** Stage 0 stops at `i64`/`u64`, as the stage 0 subset says.
   `i128` and `u128` are now implemented; the rules are in `spec/int128.md` (I128-1 to I128-13), and `tests/int128/`
   and the two checks in `tests/check_bindgen.py` witness them.

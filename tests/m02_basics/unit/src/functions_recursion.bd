@@ -1,22 +1,3 @@
-//@ run
-//> 55
-//> 3628800
-//> 6
-//> 111
-//> true
-//> false
-//> -1
-//> 0
-//> 1
-
-fn show(n: i32) {
-    println(n.to_string())
-}
-
-fn show_bool(b: bool) {
-    if b { println("true") } else { println("false") }
-}
-
 fn fib(n: i32): i32 {
     if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
 }
@@ -39,7 +20,7 @@ fn collatz_steps(start: i32): i32 {
     steps
 }
 
-// mutual recursion: is_even uses is_odd, which is declared later
+// Mutual recursion: is_even uses is_odd, which is declared later.
 fn is_even(n: i32): bool {
     if n == 0 { true } else { is_odd(n - 1) }
 }
@@ -54,14 +35,17 @@ fn sign(n: i32): i32 {
     0
 }
 
-fn main() {
-    show(fib(10))
-    show(fact(10))
-    show(gcd(48, 18))
-    show(collatz_steps(27))
-    show_bool(is_even(10))
-    show_bool(is_odd(10))
-    show(sign(-9))
-    show(sign(0))
-    show(sign(4))
+test "recursive functions" {
+    assert_eq(fib(10), 55)?
+    assert_eq(fact(10), 3628800)?
+    assert_eq(gcd(48, 18), 6)?
+    assert_eq(collatz_steps(27), 111)?
+}
+
+test "mutual recursion and early return" {
+    assert_eq(is_even(10), true)?
+    assert_eq(is_odd(10), false)?
+    assert_eq(sign(-9), -1)?
+    assert_eq(sign(0), 0)?
+    assert_eq(sign(4), 1)?
 }

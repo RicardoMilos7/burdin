@@ -1,0 +1,24 @@
+const BASE: i32 = 10
+const DOUBLE: i32 = BASE * 2
+
+test "shadowing, blocks, and constants" {
+    let x = 5
+    assert_eq(x, 5)?
+    let x = x + 1
+    assert_eq(x, 6)?
+    {
+        let x = x * 10
+        assert_eq(x, 60)?
+    }
+    assert_eq(x, 6)?
+    let mut count = 0
+    count = count + 1
+    count = count + 1
+    assert_eq(count, 2)?
+    let x = "now a string"
+    assert_eq(x, "now a string")?
+    let y: i64 = 1234567890123
+    assert_eq(y.to_string().as_str(), "1234567890123")?
+    assert_eq(BASE, 10)?
+    assert_eq(DOUBLE, 20)?
+}

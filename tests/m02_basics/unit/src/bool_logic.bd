@@ -1,0 +1,39 @@
+// `&&` and `||` short-circuit: the right side runs only when needed. Each call records its tag, so the trace shows
+// which sides ran.
+
+fn yes(mut trace: List<String>, tag: str): bool {
+    trace.push(String.from(tag))
+    true
+}
+
+fn no(mut trace: List<String>, tag: str): bool {
+    trace.push(String.from(tag))
+    false
+}
+
+test "short-circuit evaluation runs only the sides it needs" {
+    let mut trace = List<String>.new()
+    let a = no(mut trace, "a") && yes(mut trace, "b")
+    let b = yes(mut trace, "c") || no(mut trace, "d")
+    let c = yes(mut trace, "e") && yes(mut trace, "f")
+    let d = no(mut trace, "g") || no(mut trace, "h")
+    assert_eq(trace.len(), 6)?
+    assert_eq(trace[0].as_str(), "a")?
+    assert_eq(trace[1].as_str(), "c")?
+    assert_eq(trace[2].as_str(), "e")?
+    assert_eq(trace[3].as_str(), "f")?
+    assert_eq(trace[4].as_str(), "g")?
+    assert_eq(trace[5].as_str(), "h")?
+    assert_eq(a, false)?
+    assert_eq(b, true)?
+    assert_eq(c, true)?
+    assert_eq(d, false)?
+    assert_eq(!a, true)?
+}
+
+test "comparisons" {
+    assert_eq(3 < 4, true)?
+    assert_eq(3 >= 4, false)?
+    assert_eq(3 == 3, true)?
+    assert_eq(3 != 3, false)?
+}

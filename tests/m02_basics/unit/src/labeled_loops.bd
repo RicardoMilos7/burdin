@@ -1,28 +1,9 @@
-//@ run
-//> 23
-//> 10
-//> 8
-//> 309
-//> 8
-//> 10
-//> 11
-//> 0
-//> done drops
-//> 20
-//> 0
-//> 20
-//> 1
-//> x_
-//> 11
-//> 1005
-//> nothing left
-//> 1
-//> 4
-
 // A loop may carry a label: `'name: while`, `'name: loop`, or `'name: for`. `break 'name` leaves that loop and
 // `continue 'name` goes on with it, from inside any loop nested in it (issue #275, spec/grammar.md rule 8.5). An
 // unlabeled `break` or `continue` still names the innermost loop. A quote that closes after one character is still a
 // character literal.
+
+use droplog
 
 struct Noisy {
     id: i32
@@ -30,7 +11,7 @@ struct Noisy {
 
 Noisy: Drop {
     fn drop(mut self) {
-        println(self.id.to_string())
+        droplog.record(self.id)
     }
 }
 
@@ -111,8 +92,11 @@ fn classify_all(): i32 {
     sum
 }
 
-// The labeled `break` leaves the scope of the inner loop's body: its locals are dropped, innermost first.
-fn drops() {
+// The labeled `break` leaves the scope of the inner loop's body: its locals are dropped, innermost first (the first
+// inner pass already dropped its own local at its end). The
+// return value counts the passes that reached the end of the outer body (none).
+fn drops(): i32 {
+    let mut reached = 0
     'outer: for i in 0..3 {
         let a = Noisy { id: i }
         for j in 0..3 {
@@ -121,9 +105,9 @@ fn drops() {
                 break 'outer
             }
         }
-        println("unreached")
+        reached = reached + 1
     }
-    println("done drops")
+    reached
 }
 
 fn drops_continue() {
@@ -197,24 +181,43 @@ fn label_protocol_continue(): i32 {
     total
 }
 
-fn main() {
-    println(first_pair(4).to_string())
-    println(skip_rows().to_string())
-    println(first_over(50).to_string())
-    println(total_scan().to_string())
-    println(classify_all().to_string())
-    drops()
-    drops_continue()
-    // Character literals are not labels.
-    let x = 'x'
-    let underscore = '_'
-    println("{x}{underscore}")
-    println(sibling().to_string())
-    println(rising().to_string())
+test "labeled break and continue" {
+    assert_eq(first_pair(4), 23)?
+    assert_eq(skip_rows(), 10)?
+    assert_eq(first_over(50), 8)?
+    assert_eq(total_scan(), 309)?
+    assert_eq(classify_all(), 8)?
+    assert_eq(sibling(), 11)?
+    assert_eq(rising(), 1005)?
     'empty: loop {
         break 'empty
     }
-    println("nothing left")
-    println(label_protocol_for().to_string())
-    println(label_protocol_continue().to_string())
+}
+
+test "a labeled break drops the scopes it leaves innermost first" {
+    assert_eq(drops(), 0)?
+    assert_eq(droplog.count(), 3)?
+    assert_eq(droplog.at(0), 10)?
+    assert_eq(droplog.at(1), 11)?
+    assert_eq(droplog.at(2), 0)?
+}
+
+test "a labeled continue drops the inner scopes innermost first" {
+    drops_continue()
+    assert_eq(droplog.count(), 4)?
+    assert_eq(droplog.at(0), 20)?
+    assert_eq(droplog.at(1), 0)?
+    assert_eq(droplog.at(2), 20)?
+    assert_eq(droplog.at(3), 1)?
+}
+
+test "character literals are not labels" {
+    let x = 'x'
+    let underscore = '_'
+    assert_eq("{x}{underscore}".as_str(), "x_")?
+}
+
+test "a label on a lowered for loop" {
+    assert_eq(label_protocol_for(), 1)?
+    assert_eq(label_protocol_continue(), 4)?
 }

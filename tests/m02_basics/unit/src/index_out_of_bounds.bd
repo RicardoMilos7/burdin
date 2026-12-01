@@ -1,0 +1,10 @@
+fn three(): usize {
+    3
+}
+
+test "an index past the end aborts" [should_panic("out of bounds")] {
+    let xs = [10, 20, 30]
+    assert_eq(xs[2], 30)?
+    let i = three()
+    let _ = xs[i]
+}

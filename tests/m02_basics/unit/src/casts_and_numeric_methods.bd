@@ -1,0 +1,27 @@
+test "integer casts keep the low bits" {
+    let a: u8 = 255
+    assert_eq(a as i32, 255)?
+    let b: i32 = 300
+    assert_eq((b as u8) as i32, 44)?
+    let c: i32 = -1
+    assert_eq((c as u8) as i32, 255)?
+    let big: i64 = 3000000000
+    assert_eq(big as i32, -1294967296)?
+}
+
+test "float to int truncates toward zero" {
+    let d: f64 = 3.99
+    assert_eq(d as i32, 3)?
+    let h: f64 = -3.99
+    assert_eq(h as i32, -3)?
+    let e: i32 = 7
+    let f = e as f64 / 2.0
+    assert_eq((f * 10.0) as i32, 35)?
+}
+
+test "wrapping and checked arithmetic" {
+    let g: i8 = 127
+    assert_eq(g.wrapping_add(1) as i32, -128)?
+    assert_eq(g.checked_add(1), Option.None)?
+    assert_eq(g.checked_add(0), Option.Some(127))?
+}

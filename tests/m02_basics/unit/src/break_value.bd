@@ -1,21 +1,8 @@
-//@ run
-//> 42
-//> 23
-//> 10
-//> true
-//> 3
-//> -1
-//> 0
-//> 7
-//> 8
-//> 7
-//> after loop
-//> hi
-//> 9
-
 // A `loop` gives back the value of its `break` (issue #276, `spec/grammar.md` rule 8.10). The loop's type is the
 // expected type when the context gives one, otherwise the first `break` value, and every break of one loop must
 // agree. A `while` or `for` always gives back `()` and takes no break value.
+
+use droplog
 
 struct Noisy {
     id: i32
@@ -23,7 +10,7 @@ struct Noisy {
 
 Noisy: Drop {
     fn drop(mut self) {
-        println(self.id.to_string())
+        droplog.record(self.id)
     }
 }
 
@@ -81,18 +68,26 @@ fn spin(): i32 {
     loop {}
 }
 
-fn main() {
+test "a loop's value is its break value" {
     let x = loop { break 42 }
-    println(x.to_string())
+    assert_eq(x, 42)?
+    assert_eq(first_six(), 23)?
+    assert_eq(first_double(), 10)?
+}
 
-    println(first_six().to_string())
-    println(first_double().to_string())
-
+test "the expected type types the break value" {
     // `None` takes its type from the loop's expected type.
     let n: Option<i32> = loop { break Option.None }
-    println(n.is_none().to_string())
+    assert_eq(n.is_none(), true)?
+    let s = loop { break "hi" }
+    assert_eq(s, "hi")?
+    let small: u8 = loop { break 9 }
+    assert_eq(small, 9)?
+    let unit = loop { break }
+    let _ = unit
+}
 
-    // `continue` leaves the break value untouched.
+test "continue leaves the break value untouched" {
     let mut i = 0
     let count = loop {
         i = i + 1
@@ -101,23 +96,19 @@ fn main() {
         }
         break i
     }
-    println(count.to_string())
+    assert_eq(count, 3)?
+}
 
-    println(sign(-5).to_string())
-    println(sign(0).to_string())
-    println(mixed(true).to_string())
-    println(mixed(false).to_string())
+test "every break of one loop agrees" {
+    assert_eq(sign(-5), -1)?
+    assert_eq(sign(0), 0)?
+    assert_eq(mixed(true), 7)?
+    assert_eq(mixed(false), 8)?
+}
 
-    // The loop result is a temporary of its statement, dropped when the statement ends (DR5).
+test "the loop result is a temporary of its statement" {
+    // The loop result is dropped when the statement ends (DR5), before the next statement runs.
     loop { break Noisy { id: 7 } }
-    println("after loop")
-
-    let s = loop { break "hi" }
-    println(s)
-
-    let small: u8 = loop { break 9 }
-    println(small.to_string())
-
-    let unit = loop { break }
-    let _ = unit
+    assert_eq(droplog.count(), 1)?
+    assert_eq(droplog.at(0), 7)?
 }
