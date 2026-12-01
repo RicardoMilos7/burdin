@@ -6,7 +6,7 @@ version = 1
 name = "regex"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:ce051bb7602f9a34666565bcbdf17edc1ff2175c23aeaf9322935b8a004ba955"
+checksum = "sha256:5883a6ac0bc99fe1496842717293804f9f72b67ec50e19bb0bac49d72f313735"
 dependencies = []
 
 [[package]]

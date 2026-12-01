@@ -122,3 +122,29 @@ HashAlg {
         }
     }
 }
+
+
+// Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hashlib, and
+// tests/crypto holds the full published vectors that tests/check_crypto.py runs.
+
+test "every algorithm's digest, sizes, and name agree with its function" {
+    let algs = [HashAlg.Md5, HashAlg.Sha1, HashAlg.Sha224, HashAlg.Sha256, HashAlg.Sha384, HashAlg.Sha512, HashAlg.Sha3_224, HashAlg.Sha3_256, HashAlg.Sha3_384, HashAlg.Sha3_512]
+    let outputs: [usize; 10] = [16, 20, 28, 32, 48, 64, 28, 32, 48, 64]
+    let blocks: [usize; 10] = [64, 64, 64, 64, 128, 128, 144, 136, 104, 72]
+    for i in 0..algs.len() {
+        let alg = algs[i]
+        assert_eq(alg.output_len(), outputs[i])?
+        assert_eq(alg.block_len(), blocks[i])?
+        assert_eq(alg.digest("abc".as_bytes()).len(), outputs[i])?
+    }
+    assert_eq(HashAlg.Sha256.digest("abc".as_bytes()), sha256("abc".as_bytes()))?
+    assert_eq(HashAlg.Sha3_512.digest("".as_bytes()), sha3_512("".as_bytes()))?
+    assert_eq(HashAlg.Md5.digest("abc".as_bytes()), md5("abc".as_bytes()))?
+}
+
+test "the names of the algorithms" {
+    assert_eq(HashAlg.Md5.name(), "MD5")?
+    assert_eq(HashAlg.Sha1.name(), "SHA-1")?
+    assert_eq(HashAlg.Sha256.name(), "SHA-256")?
+    assert_eq(HashAlg.Sha3_256.name(), "SHA3-256")?
+}

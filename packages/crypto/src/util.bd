@@ -76,3 +76,33 @@ fn random_bytes(count: usize): List<u8> {
     }
     out
 }
+
+
+// Tests (issue #941). `tests/check_source_tests.py` runs them; tests/crypto holds the published vectors that
+// tests/check_crypto.py runs, so these cover the round trips, the edges, and every documented error.
+
+test "constant_time_eq compares lengths and every byte" {
+    assert(constant_time_eq("abc".as_bytes(), "abc".as_bytes()))?
+    assert(!constant_time_eq("abc".as_bytes(), "abd".as_bytes()))?
+    assert(!constant_time_eq("abc".as_bytes(), "ab".as_bytes()))?
+    assert(constant_time_eq("".as_bytes(), "".as_bytes()))?
+}
+
+test "wipe zeroes the buffer" {
+    let mut secret = List<u8>.from([1, 2, 3])
+    let mut view = secret[0..3]
+    wipe(mut view)
+    assert_eq("{secret:?}".as_str(), "[0, 0, 0]")?
+}
+
+test "xor_bytes combines two buffers" {
+    let a = List<u8>.from([0x0f, 0xf0])
+    let b = List<u8>.from([0xff, 0xff])
+    assert_eq("{xor_bytes(a.as_slice(), b.as_slice()):?}".as_str(), "[240, 15]")?
+}
+
+test "random_bytes gives the count, and two draws differ" {
+    assert_eq(random_bytes(0).len(), 0)?
+    assert_eq(random_bytes(48).len(), 48)?
+    assert(random_bytes(32) != random_bytes(32))?
+}

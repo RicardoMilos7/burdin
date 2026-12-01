@@ -564,3 +564,84 @@ fn xchacha20_poly1305_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8]): Res
     inner.extend_from_slice(nonce[16..24])
     aead_open(subkey.as_slice(), inner.as_slice(), aad, sealed)
 }
+
+
+// Tests (issue #941). `tests/check_source_tests.py` runs them; tests/crypto holds the published vectors that
+// tests/check_crypto.py runs, so these cover the round trips, the edges, and every documented error.
+
+priv fn test_bytes(n: usize, start: u8): List<u8> {
+    let mut out = List<u8>.new()
+    for i in 0..n {
+        out.push(start.wrapping_add(i as u8))
+    }
+    out
+}
+
+test "ChaCha20-Poly1305 round trips, with empty plaintext and aad" {
+    let key = test_bytes(32, 1)
+    let nonce = test_bytes(12, 100)
+    let sealed = chacha20_poly1305_seal(key.as_slice(), nonce.as_slice(), "aad".as_bytes(), "attack at dawn".as_bytes()).unwrap()
+    assert_eq(sealed.len(), 14 + 16)?
+    let opened = chacha20_poly1305_open(key.as_slice(), nonce.as_slice(), "aad".as_bytes(), sealed.as_slice()).unwrap()
+    assert_eq(opened, "attack at dawn".as_bytes().to_list())?
+    let empty = chacha20_poly1305_seal(key.as_slice(), nonce.as_slice(), "".as_bytes(), "".as_bytes()).unwrap()
+    assert_eq(empty.len(), 16)?
+    assert_eq(chacha20_poly1305_open(key.as_slice(), nonce.as_slice(), "".as_bytes(), empty.as_slice()).unwrap().len(), 0)?
+}
+
+test "ChaCha20-Poly1305 rejects any change, and releases no plaintext" {
+    let key = test_bytes(32, 1)
+    let nonce = test_bytes(12, 100)
+    let sealed = chacha20_poly1305_seal(key.as_slice(), nonce.as_slice(), "aad".as_bytes(), "secret".as_bytes()).unwrap()
+    let failed: Result<List<u8>, CryptoError> = Result.Err(CryptoError.AuthenticationFailed)
+    let mut flipped = sealed.clone()
+    flipped[0] = flipped[0] ^ 1
+    assert_eq(chacha20_poly1305_open(key.as_slice(), nonce.as_slice(), "aad".as_bytes(), flipped.as_slice()), failed)?
+    let mut tag = sealed.clone()
+    let last = tag.len() - 1
+    tag[last] = tag[last] ^ 0x80
+    assert_eq(chacha20_poly1305_open(key.as_slice(), nonce.as_slice(), "aad".as_bytes(), tag.as_slice()), failed)?
+    assert_eq(chacha20_poly1305_open(key.as_slice(), nonce.as_slice(), "aaD".as_bytes(), sealed.as_slice()), failed)?
+    let other_nonce = test_bytes(12, 101)
+    assert_eq(chacha20_poly1305_open(key.as_slice(), other_nonce.as_slice(), "aad".as_bytes(), sealed.as_slice()), failed)?
+}
+
+test "ChaCha20-Poly1305 length errors" {
+    let key = test_bytes(32, 1)
+    let nonce = test_bytes(12, 100)
+    assert_eq(chacha20_poly1305_seal(key.as_slice()[0..31], nonce.as_slice(), "".as_bytes(), "x".as_bytes()), Result.Err(CryptoError.InvalidKeyLength { expected: 32, got: 31 }))?
+    assert_eq(chacha20_poly1305_seal(key.as_slice(), nonce.as_slice()[0..8], "".as_bytes(), "x".as_bytes()), Result.Err(CryptoError.InvalidNonceLength { expected: 12, got: 8 }))?
+    assert_eq(chacha20_poly1305_open(key.as_slice(), nonce.as_slice(), "".as_bytes(), test_bytes(15, 0).as_slice()), Result.Err(CryptoError.InvalidLength { what: String.from("a sealed message is at least 16 bytes (the tag)") }))?
+    assert_eq("{CryptoError.InvalidKeyLength { expected: 32, got: 31 }}".as_str(), "invalid key length: expected 32 bytes, got 31")?
+}
+
+test "XChaCha20-Poly1305 takes a 24-byte nonce" {
+    let key = test_bytes(32, 7)
+    let nonce = test_bytes(24, 9)
+    let sealed = xchacha20_poly1305_seal(key.as_slice(), nonce.as_slice(), "".as_bytes(), "hi".as_bytes()).unwrap()
+    assert_eq(xchacha20_poly1305_open(key.as_slice(), nonce.as_slice(), "".as_bytes(), sealed.as_slice()).unwrap(), "hi".as_bytes().to_list())?
+    assert_eq(xchacha20_poly1305_seal(key.as_slice(), nonce.as_slice()[0..12], "".as_bytes(), "hi".as_bytes()), Result.Err(CryptoError.InvalidNonceLength { expected: 24, got: 12 }))?
+}
+
+test "the ChaCha20 stream is its own inverse, and hchacha20 checks its lengths" {
+    let key = test_bytes(32, 3)
+    let nonce = test_bytes(12, 4)
+    let data = test_bytes(200, 0)
+    let once = chacha20_xor(key.as_slice(), nonce.as_slice(), 1, data.as_slice()).unwrap()
+    assert(once != data)?
+    assert_eq(chacha20_xor(key.as_slice(), nonce.as_slice(), 1, once.as_slice()).unwrap(), data)?
+    assert_eq(chacha20_xor(key.as_slice(), nonce.as_slice(), 1, "".as_bytes()).unwrap().len(), 0)?
+    assert_eq(hchacha20(key.as_slice(), test_bytes(16, 0).as_slice()).unwrap().len(), 32)?
+    assert_eq(hchacha20(key.as_slice(), test_bytes(12, 0).as_slice()), Result.Err(CryptoError.InvalidNonceLength { expected: 16, got: 12 }))?
+}
+
+test "Poly1305 incremental equals one-shot, and needs a 32-byte key" {
+    let key = test_bytes(32, 5)
+    let mut mac = Poly1305.new(key.as_slice()).unwrap()
+    mac.update("hello ".as_bytes())
+    mac.update("world".as_bytes())
+    let tag = mac.finish()
+    assert_eq(tag.len(), 16)?
+    assert_eq(poly1305(key.as_slice(), "hello world".as_bytes()).unwrap(), tag)?
+    assert(Poly1305.new(key.as_slice()[0..16]).is_err())?
+}
