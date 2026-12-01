@@ -1,0 +1,58 @@
+// `std/src/int.bd` (issue #1034): `to_string_radix` and `parse_radix`, which every integer type shares through one
+// digit writer and one parser over a `u128` magnitude, and the integer `Display` that writes with the same routine.
+
+bench "i64.to_string_radix 1M" {
+    let mut n: i64 = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let v = black_box(n * 7919 - 3_000_000_000)
+        total = total + v.to_string_radix(16).len() + v.to_string_radix(10).len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "u128.to_string_radix 10k" {
+    let mut n: u128 = 0
+    let mut total: usize = 0
+    while n < 10_000 {
+        let v = black_box(n * 340282366920938463463374607431 + 1)
+        total = total + v.to_string_radix(36).len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "i32.parse_radix 1M" {
+    let texts = ["-7fffffff", "1a2b3c", "0", "-ff", "deadbee", "7fff"]
+    let mut n: usize = 0
+    let mut total: i64 = 0
+    while n < 1_000_000 {
+        let s = texts[black_box(n) % 6]
+        total = total + i32.parse_radix(s, 16).unwrap() as i64
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "u64 Display 1M" {
+    let mut n: u64 = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let v = black_box(n * 1_000_003)
+        total = total + "{v} {v:x}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "u64 count_ones leading_zeros trailing_zeros 1M" {
+    let mut n: u64 = 0
+    let mut total: u32 = 0
+    while n < 1_000_000 {
+        let v = black_box(n * 2_654_435_761)
+        total = total + v.count_ones() + v.leading_zeros() + v.trailing_zeros()
+        n = n + 1
+    }
+    black_box(total)
+}

@@ -8,9 +8,7 @@
 // are the `<type>_<name>` constants and functions below: the compiler maps `T.name` to `T_name`.
 
 use anyerror.Error
-use fmt.{Debug, Display, Formatter}
-use text.chars
-use unicode.to_digit
+use fmt.{Debug, Display, Formatter, radix_text}
 
 /// The error type of `i32.parse` and the other integer parsers.
 ///
@@ -35,6 +33,104 @@ error enum ParseIntError : Eq, Debug {
 /// ```
 error enum TryFromIntError : Eq, Debug {
     OutOfRange "out of range integral type conversion attempted",
+}
+
+// The text of every integer type in a base (issue #1034). Each type's `to_string_radix` and `parse_radix` below is a
+// thin wrapper: it widens its value to a `u128` magnitude, or narrows the `u128` these return, and the work is done
+// once, here.
+
+/// `to_string_radix` of every integer type: `-` when `negative`, then `mag` in base `radix` with lowercase digits.
+priv fn int_to_string_radix(negative: bool, mag: u128, radix: u32): String {
+    if radix < 2 || radix > 36 {
+        panic("to_string_radix: radix must be 2 to 36")
+    }
+    radix_text(negative, mag, radix, false)
+}
+
+/// `parse_radix` of every integer type: the number in `s` in base `radix`, as the bits of a `u128` (a negative number
+/// in two's complement) that the caller narrows to its type. A leading `-` is allowed only when `signed`. `max` is the
+/// type's largest value, and a negative number may reach `max + 1`. The bytes are read in place, and a value that
+/// would pass the limit is caught before it is computed, so the `u128` never wraps.
+priv fn int_parse_radix(s: str, radix: u32, signed: bool, max: u128): Result<u128, ParseIntError> {
+    if radix < 2 || radix > 36 {
+        panic("parse_radix: radix must be 2 to 36")
+    }
+    let bytes = s.as_bytes()
+    let mut i: usize = 0
+    let mut negative = false
+    if signed && bytes.len() > 0 && bytes[0] == 45 {
+        negative = true
+        i = 1
+    }
+    if i == bytes.len() {
+        return Result.Err(ParseIntError.Invalid)
+    }
+    let mut limit = max
+    if negative {
+        limit = max + 1
+    }
+    let base: u128 = radix as u128
+    let cutoff = limit / base
+    let cutlim = (limit % base) as u32
+    let mut value: u128 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        let mut d: u32 = 36
+        if b >= 48 && b <= 57 {
+            d = (b - 48) as u32
+        } else if b >= 97 && b <= 122 {
+            d = (b - 87) as u32
+        } else if b >= 65 && b <= 90 {
+            d = (b - 55) as u32
+        }
+        if d >= radix || value > cutoff || (value == cutoff && d > cutlim) {
+            return Result.Err(ParseIntError.Invalid)
+        }
+        value = value * base + d as u128
+        i = i + 1
+    }
+    if negative {
+        let zero: u128 = 0
+        return Result.Ok(zero.wrapping_sub(value))
+    }
+    Result.Ok(value)
+}
+
+// The bit counts of every integer type, over its bits zero-extended to a `u128` (issue #1034).
+
+/// The number of 1 bits in `v`: each 64-bit half counted in a fixed number of steps, without a loop.
+priv fn int_count_ones(v: u128): u32 {
+    int_count_ones64(v as u64) + int_count_ones64((v >> 64) as u64)
+}
+
+/// The number of 1 bits in `x`, by adding neighbouring counts in place: per pair of bits, then per 4 bits, then per
+/// byte, and the multiplication sums the bytes into the top one.
+priv fn int_count_ones64(x: u64): u32 {
+    let pairs = x - ((x >> 1) & 0x5555555555555555)
+    let fours = (pairs & 0x3333333333333333) + ((pairs >> 2) & 0x3333333333333333)
+    let bytes = (fours + (fours >> 4)) & 0x0f0f0f0f0f0f0f0f
+    (bytes.wrapping_mul(0x0101010101010101) >> 56) as u32
+}
+
+/// The number of significant bits in `v`: 0 for 0, and 1 plus the position of the highest 1 bit otherwise. Counting
+/// the shifts until nothing is left is the form LLVM's loop idiom pass turns into a leading-zero-count instruction.
+priv fn int_bit_width(v: u128): u32 {
+    let mut rest = v
+    let mut width: u32 = 0
+    while rest != 0 {
+        rest = rest >> 1
+        width = width + 1
+    }
+    width
+}
+
+/// The number of 0 bits in `v` below its lowest 1 bit, or `bits` when `v` is 0. `v & -v` keeps only that bit, whose
+/// width is one more than the count.
+priv fn int_trailing_zeros(v: u128, bits: u32): u32 {
+    if v == 0 {
+        return bits
+    }
+    int_bit_width(v & v.wrapping_neg()) - 1
 }
 
 // ---- i8 ----
@@ -426,13 +522,7 @@ fn i8.is_negative(self): bool {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn i8.count_ones(self): u32 {
-    let mut v: u8 = self as u8
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones((self as u8) as u128)
 }
 
 /// The number of 0 bits.
@@ -452,17 +542,7 @@ fn i8.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 8 - 1)
 /// ```
 fn i8.leading_zeros(self): u32 {
-    let v: u8 = self as u8
-    let mut n: u32 = 0
-    let mut i: u32 = 8
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    8 - int_bit_width((self as u8) as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -472,15 +552,7 @@ fn i8.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn i8.trailing_zeros(self): u32 {
-    let v: u8 = self as u8
-    let mut n: u32 = 0
-    while n < 8 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros((self as u8) as u128, 8)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -604,47 +676,10 @@ fn i8.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). An optional leading `-` is allowed. Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn i8_parse_radix(s: str, radix: u32): Result<i8, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, true, i8_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as i8),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: i8 = radix as i8
-    let mut value: i8 = 0
-    let mut seen_digit = false
-    let mut negative = false
-    let mut first = true
-    for c in s.chars() {
-        if first {
-            first = false
-            if c == '-' {
-                negative = true
-                continue
-            }
-        }
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: i8 = d as i8
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -654,35 +689,7 @@ priv fn i8_parse_radix(s: str, radix: u32): Result<i8, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn i8.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    if self < 0 {
-        out.push('-')
-    }
-    let mut v: u8 = self.unsigned_abs()
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: u8 = radix as u8
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(self < 0, self.unsigned_abs() as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -1123,13 +1130,7 @@ fn i16.is_negative(self): bool {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn i16.count_ones(self): u32 {
-    let mut v: u16 = self as u16
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones((self as u16) as u128)
 }
 
 /// The number of 0 bits.
@@ -1149,17 +1150,7 @@ fn i16.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 16 - 1)
 /// ```
 fn i16.leading_zeros(self): u32 {
-    let v: u16 = self as u16
-    let mut n: u32 = 0
-    let mut i: u32 = 16
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    16 - int_bit_width((self as u16) as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -1169,15 +1160,7 @@ fn i16.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn i16.trailing_zeros(self): u32 {
-    let v: u16 = self as u16
-    let mut n: u32 = 0
-    while n < 16 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros((self as u16) as u128, 16)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -1309,47 +1292,10 @@ fn i16.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). An optional leading `-` is allowed. Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn i16_parse_radix(s: str, radix: u32): Result<i16, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, true, i16_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as i16),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: i16 = radix as i16
-    let mut value: i16 = 0
-    let mut seen_digit = false
-    let mut negative = false
-    let mut first = true
-    for c in s.chars() {
-        if first {
-            first = false
-            if c == '-' {
-                negative = true
-                continue
-            }
-        }
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: i16 = d as i16
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -1359,35 +1305,7 @@ priv fn i16_parse_radix(s: str, radix: u32): Result<i16, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn i16.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    if self < 0 {
-        out.push('-')
-    }
-    let mut v: u16 = self.unsigned_abs()
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: u16 = radix as u16
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(self < 0, self.unsigned_abs() as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -1828,13 +1746,7 @@ fn i32.is_negative(self): bool {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn i32.count_ones(self): u32 {
-    let mut v: u32 = self as u32
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones((self as u32) as u128)
 }
 
 /// The number of 0 bits.
@@ -1854,17 +1766,7 @@ fn i32.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 32 - 1)
 /// ```
 fn i32.leading_zeros(self): u32 {
-    let v: u32 = self as u32
-    let mut n: u32 = 0
-    let mut i: u32 = 32
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    32 - int_bit_width((self as u32) as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -1874,15 +1776,7 @@ fn i32.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn i32.trailing_zeros(self): u32 {
-    let v: u32 = self as u32
-    let mut n: u32 = 0
-    while n < 32 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros((self as u32) as u128, 32)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -2014,47 +1908,10 @@ fn i32.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). An optional leading `-` is allowed. Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn i32_parse_radix(s: str, radix: u32): Result<i32, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, true, i32_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as i32),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: i32 = radix as i32
-    let mut value: i32 = 0
-    let mut seen_digit = false
-    let mut negative = false
-    let mut first = true
-    for c in s.chars() {
-        if first {
-            first = false
-            if c == '-' {
-                negative = true
-                continue
-            }
-        }
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: i32 = d as i32
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -2064,35 +1921,7 @@ priv fn i32_parse_radix(s: str, radix: u32): Result<i32, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn i32.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    if self < 0 {
-        out.push('-')
-    }
-    let mut v: u32 = self.unsigned_abs()
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: u32 = radix as u32
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(self < 0, self.unsigned_abs() as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -2533,13 +2362,7 @@ fn i64.is_negative(self): bool {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn i64.count_ones(self): u32 {
-    let mut v: u64 = self as u64
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones((self as u64) as u128)
 }
 
 /// The number of 0 bits.
@@ -2559,17 +2382,7 @@ fn i64.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 64 - 1)
 /// ```
 fn i64.leading_zeros(self): u32 {
-    let v: u64 = self as u64
-    let mut n: u32 = 0
-    let mut i: u32 = 64
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    64 - int_bit_width((self as u64) as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -2579,15 +2392,7 @@ fn i64.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn i64.trailing_zeros(self): u32 {
-    let v: u64 = self as u64
-    let mut n: u32 = 0
-    while n < 64 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros((self as u64) as u128, 64)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -2719,47 +2524,10 @@ fn i64.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). An optional leading `-` is allowed. Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn i64_parse_radix(s: str, radix: u32): Result<i64, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, true, i64_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as i64),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: i64 = radix as i64
-    let mut value: i64 = 0
-    let mut seen_digit = false
-    let mut negative = false
-    let mut first = true
-    for c in s.chars() {
-        if first {
-            first = false
-            if c == '-' {
-                negative = true
-                continue
-            }
-        }
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: i64 = d as i64
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -2769,35 +2537,7 @@ priv fn i64_parse_radix(s: str, radix: u32): Result<i64, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn i64.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    if self < 0 {
-        out.push('-')
-    }
-    let mut v: u64 = self.unsigned_abs()
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: u64 = radix as u64
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(self < 0, self.unsigned_abs() as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -3272,13 +3012,7 @@ fn i128.is_negative(self): bool {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn i128.count_ones(self): u32 {
-    let mut v: u128 = self as u128
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones((self as u128) as u128)
 }
 
 /// The number of 0 bits.
@@ -3298,17 +3032,7 @@ fn i128.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 128 - 1)
 /// ```
 fn i128.leading_zeros(self): u32 {
-    let v: u128 = self as u128
-    let mut n: u32 = 0
-    let mut i: u32 = 128
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    128 - int_bit_width((self as u128) as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -3318,15 +3042,7 @@ fn i128.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn i128.trailing_zeros(self): u32 {
-    let v: u128 = self as u128
-    let mut n: u32 = 0
-    while n < 128 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros((self as u128) as u128, 128)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -3458,47 +3174,10 @@ fn i128.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). An optional leading `-` is allowed. Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn i128_parse_radix(s: str, radix: u32): Result<i128, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, true, i128_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as i128),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: i128 = radix as i128
-    let mut value: i128 = 0
-    let mut seen_digit = false
-    let mut negative = false
-    let mut first = true
-    for c in s.chars() {
-        if first {
-            first = false
-            if c == '-' {
-                negative = true
-                continue
-            }
-        }
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: i128 = d as i128
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -3508,35 +3187,7 @@ priv fn i128_parse_radix(s: str, radix: u32): Result<i128, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn i128.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    if self < 0 {
-        out.push('-')
-    }
-    let mut v: u128 = self.unsigned_abs()
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: u128 = radix as u128
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(self < 0, self.unsigned_abs() as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -4043,13 +3694,7 @@ fn isize.is_negative(self): bool {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn isize.count_ones(self): u32 {
-    let mut v: usize = self as usize
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones((self as usize) as u128)
 }
 
 /// The number of 0 bits.
@@ -4069,17 +3714,7 @@ fn isize.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 64 - 1)
 /// ```
 fn isize.leading_zeros(self): u32 {
-    let v: usize = self as usize
-    let mut n: u32 = 0
-    let mut i: u32 = 64
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    64 - int_bit_width((self as usize) as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -4089,15 +3724,7 @@ fn isize.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn isize.trailing_zeros(self): u32 {
-    let v: usize = self as usize
-    let mut n: u32 = 0
-    while n < 64 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros((self as usize) as u128, 64)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -4229,47 +3856,10 @@ fn isize.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). An optional leading `-` is allowed. Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn isize_parse_radix(s: str, radix: u32): Result<isize, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, true, isize_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as isize),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: isize = radix as isize
-    let mut value: isize = 0
-    let mut seen_digit = false
-    let mut negative = false
-    let mut first = true
-    for c in s.chars() {
-        if first {
-            first = false
-            if c == '-' {
-                negative = true
-                continue
-            }
-        }
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: isize = d as isize
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = if negative {
-                    scaled.unwrap().checked_sub(digit)
-                } else {
-                    scaled.unwrap().checked_add(digit)
-                }
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -4279,35 +3869,7 @@ priv fn isize_parse_radix(s: str, radix: u32): Result<isize, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn isize.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    if self < 0 {
-        out.push('-')
-    }
-    let mut v: usize = self.unsigned_abs()
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: usize = radix as usize
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(self < 0, self.unsigned_abs() as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -4695,13 +4257,7 @@ fn u8.abs_diff(self, other: u8): u8 {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn u8.count_ones(self): u32 {
-    let mut v: u8 = self
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones(self as u128)
 }
 
 /// The number of 0 bits.
@@ -4721,17 +4277,7 @@ fn u8.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 8 - 1)
 /// ```
 fn u8.leading_zeros(self): u32 {
-    let v: u8 = self
-    let mut n: u32 = 0
-    let mut i: u32 = 8
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    8 - int_bit_width(self as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -4741,15 +4287,7 @@ fn u8.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn u8.trailing_zeros(self): u32 {
-    let v: u8 = self
-    let mut n: u32 = 0
-    while n < 8 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros(self as u128, 8)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -4912,34 +4450,10 @@ fn u8.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn u8_parse_radix(s: str, radix: u32): Result<u8, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, false, u8_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as u8),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: u8 = radix as u8
-    let mut value: u8 = 0
-    let mut seen_digit = false
-    for c in s.chars() {
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: u8 = d as u8
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = scaled.unwrap().checked_add(digit)
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -4949,32 +4463,7 @@ priv fn u8_parse_radix(s: str, radix: u32): Result<u8, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn u8.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    let mut v: u8 = self
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: u8 = radix as u8
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(false, self as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -5326,13 +4815,7 @@ fn u16.abs_diff(self, other: u16): u16 {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn u16.count_ones(self): u32 {
-    let mut v: u16 = self
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones(self as u128)
 }
 
 /// The number of 0 bits.
@@ -5352,17 +4835,7 @@ fn u16.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 16 - 1)
 /// ```
 fn u16.leading_zeros(self): u32 {
-    let v: u16 = self
-    let mut n: u32 = 0
-    let mut i: u32 = 16
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    16 - int_bit_width(self as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -5372,15 +4845,7 @@ fn u16.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn u16.trailing_zeros(self): u32 {
-    let v: u16 = self
-    let mut n: u32 = 0
-    while n < 16 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros(self as u128, 16)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -5551,34 +5016,10 @@ fn u16.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn u16_parse_radix(s: str, radix: u32): Result<u16, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, false, u16_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as u16),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: u16 = radix as u16
-    let mut value: u16 = 0
-    let mut seen_digit = false
-    for c in s.chars() {
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: u16 = d as u16
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = scaled.unwrap().checked_add(digit)
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -5588,32 +5029,7 @@ priv fn u16_parse_radix(s: str, radix: u32): Result<u16, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn u16.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    let mut v: u16 = self
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: u16 = radix as u16
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(false, self as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -5965,13 +5381,7 @@ fn u32.abs_diff(self, other: u32): u32 {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn u32.count_ones(self): u32 {
-    let mut v: u32 = self
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones(self as u128)
 }
 
 /// The number of 0 bits.
@@ -5991,17 +5401,7 @@ fn u32.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 32 - 1)
 /// ```
 fn u32.leading_zeros(self): u32 {
-    let v: u32 = self
-    let mut n: u32 = 0
-    let mut i: u32 = 32
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    32 - int_bit_width(self as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -6011,15 +5411,7 @@ fn u32.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn u32.trailing_zeros(self): u32 {
-    let v: u32 = self
-    let mut n: u32 = 0
-    while n < 32 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros(self as u128, 32)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -6190,34 +5582,10 @@ fn u32.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn u32_parse_radix(s: str, radix: u32): Result<u32, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, false, u32_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as u32),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: u32 = radix as u32
-    let mut value: u32 = 0
-    let mut seen_digit = false
-    for c in s.chars() {
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: u32 = d as u32
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = scaled.unwrap().checked_add(digit)
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -6227,32 +5595,7 @@ priv fn u32_parse_radix(s: str, radix: u32): Result<u32, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn u32.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    let mut v: u32 = self
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: u32 = radix as u32
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(false, self as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -6604,13 +5947,7 @@ fn u64.abs_diff(self, other: u64): u64 {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn u64.count_ones(self): u32 {
-    let mut v: u64 = self
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones(self as u128)
 }
 
 /// The number of 0 bits.
@@ -6630,17 +5967,7 @@ fn u64.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 64 - 1)
 /// ```
 fn u64.leading_zeros(self): u32 {
-    let v: u64 = self
-    let mut n: u32 = 0
-    let mut i: u32 = 64
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    64 - int_bit_width(self as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -6650,15 +5977,7 @@ fn u64.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn u64.trailing_zeros(self): u32 {
-    let v: u64 = self
-    let mut n: u32 = 0
-    while n < 64 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros(self as u128, 64)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -6829,34 +6148,10 @@ fn u64.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn u64_parse_radix(s: str, radix: u32): Result<u64, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, false, u64_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as u64),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: u64 = radix as u64
-    let mut value: u64 = 0
-    let mut seen_digit = false
-    for c in s.chars() {
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: u64 = d as u64
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = scaled.unwrap().checked_add(digit)
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -6866,32 +6161,7 @@ priv fn u64_parse_radix(s: str, radix: u32): Result<u64, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn u64.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    let mut v: u64 = self
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: u64 = radix as u64
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(false, self as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -7275,13 +6545,7 @@ fn u128.abs_diff(self, other: u128): u128 {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn u128.count_ones(self): u32 {
-    let mut v: u128 = self
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones(self as u128)
 }
 
 /// The number of 0 bits.
@@ -7301,17 +6565,7 @@ fn u128.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 128 - 1)
 /// ```
 fn u128.leading_zeros(self): u32 {
-    let v: u128 = self
-    let mut n: u32 = 0
-    let mut i: u32 = 128
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    128 - int_bit_width(self as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -7321,15 +6575,7 @@ fn u128.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn u128.trailing_zeros(self): u32 {
-    let v: u128 = self
-    let mut n: u32 = 0
-    while n < 128 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros(self as u128, 128)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -7500,34 +6746,10 @@ fn u128.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn u128_parse_radix(s: str, radix: u32): Result<u128, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, false, u128_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as u128),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: u128 = radix as u128
-    let mut value: u128 = 0
-    let mut seen_digit = false
-    for c in s.chars() {
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: u128 = d as u128
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = scaled.unwrap().checked_add(digit)
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -7537,32 +6759,7 @@ priv fn u128_parse_radix(s: str, radix: u32): Result<u128, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn u128.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    let mut v: u128 = self
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: u128 = radix as u128
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(false, self as u128, radix)
 }
 
 /// The bytes in little-endian order.
@@ -7978,13 +7175,7 @@ fn usize.abs_diff(self, other: usize): usize {
 /// assert_eq(x.count_ones(), 3)
 /// ```
 fn usize.count_ones(self): u32 {
-    let mut v: usize = self
-    let mut n: u32 = 0
-    while v != 0 {
-        n = n + (v & 1) as u32
-        v = v >> 1
-    }
-    n
+    int_count_ones(self as u128)
 }
 
 /// The number of 0 bits.
@@ -8004,17 +7195,7 @@ fn usize.count_zeros(self): u32 {
 /// assert_eq(x.leading_zeros(), 64 - 1)
 /// ```
 fn usize.leading_zeros(self): u32 {
-    let v: usize = self
-    let mut n: u32 = 0
-    let mut i: u32 = 64
-    while i > 0 {
-        i = i - 1
-        if (v >> i) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    64 - int_bit_width(self as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -8024,15 +7205,7 @@ fn usize.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn usize.trailing_zeros(self): u32 {
-    let v: usize = self
-    let mut n: u32 = 0
-    while n < 64 {
-        if (v >> n) & 1 == 1 {
-            return n
-        }
-        n = n + 1
-    }
-    n
+    int_trailing_zeros(self as u128, 64)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -8203,34 +7376,10 @@ fn usize.ilog10(self): u32 {
 
 /// The number in the text in base `radix` (2 to 36; any other radix panics). Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.
 priv fn usize_parse_radix(s: str, radix: u32): Result<usize, ParseIntError> {
-    if radix < 2 || radix > 36 {
-        panic("parse_radix: radix must be 2 to 36")
+    match int_parse_radix(s, radix, false, usize_MAX as u128) {
+        Result.Ok(v) => Result.Ok(v as usize),
+        Result.Err(e) => Result.Err(e),
     }
-    let base: usize = radix as usize
-    let mut value: usize = 0
-    let mut seen_digit = false
-    for c in s.chars() {
-        match c.to_digit(radix) {
-            Option.Some(d) => {
-                let digit: usize = d as usize
-                let scaled = value.checked_mul(base)
-                if scaled.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                let next = scaled.unwrap().checked_add(digit)
-                if next.is_none() {
-                    return Result.Err(ParseIntError.Invalid)
-                }
-                value = next.unwrap()
-                seen_digit = true
-            }
-            Option.None => { return Result.Err(ParseIntError.Invalid) }
-        }
-    }
-    if !seen_digit {
-        return Result.Err(ParseIntError.Invalid)
-    }
-    Result.Ok(value)
 }
 
 /// The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.
@@ -8240,32 +7389,7 @@ priv fn usize_parse_radix(s: str, radix: u32): Result<usize, ParseIntError> {
 /// assert_eq(x.to_string_radix(2), String.from("1011"))
 /// ```
 fn usize.to_string_radix(self, radix: u32): String {
-    if radix < 2 || radix > 36 {
-        panic("to_string_radix: radix must be 2 to 36")
-    }
-    let mut out = String.new()
-    let mut v: usize = self
-    if v == 0 {
-        out.push('0')
-        return out
-    }
-    let base: usize = radix as usize
-    let mut digits = List<char>.new()
-    while v > 0 {
-        let d = (v % base) as u32
-        if d < 10 {
-            digits.push((48 + d) as char)
-        } else {
-            digits.push((87 + d) as char)
-        }
-        v = v / base
-    }
-    let mut i = digits.len()
-    while i > 0 {
-        i = i - 1
-        out.push(digits[i])
-    }
-    out
+    int_to_string_radix(false, self as u128, radix)
 }
 
 /// The bytes in little-endian order.
