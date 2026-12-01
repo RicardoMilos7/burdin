@@ -1,0 +1,34 @@
+// `std/src/time.bd` (issue #1037): `DateTime.format` and the `Display` of `DateTime` and `Duration`, each over 1M
+// values, with the digits written straight into one reserved buffer.
+
+bench "format 1M timestamps" {
+    let mut secs: i64 = 1_700_000_000
+    let mut total: usize = 0
+    while secs < 1_701_000_000 {
+        let dt = DateTime.from_unix_secs(black_box(secs))
+        total = total + dt.format("%Y-%m-%d %H:%M:%S").len()
+        secs = secs + 1
+    }
+    black_box(total)
+}
+
+bench "Display 1M timestamps" {
+    let mut secs: i64 = 1_700_000_000
+    let mut total: usize = 0
+    while secs < 1_701_000_000 {
+        let dt = DateTime.from_unix_secs(black_box(secs))
+        total = total + "{dt}".len()
+        secs = secs + 1
+    }
+    black_box(total)
+}
+
+bench "Display 1M durations" {
+    let mut n: u64 = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        total = total + "{Duration.from_micros(black_box(n) * 1_537)}".len()
+        n = n + 1
+    }
+    black_box(total)
+}

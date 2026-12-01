@@ -1,0 +1,87 @@
+//@ burdin-test passed=5 failed=0
+
+// `DateTime.format`, `DateTime`'s and `Duration`'s `Display`, and `SocketAddr.to_text` write their digits straight
+// into one buffer reserved at its final length (issue #1037), so each allocates exactly once under `burdin test`'s
+// checking allocator (`spec/allocators.md`, AL9) instead of once per field. A `Display` then copies that text into
+// the formatter, whose own output buffer is the second allocation the `Display` tests count.
+
+test "DateTime.format allocates once" {
+    let dt = DateTime.new(2026, 11, 17, 9, 41, 7, 120_000_000).unwrap()
+
+    let mut before = __alloc_count()
+    let text = dt.format("%Y-%m-%d %H:%M:%S")
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(text.as_str(), "2026-11-17 09:41:07")?
+    assert_eq(text.len(), 19)?
+
+    before = __alloc_count()
+    let every = dt.format("%Y/%m/%d %H:%M:%S.%f day %j, 100%% %q é%")
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(every.as_str(), "2026/11/17 09:41:07.120000000 day 321, 100% %q é%")?
+
+    let ancient = DateTime.new(-44, 3, 15, 0, 0, 0, 0).unwrap()
+    before = __alloc_count()
+    let year = ancient.format("%Y")
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(year.as_str(), "-0044")?
+}
+
+test "DateTime.format reserves its exact length" {
+    let dt = DateTime.new(12345, 1, 2, 3, 4, 5, 6).unwrap()
+    let text = dt.format("%Y-%m-%dT%H:%M:%S.%f (%j)")
+    assert_eq(text.as_str(), "12345-01-02T03:04:05.000000006 (002)")?
+    // A reserve too small would grow and allocate again; too large would leave spare capacity.
+    let before = __alloc_count()
+    let again = dt.format("%Y-%m-%dT%H:%M:%S.%f (%j)")
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(again.len(), 36)?
+}
+
+test "DateTime Display allocates its text once" {
+    let dt = DateTime.new(2026, 11, 17, 9, 41, 7, 250_000_000).unwrap()
+    let mut f = Formatter.new()
+    let before = __alloc_count()
+    dt.fmt(mut f)
+    // The text, then the formatter's output buffer.
+    assert_eq(__alloc_count() - before, 2)?
+    assert_eq(f.finish().as_str(), "2026-11-17T09:41:07.25Z")?
+
+    assert_eq("{DateTime.from_unix_secs(0)}".as_str(), "1970-01-01T00:00:00Z")?
+}
+
+test "Duration Display allocates its text once" {
+    let durations = [
+        Duration.from_millis(1500),
+        Duration.from_millis(250),
+        Duration.from_micros(42),
+        Duration.from_nanos(7),
+        Duration.from_nanos(18446744073709551615),
+    ]
+    let expected = ["1.5s", "250ms", "42µs", "7ns", "18446744073.709551615s"]
+    let mut i: usize = 0
+    while i < 5 {
+        let mut f = Formatter.new()
+        let before = __alloc_count()
+        durations[i].fmt(mut f)
+        // The text, then the formatter's output buffer.
+        assert_eq(__alloc_count() - before, 2)?
+        assert_eq(f.finish().as_str(), expected[i])?
+        i = i + 1
+    }
+}
+
+test "SocketAddr.to_text allocates once" {
+    let widest = SocketAddr.new(255, 255, 255, 255, 65535)
+    let mut before = __alloc_count()
+    let text = widest.to_text()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(text.as_str(), "255.255.255.255:65535")?
+
+    let zero = SocketAddr.new(0, 0, 0, 0, 0)
+    before = __alloc_count()
+    let small = zero.to_text()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(small.as_str(), "0.0.0.0:0")?
+
+    assert_eq("{SocketAddr.new(10, 0, 0, 1, 80)}".as_str(), "10.0.0.1:80")?
+}
