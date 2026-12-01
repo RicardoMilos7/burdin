@@ -139,7 +139,7 @@ with harness.temporary_dir("burdin-fmt-dir-") as work:
     (package / "burdin.toml").write_bytes(b'[package]\nname = "app"\n\n[dependencies]\njson = { path = "../json" }\n')
     (work / "json" / "src").mkdir(parents=True)
     (work / "json" / "burdin.toml").write_bytes(b'[package]\nname = "json"\n')
-    (work / "json" / "src" / "json.bd").write_bytes(b"pub fn parse() {}\n")
+    (work / "json" / "src" / "json.bd").write_bytes(b"fn parse() {}\n")
     (package / "src" / "main.bd").write_bytes(
         b"use shapes\nuse json\nuse io\n\nfn main() {}\n"
     )
@@ -271,7 +271,7 @@ TRICKY = {
     + " + ".join(f"term_number_{i}" for i in range(30))
     + "\n}\n",
     "use before comment": "use a\n// c\nuse b\n",
-    "pub use only": "pub use b\npub use a\n",
+    "priv use only": "priv use b\npriv use a\n",
     "parenthesized type with a comment": "fn main() {\n    let d: (// comment\n((((i32))))) = a\n}\n",
     "tuple field of an integer": "fn main() {\n    let a = 1.\n        2\n}\n",
     "comments after priv": "priv// a\n// b\n// c\nfn f() {}\n",

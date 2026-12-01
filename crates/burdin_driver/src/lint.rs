@@ -222,6 +222,8 @@ pub(crate) fn lint_once(
     };
     // The modules of the entry package, without the ones a build script generated under its `target` directory.
     let mut entry = Vec::new();
+    // The library root, whose `use` declarations re-export: an unused one is not reported unless it is `priv use`.
+    let mut root = None;
     let mut first = 0usize;
     for (index, package) in front.loaded.packages.iter().enumerate() {
         if index == front.loaded.entry_package {
@@ -229,6 +231,9 @@ pub(crate) fn lint_once(
             for (m, module) in package.modules.iter().enumerate() {
                 let outside = generated.as_ref().is_some_and(|g| module.file.starts_with(g));
                 if module.text.is_none() && !outside {
+                    if package.dir.is_some() && package.root_module == Some(m) {
+                        root = Some(FileId((first + m) as u32));
+                    }
                     entry.push((FileId((first + m) as u32), module.path.clone()));
                 }
             }
@@ -239,7 +244,12 @@ pub(crate) fn lint_once(
     if let Some(program) = front.program.as_ref().filter(|_| !front.diags.has_errors()) {
         let files: Vec<Source> = entry
             .iter()
-            .map(|(file, path)| Source { file: *file, module: path, ast: &front.parsed[file.0 as usize].1 })
+            .map(|(file, path)| Source {
+                file: *file,
+                module: path,
+                ast: &front.parsed[file.0 as usize].1,
+                is_root: root == Some(*file),
+            })
             .collect();
         lints = burdin_lint::run(&Input { sources: &front.sources, files, program, config: &config });
     }

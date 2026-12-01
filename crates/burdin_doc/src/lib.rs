@@ -2,7 +2,7 @@
 //!
 //! The generator reads the syntax trees and the source text of the packages the compiler loaded and builds an [`Api`]:
 //! the modules, the items, their doc comments and declarations, the members that Burdin spreads over impl blocks,
-//! interfaces, operators, extension methods, and derives, the `pub use` re-exports, and the intra-doc links. Three
+//! interfaces, operators, extension methods, and derives, the root module's re-exports, and the intra-doc links. Three
 //! renderers read it: [`html`] (a static site with search), [`json`] (a versioned schema for other tools), and
 //! [`coverage`] (how much of the public interface is documented).
 //!

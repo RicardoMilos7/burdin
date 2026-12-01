@@ -35,6 +35,9 @@ pub struct Source<'a> {
     /// The module's path inside the package (`["geometry", "shapes"]`); empty for a one-file target.
     pub module: &'a [String],
     pub ast: &'a ast::File,
+    /// Whether this is the root module of a library package (`src/<package>.bd` or `src/lib.bd`), whose `use`
+    /// declarations re-export what they import unless they are `priv use`.
+    pub is_root: bool,
 }
 
 /// Everything a lint run reads.

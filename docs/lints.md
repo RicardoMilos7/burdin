@@ -185,8 +185,8 @@ fn main() {
 
 A name brought in with `use` is never mentioned in the file.
 
-**How to fix:** remove the name from the `use`, or the whole `use` when it was the only one. `--fix` does this. A `pub use`
-re-exports its names, so it is never reported.
+**How to fix:** remove the name from the `use`, or the whole `use` when it was the only one. `--fix` does this. A `use` in a
+library's root module re-exports its names, so it is never reported; a `priv use` there is.
 
 <!-- lint-example: L0006 target=. -->
 ```burdin

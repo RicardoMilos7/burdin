@@ -1,4 +1,4 @@
-// A dependency's non-root modules are reachable only through its root; the root re-exports the extension by
-// name, which is what makes `use lib.shout` work in another package (EX2).
+// The root re-exports the extension by name, which is what makes `use lib.shout` work in another package (EX2):
+// a `use` in a package's root module re-exports what it imports.
 
-pub use text.shout
+use text.shout

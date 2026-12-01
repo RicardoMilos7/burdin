@@ -424,7 +424,7 @@ fn imported_paths(text: &str) -> Vec<Vec<String>> {
     let mut paths = Vec::new();
     for line in text.lines() {
         let line = line.trim_start();
-        let line = line.strip_prefix("pub ").unwrap_or(line);
+        let line = line.strip_prefix("priv ").unwrap_or(line);
         let Some(rest) = line.strip_prefix("use ") else { continue };
         let path: String =
             rest.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.').collect();
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn imports_are_read_as_module_paths() {
-        let text = "use text.{shout}\npub use geometry.shapes.area\n  use std.fmt as f\nfn use_it() {}\n";
+        let text = "use text.{shout}\npriv use geometry.shapes.area\n  use std.fmt as f\nfn use_it() {}\n";
         assert_eq!(
             imported_paths(text),
             vec![words(&["text"]), words(&["geometry", "shapes", "area"]), words(&["std", "fmt"])]

@@ -7,7 +7,7 @@ use burdin_syntax::token::TokenKind;
 /// What a `use` declaration says, without its layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UseInfo {
-    pub is_pub: bool,
+    pub is_priv: bool,
     /// The module or item path, without the names of a brace list.
     pub path: Vec<String>,
     pub alias: Option<String>,
@@ -54,8 +54,8 @@ impl UseInfo {
     /// The declaration as a document: the brace list breaks when the line is too long.
     pub fn doc(&self) -> D {
         let mut head = String::new();
-        if self.is_pub {
-            head.push_str("pub ");
+        if self.is_priv {
+            head.push_str("priv ");
         }
         head.push_str("use ");
         head.push_str(&self.path.join("."));
@@ -84,9 +84,9 @@ impl UseInfo {
 }
 
 impl Fmt<'_> {
-    /// Whether the cursor is at `use` or `pub use`.
+    /// Whether the cursor is at `use` or `priv use`.
     pub fn at_use(&self) -> bool {
-        self.at(&TokenKind::Use) || (self.at_word("pub") && self.nth(1) == &TokenKind::Use)
+        self.at(&TokenKind::Use) || (self.at(&TokenKind::Priv) && self.nth(1) == &TokenKind::Use)
     }
 
     /// Reads one `use` declaration. Its comments are gathered up: the ones on their own lines in front of it stay
@@ -94,8 +94,8 @@ impl Fmt<'_> {
     pub fn use_entry(&mut self) -> R<UseEntry> {
         let first = self.pos;
         let mut i = first;
-        let is_pub = self.at_word("pub");
-        if is_pub {
+        let is_priv = self.at(&TokenKind::Priv);
+        if is_priv {
             i += 1;
         }
         i += 1; // `use`
@@ -147,7 +147,7 @@ impl Fmt<'_> {
             }
         }
         self.pos = i.min(self.toks.len() - 1);
-        Ok(UseEntry { info: UseInfo { is_pub, path, alias, items }, lead, suffix: concat(suffix) })
+        Ok(UseEntry { info: UseInfo { is_priv, path, alias, items }, lead, suffix: concat(suffix) })
     }
 }
 
@@ -160,7 +160,7 @@ pub fn arrange(entries: Vec<UseEntry>, groups: &UseGroups) -> Vec<(bool, D)> {
         if plain
             && let Some(same) = merged.iter_mut().find(|m| {
                 !m.has_comments()
-                    && m.info.is_pub == entry.info.is_pub
+                    && m.info.is_priv == entry.info.is_priv
                     && m.info.path == entry.info.path
                     && m.info.alias == entry.info.alias
                     && m.info.items.is_empty() == entry.info.items.is_empty()
@@ -200,10 +200,10 @@ mod tests {
     use super::*;
     use crate::doc;
 
-    fn entry(is_pub: bool, path: &[&str], items: &[&str]) -> UseEntry {
+    fn entry(is_priv: bool, path: &[&str], items: &[&str]) -> UseEntry {
         UseEntry {
             info: UseInfo {
-                is_pub,
+                is_priv,
                 path: path.iter().map(|s| s.to_string()).collect(),
                 alias: None,
                 items: items.iter().map(|s| s.to_string()).collect(),

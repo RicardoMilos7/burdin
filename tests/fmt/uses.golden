@@ -6,9 +6,9 @@ use text.{lower, shout, trim}
 use json
 use shapes
 
-pub use io.{read_all, read_line}
+priv use io.{read_all, read_line}
 
-pub use shapes.circle
+priv use shapes.circle
 use fs.{copy, create, create_dir, link, metadata, open, read_dir, read_file, remove, remove_dir, rename, write_file}
 
 use alpha

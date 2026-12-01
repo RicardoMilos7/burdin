@@ -195,7 +195,7 @@ error: burdin.toml:4: dependency `json`: official packages are not declared in `
 ```
 
 **Implicit official dependencies.** A package that writes `use json` reaches the official `json` with no
-`[dependencies]` line; the same holds with `use json.{Value}`, `use json as j`, and `pub use json`. The compiler
+`[dependencies]` line; the same holds with `use json.{Value}`, `use json as j`, and `priv use json`. The compiler
 reads every `.bd` file under each loaded package's `src/` and keeps the first name of every `use` declaration that is
 an official package, is not a path or git dependency the manifest already declares under that name, is not the
 package's own name, and is not one of the package's own top-level modules (a local `src/json.bd` wins). Each such name
@@ -408,8 +408,8 @@ const fast: bool = false
 const json: bool = true
 ```
 
-A module's declarations are importable unless marked `priv`, and `pub` is written only before `use` (`spec/grammar.md`),
-so the constants carry no visibility word. Code reads one as `use features.fast` (or `use features` and then
+A module's declarations are importable unless marked `priv`, and Burdin has no `pub` (`spec/grammar.md`), so the
+constants carry no visibility word. Code reads one as `use features.fast` (or `use features` and then
 `features.fast`), and in a compile-time `if` condition (`spec/const-eval.md`, CE4). The module is an ordinary module of its package: it is
 checked and documented with it. A source module named `features` in such a package is an error, because the name is
 taken: rename the module. A package with neither a `[features]` table nor an optional dependency has no such module,

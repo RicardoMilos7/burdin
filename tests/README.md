@@ -505,8 +505,8 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     and a `<...>` after the method name adds method-level ones. `self` must be first, and `mut self`/`own self`
     follow the method conventions. An extension is visible in its declaring module and in modules that import it by
     name (`use text.shout`, `use text.{shout}`), and `use text` brings every extension the module declares or
-    re-exports with `pub use`; `use text.shout as yell` brings one under another method name. Imports are not
-    re-exported, and `priv` is package-private (E0150, and a `priv` extension of another package is not brought by
+    re-exports (only a package's root module re-exports, with a `use` that is not `priv use`); `use text.shout as
+    yell` brings one under another method name. Other modules' imports are not re-exported, and `priv` is package-private (E0150, and a `priv` extension of another package is not brought by
     a module import). `x.f()` tries the type's methods first (inherent and interface, and the methods the compiler
     provides for built-in types) and a visible extension last; a same-named extension always loses and gets E0215
     at its declaration. Two different extension declarations under one method name in one module are E0007 at the
@@ -816,12 +816,13 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   `m06_conventions/range_values.bd`, `range_forms.bd`, `m09_stdlib/for_borrow_forms.bd`.
 - **Array and slice patterns are stage 1 (deviation).** The design lists arrays under destructuring; stage 0 matches
   structs, enums, tuples, literals, and ranges. No test uses array patterns (issue #486).
-- **No `priv` marker on modules; a dependency's non-root modules are hidden (deviation).** The design allows `priv`
-  on modules and checks that public signatures use public types. Stage 0 has no module item to mark, so the rule is
-  positional: a dependency's root module is reachable as `use <package>` and its other modules are hidden unless the
-  root re-exports them with `pub use` (`m08_modules/reexports`, `reexports_hidden`). `pub use` cannot widen a
-  package-private item (E0150), and a public signature or field may not name a package-private type (E0150;
-  `public_signature_leaks.bd`, `pub_use_private`).
+- **No `pub`; a package's root re-exports, and every module is reachable (deviation).** The design allows `priv`
+  on modules and checks that public signatures use public types. Burdin has no `pub` keyword: an item is public
+  unless it is `priv`, and `pub` before an item is E0001 with an edit that deletes it (`pub_rejected`). A dependency's
+  root module is reachable as `use <package>` and its other modules by their paths (`dependency_modules`). A `use` in
+  the root re-exports what it imports and `priv use` does not; other modules' imports are private to them
+  (`m08_modules/reexports`, `reexports_hidden`). A re-export never widens a package-private item, and a public
+  signature or field may not name a package-private type (E0150; `public_signature_leaks.bd`).
 - **`as` also converts `char` to an integer.** The design says `as` converts between numeric types; stage 0 follows
   Rust and allows `c as i32` (`m09_stdlib/tokenizer.bd`, `m02_basics/casts_and_numeric_methods.bd`).
 - **The linter is separate from the compiler.** The design's warnings (`else` on a same-package enum, "use `.iter()`")

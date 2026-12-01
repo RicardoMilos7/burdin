@@ -2677,9 +2677,9 @@ d = { git = \"https://example.com/d.git\", rev = \"1a2b3c\" }
         let names = |text: &str| used_package_names(text).into_iter().collect::<Vec<_>>();
         assert_eq!(names("use json\n"), ["json"]);
         assert_eq!(names("use json.{Value, parse}\n"), ["json"]);
-        assert_eq!(names("pub use toml as t\n"), ["toml"]);
+        assert_eq!(names("priv use toml as t\n"), ["toml"]);
         assert_eq!(names("use std.io.Writer\n"), ["std"]);
-        assert_eq!(names("use yaml\npub use xml\nuse yaml\n"), ["xml", "yaml"]);
+        assert_eq!(names("use yaml\npriv use xml\nuse yaml\n"), ["xml", "yaml"]);
         // Comments and strings are not tokens, and a field access is not a `use`.
         assert_eq!(names("// use json\nconst s = \"use json\"\nfn f(v: V) { v.json }\n"), Vec::<String>::new());
     }
@@ -2893,14 +2893,14 @@ helper = []
             &root.join("lib"),
             "[package]\nname = \"lib\"\n[dependencies]\nhelper = { path = \"../helper\", optional = true }\n\
              [features]\ndefault = [\"plain\"]\nplain = []\nextra = [\"helper\", \"helper/deep\"]\n",
-            &[("lib.bd", "pub fn f() {}\n")],
+            &[("lib.bd", "fn f() {}\n")],
         );
         write_package(
             &root.join("helper"),
             "[package]\nname = \"helper\"\n[features]\ndeep = []\n",
-            &[("helper.bd", "pub fn g() {}\n")],
+            &[("helper.bd", "fn g() {}\n")],
         );
-        write_package(&root.join("tool"), "[package]\nname = \"tool\"\n", &[("tool.bd", "pub fn t() {}\n")]);
+        write_package(&root.join("tool"), "[package]\nname = \"tool\"\n", &[("tool.bd", "fn t() {}\n")]);
         let app = root.join("app").canonicalize().unwrap();
         let loaded = |request: &FeatureRequest| {
             let workspace = load_selected(&app, EntryMode::Build, request).unwrap();
@@ -2946,7 +2946,7 @@ helper = []
             "[package]\nname = \"app\"\n[dependencies]\nlib = { path = \"../lib\", features = [\"nope\"] }\n",
             &[("main.bd", "fn main() {}\n")],
         );
-        write_package(&root.join("lib"), "[package]\nname = \"lib\"\n", &[("lib.bd", "pub fn f() {}\n")]);
+        write_package(&root.join("lib"), "[package]\nname = \"lib\"\n", &[("lib.bd", "fn f() {}\n")]);
         let app = root.join("app").canonicalize().unwrap();
         let error =
             load_selected(&app, EntryMode::Build, &FeatureRequest::default()).err().expect("the load must fail");
@@ -3007,7 +3007,7 @@ helper = []
         write_package(
             &root.join("lib"),
             "[package]\nname = \"lib\"\n[dependencies]\napp = { path = \"../app\" }\n",
-            &[("lib.bd", "pub fn f() {}\n")],
+            &[("lib.bd", "fn f() {}\n")],
         );
         let app = root.join("app").canonicalize().unwrap();
         let error =

@@ -88,12 +88,13 @@ geo = { path = "../geo" }
 Shorthand works too: `geo = "../geo"`. The dependency's root module is reached by its name, so the program writes
 `use geo.{area}` or `geo.area(...)`.
 
-A library reaches its items to the outside through its root module, with `pub use`. Its other modules are hidden unless
-the root re-exports them:
+Burdin has no `pub`: every item is public unless it is marked `priv`, and every module of a library is reachable by its
+path (`use geo.shapes.square.{Square}`). A `use` in the library's root module re-exports what it imports, so the program
+can name it through the root:
 
 ```burdin fragment
 // geo/src/lib.bd
-pub use shapes.square.{Square, area}
+use shapes.square.{Square, area}
 ```
 
 ```burdin fragment
@@ -106,8 +107,8 @@ fn main() {
 }
 ```
 
-Without the `pub use`, `use geo.shapes.square` is an unknown module from the program's side. Re-exporting keeps the
-library's internal layout free to change.
+Re-exporting keeps the library's internal layout free to change: programs that import through the root do not see
+it move. An import the root needs only for itself is `priv use`, which is not re-exported.
 
 ## Official packages
 

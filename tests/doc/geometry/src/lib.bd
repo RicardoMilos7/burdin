@@ -3,9 +3,9 @@
 //! Start with [Circle] and [shapes.Shape]; the failures are in [GeometryError], and [`Circle.area`] is the one
 //! method most programs call. [Stack] holds values.
 
-pub use shapes.{Circle, GeometryError, Point, Shape}
-pub use collections.Stack
-pub use shapes
+use shapes.{Circle, GeometryError, Point, Shape}
+use collections.Stack
+use shapes
 
 /// The ratio of a circle's circumference to its diameter.
 const PI: f64 = 3.14159

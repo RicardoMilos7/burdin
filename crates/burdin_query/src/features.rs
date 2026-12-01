@@ -40,8 +40,8 @@ pub fn split_request(text: &str) -> Vec<String> {
 
 /// The source text of the generated `features` module: one `const` per entry, sorted by name, each `true` when the
 /// build enables the feature (PKG32). Entries are `(name, enabled)`; a name appears once. A module's own declarations
-/// are public unless marked `priv`, and `pub` is written only before `use` (spec/grammar.md), so the constants carry
-/// no visibility word.
+/// are public unless marked `priv`, and Burdin has no `pub` (spec/grammar.md), so the constants carry no visibility
+/// word.
 pub fn module_text(entries: &[(String, bool)]) -> String {
     let mut sorted: Vec<&(String, bool)> = entries.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));

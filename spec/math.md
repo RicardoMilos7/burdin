@@ -24,7 +24,7 @@ does not fit `u64` is `Option.None`, never a wrapped value.
 
 ## MA2. Modules and exports
 
-`packages/math/src/math.bd` is the root. It re-exports every public name with `pub use`, so a program writes
+`packages/math/src/math.bd` is the root. Its `use` declarations re-export every public name, so a program writes
 `use math.{gcd, Vector, DynMatrix}`. The modules are:
 
 | File | Holds |

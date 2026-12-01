@@ -7,9 +7,9 @@ use io
 use mem
 use text
 
-pub use shapes.circle
-pub use io.{read_line}
-pub use io.{read_all}
+priv use shapes.circle
+priv use io.{read_line}
+priv use io.{read_all}
 use fs.{read_file, write_file, open, create, remove, rename, metadata, copy, read_dir, create_dir, remove_dir, link}
 
 // kept with its declaration

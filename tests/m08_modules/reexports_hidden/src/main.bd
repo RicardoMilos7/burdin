@@ -1,9 +1,13 @@
 //@ compile-fail
-// A dependency's non-root module is hidden unless its root re-exports it: reaching it through `use` or through a
-// qualified path is E0002 (issues #80 and #81).
+// Only a dependency's root module re-exports what it imports, and not a `priv use` or a package-private item; the
+// imports of its other modules are private to them (issues #80 and #81). Every module is reachable by its path.
 
-use util.inner.extra //~ E0002
+use util.extra //~ E0002
+use util.inner.depth //~ E0002
+use util.secret //~ E0002
 
 fn main() {
-    println(util.inner.extra().to_string()) //~ E0002
+    println("{util.answer() + util.inner.extra() + util.deep.depth() + util.total()}")
+    println("{util.extra()}") //~ E0002
+    println("{util.inner.depth()}") //~ E0002
 }

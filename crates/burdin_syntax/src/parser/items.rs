@@ -11,9 +11,12 @@ impl Parser<'_> {
         while !self.at_eof() {
             self.nl_stack.clear();
             let start = self.pos;
-            if self.at(&TokenKind::Use) || self.at_pub_use() {
-                let is_pub = self.at_pub_use();
-                match self.use_decl(is_pub) {
+            if self.at_pub_marker() {
+                self.reject_pub();
+            }
+            if self.at(&TokenKind::Use) || self.at_priv_use() {
+                let is_priv = self.at_priv_use();
+                match self.use_decl(is_priv) {
                     Ok(use_decl) => file.uses.push(use_decl),
                     Err(Reported) => self.recover_unparsed_item(start, &mut file.unparsed),
                 }
@@ -50,9 +53,46 @@ impl Parser<'_> {
         file
     }
 
-    /// `pub use`: `pub` is contextual here, so it stays an ordinary identifier everywhere else.
-    fn at_pub_use(&self) -> bool {
-        matches!(self.kind(), TokenKind::Ident(name) if name == "pub") && matches!(self.nth_kind(1), TokenKind::Use)
+    /// `priv use`: an import that a package's root module does not re-export (`spec/grammar.md`).
+    fn at_priv_use(&self) -> bool {
+        self.at(&TokenKind::Priv) && matches!(self.nth_kind(1), TokenKind::Use)
+    }
+
+    /// `pub` written before an item. Burdin has no `pub`: every item is public unless it is `priv`. `pub` is not a
+    /// keyword, so it is recognized only here, as a word directly before something that starts an item.
+    fn at_pub_marker(&self) -> bool {
+        matches!(self.kind(), TokenKind::Ident(name) if name == "pub")
+            && match self.nth_kind(1) {
+                TokenKind::Use
+                | TokenKind::Priv
+                | TokenKind::Fn
+                | TokenKind::Unsafe
+                | TokenKind::Struct
+                | TokenKind::Enum
+                | TokenKind::Error
+                | TokenKind::Interface
+                | TokenKind::Type
+                | TokenKind::Const
+                | TokenKind::Extern => true,
+                TokenKind::Reserved(word) => word == "derive",
+                TokenKind::Ident(word) => word == "static",
+                _ => false,
+            }
+    }
+
+    /// Reports a `pub` marker as E0001 with an edit that deletes it, then skips it so the item still parses.
+    fn reject_pub(&mut self) {
+        let span = self.span();
+        self.bump();
+        let before_use = self.at(&TokenKind::Use);
+        let delete = Span::new(span.file, span.lo, self.span().lo);
+        let d =
+            self.diags.error(Code::SYNTAX, span, "Burdin has no `pub`: an item is public unless it is marked `priv`");
+        d.label(span, "not a keyword");
+        if before_use {
+            d.help("a `use` in a package's root module re-exports what it imports; `priv use` does not");
+        }
+        d.suggest_with(delete, "remove `pub`", "", burdin_diag::Applicability::MachineApplicable);
     }
 
     /// A `test` item: `test`, the contextual keyword, followed by a string. This is the only position where `test`
@@ -130,10 +170,11 @@ impl Parser<'_> {
     }
 
     /// `use path`, `use path as name`, or `use path.{item, item}`. Uses are collected separately from items,
-    /// because they declare no item of their own. `pub use` re-exports what it imports (issue #79).
-    pub(super) fn use_decl(&mut self, is_pub: bool) -> PResult<UseDecl> {
+    /// because they declare no item of their own. A `use` in a package's root module re-exports what it imports
+    /// unless it is `priv use` (issue #79).
+    pub(super) fn use_decl(&mut self, is_priv: bool) -> PResult<UseDecl> {
         let start = self.span();
-        if is_pub {
+        if is_priv {
             self.bump();
         }
         self.expect(&TokenKind::Use)?;
@@ -166,7 +207,7 @@ impl Parser<'_> {
         } else {
             None
         };
-        Ok(UseDecl { is_pub, path, alias, items, span: start.to(self.prev_span()) })
+        Ok(UseDecl { is_priv, path, alias, items, span: start.to(self.prev_span()) })
     }
 
     /// `extern "C" { [priv] fn ... }` declares C functions; `extern "C" fn ... { ... }` exports a Burdin

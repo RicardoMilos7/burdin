@@ -149,10 +149,11 @@ pub struct ExternFnDecl {
     pub decl: FnDecl,
 }
 
-/// `use a.b.c`, `use a.b as x`, or `use a.b.{c, d}`. A `pub use` also re-exports what it imports.
+/// `use a.b.c`, `use a.b as x`, or `use a.b.{c, d}`. In a package's root module a `use` also re-exports what it
+/// imports, unless it is `priv use`.
 #[derive(Debug, Clone)]
 pub struct UseDecl {
-    pub is_pub: bool,
+    pub is_priv: bool,
     /// The module or item path, without the imported names of a brace list.
     pub path: Vec<Ident>,
     /// The name after `as`.

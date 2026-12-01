@@ -1,1 +1,1 @@
-pub type Res = Result<()>
+type Res = Result<()>

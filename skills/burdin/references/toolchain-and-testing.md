@@ -19,8 +19,10 @@ my_app/
   the symbol directly; `use net.client as c` aliases it.
 - Items are public within their package by default; `priv` hides an item from
   other packages.
-- Libraries expose items to dependents by re-exporting in `src/lib.bd` with
-  `pub use net.client.{Client}`.
+- There is no `pub`. A library's modules are reachable by path
+  (`use mylib.net.client.Client`), and a `use` in `src/lib.bd` re-exports what it
+  imports (`use net.client.{Client}` makes `use mylib.Client` work); `priv use`
+  there does not re-export.
 
 ### `burdin.toml`
 

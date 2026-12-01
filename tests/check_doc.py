@@ -12,7 +12,7 @@ What it checks (spec/doc.md has the rules, DC1-DC22, and names the checks that c
     the site);
   * the type page (issue #658): operators written as `a + b`, derived and implemented interfaces, extension methods with
     their origin and the `use` they need, and the methods of a specific generic instance;
-  * private items (issue #469): left out by default, shown and marked with `--private`, and re-exports from `pub use`;
+  * private items (issue #469): left out by default, shown and marked with `--private`, and the root module's re-exports;
   * intra-doc links (issue #468): the diagnostics (file, line, code) are exactly the `//~` markers of the fixtures under
     tests/doc/links -- `D0001` for a link that names nothing and `D0002` for a link to a `priv` item -- and
     `--deny-warnings` turns them into a failure;
@@ -253,13 +253,13 @@ with harness.temporary_dir("burdin-doc-site-") as work:
     check("fn String.shout(self): String" in extras, "module page: an extension on a type of the standard library")
     # --- Re-exports and the root module (issue #469) ---
     root = page(site, "lib/index.html")
-    check("pub use <a href=\"../shapes/struct.Circle.html\">shapes.Circle</a>" in root, "re-exports: `pub use` of an item links to it")
-    check("pub use <a href=\"../shapes/index.html\">shapes</a>" in root, "re-exports: `pub use` of a module links to it")
+    check("use <a href=\"../shapes/struct.Circle.html\">shapes.Circle</a>" in root, "re-exports: a root `use` of an item links to it")
+    check("use <a href=\"../shapes/index.html\">shapes</a>" in root, "re-exports: a root `use` of a module links to it")
     check("Re-exported by <code>geometry</code>" in circle, "re-exports: the item says who re-exports it")
     check("<h1>Package <span class=\"name\">geometry</span></h1>" in page(site, "index.html"), "overview: the package name")
     # --- Links in doc comments (issue #468) ---
     overview = page(site, "index.html")
-    check('<a href="shapes/struct.Circle.html">Circle</a>' in overview, "links: [Type] through a `pub use`")
+    check('<a href="shapes/struct.Circle.html">Circle</a>' in overview, "links: [Type] through a re-export")
     check('<a href="shapes/interface.Shape.html">shapes.Shape</a>' in overview, "links: [module.Type]")
     check('<a href="shapes/struct.Circle.html#method.area"><code>Circle.area</code></a>' in overview, "links: [`Type.method`]")
     distance = page(site, "lib/fn.distance_squared.html")
