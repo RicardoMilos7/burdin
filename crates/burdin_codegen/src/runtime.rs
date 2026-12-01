@@ -8052,16 +8052,31 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(())
     }
 
-    /// Copies `len` bytes from `src` into a fresh Burdin allocation and stores it at `out`.
+    /// Copies `len` bytes from `src` into a fresh Burdin allocation and stores it at `out`. No bytes make the empty
+    /// list, with no buffer: a list frees its buffer only when its capacity is above zero (`std/src/list.bd`), so a
+    /// buffer allocated for zero bytes leaked (reading an empty environment variable did, issue #940).
     fn copy_to_byte_list(
         &mut self,
         out: PointerValue<'ctx>,
         src: PointerValue<'ctx>,
         len: IntValue<'ctx>,
     ) -> GenResult<()> {
+        let entry = self.b.get_insert_block().expect("positioned");
+        let f = entry.get_parent().expect("positioned in a function");
+        let copy = self.block(f, "bytes.copy");
+        let done = self.block(f, "bytes.done");
+        let empty =
+            self.b.build_int_compare(IntPredicate::EQ, len, self.usize_ty.const_zero(), "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(empty, done, copy).map_err(llvm_err)?;
+        self.b.position_at_end(copy);
         let buf = self.call_rt_alloc(len)?;
         self.b.build_memcpy(buf, 1, src, 1, len).map_err(llvm_err)?;
-        self.store_byte_list(out, buf, len)
+        let copied = self.b.get_insert_block().expect("positioned");
+        self.b.build_unconditional_branch(done).map_err(llvm_err)?;
+        self.b.position_at_end(done);
+        let ptr = self.b.build_phi(self.ptr_ty, "bytes.ptr").map_err(llvm_err)?;
+        ptr.add_incoming(&[(&self.ptr_ty.const_null(), entry), (&buf, copied)]);
+        self.store_byte_list(out, ptr.as_basic_value().into_pointer_value(), len)
     }
 
     /// Stores an empty list at `out` and returns zero from the current function.
