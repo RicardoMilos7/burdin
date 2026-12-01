@@ -6,7 +6,7 @@ version = 1
 name = "csv"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:2ca56d1c9b2b1fed9e62ff478dbb26c112130608cd2756222b8a57a9732fb57b"
+checksum = "sha256:184bd50fcf69b5cd7995bed77e37e64ca4f9dd02ae5eefd0fd2ab25597ed8085"
 dependencies = []
 
 [[package]]

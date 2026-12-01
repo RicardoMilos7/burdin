@@ -6,7 +6,7 @@ version = 1
 name = "yaml"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:4c1c2874b4218f80272205ca9e889a5a29494cf7e6ec0e7a87e5a6cd7abfef62"
+checksum = "sha256:baf31052a022cdb0a34d7c5a201bc2887f3b4d9c3823edbf299c039fcddd52d4"
 dependencies = []
 
 [[package]]

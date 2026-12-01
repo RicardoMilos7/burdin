@@ -6,7 +6,7 @@ version = 1
 name = "math"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:841aa9414f61c4aaaf5fbb2b130e08ef2d9fe7fe1a082d8490740abb370a0a5a"
+checksum = "sha256:bf2acd2625ecf33af4a2bfaf8bee07b8549e6aa03bbc2f88c4918c4af7786246"
 dependencies = []
 
 [[package]]

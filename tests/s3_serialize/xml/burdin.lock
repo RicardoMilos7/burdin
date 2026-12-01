@@ -6,7 +6,7 @@ version = 1
 name = "xml"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:33fc5081eb12b61fe63a70b5db68ae623c236c4374ccb2700f8df8dc9e1175d4"
+checksum = "sha256:a4b4c42ca824e241c414f27e6d76b02fce2ac5deb91a85ce363e25d8a7c9df41"
 dependencies = []
 
 [[package]]

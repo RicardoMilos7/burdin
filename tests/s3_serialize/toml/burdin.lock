@@ -6,7 +6,7 @@ version = 1
 name = "toml"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:9720c67cc2367801e10a47447f09f46bcc3a3a3f6ac708daa1da78f05b7f5b57"
+checksum = "sha256:7e873e4662c149375f27d2f7bbcca2c11d56251499d6ac25b218d5dc2d1cc270"
 dependencies = []
 
 [[package]]

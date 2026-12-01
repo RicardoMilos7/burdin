@@ -6,7 +6,7 @@ version = 1
 name = "http"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:b1edb9c7ea01136dd320431bed2d1e6c15c666d8aba7a134ae8151c08cc557a5"
+checksum = "sha256:da2314e02d0ed78363b8e144d4ef286ed921812c7ce089b6001a6f6e1c4aa51f"
 dependencies = ["tls"]
 
 [[package]]
