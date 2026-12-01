@@ -376,7 +376,7 @@ fn storage(p: &Program, ty: &Ty) -> Option<(u64, u64)> {
             if size == 0 {
                 (4, 4)
             } else {
-                let unit = align.min(8);
+                let unit = align.min(16);
                 let count = size.div_ceil(unit);
                 product(&[(4, 4), (count * unit, unit)])
             }

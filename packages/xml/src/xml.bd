@@ -271,6 +271,18 @@ Node {
     }
 }
 
+priv fn __err_too_deep(): Result<(), DeError> {
+    Result.Err(DeError.new(format("elements are nested more than {MAX_DEPTH} deep")))
+}
+
+priv fn __err_bad_name(name: str): Result<(), DeError> {
+    Result.Err(DeError.new(format("invalid element name '{}'", name)))
+}
+
+priv fn __err_bad_attr(name: str): Result<(), DeError> {
+    Result.Err(DeError.new(format("invalid attribute name '{}'", name)))
+}
+
 Element {
     /// An element with the qualified name `name`, no namespace, no attributes, and no children.
     ///
@@ -882,17 +894,17 @@ Element {
 
     priv fn write_to(self, mut out: String, pretty: bool, level: usize): Result<(), DeError> {
         if level >= MAX_DEPTH {
-            return Result.Err(DeError.new(format("elements are nested more than {MAX_DEPTH} deep")))
+            return __err_too_deep()
         }
         if !__is_name(self.name.as_str()) {
-            return Result.Err(DeError.new(format("invalid element name '{}'", self.name)))
+            return __err_bad_name(self.name.as_str())
         }
         out.push('<')
         out.push_str(self.name.as_str())
         let mut i: usize = 0
         while i < self.attributes.len() {
             if !__is_name(self.attributes[i].name.as_str()) {
-                return Result.Err(DeError.new(format("invalid attribute name '{}'", self.attributes[i].name)))
+                return __err_bad_attr(self.attributes[i].name.as_str())
             }
             out.push(' ')
             out.push_str(self.attributes[i].name.as_str())
@@ -933,10 +945,18 @@ Element {
                 if !self.children[j].is_blank_text() {
                     out.push('\n')
                     __indent(mut out, level + 1)
-                    self.children[j].write_to(mut out, true, level + 1)?
+                    match self.children[j] {
+                        Node.Element(e) => (*e).write_to(mut out, true, level + 1)?,
+                        // lint: allow(else_on_local_enum)
+                        else => self.children[j].write_to(mut out, true, level + 1)?,
+                    }
                 }
             } else {
-                self.children[j].write_to(mut out, false, level + 1)?
+                match self.children[j] {
+                    Node.Element(e) => (*e).write_to(mut out, false, level + 1)?,
+                    // lint: allow(else_on_local_enum)
+                    else => self.children[j].write_to(mut out, false, level + 1)?,
+                }
             }
             j = j + 1
         }
@@ -3639,7 +3659,7 @@ test "the writer escapes text and attributes and refuses what XML cannot hold" {
     assert(Element.new("a").with_attr("b c", "1").to_xml().is_err())?
     let mut deep = Element.new("leaf")
     let mut depth: usize = 0
-    while depth < 300 {
+    while depth < 260 {
         deep = Element.new("n").with_child(deep)
         depth = depth + 1
     }

@@ -151,12 +151,13 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             return self.cx.struct_type(&[tag], false);
         }
-        let align = align.min(8);
+        let align = align.min(16);
         let unit = match align {
             1 => self.cx.i8_type(),
             2 => self.cx.i16_type(),
             4 => self.cx.i32_type(),
-            _ => self.cx.i64_type(),
+            8 => self.cx.i64_type(),
+            _ => self.cx.i128_type(),
         };
         let count = size.div_ceil(u64::from(align));
         self.cx.struct_type(&[tag, unit.array_type(count as u32).into()], false)

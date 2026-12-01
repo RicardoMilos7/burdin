@@ -1,5 +1,7 @@
 // Memory helpers.
 
+use int.swap_bytes
+
 /// Exchanges the values of two places.
 ///
 /// ```
@@ -9,8 +11,6 @@
 /// assert_eq(a, 2)
 /// assert_eq(b, 1)
 /// ```
-use int.swap_bytes
-
 fn swap<T>(mut a: T, mut b: T) {
     __swap(mut a, mut b)
 }

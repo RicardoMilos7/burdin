@@ -763,14 +763,14 @@ test "close semantics" {
     ch.close()
     testout.line(format("closing again is fine"))
     assert_eq(testout.taken(), testout.lines([
-        "closed false",
-        "sent a",
-        "closed true",
-        "Some(\"a\") Some(\"b\")",
-        "None None",
-        "send after close hands back c",
-        "closing again is fine",
-    ]))?
+            "closed false",
+            "sent a",
+            "closed true",
+            "Some(\"a\") Some(\"b\")",
+            "None None",
+            "send after close hands back c",
+            "closing again is fine",
+        ]))?
 }
 
 // A bounded channel holds at most `capacity` values. `try_send` reports a full channel and returns the value;
@@ -795,15 +795,15 @@ test "bounded capacity" {
     show(ch.try_send(3))
     testout.line(format("len {}", ch.len()))
     assert_eq(testout.taken(), testout.lines([
-        "capacity Some(2)",
-        "Sent",
-        "Sent",
-        "full, got 3 back",
-        "len 2",
-        "received 1",
-        "Sent",
-        "len 2",
-    ]))?
+            "capacity Some(2)",
+            "Sent",
+            "Sent",
+            "full, got 3 back",
+            "len 2",
+            "received 1",
+            "Sent",
+            "len 2",
+        ]))?
 }
 
 // An unbounded channel never makes a sender wait, and values come out in the order they went in (CH1, CH2).
@@ -914,10 +914,10 @@ test "many consumers" {
         let rx = ch.clone()
         let out = results.clone()
         handles.push(task.spawn(|| {
-            for v in rx {
-                out.send(v)
-            }
-        }))
+                for v in rx {
+                    out.send(v)
+                }
+            }))
         c = c + 1
     }
     let mut i = 1
@@ -943,9 +943,9 @@ test "many consumers" {
     }
     testout.line(format("every consumer stopped at the close"))
     assert_eq(testout.taken(), testout.lines([
-        "100 values were received exactly once",
-        "every consumer stopped at the close",
-    ]))?
+            "100 values were received exactly once",
+            "every consumer stopped at the close",
+        ]))?
 }
 
 // Handles are cloned and moved into tasks, so several producers share one channel and the main thread receives from it.
@@ -959,12 +959,12 @@ test "many producers" {
         let tx = ch.clone()
         let base = p * 100
         handles.push(task.spawn(|| {
-            let mut i = 1
-            while i <= 3 {
-                tx.send(base + i)
-                i = i + 1
-            }
-        }))
+                let mut i = 1
+                while i <= 3 {
+                    tx.send(base + i)
+                    i = i + 1
+                }
+            }))
         p = p + 1
     }
     let mut count = 0
@@ -1006,7 +1006,7 @@ test "ping pong" {
     let echo = task.spawn(|| {
         loop {
             match ping_rx.recv() {
-                Option.Some(n) => { pong_tx.send(n); }
+                Option.Some(n) => { pong_tx.send(n) }
                 Option.None => break,
             }
         }
@@ -1090,10 +1090,10 @@ test "producer consumer" {
 // (CH2, CH4).
 
 priv struct Guard {
-    id: i32
+    id: i32,
 }
 
-Guard: Drop {
+Guard : Drop {
     fn drop(mut self) {
         testout.line(format("dropped Guard({})", self.id))
     }
@@ -1119,15 +1119,15 @@ priv fn run_queued_values_dropped() {
 test "queued values dropped" {
     run_queued_values_dropped()
     assert_eq(testout.taken(), testout.lines([
-        "sent Guard(1)",
-        "sent Guard(2)",
-        "sent Guard(3)",
-        "received Guard(1)",
-        "dropped Guard(1)",
-        "end of main",
-        "dropped Guard(2)",
-        "dropped Guard(3)",
-    ]))?
+            "sent Guard(1)",
+            "sent Guard(2)",
+            "sent Guard(3)",
+            "received Guard(1)",
+            "dropped Guard(1)",
+            "end of main",
+            "dropped Guard(2)",
+            "dropped Guard(3)",
+        ]))?
 }
 
 // The binding of an arm is a name, `mut name`, or `_`, or it is left out. A `select` is an expression, so its arms give
@@ -1138,15 +1138,15 @@ test "select binding forms" {
     let b = Channel<i32>.unbounded()
     a.send(1)
     select {
-        v = a.recv() => testout.line(format("value: {:?}", v))
+        v = a.recv() => testout.line(format("value: {:?}", v)),
     }
     a.send(2)
     select {
-        a.recv() => testout.line(format("no binding"))
+        a.recv() => testout.line(format("no binding")),
     }
     a.send(3)
     select {
-        _ = a.recv() => testout.line(format("wildcard"))
+        _ = a.recv() => testout.line(format("wildcard")),
     }
     a.send(4)
     select {
@@ -1157,8 +1157,8 @@ test "select binding forms" {
     }
     a.send(3)
     let n = select {
-        v = a.recv() => v.unwrap()
-        w = b.recv() => w.unwrap()
+        v = a.recv() => v.unwrap(),
+        w = b.recv() => w.unwrap(),
     }
     testout.line(format("expression value {}", n))
     a.send(7)
@@ -1166,19 +1166,19 @@ test "select binding forms" {
     let text = select {
         _v = a.recv() => {
             select {
-                w = b.recv() => format("nested: inner got {}", w.unwrap())
+                w = b.recv() => format("nested: inner got {}", w.unwrap()),
             }
         }
     }
     testout.line(format("{}", text))
     assert_eq(testout.taken(), testout.lines([
-        "value: Some(1)",
-        "no binding",
-        "wildcard",
-        "mutated: Some(5)",
-        "expression value 3",
-        "nested: inner got 8",
-    ]))?
+            "value: Some(1)",
+            "no binding",
+            "wildcard",
+            "mutated: Some(5)",
+            "expression value 3",
+            "nested: inner got 8",
+        ]))?
 }
 
 // The arm bodies of a `select` are ordinary code of the enclosing function: `continue` and `break` act on the loop
@@ -1231,12 +1231,12 @@ test "select break continue" {
         Option.None => testout.line(format("nothing")),
     }
     assert_eq(testout.taken(), testout.lines([
-        "skipped 3",
-        "kept 4",
-        "kept 5",
-        "stopped at 6",
-        "found 12 in the helper",
-    ]))?
+            "skipped 3",
+            "kept 4",
+            "kept 5",
+            "stopped at 6",
+            "found 12 in the helper",
+        ]))?
 }
 
 // `default` makes a `select` non-blocking: it runs when no other arm can, and never when one can (CH8). A closed channel
@@ -1248,7 +1248,7 @@ priv fn poll(ch: Channel<i32>): String {
             Option.Some(n) => format("got {}", n),
             Option.None => "closed".to_string(),
         }
-        default => "nothing ready".to_string()
+        default => "nothing ready".to_string(),
     }
 }
 
@@ -1296,11 +1296,17 @@ test "select fan in" {
         }
         select {
             x = a.recv() if a_open => match x {
-                Option.Some(v) => { count = count + 1; sum = sum + v }
+                Option.Some(v) => {
+                    count = count + 1
+                    sum = sum + v
+                }
                 Option.None => a_open = false,
             }
             y = b.recv() if b_open => match y {
-                Option.Some(v) => { count = count + 1; sum = sum + v }
+                Option.Some(v) => {
+                    count = count + 1
+                    sum = sum + v
+                }
                 Option.None => b_open = false,
             }
         }
@@ -1353,17 +1359,17 @@ test "select send" {
     let out = Channel<i32>.bounded(1)
     let spare = Channel<i32>.bounded(1)
     select {
-        _r = out.send(1) => testout.line(format("sent to out"))
-        _r = spare.send(1) => testout.line(format("sent to spare"))
+        _r = out.send(1) => testout.line(format("sent to out")),
+        _r = spare.send(1) => testout.line(format("sent to spare")),
     }
     select {
-        out.send(2) => testout.line(format("sent to out"))
-        spare.send(2) => testout.line(format("out is full, sent to spare"))
+        out.send(2) => testout.line(format("sent to out")),
+        spare.send(2) => testout.line(format("out is full, sent to spare")),
     }
     select {
-        out.send(3) => testout.line(format("sent to out"))
-        spare.send(3) => testout.line(format("sent to spare"))
-        default => testout.line(format("both are full, nothing ready"))
+        out.send(3) => testout.line(format("sent to out")),
+        spare.send(3) => testout.line(format("sent to spare")),
+        default => testout.line(format("both are full, nothing ready")),
     }
     out.close()
     select {
@@ -1371,24 +1377,24 @@ test "select send" {
             Result.Err(v) => testout.line(format("closed: the value {} came back", v)),
             Result.Ok(()) => testout.line(format("queued")),
         }
-        spare.send(8) => testout.line(format("sent to spare"))
+        spare.send(8) => testout.line(format("sent to spare")),
     }
     assert_eq(testout.taken(), testout.lines([
-        "sent to out",
-        "out is full, sent to spare",
-        "both are full, nothing ready",
-        "closed: the value 9 came back",
-    ]))?
+            "sent to out",
+            "out is full, sent to spare",
+            "both are full, nothing ready",
+            "closed: the value 9 came back",
+        ]))?
 }
 
 // A `select` moves the value of every `send` arm out of its place when it starts. The value of an arm that does not run
 // is dropped when the `select` ends, not kept (CH8).
 
 priv struct GuardInSelectUnchosenDropped {
-    id: i32
+    id: i32,
 }
 
-GuardInSelectUnchosenDropped: Drop {
+GuardInSelectUnchosenDropped : Drop {
     fn drop(mut self) {
         testout.line(format("dropped GuardInSelectUnchosenDropped({})", self.id))
     }
@@ -1399,18 +1405,22 @@ priv fn run_select_unchosen_dropped() {
     let first = Channel<GuardInSelectUnchosenDropped>.bounded(1)
     let second = Channel<GuardInSelectUnchosenDropped>.bounded(1)
     select {
-        first.send(GuardInSelectUnchosenDropped { id: 1 }) => testout.line(format("chosen: GuardInSelectUnchosenDropped(1) was queued"))
-        second.send(GuardInSelectUnchosenDropped { id: 2 }) => testout.line(format("chosen: GuardInSelectUnchosenDropped(2) was queued"))
+        first.send(GuardInSelectUnchosenDropped { id: 1 }) => testout.line(
+            format("chosen: GuardInSelectUnchosenDropped(1) was queued"),
+        ),
+        second.send(GuardInSelectUnchosenDropped { id: 2 }) => testout.line(
+            format("chosen: GuardInSelectUnchosenDropped(2) was queued"),
+        ),
     }
 }
 
 test "select unchosen dropped" {
     run_select_unchosen_dropped()
     assert_eq(testout.taken(), testout.lines([
-        "chosen: GuardInSelectUnchosenDropped(1) was queued",
-        "dropped GuardInSelectUnchosenDropped(2)",
-        "dropped GuardInSelectUnchosenDropped(1)",
-    ]))?
+            "chosen: GuardInSelectUnchosenDropped(1) was queued",
+            "dropped GuardInSelectUnchosenDropped(2)",
+            "dropped GuardInSelectUnchosenDropped(1)",
+        ]))?
 }
 
 // A `select` with no arm ready waits until one is, and then runs that arm only. The sending tasks yield first, so the
@@ -1426,8 +1436,8 @@ test "select waits" {
         tx_b.send(5)
     })
     let r = select {
-        v = a.recv() => format("got {} from a", v.unwrap())
-        w = b.recv() => format("got {} from b", w.unwrap())
+        v = a.recv() => format("got {} from a", v.unwrap()),
+        w = b.recv() => format("got {} from b", w.unwrap()),
     }
     testout.line(format("{}", r))
     let _ = first.join()
@@ -1437,8 +1447,8 @@ test "select waits" {
         tx_a.send(6)
     })
     let r2 = select {
-        v = a.recv() => format("got {} from a", v.unwrap())
-        w = b.recv() => format("got {} from b", w.unwrap())
+        v = a.recv() => format("got {} from a", v.unwrap()),
+        w = b.recv() => format("got {} from b", w.unwrap()),
     }
     testout.line(format("{}", r2))
     let _ = second.join()
@@ -1554,11 +1564,13 @@ test "bounded zero panics" [should_panic("Channel.bounded: the capacity must be 
 // A `select` that would have to wait, but whose every arm is switched off by its guard, could wait forever; it panics
 // instead (spec/channels.md, CH8).
 
-test "select all off panics" [should_panic("select: every arm is switched off by its guard and there is no `default`")] {
+test "select all off panics" [
+    should_panic("select: every arm is switched off by its guard and there is no `default`"),
+] {
     let ch = Channel<i32>.unbounded()
     let open = false
     println("before")
     select {
-        _v = ch.recv() if open => println("unreachable")
+        _v = ch.recv() if open => println("unreachable"),
     }
 }

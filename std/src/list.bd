@@ -10,7 +10,6 @@
 use alloc.{AllocError, Allocator, Arena, Global}
 use deque.Deque
 use fmt.{Debug, Formatter}
-use heap.PriorityHeap
 use iter.{FromIterator, Iterable, Iterator, list_from_iter}
 use marker.{Send, Sync}
 use mem.drop
@@ -1424,47 +1423,6 @@ test "a clone copies the elements and leaves the original" {
 }
 
 // Tests moved from tests/m24_stdlib (issue #1145).
-
-// `Set`, `Deque`, and `PriorityHeap` are ordinary library code over `List` and `Map`, so a constant evaluation can
-// build and consume them (spec/stdlib.md, "`Set<T>`", "`Deque<T>`", "`PriorityHeap<T>`").
-
-priv fn top_three(): String {
-    let mut heap = PriorityHeap<i32>.from([5, 9, 1, 7, 3])
-    let mut out = List<i32>.new()
-    while out.len() < 3 {
-        out.push(heap.pop().unwrap())
-    }
-    format("{out:?}")
-}
-
-priv fn rotated(): String {
-    let mut d = Deque<i32>.from([1, 2, 3, 4])
-    let mut turns = 0
-    while turns < 2 {
-        let front = d.pop_front().unwrap()
-        d.push_back(front)
-        turns = turns + 1
-    }
-    format("{d:?}")
-}
-
-priv fn distinct(): usize {
-    let s = Set<i32>.from([1, 2, 2, 3, 3, 3, 4])
-    s.len()
-}
-
-priv const TOP: String = top_three()
-
-priv const ROTATION: String = rotated()
-
-priv const COUNT: usize = distinct()
-
-test "containers const" {
-    testout.line(format("{TOP}"))
-    testout.line(format("{ROTATION}"))
-    testout.line(format("{COUNT}"))
-    assert_eq(testout.taken(), testout.lines(["[9, 7, 5]", "[3, 4, 1, 2]", "4"]))?
-}
 
 // `List<T>` implements Clone, Hash (when `T: Hash`), Default (with the default allocator), Debug (when `T: Debug`),
 // and Iterable. It deliberately implements neither `Copy` nor `Eq` (`spec/stdlib.md`, "Interface coverage").

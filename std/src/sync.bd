@@ -571,18 +571,18 @@ priv fn vec_of_three(): List<i32> {
 test "mutex basic" {
     let m = Shared.new(Mutex.new(10))
     let got = m.get().lock(|n| {
-        *n = *n + 5
-        *n
-    })
+            *n = *n + 5
+            *n
+        })
     testout.line(format("lock returns the closure's value: {}", got))
 
     let inner = m.clone()
     let nested = m.get().lock(|_held| inner.get().try_lock(|n| *n))
     testout.line(format("try_lock while held: {:?}", nested))
     let free = m.get().try_lock(|n| {
-        *n = *n + 1
-        *n
-    })
+            *n = *n + 1
+            *n
+        })
     testout.line(format("try_lock while free: {:?}", free))
 
     let a = Mutex.new(3)
@@ -597,13 +597,13 @@ test "mutex basic" {
     let list = Mutex.new(vec_of_three())
     testout.line(format("into_inner: {:?}", list.into_inner()))
     assert_eq(testout.taken(), testout.lines([
-        "lock returns the closure's value: 15",
-        "try_lock while held: None",
-        "try_lock while free: Some(16)",
-        "two mutexes at once: 3 and 7",
-        "get_mut: 100",
-        "into_inner: [1, 2, 3]",
-    ]))?
+            "lock returns the closure's value: 15",
+            "try_lock while held: None",
+            "try_lock while free: Some(16)",
+            "two mutexes at once: 3 and 7",
+            "get_mut: 100",
+            "into_inner: [1, 2, 3]",
+        ]))?
 }
 
 // A shared counter behind a mutex: the `Shared` gives every task a handle, the `Mutex` lets one task at a time change the
@@ -621,13 +621,13 @@ test "mutex counter" {
         let log = log.clone()
         let mine = id
         handles.push(task.spawn(|| {
-            let mut i = 0
-            while i < 5000 {
-                counter.get().lock(|n| { *n = *n + 1 })
-                i = i + 1
-            }
-            log.get().lock(|entries| { entries.push(mine) })
-        }))
+                let mut i = 0
+                while i < 5000 {
+                    counter.get().lock(|n| { *n = *n + 1 })
+                    i = i + 1
+                }
+                log.get().lock(|entries| { entries.push(mine) })
+            }))
         id = id + 1
     }
     for h in handles.into_iter() {
@@ -635,12 +635,12 @@ test "mutex counter" {
     }
     testout.line(format("6 tasks, each added 5000: {}", counter.get().lock(|n| *n)))
     let (count, sum) = log.get().lock(|entries| {
-        let mut sum = 0
-        for e in entries.iter() {
-            sum = sum + e
-        }
-        (entries.len(), sum)
-    })
+            let mut sum = 0
+            for e in entries.iter() {
+                sum = sum + e
+            }
+            (entries.len(), sum)
+        })
     testout.line(format("the list holds {} entries, sum {}", count, sum))
     assert_eq(testout.taken(), testout.lines(["6 tasks, each added 5000: 30000", "the list holds 6 entries, sum 21"]))?
 }
@@ -683,10 +683,10 @@ test "mutex scoped" {
     testout.line(format("per task: {} {} {} {}", per_task[0], per_task[1], per_task[2], per_task[3]))
     testout.line(format("each task's entries are in order: {}", ordered))
     assert_eq(testout.taken(), testout.lines([
-        "4 scoped tasks pushed 400 entries",
-        "per task: 100 100 100 100",
-        "each task's entries are in order: true",
-    ]))?
+            "4 scoped tasks pushed 400 entries",
+            "per task: 100 100 100 100",
+            "each task's entries are in order: true",
+        ]))?
 }
 
 // The operations of `RwLock<T>` on one task (spec/shared.md, SH10): `read` runs a closure with a shared view, `write`
@@ -704,23 +704,23 @@ test "rwlock basic" {
     let blocked = rw.get().read(|_unused| again2.get().try_write(|n| *n))
     testout.line(format("try_write while reading: {:?}", blocked))
     let free = rw.get().try_write(|n| {
-        *n = *n + 1
-        *n
-    })
+            *n = *n + 1
+            *n
+        })
     testout.line(format("try_write while free: {:?}", free))
     let mut owned = RwLock.new(0)
     *owned.get_mut() = 40
     testout.line(format("get_mut: {}", owned.read(|n| *n)))
     testout.line(format("into_inner: {}", owned.into_inner()))
     assert_eq(testout.taken(), testout.lines([
-        "read: 21",
-        "write then read: 30",
-        "try_read nested in a read: Some(30)",
-        "try_write while reading: None",
-        "try_write while free: Some(31)",
-        "get_mut: 40",
-        "into_inner: 40",
-    ]))?
+            "read: 21",
+            "write then read: 30",
+            "try_read nested in a read: Some(30)",
+            "try_write while reading: None",
+            "try_write while free: Some(31)",
+            "get_mut: 40",
+            "into_inner: 40",
+        ]))?
 }
 
 // `Shared<T>` across tasks (spec/shared.md, SH1-SH3): the cell is read through `get()` by several tasks at once (`T` is
@@ -765,10 +765,10 @@ test "shared across tasks" {
         let rx = gate.clone()
         let tx = ready.clone()
         waiting.push(task.spawn(|| {
-            let _ = tx.send(1)
-            let _ = rx.recv()
-            let _ = mine.get().len()
-        }))
+                let _ = tx.send(1)
+                let _ = rx.recv()
+                let _ = mine.get().len()
+            }))
         k = k + 1
     }
     let mut seen = 0
@@ -797,10 +797,10 @@ test "shared across tasks" {
     })
     testout.line(format("pipeline result: {}", worker.join()))
     assert_eq(testout.taken(), testout.lines([
-        "every task read the same text: true",
-        "handles alive while tasks run: 5, after they finish: 1",
-        "pipeline result: 55",
-    ]))?
+            "every task read the same text: true",
+            "handles alive while tasks run: 5, after they finish: 1",
+            "pipeline result: 55",
+        ]))?
 }
 
 // An atomic counter shared by scoped tasks: each task borrows it (an atomic is `Sync`), and no increment is lost, which a
@@ -847,9 +847,9 @@ test "atomic counter" {
     })
     testout.line(format("compare-exchange loop: {}", total.load()))
     assert_eq(testout.taken(), testout.lines([
-        "8 tasks added 80000, counter is 80000",
-        "compare-exchange loop: 40000",
-    ]))?
+            "8 tasks added 80000, counter is 80000",
+            "compare-exchange loop: 40000",
+        ]))?
 }
 
 // Every operation of the atomic types on one task, so the results are exact (spec/shared.md, SH7). The values that wrap
@@ -913,20 +913,20 @@ test "atomic ops" {
     let _ = u.fetch_add(2)
     testout.line(format("u64 and usize: {} {}", big.load(), u.load()))
     assert_eq(testout.taken(), testout.lines([
-        "load 5, then store 9 -> 9",
-        "swap -> old 9, now 4",
-        "add -> old 4, now 7",
-        "sub -> old 7, now 2",
-        "and 4, or 14, xor 11",
-        "cas hit Ok(14), miss Err(5), now 5",
-        "max -> old 5, now 12",
-        "min -> old 12, now 3",
-        "wraps: 0 4294967295",
-        "signed: -3 then -10",
-        "flag: false true true false",
-        "flag cas: Ok(false) Err(true)",
-        "u64 and usize: 18446744073709551615 3",
-    ]))?
+            "load 5, then store 9 -> 9",
+            "swap -> old 9, now 4",
+            "add -> old 4, now 7",
+            "sub -> old 7, now 2",
+            "and 4, or 14, xor 11",
+            "cas hit Ok(14), miss Err(5), now 5",
+            "max -> old 5, now 12",
+            "min -> old 12, now 3",
+            "wraps: 0 4294967295",
+            "signed: -3 then -10",
+            "flag: false true true false",
+            "flag cas: Ok(false) Err(true)",
+            "u64 and usize: 18446744073709551615 3",
+        ]))?
 }
 
 // An atomic put in a `Shared` and moved to tasks by cloning the handle: every task owns a handle and the cell outlives
@@ -944,11 +944,11 @@ test "atomic shared handle" {
         let flag = flag.clone()
         let mine = id
         handles.push(task.spawn(|| {
-            let _ = total.get().fetch_add(mine)
-            if remaining.get().fetch_sub(1) == 1 {
-                flag.get().store(true)
-            }
-        }))
+                let _ = total.get().fetch_add(mine)
+                if remaining.get().fetch_sub(1) == 1 {
+                    flag.get().store(true)
+                }
+            }))
         id = id + 1
     }
     for h in handles.into_iter() {

@@ -859,10 +859,10 @@ test "idle wakeup" {
 // (spec/tasks.md, TK1 and TK4).
 
 priv struct Guard {
-    id: i32
+    id: i32,
 }
 
-Guard: Drop {
+Guard : Drop {
     fn drop(mut self) {
         testout.line(format("dropped Guard({})", self.id))
     }
@@ -876,9 +876,7 @@ priv fn run_moved_value() {
     items.push(2)
     items.push(3)
     let kept = [10, 20]
-    let handle = task.spawn(|| {
-        format("task got {}, {} items", name, items.len())
-    })
+    let handle = task.spawn(|| { format("task got {}, {} items", name, items.len()) })
     testout.line(format("{}", handle.join()))
     testout.line(format("main still has {}", kept.len()))
 
@@ -898,11 +896,11 @@ priv fn run_moved_value() {
 test "moved value" {
     run_moved_value()
     assert_eq(testout.taken(), testout.lines([
-        "task got hello, 3 items",
-        "main still has 2",
-        "dropped Guard(1)",
-        "dropped Guard(2)",
-    ]))?
+            "task got hello, 3 items",
+            "main still has 2",
+            "dropped Guard(1)",
+            "dropped Guard(2)",
+        ]))?
 }
 
 // Scoped tasks may borrow places of the code around the scope, because `scope` waits for them. Each task here borrows
@@ -943,11 +941,7 @@ test "scope nested and in task" {
     let mut x = 0
     let mut y = 0
     scope(|outer| {
-        outer.spawn(|| {
-            scope(|inner| {
-                inner.spawn(|| { x = 1 + 2 })
-            })
-        })
+        outer.spawn(|| { scope(|inner| { inner.spawn(|| { x = 1 + 2 }) }) })
         outer.spawn(|| { y = 6 })
     })
     testout.line(format("{} {}", x, y))
@@ -1060,9 +1054,9 @@ test "workers steal" {
         while i < 4000 {
             let n = i
             handles.push(task.spawn(|| {
-                task.yield()
-                n * 2
-            }))
+                    task.yield()
+                    n * 2
+                }))
             i = i + 1
         }
         let mut sum: i64 = 0
