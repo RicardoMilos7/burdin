@@ -71,6 +71,8 @@ pub(crate) fn builtin(name: &str) -> Option<Builtin> {
         "__run" => Builtin::RunCommand,
         "__target_os" => Builtin::TargetOs,
         "__target_arch" => Builtin::TargetArch,
+        "__debug_assertions" => Builtin::DebugAssertions,
+        "__build_profile" => Builtin::BuildProfile,
         "__alloc" => Builtin::RawAlloc,
         "__realloc" => Builtin::RawRealloc,
         "__dealloc" => Builtin::RawDealloc,
@@ -203,7 +205,8 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
     let os_code = || Ty::Int(IntTy::I32);
     let ret = match b {
         Builtin::Panic | Builtin::Unreachable | Builtin::ProcessExit => Ty::Never,
-        Builtin::TargetOs | Builtin::TargetArch => Ty::Str,
+        Builtin::TargetOs | Builtin::TargetArch | Builtin::BuildProfile => Ty::Str,
+        Builtin::DebugAssertions => Ty::Bool,
         Builtin::StringNew
         | Builtin::StringFrom
         | Builtin::CStrToString
@@ -300,6 +303,8 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
         | Builtin::Unreachable
         | Builtin::TargetOs
         | Builtin::TargetArch
+        | Builtin::DebugAssertions
+        | Builtin::BuildProfile
         | Builtin::Entropy
         | Builtin::CurrentDir
         | Builtin::StdoutFlush

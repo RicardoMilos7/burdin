@@ -65,7 +65,7 @@ enum Stdio : Copy, Clone, Eq {
 ///
 /// ```
 /// fn shell(unix: str, windows: str): Command {
-///     if os() == Os.Windows {
+///     if target.os == Os.Windows {
 ///         let mut c = Command.new("cmd")
 ///         c.arg("/c")
 ///         c.arg(windows)
@@ -97,7 +97,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -130,7 +130,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -154,7 +154,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -183,7 +183,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -220,7 +220,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -251,7 +251,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -276,7 +276,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -300,7 +300,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -324,7 +324,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -348,7 +348,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -373,7 +373,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -399,7 +399,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -429,7 +429,7 @@ Command {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -457,7 +457,7 @@ Command {
 ///
 /// ```
 /// fn shell(unix: str, windows: str): Command {
-///     if os() == Os.Windows {
+///     if target.os == Os.Windows {
 ///         let mut c = Command.new("cmd")
 ///         c.arg("/c")
 ///         c.arg(windows)
@@ -488,7 +488,7 @@ Child {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -512,7 +512,7 @@ Child {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -539,7 +539,7 @@ Child {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -567,7 +567,7 @@ Child {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -596,7 +596,7 @@ Child {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -638,7 +638,7 @@ Child {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -734,7 +734,7 @@ Child : Drop {
 ///
 /// ```
 /// fn shell(unix: str, windows: str): Command {
-///     if os() == Os.Windows {
+///     if target.os == Os.Windows {
 ///         let mut c = Command.new("cmd")
 ///         c.arg("/c")
 ///         c.arg(windows)
@@ -767,7 +767,7 @@ ChildStdin {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -816,7 +816,7 @@ ChildStdin : Drop {
 ///
 /// ```
 /// fn shell(unix: str, windows: str): Command {
-///     if os() == Os.Windows {
+///     if target.os == Os.Windows {
 ///         let mut c = Command.new("cmd")
 ///         c.arg("/c")
 ///         c.arg(windows)
@@ -844,7 +844,7 @@ ChildStdout {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -879,7 +879,7 @@ ChildStdout {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -927,7 +927,7 @@ ChildStdout : Drop {
 ///
 /// ```
 /// fn shell(unix: str, windows: str): Command {
-///     if os() == Os.Windows {
+///     if target.os == Os.Windows {
 ///         let mut c = Command.new("cmd")
 ///         c.arg("/c")
 ///         c.arg(windows)
@@ -955,7 +955,7 @@ ChildStderr {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -989,7 +989,7 @@ ChildStderr {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -1037,7 +1037,7 @@ ChildStderr : Drop {
 ///
 /// ```
 /// fn shell(unix: str, windows: str): Command {
-///     if os() == Os.Windows {
+///     if target.os == Os.Windows {
 ///         let mut c = Command.new("cmd")
 ///         c.arg("/c")
 ///         c.arg(windows)
@@ -1062,7 +1062,7 @@ ExitStatus {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -1085,7 +1085,7 @@ ExitStatus {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -1108,7 +1108,7 @@ ExitStatus {
     ///
     /// ```
     /// fn shell(unix: str, windows: str): Command {
-    ///     if os() == Os.Windows {
+    ///     if target.os == Os.Windows {
     ///         let mut c = Command.new("cmd")
     ///         c.arg("/c")
     ///         c.arg(windows)
@@ -1134,7 +1134,7 @@ ExitStatus {
 ///
 /// ```
 /// fn shell(unix: str, windows: str): Command {
-///     if os() == Os.Windows {
+///     if target.os == Os.Windows {
 ///         let mut c = Command.new("cmd")
 ///         c.arg("/c")
 ///         c.arg(windows)
@@ -1170,7 +1170,7 @@ priv fn spawn_child(
         Option.Some(path) => path.clone(),
         Option.None => String.new(),
     }
-    let command_line = if os() == Os.Windows {
+    let command_line = if os == Os.Windows {
         windows_command_line(command.program.as_str(), command.arguments)
     } else {
         String.new()
@@ -1300,7 +1300,7 @@ priv fn entry_name(entry: str): str {
 
 /// Whether two environment names are the same. Windows ignores case; Unix does not.
 priv fn same_env_name(a: str, b: str): bool {
-    if os() == Os.Windows {
+    if os == Os.Windows {
         a.to_lowercase() == b.to_lowercase()
     } else {
         a == b

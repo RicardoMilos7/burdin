@@ -44,17 +44,18 @@ A constant that reaches itself through a call is `E0009`.
 
 ## An `if` with a compile-time condition
 
-An `if` whose condition is built only from literals, constants, operators, enum variants, and the functions of the
-`target` module (and the `features` module of a package) keeps only the branch it takes in the generated program. The
+An `if` whose condition is built only from literals, constants, operators, and enum variants keeps only the branch it
+takes in the generated program. The constants include the facts of the `target` module (`target.os`, `target.arch`,
+...), the `build` module (`build.debug`), and a package's generated `features` module. The
 other branch is still type-checked, but it is never emitted, so a platform decision costs nothing at run time:
 
 ```burdin
 fn platform(): str {
-    if target.os() == target.Os.Linux {
+    if target.os == target.Os.Linux {
         "Linux"
-    } else if target.os() == target.Os.MacOs {
+    } else if target.os == target.Os.MacOs {
         "macOS"
-    } else if target.os() == target.Os.Windows {
+    } else if target.os == target.Os.Windows {
         "Windows"
     } else {
         "another system"

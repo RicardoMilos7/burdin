@@ -1,0 +1,18 @@
+//@ run
+//@ debug-only
+//> dev
+//> dev build
+
+// `build.profile` is the profile as an enum and `build.profile_name` its name (issue #398); a plain `burdin run` uses
+// `dev`, and a compile-time `if` on the profile keeps only its branch (spec/const-eval.md, CE4a).
+
+fn main() {
+    println(build.profile_name)
+    if build.profile == Profile.Dev {
+        println("dev build")
+    } else if build.profile == Profile.Release {
+        println("release build")
+    } else {
+        println("another profile")
+    }
+}

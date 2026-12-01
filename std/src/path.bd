@@ -168,7 +168,7 @@ Path {
     /// assert_eq(p.as_str(), "a/b")
     /// ```
     fn new(text: str): Path {
-        Path { text: String.from(text), is_windows: os() == Os.Windows }
+        Path { text: String.from(text), is_windows: os == Os.Windows }
     }
 
     /// A path that follows Unix rules.
@@ -496,7 +496,7 @@ Path {
     /// ```
     fn exists(self): bool {
         let text = CString.from(self.text.as_str())
-        if os() == Os.Windows {
+        if os == Os.Windows {
             let status = unsafe { _access(text.as_ptr(), 0) }
             status == 0
         } else {

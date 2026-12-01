@@ -85,7 +85,7 @@ unsafe Certificate : Sync {}
 
 /// Every certificate in a PEM text, in order. Text with no certificate gives an empty list.
 priv fn read_pem_certificates(pem: str): List<Certificate> {
-    if target.os() == target.Os.Windows {
+    if target.os == target.Os.Windows {
         let mut found = List<Certificate>.new()
         unsafe {
             let contexts = certs_from_pem(pem)
@@ -171,7 +171,7 @@ Certificate {
     /// assert_eq(cert.subject(), "/CN=localhost".to_string())
     /// ```
     fn from_der(data: [u8]): Result<Certificate, TlsError> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             if data.len() == 0 {
                 return Result.Err(TlsError.BadCertificate("the DER input is empty".to_string()))
             }
@@ -235,7 +235,7 @@ Certificate {
     /// assert_eq(copy.fingerprint(), cert.fingerprint())
     /// ```
     fn duplicate(self): Certificate {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe {
                 Certificate { handle: CertDuplicateCertificateContext(self.handle as CPtr<CertContext>) as CPtr<X509> }
             }
@@ -260,7 +260,7 @@ Certificate {
     /// assert_eq(der[0], 48)
     /// ```
     fn to_der(self): List<u8> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { cert_der(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
             let mut out = List<u8>.new()
@@ -291,7 +291,7 @@ Certificate {
     /// assert_eq(cert.subject(), "/CN=localhost".to_string())
     /// ```
     fn subject(self): String {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { cert_subject(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
             unsafe { name_text(X509_get_subject_name(self.handle)) }
@@ -310,7 +310,7 @@ Certificate {
     /// assert_eq(cert.issuer(), "/CN=localhost".to_string())
     /// ```
     fn issuer(self): String {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { cert_issuer(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
             unsafe { name_text(X509_get_issuer_name(self.handle)) }
@@ -329,7 +329,7 @@ Certificate {
     /// assert(cert.not_before().len() > 0)
     /// ```
     fn not_before(self): String {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { cert_not_before(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
             unsafe { time_text(X509_get0_notBefore(self.handle)) }
@@ -348,7 +348,7 @@ Certificate {
     /// assert(cert.not_after().len() > 0)
     /// ```
     fn not_after(self): String {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { cert_not_after(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
             unsafe { time_text(X509_get0_notAfter(self.handle)) }
@@ -367,7 +367,7 @@ Certificate {
     /// assert_eq(cert.fingerprint().len(), 64)
     /// ```
     fn fingerprint(self): String {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { cert_fingerprint(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
             let mut digest = List<u8>.new()
@@ -390,7 +390,7 @@ Certificate {
 
 Certificate : Drop {
     fn drop(mut self) {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe {
                 if !self.handle.is_null() {
                     let _ = CertFreeCertificateContext(self.handle as CPtr<CertContext>)
@@ -472,7 +472,7 @@ PrivateKey {
     /// assert(PrivateKey.from_pem("not a key").is_err())
     /// ```
     fn from_pem(pem: str): Result<PrivateKey, TlsError> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             if pem.as_bytes().len() == 0 {
                 return Result.Err(TlsError.BadKey("no private key found in the PEM text".to_string()))
             }
@@ -531,7 +531,7 @@ PrivateKey {
     /// let _key = PrivateKey.from_der(der.as_slice()).unwrap()
     /// ```
     fn from_der(data: [u8]): Result<PrivateKey, TlsError> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             if data.len() == 0 {
                 return Result.Err(TlsError.BadKey("the DER input is empty".to_string()))
             }
@@ -559,7 +559,7 @@ PrivateKey {
 
     /// The key CNG accepts from DER in any common form (Windows). `None` when the bytes are no usable key.
     priv fn __from_der(data: [u8]): Option<PrivateKey> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             let pkcs8 = key_to_pkcs8(data)
             if pkcs8.is_none() {
                 return Option.None
@@ -604,7 +604,7 @@ PrivateKey {
 
 PrivateKey : Drop {
     fn drop(mut self) {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe {
                 if !self.handle.is_null() {
                     let block = self.handle as CPtr<KeyBlock>

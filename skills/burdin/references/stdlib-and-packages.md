@@ -99,7 +99,7 @@ Load any bundled official package with `use <name>`—do **not** add it to
 - Declare C functions inside `extern "C" { ... }`. Allowed types: integers,
   floats, and `CPtr<T>`.
 - Calls to `extern "C"` functions must be inside `unsafe { ... }`.
-- Gate OS-specific symbols with `comptime if target.os() == Os.Linux` (only the
+- Gate OS-specific symbols with `if target.os == target.Os.Linux` (a compile-time condition) (only the
   matching branch is codegen'd).
 
 ```burdin

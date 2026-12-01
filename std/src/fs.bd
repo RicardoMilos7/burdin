@@ -1417,7 +1417,7 @@ priv const COPYFILE_DATA: u32 = 8
 /// (`copy_file`). The operating system copies when it can (`copy_file_range` on Linux, `fcopyfile` on macOS); when it
 /// cannot (another file system, an old kernel, a special file), or on Windows, the bytes go through one buffer.
 priv fn copy_fds(from: i32, to: i32): Result<u64, CopyFailure> {
-    if os() == Os.Linux {
+    if os == Os.Linux {
         let mut total: u64 = 0
         loop {
             let n = unsafe { copy_file_range(from, CPtr.null(), to, CPtr.null(), 1073741824, 0) }
@@ -1432,7 +1432,7 @@ priv fn copy_fds(from: i32, to: i32): Result<u64, CopyFailure> {
             }
         }
         return copy_chunks(from, to, total)
-    } else if os() == Os.MacOs {
+    } else if os == Os.MacOs {
         let status = unsafe { fcopyfile(from, to, CPtr.null(), COPYFILE_DATA) }
         if status == 0 {
             // The destination was created empty, so its length is what was copied.

@@ -1,11 +1,12 @@
-// The system the program is compiled for. The compiler builds for the machine it runs on, so these are known
-// while compiling and work in a compile-time `if` (spec/const-eval.md, CE4).
+// The system the program is compiled for (issue #398). Every fact is a constant: the compiler knows the target
+// (the host, or the one `--target` names) before it reads the program, so these are known while compiling, work in
+// a compile-time `if` (spec/const-eval.md, CE4), and are materialized like any other constant when run-time code
+// reads them. The names are lowercase, like the generated `features` module's constants (spec/packages.md, PKG32).
 
 /// An operating system.
 ///
 /// ```
-/// let o: Os = os()
-/// assert(o == Os.Linux || o == Os.MacOs || o == Os.Windows)
+/// assert(target.os == Os.Linux || target.os == Os.MacOs || target.os == Os.Windows)
 /// ```
 enum Os : Copy, Clone, Eq {
     Linux,
@@ -16,8 +17,7 @@ enum Os : Copy, Clone, Eq {
 /// A processor architecture.
 ///
 /// ```
-/// let a: Arch = arch()
-/// assert(a == Arch.X86_64 || a == Arch.Aarch64)
+/// assert(target.arch == Arch.X86_64 || target.arch == Arch.Aarch64)
 /// ```
 enum Arch : Copy, Clone, Eq {
     // lint: allow(non_pascal_case)
@@ -25,17 +25,198 @@ enum Arch : Copy, Clone, Eq {
     Aarch64,
 }
 
+/// A family of operating systems: Linux and macOS are `Unix`.
+///
+/// ```
+/// assert((target.family == Family.Unix) == (target.os != Os.Windows))
+/// ```
+enum Family : Copy, Clone, Eq {
+    Unix,
+    Windows,
+}
+
+/// The vendor part of the target triple.
+///
+/// ```
+/// assert((target.vendor == Vendor.Apple) == (target.os == Os.MacOs))
+/// ```
+enum Vendor : Copy, Clone, Eq {
+    Unknown,
+    Apple,
+    Pc,
+}
+
+/// The environment (C library and ABI) part of the target triple; macOS triples have none.
+///
+/// ```
+/// assert((target.env == Env.Msvc) == (target.os == Os.Windows))
+/// ```
+enum Env : Copy, Clone, Eq {
+    Gnu,
+    Msvc,
+    None,
+}
+
+/// The byte order of the target's integers.
+///
+/// ```
+/// assert(target.endian == Endian.Little)
+/// ```
+enum Endian : Copy, Clone, Eq {
+    Little,
+    Big,
+}
+
 /// The operating system the program is compiled for.
 ///
 /// ```
-/// let name = match os() {
+/// let name = match target.os {
 ///     Os.Linux => "linux",
 ///     Os.MacOs => "macos",
 ///     Os.Windows => "windows",
 /// }
 /// assert(name.len() > 0)
 /// ```
-fn os(): Os {
+// lint: allow(non_screaming_case)
+const os: Os = current_os()
+
+/// The processor architecture the program is compiled for.
+///
+/// ```
+/// if target.arch == Arch.Aarch64 {
+///     println("arm64")
+/// }
+/// ```
+// lint: allow(non_screaming_case)
+const arch: Arch = current_arch()
+
+/// The family of the operating system the program is compiled for.
+///
+/// ```
+/// let sep = if target.family == Family.Windows { ';' } else { ':' }
+/// assert(sep == target.path_list_separator)
+/// ```
+// lint: allow(non_screaming_case)
+const family: Family = if os == Os.Windows { Family.Windows } else { Family.Unix }
+
+/// The vendor of the target triple: `Apple` for macOS, `Pc` for Windows, `Unknown` for Linux.
+///
+/// ```
+/// assert(target.vendor != Vendor.Pc || target.os == Os.Windows)
+/// ```
+// lint: allow(non_screaming_case)
+const vendor: Vendor = match os {
+    Os.Linux => Vendor.Unknown,
+    Os.MacOs => Vendor.Apple,
+    Os.Windows => Vendor.Pc,
+}
+
+/// The environment of the target triple: `Gnu` for Linux, `Msvc` for Windows, `None` for macOS.
+///
+/// ```
+/// assert(target.env != Env.Gnu || target.os == Os.Linux)
+/// ```
+// lint: allow(non_screaming_case)
+const env: Env = match os {
+    Os.Linux => Env.Gnu,
+    Os.MacOs => Env.None,
+    Os.Windows => Env.Msvc,
+}
+
+/// The target triple, as `--target` names it (spec/cross-compilation.md, XC1).
+///
+/// ```
+/// assert(target.triple.starts_with("x86_64-") || target.triple.starts_with("aarch64-"))
+/// ```
+// lint: allow(non_screaming_case)
+const triple: str = match os {
+    Os.Linux => if arch == Arch.Aarch64 { "aarch64-unknown-linux-gnu" } else { "x86_64-unknown-linux-gnu" }
+    Os.MacOs => if arch == Arch.Aarch64 { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" }
+    Os.Windows => if arch == Arch.Aarch64 { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+}
+
+/// The width of a pointer, and so of `isize` and `usize`, in bits.
+///
+/// ```
+/// assert(target.pointer_width == 64)
+/// ```
+// lint: allow(non_screaming_case)
+const pointer_width: u32 = 64
+
+/// The byte order of the target.
+///
+/// ```
+/// let low_first = target.endian == Endian.Little
+/// assert(low_first)
+/// ```
+// lint: allow(non_screaming_case)
+const endian: Endian = Endian.Little
+
+/// The extension of an executable: `".exe"` on Windows, empty elsewhere.
+///
+/// ```
+/// let name = "app{target.exe_suffix}"
+/// assert(name.starts_with("app"))
+/// ```
+// lint: allow(non_screaming_case)
+const exe_suffix: str = if os == Os.Windows { ".exe" } else { "" }
+
+/// The prefix of a dynamic library's file name: `"lib"` on Unix, empty on Windows.
+///
+/// ```
+/// let name = "{target.dll_prefix}z{target.dll_suffix}"
+/// assert(name.contains("z"))
+/// ```
+// lint: allow(non_screaming_case)
+const dll_prefix: str = if os == Os.Windows { "" } else { "lib" }
+
+/// The extension of a dynamic library: `".so"` on Linux, `".dylib"` on macOS, `".dll"` on Windows.
+///
+/// ```
+/// assert(target.dll_suffix.starts_with("."))
+/// ```
+// lint: allow(non_screaming_case)
+const dll_suffix: str = match os {
+    Os.Linux => ".so",
+    Os.MacOs => ".dylib",
+    Os.Windows => ".dll",
+}
+
+/// The prefix of a static library's file name: `"lib"` on Unix, empty on Windows.
+///
+/// ```
+/// let name = "{target.staticlib_prefix}z{target.staticlib_suffix}"
+/// assert(name.contains("z"))
+/// ```
+// lint: allow(non_screaming_case)
+const staticlib_prefix: str = if os == Os.Windows { "" } else { "lib" }
+
+/// The extension of a static library: `".lib"` on Windows, `".a"` elsewhere.
+///
+/// ```
+/// assert(target.staticlib_suffix.starts_with("."))
+/// ```
+// lint: allow(non_screaming_case)
+const staticlib_suffix: str = if os == Os.Windows { ".lib" } else { ".a" }
+
+/// The separator a path is written with: `'\\'` on Windows, `'/'` elsewhere.
+///
+/// ```
+/// assert(target.path_separator == '/' || target.path_separator == '\\')
+/// ```
+// lint: allow(non_screaming_case)
+const path_separator: char = if os == Os.Windows { '\\' } else { '/' }
+
+/// The separator between the paths of a list such as `PATH`: `';'` on Windows, `':'` elsewhere.
+///
+/// ```
+/// assert(target.path_list_separator == ':' || target.path_list_separator == ';')
+/// ```
+// lint: allow(non_screaming_case)
+const path_list_separator: char = if os == Os.Windows { ';' } else { ':' }
+
+// The target's operating system and architecture, from the names the compiler gives them (`burdin_tir::target`).
+priv fn current_os(): Os {
     match __target_os() {
         "windows" => Os.Windows,
         "macos" => Os.MacOs,
@@ -43,13 +224,7 @@ fn os(): Os {
     }
 }
 
-/// The processor architecture the program is compiled for.
-///
-/// ```
-/// let a: Arch = arch()
-/// assert(a == Arch.X86_64 || a == Arch.Aarch64)
-/// ```
-fn arch(): Arch {
+priv fn current_arch(): Arch {
     match __target_arch() {
         "aarch64" => Arch.Aarch64,
         _ => Arch.X86_64,

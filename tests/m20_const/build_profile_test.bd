@@ -1,0 +1,12 @@
+//@ burdin-test passed=1 failed=0
+//@ debug-only
+
+// `burdin test` compiles with the `test` profile, and `build.profile` says so (issue #398; spec/const-eval.md, CE4a).
+
+fn main() {}
+
+test "the test profile" {
+    assert(build.profile == Profile.Test)?
+    assert_eq(build.profile_name, "test")?
+    assert(build.debug)?
+}

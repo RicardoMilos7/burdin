@@ -21,7 +21,7 @@ const INTERRUPT_IS_INTERRUPTED: bool = __io_kind(4) == IoErrorKind.Interrupted
 
 fn main() {
     println("{}", kind(2) == IoErrorKind.NotFound) // ENOENT / ERROR_FILE_NOT_FOUND
-    if target.os() == target.Os.Windows {
+    if target.os == target.Os.Windows {
         println("{}", kind(5) == IoErrorKind.PermissionDenied) // ERROR_ACCESS_DENIED
         println("{}", kind(183) == IoErrorKind.AlreadyExists) // ERROR_ALREADY_EXISTS
         println("{}", kind(267) == IoErrorKind.NotADirectory) // ERROR_DIRECTORY
@@ -32,7 +32,7 @@ fn main() {
         println("{}", kind(13) == IoErrorKind.PermissionDenied) // EACCES
         println("{}", kind(17) == IoErrorKind.AlreadyExists) // EEXIST
         println("{}", kind(20) == IoErrorKind.NotADirectory) // ENOTDIR
-        if target.os() == target.Os.MacOs {
+        if target.os == target.Os.MacOs {
             println("{}", kind(66) == IoErrorKind.DirectoryNotEmpty) // ENOTEMPTY
             println("{}", kind(92) == IoErrorKind.InvalidData) // EILSEQ
         } else {

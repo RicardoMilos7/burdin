@@ -146,9 +146,15 @@ impl Sema<'_> {
             (Vec<(String, Global)>, Vec<(String, TypeName)>, Vec<(String, usize)>, Vec<(String, Vec<usize>)>);
         let mut exports: Vec<Exports> = Vec::new();
         for &src in &std_modules {
+            // The facts of the `target` and `build` modules are lowercase constants (`target.os`, `build.debug`;
+            // issue #398). Copied everywhere they would shadow the `env` module and turn a `let arch = ...` into a
+            // constant pattern, so they are reached through their module (or a `use`) instead.
+            let qualified_only =
+                matches!(self.globals.modules[src].path.as_slice(), [m] if m == "target" || m == "build");
             let values = self.globals.modules[src]
                 .values
                 .keys()
+                .filter(|_| !qualified_only)
                 .filter(|name| !self.globals.modules[src].value_priv.get(*name).copied().unwrap_or(false))
                 .filter_map(|name| self.globals.exported_value(src, name).map(|g| (name.clone(), g)))
                 .collect();

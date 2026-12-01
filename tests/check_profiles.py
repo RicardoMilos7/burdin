@@ -6,6 +6,8 @@ Needs a built driver. BURDIN selects it, like tests/run_tests.py.
 What it checks:
   * the default `dev` build panics on integer overflow, and `--profile release` and `--release` wrap;
   * a custom profile that inherits `dev` and turns `overflow-checks` off wraps;
+  * `build.profile` is `Profile.Custom` and `build.profile_name` the name under a custom profile, in a compile-time
+    `if` (issue #398; `spec/const-eval.md`, CE4a);
   * `debug-assertions` decides whether `debug_assert` runs, in a build and in `burdin test`;
   * a per-package override changes only that package's functions;
   * `debug = true` and `opt-level` change the generated IR, and the same profile produces the same IR twice;
@@ -23,6 +25,22 @@ import harness
 
 problems = []
 checks = 0
+
+
+PROFILE_MAIN = """\
+fn main() {
+    if build.profile == Profile.Custom {
+        println("custom {build.profile_name}")
+    } else {
+        println("built-in {build.profile_name}")
+    }
+    if build.debug {
+        println("debug")
+    } else {
+        println("no debug")
+    }
+}
+"""
 
 
 def check(condition: bool, message: str) -> None:
@@ -103,6 +121,17 @@ with harness.temporary_dir("burdin-profiles-") as work:
     custom = run("run", fast, "--profile", "fast", cwd=work)
     expect_ok(custom, "`--profile fast`")
     check(stdout(custom).strip() == "-2147483648", f"the custom profile printed {stdout(custom)!r}")
+
+    # CE4a: a custom profile is `Profile.Custom`, and its name is `build.profile_name`.
+    named = package(
+        work,
+        "named",
+        PROFILE_MAIN,
+        '\n[profile.staging]\ninherits = "release"\n',
+    )
+    staging = run("run", named, "--profile", "staging", cwd=work)
+    expect_ok(staging, "`--profile staging`")
+    check(stdout(staging) == "custom staging\nno debug\n", f"the staging profile printed {stdout(staging)!r}")
 
     # BP1/BP5: debug-assertions decides whether debug_assert runs.
     asserts = package(work, "asserts", DEBUG_ASSERT_MAIN)

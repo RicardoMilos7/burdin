@@ -1,0 +1,13 @@
+//@ compile-fail
+
+// The target and build facts are constants (issue #398): they cannot be assigned, a fact the modules do not declare
+// is an unknown name, and each keeps its own type.
+
+fn main() {
+    target.arch = target.Arch.X86_64 //~ E0005
+    let release: bool = build.release //~ E0002
+    let width: bool = target.pointer_width //~ E0003
+    let os: str = target.os //~ E0003
+    let staging: bool = build.profile == Profile.Staging //~ E0002
+    println("{release} {width} {os} {staging}")
+}

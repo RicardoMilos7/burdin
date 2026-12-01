@@ -1,0 +1,15 @@
+//@ compile-fail
+//@ suggest: E0003 machine-applicable: read the constant `os` without calling it
+//@ suggest: E0003 machine-applicable: read the constant `debug` without calling it
+
+// `target.os` was a function before issue #398; calling the constant is E0003, with a suggestion that drops the
+// parentheses (spec/stdlib.md, "The compilation target").
+
+fn main() {
+    if target.os() == target.Os.Linux { //~ E0003
+        println("linux")
+    }
+    if build.debug() { //~ E0003
+        println("debug")
+    }
+}

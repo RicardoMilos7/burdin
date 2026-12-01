@@ -1,6 +1,6 @@
 //! Compile-time conditions (`spec/const-eval.md`, CE4): an `if` whose condition is built only from literals, `const`
-//! items, operators, enum variant paths, and the functions of the `target` module keeps only the taken branch in the
-//! generated code. Checking only marks the condition; the interpreter evaluates it after the memory checks.
+//! items (the `target`, `build`, and generated `features` facts among them), operators, and enum variant paths keeps
+//! only the taken branch in the generated code. Checking only marks the condition; the interpreter evaluates it after the memory checks.
 
 use super::{FnCx, mk};
 use burdin_tir::{self as tir, ExprKind as K};
@@ -23,7 +23,6 @@ impl FnCx<'_> {
             K::Unary(_, x) | K::Cast(x) => self.is_const_condition(x),
             K::Binary(_, a, b) => self.is_const_condition(a) && self.is_const_condition(b),
             K::Variant(_, fields) => fields.iter().all(|(_, f)| self.is_const_condition(f)),
-            K::Call(f, args, _) => self.globals.is_target_fn(*f) && args.iter().all(|a| self.is_const_condition(a)),
             _ => false,
         }
     }

@@ -131,7 +131,7 @@ for package layout, `burdin.toml`, test attributes, and cross-compilation.
   ```
 - **C FFI:** Declare C symbols in `extern "C" { ... }` using integers, floats,
   and `CPtr<T>`. Calling C functions requires `unsafe { ... }`. Use
-  `comptime if target.os() == Os.Linux` for platform-specific calls.
+  `if target.os == target.Os.Linux` (a compile-time condition) for platform-specific calls.
 
 See [Standard Library, Packages, and FFI](./references/stdlib-and-packages.md)
 for iterators, existentials (`impl`/`any`), concurrency, official packages, and
