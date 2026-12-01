@@ -342,13 +342,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     }
                     return Ok(None);
                 };
-                let mut agg = undef(t).into_array_value();
+                let mut slots = Vec::with_capacity(elems.len());
                 for (i, el) in elems.iter().enumerate() {
                     let v = self.expr_mode(el, Mode::Move)?;
-                    let v = self.need(v, &el.ty);
-                    agg = self.builder.build_insert_value(agg, v, i as u32, "").map_err(llvm_err)?.into_array_value();
+                    slots.push((i as u32, self.need(v, &el.ty)));
                 }
-                Some(agg.into())
+                Some(self.build_aggregate(t, &slots)?)
             }
             K::ArrayRepeat(value, n) => {
                 let v = self.expr_mode(value, Mode::Move)?;

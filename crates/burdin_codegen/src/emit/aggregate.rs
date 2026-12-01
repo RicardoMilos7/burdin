@@ -3,8 +3,9 @@
 use super::{Codegen, GenResult, Mode, llvm_err, undef};
 use burdin_tir::{self as tir, Ty};
 use inkwell::IntPredicate;
+use inkwell::llvm_sys::core::LLVMIsConstant;
 use inkwell::types::BasicTypeEnum;
-use inkwell::values::{BasicValue, BasicValueEnum, PointerValue};
+use inkwell::values::{AggregateValueEnum, ArrayValue, AsValueRef, BasicValue, BasicValueEnum, PointerValue};
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
     pub(super) fn repeat(
@@ -82,14 +83,55 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             values.push((*i, v, &e.ty));
         }
         let Some(t) = self.llvm_ty(ty) else { return Ok(None) };
-        let mut agg = undef(t).into_struct_value();
+        let mut slots = Vec::new();
         for (i, v, fty) in values {
             if self.llvm_ty(fty).is_some() {
-                let v = self.need(v, fty);
-                agg = self.builder.build_insert_value(agg, v, i as u32, "").map_err(llvm_err)?.into_struct_value();
+                slots.push((i as u32, self.need(v, fty)));
             }
         }
-        Ok(Some(agg.into()))
+        Ok(Some(self.build_aggregate(t, &slots)?))
+    }
+
+    /// An array or struct value of type `t` with `slots` (index, value) filled in and the other slots `undef`.
+    ///
+    /// The constant slots go into one constant built in a single step, and only the others are inserted. Inserting
+    /// constants one at a time would make LLVM fold each `insertvalue` into a new uniqued constant of the whole
+    /// aggregate, which costs memory and time quadratic in its length (issue #1156).
+    pub(super) fn build_aggregate(
+        &mut self,
+        t: BasicTypeEnum<'ctx>,
+        slots: &[(u32, BasicValueEnum<'ctx>)],
+    ) -> GenResult<BasicValueEnum<'ctx>> {
+        // SAFETY: every slot holds a valid LLVM value.
+        let is_const = |v: &BasicValueEnum<'ctx>| unsafe { LLVMIsConstant(v.as_value_ref()) != 0 };
+        let mut base = match t {
+            BasicTypeEnum::ArrayType(at) => {
+                let elem = at.get_element_type();
+                let mut elems = vec![undef(elem); at.len() as usize];
+                for (i, v) in slots.iter().filter(|(_, v)| is_const(v)) {
+                    elems[*i as usize] = *v;
+                }
+                // SAFETY: every element has the array's element type.
+                unsafe { ArrayValue::new_const_array(&elem, &elems) }.into()
+            }
+            BasicTypeEnum::StructType(st) => {
+                let mut fields: Vec<BasicValueEnum<'ctx>> = st.get_field_types().into_iter().map(undef).collect();
+                for (i, v) in slots.iter().filter(|(_, v)| is_const(v)) {
+                    fields[*i as usize] = *v;
+                }
+                st.const_named_struct(&fields).into()
+            }
+            _ => undef(t),
+        };
+        for (i, v) in slots.iter().filter(|(_, v)| !is_const(v)) {
+            let agg: AggregateValueEnum<'ctx> = match base {
+                BasicValueEnum::ArrayValue(a) => a.into(),
+                BasicValueEnum::StructValue(s) => s.into(),
+                _ => unreachable!("an aggregate literal has an array or struct type"),
+            };
+            base = self.builder.build_insert_value(agg, *v, *i, "").map_err(llvm_err)?.as_basic_value_enum();
+        }
+        Ok(base)
     }
 
     pub(super) fn variant(

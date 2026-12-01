@@ -121,7 +121,7 @@ python3 tests/check_docs.py              check documentation links and the drive
 python3 tests/check_debug_info.py        check -g, the line table, and a gdb breakpoint (needs a built driver)
 python3 tests/check_debug_printers.py    check the panic hook, symbolized frames, the gdb/lldb printers, the Natvis file, and `burdin debug`
 python3 tests/check_dap.py               check `burdin dap` against a stub backend
-python3 tests/check_codegen_opt.py       check drop-flag elimination, bounds-check elision, and shared glue
+python3 tests/check_codegen_opt.py       check drop-flag elimination, bounds-check elision, shared glue, and 64 KiB arrays
 python3 tests/check_build_flags.py       check --version, --strip's size budget, --lto, and PGO
 python3 tests/check_parallel.py          check parallel parsing and deterministic diagnostics
 python3 tests/check_diagnostics.py       check color, width, formats, error limits, and ordering (needs a built driver)

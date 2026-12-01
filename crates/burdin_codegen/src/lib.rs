@@ -30,6 +30,7 @@
 //! predecessors, so the rest of the tree can be generated without special cases.
 mod cache;
 mod emit;
+mod legalize;
 mod platform;
 mod runtime;
 mod split;
@@ -340,6 +341,11 @@ pub fn emit_object_timed(
     cg.sanitized = opts.sanitize.needs_runtime();
     cg.program()?;
     cg.finish_debug();
+    // Large arrays and structs move into memory before anything reads the module (issue #1156). Exported functions
+    // keep their C signatures.
+    let exported: std::collections::HashSet<String> =
+        program.functions.iter().filter(|f| f.exported).map(|f| f.name.clone()).collect();
+    legalize::legalize_large_aggregates(&module, &exported);
     if opts.sanitize.address {
         runtime::define_asan_default_options(&context, &module)?;
     }
