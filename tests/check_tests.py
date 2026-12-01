@@ -31,9 +31,12 @@ FIXED_ERROR_REGEX = re.compile(r"^fixed-error: E[0-9]{4}$")
 BURDIN_TEST_COUNTS_REGEX = re.compile(r"^burdin-test passed=([0-9]+) failed=([0-9]+)(?: ignored=([0-9]+))?$")
 TEST_ITEM_REGEX = re.compile(rb"^test \"")
 # A converted folder holds a unit package, `<folder>/unit`, with its run-and-compare programs as `test` items
-# (issue #1145). A `run` or `run-abort` program left in it must say why it stays a program: `keep-run: reason`, or a
-# directive a `test` item cannot express (standard input, arguments, the exit status).
+# (issue #1145), and README.md's "Unit packages" table lists it with `all`. A `run` or `run-abort` program left in it
+# must say why it stays a program: `keep-run: reason`, or a directive a `test` item cannot express (standard input,
+# arguments, the exit status).
 UNIT_PACKAGE = "unit"
+UNIT_HEADING = "## Unit packages"
+UNIT_ROW_REGEX = re.compile(r"^\| `([A-Za-z0-9_]+)` \| `([A-Za-z0-9_]+)/unit` \| (all|new tests) \|$")
 KEEP_RUN_DIRECTIVES = (b"keep-run:", b"stdin:", b"stdin-eof:", b"args:", b"exit-code:")
 
 
@@ -83,15 +86,40 @@ def test_items(path: Path, tests_dir: Path) -> int:
     )
 
 
-def converted_folder(path: Path, tests_dir: Path):
-    """The top-level folder of `path` when that folder has a unit package and `path` is not inside it, else None."""
+def converted_folder(path: Path, tests_dir: Path, converted):
+    """The top-level folder of `path` when README.md lists it as converted and `path` is not in its unit package."""
     parts = path.relative_to(tests_dir).parts
-    if len(parts) < 2:
+    if len(parts) < 2 or parts[0] not in converted or parts[1] == UNIT_PACKAGE:
         return None
-    folder = tests_dir / parts[0]
-    if not (folder / UNIT_PACKAGE / "burdin.toml").is_file() or parts[1] == UNIT_PACKAGE:
-        return None
-    return folder
+    return tests_dir / parts[0]
+
+
+def unit_table(readme, tests_dir: Path, problems):
+    """README.md's unit packages: the set of converted folders. Every row names a unit package that exists, and every
+    unit package has a row."""
+    rows = section(readme, UNIT_HEADING, "## Running") or []
+    if not rows:
+        problems.append(f'README.md: missing the "{UNIT_HEADING}" section')
+    converted = set()
+    listed = set()
+    for line in rows:
+        if not line.startswith("| `"):
+            continue
+        match = UNIT_ROW_REGEX.match(line)
+        if match is None or match.group(1) != match.group(2):
+            problems.append(f"README.md: malformed unit package row: {line}")
+            continue
+        folder = match.group(1)
+        listed.add(folder)
+        if not (tests_dir / folder / UNIT_PACKAGE / "burdin.toml").is_file():
+            problems.append(f"README.md: {folder}/{UNIT_PACKAGE} is listed but has no burdin.toml")
+        if match.group(3) == "all":
+            converted.add(folder)
+    for manifest in sorted(tests_dir.glob(f"*/{UNIT_PACKAGE}/burdin.toml")):
+        folder = manifest.parent.parent.name
+        if folder not in listed:
+            problems.append(f"{folder}/{UNIT_PACKAGE}: a unit package missing from README.md's \"Unit packages\" table")
+    return converted
 
 
 def main() -> int:
@@ -123,6 +151,7 @@ def main() -> int:
     suggested = set()
 
     problems = []
+    converted = unit_table(readme, tests_dir, problems)
     counts = {kind: 0 for kind in KIND_WORDS}
     total = 0
     used = set()
@@ -163,7 +192,7 @@ def main() -> int:
         if primary == "undecided":
             continue
 
-        if primary in ("run", "run-abort") and converted_folder(path, tests_dir) is not None:
+        if primary in ("run", "run-abort") and converted_folder(path, tests_dir, converted) is not None:
             if not any(directive.startswith(KEEP_RUN_DIRECTIVES) for directive in directives):
                 problems.append(
                     f"{rel}: a {primary} program in a converted folder; move it into "

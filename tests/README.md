@@ -92,7 +92,7 @@ Directives are line comments at any position in the root file.
 | `//@ test-compile-fail` | Like `compile-fail`, but the package is compiled in test mode (`burdin test`), so diagnostics inside `test` items and their attributes are reported. |
 | `//~ E0000` | At the end of a line: that line must carry that diagnostic. Several markers per file are allowed. |
 | `//@ burdin-test passed=N failed=M` | Run `burdin test` on the package. Counts must match. |
-| `//@ burdin-test passed=N failed=M ignored=I` | The same, with I tests marked `[ignore]`. |
+| `//@ burdin-test passed=N failed=M ignored=I` | The same, with I tests marked `[ignore]`. `tests/check_tests.py` checks that N + M + I is the number of `test` items the file or package declares, so a test that is dropped or not discovered fails before anything runs. |
 | `//@ failed-test: name` | That test must be reported as failed. May repeat. |
 | `//@ bench-compile-fail` | Like `compile-fail`, but the package is compiled in bench mode (`burdin bench`), so diagnostics inside `bench` items are reported (`spec/bench.md`). |
 | `//@ burdin-bench measured=N failed=M` | Run `burdin bench` on the package. Counts must match. |
@@ -107,6 +107,7 @@ Directives are line comments at any position in the root file.
 | `//@ skip-sanitize: name` | Skip under `--sanitize` naming that sanitizer: `address`, `leak`, `thread`, or `undefined`; several may be listed (`spec/sanitizers.md`, SAN7). |
 | `//@ link-lib: NAME` | Extra library to link. |
 | `//@ undecided: text` | Skipped; documents an open design question. |
+| `//@ keep-run: reason` | A `run` or `run-abort` program in a converted folder (see [Unit packages](#unit-packages)) that stays a program, and why: its subject is the whole program's output, panic text, or exit. A program with `stdin`, `stdin-eof`, `args`, or `exit-code` needs no reason. |
 | `//@ suggest: E0000 applicability: message` | One suggestion the test's diagnostics carry: the diagnostic's code, the applicability (`machine-applicable`, `maybe-incorrect`, `has-placeholders`, or `unspecified`), and the exact message. May repeat; the suggestions of the test must be exactly these. The runner then applies every suggestion's edits to a copy and checks it with `burdin check` (`spec/fix.md`, FX12). The code must be listed under "Codes with suggestions". |
 | `//@ fixed-error: E0000` | With `suggest`: one error the copy with the suggestions applied still reports. May repeat. Without any, the copy must check cleanly. |
 
@@ -121,6 +122,45 @@ compare stdout after normalizing `\r\n` to `\n`; every `compile-fail` file must 
 stopping at the first error) and no others. The `test` item's attributes (`[ignore]`, `[timeout(ms)]`,
 `[should_panic]`, `[should_fail]`) and the `burdin test` flags are specified in
 [`spec/test-runner.md`](../spec/test-runner.md).
+
+## Unit packages
+
+Behavior that a `test` item can observe is tested with `test` items run by `burdin test`, not with programs whose
+stdout is compared (issue #1145; the standard library's coverage is issue #940 and the official packages' is issue
+#941). Each such folder has one *unit package*, `<folder>/unit`: a `burdin.toml`, a `src/lib.bd` that carries the
+folder's one `//@ burdin-test passed=N failed=0` directive, and one module per topic in `src/` (usually named after the
+program it replaced, so `m02_basics/while_let.bd` became `m02_basics/unit/src/while_let.bd`). The conformance runner
+runs it like any other `burdin-test` case, in debug and in release, so every test also runs under the checking
+allocator: a test that leaks fails (`spec/allocators.md`, AL9). An official package's unit package reaches the package
+with `use <name>`, as a program would.
+
+The rules for a conversion:
+
+- A test asserts what the program printed: each `//>` line becomes at least one `assert`, `assert_eq`, or `assert_ne`,
+  with the same value, and a `run-abort` program becomes a `[should_panic("text")]` test with its `stderr` text. A
+  value that has no `Eq` is compared through its formatted text, `"{value:?}".as_str()`. The intent stays; only the
+  way of observing it changes.
+- What a `Drop` printed is recorded in the package's `droplog` module (a `static mut` log, empty at the start of each
+  test because each test is its own process) and compared in order.
+- A program whose subject is the program itself stays one: the panic message, location, and backtrace, stdout and
+  stderr text from `print` and `eprintln`, standard input, arguments, and the exit status. It carries
+  `//@ keep-run: reason` (or `stdin`, `stdin-eof`, `args`, or `exit-code`). `compile-fail` tests, `//@ suggest` tests,
+  and the `burdin test` fixtures that test the runner stay as they are.
+- The converted program is deleted in the same change, so nothing is checked twice.
+- The `run` programs of `m17_arguments`, `m19_operators`, `m20_const`, and `m21_reflect` also feed
+  `tests/check_inspect.py`, which expands each one, compiles the expansion, and compares its output with the
+  program's. They stay programs until that check reads unit packages too.
+
+The folders with a unit package. *All* means every `run` and `run-abort` program has moved, so
+`tests/check_tests.py` reports a program left in the folder that has no `keep-run` reason; *new tests* means the
+package holds new tests while the folder's programs have not moved yet.
+
+| Folder | Unit package | Programs moved |
+| --- | --- | --- |
+| `m02_basics` | `m02_basics/unit` | all |
+| `m04_data` | `m04_data/unit` | all |
+| `m09_stdlib` | `m09_stdlib/unit` | all |
+| `m14_format` | `m14_format/unit` | all |
 
 ## Running the tests
 
