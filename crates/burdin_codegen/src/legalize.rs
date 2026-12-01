@@ -60,8 +60,16 @@ struct Pass {
     leaves: HashMap<LLVMTypeRef, u64>,
     /// The private global holding each large constant that is copied.
     constants: HashMap<LLVMValueRef, LLVMValueRef>,
-    /// The stack slot of each large value of the function being demoted.
-    homes: HashMap<LLVMValueRef, LLVMValueRef>,
+    /// The stack slot (or reused source pointer) of each large value of the function being demoted.
+    homes: HashMap<LLVMValueRef, Home>,
+}
+
+#[derive(Clone, Copy)]
+struct Home {
+    ptr: LLVMValueRef,
+    align: u32,
+    /// True when `ptr` is a fresh `alloca` owned by this value, so it cannot alias any other pointer.
+    fresh: bool,
 }
 
 impl Drop for Pass {
@@ -349,7 +357,12 @@ impl Pass {
             }
             self.homes.clear();
             for &inst in &demoted {
-                let home = self.entry_alloca(f, LLVMTypeOf(inst));
+                let home = if self.load_reuses_source(inst) {
+                    Home { ptr: LLVMGetOperand(inst, 0), align: LLVMGetAlignment(inst).max(1), fresh: false }
+                } else {
+                    let ty = LLVMTypeOf(inst);
+                    Home { ptr: self.entry_alloca(f, ty), align: self.align(ty), fresh: true }
+                };
                 self.homes.insert(inst, home);
             }
             for &inst in &demoted {
@@ -377,40 +390,59 @@ impl Pass {
         }
     }
 
+    /// Whether `inst` is a non-volatile `load` whose sole use is the immediately following instruction.
+    ///
+    /// With no instruction between the load and its use, nothing can overwrite the source memory in between, so
+    /// the use can read the source address directly instead of copying through a fresh stack slot.
+    unsafe fn load_reuses_source(&self, inst: LLVMValueRef) -> bool {
+        unsafe {
+            if LLVMGetInstructionOpcode(inst) != LLVMOpcode::LLVMLoad || LLVMGetVolatile(inst) != 0 {
+                return false;
+            }
+            let next = LLVMGetNextInstruction(inst);
+            if next.is_null() {
+                return false;
+            }
+            let u = users(inst);
+            u.len() == 1 && u[0] == next
+        }
+    }
+
     /// Writes the value of the demoted instruction `inst` into its slot, where `inst` stood.
     unsafe fn produce(&mut self, f: LLVMValueRef, inst: LLVMValueRef) {
         unsafe {
             let ty = LLVMTypeOf(inst);
             let home = self.homes[&inst];
-            let align = self.align(ty);
             match LLVMGetInstructionOpcode(inst) {
                 LLVMOpcode::LLVMLoad => {
-                    self.at(inst);
-                    self.memcpy(home, align, LLVMGetOperand(inst, 0), LLVMGetAlignment(inst), ty);
+                    if home.fresh {
+                        self.at(inst);
+                        self.memcpy(home.ptr, home.align, LLVMGetOperand(inst, 0), LLVMGetAlignment(inst), ty);
+                    }
                 }
                 LLVMOpcode::LLVMInsertValue => {
                     self.at(inst);
-                    self.write_to(LLVMGetOperand(inst, 0), home, align);
-                    let field = self.gep(ty, home, inst);
+                    self.write_to(LLVMGetOperand(inst, 0), home.ptr, home.align);
+                    let field = self.gep(ty, home.ptr, inst);
                     self.write_to(LLVMGetOperand(inst, 1), field, 1);
                 }
                 LLVMOpcode::LLVMExtractValue => {
                     let aggregate = LLVMGetOperand(inst, 0);
-                    let source = self.source_ptr(f, aggregate, inst);
+                    let (source, _) = self.source_ptr(f, aggregate, inst);
                     self.at(inst);
                     let field = self.gep(LLVMTypeOf(aggregate), source, inst);
-                    self.memcpy(home, align, field, 1, ty);
+                    self.memcpy(home.ptr, home.align, field, 1, ty);
                 }
                 LLVMOpcode::LLVMSelect => {
-                    let a = self.source_ptr(f, LLVMGetOperand(inst, 1), inst);
-                    let b = self.source_ptr(f, LLVMGetOperand(inst, 2), inst);
+                    let (a, a_align) = self.source_ptr(f, LLVMGetOperand(inst, 1), inst);
+                    let (b, b_align) = self.source_ptr(f, LLVMGetOperand(inst, 2), inst);
                     self.at(inst);
                     let source = LLVMBuildSelect(self.builder, LLVMGetOperand(inst, 0), a, b, c"".as_ptr());
-                    self.memcpy(home, align, source, align, ty);
+                    self.memcpy(home.ptr, home.align, source, a_align.min(b_align), ty);
                 }
                 LLVMOpcode::LLVMFreeze => {
                     self.at(inst);
-                    self.write_to(LLVMGetOperand(inst, 0), home, align);
+                    self.write_to(LLVMGetOperand(inst, 0), home.ptr, home.align);
                 }
                 LLVMOpcode::LLVMPHI => {
                     // Each edge writes its value to a slot of the edge's own, and the block copies that slot into
@@ -419,7 +451,7 @@ impl Pass {
                     for k in 0..LLVMCountIncoming(inst) {
                         let block = LLVMGetIncomingBlock(inst, k);
                         self.at(LLVMGetBasicBlockTerminator(block));
-                        self.write_to(LLVMGetIncomingValue(inst, k), incoming, align);
+                        self.write_to(LLVMGetIncomingValue(inst, k), incoming, home.align);
                     }
                     let mut first = LLVMGetFirstInstruction(LLVMGetInstructionParent(inst));
                     while LLVMGetInstructionOpcode(first) == LLVMOpcode::LLVMPHI {
@@ -427,7 +459,7 @@ impl Pass {
                     }
                     LLVMPositionBuilderBefore(self.builder, first);
                     LLVMSetCurrentDebugLocation2(self.builder, std::ptr::null_mut());
-                    self.memcpy(home, align, incoming, align, ty);
+                    self.memcpy(home.ptr, home.align, incoming, home.align, ty);
                 }
                 _ => unreachable!("only the producing instructions are demoted"),
             }
@@ -439,16 +471,22 @@ impl Pass {
         unsafe {
             let ty = LLVMTypeOf(inst);
             let home = self.homes[&inst];
-            let align = self.align(ty);
             match LLVMGetInstructionOpcode(user) {
                 LLVMOpcode::LLVMStore if LLVMGetOperand(user, 0) == inst => {
-                    self.at(user);
-                    self.memcpy(LLVMGetOperand(user, 1), LLVMGetAlignment(user), home, align, ty);
+                    let dst = LLVMGetOperand(user, 1);
+                    if dst != home.ptr {
+                        self.at(user);
+                        if home.fresh {
+                            self.memcpy(dst, LLVMGetAlignment(user), home.ptr, home.align, ty);
+                        } else {
+                            self.memmove(dst, LLVMGetAlignment(user), home.ptr, home.align, ty);
+                        }
+                    }
                     LLVMInstructionEraseFromParent(user);
                 }
                 LLVMOpcode::LLVMExtractValue => {
                     self.at(user);
-                    let field = self.gep(ty, home, user);
+                    let field = self.gep(ty, home.ptr, user);
                     let value = LLVMBuildLoad2(self.builder, LLVMTypeOf(user), field, c"".as_ptr());
                     LLVMSetAlignment(value, 1);
                     LLVMReplaceAllUsesWith(user, value);
@@ -460,7 +498,8 @@ impl Pass {
                     for k in 0..LLVMGetNumOperands(user) as u32 {
                         if LLVMGetOperand(user, k) == inst {
                             self.at(user);
-                            let value = LLVMBuildLoad2(self.builder, ty, home, c"".as_ptr());
+                            let value = LLVMBuildLoad2(self.builder, ty, home.ptr, c"".as_ptr());
+                            LLVMSetAlignment(value, home.align);
                             LLVMSetOperand(user, k, value);
                         }
                     }
@@ -474,8 +513,13 @@ impl Pass {
         unsafe {
             let ty = LLVMTypeOf(value);
             if let Some(&home) = self.homes.get(&value) {
-                let align = self.align(ty);
-                self.memcpy(dst, dst_align, home, align, ty);
+                if dst != home.ptr {
+                    if home.fresh {
+                        self.memcpy(dst, dst_align, home.ptr, home.align, ty);
+                    } else {
+                        self.memmove(dst, dst_align, home.ptr, home.align, ty);
+                    }
+                }
             } else if !LLVMIsAConstant(value).is_null() && self.is_large(ty) {
                 if LLVMIsUndef(value) != 0 || LLVMIsPoison(value) != 0 {
                     return;
@@ -495,19 +539,21 @@ impl Pass {
         }
     }
 
-    /// The address of a copy of the large value `value`, for an instruction `before` that reads it.
-    unsafe fn source_ptr(&mut self, f: LLVMValueRef, value: LLVMValueRef, before: LLVMValueRef) -> LLVMValueRef {
+    /// The address and alignment of a copy of the large value `value`, for an instruction `before` that reads it.
+    unsafe fn source_ptr(&mut self, f: LLVMValueRef, value: LLVMValueRef, before: LLVMValueRef) -> (LLVMValueRef, u32) {
         unsafe {
             if let Some(&home) = self.homes.get(&value) {
-                return home;
+                return (home.ptr, home.align);
             }
+            let ty = LLVMTypeOf(value);
+            let align = self.align(ty);
             if !LLVMIsAConstant(value).is_null() {
-                return self.constant_global(value);
+                return (self.constant_global(value), align);
             }
-            let slot = self.entry_alloca(f, LLVMTypeOf(value));
+            let slot = self.entry_alloca(f, ty);
             self.at(before);
             LLVMBuildStore(self.builder, value, slot);
-            slot
+            (slot, align)
         }
     }
 
@@ -565,6 +611,12 @@ impl Pass {
     unsafe fn memcpy(&self, dst: LLVMValueRef, dst_align: u32, src: LLVMValueRef, src_align: u32, ty: LLVMTypeRef) {
         unsafe {
             LLVMBuildMemCpy(self.builder, dst, dst_align.max(1), src, src_align.max(1), self.size(ty));
+        }
+    }
+
+    unsafe fn memmove(&self, dst: LLVMValueRef, dst_align: u32, src: LLVMValueRef, src_align: u32, ty: LLVMTypeRef) {
+        unsafe {
+            LLVMBuildMemMove(self.builder, dst, dst_align.max(1), src, src_align.max(1), self.size(ty));
         }
     }
 

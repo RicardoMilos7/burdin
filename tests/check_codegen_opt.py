@@ -211,32 +211,60 @@ with harness.temporary_dir("burdin-opt-") as work:
         "fn apply(f: Fn(u8): [u8; 65536], v: u8): [u8; 65536] {\n"
         "    f(v)\n"
         "}\n"
-        "fn main() {\n"
+        "fn check_consts() {\n"
         "    let i: usize = 65535\n"
         "    let copy = SEVENS\n"
         "    unsafe {\n"
         "        BUF[i] = 1\n"
         '        println("{BUF[0]} {BUF[i]} {DATA[1]} {DATA[i]} {SEVENS[i]} {copy[3]}")\n'
         "    }\n"
+        "}\n"
+        "fn check_pick() {\n"
+        "    let i: usize = 65535\n"
         "    let x = pick(true)\n"
         "    let y = x\n"
         '    println("{x[i]} {pick(false)[i]} {total(y)}")\n'
+        "}\n"
+        "fn check_grow() {\n"
         "    let g = grow(Big { id: 1, data: [3; 40000] })\n"
         '    println("{g.id} {g.data[0]} {g.data[39999]}")\n'
+        "}\n"
+        "fn check_fn_ptr(): u8 {\n"
+        "    apply(make, 5)[9]\n"
+        "}\n"
+        "fn check_closure() {\n"
+        "    let i: usize = 65535\n"
         "    let k: u8 = 3\n"
         "    let c = |v: u8| {\n"
         "        let mut a: [u8; 65536] = [k; 65536]\n"
         "        a[9] = v\n"
         "        a\n"
         "    }\n"
+        "    let r = c(6)\n"
+        '    println("{check_fn_ptr()} {r[9]} {r[i]}")\n'
+        "}\n"
+        "fn check_any() {\n"
+        "    let i: usize = 65535\n"
         "    let s: any Source = Plain { base: 4 }\n"
-        '    println("{apply(make, 5)[9]} {c(6)[9]} {c(6)[i]} {s.fill(7)[9]} {s.fill(7)[i]}")\n'
+        "    let r = s.fill(7)\n"
+        '    println("{r[9]} {r[i]}")\n'
+        "}\n"
+        "fn main() {\n"
+        "    check_consts()\n"
+        "    check_pick()\n"
+        "    check_grow()\n"
+        "    check_closure()\n"
+        "    check_any()\n"
         "}\n",
     )
     (work / "data.bin").write_bytes(bytes(k % 251 for k in range(65536)))
 
     def limit_memory() -> None:
         resource.setrlimit(resource.RLIMIT_AS, (LARGE_ARRAY_ADDRESS_SPACE, LARGE_ARRAY_ADDRESS_SPACE))
+
+    # macOS rejects RLIMIT_AS below its mapped virtual space (the dyld shared cache alone exceeds 4 GiB), so cap
+    # virtual address space on Linux only; both Linux and macOS still check peak RSS below.
+    use_as_limit = resource is not None and sys.platform.startswith("linux")
 
     checks += 1
     try:
@@ -246,7 +274,7 @@ with harness.temporary_dir("burdin-opt-") as work:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=300,
-            preexec_fn=limit_memory if resource else None,
+            preexec_fn=limit_memory if use_as_limit else None,
             check=False,
         )
     except subprocess.TimeoutExpired:
@@ -254,7 +282,8 @@ with harness.temporary_dir("burdin-opt-") as work:
         add_problem("burdin build large.bd: timed out after 300 s")
     if built is not None and built.returncode != 0:
         detail = "\n".join(harness.text(built.stderr).split("\n")[:5])
-        add_problem(f"burdin build large.bd (address space limited to 4 GiB) failed ({built.returncode}): {detail}")
+        limit_note = " (address space limited to 4 GiB)" if use_as_limit else ""
+        add_problem(f"burdin build large.bd{limit_note} failed ({built.returncode}): {detail}")
     elif built is not None:
         if resource:
             checks += 1
@@ -267,8 +296,11 @@ with harness.temporary_dir("burdin-opt-") as work:
         checks += 1
         ran = harness.run([harness.executable_in(work, "large")], cwd=work)
         output = harness.text(ran.stdout).rstrip("\n")
-        expected = "0 1 1 24 7 7\n1 2 65536\n2 3 77\n5 6 3 7 4"
-        if output != expected:
+        expected = "0 1 1 24 7 7\n1 2 65536\n2 3 77\n5 6 3\n7 4"
+        if ran.returncode != 0:
+            detail = harness.text(ran.stderr).strip()
+            add_problem(f"large arrays: exited {ran.returncode} (stderr: {detail!r}, stdout: {output!r})")
+        elif output != expected:
             add_problem(f"large arrays: output '{output}', expected '{expected}'")
 
 print(f"Checked code-generation optimizations ({checks} checks)")
