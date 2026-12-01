@@ -30,9 +30,7 @@ HEADER = """// lint: allow-file(dead_code, non_screaming_case)
 // are the `<type>_<name>` constants and functions below: the compiler maps `T.name` to `T_name`.
 
 use anyerror.Error
-use fmt.{Debug, Display, Formatter}
-use text.chars
-use unicode.to_digit
+use fmt.{Debug, Display, Formatter, radix_text}
 
 /// The error type of `i32.parse` and the other integer parsers.
 ///
@@ -57,6 +55,104 @@ error enum ParseIntError : Eq, Debug {
 /// ```
 error enum TryFromIntError : Eq, Debug {
     OutOfRange "out of range integral type conversion attempted",
+}
+
+// The text of every integer type in a base (issue #1034). Each type's `to_string_radix` and `parse_radix` below is a
+// thin wrapper: it widens its value to a `u128` magnitude, or narrows the `u128` these return, and the work is done
+// once, here.
+
+/// `to_string_radix` of every integer type: `-` when `negative`, then `mag` in base `radix` with lowercase digits.
+priv fn int_to_string_radix(negative: bool, mag: u128, radix: u32): String {
+    if radix < 2 || radix > 36 {
+        panic("to_string_radix: radix must be 2 to 36")
+    }
+    radix_text(negative, mag, radix, false)
+}
+
+/// `parse_radix` of every integer type: the number in `s` in base `radix`, as the bits of a `u128` (a negative number
+/// in two's complement) that the caller narrows to its type. A leading `-` is allowed only when `signed`. `max` is the
+/// type's largest value, and a negative number may reach `max + 1`. The bytes are read in place, and a value that
+/// would pass the limit is caught before it is computed, so the `u128` never wraps.
+priv fn int_parse_radix(s: str, radix: u32, signed: bool, max: u128): Result<u128, ParseIntError> {
+    if radix < 2 || radix > 36 {
+        panic("parse_radix: radix must be 2 to 36")
+    }
+    let bytes = s.as_bytes()
+    let mut i: usize = 0
+    let mut negative = false
+    if signed && bytes.len() > 0 && bytes[0] == 45 {
+        negative = true
+        i = 1
+    }
+    if i == bytes.len() {
+        return Result.Err(ParseIntError.Invalid)
+    }
+    let mut limit = max
+    if negative {
+        limit = max + 1
+    }
+    let base: u128 = radix as u128
+    let cutoff = limit / base
+    let cutlim = (limit % base) as u32
+    let mut value: u128 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        let mut d: u32 = 36
+        if b >= 48 && b <= 57 {
+            d = (b - 48) as u32
+        } else if b >= 97 && b <= 122 {
+            d = (b - 87) as u32
+        } else if b >= 65 && b <= 90 {
+            d = (b - 55) as u32
+        }
+        if d >= radix || value > cutoff || (value == cutoff && d > cutlim) {
+            return Result.Err(ParseIntError.Invalid)
+        }
+        value = value * base + d as u128
+        i = i + 1
+    }
+    if negative {
+        let zero: u128 = 0
+        return Result.Ok(zero.wrapping_sub(value))
+    }
+    Result.Ok(value)
+}
+
+// The bit counts of every integer type, over its bits zero-extended to a `u128` (issue #1034).
+
+/// The number of 1 bits in `v`: each 64-bit half counted in a fixed number of steps, without a loop.
+priv fn int_count_ones(v: u128): u32 {
+    int_count_ones64(v as u64) + int_count_ones64((v >> 64) as u64)
+}
+
+/// The number of 1 bits in `x`, by adding neighbouring counts in place: per pair of bits, then per 4 bits, then per
+/// byte, and the multiplication sums the bytes into the top one.
+priv fn int_count_ones64(x: u64): u32 {
+    let pairs = x - ((x >> 1) & 0x5555555555555555)
+    let fours = (pairs & 0x3333333333333333) + ((pairs >> 2) & 0x3333333333333333)
+    let bytes = (fours + (fours >> 4)) & 0x0f0f0f0f0f0f0f0f
+    (bytes.wrapping_mul(0x0101010101010101) >> 56) as u32
+}
+
+/// The number of significant bits in `v`: 0 for 0, and 1 plus the position of the highest 1 bit otherwise. Counting
+/// the shifts until nothing is left is the form LLVM's loop idiom pass turns into a leading-zero-count instruction.
+priv fn int_bit_width(v: u128): u32 {
+    let mut rest = v
+    let mut width: u32 = 0
+    while rest != 0 {
+        rest = rest >> 1
+        width = width + 1
+    }
+    width
+}
+
+/// The number of 0 bits in `v` below its lowest 1 bit, or `bits` when `v` is 0. `v & -v` keeps only that bit, whose
+/// width is one more than the count.
+priv fn int_trailing_zeros(v: u128, bits: u32): u32 {
+    if v == 0 {
+        return bits
+    }
+    int_bit_width(v & v.wrapping_neg()) - 1
 }
 """
 
@@ -379,37 +475,12 @@ other - self""")
 
     # ---- bits ----
     to_u = f"self as {u}" if signed else "self"
-    fn("count_ones(self): u32", "The number of 1 bits.", f"""
-let mut v: {u} = {to_u}
-let mut n: u32 = 0
-while v != 0 {{
-    n = n + (v & 1) as u32
-    v = v >> 1
-}}
-n""")
+    # The loops are in the header, once for every type; the value goes there as its bits, zero-extended.
+    bits_u128 = f"(self as {u}) as u128" if signed else "self as u128"
+    fn("count_ones(self): u32", "The number of 1 bits.", f"int_count_ones({bits_u128})")
     fn("count_zeros(self): u32", "The number of 0 bits.", f"{bits} - self.count_ones()")
-    fn("leading_zeros(self): u32", "The number of 0 bits before the first 1 bit, from the top.", f"""
-let v: {u} = {to_u}
-let mut n: u32 = 0
-let mut i: u32 = {bits}
-while i > 0 {{
-    i = i - 1
-    if (v >> i) & 1 == 1 {{
-        return n
-    }}
-    n = n + 1
-}}
-n""")
-    fn("trailing_zeros(self): u32", "The number of 0 bits after the last 1 bit, from the bottom.", f"""
-let v: {u} = {to_u}
-let mut n: u32 = 0
-while n < {bits} {{
-    if (v >> n) & 1 == 1 {{
-        return n
-    }}
-    n = n + 1
-}}
-n""")
+    fn("leading_zeros(self): u32", "The number of 0 bits before the first 1 bit, from the top.", f"{bits} - int_bit_width({bits_u128})")
+    fn("trailing_zeros(self): u32", "The number of 0 bits after the last 1 bit, from the bottom.", f"int_trailing_zeros({bits_u128}, {bits})")
     fn(f"rotate_left(self, n: u32): {t}", "The bits rotated left by `n % bits` places.", f"""
 let v: {u} = {to_u}
 let k = n % {bits}
@@ -509,95 +580,15 @@ while v >= 10 {{
 n""")
 
     # ---- text in a base ----
-    if signed:
-        sign_branch = f"""
-    if first {{
-        first = false
-        if c == '-' {{
-            negative = true
-            continue
-        }}
-    }}"""
-        accumulate = f"""
-            let digit: {t} = d as {t}
-            let scaled = value.checked_mul(base)
-            if scaled.is_none() {{
-                return Result.Err(ParseIntError.Invalid)
-            }}
-            let next = if negative {{
-                scaled.unwrap().checked_sub(digit)
-            }} else {{
-                scaled.unwrap().checked_add(digit)
-            }}
-            if next.is_none() {{
-                return Result.Err(ParseIntError.Invalid)
-            }}
-            value = next.unwrap()"""
-        neg_decl = "let mut negative = false\n"
-    else:
-        sign_branch = ""
-        accumulate = f"""
-            let digit: {t} = d as {t}
-            let scaled = value.checked_mul(base)
-            if scaled.is_none() {{
-                return Result.Err(ParseIntError.Invalid)
-            }}
-            let next = scaled.unwrap().checked_add(digit)
-            if next.is_none() {{
-                return Result.Err(ParseIntError.Invalid)
-            }}
-            value = next.unwrap()"""
-        neg_decl = ""
-    first_decl = "let mut first = true\n" if signed else ""
+    # The work is in `int_parse_radix` and `int_to_string_radix` in the header, written once for every type.
     sfn("parse_radix", "s: str, radix: u32", f"Result<{t}, ParseIntError>",
         "The number in the text in base `radix` (2 to 36; any other radix panics). " + ("An optional leading `-` is allowed. " if signed else "") + "Any failure (no digits, a character that is not a digit of the base, or a value out of range) is `ParseIntError.Invalid`.", f"""
-if radix < 2 || radix > 36 {{
-    panic("parse_radix: radix must be 2 to 36")
-}}
-let base: {t} = radix as {t}
-let mut value: {t} = 0
-let mut seen_digit = false
-{neg_decl}{first_decl}for c in s.chars() {{{sign_branch}
-    match c.to_digit(radix) {{
-        Option.Some(d) => {{{accumulate}
-            seen_digit = true
-        }}
-        Option.None => {{ return Result.Err(ParseIntError.Invalid) }}
-    }}
-}}
-if !seen_digit {{
-    return Result.Err(ParseIntError.Invalid)
-}}
-Result.Ok(value)""")
-    magnitude = "self.unsigned_abs()" if signed else "self"
-    neg_prefix = "if self < 0 {\n    out.push('-')\n}\n" if signed else ""
-    fn("to_string_radix(self, radix: u32): String", "The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.", f"""
-if radix < 2 || radix > 36 {{
-    panic("to_string_radix: radix must be 2 to 36")
-}}
-let mut out = String.new()
-{neg_prefix}let mut v: {u} = {magnitude}
-if v == 0 {{
-    out.push('0')
-    return out
-}}
-let base: {u} = radix as {u}
-let mut digits = List<char>.new()
-while v > 0 {{
-    let d = (v % base) as u32
-    if d < 10 {{
-        digits.push((48 + d) as char)
-    }} else {{
-        digits.push((87 + d) as char)
-    }}
-    v = v / base
-}}
-let mut i = digits.len()
-while i > 0 {{
-    i = i - 1
-    out.push(digits[i])
-}}
-out""")
+match int_parse_radix(s, radix, {"true" if signed else "false"}, {t}_MAX as u128) {{
+    Result.Ok(v) => Result.Ok(v as {t}),
+    Result.Err(e) => Result.Err(e),
+}}""")
+    to_string_args = f"self < 0, self.unsigned_abs() as u128, radix" if signed else "false, self as u128, radix"
+    fn("to_string_radix(self, radix: u32): String", "The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.", f"int_to_string_radix({to_string_args})")
 
     # ---- bytes ----
     le_items = array_literal([f"((v >> {8 * i}) & 255) as u8" for i in range(nbytes)])

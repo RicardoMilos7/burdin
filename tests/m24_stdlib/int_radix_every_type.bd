@@ -1,0 +1,239 @@
+//@ run
+//> i8 -10000000 3j -242
+//> i16 -1000000000000000 pa7 -164351
+//> i32 -10000000000000000000000000000000 zik0zj -104134211162
+//> i64 -1000000000000000000000000000000000000000000000000000000000000000 1y2p0ij32e8e7 -22341010611245052052301
+//> i128 -10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 7ksyyizzkutudzbv8aqztecjj -1406241064412313155000336513424310163013142502
+//> isize -1000000000000000000000000000000000000000000000000000000000000000 1y2p0ij32e8e7 -22341010611245052052301
+//> u8 0 73 0
+//> u16 0 1ekf 0
+//> u32 0 1z141z3 0
+//> u64 0 3w5e11264sgsf 0
+//> u128 0 f5lxx1zz5pnorynqglhzmsp33 0
+//> usize 0 3w5e11264sgsf 0
+//> radix 0 1 z 10 zz
+//> done
+
+// Every integer type's `to_string_radix` and `parse_radix` share one digit writer and one parser over a `u128`
+// magnitude (issue #1034). This checks each type's minimum and maximum in every radix from 2 to 36, read back in
+// either case, and that one past either end, and one more digit, is rejected.
+
+fn main() {
+    check_i8()
+    check_i16()
+    check_i32()
+    check_i64()
+    check_i128()
+    check_isize()
+    check_u8()
+    check_u16()
+    check_u32()
+    check_u64()
+    check_u128()
+    check_usize()
+    let zero: u8 = 0
+    let one: i128 = 1
+    let z: u32 = 35
+    let ten: i16 = 36
+    let big: u64 = 1295
+    println("radix {} {} {} {} {}", zero.to_string_radix(36), one.to_string_radix(2), z.to_string_radix(36), ten.to_string_radix(36), big.to_string_radix(36))
+    println("done")
+}
+
+fn check_i8() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = i8.MIN.to_string_radix(radix)
+        let hi = i8.MAX.to_string_radix(radix)
+        assert_eq(i8.parse_radix(lo.as_str(), radix).unwrap(), i8.MIN)
+        assert_eq(i8.parse_radix(hi.as_str(), radix).unwrap(), i8.MAX)
+        assert_eq(i8.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i8.MAX)
+        radix = radix + 1
+    }
+    println("i8 {} {} {}", i8.MIN.to_string_radix(2), i8.MAX.to_string_radix(36), i8.MIN.to_string_radix(7))
+    assert(i8.parse_radix("80", 16).is_err())
+    assert(i8.parse_radix("-81", 16).is_err())
+    assert_eq(i8.parse_radix("-0", 10).unwrap(), 0)
+    assert(i8.parse_radix("11111110", 2).is_err())
+}
+
+fn check_i16() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = i16.MIN.to_string_radix(radix)
+        let hi = i16.MAX.to_string_radix(radix)
+        assert_eq(i16.parse_radix(lo.as_str(), radix).unwrap(), i16.MIN)
+        assert_eq(i16.parse_radix(hi.as_str(), radix).unwrap(), i16.MAX)
+        assert_eq(i16.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i16.MAX)
+        radix = radix + 1
+    }
+    println("i16 {} {} {}", i16.MIN.to_string_radix(2), i16.MAX.to_string_radix(36), i16.MIN.to_string_radix(7))
+    assert(i16.parse_radix("8000", 16).is_err())
+    assert(i16.parse_radix("-8001", 16).is_err())
+    assert_eq(i16.parse_radix("-0", 10).unwrap(), 0)
+    assert(i16.parse_radix("1111111111111110", 2).is_err())
+}
+
+fn check_i32() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = i32.MIN.to_string_radix(radix)
+        let hi = i32.MAX.to_string_radix(radix)
+        assert_eq(i32.parse_radix(lo.as_str(), radix).unwrap(), i32.MIN)
+        assert_eq(i32.parse_radix(hi.as_str(), radix).unwrap(), i32.MAX)
+        assert_eq(i32.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i32.MAX)
+        radix = radix + 1
+    }
+    println("i32 {} {} {}", i32.MIN.to_string_radix(2), i32.MAX.to_string_radix(36), i32.MIN.to_string_radix(7))
+    assert(i32.parse_radix("80000000", 16).is_err())
+    assert(i32.parse_radix("-80000001", 16).is_err())
+    assert_eq(i32.parse_radix("-0", 10).unwrap(), 0)
+    assert(i32.parse_radix("11111111111111111111111111111110", 2).is_err())
+}
+
+fn check_i64() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = i64.MIN.to_string_radix(radix)
+        let hi = i64.MAX.to_string_radix(radix)
+        assert_eq(i64.parse_radix(lo.as_str(), radix).unwrap(), i64.MIN)
+        assert_eq(i64.parse_radix(hi.as_str(), radix).unwrap(), i64.MAX)
+        assert_eq(i64.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i64.MAX)
+        radix = radix + 1
+    }
+    println("i64 {} {} {}", i64.MIN.to_string_radix(2), i64.MAX.to_string_radix(36), i64.MIN.to_string_radix(7))
+    assert(i64.parse_radix("8000000000000000", 16).is_err())
+    assert(i64.parse_radix("-8000000000000001", 16).is_err())
+    assert_eq(i64.parse_radix("-0", 10).unwrap(), 0)
+    assert(i64.parse_radix("1111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
+}
+
+fn check_i128() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = i128.MIN.to_string_radix(radix)
+        let hi = i128.MAX.to_string_radix(radix)
+        assert_eq(i128.parse_radix(lo.as_str(), radix).unwrap(), i128.MIN)
+        assert_eq(i128.parse_radix(hi.as_str(), radix).unwrap(), i128.MAX)
+        assert_eq(i128.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i128.MAX)
+        radix = radix + 1
+    }
+    println("i128 {} {} {}", i128.MIN.to_string_radix(2), i128.MAX.to_string_radix(36), i128.MIN.to_string_radix(7))
+    assert(i128.parse_radix("80000000000000000000000000000000", 16).is_err())
+    assert(i128.parse_radix("-80000000000000000000000000000001", 16).is_err())
+    assert_eq(i128.parse_radix("-0", 10).unwrap(), 0)
+    assert(i128.parse_radix("11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
+}
+
+fn check_isize() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = isize.MIN.to_string_radix(radix)
+        let hi = isize.MAX.to_string_radix(radix)
+        assert_eq(isize.parse_radix(lo.as_str(), radix).unwrap(), isize.MIN)
+        assert_eq(isize.parse_radix(hi.as_str(), radix).unwrap(), isize.MAX)
+        assert_eq(isize.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), isize.MAX)
+        radix = radix + 1
+    }
+    println("isize {} {} {}", isize.MIN.to_string_radix(2), isize.MAX.to_string_radix(36), isize.MIN.to_string_radix(7))
+    assert(isize.parse_radix("8000000000000000", 16).is_err())
+    assert(isize.parse_radix("-8000000000000001", 16).is_err())
+    assert_eq(isize.parse_radix("-0", 10).unwrap(), 0)
+    assert(isize.parse_radix("1111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
+}
+
+fn check_u8() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = u8.MIN.to_string_radix(radix)
+        let hi = u8.MAX.to_string_radix(radix)
+        assert_eq(u8.parse_radix(lo.as_str(), radix).unwrap(), u8.MIN)
+        assert_eq(u8.parse_radix(hi.as_str(), radix).unwrap(), u8.MAX)
+        assert_eq(u8.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u8.MAX)
+        radix = radix + 1
+    }
+    println("u8 {} {} {}", u8.MIN.to_string_radix(2), u8.MAX.to_string_radix(36), u8.MIN.to_string_radix(7))
+    assert(u8.parse_radix("100", 16).is_err())
+    assert(u8.parse_radix("-0", 10).is_err())
+    assert(u8.parse_radix("111111110", 2).is_err())
+}
+
+fn check_u16() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = u16.MIN.to_string_radix(radix)
+        let hi = u16.MAX.to_string_radix(radix)
+        assert_eq(u16.parse_radix(lo.as_str(), radix).unwrap(), u16.MIN)
+        assert_eq(u16.parse_radix(hi.as_str(), radix).unwrap(), u16.MAX)
+        assert_eq(u16.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u16.MAX)
+        radix = radix + 1
+    }
+    println("u16 {} {} {}", u16.MIN.to_string_radix(2), u16.MAX.to_string_radix(36), u16.MIN.to_string_radix(7))
+    assert(u16.parse_radix("10000", 16).is_err())
+    assert(u16.parse_radix("-0", 10).is_err())
+    assert(u16.parse_radix("11111111111111110", 2).is_err())
+}
+
+fn check_u32() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = u32.MIN.to_string_radix(radix)
+        let hi = u32.MAX.to_string_radix(radix)
+        assert_eq(u32.parse_radix(lo.as_str(), radix).unwrap(), u32.MIN)
+        assert_eq(u32.parse_radix(hi.as_str(), radix).unwrap(), u32.MAX)
+        assert_eq(u32.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u32.MAX)
+        radix = radix + 1
+    }
+    println("u32 {} {} {}", u32.MIN.to_string_radix(2), u32.MAX.to_string_radix(36), u32.MIN.to_string_radix(7))
+    assert(u32.parse_radix("100000000", 16).is_err())
+    assert(u32.parse_radix("-0", 10).is_err())
+    assert(u32.parse_radix("111111111111111111111111111111110", 2).is_err())
+}
+
+fn check_u64() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = u64.MIN.to_string_radix(radix)
+        let hi = u64.MAX.to_string_radix(radix)
+        assert_eq(u64.parse_radix(lo.as_str(), radix).unwrap(), u64.MIN)
+        assert_eq(u64.parse_radix(hi.as_str(), radix).unwrap(), u64.MAX)
+        assert_eq(u64.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u64.MAX)
+        radix = radix + 1
+    }
+    println("u64 {} {} {}", u64.MIN.to_string_radix(2), u64.MAX.to_string_radix(36), u64.MIN.to_string_radix(7))
+    assert(u64.parse_radix("10000000000000000", 16).is_err())
+    assert(u64.parse_radix("-0", 10).is_err())
+    assert(u64.parse_radix("11111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
+}
+
+fn check_u128() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = u128.MIN.to_string_radix(radix)
+        let hi = u128.MAX.to_string_radix(radix)
+        assert_eq(u128.parse_radix(lo.as_str(), radix).unwrap(), u128.MIN)
+        assert_eq(u128.parse_radix(hi.as_str(), radix).unwrap(), u128.MAX)
+        assert_eq(u128.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u128.MAX)
+        radix = radix + 1
+    }
+    println("u128 {} {} {}", u128.MIN.to_string_radix(2), u128.MAX.to_string_radix(36), u128.MIN.to_string_radix(7))
+    assert(u128.parse_radix("100000000000000000000000000000000", 16).is_err())
+    assert(u128.parse_radix("-0", 10).is_err())
+    assert(u128.parse_radix("111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
+}
+
+fn check_usize() {
+    let mut radix: u32 = 2
+    while radix <= 36 {
+        let lo = usize.MIN.to_string_radix(radix)
+        let hi = usize.MAX.to_string_radix(radix)
+        assert_eq(usize.parse_radix(lo.as_str(), radix).unwrap(), usize.MIN)
+        assert_eq(usize.parse_radix(hi.as_str(), radix).unwrap(), usize.MAX)
+        assert_eq(usize.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), usize.MAX)
+        radix = radix + 1
+    }
+    println("usize {} {} {}", usize.MIN.to_string_radix(2), usize.MAX.to_string_radix(36), usize.MIN.to_string_radix(7))
+    assert(usize.parse_radix("10000000000000000", 16).is_err())
+    assert(usize.parse_radix("-0", 10).is_err())
+    assert(usize.parse_radix("11111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
+}

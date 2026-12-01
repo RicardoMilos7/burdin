@@ -418,41 +418,76 @@ priv fn count_chars(s: str): usize {
 
 // ----- integers ---------------------------------------------------------------------------------------------
 
-priv fn int_digits(mag: u64, radix: i32): String {
-    let upper = radix == 17
-    let mut base: u64 = 10
-    if radix == 17 {
-        base = 16
-    } else {
-        base = radix as u64
+/// The text of an integer: `-` when `negative`, then the digits of `mag` in base `radix` (2 to 36), with `A` to `Z`
+/// for the digits past 9 when `upper` and `a` to `z` otherwise. Every integer's `to_string_radix` and its `Display`
+/// and `{:x}`/`{:b}`/`{:o}` formatting write through it (issue #1034): the digits go least significant first into a
+/// stack buffer, which holds the 128 binary digits of the widest value, and then into one buffer of exactly the
+/// text's length that becomes the `String` without a copy, so it allocates once.
+priv fn radix_text(negative: bool, mag: u128, radix: u32, upper: bool): String {
+    let mut digits: [u8; 128] = [0; 128]
+    let mut len: usize = 0
+    let mut letter: u8 = 87
+    if upper {
+        letter = 55
     }
-    let mut reversed: List<char> = List<char>.new()
+    let base: u64 = radix as u64
     let mut rest = mag
-    if rest == 0 {
-        reversed.push('0')
-    }
-    while rest > 0 {
-        let d = (rest % base) as u8
-        rest = rest / base
-        if d < 10 {
-            reversed.push((48 + d) as char)
-        } else if upper {
-            reversed.push((55 + d) as char)
-        } else {
-            reversed.push((87 + d) as char)
+    if rest > 18446744073709551615 {
+        // A 128-bit division is a library call, and a 64-bit one is an instruction. So a wide value is cut into chunks
+        // of `per` digits, `chunk` being `radix` to that power (the largest that fits in a `u64`): one 128-bit division
+        // per chunk, and 64-bit divisions for the digits in it.
+        let mut chunk: u64 = base
+        let mut per: usize = 1
+        while chunk <= 18446744073709551615 / base {
+            chunk = chunk * base
+            per = per + 1
+        }
+        let wide_chunk: u128 = chunk as u128
+        while rest > 18446744073709551615 {
+            let mut low = (rest % wide_chunk) as u64
+            rest = rest / wide_chunk
+            let mut k: usize = 0
+            while k < per {
+                digits[len] = (low % base) as u8
+                low = low / base
+                len = len + 1
+                k = k + 1
+            }
         }
     }
-    let mut out = String.new()
-    let mut i = reversed.len()
-    while i > 0 {
-        i = i - 1
-        out.push(reversed[i])
+    let mut narrow = rest as u64
+    while narrow >= base {
+        digits[len] = (narrow % base) as u8
+        narrow = narrow / base
+        len = len + 1
     }
-    out
+    digits[len] = narrow as u8
+    len = len + 1
+    let mut out = List<u8>.with_capacity(len + negative as usize)
+    if negative {
+        out.push(45)
+    }
+    while len > 0 {
+        len = len - 1
+        let d = digits[len]
+        if d < 10 {
+            out.push(48 + d)
+        } else {
+            out.push(letter + d)
+        }
+    }
+    // Safety: the bytes are ASCII digits, letters, and `-`.
+    unsafe { __bytes_into_string(out) }
 }
 
-priv fn emit_int(negative: bool, mag: u64, mut f: Formatter) {
-    let body = int_digits(mag, f.radix)
+/// An integer of magnitude `mag` in the formatter's radix (17 is upper-case hexadecimal), with its sign and the `#`
+/// prefix, padded.
+priv fn emit_int(negative: bool, mag: u128, mut f: Formatter) {
+    let mut radix: u32 = 16
+    if f.radix != 17 {
+        radix = f.radix as u32
+    }
+    let body = radix_text(false, mag, radix, f.radix == 17)
     let mut sign = ""
     if negative {
         sign = "-"
@@ -481,77 +516,22 @@ priv fn fmt_i64(v: i64, bits: i32, mut f: Formatter) {
         if negative {
             mag = (0 - (v + 1)) as u64 + 1
         }
-        emit_int(negative, mag, mut f)
+        emit_int(negative, mag as u128, mut f)
     } else {
         let mut mag = v as u64
         if bits < 64 {
             let one: u64 = 1
             mag = mag & ((one << (bits as u64)) - 1)
         }
-        emit_int(false, mag, mut f)
+        emit_int(false, mag as u128, mut f)
     }
 }
 
 priv fn fmt_u64(v: u64, mut f: Formatter) {
-    emit_int(false, v, mut f)
+    emit_int(false, v as u128, mut f)
 }
 
-// The 128-bit integers (spec/int128.md, I128-5). They have their own digits, because the 64-bit routines take a
-// 64-bit magnitude; the sign and the radix rules are the same.
-
-priv fn int_digits128(mag: u128, radix: i32): String {
-    let upper = radix == 17
-    let mut base: u128 = 10
-    if radix == 17 {
-        base = 16
-    } else {
-        base = radix as u128
-    }
-    let mut reversed: List<char> = List<char>.new()
-    let mut rest = mag
-    if rest == 0 {
-        reversed.push('0')
-    }
-    while rest > 0 {
-        let d = (rest % base) as u8
-        rest = rest / base
-        if d < 10 {
-            reversed.push((48 + d) as char)
-        } else if upper {
-            reversed.push((55 + d) as char)
-        } else {
-            reversed.push((87 + d) as char)
-        }
-    }
-    let mut out = String.new()
-    let mut i = reversed.len()
-    while i > 0 {
-        i = i - 1
-        out.push(reversed[i])
-    }
-    out
-}
-
-priv fn emit_int128(negative: bool, mag: u128, mut f: Formatter) {
-    let body = int_digits128(mag, f.radix)
-    let mut sign = ""
-    if negative {
-        sign = "-"
-    } else if f.plus {
-        sign = "+"
-    }
-    let mut prefix = ""
-    if f.alt {
-        if f.radix == 16 || f.radix == 17 {
-            prefix = "0x"
-        } else if f.radix == 2 {
-            prefix = "0b"
-        } else if f.radix == 8 {
-            prefix = "0o"
-        }
-    }
-    f.pad_number(sign, prefix, body)
-}
+// The 128-bit integers (spec/int128.md, I128-5) share `emit_int`; the sign and the radix rules are the same.
 
 /// A signed 128-bit integer. In a radix other than ten a negative value shows its two's complement in `bits` bits.
 priv fn fmt_i128(v: i128, bits: i32, mut f: Formatter) {
@@ -561,19 +541,19 @@ priv fn fmt_i128(v: i128, bits: i32, mut f: Formatter) {
         if negative {
             mag = (0 - (v + 1)) as u128 + 1
         }
-        emit_int128(negative, mag, mut f)
+        emit_int(negative, mag, mut f)
     } else {
         let mut mag = v as u128
         if bits < 128 {
             let one: u128 = 1
             mag = mag & ((one << (bits as u128)) - 1)
         }
-        emit_int128(false, mag, mut f)
+        emit_int(false, mag, mut f)
     }
 }
 
 priv fn fmt_u128(v: u128, mut f: Formatter) {
-    emit_int128(false, v, mut f)
+    emit_int(false, v, mut f)
 }
 
 // ----- floats -----------------------------------------------------------------------------------------------

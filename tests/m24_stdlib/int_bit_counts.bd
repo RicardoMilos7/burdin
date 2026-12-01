@@ -1,0 +1,152 @@
+//@ run
+//> i8 0/8/8 1/7/0 7/1/0 1/0/7 1/1/6 1/0/7 4/1/1 6/0/1 2/3/3
+//> i16 0/16/16 1/15/0 15/1/0 1/0/15 1/1/14 1/0/15 4/9/1 14/0/1 2/7/7
+//> i32 0/32/32 1/31/0 31/1/0 1/0/31 1/1/30 1/0/31 4/25/1 30/0/1 2/15/15
+//> i64 0/64/64 1/63/0 63/1/0 1/0/63 1/1/62 1/0/63 4/57/1 62/0/1 2/31/31
+//> i128 0/128/128 1/127/0 127/1/0 1/0/127 1/1/126 1/0/127 4/121/1 126/0/1 2/63/63
+//> isize 0/64/64 1/63/0 63/1/0 1/0/63 1/1/62 1/0/63 4/57/1 62/0/1 2/31/31
+//> u8 0/8/8 1/7/0 8/0/0 0/8/8 1/1/6 1/0/7 4/1/1 2/5/1 2/3/3
+//> u16 0/16/16 1/15/0 16/0/0 0/16/16 1/1/14 1/0/15 4/9/1 2/13/1 2/7/7
+//> u32 0/32/32 1/31/0 32/0/0 0/32/32 1/1/30 1/0/31 4/25/1 2/29/1 2/15/15
+//> u64 0/64/64 1/63/0 64/0/0 0/64/64 1/1/62 1/0/63 4/57/1 2/61/1 2/31/31
+//> u128 0/128/128 1/127/0 128/0/0 0/128/128 1/1/126 1/0/127 4/121/1 2/125/1 2/63/63
+//> usize 0/64/64 1/63/0 64/0/0 0/64/64 1/1/62 1/0/63 4/57/1 2/61/1 2/31/31
+
+// `count_ones`, `leading_zeros`, and `trailing_zeros` of every integer type share one routine each over the type's
+// bits zero-extended to a `u128` (issue #1034): a population count without a loop, a bit width LLVM turns into one
+// instruction, and the lowest 1 bit isolated. Each type's zero, one, minimum, maximum, and a few patterns.
+
+fn main() {
+    bits_i8()
+    bits_i16()
+    bits_i32()
+    bits_i64()
+    bits_i128()
+    bits_isize()
+    bits_u8()
+    bits_u16()
+    bits_u32()
+    bits_u64()
+    bits_u128()
+    bits_usize()
+}
+
+fn bits_i8() {
+    let values: [i8; 9] = [0, 1, i8.MAX, i8.MIN, 64, i8.MIN, 90, -6, 24]
+    let mut out = String.from("i8")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 8)
+    }
+    println("{}", out)
+}
+
+fn bits_i16() {
+    let values: [i16; 9] = [0, 1, i16.MAX, i16.MIN, 16384, i16.MIN, 90, -6, 384]
+    let mut out = String.from("i16")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 16)
+    }
+    println("{}", out)
+}
+
+fn bits_i32() {
+    let values: [i32; 9] = [0, 1, i32.MAX, i32.MIN, 1073741824, i32.MIN, 90, -6, 98304]
+    let mut out = String.from("i32")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 32)
+    }
+    println("{}", out)
+}
+
+fn bits_i64() {
+    let values: [i64; 9] = [0, 1, i64.MAX, i64.MIN, 4611686018427387904, i64.MIN, 90, -6, 6442450944]
+    let mut out = String.from("i64")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 64)
+    }
+    println("{}", out)
+}
+
+fn bits_i128() {
+    let values: [i128; 9] = [0, 1, i128.MAX, i128.MIN, 85070591730234615865843651857942052864, i128.MIN, 90, -6, 27670116110564327424]
+    let mut out = String.from("i128")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 128)
+    }
+    println("{}", out)
+}
+
+fn bits_isize() {
+    let values: [isize; 9] = [0, 1, isize.MAX, isize.MIN, 4611686018427387904, isize.MIN, 90, -6, 6442450944]
+    let mut out = String.from("isize")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 64)
+    }
+    println("{}", out)
+}
+
+fn bits_u8() {
+    let values: [u8; 9] = [0, 1, u8.MAX, 0, 64, 128, 90, 6, 24]
+    let mut out = String.from("u8")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 8)
+    }
+    println("{}", out)
+}
+
+fn bits_u16() {
+    let values: [u16; 9] = [0, 1, u16.MAX, 0, 16384, 32768, 90, 6, 384]
+    let mut out = String.from("u16")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 16)
+    }
+    println("{}", out)
+}
+
+fn bits_u32() {
+    let values: [u32; 9] = [0, 1, u32.MAX, 0, 1073741824, 2147483648, 90, 6, 98304]
+    let mut out = String.from("u32")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 32)
+    }
+    println("{}", out)
+}
+
+fn bits_u64() {
+    let values: [u64; 9] = [0, 1, u64.MAX, 0, 4611686018427387904, 9223372036854775808, 90, 6, 6442450944]
+    let mut out = String.from("u64")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 64)
+    }
+    println("{}", out)
+}
+
+fn bits_u128() {
+    let values: [u128; 9] = [0, 1, u128.MAX, 0, 85070591730234615865843651857942052864, 170141183460469231731687303715884105728, 90, 6, 27670116110564327424]
+    let mut out = String.from("u128")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 128)
+    }
+    println("{}", out)
+}
+
+fn bits_usize() {
+    let values: [usize; 9] = [0, 1, usize.MAX, 0, 4611686018427387904, 9223372036854775808, 90, 6, 6442450944]
+    let mut out = String.from("usize")
+    for v in values {
+        out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
+        assert_eq(v.count_ones() + v.count_zeros(), 64)
+    }
+    println("{}", out)
+}
