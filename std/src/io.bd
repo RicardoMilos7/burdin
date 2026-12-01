@@ -350,3 +350,41 @@ Stdin : BufRead {
         }
     }
 }
+
+// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; every test starts in a fresh, empty working
+// directory (spec/test-runner.md), so the relative paths are private.
+
+test "a written file reads back" {
+    let path = "burdin_test_file_io.txt"
+    assert(write_file(path, "alpha\nbeta\n").is_ok())?
+    let text = read_to_string(path).unwrap()
+    assert_eq(text.len(), 11)?       // 11 bytes: no newline translation on Windows
+    let i = text.find('\n').unwrap()
+    assert_eq(text[0..i], "alpha")?
+}
+
+test "reading a missing file is a NotFound error" {
+    match read_to_string("definitely_missing_file.bd") {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(e) => assert(e.kind() == IoErrorKind.NotFound)?,
+    }
+}
+
+test "file I/O is byte for byte" {
+    // No newline translation on Windows, no normalization.
+    let path = "burdin_test_binary_io.txt"
+    assert(write_file(path, "a\r\nb\0c").is_ok())?
+    let text = read_to_string(path).unwrap()
+    assert_eq(text.len(), 6)?
+    assert_eq(text.find('\r'), Option.Some(1))?
+    assert_eq(text.find('\n'), Option.Some(2))?
+    assert_eq(text.find('\0'), Option.Some(4))?
+}
+
+test "an empty file reads back empty, and a write replaces the contents" {
+    assert(write_file("empty.txt", "").is_ok())?
+    assert_eq(read_to_string("empty.txt").unwrap().len(), 0)?
+    assert(write_file("twice.txt", "first, longer").is_ok())?
+    assert(write_file("twice.txt", "second").is_ok())?
+    assert_eq(read_to_string("twice.txt").unwrap().as_str(), "second")?
+}

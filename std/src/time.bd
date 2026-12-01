@@ -1107,3 +1107,174 @@ fn sleep(d: Duration) {
         remaining = remaining - chunk
     }
 }
+
+// Tests (issue #940). `tests/check_source_tests.py` runs them. The doc examples above are run by
+// tests/check_std_docs.py; these add the edges: empty and maximal values, the documented panics, and the calendar.
+
+test "Duration: constructors and conversions agree" {
+    assert(Duration.zero().is_zero())?
+    assert_eq(Duration.zero(), Duration.from_nanos(0))?
+    assert_eq(Duration.from_secs(2).as_millis(), 2000)?
+    assert_eq(Duration.from_millis(1500).as_secs(), 1)?
+    assert_eq(Duration.from_micros(3).as_nanos(), 3000)?
+    assert_eq(Duration.from_millis(1500).subsec_millis(), 500)?
+    assert_eq(Duration.from_micros(1000123).subsec_micros(), 123)?
+    assert_eq(Duration.from_nanos(1000000007).subsec_nanos(), 7)?
+    assert_eq(Duration.from_secs_f64(1.5), Duration.from_millis(1500))?
+    assert_eq(Duration.from_millis(250).as_secs_f64(), 0.25)?
+    assert_eq(Duration.from_secs_f64(0.0), Duration.zero())?
+}
+
+test "Duration: checked, saturating, and absolute arithmetic" {
+    let one = Duration.from_secs(1)
+    let three = Duration.from_secs(3)
+    assert_eq(one.checked_sub(three), Option.None)?
+    assert_eq(three.checked_sub(one), Option.Some(Duration.from_secs(2)))?
+    assert_eq(one.saturating_sub(three), Duration.zero())?
+    assert_eq(one.abs_diff(three), three.abs_diff(one))?
+    let max = Duration.from_nanos(18446744073709551615)
+    assert_eq(max.checked_add(Duration.from_nanos(1)), Option.None)?
+    assert_eq(max.checked_add(Duration.zero()), Option.Some(max))?
+    assert_eq(one + three, Duration.from_secs(4))?
+    assert_eq(three - one, Duration.from_secs(2))?
+    assert_eq(Duration.from_millis(250).times(0), Duration.zero())?
+    assert_eq(Duration.from_nanos(10).divide(3), Duration.from_nanos(3))?
+    assert(one < three)?
+    assert_eq(Duration.default(), Duration.zero())?
+}
+
+test "Duration: subtracting a longer duration aborts" [should_panic] {
+    let _ = Duration.from_secs(1) - Duration.from_secs(2)
+}
+
+test "Duration: dividing by zero aborts" [should_panic] {
+    let _ = Duration.from_secs(1).divide(0)
+}
+
+test "Duration: times past the maximum aborts" [should_panic] {
+    let _ = Duration.from_secs(18446744073).times(2)
+}
+
+test "Duration: Display uses the largest whole unit" {
+    assert_eq("{Duration.from_millis(1500)}".as_str(), "1.5s")?
+    assert_eq("{Duration.from_secs(1)}".as_str(), "1s")?
+    assert_eq("{Duration.from_millis(250)}".as_str(), "250ms")?
+    assert_eq("{Duration.from_micros(42)}".as_str(), "42µs")?
+    assert_eq("{Duration.from_nanos(7)}".as_str(), "7ns")?
+    assert_eq("{Duration.zero()}".as_str(), "0ns")?
+    assert_eq("{Duration.from_nanos(1000001)}".as_str(), "1.000001ms")?
+    assert_eq("{Duration.from_nanos(18446744073709551615)}".as_str(), "18446744073.709551615s")?
+    assert_eq("[{Duration.from_millis(250):>7}]".as_str(), "[  250ms]")?
+    assert_eq("{Duration.from_millis(250):?}".as_str(), "250ms")?
+}
+
+test "Instant: from_start, duration_since, and the checked offsets" {
+    let a = Instant.from_start(Duration.from_secs(1))
+    let b = Instant.from_start(Duration.from_secs(3))
+    assert(a < b)?
+    assert_eq(b.duration_since(a), Duration.from_secs(2))?
+    assert_eq(a.since_start(), Duration.from_secs(1))?
+    assert_eq(a.checked_add(Duration.from_secs(2)), Option.Some(b))?
+    assert_eq(b.checked_sub(Duration.from_secs(2)), Option.Some(a))?
+    assert_eq(a.checked_sub(Duration.from_secs(2)), Option.None)?
+}
+
+test "Instant: the monotonic clock never goes backward" {
+    let first = Instant.now()
+    let second = Instant.now()
+    assert(second >= first)?
+    assert(first.elapsed() >= second.duration_since(first))?
+}
+
+test "SystemTime: the epoch, negative times, and the nanoseconds" {
+    assert_eq(SystemTime.unix_epoch().unix_secs(), 0)?
+    assert_eq(SystemTime.from_unix_secs(-1).unix_secs(), -1)?
+    let t = SystemTime.from_unix_nanos(1500000000)
+    assert_eq(t.unix_secs(), 1)?
+    assert_eq(t.subsec_nanos(), 500000000)?
+    assert_eq(t.unix_nanos(), 1500000000)?
+    let later = SystemTime.from_unix_secs(10)
+    let earlier = SystemTime.from_unix_secs(4)
+    assert_eq(later.duration_since(earlier), Option.Some(Duration.from_secs(6)))?
+    assert_eq(earlier.duration_since(later), Option.None)?
+    assert_eq(earlier.checked_add(Duration.from_secs(6)), Option.Some(later))?
+    assert_eq(later.checked_sub(Duration.from_secs(6)), Option.Some(earlier))?
+    assert(SystemTime.now() > SystemTime.from_unix_secs(1600000000))?
+}
+
+test "DateTime: new checks every field" {
+    assert(DateTime.new(2024, 2, 29, 0, 0, 0, 0).is_some())?
+    assert(DateTime.new(2023, 2, 29, 0, 0, 0, 0).is_none())?
+    assert(DateTime.new(2026, 0, 1, 0, 0, 0, 0).is_none())?
+    assert(DateTime.new(2026, 13, 1, 0, 0, 0, 0).is_none())?
+    assert(DateTime.new(2026, 4, 31, 0, 0, 0, 0).is_none())?
+    assert(DateTime.new(2026, 1, 0, 0, 0, 0, 0).is_none())?
+    assert(DateTime.new(2026, 1, 1, 24, 0, 0, 0).is_none())?
+    assert(DateTime.new(2026, 1, 1, 0, 60, 0, 0).is_none())?
+    assert(DateTime.new(2026, 1, 1, 0, 0, 60, 0).is_none())?
+    assert(DateTime.new(2026, 1, 1, 0, 0, 0, 1000000000).is_none())?
+    assert(DateTime.new(2026, 12, 31, 23, 59, 59, 999999999).is_some())?
+}
+
+test "DateTime: the Unix epoch and round trips through Unix seconds" {
+    let epoch = DateTime.from_unix_secs(0)
+    assert_eq("{epoch}".as_str(), "1970-01-01T00:00:00Z")?
+    assert_eq("{epoch.weekday()}".as_str(), "Thursday")?
+    assert_eq("{DateTime.from_unix_secs(-1)}".as_str(), "1969-12-31T23:59:59Z")?
+    let dt = DateTime.from_unix_secs(1700000000)
+    assert_eq("{dt}".as_str(), "2023-11-14T22:13:20Z")?
+    assert_eq(dt.to_unix_secs(), 1700000000)?
+    assert_eq(dt.to_system_time().unix_secs(), 1700000000)?
+    assert_eq(SystemTime.from_unix_secs(1700000000).to_utc(), dt)?
+}
+
+test "DateTime: leap years, the ordinal day, and the weekday" {
+    assert(DateTime.new(2000, 1, 1, 0, 0, 0, 0).unwrap().is_leap_year())?
+    assert(!DateTime.new(1900, 1, 1, 0, 0, 0, 0).unwrap().is_leap_year())?
+    assert(DateTime.new(2024, 1, 1, 0, 0, 0, 0).unwrap().is_leap_year())?
+    assert(!DateTime.new(2023, 1, 1, 0, 0, 0, 0).unwrap().is_leap_year())?
+    assert_eq(DateTime.new(2000, 3, 1, 0, 0, 0, 0).unwrap().ordinal(), 61)?
+    assert_eq(DateTime.new(2023, 12, 31, 0, 0, 0, 0).unwrap().ordinal(), 365)?
+    assert_eq(DateTime.new(2024, 12, 31, 0, 0, 0, 0).unwrap().ordinal(), 366)?
+    assert_eq("{DateTime.new(2024, 2, 29, 0, 0, 0, 0).unwrap().weekday()}".as_str(), "Thursday")?
+    assert_eq("{DateTime.new(2026, 11, 16, 0, 0, 0, 0).unwrap().weekday()}".as_str(), "Monday")?
+}
+
+test "DateTime: Display shows the fraction without trailing zeros" {
+    let dt = DateTime.new(2026, 11, 17, 9, 41, 7, 500000000).unwrap()
+    assert_eq("{dt}".as_str(), "2026-11-17T09:41:07.5Z")?
+    let fine = DateTime.new(2026, 11, 17, 9, 41, 7, 123).unwrap()
+    assert_eq("{fine}".as_str(), "2026-11-17T09:41:07.000000123Z")?
+}
+
+test "DateTime: format fields, percent signs, and unknown codes" {
+    let dt = DateTime.new(5, 1, 2, 3, 4, 5, 6).unwrap()
+    assert_eq(dt.format("%Y-%m-%d %H:%M:%S.%f").as_str(), "0005-01-02 03:04:05.000000006")?
+    assert_eq(dt.format("%j").as_str(), "002")?
+    assert_eq(dt.format("100%%").as_str(), "100%")?
+    assert_eq(dt.format("%q and %").as_str(), "%q and %")?
+    assert_eq(dt.format("").as_str(), "")?
+}
+
+test "DateTime: the derived order is chronological" {
+    let a = DateTime.new(2026, 1, 31, 23, 0, 0, 0).unwrap()
+    let b = DateTime.new(2026, 2, 1, 0, 0, 0, 0).unwrap()
+    assert(a < b)?
+}
+
+test "ManualClock: advance moves both clocks, set_system_time only the real-time one" {
+    let mut clock = ManualClock.new(SystemTime.from_unix_secs(100))
+    let start = clock.now()
+    clock.advance(Duration.from_secs(5))
+    assert_eq(clock.system_time().unix_secs(), 105)?
+    assert_eq(clock.now().duration_since(start), Duration.from_secs(5))?
+    clock.set_system_time(SystemTime.from_unix_secs(0))
+    assert_eq(clock.system_time().unix_secs(), 0)?
+    assert_eq(clock.now().duration_since(start), Duration.from_secs(5))?
+}
+
+test "sleep waits at least the duration" {
+    let before = Instant.now()
+    sleep(Duration.from_millis(5))
+    assert(before.elapsed() >= Duration.from_millis(5))?
+}

@@ -159,7 +159,7 @@ in one of these positions keeps the type `String` and is E0003 when `str` is exp
 too, and so does the `String` operand of `String + str` (`operators.md` OP14). `.as_str()` is the explicit conversion. These are
 the **only** implicit conversions in the language. There are no `&mut T` to `&T`, `&T` to `&mut T`, `&String` to
 `str`, `String` to `[u8]`, numeric widening, or user-defined conversions (all E0003).
-Tests: `m06_conventions/string_str_conversion`, `string_str_positions`, `let_string_to_str`, `m09_stdlib/unit/src/strings`,
+Tests: `m06_conventions/string_str_conversion`, `string_str_positions`, `let_string_to_str`, `std/src/text`,
 `m19_operators/string_str_operators`; errors: `string_str_not_nested`, `return_temp_string_as_str`, `mut_ref_to_shared_ref`,
 `ref_string_to_str`, `string_to_slice`.
 
@@ -361,7 +361,7 @@ Copy values are never dropped.
 **DR2 Order.** Locals are dropped in reverse order of declaration (shadowed bindings included, DR9). When a value is dropped, its
 `Drop::drop` runs first, then its fields in declaration order (struct and enum payload), tuple elements in order, array and `List`
 elements in index order.
-Tests: `m05_ownership/drop_order`, `m09_stdlib/unit/src/collections`.
+Tests: `m05_ownership/drop_order`, `std/src/list`.
 
 **DR3 Parameters.** Owned parameters are dropped when the function returns, after all locals, in reverse order of declaration.
 Read-only and `mut` parameters are not dropped by the callee.

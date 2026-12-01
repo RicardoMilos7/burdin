@@ -619,3 +619,61 @@ fn Result<T, E>.is_err_and<F: FnOnce(&E): bool>(self, own f: F): bool {
         Result.Err(e) => f(&e),
     }
 }
+
+// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; a test's helpers are `priv` so they never
+// reach the prelude.
+
+priv enum TestMathError: Copy, Clone, Eq {
+    DivideByZero
+    Negative
+}
+
+priv fn test_find_index(xs: [i32], target: i32): Option<usize> {
+    for i in 0..xs.len() {
+        if xs[i] == target { return Option.Some(i) }
+    }
+    Option.None
+}
+
+priv fn test_safe_div(a: i32, b: i32): Result<i32, TestMathError> {
+    if b == 0 { Result.Err(TestMathError.DivideByZero) } else { Result.Ok(a / b) }
+}
+
+test "Option: match, orelse, unwrap, expect, and the predicates" {
+    let xs = [5, 8, 13]
+    let s = xs[0..3]
+    assert_eq(test_find_index(s, 13), Option.Some(2))?
+    let a = test_find_index(s, 8) orelse 100
+    let b = test_find_index(s, 9) orelse 100
+    assert_eq(a, 1)?
+    assert_eq(b, 100)?
+    assert_eq(test_find_index(s, 5).unwrap(), 0)?
+    assert_eq(test_find_index(s, 8).expect("present"), 1)?
+    assert_eq(test_find_index(s, 5).is_some(), true)?
+    assert_eq(test_find_index(s, 6).is_none(), true)?
+}
+
+test "Result: match on the error variant, orelse, and unwrap" {
+    assert_eq(test_safe_div(10, 2).unwrap(), 5)?
+    let what = match test_safe_div(1, 0) {
+        Result.Ok(_) => "ok",
+        Result.Err(TestMathError.DivideByZero) => "div by zero",
+        Result.Err(_) => "other",
+    }
+    assert_eq(what, "div by zero")?
+    let v = test_safe_div(7, 0) orelse -1
+    assert_eq(v, -1)?
+    assert_eq(test_safe_div(9, 3).unwrap(), 3)?
+    assert(test_safe_div(9, 3).is_ok())?
+    assert(test_safe_div(9, 0).is_err())?
+}
+
+test "unwrap on None aborts" [should_panic] {
+    let none: Option<i32> = Option.None
+    let _ = none.unwrap()
+}
+
+test "expect on None aborts with its message" [should_panic("the value was required")] {
+    let none: Option<i32> = Option.None
+    let _ = none.expect("the value was required")
+}

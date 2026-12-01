@@ -84,4 +84,4 @@ and compile-fail tests, or are implemented; nothing here was assigned to a futur
 | Type arguments on a non-generic type | `E0180` | `m07_generics/type_args_on_non_generic` |
 | A string literal pattern, which the grammar's `Literal` already includes | implemented (no code) | `m04_data/unit/src/string_patterns`, `m04_data/nonexhaustive_string` |
 | An inclusive slice range (`s[a..=b]`), which `spec/stdlib.md` already promises | implemented (no code) | `m09_stdlib/unit/src/slice_inclusive` |
-| Comparing strings, a branch made unreachable when string ordering landed | removed (dead code) | `m09_stdlib/unit/src/strings` |
+| Comparing strings, a branch made unreachable when string ordering landed | removed (dead code) | `std/src/text` |

@@ -1737,7 +1737,7 @@ ManualClock {
   system, so a compile-time evaluation that reaches one fails with E0224 (`const-eval.md`, CE6). The rest is pure and
   works in a `const`.
 
-Tests: `m24_stdlib/time_duration`, `time_instant`, `time_duration_underflow`, `time_duration_negative_float`, `time_calendar`,
+Tests: the `test` items of `std/src/time.bd`, `m24_stdlib/time_duration`, `time_instant`, `time_duration_underflow`, `time_duration_negative_float`, `time_calendar`,
 `time_clock`, `time_const`, `time_const_impure`, `time_net_allocations`.
 
 ## Random numbers (issue #195)
@@ -2737,15 +2737,19 @@ lists them by rule).
 
 ## Tests
 
+A module's own tests are `test` items at the end of its file (`std/src/list.bd` tests `List`, `std/src/time.bd` the
+time types), run by `tests/check_source_tests.py` with `burdin test std` (`spec/test-runner.md`, "Tests in the
+standard library"). The table names them as `std/src/<module>`, next to the conformance tests under `tests/`.
+
 | Area | Tests |
 | --- | --- |
-| Output, numbers, parsing | `m02_basics/unit/src/arithmetic`, `casts_and_numeric_methods`, `m09_stdlib/unit/src/strings` |
+| Output, numbers, parsing | `m02_basics/unit/src/arithmetic`, `casts_and_numeric_methods`, `std/src/text` |
 | Operators and `Index` | `m19_operators/*` (`operators.md`) |
-| `String`, `str`, slicing, ordering | `m09_stdlib/unit/src/strings`, `m09_stdlib/unit/src/slice_inclusive`, `m06_conventions/str_views`, `slice_views` |
-| `List` | `m09_stdlib/unit/src/collections`, `m06_conventions/for_borrows_list` |
+| `String`, `str`, slicing, ordering | `std/src/text`, `m09_stdlib/unit/src/slice_inclusive`, `m06_conventions/str_views`, `slice_views` |
+| `List` | `std/src/list`, `m06_conventions/for_borrows_list` |
 | Slices and arrays | `m24_stdlib/slice_read`, `slice_write`, `slice_chunks`, `slice_arrays`, `list_as_slice`, `slice_bytes_ascii`, `slice_join_concat`, `slice_binary_search`, `slice_strings`, `slice_edges`, `slice_drops`, `slice_chunks_borrow`, `slice_split_at_mut_borrow`, `slice_as_slice_borrow`, `slice_array_view_borrow`, `slice_fill_needs_clone`, `slice_to_list_needs_clone`, `slice_copy_needs_copy`, `slice_sort_needs_ord`, `slice_reverse_immutable`, `slice_view_immutable_list`, `slice_write_exclusivity`, `slice_const_write`, `slice_const_read`, `slice_chunks_zero`, `slice_windows_zero`, `slice_split_at_bounds`, `slice_rotate_bounds`, `slice_swap_bounds`, `slice_copy_length`, `slice_clone_length` |
 | `List` capacity, access, and bulk edits | `m24_stdlib/list_capacity`, `list_access`, `list_bulk_edits`, `list_drop_order`, `list_allocator_methods`, `list_leaks`, `list_const`, `list_get_mut_immutable`, `list_extend_from_slice_needs_clone`, `list_capacity_stored_allocator`, `list_with_capacity_in_not_allocator`, `list_drain_not_range`, `list_append_wrong_allocator`, `list_get_mut_borrow`, `list_swap_remove_out_of_bounds`, `list_split_off_out_of_bounds`, `list_drain_out_of_bounds`, `list_reserve_overflow` |
-| `Map` | `m09_stdlib/unit/src/collections`, `m09_stdlib/unit/src/map_key_types`, `m09_stdlib/unit/src/word_count` |
+| `Map` | `std/src/map`, `m09_stdlib/unit/src/word_count` |
 | Iteration | `m13_iterators/*` (`iterators.md`); `m06_conventions/return_aggregate_two_sources` and its error tests (RT3a) |
 | Tasks, scopes, and threads | `s2_tasks/two_tasks`, `moved_value`, `detach_runs`, `yield_interleave`, `scope_disjoint`, `thread_spawn`, `workers_steal`, `stress_many_tasks` |
 | Channels and `select` | `s2_channels/producer_consumer`, `close_semantics`, `bounded_capacity`, `select_priority`, `select_default`, `select_send`, `stress_mpmc`, `select_stress` |
@@ -2753,7 +2757,7 @@ lists them by rule).
 | `Ordering`, `cmp`, `Reverse` | `m24_stdlib/ordering_methods`, `cmp_builtin_types`, `cmp_option_result`, `cmp_generic`, `cmp_functions`, `reverse` |
 | Hashing | `m24_stdlib/hash_values`, `hash_hasher`, `hash_seeded`, `hash_generic`, `hash_map_consistent`, `hash_case_insensitive`, `hash_const`, `hash_float`, `hash_float_derive` |
 | `Heap` | `m05_ownership/heap_tree_eval` |
-| `Option`, `Result`, `?`, `orelse` | `m09_stdlib/unit/src/option_result_basics`, `m09_stdlib/unit/src/question_and_from`, `m16_errors/dynamic_result`, `orelse_closure` |
+| `Option`, `Result`, `?`, `orelse` | `std/src/option`, `m09_stdlib/unit/src/question_and_from`, `m16_errors/dynamic_result`, `orelse_closure` |
 | Characters of a text | `m24_stdlib/text_characters` |
 | Iterator consumers | `m24_stdlib/iter_last_nth_position`, `iter_for_each_reduce`, `iter_partition`, `iter_min_max`, `iter_min_max_ord`, `iter_min_max_drops`, `iter_min_needs_ord`, `iter_eq_cmp`, `iter_sum_product`, `iter_product_needs_number`, `iter_sum_overflow`, `iter_product_overflow`, `iter_try_fold`, `iter_consumers_user_iterator` |
 | Iterator adapters | `m24_stdlib/iter_enumerate`, `iter_take_skip_while`, `iter_step_by`, `iter_step_by_zero`, `iter_inspect_peekable`, `iter_zip`, `iter_chain`, `iter_flat_map`, `iter_flatten`, `iter_cloned_copied`, `iter_cycle`, `iter_rev`, `iter_adapters_drops`, `iter_adapters_no_leaks`, `iter_adapters_const`; errors `iter_zip_from_temporary`, `iter_zip_in_struct_field`, `iter_chain_in_collection`, `iter_chain_while_mutating_second`, `iter_zip_while_mutating_first`, `iter_rev_needs_double_ended`, `iter_rev_through_adapter`, `iter_cloned_needs_clone`, `iter_cloned_needs_views`, `iter_cycle_needs_clone`, `iter_chain_item_mismatch`, `iter_flatten_needs_iterators`, `iter_zip_needs_iterator` |
@@ -2788,7 +2792,7 @@ lists them by rule).
 | Roundout (containers, text, paths, time, random together) | `m24_stdlib/containers_graph_search`, `containers_const`, `roundout_text_and_time` |
 | `List` convenience methods | `m24_stdlib/list_retain_reverse`, `list_dedup`, `list_position`, `list_extend_resize`, `list_drops` |
 | `Option` and `Result` combinators | `m24_stdlib/option_combinators`, `option_take_replace`, `result_combinators` |
-| Files, processes, environment | `m09_stdlib/unit/src/file_io`, `m09_stdlib/env_args`, `m09_stdlib/exit_code`, `m09_stdlib/unit/src/process_run`, `m16_errors/std_errors`, `m24_stdlib/io_error_kinds`, `io_error_kind_display`, `io_error_kind_mapping` |
+| Files, processes, environment | `std/src/io`, `m09_stdlib/env_args`, `m09_stdlib/exit_code`, `std/src/process`, `m16_errors/std_errors`, `m24_stdlib/io_error_kinds`, `io_error_kind_display`, `io_error_kind_mapping` |
 | Environment variables and the working directory | `m24_stdlib/env_vars`, `env_bytes_unix`, `env_bytes_windows`, `env_cwd`, `env_child_unix`, `env_bad_calls`, `env_test_mode`, `env_allocations` |
 | Child processes | `m24_stdlib/process_command`, `process_pipes`, `process_windows`, `process_bad_calls`, `process_test_mode`, `m20_const/purity_process` |
 | Memory helpers and assertions | `m09_stdlib/unit/src/std_helpers`, `m24_stdlib/mem_helpers`, `mem_drop_moves`, `mem_take_needs_default`, `assert_messages`, `assert_ne_passes`, `assert_needs_eq`, `assert_message_bad_args`, `assert_ne_aborts`, `assert_message_aborts`, `assert_eq_message_aborts`, `debug_assert_release`, `debug_assert_aborts`, `debug_assert_eq_aborts`, `todo_aborts`, `unimplemented_aborts`, `m10_test_runner/assert_messages_typed`, `m10_test_runner/*`, `m16_errors/assert_typed` |

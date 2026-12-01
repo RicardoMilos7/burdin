@@ -1372,3 +1372,12 @@ priv fn push_backslashes(mut out: String, count: i32) {
         i = i + 1
     }
 }
+
+// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them.
+
+// `system` reports the child's exit code on both the POSIX and the Windows CRT: the POSIX wait status is shifted,
+// the Windows one is returned as is.
+test "run returns the child's exit code" {
+    assert_eq(run("exit 3").unwrap(), 3)?
+    assert_eq(run("exit 0").unwrap(), 0)?
+}

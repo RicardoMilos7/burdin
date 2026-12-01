@@ -57,3 +57,27 @@ fn drop<T>(own value: T) {
 struct ManuallyDrop<T> {
     value: T,
 }
+
+// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them.
+
+test "swap exchanges two values" {
+    let mut a = String.from("a")
+    let mut b = String.from("b")
+    swap(mut a, mut b)
+    assert_eq(a.as_str(), "b")?
+    assert_eq(b.as_str(), "a")?
+}
+
+test "replace returns the old value" {
+    let mut n = 5
+    let old = replace(mut n, 10)
+    assert_eq(old, 5)?
+    assert_eq(n, 10)?
+}
+
+test "take leaves the default behind" {
+    let mut s = String.from("full")
+    let taken = take(mut s)
+    assert_eq(taken.as_str(), "full")?
+    assert_eq(s.len(), 0)?
+}

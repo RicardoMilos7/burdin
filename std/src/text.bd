@@ -1422,3 +1422,79 @@ fn String.extend_iter<I: Iterator<char>>(mut self, own iter: I) {
         }
     }
 }
+
+// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them. They cover the compiler's own `String` and
+// `str` methods too, which have no Burdin source of their own (`std/src/builtins.bd` is not compiled).
+
+test "String building, searching, slicing, and cloning" {
+    let mut s = String.from("hello")
+    s.push_str(", ")
+    s.push_str("world")
+    assert_eq(s.as_str(), "hello, world")?
+    assert_eq(s.len(), 12)?
+    assert_eq(s.starts_with("hello"), true)?
+    assert_eq(s.starts_with("world"), false)?
+    assert_eq(s.find(','), Option.Some(5))?
+    assert_eq(s[7..12], "world")?
+
+    let t = s.clone()
+    s.push_str("!")
+    assert_eq(t.as_str(), "hello, world")?
+    assert_eq(s.as_str(), "hello, world!")?
+    assert_eq("abc" == "abc", true)?
+    assert_eq(s == t, false)?
+
+    let mut u = String.new()
+    u.push('x')
+    u.push('y')
+    assert_eq(u.as_str(), "xy")?
+}
+
+test "chars visits characters, len counts bytes" {
+    let mut seen = List<char>.new()
+    for c in "abc".chars() {
+        seen.push(c)
+    }
+    assert_eq("{seen:?}".as_str(), "['a', 'b', 'c']")?
+    // é takes two bytes.
+    assert_eq("héllo".len(), 6)?
+    let mut count = 0
+    for _ in "héllo".chars() {
+        count = count + 1
+    }
+    assert_eq(count, 5)?
+}
+
+test "parse reads a whole integer or fails" {
+    let n = i32.parse("123") orelse 0
+    assert_eq(n + 1, 124)?
+    let bad = i32.parse("12x") orelse -1
+    assert_eq(bad, -1)?
+    assert(i32.parse("").is_err())?
+}
+
+// `String` and `str` compare byte for byte; `List<String>.sort()` uses the same order.
+test "strings order byte for byte" {
+    assert_eq("b" < "a", false)?
+    assert_eq("a" < "b", true)?
+    assert_eq(String.from("a") < String.from("b"), true)?
+    assert("" < "a")?
+    assert("Z" < "a")?
+    let mut xs = List<String>.new()
+    xs.push(String.from("b"))
+    xs.push(String.from("a"))
+    xs.sort()
+    assert_eq(xs[0].as_str(), "a")?
+    assert_eq(xs[1].as_str(), "b")?
+}
+
+test "find_str finds the first occurrence" {
+    assert_eq("hello world".find_str("world"), Option.Some(6))?
+    assert_eq("hello".find_str("zzz"), Option.None)?
+    assert_eq("abab".find_str("b"), Option.Some(1))?
+    assert_eq("".find_str("a"), Option.None)?
+}
+
+test "slicing inside a character aborts" [should_panic] {
+    let _ = "héllo"[0..2]
+}
