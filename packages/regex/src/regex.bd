@@ -893,3 +893,83 @@ test "split and splitn" {
     assert_eq(edges[0].as_str(), "")?
     assert_eq(edges[2].as_str(), "")?
 }
+
+// Tests moved from tests/s3_regex (issue #1145).
+
+// The public surface of the `regex` package (spec/md, RX9-RX13): matching, groups and names, iteration,
+// replacement templates, splitting, escaping, and the error values. The expected lines are the ones the spec's
+// semantics give; tests/check_regex.py checks the same behavior against Python's `re`.
+
+test "usage" {
+    let date = Regex.new("(?P<year>\\d{{4}})-(?P<month>\\d{{2}})-(?P<day>\\d{{2}})").unwrap()
+    testout.line(format("is_match: {}", date.is_match("on 2024-05-17")))
+    match date.find("on 2024-05-17") {
+        Option.Some(m) => testout.line(format("find: {} at {}..{}", m.as_str(), m.start(), m.end())),
+        Option.None => testout.line(format("find: none")),
+    }
+    let caps = date.captures("2024-05-17").unwrap()
+    testout.line(format("groups: {}", caps.len()))
+    let year = caps.name("year").unwrap().as_str().to_string()
+    let month = date.group_index("month").unwrap()
+    let era = match caps.name("era") {
+        Option.Some(m) => m.as_str().to_string(),
+        Option.None => "none".to_string(),
+    }
+    testout.line(format("year: {} month index: {} era: {}", year, month, era))
+    testout.line(format("expanded: {}", caps.expand("$day.$month.$year")))
+
+    let numbers = Regex.new("\\d+").unwrap()
+    for m in numbers.find_all("a1b22c333") {
+        testout.line(format("num: {} at {}..{}", m.as_str(), m.start(), m.end()))
+    }
+    let empties = Regex.new("x*").unwrap().find_all("abxd")
+    testout.line(format("empties: {} for x* on abxd", empties.len()))
+
+    let names = Regex.new("(\\w+)@(\\w+)").unwrap()
+    testout.line(format("replaced: {}", names.replace_all("ann@x bo@y", "$2 at $1")))
+    testout.line(format("replacen: {}", Regex.new("\\d").unwrap().replacen("a1b2c3", 2, "#")))
+
+    let parts = Regex.new("\\s*,\\s*").unwrap().split("a , b,c")
+    testout.line(format("split: {}", parts.join("|")))
+    let limited = Regex.new(",").unwrap().splitn("a,b,c", 2)
+    testout.line(format("splitn: {}/{}", limited[0], limited[1]))
+    testout.line(format("escaped: {}", Regex.escape("1+1=2?")))
+
+    match Regex.new("\\d{{4}}-\\d{{2}}-\\d{{2}}").unwrap().find("no date here") {
+        Option.Some(m) => testout.line(format("find: {}", m.as_str())),
+        Option.None => testout.line(format("no match: none")),
+    }
+    match Regex.new("(a") {
+        Result.Ok(_) => testout.line(format("unexpected: accepted")),
+        Result.Err(e) => {
+            testout.line(format("error: {}", e.to_string()))
+            testout.line(format("offset: {} reason: {}", e.offset(), e.reason()))
+        }
+    }
+    testout.line(format("pattern: {}", Regex.new("(?i)^x\\d+$").unwrap().as_str()))
+    match Regex.new("(?=a)") {
+        Result.Ok(_) => testout.line(format("unexpected: accepted")),
+        Result.Err(e) => testout.line(format("lookaround: {}", e.reason())),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "is_match: true",
+            "find: 2024-05-17 at 3..13",
+            "groups: 4",
+            "year: 2024 month index: 2 era: none",
+            "expanded: 17.05.2024",
+            "num: 1 at 1..2",
+            "num: 22 at 3..5",
+            "num: 333 at 6..9",
+            "empties: 5 for x* on abxd",
+            "replaced: x at ann y at bo",
+            "replacen: a#b#c3",
+            "split: a|b|c",
+            "splitn: a/b,c",
+            "escaped: 1\\+1=2\\?",
+            "no match: none",
+            "error: invalid regex at byte 0: unclosed group",
+            "offset: 0 reason: unclosed group",
+            "pattern: (?i)^x\\d+$",
+            "lookaround: lookaround is not supported",
+        ]))?
+}

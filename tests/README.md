@@ -48,17 +48,13 @@ tests/
                        a panic abort, a leak check under `burdin test`, and the scaling bench
   s3_scripts/          stage 3: the shebang line of a single-file script and its inline dependency manifest
   s3_serialize/        stage 3: the serialization framework's data model, error paths, test format, and the
-                       `Serialize`/`Deserialize` derives (spec/serialization.md); `s3_serialize/json` and
-                       `s3_serialize/toml` are the conformance cases of the `json` and `toml` packages, packages that
-                       depend on them with `json = true` and `toml = true`
+                       `Serialize`/`Deserialize` derives (spec/serialization.md); the format packages' own cases are
+                       `test` items in `packages/<name>/src/<name>.bd` (see "Tests in the sources")
   s3_http/             stage 3: the conformance case of the `http` package (`s3_http/client`, a package that depends on
                        it with `http = true`), run against a scripted server in the same program (spec/http-client.md)
-  s3_crypto/           stage 3: the `crypto` package end to end (`s3_crypto/usage`, spec/crypto.md); its known-answer
-                       vectors are in `tests/crypto/` and run by `tests/check_crypto.py`
-  s3_math/             stage 3: the `math` package (spec/math.md): `s3_math/usage` (an end-to-end program), `surface`
-                       (every other public member), `compile_shape` (E0003 for mismatched matrix shapes), and the
-                       `abort_*` cases (one panic each); its about 2,400 known-answer cases are in `tests/math/` and run
-                       by `tests/check_math.py`
+  s3_math/             stage 3: the `math` package (spec/math.md): `compile_shape` (E0003 for mismatched matrix
+                       shapes); its end-to-end and panic cases are `test` items in `packages/math/src/math.bd`, and its
+                       about 2,400 known-answer cases are in `tests/math/` and run by `tests/check_math.py`
   s3_tls/              stage 3: the `tls` package (spec/tls.md): `s3_tls/link` (the package's manifest links the system
                        OpenSSL 3 and a client runs over memory BIOs) and `s3_tls/conformance` (certificates, keys, and
                        configurations, then clients and servers in one process over 127.0.0.1: verification, versions,
@@ -139,8 +135,19 @@ python3 tests/check_source_tests.py --release    # optimized
 python3 tests/check_source_tests.py --list       # the test count of each library
 ```
 
-A change to an official package's files changes its checksum, so the `burdin.lock` of a conformance package that uses
-it (`tests/s3_regex/usage/burdin.lock`) is re-pinned by its next build and committed with the change.
+Most of the run-and-compare programs of `m24_stdlib`, `s3_serialize`, `s3_math`, `s3_crypto`, and `s3_regex` became
+`test` items this way (issue #1145). What such a program printed goes through `testout`, a module of `priv` helpers
+(`std/src/testout.bd`, and a copy in each package that needs it): `testout.line(format(...))` records a line, and the
+test ends with `assert_eq(testout.taken(), testout.lines([...]))?`, the program's expected lines. A program that printed
+from a `Drop` runs its body in a `priv fn run_<name>()`, so the drops come before the compare. A program that panicked is
+a `should_panic` test with its expected message. In a test build an assertion returns a `Result`, and a discarded one
+checks nothing (#1162). So a test ends each assertion statement with `?`, and a helper outside a `test` item uses
+`testout.check` and `testout.check_eq`, which panic. The programs that stay need what a `test` item cannot give:
+standard input, arguments, an exit status, a platform, a profile (`debug-only`, `release-only`), or the real standard
+output or error.
+
+A change to an official package's files changes its checksum, so the `burdin.lock` of each conformance package that uses
+it is re-pinned by its next build and committed with the change.
 
 ## Unit packages
 

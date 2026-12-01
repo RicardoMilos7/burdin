@@ -11,7 +11,7 @@ how a program uses it. It has had no audit. (CR14)
 
 Failures are values: a `CryptoError` in a `Result`, or `false` from a verifier, never a panic and never a compiler
 diagnostic, so no registry code is involved (`tests/README.md`). The accepted behavior is pinned by the known-answer
-fixtures under `tests/crypto/` and by the conformance case `tests/s3_crypto/usage`.
+fixtures under `tests/crypto/` and by the `test` items of `packages/crypto/src/` (run by `tests/check_source_tests.py`).
 
 ## CR1. Native, not a C library (decision)
 
@@ -101,8 +101,8 @@ group order (so a signature has one encoding). Witnessed by `tests/crypto/ed2551
 
 `random_bytes(count)` returns `count` bytes taken from the operating system's entropy source, 64 bits at a time,
 through `random_seed()` (`spec/stdlib.md`). It keeps no state, so there is nothing to seed. It is not available at
-compile time (`random_seed` is E0224 there). Witnessed by `tests/s3_crypto/usage` (the length only: random output has
-no fixed answer).
+compile time (`random_seed` is E0224 there). Witnessed by the `usage` test in `packages/crypto/src/crypto.bd` and the `random_bytes` test in
+`packages/crypto/src/util.bd` (the length only: random output has no fixed answer).
 
 ## CR12. Constant time
 
@@ -127,5 +127,5 @@ See the top of this page. The README repeats it, and `tests/check_crypto.py` fai
 | Rule | Tests |
 | --- | --- |
 | CR1-CR14 | `tests/crypto/` (about 500 known-answer vectors and the error scenarios), run by `tests/check_crypto.py` through `tests/crypto/runner`; CI runs the check |
-| CR2-CR11 | the conformance case `tests/s3_crypto/usage`, run by `tests/run_tests.py` |
+| CR2-CR11 | the `test` items of `packages/crypto/src/`, run by `tests/check_source_tests.py` |
 | provenance | `tests/crypto/regenerate.py`: published vectors asserted against OpenSSL before any fixture is written |

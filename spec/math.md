@@ -10,7 +10,7 @@ The standard library already has the scalar float functions (`stdlib.md`, "Float
 not have: integer number theory, a few more scalar functions, statistics over a slice, vectors, and matrices.
 
 Every rule is witnessed by the known-answer fixtures under `tests/math/` (run by `tests/check_math.py`) or by the
-conformance case `tests/s3_math/usage`.
+`test` items of `packages/math/src/math.bd` (run by `tests/check_source_tests.py`).
 
 ## MA1. Scope (decision)
 
@@ -162,7 +162,7 @@ product of mismatched shapes is a compile-time error (E0003), not a run-time one
 **Square-only operations check at run time.** A square matrix is not a type the language can express here: a
 `Matrix<N, N>` impl header is E0007, because a const parameter may not appear twice. So `identity`, `trace`, `det`,
 `inverse`, and `solve` panic with `Matrix: the matrix is not square` when `R != C`. This is the same kind of check as an
-index that is out of range, and it is witnessed by the `run-abort` case `tests/s3_math/abort_not_square`. A
+index that is out of range, and it is witnessed by the `should_panic` test "abort not square" in `packages/math/src/math.bd`. A
 specific-instance impl (`Matrix<2, 2> { ... }`) would give a compile-time check for one shape, but it would repeat the
 code for each size, so the package does not use one.
 
@@ -242,11 +242,11 @@ Every rule is witnessed by one of these:
   under test. `--check` fails when the committed files differ from what it writes.
 - `tests/math/runner` is the program that reads a fixture and calls the package. `tests/check_math.py` builds it, runs
   every fixture, and checks that the runner notices a wrong value.
-- `tests/s3_math/` holds the conformance cases, run by `tests/run_tests.py`: `usage` (an end-to-end program), `surface`
-  (every other public member, with values small enough to check by hand), `compile_shape` (E0003 for a product of
-  mismatched shapes), and the `run-abort` cases `abort_mod_pow`, `abort_not_square`, `abort_dyn_shape`,
-  `abort_quantile`, `abort_bisect`, `abort_covariance`, `abort_approx_tolerance`, `abort_simpson`, and
-  `abort_from_list`, one for each panic of MA9 that has a stated message.
+- The `test` items of `packages/math/src/math.bd`, run by `tests/check_source_tests.py`: `usage` (an end-to-end
+  program), `surface` (every other public member, with values small enough to check by hand), and the `should_panic`
+  tests `abort mod pow`, `abort not square`, `abort dyn shape`, `abort quantile`, `abort bisect`, `abort covariance`,
+  `abort approx tolerance`, `abort simpson`, and `abort from list`, one for each panic of MA9 that has a stated message.
+- `tests/s3_math/compile_shape`, run by `tests/run_tests.py`: E0003 for a product of mismatched shapes.
 - `tests/check_math.py` also checks the manifest, the README, and the official pin of the package in `burdin.lock`.
 
 ## MA12. Deferred

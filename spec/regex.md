@@ -162,7 +162,7 @@ Captures: len(self): usize; get(self, index: usize): Option<Match>; name(self, n
 
 A `Match` owns a copy of its text, so it outlives the searched string. Offsets are byte offsets into the searched string
 (RX14). `replacen` with a limit of `0` returns the text unchanged, and `splitn` with a limit of `0` returns no pieces.
-Witnessed by the rows of `tests/regex/cases.tsv` for each operation and by `tests/s3_regex/usage`.
+Witnessed by the rows of `tests/regex/cases.tsv` for each operation and by the `test` items of `packages/regex/src/`.
 
 ## RX10. Iteration over matches
 
@@ -216,4 +216,5 @@ byte zero of the text, even when a search starts later. Witnessed by the `RX14 t
 - `tests/check_regex.py` builds the runner against `packages/regex` through `BURDIN_PACKAGES`, compares every golden row,
   generates random patterns and texts of the subset in which Python's `re` and this package agree, and compares their
   output row by row with `re` as the oracle. It also checks the implicit load, the official pin, and `--locked`.
-- `tests/s3_regex/usage` is the conformance case: the public surface with a fixed expected output.
+- The `test` items of `packages/regex/src/` (run by `tests/check_source_tests.py`): the `usage` test covers the public
+  surface with a fixed expected output.

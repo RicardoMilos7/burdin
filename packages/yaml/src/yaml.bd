@@ -2711,3 +2711,166 @@ priv fn __is_blank_or_end(b: u8): bool {
 priv fn __is_flow_indicator(b: u8): bool {
     b == 44 || b == 91 || b == 93 || b == 123 || b == 125
 }
+
+// Tests moved from tests/s3_serialize (issue #1145).
+
+// The `yaml` official package (issue #258; spec/serialization.md). The data model is the framework's; this file pins
+// how YAML writes and reads it: block mappings and sequences, `null` for `Option.None` and the payload for `Some`,
+// externally tagged variants, anchors and aliases resolved while loading (with a bound on what they expand to), tags
+// that are refused, and errors that name their line and column without an input ever panicking. The `Outer` lines
+// are a variant whose payload is an `Option`, and one whose payload is another enum: the reader keeps one enum
+// state per open enum, so a payload may nest.
+
+priv struct Server : Serialize, Deserialize, Debug {
+    host: String,
+    port: u16,
+    tls: bool,
+}
+
+priv enum Protocol : Serialize, Deserialize, Debug {
+    Http,
+    Https(u16),
+    Both(u16, u16),
+}
+
+priv struct Config : Serialize, Deserialize, Debug {
+    name: String,
+    servers: List<Server>,
+    protocol: Protocol,
+    backup: Option<Server>,
+    weights: Map<String, i32>,
+    note: char,
+}
+
+priv struct Names : Serialize, Deserialize, Debug {
+    first: String,
+    second: String,
+}
+
+priv enum Inner : Serialize, Deserialize, Debug {
+    Unit,
+    One(i32),
+}
+
+priv enum Outer : Serialize, Deserialize, Debug {
+    Value(Option<i32>),
+    Pair(Option<i32>, Inner),
+}
+
+test "yaml" {
+    let mut servers = List<Server>.new()
+    servers.push(Server { host: "a.example".to_string(), port: 80, tls: false })
+    servers.push(Server { host: "b.example".to_string(), port: 443, tls: true })
+    let mut weights = Map<String, i32>.new()
+    weights.insert("a".to_string(), 1)
+    let value = Config {
+        name: "edge".to_string(),
+        servers,
+        protocol: Protocol.Both(80, 443),
+        backup: Option.None,
+        weights,
+        note: 'é',
+    }
+    let text = to_string(value).unwrap()
+    testout.text(format("{}", text))
+
+    let read: Result<Config, DeError> = from_str(text.as_str())
+    let back = read.unwrap()
+    testout.line(format("{} {} {}", back.name, back.servers.len(), back.note))
+    match back.protocol {
+        Protocol.Both(first, second) => testout.line(format("both {first} {second}")),
+        Protocol.Http => testout.line(format("http")),
+        Protocol.Https(_port) => testout.line(format("https")),
+    }
+    match back.backup {
+        Option.Some(server) => testout.line(format("backup {}", server.port)),
+        Option.None => testout.line(format("no backup")),
+    }
+
+    let small = Server { host: "a".to_string(), port: 1, tls: true }
+    testout.text(format("{}", to_string(small).unwrap()))
+
+    let missing: Result<Config, DeError> = from_str("name: edge\n")
+    testout.line(format("{}", missing.unwrap_err().to_string()))
+    let wrong: Result<Config, DeError> = from_str("name: [3]\n")
+    testout.line(format("{}", wrong.unwrap_err().to_string()))
+    let variant: Result<Config, DeError> = from_str(
+        "name: a\nservers: []\nprotocol: Https2\nbackup: null\nweights: {{}}\nnote: x\n",
+    )
+    testout.line(format("{}", variant.unwrap_err().to_string()))
+    let duplicate: Result<Config, DeError> = from_str("name: a\nname: b\n")
+    testout.line(format("{}", duplicate.unwrap_err().to_string()))
+    let escape: Result<Config, DeError> = from_str("name: \"\\q\"\n")
+    testout.line(format("{}", escape.unwrap_err().to_string()))
+
+    // An alias is a copy of the anchored value; a document whose aliases expand without bound is an error.
+    let aliased: Result<Names, DeError> = from_str("first: &a shared\nsecond: *a\n")
+    let names = aliased.unwrap()
+    testout.line(format("{} {}", names.first, names.second.len() - 5))
+    let bomb: Result<Names, DeError> = from_str(
+        "a: &a [x, x, x, x, x, x, x, x, x, x]\nb: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nc: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\nd: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]\ne: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d, *d]\nf: &f [*e, *e, *e, *e, *e, *e, *e, *e, *e, *e]\n",
+    )
+    testout.line(format("{}", bomb.unwrap_err().to_string()))
+    let tag: Result<Names, DeError> = from_str("first: !!python/object:os.system x\n")
+    testout.line(format("{}", tag.unwrap_err().to_string()))
+
+    // A string that would read back as something else is quoted.
+    let words = Names { first: "yes".to_string(), second: "plain".to_string() }
+    testout.text(format("{}", to_string(words).unwrap()))
+
+    let nested = to_string(Outer.Value(Option.None)).unwrap()
+    testout.text(format("{}", nested))
+    let both = to_string(Outer.Pair(Option.Some(1), Inner.One(2))).unwrap()
+    testout.text(format("{}", both))
+    let read: Result<Outer, DeError> = from_str(both.as_str())
+    match read {
+        Result.Ok(Outer.Pair(value, inner)) => match value {
+            Option.Some(n) => match inner {
+                Inner.One(m) => testout.line(format("pair {} {}", n, m)),
+                Inner.Unit => testout.line(format("pair unit")),
+            }
+            Option.None => testout.line(format("pair none")),
+        }
+        Result.Ok(_) => testout.line(format("unexpected variant")),
+        Result.Err(e) => testout.line(format("{}", e.to_string())),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "name: edge",
+            "servers:",
+            "  - host: a.example",
+            "    port: 80",
+            "    tls: false",
+            "  - host: b.example",
+            "    port: 443",
+            "    tls: true",
+            "protocol:",
+            "  Both:",
+            "    - 80",
+            "    - 443",
+            "backup: null",
+            "weights:",
+            "  a: 1",
+            "note: é",
+            "edge 2 é",
+            "both 80 443",
+            "no backup",
+            "host: a",
+            "port: 1",
+            "tls: true",
+            "missing field 'servers'",
+            "line 1, column 7: expected a string at name",
+            "unknown variant 'Https2' of Protocol at protocol",
+            "line 2, column 1: duplicate key 'name'",
+            "line 1, column 8: invalid escape",
+            "shared 1",
+            "line 5, column 36: aliases expand to too many nodes (the limit is 100000 copied nodes)",
+            "line 1, column 8: the tag '!!python/object:os.system' is not supported (only !!str is)",
+            "first: \"yes\"",
+            "second: plain",
+            "Value: null",
+            "Pair:",
+            "  - 1",
+            "  - One: 2",
+            "pair 1 2",
+        ]))?
+}
