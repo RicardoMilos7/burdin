@@ -1,0 +1,6 @@
+// The package root re-exports what it imports, so its `use` is part of the package's interface even when nothing
+// here uses the names. A `priv use` is not a re-export, so it is reported like any other import.
+use util.{sub}
+priv use util.{mul} //~ L0006
+
+fn present() {}

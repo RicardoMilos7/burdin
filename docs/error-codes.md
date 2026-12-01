@@ -1857,7 +1857,7 @@ fn main() {
 }
 
 // --- lib/src/lib.bd ---
-pub use generated.VALUE
+use generated.VALUE
 ```
 <!-- /error-example -->
 

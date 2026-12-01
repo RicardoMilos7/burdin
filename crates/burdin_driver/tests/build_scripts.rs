@@ -339,7 +339,7 @@ fn a_dependency_script_needs_a_grant_and_is_trusted_when_tested_alone() {
     let lib = temp.path().join("lib");
     let run = temp.path().join("run");
     write(&lib.join("burdin.toml"), &manifest("lib"));
-    write(&lib.join("src/lib.bd"), "pub use extra.VALUE\n");
+    write(&lib.join("src/lib.bd"), "use extra.VALUE\n");
     write(&lib.join("build.bd"), &generating_script("the lib script ran", "extra.bd", "const VALUE: i32 = 1\n"));
     write(&app.join("src/main.bd"), "fn main() {\n    println(\"{}\", lib.VALUE)\n}\n");
     let dependency = "[dependencies]\nlib = { path = \"../lib\" }\n";

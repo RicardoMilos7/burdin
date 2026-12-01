@@ -4,7 +4,7 @@
 
 | Path | What it covers |
 | --- | --- |
-| `geometry/` | A library package: a root module with `pub use`, shapes with operators, derives, an interface, an error enum, a generic type with instance `impl` blocks, extension methods, private items, and every kind of intra-doc link. Its site, its JSON, and its coverage report are the goldens in `expect/`. |
+| `geometry/` | A library package: a root module that re-exports with `use`, shapes with operators, derives, an interface, an error enum, a generic type with instance `impl` blocks, extension methods, private items, and every kind of intra-doc link. Its site, its JSON, and its coverage report are the goldens in `expect/`. |
 | `links/broken.bd` | Intra-doc links: every form that resolves, and the ones that do not (`//~ D0001`). |
 | `links/private.bd` | A link to a `priv` item (`//~ D0002`), which `--private` makes work. |
 | `safety/escape.bd` | Markup and `javascript:` addresses in a doc comment stay text. |

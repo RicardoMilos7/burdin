@@ -1,1 +1,1 @@
-pub const ANSWER: i32 = 42
+const ANSWER: i32 = 42

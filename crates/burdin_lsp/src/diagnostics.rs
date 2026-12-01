@@ -59,7 +59,11 @@ pub fn lint(package: &mut Package) -> Vec<Diagnostic> {
                 .iter()
                 .zip(&modules)
                 .filter_map(|((p, tree), module)| {
-                    Some(burdin_lint::Source { file: package.db.file_id(p)?, module, ast: &tree.ast })
+                    // A library root is `src/<package>.bd`, or `src/lib.bd` when there is none (PKG2).
+                    let is_root = module.len() == 1
+                        && (module[0] == package.name
+                            || (module[0] == "lib" && !modules.iter().any(|m| m.len() == 1 && m[0] == package.name)));
+                    Some(burdin_lint::Source { file: package.db.file_id(p)?, module, ast: &tree.ast, is_root })
                 })
                 .collect();
             let input = burdin_lint::Input { sources: package.db.sources(), files: sources, program, config: &config };

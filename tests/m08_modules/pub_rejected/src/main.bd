@@ -1,0 +1,13 @@
+//@ compile-fail
+// Burdin has no `pub`: an item is public unless it is `priv`, and a package's root module re-exports what it
+// imports. `pub` before an item is E0001 with an edit that deletes it, and the item after it still parses and checks.
+
+pub use helpers.secret //~ E0001
+
+pub fn shown(): i32 { //~ E0001
+    secret()
+}
+
+fn main() {
+    println("{shown()}")
+}

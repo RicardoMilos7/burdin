@@ -1,5 +1,5 @@
 //! Builds the documented API from the syntax trees (`spec/doc.md`, DC7-DC16): the items of every module, the members
-//! that other blocks add to a type, the `pub use` re-exports, and the resolution of every intra-doc link.
+//! that other blocks add to a type, the re-exports of a package's root module, and the resolution of every intra-doc link.
 
 use crate::markdown;
 use crate::model::*;
@@ -371,10 +371,10 @@ fn resolve_type(cx: &Ctx, mi: usize, ty: &Type) -> Option<Resolution> {
 
 fn reexports(cx: &Ctx, mi: usize, m: &ModuleInput) -> Vec<Reexport> {
     let mut out = Vec::new();
-    for u in m.ast.uses.iter().filter(|u| u.is_pub) {
+    for u in &m.ast.uses {
         let mut binds = Vec::new();
-        binds_of(u, &mut binds);
-        for b in binds {
+        binds_of(u, m.is_root, &mut binds);
+        for b in binds.into_iter().filter(|b| b.public) {
             let target = match cx.index.resolve(None, &b.path) {
                 Some((Cursor::Item { module, name }, used)) if used == b.path.len() => {
                     Resolution::Item { module: cx.index.modules[module].path.clone(), name, member: None }

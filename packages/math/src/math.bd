@@ -1,8 +1,8 @@
-pub use dyn_matrix.DynMatrix
-pub use matrix.Matrix
-pub use num.{approx_eq, binomial, bisect, factorial, gcd, is_prime, lcm, lerp, mod_pow, poly_eval, simpson}
-pub use special.{gamma, ln_gamma}
-pub use stats.{
+use dyn_matrix.DynMatrix
+use matrix.Matrix
+use num.{approx_eq, binomial, bisect, factorial, gcd, is_prime, lcm, lerp, mod_pow, poly_eval, simpson}
+use special.{gamma, ln_gamma}
+use stats.{
     correlation,
     covariance,
     maximum,
@@ -16,4 +16,4 @@ pub use stats.{
     sum,
     variance,
 }
-pub use vector.Vector
+use vector.Vector

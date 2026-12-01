@@ -23,7 +23,7 @@ A feature is in stage 1 only if one of these is true:
    collection, `List.map`, a `Result` returned from `main`, a test that reports a typed failure).
 3. It closes a stage 0 gap that would otherwise be a soundness or consistency problem. Issue #48 closed the known
    stage 0 gaps in stage 0 itself (view lifetime, ranges as values, the tracked move forms, the generic gaps,
-   `pub use` and module visibility, `repr(C)`, and the C pointers and signatures); what remains is listed under
+   re-exports and module visibility, `repr(C)`, and the C pointers and signatures); what remains is listed under
    "Fixes that ship with stage 1".
 
 Everything else waits for stage 2 (tasks and concurrency) or stage 3 (tooling and ecosystem), even if it is already
@@ -197,7 +197,7 @@ together (`containers_graph_search`, `containers_const`, `roundout_text_and_time
 ## Fixes that ship with stage 1
 
 Issue #48 closed most of the stage 0 gaps in stage 0: the view lifetime rule (RT5/E0123), ranges as values,
-the tracked move forms, the generic inference/bounds/signature gaps, `Self` in expressions, `pub use` and the
+the tracked move forms, the generic inference/bounds/signature gaps, `Self` in expressions, re-exports and the
 module rules, `CString.clone`, and the C pointer and signature work (#71). These are what remains; each gets a
 registry code, a test, and a spec update **before** the code, per the working rules.
 
@@ -208,10 +208,10 @@ registry code, a test, and a spec update **before** the code, per the working ru
    function-pointer types and `union` declarations are still missing. `burdin bindgen` (`spec/bindgen.md`, BG6 and
    BG4) declares a function pointer as a `CPtr<CVoid>` and a union as a byte blob, so they remain stage 1/3 work for
    Burdin programs that do not go through the bindings.
-3. **Private modules.** Stage 0 has no syntax for a private module. The rule is that a dependency's non-root
-   modules are hidden: only its root (`src/<package>.bd` or `src/lib.bd`) is reachable, and it re-exports what it
-   wants with `pub use` (`m08_modules/reexports*`). A `priv` marker on a module can refine this in stage 1 if a
-   project needs it.
+3. **Private modules.** There is no syntax for a private module, and there is no `pub`: every module of a
+   dependency is reachable by its path, and its root (`src/<package>.bd` or `src/lib.bd`) re-exports what it imports
+   unless the import is `priv use` (`m08_modules/reexports*`, `dependency_modules`). A `priv` marker on a module can
+   refine this in stage 1 if a project needs it.
 4. **C ABI aggregates by value.** Passing or returning a `repr(C)` struct by value is E0162 because the platform
    coercions (register packing, `sret`) are not implemented. A bindgen target that must call such a C function
    would need that lowering.

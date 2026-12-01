@@ -5,10 +5,10 @@
 // The public types are `Regex`, `Match` (one matched span with its text), `Captures` (the groups of one match), and
 // `RegexError` (a bad pattern, with the byte offset of the problem).
 
-pub use errors.RegexError
-use compile.{Program, compile}
-use parse.parse
-use vm.run
+use errors.RegexError
+priv use compile.{Program, compile}
+priv use parse.parse
+priv use vm.run
 
 /// A compiled regular expression (RX9). It does not change after `new`, so one can serve many searches.
 ///

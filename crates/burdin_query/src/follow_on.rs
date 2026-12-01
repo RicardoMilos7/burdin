@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn imports_declare_their_leaves_not_their_module_path() {
-        let names = names_of("pub use other.first\nuse third.{fourth, Fifth}\n");
+        let names = names_of("priv use other.first\nuse third.{fourth, Fifth}\n");
         for expected in ["first", "fourth", "Fifth"] {
             assert!(names.contains(&expected.to_string()), "{expected} missing from {names:?}");
         }

@@ -1,6 +1,7 @@
-//! Moving a top-level item to another module of the same package (RF14). The item keeps its name, so the module it
-//! left re-exports it with `pub use`: every file that used it keeps working and needs no edit. The names the item
-//! used from its old module are imported into the new one, since a module does not see its siblings' items.
+//! Moving a top-level item to another module of the same package (RF14). The item keeps its name. The module it left
+//! imports it from the new one, so its own code keeps working (a package root re-exports it, so other packages do
+//! too), and every other module that imported it from the old module imports it from the new one instead. The names
+//! the item used from its old module are imported into the new one, since a module does not see its siblings' items.
 
 use crate::tree;
 use crate::{Engine, Outcome, Refusal, apply, refuse};
@@ -86,8 +87,8 @@ pub fn item(engine: &mut Engine<'_>, path: &str, lo: u32, hi: u32, to: &str) -> 
         target_new.push('\n');
     }
     let mut header: Vec<String> = needed.iter().map(|n| format!("use {}.{n}", from_module.join("."))).collect();
-    // The source re-exports the item, so the files that used it need no edit.
-    let reexport = format!("pub use {}.{name}", target_module.join("."));
+    // The source imports the item from its new module, so the code it keeps needs no edit.
+    let import = format!("use {}.{name}", target_module.join("."));
     if let Some(at) = insertion_point(&target_new)
         && !header.is_empty()
     {
@@ -96,16 +97,58 @@ pub fn item(engine: &mut Engine<'_>, path: &str, lo: u32, hi: u32, to: &str) -> 
     }
     target_new.push_str(&item_text);
     target_new.push('\n');
-    // The source loses the item and gains the re-export.
+    // The source loses the item and gains the import.
     let (remove_lo, remove_hi) = with_doc_comment(&text, span.lo as usize, span.hi as usize);
     let mut source_new = apply(&text, vec![(remove_lo, remove_hi, String::new())]);
     let at = insertion_point(&source_new)
         .ok_or_else(|| Refusal(format!("cannot find where the `use` declarations of `{path}` end")))?;
-    source_new.insert_str(at, &format!("{reexport}\n"));
+    source_new.insert_str(at, &format!("{import}\n"));
     let mut edited = BTreeMap::new();
     edited.insert(path.to_string(), source_new);
+    // Only a package root re-exports what it imports: every other module that imported the item from the old module
+    // imports it from the new one now.
+    for other in engine.entry_files() {
+        if other == path || other == target_path {
+            continue;
+        }
+        let other_text = engine.text(&other);
+        let uses = engine.ast(&other)?.ast.uses.clone();
+        if let Some(changed) = retarget_imports(&other_text, &uses, &from_module, &target_module, &name) {
+            edited.insert(other, changed);
+        }
+    }
     edited.insert(target_path, target_new);
     engine.verify(edited, &std::collections::HashMap::new())
+}
+
+/// `text` with every import of `name` from the module `from` changed to import it from `to`, or `None` when it has
+/// none. `use from.name` and `use from.name as x` change their path; a name in a `use from.{...}` list leaves the
+/// list and gets a `use to.name` line of its own.
+fn retarget_imports(text: &str, uses: &[UseDecl], from: &[String], to: &[String], name: &str) -> Option<String> {
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for u in uses {
+        let path: Vec<&str> = u.path.iter().map(|i| i.name.as_str()).collect();
+        let keyword = if u.is_priv { "priv use" } else { "use" };
+        if u.items.is_empty() {
+            if path.len() == from.len() + 1 && path[..from.len()] == *from && path[from.len()] == name {
+                let lo = u.path[0].span.lo as usize;
+                let hi = u.path[path.len() - 1].span.hi as usize;
+                edits.push((lo, hi, format!("{}.{name}", to.join("."))));
+            }
+            continue;
+        }
+        if path != from || !u.items.iter().any(|i| i.name == name) {
+            continue;
+        }
+        let rest: Vec<&str> = u.items.iter().map(|i| i.name.as_str()).filter(|n| *n != name).collect();
+        let mut replacement = String::new();
+        if !rest.is_empty() {
+            replacement.push_str(&format!("{keyword} {}.{{{}}}\n", from.join("."), rest.join(", ")));
+        }
+        replacement.push_str(&format!("{keyword} {}.{name}", to.join(".")));
+        edits.push((u.span.lo as usize, u.span.hi as usize, replacement));
+    }
+    (!edits.is_empty()).then(|| apply(text, edits))
 }
 
 /// The names a file's `use` declarations bring into scope.
@@ -137,7 +180,7 @@ fn insertion_point(text: &str) -> Option<usize> {
         } else if !trimmed.is_empty() {
             in_header = false;
         }
-        if trimmed.starts_with("use ") || trimmed.starts_with("pub use ") {
+        if trimmed.starts_with("use ") || trimmed.starts_with("priv use ") {
             last_use = Some(at + raw.len());
         }
         at += raw.len();
@@ -178,7 +221,7 @@ mod tests {
         let changes = item(&mut engine, "main.bd", lo, hi, "util").expect("moved");
         let source = changes.iter().find(|c| c.path == "main.bd").expect("source").after.clone();
         let target = changes.iter().find(|c| c.path == "util.bd").expect("target").after.clone();
-        assert!(source.contains("pub use util.helper"), "{source}");
+        assert!(source.contains("use util.helper"), "{source}");
         assert!(!source.contains("fn helper"), "{source}");
         assert!(target.contains("fn helper"), "{target}");
         let _ = after(Ok(changes), "main.bd", main);

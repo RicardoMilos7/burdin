@@ -56,7 +56,7 @@ the executable form. Two decisions worth calling out here:
 | Drop | Scope-end drops, fields, temporaries, early exits, drop flags | L |
 | Heap | `Heap<T>` on C `malloc`/`free` | S |
 | Errors | `Option`, `Result<T, E>` with explicit `E`, `?` with `From`, `orelse` with a default value, `unwrap`, `expect`; panics abort | M |
-| Modules | Files as modules, `use` with braces and `as`, `priv`, `pub use` re-exports, a prelude; one package with a minimal `burdin.toml` | M |
+| Modules | Files as modules, `use` with braces and `as`, `priv`, re-exports from the package root, a prelude; one package with a minimal `burdin.toml` | M |
 | Unsafe and C | `unsafe`/`unsafe fn`, `extern "C"` blocks and exported functions, `CPtr<T>` operations, `repr(C)` structs, used for libc and the LLVM C API | M |
 | Tests | `test` blocks with `[ignore]`, `[timeout(ms)]`, `[should_panic]`, and `[should_fail]` attributes, `assert` and `assert_eq` returning errors, a concurrent runner with captured output and per-test processes | M |
 | Diagnostics and driver | Spans, error codes (see `../tests/README.md`), `burdin build`, `run`, `test` | M |

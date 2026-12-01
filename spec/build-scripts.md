@@ -80,8 +80,9 @@ fn main() {
 Every `.bd` file under `<out>/src/` becomes a module of the package, with the same path it would have under the
 package's own `src/`: `<out>/src/generated.bd` is module `generated`, and `<out>/src/geometry/shapes.bd` is
 `geometry.shapes`. Generated modules are ordinary modules: they can be imported, can import each other and the
-package's source modules, and are visible to another package exactly as far as the package's root re-exports them
-(`use lib.generated.X` when the root has `pub use generated.X`).
+package's source modules, and are visible to another package like any other module: by their path
+(`use lib.generated.X`), or through the root when it re-exports them (`use lib.X` when the root has
+`use generated.X`).
 
 - A generated module whose path repeats a source module's path is E0262: a script may add module names, never
   replace the package's own source.

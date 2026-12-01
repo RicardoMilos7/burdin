@@ -155,8 +155,10 @@ default, and the removal or rename-to of a parameter the body uses.
 `burdin refactor move-item <position> --to <module>` moves a top-level function, constant, struct, enum, type alias, or
 interface into another module of the same package.
 
-- The item keeps its name, so the module it left re-exports it: `pub use <new module>.<name>` goes after its last `use`.
-  Every file that used the item keeps working.
+- The item keeps its name. The module it left imports it, `use <new module>.<name>` after its last `use`, so its own
+  code keeps working (and a package root re-exports it). Every other module that imported the item from the old
+  module imports it from the new one: `use <old>.<name>` changes its path, and a name in a `use <old>.{...}` list
+  leaves the list for a `use <new module>.<name>` of its own.
 - The names the item used from its old module are imported into the new one (`use <old module>.<name>`), unless the new
   module already has them. An item that uses names of the package root is refused when it moves out of the root, since
   no other module can import them.

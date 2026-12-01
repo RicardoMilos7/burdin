@@ -226,11 +226,11 @@ pub struct Item {
     pub implementations: Vec<Implementation>,
     pub operators: Vec<Member>,
     pub extensions: Vec<Member>,
-    /// The modules that re-export the item with `pub use`.
+    /// The modules that re-export the item: a package's root module re-exports what it imports.
     pub reexported_by: Vec<String>,
 }
 
-/// A `pub use` of a module: what it makes reachable under this module's name.
+/// A re-export of a package's root module: what one of its `use` declarations makes reachable under its name.
 #[derive(Clone, Debug)]
 pub struct Reexport {
     /// The name it is reachable by.

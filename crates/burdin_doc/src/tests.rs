@@ -239,9 +239,9 @@ fn links_to_private_items_are_reported_once() {
 }
 
 #[test]
-fn pub_use_is_a_reexport() {
-    let lib = "//! The library.\npub use inner.{answer}\npub use inner\n";
-    let inner = "/// The answer.\nfn answer(): i32 { 42 }\n";
+fn a_root_use_is_a_reexport() {
+    let lib = "//! The library.\nuse inner.{answer}\nuse inner\npriv use inner.{hidden}\n";
+    let inner = "/// The answer.\nfn answer(): i32 { 42 }\n/// Kept out.\nfn hidden(): i32 { 1 }\n";
     let f = Fixture::new(&[("lib", lib), ("inner", inner)]);
     let (api, _) = f.api(false);
     let lib = api.module(&["lib".to_string()]).unwrap();

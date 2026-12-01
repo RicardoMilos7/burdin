@@ -1,3 +1,8 @@
-fn answer(): i32 {
-    42
+// The root re-exports `answer`. `secret` is `priv`, so importing it here does not widen it; `priv use` keeps `extra`
+// to the root; and `inner`'s own import of `depth` is private to `inner`.
+use inner.{answer, secret}
+priv use inner.extra
+
+fn total(): i32 {
+    answer() + extra() + secret()
 }

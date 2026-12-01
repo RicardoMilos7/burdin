@@ -265,7 +265,7 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   `{error}`): the root's type (a local, a parameter, or `self`), then each field's declared type and each method's
   return type, so the list appears on the keystroke that types the dot (issue #879). A name that is an official
   package (`json.`, `crypto.`) lists its public API even when no file of the package imports it: the items its root
-  declares and the ones its `pub use` declarations re-export, transitively, and the modules it re-exports by name
+  declares and the ones its `use` declarations re-export (every one but a `priv use`), and its modules
   (`crypto.hash`). Accepting one of those names when the file does not load the package adds its `use` as an
   `additionalTextEdits` entry, as a bare name does (`http.Cli` accepts `Client` and inserts `use http`), when the client
   advertises `additionalTextEditsSupport`. The package itself, a local module of that name, or a path or git dependency

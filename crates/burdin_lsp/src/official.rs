@@ -3,7 +3,7 @@
 //! The official packages are part of the standard library's surface: a file reaches one with `use json`, with no
 //! `[dependencies]` entry and without the package joining the build until something imports it. Completion may
 //! therefore ask about a package the package's graph does not have, and it must see the whole public API the compiler
-//! would load, `pub use` re-exports included. This index parses every official package once per session; a path or git
+//! would load, the root module's re-exports included. This index parses every official package once per session; a path or git
 //! dependency is not indexed, because it is reachable only through the manifest the package already declares.
 
 use crate::index::{FileIndex, Item, Kind};
@@ -20,10 +20,11 @@ pub struct OfficialIndex {
 
 /// One official package's root API.
 pub struct OfficialPackage {
-    /// The items the package root exports: its own public top-level items, then the ones its `pub use` declarations
-    /// re-export, transitively, in declaration order. A name is listed once.
+    /// The items the package root exports: its own public top-level items, then the ones its `use` declarations
+    /// re-export (every one but a `priv use`), in declaration order. A name is listed once.
     pub items: Vec<Item>,
-    /// The module names the root re-exports (`pub use hash`) and their aliases, for completion after `crypto.`.
+    /// The module names reachable after `crypto.`, for completion: every top-level module and the aliases the root
+    /// re-exports (`use hash as h`).
     pub modules: Vec<String>,
     /// The package's root file, spelled as the databases spell it (`src/<name>.bd` or `src/lib.bd`).
     root_file: String,
@@ -79,15 +80,20 @@ fn index_package(name: &str, dir: &Path) -> Option<OfficialPackage> {
         let ast = burdin_syntax::parse(FileId(0), &text, &mut diagnostics);
         indexes.insert(path.clone(), Rc::new(FileIndex::new(&ast, &text)));
     }
-    let mut builder = Builder { indexes: &indexes, items: Vec::new(), modules: Vec::new(), seen: BTreeSet::new() };
-    builder.root(&root);
+    // Every module is reachable by its path (`crypto.hash`); the root's module aliases are added below.
+    let modules: Vec<String> =
+        files.keys().filter(|path| path.len() == 1 && **path != root).map(|path| path[0].clone()).collect();
+    let mut builder = Builder { indexes: &indexes, root: &root, items: Vec::new(), modules, seen: BTreeSet::new() };
+    builder.root();
     let Builder { items, modules, .. } = builder;
     Some(OfficialPackage { items, modules, root_file })
 }
 
-/// Resolves a module's exported API from its syntax index, following `pub use` re-exports.
+/// Resolves a package's exported API from its syntax index, following the root module's re-exports: its `use`
+/// declarations that are not `priv use`.
 struct Builder<'a> {
     indexes: &'a BTreeMap<Vec<String>, Rc<FileIndex>>,
+    root: &'a [String],
     items: Vec<Item>,
     modules: Vec<String>,
     seen: BTreeSet<String>,
@@ -95,13 +101,13 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     /// Adds the root module's own public items and everything it re-exports.
-    fn root(&mut self, root: &[String]) {
-        let Some(ix) = self.indexes.get(root) else { return };
+    fn root(&mut self) {
+        let Some(ix) = self.indexes.get(self.root) else { return };
         let (items, uses) = (ix.items.clone(), ix.uses.clone());
         for item in items.iter().filter(|item| item.parent.is_none()) {
             self.push(item);
         }
-        for u in uses.iter().filter(|u| u.is_pub) {
+        for u in uses.iter().filter(|u| !u.is_priv) {
             let path: Vec<String> = u.path.iter().map(|(segment, _)| segment.clone()).collect();
             if !u.items.is_empty() {
                 for (name, _) in &u.items {
@@ -139,8 +145,8 @@ impl Builder<'_> {
         }
     }
 
-    /// The public item `name` a module exports, directly or through its own `pub use` declarations. `visiting` stops a
-    /// cycle of re-exports from recursing forever.
+    /// The public item `name` a module exports, directly or, for the root module, through its re-exports. `visiting`
+    /// stops a cycle of re-exports from recursing forever.
     fn resolve(&self, module: &[String], name: &str, visiting: &mut BTreeSet<Vec<String>>) -> Option<Item> {
         if !visiting.insert(module.to_vec()) {
             return None;
@@ -149,7 +155,10 @@ impl Builder<'_> {
         if let Some(item) = ix.items.iter().find(|item| item.parent.is_none() && !item.is_priv && item.name == name) {
             return Some(item.clone());
         }
-        for u in ix.uses.iter().filter(|u| u.is_pub) {
+        if module != self.root {
+            return None;
+        }
+        for u in ix.uses.iter().filter(|u| !u.is_priv) {
             let path: Vec<String> = u.path.iter().map(|(segment, _)| segment.clone()).collect();
             if u.items.iter().any(|(imported, _)| imported == name)
                 && let Some(item) = self.resolve(&path, name, visiting)
@@ -183,7 +192,7 @@ mod tests {
         for name in ["from_str", "to_string", "to_string_pretty"] {
             assert!(json.items.iter().any(|item| item.name == name), "json does not export `{name}`");
         }
-        // A package whose root is only `pub use` declarations: the items and the modules are both reachable.
+        // A package whose root is only `use` declarations: the items and the modules are both reachable.
         let crypto = index.get("crypto").expect("crypto is an official package");
         for name in ["HashAlg", "Sha256", "CryptoError", "hmac"] {
             assert!(crypto.items.iter().any(|item| item.name == name), "crypto does not export `{name}`");
