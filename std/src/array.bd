@@ -2,9 +2,11 @@
 // writable view of each. `array.into_iter()` and `array.iter_mut()` stay compiler methods, since an array cannot be
 // an extension receiver; they return these structs.
 
+use fmt.{Debug, Formatter}
 use iter.Iterator
 use list.IterMut
 use mem.drop
+use set.Set
 
 unsafe IterMut<&mut [T; N]> : Iterator<&mut T> {
     /// A writable view of the next element, or `None` after the last.
@@ -58,4 +60,122 @@ ArrayIntoIter<T, N> : Iterator<T> {
         let base = unsafe { &self.data.value as CPtr<[T; N]> as CPtr<T> }
         Option.Some(unsafe { __read(base + at) })
     }
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// Fixed-size arrays compare element by element: `==`, `<`, the `Eq` and `Ord` bounds, `cmp`, and hashing for `Set` and `Map` keys.
+
+priv fn same<T: Eq>(a: T, b: T): bool {
+    a == b
+}
+
+priv fn least<T: Ord>(a: T, b: T): T {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+priv struct Grid : Eq, Ord, Hash {
+    cells: [i32; 3],
+    tag: char,
+}
+
+test "array eq ord" {
+    let a: [i32; 3] = [1, 2, 3]
+    let b: [i32; 3] = [1, 2, 4]
+    testout.line(format("{} {} {}", a == [1, 2, 3], a == b, a != b))
+    testout.line(format("{} {} {} {}", a < b, a <= b, a > b, a >= b))
+    testout.line(format("{} {}", same(a, [1, 2, 3]), same(["a", "b"], ["a", "b"])))
+    testout.line(format("{}", least(a, b) == a))
+    let nested: [[i32; 2]; 2] = [[1, 2], [3, 4]]
+    testout.line(format("{}", nested == [[1, 2], [3, 4]]))
+
+    let mut m = Map<[i32; 2], i32>.new()
+    m.insert([1, 2], 5)
+    m.insert([2, 1], 6)
+    m.insert([1, 2], 7)
+    m.insert([1, 3], 8)
+    m.remove([1, 3])
+    testout.line(format("{:?} {:?} {}", m.get([2, 1]), m.get([9, 9]), m.len()))
+
+    testout.line(format("{:?} {:?} {:?}", a.cmp(a), a.cmp(b), b.cmp(a)))
+
+    let mut s = Set<Grid>.new()
+    s.insert(Grid { cells: [1, 2, 3], tag: 'g' })
+    testout.line(format("{}", s.contains(Grid { cells: [1, 2, 3], tag: 'g' })))
+    testout.line(format("{}", Grid { cells: [1, 2, 3], tag: 'g' } < Grid { cells: [1, 2, 4], tag: 'a' }))
+    assert_eq(testout.taken(), testout.lines([
+            "true false true",
+            "true true false false",
+            "true true",
+            "true",
+            "true",
+            "Some(6) None 2",
+            "Equal Less Greater",
+            "true",
+            "true",
+        ]))?
+}
+
+// An array's owning iterator (`ArrayIntoIter`, a struct of `std` over a `ManuallyDrop<[T; N]>`) hands each element
+// out once and drops, when it goes out of scope, only the elements it did not hand out. The element it handed out
+// is the caller's, and drops with the caller's other locals (issue #1017).
+
+priv struct Noisy {
+    id: i32,
+}
+
+Noisy : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {}", self.id))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_array_into_iter_drops() {
+    let a = [Noisy { id: 1 }, Noisy { id: 2 }, Noisy { id: 3 }]
+    let mut it = a.into_iter()
+    let first = it.next().unwrap()
+    testout.line(format("got {}", first.id))
+    let mut total = 0
+    for x in [10, 20, 30].into_iter() {
+        total = total + x
+    }
+    testout.line(format("{}", total))
+}
+
+test "array into iter drops" {
+    run_array_into_iter_drops()
+    assert_eq(testout.taken(), testout.lines(["got 1", "60", "drop 1", "drop 2", "drop 3"]))?
+}
+
+// Tuples derive Copy, Clone, Eq, Ord, Hash, Default, and Debug (of size 2 to 4). Arrays derive Copy, Clone, Eq,
+// Ord, and Hash; they have no derived `Debug` and no `Default` (`spec/stdlib.md`, "Interface coverage").
+
+priv struct TupleHolder : Copy, Clone, Eq, Ord, Hash, Default, Debug {
+    pair: (i32, bool),
+}
+
+priv struct ArrayHolder : Copy, Clone, Eq, Ord, Hash {
+    items: [i32; 3],
+}
+
+test "interfaces tuples arrays" {
+    let pair = TupleHolder.default()
+    let same = TupleHolder { pair: (0, false) }
+    testout.line(format("{} {} {} {}", pair.pair.0 == 0, !pair.pair.1, pair == same, pair.hash() == same.hash()))
+    let small = ArrayHolder { items: [1, 2, 3] }
+    let big = ArrayHolder { items: [1, 2, 4] }
+    testout.line(
+        format(
+            "{} {} {}",
+            small == small.clone(),
+            small < big,
+            small.hash() == ArrayHolder { items: [1, 2, 3] }.hash(),
+        ),
+    )
+    assert_eq(testout.taken(), testout.lines(["true true true true", "true true true"]))?
 }

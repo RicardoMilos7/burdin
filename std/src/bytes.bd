@@ -443,3 +443,101 @@ priv fn debug_bytes(name: str, bytes: [u8], mut f: Formatter) {
     }
     f.write_str("]")
 }
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// `BytesMut` is the growable buffer: push, extend, index, truncate, and `freeze` into a `Bytes`.
+
+test "bytes mut" {
+    let mut b = BytesMut.new()
+    testout.line(format("{} {}", b.len(), b.is_empty()))
+    b.push(1)
+    b.push(2)
+    b.extend(BytesMut.from_text("hey").as_slice())
+    b.push_text("é")
+    testout.line(format("{} {:?}", b.len(), b))
+    b[0] = 9
+    testout.line(format("{} {:?} {:?}", b[0], b.get(1), b.get(99)))
+    b.truncate(4)
+    testout.line(format("{:?}", b))
+    b.truncate(100)
+    testout.line(format("{}", b.len()))
+    let copy = b.to_list()
+    testout.line(format("{}", copy.len()))
+    let frozen = b.freeze()
+    testout.line(format("{} {}", frozen.len(), frozen.to_hex()))
+    let mut c = BytesMut.from_list(copy)
+    let mut same = BytesMut.new()
+    same.push(9)
+    same.push(2)
+    same.push(104)
+    same.push(101)
+    testout.line(format("{}", c == same))
+    c.clear()
+    testout.line(format("{}", c.is_empty()))
+    assert_eq(testout.taken(), testout.lines([
+            "0 true",
+            "7 BytesMut[1, 2, 104, 101, 121, 195, 169]",
+            "9 Some(2) None",
+            "BytesMut[9, 2, 104, 101]",
+            "4",
+            "4",
+            "4 09026865",
+            "true",
+            "true",
+        ]))?
+}
+
+// `Bytes` shares its storage: a clone or a slice copies no bytes, and each handle stays valid on its own.
+
+test "bytes share" {
+    let mut b = BytesMut.new()
+    b.extend(BytesMut.from_text("hello, world").as_slice())
+    let all = b.freeze()
+    let hello = all.slice(0, 5)
+    let world = all.slice(7, 12)
+    testout.line(format("{:?} {:?}", hello.to_text(), world.to_text()))
+    let inner = world.slice(1, 4)
+    testout.line(format("{:?} {}", inner.to_text(), inner.len()))
+    let (left, right) = all.split_at(5)
+    testout.line(format("{} {}", left.len(), right.len()))
+    testout.line(format("{:?}", right.to_text()))
+    testout.line(format("{} {}", hello[0], world[4]))
+    testout.line(format("{:?} {:?}", all.get(0), all.get(12)))
+    let copy = all.clone()
+    testout.line(format("{} {}", copy == all, copy == hello))
+    testout.line(format("{}", Bytes.new().is_empty()))
+    testout.line(format("{:?}", Bytes.from_text("hi")))
+    let owned = hello.to_list()
+    testout.line(format("{}", owned.len()))
+    // The original handle can go while the slices live on.
+    let kept = all.slice(0, 2)
+    testout.line(format("{:?}", kept.to_text()))
+    assert_eq(testout.taken(), testout.lines([
+            "Ok(\"hello\") Ok(\"world\")",
+            "Ok(\"orl\") 3",
+            "5 7",
+            "Ok(\", world\")",
+            "104 100",
+            "Some(104) None",
+            "true false",
+            "true",
+            "Bytes[104, 105]",
+            "5",
+            "Ok(\"he\")",
+        ]))?
+}
+
+test "bytes index out of bounds" [should_panic("BytesMut index out of bounds")] {
+    let mut b = BytesMut.new()
+    b.push(1)
+    println("before")
+    println("{}", b[3])
+}
+
+test "bytes slice out of bounds" [should_panic("Bytes slice out of bounds")] {
+    let b = Bytes.from_text("abc")
+    println("before")
+    let s = b.slice(2, 5)
+    println("{}", s.len())
+}

@@ -586,6 +586,7 @@ interface Iterator<T> {
     /// assert_eq([5, 6, 7].into_iter().position(|x| x == 6), Option.Some(1))
     /// ```
     fn position<F: FnMut(T): bool>(mut self, own f: F): Option<usize> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut i: usize = 0
         loop {

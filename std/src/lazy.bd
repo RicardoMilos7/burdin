@@ -167,3 +167,109 @@ Lazy<T, F> where F: FnOnce(): T {
 fn lazy<T, F: FnOnce(): T>(own init: F): Lazy<T, F> {
     Lazy { value: List<T>.new(), init: Option.Some(init) }
 }
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// `lazy(init)` computes its value the first time `force` asks, and keeps it. `peek` looks without computing.
+
+priv fn expensive(n: i32): i32 {
+    testout.line(format("computing {n}"))
+    n * 2
+}
+
+test "lazy basic" {
+    let base = 21
+    let mut l = lazy(|| expensive(base))
+    testout.line(format("{} {:?}", l.is_forced(), l.peek()))
+    testout.line(format("{}", *l.force()))
+    testout.line(format("{}", *l.force()))
+    testout.line(format("{} {:?}", l.is_forced(), l.peek()))
+    let mut text = lazy(|| String.from("cached"))
+    let t = text.force()
+    testout.line(format("{}", t.len()))
+    assert_eq(testout.taken(), testout.lines(["false None", "computing 21", "42", "42", "true Some(42)", "6"]))?
+}
+
+// `Once` is empty until it is set, once: a second `set` is refused, and `get_or_init` runs its closure only the first
+// time. `take` empties the cell so it can be set again.
+
+priv fn expensive_once_basic(): i32 {
+    testout.line(format("computing"))
+    42
+}
+
+test "once basic" {
+    let mut o = Once<i32>.new()
+    testout.line(format("{} {:?}", o.is_set(), o.get()))
+    testout.line(format("{}", o.set(1)))
+    testout.line(format("{}", o.set(2)))
+    testout.line(format("{} {:?}", o.is_set(), o.get()))
+    testout.line(format("{:?}", o.take()))
+    testout.line(format("{:?}", o.take()))
+    testout.line(format("{}", o.set(3)))
+    let mut p = Once<i32>.new()
+    let v = p.get_or_init(expensive_once_basic)
+    testout.line(format("{}", *v))
+    let w = p.get_or_init(expensive_once_basic)
+    testout.line(format("{}", *w))
+    let mut names = Once<String>.new()
+    let name = names.get_or_init(|| String.from("burdin"))
+    testout.line(format("{}", name.len()))
+    assert_eq(testout.taken(), testout.lines([
+            "false None",
+            "true",
+            "false",
+            "true Some(1)",
+            "Some(1)",
+            "None",
+            "true",
+            "computing",
+            "42",
+            "42",
+            "6",
+        ]))?
+}
+
+// A value that `Once.set` refuses is dropped at once, a stored one with its cell or when it is taken, and a `Lazy` that
+// was never forced never builds its value.
+
+priv struct Tag {
+    id: i32,
+}
+
+Tag : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_once_lazy_drops() {
+    let mut o = Once<Tag>.new()
+    testout.line(format("{}", o.set(Tag { id: 1 })))
+    testout.line(format("{}", o.set(Tag { id: 2 })))
+    testout.line(format("after set"))
+    let _taken = o.take()
+    testout.line(format("taken"))
+    let unforced = lazy(|| Tag { id: 3 })
+    testout.line(format("{}", unforced.is_forced()))
+    let mut forced = lazy(|| Tag { id: 4 })
+    testout.line(format("{}", forced.force().id))
+    testout.line(format("end"))
+}
+
+test "once lazy drops" {
+    run_once_lazy_drops()
+    assert_eq(testout.taken(), testout.lines([
+            "true",
+            "drop 2",
+            "false",
+            "after set",
+            "taken",
+            "false",
+            "4",
+            "end",
+            "drop 4",
+            "drop 1",
+        ]))?
+}

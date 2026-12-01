@@ -1008,7 +1008,7 @@ storable, so `List<str>` and `List<&T>` are rejected (E0120).
 `List<T>` implements `Eq` when `T: Eq` (issue #928). Two lists are equal when they have the same length and
 their elements are equal in order: `[1, 2] != [2, 1]` and `[1] != [1, 1]`. Equal lists hash alike (`derives.md`,
 "Hash"). `List` has no `Ord`. `assert_eq` and `assert_ne` take lists of an `Eq` element type, and `contains` searches
-with the same `==`. Tests: `m24_stdlib/list_equality`, `list_equality_needs_eq`.
+with the same `==`. Tests: `std/src/list.bd`, `m24_stdlib/list_equality_needs_eq`.
 
 `List<T>` is `Iterable`, so every lazy `Iterator` adapter and consumer (`map`, `filter`, `fold`, `any`, `all`, `find`,
 `zip`, `rev`, `sum`, `to_list`, `collect`, ...) can be called directly on a list without `.iter()` (`iterators.md`,
@@ -1050,11 +1050,10 @@ the iterator the drain returned.
 `List<T>`/`ListIntoIter<T>` whatever `A` is. A stored allocator value cannot be duplicated, because `Allocator` does
 not require `Clone`; the source keeps its own allocator and the moved elements are freed through `Global`.
 
-Tests: `m24_stdlib/list_capacity`, `list_access`, `list_bulk_edits`, `list_drop_order`, `list_allocator_methods`,
-`list_leaks`, `list_const`, `list_get_mut_immutable` (E0113), `list_extend_from_slice_needs_clone` (E0141),
-`list_capacity_stored_allocator` (E0272), `list_with_capacity_in_not_allocator` (E0270), `list_drain_not_range`
-(E0003), `list_append_wrong_allocator` (E0003), `list_get_mut_borrow` (E0111), `list_swap_remove_out_of_bounds`,
-`list_split_off_out_of_bounds`, `list_drain_out_of_bounds`, and `list_reserve_overflow`.
+Tests: `std/src/list.bd`,
+`m24_stdlib/list_leaks`, `std/src/list.bd`, `m24_stdlib/list_get_mut_immutable` (E0113), `m24_stdlib/list_extend_from_slice_needs_clone` (E0141),
+`m24_stdlib/list_capacity_stored_allocator` (E0272), `m24_stdlib/list_with_capacity_in_not_allocator` (E0270), `m24_stdlib/list_drain_not_range`
+(E0003), `m24_stdlib/list_append_wrong_allocator` (E0003), `m24_stdlib/list_get_mut_borrow` (E0111), `std/src/list.bd`, and `std/src/list.bd`.
 
 ## Slices (issue #710)
 
@@ -1249,7 +1248,7 @@ order), and `Default` (an empty map; only for the default allocator). A struct t
 these when its key and value types allow it. `Eq` and `Debug` are ordinary impl blocks in `std/src/map.bd`
 (`Map<K, V, A> : Eq where K: Eq, V: Eq` and `Map<K, V, A> : Debug where K: Debug, V: Debug`), like `List`'s, so `==`,
 `{:?}`, a derive over a field, and a generic bound all go through them (issue #1131). Tests:
-`m24_stdlib/list_map_std_impls`.
+`std/src/list.bd`.
 
 ### Lookups take the key type (issue #1017)
 
@@ -1258,9 +1257,9 @@ Every lookup takes the map's own key type: `get`, `get_mut`, `contains_key`, `re
 taking a `str`): a method has one signature and the language has no specialization, so the map is written in Burdin
 with `key: K` throughout (decided in #1017; it replaced the `str` lookups of #712).
 
-Tests: `m24_stdlib/map_views`, `map_in_place`, `map_capacity_interfaces`, `map_views_allocator`,
-and the compile-fail case `map_get_or_needs_eq` (E0141), and
-`map_with_capacity_allocator` (E0272).
+Tests: `std/src/map.bd`,
+and the compile-fail case `m24_stdlib/map_get_or_needs_eq` (E0141), and
+`m24_stdlib/map_with_capacity_allocator` (E0272).
 
 ## `Set<T>` (issue #190)
 
@@ -1894,8 +1893,8 @@ order, issue #703). The decisions behind it:
 - A closure comparator or key function sees views of the values (`&T`), so the helpers return an owned `T`: `min`
   and friends cannot be called on two `str` views (E0121, a view cannot come from two parameters); use `String`.
 
-Tests: `m24_stdlib/ordering_methods`, `cmp_builtin_types`, `cmp_option_result`, `cmp_generic`, `cmp_functions`,
-`reverse`, `cmp_float_has_no_cmp`, `cmp_needs_ord`.
+Tests: `std/src/cmp.bd`,
+`reverse`, `m24_stdlib/cmp_float_has_no_cmp`, `m24_stdlib/cmp_needs_ord`.
 
 ## Hashing (issue #717)
 
@@ -2042,8 +2041,8 @@ A closure whose result mentions a type parameter that only the closure fixes
 type by itself (`or_else(|e| Result.Err(e.len()))`, which leaves the `Result.Ok` type open) needs a named function or a typed
 binding.
 
-Tests: `m24_stdlib/option_combinators`, `option_take_replace`, `result_combinators`, `unwrap_err_on_ok`,
-`option_wrong_default`, `m12_closures/closure_returns_generic_wrapper`.
+Tests: `std/src/option.bd`,
+`m24_stdlib/option_wrong_default`, `m12_closures/closure_returns_generic_wrapper`.
 
 ### `List` convenience methods (issue #483)
 
@@ -2070,8 +2069,8 @@ protocol (`iterators.md`, IT10). `dedup_by_key` removes an element whose key `==
 Its key type `K` is a parameter of the method, as `sort_by_key`'s is, so the closure's result fixes it; a key type that
 does not support `==` (a struct that does not derive `Eq`) is E0141.
 
-Tests: `m24_stdlib/list_retain_reverse`, `list_dedup`, `list_dedup_by_key`, `list_dedup_by_key_needs_eq`, `list_position`, `list_extend_resize`, `list_drops`,
-`list_allocations`, `list_swap_out_of_bounds`.
+Tests: `std/src/list.bd`, `m24_stdlib/list_dedup_by_key_needs_eq`, `std/src/list.bd`,
+`m24_stdlib/list_allocations`, `std/src/list.bd`.
 
 ## Collecting and extending (issue #708)
 
@@ -2746,13 +2745,13 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | `String`, `str`, slicing, ordering | `std/src/text`, `m09_stdlib/unit/src/slice_inclusive`, `m06_conventions/str_views`, `slice_views` |
 | `List` | `std/src/list`, `m06_conventions/for_borrows_list` |
 | Slices and arrays | `m24_stdlib/slice_read`, `slice_write`, `slice_chunks`, `slice_arrays`, `list_as_slice`, `slice_bytes_ascii`, `slice_join_concat`, `slice_binary_search`, `slice_strings`, `slice_edges`, `slice_drops`, `slice_chunks_borrow`, `slice_split_at_mut_borrow`, `slice_as_slice_borrow`, `slice_array_view_borrow`, `slice_fill_needs_clone`, `slice_to_list_needs_clone`, `slice_copy_needs_copy`, `slice_sort_needs_ord`, `slice_reverse_immutable`, `slice_view_immutable_list`, `slice_write_exclusivity`, `slice_const_write`, `slice_const_read`, `slice_chunks_zero`, `slice_windows_zero`, `slice_split_at_bounds`, `slice_rotate_bounds`, `slice_swap_bounds`, `slice_copy_length`, `slice_clone_length` |
-| `List` capacity, access, and bulk edits | `m24_stdlib/list_capacity`, `list_access`, `list_bulk_edits`, `list_drop_order`, `list_allocator_methods`, `list_leaks`, `list_const`, `list_get_mut_immutable`, `list_extend_from_slice_needs_clone`, `list_capacity_stored_allocator`, `list_with_capacity_in_not_allocator`, `list_drain_not_range`, `list_append_wrong_allocator`, `list_get_mut_borrow`, `list_swap_remove_out_of_bounds`, `list_split_off_out_of_bounds`, `list_drain_out_of_bounds`, `list_reserve_overflow` |
+| `List` capacity, access, and bulk edits | `std/src/list.bd`, `m24_stdlib/list_leaks`, `std/src/list.bd`, `m24_stdlib/list_get_mut_immutable`, `m24_stdlib/list_extend_from_slice_needs_clone`, `m24_stdlib/list_capacity_stored_allocator`, `m24_stdlib/list_with_capacity_in_not_allocator`, `m24_stdlib/list_drain_not_range`, `m24_stdlib/list_append_wrong_allocator`, `m24_stdlib/list_get_mut_borrow`, `std/src/list.bd` |
 | `Map` | `std/src/map`, `m09_stdlib/unit/src/word_count` |
 | Iteration | `m13_iterators/*` (`iterators.md`); `m06_conventions/return_aggregate_two_sources` and its error tests (RT3a) |
 | Tasks, scopes, and threads | `s2_tasks/two_tasks`, `moved_value`, `detach_runs`, `yield_interleave`, `scope_disjoint`, `thread_spawn`, `workers_steal`, `stress_many_tasks` |
 | Channels and `select` | `s2_channels/producer_consumer`, `close_semantics`, `bounded_capacity`, `select_priority`, `select_default`, `select_send`, `stress_mpmc`, `select_stress` |
 | Networking and asynchronous I/O | `s2_io/net_tcp_echo`, `net_tcp_messages`, `net_tcp_timeout`, `net_tcp_refused`, `net_udp`, `net_lookup_host`, `file_in_task`, `file_fifo_offload`, `blocking_parks_worker`, `timer_parks_task`, `stress_files`, `stress_connections` (`io.md` lists them by rule) |
-| `Ordering`, `cmp`, `Reverse` | `m24_stdlib/ordering_methods`, `cmp_builtin_types`, `cmp_option_result`, `cmp_generic`, `cmp_functions`, `reverse` |
+| `Ordering`, `cmp`, `Reverse` | `std/src/cmp.bd`, `reverse` |
 | Hashing | `m24_stdlib/hash_values`, `hash_hasher`, `hash_seeded`, `hash_generic`, `hash_map_consistent`, `hash_case_insensitive`, `hash_const`, `hash_float`, `hash_float_derive` |
 | `Heap` | `m05_ownership/heap_tree_eval` |
 | `Option`, `Result`, `?`, `orelse` | `std/src/option`, `m09_stdlib/unit/src/question_and_from`, `m16_errors/dynamic_result`, `orelse_closure` |
@@ -2763,18 +2762,18 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Text helpers | `m24_stdlib/string_split`, `string_trim`, `string_lines_and_words`, `string_replace_join`, `string_search_and_affixes`, `string_case`, `string_empty_separator`, `string_empty_pattern` |
 | String bytes, UTF-8, and checked slicing | `m24_stdlib/string_bytes`, `string_utf8_validation`, `string_from_utf8_lossy`, `string_utf8_file`, `string_find_all`, `string_checked_slice`, `string_bytes_second_class`, `string_view_as_text_unsafe` |
 | String capacity and editing | `m24_stdlib/string_capacity`, `string_editing`, `string_edit_const`, `string_edit_boundary_aborts`, `string_edit_bounds_aborts`, `string_truncate_bounds_aborts`, `string_plus_unsupported` |
-| Map in-place operations | `m24_stdlib/map_get_mut`, `map_get_or_insert`, `map_get_or_insert_drops`, `map_get_or_insert_borrow`, `map_get_mut_needs_eq` |
-| Map views, updates, and construction | `m24_stdlib/map_views`, `map_in_place`, `map_capacity_interfaces`, `map_views_allocator`, `map_borrowed_key`, `map_borrowed_key_type`, `map_get_or_needs_eq`, `map_with_capacity_allocator` |
+| Map in-place operations | `std/src/map.bd`, `m24_stdlib/map_get_or_insert_borrow`, `m24_stdlib/map_get_mut_needs_eq` |
+| Map views, updates, and construction | `std/src/map.bd`, `map_borrowed_key`, `map_borrowed_key_type`, `m24_stdlib/map_get_or_needs_eq`, `m24_stdlib/map_with_capacity_allocator` |
 | Encodings | `std/src/encoding.bd`, `m24_stdlib/encoding_allocations` |
 | Readers and writers | `m24_stdlib/rw_cursor_read`, `rw_cursor_write_seek`, `rw_read_exact_eof`, `rw_read_chunks`, `rw_write_all`, `rw_bufreader_lines`, `rw_bufreader_buffering`, `rw_bufwriter`, `rw_bufwriter_drop`, `rw_seek_buffered`, `rw_copy`, `rw_bytesmut_write`, `rw_error_propagation`, `rw_reader_needs_read`, `rw_bufreader_capacity_zero`, `rw_bufwriter_capacity_zero` |
-| Byte buffers | `m24_stdlib/bytes_mut`, `bytes_share`, `bytes_slice_out_of_bounds`, `bytes_index_out_of_bounds`, `shared_get_view`, `shared_get_view_outlives` |
-| `Once` and `Lazy` | `m24_stdlib/once_basic`, `lazy_basic`, `once_lazy_drops` |
+| Byte buffers | `std/src/bytes.bd`, `std/src/sync.bd`, `m24_stdlib/shared_get_view_outlives` |
+| `Once` and `Lazy` | `std/src/lazy.bd` |
 | Integer functions | `m24_stdlib/int_constants`, `int_arithmetic`, `int_bits`, `int_bit_counts`, `int_bytes`, `int_unknown_names`, `int_ilog_zero`, `int_isqrt_negative`, `int_next_power_overflow` |
 | Integer radix and parse range | `m24_stdlib/int_radix`, `int_radix_every_type`, `int_radix_allocations`, `int_parse_range`, `int_radix_bad_radix`, `int_parse_radix_bad_radix` |
 | Fallible conversions (`TryFrom`, `try_from`) | `m24_stdlib/try_from_int`, `try_from_user`, `try_from_from_sources`, `try_from_str`, `try_from_error`, `try_from_expect_aborts`, and the `try_from_*` compile-fail cases |
 | Fallible allocation (`AllocError`, `try_` forms, AL11) | `m24_stdlib/try_alloc_list`, `try_alloc_out_of_memory`, `try_alloc_reserve`, `try_alloc_map_string`, `try_alloc_arena`, `try_alloc_infallible_aborts`, `try_alloc_stored_aborts`, `try_alloc_test_no_leak` |
 | Numeric `From`, `into`, and `as` (FR1-FR6) | `m24_stdlib/from_numeric`, `from_as_lossy`, `into_numeric`, `from_lossy`, `from_arity`, `into_no_target`, `into_no_impl`, `into_method_wins`, `from_bound_*` |
-| Interface coverage | `m24_stdlib/interfaces_text`, `m24_stdlib/interfaces_list`, `m24_stdlib/interfaces_map`, `m24_stdlib/interfaces_option_result`, `m24_stdlib/interfaces_tuples_arrays`, `m24_stdlib/interfaces_ranges_ordering`, `std/src/set.bd`, `m24_stdlib/interfaces_time_path`, `m24_stdlib/interfaces_iterable`, `m24_stdlib/interfaces_missing` |
+| Interface coverage | `m24_stdlib/interfaces_text`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `m24_stdlib/interfaces_time_path`, `m24_stdlib/interfaces_iterable`, `m24_stdlib/interfaces_missing` |
 | Paths | `std/src/path.bd` |
 | Directories, metadata, and walking | `m24_stdlib/dir_basic`, `dir_errors`, `dir_canonicalize`, `dir_walk`, `dir_glob_prune`, `dir_glob_utf8`, `dir_read_dir_iter`, `dir_read_dir_entries`, `dir_entries_symlink`, `fs_allocations` |
 | Files and file handles | `m24_stdlib/file_handles`, `file_errors`, `file_const` |
@@ -2787,13 +2786,13 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Mutable iteration | `m24_stdlib/iter_mut_list`, `iter_mut_array`, `iter_mut_map`, `iter_mut_deque`, `iter_mut_adapters`, `iter_mut_drops`, `iter_mut_mutates_collection`, `iter_mut_nested_loops`, `iter_mut_hold_past_loop`, `iter_mut_immutable`, `iter_mut_map_key_readonly`, `iter_mut_no_iter_mut`, `iter_mut_const` |
 | `Deque` | `std/src/deque.bd` |
 | `Set` | `std/src/set.bd`, `m24_stdlib/set_needs_eq` |
-| Roundout (containers, text, paths, time, random together) | `m24_stdlib/containers_graph_search`, `containers_const`, `roundout_text_and_time` |
-| `List` convenience methods | `m24_stdlib/list_retain_reverse`, `list_dedup`, `list_position`, `list_extend_resize`, `list_drops` |
-| `Option` and `Result` combinators | `m24_stdlib/option_combinators`, `option_take_replace`, `result_combinators` |
+| Roundout (containers, text, paths, time, random together) | `std/src/map.bd`, `std/src/list.bd`, `m24_stdlib/roundout_text_and_time` |
+| `List` convenience methods | `std/src/list.bd` |
+| `Option` and `Result` combinators | `std/src/option.bd` |
 | Files, processes, environment | `std/src/io`, `m09_stdlib/env_args`, `m09_stdlib/exit_code`, `std/src/process`, `m16_errors/std_errors`, `m24_stdlib/io_error_kinds`, `io_error_kind_display`, `io_error_kind_mapping` |
 | Environment variables and the working directory | `m24_stdlib/env_vars`, `env_bytes_unix`, `env_bytes_windows`, `env_cwd`, `env_child_unix`, `env_bad_calls`, `env_test_mode`, `env_allocations` |
 | Child processes | `m24_stdlib/process_command`, `process_pipes`, `process_windows`, `process_bad_calls`, `process_test_mode`, `m20_const/purity_process` |
-| Memory helpers and assertions | `m09_stdlib/unit/src/std_helpers`, `m24_stdlib/mem_helpers`, `mem_drop_moves`, `mem_take_needs_default`, `assert_messages`, `assert_ne_passes`, `assert_needs_eq`, `assert_message_bad_args`, `assert_ne_aborts`, `assert_message_aborts`, `assert_eq_message_aborts`, `debug_assert_release`, `debug_assert_aborts`, `debug_assert_eq_aborts`, `todo_aborts`, `unimplemented_aborts`, `m10_test_runner/assert_messages_typed`, `m10_test_runner/*`, `m16_errors/assert_typed` |
+| Memory helpers and assertions | `m09_stdlib/unit/src/std_helpers`, `std/src/mem.bd`, `m24_stdlib/mem_drop_moves`, `m24_stdlib/mem_take_needs_default`, `m24_stdlib/assert_messages`, `m24_stdlib/assert_ne_passes`, `m24_stdlib/assert_needs_eq`, `m24_stdlib/assert_message_bad_args`, `m24_stdlib/assert_ne_aborts`, `m24_stdlib/assert_message_aborts`, `m24_stdlib/assert_eq_message_aborts`, `m24_stdlib/debug_assert_release`, `m24_stdlib/debug_assert_aborts`, `m24_stdlib/debug_assert_eq_aborts`, `m24_stdlib/todo_aborts`, `m24_stdlib/unimplemented_aborts`, `m10_test_runner/assert_messages_typed`, `m10_test_runner/*`, `m16_errors/assert_typed` |
 | Error declarations and conversions | `m16_errors/error_keyword`, `error_display`, `error_message_specs`, `error_bad_template`, `error_bad_from`, `error_duplicate_from`, `error_from_conversion`, `error_missing_conversion`, `error_not_display` |
 | Dynamic errors, `main`, assertions | `m16_errors/dynamic_error_downcast`, `error_context_chain`, `error_context_non_error`, `traces_debug`, `main_result_ok`, `main_result_err`, `main_result_typed`, `main_result_alias`, `assert_typed`, `std_errors` |
 | C bridge | `m08_modules/extern_libc`, `cstr_roundtrip`, `cptr_operations`, `cptr_null_arguments`, `c_out_parameter`, `c_abi_structs`, `cstring_clone`, `cstr_is_an_alias`, `export_c_abi`, `m11_llvm/llvm_return_42` |

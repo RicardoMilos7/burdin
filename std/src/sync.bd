@@ -529,3 +529,24 @@ Shared<T> : Drop {
 unsafe Shared<T> : Send where T: Send + Sync {}
 
 unsafe Shared<T> : Sync where T: Send + Sync {}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// A view that `Shared.get` returns is tied to the handle it came from, so it can be kept in a local while the
+// handle is alive.
+
+priv fn first(s: Shared<List<i32>>): i32 {
+    let list = s.get()
+    list[0]
+}
+
+test "shared get view" {
+    let mut l = List<i32>.new()
+    l.push(7)
+    l.push(8)
+    let s = Shared.new(l)
+    let t = s.clone()
+    let view = t.get()
+    testout.line(format("{} {} {}", first(s), view.len(), view[1]))
+    assert_eq(testout.taken(), testout.lines(["7 2 8"]))?
+}
