@@ -35,6 +35,16 @@ impl FnCx<'_> {
         {
             return None;
         }
+        // A `std` extension method on a collection (`List.dedup`, `Map.update`, `[T].chunks`, `[T].contains`, ...)
+        // is the collection's own method and wins over `Iterable`/`Iterator` defaults of the same name (IT10, EX3).
+        if self.has_std_extension(&recv_ty, &name.name) {
+            return None;
+        }
+        if let Ty::Array(elem, _) = &recv_ty
+            && self.has_std_extension(&Ty::Slice(elem.clone()), &name.name)
+        {
+            return None;
+        }
         let builtin_item = self.globals.builtin_iterator_item(&recv_ty, &self.bounds);
         if name.name == "next" && args.is_empty() {
             let item = builtin_item?;
@@ -116,10 +126,10 @@ impl FnCx<'_> {
             let seed = [("T".to_string(), item)];
             return Some(self.generic_call_with_receiver_seeded(g, recv, &name.name, args, &seed, span));
         }
-        // The adapters that need items that are iterators or views, or a clonable source, are generic functions in
-        // `std` that take the iterator as their first argument (IT13).
-        if args.is_empty()
-            && self.globals.iterator_item(&recv_ty, &self.bounds).is_some()
+        // The adapters and consumers that need items of a particular shape (iterators, views, pairs, `Result`,
+        // `Option`) or a clonable/double-ended source are generic functions in `std` that take the iterator as their
+        // first argument (IT13).
+        if self.globals.iterator_item(&recv_ty, &self.bounds).is_some()
             && let Some(g) = self.globals.iterator_adapter_fn(&name.name)
         {
             return Some(self.generic_call_with_receiver(g, recv, &name.name, args, span));
@@ -186,6 +196,17 @@ impl FnCx<'_> {
         })
     }
 
+    /// Whether a standard-library extension method named `name` applies to `recv_ty`.
+    fn has_std_extension(&self, recv_ty: &Ty, name: &str) -> bool {
+        self.globals.std_modules.iter().any(|&m| {
+            self.globals.modules[m].extensions.get(name).is_some_and(|list| {
+                list.iter().any(|&idx| {
+                    crate::extensions::extension_applies(self.globals, &self.globals.extensions[idx], recv_ty)
+                })
+            })
+        })
+    }
+
     /// Whether `name` is an `Iterator` adapter or consumer that applies directly to an `Iterable` by calling `iter()`
     /// first (`spec/iterators.md`, IT10). `next` and `next_back` are excluded so an `Iterable` is never a cursor.
     fn is_iterable_adapter_or_consumer(&self, name: &str, args: &[ast::Arg]) -> bool {
@@ -195,7 +216,7 @@ impl FnCx<'_> {
         if self.globals.iterator_item_fn(name).is_some() {
             return true;
         }
-        if args.is_empty() && self.globals.iterator_adapter_fn(name).is_some() {
+        if self.globals.iterator_adapter_fn(name).is_some() {
             return true;
         }
         self.globals

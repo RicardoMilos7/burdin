@@ -1,0 +1,79 @@
+//@ run
+//> ok
+
+// itertools sorting, extrema, position_min/max, and k-selection.
+
+fn main() {
+    // sorted, sorted_by, sorted_by_key
+    let s = [3, 1, 4, 1, 5, 2].into_iter().sorted().to_list()
+    assert_eq(s[0], 1)
+    assert_eq(s[1], 1)
+    assert_eq(s[5], 5)
+
+    let sb = [1, 3, 2].into_iter().sorted_by(|a, b| (*b).cmp(*a)).to_list()
+    assert_eq(sb[0], 3)
+    assert_eq(sb[2], 1)
+
+    let sbk = [-3, 1, -2].into_iter().sorted_by_key(|x| (*x).abs()).to_list()
+    assert_eq(sbk[0], 1)
+    assert_eq(sbk[1], -2)
+    assert_eq(sbk[2], -3)
+
+    // sorted_unstable, sorted_unstable_by, sorted_unstable_by_key
+    let su = [3, 1, 2].into_iter().sorted_unstable().to_list()
+    assert_eq(su[0], 1)
+    assert_eq(su[2], 3)
+
+    let sub = [1, 3, 2].into_iter().sorted_unstable_by(|a, b| (*b).cmp(*a)).to_list()
+    assert_eq(sub[0], 3)
+
+    let subk = [-3, 1, -2].into_iter().sorted_unstable_by_key(|x| (*x).abs()).to_list()
+    assert_eq(subk[0], 1)
+
+    // minmax, minmax_by, minmax_by_key
+    let empty = List<i32>.new()
+    assert_eq(empty.into_iter().minmax(), MinMaxResult.NoElements)
+    assert_eq([7].into_iter().minmax(), MinMaxResult.OneElement(7))
+    assert_eq([3, 1, 4, 1, 5].into_iter().minmax(), MinMaxResult.MinMax(1, 5))
+    assert_eq([3, 1, 5].into_iter().minmax_by(|a, b| (*b).cmp(*a)), MinMaxResult.MinMax(5, 1))
+    assert_eq([-5, 1, 3].into_iter().minmax_by_key(|x| (*x).abs()), MinMaxResult.MinMax(1, -5))
+
+    // position_min, position_max, and _by / _by_key
+    assert_eq([3, 1, 4, 1, 5].into_iter().position_min(), Option.Some(1))
+    assert_eq([3, 5, 4, 5, 1].into_iter().position_max(), Option.Some(3))
+    assert_eq([3, 1, 5].into_iter().position_min_by(|a, b| (*b).cmp(*a)), Option.Some(2))
+    assert_eq([3, 1, 5].into_iter().position_max_by(|a, b| (*b).cmp(*a)), Option.Some(1))
+    assert_eq([-5, 1, 3].into_iter().position_min_by_key(|x| (*x).abs()), Option.Some(1))
+    assert_eq([1, -5, 3].into_iter().position_max_by_key(|x| (*x).abs()), Option.Some(1))
+
+    // k_smallest, k_smallest_by, k_smallest_by_key
+    let ks = [5, 2, 4, 1, 3].into_iter().k_smallest(3).to_list()
+    assert_eq(ks.len(), 3)
+    assert_eq(ks[0], 1)
+    assert_eq(ks[1], 2)
+    assert_eq(ks[2], 3)
+
+    let ksb = [5, 2, 4, 1, 3].into_iter().k_smallest_by(2, |a, b| (*a).cmp(*b)).to_list()
+    assert_eq(ksb[0], 1)
+    assert_eq(ksb[1], 2)
+
+    let ksbk = [-5, 2, -1, 3].into_iter().k_smallest_by_key(2, |x| (*x).abs()).to_list()
+    assert_eq(ksbk[0], -1)
+    assert_eq(ksbk[1], 2)
+
+    // k_largest, k_largest_by, k_largest_by_key
+    let kl = [5, 2, 4, 1, 3].into_iter().k_largest(2).to_list()
+    assert_eq(kl.len(), 2)
+    assert_eq(kl[0], 5)
+    assert_eq(kl[1], 4)
+
+    let klb = [5, 2, 4, 1, 3].into_iter().k_largest_by(2, |a, b| (*a).cmp(*b)).to_list()
+    assert_eq(klb[0], 5)
+    assert_eq(klb[1], 4)
+
+    let klbk = [-5, 2, -1, 3].into_iter().k_largest_by_key(2, |x| (*x).abs()).to_list()
+    assert_eq(klbk[0], -5)
+    assert_eq(klbk[1], 3)
+
+    println("ok")
+}

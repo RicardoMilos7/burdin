@@ -624,19 +624,94 @@ impl Globals {
         })
     }
 
-    /// The generic function behind an iterator adapter that needs a particular kind of source (`it.flatten()`,
-    /// `it.cloned()`, `it.copied()`, `it.cycle()`), looked up in the standard library (spec/iterators.md, IT13).
+    /// The generic function behind an iterator adapter or consumer that needs a particular shape of source or item
+    /// (`it.flatten()`, `it.cloned()`, `it.copied()`, `it.cycle()`, `it.rev()`, `it.unzip()`, `it.filter_ok(...)`,
+    /// ...), where type parameters are inferred from `I`'s `Iterator<...>` bound (`spec/iterators.md`, IT13).
     pub(crate) fn iterator_adapter_fn(&self, name: &str) -> Option<usize> {
-        if !matches!(name, "flatten" | "cloned" | "copied" | "cycle" | "rev") {
+        if !matches!(
+            name,
+            "flatten"
+                | "cloned"
+                | "copied"
+                | "cycle"
+                | "rev"
+                | "unzip"
+                | "multiunzip"
+                | "into_group_map"
+                | "into_grouping_map"
+                | "filter_ok"
+                | "filter_map_ok"
+                | "map_ok"
+                | "fold_ok"
+                | "process_results"
+                | "try_collect"
+                | "while_some"
+                | "fold_options"
+                | "concat"
+                | "kmerge"
+                | "kmerge_by"
+                | "multi_cartesian_product"
+        ) {
             return None;
         }
         self.std_generic(&format!("iter_{name}"))
     }
 
-    /// The generic function in `std` behind an iterator consumer that needs a bound on the item type (`min`, `max`,
-    /// `eq`, `cmp`), which an interface default method cannot state.
+    /// The generic function in `std` behind an iterator adapter or consumer that needs a bound on the item type `T`
+    /// (`Ord`, `Eq`, `Clone`, `Display`) or on `Self` (`DoubleEndedIterator<T>`), which an interface default method
+    /// cannot state.
     pub(crate) fn iterator_item_fn(&self, name: &str) -> Option<usize> {
-        if !matches!(name, "min" | "max" | "eq" | "cmp") {
+        if !matches!(
+            name,
+            "min"
+                | "max"
+                | "eq"
+                | "ne"
+                | "cmp"
+                | "partial_cmp"
+                | "lt"
+                | "le"
+                | "gt"
+                | "ge"
+                | "is_sorted"
+                | "rfold"
+                | "try_rfold"
+                | "rfind"
+                | "rposition"
+                | "nth_back"
+                | "advance_back_by"
+                | "dropping_back"
+                | "unique"
+                | "duplicates"
+                | "dedup"
+                | "dedup_with_count"
+                | "intersperse"
+                | "cartesian_product"
+                | "merge"
+                | "combinations"
+                | "combinations_with_replacement"
+                | "permutations"
+                | "powerset"
+                | "tuple_windows"
+                | "circular_tuple_windows"
+                | "tuple_combinations"
+                | "sorted"
+                | "sorted_unstable"
+                | "minmax"
+                | "position_min"
+                | "position_max"
+                | "k_smallest"
+                | "k_largest"
+                | "counts"
+                | "join"
+                | "format"
+                | "all_equal"
+                | "all_equal_value"
+                | "all_unique"
+                | "contains"
+                | "tee"
+                | "batching"
+        ) {
             return None;
         }
         let name = format!("iter_{name}");

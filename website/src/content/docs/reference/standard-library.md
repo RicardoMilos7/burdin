@@ -49,8 +49,13 @@ prints the address (`burdin std --open` also opens a browser).
 
 ## Iteration
 
-`Iterable<T>` and `Iterator<T>`, `iter()` and `into_iter()`, and the lazy adapters `map`, `filter`, `take`, and `fold`.
-`Range<T>` and `RangeInclusive<T>` are iterators too. `collect` takes an explicit target, as in `collect<List<i32>>()`.
+`Iterable<T>`, `Iterator<T>`, and `DoubleEndedIterator<T>`, `iter()` and `into_iter()`, lazy adapters (`map`,
+`filter`, `filter_map`, `flat_map`, `flatten`, `take`, `skip`, `zip`, `chain`, `enumerate`, `scan`, `fuse`, `by_ref`,
+`chunks`, `chunk_by`, `unique`, `dedup`, `interleave`, `intersperse`, `merge`, `combinations`, `permutations`,
+`powerset`, `with_position`, ...), consumers (`fold`, `rfold`, `reduce`, `tree_reduce`, `sorted`, `minmax`,
+`k_smallest`, `k_largest`, `unzip`, `partition_map`, `into_group_map`, `counts`, `join`, `format`, `fold_while`, ...),
+and helper types (`Either`, `EitherOrBoth`, `MinMaxResult`, `Position`, `FoldWhile`, `FormatDisplay`, `GroupingMap`).
+`Range<T>` and `RangeInclusive<T>` are iterables too. `collect` takes an explicit target, as in `collect<List<i32>>()`.
 See [closures and iterators](/guide/closures-and-iterators/).
 
 ## Errors and results

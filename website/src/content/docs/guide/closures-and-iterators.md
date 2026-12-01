@@ -152,3 +152,20 @@ fn main() {
 
 To take the items out and consume the collection, call `into_iter()`. The [collections](/guide/collections/) chapter
 shows the rules for each collection.
+
+## Rich adapters and consumers
+
+`Iterator<T>` provides a broad set of lazy adapters and eager consumers for grouping (`chunks`, `chunk_by`,
+`tuple_windows`), deduplication (`unique`, `dedup`, `dedup_with_count`), combining (`interleave`, `intersperse`,
+`zip_longest`, `merge`, `cartesian_product`), combinatorics (`combinations`, `permutations`, `powerset`), sorting and
+extrema (`sorted`, `minmax`, `k_smallest`, `k_largest`), grouping maps (`into_group_map`, `counts`), and formatting
+(`join`, `format`):
+
+```burdin
+fn main() {
+    let text = [3, 1, 2, 1, 3].into_iter().unique().sorted().join(", ")
+    println(text)
+    let pairs = [1, 2, 3].into_iter().tuple_windows().to_list()
+    println("{pairs.len()} windows")
+}
+```

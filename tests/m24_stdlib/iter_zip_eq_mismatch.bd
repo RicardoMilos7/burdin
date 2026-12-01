@@ -1,0 +1,8 @@
+//@ run-abort
+//@ stderr: zip_eq: iterators had different lengths
+
+// `zip_eq` panics when the two iterators have different lengths.
+
+fn main() {
+    let _ = [1, 2, 3].into_iter().zip_eq([10, 20].into_iter()).to_list()
+}

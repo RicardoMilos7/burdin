@@ -1,0 +1,81 @@
+//@ run
+//> ok
+
+// itertools grouping, chunking, windowing, coalescing, and tree_reduce.
+
+fn main() {
+    // chunks (includes shorter trailing chunk)
+    let cs = [1, 2, 3, 4, 5].into_iter().chunks(2).to_list()
+    assert_eq(cs.len(), 3)
+    assert_eq(cs[0].len(), 2)
+    assert_eq(cs[1][0], 3)
+    assert_eq(cs[2].len(), 1)
+    assert_eq(cs[2][0], 5)
+
+    // batching
+    let bs = [1, 2, 3, 4, 5].into_iter().batching(|it| {
+        match (*it).next() {
+            Option.Some(a) => match (*it).next() {
+                Option.Some(b) => Option.Some(a + b),
+                Option.None => Option.Some(a),
+            },
+            Option.None => Option.None,
+        }
+    }).to_list()
+    assert_eq(bs.len(), 3)
+    assert_eq(bs[0], 3)
+    assert_eq(bs[1], 7)
+    assert_eq(bs[2], 5)
+
+    // tuples
+    let ts = [1, 2, 3, 4, 5].into_iter().tuples().to_list()
+    assert_eq(ts.len(), 2)
+    assert_eq(ts[0], (1, 2))
+    assert_eq(ts[1], (3, 4))
+
+    // tuple_windows
+    let tw = [1, 2, 3, 4].into_iter().tuple_windows().to_list()
+    assert_eq(tw.len(), 3)
+    assert_eq(tw[0], (1, 2))
+    assert_eq(tw[1], (2, 3))
+    assert_eq(tw[2], (3, 4))
+
+    // circular_tuple_windows
+    let ctw = [1, 2, 3].into_iter().circular_tuple_windows().to_list()
+    assert_eq(ctw.len(), 3)
+    assert_eq(ctw[0], (1, 2))
+    assert_eq(ctw[1], (2, 3))
+    assert_eq(ctw[2], (3, 1))
+
+    // tuple_combinations
+    let tc = [1, 2, 3, 4].into_iter().tuple_combinations().to_list()
+    assert_eq(tc.len(), 6)
+    assert_eq(tc[0], (1, 2))
+    assert_eq(tc[5], (3, 4))
+
+    // chunk_by
+    let groups = [1, 1, 2, 2, 2, 1].into_iter().chunk_by(|x| *x).to_list()
+    assert_eq(groups.len(), 3)
+    assert_eq(groups[0].0, 1)
+    assert_eq(groups[0].1.len(), 2)
+    assert_eq(groups[1].0, 2)
+    assert_eq(groups[1].1.len(), 3)
+    assert_eq(groups[2].0, 1)
+    assert_eq(groups[2].1.len(), 1)
+
+    // coalesce
+    let coal = [1, 1, 2, 3, 3, 3].into_iter().coalesce(|a, b| {
+        if a == b { Result.Ok(a + b) } else { Result.Err((a, b)) }
+    }).to_list()
+    assert_eq(coal.len(), 3)
+    assert_eq(coal[0], 4)
+    assert_eq(coal[1], 6)
+    assert_eq(coal[2], 3)
+
+    // tree_reduce
+    assert_eq([1, 2, 3, 4, 5].into_iter().tree_reduce(|a, b| a + b), Option.Some(15))
+    let empty = List<i32>.new()
+    assert(empty.into_iter().tree_reduce(|a, b| a + b).is_none())
+
+    println("ok")
+}

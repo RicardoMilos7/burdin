@@ -187,7 +187,7 @@ impl<'t> Sema<'t> {
                     if ext.module != module {
                         if *method != ext.name
                             && warned_aliases.insert((id, method.clone()))
-                            && self.receiver_has_method(&ext.recv, method)
+                            && self.receiver_has_method(&ext.recv, method, true)
                         {
                             let d = diags.warning(
                                 Code::EXTENSION_SHADOWED,
@@ -223,7 +223,8 @@ impl<'t> Sema<'t> {
                         );
                         continue;
                     }
-                    if self.receiver_has_method(&ext.recv, &ext.name) {
+                    let is_std = self.globals.std_modules.contains(&module);
+                    if self.receiver_has_method(&ext.recv, &ext.name, !is_std) {
                         let d = diags.warning(
                             Code::EXTENSION_SHADOWED,
                             ext.span,
@@ -246,7 +247,7 @@ impl<'t> Sema<'t> {
 
     /// Whether `recv` has a method named `name` without looking at extensions: one the type declares, one an
     /// interface implementation provides, or one the compiler provides for it.
-    fn receiver_has_method(&self, recv: &Ty, name: &str) -> bool {
+    fn receiver_has_method(&self, recv: &Ty, name: &str, include_iterator: bool) -> bool {
         if let Some(key) = adt_key(recv)
             && self.globals.methods.contains_key(&(key, name.to_string()))
         {
@@ -260,7 +261,7 @@ impl<'t> Sema<'t> {
             "hash" | "hash_from" => self.globals.has_hash_in(recv, &[]),
             "cmp" => self.globals.has_ord_in(recv, &[]),
             "to_string" => self.to_string_is_provided(recv),
-            _ => self.iterator_name(recv, name),
+            _ => include_iterator && self.iterator_name(recv, name),
         }
     }
 
