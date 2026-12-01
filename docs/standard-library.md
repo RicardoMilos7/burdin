@@ -26,7 +26,6 @@ test it. A folder under `tests/` named `m` or `s` followed by a number is a mile
 
 | Module | What it holds | Spec | Tests |
 |---|---|---|---|
-| `std` | The root module: it declares nothing and re-exports the names that used to live there (`std.IoError`, `std.List`) | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 | `alloc` | Allocators, `Arena`, `AllocError` | [allocators](../spec/allocators.md) | [m23_allocators](../tests/m23_allocators/) |
 | `anyerror` | `Error`, `AnyError`, and `TraceFrame` | [errors](../spec/errors.md) | [m16_errors](../tests/m16_errors/) |
 | `array` | `ArrayIntoIter` and `iter_mut()` on an array | [iterators](../spec/iterators.md) | [m13_iterators](../tests/m13_iterators/) |

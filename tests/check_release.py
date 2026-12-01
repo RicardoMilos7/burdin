@@ -327,7 +327,7 @@ with harness.temporary_dir("burdin-release-") as work:
                 )
                 layouts = {
                     "lsp": "burdin-lsp",
-                    "std-src": "lib/std/src/std.bd",
+                    "std-src": "lib/std/src/list.bd",
                     "docs": "share/doc/spec/toolchain.md",
                     "debuggers": "debuggers/gdb/burdin_printers.py",
                 }

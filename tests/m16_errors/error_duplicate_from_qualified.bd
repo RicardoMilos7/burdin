@@ -4,7 +4,7 @@
 // (spec/errors.md, ERR3).
 
 error enum Twice { //~ E0211
-    First(std.IoError) from "first: {0}"
+    First(std.io.IoError) from "first: {0}"
     Second(IoError) from "second: {0}"
 }
 

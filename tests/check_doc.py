@@ -482,9 +482,11 @@ with harness.temporary_dir("burdin-doc-std-") as work:
     if data is not None:
         check(data["package"] == "std" and data["format_version"] == 1, f"std json: header {data['package']}")
         modules = {m["name"]: m for m in data["modules"]}
-        check({"iter", "fs", "io", "list", "deque", "std"} <= set(modules), f"std json: the modules are {sorted(modules)}")
+        check({"iter", "fs", "io", "list", "deque"} <= set(modules), f"std json: the modules are {sorted(modules)}")
         check(modules["iter"]["file"] == "src/iter.bd", f"std json: the module's file is {modules['iter']['file']}")
-        check([m["name"] for m in data["modules"] if m["root"]] == ["std"], "std json: `std` is the root module")
+        # The standard library has no root module: every module is reached by its own name (`std.io.IoError`).
+        roots = [m["name"] for m in data["modules"] if m["root"]]
+        check(roots == [] and "std" not in modules, f"std json: no root module, got {roots}")
         iterator = {i["name"]: i for i in modules["iter"]["items"]}["Iterator"]
         check("peekable" in [m["name"] for m in iterator["methods"]], "std json: `peekable` is a method of Iterator")
     # `--coverage` reports on the standard library too.

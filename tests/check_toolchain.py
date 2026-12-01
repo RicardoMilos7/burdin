@@ -148,7 +148,7 @@ with harness.temporary_dir("burdin-toolchain-") as work:
             names.append(compiler)
         contents = {
             "lsp": {f"burdin-lsp{EXE}": FAKE},
-            "std-src": {"lib/std/src/std.bd": f"// the standard library of {version}\n".encode()},
+            "std-src": {"lib/std/src/list.bd": f"// the standard library of {version}\n".encode()},
             "docs": {"share/doc/docs/releasing.md": b"# Releasing\n", "share/doc/spec/toolchain.md": b"# Toolchains\n"},
             "debuggers": {"debuggers/gdb/burdin_printers.py": b"# printers\n"},
         }
@@ -329,7 +329,7 @@ with harness.temporary_dir("burdin-toolchain-") as work:
         fake_line("burdin", "0.4.1", ["check"], "0.4.1"),
         "info: installing component std-src of 0.4.1 for <work>/proj/burdin-toolchain.toml",
     )
-    check((toolchains / "0.4.1" / "lib" / "std" / "src" / "std.bd").is_file(), "std-src did not install lib/std/src")
+    check((toolchains / "0.4.1" / "lib" / "std" / "src" / "list.bd").is_file(), "std-src did not install lib/std/src")
 
     bad = work / "bad-file"
     bad.mkdir()
