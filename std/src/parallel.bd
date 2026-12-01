@@ -971,7 +971,7 @@ priv fn digit_sum(n: i64): i64 {
 test "nested" {
     task.set_workers(2)
     // Inside a task: 2000 positions, each worth the digit sum of 2000 (9 * 200 * 5 = 9000)... summed: 2000 * 9000 / 2.
-    let h = task.spawn(|| par_range(0, 2000).map(|i| digit_sum(2000)).reduce(|| 0, |a, b| a + b))
+    let h = task.spawn(|| par_range(0, 2000).map(|_i| digit_sum(2000)).reduce(|| 0, |a, b| a + b))
     testout.line(format("{}", h.join() / 2))
     // Inside another pipeline's closure: each outer position counts itself once in an inner pipeline.
     let hits = par_range(0, 1000)

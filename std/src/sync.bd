@@ -577,7 +577,7 @@ test "mutex basic" {
     testout.line(format("lock returns the closure's value: {}", got))
 
     let inner = m.clone()
-    let nested = m.get().lock(|held| inner.get().try_lock(|n| *n))
+    let nested = m.get().lock(|_held| inner.get().try_lock(|n| *n))
     testout.line(format("try_lock while held: {:?}", nested))
     let free = m.get().try_lock(|n| {
         *n = *n + 1
@@ -698,10 +698,10 @@ test "rwlock basic" {
     rw.get().write(|n| { *n = 30 })
     testout.line(format("write then read: {}", rw.get().read(|n| *n)))
     let again = rw.clone()
-    let inner = rw.get().read(|unused| again.get().try_read(|n| *n))
+    let inner = rw.get().read(|_unused| again.get().try_read(|n| *n))
     testout.line(format("try_read nested in a read: {:?}", inner))
     let again2 = rw.clone()
-    let blocked = rw.get().read(|unused| again2.get().try_write(|n| *n))
+    let blocked = rw.get().read(|_unused| again2.get().try_write(|n| *n))
     testout.line(format("try_write while reading: {:?}", blocked))
     let free = rw.get().try_write(|n| {
         *n = *n + 1

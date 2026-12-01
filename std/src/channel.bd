@@ -1164,7 +1164,7 @@ test "select binding forms" {
     a.send(7)
     b.send(8)
     let text = select {
-        v = a.recv() => {
+        _v = a.recv() => {
             select {
                 w = b.recv() => format("nested: inner got {}", w.unwrap())
             }
@@ -1353,8 +1353,8 @@ test "select send" {
     let out = Channel<i32>.bounded(1)
     let spare = Channel<i32>.bounded(1)
     select {
-        r = out.send(1) => testout.line(format("sent to out"))
-        r = spare.send(1) => testout.line(format("sent to spare"))
+        _r = out.send(1) => testout.line(format("sent to out"))
+        _r = spare.send(1) => testout.line(format("sent to spare"))
     }
     select {
         out.send(2) => testout.line(format("sent to out"))
@@ -1559,6 +1559,6 @@ test "select all off panics" [should_panic("select: every arm is switched off by
     let open = false
     println("before")
     select {
-        v = ch.recv() if open => println("unreachable")
+        _v = ch.recv() if open => println("unreachable")
     }
 }

@@ -971,10 +971,10 @@ test "scope nested and in task" {
 test "scope shared reads" {
     let data = [1, 2, 3]
     let mut left = 0
-    let mut right = 0
+    let mut _right = 0
     scope(|s| {
         s.spawn(|| { left = data[0] + data[1] + data[2] })
-        s.spawn(|| { right = data.len() as i32 })
+        s.spawn(|| { _right = data.len() as i32 })
     })
     testout.line(format("{}", left))
 
