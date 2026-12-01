@@ -2681,8 +2681,8 @@ Channel<T> {
 select { v = rx.recv() => ..., tx.send(x) => ..., default => ... }     // an expression; channels.md CH6-CH8
 ```
 
-Tests: `s2_channels/producer_consumer`, `close_semantics`, `bounded_capacity`, `select_priority`, `select_default`,
-`stress_mpmc`, and the rest of the folder (`channels.md` lists them by rule).
+Tests: `std/src/channel.bd`,
+`s2_channels/stress_mpmc`, and the rest of the folder (`channels.md` lists them by rule).
 
 ## Shared state: markers, atomics, and locks (issue #213)
 
@@ -2737,7 +2737,7 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | `Map` | `std/src/map`, `m09_stdlib/unit/src/word_count` |
 | Iteration | `m13_iterators/*` (`iterators.md`); `m06_conventions/return_aggregate_two_sources` and its error tests (RT3a) |
 | Tasks, scopes, and threads | `s2_tasks/two_tasks`, `moved_value`, `detach_runs`, `yield_interleave`, `scope_disjoint`, `thread_spawn`, `workers_steal`, `stress_many_tasks` |
-| Channels and `select` | `s2_channels/producer_consumer`, `close_semantics`, `bounded_capacity`, `select_priority`, `select_default`, `select_send`, `stress_mpmc`, `select_stress` |
+| Channels and `select` | `std/src/channel.bd`, `s2_channels/stress_mpmc`, `s2_channels/select_stress` |
 | Networking and asynchronous I/O | `s2_io/net_tcp_echo`, `net_tcp_messages`, `net_tcp_timeout`, `net_tcp_refused`, `net_udp`, `net_lookup_host`, `file_in_task`, `file_fifo_offload`, `blocking_parks_worker`, `timer_parks_task`, `stress_files`, `stress_connections` (`io.md` lists them by rule) |
 | `Ordering`, `cmp`, `Reverse` | `std/src/cmp.bd`, `reverse` |
 | Hashing | `std/src/hash.bd`, `m24_stdlib/hash_float`, `m24_stdlib/hash_float_derive` |
