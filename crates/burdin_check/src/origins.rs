@@ -799,7 +799,6 @@ impl<'a> Analyzer<'a> {
             }
             K::ForArray { pat, array, body }
             | K::ForSlice { pat, slice: array, body }
-            | K::ForList { pat, list: array, body }
             | K::ForMap { pat, map: array, body } => {
                 self.open_loop();
                 let origin = self.expr(array);

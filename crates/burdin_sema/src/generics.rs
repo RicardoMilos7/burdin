@@ -221,6 +221,16 @@ impl Globals {
                 crate::types::check_storable(arg, span, &format!("an element of a `{}`", info.name), diags);
             }
         }
+        // A map owns its keys and values, so they cannot be views either; an instance whose arguments are inferred
+        // (`Map.from([("a", 1)])`) is checked here, a written one where the type is resolved.
+        if Some(template) == self.lang_map || Some(template) == self.lang_map_into_iter {
+            for (arg, what) in args.iter().zip(["a `Map` key", "a `Map` value"]) {
+                if arg.is_second_class() {
+                    crate::types::check_storable(arg, span, what, diags);
+                    ok = false;
+                }
+            }
+        }
         for ((pname, bounds), arg) in info.params.iter().zip(&info.bounds).zip(args).take(checked) {
             if self.ty_has_param(arg) {
                 continue;
@@ -255,6 +265,26 @@ impl Globals {
                 Ty::Error
             }
         }
+    }
+
+    /// The function `name` of an impl block for the instance of generic type `template` that keeps its parameters
+    /// without defaults open and fills the ones with defaults (`List<T> { ... }` of `List<T, A = Global>`). A call
+    /// written without type arguments infers them from its parameters (`List.from([1, 2])`). The lowest instance
+    /// wins, so the answer does not depend on the order of the table.
+    pub(crate) fn default_instance_method(&self, template: usize, name: &str) -> Option<tir::FuncId> {
+        let info = &self.generic_adts[template];
+        // A parameter without a default stays the template's own parameter, so the bindings the call infers name
+        // it; one with a default is whatever the block wrote.
+        let open = |i: usize, t: &Ty| {
+            info.defaults.get(i).is_some_and(Option::is_some)
+                || matches!(t, Ty::Param(p) if info.params.get(i).is_some_and(|q| **p == **q))
+        };
+        self.adt_origin
+            .iter()
+            .filter(|(_, (t, args))| *t == template && args.iter().enumerate().all(|(i, a)| open(i, a)))
+            .filter_map(|(key, _)| self.methods.get(&(*key, name.to_string())).map(|f| (*key, *f)))
+            .min_by_key(|(key, _)| *key)
+            .map(|(_, f)| f)
     }
 
     /// `Option<t>`, the instance of `std`'s enum. `Ty::Error` while the instance is not allocated yet or `std` does
@@ -1265,9 +1295,6 @@ impl Globals {
     /// struct or enum, which implements them with a block or a derive (spec/format.md).
     fn builtin_formattable(&self, ty: &Ty, debug: bool, iface: usize, env: &Env) -> Option<bool> {
         let part = |t: &Ty| self.satisfies_with(t, &Bound::User(iface, Vec::new()), env, &[]);
-        if let Some((k, v, _)) = self.map_parts(ty) {
-            return Some(debug && part(&k) && part(&v));
-        }
         Some(match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::String | Ty::Error | Ty::Never => true,
             Ty::Ref { inner, .. } => part(inner),

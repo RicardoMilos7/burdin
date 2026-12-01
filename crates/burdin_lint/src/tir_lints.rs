@@ -548,10 +548,6 @@ impl An<'_> {
             K::ForArray { pat, array: iter, body }
             | K::ForSlice { pat, slice: iter, body }
             | K::ForMap { pat, map: iter, body } => self.looped(&[&**iter], &[pat], None, body),
-            K::ForList { pat, list, body } => {
-                self.check_to_list(list, "iterated right away by this loop");
-                self.looped(&[&**list], &[pat], None, body);
-            }
             K::Match(scrutinee, arms) => {
                 self.expr(scrutinee, false);
                 for arm in arms {

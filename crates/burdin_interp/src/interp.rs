@@ -603,7 +603,6 @@ impl<'p, 'c> Interp<'p, 'c> {
             | K::ForRangeValue { .. }
             | K::ForArray { .. }
             | K::ForSlice { .. }
-            | K::ForList { .. }
             | K::ForMap { .. } => self.loop_expr(e, None)?,
             K::Labeled(label, inner) => self.loop_expr(inner, Some(label.as_str()))?,
             K::Match(scrutinee, arms) => self.match_expr(scrutinee, arms, mode, span)?,
@@ -809,9 +808,7 @@ impl<'p, 'c> Interp<'p, 'c> {
                 self.int_loop(*var, (lo, hi, inclusive, ity), body, label)?;
                 Value::Unit
             }
-            K::ForArray { pat, array: src, body }
-            | K::ForSlice { pat, slice: src, body }
-            | K::ForList { pat, list: src, body } => {
+            K::ForArray { pat, array: src, body } | K::ForSlice { pat, slice: src, body } => {
                 let items: Vec<Value> = self.eval(src, Mode::Use)?.elems().to_vec();
                 // A loop over a place iterates copies of its elements (the place is borrowed); a loop over a
                 // temporary array owns the elements, which are dropped like the array's.

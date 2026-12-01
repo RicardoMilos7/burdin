@@ -218,7 +218,6 @@ impl FnCx<'_> {
                     B::BitAnd | B::BitOr | B::BitXor => matches!(ty, Ty::Int(_) | Ty::Bool),
                     // A struct or enum compares through its derive or its interface implementation, whichever it
                     // has, so the interface is the one that decides a type without a derive (OP3).
-                    B::Eq | B::Ne if self.globals.map_parts(&ty).is_some() => self.globals.has_eq_in(&ty, &self.bounds),
                     B::Eq | B::Ne if matches!(ty, Ty::Struct(_) | Ty::Enum(_)) => {
                         self.globals.has_derived_eq_in(&ty, &self.bounds)
                             || self.globals.eq_from_order(&ty, &self.bounds)
@@ -242,13 +241,11 @@ impl FnCx<'_> {
                     let iface = self.op_interface(op).map(|(_, _, name)| name);
                     match &ty {
                         // A derive is the type's own comparison; when it does not hold, a field is the reason and
-                        // the stage 0 diagnostic (E0003) stays (`spec/derives.md`).
-                        // A list compares through its element, so a list of a type without the operator has none
-                        // either: the same stage 0 diagnostic as the built-in sequence it replaced.
+                        // the stage 0 diagnostic (E0003) stays (`spec/derives.md`). An implementation whose `where`
+                        // clause this instance does not meet is the same case: `List<T> : Eq where T: Eq` makes a
+                        // list of a type without `==` have none either.
                         Ty::Struct(_) | Ty::Enum(_)
-                            if self.globals.list_parts(&ty).is_some()
-                                || self.globals.map_parts(&ty).is_some()
-                                || self.derives_comparison(&ty, op) =>
+                            if self.derives_comparison(&ty, op) || self.implements_other_instances(&ty, op) =>
                         {
                             self.diags.error(
                                 Code::TYPE_MISMATCH,
@@ -284,6 +281,12 @@ impl FnCx<'_> {
                 mk(tir::ExprKind::Binary(bin_op(op), Box::new(l), Box::new(r)), result, span)
             }
         }
+    }
+
+    /// Whether the operator's interface is implemented for the generic type of `ty`, just not for this instance:
+    /// the implementation's `where` clause is what failed.
+    fn implements_other_instances(&self, ty: &Ty, op: ast::BinOp) -> bool {
+        self.op_interface(op).is_some_and(|(iface, _, _)| self.globals.has_impl_head(ty, iface))
     }
 
     /// Whether the type's own derived comparison is the one that just failed: `Eq` for `==`/`!=`, `Ord` for the

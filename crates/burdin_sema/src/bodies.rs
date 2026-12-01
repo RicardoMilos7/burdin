@@ -415,23 +415,18 @@ impl<'a> DemandWalker<'a> {
                 if let Some(c) = derives.clone_method {
                     self.enqueue(c);
                 }
-                let is_list = !is_enum
-                    && matches!(
-                        self.globals.structs[a.id].lang,
-                        Some(tir::LangItem::List | tir::LangItem::ListIntoIter | tir::LangItem::MapIntoIter)
-                    );
-                if !is_list {
-                    let key = (is_enum, a.id);
-                    if !derives.eq
-                        && let Some(&eq) = self.globals.methods.get(&(key, "eq".to_string()))
-                    {
-                        self.enqueue(eq);
-                    }
-                    if !derives.ord
-                        && let Some(&lt) = self.globals.methods.get(&(key, "lt".to_string()))
-                    {
-                        self.enqueue(lt);
-                    }
+                // A hand-written `eq` or `lt` is what a derived comparison of a containing type calls (`List` and
+                // `Map` included, whose `Eq` is `std`'s).
+                let key = (is_enum, a.id);
+                if !derives.eq
+                    && let Some(&eq) = self.globals.methods.get(&(key, "eq".to_string()))
+                {
+                    self.enqueue(eq);
+                }
+                if !derives.ord
+                    && let Some(&lt) = self.globals.methods.get(&(key, "lt".to_string()))
+                {
+                    self.enqueue(lt);
                 }
                 for f in fields {
                     self.note_ty(f);
@@ -482,7 +477,6 @@ impl<'a> DemandWalker<'a> {
             }
             K::ForArray { array, body, .. }
             | K::ForSlice { slice: array, body, .. }
-            | K::ForList { list: array, body, .. }
             | K::ForMap { map: array, body, .. } => {
                 self.expr(array);
                 self.block(body);

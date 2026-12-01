@@ -12,7 +12,6 @@ use std::rc::Rc;
 enum ForKind {
     Array,
     Slice,
-    List,
     Map,
     /// A `Range<T>` or `RangeInclusive<T>` value, evaluated once.
     Range,
@@ -326,14 +325,12 @@ impl FnCx<'_> {
         }
         let iterable = self.expr(iter, None);
         // An `impl Interface` value iterates through its concrete value (`fncx/opaque.rs`).
-        let iterable = self.open_opaque_for_loop(iterable);
+        let mut iterable = self.open_opaque_for_loop(iterable);
         // A user type (or a type parameter) iterates through the protocol: an iterator value directly, an
         // `Iterable` through `iter()` (spec/iterators.md, IT4).
-        let list_elem = self.globals.list_parts(&iterable.ty).map(|(elem, _)| elem);
         let range_elem = self.globals.range_parts(&iterable.ty);
         let map_parts = self.globals.map_parts(&iterable.ty);
-        let builtin = list_elem.is_some()
-            || map_parts.is_some()
+        let builtin = map_parts.is_some()
             || range_elem.is_some()
             || matches!(iterable.ty, Ty::Array(..) | Ty::Slice(_) | Ty::Error | Ty::Never);
         if !builtin {
@@ -344,26 +341,31 @@ impl FnCx<'_> {
                 if iterator.ty == Ty::Error {
                     return iterator;
                 }
-                // `type Iter: Iterator<T>` makes `iter()` yield the items; an impl that binds an iterator of
-                // other items was already reported there (E0141, `spec/iterators.md`, IT4).
-                match self.globals.iterator_item(&iterator.ty, &self.bounds) {
-                    Some(got) if got == item => {}
-                    _ => return error_expr(span),
+                if matches!(iterator.ty, Ty::Slice(_)) {
+                    // An `Iterable` whose `iter()` is a slice (`List`) iterates as that slice, a built-in `for` form:
+                    // `for x in xs` is `for x in xs.iter()` (IT8).
+                    iterable = iterator;
+                } else {
+                    // `type Iter: Iterator<T>` makes `iter()` yield the items; an impl that binds an iterator of
+                    // other items was already reported there (E0141, `spec/iterators.md`, IT4).
+                    match self.globals.iterator_item(&iterator.ty, &self.bounds) {
+                        Some(got) if got == item => {}
+                        _ => return error_expr(span),
+                    }
+                    return self.protocol_for(pattern, iterator, item, body, label, span);
                 }
-                return self.protocol_for(pattern, iterator, item, body, label, span);
-            }
-            if let Some(item) = self.globals.iterator_item(&iterable.ty, &self.bounds) {
+            } else if let Some(item) = self.globals.iterator_item(&iterable.ty, &self.bounds) {
                 return self.protocol_for(pattern, iterable, item, body, label, span);
+            } else {
+                self.diags.error(
+                    Code::TYPE_MISMATCH,
+                    iter.span,
+                    format!("cannot iterate over a value of type `{}`", iterable.ty),
+                );
+                return error_expr(span);
             }
-            self.diags.error(
-                Code::TYPE_MISMATCH,
-                iter.span,
-                format!("cannot iterate over a value of type `{}`", iterable.ty),
-            );
-            return error_expr(span);
         }
         let (elem, kind) = match &iterable.ty {
-            _ if list_elem.is_some() => (list_elem.clone().expect("checked above"), ForKind::List),
             _ if map_parts.is_some() => {
                 let (k, v, _) = map_parts.clone().expect("checked above");
                 (Ty::Tuple(vec![k, v]), ForKind::Map)
@@ -435,7 +437,6 @@ impl FnCx<'_> {
         let kind = match kind {
             ForKind::Array => tir::ExprKind::ForArray { pat, array, body },
             ForKind::Slice => tir::ExprKind::ForSlice { pat, slice: array, body },
-            ForKind::List => tir::ExprKind::ForList { pat, list: array, body },
             ForKind::Map => tir::ExprKind::ForMap { pat, map: array, body },
             ForKind::Range => unreachable!("handled above"),
         };

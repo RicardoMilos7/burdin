@@ -733,10 +733,6 @@ fn walk(e: &tir::Expr, captures: &[tir::Capture], globals: &Globals, usage: &mut
             walk(slice, captures, globals, usage, Mode::Use);
             walk_block(body, captures, globals, usage);
         }
-        K::ForList { list, body, .. } => {
-            walk(list, captures, globals, usage, Mode::Use);
-            walk_block(body, captures, globals, usage);
-        }
         K::ForMap { map, body, .. } => {
             walk(map, captures, globals, usage, Mode::Use);
             walk_block(body, captures, globals, usage);
