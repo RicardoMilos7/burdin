@@ -1,0 +1,22 @@
+//@ run
+//@ debug-only
+//> debug build
+//> checked
+
+// `build.debug` is the profile's `debug-assertions` setting, a constant (issue #398): in a debug build a
+// compile-time `if` on it keeps the first branch (spec/const-eval.md, CE4; spec/stdlib.md, "The build").
+
+const DEBUG: bool = build.debug
+
+fn main() {
+    if build.debug {
+        println("debug build")
+    } else {
+        println("release build")
+    }
+    if DEBUG && !build.debug {
+        println("unreachable")
+    } else if DEBUG {
+        println("checked")
+    }
+}

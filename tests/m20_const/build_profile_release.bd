@@ -1,0 +1,17 @@
+//@ run
+//@ release-only
+//> release
+//> release build
+
+// With `--release` the profile is `Release` (issue #398; spec/const-eval.md, CE4a).
+
+fn main() {
+    println(build.profile_name)
+    if build.profile == Profile.Dev {
+        println("dev build")
+    } else if build.profile == Profile.Release {
+        println("release build")
+    } else {
+        println("another profile")
+    }
+}

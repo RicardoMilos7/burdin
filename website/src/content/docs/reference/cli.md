@@ -36,7 +36,7 @@ $ burdin check .
 
 `burdin build --target <triple>` builds for a platform other than the one you are on, and `burdin check --target
 <triple>` checks the program as it is there. The targets are `x86_64` or `aarch64` with `unknown-linux-gnu`,
-`apple-darwin`, or `pc-windows-msvc`. `target.os()` and `target.arch()` report the target, so a `comptime if` on them
+`apple-darwin`, or `pc-windows-msvc`. `target.os` and `target.arch` report the target, so a compile-time `if` on them
 keeps the target's code.
 
 ```console

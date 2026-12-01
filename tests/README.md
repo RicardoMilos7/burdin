@@ -345,6 +345,7 @@ checks both. A machine-applicable suggestion is one `burdin fix` applies on its 
 | Code | Suggestion | Applicability | Tests |
 | --- | --- | --- | --- |
 | E0002 | The one name in scope a misspelled name is close to; the one `use` that imports an unknown name from another module of the package; and for a function an edition removed, its replacement | machine-applicable | `m03_typecheck/suggest_misspelled_name.bd`, `suggest_misspelled_function.bd`, `m08_modules/suggest_missing_import`, `m24_stdlib/edition_2026_removes_unimplemented` |
+| E0003 | Removing the parentheses from a call of a constant that takes no arguments (`target.os()` to `target.os`, issue #398) | machine-applicable | `m20_const/suggest_target_fact_call.bd` |
 | E0005 | `mut` on the binding an assignment writes | machine-applicable | `m06_conventions/suggest_mut_on_assigned_binding.bd` |
 | E0100 | `.clone()` at the move, when the moved value's type is `Clone` | maybe-incorrect | `m05_ownership/suggest_clone_before_move.bd` |
 | E0113 | `mut` on the binding a `mut` argument or `&mut` borrows | machine-applicable | `m06_conventions/suggest_mut_on_borrowed_binding.bd` |
@@ -536,10 +537,12 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     release). A `const` initializer is any materializable expression (scalars, `str`, `String`, and tuples, arrays,
     structs, enums, `Option`, `Result`, and ranges of those; E0221), evaluated once in declaration order; a cycle
     through calls is E0009. An `if` whose condition is built only from literals, `const` items, operators, enum
-    variant paths, and the `target` and `features` modules keeps only the taken branch in the generated code (both
-    branches are still checked). Evaluation is pure (E0224 for output, files, the environment, processes, and C), panics
+    variant paths, and the constants of the `target`, `build`, and `features` modules keeps only the taken branch in the
+    generated code (both branches are still checked). Evaluation is pure (E0224 for output, files, the environment, processes, and C), panics
     are E0222, and each evaluation has a budget of 10,000,000 steps (`--const-steps N`), a call depth of 512, and
-    E0225 beyond either limit. `target.os()` and `target.arch()` name the compilation target. The `comptime`
+    E0225 beyond either limit. Conditional compilation asks generated constants, never a function or an attribute
+    (issue #398): `target.os`, `target.arch`, and the other `target` facts name the compilation target, `build.profile`
+    (a `Profile` enum) and `build.profile_name` the profile, `build.debug` its `debug-assertions`, and `features.<name>` an enabled feature (CE4a). The `comptime`
     expressions, parameters, `comptime if`/`for`, and `comptime assert` this decision first listed were removed (E0223
     is retired); a macro system is planned. `spec/const-eval.md` CE1-CE12, `tests/m20_const/`.
 

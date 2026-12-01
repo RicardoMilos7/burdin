@@ -1,0 +1,11 @@
+//@ burdin-bench measured=1 failed=0
+
+// `burdin bench` compiles with the `bench` profile, and `build.profile` says so (issue #398; spec/const-eval.md, CE4a).
+
+fn main() {}
+
+bench "the bench profile" {
+    assert(build.profile == Profile.Bench)
+    assert(build.profile_name == "bench")
+    assert(!build.debug)
+}

@@ -704,6 +704,8 @@ impl<'p> Interp<'p, '_> {
             }
             Builtin::TargetOs => Value::str(tir::target_os()),
             Builtin::TargetArch => Value::str(tir::target_arch()),
+            Builtin::DebugAssertions => Value::Bool(self.debug_assertions),
+            Builtin::BuildProfile => Value::str(tir::profile::name()),
             // The portable kind of an OS error code (`spec/errors.md`, ERR11). It is pure, so it evaluates at
             // compile time like the target queries above.
             Builtin::IoErrorKind => {

@@ -1,8 +1,8 @@
 //! The platform a program is compiled for (`spec/cross-compilation.md`, XC1-XC3).
 //!
 //! By default it is the machine the compiler runs on. `burdin build --target <triple>` names another one, and the
-//! driver records it here once, before the front end starts: the compile-time target facts (`target.os()`,
-//! `target.arch()`, the `cfg(...)` predicates of a manifest), the code generator's target machine, and the runtime's
+//! driver records it here once, before the front end starts: the compile-time target facts (`target.os`,
+//! `target.arch`, the `cfg(...)` predicates of a manifest), the code generator's target machine, and the runtime's
 //! system constants all read it from this module, so they cannot disagree about which platform is being built for.
 //! Nothing here depends on LLVM.
 
@@ -68,7 +68,7 @@ impl Target {
         Self::SUPPORTED.iter().find(|(target, _)| *target == self).map_or("", |(_, name)| name)
     }
 
-    /// `linux`, `macos`, or `windows`, as `target.os()` and `target_os = "..."` spell it.
+    /// `linux`, `macos`, or `windows`, as `target.os` and `target_os = "..."` spell it.
     pub fn os_name(self) -> &'static str {
         match self.os {
             Os::Linux => "linux",
@@ -77,7 +77,7 @@ impl Target {
         }
     }
 
-    /// `x86_64` or `aarch64`, as `target.arch()` and `target_arch = "..."` spell it.
+    /// `x86_64` or `aarch64`, as `target.arch` and `target_arch = "..."` spell it.
     pub fn arch_name(self) -> &'static str {
         match self.arch {
             Arch::X86_64 => "x86_64",

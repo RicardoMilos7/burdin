@@ -7,6 +7,7 @@ pub mod fx;
 pub mod ioerror;
 pub mod ops;
 pub mod place;
+pub mod profile;
 pub mod program;
 pub mod query;
 pub mod target;
@@ -22,13 +23,13 @@ pub use query::TypeDefs;
 pub use tree::*;
 pub use ty::*;
 
-/// The operating system programs are compiled for, as `target.os()` reports it: the host's unless `--target` named
+/// The operating system programs are compiled for, as `target.os` reports it: the host's unless `--target` named
 /// another platform (`spec/const-eval.md`, CE4; `spec/cross-compilation.md`).
 pub fn target_os() -> &'static str {
     target::current().os_name()
 }
 
-/// The processor architecture programs are compiled for, as `target.arch()` reports it.
+/// The processor architecture programs are compiled for, as `target.arch` reports it.
 pub fn target_arch() -> &'static str {
     target::current().arch_name()
 }

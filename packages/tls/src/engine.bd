@@ -135,7 +135,7 @@ priv fn is_ip_address(host: str): bool {
 Engine {
     /// A connection over `ctx`: a client (`server` false) or a server.
     priv fn new(ctx: CPtr<SslCtx>, server: bool): Result<Engine, TlsError> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             // On Windows `ssl` holds the connection of schannel.bd, and the BIO pointers stay null.
             unsafe {
                 let conn = win_new(ctx as CPtr<WinConfig>, server)?
@@ -202,7 +202,7 @@ Engine {
     /// A client's server name: sent as SNI (a DNS name only) and, when `verify`, the name the certificate must carry
     /// (a DNS name against its names, an IP address against its IP entries). Both come from this one value.
     priv fn set_server_name(mut self, host: str, verify: bool): Result<(), TlsError> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             if host.len() == 0 || host.contains("\0") {
                 return Result.Err(TlsError.Config("the server name is empty or holds a NUL".to_string()))
             }
@@ -245,7 +245,7 @@ Engine {
 
     /// Puts bytes received from the peer into the input BIO.
     priv fn feed(mut self, data: [u8]): Result<(), TlsError> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe {
                 let conn = self.ssl as CPtr<WinConn>
                 if !win_feed(conn, data) {
@@ -278,7 +278,7 @@ Engine {
 
     /// Appends every byte OpenSSL wants sent to `out`, and returns how many.
     priv fn drain(mut self, mut out: List<u8>): usize {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { win_drain(self.ssl as CPtr<WinConn>, mut out, mut self.scratch) }
         } else if features.openssl {
             let mut total: usize = 0
@@ -329,7 +329,7 @@ Engine {
 
     /// Runs the handshake as far as it can go with the bytes fed so far.
     priv fn handshake(mut self): Result<Step, TlsError> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe {
                 match win_handshake(self.ssl as CPtr<WinConn>, self.host.as_str()) {
                     Result.Ok(next) => Result.Ok(step_of(next, 0)),
@@ -359,7 +359,7 @@ Engine {
 
     /// Appends up to `max` decrypted bytes to `out`.
     priv fn read(mut self, mut out: List<u8>, max: usize): Result<Step, TlsError> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             if max == 0 {
                 return Result.Ok(Step.Data(0))
             }
@@ -400,7 +400,7 @@ Engine {
 
     /// Encrypts a prefix of `data` (one record's worth at most) and returns how many bytes it took.
     priv fn write(mut self, data: [u8]): Result<Step, TlsError> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             if data.len() == 0 {
                 return Result.Ok(Step.Data(0))
             }
@@ -437,7 +437,7 @@ Engine {
 
     /// Queues a `close_notify` (once). Its bytes are in `drain`'s output afterwards.
     priv fn shutdown(mut self) {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { win_shutdown(self.ssl as CPtr<WinConn>) }
         } else if features.openssl {
             unsafe {
@@ -450,7 +450,7 @@ Engine {
 
     /// The protocol the peer chose by ALPN, if any.
     priv fn alpn_protocol(self): Option<String> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { win_alpn(self.ssl as CPtr<WinConn>) }
         } else if features.openssl {
             unsafe {
@@ -473,7 +473,7 @@ Engine {
 
     /// The negotiated protocol version (`TLSv1.3`).
     priv fn version(self): String {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { win_version(self.ssl as CPtr<WinConn>) }
         } else if features.openssl {
             unsafe { c_text(SSL_get_version(self.ssl)) }
@@ -484,7 +484,7 @@ Engine {
 
     /// The negotiated cipher suite.
     priv fn cipher(self): String {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { win_cipher(self.ssl as CPtr<WinConn>) }
         } else if features.openssl {
             unsafe {
@@ -501,7 +501,7 @@ Engine {
 
     /// The server name a client sent in SNI, as a server sees it.
     priv fn server_name(self): Option<String> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             // SChannel does not report the name a client sent; `feed` read it from the ClientHello.
             if self.host.is_empty() {
                 return Option.None
@@ -522,7 +522,7 @@ Engine {
 
     /// The peer's leaf certificate, if it sent one.
     priv fn peer_certificate(self): Option<Certificate> {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe {
                 let handle = win_peer_cert(self.ssl as CPtr<WinConn>)
                 if handle.is_null() {
@@ -546,7 +546,7 @@ Engine {
 
 Engine : Drop {
     fn drop(mut self) {
-        if target.os() == target.Os.Windows {
+        if target.os == target.Os.Windows {
             unsafe { win_free(self.ssl as CPtr<WinConn>) }
         } else if features.openssl {
             unsafe {

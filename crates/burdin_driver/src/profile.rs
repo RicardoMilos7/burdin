@@ -161,7 +161,11 @@ pub(crate) fn resolve_for_command(
     opt_level: Option<OptLevel>,
 ) -> Result<Profile, ExitCode> {
     match resolve(target, requested, default_name) {
-        Ok(profile) => Ok(profile.with_opt_level(opt_level)),
+        Ok(profile) => {
+            // `build.profile` and `build.profile_name` report it (`spec/const-eval.md`, CE4a).
+            burdin_tir::profile::set(&profile.name);
+            Ok(profile.with_opt_level(opt_level))
+        }
         Err(Failure::Usage(message)) => Err(cli::usage_error(command, &message)),
         Err(Failure::Manifest(message)) => {
             eprintln!("error: {message}");

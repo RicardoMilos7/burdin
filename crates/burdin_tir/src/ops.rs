@@ -264,10 +264,14 @@ pub enum Builtin {
     /// `__hash_key(&k)`: the structural hash of the value `k` references, the fold `Map` stores for its keys
     /// (`spec/stdlib.md`, "Map": FNV-1a from the offset basis). `std`'s `Map` hashes through it.
     HashKey,
-    /// `target.os()`'s primitive: `"linux"`, `"macos"`, or `"windows"`, the system the program is compiled for.
+    /// `target.os`'s primitive: `"linux"`, `"macos"`, or `"windows"`, the system the program is compiled for.
     TargetOs,
-    /// `target.arch()`'s primitive: `"x86_64"` or `"aarch64"`.
+    /// `target.arch`'s primitive: `"x86_64"` or `"aarch64"`.
     TargetArch,
+    /// `build.debug`'s primitive: the profile's `debug-assertions` setting (`spec/const-eval.md`, CE4).
+    DebugAssertions,
+    /// `build.profile`'s primitive: the name of the profile the program is compiled with (`crate::profile`).
+    BuildProfile,
     /// `f64.from_bits(bits)` and `f32.from_bits(bits)`: the value with those bits (`spec/stdlib.md`, "Float
     /// functions").
     FloatFromBits(FloatTy),

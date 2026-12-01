@@ -53,6 +53,13 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             // The program is compiled for the machine the compiler runs on.
             Builtin::TargetOs => return Ok(Some(self.str_literal(burdin_tir::target_os().as_bytes()).into())),
             Builtin::TargetArch => return Ok(Some(self.str_literal(burdin_tir::target_arch().as_bytes()).into())),
+            Builtin::BuildProfile => {
+                return Ok(Some(self.str_literal(burdin_tir::profile::name().as_bytes()).into()));
+            }
+            Builtin::DebugAssertions => {
+                let on = self.debug_assertions;
+                return Ok(Some(self.cx.bool_type().const_int(u64::from(on), false).into()));
+            }
             // `__io_kind(code)`: the portable kind of an operating system code (`spec/errors.md`, ERR11).
             // The table is the target's, and the variant is found by name so a reordered `IoErrorKind` is still
             // classified correctly.

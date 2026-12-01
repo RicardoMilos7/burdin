@@ -27,6 +27,10 @@ build is byte-for-byte what it was before profiles existed; `-g` and a profile's
 panic on overflow; when it is off they wrap, and compile-time evaluation follows the same rule
 (`spec/const-eval.md`, CE1).
 
+Source reads the profile through constants of the standard library's `build` module: `build.profile` (`Dev`,
+`Release`, `Test`, `Bench`, or `Custom`), `build.profile_name`, and `build.debug`, the `debug-assertions` setting
+(`spec/const-eval.md`, CE4a; issue #398).
+
 `panic = "abort"` is the only strategy: a Burdin panic writes its message and ends the process, so `unwind` is
 rejected with an explanation rather than accepted and ignored.
 

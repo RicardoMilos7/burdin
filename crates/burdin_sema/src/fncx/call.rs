@@ -116,11 +116,7 @@ impl FnCx<'_> {
                     }
                     Some(Global::Extern(e)) => return self.extern_call(id, e, args, span),
                     Some(Global::Const(_) | Global::Static(_)) => {
-                        self.diags.error(
-                            Code::TYPE_MISMATCH,
-                            id.span,
-                            format!("`{}` is a constant, not a function", id.name),
-                        );
+                        self.constant_called(&id.name, id.span, args, span);
                         return self.args_then_error(args, span);
                     }
                     None if id.name == "swap" || id.name == "__swap" => return self.swap_call(args, span),
@@ -1247,6 +1243,17 @@ impl FnCx<'_> {
         }
     }
 
+    /// E0003 for a call of a constant. With no arguments the call is most likely a fact that used to be a
+    /// function (`target.os()` before issue #398), so the suggestion drops the parentheses.
+    fn constant_called(&mut self, name: &str, name_span: Span, args: &[ast::Arg], span: Span) {
+        let d = self.diags.error(Code::TYPE_MISMATCH, name_span, format!("`{name}` is a constant, not a function"));
+        d.label(name_span, "a constant");
+        if args.is_empty() && span.hi > name_span.hi {
+            let parens = Span { file: span.file, lo: name_span.hi, hi: span.hi };
+            d.suggest_safe(parens, format!("read the constant `{name}` without calling it"), "");
+        }
+    }
+
     pub(super) fn args_then_error(&mut self, args: &[ast::Arg], span: Span) -> tir::Expr {
         for a in args {
             self.expr(&a.expr, None);
@@ -2029,11 +2036,7 @@ impl FnCx<'_> {
             Some(Global::Generic(g)) => self.generic_call(g, item, args, explicit, span, expect),
             Some(Global::Extern(e)) => self.extern_call(item, e, args, span),
             Some(Global::Const(_) | Global::Static(_)) => {
-                self.diags.error(
-                    Code::TYPE_MISMATCH,
-                    item.span,
-                    format!("`{}` is a constant, not a function", item.name),
-                );
+                self.constant_called(&item.name, item.span, args, span);
                 self.args_then_error(args, span)
             }
             None => {

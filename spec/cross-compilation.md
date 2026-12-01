@@ -11,7 +11,7 @@ Without `--target` nothing changes: the platform is the machine the compiler run
 
 XC1. `--target` takes one of six triples, and nothing else:
 
-| Triple                       | `target.os()` | `target.arch()` |
+| Triple                       | `target.os` | `target.arch` |
 | ---------------------------- | ------------- | --------------- |
 | `x86_64-unknown-linux-gnu`   | `Linux`       | `X86_64`        |
 | `aarch64-unknown-linux-gnu`  | `Linux`       | `Aarch64`       |
@@ -27,7 +27,7 @@ It cannot be combined with `--sanitize` or profile-guided optimization, whose ru
 
 ## What follows the target
 
-XC2. The compile-time facts follow the target, not the host: `target.os()` and `target.arch()` (`spec/const-eval.md`,
+XC2. The compile-time facts follow the target, not the host: `target.os` and `target.arch` (`spec/const-eval.md`,
 CE4) in a compile-time `if` and at run time, the `cfg(...)` predicates of a manifest's `[target.'cfg(...)'...]` tables
 (`spec/packages.md`), and the `[link]` tables chosen by them. The driver records the target once, before the front end
 starts (`burdin_tir::target`); the checker, the compile-time interpreter, and the code generator all read it from

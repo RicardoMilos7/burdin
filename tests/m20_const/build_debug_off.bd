@@ -1,0 +1,17 @@
+//@ run
+//@ release-only
+//> release build
+
+// In a release build `build.debug` is false, so a compile-time `if` on it keeps the `else` branch, and the taken
+// branch is the only one that runs (issue #398; spec/const-eval.md, CE4; spec/stdlib.md, "The build").
+
+fn main() {
+    if build.debug {
+        println("debug build")
+    } else {
+        println("release build")
+    }
+    if build.debug {
+        panic("the debug branch ran in a release build")
+    }
+}

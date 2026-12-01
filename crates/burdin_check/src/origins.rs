@@ -665,6 +665,8 @@ impl<'a> Analyzer<'a> {
                     // a container with a stored allocator.
                     // A value read out of raw memory is whatever was stored there; unsafe code answers for it.
                     tir::Builtin::RawRead => Origin::default(),
+                    // The names of the target and the profile are static strings, like a literal.
+                    tir::Builtin::TargetOs | tir::Builtin::TargetArch | tir::Builtin::BuildProfile => Origin::default(),
                     tir::Builtin::ListNew
                     | tir::Builtin::MapNew
                     | tir::Builtin::ListNewIn

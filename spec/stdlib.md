@@ -2385,13 +2385,51 @@ and `m20_const/purity_process`.
 ```
 enum target.Os: Copy, Clone, Eq { Linux  MacOs  Windows }
 enum target.Arch: Copy, Clone, Eq { X86_64  Aarch64 }
-fn target.os(): target.Os                   // the operating system the program is compiled for
-fn target.arch(): target.Arch               // the processor architecture the program is compiled for
+enum target.Family: Copy, Clone, Eq { Unix  Windows }
+enum target.Vendor: Copy, Clone, Eq { Unknown  Apple  Pc }
+enum target.Env: Copy, Clone, Eq { Gnu  Msvc  None }
+enum target.Endian: Copy, Clone, Eq { Little  Big }
+const target.os: target.Os                  // the operating system the program is compiled for
+const target.arch: target.Arch              // the processor architecture the program is compiled for
+const target.family: target.Family          // Unix for Linux and macOS, Windows for Windows
+const target.vendor: target.Vendor          // the triple's vendor: Unknown (Linux), Apple (macOS), Pc (Windows)
+const target.env: target.Env                // the triple's environment: Gnu (Linux), None (macOS), Msvc (Windows)
+const target.triple: str                    // the target triple, as `--target` spells it
+const target.pointer_width: u32             // 64
+const target.endian: target.Endian          // Little
+const target.exe_suffix: str                // ".exe" on Windows, "" elsewhere
+const target.dll_prefix: str                // "lib" on Unix, "" on Windows
+const target.dll_suffix: str                // ".so", ".dylib", or ".dll"
+const target.staticlib_prefix: str          // "lib" on Unix, "" on Windows
+const target.staticlib_suffix: str          // ".a" on Unix, ".lib" on Windows
+const target.path_separator: char           // '/' on Unix, '\\' on Windows
+const target.path_list_separator: char      // ':' on Unix, ';' on Windows
 ```
 
-The compiler builds for the machine it runs on, so both are the host's. They are ordinary functions, usable at run
-time and at compile time, which is how `if target.os() == target.Os.Windows { ... }` (a compile-time condition) selects a platform
-branch (`const-eval.md`, CE4). `tests/m20_const/const_if_platform.bd`, `const_target_values.bd`.
+Every fact is a constant of the platform the program is built for: the host's, or the one `--target` names
+(`cross-compilation.md`, XC1-XC2). They are usable at run time and at compile time, which is how
+`if target.os == target.Os.Windows { ... }` (a compile-time condition) selects a platform branch (`const-eval.md`, CE4
+and CE4a). The values are reached through the module (`target.os`) or a `use` (`use target.{Os, os}`); unlike other
+standard values they are not in the prelude, while the six enums are. Before issue #398 `os` and `arch` were functions;
+`target.os()` is now E0003 with a suggestion that drops the parentheses. `tests/m20_const/const_if_platform.bd`,
+`const_target_values.bd`, `const_target_facts.bd`, `target_fact_misuse.bd`, `suggest_target_fact_call.bd`.
+
+## The build
+
+```
+enum build.Profile: Copy, Clone, Eq { Dev  Release  Test  Bench  Custom }
+const build.profile: build.Profile          // the profile the program is compiled with
+const build.profile_name: str               // its name: "dev", "release", "test", "bench", or a custom name
+const build.debug: bool                     // the profile's `debug-assertions` setting
+```
+
+`build.profile` is `Dev` for `burdin build` and `run`, `Release` with `--release`, `Test` for `burdin test`, `Bench`
+for `burdin bench`, and `Custom` for a profile the manifest declares, whose name is `build.profile_name`.
+`build.debug` is `true` in the `dev` and `test` profiles and `false` in `release` and `bench`; a custom profile has what
+it sets or inherits (`profiles.md`). A per-package `debug-assertions` override does not change it. Like the target
+facts it is a constant, reached as `build.debug` or through `use build.debug`, and not in the prelude (`const-eval.md`,
+CE4a); `Profile` is in the prelude. `tests/m20_const/build_debug_on.bd`, `build_debug_off.bd`, `build_profile_dev.bd`,
+`build_profile_release.bd`, `build_profile_test.bd`, `s3_bench/build_profile_bench.bd`, and `tests/check_profiles.py`.
 
 ## Memory helpers and assertions
 

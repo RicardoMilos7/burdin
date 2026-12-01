@@ -1,0 +1,55 @@
+//@ run
+//> unix family: consistent
+//> triple: consistent
+//> files: consistent
+//> paths: consistent
+//> layout: 64 little
+
+// Every fact of the `target` module is a constant (issue #398; spec/stdlib.md, "The compilation target"), and the
+// facts agree with each other on every one of the six targets (spec/cross-compilation.md, XC1).
+
+fn verdict(ok: bool): str {
+    if ok { "consistent" } else { "INCONSISTENT" }
+}
+
+fn main() {
+    let windows = target.os == target.Os.Windows
+    let unix = target.family == target.Family.Unix
+    println("unix family: {verdict(unix != windows)}")
+
+    let arch = if target.arch == target.Arch.Aarch64 { "aarch64" } else { "x86_64" }
+    let rest = match target.os {
+        target.Os.Linux => "-unknown-linux-gnu",
+        target.Os.MacOs => "-apple-darwin",
+        target.Os.Windows => "-pc-windows-msvc",
+    }
+    let vendor_ok = match target.vendor {
+        target.Vendor.Unknown => target.os == target.Os.Linux,
+        target.Vendor.Apple => target.os == target.Os.MacOs,
+        target.Vendor.Pc => windows,
+    }
+    let env_ok = match target.env {
+        target.Env.Gnu => target.os == target.Os.Linux,
+        target.Env.None => target.os == target.Os.MacOs,
+        target.Env.Msvc => windows,
+    }
+    println("triple: {verdict(target.triple == "{arch}{rest}" && vendor_ok && env_ok)}")
+
+    let exe = target.exe_suffix == (if windows { ".exe" } else { "" })
+    let dll = target.dll_prefix == (if windows { "" } else { "lib" })
+        && target.dll_suffix == (match target.os {
+            target.Os.Linux => ".so",
+            target.Os.MacOs => ".dylib",
+            target.Os.Windows => ".dll",
+        })
+    let lib = target.staticlib_prefix == target.dll_prefix
+        && target.staticlib_suffix == (if windows { ".lib" } else { ".a" })
+    println("files: {verdict(exe && dll && lib)}")
+
+    let sep = target.path_separator == (if windows { '\\' } else { '/' })
+    let list = target.path_list_separator == (if windows { ';' } else { ':' })
+    println("paths: {verdict(sep && list)}")
+
+    let endian = if target.endian == target.Endian.Little { "little" } else { "big" }
+    println("layout: {target.pointer_width} {endian}")
+}

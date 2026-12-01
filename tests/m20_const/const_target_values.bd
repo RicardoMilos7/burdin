@@ -1,14 +1,19 @@
 //@ run
 //> true
 //> true
+//> true
+//> 64
 
-// `target.os()` and `target.arch()` are ordinary functions, so constant evaluation and run-time code see the same
-// target (spec/const-eval.md, CE4).
+// The `target` facts are constants (issue #398): a `const` initializer and run-time code read the same values, and a
+// run-time read is the materialized constant (spec/const-eval.md, CE4; spec/stdlib.md, "The compilation target").
 
-const OS: target.Os = target.os()
-const ARCH: target.Arch = target.arch()
+const OS: target.Os = target.os
+const UNIX: bool = target.family == target.Family.Unix
 
 fn main() {
-    println("{OS == target.os()}")
-    println("{ARCH == target.arch()}")
+    println("{OS == target.os}")
+    println("{UNIX == (target.os != target.Os.Windows)}")
+    let exe = "app{target.exe_suffix}"
+    println("{exe.starts_with("app")}")
+    println("{target.pointer_width}")
 }

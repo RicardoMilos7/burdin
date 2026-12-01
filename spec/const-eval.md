@@ -78,13 +78,14 @@ compile-time condition is an expression built only from
 - `const` items,
 - the unary operators `-` and `!`, the binary arithmetic, comparison, `&&`, and `||` operators, and parentheses,
 - enum variant paths (`Os.Linux`), and
-- calls of the functions and constants of the `target` module (`target.os()`, `target.arch()`, ...) and of the
-  generated `features` module (`features.openssl`; `spec/target.md`, `spec/packages.md`).
+- the **build facts**: the constants of the standard library's `target` and `build` modules and of the generated
+  `features` module (`features.openssl`; `spec/packages.md`, PKG32). They are ordinary `const` items, so they are
+  covered by the second item; this list names them because they are what conditional compilation asks about.
 
 ```
-if target.os() == Os.Windows {
+if target.os == target.Os.Windows {
     windows_sleep(ms)
-} else if target.os() == Os.Linux {
+} else if target.os == target.Os.Linux {
     linux_sleep(ms)
 } else {
     posix_sleep(ms)
@@ -94,7 +95,7 @@ if target.os() == Os.Windows {
 Rules:
 
 - Any other `if` is an ordinary run-time `if`. `if let` is never a compile-time condition. A condition that mentions
-  a local, a parameter, `self`, or a call of any other function is not one, and is not an error: the `if` runs at run
+  a local, a parameter, `self`, or a call of any function is not one, and is not an error: the `if` runs at run
   time.
 - Both branches are type-checked and memory-checked exactly as for an ordinary `if`, so the branches must have
   compatible types and every platform's branch must compile on every platform. Only code generation drops the branch
@@ -104,8 +105,45 @@ Rules:
   without `else` whose condition is false generates `()`.
 - Evaluating the condition is pure (CE6) and bounded (CE8), as the evaluation of a `const`.
 
-`target.os()` and `target.arch()` report the platform the program is built for: the host's, or the one `--target`
-names (`spec/cross-compilation.md`, XC2). Compile-time evaluation itself still runs on the host.
+### CE4a. The build facts (issue #398)
+
+Source asks about the build it is compiled by through **generated constants**, never through a function, an attribute,
+or a keyword. Each fact comes from the command line before the compiler reads the program, so it is known while
+compiling, and a run-time read of one is the materialized constant (CE10):
+
+| Module | Comes from | Constants |
+| --- | --- | --- |
+| `target` | `--target <triple>`, else the host (`spec/cross-compilation.md`, XC1-XC2) | `os`, `arch`, `family`, `vendor`, `env`, `triple`, `pointer_width`, `endian`, `exe_suffix`, `dll_prefix`, `dll_suffix`, `staticlib_prefix`, `staticlib_suffix`, `path_separator`, `path_list_separator` |
+| `build` | the profile (`--release`, `--profile`, and the command's default; `spec/profiles.md`) | `profile`, `profile_name`, `debug` |
+| `features` | `--features`, `--no-default-features`, `--all-features`, and `[features]` (`spec/packages.md`, PKG29-PKG32) | one `bool` per feature and optional dependency |
+
+Rules:
+
+- The names are lowercase, like the `features` constants, and the types and values are listed in `spec/stdlib.md`
+  ("The compilation target", "The build").
+- The facts are reached through their module: `target.os`, `build.debug`, or a `use target.os`. Unlike the other
+  public values of the standard library, the values of `target` and `build` are not in the prelude, so a local named
+  `os`, `arch`, `env`, or `debug` stays a local and the `env` module keeps its name. Their types (`Os`, `Arch`,
+  `Family`, `Vendor`, `Env`, `Endian`, `Profile`) are in the prelude like every other standard type.
+- A fact is a constant: calling one (`target.os()`) is E0003, with a machine-applicable suggestion that removes the
+  parentheses; assigning one is E0005; a name the module does not declare is E0002.
+- `build.profile` is a `Profile`: `Dev`, `Release`, `Test`, or `Bench` for the four built-in profiles (`burdin build`
+  and `run` use `dev`, `--release` `release`, `burdin test` `test`, `burdin bench` `bench`), and `Custom` for a
+  profile a manifest declares, whatever it inherits. `build.profile_name` is the profile's name as `--profile` spells
+  it (`"staging"`). The enum has no payload because an enum cannot hold a `str` (E0120), so a condition on a custom
+  profile reads `build.profile == Profile.Custom && build.profile_name == "staging"`. A tool that resolves no profile
+  (the language server, the REPL) sees `dev`.
+- `build.debug` is the profile's `debug-assertions` setting: `true` for `dev` and `test`, `false` for `release` and
+  `bench`, and what a custom profile sets or inherits. A per-package `debug-assertions` override changes which
+  `debug_assert` calls run in that package, not the constant.
+- The facts are evaluated on the host but report the target, so `burdin check --target <triple>` checks the program as
+  it is for that platform. A different `--target`, profile, or feature set is a different build of the same source.
+
+Tests: `m20_const/const_if_platform.bd`, `const_target_values.bd`, `const_target_facts.bd`, `build_debug_on.bd`,
+`build_debug_off.bd`, `build_profile_dev.bd`, `build_profile_release.bd`, `build_profile_test.bd`,
+`target_fact_misuse.bd`, `suggest_target_fact_call.bd`; `tests/check_cross.py` (XC2);
+`s3_bench/build_profile_bench.bd`; `tests/check_profiles.py` (a custom profile); `tests/check_features.py` (the
+`features` constants).
 
 ## CE5. Reflection loops
 

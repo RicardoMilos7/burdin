@@ -602,16 +602,6 @@ impl Globals {
         })
     }
 
-    /// Whether `f` is a function of the standard library's `target` module (`target.os()`, `target.arch()`): the
-    /// compiler knows its result while compiling, so a condition built from it is a compile-time condition
-    /// (`spec/const-eval.md`, CE4).
-    pub(crate) fn is_target_fn(&self, f: FuncId) -> bool {
-        self.std_modules.iter().any(|&module| {
-            self.modules[module].path == ["target"]
-                && self.modules[module].values.values().any(|g| matches!(g, Global::Func(id) if *id == f))
-        })
-    }
-
     /// The generic function `name` of the standard library.
     pub(crate) fn std_value(&self, name: &str) -> Option<Global> {
         self.std_modules.iter().find_map(|&module| self.value(module, name))

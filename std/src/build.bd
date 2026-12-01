@@ -1,0 +1,72 @@
+// The build the program is compiled by (issue #398). Like the `target` module's facts, these are constants the
+// compiler knows before it reads the program, so they work in a compile-time `if` (spec/const-eval.md, CE4).
+
+/// A build profile (spec/profiles.md): one of the four built-in profiles, or `Custom` for a profile a manifest
+/// declares, whose name is `build.profile_name`.
+///
+/// ```
+/// let optimized = build.profile == Profile.Release || build.profile == Profile.Bench
+/// assert(optimized == !build.debug || build.profile == Profile.Custom)
+/// ```
+enum Profile : Copy, Clone, Eq {
+    Dev,
+    Release,
+    Test,
+    Bench,
+    Custom,
+}
+
+/// The profile the program is compiled with: `Dev` for `burdin build` and `run`, `Release` with `--release`, `Test`
+/// for `burdin test`, `Bench` for `burdin bench`, and `Custom` for `--profile <name>` naming a profile the manifest
+/// declares.
+///
+/// ```
+/// if build.profile == Profile.Release {
+///     println("an optimized build")
+/// }
+/// ```
+// lint: allow(non_screaming_case)
+const profile: Profile = current_profile()
+
+/// The name of the profile the program is compiled with, as `--profile` spells it: `"dev"`, `"release"`, `"test"`,
+/// `"bench"`, or a custom profile's name.
+///
+/// ```
+/// if build.profile == Profile.Custom {
+///     println("built with the {build.profile_name} profile")
+/// }
+/// ```
+// lint: allow(non_screaming_case)
+const profile_name: str = current_profile_name()
+
+/// Whether the build keeps debug assertions: the `debug-assertions` setting of the build's profile
+/// (spec/profiles.md). It is `true` for `dev` and `test`, `false` for `release` and `bench`. A per-package override
+/// of `debug-assertions` changes which `debug_assert` calls run, not this constant.
+///
+/// ```
+/// if build.debug {
+///     println("checking the invariants")
+/// }
+/// ```
+// lint: allow(non_screaming_case)
+const debug: bool = debug_assertions()
+
+// The profile's `debug-assertions` setting, from the compiler.
+priv fn debug_assertions(): bool {
+    __debug_assertions()
+}
+
+// The profile's name, from the compiler (`burdin_tir::profile`).
+priv fn current_profile_name(): str {
+    __build_profile()
+}
+
+priv fn current_profile(): Profile {
+    match __build_profile() {
+        "dev" => Profile.Dev,
+        "release" => Profile.Release,
+        "test" => Profile.Test,
+        "bench" => Profile.Bench,
+        _ => Profile.Custom,
+    }
+}
