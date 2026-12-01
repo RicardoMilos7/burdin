@@ -67,7 +67,7 @@ Only elements carry data. Attributes are read and written through the DOM, never
 | variant with no payload | `<Variant/>` inside the value's element |
 | variant with one value | `<Variant>value</Variant>`, the value written as that element's content |
 | variant with several values | `<Variant><item>1</item><item>2</item></Variant>` |
-| `Option` | an ordinary enum: `<Option.None/>` and `<Option.Some>value</Option.Some>` |
+| `Option` | an ordinary enum: `<None/>` and `<Some>value</Some>` |
 
 The root element is named after a struct or an enum (`<Config>`), and `root` for anything else; `to_document_root`
 chooses the name. The element a struct field or a sequence item becomes keeps its field name or `item`, so a struct in
@@ -131,5 +131,5 @@ malformation is a report. Writing reports a value or a tree XML has no form for.
 write it back), `tests/xml/pretty`, `tests/xml/bad` (one bad document per file, with its exact message in an
 `.expected` file), `tests/xml/dom` (the DOM: namespaces, entities, positions), `tests/xml/dombad` (parse errors,
 including DOCTYPE and entity attacks), and `tests/xml/truncate` (every prefix of a document, and every single-character
-deletion, must be reported and never panic). `tests/s3_serialize/xml` is the conformance case; it also holds what a
-fixture file cannot carry (carriage returns, a byte order mark, the builder, writer errors, and a 100000-deep input).
+deletion, must be reported and never panic). The `test` items in
+`src/xml.bd` run the mapping and hold what a fixture file cannot carry (carriage returns, a byte order mark, the builder, writer errors, and a 100000-deep input).

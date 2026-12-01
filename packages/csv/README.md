@@ -119,5 +119,5 @@ and a value that does not parse are all reports, and after a syntax error the re
 back as it is read, and compare with writing the whole list), `semicolon`, `noheader`, `crlf` (converted to
 `\r\n` by the script), `raw` and `crlf_raw` and `cr_raw` (the text fields of every record), and `bad` and `bad_raw`
 (malformed input, one document per file), each with an `.expected` golden. It also checks the implicit `use csv` load and
-the official pin in `burdin.lock`. `tests/s3_serialize/csv` is the conformance case that runs the writer errors and
-the hand-written sequence record inside the conformance suite.
+the official pin in `burdin.lock`. The `test` items in
+`src/csv.bd` run the writer errors and the hand-written sequence record (`tests/check_source_tests.py`).

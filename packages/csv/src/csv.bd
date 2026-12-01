@@ -1708,3 +1708,154 @@ test "csv" {
             "id<TAB>title<TAB>note<TAB>price|1<TAB>Pen, blue<TAB><TAB>1.5|2<TAB>\"Say \"\"hi\"\"\"<TAB>\"\"<TAB>0|3<TAB>\"two|lines\"<TAB>x<TAB>-0.0|",
         ]))?
 }
+
+// One rule of packages/csv/README.md per test: records, quoting, reading, numbers, and the errors with their
+// positions and paths.
+
+priv struct TestPerson : Serialize, Deserialize, Debug, Eq {
+    name: String,
+    age: u8,
+}
+
+priv struct TestNote : Serialize, Deserialize, Debug, Eq {
+    text: Option<String>,
+    n: i32,
+}
+
+priv struct TestNumbers : Serialize, Deserialize, Debug {
+    i: i32,
+    u: u8,
+    f: f64,
+    b: bool,
+}
+
+priv fn test_person(name: str, age: u8): TestPerson {
+    TestPerson { name: name.to_string(), age }
+}
+
+priv fn test_numbers_error(row: str): String {
+    let text = format("i,u,f,b\n{}\n", row)
+    let read: Result<List<TestNumbers>, DeError> = from_str(text.as_str())
+    read.unwrap_err().to_string()
+}
+
+test "a struct is read by header name, in any column order" {
+    let people: List<TestPerson> = from_str<TestPerson>("age,name\n3,a\n4,b\n").unwrap()
+    assert_eq(people.len(), 2)?
+    assert_eq(people[0], test_person("a", 3))?
+    assert_eq(people[1], test_person("b", 4))?
+    assert_eq(to_string(people).unwrap().as_str(), "name,age\na,3\nb,4\n")?
+    assert_eq(to_string(List<TestPerson>.new()).unwrap().as_str(), "")?
+    let unknown: Result<List<TestPerson>, DeError> = from_str("name,age,extra\na,1,x\n")
+    assert(unknown.unwrap_err().to_string().contains("unknown field 'extra'"))?
+    let missing: Result<List<TestPerson>, DeError> = from_str("name\na\n")
+    assert(missing.unwrap_err().to_string().contains("missing field 'age'"))?
+    let duplicate: Result<List<TestPerson>, DeError> = from_str("name,name,age\na,b,1\n")
+    assert(duplicate.unwrap_err().to_string().contains("duplicate field 'name'"))?
+}
+
+test "a field is quoted only when it must be" {
+    let mut people = List<TestPerson>.new()
+    people.push(test_person("plain", 1))
+    people.push(test_person("a,b", 2))
+    people.push(test_person("say \"hi\"", 3))
+    people.push(test_person("cr\rlf\n", 4))
+    people.push(test_person("  spaced  ", 5))
+    let text = to_string(people).unwrap()
+    assert_eq(
+        text.as_str(),
+        "name,age\nplain,1\n\"a,b\",2\n\"say \"\"hi\"\"\",3\n\"cr\rlf\n\",4\n  spaced  ,5\n",
+    )?
+    let back: List<TestPerson> = from_str<TestPerson>(text.as_str()).unwrap()
+    assert_eq(back[3].name.as_str(), "cr\rlf\n")?
+    assert_eq(back[4].name.as_str(), "  spaced  ")?
+    let crlf_inside: List<TestPerson> = from_str<TestPerson>("name,age\n\"x\r\ny\",1\n").unwrap()
+    assert_eq(crlf_inside[0].name.as_str(), "x\r\ny")?
+}
+
+test "an empty quoted field is the empty string and an empty field is None" {
+    let mut notes = List<TestNote>.new()
+    notes.push(TestNote { text: Option.None, n: 1 })
+    notes.push(TestNote { text: Option.Some(String.new()), n: 2 })
+    let text = to_string(notes).unwrap()
+    assert_eq(text.as_str(), "text,n\n,1\n\"\",2\n")?
+    let back: List<TestNote> = from_str<TestNote>(text.as_str()).unwrap()
+    assert(back[0].text.is_none())?
+    assert_eq(back[1].text, Option.Some(String.new()))?
+}
+
+test "records end at any line ending, and blank lines and a byte order mark are skipped" {
+    let mut rows = Reader.with_options("a,b\r\nc,d\re,f\n\n\ng,h", ',', false).unwrap()
+    let mut seen = List<String>.new()
+    while true {
+        match rows.read_row().unwrap() {
+            Option.Some(row) => seen.push(row.join("|")),
+            Option.None => break,
+        }
+    }
+    assert_eq(seen.join(" ").as_str(), "a|b c|d e|f g|h")?
+    let mut bom = String.new()
+    bom.push((65279 as u32) as char)
+    bom.push_str("name,age\nz,9\n")
+    let people: List<TestPerson> = from_str<TestPerson>(bom.as_str()).unwrap()
+    assert_eq(people[0], test_person("z", 9))?
+}
+
+test "a ragged record and malformed quotes are reported, never a panic" {
+    let ragged: Result<List<TestPerson>, DeError> = from_str("name,age\na\n")
+    assert(ragged.unwrap_err().to_string().contains("expected 2 fields but found 1"))?
+    let mut middle = Reader.with_options("ab\"c,d\n", ',', false).unwrap()
+    assert(middle.read_row().is_err())?
+    let mut after = Reader.with_options("\"ab\"c,d\n", ',', false).unwrap()
+    assert(after.read_row().is_err())?
+    let mut open = Reader.with_options("\"never closed\nx,y\n", ',', false).unwrap()
+    assert(open.read_row().is_err())?
+    assert(open.read_row().unwrap_or(Option.None).is_none())?
+}
+
+test "numbers and booleans are read strictly" {
+    let ok: List<TestNumbers> = from_str<TestNumbers>(
+        "i,u,f,b\n-5,255,1.5,true\n0,0,inf,false\n1,2,NaN,true\n",
+    ).unwrap()
+    assert_eq(ok[0].i, -5)?
+    assert_eq(ok[0].u, 255)?
+    assert_eq(ok[0].f, 1.5)?
+    assert(ok[0].b)?
+    assert(ok[1].f.is_infinite())?
+    assert(ok[2].f.is_nan())?
+    assert(test_numbers_error("+1,0,0,true").contains("at [0].i"))?
+    assert(test_numbers_error(" 1,0,0,true").contains("at [0].i"))?
+    assert(test_numbers_error("1,-1,0,true").contains("at [0].u"))?
+    assert(test_numbers_error("1,256,0,true").contains("a number that does not fit in u8 at [0].u"))?
+    assert(test_numbers_error("1,0,1e400,true").contains("at [0].f"))?
+    assert(test_numbers_error("1,0,0,True").contains("at [0].b"))?
+    assert(test_numbers_error("1,256,0,true").starts_with("line 2, column 3: "))?
+}
+
+test "delimiters, header rows, and the streaming reader" {
+    let mut people = List<TestPerson>.new()
+    people.push(test_person("a;b", 1))
+    people.push(test_person("c", 2))
+    let text = to_string_with(people, ';', true).unwrap()
+    assert_eq(text.as_str(), "name;age\n\"a;b\";1\nc;2\n")?
+    let back: List<TestPerson> = from_str_with<TestPerson>(text.as_str(), ';', true).unwrap()
+    assert_eq(back[0], test_person("a;b", 1))?
+
+    let mut reader = Reader.with_options("x,7\ny,8\n", ',', false).unwrap()
+    let mut names = List<String>.new()
+    names.push("name".to_string())
+    names.push("age".to_string())
+    reader.set_headers(names)
+    let first: Option<TestPerson> = reader.read<TestPerson>().unwrap()
+    assert_eq(first, Option.Some(test_person("x", 7)))?
+    let second: Option<TestPerson> = reader.read<TestPerson>().unwrap()
+    assert_eq(second, Option.Some(test_person("y", 8)))?
+    let end: Option<TestPerson> = reader.read<TestPerson>().unwrap()
+    assert(end.is_none())?
+
+    let mut writer = Writer.with_options('\t', false).unwrap()
+    writer.write(test_person("t", 1)).unwrap()
+    assert_eq(writer.finish().as_str(), "t\t1\n")?
+    assert(Writer.with_options('\n', true).is_err())?
+    assert(Reader.with_options("a", '\r', true).is_err())?
+}

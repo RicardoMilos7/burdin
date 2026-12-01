@@ -627,7 +627,7 @@ priv fn slice_text(chars: [char], begin: usize, finish: usize): String {
 
 // Tests (issue #941): every public function of `Regex`, `Match`, and `Captures`, with empty, edge, and malformed
 // inputs, and the errors `Regex.new` documents. The goldens and the differential run against Python are
-// tests/check_regex.py; `tests/s3_regex/usage` is the end-to-end program.
+// tests/check_regex.py; the `usage` test below is the end-to-end program.
 
 priv fn error_of(pattern: str): String {
     match Regex.new(pattern) {
