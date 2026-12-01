@@ -6,8 +6,10 @@
 //! again on the next iteration is never the last use. Branches are numbered one after the other, which only makes
 //! "last use" harder to prove: a lint stays quiet when it cannot tell.
 //!
-//! A generic function is checked once against its bounds and once for each instantiation, and every copy has the same
-//! spans. The findings are therefore collected by span and reported only when every copy agrees.
+//! The typed tree holds a generic function once for each instantiation (the copy checked against its bounds has no
+//! body), and every copy has the same spans. The findings are therefore collected by span and reported only when
+//! every copy agrees. What only the generic body requires, such as a mutable place to call an `FnMut`-bounded
+//! parameter, is read from the syntax tree.
 
 use crate::walk::{FnOrigin, Visit, for_each_fn, walk_pattern};
 use crate::{Ctx, Finding, Lint};
@@ -82,7 +84,7 @@ pub fn check(cx: &Ctx, out: &mut Vec<Finding>) {
     loop {
         let mut changed = false;
         for (i, c) in program.closures.iter().enumerate() {
-            let written = analyze(cx, program, &defs, &c.func, &mutates, &mut Shared::default());
+            let written = analyze(cx, program, &defs, &ast_info, &c.func, &mutates, &mut Shared::default());
             for (k, capture) in c.captures.iter().enumerate() {
                 if written.contains(&capture.local) && !mutates[i][k] {
                     mutates[i][k] = true;
@@ -96,10 +98,10 @@ pub fn check(cx: &Ctx, out: &mut Vec<Finding>) {
     }
     let mut shared = Shared::default();
     for f in &program.functions {
-        analyze(cx, program, &defs, f, &mutates, &mut shared);
+        analyze(cx, program, &defs, &ast_info, f, &mutates, &mut shared);
     }
     for c in &program.closures {
-        analyze(cx, program, &defs, &c.func, &mutates, &mut shared);
+        analyze(cx, program, &defs, &ast_info, &c.func, &mutates, &mut shared);
     }
     report(cx, &ast_info, shared, out);
 }
@@ -112,11 +114,15 @@ struct AstInfo {
     mut_patterns: HashMap<Key, Span>,
     /// How each function was declared, by its declaration span and by its name's span.
     fns: HashMap<Key, (FnOrigin, bool)>,
+    /// The declarations of the functions with a type parameter bounded by `FnMut` (issue #1158). The generic body is
+    /// not in the typed tree, only its instances, and an instance that receives an `Fn` closure calls it without
+    /// changing it. The generic body still needs the callee mutable, whatever closure an instance receives.
+    fnmut_generic: Vec<Span>,
 }
 
 impl AstInfo {
     fn collect(cx: &Ctx) -> AstInfo {
-        let mut info = AstInfo { mut_patterns: HashMap::new(), fns: HashMap::new() };
+        let mut info = AstInfo { mut_patterns: HashMap::new(), fns: HashMap::new(), fnmut_generic: Vec::new() };
         struct Patterns<'a>(&'a mut HashMap<Key, Span>);
         impl Visit for Patterns<'_> {
             fn pattern(&mut self, p: &Pattern) {
@@ -130,6 +136,11 @@ impl AstInfo {
             for_each_fn(source.ast, &|span| cx.is_generated(span), &mut |origin, f: &ast::FnDecl| {
                 info.fns.insert(key(f.span), (origin, f.is_priv));
                 info.fns.insert(key(f.name.span), (origin, f.is_priv));
+                let mut bounds =
+                    f.generics.iter().flat_map(|g| &g.bounds).chain(f.where_clause.iter().flat_map(|w| &w.bounds));
+                if bounds.any(|b| matches!(b.kind, ast::TypeKind::Fn { kind: ast::FnKind::FnMut, .. })) {
+                    info.fnmut_generic.push(f.span);
+                }
                 Patterns(&mut info.mut_patterns).block(&f.body);
             });
         }
@@ -166,6 +177,9 @@ struct An<'a> {
     program: &'a Program,
     defs: &'a TypeDefs<'a>,
     f: &'a Function,
+    /// An instance of a generic function with an `FnMut`-bounded type parameter, or a closure inside one: every
+    /// closure call changes the callee, as it may in the generic body (`AstInfo::fnmut_generic`).
+    fnmut_generic: bool,
     /// Per closure, whether its body writes each capture.
     closure_writes: &'a [Vec<bool>],
     seq: u32,
@@ -185,6 +199,7 @@ fn analyze(
     cx: &Ctx,
     program: &Program,
     defs: &TypeDefs,
+    info: &AstInfo,
     f: &Function,
     closure_writes: &[Vec<bool>],
     shared: &mut Shared,
@@ -197,6 +212,10 @@ fn analyze(
         program,
         defs,
         f,
+        fnmut_generic: info
+            .fnmut_generic
+            .iter()
+            .any(|d| d.file == f.span.file && d.lo <= f.span.lo && f.span.hi <= d.hi),
         closure_writes,
         seq: 0,
         uses: HashMap::new(),
@@ -467,7 +486,7 @@ impl An<'_> {
             K::ClosureCall { callee, args, kind } => {
                 self.expr(callee, false);
                 self.each(args);
-                if *kind != burdin_tir::FnKind::Fn {
+                if *kind != burdin_tir::FnKind::Fn || self.fnmut_generic {
                     self.mark_mut(callee);
                 }
             }

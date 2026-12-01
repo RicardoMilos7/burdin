@@ -287,7 +287,6 @@ priv fn expire_timers(r: CPtr<Reactor>) {
 /// `f` runs right here: the round trip through the pool and the reactor costs about 100 us (issue #1021).
 priv fn offload<T, F: FnMut(): T>(own f: F): T {
     if !in_task() {
-        // lint: allow(unused_mut)
         let mut f = f
         return f()
     }
