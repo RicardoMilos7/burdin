@@ -77,17 +77,21 @@ SocketAddr {
     /// assert_eq(SocketAddr.new(127, 0, 0, 1, 80).to_text(), String.from("127.0.0.1:80"))
     /// ```
     fn to_text(self): String {
+        // `255.255.255.255:65535` is 21 bytes, so the digits go straight into one allocation, adopted as the `String`
+        // without a copy (issue #1037).
         let (a, b, c, d) = self.octets()
-        let mut out = a.to_string()
-        out.push('.')
-        out.push_str(b.to_string().as_str())
-        out.push('.')
-        out.push_str(c.to_string().as_str())
-        out.push('.')
-        out.push_str(d.to_string().as_str())
-        out.push(':')
-        out.push_str(self.port.to_string().as_str())
-        out
+        let mut out = List<u8>.with_capacity(21)
+        push_decimal(mut out, a as u64)
+        out.push(46)
+        push_decimal(mut out, b as u64)
+        out.push(46)
+        push_decimal(mut out, c as u64)
+        out.push(46)
+        push_decimal(mut out, d as u64)
+        out.push(58)
+        push_decimal(mut out, self.port as u64)
+        // Safety: the bytes are ASCII digits, `.`, and `:`.
+        unsafe { __bytes_into_string(out) }
     }
 
     /// Parses a numeric `a.b.c.d:port`. A name is not accepted: `lookup_host` resolves names.
@@ -114,6 +118,25 @@ SocketAddr {
                 os_code: Option.None,
             }),
         }
+    }
+}
+
+/// Appends the ASCII decimal digits of `value` to `out` with no temporary `String`: they are made in a stack buffer,
+/// least significant first and dividing only by the constant 10, then pushed.
+priv fn push_decimal(mut out: List<u8>, value: u64) {
+    let mut digits: [u8; 20] = [0; 20]
+    let mut len: usize = 0
+    let mut rest = value
+    while rest >= 10 {
+        digits[len] = (rest % 10) as u8
+        rest = rest / 10
+        len = len + 1
+    }
+    digits[len] = rest as u8
+    len = len + 1
+    while len > 0 {
+        len = len - 1
+        out.push(48 + digits[len])
     }
 }
 
@@ -897,27 +920,25 @@ fn lookup_host(host: str, port: u16): Result<List<SocketAddr>, IoError> {
                 os_code: Option.Some(code),
             }) }
     }
+    // One address per line; each line is parsed where it lies in `text`, with no `String` per line (issue #1037).
+    let all = text.as_str()
+    let bytes = all.as_bytes()
     let mut addresses = List<SocketAddr>.new()
-    let mut line = String.new()
-    for c in text.chars() {
-        if c == '\n' {
-            let done = line
-            line = String.new()
-            if done.len() > 0 {
-                match parse_v4(done.as_str()) {
-                    Option.Some(addr) => addresses.push(SocketAddr { ip: addr.ip, port: port }),
-                    Option.None => {}
-                }
-            }
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i <= bytes.len() {
+        if i < bytes.len() && bytes[i] != 10 {
+            i = i + 1
             continue
         }
-        line.push(c)
-    }
-    if line.len() > 0 {
-        match parse_v4(line.as_str()) {
-            Option.Some(addr) => addresses.push(SocketAddr { ip: addr.ip, port: port }),
-            Option.None => {}
+        if i > start {
+            match parse_v4(all[start..i]) {
+                Option.Some(addr) => addresses.push(SocketAddr { ip: addr.ip, port: port }),
+                Option.None => {}
+            }
         }
+        i = i + 1
+        start = i
     }
     if addresses.len() == 0 {
         return Result.Err(IoError.Net {

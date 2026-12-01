@@ -1,0 +1,14 @@
+// `std/src/net.bd` (issue #1037): `SocketAddr.to_text` over 1M addresses, with the digits written straight into one
+// reserved buffer.
+
+bench "SocketAddr.to_text 1M" {
+    let mut n: u32 = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let v = black_box(n)
+        let addr = SocketAddr.new(10, (v >> 16) as u8, (v >> 8) as u8, v as u8, (v % 65536) as u16)
+        total = total + addr.to_text().len()
+        n = n + 1
+    }
+    black_box(total)
+}

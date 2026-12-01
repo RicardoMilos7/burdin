@@ -1701,7 +1701,10 @@ ManualClock {
   after the seconds when it is not zero (`2023-11-14T22:13:20.12345Z`, no trailing zeros). `format(pattern)` expands
   `%Y` (the year, at least four digits, with a minus sign when negative), `%m`, `%d`, `%H`, `%M`, `%S` (two digits
   each), `%f` (nine digits of nanoseconds), `%j` (the day of the year, three digits), and `%%`. Any other text is
-  copied, including an unknown code such as `%q` and a `%` at the end.
+  copied, including an unknown code such as `%q` and a `%` at the end. `format` measures its result first and
+  writes the digits and the text between the fields straight into one buffer of exactly that length, so it allocates
+  once, with no `String` per field; `DateTime`'s and `Duration`'s `Display` build their text the same way in one
+  buffer before padding it into the formatter (issue #1037, `m24_stdlib/time_net_allocations`).
 - **Determinism for tests.** Code that needs the time takes a `C: Clock` instead of calling `Instant.now()` or
   `SystemTime.now()`. `SystemClock` forwards to the operating system. `ManualClock` starts its monotonic clock at
   `Instant.from_start(Duration.zero())` and its real-time clock at the time given to `new`; `advance` moves both
@@ -1716,7 +1719,7 @@ ManualClock {
   works in a `const`.
 
 Tests: `m24_stdlib/time_duration`, `time_instant`, `time_duration_underflow`, `time_duration_negative_float`, `time_calendar`,
-`time_clock`, `time_const`, `time_const_impure`.
+`time_clock`, `time_const`, `time_const_impure`, `time_net_allocations`.
 
 ## Random numbers (issue #195)
 
@@ -2229,6 +2232,11 @@ IPv4 only. Every call looks blocking and parks the calling task (or blocks the c
 helper pool that make that work are `spec/io.md` IO1-IO8. A socket is `Send` and `Sync` because its state is in the
 kernel and its value is a descriptor; `TcpStream` and `UdpSocket` implement `Read`/`Write` where the interface
 applies. A failure is `IoError.Net { op, addr, kind, os_code }`, with the network kinds of ERR11.
+
+**Cost (issue #1037).** `to_text` (and so `SocketAddr`'s `Display`) writes the digits straight into one buffer
+reserved for the longest address, `255.255.255.255:65535`, so it allocates once, with no `String` per number.
+`lookup_host` parses each line of the resolver's answer where it lies, with no `String` per line. Test:
+`m24_stdlib/time_net_allocations`.
 
 ## Files, processes, and environment
 
