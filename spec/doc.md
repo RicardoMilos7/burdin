@@ -121,7 +121,7 @@ Tests: `check_doc.py` (site link integrity: every `href` and `src` leads to a fi
 
 **DC13. What a page shows.** The overview page has the package name, the root module's documentation (DC3), and a table
 of modules. A module page has its documentation, then one table per kind of item, then its extension methods and its
-`pub use` re-exports. An item page has its signature, its documentation, then its members: fields, variants, methods
+re-exports. An item page has its signature, its documentation, then its members: fields, variants, methods
 (required and provided for an interface), operators, extension methods, and the interfaces it implements. Every page has
 a sidebar with the package, every module, and the current module's items, and a search box.
 Tests: `tests/doc/expect/geometry`, `check_doc.py` (the type page checks).
@@ -140,8 +140,8 @@ functions, types, fields, methods, and extension methods, each marked `private`,
 item keeps its place in the same tables and pages; it never appears by default.
 Tests: `check_doc.py` (the private site), `tests/doc/links/private.bd`.
 
-**DC16. Re-exports.** A `pub use` is listed on the module page with its path and what it stands for, linked when the
-target is in the package. An item says which modules re-export it, where they are (`Re-exported by <module>`), and the
+**DC16. Re-exports.** A `use` of a package's root module that is not `priv use` re-exports what it imports. It is
+listed on the module page with its path and what it stands for, linked when the target is in the package. An item says which modules re-export it, where they are (`Re-exported by <module>`), and the
 JSON records the same (`reexported_by`). The root module's documentation is the package overview, so its re-exports
 appear there too.
 Tests: `tests/doc/geometry` (`lib/index.html`, `shapes/struct.Circle.html`, the JSON golden).

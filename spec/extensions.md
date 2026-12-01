@@ -50,23 +50,24 @@ has an associated form, `Type.shout(x)`, which calls it with its receiver as the
 An extension is visible in the module that declares it. Another module gets it in one of three ways:
 
 ```burdin
-use text                  // every extension text declares, or re-exports with `pub use`
+use text                  // every extension text declares or re-exports
 use text.shout            // one extension, by its method name
 use text.{shout, loud}    // several
 use text.shout as yell    // one extension, called `yell` in this module
 ```
 
-- **`use text`** (also `use text as t`) brings every extension that `text` declares, and every one it re-exports with
-  `pub use`. It is not an error for `text` to have none. An extension `text` only imports from elsewhere is not
-  brought: imports are not re-exported, as for every other item. A `priv` extension of another package is not brought,
+- **`use text`** (also `use text as t`) brings every extension that `text` declares, and every one it re-exports
+  (only a package's root module re-exports, with a `use` that is not `priv use`). It is not an error for `text` to
+  have none. An extension that a module other than a root only imports is not brought: its imports are not
+  re-exported, as for every other item. A `priv` extension of another package is not brought,
   and that is not an error (its method simply is not visible); a `priv` extension of the same package is.
 - **`use text.shout`** brings every declaration with that name, one per receiver type, under its own method name.
-  `pub use` re-exports it.
+  In a package's root module the `use` re-exports it.
 - **`use text.shout as yell`** brings the same declarations under the method name `yell`. Calls in this module use
-  `yell`; `shout` is not visible through this import, so `x.shout()` is E0002. `pub use text.shout as yell` re-exports
+  `yell`; `shout` is not visible through this import, so `x.shout()` is E0002. In a package's root module it re-exports
   the alias. A `priv` extension of another package is E0150 for an item import, as for any item.
-- Importing a module does not import its other items, and `pub use text` re-exports the module name only: the
-  extensions `text` brings are re-exported only by a `pub use text.shout`.
+- Importing a module does not import its other items, and `use text` in a root re-exports the module name only:
+  the extensions `text` brings are re-exported only by a `use text.shout` in the root.
 - Within one module a method name stands for one extension declaration per receiver type. Two different declarations
   under one name in one module, whether declared there or brought by an import (`use text`, `use text.shout`, or
   `use text.shout as shout`), are E0007 at the `use` that brings the second one. Bringing the same declaration twice
@@ -74,8 +75,9 @@ use text.shout as yell    // one extension, called `yell` in this module
 - The standard library's extensions are visible in every module (`spec/stdlib.md`). A method name the module declares
   or brings itself hides the standard library's extension of that name, as before.
 
-A dependency's extension is reachable from another package only through a `use` that names it, or through a `use` of
-the dependency's root module that the root re-exports (`pub use`).
+A dependency's extension is reachable from another package only through a `use` that names it (in the module that
+declares it, `use lib.text.shout`, or through the root that re-exports it, `use lib.shout`), or through a `use` of a
+module that declares or re-exports it.
 
 ## EX3: Resolution order
 

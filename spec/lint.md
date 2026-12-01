@@ -110,7 +110,8 @@ corrected spelling. There is no fix: a rename touches every use.
 Tests: `naming/bad_names.bd`, `naming/good_names.bd`, `naming/allow_comments.bd`, the `naming.rs` unit tests.
 
 **LN14. `unused_imports` (L0006).** A name brought in with `use` that the file never mentions is reported at the name
-(or at the `use` for a module import or alias). A `pub use` is never reported. Fix: remove the name from the list, or the
+(or at the `use` for a module import or alias). A `use` in a library's root module re-exports its names, so it is
+never reported; a `priv use` there is. Fix: remove the name from the list, or the
 whole `use` line when no name is left.
 Tests: `unused/imports`, `fix_packages/imports`, the `L0006` example in `docs/lints.md`.
 

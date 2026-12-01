@@ -67,13 +67,14 @@ pub(crate) struct ModuleInfo {
     pub(crate) derives: HashMap<String, usize>,
     /// The derive names this module declares, with the `priv` flag.
     pub(crate) derive_priv: HashMap<String, bool>,
-    /// Names this module re-exports with `pub use`, in each namespace, and the module aliases it re-exports.
-    pub(crate) pub_values: HashSet<String>,
-    pub(crate) pub_types: HashSet<String>,
-    pub(crate) pub_ifaces: HashSet<String>,
-    pub(crate) pub_modules: HashSet<String>,
-    pub(crate) pub_extensions: HashSet<String>,
-    pub(crate) pub_derives: HashSet<String>,
+    /// Names a package's root module re-exports with its `use` declarations (not `priv use`), in each namespace, and
+    /// the module aliases it re-exports. Every other module's imports are private to it.
+    pub(crate) reexported_values: HashSet<String>,
+    pub(crate) reexported_types: HashSet<String>,
+    pub(crate) reexported_ifaces: HashSet<String>,
+    pub(crate) reexported_modules: HashSet<String>,
+    pub(crate) reexported_extensions: HashSet<String>,
+    pub(crate) reexported_derives: HashSet<String>,
     /// The modules this module imports whole (`use text`, `use text as t`), with the span of the `use`. Their
     /// extensions are brought in by `Sema::import_module_extensions`, after every `use` is resolved (EX2).
     pub(crate) module_imports: Vec<(usize, Span)>,
@@ -514,11 +515,11 @@ impl Globals {
         self.modules[module].modules.get(name).copied()
     }
 
-    /// The value `name` if the module declares it or re-exports it with `pub use`: plain imports are private to
-    /// their module.
+    /// The value `name` if the module declares it or re-exports it: only a package's root module re-exports its
+    /// imports.
     pub(crate) fn exported_value(&self, module: usize, name: &str) -> Option<Global> {
         let info = &self.modules[module];
-        if !info.value_priv.contains_key(name) && !info.pub_values.contains(name) {
+        if !info.value_priv.contains_key(name) && !info.reexported_values.contains(name) {
             return None;
         }
         self.value(module, name)
@@ -527,7 +528,7 @@ impl Globals {
     /// The type `name` if the module declares or re-exports it.
     pub(crate) fn exported_type(&self, module: usize, name: &str) -> Option<TypeName> {
         let info = &self.modules[module];
-        if !info.type_priv.contains_key(name) && !info.pub_types.contains(name) {
+        if !info.type_priv.contains_key(name) && !info.reexported_types.contains(name) {
             return None;
         }
         self.type_name(module, name)
@@ -536,7 +537,7 @@ impl Globals {
     /// The interface `name` if the module declares or re-exports it.
     pub(crate) fn exported_iface(&self, module: usize, name: &str) -> Option<usize> {
         let info = &self.modules[module];
-        if !info.iface_priv.contains_key(name) && !info.pub_ifaces.contains(name) {
+        if !info.iface_priv.contains_key(name) && !info.reexported_ifaces.contains(name) {
             return None;
         }
         self.iface_name(module, name)
@@ -546,7 +547,7 @@ impl Globals {
     /// declarations, one per receiver type.
     pub(crate) fn exported_extension(&self, module: usize, name: &str) -> Option<Vec<usize>> {
         let info = &self.modules[module];
-        if !info.extension_priv.contains_key(name) && !info.pub_extensions.contains(name) {
+        if !info.extension_priv.contains_key(name) && !info.reexported_extensions.contains(name) {
             return None;
         }
         info.extensions.get(name).cloned()
@@ -555,7 +556,7 @@ impl Globals {
     /// The derive `name` if the module declares or re-exports it.
     pub(crate) fn exported_derive(&self, module: usize, name: &str) -> Option<usize> {
         let info = &self.modules[module];
-        if !info.derive_priv.contains_key(name) && !info.pub_derives.contains(name) {
+        if !info.derive_priv.contains_key(name) && !info.reexported_derives.contains(name) {
             return None;
         }
         info.derives.get(name).copied()
@@ -735,19 +736,16 @@ impl Globals {
         let Some(first) = path.first() else { return self.find_module_in_package(self.package_of(from), path) };
         if let Some(module) = self.module_alias(from, first) {
             let module_package = self.modules[module].package;
-            if module_package != self.package_of(from) && path.len() > 1 {
-                let name = &path[1];
-                let target = *self.modules[module].modules.get(name)?;
-                if !self.modules[module].pub_modules.contains(name) {
-                    return None;
-                }
-                let mut full = self.modules[target].path.clone();
-                full.extend_from_slice(&path[2..]);
-                return self.find_module_in_package(module_package, &full);
-            }
             let mut full = self.modules[module].path.clone();
             full.extend_from_slice(&path[1..]);
-            return self.find_module_in_package(module_package, &full);
+            if let Some(found) = self.find_module_in_package(module_package, &full) {
+                return Some(found);
+            }
+            // Another package's module alias, re-exported by the module the path went through.
+            if module_package != self.package_of(from) && path.len() > 1 {
+                return self.reexported_module(module, &path[1], &path[2..]);
+            }
+            return None;
         }
         let package = self.package_of(from);
         if let Some(module) = self.find_module_in_package(package, path) {
@@ -757,19 +755,23 @@ impl Globals {
         if path.len() == 1 {
             return self.packages[dep].root_module;
         }
-        // A package without a root module (`std`) is reached through its modules directly: `std.io.IoError`.
-        let Some(root) = self.packages[dep].root_module else {
-            return self.find_module_in_package(dep, &path[1..]);
-        };
-        // A dependency's non-root modules are private: only the aliases its root module re-exports with
-        // `pub use <module>` are reachable (issue #81).
-        let name = &path[1];
-        let target = *self.modules[root].modules.get(name)?;
-        if !self.modules[root].pub_modules.contains(name) {
+        // Every module of a dependency is reachable by its path: `std.io.IoError`, `util.inner.extra`.
+        if let Some(found) = self.find_module_in_package(dep, &path[1..]) {
+            return Some(found);
+        }
+        // Or through a module alias its root module re-exports (`use inner as i` in the root: `util.i.extra`).
+        let root = self.packages[dep].root_module?;
+        self.reexported_module(root, &path[1], &path[2..])
+    }
+
+    /// The module `rest` inside the module alias `name` that `module` re-exports.
+    fn reexported_module(&self, module: usize, name: &str, rest: &[String]) -> Option<usize> {
+        if !self.modules[module].reexported_modules.contains(name) {
             return None;
         }
+        let target = *self.modules[module].modules.get(name)?;
         let mut full = self.modules[target].path.clone();
-        full.extend_from_slice(&path[2..]);
-        self.find_module_in_package(dep, &full)
+        full.extend_from_slice(rest);
+        self.find_module_in_package(self.modules[target].package, &full)
     }
 }

@@ -266,7 +266,7 @@ impl Site<'_> {
                 };
                 let _ = writeln!(
                     body,
-                    "<tr><td><code>pub use {shown}</code></td><td>as <code>{}</code></td></tr>",
+                    "<tr><td><code>use {shown}</code></td><td>as <code>{}</code></td></tr>",
                     escape(&r.name)
                 );
             }

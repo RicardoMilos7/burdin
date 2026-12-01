@@ -1,7 +1,7 @@
 //@ compile-fail
 
-// `pub use text` in the dependency re-exports the module name only. A module import of `lib` brings no extensions
-// from `text`, so `shout` is E0002; `pub use text.shout` would re-export it (EX2).
+// `use text` in the dependency's root re-exports the module name only. A module import of `lib` brings no extensions
+// from `text`, so `shout` is E0002; `use text.shout` in the root would re-export it (EX2).
 
 use lib
 

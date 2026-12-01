@@ -1,6 +1,6 @@
-pub use certs.{Certificate, PrivateKey, TrustStore}
-pub use config.{ClientConfig, ServerConfig, TlsVersion}
-pub use errors.TlsError
+use certs.{Certificate, PrivateKey, TrustStore}
+use config.{ClientConfig, ServerConfig, TlsVersion}
+use errors.TlsError
 // TLS over OpenSSL 3 (issue #262; the behavior is spec/tls.md).
 //
 // `tls.openssl` holds the hand-written bindings (everything in it is `unsafe`). The safe layer is:
@@ -11,12 +11,12 @@ pub use errors.TlsError
 //   * `TlsError` (TLS6): every failure is a value, never a panic.
 //   * `backend()` (TLS1): the name of the TLS stack this build uses.
 //
-// A dependency's other modules are hidden, so every public name is re-exported here.
+// The root re-exports every public name, so a program writes `tls.TlsStream` rather than `tls.stream.TlsStream`.
 
-pub use stream.TlsStream
+use stream.TlsStream
 
-use features
-use openssl.{OPENSSL_VERSION, OpenSSL_version}
+priv use features
+priv use openssl.{OPENSSL_VERSION, OpenSSL_version}
 
 /// The TLS stack this build uses (spec/tls.md, TLS1): `SChannel` on Windows, and on the other platforms the text of the
 /// linked OpenSSL, such as `OpenSSL 3.0.13 30 Jan 2024`. With the `openssl` feature off it is `none`.

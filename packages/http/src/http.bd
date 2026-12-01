@@ -13,7 +13,7 @@
 // the same for both. A failed handshake is an error and is never retried as plain text. Nothing here panics on
 // malformed input from the network: a bad response is an `HttpError`.
 
-use tls.{ClientConfig, TlsError, TlsStream, TrustStore}
+priv use tls.{ClientConfig, TlsError, TlsStream, TrustStore}
 
 // The limits that keep a hostile peer from exhausting memory. A response head larger than `MAX_HEAD_BYTES`, with more
 // than `MAX_HEADERS` fields, or a chunk-size line longer than `MAX_LINE` is a malformed response.

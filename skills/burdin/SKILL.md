@@ -48,8 +48,9 @@ Do not assume Rust syntax. Burdin differs in these core ways:
   `println("hello {name}, debug={val:?}")`.
 - **Fallback operator `orelse`** unwraps `Option` or `Result` with a default:
   `let port = maybe_port orelse 8080`.
-- **Visibility** is package-public by default; use `priv` to hide an item from
-  other packages, and `pub use` in `src/lib.bd` to re-export to dependents.
+- **Visibility**: there is no `pub`. Items are public by default; use `priv` to
+  hide an item from other packages. A `use` in `src/lib.bd` (the root) re-exports
+  to dependents; `priv use` there imports without re-exporting.
 - **Tests** are top-level `test "name" { ... }` blocks using `assert(...)` /
   `assert_eq(a, b)?`.
 

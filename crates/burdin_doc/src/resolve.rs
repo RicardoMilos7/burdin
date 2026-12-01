@@ -23,7 +23,7 @@ pub(crate) struct Decl {
 pub(crate) struct Bind {
     pub name: String,
     pub path: Vec<String>,
-    /// Declared with `pub use`.
+    /// Re-exported: a `use` of a package's root module that is not `priv use`.
     pub public: bool,
 }
 
@@ -133,7 +133,7 @@ impl Index {
             }
             let mut binds = Vec::new();
             for u in &module.ast.uses {
-                binds_of(u, &mut binds);
+                binds_of(u, module.is_root, &mut binds);
             }
             modules.push(ModIndex { path: module.path.to_vec(), decls, binds });
         }
@@ -234,19 +234,21 @@ impl Index {
     }
 }
 
-/// The names one `use` declaration binds.
-pub(crate) fn binds_of(u: &ast::UseDecl, out: &mut Vec<Bind>) {
+/// The names one `use` declaration binds. A `use` in a package's root module re-exports them unless it is
+/// `priv use`.
+pub(crate) fn binds_of(u: &ast::UseDecl, in_root: bool, out: &mut Vec<Bind>) {
+    let public = in_root && !u.is_priv;
     let path: Vec<String> = u.path.iter().map(|i| i.name.clone()).collect();
     if u.items.is_empty() {
         if let Some(last) = path.last() {
             let name = u.alias.as_ref().map_or_else(|| last.clone(), |a| a.name.clone());
-            out.push(Bind { name, path, public: u.is_pub });
+            out.push(Bind { name, path, public });
         }
     } else {
         for item in &u.items {
             let mut full = path.clone();
             full.push(item.name.clone());
-            out.push(Bind { name: item.name.clone(), path: full, public: u.is_pub });
+            out.push(Bind { name: item.name.clone(), path: full, public });
         }
     }
 }

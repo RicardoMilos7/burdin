@@ -9,7 +9,7 @@ use std::collections::hash_map::Entry;
 
 impl Sema<'_> {
     pub(crate) fn resolve_imports(&mut self, diags: &mut Diagnostics) {
-        // A `pub use` may import a name another module re-exports, and that may come later in module order. Resolve
+        // A `use` may import a name another package's root module re-exports, and that may come later in module order. Resolve
         // the uses that can be resolved now, repeatedly, and only report the ones that never become ready.
         let mut pending: Vec<(usize, usize)> = self
             .module_asts
@@ -41,7 +41,7 @@ impl Sema<'_> {
         }
     }
 
-    /// Whether every name a `use` needs is already bound. A `pub use` chain is resolved from its far end inward.
+    /// Whether every name a `use` needs is already bound. A chain of re-exports is resolved from its far end inward.
     fn use_ready(&self, module: usize, u: &ast::UseDecl) -> bool {
         let names: Vec<String> = u.path.iter().map(|i| i.name.clone()).collect();
         if !u.items.is_empty() {
@@ -70,6 +70,8 @@ impl Sema<'_> {
 
     fn resolve_use(&mut self, module: usize, u: &ast::UseDecl, diags: &mut Diagnostics) {
         let names: Vec<String> = u.path.iter().map(|i| i.name.clone()).collect();
+        // A package's root module re-exports what it imports, unless the import is `priv use` (issue #79).
+        let reexport = !u.is_priv && self.globals.packages[self.globals.package_of(module)].root_module == Some(module);
 
         // `use path.{a, b}`: every listed name is an item of the module.
         if !u.items.is_empty() {
@@ -78,7 +80,7 @@ impl Sema<'_> {
                 return;
             };
             for item in &u.items {
-                self.import_item(module, target, item, u.is_pub, diags);
+                self.import_item(module, target, item, reexport, diags);
             }
             return;
         }
@@ -86,7 +88,7 @@ impl Sema<'_> {
         // `use path`: a module, or the last segment of the path is an item.
         if let Some(target) = self.globals.resolve_module_path(module, &names) {
             let name = u.alias.clone().unwrap_or_else(|| u.path.last().expect("a use path is not empty").clone());
-            self.bind_module(module, name, target, u.is_pub, u.span, diags);
+            self.bind_module(module, name, target, reexport, u.span, diags);
             return;
         }
         if names.len() > 1
@@ -94,7 +96,7 @@ impl Sema<'_> {
         {
             let item = u.path.last().expect("checked above");
             let name = u.alias.clone().unwrap_or_else(|| item.clone());
-            self.import_item_as(module, target, item, name, u.is_pub, diags);
+            self.import_item_as(module, target, item, name, reexport, diags);
             return;
         }
         // A dependency without a `src/lib.bd` or `src/<name>.bd` cannot be imported as a whole.
@@ -129,15 +131,15 @@ impl Sema<'_> {
         }
     }
 
-    /// Binds `name` to the module `target` in `module`. A `pub use` also makes the alias a public module of
-    /// `module`, so another package can reach it as a qualified path (issue #79). The `use` also brings the
+    /// Binds `name` to the module `target` in `module`. A re-export also makes the alias a module of `module` that
+    /// another package can reach as a qualified path (issue #79). The `use` also brings the
     /// extensions of `target` (EX2), which [`Sema::import_module_extensions`] copies once every `use` is resolved.
     fn bind_module(
         &mut self,
         module: usize,
         name: ast::Ident,
         target: usize,
-        is_pub: bool,
+        reexport: bool,
         span: burdin_diag::Span,
         diags: &mut Diagnostics,
     ) {
@@ -157,15 +159,15 @@ impl Sema<'_> {
             );
             return;
         }
-        if is_pub {
-            self.globals.modules[module].pub_modules.insert(name.name.clone());
+        if reexport {
+            self.globals.modules[module].reexported_modules.insert(name.name.clone());
         }
         self.globals.modules[module].modules.insert(name.name, target);
         self.globals.modules[module].module_imports.push((target, span));
     }
 
     /// Brings the extensions of every module that a module imports whole (`use text`), once every `use` is
-    /// resolved, so that a `pub use` inside `text` is already in place (`spec/extensions.md`, EX2). The extensions
+    /// resolved, so that a re-export inside `text` is already in place (`spec/extensions.md`, EX2). The extensions
     /// `text` declares and re-exports come along; a `priv` extension of another package does not, and that is not
     /// an error.
     pub(crate) fn import_module_extensions(&mut self, diags: &mut Diagnostics) {
@@ -175,7 +177,7 @@ impl Sema<'_> {
                 let mut names: Vec<String> = self.globals.modules[target]
                     .extension_priv
                     .keys()
-                    .chain(self.globals.modules[target].pub_extensions.iter())
+                    .chain(self.globals.modules[target].reexported_extensions.iter())
                     .cloned()
                     .collect();
                 names.sort();
@@ -223,8 +225,15 @@ impl Sema<'_> {
     }
 
     /// Imports one item, keeping its name.
-    fn import_item(&mut self, module: usize, target: usize, item: &ast::Ident, is_pub: bool, diags: &mut Diagnostics) {
-        self.import_item_as(module, target, item, item.clone(), is_pub, diags);
+    fn import_item(
+        &mut self,
+        module: usize,
+        target: usize,
+        item: &ast::Ident,
+        reexport: bool,
+        diags: &mut Diagnostics,
+    ) {
+        self.import_item_as(module, target, item, item.clone(), reexport, diags);
     }
 
     /// Imports one item under `name`, which may be an alias.
@@ -234,7 +243,7 @@ impl Sema<'_> {
         target: usize,
         item: &ast::Ident,
         name: ast::Ident,
-        is_pub: bool,
+        reexport: bool,
         diags: &mut Diagnostics,
     ) {
         let info = &self.globals.modules[target];
@@ -296,21 +305,13 @@ impl Sema<'_> {
                 );
             }
         }
-        // `pub use` may not widen a package-private item beyond its package.
+        // A re-export does not widen a package-private item beyond its package: the root keeps it to itself.
         let declared_private = info.value_priv.get(&item.name).copied().unwrap_or(false)
             || info.type_priv.get(&item.name).copied().unwrap_or(false)
             || info.iface_priv.get(&item.name).copied().unwrap_or(false)
             || info.extension_priv.get(&item.name).copied().unwrap_or(false)
             || info.derive_priv.get(&item.name).copied().unwrap_or(false);
-        let mut reexport = is_pub;
-        if is_pub && declared_private {
-            diags.error(
-                Code::PRIVATE_ITEM,
-                item.span,
-                format!("cannot re-export `{}` with `pub use`: it is `priv`", item.name),
-            );
-            reexport = false;
-        }
+        let reexport = reexport && !declared_private;
         let has_value = value.is_some();
         let has_type = type_name.is_some();
         let has_iface = iface.is_some();
@@ -363,19 +364,19 @@ impl Sema<'_> {
         if reexport {
             let module_info = &mut self.globals.modules[module];
             if has_value {
-                module_info.pub_values.insert(name_text.clone());
+                module_info.reexported_values.insert(name_text.clone());
             }
             if has_type {
-                module_info.pub_types.insert(name_text.clone());
+                module_info.reexported_types.insert(name_text.clone());
             }
             if has_iface {
-                module_info.pub_ifaces.insert(name_text.clone());
+                module_info.reexported_ifaces.insert(name_text.clone());
             }
             if has_extensions {
-                module_info.pub_extensions.insert(name_text.clone());
+                module_info.reexported_extensions.insert(name_text.clone());
             }
             if has_derive {
-                module_info.pub_derives.insert(name_text.clone());
+                module_info.reexported_derives.insert(name_text.clone());
             }
         }
     }

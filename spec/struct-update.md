@@ -47,7 +47,7 @@ the fields a variant has depend on which variant the base holds, so a base canno
 update is for structs only.
 
 **SU8 Privacy.** Each field taken from a base is a field of the struct, so a `priv` field of a struct in another package
-is E0150 as it is for a named field. A `pub` struct whose fields are all readable can be updated from any package.
+is E0150 as it is for a named field. A struct whose fields are all readable (none is `priv`) can be updated from any package.
 Test: `struct_update/private_package/app/src/main.bd` (compile-fail, with the `lib` package it depends on).
 
 **SU9 Missing fields.** A literal with a base needs no missing-field check: every field is either named or taken from

@@ -51,7 +51,7 @@ Contextual keywords, meaningful only in one position and otherwise ordinary iden
 by a string), `bench` (item start, followed by a string; [`bench.md`](bench.md), BN1), `fuzz` (item start, followed
 by a name and a parameter list; [`fuzz.md`](fuzz.md), FZ1),
 `requires` (after an interface name), `repr` (after a struct
-name), `from` (after an error variant's payload), `pub` (immediately before `use`), `select` (an expression start,
+name), `from` (after an error variant's payload), `select` (an expression start,
 followed by `{` on the same line, `channels.md` CH6), `default` (the head of a `select` arm or before an enum variant), `blocking` (before `fn`
 or `unsafe fn` inside an `extern "C" { ... }` block, `io.md` IO4; before a `fn` anywhere else it is reported as
 E0290), and `Fn`/`FnMut`/`FnOnce` (a closure type when followed by `(`). The attribute names of a test item (`ignore`,
@@ -186,7 +186,7 @@ TypeAlias     = "type" IDENT [ GenericParams ] "=" Type ;
 ConstItem     = "const" IDENT ":" Type "=" Expr ;
 StaticItem    = "static" [ "mut" ] IDENT ":" Type "=" Expr ;   (* module scope only: a `static` in a body is E0302; `spec/globals.md`, GL1-GL2 *)
 
-UseItem       = [ "pub" ] "use" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] ;   (* `pub` re-exports *)
+UseItem       = [ "priv" ] "use" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] ;   (* see "Re-exports" *)
 
 ExternItem    = "extern" STRING ( "{" { [ "priv" ] ExternFnSig } "}" | ExternFnSig Block ) ;
 ExternFnSig   = [ "blocking" ] [ "unsafe" ] "fn" IDENT "(" [ ExternParams ] ")" [ ":" Type ] ;   (* no generics, no `where` *)
@@ -255,10 +255,13 @@ function's generic or variadic form is E0162. `blocking` before the declaration 
 a call runs on the helper pool and parks the calling task (`io.md`, IO4). It is allowed only in a block, not on a
 variadic declaration, and every declaration of one symbol must agree about it, or it is E0290.
 
-**`pub use` and module visibility.** `pub use` adds the imported names to the exporting module's exported names, so
-another module or package can import them. `use <package>` names a dependency's root module (`src/<package>.bd` or
-`src/lib.bd`); the dependency's other modules are hidden unless the root re-exports them. `pub use` of a
-package-private item, and a public signature or field naming a package-private type, are E0150.
+**Re-exports and module visibility.** Burdin has no `pub`: an item is public unless it is marked `priv`, and `pub`
+written before an item is E0001, with an edit that deletes it. A `use` in a package's root module (`src/<package>.bd`
+or `src/lib.bd`) re-exports what it imports, so another package names it through the root (`use crypto.HashAlg`);
+`priv use` imports without re-exporting. A `use` in any other module is private to that module. `use <package>` names
+a dependency's root module, and every other module of the dependency is reachable by its path (`use util.inner.extra`,
+`util.inner.extra()`). A re-export never widens a package-private item: the root may import a `priv` item of its
+package, and it is not re-exported. A public signature or field naming a package-private type is E0150.
 
 **Extension methods.** `fn Type.name(self, ...)` declares an extension method: the receiver is the type path before
 the last dot, including the type arguments that declare its type parameters (`fn List<T>.sum(self)`), and a

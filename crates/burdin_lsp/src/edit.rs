@@ -658,8 +658,7 @@ fn top_level_block(text: &str, ix: &FileIndex, brace: usize) -> Block {
         .unwrap_or(after);
     let mut head = ix.tokens[start..brace].iter().map(|t| &t.kind);
     let mut first = head.next();
-    while matches!(first, Some(Tk::Keyword("priv" | "unsafe"))) || first.is_some_and(|k| *k == Tk::Ident("pub".into()))
-    {
+    while matches!(first, Some(Tk::Keyword("priv" | "unsafe"))) {
         first = head.next();
     }
     match first {
@@ -834,7 +833,7 @@ fn type_or_bound(text: &str, ix: &FileIndex, end: usize, prev: Option<&Tk>, befo
 fn context(text: &str, ix: &FileIndex, start: usize) -> Context {
     let line_start = text[..start].rfind('\n').map_or(0, |n| n + 1);
     let line = text[line_start..start].trim_start();
-    if line.starts_with("use ") || line.starts_with("pub use ") {
+    if line.starts_with("use ") || line.starts_with("priv use ") {
         return Context::Use;
     }
     if start > 0 && text.as_bytes()[start - 1] == b'.' {
@@ -1081,7 +1080,7 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
 /// After `use a.b.`: the modules and items below `a.b`; at the start, the modules and packages.
 fn use_completions(r: &mut Resolver, path: &str, line: &str, out: &mut Completions) {
     let Some(package) = r.p.package_of(path) else { return };
-    let after = line.trim_start_matches("pub ").trim_start_matches("use ").trim();
+    let after = line.trim_start_matches("priv ").trim_start_matches("use ").trim();
     let written = after.split('{').next().unwrap_or(after);
     let segments: Vec<String> =
         written.split('.').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
@@ -1155,7 +1154,7 @@ fn member_completions(
         if !is_value {
             let file = module_file_named(r, path, ix, name);
             // An official package's root is not in the graph until something imports it; the index holds the API
-            // either way, `pub use` re-exports included. A local module or a path or git dependency of the same name
+            // either way, the root's re-exports included. A local module or a path or git dependency of the same name
             // resolves to another file and wins.
             if let Some(api) = official.get(name)
                 && file.as_deref().is_none_or(|file| official.is_root(name, file))

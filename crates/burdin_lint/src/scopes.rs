@@ -39,8 +39,9 @@ fn imports(cx: &Ctx, source: &Source, out: &mut Vec<Finding>) {
     }
     let text = cx.text(source.file);
     for decl in &file.uses {
-        // A `pub use` re-exports the name: it is part of the module's interface even when nothing here uses it.
-        if decl.is_pub {
+        // A library root's `use` re-exports the name: it is part of the package's interface even when nothing here
+        // uses it. `priv use` opts out, so it is reported like any other import.
+        if source.is_root && !decl.is_priv {
             continue;
         }
         if decl.items.is_empty() {

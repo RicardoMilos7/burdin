@@ -1,0 +1,17 @@
+//@ run
+//> 42 5
+//> 0 7
+//> 7
+
+// Every module of a dependency is reachable by its path, with no re-export: `use util.inner.extra`,
+// `util.shapes.geometry.origin()`, and a module the root imports under an alias, `util.geo` (issues #80 and #81).
+
+use util.inner.extra
+use util.shapes.geometry.Point
+
+fn main() {
+    println("{util.answer()} {extra()}")
+    let p = Point { x: 3, y: 4 }
+    println("{util.shapes.geometry.origin().x} {p.x + p.y}")
+    println("{util.geo.origin().y + 7}")
+}

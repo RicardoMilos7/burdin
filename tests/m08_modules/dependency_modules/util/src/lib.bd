@@ -1,0 +1,5 @@
+use shapes.geometry as geo
+
+fn answer(): i32 {
+    42
+}

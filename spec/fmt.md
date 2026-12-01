@@ -126,8 +126,8 @@ formatter join it again. A list that breaks because it is too long gets the trai
 
 ## FM9: `use` declarations
 
-A run of `use` declarations (adjacent, with no other item between them, blank lines allowed) of the same visibility
-(`use`, or `pub use`) is rewritten as follows:
+A run of `use` declarations (adjacent, with no other item between them, blank lines allowed) of the same kind
+(`use`, or `priv use`) is rewritten as follows:
 
 1. **Duplicates are removed**, and two brace lists with the same path are merged: `use a.{b}` and `use a.{c}` become
    `use a.{b, c}`. A plain `use a.b` is never merged into a brace list: it may name a module, which `use a.{b}` does
@@ -141,8 +141,8 @@ A run of `use` declarations (adjacent, with no other item between them, blank li
 4. **Comments travel with their declaration.** A comment that leads a `use` stays in front of it, and a comment that
    trails it stays after it. A declaration with a comment is never merged with another, so no comment is dropped or
    moved to another declaration.
-5. A `pub use` run is sorted and grouped on its own, and never mixed with plain `use` declarations: visibility is part
-   of what a declaration means.
+5. A `priv use` run is sorted and grouped on its own, and never mixed with plain `use` declarations: in a package's
+   root module, whether an import is re-exported is part of what it means.
 
 Formatting never changes what a name resolves to. A run of `use` declarations that is not at the top of the file is
 sorted where it stands.

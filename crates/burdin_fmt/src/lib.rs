@@ -187,7 +187,7 @@ fn arrange_units(units: Vec<Unit>, groups: &UseGroups) -> Vec<(bool, Doc)> {
     let mut out = Vec::new();
     let mut run: Vec<uses::UseEntry> = Vec::new();
     let mut run_blank = false;
-    let mut run_pub = false;
+    let mut run_priv = false;
     let flush = |run: &mut Vec<uses::UseEntry>, blank: bool, out: &mut Vec<(bool, Doc)>| {
         if run.is_empty() {
             return;
@@ -199,12 +199,12 @@ fn arrange_units(units: Vec<Unit>, groups: &UseGroups) -> Vec<(bool, Doc)> {
     for unit in units {
         match unit.use_entry {
             Some(entry) => {
-                if !run.is_empty() && entry.info.is_pub != run_pub {
+                if !run.is_empty() && entry.info.is_priv != run_priv {
                     flush(&mut run, run_blank, &mut out);
                 }
                 if run.is_empty() {
                     run_blank = unit.blank_before;
-                    run_pub = entry.info.is_pub;
+                    run_priv = entry.info.is_priv;
                 }
                 run.push(entry);
             }

@@ -66,7 +66,7 @@ pub struct Item {
     pub docs: Option<String>,
     /// For a function or method: the byte range of its body block.
     pub body: Option<(u32, u32)>,
-    /// A `pub use` or ordinary item that is not `priv`.
+    /// An item marked `priv`, which other packages cannot name.
     pub is_priv: bool,
 }
 
@@ -87,8 +87,8 @@ pub struct Use {
     /// The names of a `.{...}` list.
     pub items: Vec<(String, (u32, u32))>,
     pub alias: Option<(String, (u32, u32))>,
-    /// `pub use`: the names are re-exported from this module.
-    pub is_pub: bool,
+    /// `priv use`: a package's root module does not re-export the names, as it does a plain `use`'s.
+    pub is_priv: bool,
     pub span: (u32, u32),
 }
 
@@ -224,7 +224,7 @@ impl FileIndex {
                 path: u.path.iter().map(ident).collect(),
                 items: u.items.iter().map(ident).collect(),
                 alias: u.alias.as_ref().map(ident),
-                is_pub: u.is_pub,
+                is_priv: u.is_priv,
                 span: (u.span.lo, u.span.hi),
             });
         }

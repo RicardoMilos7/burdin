@@ -191,7 +191,7 @@ impl FnCx<'_> {
             } else {
                 in_header = false;
             }
-            if trimmed.starts_with("use ") || trimmed.starts_with("pub use ") {
+            if trimmed.starts_with("use ") || trimmed.starts_with("priv use ") {
                 last_use = Some(at + raw.len());
             }
             at += raw.len();

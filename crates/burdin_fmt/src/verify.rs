@@ -50,7 +50,7 @@ fn tree_signature(src: &str) -> Result<String, String> {
 fn imports_of(u: &UseDecl) -> Vec<String> {
     let path: Vec<&str> = u.path.iter().map(|i| i.name.as_str()).collect();
     let path = path.join(".");
-    let visibility = if u.is_pub { "pub" } else { "priv" };
+    let visibility = if u.is_priv { "priv" } else { "use" };
     if u.items.is_empty() {
         let alias = u.alias.as_ref().map_or("", |a| a.name.as_str());
         return vec![format!("{visibility} {path} as {alias}")];

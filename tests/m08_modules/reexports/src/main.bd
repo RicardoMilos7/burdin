@@ -4,7 +4,8 @@
 //> 5
 //> 7
 
-// A package exposes an internal module, its items, and a type with `pub use` (issues #79 and #81).
+// A package's root module re-exports what it imports: an internal module, its items, and a type (issues #79 and
+// #81).
 
 use util.{answer, helper, Point}
 use util.inner
