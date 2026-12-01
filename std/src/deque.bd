@@ -441,3 +441,160 @@ Deque<T> : Debug where T: Debug {
         f.write_str("]")
     }
 }
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// A deque takes elements at both ends and gives them back from both ends; `front`, `back`, and `get` only look.
+
+test "deque basic" {
+    let mut d = Deque<i32>.new()
+    testout.line(format("{d.is_empty()}"))
+    d.push_back(2)
+    d.push_front(1)
+    d.push_back(3)
+    d.push_front(0)
+    testout.line(format("{d.len()}"))
+    testout.line(format("{d.front():?} {d.back():?} {d.get(9):?}"))
+    testout.line(format("{d.pop_front():?} {d.pop_back():?} {d.pop_front():?} {d.pop_back():?} {d.pop_back():?}"))
+    testout.line(format("{d.is_empty()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "true",
+            "4",
+            "Some(0) Some(3) None",
+            "Some(0) Some(3) Some(1) Some(2) None",
+            "true",
+        ]))?
+}
+
+// A deque is built from a list, an array, or an iterator, and grown at the back with `extend`. `into_list` gives
+// the elements back front to back whichever end they were pushed on, and `clear` empties it.
+
+test "deque construction" {
+    let from_list = Deque<i32>.from_list([1, 2, 3].into_iter().collect())
+    testout.line(format("{from_list:?} {from_list.len()}"))
+
+    let from_array = Deque<i32>.from([1, 2, 3])
+    testout.line(format("{from_array:?}"))
+
+    let mut grown = Deque<i32>.from([1, 2])
+    grown.push_front(0)
+    let more: List<i32> = [3, 4].into_iter().collect()
+    grown.extend(more)
+    testout.line(format("{grown:?}"))
+
+    let mut mixed = Deque<i32>.new()
+    mixed.push_back(1)
+    mixed.push_back(2)
+    mixed.push_front(4)
+    mixed.push_front(3)
+    testout.line(format("{mixed.clone().into_list():?} {mixed.len()}"))
+
+    let mut zeros = Deque<i32>.from([0, 0])
+    let before = zeros.clone()
+    zeros.clear()
+    testout.line(format("{before:?} {zeros:?} {zeros.len()} {zeros.is_empty()}"))
+    zeros.push_back(9)
+    zeros.clear()
+
+    let mut pieces = Deque<i32>.new()
+    pieces.extend_iter([1, 2, 3].into_iter())
+    let tail: Deque<i32> = [4, 5].into_iter().collect()
+    testout.line(format("{pieces.into_list():?} {tail.into_list():?}"))
+
+    let a = Deque<i32>.from([1, 2])
+    let b = Deque<i32>.from([1, 2])
+    let c = Deque<i32>.from([2, 1])
+    let d = Deque<i32>.from([1, 2, 3])
+    testout.line(format("{a == b} {a == c} {a == d}"))
+    assert_eq(testout.taken(), testout.lines([
+            "[1, 2, 3] 3",
+            "[1, 2, 3]",
+            "[0, 1, 2, 3, 4]",
+            "[3, 4, 1, 2] 4",
+            "[0, 0] [] 0 true",
+            "[1, 2, 3] [4, 5]",
+            "true false false",
+        ]))?
+}
+
+// A deque is equal to another with the same elements from front to back, whatever the split between its two ends
+// (issue #928).
+
+test "deque equality" {
+    let mut a = Deque<i32>.new()
+    a.push_back(2)
+    a.push_front(1)
+    let b = Deque<i32>.from([1, 2])
+    let c = Deque<i32>.from([1, 3])
+    testout.line(format("{a == b} {a == c}"))
+    testout.line(format("{a != c}"))
+    let short = Deque<i32>.from([1])
+    testout.line(format("{a == short}"))
+    assert_eq(testout.taken(), testout.lines(["true false", "true", "false"]))?
+}
+
+// `d[i]` counts from the front and works on a deque whose elements sit in both halves; `for` walks it in order.
+
+test "deque index iteration" {
+    let mut d = Deque<i32>.new()
+    d.push_back(2)
+    d.push_front(1)
+    d.push_back(3)
+    d.push_front(0)
+    testout.line(format("{d[0]} {d[1]} {d[2]} {d[3]}"))
+    d[1] = 10
+    testout.line(format("{d[0]} {d[1]} {d[2]} {d[3]}"))
+
+    let mut total = 0
+    for x in d {
+        total = total + *x
+    }
+    testout.line(format("{total}"))
+    testout.line(format("{d:?}"))
+
+    let copy = d.clone()
+    testout.line(format("{copy:?}"))
+    testout.line(format("{copy == d}"))
+    assert_eq(testout.taken(), testout.lines(["0 1 2 3", "0 10 2 3", "15", "[0, 10, 2, 3]", "[0, 10, 2, 3]", "true"]))?
+}
+
+// A deque owns its elements: popping hands one back, and what is left is dropped with the deque.
+
+priv struct Token {
+    id: i32,
+}
+
+Token : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+test "deque strings and drops" {
+    {
+        let mut words = Deque<String>.new()
+        words.push_back(String.from("a"))
+        words.push_front(String.from("b"))
+        words.push_back(String.from("c"))
+        testout.line(format("{words:?}"))
+
+        let mut tokens = Deque<Token>.new()
+        tokens.push_back(Token { id: 2 })
+        tokens.push_front(Token { id: 1 })
+        tokens.push_back(Token { id: 3 })
+        let _ = tokens.pop_front()
+        let _ = tokens.pop_front()
+        match tokens.front() {
+            Option.Some(t) => testout.line(format("kept {t.id}")),
+            Option.None => testout.line(format("empty")),
+        }
+    }
+    assert_eq(testout.taken(), testout.lines(["[\"b\", \"a\", \"c\"]", "drop 1", "drop 2", "kept 3", "drop 3"]))?
+}
+
+test "deque index out of bounds" [should_panic("Deque index out of bounds")] {
+    let mut d = Deque<i32>.new()
+    d.push_back(1)
+    println("before")
+    println("{d[1]}")
+}

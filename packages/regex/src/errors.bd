@@ -47,3 +47,21 @@ RegexError {
         }
     }
 }
+
+// Tests (issue #941). `Regex.new`'s errors are tested in `regex.bd`, next to it.
+
+test "offset, reason, and to_string of a syntax error" {
+    let err = RegexError.Syntax { at: 3, message: String.from("unclosed group") }
+    assert_eq(err.offset(), 3)?
+    assert_eq(err.reason().as_str(), "unclosed group")?
+    assert_eq(err.to_string().as_str(), "invalid regex at byte 3: unclosed group")?
+}
+
+test "two errors are equal when the offset and the message are" {
+    let a = RegexError.Syntax { at: 0, message: String.from("x") }
+    let b = RegexError.Syntax { at: 0, message: String.from("x") }
+    let c = RegexError.Syntax { at: 1, message: String.from("x") }
+    assert(a == b)?
+    assert(a != c)?
+    assert_eq("{a:?}".as_str(), "Syntax {{ at: 0, message: \"x\" }}")?
+}

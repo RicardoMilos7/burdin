@@ -189,3 +189,11 @@ fn sha1(data: [u8]): List<u8> {
     h.update(data)
     h.finish()
 }
+
+// Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hashlib, and
+// tests/crypto holds the full published vectors that tests/check_crypto.py runs.
+
+test "sha1 of the empty and the abc message" {
+    assert_eq(sha1("".as_bytes()).to_hex().as_str(), "da39a3ee5e6b4b0d3255bfef95601890afd80709")?
+    assert_eq(sha1("abc".as_bytes()).to_hex().as_str(), "a9993e364706816aba3e25717850c26c9cd0d89d")?
+}

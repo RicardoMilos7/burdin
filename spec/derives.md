@@ -194,13 +194,13 @@ either interface by hand instead (SER3).
 | --- | --- |
 | `Copy`, `Clone` | `m05_ownership/copy_and_clone`, `m07_generics/derives` |
 | `Eq`, `Ord` | `m07_generics/derives`, `derive_values` |
-| `Eq` on `List` | `m24_stdlib/list_equality`, `list_equality_needs_eq` |
+| `Eq` on `List` | `std/src/list.bd`, `m24_stdlib/list_equality_needs_eq` |
 | `Hash` | `m07_generics/derives`, `derive_values` |
 | `Default` | `m07_generics/derives`, `derive_values`, `derive_enum_default`, `derive_enum_default_errors` (E0130) |
 | Requirement failures | `m07_generics/derive_field_not_eq` (E0130), `m05_ownership/copy_with_drop` (E0130) |
-| Interface coverage | `m24_stdlib/interfaces_text`, `interfaces_list`, `interfaces_map`, `interfaces_option_result`, `interfaces_tuples_arrays`, `interfaces_ranges_ordering`, `interfaces_std_containers`, `interfaces_time_path`, `interfaces_iterable`, `interfaces_missing` |
-| `Debug` | `m14_format/debug_derive`, `debug_manual` |
-| `Serialize`, `Deserialize` | `s3_serialize/derive_struct`, `derive_enum`, `derive_generic`, `derive_errors` |
+| Interface coverage | `std/src/text.bd`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `std/src/time.bd`, `std/src/iter.bd`, `m24_stdlib/interfaces_missing` |
+| `Debug` | `m14_format/unit/src/debug_derive`, `m14_format/unit/src/debug_manual` |
+| `Serialize`, `Deserialize` | `std/src/serialize.bd`, `s3_serialize/derive_errors` |
 | `Drop` not derivable | `m05_ownership/drop_derive` (E0234) |
 | Interfaces with default methods | `m07_generics/derive_default_interface`, `derive_default_bound` (E0141) |
 | Not derivable, unknown name | `m07_generics/derive_not_derivable` (E0234, E0002) |

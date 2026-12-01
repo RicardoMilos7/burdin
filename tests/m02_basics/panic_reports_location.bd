@@ -9,3 +9,5 @@ fn main() {
     println("still flushed")
     panic("boom")
 }
+
+//@ keep-run: the panic message, location, backtrace, and flushed stdout of a whole program (at the end, so the panic stays on line 10)

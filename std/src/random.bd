@@ -222,3 +222,247 @@ Random {
         }
     }
 }
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// `random_seed()` draws from the operating system, so two calls differ (the chance of a repeat is 2^-64) and
+// `Random.from_entropy()` starts a different sequence each time (spec/stdlib.md, "Random numbers").
+
+test "random entropy" {
+    testout.line(format("seeds differ {random_seed() != random_seed()}"))
+    let mut a = Random.from_entropy()
+    let mut b = Random.from_entropy()
+    testout.line(format("generators differ {a.next_u64() != b.next_u64()}"))
+    let mut distinct = false
+    let first = random_seed()
+    for _i in 0..8 {
+        if random_seed() != first {
+            distinct = true
+        }
+    }
+    testout.line(format("seed is not a constant {distinct}"))
+    assert_eq(testout.taken(), testout.lines([
+            "seeds differ true",
+            "generators differ true",
+            "seed is not a constant true",
+        ]))?
+}
+
+// Properties that hold for every seed: determinism, the bounds of each draw, that every value of a small range
+// shows up, and that `shuffle` is a permutation (spec/stdlib.md, "Random numbers").
+
+test "random properties" {
+    let mut a = Random.seeded(1234)
+    let mut b = Random.seeded(1234)
+    let mut same = true
+    for _i in 0..100 {
+        if a.next_u64() != b.next_u64() {
+            same = false
+        }
+    }
+    testout.line(format("same seed {same}"))
+    testout.line(format("other seed {Random.seeded(1).next_u64() != Random.seeded(2).next_u64()}"))
+
+    let mut original = Random.seeded(77)
+    original.next_u64()
+    let mut copy = original.clone()
+    let mut replay = true
+    for _i in 0..50 {
+        if original.next_u64() != copy.next_u64() {
+            replay = false
+        }
+    }
+    testout.line(format("clone replays {replay}"))
+
+    let mut r = Random.seeded(99)
+    let mut ok = true
+    let mut ones = true
+    let mut extremes = true
+    for _i in 0..1000 {
+        if r.below(7) >= 7 {
+            ok = false
+        }
+        if r.below(1) != 0 {
+            ones = false
+        }
+        let v = r.range(-3, 4)
+        if v < -3 || v >= 4 {
+            extremes = false
+        }
+        let w = r.range(i64.MIN, i64.MAX)
+        if w == i64.MAX {
+            extremes = false
+        }
+    }
+    testout.line(format("below in range {ok}"))
+    testout.line(format("below 1 is always 0 {ones}"))
+    testout.line(format("range in bounds {extremes}"))
+    let mut wide = Random.seeded(3)
+    let mut reached = false
+    for _i in 0..200 {
+        let v = wide.range(0, 4_000_000_000_000_000_000)
+        if v >= 2_000_000_000_000_000_000 {
+            reached = true
+        }
+    }
+    testout.line(format("range extremes {reached}"))
+
+    let mut f = Random.seeded(8)
+    let mut inside = true
+    let mut float_ok = true
+    let mut heads = 0
+    for _i in 0..1000 {
+        let x = f.next_f64()
+        if x < 0.0 || x >= 1.0 {
+            inside = false
+        }
+        let y = f.range_f64(-2.5, 7.5)
+        if y < -2.5 || y >= 7.5 {
+            float_ok = false
+        }
+        if f.next_bool() {
+            heads = heads + 1
+        }
+    }
+    testout.line(format("floats in [0, 1) {inside}"))
+    testout.line(format("float range {float_ok}"))
+    testout.line(format("bool both {heads > 300 && heads < 700}"))
+
+    let mut seen = [false; 10]
+    let mut s = Random.seeded(21)
+    for _i in 0..500 {
+        seen[s.below(10) as usize] = true
+    }
+    let mut all = true
+    for hit in seen {
+        if !hit {
+            all = false
+        }
+    }
+    testout.line(format("every residue seen {all}"))
+
+    let n: usize = 10
+    let mut shuffler = Random.seeded(7)
+    let mut items = List<i32>.new()
+    for i in 0..n {
+        items.push(i as i32)
+    }
+    shuffler.shuffle(mut items)
+    let shuffled = items.clone()
+    items.sort()
+    let mut sorted_back = true
+    for i in 0..n {
+        if items[i] != i as i32 {
+            sorted_back = false
+        }
+    }
+    testout.line(format("shuffle permutes {sorted_back}"))
+    let mut again = List<i32>.new()
+    for i in 0..n {
+        again.push(i as i32)
+    }
+    Random.seeded(7).shuffle(mut again)
+    let mut deterministic = true
+    let mut identity = true
+    for i in 0..n {
+        if again[i] != shuffled[i] {
+            deterministic = false
+        }
+        if shuffled[i] != i as i32 {
+            identity = false
+        }
+    }
+    testout.line(format("shuffle deterministic {deterministic}"))
+    testout.line(format("shuffle moves things {!identity}"))
+    let mut one = List<i32>.new()
+    one.push(5)
+    let mut none = List<i32>.new()
+    Random.seeded(1).shuffle(mut one)
+    Random.seeded(1).shuffle(mut none)
+    testout.line(format("shuffle small {one[0] == 5 && none.len() == 0}"))
+    let mut idx = Random.seeded(1)
+    testout.line(format("index {Random.seeded(1).index(1):?} {idx.index(0):?} {idx.index(5).unwrap() < 5}"))
+    assert_eq(testout.taken(), testout.lines([
+            "same seed true",
+            "other seed true",
+            "clone replays true",
+            "below in range true",
+            "below 1 is always 0 true",
+            "range in bounds true",
+            "range extremes true",
+            "floats in [0, 1) true",
+            "float range true",
+            "bool both true",
+            "every residue seen true",
+            "shuffle permutes true",
+            "shuffle deterministic true",
+            "shuffle moves things true",
+            "shuffle small true",
+            "index Some(0) None true",
+        ]))?
+}
+
+// `Random.seeded(seed)` is a deterministic generator (xoshiro256** seeded through SplitMix64): the same seed gives
+// the same numbers on every platform. The known answers below come from an independent implementation
+// (spec/stdlib.md, "Random numbers").
+
+test "random seeded" {
+    let mut zero = Random.seeded(0)
+    testout.line(format("{zero.next_u64()} {zero.next_u64()} {zero.next_u64()}"))
+    let mut r = Random.seeded(42)
+    testout.line(format("{r.next_u64()} {r.next_u64()} {r.next_u64()}"))
+    testout.line(format("{Random.seeded(42).next_u32()}"))
+    let mut below = Random.seeded(42)
+    let mut drawn = List<u64>.new()
+    for _i in 0..8 {
+        drawn.push(below.below(100))
+    }
+    testout.line(format("{drawn:?}"))
+    let mut f = Random.seeded(42)
+    testout.line(format("{f.next_f64()} {f.next_f64()}"))
+    let mut ranged = Random.seeded(5)
+    let mut values = List<i64>.new()
+    for _i in 0..8 {
+        values.push(ranged.range(-5, 5))
+    }
+    testout.line(format("{values:?}"))
+    let mut bits = Random.seeded(9)
+    let mut flags = List<bool>.new()
+    for _i in 0..8 {
+        flags.push(bits.next_bool())
+    }
+    testout.line(format("{flags:?}"))
+    let mut shuffler = Random.seeded(7)
+    let mut items = List<i32>.new()
+    for i in 0..10 {
+        items.push(i)
+    }
+    shuffler.shuffle(mut items)
+    testout.line(format("{items:?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "11091344671253066420 13793997310169335082 1900383378846508768",
+            "1546998764402558742 6990951692964543102 12544586762248559009",
+            "360188718",
+            "[42, 2, 9, 93, 76, 84, 54, 7]",
+            "0.08386297105988216 0.3789802506626686",
+            "[0, 1, -3, -2, -2, 0, 0, 1]",
+            "[false, false, false, true, true, true, true, true]",
+            "[8, 3, 9, 0, 7, 2, 1, 6, 5, 4]",
+        ]))?
+}
+
+// There is no integer in `0..0`, so `below(0)` panics (spec/stdlib.md, "Random numbers").
+
+test "random below zero" [should_panic("Random.below: the bound is zero")] {
+    println("before")
+    let mut r = Random.seeded(1)
+    println("{r.below(0)}")
+}
+
+// `range(low, high)` needs `low < high` (spec/stdlib.md, "Random numbers").
+
+test "random range empty" [should_panic("Random.range: the range is empty")] {
+    println("before")
+    let mut r = Random.seeded(1)
+    println("{r.range(5, 5)}")
+}

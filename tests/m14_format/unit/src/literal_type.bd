@@ -1,0 +1,47 @@
+// A literal with no placeholder is a `str`, so it can be returned as one (a static view).
+fn plain_text(): str {
+    "plain text"
+}
+
+// A literal with a placeholder is a `String`, so it can be returned as one.
+fn label(n: i32): String {
+    "r {n}"
+}
+
+struct Tag {
+    text: String
+}
+
+test "a literal's type depends on its placeholders" {
+    let n = 4
+    // A plain literal in a `let` with a `str` annotation.
+    let plain: str = "plain"
+    assert_eq(plain, "plain")?
+    // A literal with a placeholder in a `let` with a `String` annotation.
+    let text: String = "n = {n}"
+    assert_eq(text.as_str(), "n = 4")?
+    // `{{` and `}}` are escapes, not placeholders, so this literal is a `str`.
+    let escaped: str = "{{x}}"
+    assert_eq(escaped.len(), 3)?
+    assert_eq(escaped[0..1], "{{")?
+    // A return: each literal keeps the type of its return position.
+    assert_eq(label(9).as_str(), "r 9")?
+    // A field of type `String` takes an interpolated literal.
+    let tag = Tag { text: "n = {n} (field)" }
+    assert_eq(tag.text.as_str(), "n = 4 (field)")?
+    // A comparison: a `String` against a `String`, and a `str` against a `str`.
+    let same = "v {n}" == String.from("v 4")
+    let diff = "plain" == "other"
+    assert_eq("{same} {diff}".as_str(), "true false")?
+    // A format call: a format string with no placeholder, and one with placeholders.
+    assert_eq(format("no holes").as_str(), "no holes")?
+    let made = format("n = {n}")
+    assert_eq(made.as_str(), "n = 4")?
+    assert_eq(format("{} {}", plain, n).as_str(), "plain 4")?
+    // A method call: `push` on the `String` form, `len` on both forms.
+    let mut pushed = "n = {n}"
+    pushed.push('!')
+    assert_eq(pushed.as_str(), "n = 4!")?
+    assert_eq("len {"ab".len()} {"v {n}".len()}".as_str(), "len 2 3")?
+    assert_eq(plain_text(), "plain text")?
+}

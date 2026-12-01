@@ -318,3 +318,52 @@ fn sha224(data: [u8]): List<u8> {
     h.update(data)
     h.finish()
 }
+
+// Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hashlib, and
+// tests/crypto holds the full published vectors that tests/check_crypto.py runs.
+
+test "sha256 and sha224 of the empty and the abc message" {
+    assert_eq(
+        sha256("".as_bytes()).to_hex().as_str(),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    )?
+    assert_eq(
+        sha256("abc".as_bytes()).to_hex().as_str(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    )?
+    assert_eq(sha224("".as_bytes()).to_hex().as_str(), "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f")?
+    assert_eq(sha224("abc".as_bytes()).to_hex().as_str(), "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7")?
+}
+
+test "sha256 of a million a crosses many blocks" {
+    let mut data = List<u8>.with_capacity(1000000)
+    for _ in 0..1000000 {
+        data.push(97)
+    }
+    assert_eq(
+        sha256(data.as_slice()).to_hex().as_str(),
+        "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+    )?
+}
+
+test "an incremental hash equals the one-shot hash, however the input is split" {
+    let text = "The quick brown fox jumps over the lazy dog"
+    let whole = sha256(text.as_bytes())
+    let cuts: [usize; 4] = [0, 1, 20, 43]
+    for cut in cuts {
+        let mut h = Sha256.new()
+        h.update(text[0..cut].as_bytes())
+        h.update(text[cut..43].as_bytes())
+        assert_eq(h.finish(), whole)?
+    }
+    assert_eq(whole.to_hex().as_str(), "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592")?
+}
+
+test "the hasher's sizes" {
+    assert_eq(Sha256.new().block_len(), 64)?
+    assert_eq(Sha256.new().output_len(), 32)?
+    assert_eq(Sha256.new224().output_len(), 28)?
+    let mut h = Sha256.new224()
+    h.update("abc".as_bytes())
+    assert_eq(h.finish().len(), 28)?
+}

@@ -1,0 +1,36 @@
+//@ burdin-test passed=4 failed=0
+
+// A derived `==`, `<`, and `hash` on an enum read only the fields of the variant both values hold. Comparing two
+// `Short`s used to compare the `Long` payload too, reading the integers as a `String` and crashing in debug builds.
+
+enum Shape: Eq, Ord, Hash {
+    Short { expected: usize, got: usize },
+    Long { what: String },
+    Empty,
+}
+
+test "equal variants compare only their own fields" {
+    assert(Shape.Short { expected: 1, got: 2 } == Shape.Short { expected: 1, got: 2 })?
+    assert(Shape.Short { expected: 1, got: 2 } != Shape.Short { expected: 1, got: 3 })?
+    assert(Shape.Long { what: String.from("a") } == Shape.Long { what: String.from("a") })?
+    assert(Shape.Empty == Shape.Empty)?
+}
+
+test "different variants are unequal" {
+    assert(Shape.Short { expected: 1, got: 2 } != Shape.Long { what: String.from("x") })?
+    assert(Shape.Empty != Shape.Short { expected: 0, got: 0 })?
+}
+
+test "ordering goes by variant, then by the fields in order" {
+    assert(Shape.Short { expected: 1, got: 9 } < Shape.Short { expected: 2, got: 0 })?
+    assert(Shape.Short { expected: 1, got: 2 } < Shape.Short { expected: 1, got: 3 })?
+    assert(Shape.Short { expected: 9, got: 9 } < Shape.Long { what: String.from("a") })?
+    assert(Shape.Long { what: String.from("a") } < Shape.Long { what: String.from("b") })?
+    assert(Shape.Long { what: String.from("z") } < Shape.Empty)?
+    assert(!(Shape.Short { expected: 1, got: 2 } < Shape.Short { expected: 1, got: 2 }))?
+}
+
+test "equal values hash the same" {
+    assert_eq(Shape.Short { expected: 1, got: 2 }.hash(), Shape.Short { expected: 1, got: 2 }.hash())?
+    assert_eq(Shape.Long { what: String.from("a") }.hash(), Shape.Long { what: String.from("a") }.hash())?
+}

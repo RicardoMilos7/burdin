@@ -56,7 +56,7 @@ Test: `m05_ownership/moved_in_loop`.
 
 **MV4 Reinitialization.** A moved binding declared `let mut` may be assigned again and is then initialized.
 Assigning to a place that is initialized drops the old value first (DR4). An immutable binding can be moved but not reassigned (MU1).
-Tests: `m05_ownership/move_and_reinit`, `m09_stdlib/word_count` (reinitializes `word` after moving it).
+Tests: `m05_ownership/move_and_reinit`, `m09_stdlib/unit/src/word_count` (reinitializes `word` after moving it).
 
 **MV5 Partial moves.** Moving a field out of an owned place makes the parent *partially moved*. The other fields stay
 usable, and the parent as a whole can no longer be used (E0100). If the parent's type implements `Drop`, moving a field out of it
@@ -123,7 +123,7 @@ carries no mutability of its own. The compiler's slice methods that write (`swap
 it exclusively. A slice expression or a `List.as_slice()` call may be the receiver when the place it views is
 mutable: `xs[0..2].sort()` needs a mutable `xs` (E0113 otherwise). A `mut` slice parameter may call the writing
 methods, but `xs[0] = v` is still E0005, so the mutation surface is exactly the methods that take `mut self`.
-Tests: `m24_stdlib/slice_write`, `slice_reverse_immutable` (E0113), `slice_view_immutable_list` (E0113).
+Tests: `std/src/slice.bd`, `m24_stdlib/slice_reverse_immutable` (E0113), `m24_stdlib/slice_view_immutable_list` (E0113).
 
 ## 3. Parameter conventions (CV)
 
@@ -144,7 +144,7 @@ Tests: `m06_conventions/conventions_basic`, `forward_mut_param`, `mut_needs_mut_
 **CV4 Receivers.** `self` is read-only, `mut self` needs a mutable place and borrows it exclusively, `own self` moves.
 The receiver of a `mut self` method is borrowed mutably without a marker (`c.bump()`); a `mut` marker in receiver
 position is a syntax error (E0001).
-Tests: `m06_conventions/conventions_basic`, `call_site_markers`, `receiver_mut_marker`, `m04_data/struct_and_methods`.
+Tests: `m06_conventions/conventions_basic`, `call_site_markers`, `receiver_mut_marker`, `m04_data/unit/src/struct_and_methods`.
 
 **IC1 Implicit conversion.** A `String` value at a position whose type is `str` is borrowed as a `str`; the `String`
 is not moved, and the view follows the lifetime rules of an explicit `.as_str()` (a view of a temporary or a local
@@ -159,7 +159,7 @@ in one of these positions keeps the type `String` and is E0003 when `str` is exp
 too, and so does the `String` operand of `String + str` (`operators.md` OP14). `.as_str()` is the explicit conversion. These are
 the **only** implicit conversions in the language. There are no `&mut T` to `&T`, `&T` to `&mut T`, `&String` to
 `str`, `String` to `[u8]`, numeric widening, or user-defined conversions (all E0003).
-Tests: `m06_conventions/string_str_conversion`, `string_str_positions`, `let_string_to_str`, `m09_stdlib/string_ops`,
+Tests: `m06_conventions/string_str_conversion`, `string_str_positions`, `let_string_to_str`, `std/src/text`,
 `m19_operators/string_str_operators`; errors: `string_str_not_nested`, `return_temp_string_as_str`, `mut_ref_to_shared_ref`,
 `ref_string_to_str`, `string_to_slice`.
 
@@ -246,7 +246,7 @@ while an aggregate that holds several views is exactly their union. An origin th
 E0122 (RT2).
 Tests: `m06_conventions/return_aggregate_two_sources` (run); errors: `return_aggregate_two_sources_borrow`,
 `return_aggregate_first_source_borrow` (E0111), `return_option_ref_two_sources` (E0121);
-`m24_stdlib/iter_zip`, `iter_chain` (the chains), `iter_chain_while_mutating_second`, `iter_zip_while_mutating_first`.
+`std/src/iter.bd` (the chains), `m24_stdlib/iter_chain_while_mutating_second`, `m24_stdlib/iter_zip_while_mutating_first`.
 
 **RT4 Static.** String literals are static views. A literal can be returned from any function, whatever its parameters,
 in any returned expression: a tail expression, `return`, a block, an `if` branch, or a `match` arm. The same holds for
@@ -319,8 +319,8 @@ exclusively from the start of the loop until the last use of the iterator or of 
 access to `C` or a place overlapping it inside the body, a `push`, a read, or another loop over `C`, is E0111 (RF3). A
 view of an element copied into a local that outlives the loop (`held = x`) holds the loan until its last use. Keys
 of a `Map` are `&K`: writing through one is E0005. A `for` without `mut` is unchanged (IT1, IT2).
-Tests: `m24_stdlib/iter_mut_list`, `iter_mut_array`, `iter_mut_map`, `iter_mut_deque`; errors: `iter_mut_mutates_collection`,
-`iter_mut_nested_loops`, `iter_mut_hold_past_loop`, `iter_mut_immutable` (E0113), `iter_mut_map_key_readonly` (E0005).
+Tests: `std/src/iter.bd`; errors: `m24_stdlib/iter_mut_mutates_collection`,
+`m24_stdlib/iter_mut_nested_loops`, `m24_stdlib/iter_mut_hold_past_loop`, `m24_stdlib/iter_mut_immutable` (E0113), `m24_stdlib/iter_mut_map_key_readonly` (E0005).
 
 **IT4-IT12 The protocol.** Stage 1 adds `Iterator<T>` and `Iterable<T>` in `std`, compiler-known `iter`, `into_iter`,
 and `next` for arrays, slices, `List`, `Map`, and ranges, user-defined `for` loops, the lazy adapters, and
@@ -361,7 +361,7 @@ Copy values are never dropped.
 **DR2 Order.** Locals are dropped in reverse order of declaration (shadowed bindings included, DR9). When a value is dropped, its
 `Drop::drop` runs first, then its fields in declaration order (struct and enum payload), tuple elements in order, array and `List`
 elements in index order.
-Tests: `m05_ownership/drop_order`, `m09_stdlib/list_of_drops`.
+Tests: `m05_ownership/drop_order`, `std/src/list`.
 
 **DR3 Parameters.** Owned parameters are dropped when the function returns, after all locals, in reverse order of declaration.
 Read-only and `mut` parameters are not dropped by the callee.
@@ -379,8 +379,8 @@ Tests: `m05_ownership/drop_temporaries`, `drop_block_tail`, `drop_params_and_let
 order, before control transfers. A returned value is computed before the drops run, and so is a `break` value (which
 the loop then gives back). A labeled `break 'l` or `continue 'l`
 leaves every loop between it and the loop labeled `'l`, and drops the scopes of all of them, innermost first (issue #275).
-Tests: `m02_basics/labeled_loops` (the drops of a labeled `break` and of a labeled `continue`).
-Tests: `m05_ownership/drop_early_return`, `m09_stdlib/question_and_from`.
+Tests: `m02_basics/unit/src/labeled_loops` (the drops of a labeled `break` and of a labeled `continue`).
+Tests: `m05_ownership/drop_early_return`, `m09_stdlib/unit/src/question_and_from`.
 
 **DR7 Partial and conditional moves.** Remaining fields of a partially moved owner are dropped at its scope end (in field order;
 an array or `List` drops its remaining elements in index order, and a `Heap` drops the remaining pointee fields and frees).

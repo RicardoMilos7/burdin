@@ -818,3 +818,306 @@ priv fn waiter_notify(w: CPtr<Waiter>) {
         }
     }
 }
+
+// Tests moved from tests/s2_tasks (issue #1145).
+
+// A task that waits for another by yielding in a loop must not keep the only worker to itself: the task it waits for is
+// queued and runs while the waiter is at the back of the line.
+
+test "fairness yield wait" {
+    task.set_workers(1)
+    let outer = task.spawn(|| {
+        let inner = task.spawn(|| 5)
+        while !inner.is_finished() {
+            task.yield()
+        }
+        inner.join()
+    })
+    testout.line(format("waited, then {}", outer.join()))
+    assert_eq(testout.taken(), testout.lines(["waited, then 5"]))?
+}
+
+// Between two round trips every worker has nothing to do and goes to sleep, and the next spawn from the main thread has
+// to wake one. A wake-up that was lost would leave this program waiting forever.
+
+test "idle wakeup" {
+    task.set_workers(3)
+    let mut total: i64 = 0
+    let mut i: i64 = 0
+    while i < 3000 {
+        let n = i
+        let h = task.spawn(|| n + 1)
+        total = total + h.join() - n - 1
+        i = i + 1
+    }
+    testout.line(format("{} round trips", i + total))
+    assert_eq(testout.taken(), testout.lines(["3000 round trips"]))?
+}
+
+// A value moved into a task belongs to the task: the closure of `spawn` takes its captures by move, so the task can
+// run after the code that started it has moved on, and the value is dropped exactly once, where the task ends
+// (spec/tasks.md, TK1 and TK4).
+
+priv struct Guard {
+    id: i32,
+}
+
+Guard : Drop {
+    fn drop(mut self) {
+        testout.line(format("dropped Guard({})", self.id))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_moved_value() {
+    let name = "hello".to_string()
+    let mut items = List<i32>.new()
+    items.push(1)
+    items.push(2)
+    items.push(3)
+    let kept = [10, 20]
+    let handle = task.spawn(|| { format("task got {}, {} items", name, items.len()) })
+    testout.line(format("{}", handle.join()))
+    testout.line(format("main still has {}", kept.len()))
+
+    let first = task.spawn(|| {
+        let g = Guard { id: 1 }
+        g.id
+    })
+    let _ = first.join()
+    let guard = Guard { id: 2 }
+    let second = task.spawn(|| {
+        let moved = guard
+        moved.id
+    })
+    let _ = second.join()
+}
+
+test "moved value" {
+    run_moved_value()
+    assert_eq(testout.taken(), testout.lines([
+            "task got hello, 3 items",
+            "main still has 2",
+            "dropped Guard(1)",
+            "dropped Guard(2)",
+        ]))?
+}
+
+// Scoped tasks may borrow places of the code around the scope, because `scope` waits for them. Each task here borrows
+// a different variable, so the borrows are disjoint; the read-only `base` is shared by all of them. When the scope
+// returns, the writes are visible and the borrows are over (spec/tasks.md, TK7).
+
+priv fn println_base(base: i32) {
+    // Only reads, and prints nothing that depends on timing.
+    if base != 7 {
+        panic("the shared value changed")
+    }
+}
+
+test "scope disjoint" {
+    let base = 7
+    let mut a = 1
+    let mut b = 2
+    scope(|s| {
+        s.spawn(|| { a = a + 10 })
+        s.spawn(|| { b = b + 20 })
+        s.spawn(|| { println_base(base) })
+    })
+    testout.line(format("{} {} {}", a, b, base))
+
+    let mut c = 0
+    let r = scope(|s| {
+        s.spawn(|| { c = 5 })
+        42
+    })
+    testout.line(format("{} {}", c, r))
+    assert_eq(testout.taken(), testout.lines(["11 22 7", "5 42"]))?
+}
+
+// A scope can start a scope inside one of its tasks, and a scope can run inside a task started by `spawn`; each waits
+// for its own tasks only.
+
+test "scope nested and in task" {
+    let mut x = 0
+    let mut y = 0
+    scope(|outer| {
+        outer.spawn(|| { scope(|inner| { inner.spawn(|| { x = 1 + 2 }) }) })
+        outer.spawn(|| { y = 6 })
+    })
+    testout.line(format("{} {}", x, y))
+
+    let handle = task.spawn(|| {
+        let mut p = 0
+        let mut q = 0
+        scope(|s| {
+            s.spawn(|| { p = 10 })
+            s.spawn(|| { q = 11 })
+        })
+        p + q
+    })
+    testout.line(format("{}", handle.join()))
+    assert_eq(testout.taken(), testout.lines(["3 6", "21"]))?
+}
+
+// Many tasks may read the same place at once; a place that is only read can be borrowed by any number of tasks, and
+// each task can compute into a place of its own.
+
+test "scope shared reads" {
+    let data = [1, 2, 3]
+    let mut left = 0
+    let mut _right = 0
+    scope(|s| {
+        s.spawn(|| { left = data[0] + data[1] + data[2] })
+        s.spawn(|| { _right = data.len() as i32 })
+    })
+    testout.line(format("{}", left))
+
+    let mut total = 0
+    let mut count = 0
+    scope(|s| {
+        s.spawn(|| { total = data[0] * 10 + data[1] * 10 + data[2] * 10 })
+        s.spawn(|| { count = data.len() as i32 })
+    })
+    testout.line(format("{} {}", total, count))
+    assert_eq(testout.taken(), testout.lines(["6", "60 3"]))?
+}
+
+// Tasks start tasks and wait for them: a binary tree of tasks, each adding its children's results. A waiting task gives
+// its worker back, so the tree finishes even with a single worker.
+
+priv fn tree(depth: i32): i32 {
+    if depth == 0 {
+        return 1
+    }
+    let left = task.spawn(|| tree(depth - 1))
+    let right = task.spawn(|| tree(depth - 1))
+    1 + left.join() + right.join()
+}
+
+test "spawn from tasks" {
+    task.set_workers(1)
+    let root = task.spawn(|| tree(9))
+    testout.line(format("{}", root.join()))
+    assert_eq(testout.taken(), testout.lines(["1023"]))?
+}
+
+// Two tasks run and each returns a value through its handle. `join` waits for the task and hands back its result;
+// the order of the two joins is the order the program prints in, whichever task finished first (spec/tasks.md, TK1).
+
+priv fn sum_to(n: i32): i32 {
+    let mut total = 0
+    let mut i = 1
+    while i <= n {
+        total = total + i
+        i = i + 1
+    }
+    total
+}
+
+test "two tasks" {
+    let a = task.spawn(|| sum_to(100))
+    let b = task.spawn(|| sum_to(200))
+    testout.line(format("{} {}", a.join(), b.join()))
+    let c = task.spawn(|| 1 + 2)
+    testout.line(format("{}", c.join()))
+    assert_eq(testout.taken(), testout.lines(["5050 20100", "3"]))?
+}
+
+// With a single worker there is nobody to steal from and nobody else to wake: every task runs on the one thread, in
+// queue order, and a task that waits for another gives the worker back so the other can run (spec/tasks.md, TK5).
+
+test "workers one" {
+    task.set_workers(1)
+    let mut handles = List<task.JoinHandle<i64>>.new()
+    let mut i: i64 = 0
+    while i < 5000 {
+        let n = i
+        handles.push(task.spawn(|| n))
+        i = i + 1
+    }
+    let mut sum: i64 = 0
+    for h in handles.into_iter() {
+        sum = sum + h.join()
+    }
+    testout.line(format("5000 tasks on one worker, sum {}", sum))
+    assert_eq(testout.taken(), testout.lines(["5000 tasks on one worker, sum 12497500"]))?
+}
+
+// One task starts all the children, so they all land in that worker's own queue; the other workers have empty queues
+// and take work by stealing it from that one. The sum is right whichever worker ran which child.
+
+test "workers steal" {
+    task.set_workers(8)
+    let parent = task.spawn(|| {
+        let mut handles = List<task.JoinHandle<i64>>.new()
+        let mut i: i64 = 0
+        while i < 4000 {
+            let n = i
+            handles.push(task.spawn(|| {
+                    task.yield()
+                    n * 2
+                }))
+            i = i + 1
+        }
+        let mut sum: i64 = 0
+        for h in handles.into_iter() {
+            sum = sum + h.join()
+        }
+        sum
+    })
+    testout.line(format("4000 children, sum {}", parent.join()))
+    assert_eq(testout.taken(), testout.lines(["4000 children, sum 15996000"]))?
+}
+
+// `yield` gives the worker to another task. With one worker the two tasks take turns, because a task that yields goes
+// to the back of the line. The parent starts both tasks from inside a task so that neither can begin before the other
+// exists (spec/tasks.md, TK6).
+
+priv fn runner(name: str): i32 {
+    let mut i = 1
+    while i <= 3 {
+        testout.line(format("{}{}", name, i))
+        task.yield()
+        i = i + 1
+    }
+    i
+}
+
+test "yield interleave" {
+    task.set_workers(1)
+    let parent = task.spawn(|| {
+        let a = task.spawn(|| runner("A"))
+        let b = task.spawn(|| runner("B"))
+        a.join() + b.join()
+    })
+    let _ = parent.join()
+    testout.line(format("done"))
+    assert_eq(testout.taken(), testout.lines(["A1", "B1", "A2", "B2", "A3", "B3", "done"]))?
+}
+
+// A panic in a task aborts the whole process, like a panic anywhere else: it does not unwind, and it is not delivered to
+// whoever joins the task. Output written before the panic is flushed first (spec/tasks.md, TK8).
+
+priv fn boom() {
+    panic("boom in a task")
+}
+
+test "panic aborts" [should_panic("panic: boom in a task")] {
+    println("before")
+    let handle = task.spawn(|| { boom() })
+    handle.join()
+    println("not reached")
+}
+
+// The number of workers is fixed when the first task starts; asking for another number later is a panic.
+
+test "set workers late" [should_panic("set_workers: the scheduler is already running")] {
+    let h = task.spawn(|| 1)
+    println("started")
+    h.join()
+    task.set_workers(2)
+}
+
+test "set workers zero" [should_panic("set_workers: at least one worker is needed")] {
+    task.set_workers(0)
+}

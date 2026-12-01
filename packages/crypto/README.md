@@ -147,5 +147,5 @@ auth protocols build on this package and belong in a later one.
 
 `tests/crypto/` holds about 500 known-answer vectors, each either published (RFC 4231, 5869, 6070, 7748, 8032, 8439,
 FIPS 180, 197, and 202, NIST SP 800-38A and 800-38D) or produced by OpenSSL; `tests/crypto/regenerate.py` writes them
-and asserts the published ones. `tests/check_crypto.py` runs them through the package, and `tests/s3_crypto/usage` is
-the conformance case.
+and asserts the published ones. `tests/check_crypto.py` runs them through the package, and the `test` items in
+`src/` run the calls a program makes (`tests/check_source_tests.py`).

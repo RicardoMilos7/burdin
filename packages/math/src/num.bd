@@ -283,3 +283,86 @@ fn simpson<F: Fn(f64): f64>(f: F, a: f64, b: f64, intervals: usize): f64 {
     }
     h / 3.0 * sum
 }
+
+// Tests (issue #941). The integer answers are exact; the large ones were computed with Python's arbitrary-precision
+// integers (`math.comb`, `math.factorial`, `pow(b, e, m)`).
+
+test "gcd and lcm" {
+    assert_eq(gcd(12, 18), 6)?
+    assert_eq(gcd(17, 5), 1)?
+    assert_eq(gcd(0, 5), 5)?
+    assert_eq(gcd(0, 0), 0)?
+    assert_eq(lcm(4, 6), Option.Some(12))?
+    assert_eq(lcm(0, 9), Option.Some(0))?
+    // Two consecutive numbers are coprime, so their product is the lcm, and it does not fit.
+    assert_eq(lcm(u64.MAX, u64.MAX - 1), Option.None)?
+}
+
+test "mod_pow" {
+    assert_eq(mod_pow(2, 10, 1000), 24)?
+    assert_eq(mod_pow(3, 0, 7), 1)?
+    assert_eq(mod_pow(5, 3, 1), 0)?
+    assert_eq(mod_pow(2, 64, 1000000007), 582344008)?
+    // The products are taken in 128 bits, so a modulus near the top of `u64` does not overflow.
+    assert_eq(mod_pow(u64.MAX - 1, 2, u64.MAX), 1)?
+}
+
+test "is_prime" {
+    assert(!is_prime(0))?
+    assert(!is_prime(1))?
+    assert(is_prime(2))?
+    assert(is_prime(3))?
+    assert(!is_prime(4))?
+    assert(is_prime(97))?
+    // A Carmichael number fools the Fermat test, not Miller-Rabin.
+    assert(!is_prime(561))?
+    // The largest prime below 2^64, and 2^64 - 1 itself.
+    assert(is_prime(18446744073709551557))?
+    assert(!is_prime(u64.MAX))?
+}
+
+test "factorial and binomial" {
+    assert_eq(factorial(0), Option.Some(1))?
+    assert_eq(factorial(5), Option.Some(120))?
+    assert_eq(factorial(20), Option.Some(2432902008176640000))?
+    assert_eq(factorial(21), Option.None)?
+    assert_eq(binomial(5, 2), Option.Some(10))?
+    assert_eq(binomial(5, 0), Option.Some(1))?
+    assert_eq(binomial(5, 6), Option.Some(0))?
+    // The answer fits even though `67!` does not: the product is never formed whole.
+    assert_eq(binomial(67, 33), Option.Some(14226520737620288370))?
+    assert_eq(binomial(68, 34), Option.None)?
+}
+
+test "lerp and approx_eq" {
+    assert_eq(lerp(2.0, 6.0, 0.0), 2.0)?
+    assert_eq(lerp(2.0, 6.0, 1.0), 6.0)?
+    assert_eq(lerp(2.0, 6.0, 0.5), 4.0)?
+    assert(approx_eq(1.0, 1.0 + 0.0000000001, 0.000000001, 0.0))?
+    assert(!approx_eq(1.0, 1.1, 0.01, 0.0))?
+    assert(approx_eq(0.0, 0.000000000001, 0.0, 0.000000001))?
+    assert(!approx_eq(f64.NAN, f64.NAN, 1.0, 1.0))?
+    assert(approx_eq(f64.INFINITY, f64.INFINITY, 0.0, 0.0))?
+    assert(!approx_eq(f64.INFINITY, f64.NEG_INFINITY, 1.0, 1.0))?
+}
+
+test "poly_eval" {
+    assert_eq(poly_eval(List.from([1.0, 2.0, 3.0]).as_slice(), 2.0), 17.0)?
+    assert_eq(poly_eval(List<f64>.new().as_slice(), 5.0), 0.0)?
+    assert_eq(poly_eval(List.from([4.0]).as_slice(), 100.0), 4.0)?
+}
+
+test "bisect finds a root or reports none" {
+    let root = bisect(|x: f64| x * x - 2.0, 0.0, 2.0, 0.000000001).unwrap()
+    assert(approx_eq(root, 1.4142135623730951, 0.0, 0.000000001))?
+    assert_eq(bisect(|x: f64| x * x + 1.0, -1.0, 1.0, 0.001), Option.None)?
+    // A root at an endpoint is that endpoint.
+    assert_eq(bisect(|x: f64| x - 3.0, 3.0, 5.0, 0.001), Option.Some(3.0))?
+}
+
+test "simpson is exact for a cubic" {
+    let area = simpson(|x: f64| x * x * x, 0.0, 2.0, 4)
+    assert(approx_eq(area, 4.0, 0.0, 0.000000000001))?
+    let square = simpson(|x: f64| x * x, 0.0, 3.0, 6)
+    assert(approx_eq(square, 9.0, 0.0, 0.000000000001))?
+}

@@ -7,11 +7,13 @@
 // `extend`, and `resize` work in place or move elements directly without cloning or allocating a scratch list, so a
 // `List` of non-`Copy` values works and each element is dropped once.
 
-use alloc.{AllocError, Allocator, Global}
+use alloc.{AllocError, Allocator, Arena, Global}
+use deque.Deque
 use fmt.{Debug, Formatter}
 use iter.{FromIterator, Iterable, Iterator, list_from_iter}
 use marker.{Send, Sync}
 use mem.drop
+use set.Set
 use slice.{contains, sort}
 
 /// A growable, owned array. `A` is where its buffer comes from (`Global` unless it was made with `new_in`).
@@ -1004,6 +1006,7 @@ where
 /// assert_eq(l.len(), 2)
 /// ```
 fn List<T>.retain<F: FnMut(&T): bool>(mut self, own f: F) {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     let n = self.len
     let mut write: usize = 0
@@ -1035,6 +1038,7 @@ fn List<T>.retain<F: FnMut(&T): bool>(mut self, own f: F) {
 /// assert_eq(l.rposition(|x| *x == 1), Option.Some(2))
 /// ```
 fn List<T>.rposition<F: FnMut(&T): bool>(self, own f: F): Option<usize> {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     let mut i = self.len()
     while i > 0 {
@@ -1125,6 +1129,7 @@ fn List<T>.dedup_by_key<K: Eq, F: FnMut(&T): K>(mut self, own key: F) {
     if n <= 1 {
         return
     }
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut key = key
     let mut write: usize = 1
     let mut read: usize = 1
@@ -1217,4 +1222,1064 @@ fn List<T>.resize(mut self, new_len: usize, own value: T) where T: Clone {
         self.push(value.clone())
     }
     self.push(value)
+}
+
+// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; a test's helpers are `priv` so they never
+// reach the prelude.
+
+// The ids the test elements' `drop` saw, in order. Each test is its own process, so the log starts empty.
+priv static mut DROPPED: [i32; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+priv static mut DROPPED_LEN: usize = 0
+
+priv struct Noisy {
+    id: i32,
+}
+
+Noisy : Drop {
+    fn drop(mut self) {
+        unsafe {
+            DROPPED[DROPPED_LEN] = self.id
+            DROPPED_LEN = DROPPED_LEN + 1
+        }
+    }
+}
+
+priv fn dropped(): List<i32> {
+    let mut out = List<i32>.new()
+    let len = unsafe { DROPPED_LEN }
+    for i in 0..len {
+        out.push(unsafe { DROPPED[i] })
+    }
+    out
+}
+
+test "push, index, insert, remove, pop, last, contains, and clear" {
+    let mut xs = List<i32>.new()
+    assert_eq(xs.len(), 0)?
+    assert(xs.is_empty())?
+    xs.push(10)
+    xs.push(20)
+    xs.push(30)
+    assert_eq(xs.len(), 3)?
+    assert_eq(xs[0], 10)?
+    assert_eq(xs[2], 30)?
+    xs[1] = 25
+    assert_eq(xs[1], 25)?
+    xs.insert(1, 15) // [10, 15, 25, 30]
+    assert_eq(xs[1], 15)?
+    let removed = xs.remove(0) // [15, 25, 30]
+    assert_eq(removed, 10)?
+    assert_eq(xs[0], 15)?
+    assert_eq(xs.pop(), Option.Some(30))? // [15, 25]
+    assert_eq("{xs.last():?}".as_str(), "Some(25)")?
+    assert_eq(xs.contains(25), true)?
+    assert_eq(xs.contains(99), false)?
+    xs.clear()
+    assert_eq(xs.len(), 0)?
+    assert_eq(xs.pop(), Option.None)?
+}
+
+test "sort orders the elements" {
+    let mut ys = List<i32>.new()
+    for v in [5, 3, 9, 1, 7] {
+        ys.push(v)
+    }
+    ys.sort()
+    assert_eq(ys[0], 1)?
+    assert_eq(ys[1], 3)?
+    assert_eq(ys[2], 5)?
+    assert_eq(ys[3], 7)?
+    assert_eq(ys[4], 9)?
+}
+
+test "a list drops its elements in index order" {
+    {
+        let mut inner = List<Noisy>.new()
+        inner.push(Noisy { id: 10 })
+        inner.push(Noisy { id: 11 })
+        assert_eq(dropped().len(), 0)?
+    }
+    assert_eq("{dropped():?}".as_str(), "[10, 11]")?
+
+    let mut list = List<Noisy>.new()
+    list.push(Noisy { id: 1 })
+    list.push(Noisy { id: 2 })
+    list.push(Noisy { id: 3 })
+    let second = list.remove(1) // moves element 2 out of the list
+    assert_eq(dropped().len(), 2)?
+    list.clear() // drops the remaining elements in order
+    assert_eq("{dropped():?}".as_str(), "[10, 11, 1, 3]")?
+    assert_eq(second.id, 2)?
+}
+
+test "get, first, and last on empty and full lists" {
+    let mut xs = List<i32>.new()
+    assert(xs.get(0).is_none())?
+    assert(xs.first().is_none())?
+    assert(xs.last().is_none())?
+    xs.push(4)
+    xs.push(5)
+    assert_eq("{xs.get(1):?}".as_str(), "Some(5)")?
+    assert(xs.get(2).is_none())?
+    assert_eq("{xs.first():?}".as_str(), "Some(4)")?
+    match xs.get_mut(0) {
+        Option.Some(v) => *v = 40,
+        Option.None => assert(false)?,
+    }
+    assert_eq(xs[0], 40)?
+    assert(xs.get_mut(9).is_none())?
+}
+
+test "from, with_capacity, and the capacity methods" {
+    let xs = List.from([1, 2, 3])
+    assert_eq(xs.len(), 3)?
+    assert_eq(xs[2], 3)?
+    let mut ys = List<i32>.with_capacity(10)
+    assert_eq(ys.len(), 0)?
+    assert(ys.capacity() >= 10)?
+    ys.reserve(100)
+    assert(ys.capacity() >= 100)?
+    ys.push(1)
+    ys.shrink_to_fit()
+    assert(ys.capacity() >= 1)?
+    assert_eq(ys.len(), 1)?
+    assert(ys.try_reserve(8).is_ok())?
+}
+
+test "swap, swap_remove, truncate, and split_off" {
+    let mut xs = List.from([1, 2, 3, 4, 5])
+    xs.swap(0, 4)
+    assert_eq("{xs:?}".as_str(), "[5, 2, 3, 4, 1]")?
+    assert_eq(xs.swap_remove(1), 2)?
+    assert_eq("{xs:?}".as_str(), "[5, 1, 3, 4]")?
+    let tail = xs.split_off(2)
+    assert_eq("{xs:?} {tail:?}".as_str(), "[5, 1] [3, 4]")?
+    xs.truncate(5)
+    assert_eq(xs.len(), 2)?
+    xs.truncate(0)
+    assert(xs.is_empty())?
+}
+
+test "append, extend_from_slice, drain, and drain_inclusive" {
+    let mut xs = List.from([1, 2])
+    xs.append(List.from([3, 4]))
+    xs.extend_from_slice([5, 6][0..2])
+    assert_eq("{xs:?}".as_str(), "[1, 2, 3, 4, 5, 6]")?
+    let mut drained = List<i32>.new()
+    for x in xs.drain(1..3) {
+        drained.push(x)
+    }
+    assert_eq("{drained:?} {xs:?}".as_str(), "[2, 3] [1, 4, 5, 6]")?
+    let mut more = List<i32>.new()
+    for x in xs.drain_inclusive(0..=1) {
+        more.push(x)
+    }
+    assert_eq("{more:?} {xs:?}".as_str(), "[1, 4] [5, 6]")?
+}
+
+test "removing past the end aborts" [should_panic("out of bounds")] {
+    let mut xs = List.from([1])
+    let _ = xs.remove(1)
+}
+
+test "indexing past the end aborts" [should_panic("out of bounds")] {
+    let xs = List<i32>.new()
+    let _ = xs[0]
+}
+
+test "equality and Debug" {
+    let a = List.from([1, 2])
+    let b = List.from([1, 2])
+    let c = List.from([2, 1])
+    assert(a == b)?
+    assert(a != c)?
+    assert_eq("{List<i32>.new():?}".as_str(), "[]")?
+    let mut words = List<String>.new()
+    words.push(String.from("a"))
+    assert_eq("{words:?}".as_str(), "[\"a\"]")?
+}
+
+// A clone of a list with no capacity has no buffer either. The clone glue allocated one byte for it, which `drop`
+// never freed and the first `push` replaced, so the checking allocator reported a one-byte leak (issue #941 found it
+// through `crypto.sha3_256` of an empty message).
+test "a clone of an empty list owns no buffer" {
+    let empty = List<u8>.new()
+    let mut copy = empty.clone()
+    assert_eq(copy.capacity(), 0)?
+    assert_eq(empty.capacity(), 0)?
+    copy.push(1)
+    let mut strings = List<String>.new().clone()
+    strings.push(String.from("x"))
+    assert_eq(copy.len() + strings.len(), 2)?
+}
+
+test "a clone copies the elements and leaves the original" {
+    let mut a = List<String>.new()
+    a.push(String.from("x"))
+    a.push(String.from("y"))
+    let mut b = a.clone()
+    b.push(String.from("z"))
+    assert_eq("{a:?} {b:?}".as_str(), "[\"x\", \"y\"] [\"x\", \"y\", \"z\"]")?
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// `List<T>` implements Clone, Hash (when `T: Hash`), Default (with the default allocator), Debug (when `T: Debug`),
+// and Iterable. It deliberately implements neither `Copy` nor `Eq` (`spec/stdlib.md`, "Interface coverage").
+
+priv struct ListHolder : Clone, Hash, Default, Debug {
+    items: List<i32>,
+}
+
+test "interfaces list" {
+    let empty = ListHolder.default()
+    testout.line(format("{}", empty.items.len()))
+    let mut items = List<i32>.new()
+    items.push(1)
+    items.push(2)
+    let held = ListHolder { items }
+    // The cloned list owns its own buffer, and equal lists hash alike whatever their capacity.
+    testout.line(format("{} {}", held.hash() == held.clone().hash(), held.items.len() == 2))
+    testout.line(format("{:?}", held))
+    assert_eq(testout.taken(), testout.lines(["0", "true true", "ListHolder {{ items: [1, 2] }}"]))?
+}
+
+// The non-panicking accessors: `get` and `get_mut` answer an `Option` instead of panicking, `first`, `first_mut`,
+// `last_mut`, and `is_empty` complete the pair `last` already had. The `*_mut` forms hand out a mutable view of
+// the element and need a mutable list.
+
+priv fn show(xs: List<i32>) {
+    let mut out = String.new()
+    let mut first = true
+    for x in xs {
+        if !first {
+            out.push_str(" ")
+        }
+        out.push_str(x.to_string())
+        first = false
+    }
+    testout.line(format("{}", out))
+}
+
+test "list access" {
+    let mut xs = List<i32>.new()
+    testout.line(format("{} {}", xs.is_empty(), xs.len()))
+    xs.push(10)
+    xs.push(20)
+    xs.push(30)
+    testout.line(format("{} {}", *xs.first().unwrap(), *xs.last().unwrap()))
+    testout.line(format("{} {}", *xs.get(1).unwrap(), xs.get(3).is_none()))
+    *xs.get_mut(1).unwrap() = 21
+    *xs.first_mut().unwrap() = 11
+    *xs.last_mut().unwrap() = 31
+    show(xs)
+
+    let mut empty = List<i32>.new()
+    let no_first = empty.first().is_none()
+    let no_last = empty.last_mut().is_none()
+    let no_get = empty.get(0).is_none()
+    testout.line(format("{} {} {}", no_first, no_last, no_get))
+
+    let mut one = List<i32>.new()
+    one.push(5)
+    *one.first_mut().unwrap() = 6
+    testout.line(format("{} {}", *one.first().unwrap(), one.len()))
+    testout.line(format("{}", empty.is_empty()))
+
+    // An element type with no runtime representation: the accessors still report presence.
+    let mut units = List<()>.new()
+    units.push(())
+    testout.line(format("{} {}", units.first().is_some(), units.get(1).is_none()))
+    assert_eq(testout.taken(), testout.lines([
+            "true 0",
+            "10 30",
+            "20 true",
+            "11 21 31",
+            "true true true",
+            "6 1",
+            "true",
+            "true true",
+        ]))?
+}
+
+// Every capacity and bulk method works with a stored allocator: `with_capacity_in` allocates through it, and
+// `reserve`, `shrink_to_fit`, and `extend_from_slice` keep using it. `split_off` and `drain` move elements into
+// a buffer with the default allocator, so their results are ordinary `List<T>` and `ListIntoIter<T>` values.
+
+priv struct Token {
+    id: i32,
+}
+
+// The element prints its id; the drop order is checked by `list_drop_order.bd`.
+
+priv fn show_list_allocator_methods(xs: List<Token>) {
+    for t in xs {
+        testout.line(format("{}", t.id))
+    }
+}
+
+priv fn show_arena(xs: List<Token, Arena>) {
+    let mut out = String.new()
+    let mut first = true
+    for t in xs {
+        if !first {
+            out.push_str(" ")
+        }
+        out.push_str(t.id.to_string())
+        first = false
+    }
+    testout.line(format("{}", out))
+}
+
+test "list allocator methods" {
+    let mut xs = List<Token>.with_capacity_in(4, Arena.new())
+    testout.line(format("{} {} {}", xs.capacity(), xs.len(), xs.is_empty()))
+    xs.push(Token { id: 1 })
+    xs.push(Token { id: 2 })
+    xs.push(Token { id: 3 })
+    xs.push(Token { id: 4 })
+    xs.reserve(8)
+    testout.line(format("{} {}", xs.capacity(), xs.len()))
+
+    let mut ys = List<Token>.new_in(Arena.new())
+    ys.push(Token { id: 5 })
+    ys.push(Token { id: 6 })
+    xs.append(ys)
+    testout.line(format("appended {xs.len()}"))
+
+    let tail = xs.split_off(5)
+    testout.line(format("tail {tail.len()}"))
+    show_list_allocator_methods(tail)
+
+    let removed = xs.drain(1..=2)
+    show_arena(xs)
+    for t in removed {
+        testout.line(format("removed {t.id}"))
+    }
+
+    testout.line(format("swap removed {xs.swap_remove(0).id}"))
+    xs.shrink_to_fit()
+    xs.truncate(0)
+    testout.line(format("end {} {}", xs.len(), xs.capacity()))
+
+    let mut more = List<Token>.new_in(Arena.new())
+    let mut i = 0
+    while i < 9 {
+        more.push(Token { id: i })
+        i = i + 1
+    }
+    more.reserve_exact(0)
+    testout.line(format("{more.len()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "4 0 true",
+            "12 4",
+            "appended 6",
+            "tail 1",
+            "6",
+            "1 4 5",
+            "removed 2",
+            "removed 3",
+            "swap removed 1",
+            "end 0 2",
+            "9",
+        ]))?
+}
+
+// The bulk edits: `swap` exchanges two elements, `swap_remove` fills a hole with the last element, `truncate`
+// cuts the list, `split_off` moves the tail into a new list, `append` moves another list's elements in,
+// `extend_from_slice` clones a slice view, and `drain` removes a range and yields it.
+
+priv fn show_list_bulk_edits(xs: List<i32>) {
+    let mut out = String.new()
+    let mut first = true
+    for x in xs {
+        if !first {
+            out.push_str(" ")
+        }
+        out.push_str(x.to_string())
+        first = false
+    }
+    testout.line(format("{}", out))
+}
+
+test "list bulk edits" {
+    let mut xs = List<i32>.new()
+    for i in 1..=5 {
+        xs.push(i)
+    }
+    xs.swap(0, 4)
+    show_list_bulk_edits(xs)
+    testout.line(format("{xs.swap_remove(1)}"))
+    show_list_bulk_edits(xs)
+    xs.truncate(2)
+    show_list_bulk_edits(xs)
+
+    let tail = xs.split_off(1)
+    show_list_bulk_edits(xs)
+    show_list_bulk_edits(tail)
+    xs.append(tail)
+    show_list_bulk_edits(xs)
+
+    let mut more = List<i32>.new()
+    more.push(7)
+    more.push(8)
+    xs.extend_from_slice(more[0..more.len()])
+    show_list_bulk_edits(xs)
+
+    let removed = xs.drain(1..3)
+    show_list_bulk_edits(xs)
+    for x in removed {
+        testout.line(format("{x}"))
+    }
+
+    let gone = xs.drain(0..=0)
+    show_list_bulk_edits(xs)
+    for x in gone {
+        testout.line(format("{x}"))
+    }
+
+    // A range at the end removes nothing and an index at the end splits an empty tail.
+    let nothing = xs.drain(1..1)
+    xs.truncate(10)
+    let end = xs.len()
+    let _empty = xs.split_off(end)
+    let mut count = 0
+    for _ in nothing {
+        count = count + 1
+    }
+    testout.line(format("{count}"))
+    assert_eq(testout.taken(), testout.lines([
+            "5 2 3 4 1",
+            "2",
+            "5 1 3 4",
+            "5 1",
+            "5",
+            "1",
+            "5 1",
+            "5 1 7 8",
+            "5 8",
+            "1",
+            "7",
+            "8",
+            "5",
+            "0",
+        ]))?
+}
+
+// `with_capacity` makes room up front, `capacity` reports it, `reserve` and `reserve_exact` grow the buffer,
+// and `shrink_to_fit` releases the space past the length. The same operations work with a stored allocator:
+// `with_capacity_in` allocates through it, and every later growth does too.
+
+test "list capacity" {
+    let mut xs = List<i32>.with_capacity(8)
+    testout.line(format("{} {}", xs.len(), xs.capacity()))
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+    testout.line(format("{} {}", xs.len(), xs.capacity()))
+    xs.reserve(100)
+    testout.line(format("{} {}", xs.len(), xs.capacity()))
+    xs.reserve_exact(200)
+    testout.line(format("{} {}", xs.len(), xs.capacity()))
+    xs.shrink_to_fit()
+    testout.line(format("{} {}", xs.len(), xs.capacity()))
+
+    let empty = List<i32>.new()
+    testout.line(format("{} {}", empty.len(), empty.capacity()))
+
+    let mut ys = List<i32>.with_capacity_in(4, Arena.new())
+    ys.push(7)
+    ys.push(8)
+    testout.line(format("{} {} {}", ys.capacity(), ys.len(), ys.capacity() >= 2))
+    ys.reserve_exact(3)
+    ys.reserve_exact(1)
+    testout.line(format("{} {}", ys.len(), ys.capacity()))
+    assert_eq(testout.taken(), testout.lines(["0 8", "3 8", "3 103", "3 203", "3 3", "0 0", "4 2 true", "2 5"]))?
+}
+
+// The constant interpreter models a list by its elements, so the capacity is the length there and the
+// capacity methods do nothing (`spec/const-eval.md`). The accessors and the bulk edits follow the compiled
+// behavior; `drain` yields the removed elements as an owning iterator.
+
+priv const A: i32 = {
+    let mut xs = List<i32>.new()
+    xs.push(3)
+    xs.push(1)
+    xs.push(2)
+    xs.swap(0, 2)
+    *xs.get(0).unwrap()
+}
+
+priv const B: bool = {
+    let mut xs = List<i32>.new()
+    xs.push(10)
+    xs.push(20)
+    let tail = xs.split_off(1)
+    xs.append(tail)
+    xs.is_empty()
+}
+
+priv const C: i32 = {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+    xs.truncate(1)
+    let mut total = 0
+    for x in xs.drain(0..1) {
+        total = total + x
+    }
+    total
+}
+
+priv const D: i32 = {
+    let mut xs = List<i32>.new()
+    xs.push(7)
+    xs.push(8)
+    xs.swap_remove(0) + xs.capacity() as i32 + xs.len() as i32
+}
+
+test "list const" {
+    testout.line(format("{A}"))
+    testout.line(format("{B}"))
+    testout.line(format("{C}"))
+    testout.line(format("{D}"))
+    assert_eq(testout.taken(), testout.lines(["2", "false", "1", "9"]))?
+}
+
+// `dedup` removes consecutive duplicates only, so a repeated value that is not adjacent stays.
+
+priv fn show_list_dedup(xs: List<i32>) {
+    let mut out = String.new()
+    let mut first = true
+    for x in xs {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(x.to_string())
+        first = false
+    }
+    testout.line(format("{}", out))
+}
+
+test "list dedup" {
+    let mut xs = List<i32>.new()
+    for x in [1, 1, 2, 2, 2, 3, 1, 1] {
+        xs.push(x)
+    }
+    xs.dedup()
+    show_list_dedup(xs)
+
+    let mut words = List<String>.new()
+    words.push(String.from("a"))
+    words.push(String.from("a"))
+    words.push(String.from("b"))
+    words.push(String.from("a"))
+    words.dedup()
+    testout.line(format("{words[0]} {words[1]} {words[2]}"))
+
+    let mut empty = List<i32>.new()
+    empty.dedup()
+    testout.line(format("{empty.is_empty()}"))
+    assert_eq(testout.taken(), testout.lines(["1 2 3 1", "a b a", "true"]))?
+}
+
+// `dedup_by_key` removes an element whose key equals the key of the element before it, keeping the first of each
+// run. The key is whatever the closure returns: here `"b"` goes with `"a"` when both have one byte. The
+// removed `TokenInListDedupByKey` is dropped when it is removed, and the kept ones when the `for` loop that consumes them ends.
+
+priv struct TokenInListDedupByKey {
+    id: i32,
+}
+
+TokenInListDedupByKey : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_list_dedup_by_key() {
+    let mut xs = List<i32>.new()
+    for x in [10, 11, 12, 20, 21, 30] {
+        xs.push(x)
+    }
+    xs.dedup_by_key(|x| *x / 10)
+    testout.line(format("{xs[0]} {xs[1]} {xs[2]}"))
+
+    let mut words = List<String>.new()
+    for w in ["a", "b", "cc", "dd", "e"] {
+        words.push(String.from(w))
+    }
+    words.dedup_by_key(|w| w.len())
+    testout.line(format("{words[0]} {words[1]} {words[2]} {words.len()}"))
+
+    let mut tokens = List<TokenInListDedupByKey>.new()
+    for i in 1..=4 {
+        tokens.push(TokenInListDedupByKey { id: i })
+    }
+    tokens.dedup_by_key(|t| t.id / 2)
+    for t in tokens {
+        testout.line(format("{t.id}"))
+    }
+}
+
+test "list dedup by key" {
+    run_list_dedup_by_key()
+    assert_eq(testout.taken(), testout.lines([
+            "10 20 30",
+            "a cc e 3",
+            "drop 3",
+            "1",
+            "2",
+            "4",
+            "drop 1",
+            "drop 2",
+            "drop 4",
+        ]))?
+}
+
+// Every element is dropped exactly once, in index order, by the bulk edits: `truncate` drops the cut tail,
+// `split_off` moves elements into the new list, `drain` hands them to the iterator (which drops what it is not
+// asked for), and `swap_remove` returns the removed element to the caller.
+
+priv struct TokenInListDropOrder {
+    id: i32,
+}
+
+TokenInListDropOrder : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_list_drop_order() {
+    let mut xs = List<TokenInListDropOrder>.new()
+    xs.push(TokenInListDropOrder { id: 1 })
+    xs.push(TokenInListDropOrder { id: 2 })
+    xs.push(TokenInListDropOrder { id: 3 })
+    testout.line(format("truncate"))
+    xs.truncate(1)
+    testout.line(format("left {xs.len()}"))
+
+    let mut ys = List<TokenInListDropOrder>.new()
+    ys.push(TokenInListDropOrder { id: 4 })
+    ys.push(TokenInListDropOrder { id: 5 })
+    ys.push(TokenInListDropOrder { id: 6 })
+    let tail = ys.split_off(1)
+    testout.line(format("tail {tail.len()}"))
+
+    let removed = ys.drain(0..1)
+    for t in removed {
+        testout.line(format("see {t.id}"))
+    }
+
+    let mut zs = List<TokenInListDropOrder>.new()
+    zs.push(TokenInListDropOrder { id: 7 })
+    zs.push(TokenInListDropOrder { id: 8 })
+    let removed = zs.swap_remove(0)
+    testout.line(format("swap removed {removed.id}"))
+    testout.line(format("end"))
+}
+
+test "list drop order" {
+    run_list_drop_order()
+    assert_eq(testout.taken(), testout.lines([
+            "truncate",
+            "drop 2",
+            "drop 3",
+            "left 1",
+            "tail 2",
+            "see 4",
+            "drop 4",
+            "swap removed 7",
+            "end",
+            "drop 7",
+            "drop 8",
+            "drop 5",
+            "drop 6",
+            "drop 1",
+        ]))?
+}
+
+// The methods move elements and never duplicate one: each element is dropped exactly once.
+
+priv struct TokenInListDrops {
+    id: i32,
+}
+
+TokenInListDrops : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_list_drops() {
+    let mut xs = List<TokenInListDrops>.new()
+    for i in 1..=4 {
+        xs.push(TokenInListDrops { id: i })
+    }
+    xs.retain(|t| t.id % 2 == 1)
+    for t in xs {
+        testout.line(format("kept {t.id}"))
+    }
+}
+
+test "list drops" {
+    run_list_drops()
+    assert_eq(testout.taken(), testout.lines(["drop 2", "drop 4", "kept 1", "kept 3", "drop 1", "drop 3"]))?
+}
+
+// A list is equal to another with the same length and equal elements in the same order (issue #928). `==` and `!=`,
+// `assert_eq`, the `Eq` bound, a derived `Eq` over a list field, and `contains` all use that rule.
+
+priv struct Tagged : Eq {
+    id: i32,
+    tags: List<String>,
+}
+
+priv struct EqList : Eq {
+    value: List<i32>,
+}
+
+priv fn same<T: Eq>(a: T, b: T): bool {
+    a == b
+}
+
+test "list equality" {
+    let a = List<i32>.from([1, 2, 3])
+    let b = List<i32>.from([1, 2, 3])
+    let c = List<i32>.from([1, 2, 4])
+    let short = List<i32>.from([1, 2])
+    let reordered = List<i32>.from([3, 2, 1])
+    let one = List<i32>.from([1])
+    let one_again = List<i32>.from([1])
+    testout.line(format("{a == b} {a != c} {a == c}"))
+    testout.line(format("{a == short} {a == reordered} {one == one_again}"))
+
+    let e1 = List<i32>.new()
+    let e2 = List<i32>.new()
+    testout.line(format("{e1 == e2} {e1 == one}"))
+
+    assert_eq(a, b)?
+    assert_ne(a, c)?
+    testout.line(format("{same(a, b)} {same(a, c)}"))
+
+    let mut names = List<String>.new()
+    names.push(String.from("ann"))
+    let mut other = List<String>.new()
+    other.push(String.from("ann"))
+    let same_names = names == other
+    testout.line(format("{same_names}"))
+    other.push(String.from("bo"))
+    let longer = names != other
+    testout.line(format("{names == other} {longer}"))
+
+    let mut opts = List<Option<i32>>.new()
+    opts.push(Option.Some(1))
+    opts.push(Option.None)
+    let mut opts_same = List<Option<i32>>.new()
+    opts_same.push(Option.Some(1))
+    opts_same.push(Option.None)
+    let mut opts_other = List<Option<i32>>.new()
+    opts_other.push(Option.None)
+    opts_other.push(Option.Some(1))
+    testout.line(format("{opts == opts_same} {opts == opts_other}"))
+
+    let x = Tagged { id: 1, tags: List<String>.from([String.from("x")]) }
+    let y = Tagged { id: 1, tags: List<String>.from([String.from("x")]) }
+    let z = Tagged { id: 1, tags: List<String>.from([String.from("y")]) }
+    let p = EqList { value: [4, 5].to_list() }
+    let q = EqList { value: [4, 5].to_list() }
+    testout.line(format("{x == y} {x == z}"))
+    testout.line(format("{p == q}"))
+
+    let nests = List<List<i32>>.from([List<i32>.from([1]), List<i32>.from([1, 2])])
+    let found = nests.contains(List<i32>.from([1, 2]))
+    testout.line(format("{found}"))
+    assert_eq(testout.taken(), testout.lines([
+            "true true false",
+            "false false true",
+            "true false",
+            "true false",
+            "true",
+            "false true",
+            "true false",
+            "true false",
+            "true",
+            "true",
+        ]))?
+}
+
+// `extend` moves the elements of another list, `extend_from` clones them, `resize` and `truncate` change the
+// length, and `swap` exchanges two elements.
+
+priv fn show_list_extend_resize(xs: List<i32>) {
+    let mut out = String.new()
+    let mut first = true
+    for x in xs {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(x.to_string())
+        first = false
+    }
+    testout.line(format("{}", out))
+}
+
+test "list extend resize" {
+    let mut a = List<i32>.new()
+    a.push(1)
+    a.push(2)
+    let mut b = List<i32>.new()
+    b.push(3)
+    b.push(4)
+    a.extend(b)
+    show_list_extend_resize(a)
+
+    let mut c = List<i32>.new()
+    c.push(1)
+    c.push(2)
+    a.extend_from(c)
+    show_list_extend_resize(a)
+
+    a.truncate(3)
+    show_list_extend_resize(a)
+    a.resize(5, 0)
+    show_list_extend_resize(a)
+    a.swap(0, 4)
+    show_list_extend_resize(a)
+    a.truncate(100)
+    a.resize(2, 7)
+    a.swap(0, 1)
+    a.swap(1, 1)
+    let mut d = List<i32>.new()
+    d.push(1)
+    d.push(2)
+    d.swap(0, 1)
+    d.swap(0, 1)
+    show_list_extend_resize(d)
+    show_list_extend_resize(d)
+
+    let mut words = List<String>.new()
+    words.push(String.from("x"))
+    let mut more = List<String>.new()
+    more.push(String.from("y"))
+    more.push(String.from("z"))
+    words.extend(more)
+    testout.line(format("{words[0]} {words[1]} {words[2]}"))
+    assert_eq(testout.taken(), testout.lines([
+            "1 2 3 4",
+            "1 2 3 4 1 2",
+            "1 2 3",
+            "1 2 3 0 0",
+            "0 2 3 0 1",
+            "1 2",
+            "1 2",
+            "x y z",
+        ]))?
+}
+
+// A list is a valid `Map` key and `Set` element, because it has `==` and `Hash` when its elements have them
+// (issue #928). A derived `Eq` and `Hash` over a list field compare and hash the list by its elements.
+
+priv struct Cell : Eq, Hash {
+    key: List<i32>,
+    label: String,
+}
+
+test "list keys" {
+    let mut m = Map<List<i32>, i32>.new()
+    m.insert(List<i32>.from([1, 2]), 10)
+    m.insert(List<i32>.from([1, 2]), 20)
+    m.insert(List<i32>.from([2, 1]), 30)
+    testout.line(format("{m.len()} {m.get(List<i32>.from([1, 2])):?}"))
+
+    let mut s = Set<List<i32>>.new()
+    s.insert(List<i32>.from([3]))
+    let added = s.insert(List<i32>.from([3]))
+    testout.line(format("{s.len()} {added}"))
+
+    let c = Cell { key: List<i32>.from([7]), label: String.from("x") }
+    let d = Cell { key: List<i32>.from([7]), label: String.from("x") }
+    testout.line(format("{c == d} {c.hash() == d.hash()}"))
+    assert_eq(testout.taken(), testout.lines(["2 Some(20)", "1 false", "true true"]))?
+}
+
+// `List` and `Map` compare and print through their `std` implementations of `Eq` and `Debug`, like any other
+// type (issue #1131): a map is equal to another with the same_list_map_std_impls entries in any order, a derived `Eq` compares a list
+// or map field through them, and a generic function bounded by `Eq` or `Debug` accepts them. `for` over a list is
+// `for` over its `iter()` slice, and `List.from` and `Map.from` are ordinary `std` functions whose type arguments
+// come from the array or from the expected type.
+
+priv struct Inventory : Eq, Debug {
+    names: List<String>,
+    counts: Map<String, i32>,
+}
+
+priv fn same_list_map_std_impls<T: Eq>(a: T, b: T): bool {
+    a == b
+}
+
+priv fn show_list_map_std_impls<T: Debug>(value: T): String {
+    "{value:?}"
+}
+
+priv fn make(): List<i32> {
+    List.from([1, 2, 3])
+}
+
+test "list map std impls" {
+    let a = Map.from([(1, 10), (2, 20), (3, 30)])
+    let b = Map.from([(3, 30), (1, 10), (2, 20)])
+    let c = Map.from([(1, 10), (2, 20), (3, 31)])
+    testout.line(format("{a == b} {a == c} {a != c}"))
+
+    let first = Inventory { names: List.from([String.from("bolt")]), counts: Map.from([(String.from("bolt"), 4)]) }
+    let second = Inventory { names: List.from([String.from("bolt")]), counts: Map.from([(String.from("bolt"), 4)]) }
+    let third = Inventory { names: List.from([String.from("bolt")]), counts: Map.from([(String.from("bolt"), 5)]) }
+    testout.line(format("{first == second} {first == third}"))
+
+    let nested = Map.from([(1, List.from([1, 2]))])
+    testout.line(format("{show_list_map_std_impls(nested)}"))
+    testout.line(
+        format(
+            "{same_list_map_std_impls(nested, Map.from([(1, List.from([1, 2]))]))} {same_list_map_std_impls(List.from([1]), List.from([1]))}",
+        ),
+    )
+
+    // A temporary list lives until the loop ends; a list of `String` yields each element as a view.
+    let mut total = 0
+    for x in make() {
+        total = total + x
+    }
+    let words = List.from([String.from("a"), String.from("bc")])
+    let mut letters: usize = 0
+    for w in words {
+        letters = letters + w.len()
+    }
+    testout.line(format("{total} {letters}"))
+
+    let wide: List<i64> = List.from([1, 2])
+    testout.line(format("{wide.len()}"))
+
+    let d: Deque<i64> = Deque.from([1, 2, 3])
+    let untyped = List.from([1, 2])
+    testout.line(format("{d.len()} {untyped:?}"))
+
+    let later = Map.from([(1, 10), (1, 20), (2, 30)])
+    testout.line(format("{later.len()} {*later.get(1).unwrap() == 20}"))
+    assert_eq(testout.taken(), testout.lines([
+            "true false true",
+            "true false",
+            "{{1: [1, 2]}}",
+            "true true",
+            "6 3",
+            "2",
+            "3 [1, 2]",
+            "2 true",
+        ]))?
+}
+
+// `position` finds the first match and `rposition` the last.
+
+test "list position" {
+    let mut xs = List<i32>.new()
+    for x in [5, 7, 9, 7, 8, 5] {
+        xs.push(x)
+    }
+    testout.line(format("{xs.position(|x| x == 7):?}"))
+    testout.line(format("{xs.position(|x| x == 100):?}"))
+    testout.line(format("{xs.rposition(|x| *x == 8):?}"))
+    testout.line(
+        format("{xs.rposition(|x| *x == 5).and_then(|i| if i == 5 { Option.Some(0) } else { Option.None }):?}"),
+    )
+    let empty = List<i32>.new()
+    testout.line(format("{empty.rposition(|x| *x == 1):?}"))
+    assert_eq(testout.taken(), testout.lines(["Some(1)", "None", "Some(4)", "Some(0)", "None"]))?
+}
+
+// `retain` keeps the accepted elements in order; `reverse` works in place; both work on non-`Copy` elements.
+
+priv fn show_list_retain_reverse(xs: List<i32>) {
+    let mut out = String.new()
+    let mut first = true
+    for x in xs {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(x.to_string())
+        first = false
+    }
+    testout.line(format("{}", out))
+}
+
+test "list retain reverse" {
+    let mut xs = List<i32>.new()
+    for i in 1..=6 {
+        xs.push(i)
+    }
+    xs.retain(|x| *x % 2 == 0)
+    show_list_retain_reverse(xs)
+    xs.reverse()
+    show_list_retain_reverse(xs)
+    xs.retain(|x| *x > 100)
+    show_list_retain_reverse(xs)
+
+    let mut names = List<String>.new()
+    names.push(String.from("a"))
+    names.push(String.from("b"))
+    names.push(String.from("c"))
+    names.push(String.from("d"))
+    names.retain(|s| s.as_str() != "a" && s.as_str() != "c")
+    testout.line(format("{names[0]} {names[1]}"))
+    names.reverse()
+    testout.line(format("{names[0]} {names[1]}"))
+    assert_eq(testout.taken(), testout.lines(["2 4 6", "6 4 2", "", "b d", "d b"]))?
+}
+
+// `drain` checks both ends of the range against the length and rejects a reversed range.
+
+test "list drain out of bounds" [should_panic("drain: range out of bounds")] {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    xs.push(2)
+    println("before")
+    let _ = xs.drain(1..3)
+}
+
+// A reservation whose length would overflow `usize` panics instead of wrapping into a small allocation.
+
+test "list reserve overflow" [should_panic("reserve: capacity overflow")] {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    println("before")
+    xs.reserve(18446744073709551615)
+}
+
+// The split index may equal the length (an empty tail), but not pass it.
+
+test "list split off out of bounds" [should_panic("split_off: index out of bounds")] {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    println("before")
+    let _ = xs.split_off(2)
+}
+
+test "list swap out of bounds" [should_panic("swap: index out of bounds")] {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    println("before")
+    xs.swap(0, 1)
+}
+
+// `swap_remove` panics when the index is out of bounds, like `remove`.
+
+test "list swap remove out of bounds" [should_panic("swap_remove: index out of bounds")] {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    println("before")
+    let _ = xs.swap_remove(1)
 }

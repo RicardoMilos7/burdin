@@ -6,14 +6,16 @@
 // the error values, the recursive helpers, the glob matcher, and the file handle are Burdin. Every function is
 // impure: a constant evaluation that reaches one fails with E0224.
 
+use encoding.{from_utf8, to_utf8}
 use fmt.{Debug, Formatter}
-use io.{IoError, IoErrorKind}
+use io.{IoError, IoErrorKind, read_to_string, write_file}
 use iter.Iterator
 use path.Path
 use reactor.offload
-use rw.{COPY_CHUNK, Read, Seek, SeekFrom, Write}
+use rw.{BufReader, BufWriter, COPY_CHUNK, Read, Seek, SeekFrom, Write}
+use sort.sort_by
 use target.{Os, os}
-use text.truncate
+use text.{ends_with, replace, truncate}
 
 /// The kind of entry a path names.
 ///
@@ -1485,4 +1487,602 @@ priv fn copy_chunks(from: i32, to: i32, total: u64): Result<u64, CopyFailure> {
 /// ```
 fn exists(path: str): bool {
     Path.new(path).exists()
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// Directories and metadata (spec/stdlib.md): create one directory or a tree, list a directory's names, read a
+// file's size, kind, mode, and modification time, rename a file, and remove a tree. The test runs in a fresh empty
+// directory.
+
+priv fn names(path: str): String {
+    let mut list = read_dir(path).unwrap()
+    list.sort_by(|a, b| a.cmp(*b))
+    format("{list:?}")
+}
+
+test "dir basic" {
+    testout.line(format("create {}", create_dir("work").is_ok()))
+    testout.line(format("create again {}", create_dir("work").is_err()))
+    testout.line(format("create all {}", create_dir_all("work/a/b").is_ok()))
+    testout.line(format("create all again {}", create_dir_all("work/a/b").is_ok()))
+    testout.line(format("entries {}", names("work")))
+    write_file("work/a/notes.txt", "hello").unwrap()
+    testout.line(format("inner {}", names("work/a")))
+    let file = metadata("work/a/notes.txt").unwrap()
+    testout.line(
+        format(
+            "file {} {} {} {} {}",
+            file.size,
+            file.is_file(),
+            file.is_dir(),
+            file.is_symlink(),
+            file.mode & 0o400 != 0,
+        ),
+    )
+    let dir = metadata("work/a").unwrap()
+    testout.line(format("dir {} {} {}", dir.is_dir(), dir.is_file(), dir.modified > 0))
+    testout.line(format("renamed {}", rename("work/a/notes.txt", "work/a/renamed.txt").is_ok()))
+    testout.line(format("old gone {}", metadata("work/a/notes.txt").is_err()))
+    testout.line(format("inner {}", names("work/a")))
+    testout.line(format("parent missing {}", create_dir("missing/child").is_err()))
+    testout.line(format("remove nonempty {}", remove_dir("work").is_err()))
+    testout.line(format("remove missing {}", remove_dir("no-such-dir").is_err()))
+    testout.line(format("remove all {}", remove_dir_all("work").is_ok()))
+    testout.line(format("gone {}", metadata("work").is_err()))
+    write_file("solo", "x").unwrap()
+    testout.line(format("file remove dir all {}", remove_dir_all("solo").is_err()))
+    testout.line(format("file removed {}", remove_file("solo").is_ok()))
+    let here = Path.new(".")
+    testout.line(
+        format(
+            "path methods {} {} {} {}",
+            here.read_dir().is_ok(),
+            here.metadata().unwrap().is_dir(),
+            here.canonicalize().is_ok(),
+            here.walk().is_ok(),
+        ),
+    )
+    assert_eq(testout.taken(), testout.lines([
+            "create true",
+            "create again true",
+            "create all true",
+            "create all again true",
+            "entries [\"a\"]",
+            "inner [\"b\", \"notes.txt\"]",
+            "file 5 true false false true",
+            "dir true false true",
+            "renamed true",
+            "old gone true",
+            "inner [\"b\", \"renamed.txt\"]",
+            "parent missing true",
+            "remove nonempty true",
+            "remove missing true",
+            "remove all true",
+            "gone true",
+            "file remove dir all true",
+            "file removed true",
+            "path methods true true true true",
+        ]))?
+}
+
+// `canonicalize` returns an absolute path with `.` and `..` resolved and the system's separators. The path must
+// exist (spec/stdlib.md).
+
+priv fn norm(path: str): String {
+    canonicalize(path).unwrap().replace("\\", "/")
+}
+
+test "dir canonicalize" {
+    create_dir_all("d/e").unwrap()
+    write_file("d/e/f.txt", "x").unwrap()
+    let full = norm("d/e/f.txt")
+    testout.line(format("absolute {}", Path.new(full.as_str()).is_absolute()))
+    testout.line(format("suffix {}", full.ends_with("d/e/f.txt")))
+    testout.line(format("relative {}", full.starts_with("d/")))
+    testout.line(format("same {}", norm("d/./e/../e/f.txt") == full))
+    testout.line(format("directory {}", norm("d/e").ends_with("d/e")))
+    assert_eq(testout.taken(), testout.lines([
+            "absolute true",
+            "suffix true",
+            "relative false",
+            "same true",
+            "directory true",
+        ]))?
+}
+
+// Every file-system function reports a failure as an `IoError` instead of panicking: a missing path, a file where
+// a directory is required, and a directory where a file is required (spec/stdlib.md).
+
+test "dir errors" {
+    testout.line(format("read missing {}", read_dir("nope").is_err()))
+    write_file("plain", "x").unwrap()
+    testout.line(format("read file {}", read_dir("plain").is_err()))
+    testout.line(format("metadata missing {}", metadata("nope").is_err()))
+    testout.line(format("rename missing {}", rename("nope", "other").is_err()))
+    testout.line(format("canonicalize missing {}", canonicalize("nope").is_err()))
+    testout.line(format("remove file missing {}", remove_file("nope").is_err()))
+    testout.line(format("remove dir missing {}", remove_dir("nope").is_err()))
+    testout.line(format("create over file {}", create_dir("plain").is_err()))
+    testout.line(format("create all over file {}", create_dir_all("plain").is_err()))
+    testout.line(format("walk missing {}", walk("nope").is_err()))
+    testout.line(format("walk file {}", walk("plain").is_err()))
+    testout.line(format("remove dir all missing {}", remove_dir_all("nope").is_err()))
+    testout.line(format("read still there {}", read_to_string("plain").unwrap().as_str() == "x"))
+    assert_eq(testout.taken(), testout.lines([
+            "read missing true",
+            "read file true",
+            "metadata missing true",
+            "rename missing true",
+            "canonicalize missing true",
+            "remove file missing true",
+            "remove dir missing true",
+            "create over file true",
+            "create all over file true",
+            "walk missing true",
+            "walk file true",
+            "remove dir all missing true",
+            "read still there true",
+        ]))?
+}
+
+// `walk_glob` skips a directory no match can lie under (issue #1021), and the result is the same as filtering a full
+// `walk`: each line checks one shape of pattern against that filter. A `*` stays inside a segment, so `*/b.txt`
+// reads only the top level and its directories; `**` can reach anywhere, so it reads the whole tree.
+
+priv fn norm_dir_glob_prune(path: str): String {
+    path.replace("\\", "/")
+}
+
+priv fn show(list: List<String>): String {
+    let mut out = List<String>.new()
+    for item in list {
+        out.push(norm_dir_glob_prune(item.as_str()))
+    }
+    format("{out:?}")
+}
+
+priv fn glob(pattern: str): String {
+    show(walk_glob("prune", pattern).unwrap())
+}
+
+test "dir glob prune" {
+    create_dir_all("prune/sub/deep").unwrap()
+    create_dir_all("prune/other/sub").unwrap()
+    create_dir_all("prune/ab").unwrap()
+    write_file("prune/a.txt", "a").unwrap()
+    write_file("prune/sub/b.txt", "b").unwrap()
+    write_file("prune/sub/deep/c.txt", "c").unwrap()
+    write_file("prune/other/x.txt", "x").unwrap()
+    write_file("prune/other/sub/y.txt", "y").unwrap()
+    write_file("prune/ab/c.txt", "c").unwrap()
+    testout.line(format("one {glob("sub/*")}"))
+    testout.line(format("any parent {glob("*/b.txt")}"))
+    testout.line(format("question {glob("?ub/**")}"))
+    testout.line(format("nested {glob("*/sub/*.txt")}"))
+    testout.line(format("deep anywhere {glob("**/sub/*.txt")}"))
+    testout.line(format("prefix {glob("a*/c.txt")}"))
+    testout.line(format("backslash {glob("sub\\deep\\*")}"))
+    testout.line(format("top {glob("*")}"))
+    testout.line(format("everything {}", walk_glob("prune", "**").unwrap().len()))
+    testout.line(format("none {glob("missing/**")}"))
+    testout.line(format("trailing {glob("sub/")}"))
+    testout.line(format("star dir {glob("o*/**/*.txt")}"))
+    remove_dir_all("prune").unwrap()
+    assert_eq(testout.taken(), testout.lines([
+            "one [\"sub/b.txt\", \"sub/deep\"]",
+            "any parent [\"sub/b.txt\"]",
+            "question [\"sub/b.txt\", \"sub/deep\", \"sub/deep/c.txt\"]",
+            "nested [\"other/sub/y.txt\"]",
+            "deep anywhere [\"other/sub/y.txt\", \"sub/b.txt\"]",
+            "prefix [\"ab/c.txt\"]",
+            "backslash [\"sub/deep/c.txt\"]",
+            "top [\"a.txt\", \"ab\", \"other\", \"sub\"]",
+            "everything 11",
+            "none []",
+            "trailing []",
+            "star dir [\"other/sub/y.txt\", \"other/x.txt\"]",
+        ]))?
+}
+
+// `read_dir_entries` reads a directory one entry at a time with each entry's kind (issue #1127): the kind comes
+// from the listing itself, the names are `read_dir`'s, a caller can stop early, and dropping the iterator closes
+// the directory. Opening a missing path or a file is an error at once. `walk` and `walk_glob` use the same kinds.
+
+test "dir read dir entries" {
+    create_dir_all("ents/sub").unwrap()
+    create_dir_all("ents-empty").unwrap()
+    write_file("ents/a.txt", "abc").unwrap()
+    write_file("ents/b.txt", "b").unwrap()
+    write_file("ents/sub/c.bd", "c").unwrap()
+
+    let mut entries = List<DirEntry>.new()
+    for entry in read_dir_entries("ents").unwrap() {
+        entries.push(entry.unwrap())
+    }
+    let mut names = List<String>.new()
+    for entry in entries.iter() {
+        names.push(entry.name.clone())
+    }
+    names.sort()
+    // The listing's order is the system's; print in name order.
+    for name in names.iter() {
+        for entry in entries.iter() {
+            if entry.name == name {
+                let expected = Path.new("ents").join(name.as_str())
+                testout.line(format("{} {:?} {}", name, entry.kind, entry.path == String.from(expected.as_str())))
+            }
+        }
+    }
+
+    let mut listed = read_dir("ents").unwrap()
+    listed.sort()
+    testout.line(format("same as read_dir {}", listed == names))
+
+    for entry in entries.iter() {
+        if entry.name == String.from("sub") {
+            testout.line(format("checks {} {} {}", entry.is_dir(), !entry.is_file(), entry.is_symlink()))
+        }
+    }
+    for entry in entries.iter() {
+        if entry.name == String.from("a.txt") {
+            testout.line(format("metadata {}", entry.metadata().unwrap().size))
+        }
+    }
+
+    // Stopping after the first entry leaves the rest unread; the drop closes the directory.
+    let mut it = read_dir_entries("ents").unwrap()
+    let first = it.next().unwrap().unwrap()
+    testout.line(format("first only {}", names.contains(first.name)))
+
+    testout.line(format("empty {}", read_dir_entries("ents-empty").unwrap().count()))
+
+    match read_dir_entries("ents/missing") {
+        Result.Err(IoError.Read { path, kind, os_code }) => {
+            testout.line(format("missing {kind:?} {}", path == String.from("ents/missing") && os_code.is_some()))
+        }
+        _ => testout.line(format("missing: unexpected")),
+    }
+    testout.line(format("file error {}", read_dir_entries("ents/a.txt").is_err()))
+    testout.line(format("path method {}", Path.new("ents").read_dir_entries().unwrap().count()))
+
+    // `walk` takes the kinds from the listing too: it walks into `sub` and finds `c.bd`.
+    testout.line(format("walk {}", walk("ents").unwrap().len()))
+    testout.line(format("glob {}", walk_glob("ents", "**/*.bd").unwrap().len()))
+
+    remove_dir_all("ents").unwrap()
+    remove_dir_all("ents-empty").unwrap()
+    assert_eq(testout.taken(), testout.lines([
+            "a.txt File true",
+            "b.txt File true",
+            "sub Dir true",
+            "same as read_dir true",
+            "checks true true false",
+            "metadata 3",
+            "first only true",
+            "empty 0",
+            "missing NotFound true",
+            "file error true",
+            "path method 3",
+            "walk 4",
+            "glob 1",
+        ]))?
+}
+
+// `read_dir_iter` reads a directory one name at a time (issue #1021): the names are `read_dir`'s, a caller can stop
+// early, and dropping the iterator closes the directory. Opening a missing path or a file is an error at once.
+
+test "dir read dir iter" {
+    create_dir_all("lazy/sub").unwrap()
+    create_dir_all("lazy-empty").unwrap()
+    write_file("lazy/a.txt", "a").unwrap()
+    write_file("lazy/b.txt", "b").unwrap()
+
+    let mut names = List<String>.new()
+    for name in read_dir_iter("lazy").unwrap() {
+        names.push(name.unwrap())
+    }
+    names.sort()
+    testout.line(format("names {names:?}"))
+
+    let mut listed = read_dir("lazy").unwrap()
+    listed.sort()
+    testout.line(format("same as read_dir {}", listed == names))
+
+    // Stopping after the first name leaves the rest unread; the drop closes the directory.
+    let mut it = read_dir_iter("lazy").unwrap()
+    let first = it.next().unwrap().unwrap()
+    testout.line(format("first only {}", names.contains(first)))
+
+    testout.line(format("empty {}", read_dir_iter("lazy-empty").unwrap().count()))
+
+    match read_dir_iter("lazy/missing") {
+        Result.Err(IoError.Read { path, kind, os_code }) => {
+            testout.line(format("missing {kind:?} {}", path == String.from("lazy/missing") && os_code.is_some()))
+        }
+        _ => testout.line(format("missing: unexpected")),
+    }
+    testout.line(format("file error {}", read_dir_iter("lazy/a.txt").is_err()))
+    testout.line(format("path method {}", Path.new("lazy").read_dir_iter().unwrap().count()))
+
+    remove_dir_all("lazy").unwrap()
+    remove_dir_all("lazy-empty").unwrap()
+    assert_eq(testout.taken(), testout.lines([
+            "names [\"a.txt\", \"b.txt\", \"sub\"]",
+            "same as read_dir true",
+            "first only true",
+            "empty 0",
+            "missing NotFound true",
+            "file error true",
+            "path method 3",
+        ]))?
+}
+
+// `walk` lists every entry under a root, relative to it and sorted; `walk_glob` keeps the entries whose relative
+// path matches a pattern, where `*` and `?` stay inside a segment and `**` crosses segments (spec/stdlib.md). The
+// test normalizes the system's separator so its output is the same on Unix and Windows.
+
+priv fn norm_dir_walk(path: str): String {
+    path.replace("\\", "/")
+}
+
+priv fn show_dir_walk(list: List<String>): String {
+    let mut out = List<String>.new()
+    for item in list {
+        out.push(norm_dir_walk(item.as_str()))
+    }
+    format("{out:?}")
+}
+
+test "dir walk" {
+    create_dir_all("root/sub/deep").unwrap()
+    create_dir_all("root/empty").unwrap()
+    write_file("root/a.txt", "a").unwrap()
+    write_file("root/sub/b.txt", "b").unwrap()
+    write_file("root/sub/deep/c.txt", "c").unwrap()
+    let all = walk("root").unwrap()
+    testout.line(format("all {show_dir_walk(all)}"))
+    testout.line(format("txt {show_dir_walk(walk_glob("root", "**/*.txt").unwrap())}"))
+    testout.line(format("top {show_dir_walk(walk_glob("root", "*.txt").unwrap())}"))
+    testout.line(format("one {show_dir_walk(walk_glob("root", "sub/*").unwrap())}"))
+    testout.line(format("deep {show_dir_walk(walk_glob("root", "sub/**/c.txt").unwrap())}"))
+    testout.line(format("question {show_dir_walk(walk_glob("root", "?.txt").unwrap())}"))
+    testout.line(format("anywhere {show_dir_walk(walk_glob("root", "**/a.txt").unwrap())}"))
+    testout.line(format("under {show_dir_walk(walk_glob("root", "sub/**").unwrap())}"))
+    testout.line(format("none {show_dir_walk(walk_glob("root", "*.bd").unwrap())}"))
+    let again = walk("root").unwrap()
+    testout.line(format("stable {}", format("{again:?}") == format("{all:?}")))
+    let root = Path.new("root")
+    testout.line(
+        format("path walk {}", root.walk().unwrap().len() == all.len() && root.walk_glob("*.txt").unwrap().len() == 1),
+    )
+    assert_eq(testout.taken(), testout.lines([
+            "all [\"a.txt\", \"empty\", \"sub\", \"sub/b.txt\", \"sub/deep\", \"sub/deep/c.txt\"]",
+            "txt [\"a.txt\", \"sub/b.txt\", \"sub/deep/c.txt\"]",
+            "top [\"a.txt\"]",
+            "one [\"sub/b.txt\", \"sub/deep\"]",
+            "deep [\"sub/deep/c.txt\"]",
+            "question [\"a.txt\"]",
+            "anywhere [\"a.txt\"]",
+            "under [\"sub/b.txt\", \"sub/deep\", \"sub/deep/c.txt\"]",
+            "none []",
+            "stable true",
+            "path walk true",
+        ]))?
+}
+
+// The ways opening a file can fail (spec/stdlib.md, "Files and file handles"): a missing file, `create_new` on a
+// file that exists, an option set with no access mode or with two that disagree, and an operation the handle's
+// access mode does not allow. Every one is an `IoError`, never a panic.
+
+test "file errors" {
+    // A read-only open of a missing path names the path and is `IoError.Read`, with the system's kind and code.
+    match File.open("absent.txt") {
+        Result.Err(IoError.Read { path, kind, os_code }) => testout.line(
+            format(
+                "missing read {} {} {}",
+                path.as_str() == "absent.txt",
+                kind == IoErrorKind.NotFound,
+                os_code.is_some(),
+            ),
+        ),
+        _ => testout.line(format("missing read false")),
+    }
+
+    let x = "x".to_utf8()
+    write("exists.txt", x[0..x.len()]).unwrap()
+    let mut options = OpenOptions.new()
+    options.write(true)
+    options.create_new(true)
+    testout.line(format("create_new existing {}", options.open("exists.txt").is_err()))
+    {
+        let fresh = options.open("fresh.txt")
+        testout.line(format("create_new fresh {}", fresh.is_ok()))
+    }
+
+    // An option set the systems disagree on is rejected before the system call.
+    let none = OpenOptions.new()
+    match none.open("never.txt") {
+        Result.Err(IoError.InvalidInput) => testout.line(format("invalid none true")),
+        _ => testout.line(format("invalid none false")),
+    }
+    let mut truncating = OpenOptions.new()
+    truncating.read(true)
+    truncating.truncate(true)
+    match truncating.open("exists.txt") {
+        Result.Err(IoError.InvalidInput) => testout.line(format("invalid truncate true")),
+        _ => testout.line(format("invalid truncate false")),
+    }
+    let mut conflicting = OpenOptions.new()
+    conflicting.write(true)
+    conflicting.append(true)
+    conflicting.truncate(true)
+    match conflicting.open("exists.txt") {
+        Result.Err(IoError.InvalidInput) => testout.line(format("invalid append truncate true")),
+        _ => testout.line(format("invalid append truncate false")),
+    }
+
+    // Reading through a write-only handle and writing through a read-only one fail; the file is unchanged.
+    let mut writing = OpenOptions.new()
+    writing.write(true)
+    writing.create(true)
+    let mut write_only = writing.open("access.txt").unwrap()
+    let mut buf = List<u8>.new()
+    testout.line(format("write-only read {}", write_only.read(mut buf, 1).is_err()))
+    let mut read_only = File.open("access.txt").unwrap()
+    let y = "y".to_utf8()
+    testout.line(format("read-only write {}", read_only.write(y[0..y.len()]).is_err()))
+    testout.line(format("read-only set_len {}", read_only.set_len(1).is_err()))
+    testout.line(format("unchanged {}", read("access.txt").unwrap().len() == 0))
+    assert_eq(testout.taken(), testout.lines([
+            "missing read true true true",
+            "create_new existing true",
+            "create_new fresh true",
+            "invalid none true",
+            "invalid truncate true",
+            "invalid append truncate true",
+            "write-only read true",
+            "read-only write true",
+            "read-only set_len true",
+            "unchanged true",
+        ]))?
+}
+
+// File handles and the byte-level whole-file helpers (spec/stdlib.md, "Files and file handles"). A file is a
+// sequence of bytes on every system: 0x00, 0xFF, and bytes that are not valid UTF-8 come back exactly.
+
+priv fn same_bytes(a: List<u8>, b: List<u8>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+test "file handles" {
+    // `fs.write` creates or replaces the file; `fs.read` gives every byte back.
+    let mut binary = List<u8>.new()
+    binary.push(0)
+    binary.push(255)
+    binary.push(254)
+    binary.push(65)
+    write("data.bin", binary[0..binary.len()]).unwrap()
+    let first = read("data.bin").unwrap()
+    testout.line(format("write {}", first.len()))
+    testout.line(format("read {} {} {} {} {}", first.len(), first[0], first[1], first[2], first[3]))
+
+    // `fs.append` adds to the end and creates a missing file.
+    let mut more = List<u8>.new()
+    more.push(0)
+    more.push(128)
+    more.push(10)
+    append("data.bin", more[0..more.len()]).unwrap()
+    let both = read("data.bin").unwrap()
+    testout.line(
+        format(
+            "append {} {} {} {} {} {} {} {}",
+            both.len(),
+            both[0],
+            both[1],
+            both[2],
+            both[3],
+            both[4],
+            both[5],
+            both[6],
+        ),
+    )
+
+    // `File.create` writes through the handle and `close` reports what a drop would discard.
+    let mut created = File.create("created.txt").unwrap()
+    let hello = "hello".to_utf8()
+    created.write_all(hello[0..hello.len()]).unwrap()
+    testout.line(format("create {}", read("created.txt").unwrap().len()))
+    testout.line(format("sync {}", created.sync_all().is_ok()))
+    testout.line(format("flush {}", created.flush().is_ok()))
+    testout.line(format("close {}", created.close().is_ok()))
+
+    // Seeking moves the position the reads and writes use.
+    let digits = "0123456789".to_utf8()
+    write("digits.txt", digits[0..digits.len()]).unwrap()
+    let mut numbered = File.open("digits.txt").unwrap()
+    let mut middle = List<u8>.new()
+    numbered.seek(SeekFrom.Start(3)).unwrap()
+    let n = numbered.read(mut middle, 2).unwrap()
+    testout.line(format("seek {} {}", n, from_utf8(middle[0..middle.len()]).unwrap()))
+    let mut end = List<u8>.new()
+    numbered.seek(SeekFrom.End(-2)).unwrap()
+    let m = numbered.read(mut end, 2).unwrap()
+    testout.line(format("seek end {} {}", m, from_utf8(end[0..end.len()]).unwrap()))
+    testout.line(format("seek position {}", numbered.seek(SeekFrom.Current(0)).unwrap()))
+    let mut none = List<u8>.new()
+    testout.line(format("seek eof {}", numbered.read(mut none, 4).unwrap()))
+
+    // `set_len` cuts the file and extends it with zeros.
+    let mut resized = File.create("len.txt").unwrap()
+    resized.write_all(hello[0..hello.len()]).unwrap()
+    resized.set_len(2).unwrap()
+    let short = read("len.txt").unwrap()
+    testout.line(format("set_len 2 {}", from_utf8(short[0..short.len()]).unwrap()))
+    resized.set_len(5).unwrap()
+    let long = read("len.txt").unwrap()
+    testout.line(format("set_len 5 {} {} {} {}", long.len(), long[2], long[3], long[4]))
+
+    // `fs.copy_file` copies the bytes; `fs.exists` asks the system.
+    let copied = fs.copy_file("data.bin", "copy.bin").unwrap()
+    testout.line(format("copy {} {}", copied, same_bytes(read("data.bin").unwrap(), read("copy.bin").unwrap())))
+    testout.line(format("exists {} {}", fs.exists("data.bin"), fs.exists("no-such-file")))
+
+    // Dropping the handle closes it, so the file can be removed at once on every system.
+    {
+        let mut dropped = File.create("drop.txt").unwrap()
+        let one = "x".to_utf8()
+        dropped.write_all(one[0..one.len()]).unwrap()
+    }
+    testout.line(format("drop removed {}", remove_file("drop.txt").is_ok()))
+
+    // `OpenOptions` opens one handle for both reading and writing.
+    let mut options = OpenOptions.new()
+    options.read(true)
+    options.write(true)
+    options.create(true)
+    let mut read_write = options.open("options.txt").unwrap()
+    let text = "01234".to_utf8()
+    read_write.write_all(text[0..text.len()]).unwrap()
+    read_write.seek(SeekFrom.Start(0)).unwrap()
+    let mut back = List<u8>.new()
+    let n = read_write.read(mut back, 5).unwrap()
+    testout.line(format("options {} {}", n, from_utf8(back[0..back.len()]).unwrap()))
+
+    // The buffered wrappers take a file handle like any other reader or writer.
+    let mut buffered_out = BufWriter.new(File.create("buffered.txt").unwrap())
+    buffered_out.write_text("hello, file").unwrap()
+    buffered_out.flush().unwrap()
+    let mut buffered_in = BufReader.new(File.open("buffered.txt").unwrap())
+    testout.line(format("buffered {}", buffered_in.read_line().unwrap().unwrap()))
+    assert_eq(testout.taken(), testout.lines([
+            "write 4",
+            "read 4 0 255 254 65",
+            "append 7 0 255 254 65 0 128 10",
+            "create 5",
+            "sync true",
+            "flush true",
+            "close true",
+            "seek 2 34",
+            "seek end 2 89",
+            "seek position 10",
+            "seek eof 0",
+            "set_len 2 he",
+            "set_len 5 5 0 0 0",
+            "copy 7 true",
+            "exists true false",
+            "drop removed true",
+            "options 5 01234",
+            "buffered hello, file",
+        ]))?
 }

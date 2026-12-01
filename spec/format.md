@@ -43,7 +43,7 @@ The type of a string literal depends only on whether it has a placeholder (issue
 
 So `"plain"` and `"a {n}"` differ in type, Copy-ness, storage, which methods they have, and whether they can be stored, and
 the difference is decided by the placeholders alone. A format call's format string is not an expression of either
-type; FM5 and FM6 check it. Tests: `tests/m14_format/literal_type.bd` (the run rule: a `let`, a return, a field, a
+type; FM5 and FM6 check it. Tests: `tests/m14_format/unit/src/literal_type.bd` (the run rule: a `let`, a return, a field, a
 comparison, a format call, and a method call on each form) and `tests/m14_format/literal_type_mismatch.bd` (the same
 positions with the other type, which are E0003).
 

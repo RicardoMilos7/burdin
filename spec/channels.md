@@ -85,7 +85,7 @@ reverse of what `recv` returns.
 
 * `send(self, own value: T)` takes its value by move. The sender cannot use it afterwards (E0100, the ordinary
   use-after-move), and the channel owns it until a receiver takes it, which moves it out again: the value is dropped
-  exactly once, by whoever holds it last (`tests/s2_channels/queued_values_dropped`, `send_moves_value`).
+  exactly once, by whoever holds it last (`std/src/channel.bd`).
 * A handle moved into a task, as `task.spawn`'s closure captures it (`tasks.md` TK1), is gone from the code that started
   the task; the code keeps its own handle through `clone` (`tests/s2_channels/use_after_send`).
 * **Values must own their storage.** `T` may not be a reference or a view: `Channel<&i32>` and `Channel<str>` are E0120,
@@ -97,7 +97,7 @@ reverse of what `recv` returns.
   waiter, or a value that is left over (`tests/s2_channels/leak_free`).
 * A channel handle may be borrowed by scoped tasks. `send`, `recv`, `close`, and the rest take `self`, a read-only borrow,
   so any number of tasks in a `scope` can use the one handle, which is allowed by TK7 (reads are shared), and every
-  operation synchronizes inside the channel (`tests/s2_channels/scoped_tasks`).
+  operation synchronizes inside the channel (`std/src/channel.bd`).
 * **`Send` marker.** `Channel<T>` requires `T: Send` (`spec/shared.md`, SH4): `Channel<Cursor>` where `Cursor` holds a raw
   `CPtr` is E0280 at the type, with the field that makes it not `Send` in the message (`tests/s2_shared/channel_non_send`).
   `Channel<T>` is itself `Send` and `Sync` when `T` is `Send`, so a handle can be moved to a task or borrowed by scoped
@@ -185,11 +185,11 @@ value back); CH8 shows how a loop turns such an arm off.
 * **Priority is source order.** When more than one arm can run, the *first* in the source runs. The rule is deterministic
   on purpose: a test, or a program, can know which arm it gets. Writing the arm that must not starve first is the way to
   give it priority; and an arm that is always ready (a busy channel, or a closed one) starves the arms after it, which is
-  what guards (CH8) are for. (`tests/s2_channels/select_priority`.)
+  what guards (CH8) are for. (`std/src/channel.bd`.)
 * **No arm can run and there is no `default`:** the caller waits, parked if it is a task, blocked if it is a thread. It
   registers with every channel of its arms *under the lock that guards all channel state*, so a change to any of them
   after the arms were looked at wakes it and it looks again. A wake-up says "look again", not "this arm is ready": the
-  arms are tried again in source order, and the arm that can run then is the one that runs. (`select_waits`, and the
+  arms are tried again in source order, and the arm that can run then is the one that runs. (`std/src/channel.bd`, and the
   stress tests, CH10.)
 * **Only one arm's operation happens.** An operation is performed when its arm is chosen, not before: a value is taken
   from a channel only by the arm that runs, and a value is queued only by the `send` arm that runs.
@@ -239,8 +239,8 @@ such method). `select` introduces no new error code (`select_type_errors`, `send
   channel closes. Waking everyone who might use the change is simple and correct; a woken waiter checks again and waits
   again if the change was not for it.
 * **Each value is delivered once**, to one receiver, and is dropped once (CH4).
-* **The test runner's guarantees:** `tests/s2_channels/ping_pong`, `stress_ping_pong_tasks`, `stress_mpmc`,
-  `stress_close_race`, and `select_stress` would hang (and fail by timeout) on a lost wake-up and would fail their checks on
+* **The test runner's guarantees:** `std/src/channel.bd`, `s2_channels/stress_ping_pong_tasks`, `s2_channels/stress_mpmc`,
+  `s2_channels/stress_close_race`, and `s2_channels/select_stress` would hang (and fail by timeout) on a lost wake-up and would fail their checks on
   a lost or doubled value. CI runs them in debug and release on every platform, and the dedicated step repeats them
   (`tests/run_tests.py --repeat`).
 * **No deadlock detection.** If every task and thread is waiting for a channel nobody will use, the program hangs, as a
@@ -250,16 +250,16 @@ such method). `select` introduces no new error code (`select_type_errors`, `send
 
 | Rule | Tests |
 | --- | --- |
-| CH1 | `s2_channels/producer_consumer`, `many_producers`, `many_consumers`, `pipeline`, `thread_and_task` |
-| CH2 | `s2_channels/fifo_unbounded`, `bounded_capacity`, `bounded_zero_panics`, `ping_pong` |
-| CH3 | `s2_channels/close_semantics`, `close_wakes_receiver`, `close_wakes_sender`, `stress_close_race`, `send_result` |
-| CH4 | `s2_channels/queued_values_dropped`, `send_moves_value`, `scoped_tasks`, `leak_free`, `send_borrowed` (E0003, E0120), `use_after_send` (E0100) |
-| CH5 | `s2_channels/try_recv`, `bounded_capacity`, `fifo_unbounded`, `producer_consumer`, `send_result` |
-| CH6 | `s2_channels/select_binding_forms`, `select_break_continue`, `select_fan_in`, `select_syntax_errors` (E0001) |
-| CH7 | `s2_channels/select_priority`, `select_waits`, `select_stress` |
-| CH8 | `s2_channels/select_default`, `select_send`, `select_priority`, `select_fan_in`, `select_all_off_panics`, `select_value_moved` (E0100), `select_unchosen_dropped` |
+| CH1 | `std/src/channel.bd`, `pipeline`, `std/src/channel.bd` |
+| CH2 | `std/src/channel.bd` |
+| CH3 | `std/src/channel.bd`, `s2_channels/stress_close_race`, `std/src/channel.bd` |
+| CH4 | `std/src/channel.bd`, `s2_channels/leak_free`, `s2_channels/send_borrowed` (E0003, E0120), `s2_channels/use_after_send` (E0100) |
+| CH5 | `std/src/channel.bd` |
+| CH6 | `std/src/channel.bd`, `s2_channels/select_syntax_errors` (E0001) |
+| CH7 | `std/src/channel.bd`, `s2_channels/select_stress` |
+| CH8 | `std/src/channel.bd`, `s2_channels/select_value_moved` (E0100), `std/src/channel.bd` |
 | CH9 | `s2_channels/select_type_errors` (E0003), `send_wrong_type` (E0003) |
-| CH10 | `s2_channels/ping_pong`, `stress_ping_pong_tasks`, `stress_mpmc`, `stress_close_race`, `select_stress`, `leak_free` |
+| CH10 | `std/src/channel.bd`, `s2_channels/stress_ping_pong_tasks`, `s2_channels/stress_mpmc`, `s2_channels/stress_close_race`, `s2_channels/select_stress`, `s2_channels/leak_free` |
 
 ## Known limits
 

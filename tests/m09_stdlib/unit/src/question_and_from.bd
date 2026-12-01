@@ -1,0 +1,85 @@
+use droplog
+
+enum ParseError {
+    Empty
+    NotNumber
+}
+
+enum AppError {
+    Parse(ParseError)
+    TooBig(i32)
+}
+
+// `?` converts the error type through From.
+AppError: From<ParseError> {
+    fn from(e: ParseError): AppError { AppError.Parse(e) }
+}
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn parse_num(s: str): Result<i32, ParseError> {
+    if s.len() == 0 { return Result.Err(ParseError.Empty) }
+    match i32.parse(s) {
+        Result.Ok(n) => Result.Ok(n),
+        Result.Err(_) => Result.Err(ParseError.NotNumber),
+    }
+}
+
+fn checked_num(s: str): Result<i32, AppError> {
+    let n = parse_num(s)?
+    if n > 100 { return Result.Err(AppError.TooBig(n)) }
+    Result.Ok(n)
+}
+
+fn describe(r: Result<i32, AppError>): str {
+    match r {
+        Result.Ok(_) => "ok",
+        Result.Err(AppError.Parse(ParseError.Empty)) => "empty",
+        Result.Err(AppError.Parse(ParseError.NotNumber)) => "not a number",
+        Result.Err(AppError.TooBig(_)) => "too big",
+    }
+}
+
+fn add_options(a: Option<i32>, b: Option<i32>): Option<i32> {
+    let x = a?
+    let y = b?
+    Option.Some(x + y)
+}
+
+// An early return through `?` still drops everything that is alive.
+fn with_cleanup(fail: bool): Result<i32, ParseError> {
+    let _g = Noisy { id: 1 }
+    let n = if fail { parse_num("")? } else { 5 }
+    Result.Ok(n)
+}
+
+test "? converts the error through From" {
+    assert_eq(describe(checked_num("42")), "ok")?
+    assert_eq(describe(checked_num("")), "empty")?
+    assert_eq(describe(checked_num("abc")), "not a number")?
+    assert_eq(describe(checked_num("500")), "too big")?
+}
+
+test "? on Option" {
+    assert_eq(add_options(Option.Some(2), Option.Some(3)) orelse -1, 5)?
+    assert_eq(add_options(Option.Some(2), Option.None) orelse -1, -1)?
+}
+
+test "an early return through ? drops the locals" {
+    let failed = with_cleanup(true)
+    assert_eq(droplog.count(), 1)?
+    assert_eq(droplog.at(0), 1)?
+    assert(failed.is_err())?
+    let ok = with_cleanup(false)
+    assert_eq(droplog.count(), 2)?
+    assert_eq(droplog.at(1), 1)?
+    assert(ok.is_ok())?
+}

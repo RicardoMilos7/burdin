@@ -1,0 +1,72 @@
+enum Token: Clone, Eq {
+    Num(i32)
+    Plus
+    Minus
+    Star
+    LParen
+    RParen
+}
+
+// Err carries the index of the first character that is not part of the language.
+fn tokenize(src: str): Result<List<Token>, i32> {
+    let mut tokens = List<Token>.new()
+    let mut pos = 0
+    let mut number = 0
+    let mut in_number = false
+    for c in src.chars() {
+        if c >= '0' && c <= '9' {
+            number = number * 10 + (c as i32 - '0' as i32)
+            in_number = true
+        } else {
+            if in_number {
+                tokens.push(Token.Num(number))
+                number = 0
+                in_number = false
+            }
+            match c {
+                '+' => tokens.push(Token.Plus),
+                '-' => tokens.push(Token.Minus),
+                '*' => tokens.push(Token.Star),
+                '(' => tokens.push(Token.LParen),
+                ')' => tokens.push(Token.RParen),
+                ' ' => {},
+                else => return Result.Err(pos),
+            }
+        }
+        pos = pos + 1
+    }
+    if in_number {
+        tokens.push(Token.Num(number))
+    }
+    Result.Ok(tokens)
+}
+
+fn token_text(t: Token): String {
+    match t {
+        Token.Num(n) => n.to_string(),
+        Token.Plus => String.from("+"),
+        Token.Minus => String.from("-"),
+        Token.Star => String.from("*"),
+        Token.LParen => String.from("("),
+        Token.RParen => String.from(")"),
+    }
+}
+
+test "tokenizing an expression" {
+    let tokens = tokenize("12 + (3*45) - 6").unwrap()
+    assert_eq(tokens.len(), 9)?
+    let mut out = String.new()
+    for t in tokens {
+        out.push_str(token_text(t))
+        out.push_str("|")
+    }
+    assert_eq(out.as_str(), "12|+|(|3|*|45|)|-|6|")?
+}
+
+test "the first character outside the language is an error" {
+    let pos = match tokenize("1 + x") {
+        Result.Ok(_) => -1,
+        Result.Err(pos) => pos,
+    }
+    assert_eq("bad char at {pos}".as_str(), "bad char at 4")?
+}

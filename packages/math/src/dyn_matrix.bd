@@ -493,3 +493,48 @@ DynMatrix : Neg {
         self.scale(-1.0)
     }
 }
+
+// Tests (issue #941).
+
+test "a matrix sized at run time" {
+    let a = DynMatrix.from_list(2, 3, List.from([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
+    assert_eq(a.rows(), 2)?
+    assert_eq(a.cols(), 3)?
+    assert(!a.is_square())?
+    let b = a.transpose()
+    let product = a.times(b)
+    assert_eq(product.rows(), 2)?
+    assert_eq(product.get(0, 0), 14.0)?
+    assert_eq(product.get(0, 1), 32.0)?
+    assert_eq(product.get(1, 1), 77.0)?
+    let v = a.mul_vector(List.from([1.0, 1.0, 1.0]).as_slice())
+    assert_eq(v.len(), 2)?
+    assert_eq(v[0], 6.0)?
+    assert_eq(v[1], 15.0)?
+    assert_eq((a + a).get(1, 2), 12.0)?
+    assert_eq((a - a).get(1, 2), 0.0)?
+    assert_eq((-a).get(0, 0), -1.0)?
+    assert_eq(a.scale(3.0).get(0, 1), 6.0)?
+}
+
+test "a square run-time matrix inverts and solves" {
+    let a = DynMatrix.from_list(2, 2, List.from([4.0, 7.0, 2.0, 6.0]))
+    assert(a.is_square())?
+    assert_eq(a.trace(), 10.0)?
+    assert((a.det() - 10.0).abs() < 0.000000000001)?
+    let check = a.times(a.inverse().unwrap())
+    let identity = DynMatrix.identity(2)
+    let n: usize = 2
+    for r in 0..n {
+        for c in 0..n {
+            assert((check.get(r, c) - identity.get(r, c)).abs() < 0.000000000001)?
+        }
+    }
+    let x = a.solve(DynMatrix.from_list(2, 1, List.from([1.0, 2.0]))).unwrap()
+    assert((x.get(0, 0) + 0.8).abs() < 0.000000000001)?
+    assert((x.get(1, 0) - 0.6).abs() < 0.000000000001)?
+    assert(DynMatrix.from_list(2, 2, List.from([1.0, 2.0, 2.0, 4.0])).inverse().is_none())?
+    let mut z = DynMatrix.zeros(3, 3)
+    z.set(2, 2, 1.0)
+    assert_eq(z.det(), 0.0)?
+}

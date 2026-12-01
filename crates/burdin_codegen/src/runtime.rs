@@ -61,7 +61,7 @@ const ALT_STACK: u32 = 64 * 1024;
 /// for the flush and the write; the handler could fault and end the process without its message.
 const STACK_GUARANTEE: u32 = 64 * 1024;
 /// The checking allocator's header: `{ next, size, site, site_len, magic }`.
-const HEADER: u64 = 40;
+const HEADER: u64 = 48;
 /// The magic word that marks a live checking-allocator block.
 const MAGIC: u64 = 0x4255_5244_4e41_4c4c;
 /// The magic word of a block that was taken off the live list on purpose (`untrack`): it is still freed normally, but
@@ -3402,11 +3402,12 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 
         self.b.position_at_end(init);
         let data = if self.checking {
-            // The header is `{ next: ptr, size: usize, site: ptr, site_len: usize, magic: i64 }`. Tasks allocate from
-            // several threads, so the live list is updated under its lock.
+            // The header is `{ next: ptr, size: usize, site: ptr, site_len: usize, magic: i64, prev_ptr: ptr }`.
+            // `prev_ptr` points to the pointer slot that holds this header (`&burdin_rt_live` or `&prev.next`), so
+            // unlinking on free/untrack is O(1). Tasks allocate from several threads, so updates hold the lock.
             let live = self.module.get_global("burdin_rt_live").expect("the live list exists").as_pointer_value();
             self.lock_global("burdin_rt_live_lock")?;
-            let head = self.b.build_load(ptr_ty, live, "live.head").map_err(llvm_err)?;
+            let head = self.b.build_load(ptr_ty, live, "live.head").map_err(llvm_err)?.into_pointer_value();
             self.b.build_store(p, head).map_err(llvm_err)?;
             let size_at = self.offset(p, usize_ty.const_int(8, false))?;
             self.b.build_store(size_at, size).map_err(llvm_err)?;
@@ -3416,6 +3417,17 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             self.b.build_store(len_at, site_len).map_err(llvm_err)?;
             let magic_at = self.offset(p, usize_ty.const_int(32, false))?;
             self.b.build_store(magic_at, i64_ty.const_int(MAGIC, false)).map_err(llvm_err)?;
+            let prev_ptr_at = self.offset(p, usize_ty.const_int(40, false))?;
+            self.b.build_store(prev_ptr_at, live).map_err(llvm_err)?;
+            let head_null = self.b.build_is_null(head, "").map_err(llvm_err)?;
+            let fix_head = self.block(f, "init.fix_head");
+            let after_head = self.block(f, "init.after_head");
+            self.b.build_conditional_branch(head_null, after_head, fix_head).map_err(llvm_err)?;
+            self.b.position_at_end(fix_head);
+            let head_prev_at = self.offset(head, usize_ty.const_int(40, false))?;
+            self.b.build_store(head_prev_at, p).map_err(llvm_err)?;
+            self.b.build_unconditional_branch(after_head).map_err(llvm_err)?;
+            self.b.position_at_end(after_head);
             self.b.build_store(live, p).map_err(llvm_err)?;
             // Every block counts, including the fresh block of a reallocation, for `__alloc_count()`.
             let count = self.module.get_global("burdin_rt_alloc_count").expect("the count exists").as_pointer_value();
@@ -3461,10 +3473,8 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let untracked_check = self.block(f, "untracked.check");
         let untracked = self.block(f, "untracked");
         let bad = self.block(f, "bad");
-        let walk = self.block(f, "walk");
-        let step = self.block(f, "step");
-        let advance = self.block(f, "advance");
-        let found = self.block(f, "found");
+        let fix_next = self.block(f, "fix_next");
+        let finish_unlink = self.block(f, "finish_unlink");
         let null = self.b.build_is_null(ptr, "").map_err(llvm_err)?;
         self.b.build_conditional_branch(null, done, check).map_err(llvm_err)?;
 
@@ -3502,36 +3512,19 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 
         self.b.position_at_end(unlink);
         self.lock_global("burdin_rt_live_lock")?;
-        let live = self.module.get_global("burdin_rt_live").expect("the live list exists").as_pointer_value();
-        let prev = self.b.build_alloca(ptr_ty, "free.prev").map_err(llvm_err)?;
-        self.b.build_store(prev, live).map_err(llvm_err)?;
-        let cur = self.b.build_alloca(ptr_ty, "free.cur").map_err(llvm_err)?;
-        let head = self.b.build_load(ptr_ty, live, "live.head").map_err(llvm_err)?;
-        self.b.build_store(cur, head).map_err(llvm_err)?;
-        self.b.build_unconditional_branch(walk).map_err(llvm_err)?;
+        let next = self.b.build_load(ptr_ty, header, "").map_err(llvm_err)?.into_pointer_value();
+        let prev_ptr_at = self.offset(header, usize_ty.const_int(40, false))?;
+        let prev_ptr = self.b.build_load(ptr_ty, prev_ptr_at, "").map_err(llvm_err)?.into_pointer_value();
+        self.b.build_store(prev_ptr, next).map_err(llvm_err)?;
+        let next_null = self.b.build_is_null(next, "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(next_null, finish_unlink, fix_next).map_err(llvm_err)?;
 
-        self.b.position_at_end(walk);
-        let c = self.b.build_load(ptr_ty, cur, "").map_err(llvm_err)?.into_pointer_value();
-        let c_int = self.b.build_ptr_to_int(c, usize_ty, "").map_err(llvm_err)?;
-        let h_int = self.b.build_ptr_to_int(header, usize_ty, "").map_err(llvm_err)?;
-        let is_it = self.b.build_int_compare(IntPredicate::EQ, c_int, h_int, "").map_err(llvm_err)?;
-        self.b.build_conditional_branch(is_it, found, step).map_err(llvm_err)?;
+        self.b.position_at_end(fix_next);
+        let next_prev_at = self.offset(next, usize_ty.const_int(40, false))?;
+        self.b.build_store(next_prev_at, prev_ptr).map_err(llvm_err)?;
+        self.b.build_unconditional_branch(finish_unlink).map_err(llvm_err)?;
 
-        self.b.position_at_end(step);
-        let c = self.b.build_load(ptr_ty, cur, "").map_err(llvm_err)?.into_pointer_value();
-        let c_null = self.b.build_is_null(c, "").map_err(llvm_err)?;
-        self.b.build_conditional_branch(c_null, bad, advance).map_err(llvm_err)?;
-
-        self.b.position_at_end(advance);
-        self.b.build_store(prev, c).map_err(llvm_err)?;
-        let next = self.b.build_load(ptr_ty, c, "").map_err(llvm_err)?;
-        self.b.build_store(cur, next).map_err(llvm_err)?;
-        self.b.build_unconditional_branch(walk).map_err(llvm_err)?;
-
-        self.b.position_at_end(found);
-        let next = self.b.build_load(ptr_ty, header, "").map_err(llvm_err)?;
-        let prev = self.b.build_load(ptr_ty, prev, "").map_err(llvm_err)?.into_pointer_value();
-        self.b.build_store(prev, next).map_err(llvm_err)?;
+        self.b.position_at_end(finish_unlink);
         self.b.build_store(magic_at, i64_ty.const_zero()).map_err(llvm_err)?;
         self.unlock_global("burdin_rt_live_lock")?;
         self.call(libc_free, &[header.into()])?;
@@ -3562,47 +3555,34 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let void = self.cx.void_type();
         let f = self.function("burdin_rt_untrack", void.fn_type(&[ptr_ty.into()], false));
         let ptr = Self::ptr_param(f, 0);
-        let walk = self.block(f, "walk");
-        let step = self.block(f, "step");
-        let found = self.block(f, "found");
+        let unlink = self.block(f, "unlink");
+        let fix_next = self.block(f, "fix_next");
+        let mark = self.block(f, "mark");
         let done = self.block(f, "done");
         let negative =
             self.b.build_int_sub(usize_ty.const_zero(), usize_ty.const_int(HEADER, false), "").map_err(llvm_err)?;
         let header = self.offset(ptr, negative)?;
-        let live = self.module.get_global("burdin_rt_live").expect("the live list exists").as_pointer_value();
         self.lock_global("burdin_rt_live_lock")?;
-        let prev = self.b.build_alloca(ptr_ty, "untrack.prev").map_err(llvm_err)?;
-        self.b.build_store(prev, live).map_err(llvm_err)?;
-        let cur = self.b.build_alloca(ptr_ty, "untrack.cur").map_err(llvm_err)?;
-        let head = self.b.build_load(ptr_ty, live, "live.head").map_err(llvm_err)?;
-        self.b.build_store(cur, head).map_err(llvm_err)?;
-        self.b.build_unconditional_branch(walk).map_err(llvm_err)?;
-
-        self.b.position_at_end(walk);
-        let c = self.b.build_load(ptr_ty, cur, "").map_err(llvm_err)?.into_pointer_value();
-        let c_null = self.b.build_is_null(c, "").map_err(llvm_err)?;
-        let advance = self.block(f, "advance");
-        self.b.build_conditional_branch(c_null, done, step).map_err(llvm_err)?;
-
-        self.b.position_at_end(step);
-        let c = self.b.build_load(ptr_ty, cur, "").map_err(llvm_err)?.into_pointer_value();
-        let c_int = self.b.build_ptr_to_int(c, usize_ty, "").map_err(llvm_err)?;
-        let h_int = self.b.build_ptr_to_int(header, usize_ty, "").map_err(llvm_err)?;
-        let is_it = self.b.build_int_compare(IntPredicate::EQ, c_int, h_int, "").map_err(llvm_err)?;
-        self.b.build_conditional_branch(is_it, found, advance).map_err(llvm_err)?;
-
-        self.b.position_at_end(advance);
-        let c = self.b.build_load(ptr_ty, cur, "").map_err(llvm_err)?.into_pointer_value();
-        self.b.build_store(prev, c).map_err(llvm_err)?;
-        let next = self.b.build_load(ptr_ty, c, "").map_err(llvm_err)?;
-        self.b.build_store(cur, next).map_err(llvm_err)?;
-        self.b.build_unconditional_branch(walk).map_err(llvm_err)?;
-
-        self.b.position_at_end(found);
-        let next = self.b.build_load(ptr_ty, header, "").map_err(llvm_err)?;
-        let prev = self.b.build_load(ptr_ty, prev, "").map_err(llvm_err)?.into_pointer_value();
-        self.b.build_store(prev, next).map_err(llvm_err)?;
         let magic_at = self.offset(header, usize_ty.const_int(32, false))?;
+        let magic = self.b.build_load(i64_ty, magic_at, "magic").map_err(llvm_err)?.into_int_value();
+        let is_live =
+            self.b.build_int_compare(IntPredicate::EQ, magic, i64_ty.const_int(MAGIC, false), "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(is_live, unlink, done).map_err(llvm_err)?;
+
+        self.b.position_at_end(unlink);
+        let next = self.b.build_load(ptr_ty, header, "").map_err(llvm_err)?.into_pointer_value();
+        let prev_ptr_at = self.offset(header, usize_ty.const_int(40, false))?;
+        let prev_ptr = self.b.build_load(ptr_ty, prev_ptr_at, "").map_err(llvm_err)?.into_pointer_value();
+        self.b.build_store(prev_ptr, next).map_err(llvm_err)?;
+        let next_null = self.b.build_is_null(next, "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(next_null, mark, fix_next).map_err(llvm_err)?;
+
+        self.b.position_at_end(fix_next);
+        let next_prev_at = self.offset(next, usize_ty.const_int(40, false))?;
+        self.b.build_store(next_prev_at, prev_ptr).map_err(llvm_err)?;
+        self.b.build_unconditional_branch(mark).map_err(llvm_err)?;
+
+        self.b.position_at_end(mark);
         self.b.build_store(magic_at, i64_ty.const_int(UNTRACKED_MAGIC, false)).map_err(llvm_err)?;
         self.b.build_unconditional_branch(done).map_err(llvm_err)?;
 
@@ -8052,16 +8032,31 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(())
     }
 
-    /// Copies `len` bytes from `src` into a fresh Burdin allocation and stores it at `out`.
+    /// Copies `len` bytes from `src` into a fresh Burdin allocation and stores it at `out`. No bytes make the empty
+    /// list, with no buffer: a list frees its buffer only when its capacity is above zero (`std/src/list.bd`), so a
+    /// buffer allocated for zero bytes leaked (reading an empty environment variable did, issue #940).
     fn copy_to_byte_list(
         &mut self,
         out: PointerValue<'ctx>,
         src: PointerValue<'ctx>,
         len: IntValue<'ctx>,
     ) -> GenResult<()> {
+        let entry = self.b.get_insert_block().expect("positioned");
+        let f = entry.get_parent().expect("positioned in a function");
+        let copy = self.block(f, "bytes.copy");
+        let done = self.block(f, "bytes.done");
+        let empty =
+            self.b.build_int_compare(IntPredicate::EQ, len, self.usize_ty.const_zero(), "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(empty, done, copy).map_err(llvm_err)?;
+        self.b.position_at_end(copy);
         let buf = self.call_rt_alloc(len)?;
         self.b.build_memcpy(buf, 1, src, 1, len).map_err(llvm_err)?;
-        self.store_byte_list(out, buf, len)
+        let copied = self.b.get_insert_block().expect("positioned");
+        self.b.build_unconditional_branch(done).map_err(llvm_err)?;
+        self.b.position_at_end(done);
+        let ptr = self.b.build_phi(self.ptr_ty, "bytes.ptr").map_err(llvm_err)?;
+        ptr.add_incoming(&[(&self.ptr_ty.const_null(), entry), (&buf, copied)]);
+        self.store_byte_list(out, ptr.as_basic_value().into_pointer_value(), len)
     }
 
     /// Stores an empty list at `out` and returns zero from the current function.

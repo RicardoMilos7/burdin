@@ -271,6 +271,18 @@ Node {
     }
 }
 
+priv fn __err_too_deep(): Result<(), DeError> {
+    Result.Err(DeError.new(format("elements are nested more than {MAX_DEPTH} deep")))
+}
+
+priv fn __err_bad_name(name: str): Result<(), DeError> {
+    Result.Err(DeError.new(format("invalid element name '{}'", name)))
+}
+
+priv fn __err_bad_attr(name: str): Result<(), DeError> {
+    Result.Err(DeError.new(format("invalid attribute name '{}'", name)))
+}
+
 Element {
     /// An element with the qualified name `name`, no namespace, no attributes, and no children.
     ///
@@ -882,17 +894,17 @@ Element {
 
     priv fn write_to(self, mut out: String, pretty: bool, level: usize): Result<(), DeError> {
         if level >= MAX_DEPTH {
-            return Result.Err(DeError.new(format("elements are nested more than {MAX_DEPTH} deep")))
+            return __err_too_deep()
         }
         if !__is_name(self.name.as_str()) {
-            return Result.Err(DeError.new(format("invalid element name '{}'", self.name)))
+            return __err_bad_name(self.name.as_str())
         }
         out.push('<')
         out.push_str(self.name.as_str())
         let mut i: usize = 0
         while i < self.attributes.len() {
             if !__is_name(self.attributes[i].name.as_str()) {
-                return Result.Err(DeError.new(format("invalid attribute name '{}'", self.attributes[i].name)))
+                return __err_bad_attr(self.attributes[i].name.as_str())
             }
             out.push(' ')
             out.push_str(self.attributes[i].name.as_str())
@@ -933,10 +945,18 @@ Element {
                 if !self.children[j].is_blank_text() {
                     out.push('\n')
                     __indent(mut out, level + 1)
-                    self.children[j].write_to(mut out, true, level + 1)?
+                    match self.children[j] {
+                        Node.Element(e) => (*e).write_to(mut out, true, level + 1)?,
+                        // lint: allow(else_on_local_enum)
+                        else => self.children[j].write_to(mut out, true, level + 1)?,
+                    }
                 }
             } else {
-                self.children[j].write_to(mut out, false, level + 1)?
+                match self.children[j] {
+                    Node.Element(e) => (*e).write_to(mut out, false, level + 1)?,
+                    // lint: allow(else_on_local_enum)
+                    else => self.children[j].write_to(mut out, false, level + 1)?,
+                }
             }
             j = j + 1
         }
@@ -3237,4 +3257,411 @@ priv fn __hex_value(b: u8): i32 {
     } else {
         -1
     }
+}
+
+// Tests moved from tests/s3_serialize (issue #1145).
+
+// The `xml` official package (issue #259; spec/serialization.md). The data model is the framework's; this file pins
+// how XML writes and reads it (elements only, `item`, `entry/key/value`, variants as elements), the DOM's builder and
+// namespace-aware lookup, the line-end and byte order mark handling that a fixture file cannot hold (the repository
+// stores LF only), writer errors, the rejection of a DOCTYPE, and a deeply nested input that must be an error rather
+// than a crash.
+
+priv struct Server : Serialize, Deserialize, Debug {
+    host: String,
+    port: u16,
+    tls: bool,
+}
+
+priv enum Protocol : Serialize, Deserialize, Debug {
+    Http,
+    Https(u16),
+    Both(u16, u16),
+}
+
+priv struct Config : Serialize, Deserialize, Debug {
+    name: String,
+    servers: List<Server>,
+    protocol: Protocol,
+    backup: Option<Server>,
+    weights: Map<String, i32>,
+    note: char,
+}
+
+priv enum Inner : Serialize, Deserialize, Debug {
+    Unit,
+    One(i32),
+}
+
+priv enum Outer : Serialize, Deserialize, Debug {
+    Value(Option<i32>),
+    Pair(Option<i32>, Inner),
+}
+
+priv fn show(text: str) {
+    match parse(text) {
+        Result.Ok(doc) => testout.line(format("ok {}", doc.to_xml().unwrap())),
+        Result.Err(e) => testout.line(format("err {}", e.to_string())),
+    }
+}
+
+test "xml" {
+    let mut servers = List<Server>.new()
+    servers.push(Server { host: "a.example".to_string(), port: 80, tls: false })
+    servers.push(Server { host: "b.example".to_string(), port: 443, tls: true })
+    let mut weights = Map<String, i32>.new()
+    weights.insert("a".to_string(), 1)
+    let value = Config {
+        name: "edge & co".to_string(),
+        servers,
+        protocol: Protocol.Both(80, 443),
+        backup: Option.None,
+        weights,
+        note: 'é',
+    }
+    let text = to_string(value).unwrap()
+    testout.line(format("{}", text))
+
+    let read: Result<Config, DeError> = from_str(text.as_str())
+    let back = read.unwrap()
+    testout.line(format("{} {} {}", back.name, back.servers.len(), back.note))
+    match back.protocol {
+        Protocol.Both(first, second) => testout.line(format("both {first} {second}")),
+        Protocol.Http => testout.line(format("http")),
+        Protocol.Https(_port) => testout.line(format("https")),
+    }
+    match back.backup {
+        Option.Some(server) => testout.line(format("backup {}", server.port)),
+        Option.None => testout.line(format("no backup")),
+    }
+
+    let small = Server { host: "a".to_string(), port: 1, tls: true }
+    testout.text(format("{}", to_string_pretty(small).unwrap()))
+
+    let missing: Result<Config, DeError> = from_str("<Config><name>edge</name></Config>")
+    testout.line(format("{}", missing.unwrap_err().to_string()))
+    let wrong: Result<Server, DeError> = from_str("<Server><host>h</host><port>x</port><tls>true</tls></Server>")
+    testout.line(format("{}", wrong.unwrap_err().to_string()))
+    let variant: Result<Protocol, DeError> = from_str("<Protocol><Ftp/></Protocol>")
+    testout.line(format("{}", variant.unwrap_err().to_string()))
+    let closing: Result<Server, DeError> = from_str("<Server>\n  <host>a</hos>\n</Server>")
+    testout.line(format("{}", closing.unwrap_err().to_string()))
+
+    let nested = to_string(Outer.Value(Option.None)).unwrap()
+    testout.line(format("{}", nested))
+    let both = to_string(Outer.Pair(Option.Some(1), Inner.One(2))).unwrap()
+    testout.line(format("{}", both))
+    let again: Result<Outer, DeError> = from_str(both.as_str())
+    match again {
+        Result.Ok(Outer.Pair(value, inner)) => match value {
+            Option.Some(n) => match inner {
+                Inner.One(m) => testout.line(format("pair {} {}", n, m)),
+                Inner.Unit => testout.line(format("pair unit")),
+            }
+            Option.None => testout.line(format("pair none")),
+        }
+        Result.Ok(_) => testout.line(format("unexpected variant")),
+        Result.Err(e) => testout.line(format("{}", e.to_string())),
+    }
+
+    // Line ends are normalized to a line feed, and a byte order mark is skipped.
+    show("<a>x\r\ny\rz</a>")
+    let mut bom = List<u8>.new()
+    bom.push(239)
+    bom.push(187)
+    bom.push(191)
+    let mark = from_utf8(bom[0..bom.len()]).unwrap()
+    let mut marked = mark
+    marked.push_str("<a/>")
+    show(marked.as_str())
+    show("<a b=\"1\r\n2\t3\"/>")
+    show("<a>&#13;</a>")
+
+    // A DOCTYPE is refused, so no entity is ever expanded.
+    show("<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>")
+    show("<!DOCTYPE a><a/>")
+    show("<a>&x;</a>")
+
+    // The builder, the serializer, and the namespace-aware lookup.
+    let mut root = Element.new("feed").with_namespace("urn:feed")
+    root.set_attr("version", "1")
+    root.set_attr_ns("xml:lang", "http://www.w3.org/XML/1998/namespace", "en")
+    root.push_comment(" built ")
+    let entry = Element.new("entry").with_attr("id", "a&b").with_text("hello <world>")
+    root.push_child(entry)
+    let mut title = Element.new("dc:title")
+    title.set_namespace("urn:dc")
+    title.push_cdata("a ]] b")
+    root.push_child(title)
+    let doc = Document.new(root).with_declaration()
+    testout.line(format("{}", doc.to_xml().unwrap()))
+    testout.text(format("{}", doc.to_xml_pretty().unwrap()))
+    let parsed = parse(doc.to_xml_pretty().unwrap().as_str()).unwrap()
+    testout.line(format("{}", parsed.to_xml_pretty().unwrap() == doc.to_xml_pretty().unwrap()))
+    testout.line(format("{}", parsed.root.child_ns("urn:dc", "title").unwrap().text()))
+    testout.line(format("{}", parsed.root.child_ns("urn:feed", "title").is_none()))
+    testout.line(format("{}", parsed.root.attr_ns("http://www.w3.org/XML/1998/namespace", "lang").unwrap()))
+    testout.line(format("{}", parsed.root.lookup_namespace("").unwrap()))
+
+    // The writer reports what XML cannot hold.
+    testout.line(format("{}", Element.new("a b").to_xml().unwrap_err().to_string()))
+    testout.line(format("{}", Element.new("a").with_text("x\0y").to_xml().unwrap_err().to_string()))
+    let mut dashes = Element.new("a")
+    dashes.push_comment("a--b")
+    testout.line(format("{}", dashes.to_xml().unwrap_err().to_string()))
+
+    // A very deep document is an error and never overflows the stack.
+    let mut deep = String.new()
+    let mut i: usize = 0
+    while i < 100000 {
+        deep.push_str("<a>")
+        i = i + 1
+    }
+    match parse(deep.as_str()) {
+        Result.Ok(_) => testout.line(format("deep parsed")),
+        Result.Err(e) => testout.line(format("deep {}", e.to_string())),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "<Config><name>edge &amp; co</name><servers><item><host>a.example</host><port>80</port><tls>false</tls></item><item><host>b.example</host><port>443</port><tls>true</tls></item></servers><protocol><Both><item>80</item><item>443</item></Both></protocol><backup><None/></backup><weights><entry><key>a</key><value>1</value></entry></weights><note>é</note></Config>",
+            "edge & co 2 é",
+            "both 80 443",
+            "no backup",
+            "<Server>",
+            "  <host>a</host>",
+            "  <port>1</port>",
+            "  <tls>true</tls>",
+            "</Server>",
+            "missing field 'servers'",
+            "line 1, column 23: expected an integer at port",
+            "unknown variant 'Ftp' of Protocol",
+            "line 2, column 10: the closing tag </hos> does not match <host>",
+            "<Outer><Value><None/></Value></Outer>",
+            "<Outer><Pair><item><Some>1</Some></item><item><One>2</One></item></Pair></Outer>",
+            "pair 1 2",
+            "ok <a>x",
+            "y",
+            "z</a>",
+            "ok <a/>",
+            "ok <a b=\"1 2 3\"/>",
+            "ok <a>&#13;</a>",
+            "err line 1, column 1: a DOCTYPE is not supported: DTDs and external entities are rejected",
+            "err line 1, column 1: a DOCTYPE is not supported: DTDs and external entities are rejected",
+            "err line 1, column 4: undefined entity '&x;': only the five predefined entities exist",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"urn:feed\" version=\"1\" xml:lang=\"en\"><!-- built --><entry id=\"a&amp;b\">hello &lt;world&gt;</entry><dc:title xmlns:dc=\"urn:dc\"><![CDATA[a ]] b]]></dc:title></feed>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<feed xmlns=\"urn:feed\" version=\"1\" xml:lang=\"en\">",
+            "  <!-- built -->",
+            "  <entry id=\"a&amp;b\">hello &lt;world&gt;</entry>",
+            "  <dc:title xmlns:dc=\"urn:dc\"><![CDATA[a ]] b]]></dc:title>",
+            "</feed>",
+            "true",
+            "a ]] b",
+            "true",
+            "en",
+            "urn:feed",
+            "invalid element name 'a b'",
+            "the character U+0000 cannot be written in XML",
+            "a comment cannot contain '--' or end with '-'",
+            "deep line 1, column 769: elements are nested more than 256 deep",
+        ]))?
+}
+
+// One section of packages/xml/README.md per test: the mapping of every shape, the forgiving reader, entities and
+// namespaces, the DOM's queries, and what the writer escapes or refuses.
+
+priv struct TestScalars : Serialize, Deserialize, Debug {
+    b: bool,
+    i: i8,
+    u: u64,
+    f: f64,
+    c: char,
+    s: String,
+    e: String,
+}
+
+priv struct TestFloats : Serialize, Deserialize, Debug {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+}
+
+priv struct TestPerson : Serialize, Deserialize, Debug, Eq {
+    name: String,
+    age: u8,
+}
+
+priv struct TestFlag : Serialize, Deserialize, Debug {
+    b: bool,
+}
+
+priv fn test_parse_error(text: str): String {
+    parse(text).unwrap_err().to_string()
+}
+
+test "every scalar shape writes as element text and reads back" {
+    let value = TestScalars {
+        b: true,
+        i: -8,
+        u: u64.MAX,
+        f: 0.25,
+        c: '<',
+        s: "a&b".to_string(),
+        e: String.new(),
+    }
+    let text = to_string(value).unwrap()
+    assert_eq(
+        text.as_str(),
+        "<TestScalars><b>true</b><i>-8</i><u>18446744073709551615</u><f>0.25</f><c>&lt;</c><s>a&amp;b</s><e/></TestScalars>",
+    )?
+    let back = from_str<TestScalars>(text.as_str()).unwrap()
+    assert(back.b && back.i == -8 && back.u == u64.MAX && back.f == 0.25 && back.c == '<')?
+    assert_eq(back.s.as_str(), "a&b")?
+    assert_eq(back.e.as_str(), "")?
+    let floats = TestFloats { a: 1.0, b: f64.NAN, c: f64.INFINITY, d: f64.NEG_INFINITY }
+    let float_text = to_string(floats).unwrap()
+    assert_eq(float_text.as_str(), "<TestFloats><a>1</a><b>NaN</b><c>INF</c><d>-INF</d></TestFloats>")?
+    let float_back = from_str<TestFloats>(float_text.as_str()).unwrap()
+    assert(
+        float_back.a == 1.0
+            && float_back.b.is_nan()
+            && float_back.c == f64.INFINITY
+            && float_back.d == f64.NEG_INFINITY,
+    )?
+}
+
+test "sequences, maps, and the root name" {
+    let mut numbers = List<i32>.new()
+    numbers.push(1)
+    numbers.push(2)
+    assert_eq(to_string(numbers).unwrap().as_str(), "<root><item>1</item><item>2</item></root>")?
+    let mut more = List<i32>.new()
+    more.push(3)
+    assert_eq(to_document_root(more, "nums").unwrap().to_xml().unwrap().as_str(), "<nums><item>3</item></nums>")?
+    let mut map = Map<String, i32>.new()
+    map.insert("k".to_string(), 1)
+    assert_eq(to_string(map).unwrap().as_str(), "<root><entry><key>k</key><value>1</value></entry></root>")?
+    let read = from_str<List<i32>>("<anything>\n  <item>4</item>\n  <item> 5 </item>\n</anything>").unwrap()
+    assert_eq(read.len(), 2)?
+    assert_eq(read[1], 5)?
+    assert_eq(
+        to_string_pretty(TestPerson { name: "a".to_string(), age: 1 }).unwrap().as_str(),
+        "<TestPerson>\n  <name>a</name>\n  <age>1</age>\n</TestPerson>\n",
+    )?
+}
+
+test "the reader ignores what is not data" {
+    let text = "<?xml version=\"1.0\"?><!-- c --><p:Whatever xmlns:p=\"urn:x\" id=\"1\"><p:age> 7 </p:age><?pi data?><!-- x --><name><![CDATA[a<b]]></name></p:Whatever>"
+    let person = from_str<TestPerson>(text).unwrap()
+    assert_eq(person, TestPerson { name: "a<b".to_string(), age: 7 })?
+    let spaced = from_str<TestPerson>("<P><name> x </name><age>1</age></P>").unwrap()
+    assert_eq(spaced.name.as_str(), " x ")?
+}
+
+test "the reader reports bad data with its position and path" {
+    let mixed = from_str<TestPerson>("<P>x<name>a</name><age>1</age></P>")
+    assert(mixed.unwrap_err().to_string().contains("unexpected text in <P>"))?
+    let twice = from_str<TestPerson>("<P><name>a</name><name>b</name><age>1</age></P>")
+    assert(twice.unwrap_err().to_string().contains("duplicate field 'name'"))?
+    let unknown = from_str<TestPerson>("<P><name>a</name><age>1</age><colour>red</colour></P>")
+    assert(unknown.unwrap_err().to_string().contains("unknown field 'colour'"))?
+    let missing = from_str<TestPerson>("<P><name>a</name></P>")
+    assert_eq(missing.unwrap_err().to_string().as_str(), "missing field 'age'")?
+    let wide = from_str<TestPerson>("<P><name>a</name><age>300</age></P>")
+    assert_eq(wide.unwrap_err().to_string().as_str(), "line 1, column 18: a number that does not fit in u8 at age")?
+    let flag = from_str<TestFlag>("<F>\n  <b>yes</b>\n</F>")
+    assert_eq(flag.unwrap_err().to_string().as_str(), "line 2, column 3: expected 'true' or 'false' at b")?
+    assert_eq(
+        test_parse_error("<name>x</nam>").as_str(),
+        "line 1, column 8: the closing tag </nam> does not match <name>",
+    )?
+    assert(parse("<a>").is_err())?
+    assert(parse("").is_err())?
+    assert(parse("<a></a><b/>").is_err())?
+}
+
+test "entities and character references are decoded, and nothing else is" {
+    let doc = parse("<a t=\"&quot;&apos;\">&lt;&gt;&amp;&#65;&#x42;</a>").unwrap()
+    assert_eq(doc.root.text().as_str(), "<>&AB")?
+    assert_eq(doc.root.attr("t"), Option.Some("\"'".to_string()))?
+    assert(test_parse_error("<a>&nbsp;</a>").contains("undefined entity"))?
+    assert(parse("<a>&#0;</a>").is_err())?
+    assert(parse("<a>&#xD800;</a>").is_err())?
+    assert(parse("<a>&amp</a>").is_err())?
+    let normalized = parse("<a v=\"x\ty\">1\r\n2\r3</a>").unwrap()
+    assert_eq(normalized.root.text().as_str(), "1\n2\n3")?
+    assert_eq(normalized.root.attr("v"), Option.Some("x y".to_string()))?
+}
+
+test "namespaces resolve prefixes and defaults" {
+    let doc = parse(
+        "<a xmlns=\"urn:d\" xmlns:p=\"urn:p\"><p:b c=\"1\" p:d=\"2\"/><e xmlns=\"\"/><x:y xmlns:x=\"urn:x\"/></a>",
+    ).unwrap()
+    assert_eq(doc.root.namespace.as_str(), "urn:d")?
+    let b = doc.root.child_ns("urn:p", "b").unwrap()
+    assert_eq(b.prefix().as_str(), "p")?
+    assert_eq(b.local_name().as_str(), "b")?
+    assert_eq(b.attr_ns("", "c"), Option.Some("1".to_string()))?
+    assert_eq(b.attr_ns("urn:p", "d"), Option.Some("2".to_string()))?
+    assert(b.is_named("urn:p", "b"))?
+    assert_eq(doc.root.child("e").unwrap().namespace.as_str(), "")?
+    assert(doc.root.find_ns("urn:x", "y").is_some())?
+    assert_eq(doc.root.lookup_namespace("p"), Option.Some("urn:p".to_string()))?
+    assert_eq(
+        doc.root.lookup_namespace("xml"),
+        Option.Some("http://www.w3.org/XML/1998/namespace".to_string()),
+    )?
+    assert(parse("<p:a/>").is_err())?
+    assert(parse("<a xmlns:p=\"\"/>").is_err())?
+    assert(parse("<a xmlns:xml=\"urn:x\"/>").is_err())?
+    assert(parse("<a xmlns:p=\"urn:p\" xmlns:q=\"urn:p\" p:x=\"1\" q:x=\"2\"/>").is_err())?
+    assert(parse("<a x=\"1\" x=\"2\"/>").is_err())?
+}
+
+test "the DOM builder and its queries" {
+    let mut list = Element.new("list")
+    list.push_child(Element.new("item").with_text("one"))
+    list.push_text(" and ")
+    list.push_child(Element.new("item").with_child(Element.new("b").with_text("two")))
+    list.push_child(Element.new("other"))
+    assert_eq(list.children_named("item").len(), 2)?
+    assert_eq(list.elements().len(), 3)?
+    assert_eq(list.text().as_str(), " and ")?
+    assert_eq(list.text_content().as_str(), "one and two")?
+    assert(list.child("missing").is_none())?
+    let mut tagged = Element.new("t").with_attr("a", "1")
+    assert(tagged.has_attr("a"))?
+    tagged.set_attr("a", "2")
+    assert_eq(tagged.attr("a"), Option.Some("2".to_string()))?
+    assert(tagged.remove_attr("a"))?
+    assert(!tagged.remove_attr("a"))?
+    let copied = list.copy()
+    assert_eq(copied.to_xml().unwrap(), list.to_xml().unwrap())?
+    assert_eq(
+        Document.new(Element.new("r")).with_declaration().to_xml().unwrap().as_str(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><r/>",
+    )?
+}
+
+test "the writer escapes text and attributes and refuses what XML cannot hold" {
+    let escaped = Element.new("a").with_attr("v", "\"<&>").with_text("<&>\r")
+    assert_eq(escaped.to_xml().unwrap().as_str(), "<a v=\"&quot;&lt;&amp;&gt;\">&lt;&amp;&gt;&#13;</a>")?
+    let breaks = Element.new("a").with_attr("v", "x\ty\nz")
+    let reread = parse(breaks.to_xml().unwrap().as_str()).unwrap()
+    assert_eq(reread.root.attr("v"), Option.Some("x\ty\nz".to_string()))?
+    let mut cdata = Element.new("a")
+    cdata.push_cdata("x]]>y")
+    assert(cdata.to_xml().is_err())?
+    let mut instruction = Element.new("a")
+    instruction.push_instruction("xml", "v")
+    assert(instruction.to_xml().is_err())?
+    assert(Element.new("1a").to_xml().is_err())?
+    assert(Element.new("a").with_attr("b c", "1").to_xml().is_err())?
+    let mut deep = Element.new("leaf")
+    let mut depth: usize = 0
+    while depth < 260 {
+        deep = Element.new("n").with_child(deep)
+        depth = depth + 1
+    }
+    assert(deep.to_xml().is_err())?
 }

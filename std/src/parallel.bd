@@ -896,3 +896,178 @@ fn par_range(start: i64, end: i64): ParRange {
     }
     ParRange { start: start, len: (end - start) as usize }
 }
+
+// Tests moved from tests/s3_parallel (issue #1145).
+
+// Empty and single-item pipelines, and one below the chunk threshold: no task starts, and the answers are the
+// sequential ones (spec/parallel.md, PR4).
+
+test "empty single" {
+    let empty = List<i64>.new()
+    let zero: i64 = 0
+    testout.line(
+        format(
+            "{} {} {} {} {} {:?} {:?}",
+            empty.par_iter().count(),
+            empty.par_iter().fold(zero, |a, x| a + *x, |a, b| a + b),
+            empty.par_iter().map(|x| *x).collect().len(),
+            empty.par_iter().any(|x| *x > 0),
+            empty.par_iter().all(|x| *x > 0),
+            empty.par_iter().map(|x| *x).find(|x| *x > 0),
+            empty.par_iter().map(|x| *x).max_by_key(|x| *x),
+        ),
+    )
+    let mut one = List<i64>.new()
+    one.push(42)
+    testout.line(
+        format(
+            "{} {} {} {:?}",
+            one.par_iter().count(),
+            one.par_iter().any(|x| *x == 42),
+            one.par_iter().all(|x| *x == 42),
+            one.par_iter().map(|x| *x).find(|x| *x == 42),
+        ),
+    )
+    testout.line(format("{:?}", one.par_iter().map(|x| *x).collect()))
+    let few = par_range(0, 5).map(|x| x + 1).reduce(|| 0, |a, b| a + b) - 8
+    testout.line(format("{}", few))
+    assert_eq(testout.taken(), testout.lines(["0 0 0 false true None None", "1 true true Some(42)", "[42]", "7"]))?
+}
+
+// `par_iter_mut` hands each item to one worker, so every position is written exactly once; the borrow of the list
+// ends when the pipeline does (spec/parallel.md, PR6).
+
+test "iter mut" {
+    let mut xs = List<i64>.new()
+    let mut i: i64 = 0
+    while i < 100000 {
+        xs.push(i)
+        i = i + 1
+    }
+    xs.par_iter_mut().for_each(|x| { *x = *x * 2 })
+    let mut ok = true
+    let mut j: usize = 0
+    while j < xs.len() {
+        if xs[j] != j as i64 * 2 {
+            ok = false
+        }
+        j = j + 1
+    }
+    testout.line(format("{} {}", xs.len(), ok))
+    xs.par_iter_mut().for_each_indexed(|k, x| { *x = k as i64 })
+    testout.line(format("{} {}", xs.par_iter().enumerate().all(|p| *p.1 == p.0 as i64), xs.par_iter().all(|x| *x >= 0)))
+    let mut small = List<i64>.new()
+    small.push(1)
+    small.push(1)
+    small.push(1)
+    small.par_iter_mut().for_each(|x| { *x = *x + 1 })
+    testout.line(format("{}", small.par_iter().map(|x| *x).reduce(|| 0, |a, b| a + b) / 2))
+    assert_eq(testout.taken(), testout.lines(["100000 true", "true true", "3"]))?
+}
+
+// A pipeline inside a task, inside another pipeline's closure, and from several tasks at once: each parks on its
+// scope instead of blocking a worker, and the pool is the scheduler's own (spec/parallel.md, PR7).
+
+priv fn digit_sum(n: i64): i64 {
+    par_range(0, n).map(|j| j % 10).reduce(|| 0, |a, b| a + b)
+}
+
+test "nested" {
+    task.set_workers(2)
+    // Inside a task: 2000 positions, each worth the digit sum of 2000 (9 * 200 * 5 = 9000)... summed: 2000 * 9000 / 2.
+    let h = task.spawn(|| par_range(0, 2000).map(|_i| digit_sum(2000)).reduce(|| 0, |a, b| a + b))
+    testout.line(format("{}", h.join() / 2))
+    // Inside another pipeline's closure: each outer position counts itself once in an inner pipeline.
+    let hits = par_range(0, 1000)
+        .map(|i| par_range(0, 1000).filter(|j| *j == i).count() as i64)
+        .reduce(|| 0, |a, b| a + b)
+    testout.line(format("{}", hits))
+    // Several tasks, each running its own pipeline.
+    let a = task.spawn(|| par_range(0, 4000).count() as i64)
+    let b = task.spawn(|| par_range(0, 4000).count() as i64)
+    testout.line(format("{}", a.join() + b.join()))
+    assert_eq(testout.taken(), testout.lines(["9000000", "1000", "8000"]))?
+}
+
+// map, filter, collect, fold, count, any, all, and find over 100000 items: results are the sequential ones, and
+// `collect` and `find` follow source order (spec/parallel.md, PR2).
+
+test "ordered basic" {
+    let mut xs = List<i64>.new()
+    let mut i: i64 = 0
+    while i < 100000 {
+        xs.push(i)
+        i = i + 1
+    }
+    testout.line(format("{}", xs.par_iter().count()))
+    testout.line(format("{}", xs.par_iter().map(|x| *x).reduce(|| 0, |a, b| if a > b { a } else { b })))
+    let zero: i64 = 0
+    let total = xs.par_iter().fold(zero, |sum, x| sum + *x, |a, b| a + b)
+    testout.line(format("sum {}", total))
+    let evens = xs.par_iter().filter(|x| **x % 2 == 0).map(|x| *x).collect()
+    testout.line(format("evens {} first {} last {}", evens.len(), evens[0], evens[evens.len() - 1]))
+    testout.line(format("any {} all {}", xs.par_iter().any(|x| *x == 77777), xs.par_iter().all(|x| *x < 99999)))
+    testout.line(format("find {:?}", xs.par_iter().map(|x| *x).find(|x| *x % 7 == 0 && *x > 0)))
+    assert_eq(testout.taken(), testout.lines([
+            "100000",
+            "99999",
+            "sum 4999950000",
+            "evens 50000 first 0 last 99998",
+            "any true all false",
+            "find Some(7)",
+        ]))?
+}
+
+// Sources and adapters: `par_range`, `skip`/`take` in either order, `enumerate`, `map` to owned items, `par_into_iter`
+// moving strings out of a list, and the order-dependent consumers (spec/parallel.md, PR2, PR5).
+
+test "sources adapters" {
+    testout.line(format("{}", par_range(0, 10000).map(|x| x * 2).count()))
+    testout.line(format("{}", par_range(5, 5).count()))
+    testout.line(format("{:?}", par_range(0, 5000).skip(10).take(5).collect()))
+    testout.line(format("{:?}", par_range(0, 5000).take(8).skip(5).collect()))
+    testout.line(format("{}", par_range(100, 5000).enumerate().map(|p| p.0 as i64 + p.1).reduce(|| 0, |a, b| a + b)))
+    let xs: List<String> = par_range(0, 3000).map(|i| i.to_string()).collect()
+    testout.line(format("{} {}", xs.len(), xs[2999]))
+    testout.line(format("{}", xs.par_into_iter().map(|s| s.len()).reduce(|| 0, |a, b| a + b)))
+    testout.line(format("{:?}", par_range(0, 20000).max_by_key(|x| *x % 100)))
+    testout.line(format("{:?}", par_range(0, 20000).min_by_key(|x| *x % 100)))
+    testout.line(format("{:?}", par_range(0, 20000).filter(|x| *x % 7 == 0 && *x > 0).find(|x| *x > 0)))
+    testout.line(
+        format(
+            "{:?}",
+            par_range(0, 20000)
+                .filter_map(|x| if x % 5 == 0 { Option.Some(x / 5) } else { Option.None })
+                .find(|x| *x > 24),
+        ),
+    )
+    assert_eq(testout.taken(), testout.lines([
+            "10000",
+            "0",
+            "[10, 11, 12, 13, 14]",
+            "[5, 6, 7]",
+            "24495100",
+            "3000 2999",
+            "10890",
+            "Some(19999)",
+            "Some(0)",
+            "Some(7)",
+            "Some(25)",
+        ]))?
+}
+
+// A panic inside an adapter aborts the process like any task panic: there is no unwinding and no error channel
+// (spec/tasks.md, TK8; spec/parallel.md, PR8).
+
+test "panic aborts" [should_panic("boom")] {
+    println("before")
+    let n = par_range(0, 5000)
+        .map(|x| {
+            if x == 4000 {
+                panic("boom")
+            }
+            x
+        })
+        .count()
+    println("never {}", n)
+}

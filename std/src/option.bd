@@ -619,3 +619,357 @@ fn Result<T, E>.is_err_and<F: FnOnce(&E): bool>(self, own f: F): bool {
         Result.Err(e) => f(&e),
     }
 }
+
+// Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; a test's helpers are `priv` so they never
+// reach the prelude.
+
+priv enum TestMathError : Copy, Clone, Eq {
+    DivideByZero,
+    Negative,
+}
+
+priv fn test_find_index(xs: [i32], target: i32): Option<usize> {
+    for i in 0..xs.len() {
+        if xs[i] == target {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+priv fn test_safe_div(a: i32, b: i32): Result<i32, TestMathError> {
+    if b == 0 {
+        Result.Err(TestMathError.DivideByZero)
+    } else {
+        Result.Ok(a / b)
+    }
+}
+
+test "Option: match, orelse, unwrap, expect, and the predicates" {
+    let xs = [5, 8, 13]
+    let s = xs[0..3]
+    assert_eq(test_find_index(s, 13), Option.Some(2))?
+    let a = test_find_index(s, 8) orelse 100
+    let b = test_find_index(s, 9) orelse 100
+    assert_eq(a, 1)?
+    assert_eq(b, 100)?
+    assert_eq(test_find_index(s, 5).unwrap(), 0)?
+    assert_eq(test_find_index(s, 8).expect("present"), 1)?
+    assert_eq(test_find_index(s, 5).is_some(), true)?
+    assert_eq(test_find_index(s, 6).is_none(), true)?
+}
+
+test "Result: match on the error variant, orelse, and unwrap" {
+    assert_eq(test_safe_div(10, 2).unwrap(), 5)?
+    let what = match test_safe_div(1, 0) {
+        Result.Ok(_) => "ok",
+        Result.Err(TestMathError.DivideByZero) => "div by zero",
+        Result.Err(_) => "other",
+    }
+    assert_eq(what, "div by zero")?
+    let v = test_safe_div(7, 0) orelse -1
+    assert_eq(v, -1)?
+    assert_eq(test_safe_div(9, 3).unwrap(), 3)?
+    assert(test_safe_div(9, 3).is_ok())?
+    assert(test_safe_div(9, 0).is_err())?
+}
+
+test "unwrap on None aborts" [should_panic] {
+    let none: Option<i32> = Option.None
+    let _ = none.unwrap()
+}
+
+test "expect on None aborts with its message" [should_panic("the value was required")] {
+    let none: Option<i32> = Option.None
+    let _ = none.expect("the value was required")
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// `Option<T>` and `Result<T, E>` implement Clone, Eq, Ord, Hash, and Debug when their payloads do; `Option` also
+// has a default (`None`), while `Result` has none (`spec/stdlib.md`, "Interface coverage").
+
+priv struct OptionHolder : Copy, Clone, Eq, Ord, Hash, Default, Debug {
+    value: Option<i32>,
+}
+
+priv struct ResultHolder : Copy, Clone, Eq, Ord, Hash, Debug {
+    value: Result<i32, i32>,
+}
+
+test "interfaces option result" {
+    testout.line(format("{}", OptionHolder.default().value.is_none()))
+    testout.line(
+        format(
+            "{} {}",
+            OptionHolder { value: Option.None }.value < OptionHolder { value: Option.Some(0) }.value,
+            OptionHolder { value: Option.Some(1) } < OptionHolder { value: Option.Some(2) },
+        ),
+    )
+    let ok = ResultHolder { value: Result.Ok(1) }
+    let other = ResultHolder { value: Result.Ok(1) }
+    testout.line(format("{} {} {}", ok == other, ok.hash() == other.hash(), ok.clone() == ok))
+    // `Ok` is the first variant, so every `Ok` sorts before every `Err`.
+    testout.line(
+        format(
+            "{} {}",
+            (ResultHolder { value: Result.Ok(9) }.value) < (ResultHolder { value: Result.Err(0) }.value),
+            (ResultHolder { value: Result.Err(1) }.value) < (ResultHolder { value: Result.Err(2) }.value),
+        ),
+    )
+    assert_eq(testout.taken(), testout.lines(["true", "true true", "true true true", "true true"]))?
+}
+
+// The `Option` combinators (`spec/stdlib.md`, `Option` and `Result` combinators).
+
+priv fn double_if_big(x: i32): Option<i32> {
+    if x > 2 {
+        Option.Some(x * 2)
+    } else {
+        Option.None
+    }
+}
+
+test "option combinators" {
+    let a: Option<i32> = Option.Some(3)
+    let n: Option<i32> = Option.None
+    testout.line(format("{a.map(|x| x + 1):?}"))
+    testout.line(format("{n.map(|x| x + 1):?}"))
+    testout.line(format("{a.and_then(double_if_big):?}"))
+    testout.line(format("{Option.Some(1).and_then(double_if_big):?}"))
+
+    testout.line(format("{n.unwrap_or(7)}"))
+    testout.line(format("{a.unwrap_or(7)}"))
+    testout.line(format("{n.unwrap_or_else(|| 9)}"))
+
+    testout.line(format("{n.or(Option.Some(3)):?}"))
+    testout.line(format("{n.or_else(|| Option.Some(8)):?}"))
+    testout.line(format("{a.and(n):?}"))
+    testout.line(format("{a.xor(n).and(Option.Some(1)):?}"))
+    testout.line(format("{a.xor(Option.Some(2)):?}"))
+    let pair = Option.Some(1).zip(Option.Some(String.from("hi")))
+    testout.line(format("{pair:?}"))
+    testout.line(format("{Option.Some(1).zip(n):?}"))
+
+    testout.line(format("{a.map_or(0, |x| x * 3 + 1)}"))
+    testout.line(format("{n.map_or(-1, |x| x * 3 + 1)}"))
+    testout.line(format("{a.map_or_else(|| 0, |x| x + 2)}"))
+    testout.line(format("{n.map_or_else(|| -5, |x| x + 2)}"))
+
+    let ok: Result<i32, String> = Option.Some(2).ok_or(String.from("missing"))
+    let bad: Result<i32, String> = n.ok_or(String.from("missing"))
+    testout.line(format("{ok:?}"))
+    testout.line(format("{bad:?}"))
+    let ok2: Result<i32, String> = Option.Some(2).ok_or_else(|| String.from("computed"))
+    let bad2: Result<i32, String> = n.ok_or_else(|| String.from("computed"))
+    testout.line(format("{ok2:?}"))
+    testout.line(format("{bad2:?}"))
+
+    testout.line(format("{Option.Some(4).filter(|x| *x % 2 == 0):?}"))
+    testout.line(format("{Option.Some(3).filter(|x| *x % 2 == 0):?}"))
+    testout.line(format("{a.is_some_and(|x| *x > 2)}"))
+    testout.line(format("{a.is_some_and(|x| *x > 5)}"))
+    testout.line(format("{n.is_none_or(|x| *x > 5)}"))
+    testout.line(format("{a.is_none_or(|x| *x > 5)}"))
+    assert_eq(testout.taken(), testout.lines([
+            "Some(4)",
+            "None",
+            "Some(6)",
+            "None",
+            "7",
+            "3",
+            "9",
+            "Some(3)",
+            "Some(8)",
+            "None",
+            "Some(1)",
+            "None",
+            "Some((1, \"hi\"))",
+            "None",
+            "10",
+            "-1",
+            "5",
+            "-5",
+            "Ok(2)",
+            "Err(\"missing\")",
+            "Ok(2)",
+            "Err(\"computed\")",
+            "Some(4)",
+            "None",
+            "true",
+            "false",
+            "true",
+            "false",
+        ]))?
+}
+
+// `flatten` gives the inner `Some`; a `None` at either level gives `None`. A non-`Copy` payload moves out.
+
+test "option flatten" {
+    let a: Option<Option<i32>> = Option.Some(Option.Some(4))
+    let b: Option<Option<i32>> = Option.Some(Option.None)
+    let c: Option<Option<i32>> = Option.None
+    testout.line(format("{a.flatten():?}"))
+    testout.line(format("{b.flatten():?}"))
+    testout.line(format("{c.flatten():?}"))
+
+    let s: Option<Option<String>> = Option.Some(Option.Some(String.from("moved")))
+    let t = s.flatten()
+    testout.line(format("{t:?}"))
+    testout.line(format("{t.is_some()}"))
+    assert_eq(testout.taken(), testout.lines(["Some(4)", "None", "None", "Some(\"moved\")", "true"]))?
+}
+
+// `take` and `replace` change the option in place and hand back the old value.
+
+test "option take replace" {
+    let mut a: Option<i32> = Option.Some(5)
+    let taken = a.take()
+    testout.line(format("{taken:?}"))
+    testout.line(format("{a:?}"))
+    testout.line(format("{a.take():?}"))
+
+    let old = a.replace(1)
+    testout.line(format("{old:?}"))
+    testout.line(format("{a:?}"))
+    let old2 = a.replace(2)
+    testout.line(format("{old2:?}"))
+    testout.line(format("{a:?}"))
+    a = Option.None
+
+    // A non-`Copy` payload moves out and the place is empty afterwards.
+    let mut s: Option<String> = Option.Some(String.from("hello"))
+    match s.take() {
+        Option.Some(text) => testout.line(format("{text}")),
+        Option.None => testout.line(format("none")),
+    }
+    testout.line(format("{s.is_none()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "Some(5)",
+            "None",
+            "None",
+            "None",
+            "Some(1)",
+            "Some(1)",
+            "Some(2)",
+            "hello",
+            "true",
+        ]))?
+}
+
+// `unwrap_or_default` gives the payload of a `Some`, or the default value of `T` for a `None`. The default is the
+// built-in one of each type (`0`, the empty string, `false`, the empty list) or the derived one of a struct.
+
+priv struct Point : Default {
+    x: i32,
+    y: i32,
+}
+
+test "option unwrap or default" {
+    let a: Option<i32> = Option.None
+    let b: Option<i32> = Option.Some(7)
+    testout.line(format("{a.unwrap_or_default()}"))
+    testout.line(format("{b.unwrap_or_default()}"))
+
+    let s: Option<String> = Option.None
+    testout.line(format("[{s.unwrap_or_default()}]"))
+    let k: Option<String> = Option.Some(String.from("kept"))
+    testout.line(format("{k.unwrap_or_default()}"))
+
+    let flag: Option<bool> = Option.None
+    testout.line(format("{flag.unwrap_or_default()}"))
+
+    let p: Option<Point> = Option.None
+    let q = p.unwrap_or_default()
+    testout.line(format("{q.x} {q.y}"))
+
+    let xs: Option<List<i32>> = Option.None
+    testout.line(format("{xs.unwrap_or_default().len()}"))
+    assert_eq(testout.taken(), testout.lines(["0", "7", "[]", "kept", "false", "0 0", "0"]))?
+}
+
+// The `Result` combinators. Most of them take the result by value, so each line builds its own.
+
+priv fn ok(): Result<i32, String> {
+    Result.Ok(10)
+}
+
+priv fn bad(): Result<i32, String> {
+    Result.Err(String.from("bad"))
+}
+
+priv fn length_error(e: String): Result<i32, usize> {
+    Result.Err(e.len())
+}
+
+priv fn halve(x: i32): Result<i32, String> {
+    if x % 2 == 0 {
+        Result.Ok(x / 2)
+    } else {
+        Result.Err(String.from("odd"))
+    }
+}
+
+test "result combinators" {
+    testout.line(format("{ok().map(|x| x * 2):?}"))
+    testout.line(format("{bad().map(|x| x * 2):?}"))
+    let wrapped = bad().map_err(|e| format("wrapped: {e}"))
+    testout.line(format("{wrapped:?}"))
+
+    let first: Result<i32, String> = Result.Ok(1)
+    let kept: Result<i32, usize> = first.or_else(length_error)
+    testout.line(format("{kept:?}"))
+    let second: Result<i32, String> = Result.Err(String.from("1234567"))
+    let recovered: Result<i32, usize> = second.or_else(length_error)
+    testout.line(format("{recovered:?}"))
+
+    testout.line(format("{ok().unwrap_or(0)}"))
+    testout.line(format("{bad().unwrap_or(0)}"))
+    testout.line(format("{bad().unwrap_or_else(|e| e.len() as i32 + 1)}"))
+    testout.line(format("{ok().map_or(0, |x| x * 2)}"))
+    testout.line(format("{bad().map_or(-1, |x| x * 2)}"))
+
+    testout.line(format("{ok().ok():?}"))
+    testout.line(format("{bad().ok():?}"))
+    testout.line(format("{bad().err():?}"))
+    testout.line(format("{ok().err():?}"))
+    testout.line(format("{bad().unwrap_err()}"))
+
+    testout.line(format("{ok().is_ok_and(|x| *x == 10)}"))
+    testout.line(format("{ok().is_ok_and(|x| *x == 11)}"))
+    testout.line(format("{bad().is_err_and(|e| e.len() == 3)}"))
+    testout.line(format("{ok().is_err_and(|e| e.len() == 3)}"))
+
+    testout.line(format("{halve(8).and_then(halve).and_then(halve).unwrap_or(0)}"))
+    assert_eq(testout.taken(), testout.lines([
+            "Ok(20)",
+            "Err(\"bad\")",
+            "Err(\"wrapped: bad\")",
+            "Ok(1)",
+            "Err(7)",
+            "10",
+            "0",
+            "4",
+            "20",
+            "-1",
+            "Some(10)",
+            "None",
+            "Some(\"bad\")",
+            "None",
+            "bad",
+            "true",
+            "false",
+            "true",
+            "false",
+            "1",
+        ]))?
+}
+
+// `unwrap_err` panics on an `Ok`.
+
+test "unwrap err on ok" [should_panic("called unwrap_err on an Ok value")] {
+    let r: Result<i32, String> = Result.Ok(1)
+    println("before")
+    let e = r.unwrap_err()
+    println("{e}")
+}

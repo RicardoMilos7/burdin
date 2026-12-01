@@ -36,7 +36,7 @@ no claim at all.
 | --- | --- | --- | --- | --- |
 | Language, runtime, and code generation (m01-m24) | `tests/run_tests.py` (debug and release) | yes | yes | yes |
 | Host triple and 64-bit `usize`/`isize` | `tests/check_platform.py` | yes | yes | yes |
-| Binary-safe standard output and file I/O | `tests/check_platform_support.py`, `tests/m09_stdlib/file_io_binary.bd` | yes | yes | yes |
+| Binary-safe standard output and file I/O | `tests/check_platform_support.py`, `std/src/io.bd` | yes | yes | yes |
 | Buffered output flushed on return, `process.exit`, and panics | `tests/m02_basics/panic_flushes_stdout.bd`, `tests/m09_stdlib/exit_code.bd` | yes | yes | yes |
 | Panic message and backtrace | `tests/m02_basics/panic_backtrace.bd` | yes; names in debug | yes; names in debug | yes; addresses only |
 | Stack-overflow guard | `tests/m02_basics/stack_overflow_aborts.bd` | yes (SIGSEGV) | yes (SIGSEGV) | yes (vectored handler, 64 KiB stack guarantee) |

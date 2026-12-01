@@ -645,3 +645,128 @@ fn String.make_ascii_uppercase(mut self) {
 fn str.is_ascii(self): bool {
     bytes_is_ascii(self.as_bytes())
 }
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// The ASCII predicates and conversions are exact and never accept a non-ASCII character.
+
+test "char ascii" {
+    testout.line(
+        format(
+            "{'a'.is_ascii_alphabetic()} {'Z'.is_ascii_alphabetic()} {'5'.is_ascii_alphabetic()} {'é'.is_ascii_alphabetic()}",
+        ),
+    )
+    testout.line(
+        format("{'7'.is_ascii_digit()} {'a'.is_ascii_digit()} {'F'.is_ascii_hexdigit()} {'g'.is_ascii_hexdigit()}"),
+    )
+    testout.line(format("{' '.is_ascii_whitespace()} {'x'.is_ascii_whitespace()} {'!'.is_ascii_punctuation()}"))
+    testout.line(format("{'a'.is_ascii_lowercase()} {'A'.is_ascii_uppercase()} {'é'.is_ascii()}"))
+    testout.line(format("{'a'.to_ascii_uppercase()} {'Z'.to_ascii_lowercase()} {'3'.to_ascii_uppercase()}"))
+    testout.line(format("{'q'.eq_ignore_ascii_case('Q')} {'q'.eq_ignore_ascii_case('r')}"))
+    assert_eq(testout.taken(), testout.lines([
+            "true true false false",
+            "true false true false",
+            "true false true",
+            "true true false",
+            "A z 3",
+            "true false",
+        ]))?
+}
+
+// Case conversion is the one-to-one mapping: Latin, Greek, and Cyrillic letters change, everything else stays.
+
+test "char case" {
+    testout.line(
+        format(
+            "{'a'.to_uppercase()} {'é'.to_uppercase()} {'λ'.to_uppercase()} {'я'.to_uppercase()} {'ÿ'.to_uppercase()}",
+        ),
+    )
+    testout.line(
+        format(
+            "{'A'.to_lowercase()} {'É'.to_lowercase()} {'Λ'.to_lowercase()} {'Я'.to_lowercase()} {'Ÿ'.to_lowercase()}",
+        ),
+    )
+    testout.line(format("{'Σ'.to_lowercase()} {'ς'.to_uppercase()} {'ß'.to_uppercase()}"))
+    testout.line(format("{'a'.is_lowercase()} {'É'.is_uppercase()} {'ß'.is_lowercase()} {'1'.is_uppercase()}"))
+    assert_eq(testout.taken(), testout.lines(["A É Λ Я Ÿ", "a é λ я ÿ", "σ Σ ß", "true true true false"]))?
+}
+
+// `is_ascii_alphanumeric` is a letter or digit of ASCII only. `is_ascii_control` is 0 to 31 and 127, while the
+// Unicode `is_control` also takes 128 to 159, so U+0085 (next line) differs between the two.
+
+priv fn at(code: u32): char {
+    code.to_char().unwrap()
+}
+
+test "char control" {
+    testout.line(
+        format(
+            "{'a'.is_ascii_alphanumeric()} {'Z'.is_ascii_alphanumeric()} {'7'.is_ascii_alphanumeric()} {'_'.is_ascii_alphanumeric()} {'é'.is_ascii_alphanumeric()} {' '.is_ascii_alphanumeric()}",
+        ),
+    )
+    testout.line(
+        format(
+            "{'\n'.is_ascii_control()} {'\t'.is_ascii_control()} {at(0).is_ascii_control()} {at(127).is_ascii_control()} {' '.is_ascii_control()} {'a'.is_ascii_control()}",
+        ),
+    )
+    testout.line(format("{'\n'.is_control()} {at(31).is_control()} {' '.is_control()}"))
+    testout.line(format("{at(133).is_ascii_control()} {at(133).is_control()} {at(160).is_control()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "true true true false false false",
+            "true true true true false false",
+            "true true false",
+            "false true false",
+        ]))?
+}
+
+// Digit conversion goes both ways, and a code point becomes a character only when it is a Unicode scalar value.
+
+test "char digits and code points" {
+    testout.line(format("{'f'.to_digit(16):?} {'g'.to_digit(16):?} {'7'.to_digit(8):?} {'8'.to_digit(8):?}"))
+    testout.line(format("{'z'.is_digit(36)} {'z'.is_digit(10)}"))
+    let eleven: u32 = 11
+    let three: u32 = 3
+    let one: u32 = 1
+    testout.line(format("{eleven.digit_char(16):?} {three.digit_char(2):?} {one.digit_char(10):?}"))
+    testout.line(format("{'a'.len_utf8()} {'é'.len_utf8()} {'中'.len_utf8()} {'😀'.len_utf8()}"))
+    let lambda: u32 = 955
+    let surrogate: u32 = 55300
+    testout.line(format("{lambda.to_char():?} {surrogate.to_char():?}"))
+    let a: u32 = 65
+    let e: u8 = 233
+    testout.line(format("{a as char} {e as char}"))
+    assert_eq(testout.taken(), testout.lines([
+            "Some(15) None Some(7) None",
+            "true false",
+            "Some('b') None Some('1')",
+            "1 2 3 4",
+            "Some('λ') None",
+            "A é",
+        ]))?
+}
+
+// The Unicode predicates know letters, decimal digits, and white space beyond ASCII.
+
+test "char unicode classes" {
+    testout.line(
+        format(
+            "{'a'.is_alphabetic()} {'é'.is_alphabetic()} {'λ'.is_alphabetic()} {'я'.is_alphabetic()} {'中'.is_alphabetic()}",
+        ),
+    )
+    testout.line(format("{'1'.is_alphabetic()} {'-'.is_alphabetic()} {' '.is_alphabetic()}"))
+    testout.line(format("{'1'.is_numeric()} {'٣'.is_numeric()} {'a'.is_numeric()}"))
+    testout.line(format("{' '.is_whitespace()} {'x'.is_whitespace()} {'　'.is_whitespace()}"))
+    testout.line(format("{'é'.is_alphanumeric()} {'9'.is_alphanumeric()} {'?'.is_alphanumeric()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "true true true true true",
+            "false false false",
+            "true true false",
+            "true false true",
+            "true true false",
+        ]))?
+}
+
+test "char bad radix" [should_panic("to_digit: radix must be 2 to 36")] {
+    println("before")
+    println("{'1'.to_digit(37):?}")
+}

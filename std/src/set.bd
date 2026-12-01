@@ -4,8 +4,10 @@
 // `==`, lookup, insert, and remove are expected O(1), and the iteration order is not specified. Like `List` and
 // `Map`, a set takes an allocator as its last type argument and stores it (spec/allocators.md).
 
-use alloc.{Allocator, Global}
+use alloc.{Allocator, Arena, Global}
+use deque.Deque
 use fmt.{Debug, Formatter}
+use heap.PriorityHeap
 use iter.{FromIterator, Iterable, Iterator}
 use map.MapEntries
 
@@ -427,4 +429,266 @@ Set<T> : Debug where T: Eq + Debug {
         }
         f.write_str("}}")
     }
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// The standard containers' interfaces (`spec/stdlib.md`, "Interface coverage"): `Set` is Clone, Eq, Debug, and
+// Iterable; `Deque` and `PriorityHeap` are Clone, Eq (Deque only), Debug, and Iterable, and both have a default;
+// `Heap` is Clone and Debug; `Shared` is Clone for every `T`.
+
+test "interfaces std containers" {
+    let mut set = Set<i32>.new()
+    set.insert(1)
+    set.insert(1)
+    testout.line(format("{} {}", set.contains(1), set.clone() == set))
+    let mut deque = Deque<i32>.new()
+    deque.push_back(1)
+    deque.push_front(0)
+    testout.line(format("{}", deque.clone() == deque))
+    testout.line(format("{} {}", Deque<i32>.default().len() == 0, PriorityHeap<i32>.default().len() == 0))
+    let mut heap = PriorityHeap<i32>.new()
+    heap.push(3)
+    heap.push(1)
+    let mut copy = heap.clone()
+    testout.line(format("{} {} {}", copy.len() == 2, heap[0] == 3, copy.pop() == Option.Some(3)))
+    let boxed = Heap.new(String.from("x"))
+    let copy = boxed.clone()
+    testout.line(format("{} {}", format("{:?}", copy) == format("{:?}", boxed), (*copy).len() == 1))
+    assert_eq(testout.taken(), testout.lines(["true true", "true", "true true", "true true true", "true true"]))?
+}
+
+// Union, intersection, difference, and symmetric difference build new sets; the operands are unchanged.
+
+priv fn make(a: i32, b: i32, c: i32): Set<i32> {
+    let mut s = Set<i32>.new()
+    s.insert(a)
+    s.insert(b)
+    s.insert(c)
+    s
+}
+
+priv fn show(s: Set<i32>) {
+    let mut xs = s.to_list()
+    xs.sort()
+    let mut out = String.new()
+    let mut first = true
+    for x in xs {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(x.to_string())
+        first = false
+    }
+    testout.line(format("{}", out))
+}
+
+test "set algebra" {
+    let a = make(1, 2, 3)
+    let b = make(2, 3, 4)
+    show(a.union(b))
+    show(a.intersection(b))
+    show(a.difference(b))
+    show(a.symmetric_difference(b))
+
+    let small = make(2, 3, 3)
+    testout.line(format("{small.is_subset(a)}"))
+    testout.line(format("{a.is_subset(small)}"))
+    testout.line(format("{a.is_superset(small)}"))
+    let far = make(9, 9, 9)
+    testout.line(format("{a.is_disjoint(far)}"))
+    testout.line(format("{a.is_disjoint(b)}"))
+    testout.line(format("{a == a.clone()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "1 2 3 4",
+            "2 3",
+            "1",
+            "1 4",
+            "true",
+            "false",
+            "true",
+            "true",
+            "false",
+            "true",
+        ]))?
+}
+
+// A set stores its allocator as its last type argument, like `List` and `Map`: growing it allocates through
+// `new_in`'s allocator, and the operations that need only the elements work unchanged (`spec/stdlib.md`, "`Set<T>`").
+
+priv struct Counter {
+    count: CPtr<i32>,
+}
+
+Counter : Allocator {
+    fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
+        unsafe { *self.count = *self.count + 1 }
+        unsafe { __alloc(size, align) }
+    }
+
+    fn reallocate(mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
+        unsafe { __realloc(ptr, old_size, new_size, align) }
+    }
+
+    fn deallocate(mut self, ptr: CPtr<u8>, size: usize, align: usize) {
+        unsafe { __dealloc(ptr, size, align) }
+    }
+}
+
+test "set allocator" {
+    let mut count = 0
+    let mut s = unsafe { Set<i32, Counter>.new_in(Counter { count: &mut count as CPtr<i32> }) }
+    s.insert(1)
+    s.insert(2)
+    s.insert(2)
+    s.insert(3)
+    testout.line(format("{s.len()} {count > 0}"))
+    testout.line(format("{s.contains(1)} {s.remove(2)} {s.contains(2)}"))
+
+    let mut arena = Set<i32, Arena>.new_in(Arena.new())
+    arena.insert(10)
+    arena.insert(20)
+    testout.line(format("{arena.len()} {arena.contains(20)}"))
+    assert_eq(testout.taken(), testout.lines(["3 true", "true true false", "2 true"]))?
+}
+
+// `Set` basics: `insert` reports whether the value is new, `remove` whether it was there, and `clear` empties it.
+
+test "set basic" {
+    let mut s = Set<i32>.new()
+    testout.line(format("{s.is_empty()}"))
+    testout.line(format("{s.insert(10)}"))
+    testout.line(format("{s.insert(10)}"))
+    s.insert(20)
+    testout.line(format("{s.len()}"))
+    testout.line(format("{s.contains(10)}"))
+    testout.line(format("{s.contains(11)}"))
+    testout.line(format("{s.remove(10)}"))
+    testout.line(format("{s.remove(10)}"))
+    testout.line(format("{s.len()}"))
+    testout.line(format("{s.contains(20)}"))
+    s.clear()
+    testout.line(format("{s.len()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "true",
+            "true",
+            "false",
+            "2",
+            "true",
+            "false",
+            "true",
+            "false",
+            "1",
+            "true",
+            "0",
+        ]))?
+}
+
+// A set can be built from a list or an array (a repeated element is stored once), grown with `extend`, emptied
+// with `clear`, and turned back into a list. A set has no order, so the list is sorted before it is printed.
+
+priv fn sorted(own items: List<i32>): List<i32> {
+    let mut out = items
+    out.sort()
+    out
+}
+
+test "set construction" {
+    let from_list = Set<i32>.from_list([3, 1, 3, 2, 1].into_iter().collect())
+    testout.line(format("{from_list.len()} {sorted(from_list.into_list()):?}"))
+
+    let from_array = Set<i32>.from([2, 3, 1, 2])
+    testout.line(format("{from_array.len()} {sorted(from_array.into_list()):?}"))
+
+    let mut grown = Set<i32>.from([1, 2])
+    let more: List<i32> = [2, 3, 4, 4].into_iter().collect()
+    grown.extend(more)
+    testout.line(format("{grown.len()} {sorted(grown.into_list()):?}"))
+
+    let mut emptied = Set<i32>.from([1, 2, 3])
+    emptied.clear()
+    testout.line(format("{emptied.len()} {emptied.is_empty()}"))
+    testout.line(format("{emptied:?}"))
+    emptied.insert(7)
+    testout.line(format("{emptied:?}"))
+
+    let a = Set<i32>.from([1, 2])
+    let b = Set<i32>.from([2, 1])
+    let c = Set<i32>.from([1, 2, 3])
+    let d = Set<i32>.from([1, 4])
+    testout.line(format("{a == b} {a == c} {a == d}"))
+    assert_eq(testout.taken(), testout.lines([
+            "3 [1, 2, 3]",
+            "3 [1, 2, 3]",
+            "4 [1, 2, 3, 4]",
+            "0 true",
+            "{{}}",
+            "{{7}}",
+            "true false false",
+        ]))?
+}
+
+// `for` walks a set through `Iterable`, and `iter()` gives the iterator; the order is not specified, so the
+// elements are sorted before they are shown.
+
+test "set iteration" {
+    let mut s = Set<i32>.new()
+    s.insert(3)
+    s.insert(1)
+    s.insert(2)
+
+    let mut total = 0
+    for x in s {
+        total = total + *x
+    }
+    testout.line(format("{total}"))
+
+    let mut seen = List<i32>.new()
+    for x in s {
+        seen.push(*x)
+    }
+    seen.sort()
+    let mut out = String.new()
+    let mut first = true
+    for x in seen {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(x.to_string())
+        first = false
+    }
+    testout.line(format("{}", out))
+
+    testout.line(format("{s.iter().count()}"))
+    assert_eq(testout.taken(), testout.lines(["6", "1 2 3", "3"]))?
+}
+
+// A set owns its elements. A value that is inserted twice is kept once and the second copy is dropped on the
+// spot; the set drops what it still holds when it goes out of scope.
+
+priv struct Tag : Eq {
+    id: i32,
+}
+
+Tag : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+test "set strings and drops" {
+    {
+        let mut words = Set<String>.new()
+        testout.line(format("{words.insert(String.from("alpha"))}"))
+        testout.line(format("{words.insert(String.from("alpha"))}"))
+        testout.line(format("{words.contains(String.from("alpha"))}"))
+        testout.line(format("{words.len()}"))
+
+        let mut tags = Set<Tag>.new()
+        tags.insert(Tag { id: 1 })
+        let again = tags.insert(Tag { id: 1 })
+        testout.line(format("{again}"))
+        testout.line(format("{tags.len()}"))
+    }
+    assert_eq(testout.taken(), testout.lines(["true", "false", "true", "1", "drop 1", "false", "1", "drop 1"]))?
 }

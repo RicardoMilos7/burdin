@@ -1077,3 +1077,68 @@ fn aes_gcm_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8]): Result<List<u8
     }
     Result.Ok(gcm_crypt(aes, nonce, ciphertext))
 }
+
+// Tests (issue #941). `tests/check_source_tests.py` runs them; tests/crypto holds the published vectors that
+// tests/check_crypto.py runs, so these cover the round trips, the edges, and every documented error.
+
+priv fn test_aes_bytes(n: usize, start: u8): List<u8> {
+    let mut out = List<u8>.new()
+    for i in 0..n {
+        out.push(start.wrapping_add(i as u8))
+    }
+    out
+}
+
+test "AES block encryption: FIPS 197 C.1, and decryption inverts it" {
+    let key = test_aes_bytes(16, 0)
+    let plain = List<u8>.from(
+        [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff],
+    )
+    let aes = Aes.new(key.as_slice()).unwrap()
+    let cipher = aes.encrypt_block(plain.as_slice())
+    assert_eq(cipher.to_hex().as_str(), "69c4e0d86a7b0430d8cdb78070b4c55a")?
+    assert_eq(aes.decrypt_block(cipher.as_slice()), plain)?
+}
+
+test "AES takes 16-, 24-, and 32-byte keys only" {
+    assert(Aes.new(test_aes_bytes(16, 0).as_slice()).is_ok())?
+    assert(Aes.new(test_aes_bytes(24, 0).as_slice()).is_ok())?
+    assert(Aes.new(test_aes_bytes(32, 0).as_slice()).is_ok())?
+    assert(Aes.new(test_aes_bytes(15, 0).as_slice()).is_err())?
+    assert(Aes.new(test_aes_bytes(0, 0).as_slice()).is_err())?
+}
+
+test "AES-GCM round trips and rejects a changed message" {
+    let key = test_aes_bytes(32, 1)
+    let nonce = test_aes_bytes(12, 2)
+    let sealed = aes_gcm_seal(key.as_slice(), nonce.as_slice(), "aad".as_bytes(), "attack at dawn".as_bytes()).unwrap()
+    assert_eq(sealed.len(), 14 + 16)?
+    assert_eq(
+        aes_gcm_open(key.as_slice(), nonce.as_slice(), "aad".as_bytes(), sealed.as_slice()).unwrap(),
+        "attack at dawn".as_bytes().to_list(),
+    )?
+    let mut changed = sealed.clone()
+    changed[3] = changed[3] ^ 4
+    assert_eq(
+        aes_gcm_open(key.as_slice(), nonce.as_slice(), "aad".as_bytes(), changed.as_slice()),
+        Result.Err(CryptoError.AuthenticationFailed),
+    )?
+    assert(aes_gcm_open(key.as_slice(), nonce.as_slice(), "aad".as_bytes(), sealed.as_slice()[0..15]).is_err())?
+    assert(aes_gcm_seal(key.as_slice(), nonce.as_slice()[0..11], "".as_bytes(), "x".as_bytes()).is_err())?
+}
+
+test "AES-CTR is its own inverse, and CBC pads and unpads" {
+    let key = test_aes_bytes(16, 9)
+    let iv = test_aes_bytes(16, 3)
+    let data = test_aes_bytes(37, 0)
+    let ctr = aes_ctr_xor(key.as_slice(), iv.as_slice(), data.as_slice()).unwrap()
+    assert_eq(ctr.len(), 37)?
+    assert_eq(aes_ctr_xor(key.as_slice(), iv.as_slice(), ctr.as_slice()).unwrap(), data)?
+    let cbc = aes_cbc_encrypt(key.as_slice(), iv.as_slice(), data.as_slice()).unwrap()
+    assert_eq(cbc.len(), 48)?
+    assert_eq(aes_cbc_decrypt(key.as_slice(), iv.as_slice(), cbc.as_slice()).unwrap(), data)?
+    // A whole block of plaintext gains a whole block of padding; an empty one is one block.
+    assert_eq(aes_cbc_encrypt(key.as_slice(), iv.as_slice(), test_aes_bytes(16, 0).as_slice()).unwrap().len(), 32)?
+    assert_eq(aes_cbc_encrypt(key.as_slice(), iv.as_slice(), "".as_bytes()).unwrap().len(), 16)?
+    assert(aes_cbc_decrypt(key.as_slice(), iv.as_slice(), cbc.as_slice()[0..47]).is_err())?
+}

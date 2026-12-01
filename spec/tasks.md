@@ -116,7 +116,7 @@ Fairness is by queue order only: it holds for tasks that yield or wait. A task t
 `task.yield()` puts the calling task at the back of the shared queue and runs another ready task; it returns when the
 task is picked again, possibly on another worker. Called outside a task it yields the operating-system thread
 (`sched_yield`/`SwitchToThread`). With one worker, tasks that all yield take turns in queue order
-(`tests/s2_tasks/yield_interleave.bd`). The call never returns an error and nothing is promised about when the task
+(`std/src/task.bd`). The call never returns an error and nothing is promised about when the task
 runs again.
 
 ## TK7. Scoped tasks (issue #204)
@@ -214,13 +214,13 @@ The decision order was deliberate: `Send` is derived from field types, and the t
 
 | Rule | Tests |
 | --- | --- |
-| TK1, TK4 | `s2_tasks/two_tasks`, `moved_value`, `detach_runs`, `detach_and_drop` |
-| TK2, TK3 | `s2_tasks/stack_overflow_aborts`, `spawn_from_tasks` |
-| TK5 | `s2_tasks/workers_one`, `workers_steal`, `idle_wakeup`, `set_workers_late`, `set_workers_zero`, `stress_many_tasks`, `stress_mixed` |
-| TK6 | `s2_tasks/yield_interleave`, `fairness_yield_wait` |
-| TK7 | `s2_tasks/scope_disjoint`, `scope_shared_reads`, `scope_nested_and_in_task`, `scope_conflict_write`, `scope_conflict_body`, `scope_conflict_loop`, `scope_borrow_local`, `scope_named_closure` |
-| TK8 | `s2_tasks/panic_aborts` |
-| TK9 | `s2_tasks/thread_spawn`, `thread_is_finished`, `detach_and_drop` |
+| TK1, TK4 | `std/src/task.bd`, `s2_tasks/detach_runs`, `s2_tasks/detach_and_drop` |
+| TK2, TK3 | `s2_tasks/stack_overflow_aborts`, `std/src/task.bd` |
+| TK5 | `std/src/task.bd`, `s2_tasks/stress_many_tasks`, `s2_tasks/stress_mixed` |
+| TK6 | `std/src/task.bd` |
+| TK7 | `std/src/task.bd`, `s2_tasks/scope_conflict_write`, `s2_tasks/scope_conflict_body`, `s2_tasks/scope_conflict_loop`, `s2_tasks/scope_borrow_local`, `s2_tasks/scope_named_closure` |
+| TK8 | `std/src/task.bd` |
+| TK9 | `s2_tasks/thread_spawn`, `std/src/thread.bd`, `s2_tasks/detach_and_drop` |
 | TK10 | `s2_tasks/exit_with_running_tasks` |
 | TK12 | `s2_tasks/detach_and_drop` (leak check) |
 

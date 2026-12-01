@@ -683,3 +683,59 @@ fn ed25519_verify(public_key: [u8], message: [u8], signature: [u8]): bool {
     let sum = point_pack(point_add(p, q))
     constant_time_eq(sum.as_slice(), signature[0..32])
 }
+
+// Tests (issue #941). `tests/check_source_tests.py` runs them; tests/crypto holds the published vectors that
+// tests/check_crypto.py runs, so these cover the round trips, the edges, and every documented error.
+
+test "X25519: RFC 7748 6.1, and both sides agree" {
+    let alice = hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a").unwrap()
+    let alice_public = x25519_public_key(alice.as_slice()).unwrap()
+    assert_eq(alice_public.to_hex().as_str(), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")?
+    let bob = hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb").unwrap()
+    let bob_public = x25519_public_key(bob.as_slice()).unwrap()
+    let shared = x25519(alice.as_slice(), bob_public.as_slice()).unwrap()
+    assert_eq(shared.to_hex().as_str(), "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")?
+    assert_eq(x25519(bob.as_slice(), alice_public.as_slice()).unwrap(), shared)?
+}
+
+test "X25519 errors: lengths and a low-order point" {
+    let secret = x25519_generate_secret()
+    assert_eq(secret.len(), 32)?
+    assert_eq(
+        x25519_public_key(secret.as_slice()[0..31]),
+        Result.Err(CryptoError.InvalidKeyLength { expected: 32, got: 31 }),
+    )?
+    let zero_point = List<u8>.from([0; 32])
+    assert_eq(x25519(secret.as_slice(), zero_point.as_slice()), Result.Err(CryptoError.InvalidPoint))?
+    assert(x25519(secret.as_slice(), zero_point.as_slice()[0..5]).is_err())?
+}
+
+test "Ed25519: RFC 8032 test 1 signs deterministically and verifies" {
+    let seed = hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap()
+    let public = ed25519_public_key(seed.as_slice()).unwrap()
+    assert_eq(public.to_hex().as_str(), "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")?
+    let signature = ed25519_sign(seed.as_slice(), "".as_bytes()).unwrap()
+    assert_eq(
+        signature.to_hex().as_str(),
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    )?
+    assert_eq(ed25519_sign(seed.as_slice(), "".as_bytes()).unwrap(), signature)?
+    assert(ed25519_verify(public.as_slice(), "".as_bytes(), signature.as_slice()))?
+}
+
+test "Ed25519 verify returns false for anything malformed, never panics" {
+    let (seed, public) = ed25519_generate()
+    let signature = ed25519_sign(seed.as_slice(), "message".as_bytes()).unwrap()
+    assert(ed25519_verify(public.as_slice(), "message".as_bytes(), signature.as_slice()))?
+    assert(!ed25519_verify(public.as_slice(), "massage".as_bytes(), signature.as_slice()))?
+    assert(!ed25519_verify(public.as_slice(), "message".as_bytes(), signature.as_slice()[0..63]))?
+    assert(!ed25519_verify(public.as_slice()[0..31], "message".as_bytes(), signature.as_slice()))?
+    let mut bad = signature.clone()
+    bad[63] = 0xff
+    assert(!ed25519_verify(public.as_slice(), "message".as_bytes(), bad.as_slice()))?
+    assert(ed25519_verify(public.as_slice(), "message".as_bytes(), signature.as_slice()))?
+    assert_eq(
+        ed25519_sign(seed.as_slice()[0..16], "m".as_bytes()),
+        Result.Err(CryptoError.InvalidKeyLength { expected: 32, got: 16 }),
+    )?
+}

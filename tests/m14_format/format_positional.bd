@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: the output functions themselves: print, println, eprint, and eprintln with positional arguments, and the order of their side effects on stdout
 //@ stderr: to stderr 1
 //@ stderr: also 2
 //> 1 + 2 = 3

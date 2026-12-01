@@ -8,7 +8,7 @@ the TOML specification, and which tests witness each rule. The rule IDs are TOML
 
 Rejected input is a `DeError` returned from a `Result`, not a compiler diagnostic, so the rejections are pinned by the
 golden fixtures under `tests/toml/` rather than by registry codes (`tests/README.md`). The accepted behavior is pinned
-by the same fixtures and by the conformance case `tests/s3_serialize/toml`.
+by the same fixtures and by the `test` items in `packages/toml/src/toml.bd`.
 
 ## TOML1. The version
 
@@ -223,7 +223,7 @@ it. A reader's type error names the line and column of the value it rejects.
 | `tests/toml/bad` | `roundtrip`: print the syntax error, one malformed document per file | TOML3-TOML11, TOML16 |
 | `tests/toml/config` | `config`: read a `Config` with `from_str` and print its fields, or the error | TOML14, TOML15 |
 | `tests/toml/write` | `write`: write a `Config` with `to_string`, print it, and read it back | TOML13, TOML14, TOML15 |
-| `tests/s3_serialize/toml` | conformance (`//@ run`): the same mapping inside the suite | TOML5, TOML9, TOML13-TOML15 |
+| `packages/toml/src/toml.bd` | the `test` items, run by `tests/check_source_tests.py`: the mapping inside the package, and one test per rule through `parse` and `render` | TOML3-TOML11, TOML13-TOML16 |
 
 Every fixture has a `.expected` file next to it. The check also reads each valid `roundtrip` and `spans` fixture with
 CRLF line endings and expects the same output, which covers TOML2 without a second set of fixtures.

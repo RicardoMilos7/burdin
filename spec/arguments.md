@@ -85,7 +85,7 @@ A call may give a generic callee its type arguments at the call: `f<i32>(x)`, `j
 `x.m<U>(a)`, `Type.f<U>(a)`, and `it.collect<C>()`. The rules below are the meaning of that syntax, which
 [`grammar.md`](grammar.md) rule 8.2 and section 6 parse. The tests are `tests/m07_generics/explicit_type_args.bd`,
 `explicit_type_args_errors.bd`, `comparison_not_type_args.bd`, `explicit_module_call/`, and, for `collect`,
-`tests/m24_stdlib/collect_explicit.bd` and `collect_explicit_errors.bd`.
+`std/src/iter.bd` and `collect_explicit_errors.bd`.
 
 **TA1. Forms.** The list follows the callee's name and comes before the call's `(`. The callee is a bare function
 name (`f<T>(...)`, or an uppercase one, `F<T>(...)`), a module-qualified function (`m.f<T>(...)`), a method

@@ -286,8 +286,7 @@ set, and the error type is `AllocError`.
 - **AL11.7 (compile time).** The compile-time interpreter (AL10) does not model capacity, so a `try_` operation
   in a `const` initializer succeeds, and the overflow and out-of-memory refusals are not reproduced there.
 
-Tests: `m24_stdlib/try_alloc_list`, `try_alloc_out_of_memory`, `try_alloc_reserve`, `try_alloc_map_string`,
-`try_alloc_arena`, `try_alloc_infallible_aborts`, `try_alloc_stored_aborts`, and `try_alloc_test_no_leak`.
+Tests: `std/src/alloc.bd`, and `m24_stdlib/try_alloc_test_no_leak`.
 
 ## The error codes
 

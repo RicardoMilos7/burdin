@@ -1341,3 +1341,222 @@ priv fn __has_name(names: List<String>, name: str): bool {
     }
     false
 }
+
+// Tests moved from tests/s3_serialize (issue #1145).
+
+// The `json` official package (issue #255; spec/serialization.md). The data model is the framework's; this file pins
+// how JSON writes and reads it: objects and arrays, `null` for `Option.None` and the payload for `Some`, externally
+// tagged variants, and errors that name their line and column without an input ever panicking. The last two lines
+// are a variant whose payload is an `Option`, and one whose payload is another enum: the reader keeps one enum
+// state per open enum, so a payload may nest.
+
+priv struct Server : Serialize, Deserialize, Debug {
+    host: String,
+    port: u16,
+    tls: bool,
+}
+
+priv enum Protocol : Serialize, Deserialize, Debug {
+    Http,
+    Https(u16),
+    Both(u16, u16),
+}
+
+priv struct Config : Serialize, Deserialize, Debug {
+    name: String,
+    servers: List<Server>,
+    protocol: Protocol,
+    backup: Option<Server>,
+    weights: Map<String, i32>,
+    note: char,
+}
+
+priv enum Inner : Serialize, Deserialize, Debug {
+    Unit,
+    One(i32),
+}
+
+priv enum Outer : Serialize, Deserialize, Debug {
+    Value(Option<i32>),
+    Pair(Option<i32>, Inner),
+}
+
+test "json" {
+    let mut servers = List<Server>.new()
+    servers.push(Server { host: "a.example".to_string(), port: 80, tls: false })
+    servers.push(Server { host: "b.example".to_string(), port: 443, tls: true })
+    let mut weights = Map<String, i32>.new()
+    weights.insert("a".to_string(), 1)
+    let value = Config {
+        name: "edge".to_string(),
+        servers,
+        protocol: Protocol.Both(80, 443),
+        backup: Option.None,
+        weights,
+        note: 'é',
+    }
+    let text = to_string(value).unwrap()
+    testout.line(format("{}", text))
+
+    let read: Result<Config, DeError> = from_str(text.as_str())
+    let back = read.unwrap()
+    testout.line(format("{} {} {}", back.name, back.servers.len(), back.note))
+    match back.protocol {
+        Protocol.Both(first, second) => testout.line(format("both {first} {second}")),
+        Protocol.Http => testout.line(format("http")),
+        Protocol.Https(_port) => testout.line(format("https")),
+    }
+    match back.backup {
+        Option.Some(server) => testout.line(format("backup {}", server.port)),
+        Option.None => testout.line(format("no backup")),
+    }
+
+    let small = Server { host: "a".to_string(), port: 1, tls: true }
+    testout.text(format("{}", to_string_pretty(small).unwrap()))
+
+    let missing: Result<Config, DeError> = from_str("{{\"name\": \"edge\"}}")
+    testout.line(format("{}", missing.unwrap_err().to_string()))
+    let wrong: Result<Config, DeError> = from_str("{{\"name\": 3}}")
+    testout.line(format("{}", wrong.unwrap_err().to_string()))
+    let variant: Result<Config, DeError> = from_str(
+        "{{\"name\": \"a\", \"servers\": [], \"protocol\": \"Https2\", \"backup\": null, \"weights\": {{}}, \"note\": \"x\"}}",
+    )
+    testout.line(format("{}", variant.unwrap_err().to_string()))
+    let comma: Result<Config, DeError> = from_str("{{\"name\": \"a\",\n}}")
+    testout.line(format("{}", comma.unwrap_err().to_string()))
+    let duplicate: Result<Config, DeError> = from_str("{{\"name\":\"a\",\"name\":\"b\"}}")
+    testout.line(format("{}", duplicate.unwrap_err().to_string()))
+    let escape: Result<Config, DeError> = from_str("{{\"name\": \"\\q\"}}")
+    testout.line(format("{}", escape.unwrap_err().to_string()))
+
+    let nested = to_string(Outer.Value(Option.None)).unwrap()
+    testout.line(format("{}", nested))
+    let both = to_string(Outer.Pair(Option.Some(1), Inner.One(2))).unwrap()
+    testout.line(format("{}", both))
+    let read: Result<Outer, DeError> = from_str(both.as_str())
+    match read {
+        Result.Ok(Outer.Pair(value, inner)) => match value {
+            Option.Some(n) => match inner {
+                Inner.One(m) => testout.line(format("pair {} {}", n, m)),
+                Inner.Unit => testout.line(format("pair unit")),
+            }
+            Option.None => testout.line(format("pair none")),
+        }
+        Result.Ok(_) => testout.line(format("unexpected variant")),
+        Result.Err(e) => testout.line(format("{}", e.to_string())),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "{{\"name\":\"edge\",\"servers\":[{{\"host\":\"a.example\",\"port\":80,\"tls\":false}},{{\"host\":\"b.example\",\"port\":443,\"tls\":true}}],\"protocol\":{{\"Both\":[80,443]}},\"backup\":null,\"weights\":{{\"a\":1}},\"note\":\"é\"}}",
+            "edge 2 é",
+            "both 80 443",
+            "no backup",
+            "{{",
+            "  \"host\": \"a\",",
+            "  \"port\": 1,",
+            "  \"tls\": true",
+            "}}",
+            "missing field 'servers'",
+            "line 1, column 10: expected a string at name",
+            "unknown variant 'Https2' of Protocol at protocol",
+            "line 2, column 1: trailing comma",
+            "line 1, column 13: duplicate field 'name'",
+            "line 1, column 11: invalid escape at name",
+            "{{\"Value\":null}}",
+            "{{\"Pair\":[1,{{\"One\":2}}]}}",
+            "pair 1 2",
+        ]))?
+}
+
+// Tests (issue #941). The fixtures under tests/json/ (run by tests/check_json.py) cover the bad inputs and the
+// round trips of one config type; these cover the data model's shapes one at a time.
+
+priv struct TestPoint : Serialize, Deserialize, Debug, Eq {
+    x: i64,
+    y: i64,
+}
+
+priv enum TestShape : Serialize, Deserialize, Debug, Eq {
+    Dot,
+    Circle(u32),
+    Line(TestPoint, TestPoint),
+    Labeled { name: String, size: u8 },
+}
+
+test "integers keep their full range" {
+    assert_eq(to_string(i64.MIN).unwrap().as_str(), "-9223372036854775808")?
+    assert_eq(to_string(u64.MAX).unwrap().as_str(), "18446744073709551615")?
+    assert_eq(from_str<i64>("-9223372036854775808").unwrap(), i64.MIN)?
+    assert_eq(from_str<u64>("18446744073709551615").unwrap(), u64.MAX)?
+    assert(from_str<u8>("256").is_err())?
+    assert(from_str<u32>("-1").is_err())?
+}
+
+test "floats and booleans" {
+    assert_eq(to_string(1.5).unwrap().as_str(), "1.5")?
+    assert_eq(from_str<f64>("2.5e3").unwrap(), 2500.0)?
+    assert_eq(from_str<f64>("-0.125").unwrap(), -0.125)?
+    assert(to_string(f64.NAN).is_err())?
+    assert(to_string(f64.INFINITY).is_err())?
+    assert_eq(to_string(true).unwrap().as_str(), "true")?
+    assert_eq(from_str<bool>("false").unwrap(), false)?
+}
+
+test "strings escape what JSON requires and nothing more" {
+    let text = String.from("a\"b\\c\nd\te/é")
+    assert_eq(to_string(text.clone()).unwrap().as_str(), r#""a\"b\\c\nd\te/é""#)?
+    assert_eq(from_str<String>(r#""a\"b\\c\nd\te\/é""#).unwrap(), text)?
+    let mut control = String.new()
+    control.push((1 as u8) as char)
+    assert_eq(to_string(control).unwrap().as_str(), r#""\u0001""#)?
+    // A `\u` escape outside the BMP is a surrogate pair.
+    assert_eq(from_str<String>(r#""😀""#).unwrap().as_str(), "😀")?
+    assert_eq(from_str<String>(r#""é""#).unwrap().as_str(), "é")?
+}
+
+test "options, lists, and maps" {
+    let some: Option<i32> = Option.Some(3)
+    let none: Option<i32> = Option.None
+    assert_eq(to_string(some).unwrap().as_str(), "3")?
+    assert_eq(to_string(none).unwrap().as_str(), "null")?
+    assert_eq(from_str<Option<i32>>("null").unwrap(), Option.None)?
+    let xs = List.from([1, 2, 3])
+    assert_eq(to_string(xs.clone()).unwrap().as_str(), "[1,2,3]")?
+    assert_eq(from_str<List<i32>>(" [ 1 , 2 , 3 ] ").unwrap(), xs)?
+    assert_eq(from_str<List<i32>>("[]").unwrap().len(), 0)?
+    let mut m = Map<String, i32>.new()
+    m.insert(String.from("k"), 7)
+    assert_eq(to_string(m).unwrap().as_str(), r#"{"k":7}"#)?
+    let back = from_str<Map<String, i32>>(r#"{"a": 1, "b": 2}"#).unwrap()
+    assert_eq(back.len(), 2)?
+    assert_eq(*back.get(String.from("b")).unwrap(), 2)?
+}
+
+test "structs and every kind of variant" {
+    let p = TestPoint { x: 1, y: -2 }
+    assert_eq(to_string(p).unwrap().as_str(), r#"{"x":1,"y":-2}"#)?
+    assert_eq(from_str<TestPoint>(r#"{"y": 5, "x": 4}"#).unwrap(), TestPoint { x: 4, y: 5 })?
+    assert_eq(to_string(TestShape.Dot).unwrap().as_str(), r#""Dot""#)?
+    assert_eq(to_string(TestShape.Circle(9)).unwrap().as_str(), r#"{"Circle":9}"#)?
+    let line = TestShape.Line(TestPoint { x: 0, y: 0 }, TestPoint { x: 1, y: 1 })
+    assert_eq(to_string(line).unwrap().as_str(), r#"{"Line":[{"x":0,"y":0},{"x":1,"y":1}]}"#)?
+    let labeled = TestShape.Labeled { name: String.from("n"), size: 3 }
+    let text = to_string(labeled).unwrap()
+    assert_eq(text.as_str(), r#"{"Labeled":["n",3]}"#)?
+    assert_eq(from_str<TestShape>(text.as_str()).unwrap(), TestShape.Labeled { name: String.from("n"), size: 3 })?
+    assert_eq(from_str<TestShape>(r#""Dot""#).unwrap(), TestShape.Dot)?
+}
+
+test "pretty output indents by two spaces" {
+    let p = TestPoint { x: 1, y: 2 }
+    assert_eq(to_string_pretty(p).unwrap().as_str(), "{{\n  \"x\": 1,\n  \"y\": 2\n}}\n")?
+    assert_eq(to_string_pretty(List<i32>.new()).unwrap().as_str(), "[]\n")?
+}
+
+test "errors name the line, the column, and the path" {
+    let wrong = from_str<TestPoint>("{{\n  \"x\": 1,\n  \"y\": \"two\"\n}}")
+    assert_eq(format("{}", wrong.unwrap_err()).as_str(), "line 3, column 8: expected a number at y")?
+    let missing = from_str<TestPoint>(r#"{"x": 1}"#)
+    assert_eq(format("{}", missing.unwrap_err()).as_str(), "missing field 'y'")?
+    assert(from_str<TestShape>(r#""Square""#).is_err())?
+    assert(from_str<i32>("1 2").is_err())?
+}

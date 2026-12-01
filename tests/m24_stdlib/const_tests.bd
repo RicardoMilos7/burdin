@@ -1,0 +1,106 @@
+//@ burdin-test passed=2 failed=0
+
+// Constant-evaluation tests of stdlib iterators and containers whose const items take more than 1000 steps.
+// Kept out of `std/src/` so user compilations with a small `--const-steps` budget do not evaluate them.
+
+fn reversed(): i32 {
+    let xs = [1, 2, 3]
+    let mut n = 0
+    for x in xs.iter().rev() {
+        n = n * 10 + x
+    }
+    for i in (0..=2).iter().rev() {
+        n = n * 10 + i
+    }
+    for i in (0..2).iter().rev() {
+        n = n * 10 + i
+    }
+    n
+}
+
+fn reversed_text(): i32 {
+    let mut n = 0
+    for c in "añb".chars().rev() {
+        if c == 'ñ' {
+            n = n * 10 + 2
+        } else {
+            n = n * 10 + 1
+        }
+    }
+    let mut it = "xyz".chars()
+    match it.next_back() {
+        Option.Some(c) => n = n * 100 + (c as i32 - 'a' as i32),
+        Option.None => {}
+    }
+    n
+}
+
+fn combined(): i32 {
+    let xs = [1, 2, 3]
+    let ys = [10, 20]
+    let mut n = 0
+    for (a, b) in xs.iter().zip(ys.iter()) {
+        n = n + a * b
+    }
+    for x in xs.iter().chain(ys.iter()) {
+        n = n + x
+    }
+    for x in (0..3).iter().flat_map(|k| (0..k).iter()) {
+        n = n + x * 100
+    }
+    for x in (0..3).iter().map(|k| (0..k).iter()).flatten() {
+        n = n + x * 1000
+    }
+    for x in xs.iter().cycle().take(5) {
+        n = n + x * 10000
+    }
+    n
+}
+
+const REVERSED: i32 = reversed()
+const TEXT: i32 = reversed_text()
+const COMBINED: i32 = combined()
+
+test "iter adapters const" {
+    assert_eq(REVERSED, 32121010)?
+    assert_eq(reversed(), 32121010)?
+    assert_eq(TEXT, 12125)?
+    assert_eq(reversed_text(), 12125)?
+    assert_eq(COMBINED, 91186)?
+    assert_eq(combined(), 91186)?
+}
+
+fn top_three(): String {
+    let mut heap = PriorityHeap<i32>.from([5, 9, 1, 7, 3])
+    let mut out = List<i32>.new()
+    while out.len() < 3 {
+        out.push(heap.pop().unwrap())
+    }
+    format("{out:?}")
+}
+
+fn rotated(): String {
+    let mut d = Deque<i32>.from([1, 2, 3, 4])
+    let mut turns = 0
+    while turns < 2 {
+        let front = d.pop_front().unwrap()
+        d.push_back(front)
+        turns = turns + 1
+    }
+    format("{d:?}")
+}
+
+fn distinct(): usize {
+    let s = Set<i32>.from([1, 2, 2, 3, 3, 3, 4])
+    s.len()
+}
+
+const TOP: String = top_three()
+const ROTATION: String = rotated()
+const COUNT: usize = distinct()
+
+test "containers const" {
+    assert_eq(TOP.as_str(), "[9, 7, 5]")?
+    assert_eq(ROTATION.as_str(), "[3, 4, 1, 2]")?
+    assert_eq(COUNT, 4)?
+}

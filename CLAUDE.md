@@ -127,6 +127,7 @@ python3 tests/check_parallel.py          check parallel parsing and deterministi
 python3 tests/check_diagnostics.py       check color, width, formats, error limits, and ordering (needs a built driver)
 python3 tests/check_error_docs.py        check the error-code reference and `burdin explain` (needs a built driver)
 python3 tests/check_test_runner.py       check `burdin test` attributes, parallelism, output, isolation, and discovery
+python3 tests/check_source_tests.py      run the `test` items in std/src and packages/*/src (--release too), in copies
 python3 tests/check_fuzz.py              check `burdin fuzz` and `burdin test --fuzz-replay` (needs clang and
                                          libFuzzer's runtime)
 python3 tests/check_interpret.py         check `burdin test --interpret`: one fixture per strict-check class,

@@ -1,4 +1,5 @@
 //@ run-abort
+//@ keep-run: no Drop output appears on stdout after a panic
 //@ stderr: boom
 //> before
 

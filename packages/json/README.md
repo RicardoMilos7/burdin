@@ -62,5 +62,5 @@ inside a string are all reports. Writing reports a value JSON has no form for in
 
 `tests/check_json.py` drives this package through fixture files: `tests/json/roundtrip` (parse and re-emit),
 `tests/json/pretty`, and `tests/json/bad` (one malformed document per file, with its exact message in an
-`.expected` file). `tests/s3_serialize/json` is the conformance case that runs the same mapping inside the
-conformance suite.
+`.expected` file). The `test` items in
+`src/json.bd` run the same mapping inside the package (`tests/check_source_tests.py`).

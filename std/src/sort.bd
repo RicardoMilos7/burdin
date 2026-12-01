@@ -13,7 +13,10 @@
 // or corrupt an element and cannot panic or loop: the result is some permutation of the input, in an unspecified
 // order.
 
+use atomic.AtomicUsize
 use cmp.Ordering
+use random.Random
+use sync.Shared
 
 priv const INSERTION_THRESHOLD: usize = 20
 
@@ -293,6 +296,7 @@ fn List<T>.sort_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
 /// assert_eq(l[2], -5)
 /// ```
 fn List<T>.sort_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut key = key
     self.sort_by(|a, b| key(a).cmp(key(b)))
 }
@@ -313,6 +317,7 @@ fn List<T>.sort_by_cached_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
     if n <= 1 {
         return
     }
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut key = key
     let mut keyed = List<(K, usize)>.with_capacity(n)
     let mut i: usize = 0
@@ -378,6 +383,7 @@ fn List<T>.sort_unstable_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
 /// assert_eq(l[2], -5)
 /// ```
 fn List<T>.sort_unstable_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut key = key
     self.sort_unstable_by(|a, b| key(a).cmp(key(b)))
 }
@@ -394,6 +400,7 @@ fn List<T>.sort_unstable_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
 /// assert(!l.is_sorted_by(|a, b| (*a).cmp(*b)))
 /// ```
 fn List<T>.is_sorted_by<F: FnMut(&T, &T): Ordering>(self, own f: F): bool {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     let mut i: usize = 1
     while i < self.len() {
@@ -403,4 +410,313 @@ fn List<T>.is_sorted_by<F: FnMut(&T, &T): Ordering>(self, own f: F): bool {
         i = i + 1
     }
     true
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// Exercises `sort_by`, `sort_unstable_by`, and `sort_by_cached_key` across insertion-sort and larger sizes,
+// stability, all-equal inputs, non-total-order comparators in introsort, and drop counts.
+
+priv struct Item {
+    key: i32,
+    seq: usize,
+}
+
+priv struct DropItem {
+    key: i32,
+    counter: Shared<AtomicUsize>,
+}
+
+DropItem : Drop {
+    fn drop(mut self) {
+        let _ = self.counter.get().fetch_add(1)
+    }
+}
+
+priv fn check_stable_sorted(xs: List<Item>): bool {
+    let mut i: usize = 1
+    while i < xs.len() {
+        if xs[i - 1].key > xs[i].key {
+            return false
+        }
+        if xs[i - 1].key == xs[i].key && xs[i - 1].seq >= xs[i].seq {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_sort_algorithms() {
+    // Stable sort_by across boundary sizes (19, 20, 21, 128) with duplicates.
+    let mut rng = Random.seeded(1027)
+    for raw_n in [0, 1, 19, 20, 21, 128] {
+        let n = raw_n as usize
+        let mut xs = List<Item>.with_capacity(n)
+        let mut i: usize = 0
+        while i < n {
+            xs.push(Item { key: (rng.next_u64() % 11) as i32, seq: i })
+            i = i + 1
+        }
+        xs.sort_by(|a, b| a.key.cmp(b.key))
+        testout.check(check_stable_sorted(xs))
+    }
+    testout.line(format("stable ok"))
+
+    // Unstable sort across sorted, reversed, all-equal, and random inputs.
+    for raw_n in [0, 1, 19, 20, 21, 250] {
+        let n = raw_n as usize
+        let mut sorted = List<i32>.with_capacity(n)
+        let mut rev = List<i32>.with_capacity(n)
+        let mut eq = List<i32>.with_capacity(n)
+        let mut rand = List<i32>.with_capacity(n)
+        let mut i: usize = 0
+        while i < n {
+            sorted.push(i as i32)
+            rev.push((n - i) as i32)
+            eq.push(42)
+            rand.push((rng.next_u64() % 50) as i32)
+            i = i + 1
+        }
+        sorted.sort_unstable_by(|a, b| a.cmp(*b))
+        rev.sort_unstable_by(|a, b| a.cmp(*b))
+        eq.sort_unstable_by(|a, b| a.cmp(*b))
+        rand.sort_unstable_by(|a, b| a.cmp(*b))
+        testout.check(sorted.is_sorted_by(|a, b| a.cmp(*b)))
+        testout.check(rev.is_sorted_by(|a, b| a.cmp(*b)))
+        testout.check(eq.is_sorted_by(|a, b| a.cmp(*b)))
+        testout.check(rand.is_sorted_by(|a, b| a.cmp(*b)))
+    }
+    testout.line(format("unstable ok"))
+
+    // Cached key on 0, 1, and 100 elements.
+    let mut empty_cached = List<Item>.new()
+    empty_cached.sort_by_cached_key(|x| x.key)
+    let mut cached = List<Item>.with_capacity(100)
+    let mut i: usize = 0
+    while i < 100 {
+        cached.push(Item { key: (rng.next_u64() % 9) as i32, seq: i })
+        i = i + 1
+    }
+    cached.sort_by_cached_key(|x| x.key)
+    testout.check(check_stable_sorted(cached))
+    testout.line(format("cached ok"))
+
+    // Non-total-order comparator on sort_unstable_by with n > 20 (triggers heapsort fallback).
+    let mut bad = List<i32>.with_capacity(64)
+    let mut expected_sum: i32 = 0
+    i = 0
+    while i < 64 {
+        let v = (i + 1) as i32
+        bad.push(v)
+        expected_sum = expected_sum + v
+        i = i + 1
+    }
+    bad.sort_unstable_by(|_a, _b| Ordering.Less)
+    let mut sum: i32 = 0
+    for x in bad {
+        sum = sum + x
+    }
+    testout.check_eq(bad.len(), 64)
+    testout.check_eq(sum, expected_sum)
+    bad.sort_unstable_by(|a, _b| if *a % 2 == 0 { Ordering.Less } else { Ordering.Greater })
+    sum = 0
+    for x in bad {
+        sum = sum + x
+    }
+    testout.check_eq(bad.len(), 64)
+    testout.check_eq(sum, expected_sum)
+    testout.line(format("inconsistent ok"))
+
+    // Drop count for sort_unstable_by and sort_by_cached_key (50 + 50 = 100 drops, no double drops).
+    let counter = Shared.new(AtomicUsize.new(0))
+    {
+        let mut a = List<DropItem>.with_capacity(50)
+        let mut b = List<DropItem>.with_capacity(50)
+        i = 0
+        while i < 50 {
+            a.push(DropItem { key: (50 - i) as i32, counter: counter.clone() })
+            b.push(DropItem { key: (50 - i) as i32, counter: counter.clone() })
+            i = i + 1
+        }
+        a.sort_unstable_by(|x, y| x.key.cmp(y.key))
+        b.sort_by_cached_key(|x| x.key)
+    }
+    let drops = counter.get().load()
+    testout.line(format("drops ok {drops}"))
+}
+
+test "sort algorithms" {
+    run_sort_algorithms()
+    assert_eq(testout.taken(), testout.lines([
+            "stable ok",
+            "unstable ok",
+            "cached ok",
+            "inconsistent ok",
+            "drops ok 100",
+        ]))?
+}
+
+// `sort_by` takes a closure that compares two elements through views. The comparator can use `cmp`, any field, or
+// anything else that gives an `Ordering`.
+
+test "sort by" {
+    let mut xs = List<i32>.new()
+    for x in [5, 2, 9, 1, 5, 6] {
+        xs.push(x)
+    }
+    xs.sort_by(|a, b| b.cmp(*a))
+    testout.line(format("{xs:?}"))
+
+    let mut words = List<String>.new()
+    words.push(String.from("pear"))
+    words.push(String.from("fig"))
+    words.push(String.from("apple"))
+    words.sort_by(|a, b| a.cmp(*b))
+    testout.line(format("{words:?}"))
+    words.sort_by(|a, b| a.len().cmp(b.len()))
+    testout.line(format("{words:?}"))
+
+    testout.line(format("{xs.is_sorted_by(|a, b| b.cmp(*a))} {xs.is_sorted_by(|a, b| a.cmp(*b))}"))
+
+    let mut none = List<i32>.new()
+    none.sort_by(|a, b| a.cmp(*b))
+    testout.line(format("{none:?}"))
+    let mut one = List<i32>.new()
+    one.push(7)
+    one.sort_by(|a, b| a.cmp(*b))
+    testout.line(format("{one:?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "[9, 6, 5, 5, 2, 1]",
+            "[\"apple\", \"fig\", \"pear\"]",
+            "[\"fig\", \"pear\", \"apple\"]",
+            "true false",
+            "[]",
+            "[7]",
+        ]))?
+}
+
+// `sort_by_key` is stable: elements with the same key keep their order. A key may be any type that has `Ord`.
+
+priv struct Person {
+    name: String,
+    age: i32,
+}
+
+test "sort by key" {
+    let mut xs = List<i32>.new()
+    for x in [5, 2, 9, 1, 5, 6] {
+        xs.push(x)
+    }
+    xs.sort_by_key(|x| *x % 3)
+    testout.line(format("{xs:?}"))
+
+    let mut people = List<Person>.new()
+    people.push(Person { name: String.from("a"), age: 30 })
+    people.push(Person { name: String.from("b"), age: 20 })
+    people.push(Person { name: String.from("c"), age: 30 })
+    people.push(Person { name: String.from("d"), age: 30 })
+    people.sort_by_key(|p| p.age)
+    for p in people {
+        testout.line(format("{p.name} {p.age}"))
+    }
+
+    people.sort_by_key(|p| p.name.clone())
+    let mut by_name = List<String>.new()
+    for p in people {
+        by_name.push(String.from("{p.name} {p.age}"))
+    }
+    for line in by_name {
+        testout.line(format("{line}"))
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "[9, 6, 1, 5, 2, 5]",
+            "b 20",
+            "a 30",
+            "c 30",
+            "d 30",
+            "a 30",
+            "b 20",
+            "c 30",
+            "d 30",
+        ]))?
+}
+
+// Sorting moves the elements: nothing is cloned and each element is dropped once, with the list.
+
+priv struct Token {
+    id: i32,
+}
+
+Token : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_sort_drops() {
+    let mut xs = List<Token>.new()
+    xs.push(Token { id: 3 })
+    xs.push(Token { id: 1 })
+    xs.push(Token { id: 2 })
+    xs.sort_by(|a, b| a.id.cmp(b.id))
+    let mut out = String.new()
+    for t in xs {
+        if out.len() > 0 {
+            out.push(' ')
+        }
+        out.push_str(t.id.to_string())
+    }
+    testout.line(format("{}", out))
+}
+
+test "sort drops" {
+    run_sort_drops()
+    assert_eq(testout.taken(), testout.lines(["1 2 3", "drop 1", "drop 2", "drop 3"]))?
+}
+
+// A comparator that is not a total order gives some order, but never loses or repeats an element and never panics.
+
+test "sort inconsistent comparator" {
+    let mut xs = List<i32>.new()
+    for x in [4, 1, 6, 2, 5, 3] {
+        xs.push(x)
+    }
+    xs.sort_by(|_a, _b| Ordering.Less)
+    let mut total = 0
+    for x in xs {
+        total = total + x
+    }
+    testout.line(format("{xs.len()} {total}"))
+
+    xs.sort_by(|_a, _b| Ordering.Greater)
+    total = 0
+    for x in xs {
+        total = total + x
+    }
+    testout.line(format("{xs.len()} {total}"))
+
+    xs.sort_by(|a, _b| if *a % 2 == 0 { Ordering.Less } else { Ordering.Greater })
+    total = 0
+    for x in xs {
+        total = total + x
+    }
+    testout.line(format("{xs.len()} {total}"))
+    assert_eq(testout.taken(), testout.lines(["6 21", "6 21", "6 21"]))?
+}
+
+// The `_unstable` names sort the same way and promise nothing about the order of equal elements.
+
+test "sort unstable" {
+    let mut xs = List<i32>.new()
+    for x in [3, 1, 4, 2] {
+        xs.push(x)
+    }
+    xs.sort_unstable_by(|a, b| a.cmp(*b))
+    testout.line(format("{xs:?}"))
+    xs.sort_unstable_by_key(|x| 0 - *x)
+    testout.line(format("{xs:?}"))
+    assert_eq(testout.taken(), testout.lines(["[1, 2, 3, 4]", "[4, 3, 2, 1]"]))?
 }

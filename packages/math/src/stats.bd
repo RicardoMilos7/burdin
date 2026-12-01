@@ -1,5 +1,7 @@
 // Statistics over a slice of `f64` (spec/math.md, MA5). A statistic with no values, or with too few, is `None`.
 
+use num.approx_eq
+
 /// The sum of the values, added left to right. Zero for no values.
 ///
 /// ```
@@ -222,4 +224,61 @@ fn correlation(xs: [f64], ys: [f64]): Option<f64> {
         }
         _ => Option.None,
     }
+}
+
+// Tests (issue #941). The expected values come from Python's `statistics` module and, for `quantile`, NumPy's linear
+// method written out by hand.
+
+priv fn test_values(): List<f64> {
+    List.from([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0])
+}
+
+test "sum, mean, and the variances" {
+    let xs = test_values()
+    assert_eq(sum(xs.as_slice()), 40.0)?
+    assert_eq(mean(xs.as_slice()), Option.Some(5.0))?
+    assert_eq(variance(xs.as_slice()), Option.Some(4.0))?
+    assert_eq(std_dev(xs.as_slice()), Option.Some(2.0))?
+    assert(approx_eq(sample_variance(xs.as_slice()).unwrap(), 4.571428571428571, 0.0, 0.000000000001))?
+    assert(approx_eq(sample_std_dev(xs.as_slice()).unwrap(), 2.138089935299395, 0.0, 0.000000000001))?
+}
+
+test "an empty or short slice has no statistic" {
+    let none = List<f64>.new()
+    let one = List.from([3.0])
+    assert_eq(sum(none.as_slice()), 0.0)?
+    assert_eq(mean(none.as_slice()), Option.None)?
+    assert_eq(variance(none.as_slice()), Option.None)?
+    assert_eq(variance(one.as_slice()), Option.Some(0.0))?
+    assert_eq(sample_variance(one.as_slice()), Option.None)?
+    assert_eq(minimum(none.as_slice()), Option.None)?
+    assert_eq(median(none.as_slice()), Option.None)?
+}
+
+test "minimum and maximum skip NaN" {
+    let xs = List.from([3.0, f64.NAN, -1.5, 8.0])
+    assert_eq(minimum(xs.as_slice()), Option.Some(-1.5))?
+    assert_eq(maximum(xs.as_slice()), Option.Some(8.0))?
+}
+
+test "quantile interpolates between the nearest ranks" {
+    let xs = test_values()
+    assert_eq(quantile(xs.as_slice(), 0.0), Option.Some(2.0))?
+    assert_eq(quantile(xs.as_slice(), 0.25), Option.Some(4.0))?
+    assert_eq(quantile(xs.as_slice(), 0.75), Option.Some(5.5))?
+    assert_eq(quantile(xs.as_slice(), 1.0), Option.Some(9.0))?
+    assert_eq(median(xs.as_slice()), Option.Some(4.5))?
+    assert_eq(median(List.from([4.0, 1.0, 3.0, 2.0]).as_slice()), Option.Some(2.5))?
+    assert_eq(quantile(List.from([10.0]).as_slice(), 0.3), Option.Some(10.0))?
+}
+
+test "covariance and correlation" {
+    let xs = List.from([1.0, 2.0, 3.0, 4.0, 5.0])
+    let ys = List.from([2.0, 4.0, 6.0, 8.0, 10.0])
+    let down = List.from([5.0, 4.0, 3.0, 2.0, 1.0])
+    let flat = List.from([7.0, 7.0, 7.0, 7.0, 7.0])
+    assert_eq(covariance(xs.as_slice(), ys.as_slice()), Option.Some(4.0))?
+    assert(approx_eq(correlation(xs.as_slice(), ys.as_slice()).unwrap(), 1.0, 0.0, 0.000000000001))?
+    assert(approx_eq(correlation(xs.as_slice(), down.as_slice()).unwrap(), -1.0, 0.0, 0.000000000001))?
+    assert_eq(correlation(xs.as_slice(), flat.as_slice()), Option.None)?
 }

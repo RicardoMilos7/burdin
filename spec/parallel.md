@@ -46,7 +46,7 @@ The interfaces are `ParallelIterator<T>` (every pipeline), `ParallelValues<T>` (
 not collide with the sequential `Iterable` adapters (`iterators.md`, IT10): `map` and `filter` here are methods of the
 pipeline interfaces, which only a pipeline value has.
 
-Tests: `s3_parallel/ordered_basic`, `sources_adapters`.
+Tests: `std/src/parallel.bd`.
 
 ## PR2. Order (decision)
 
@@ -57,7 +57,7 @@ Tests: `s3_parallel/ordered_basic`, `sources_adapters`.
 * `fold` and `reduce` promise only that an associative operation gives the sequential answer: the grouping is not
   promised. Chunks are combined left to right, so a merely associative (not commutative) operation is also right.
 
-Tests: `s3_parallel/ordered_basic`, `sources_adapters`, `stress`.
+Tests: `std/src/parallel.bd`, `stress`.
 
 ## PR3. Owned items and views (decision)
 
@@ -81,7 +81,7 @@ not derived from the worker count: results never depend on `task.set_workers` (P
 chunks from the scheduler's queue as they steal any task. `task.set_workers` must still run before the first task, like
 anywhere else; a pipeline that is the first thing to use the scheduler starts it with the default worker count.
 
-Tests: `s3_parallel/empty_single` (empty, one item, below the threshold), `ordered_basic` (above it).
+Tests: `std/src/parallel.bd` (empty, one item, below the threshold), `std/src/parallel.bd` (above it).
 
 ## PR5. Indexed adapters (decision)
 
@@ -91,7 +91,7 @@ E0002. `enumerate` ends the indexed part (a numbered pipeline is not numbered ag
 `ParWindow`, which has `take` and `skip` of its own that return it again, so `skip(a).take(b)` and `take(b).skip(a)` chain
 as written.
 
-Tests: `s3_parallel/sources_adapters`, `indexed_after_filter` (E0002).
+Tests: `std/src/parallel.bd`, `s3_parallel/indexed_after_filter` (E0002).
 
 ## PR6. `par_iter_mut` (decision)
 
@@ -103,7 +103,7 @@ slice's address cannot be returned from a method (E0122), only passed to the cal
 The disjoint-halves route of the issue (`split_at_mut`) is not used: the chunks are index ranges of one slice, and the
 single `unsafe` is the pointer arithmetic that turns an index into the one item the closure may write.
 
-Tests: `s3_parallel/iter_mut`, `iter_mut_overlap`.
+Tests: `std/src/parallel.bd`, `s3_parallel/iter_mut_overlap`.
 
 ## PR7. The pool and nesting (decision)
 
@@ -111,14 +111,14 @@ The pool is the scheduler: a chunk is a scoped task, so a pipeline started insid
 closure, or from several tasks at once parks its caller on the scope instead of blocking a worker. There is no second
 pool and no handle. `task.set_workers` is the only worker-count knob.
 
-Tests: `s3_parallel/nested`, `stress`.
+Tests: `std/src/parallel.bd`, `stress`.
 
 ## PR8. Panics (decision)
 
 A panic in an adapter or consumer closure aborts the process like any task panic (`spec/tasks.md` TK8). There is no
 unwinding and no error channel, so no `try_*` consumers.
 
-Test: `s3_parallel/panic_aborts`.
+Test: `std/src/parallel.bd`.
 
 ## PR9. Bounds (decision, SH4)
 
@@ -167,21 +167,21 @@ with its `chunks` helper and its `Mutex` per output type, in every program that 
 against the instance limit (`spec/inspect.md`, INS12). The behavior is the same: a call finds the default by name on
 the receiver's interface, and the arguments are checked the same way.
 
-Tests: `s3_parallel/sources_adapters`, `ordered_basic` (the calls), and `tests/inspect/golden/print_instances.golden`
+Tests: `std/src/parallel.bd` (the calls), and `tests/inspect/golden/print_instances.golden`
 (the program that uses none of them lists no parallel instance).
 
 ## Tests
 
 | Rule | Tests |
 | --- | --- |
-| PR1 | `s3_parallel/ordered_basic`, `sources_adapters` |
-| PR2 | `s3_parallel/ordered_basic`, `sources_adapters`, `stress` |
-| PR3 | `s3_parallel/shared_pipeline_borrow` (E0111, E0002), `sources_adapters` |
-| PR4 | `s3_parallel/empty_single`, `ordered_basic` |
-| PR5 | `s3_parallel/sources_adapters`, `indexed_after_filter` (E0002) |
-| PR6 | `s3_parallel/iter_mut`, `iter_mut_overlap` (E0111) |
-| PR7 | `s3_parallel/nested`, `stress` |
-| PR8 | `s3_parallel/panic_aborts` |
+| PR1 | `std/src/parallel.bd` |
+| PR2 | `std/src/parallel.bd`, `stress` |
+| PR3 | `s3_parallel/shared_pipeline_borrow` (E0111, E0002), `std/src/parallel.bd` |
+| PR4 | `std/src/parallel.bd` |
+| PR5 | `std/src/parallel.bd`, `s3_parallel/indexed_after_filter` (E0002) |
+| PR6 | `std/src/parallel.bd`, `s3_parallel/iter_mut_overlap` (E0111) |
+| PR7 | `std/src/parallel.bd`, `stress` |
+| PR8 | `std/src/parallel.bd` |
 | PR9 | `s3_parallel/not_send` (E0280, E0141), `s2_shared/closure_fn_is_sync`, `closure_fnmut_not_sync`, `closure_capture_not_sync` |
 | PR10 | `s3_parallel/in_const` (E0224) |
 | PR11 | `s3_parallel/bench`, `stress`, `leak_free` |

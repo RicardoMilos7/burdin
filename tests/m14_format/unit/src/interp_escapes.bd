@@ -1,0 +1,24 @@
+test "brace escapes, character escapes, and raw literals" {
+    let x = 5
+    assert_eq("braces: {{ {x} }}".as_str(), "braces: {{ 5 }}")?
+    assert_eq("{{{x}}}".as_str(), "{{5}}")?
+    assert_eq("}}{{", "}}{{")?
+    // The expected text is a raw literal with a real tab character in it.
+    assert_eq("tab:\t|backslash: \\n quote: \" end", r#"tab:	|backslash: \n quote: " end"#)?
+    assert_eq(r"raw: {x} \n {{", "raw: {{x}} \\n {{{{")?
+    assert_eq(r#"raw with "quotes" and {x}"#, "raw with \"quotes\" and {{x}}")?
+    assert_eq(r##"hashes "# inside"##, "hashes \"# inside")?
+}
+
+test "multi-line literals and holes with literals" {
+    let x = 5
+    assert_eq("multi
+line {x}
+end".as_str(), "multi\nline 5\nend")?
+    assert_eq("char in hole: {'}'} {'{'}".as_str(), "char in hole: }} {{")?
+    assert_eq("empty: [{""}]".as_str(), "empty: []")?
+    assert_eq("escapes in a nested string: {"a\tb"}|".as_str(), "escapes in a nested string: a\tb|")?
+    let s = "plain {{ literal"
+    assert_eq(s, "plain {{ literal")?
+    assert_eq(s.len(), 15)?
+}

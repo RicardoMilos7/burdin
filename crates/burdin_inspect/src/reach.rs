@@ -2,23 +2,20 @@
 //! so the inspection commands agree with the binary about what is in it.
 
 use burdin_tir::visit::{Visit, walk_expr};
-use burdin_tir::{Expr, ExprKind, FuncId, Program};
+use burdin_tir::{Expr, ExprKind, FuncId, Program, Ty};
 use std::collections::HashSet;
 
-/// The functions code generation starts from: `main`, the `test` and `bench` blocks, the exported functions, every
-/// `Drop` implementation, the vtable entries, and the allocator implementations of the containers the program stores.
+/// The functions code generation starts from: `main`, the `test` and `bench` blocks, the exported functions,
+/// the vtable entries, and the allocator implementations of the containers the program stores.
+/// A type's `Drop`, `eq`, `lt`, and `clone` methods are reached when a reachable body mentions that type
+/// (matching `burdin_codegen`'s reachability pass, issue #1119).
 pub fn roots(program: &Program) -> Vec<usize> {
     let mut roots: Vec<usize> = Vec::new();
     roots.extend(program.main.map(|id| id.0));
     roots.extend(program.tests.iter().map(|t| t.func.0));
     roots.extend(program.benches.iter().map(|b| b.func.0));
     roots.extend(program.functions.iter().enumerate().filter(|(_, f)| f.exported).map(|(i, _)| i));
-    roots.extend(program.structs.iter().filter_map(|s| s.drop_method).map(|id| id.0));
-    roots.extend(program.enums.iter().filter_map(|e| e.drop_method).map(|id| id.0));
     roots.extend(program.any_vtables.iter().flat_map(|v| v.entries.iter().map(|id| id.0)));
-    for d in program.structs.iter().map(|s| &s.derives).chain(program.enums.iter().map(|e| &e.derives)) {
-        roots.extend([d.eq_method, d.lt_method, d.clone_method].into_iter().flatten().map(|id| id.0));
-    }
     roots.extend(program.allocator_fns.iter().flat_map(|f| [f.allocate.0, f.reallocate.0, f.deallocate.0]));
     roots.retain(|&i| i < program.functions.len());
     roots
@@ -31,23 +28,71 @@ pub struct Refs<'p> {
     /// The calls, with the span of the call expression.
     pub calls: Vec<(FuncId, burdin_diag::Span)>,
     seen_closures: HashSet<usize>,
+    seen_types: HashSet<(bool, usize)>,
 }
 
 impl<'p> Refs<'p> {
     pub fn new(program: &'p Program) -> Refs<'p> {
-        Refs { program, calls: Vec::new(), seen_closures: HashSet::new() }
+        Refs { program, calls: Vec::new(), seen_closures: HashSet::new(), seen_types: HashSet::new() }
     }
 
     /// Collects the calls of one function into `calls` (cleared first).
     pub fn of_function(&mut self, f: &burdin_tir::Function) {
         self.calls.clear();
         self.seen_closures.clear();
+        for local in &f.locals {
+            self.note_ty(&local.ty, f.span);
+        }
         self.block(&f.body);
+    }
+
+    /// Notes every struct and enum a type mentions, marking its `Drop` and hand-written comparison/clone methods
+    /// reachable (matching `burdin_codegen::emit::reach::Walker::note_ty`).
+    fn note_ty(&mut self, ty: &Ty, span: burdin_diag::Span) {
+        match ty {
+            Ty::Struct(a) | Ty::Enum(a) => {
+                let is_enum = matches!(ty, Ty::Enum(_));
+                if !self.seen_types.insert((is_enum, a.id)) {
+                    return;
+                }
+                let (drop_method, derives, fields): (Option<FuncId>, &burdin_tir::Derives, Vec<Ty>) = if is_enum {
+                    let e = &self.program.enums[a.id];
+                    (
+                        e.drop_method,
+                        &e.derives,
+                        e.variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty.clone())).collect(),
+                    )
+                } else {
+                    let s = &self.program.structs[a.id];
+                    (s.drop_method, &s.derives, s.fields.iter().map(|f| f.ty.clone()).collect())
+                };
+                for id in
+                    [drop_method, derives.eq_method, derives.lt_method, derives.clone_method].into_iter().flatten()
+                {
+                    if id.0 < self.program.functions.len() {
+                        self.calls.push((id, span));
+                    }
+                }
+                for f in &fields {
+                    self.note_ty(f, span);
+                }
+            }
+            Ty::Ref { inner: t, .. } | Ty::Slice(t) | Ty::Array(t, _) | Ty::CPtr(t) | Ty::Heap(t, _) => {
+                self.note_ty(t, span);
+            }
+            Ty::Tuple(ts) => {
+                for t in ts {
+                    self.note_ty(t, span);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
 impl Visit for Refs<'_> {
     fn expr(&mut self, e: &Expr) {
+        self.note_ty(&e.ty, e.span);
         match &e.kind {
             ExprKind::Call(id, _, _) if id.0 < self.program.functions.len() => self.calls.push((*id, e.span)),
             ExprKind::BoxAny { vtable, .. } => {
@@ -58,8 +103,11 @@ impl Visit for Refs<'_> {
                 }
             }
             ExprKind::Closure { closure, .. } if self.seen_closures.insert(*closure) => {
-                let body = &self.program.closures[*closure].func.body;
-                self.block(body);
+                let func = &self.program.closures[*closure].func;
+                for local in &func.locals {
+                    self.note_ty(&local.ty, func.span);
+                }
+                self.block(&func.body);
             }
             _ => {}
         }

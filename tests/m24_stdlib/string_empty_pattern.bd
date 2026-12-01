@@ -1,8 +1,0 @@
-//@ run-abort
-//@ stderr: replace: the pattern is empty
-//> before
-
-fn main() {
-    println("before")
-    println("{"abc".replace("", "x")}")
-}

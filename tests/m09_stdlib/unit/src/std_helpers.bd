@@ -1,0 +1,10 @@
+// `mem.swap`, `mem.replace`, and `find_str` are tested in std/src/mem.bd and std/src/text.bd, next to their code.
+
+test "assert and assert_eq in a test" {
+    assert(1 + 1 == 2)?
+    assert_eq(3, 3)?
+}
+
+test "unreachable aborts" [should_panic("unreachable")] {
+    unreachable()
+}

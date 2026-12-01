@@ -313,3 +313,11 @@ fn md5(data: [u8]): List<u8> {
     h.update(data)
     h.finish()
 }
+
+// Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hashlib, and
+// tests/crypto holds the full published vectors that tests/check_crypto.py runs.
+
+test "md5 of the empty and the abc message" {
+    assert_eq(md5("".as_bytes()).to_hex().as_str(), "d41d8cd98f00b204e9800998ecf8427e")?
+    assert_eq(md5("abc".as_bytes()).to_hex().as_str(), "900150983cd24fb0d6963f7d28e17f72")?
+}

@@ -48,17 +48,13 @@ tests/
                        a panic abort, a leak check under `burdin test`, and the scaling bench
   s3_scripts/          stage 3: the shebang line of a single-file script and its inline dependency manifest
   s3_serialize/        stage 3: the serialization framework's data model, error paths, test format, and the
-                       `Serialize`/`Deserialize` derives (spec/serialization.md); `s3_serialize/json` and
-                       `s3_serialize/toml` are the conformance cases of the `json` and `toml` packages, packages that
-                       depend on them with `json = true` and `toml = true`
+                       `Serialize`/`Deserialize` derives (spec/serialization.md); the format packages' own cases are
+                       `test` items in `packages/<name>/src/<name>.bd` (see "Tests in the sources")
   s3_http/             stage 3: the conformance case of the `http` package (`s3_http/client`, a package that depends on
                        it with `http = true`), run against a scripted server in the same program (spec/http-client.md)
-  s3_crypto/           stage 3: the `crypto` package end to end (`s3_crypto/usage`, spec/crypto.md); its known-answer
-                       vectors are in `tests/crypto/` and run by `tests/check_crypto.py`
-  s3_math/             stage 3: the `math` package (spec/math.md): `s3_math/usage` (an end-to-end program), `surface`
-                       (every other public member), `compile_shape` (E0003 for mismatched matrix shapes), and the
-                       `abort_*` cases (one panic each); its about 2,400 known-answer cases are in `tests/math/` and run
-                       by `tests/check_math.py`
+  s3_math/             stage 3: the `math` package (spec/math.md): `compile_shape` (E0003 for mismatched matrix
+                       shapes); its end-to-end and panic cases are `test` items in `packages/math/src/math.bd`, and its
+                       about 2,400 known-answer cases are in `tests/math/` and run by `tests/check_math.py`
   s3_tls/              stage 3: the `tls` package (spec/tls.md): `s3_tls/link` (the package's manifest links the system
                        OpenSSL 3 and a client runs over memory BIOs) and `s3_tls/conformance` (certificates, keys, and
                        configurations, then clients and servers in one process over 127.0.0.1: verification, versions,
@@ -92,7 +88,7 @@ Directives are line comments at any position in the root file.
 | `//@ test-compile-fail` | Like `compile-fail`, but the package is compiled in test mode (`burdin test`), so diagnostics inside `test` items and their attributes are reported. |
 | `//~ E0000` | At the end of a line: that line must carry that diagnostic. Several markers per file are allowed. |
 | `//@ burdin-test passed=N failed=M` | Run `burdin test` on the package. Counts must match. |
-| `//@ burdin-test passed=N failed=M ignored=I` | The same, with I tests marked `[ignore]`. |
+| `//@ burdin-test passed=N failed=M ignored=I` | The same, with I tests marked `[ignore]`. `tests/check_tests.py` checks that N + M + I is the number of `test` items the file or package declares, so a test that is dropped or not discovered fails before anything runs. |
 | `//@ failed-test: name` | That test must be reported as failed. May repeat. |
 | `//@ bench-compile-fail` | Like `compile-fail`, but the package is compiled in bench mode (`burdin bench`), so diagnostics inside `bench` items are reported (`spec/bench.md`). |
 | `//@ burdin-bench measured=N failed=M` | Run `burdin bench` on the package. Counts must match. |
@@ -107,6 +103,7 @@ Directives are line comments at any position in the root file.
 | `//@ skip-sanitize: name` | Skip under `--sanitize` naming that sanitizer: `address`, `leak`, `thread`, or `undefined`; several may be listed (`spec/sanitizers.md`, SAN7). |
 | `//@ link-lib: NAME` | Extra library to link. |
 | `//@ undecided: text` | Skipped; documents an open design question. |
+| `//@ keep-run: reason` | A `run` or `run-abort` program in a converted folder (see [Unit packages](#unit-packages)) that stays a program, and why: its subject is the whole program's output, panic text, or exit. A program with `stdin`, `stdin-eof`, `args`, or `exit-code` needs no reason. |
 | `//@ suggest: E0000 applicability: message` | One suggestion the test's diagnostics carry: the diagnostic's code, the applicability (`machine-applicable`, `maybe-incorrect`, `has-placeholders`, or `unspecified`), and the exact message. May repeat; the suggestions of the test must be exactly these. The runner then applies every suggestion's edits to a copy and checks it with `burdin check` (`spec/fix.md`, FX12). The code must be listed under "Codes with suggestions". |
 | `//@ fixed-error: E0000` | With `suggest`: one error the copy with the suggestions applied still reports. May repeat. Without any, the copy must check cleanly. |
 
@@ -121,6 +118,76 @@ compare stdout after normalizing `\r\n` to `\n`; every `compile-fail` file must 
 stopping at the first error) and no others. The `test` item's attributes (`[ignore]`, `[timeout(ms)]`,
 `[should_panic]`, `[should_fail]`) and the `burdin test` flags are specified in
 [`spec/test-runner.md`](../spec/test-runner.md).
+
+## Tests in the sources
+
+The tests of the standard library and of the official packages live in their sources, next to the code they test:
+the tests of `List` are `test` items at the end of `std/src/list.bd`, the time types' are in `std/src/time.bd`, and the
+`regex` package's are in `packages/regex/src/regex.bd` (issues #940 and #941). A test's helpers are `priv`.
+`tests/check_source_tests.py` copies `std/` and each `packages/<name>/` to a temporary directory and runs their `test`
+items with `burdin test`, in debug and with `--release`, under the checking allocator; it also fails when a test is
+not discovered. The doc examples are checked by `tests/check_std_docs.py` and the package scripts instead.
+
+```
+python3 tests/check_source_tests.py              # std and every official package that has tests
+python3 tests/check_source_tests.py std regex    # only these
+python3 tests/check_source_tests.py --release    # optimized
+python3 tests/check_source_tests.py --list       # the test count of each library
+```
+
+Most of the run-and-compare programs of `m24_stdlib`, `s3_serialize`, `s3_math`, `s3_crypto`, and `s3_regex` became
+`test` items this way (issue #1145). What such a program printed goes through `testout`, a module of `priv` helpers
+(`std/src/testout.bd`, and a copy in each package that needs it): `testout.line(format(...))` records a line, and the
+test ends with `assert_eq(testout.taken(), testout.lines([...]))?`, the program's expected lines. A program that printed
+from a `Drop` runs its body in a `priv fn run_<name>()`, so the drops come before the compare. A program that panicked is
+a `should_panic` test with its expected message. In a test build an assertion returns a `Result`, and a discarded one
+checks nothing (#1162). So a test ends each assertion statement with `?`, and a helper outside a `test` item uses
+`testout.check` and `testout.check_eq`, which panic. The programs that stay need what a `test` item cannot give:
+standard input, arguments, an exit status, a platform, a profile (`debug-only`, `release-only`), or the real standard
+output or error.
+
+A change to an official package's files changes its checksum, so the `burdin.lock` of each conformance package that uses
+it is re-pinned by its next build and committed with the change.
+
+## Unit packages
+
+Behavior that a `test` item can observe is tested with `test` items run by `burdin test`, not with programs whose
+stdout is compared (issue #1145). A test of a library item goes in that library's source ([Tests in the
+sources](#tests-in-the-sources)); a test of the language itself, which has no source file, goes in a unit package.
+Each such folder has one *unit package*, `<folder>/unit`: a `burdin.toml`, a `src/lib.bd` that carries the
+folder's one `//@ burdin-test passed=N failed=0` directive, and one module per topic in `src/` (usually named after the
+program it replaced, so `m02_basics/while_let.bd` became `m02_basics/unit/src/while_let.bd`). The conformance runner
+runs it like any other `burdin-test` case, in debug and in release, so every test also runs under the checking
+allocator: a test that leaks fails (`spec/allocators.md`, AL9). An official package's unit package reaches the package
+with `use <name>`, as a program would.
+
+The rules for a conversion:
+
+- A test asserts what the program printed: each `//>` line becomes at least one `assert`, `assert_eq`, or `assert_ne`,
+  with the same value, and a `run-abort` program becomes a `[should_panic("text")]` test with its `stderr` text. A
+  value that has no `Eq` is compared through its formatted text, `"{value:?}".as_str()`. The intent stays; only the
+  way of observing it changes.
+- What a `Drop` printed is recorded in the package's `droplog` module (a `static mut` log, empty at the start of each
+  test because each test is its own process) and compared in order.
+- A program whose subject is the program itself stays one: the panic message, location, and backtrace, stdout and
+  stderr text from `print` and `eprintln`, standard input, arguments, and the exit status. It carries
+  `//@ keep-run: reason` (or `stdin`, `stdin-eof`, `args`, or `exit-code`). `compile-fail` tests, `//@ suggest` tests,
+  and the `burdin test` fixtures that test the runner stay as they are.
+- The converted program is deleted in the same change, so nothing is checked twice.
+- The `run` programs of `m17_arguments`, `m19_operators`, `m20_const`, and `m21_reflect` also feed
+  `tests/check_inspect.py`, which expands each one, compiles the expansion, and compares its output with the
+  program's. They stay programs until that check reads unit packages too.
+
+The folders with a unit package. *All* means every `run` and `run-abort` program has moved, so
+`tests/check_tests.py` reports a program left in the folder that has no `keep-run` reason; *new tests* means the
+package holds new tests while the folder's programs have not moved yet.
+
+| Folder | Unit package | Programs moved |
+| --- | --- | --- |
+| `m02_basics` | `m02_basics/unit` | all |
+| `m04_data` | `m04_data/unit` | all |
+| `m09_stdlib` | `m09_stdlib/unit` | all |
+| `m14_format` | `m14_format/unit` | all |
 
 ## Running the tests
 
@@ -633,7 +700,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     `break 1` there is E0003. A labeled `break` carries its value to the loop it names. The value is computed
     before the scopes being left are dropped, and its view origin joins the loop's result (RT2/RT5: a view of a
     loop-body local is E0123 or E0122 when it escapes). Issue #276; `spec/grammar.md` rule 8.10,
-    `spec/memory-rules.md` DR6, RT2, and RT5, `m02_basics/break_value`, `break_value_errors`,
+    `spec/memory-rules.md` DR6, RT2, and RT5, `m02_basics/unit/src/break_value`, `m02_basics/break_value_errors`,
     `m05_ownership/break_value_moves`, `break_value_drops`, `m06_conventions/break_value_view`.
 
 33. **Method-level type parameters.** A method, associated function, or extension method declares parameters of its
@@ -729,23 +796,23 @@ rule; the existing tests listed in that section remain the main coverage, and th
 | 4. Static literals (#25) | `m06_conventions/static_literals`, `const_is_not_a_place` |
 | 5. Pattern bindings and `*h` (#26) | `m05_ownership/heap_move_whole_then_field`, `match_borrowed_binding_readonly`, `match_borrowed_binding_move` |
 | 6. `for` borrows; ranges (#27) | `m06_conventions/for_borrow_forms`, `range_forms`, `for_mutate_array`, `for_mutate_map`, `for_binding_readonly` |
-| 7a. Numeric and `String` names (#28) | `m09_stdlib/string_order`, `unknown_stdlib_names` |
+| 7a. Numeric and `String` names (#28) | `std/src/text`, `unknown_stdlib_names` |
 | 7b. `List`, `Map`, `Heap` names (#29) | `m09_stdlib/unknown_stdlib_names` (and the existing `list_ops`, `map_ops`) |
-| 7c. File, process, environment names (#30) | `m09_stdlib/file_io_binary`, `unreachable_aborts`, `unknown_stdlib_names` |
+| 7c. File, process, environment names (#30) | `std/src/io`, `m09_stdlib/unit/src/std_helpers`, `unknown_stdlib_names` |
 | 7d. C bridge names (#31) | `m08_modules/cptr_null_arguments`, `cstr_roundtrip`, `extern_signature` |
 | 8. `main` returns unit (#32) | `m02_basics/main_returns_value`, `main_takes_parameter` |
 | 9. Panic output and flush (#33) | `m02_basics/panic_reports_location`, `panic_runs_no_drops` |
-| 10. Binary-safe file I/O (#34) | `m09_stdlib/file_io_binary` |
+| 10. Binary-safe file I/O (#34) | `std/src/io` |
 | 11. `Drop` declaration (#35) | `m05_ownership/drop_signature`, `drop_derive` |
-| 12. Literals and division (#36) | `m02_basics/division_truncates`, `literal_suffix`, `literal_inference` |
-| 13. Declaration layout (#37) | `m04_data/declaration_layout` |
+| 12. Literals and division (#36) | `m02_basics/unit/src/division`, `m02_basics/literal_suffix`, `m02_basics/unit/src/literal_inference` |
+| 13. Declaration layout (#37) | `m04_data/unit/src/declaration_layout` |
 | 14. Temporary drop timing (#38) | `m05_ownership/drop_block_tail` |
 | 15. Derive outputs (#39) | `m07_generics/derive_values` |
 | 16. Exclusivity places (#40) | the existing `m06_conventions/exclusivity_*` and `disjoint_field_borrows` |
 
 Settling them also fixed four implementation gaps: `Drop` now rejects a read-only or `own` receiver (E0003),
 `CPtr.null` rejects arguments (E0004), `<`/`<=`/`>`/`>=` work on `str` and `String` (they previously crashed in
-code generation; `m09_stdlib/string_order`), and an invalid `extern "C"` type or convention has its own code, E0162
+code generation; `std/src/text`), and an invalid `extern "C"` type or convention has its own code, E0162
 (`m08_modules/extern_signature`).
 
 ## Intentional choices and deviations
@@ -765,7 +832,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 - **One implicit conversion (deviation).** A `String` passed where `str` is expected is borrowed as a `str`; no other
   conversion is implicit, and it applies at every position that has a `str` type. The design says "no implicit conversions".
   Decision 2; [memory rules](../spec/memory-rules.md) IC1; `m06_conventions/str_views.bd`,
-  `m06_conventions/string_str_conversion.bd`, `m09_stdlib/string_ops.bd`.
+  `m06_conventions/string_str_conversion.bd`, `std/src/text.bd`.
 - **Views are copyable without deriving `Copy` (deviation).** `&T`, `str`, `[T]`, and `CPtr<T>` are Copy; `&mut T` is
   not. The design makes copying explicit except for `Copy` types and does not derive `Copy` on these. Decision 3;
   `m06_conventions/references_basic.bd`, `views_are_copy.bd`, `str_views.bd`, `slice_views.bd`; RF4.
@@ -827,7 +894,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   (`m08_modules/reexports`, `reexports_hidden`). A re-export never widens a package-private item, and a public
   signature or field may not name a package-private type (E0150; `public_signature_leaks.bd`).
 - **`as` also converts `char` to an integer.** The design says `as` converts between numeric types; stage 0 follows
-  Rust and allows `c as i32` (`m09_stdlib/tokenizer.bd`, `m02_basics/casts_and_numeric_methods.bd`).
+  Rust and allows `c as i32` (`m09_stdlib/unit/src/tokenizer.bd`, `m02_basics/unit/src/casts_and_numeric_methods.bd`).
 - **The linter is separate from the compiler.** The design's warnings (`else` on a same-package enum, "use `.iter()`")
   are `burdin lint` lints (stage 3), not compiler warnings: `burdin build` and `burdin test` never print them and no
   conformance test depends on one. Lints have their own codes, `L0000`-`L0017`, which are not part of the `E` registry
@@ -847,7 +914,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 - **`?` converts through `from` or into the dynamic `AnyError`.** An `error enum` variant written `from` registers the
   conversion automatically, a hand-written `Type: From<Source>` block still works, and an error type converts into
   `Result<T>`'s dynamic error without a block (`m16_errors/error_from_conversion.bd`, `error_missing_conversion.bd`).
-  The stage 0 hand-written example remains in `m09_stdlib/question_and_from.bd`.
+  The stage 0 hand-written example remains in `m09_stdlib/unit/src/question_and_from.bd`.
 - **`assert` has two modes.** In a normal build it panics; in a `burdin test` build the prelude binds
   `test_assert`/`test_assert_eq`/`test_assert_ne`, which build a typed `AssertError` carrying the call text,
   the values, the formatted message, and the location, so a failed test is reported with its message instead of
@@ -870,27 +937,26 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 - **`String` length is byte-based, and slicing keeps the text valid UTF-8.** `s.len()` is bytes and `chars()` iterates
   Unicode scalar values. `s[a..b]` on `str` or `String` panics unless both ends are character boundaries (issue #916),
   so a `str` is always valid UTF-8; `get(a, b)` is the `Option.None` form. The design says UTF-8 but does not define `len`.
-  `m09_stdlib/string_ops.bd`, `m09_stdlib/file_io.bd`, `file_io_binary.bd`, `m24_stdlib/string_slice_boundary`,
-  `string_slice_start_aborts`, `string_slice_end_aborts`, `string_slice_const_aborts`; decision 7.
+  `std/src/text.bd`, `std/src/io.bd`, `std/src/text.bd`, `m24_stdlib/string_slice_const_aborts`; decision 7.
 - **`String` and `str` compare by bytes.** `==`/`!=` and `<`/`<=`/`>`/`>=` require both operands to have the same
   type; there is no conversion in an operator. `List<String>.sort()` uses the same order.
-  `m09_stdlib/string_order.bd`, `string_ops.bd`; [standard library](../spec/stdlib.md).
+  `std/src/text.bd`; [standard library](../spec/stdlib.md).
 - **`Map` is a hash table; its iteration order is unspecified.** The design names a hash map, and the implementation
   is open addressing with linear probing in the map's three-word buffer: a zero hash marks an empty slot, growth
   rehashes at a 3/4 load factor, and removal shifts the rest of the probe cluster back. Any type with `==` is a key
   (no `Hash` requirement): integers, floats, text, tuples, structs, enums, `Option`, `Result`, and ranges hash
   structurally. Iteration scans the slots, so tests sum or sort instead of depending on order
-  (`m09_stdlib/map_ops.bd`, `map_key_types.bd`, `map_remove_and_clear.bd`, `map_many_keys.bd`, `word_count.bd`).
+  (`std/src/map.bd`, `m09_stdlib/unit/src/word_count.bd`).
 - **`Option` and `Result` expose a subset (deviation).** The tests use `unwrap`, `expect`, `is_some`, `is_none`,
   `orelse`, and `?` (and `is_ok`/`is_err` exist); the design's `map`, `and_then`, `unwrap_or`, `ok_or`, and the rest
-  are not implemented until stage 1 (issue #481). `m09_stdlib/option_result_basics.bd`.
+  are not implemented until stage 1 (issue #481). `std/src/option.bd`.
 - **Only `wrapping_*` and `checked_*` exist.** The design also lists `saturating_*` and `overflowing_*`; the stage 0
-  subset narrows the set. `m02_basics/casts_and_numeric_methods.bd`.
+  subset narrows the set. `m02_basics/unit/src/casts_and_numeric_methods.bd`.
 - **128-bit integers arrived after stage 0 (issue #273).** Stage 0 stops at `i64`/`u64`, as the stage 0 subset says.
   `i128` and `u128` are now implemented; the rules are in `spec/int128.md` (I128-1 to I128-13), and `tests/int128/`
   and the two checks in `tests/check_bindgen.py` witness them.
 - **File I/O is binary-safe.** No newline translation on Windows and no UTF-8 normalization. Decision 10;
-  `m09_stdlib/file_io.bd`, `file_io_binary.bd`.
+  `std/src/io.bd`.
 - **`env.args()` puts the program name first.** The design names `std.env.args()` but not its contents. Decision 7;
   `m09_stdlib/env_args.bd`.
 - **C bridge surface.** `CPtr<T>` (with `null`, `is_null`, load/store through `*p`, `==`/`!=`, offsets `p ± n` and

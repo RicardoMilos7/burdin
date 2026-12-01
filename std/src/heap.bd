@@ -6,6 +6,7 @@
 // heap's O(log n) push, because a swap of two elements of one list cannot be written without a placeholder value.
 // Elements that compare equal come out in the order they were pushed.
 
+use cmp.Reverse
 use fmt.{Debug, Formatter}
 use iter.{FromIterator, Iterable, Iterator}
 use ops.Index
@@ -298,4 +299,210 @@ PriorityHeap<T> : Debug where T: Ord + Debug {
         }
         f.write_str("]")
     }
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// `pop` returns the greatest element each time, whatever order the values were pushed in.
+
+test "heap basic" {
+    let mut h = PriorityHeap<i32>.new()
+    testout.line(format("{h.is_empty()}"))
+    h.push(5)
+    h.push(1)
+    h.push(9)
+    h.push(5)
+    h.push(3)
+    testout.line(format("{h.len()} {h.peek():?} {h[0]} {h[4]}"))
+    testout.line(format("{h.pop():?} {h.pop():?} {h.pop():?} {h.pop():?} {h.pop():?} {h.pop():?}"))
+    testout.line(format("{h.is_empty()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "true",
+            "5 Some(9) 9 1",
+            "Some(9) Some(5) Some(5) Some(3) Some(1) None",
+            "true",
+        ]))?
+}
+
+// A heap is built from a list or an array, grown with `extend`, and emptied with `clear`; whichever way it is
+// filled, the greatest element is first.
+
+test "heap construction" {
+    let from_list = PriorityHeap<i32>.from_list([3, 9, 1, 5].into_iter().collect())
+    testout.line(format("{from_list:?} {from_list[0]}"))
+
+    let from_array = PriorityHeap<i32>.from([5, 1, 9, 3])
+    testout.line(format("{from_array:?}"))
+
+    let mut grown = PriorityHeap<i32>.from([4, 2])
+    let more: List<i32> = [8, 6].into_iter().collect()
+    grown.extend(more)
+    testout.line(format("{grown:?}"))
+
+    let mut emptied = PriorityHeap<i32>.from([1, 2, 3])
+    emptied.clear()
+    testout.line(format("{emptied:?} {emptied.len()} {emptied.is_empty()} {emptied.peek():?}"))
+    emptied.extend_iter([2, 3, 1].into_iter())
+    testout.line(format("{emptied.into_sorted_list():?}"))
+
+    let mut a = PriorityHeap<i32>.new()
+    a.push(1)
+    a.push(2)
+    let mut b = PriorityHeap<i32>.new()
+    b.push(2)
+    b.push(1)
+    testout.line(format("{a.into_sorted_list():?} {b.into_sorted_list():?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "[9, 5, 3, 1] 9",
+            "[9, 5, 3, 1]",
+            "[8, 6, 4, 2]",
+            "[] 0 true None",
+            "[3, 2, 1]",
+            "[2, 1] [2, 1]",
+        ]))?
+}
+
+// A heap owns its elements: `pop` hands one back, and the rest are dropped with the heap.
+
+priv struct Token {
+    id: i32,
+}
+
+Token : Ord {
+    fn lt(self, other: Token): bool {
+        self.id < other.id
+    }
+}
+
+Token : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+test "heap drops" {
+    {
+        let mut h = PriorityHeap<Token>.new()
+        h.push(Token { id: 2 })
+        h.push(Token { id: 3 })
+        h.push(Token { id: 1 })
+        let _ = h.pop()
+        match h.peek() {
+            Option.Some(t) => testout.line(format("kept {t.id}")),
+            Option.None => testout.line(format("empty")),
+        }
+    }
+    assert_eq(testout.taken(), testout.lines(["drop 3", "kept 2", "drop 1", "drop 2"]))?
+}
+
+// A priority heap is equal to another that holds equal elements in priority order (issue #928). Two heaps pushed in
+// different orders are equal; a heap with an element removed is not.
+
+test "heap equality" {
+    let a = PriorityHeap<i32>.from([3, 1, 2])
+    let b = PriorityHeap<i32>.from([2, 3, 1])
+    let c = PriorityHeap<i32>.from([3, 1])
+    testout.line(format("{a == b} {a == c}"))
+    assert_eq(a, b)?
+    assert_ne(a, c)?
+
+    let mut d = PriorityHeap<i32>.from([3, 1, 2])
+    d.push(5)
+    let e = PriorityHeap<i32>.from([5, 3, 2, 1])
+    testout.line(format("{d == e} {a != b}"))
+
+    let top = d.pop()
+    testout.line(format("{top:?} {d == a}"))
+
+    let empty = PriorityHeap<i32>.new()
+    let empty_again = PriorityHeap<i32>.new()
+    testout.line(format("{empty == empty_again}"))
+    assert_eq(testout.taken(), testout.lines(["true false", "true false", "Some(5) true", "true"]))?
+}
+
+// Iteration, `Debug`, `clone`, and `into_sorted_list` all go from the highest priority to the lowest; none of them
+// removes anything except `into_sorted_list`, which consumes the heap.
+
+test "heap iteration" {
+    let mut h = PriorityHeap<i32>.new()
+    for x in [5, 1, 9, 5, 3] {
+        h.push(x)
+    }
+    let mut out = String.new()
+    let mut first = true
+    for x in h {
+        if !first {
+            out.push(' ')
+        }
+        out.push_str(x.to_string())
+        first = false
+    }
+    testout.line(format("{}", out))
+    testout.line(format("{h:?}"))
+
+    let copy = h.clone()
+    testout.line(format("{copy:?}"))
+    let _ = h.pop()
+    let _ = h.pop()
+    testout.line(format("{copy.len() - h.len() - 1}"))
+    testout.line(format("{copy.into_sorted_list():?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "9 5 5 3 1",
+            "[9, 5, 5, 3, 1]",
+            "[9, 5, 5, 3, 1]",
+            "1",
+            "[9, 5, 5, 3, 1]",
+        ]))?
+}
+
+test "heap index out of bounds" [should_panic("PriorityHeap index out of bounds")] {
+    let mut h = PriorityHeap<i32>.new()
+    h.push(1)
+    println("before")
+    println("{h[1]}")
+}
+
+// A type that is only `Ord` works as a priority. Elements of equal priority come out in the order they were
+// pushed.
+
+priv struct Job {
+    priority: i32,
+    name: String,
+}
+
+Job : Ord {
+    fn lt(self, other: Job): bool {
+        self.priority < other.priority
+    }
+}
+
+test "heap equal priorities" {
+    let mut h = PriorityHeap<Job>.new()
+    h.push(Job { priority: 1, name: String.from("d") })
+    h.push(Job { priority: 2, name: String.from("a") })
+    h.push(Job { priority: 3, name: String.from("b") })
+    h.push(Job { priority: 2, name: String.from("c") })
+    loop {
+        match h.pop() {
+            Option.Some(job) => testout.line(format("{job.name}")),
+            Option.None => break,
+        }
+    }
+    assert_eq(testout.taken(), testout.lines(["b", "a", "c", "d"]))?
+}
+
+// `Reverse` turns the max-heap into a min-heap.
+
+test "heap min heap" {
+    let mut h = PriorityHeap<Reverse<i32>>.new()
+    h.push(Reverse { value: 3 })
+    h.push(Reverse { value: 8 })
+    h.push(Reverse { value: 1 })
+    loop {
+        match h.pop() {
+            Option.Some(r) => testout.line(format("{r.value}")),
+            Option.None => break,
+        }
+    }
+    assert_eq(testout.taken(), testout.lines(["1", "3", "8"]))?
 }

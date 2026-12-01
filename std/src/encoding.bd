@@ -1367,3 +1367,203 @@ fn List<u8>.to_base64_url(self): String {
 fn List<u8>.to_text(self): Result<String, DecodeError> {
     from_utf8(self.as_slice())
 }
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// Standard and URL-safe base64: the RFC 4648 test vectors, the two characters that differ, padding that the URL-safe
+// form leaves optional, and the errors for a bad length or character.
+
+priv fn show(r: Result<List<u8>, DecodeError>) {
+    match r {
+        Result.Ok(b) => { testout.line(format("ok [{b.to_text().unwrap()}]")) }
+        Result.Err(e) => { testout.line(format("err {e}")) }
+    }
+}
+
+test "encoding base64" {
+    // The test vectors of RFC 4648, section 10.
+    for s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+        let encoded = base64_encode(s.to_utf8()[0..s.len()])
+        testout.line(format("[{}] [{}]", s, encoded))
+        show(base64_decode(encoded))
+    }
+    // The two characters that differ between the alphabets.
+    let mut raw = List<u8>.new()
+    raw.push(251)
+    raw.push(255)
+    raw.push(190)
+    testout.line(format("{} {}", raw.to_base64(), raw.to_base64_url()))
+    testout.line(
+        format("{:?} {:?}", base64_decode("+/++").unwrap().to_hex(), base64_url_decode("-_--").unwrap().to_hex()),
+    )
+    // The URL-safe form takes padding or leaves it.
+    show(base64_url_decode("Zm8"))
+    show(base64_url_decode("Zm8="))
+    testout.line(format("{}", base64_url_encode("fo".to_utf8()[0..2])))
+    show(base64_decode("Zm8"))
+    show(base64_decode("Zm9vY"))
+    show(base64_decode("Zm=v"))
+    show(base64_decode("Zm9v!"))
+    show(base64_decode("Zm9-"))
+    show(base64_url_decode("Zm9+"))
+    assert_eq(testout.taken(), testout.lines([
+            "[] []",
+            "ok []",
+            "[f] [Zg==]",
+            "ok [f]",
+            "[fo] [Zm8=]",
+            "ok [fo]",
+            "[foo] [Zm9v]",
+            "ok [foo]",
+            "[foob] [Zm9vYg==]",
+            "ok [foob]",
+            "[fooba] [Zm9vYmE=]",
+            "ok [fooba]",
+            "[foobar] [Zm9vYmFy]",
+            "ok [foobar]",
+            "+/++ -_--",
+            "\"fbffbe\" \"fbffbe\"",
+            "ok [fo]",
+            "ok [fo]",
+            "Zm8",
+            "err invalid length",
+            "err invalid length",
+            "err invalid character at byte 3",
+            "err invalid character at byte 4",
+            "err invalid character at byte 3",
+            "err invalid character at byte 3",
+        ]))?
+}
+
+// `hex_encode` and `hex_decode`: two digits per byte, either case accepted when decoding, with `InvalidLength` for an
+// odd count and `InvalidCharacter` (and the byte offset) for a character that is not a digit.
+
+priv fn show_encoding_hex(r: Result<List<u8>, DecodeError>) {
+    match r {
+        Result.Ok(b) => { testout.line(format("ok {b.len()} [{b.to_hex()}]")) }
+        Result.Err(e) => { testout.line(format("err {e}")) }
+    }
+}
+
+test "encoding hex" {
+    let mut bytes = List<u8>.new()
+    bytes.push(0)
+    bytes.push(15)
+    bytes.push(16)
+    bytes.push(171)
+    bytes.push(255)
+    testout.line(format("{}", bytes.to_hex()))
+    testout.line(format("{}", hex_encode_upper(bytes[0..bytes.len()])))
+    testout.line(format("[{}]", hex_encode(bytes[0..0])))
+    show_encoding_hex(hex_decode("000f10abFF"))
+    show_encoding_hex(hex_decode(""))
+    show_encoding_hex(hex_decode("abc"))
+    show_encoding_hex(hex_decode("0g"))
+    show_encoding_hex(hex_decode("00zz"))
+    testout.line(format("{:?}", hex_decode("é")))
+    assert_eq(testout.taken(), testout.lines([
+            "000f10abff",
+            "000F10ABFF",
+            "[]",
+            "ok 5 [000f10abff]",
+            "ok 0 []",
+            "err invalid length",
+            "err invalid character at byte 1",
+            "err invalid character at byte 2",
+            "Err(InvalidCharacter {{ index: 0 }})",
+        ]))?
+}
+
+// Percent-encoding: unreserved characters stay, every other UTF-8 byte becomes `%XX`; decoding rejects a bad escape
+// and bytes that are not UTF-8, and leaves `+` alone.
+
+test "encoding url" {
+    testout.line(format("{}", url_encode("plain-text_1.0~")))
+    testout.line(format("{}", url_encode("a b&c=d/e?f#g")))
+    testout.line(format("{}", url_encode("é€🎉")))
+    testout.line(format("[{}]", url_encode("")))
+    testout.line(format("{:?}", url_decode("a%20b%26c%3dd%2F")))
+    testout.line(format("{:?}", url_decode("%C3%A9%E2%82%AC%F0%9F%8E%89")))
+    testout.line(format("{:?}", url_decode("a+b")))
+    testout.line(format("{:?}", url_decode("%zz")))
+    testout.line(format("{:?}", url_decode("ab%4")))
+    testout.line(format("{:?}", url_decode("ab%")))
+    testout.line(format("{:?}", url_decode("%FF")))
+    testout.line(format("{:?}", url_decode("%C3")))
+    let text = String.from("round trip: ñ/ü?&=#")
+    testout.line(format("{}", url_decode(url_encode(text)).unwrap() == text))
+    assert_eq(testout.taken(), testout.lines([
+            "plain-text_1.0~",
+            "a%20b%26c%3Dd%2Fe%3Ff%23g",
+            "%C3%A9%E2%82%AC%F0%9F%8E%89",
+            "[]",
+            "Ok(\"a b&c=d/\")",
+            "Ok(\"é€🎉\")",
+            "Ok(\"a+b\")",
+            "Err(InvalidCharacter {{ index: 1 }})",
+            "Err(InvalidLength)",
+            "Err(InvalidLength)",
+            "Err(InvalidUtf8 {{ index: 0 }})",
+            "Err(InvalidUtf8 {{ index: 0 }})",
+            "true",
+        ]))?
+}
+
+// `to_utf8` and `from_utf8`: multi-byte characters, and the ways a byte sequence is not UTF-8 (a stray continuation
+// byte, a cut-off sequence, an overlong form, a surrogate, a value past U+10FFFF, a bad lead byte).
+
+priv fn show_encoding_utf8(data: [u8]) {
+    match from_utf8(data) {
+        Result.Ok(s) => { testout.line(format("ok [{s}]")) }
+        Result.Err(e) => { testout.line(format("err {e}")) }
+    }
+}
+
+test "encoding utf8" {
+    let bytes = "aé€🎉".to_utf8()
+    testout.line(format("{} {}", bytes.len(), bytes.to_hex()))
+    testout.line(format("{:?}", bytes.to_text()))
+    testout.line(format("{}", String.from("é").to_utf8().len()))
+    let mut bad = List<u8>.new()
+    bad.push(97)
+    bad.push(255)
+    show_encoding_utf8(bad[0..2])
+    let mut cut = List<u8>.new()
+    cut.push(98)
+    cut.push(226)
+    cut.push(130)
+    show_encoding_utf8(cut[0..3])
+    let mut overlong = List<u8>.new()
+    overlong.push(192)
+    overlong.push(128)
+    show_encoding_utf8(overlong[0..2])
+    let mut surrogate = List<u8>.new()
+    surrogate.push(237)
+    surrogate.push(160)
+    surrogate.push(128)
+    show_encoding_utf8(surrogate[0..3])
+    let mut stray = List<u8>.new()
+    stray.push(128)
+    show_encoding_utf8(stray[0..1])
+    let mut too_big = List<u8>.new()
+    too_big.push(244)
+    too_big.push(144)
+    too_big.push(128)
+    too_big.push(128)
+    show_encoding_utf8(too_big[0..4])
+    show_encoding_utf8(bytes[0..bytes.len()])
+    show_encoding_utf8(bytes[0..0])
+    assert_eq(testout.taken(), testout.lines([
+            "10 61c3a9e282acf09f8e89",
+            "Ok(\"aé€🎉\")",
+            "2",
+            "err invalid UTF-8 at byte 1",
+            "err invalid UTF-8 at byte 1",
+            "err invalid UTF-8 at byte 0",
+            "err invalid UTF-8 at byte 0",
+            "err invalid UTF-8 at byte 0",
+            "err invalid UTF-8 at byte 0",
+            "ok [aé€🎉]",
+            "ok []",
+        ]))?
+}

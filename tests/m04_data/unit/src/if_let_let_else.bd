@@ -1,0 +1,20 @@
+fn first_even(a: i32, b: i32): Option<i32> {
+    if a % 2 == 0 { Option.Some(a) } else if b % 2 == 0 { Option.Some(b) } else { Option.None }
+}
+
+fn double_even(a: i32, b: i32): i32 {
+    let Option.Some(v) = first_even(a, b) else { return -1 }
+    v * 2
+}
+
+test "if let takes the matching branch" {
+    let found = if let Option.Some(v) = first_even(3, 8) { v } else { -100 }
+    assert_eq(found, 8)?
+    let missing = if let Option.Some(v) = first_even(3, 5) { "{v}" } else { String.from("none") }
+    assert_eq(missing.as_str(), "none")?
+}
+
+test "let else leaves the function when the pattern does not match" {
+    assert_eq(double_even(4, 1), 8)?
+    assert_eq(double_even(1, 3), -1)?
+}

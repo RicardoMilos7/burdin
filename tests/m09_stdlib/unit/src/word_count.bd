@@ -1,0 +1,58 @@
+fn bump(mut counts: Map<String, i32>, own word: String) {
+    let current = match counts.get(word) {
+        Option.Some(c) => *c,
+        Option.None => 0,
+    }
+    counts.insert(word, current + 1)
+}
+
+fn count_words(text: str): Map<String, i32> {
+    let mut counts = Map<String, i32>.new()
+    let mut word = String.new()
+    for c in text.chars() {
+        if c == ' ' || c == '\n' {
+            if word.len() > 0 {
+                bump(mut counts, word)
+                word = String.new()
+            }
+        } else {
+            word.push(c)
+        }
+    }
+    if word.len() > 0 {
+        bump(mut counts, word)
+    }
+    counts
+}
+
+test "counting the words of a file" {
+    let path = "burdin_word_count.txt"
+    assert(write_file(path, "the quick brown fox jumps over the lazy dog the end\n").is_ok())?
+    let content = read_to_string(path).unwrap()
+    let counts = count_words(content)
+
+    // Map order is unspecified, so the keys are sorted before they are compared.
+    let mut keys = List<String>.new()
+    for (k, v) in counts {
+        keys.push(k.clone())
+    }
+    keys.sort()
+    let mut lines = List<String>.new()
+    for key in keys {
+        let n = match counts.get(key) {
+            Option.Some(c) => *c,
+            Option.None => 0,
+        }
+        lines.push("{key}: {n}")
+    }
+    assert_eq(lines.len(), 9)?
+    assert_eq(lines[0].as_str(), "brown: 1")?
+    assert_eq(lines[1].as_str(), "dog: 1")?
+    assert_eq(lines[2].as_str(), "end: 1")?
+    assert_eq(lines[3].as_str(), "fox: 1")?
+    assert_eq(lines[4].as_str(), "jumps: 1")?
+    assert_eq(lines[5].as_str(), "lazy: 1")?
+    assert_eq(lines[6].as_str(), "over: 1")?
+    assert_eq(lines[7].as_str(), "quick: 1")?
+    assert_eq(lines[8].as_str(), "the: 3")?
+}

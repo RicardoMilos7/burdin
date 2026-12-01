@@ -10,8 +10,9 @@ use burdin_tir::{self as tir, AdtRef, Ty};
 use std::rc::Rc;
 
 /// The most functions and types a program may have, instances included. It stops a generic that instantiates
-/// itself with ever larger types.
-const MAX_ITEMS: usize = 12000;
+/// itself with ever larger types. It must stay above what a large real program needs: the test build of `std`, with
+/// the tests written in its sources (issue #1145), has more than 12000.
+const MAX_ITEMS: usize = 20000;
 
 impl<'t> Sema<'t> {
     /// Makes the struct or enum for a generic type and these arguments, and registers the methods of its impl blocks.

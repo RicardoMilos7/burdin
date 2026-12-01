@@ -185,6 +185,7 @@ fn clamp<T: Ord>(own value: T, own low: T, own high: T): T {
 /// assert_eq(min_by(3, 9, |x, y| (*x).cmp(*y)), 3)
 /// ```
 fn min_by<T, F: FnMut(&T, &T): Ordering>(own a: T, own b: T, own compare: F): T {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut compare = compare
     match compare(&a, &b) {
         Ordering.Greater => b,
@@ -198,6 +199,7 @@ fn min_by<T, F: FnMut(&T, &T): Ordering>(own a: T, own b: T, own compare: F): T 
 /// assert_eq(max_by(3, 9, |x, y| (*x).cmp(*y)), 9)
 /// ```
 fn max_by<T, F: FnMut(&T, &T): Ordering>(own a: T, own b: T, own compare: F): T {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut compare = compare
     match compare(&a, &b) {
         Ordering.Greater => a,
@@ -211,6 +213,7 @@ fn max_by<T, F: FnMut(&T, &T): Ordering>(own a: T, own b: T, own compare: F): T 
 /// assert_eq(min_by_key(3, -5, |v| v.abs()), 3)
 /// ```
 fn min_by_key<T, K: Ord, F: FnMut(&T): K>(own a: T, own b: T, own key: F): T {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut key = key
     let ka = key(&a)
     let kb = key(&b)
@@ -227,6 +230,7 @@ fn min_by_key<T, K: Ord, F: FnMut(&T): K>(own a: T, own b: T, own key: F): T {
 /// assert_eq(max_by_key(3, -5, |v| v.abs()), -5)
 /// ```
 fn max_by_key<T, K: Ord, F: FnMut(&T): K>(own a: T, own b: T, own key: F): T {
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut key = key
     let ka = key(&a)
     let kb = key(&b)
@@ -301,4 +305,249 @@ where
             Result.Err(b) => ord_cmp(a, b),
         }
     }
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// `a.cmp(b)` on every type that supports `<` through `Ord`: integers, `char`, `bool`, strings, tuples, ranges,
+// and types that derive `Ord` (`spec/stdlib.md`, `Ordering`).
+
+priv struct Version : Ord, Eq {
+    major: i32,
+    minor: i32,
+}
+
+priv enum Level : Ord, Eq {
+    Low,
+    Mid,
+    High(i32),
+}
+
+priv fn show(o: Ordering) {
+    testout.line(format("{o:?}"))
+}
+
+test "cmp builtin types" {
+    show((1).cmp(2))
+    show((-1 as i8).cmp(-5))
+    show((7 as u64).cmp(7))
+    show('a'.cmp('b'))
+    show(true.cmp(false))
+    show(false.cmp(false))
+    show("apple".cmp("banana"))
+    show(String.from("pear").cmp(String.from("fig")))
+
+    show((Version { major: 1, minor: 2 }).cmp(Version { major: 1, minor: 3 }))
+    show((Version { major: 2, minor: 0 }).cmp(Version { major: 1, minor: 9 }))
+    show((Level.High(3)).cmp(Level.High(3)))
+    show(Level.Mid.cmp(Level.High(0)))
+    show((Level.High(2)).cmp(Level.High(1)))
+
+    show((1, "b").cmp((1, "c")))
+    show((2, 0).cmp((1, 5)))
+
+    let a: Range<i32> = 0..4
+    let b: Range<i32> = 1..2
+    show(a.cmp(b))
+    show((1 as i64).cmp(1 + 1))
+    assert_eq(testout.taken(), testout.lines([
+            "Less",
+            "Greater",
+            "Equal",
+            "Less",
+            "Greater",
+            "Equal",
+            "Less",
+            "Greater",
+            "Less",
+            "Greater",
+            "Equal",
+            "Less",
+            "Greater",
+            "Less",
+            "Greater",
+            "Less",
+            "Less",
+        ]))?
+}
+
+// `min`, `max`, `clamp`, and the `_by` and `_by_key` forms (`spec/stdlib.md`, `Ordering`).
+
+test "cmp functions" {
+    testout.line(format("{cmp.min(1, 2)} {cmp.max(1, 2)}"))
+    testout.line(format("{cmp.min(4, 7)} {cmp.max(4, 7)}"))
+    testout.line(format("{cmp.clamp(5, 0, 10)} {cmp.clamp(-3, 3, 9)} {cmp.clamp(20, 0, 9)}"))
+
+    let hi_s = cmp.max(String.from("b"), String.from("a"))
+    let lo_s = cmp.min(String.from("b"), String.from("a"))
+    testout.line(format("{hi_s} {lo_s}"))
+
+    // `_by` takes a comparator that sees views of both values.
+    let longer = cmp.max_by(String.from("bb"), String.from("a"), |x, y| x.len().cmp(y.len()))
+    let shorter = cmp.min_by(String.from("bb"), String.from("a"), |x, y| x.len().cmp(y.len()))
+    testout.line(format("{longer} {shorter}"))
+    let lo_len = cmp.min_by(String.from("a"), String.from("bb"), |x, y| x.len().cmp(y.len()))
+    let hi_len = cmp.max_by(String.from("a"), String.from("bb"), |x, y| x.len().cmp(y.len()))
+    testout.line(format("{lo_len} {hi_len}"))
+
+    // `_by_key` compares the keys the closure computes.
+    let lo = cmp.min_by_key((3, 2), (1, 9), |p| p.0)
+    let hi = cmp.max_by_key((3, 2), (1, 9), |p| p.0)
+    testout.line(format("{lo:?} {hi:?}"))
+
+    // A tie keeps the first value for `min` and the second for `max`, as for `min`/`max` themselves.
+    let a = cmp.min_by_key(String.from("first"), String.from("second"), |_s| 0)
+    let b = cmp.max_by_key(String.from("first"), String.from("second"), |_s| 0)
+    testout.line(format("{a} {b}"))
+    let c = cmp.min_by(String.from("tied-first"), String.from("tied-second"), |_x, _y| Ordering.Equal)
+    let d = cmp.max_by(String.from("tied-first"), String.from("tied-second"), |_x, _y| Ordering.Equal)
+    testout.line(format("{c} {d}"))
+    assert_eq(testout.taken(), testout.lines([
+            "1 2",
+            "4 7",
+            "5 3 9",
+            "b a",
+            "bb a",
+            "a bb",
+            "(1, 9) (3, 2)",
+            "first second",
+            "tied-first tied-second",
+        ]))?
+}
+
+// `cmp` works on a type parameter bounded by `Ord`.
+
+priv fn compare<T: Ord>(a: T, b: T): Ordering {
+    a.cmp(b)
+}
+
+priv fn largest<T: Ord + Clone>(xs: List<T>): T {
+    let mut best = xs[0].clone()
+    for x in xs {
+        if best.cmp(x.clone()) == Ordering.Less {
+            best = x.clone()
+        }
+    }
+    best
+}
+
+test "cmp generic" {
+    testout.line(format("{compare(1, 2):?}"))
+    let z = compare("z", "a")
+    testout.line(format("{z:?}"))
+    testout.line(format("{compare((1, 2), (1, 2)):?}"))
+    let mut xs = List<i32>.new()
+    xs.push(3)
+    xs.push(1)
+    xs.push(2)
+    testout.line(format("{largest(xs)}"))
+    let mut ys = List<i32>.new()
+    ys.push(9)
+    ys.push(2)
+    testout.line(format("{largest(ys)}"))
+    assert_eq(testout.taken(), testout.lines(["Less", "Greater", "Equal", "3", "9"]))?
+}
+
+// `Option` is ordered with `None` first; `Result` with every `Ok` before every `Err`.
+
+priv fn show_cmp_option_result(o: Ordering) {
+    testout.line(format("{o:?}"))
+}
+
+test "cmp option result" {
+    let none: Option<i32> = Option.None
+    show_cmp_option_result(none.cmp(Option.Some(0)))
+    show_cmp_option_result((Option.Some(5)).cmp(none))
+    show_cmp_option_result(none.cmp(none))
+    show_cmp_option_result((Option.Some(1)).cmp(Option.Some(2)))
+    show_cmp_option_result((Option.Some("b")).cmp(Option.Some("a")))
+
+    let ok1: Result<i32, String> = Result.Ok(1)
+    let ok2: Result<i32, String> = Result.Ok(2)
+    let err: Result<i32, String> = Result.Err(String.from("x"))
+    show_cmp_option_result(ok1.cmp(err))
+    show_cmp_option_result(err.cmp(ok2))
+    show_cmp_option_result(err.cmp(err))
+    show_cmp_option_result(ok1.cmp(ok2))
+    assert_eq(testout.taken(), testout.lines([
+            "Less",
+            "Greater",
+            "Equal",
+            "Less",
+            "Greater",
+            "Less",
+            "Greater",
+            "Equal",
+            "Less",
+        ]))?
+}
+
+// `Ordering` and its helpers (`spec/stdlib.md`, `Ordering`): `reverse`, `then`, `then_with`, and the predicates.
+
+priv fn show_ordering_methods(o: Ordering) {
+    testout.line(format("{o:?}"))
+}
+
+test "ordering methods" {
+    show_ordering_methods(Ordering.Less.reverse())
+    show_ordering_methods(Ordering.Greater.reverse())
+    show_ordering_methods(Ordering.Equal.reverse())
+
+    // `then` keeps the first order unless it is `Equal`.
+    show_ordering_methods(Ordering.Less.then(Ordering.Greater))
+    show_ordering_methods(Ordering.Equal.then(Ordering.Greater))
+
+    // `then_with` runs its closure only when the first order is `Equal`.
+    let mut calls = 0
+    show_ordering_methods(Ordering.Less.then_with(|| Ordering.Greater))
+    let o = Ordering.Equal.then_with(|| Ordering.Less)
+    if o.is_lt() {
+        calls = calls + 1
+    }
+
+    let l = Ordering.Less
+    testout.line(format("{l.is_lt()} {l.is_eq()} {l.is_gt()} {l.is_ne()} {l.is_ge()}"))
+    let e = Ordering.Equal
+    testout.line(format("{e.is_le()} {e.is_ge()} {e.is_lt()} {e.is_gt()} {e.is_eq()}"))
+    let g = Ordering.Greater
+    testout.line(format("{g.is_lt()} {g.is_le()} {g.is_ne()} {g.is_ge()} {g.is_eq()} {g.is_le() && g.is_lt()}"))
+
+    // `Ordering` itself is ordered `Less < Equal < Greater`.
+    testout.line(format("{Ordering.Greater < Ordering.Less}"))
+    if calls != 1 {
+        panic("then_with did not run its closure")
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "Greater",
+            "Less",
+            "Equal",
+            "Less",
+            "Greater",
+            "Less",
+            "true false false true false",
+            "true true false false true",
+            "false false true true false false",
+            "false",
+        ]))?
+}
+
+// `Reverse<T>` reverses the order of `T`, so it works where `T: Ord` is asked for and a minimum becomes a
+// maximum (`spec/stdlib.md`, `Ordering`).
+
+priv fn smallest<T: Ord>(own a: T, own b: T): T {
+    cmp.min(a, b)
+}
+
+test "reverse" {
+    let r = smallest(Reverse { value: 1 }, Reverse { value: 2 })
+    testout.line(format("{r.value}"))
+    testout.line(format("{(Reverse { value: 1 }).cmp(Reverse { value: 2 }):?}"))
+    testout.line(format("{Reverse { value: 5 } < Reverse { value: 4 }}"))
+
+    // A key wrapped in `Reverse` flips what `min_by_key`/`max_by_key` pick.
+    let by_key_lo = cmp.min_by_key(1, 3, |x| Reverse { value: *x })
+    let by_key_hi = cmp.max_by_key(1, 3, |x| Reverse { value: *x })
+    testout.line(format("{by_key_hi} {by_key_lo}"))
+    testout.line(format("{cmp.max(Reverse { value: 9 }, Reverse { value: 3 }).value}"))
+    assert_eq(testout.taken(), testout.lines(["2", "Greater", "true", "1 3", "3"]))?
 }

@@ -17,3 +17,329 @@ use stats.{
     variance,
 }
 use vector.Vector
+
+// Tests moved from tests/s3_math (issue #1145).
+
+// The `math` package end to end (issue #268; spec/math.md): integers and number theory, the scalar functions,
+// closures passed to bisect and simpson, statistics, vectors, a heap-backed matrix, and a fixed-size matrix. The
+// known answers are in tests/math and are checked by tests/check_math.py; this case shows the calls a program makes.
+// Floats are printed rounded to six places, so the output does not depend on the last bit.
+
+priv fn round6(x: f64): f64 {
+    (x * 1000000.0).round() / 1000000.0
+}
+
+priv fn list_of(values: [f64]): List<f64> {
+    let mut out = List<f64>.new()
+    for v in values {
+        out.push(v)
+    }
+    out
+}
+
+test "usage" {
+    // Integers.
+    testout.line(format("gcd {} lcm {}", gcd(84, 36), lcm(4, 6).unwrap()))
+    testout.line(format("lcm overflow {}", lcm(2, 18446744073709551615).is_none()))
+    testout.line(format("mod_pow {} {}", mod_pow(7, 128, 13), mod_pow(2, 10, 1000)))
+    testout.line(format("prime {} {} {}", is_prime(1000000007), is_prime(1000000008), is_prime(18446744073709551557)))
+    testout.line(format("factorial {} overflow {}", factorial(20).unwrap(), factorial(21).is_none()))
+    testout.line(
+        format("binomial {} {} {}", binomial(52, 5).unwrap(), binomial(63, 29).unwrap(), binomial(3, 5).unwrap()),
+    )
+
+    // Scalars and special functions.
+    testout.line(format("lerp {} approx {}", lerp(2.0, 6.0, 0.25), approx_eq(0.1 + 0.2, 0.3, 1e-12, 0.0)))
+    testout.line(format("poly {}", poly_eval([1.0, -2.0, 3.0][0..3], 2.0)))
+    testout.line(format("gamma {} ln_gamma {}", round6(gamma(5.0)), round6(gamma(0.5) * gamma(0.5))))
+
+    // Closures: a root of x^2 - 2 and the integral of x^2 over 0..3.
+    let root = bisect(|x: f64| x * x - 2.0, 0.0, 2.0, 1e-9).unwrap()
+    testout.line(format("root {}", round6(root)))
+    testout.line(format("simpson {}", round6(simpson(|x: f64| x * x, 0.0, 3.0, 10))))
+    testout.line(format("bisect no sign change {}", bisect(|x: f64| x * x + 1.0, -1.0, 1.0, 1e-9).is_none()))
+
+    // Statistics over a slice.
+    let data = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+    testout.line(
+        format(
+            "mean {} variance {} std {}",
+            mean(data[0..8]).unwrap(),
+            variance(data[0..8]).unwrap(),
+            std_dev(data[0..8]).unwrap(),
+        ),
+    )
+    testout.line(format("sample variance {}", round6(sample_variance(data[0..8]).unwrap())))
+    testout.line(
+        format("median {} quantile {}", median(data[0..8]).unwrap(), round6(quantile(data[0..8], 0.9).unwrap())),
+    )
+    let xs = [1.0, 2.0, 3.0, 4.0]
+    let ys = [2.0, 4.0, 6.0, 8.0]
+    testout.line(format("correlation {}", round6(correlation(xs[0..4], ys[0..4]).unwrap())))
+    testout.line(format("empty mean is none {}", mean(data[0..0]).is_none()))
+
+    // Vectors: the operators, the products, and indexing.
+    let a: Vector<3> = Vector.from_array([1.0, 2.0, 2.0])
+    let b: Vector<3> = Vector.from_array([4.0, -5.0, 6.0])
+    testout.line(format("norm {} dot {}", a.norm(), a.dot(b)))
+    let c = a.cross(b)
+    testout.line(format("cross {} {} {}", c[0], c[1], c[2]))
+    let sum = a + b
+    testout.line(format("sum {} {} {}", sum[0], sum[1], sum[2]))
+    testout.line(format("distance {}", round6(a.distance(b))))
+    testout.line(format("normalized {}", round6(a.normalized().unwrap()[0] * 3.0)))
+    let zero: Vector<2> = Vector.zero()
+    testout.line(format("zero normalized is none {}", zero.normalized().is_none()))
+
+    // A heap-backed matrix: its shape is a run-time value.
+    let heap_values = [3.0, 1.0, 2.0, 5.0]
+    let heap = DynMatrix.from_list(2, 2, list_of(heap_values[0..4]))
+    testout.line(format("dyn det {} trace {}", heap.det(), heap.trace()))
+    let inverse = heap.inverse().unwrap()
+    testout.line(
+        format(
+            "dyn inverse {} {} {} {}",
+            round6(inverse.get(0, 0)),
+            round6(inverse.get(0, 1)),
+            round6(inverse.get(1, 0)),
+            round6(inverse.get(1, 1)),
+        ),
+    )
+    let rhs = [1.0, 4.0]
+    let solved = heap.solve(DynMatrix.from_list(2, 1, list_of(rhs[0..2]))).unwrap()
+    testout.line(format("dyn solve {} {}", round6(solved.get(0, 0)), round6(solved.get(1, 0))))
+
+    // A fixed-size matrix: its shape is part of the type.
+    let f: Matrix<2, 3> = Matrix.from_array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    let g: Matrix<3, 2> = f.transpose()
+    let product: Matrix<2, 2> = f.times(g)
+    testout.line(
+        format("fixed product {} {} {} {}", product.get(0, 0), product.get(0, 1), product.get(1, 0), product.get(1, 1)),
+    )
+    let square: Matrix<2, 2> = Matrix.from_array([4.0, 3.0, 6.0, 3.0])
+    testout.line(format("fixed det {} trace {}", square.det(), square.trace()))
+    let singular: Matrix<2, 2> = Matrix.from_array([1.0, 2.0, 2.0, 4.0])
+    testout.line(format("fixed singular is none {}", singular.inverse().is_none()))
+    assert_eq(testout.taken(), testout.lines([
+            "gcd 12 lcm 12",
+            "lcm overflow true",
+            "mod_pow 3 24",
+            "prime true false true",
+            "factorial 2432902008176640000 overflow true",
+            "binomial 2598960 759510004936100355 0",
+            "lerp 3 approx true",
+            "poly 9",
+            "gamma 24 ln_gamma 3.141593",
+            "root 1.414214",
+            "simpson 9",
+            "bisect no sign change true",
+            "mean 5 variance 4 std 2",
+            "sample variance 4.571429",
+            "median 4.5 quantile 7.6",
+            "correlation 1",
+            "empty mean is none true",
+            "norm 3 dot 6",
+            "cross 22 2 -13",
+            "sum 5 -3 8",
+            "distance 8.602325",
+            "normalized 1",
+            "zero normalized is none true",
+            "dyn det 13 trace 8",
+            "dyn inverse 0.384615 -0.076923 -0.153846 0.230769",
+            "dyn solve 0.076923 0.769231",
+            "fixed product 14 32 32 77",
+            "fixed det -6 trace 7",
+            "fixed singular is none true",
+        ]))?
+}
+
+// Every public member of the `math` package at least once (issue #268; spec/math.md MA5-MA8): the members the usage
+// case does not call, with values small enough to check by hand. The known answers of the algorithms are in tests/
+
+priv fn round6_surface(x: f64): f64 {
+    (x * 1000000.0).round() / 1000000.0
+}
+
+test "surface" {
+    // Vector.
+    let v: Vector<3> = Vector.from_array([1.0, -2.0, 3.0])
+    testout.line(format("len {} get {} norm_squared {}", v.len(), v.get(1), v.norm_squared()))
+    let w = -v
+    testout.line(format("neg {} {} {}", w[0], w[1], w[2]))
+    let doubled = v.map(|x: f64| x * 2.0)
+    testout.line(format("map {} {}", doubled[1], doubled[2]))
+    testout.line(format("scale {}", v.scale(0.5)[2]))
+    let zero: Vector<3> = Vector.zero()
+    testout.line(format("approx {} {}", v.approx_eq(v + zero, 0.0), v.approx_eq(w, 0.5)))
+    let mut copy = v
+    copy[0] = 10.0
+    testout.line(format("index_mut {} original {}", copy[0], v[0]))
+    let x_axis: Vector<2> = Vector.from_array([1.0, 0.0])
+    let y_axis: Vector<2> = Vector.from_array([0.0, 2.0])
+    testout.line(format("angle {}", round6_surface(x_axis.angle(y_axis).unwrap())))
+
+    // Matrix, fixed size.
+    let mut f: Matrix<2, 2> = Matrix.from_array([1.0, 2.0, 3.0, 4.0])
+    f.set(0, 1, 7.0)
+    testout.line(format("set {} rows {}", f.get(0, 1), f.rows()))
+    let ones: Vector<2> = Vector.from_array([1.0, 1.0])
+    let product = f.mul_vector(ones)
+    testout.line(format("mul_vector {} {}", product[0], product[1]))
+    testout.line(format("scale {} neg {}", f.scale(2.0).get(1, 0), (-f).get(0, 1)))
+    testout.line(format("frobenius {}", round6_surface(f.frobenius_norm())))
+    let id: Matrix<2, 2> = Matrix.identity()
+    testout.line(format("identity {} cols {}", id.get(0, 0), f.cols()))
+    testout.line(format("sum {} difference {}", (f + f).get(0, 1), (f - f).frobenius_norm()))
+
+    // DynMatrix.
+    let mut d = DynMatrix.zeros(2, 3)
+    d.set(1, 2, 5.0)
+    testout.line(format("dyn shape {} {} {}", d.rows(), d.cols(), d.is_square()))
+    testout.line(format("dyn get {}", d.get(1, 2)))
+    let flipped = d.transpose()
+    testout.line(format("transpose {} {}", flipped.rows(), flipped.get(2, 1)))
+    let scaled = DynMatrix.identity(3).scale(2.0)
+    testout.line(format("scaled trace {}", scaled.trace()))
+    let moved = DynMatrix.identity(2).mul_vector([3.0, 4.0][0..2])
+    testout.line(format("dyn mul_vector {}", moved[1]))
+    testout.line(format("dyn neg {}", (-DynMatrix.identity(2)).get(0, 0)))
+    let dsum = DynMatrix.identity(2) + DynMatrix.identity(2)
+    let ddiff = DynMatrix.identity(2) - DynMatrix.identity(2)
+    testout.line(format("dyn sum {} difference {} cols {}", dsum.get(1, 1), ddiff.trace(), d.cols()))
+
+    // Statistics: a NaN is skipped by minimum and maximum.
+    let nan = f64.NAN
+    testout.line(
+        format("minimum {} maximum {}", minimum([nan, 3.0, 1.0][0..3]).unwrap(), maximum([nan, 3.0][0..2]).unwrap()),
+    )
+    testout.line(format("sum {}", sum([1.0, 2.5][0..2])))
+    testout.line(format("sample std {}", round6_surface(sample_std_dev([1.0, 2.0, 4.0][0..3]).unwrap())))
+
+    // Scalars and integers.
+    testout.line(format("bisect endpoint {}", bisect(|x: f64| x, 0.0, 1.0, 1e-9).unwrap()))
+    testout.line(format("simpson odd {}", round6_surface(simpson(|x: f64| x * x * x, 0.0, 2.0, 3))))
+    testout.line(format("gamma {} {}", round6_surface(gamma(0.5)), round6_surface(gamma(-0.5))))
+    testout.line(format("lerp end {}", lerp(1.0, 3.0, 1.0)))
+    testout.line(format("lcm zero {} factorial zero {}", lcm(0, 5).unwrap(), factorial(0).unwrap()))
+    testout.line(format("prime {} {}", is_prime(1), is_prime(2)))
+    testout.line(format("binomial {}", binomial(10, 10).unwrap()))
+    assert_eq(testout.taken(), testout.lines([
+            "len 3 get -2 norm_squared 14",
+            "neg -1 2 -3",
+            "map -4 6",
+            "scale 1.5",
+            "approx true false",
+            "index_mut 10 original 1",
+            "angle 1.570796",
+            "set 7 rows 2",
+            "mul_vector 8 7",
+            "scale 6 neg -7",
+            "frobenius 8.660254",
+            "identity 1 cols 2",
+            "sum 14 difference 0",
+            "dyn shape 2 3 false",
+            "dyn get 5",
+            "transpose 3 5",
+            "scaled trace 6",
+            "dyn mul_vector 4",
+            "dyn neg -1",
+            "dyn sum 2 difference 0 cols 3",
+            "minimum 1 maximum 3",
+            "sum 3.5",
+            "sample std 1.527525",
+            "bisect endpoint 0",
+            "simpson odd 4",
+            "gamma 1.772454 -3.544908",
+            "lerp end 3",
+            "lcm zero 0 factorial zero 1",
+            "prime false true",
+            "binomial 1",
+        ]))?
+}
+
+// A negative tolerance is a programming error (spec/math.md, MA4, MA9).
+
+test "abort approx tolerance" [should_panic("approx_eq: a tolerance is negative")] {
+    println("before")
+    println("{}", approx_eq(1.0, 1.0, -1.0, 0.0))
+    println("after")
+}
+
+// A bad argument is a programming error: the call panics with a message that names the function (spec/math.md, MA9).
+
+test "abort bisect" [should_panic("bisect: the tolerance must be positive")] {
+    println("before")
+    let root = bisect(|x: f64| x - 1.0, 0.0, 2.0, 0.0)
+    println("{}", root.unwrap())
+    println("after")
+}
+
+// Two slices of different lengths have no covariance: a programming error that panics (spec/math.md, MA5, MA9).
+
+test "abort covariance" [should_panic("covariance: the slices differ in length")] {
+    println("before")
+    let xs = [1.0, 2.0, 3.0]
+    let ys = [1.0, 2.0]
+    println("{}", covariance(xs[0..3], ys[0..2]).unwrap())
+    println("after")
+}
+
+// A bad argument is a programming error: the call panics with a message that names the function (spec/math.md, MA9).
+
+test "abort dyn shape" [
+    should_panic("DynMatrix.times: the columns of the left side differ from the rows of the right side"),
+] {
+    println("before")
+    let a = DynMatrix.zeros(2, 3)
+    let b = DynMatrix.zeros(2, 2)
+    let c = a.times(b)
+    println("{}", c.rows())
+    println("after")
+}
+
+// A `DynMatrix` whose value count is not rows times columns is a programming error (spec/math.md, MA8, MA9).
+
+test "abort from list" [should_panic("DynMatrix.from_list: the number of values is not rows * cols")] {
+    println("before")
+    let mut values = List<f64>.new()
+    values.push(1.0)
+    values.push(2.0)
+    values.push(3.0)
+    let m = DynMatrix.from_list(2, 2, values)
+    println("{}", m.rows())
+    println("after")
+}
+
+// A bad argument is a programming error: the call panics with a message that names the function (spec/math.md, MA9).
+
+test "abort mod pow" [should_panic("mod_pow: the modulus is zero")] {
+    println("before")
+    println("{}", mod_pow(2, 3, 0))
+    println("after")
+}
+
+// A bad argument is a programming error: the call panics with a message that names the function (spec/math.md, MA9).
+
+test "abort not square" [should_panic("Matrix: the matrix is not square")] {
+    println("before")
+    let m: Matrix<2, 3> = Matrix.zero()
+    println("{}", m.det())
+    println("after")
+}
+
+// A bad argument is a programming error: the call panics with a message that names the function (spec/math.md, MA9).
+
+test "abort quantile" [should_panic("quantile: p must be between 0 and 1")] {
+    println("before")
+    let xs = [1.0, 2.0, 3.0]
+    println("{}", quantile(xs[0..3], 1.5).unwrap())
+    println("after")
+}
+
+// Zero intervals are a programming error (spec/math.md, MA4, MA9).
+
+test "abort simpson" [should_panic("simpson: needs at least one interval")] {
+    println("before")
+    println("{}", simpson(|x: f64| x, 0.0, 1.0, 0))
+    println("after")
+}

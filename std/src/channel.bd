@@ -22,11 +22,13 @@ use task.{
     sched_epoch,
     sched_lock,
     sched_unlock,
+    scope,
     waiter_block,
     waiter_free,
     waiter_new,
     waiter_notify,
 }
+use text.join
 
 /// What `try_send` reports: the value was queued, the channel is full, or it is closed. A value that was not queued
 /// comes back in the result.
@@ -732,5 +734,843 @@ __Select : Drop {
             __dealloc(self.links, Link.size() * self.capacity, 8)
             waiter_free(self.waiter as CPtr<Waiter>)
         }
+    }
+}
+
+// Tests moved from tests/s2_channels (issue #1145).
+
+// Closing keeps the values already queued: they can still be received, and after them `recv` returns `None`. A `send`
+// on a closed channel returns the value it was given (CH3).
+
+test "close semantics" {
+    let ch = Channel<String>.unbounded()
+    testout.line(format("closed {}", ch.is_closed()))
+    ch.send("a".to_string())
+    ch.send("b".to_string())
+    testout.line(format("sent a"))
+    ch.close()
+    testout.line(format("closed {}", ch.is_closed()))
+    let first = ch.recv()
+    let second = ch.recv()
+    testout.line(format("{:?} {:?}", first, second))
+    let third = ch.recv()
+    let fourth = ch.recv()
+    testout.line(format("{:?} {:?}", third, fourth))
+    match ch.send("c".to_string()) {
+        Result.Err(v) => testout.line(format("send after close hands back {}", v)),
+        Result.Ok(()) => testout.line(format("the value was queued")),
+    }
+    ch.close()
+    testout.line(format("closing again is fine"))
+    assert_eq(testout.taken(), testout.lines([
+            "closed false",
+            "sent a",
+            "closed true",
+            "Some(\"a\") Some(\"b\")",
+            "None None",
+            "send after close hands back c",
+            "closing again is fine",
+        ]))?
+}
+
+// A bounded channel holds at most `capacity` values. `try_send` reports a full channel and returns the value;
+// receiving makes room (CH2, CH5).
+
+priv fn show(r: TrySend<i32>) {
+    match r {
+        TrySend.Sent => testout.line(format("Sent")),
+        TrySend.Full(v) => testout.line(format("full, got {} back", v)),
+        TrySend.Closed(v) => testout.line(format("closed, got {} back", v)),
+    }
+}
+
+test "bounded capacity" {
+    let ch = Channel<i32>.bounded(2)
+    testout.line(format("capacity {:?}", ch.capacity()))
+    show(ch.try_send(1))
+    show(ch.try_send(2))
+    show(ch.try_send(3))
+    testout.line(format("len {}", ch.len()))
+    testout.line(format("received {}", ch.recv().unwrap()))
+    show(ch.try_send(3))
+    testout.line(format("len {}", ch.len()))
+    assert_eq(testout.taken(), testout.lines([
+            "capacity Some(2)",
+            "Sent",
+            "Sent",
+            "full, got 3 back",
+            "len 2",
+            "received 1",
+            "Sent",
+            "len 2",
+        ]))?
+}
+
+// An unbounded channel never makes a sender wait, and values come out in the order they went in (CH1, CH2).
+
+test "fifo unbounded" {
+    let ch = Channel<i32>.unbounded()
+    testout.line(format("capacity {:?}", ch.capacity()))
+    let mut i = 1
+    while i <= 5 {
+        ch.send(i * 10)
+        i = i + 1
+    }
+    testout.line(format("len {}", ch.len()))
+    while ch.len() > 0 {
+        testout.line(format("{}", ch.recv().unwrap()))
+    }
+    testout.line(format("len {}", ch.len()))
+    assert_eq(testout.taken(), testout.lines(["capacity None", "len 5", "10", "20", "30", "40", "50", "len 0"]))?
+}
+
+// A scoped task may borrow the channel: the handle is only read by the scope's tasks, which is allowed for any number of
+// them, and every operation synchronizes inside the channel (spec/channels.md, CH4; spec/tasks.md, TK7).
+
+test "scoped tasks" {
+    let ch = Channel<i32>.bounded(2)
+    let mut total = 0
+    scope(|s| {
+        s.spawn(|| {
+            let mut i = 1
+            while i <= 5 {
+                ch.send(i * i)
+                i = i + 1
+            }
+            ch.close()
+        })
+        s.spawn(|| {
+            for v in ch.iter() {
+                total = total + v
+            }
+        })
+    })
+    testout.line(format("sum {}", total))
+    assert_eq(testout.taken(), testout.lines(["sum 55"]))?
+}
+
+// A receiver waiting on an empty channel wakes up when the channel is closed (CH3). Whether the task is already waiting
+// when `close` runs or not, it sees the same thing.
+
+test "close wakes receiver" {
+    let ch = Channel<i32>.unbounded()
+    let rx = ch.clone()
+    let waiter = task.spawn(|| {
+        match rx.recv() {
+            Option.Some(v) => format("the receiver saw {}", v),
+            Option.None => "the receiver saw None".to_string(),
+        }
+    })
+    task.yield()
+    ch.close()
+    testout.line(format("{}", waiter.join()))
+
+    let data = Channel<i32>.unbounded()
+    let rx2 = data.clone()
+    let counter = task.spawn(|| {
+        let mut n = 0
+        loop {
+            match rx2.recv() {
+                Option.Some(_) => n = n + 1,
+                Option.None => break,
+            }
+        }
+        n
+    })
+    data.send(1)
+    data.send(2)
+    data.send(3)
+    data.close()
+    testout.line(format("{} values, then None", counter.join()))
+    assert_eq(testout.taken(), testout.lines(["the receiver saw None", "3 values, then None"]))?
+}
+
+// A sender waiting for room in a full channel wakes up when the channel is closed, and `send` returns the value it could
+// not queue (CH3). The result is the same whether the task reaches its `send` before or after the close.
+
+test "close wakes sender" {
+    let ch = Channel<i32>.bounded(1)
+    ch.send(1)
+    let tx = ch.clone()
+    let sender = task.spawn(|| tx.send(2))
+    task.yield()
+    ch.close()
+    match sender.join() {
+        Result.Err(v) => testout.line(format("blocked sender got its value back: {}", v)),
+        Result.Ok(()) => testout.line(format("the value was queued")),
+    }
+    assert_eq(testout.taken(), testout.lines(["blocked sender got its value back: 2"]))?
+}
+
+// The other direction: one producer, several consumer tasks sharing the channel. Each value goes to exactly one of them
+// (CH2).
+
+test "many consumers" {
+    let ch = Channel<i32>.bounded(4)
+    let results = Channel<i32>.unbounded()
+    let mut handles = List<task.JoinHandle<()>>.new()
+    let mut c = 0
+    while c < 4 {
+        let rx = ch.clone()
+        let out = results.clone()
+        handles.push(task.spawn(|| {
+                for v in rx {
+                    out.send(v)
+                }
+            }))
+        c = c + 1
+    }
+    let mut i = 1
+    while i <= 100 {
+        ch.send(i)
+        i = i + 1
+    }
+    ch.close()
+    for h in handles.into_iter() {
+        h.join()
+    }
+    results.close()
+    let mut seen = 0
+    let mut sum = 0
+    for v in results {
+        seen = seen + 1
+        sum = sum + v
+    }
+    if seen == 100 && sum == 5050 {
+        testout.line(format("100 values were received exactly once"))
+    } else {
+        testout.line(format("wrong: {} values, sum {}", seen, sum))
+    }
+    testout.line(format("every consumer stopped at the close"))
+    assert_eq(testout.taken(), testout.lines([
+            "100 values were received exactly once",
+            "every consumer stopped at the close",
+        ]))?
+}
+
+// Handles are cloned and moved into tasks, so several producers share one channel and the main thread receives from it.
+// Each producer's own values arrive in the order it sent them, whatever the interleaving between producers (CH1, CH2).
+
+test "many producers" {
+    let ch = Channel<i32>.bounded(3)
+    let mut handles = List<task.JoinHandle<()>>.new()
+    let mut p = 0
+    while p < 4 {
+        let tx = ch.clone()
+        let base = p * 100
+        handles.push(task.spawn(|| {
+                let mut i = 1
+                while i <= 3 {
+                    tx.send(base + i)
+                    i = i + 1
+                }
+            }))
+        p = p + 1
+    }
+    let mut count = 0
+    let mut sum = 0
+    let mut in_order = true
+    let mut last = List<i32>.new()
+    last.push(0)
+    last.push(100)
+    last.push(200)
+    last.push(300)
+    while count < 12 {
+        let v = ch.recv().unwrap()
+        let producer = (v / 100) as usize
+        if v <= last[producer] {
+            in_order = false
+        }
+        last[producer] = v
+        sum = sum + (v % 100)
+        count = count + 1
+    }
+    for h in handles.into_iter() {
+        h.join()
+    }
+    testout.line(format("received {} values, sum {}", count, sum))
+    if in_order {
+        testout.line(format("every producer sent in order"))
+    }
+    assert_eq(testout.taken(), testout.lines(["received 12 values, sum 24", "every producer sent in order"]))?
+}
+
+// Two tasks answer each other through two capacity-1 channels. Every round trip needs both a wake-up of a waiting
+// receiver and a wake-up of a waiting sender, so a lost wake-up would hang the test (CH10).
+
+test "ping pong" {
+    let ping = Channel<i32>.bounded(1)
+    let pong = Channel<i32>.bounded(1)
+    let ping_rx = ping.clone()
+    let pong_tx = pong.clone()
+    let echo = task.spawn(|| {
+        loop {
+            match ping_rx.recv() {
+                Option.Some(n) => { pong_tx.send(n) }
+                Option.None => break,
+            }
+        }
+    })
+    let mut last = 0
+    let mut i = 1
+    while i <= 1000 {
+        ping.send(i)
+        last = pong.recv().unwrap()
+        i = i + 1
+    }
+    ping.close()
+    echo.join()
+    testout.line(format("{} round trips, last reply {}", i - 1, last))
+    assert_eq(testout.taken(), testout.lines(["1000 round trips, last reply 1000"]))?
+}
+
+// Three stages in a row: the even numbers, their squares, and the printer (main). Each stage closes its output when its
+// input ends, so the close travels down the pipeline (CH3).
+
+test "pipeline" {
+    let numbers = Channel<i32>.bounded(2)
+    let squares = Channel<i32>.bounded(2)
+    let n_out = numbers.clone()
+    let n_in = numbers.clone()
+    let s_out = squares.clone()
+    let source = task.spawn(|| {
+        let mut i = 1
+        while i <= 10 {
+            if i % 2 == 0 {
+                n_out.send(i)
+            }
+            i = i + 1
+        }
+        n_out.close()
+    })
+    let stage = task.spawn(|| {
+        for n in n_in {
+            s_out.send(n * n)
+        }
+        s_out.close()
+    })
+    let mut line = List<String>.new()
+    for sq in squares {
+        line.push(sq.to_string())
+    }
+    testout.line(format("{}", line.join(" ")))
+    source.join()
+    stage.join()
+    testout.line(format("stages done"))
+    assert_eq(testout.taken(), testout.lines(["4 16 36 64 100", "stages done"]))?
+}
+
+// A producer task and a consumer through a bounded channel. The producer waits whenever two values are queued; closing
+// the channel when it is done ends the consumer's `for` loop. Values arrive in the order they were sent
+// (spec/channels.md, CH1-CH3).
+
+test "producer consumer" {
+    let ch = Channel<i32>.bounded(2)
+    let tx = ch.clone()
+    let producer = task.spawn(|| {
+        let mut i = 1
+        while i <= 5 {
+            tx.send(i)
+            i = i + 1
+        }
+        tx.close()
+    })
+    let mut total = 0
+    for v in ch {
+        testout.line(format("got {}", v))
+        total = total + v
+    }
+    producer.join()
+    testout.line(format("total {}", total))
+    assert_eq(testout.taken(), testout.lines(["got 1", "got 2", "got 3", "got 4", "got 5", "total 15"]))?
+}
+
+// A value that is sent belongs to the channel until it is received, and to the receiver after that: it is dropped
+// exactly once. Values still queued when the last handle goes away are dropped with it, in the order they were sent
+// (CH2, CH4).
+
+priv struct Guard {
+    id: i32,
+}
+
+Guard : Drop {
+    fn drop(mut self) {
+        testout.line(format("dropped Guard({})", self.id))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_queued_values_dropped() {
+    let ch = Channel<Guard>.unbounded()
+    let extra = ch.clone()
+    ch.send(Guard { id: 1 })
+    testout.line(format("sent Guard(1)"))
+    ch.send(Guard { id: 2 })
+    testout.line(format("sent Guard(2)"))
+    extra.send(Guard { id: 3 })
+    testout.line(format("sent Guard(3)"))
+    match ch.recv() {
+        Option.Some(g) => testout.line(format("received Guard({})", g.id)),
+        Option.None => testout.line(format("nothing")),
+    }
+    testout.line(format("end of main"))
+}
+
+test "queued values dropped" {
+    run_queued_values_dropped()
+    assert_eq(testout.taken(), testout.lines([
+            "sent Guard(1)",
+            "sent Guard(2)",
+            "sent Guard(3)",
+            "received Guard(1)",
+            "dropped Guard(1)",
+            "end of main",
+            "dropped Guard(2)",
+            "dropped Guard(3)",
+        ]))?
+}
+
+// The binding of an arm is a name, `mut name`, or `_`, or it is left out. A `select` is an expression, so its arms give
+// it a value, and an arm body may hold another `select` (CH6).
+
+test "select binding forms" {
+    let a = Channel<i32>.unbounded()
+    let b = Channel<i32>.unbounded()
+    a.send(1)
+    select {
+        v = a.recv() => testout.line(format("value: {:?}", v)),
+    }
+    a.send(2)
+    select {
+        a.recv() => testout.line(format("no binding")),
+    }
+    a.send(3)
+    select {
+        _ = a.recv() => testout.line(format("wildcard")),
+    }
+    a.send(4)
+    select {
+        mut v = a.recv() => {
+            v = Option.Some(5)
+            testout.line(format("mutated: {:?}", v))
+        }
+    }
+    a.send(3)
+    let n = select {
+        v = a.recv() => v.unwrap(),
+        w = b.recv() => w.unwrap(),
+    }
+    testout.line(format("expression value {}", n))
+    a.send(7)
+    b.send(8)
+    let text = select {
+        _v = a.recv() => {
+            select {
+                w = b.recv() => format("nested: inner got {}", w.unwrap()),
+            }
+        }
+    }
+    testout.line(format("{}", text))
+    assert_eq(testout.taken(), testout.lines([
+            "value: Some(1)",
+            "no binding",
+            "wildcard",
+            "mutated: Some(5)",
+            "expression value 3",
+            "nested: inner got 8",
+        ]))?
+}
+
+// The arm bodies of a `select` are ordinary code of the enclosing function: `continue` and `break` act on the loop
+// around the `select`, and `return` and `?` leave the function (CH6).
+
+priv fn first_even(ch: Channel<i32>): Option<i32> {
+    loop {
+        select {
+            v = ch.recv() => match v {
+                Option.Some(n) => {
+                    if n % 2 == 0 {
+                        return Option.Some(n)
+                    }
+                }
+                Option.None => return Option.None,
+            }
+        }
+    }
+}
+
+test "select break continue" {
+    let ch = Channel<i32>.unbounded()
+    let mut i = 3
+    while i <= 6 {
+        ch.send(i)
+        i = i + 1
+    }
+    loop {
+        select {
+            v = ch.recv() => {
+                let n = v.unwrap()
+                if n == 3 {
+                    testout.line(format("skipped {}", n))
+                    continue
+                }
+                if n == 6 {
+                    testout.line(format("stopped at {}", n))
+                    break
+                }
+                testout.line(format("kept {}", n))
+            }
+        }
+    }
+    let other = Channel<i32>.unbounded()
+    other.send(7)
+    other.send(9)
+    other.send(12)
+    match first_even(other) {
+        Option.Some(n) => testout.line(format("found {} in the helper", n)),
+        Option.None => testout.line(format("nothing")),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "skipped 3",
+            "kept 4",
+            "kept 5",
+            "stopped at 6",
+            "found 12 in the helper",
+        ]))?
+}
+
+// `default` makes a `select` non-blocking: it runs when no other arm can, and never when one can (CH8). A closed channel
+// counts as ready, because a receive on it finishes at once.
+
+priv fn poll(ch: Channel<i32>): String {
+    select {
+        v = ch.recv() => match v {
+            Option.Some(n) => format("got {}", n),
+            Option.None => "closed".to_string(),
+        }
+        default => "nothing ready".to_string(),
+    }
+}
+
+test "select default" {
+    let ch = Channel<i32>.unbounded()
+    testout.line(format("{}", poll(ch.clone())))
+    ch.send(4)
+    testout.line(format("{}", poll(ch.clone())))
+    testout.line(format("{}", poll(ch.clone())))
+    ch.close()
+    testout.line(format("{}", poll(ch.clone())))
+    assert_eq(testout.taken(), testout.lines(["nothing ready", "got 4", "nothing ready", "closed"]))?
+}
+
+// A consumer merges two producers with a `select` loop. The arm bodies are ordinary code in the enclosing function:
+// `break` leaves the consumer's own loop, not anything the `select` generates (CH6). When a producer closes its
+// channel, the guard of its arm switches the arm off (CH8).
+
+priv fn produce(out: Channel<i32>, base: i32) {
+    let mut i = 1
+    while i <= 10 {
+        out.send(base + i)
+        i = i + 1
+        if i % 3 == 0 {
+            task.yield()
+        }
+    }
+    out.close()
+}
+
+test "select fan in" {
+    let a = Channel<i32>.bounded(2)
+    let b = Channel<i32>.bounded(2)
+    let a_tx = a.clone()
+    let b_tx = b.clone()
+    let pa = task.spawn(|| produce(a_tx, 0))
+    let pb = task.spawn(|| produce(b_tx, 100))
+    let mut count = 0
+    let mut sum = 0
+    let mut a_open = true
+    let mut b_open = true
+    loop {
+        if !a_open && !b_open {
+            break
+        }
+        select {
+            x = a.recv() if a_open => match x {
+                Option.Some(v) => {
+                    count = count + 1
+                    sum = sum + v
+                }
+                Option.None => a_open = false,
+            }
+            y = b.recv() if b_open => match y {
+                Option.Some(v) => {
+                    count = count + 1
+                    sum = sum + v
+                }
+                Option.None => b_open = false,
+            }
+        }
+    }
+    pa.join()
+    pb.join()
+    testout.line(format("{} values, sum {}", count, sum))
+    testout.line(format("both producers closed their channels"))
+    assert_eq(testout.taken(), testout.lines(["20 values, sum 1110", "both producers closed their channels"]))?
+}
+
+// When several arms can run, the first one in source order runs (CH7). Here both channels always have a value until
+// they are empty, so every value of a comes out before any value of b. A closed, empty channel is ready too (its
+// receive finishes at once with None), so the arm of a channel that is done switches itself off with a guard; without
+// it the arm would run forever, ahead of the later arms (CH7, CH8).
+
+test "select priority" {
+    let a = Channel<i32>.unbounded()
+    let b = Channel<i32>.unbounded()
+    a.send(1)
+    a.send(2)
+    a.send(3)
+    b.send(10)
+    b.send(20)
+    b.send(30)
+    a.close()
+    b.close()
+    let mut a_done = false
+    let mut b_done = false
+    while !(a_done && b_done) {
+        select {
+            x = a.recv() if !a_done => match x {
+                Option.Some(v) => testout.line(format("a {}", v)),
+                Option.None => a_done = true,
+            }
+            y = b.recv() if !b_done => match y {
+                Option.Some(v) => testout.line(format("b {}", v)),
+                Option.None => b_done = true,
+            }
+        }
+    }
+    testout.line(format("both closed"))
+    assert_eq(testout.taken(), testout.lines(["a 1", "a 2", "a 3", "b 10", "b 20", "b 30", "both closed"]))?
+}
+
+// A `send` arm can run when the channel has room or is closed. The arm may bind what `channel.send(value)` would have
+// returned: `Ok(())` when the value was queued, and `Err(value)` when the channel was closed (CH6, CH8).
+
+test "select send" {
+    let out = Channel<i32>.bounded(1)
+    let spare = Channel<i32>.bounded(1)
+    select {
+        _r = out.send(1) => testout.line(format("sent to out")),
+        _r = spare.send(1) => testout.line(format("sent to spare")),
+    }
+    select {
+        out.send(2) => testout.line(format("sent to out")),
+        spare.send(2) => testout.line(format("out is full, sent to spare")),
+    }
+    select {
+        out.send(3) => testout.line(format("sent to out")),
+        spare.send(3) => testout.line(format("sent to spare")),
+        default => testout.line(format("both are full, nothing ready")),
+    }
+    out.close()
+    select {
+        r = out.send(9) => match r {
+            Result.Err(v) => testout.line(format("closed: the value {} came back", v)),
+            Result.Ok(()) => testout.line(format("queued")),
+        }
+        spare.send(8) => testout.line(format("sent to spare")),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "sent to out",
+            "out is full, sent to spare",
+            "both are full, nothing ready",
+            "closed: the value 9 came back",
+        ]))?
+}
+
+// A `select` moves the value of every `send` arm out of its place when it starts. The value of an arm that does not run
+// is dropped when the `select` ends, not kept (CH8).
+
+priv struct GuardInSelectUnchosenDropped {
+    id: i32,
+}
+
+GuardInSelectUnchosenDropped : Drop {
+    fn drop(mut self) {
+        testout.line(format("dropped GuardInSelectUnchosenDropped({})", self.id))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_select_unchosen_dropped() {
+    let first = Channel<GuardInSelectUnchosenDropped>.bounded(1)
+    let second = Channel<GuardInSelectUnchosenDropped>.bounded(1)
+    select {
+        first.send(GuardInSelectUnchosenDropped { id: 1 }) => testout.line(
+            format("chosen: GuardInSelectUnchosenDropped(1) was queued"),
+        ),
+        second.send(GuardInSelectUnchosenDropped { id: 2 }) => testout.line(
+            format("chosen: GuardInSelectUnchosenDropped(2) was queued"),
+        ),
+    }
+}
+
+test "select unchosen dropped" {
+    run_select_unchosen_dropped()
+    assert_eq(testout.taken(), testout.lines([
+            "chosen: GuardInSelectUnchosenDropped(1) was queued",
+            "dropped GuardInSelectUnchosenDropped(2)",
+            "dropped GuardInSelectUnchosenDropped(1)",
+        ]))?
+}
+
+// A `select` with no arm ready waits until one is, and then runs that arm only. The sending tasks yield first, so the
+// receiving `select` normally parks before either value is there (CH6, CH7).
+
+test "select waits" {
+    let a = Channel<i32>.unbounded()
+    let b = Channel<i32>.unbounded()
+    let tx_b = b.clone()
+    let first = task.spawn(|| {
+        task.yield()
+        task.yield()
+        tx_b.send(5)
+    })
+    let r = select {
+        v = a.recv() => format("got {} from a", v.unwrap()),
+        w = b.recv() => format("got {} from b", w.unwrap()),
+    }
+    testout.line(format("{}", r))
+    let _ = first.join()
+    let tx_a = a.clone()
+    let second = task.spawn(|| {
+        task.yield()
+        tx_a.send(6)
+    })
+    let r2 = select {
+        v = a.recv() => format("got {} from a", v.unwrap()),
+        w = b.recv() => format("got {} from b", w.unwrap()),
+    }
+    testout.line(format("{}", r2))
+    let _ = second.join()
+    assert_eq(testout.taken(), testout.lines(["got 5 from b", "got 6 from a"]))?
+}
+
+// A value sent through a channel is moved: the sender gives it up, the receiver owns it. Nothing is shared except the
+// channel itself (CH4).
+
+test "send moves value" {
+    let ch = Channel<List<i32>>.unbounded()
+    let mut items = List<i32>.new()
+    items.push(1)
+    items.push(2)
+    items.push(3)
+    let kept = [10, 20]
+    ch.send(items)
+    let rx = ch.clone()
+    let t = task.spawn(|| {
+        let got = rx.recv().unwrap()
+        format("the task got {} items", got.len())
+    })
+    testout.line(format("{}", t.join()))
+    testout.line(format("main still has {}", kept.len()))
+    assert_eq(testout.taken(), testout.lines(["the task got 3 items", "main still has 2"]))?
+}
+
+// `send` returns `Ok(())` when the value was queued and `Err(value)` when the channel was closed, the value it was given
+// (CH3, CH5). A sender that waits for room in a full channel gets `Err` when the channel closes under it (issue #929).
+
+test "send result" {
+    let ch = Channel<i32>.bounded(1)
+    match ch.send(1) {
+        Result.Ok(()) => testout.line(format("open channel: queued")),
+        Result.Err(_) => testout.line(format("open channel: refused")),
+    }
+    let tx = ch.clone()
+    let waiting = task.spawn(|| tx.send(9))
+    task.yield()
+    ch.close()
+    match waiting.join() {
+        Result.Err(v) => testout.line(format("full then closed: Err({})", v)),
+        Result.Ok(()) => testout.line(format("full then closed: queued")),
+    }
+    match ch.send(2) {
+        Result.Err(v) => testout.line(format("closed: Err({})", v)),
+        Result.Ok(()) => testout.line(format("closed: queued")),
+    }
+    assert_eq(testout.taken(), testout.lines(["open channel: queued", "full then closed: Err(9)", "closed: Err(2)"]))?
+}
+
+// Channels connect every kind of caller: an operating-system thread produces for a task, and the main thread (which is
+// neither) receives from a task. A thread blocks on a full or empty channel; a task parks and frees its worker (CH1).
+
+test "thread and task" {
+    let numbers = Channel<i32>.bounded(2)
+    let tx = numbers.clone()
+    let producer = thread.spawn(|| {
+        let mut i = 1
+        while i <= 5 {
+            tx.send(i)
+            i = i + 1
+        }
+        tx.close()
+        5
+    })
+    let rx = numbers.clone()
+    let results = Channel<i32>.bounded(1)
+    let out = results.clone()
+    let consumer = task.spawn(|| {
+        let mut sum = 0
+        for v in rx {
+            sum = sum + v
+        }
+        out.send(sum)
+        out.send(6)
+    })
+    testout.line(format("thread sent {} values", producer.join()))
+    testout.line(format("task received {}", results.recv().unwrap()))
+    testout.line(format("main received {}", results.recv().unwrap()))
+    let _ = consumer.join()
+    assert_eq(testout.taken(), testout.lines(["thread sent 5 values", "task received 15", "main received 6"]))?
+}
+
+// `try_recv` never waits: a value, an open channel with nothing in it, or a closed and empty channel (CH5).
+
+priv fn show_try_recv(r: TryRecv<i32>) {
+    match r {
+        TryRecv.Value(v) => testout.line(format("value {}", v)),
+        TryRecv.Empty => testout.line(format("empty")),
+        TryRecv.Closed => testout.line(format("closed")),
+    }
+}
+
+test "try recv" {
+    let ch = Channel<i32>.unbounded()
+    show_try_recv(ch.try_recv())
+    ch.send(7)
+    show_try_recv(ch.try_recv())
+    show_try_recv(ch.try_recv())
+    ch.close()
+    show_try_recv(ch.try_recv())
+    assert_eq(testout.taken(), testout.lines(["empty", "value 7", "empty", "closed"]))?
+}
+
+// A bounded channel needs room for at least one value; there are no rendezvous channels (CH2).
+
+test "bounded zero panics" [should_panic("Channel.bounded: the capacity must be at least 1")] {
+    let ch = Channel<i32>.bounded(0)
+    let _ = ch.send(1)
+}
+
+// A `select` that would have to wait, but whose every arm is switched off by its guard, could wait forever; it panics
+// instead (spec/channels.md, CH8).
+
+test "select all off panics" [
+    should_panic("select: every arm is switched off by its guard and there is no `default`"),
+] {
+    let ch = Channel<i32>.unbounded()
+    let open = false
+    println("before")
+    select {
+        _v = ch.recv() if open => println("unreachable"),
     }
 }

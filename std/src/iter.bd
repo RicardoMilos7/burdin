@@ -9,11 +9,14 @@
 // the same surface, with the lazy adapters written here as default methods.
 //
 use cmp.Ordering
+use deque.Deque
 use fmt.{Debug, Display, Formatter}
+use heap.PriorityHeap
 use list.ListIntoIter
 use option.take
 use set.Set
 use sort.{sort_by, sort_by_cached_key, sort_unstable_by, sort_unstable_by_key}
+use text.chars
 
 /// A value that is either `Left(L)` or `Right(R)`, used by `partition_map`.
 ///
@@ -463,6 +466,7 @@ interface Iterator<T> {
     /// ```
     fn fold<A, F: FnMut(A, T): A>(mut self, own init: A, own f: F): A {
         let mut acc = init
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         loop {
             match self.next() {
@@ -586,6 +590,7 @@ interface Iterator<T> {
     /// assert_eq([5, 6, 7].into_iter().position(|x| x == 6), Option.Some(1))
     /// ```
     fn position<F: FnMut(T): bool>(mut self, own f: F): Option<usize> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut i: usize = 0
         loop {
@@ -609,6 +614,7 @@ interface Iterator<T> {
     /// assert_eq(total, 6)
     /// ```
     fn for_each<F: FnMut(T)>(mut self, own f: F) {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         loop {
             match self.next() {
@@ -624,6 +630,7 @@ interface Iterator<T> {
     /// assert_eq([1, 2, 3].into_iter().reduce(|a, b| a + b), Option.Some(6))
     /// ```
     fn reduce<F: FnMut(T, T): T>(mut self, own f: F): Option<T> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         match self.next() {
             Option.Some(first) => {
@@ -720,6 +727,7 @@ interface Iterator<T> {
     /// assert_eq([1, -5, 3].into_iter().min_by_key(|x| (*x).abs()), Option.Some(1))
     /// ```
     fn min_by_key<K: Ord, F: FnMut(&T): K>(mut self, own f: F): Option<T> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         match self.next() {
             Option.Some(first) => {
@@ -748,6 +756,7 @@ interface Iterator<T> {
     /// assert_eq([1, -5, 3].into_iter().max_by_key(|x| (*x).abs()), Option.Some(-5))
     /// ```
     fn max_by_key<K: Ord, F: FnMut(&T): K>(mut self, own f: F): Option<T> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         match self.next() {
             Option.Some(first) => {
@@ -781,6 +790,7 @@ interface Iterator<T> {
     /// ```
     fn try_fold<A, E, F: FnMut(A, T): Result<A, E>>(mut self, own init: A, own f: F): Result<A, E> {
         let mut acc = init
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         loop {
             match self.next() {
@@ -915,6 +925,7 @@ interface Iterator<T> {
     /// )
     /// ```
     fn find_map<U, F: FnMut(T): Option<U>>(mut self, own f: F): Option<U> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         loop {
             match self.next() {
@@ -938,6 +949,7 @@ interface Iterator<T> {
     /// assert_eq(r.unwrap(), Option.Some(2))
     /// ```
     fn try_find<E, F: FnMut(&T): Result<bool, E>>(mut self, own f: F): Result<Option<T>, E> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         loop {
             match self.next() {
@@ -965,6 +977,7 @@ interface Iterator<T> {
     /// assert_eq(r.unwrap(), Option.Some(6))
     /// ```
     fn try_reduce<E, F: FnMut(T, T): Result<T, E>>(mut self, own f: F): Result<Option<T>, E> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         match self.next() {
             Option.Some(first) => {
@@ -1011,6 +1024,7 @@ interface Iterator<T> {
     /// ```
     fn cmp_by<U, J: Iterator<U>, F: FnMut(T, U): Ordering>(mut self, own other: J, own f: F): Ordering {
         let mut other = other
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         loop {
             match self.next() {
@@ -1049,6 +1063,7 @@ interface Iterator<T> {
         own f: F,
     ): Option<Ordering> {
         let mut other = other
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         loop {
             match self.next() {
@@ -1084,6 +1099,7 @@ interface Iterator<T> {
     /// ```
     fn eq_by<U, J: Iterator<U>, F: FnMut(T, U): bool>(mut self, own other: J, own f: F): bool {
         let mut other = other
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         loop {
             match self.next() {
@@ -1135,6 +1151,7 @@ interface Iterator<T> {
     /// assert([1, -2, 3].into_iter().is_sorted_by_key(|x| x.abs()))
     /// ```
     fn is_sorted_by_key<K: Ord, F: FnMut(T): K>(mut self, own f: F): bool {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         match self.next() {
             Option.Some(first) => {
@@ -1163,6 +1180,7 @@ interface Iterator<T> {
     /// assert(![2, 1, 4].into_iter().is_partitioned(|x| x % 2 == 0))
     /// ```
     fn is_partitioned<F: FnMut(T): bool>(mut self, own f: F): bool {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut seen_false = false
         loop {
@@ -1256,6 +1274,7 @@ interface Iterator<T> {
     /// assert_eq([1, 2, 3, 4].into_iter().tree_reduce(|a, b| a + b), Option.Some(10))
     /// ```
     fn tree_reduce<F: FnMut(T, T): T>(mut self, own f: F): Option<T> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut level = self.to_list()
         if level.len() == 0 {
@@ -1429,6 +1448,7 @@ interface Iterator<T> {
     /// ```
     fn sorted_by_key<K: Ord, F: FnMut(&T): K>(own self, own f: F): ListIntoIter<T> {
         let mut it = self
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut list = it.to_list()
         list.sort_by_cached_key(|x| f(x))
@@ -1456,6 +1476,7 @@ interface Iterator<T> {
     /// ```
     fn sorted_unstable_by_key<K: Ord, F: FnMut(&T): K>(own self, own f: F): ListIntoIter<T> {
         let mut it = self
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut list = it.to_list()
         list.sort_unstable_by_key(|x| f(x))
@@ -1506,6 +1527,7 @@ interface Iterator<T> {
     /// assert_eq([-3, 1, 2].into_iter().minmax_by_key(|x| (*x).abs()), MinMaxResult.MinMax(1, -3))
     /// ```
     fn minmax_by_key<K: Ord, F: FnMut(&T): K>(mut self, own f: F): MinMaxResult<T> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         match self.next() {
             Option.None => MinMaxResult.NoElements,
@@ -1610,6 +1632,7 @@ interface Iterator<T> {
     /// assert_eq([-5, 1, 3].into_iter().position_min_by_key(|x| (*x).abs()), Option.Some(1))
     /// ```
     fn position_min_by_key<K: Ord, F: FnMut(&T): K>(mut self, own f: F): Option<usize> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         match self.next() {
             Option.None => Option.None,
@@ -1640,6 +1663,7 @@ interface Iterator<T> {
     /// assert_eq([1, -5, 3].into_iter().position_max_by_key(|x| (*x).abs()), Option.Some(1))
     /// ```
     fn position_max_by_key<K: Ord, F: FnMut(&T): K>(mut self, own f: F): Option<usize> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         match self.next() {
             Option.None => Option.None,
@@ -1689,6 +1713,7 @@ interface Iterator<T> {
     /// ```
     fn k_smallest_by_key<K: Ord, F: FnMut(&T): K>(own self, k: usize, own f: F): ListIntoIter<T> {
         let mut it = self
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut list = it.to_list()
         list.sort_by_cached_key(|x| f(x))
@@ -1707,6 +1732,7 @@ interface Iterator<T> {
     /// ```
     fn k_largest_by<F: FnMut(&T, &T): Ordering>(own self, k: usize, own cmp: F): ListIntoIter<T> {
         let mut it = self
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut cmp = cmp
         let mut list = it.to_list()
         list.sort_by(|a, b| cmp(b, a))
@@ -1724,6 +1750,7 @@ interface Iterator<T> {
     /// ```
     fn k_largest_by_key<K: Ord, F: FnMut(&T): K>(own self, k: usize, own f: F): ListIntoIter<T> {
         let mut it = self
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut list = it.to_list()
         list.sort_by(|a, b| f(b).cmp(f(a)))
@@ -1747,6 +1774,7 @@ interface Iterator<T> {
     /// assert_eq(r.len(), 2)
     /// ```
     fn partition_map<L, R, F: FnMut(T): Either<L, R>>(mut self, own f: F): (List<L>, List<R>) {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut left = List<L>.new()
         let mut right = List<R>.new()
@@ -1770,6 +1798,7 @@ interface Iterator<T> {
     /// assert_eq(m.len(), 2)
     /// ```
     fn into_group_map_by<K: Eq, F: FnMut(&T): K>(mut self, own f: F): Map<K, List<T>> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut out = Map<K, List<T>>.new()
         loop {
@@ -1800,6 +1829,7 @@ interface Iterator<T> {
     /// assert_eq(*c.get(1).unwrap(), 3)
     /// ```
     fn counts_by<K: Eq, F: FnMut(&T): K>(mut self, own f: F): Map<K, usize> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut out = Map<K, usize>.new()
         loop {
@@ -1919,6 +1949,7 @@ interface Iterator<T> {
     /// assert_eq([10, 20, 30].into_iter().find_position(|x| *x == 20), Option.Some((1, 20)))
     /// ```
     fn find_position<F: FnMut(&T): bool>(mut self, own f: F): Option<(usize, T)> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut idx: usize = 0
         loop {
@@ -1940,6 +1971,7 @@ interface Iterator<T> {
     /// assert_eq([1, 2, 3].into_iter().find_or_last(|x| *x > 5), Option.Some(3))
     /// ```
     fn find_or_last<F: FnMut(&T): bool>(mut self, own f: F): Option<T> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut last: Option<T> = Option.None
         loop {
@@ -1961,6 +1993,7 @@ interface Iterator<T> {
     /// assert_eq([1, 2, 3].into_iter().find_or_first(|x| *x > 5), Option.Some(1))
     /// ```
     fn find_or_first<F: FnMut(&T): bool>(mut self, own f: F): Option<T> {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         match self.next() {
             Option.None => Option.None,
@@ -2055,7 +2088,7 @@ interface Iterator<T> {
             return ring.into_iter()
         }
         let mut out = List<T>.new()
-        let mut all = ring.into_iter()
+        let all = ring.into_iter()
         let mut head = List<T>.new()
         let mut i: usize = 0
         for x in all {
@@ -2133,6 +2166,7 @@ interface Iterator<T> {
     /// ```
     fn fold_while<A, F: FnMut(A, T): FoldWhile<A>>(mut self, own init: A, own f: F): FoldWhile<A> {
         let mut acc = init
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         loop {
             match self.next() {
@@ -2344,6 +2378,7 @@ priv fn iter_rfold<T, A, I: Iterator<T> + DoubleEndedIterator<T>, F: FnMut(A, T)
 ): A {
     let mut it = it
     let mut acc = init
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     loop {
         match it.next_back() {
@@ -2361,6 +2396,7 @@ priv fn iter_try_rfold<T, A, E, I: Iterator<T> + DoubleEndedIterator<T>, F: FnMu
 ): Result<A, E> {
     let mut it = it
     let mut acc = init
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     loop {
         match it.next_back() {
@@ -2378,6 +2414,7 @@ priv fn iter_try_rfold<T, A, E, I: Iterator<T> + DoubleEndedIterator<T>, F: FnMu
 /// `it.rfind(f)`: the last item `f` accepts, searching from the back.
 priv fn iter_rfind<T, I: Iterator<T> + DoubleEndedIterator<T>, F: FnMut(&T): bool>(own it: I, own f: F): Option<T> {
     let mut it = it
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     loop {
         match it.next_back() {
@@ -2397,6 +2434,7 @@ priv fn iter_rposition<T, I: Iterator<T> + DoubleEndedIterator<T>, F: FnMut(T): 
     own f: F,
 ): Option<usize> {
     let mut it = it
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     let mut items = List<T>.new()
     loop {
@@ -4990,6 +5028,7 @@ where
     /// ```
     fn fold<A: Clone, F: FnMut(A, &K, V): A>(own self, own init: A, own f: F): Map<K, A> {
         let mut it = self.inner
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut out = Map<K, A>.new()
         loop {
@@ -5015,6 +5054,7 @@ where
     /// ```
     fn reduce<F: FnMut(V, &K, V): V>(own self, own f: F): Map<K, V> {
         let mut it = self.inner
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = f
         let mut out = Map<K, V>.new()
         loop {
@@ -5086,7 +5126,9 @@ where
     /// ```
     fn fold<A: Clone, G: FnMut(A, &K, T): A>(own self, own init: A, own g: G): Map<K, A> {
         let mut it = self.inner
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut f = self.f
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
         let mut g = g
         let mut out = Map<K, A>.new()
         loop {
@@ -5432,6 +5474,7 @@ priv fn iter_fold_ok<I: Iterator<Result<U, E>>, U, E, A, F: FnMut(A, U): A>(
 ): Result<A, E> {
     let mut it = it
     let mut acc = init
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     loop {
         match it.next() {
@@ -5813,6 +5856,7 @@ priv fn iter_fold_options<I: Iterator<Option<U>>, U, A, F: FnMut(A, U): A>(
 ): Option<A> {
     let mut it = it
     let mut acc = init
+    // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     loop {
         match it.next() {
@@ -6059,4 +6103,2674 @@ priv fn result_from_iter<T, E, C: FromIterator<T>, I: Iterator<Result<T, E>>>(ow
             Option.None => { return Result.Ok(C.from_iter(items.into_iter())) }
         }
     }
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// A chain of adapters collects like any iterator. A later pair of a `Map` replaces an earlier one with the same key,
+// like `insert`, and a `PriorityHeap` orders what it collects (IT18).
+
+test "collect adapters" {
+    let evens: List<i32> = [1, 2, 3, 4, 5, 6].into_iter().filter(|x| *x % 2 == 0).collect()
+    testout.line(format("{evens[0]} {evens[1]} {evens[2]}"))
+
+    // Collecting from a borrowed chain: `iter()` of a list of numbers yields the numbers.
+    let numbers = List.from([1, 2, 2, 3])
+    let doubled: Set<i32> = numbers.iter().map(|x| x * 2).collect()
+    testout.line(format("{doubled.len()}"))
+    testout.line(format("{numbers.len() * 5}"))
+
+    let heap: PriorityHeap<i32> = [1, 3, 2].into_iter().collect()
+    let order: List<i32> = heap.into_sorted_list().into_iter().collect()
+    testout.line(format("{order:?}"))
+
+    let squares: List<i32> = (1..4).into_iter().map(|x| x * x).collect()
+    testout.line(format("{squares:?}"))
+
+    let pairs: Map<i32, String> = [(1, "a"), (1, "b")].into_iter().map(|p| (p.0, String.from(p.1))).collect()
+    testout.line(format("{pairs.len()} {pairs.get(1).unwrap()}"))
+    assert_eq(testout.taken(), testout.lines(["2 4 6", "3", "20", "[3, 2, 1]", "[1, 4, 9]", "1 b"]))?
+}
+
+// `collect` builds the collection the context asks for: the expected type names the target (IT17, IT18).
+
+priv fn first_three(): List<i32> {
+    [1, 2, 3, 4].into_iter().take(3).collect()
+}
+
+priv fn count_distinct(items: Set<i32>): usize {
+    items.len()
+}
+
+test "collect basic" {
+    // A list, from the return type.
+    testout.line(format("{first_three():?}"))
+
+    // A set drops repeats; the target is the annotation.
+    let set: Set<i32> = [1, 2, 3, 2, 1, 3].into_iter().collect()
+    testout.line(format("{set.len()} {set.contains(2)} {set.contains(7)}"))
+
+    // A deque keeps the order; a priority heap hands out the greatest first.
+    let deque: Deque<i32> = [1, 2, 3].into_iter().collect()
+    testout.line(format("{deque:?}"))
+    let heap: PriorityHeap<i32> = [5, 9, 1].into_iter().collect()
+    testout.line(format("{heap.into_sorted_list():?}"))
+
+    // A string, from `char`, `str`, `String`, and views of `String` items.
+    let from_chars: String = "cba".chars().collect()
+    testout.line(format("{from_chars}"))
+    let mut reversed = List<char>.new()
+    for c in "cba".chars() {
+        reversed.insert(0, c)
+    }
+    let from_list: String = reversed.into_iter().collect()
+    testout.line(format("{from_list}"))
+    let from_strs: String = ["a", "-", "b"].into_iter().collect()
+    testout.line(format("{from_strs}"))
+    let words = ["h", "é", "llo"].into_iter().map(|s| String.from(s)).to_list()
+    let views: String = words.iter().collect()
+    testout.line(format("{views}"))
+    let owned: String = words.into_iter().collect()
+    testout.line(format("{owned.len()}"))
+
+    // A map, from pairs; the argument position is an expected type too.
+    let squares: Map<i32, i32> = [1, 2, 3].into_iter().map(|x| (x, x * x)).collect()
+    testout.line(format("{count_distinct([4, 4, 5].into_iter().collect())} {squares.get(3).unwrap()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "[1, 2, 3]",
+            "3 true false",
+            "[1, 2, 3]",
+            "[9, 5, 1]",
+            "cba",
+            "abc",
+            "a-b",
+            "héllo",
+            "6",
+            "2 9",
+        ]))?
+}
+
+// `collect` works in a `const` initializer: it is ordinary `std` code, so the evaluator runs it like any other (IT17).
+
+priv const SUM: i32 = {
+    let squares: List<i32> = [1, 2, 3].into_iter().map(|x| x * x).collect()
+    squares[0] + squares[1] + 1
+}
+
+priv const WORD: String = {
+    let word: String = "abc".chars().collect()
+    word
+}
+
+priv const DISTINCT: usize = {
+    let set: Set<i32> = [1, 2, 1].into_iter().collect()
+    set.len()
+}
+
+test "collect const" {
+    testout.line(format("{SUM}"))
+    testout.line(format("{WORD}"))
+    testout.line(format("{DISTINCT}"))
+    assert_eq(testout.taken(), testout.lines(["6", "abc", "2"]))?
+}
+
+// Collecting moves every item into the target exactly once. A pair whose key is already in a map drops the value it
+// replaces, and a `Result` collection that stops at an error drops what it gathered and never asks for the items
+// after the error (IT18, IT19).
+
+priv struct Token {
+    id: i32,
+}
+
+Token : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+priv fn token(id: i32): Result<Token, String> {
+    if id == 3 {
+        return Result.Err(String.from("three"))
+    }
+    Result.Ok(Token { id: id * 10 })
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_collect_drops() {
+    {
+        let map: Map<i32, Token> = [7, 8].into_iter().map(|n| (1, Token { id: n })).collect()
+        testout.line(format("map has {map.len()}"))
+    }
+    let failed: Result<List<Token>, String> = [1, 2, 3, 4].into_iter().map(|n| token(n)).collect()
+    testout.line(format("after error"))
+    match failed {
+        Result.Ok(_) => testout.line(format("unexpected")),
+        Result.Err(message) => testout.line(format("{message}")),
+    }
+    let _kept: List<Token> = [3, 4].into_iter().map(|n| Token { id: n * 10 }).collect()
+}
+
+test "collect drops" {
+    run_collect_drops()
+    assert_eq(testout.taken(), testout.lines([
+            "drop 7",
+            "map has 1",
+            "drop 8",
+            "drop 10",
+            "drop 20",
+            "after error",
+            "three",
+            "drop 30",
+            "drop 40",
+        ]))?
+}
+
+// `collect` takes its target as an explicit type argument, `collect<C>()`, as well as from the expected type (IT17,
+// TA5). The list seeds `C`, so a call needs no annotation. It works on a concrete iterator, on an iterator type
+// parameter (where `C` may itself be a type parameter), and on a user iterator.
+
+priv struct Countdown {
+    n: i32,
+}
+
+Countdown : Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.n == 0 {
+            return Option.None
+        }
+        self.n = self.n - 1
+        Option.Some(self.n + 1)
+    }
+}
+
+priv fn count_items<I: Iterator<i32>>(own it: I): usize {
+    let items = it.collect<List<i32>>()
+    items.len()
+}
+
+priv fn build<C: FromIterator<i32>, I: Iterator<i32>>(own it: I): C {
+    it.collect<C>()
+}
+
+test "collect explicit" {
+    // A list, from the explicit argument: no annotation and no expected type.
+    let list = [1, 2, 3].into_iter().collect<List<i32>>()
+    testout.line(format("{list:?}"))
+
+    // A set and a string, from the explicit argument.
+    let set = [1, 2, 3, 2, 1].into_iter().collect<Set<i32>>()
+    testout.line(format("{set.len()} {set.contains(2)} {set.contains(7)}"))
+    let text = "a-b".chars().collect<String>()
+    testout.line(format("{text}"))
+
+    // The expected type still names the target when no argument is written.
+    let heap: PriorityHeap<i32> = [5, 9, 1].into_iter().collect()
+    testout.line(format("{heap.into_sorted_list():?}"))
+
+    // A type parameter receiver: the explicit list is checked against its `Iterator<i32>` bound.
+    testout.line(format("{count_items([4, 5, 6].into_iter())}"))
+    testout.line(format("{count_items(Countdown { n: 2 })}"))
+
+    // A generic `C` forwarded as the explicit argument; its `FromIterator<i32>` bound is the caller's.
+    let deque: Deque<i32> = build([2, 9].into_iter())
+    testout.line(format("{deque.len()} {deque.len() - 1}"))
+
+    // A user iterator collects through the same default.
+    let picked = Countdown { n: 2 }
+    let picked_list = picked.collect<List<i32>>()
+    testout.line(format("{picked_list:?}"))
+
+    let tail = [7, 8].into_iter().collect<List<i32>>()
+    testout.line(format("{tail:?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "[1, 2, 3]",
+            "3 true false",
+            "a-b",
+            "[9, 5, 1]",
+            "3",
+            "2",
+            "2 1",
+            "[2, 1]",
+            "[7, 8]",
+        ]))?
+}
+
+// A user type joins `collect` by implementing `FromIterator<T>`, and a generic function can build any such type
+// through `C.from_iter` (IT16, IT13).
+
+priv struct Total {
+    sum: i32,
+}
+
+Total : FromIterator<i32> {
+    fn from_iter<I: Iterator<i32>>(own iter: I): Total {
+        let mut it = iter
+        let mut sum = 0
+        loop {
+            match it.next() {
+                Option.Some(n) => { sum = sum + n }
+                Option.None => { return Total { sum: sum } }
+            }
+        }
+    }
+}
+
+priv struct Tagged<T> {
+    tag: i32,
+    items: List<T>,
+}
+
+Tagged<T> : FromIterator<T> {
+    fn from_iter<I: Iterator<T>>(own iter: I): Tagged<T> {
+        let items: List<T> = iter.collect()
+        Tagged { tag: items.len() as i32, items: items }
+    }
+}
+
+priv fn gather<C: FromIterator<i32>>(): C {
+    C.from_iter([1, 2, 3].into_iter())
+}
+
+priv fn collect_all<C: FromIterator<i32>, I: Iterator<i32>>(own it: I): C {
+    it.collect()
+}
+
+test "collect user type" {
+    let total: Total = [1, 2, 3].into_iter().collect()
+    testout.line(format("{total.sum}"))
+
+    let tagged: Tagged<i32> = [10, 20, 30].into_iter().collect()
+    testout.line(format("{tagged.tag} {tagged.items:?}"))
+
+    let from_generic: Total = gather()
+    let size: Set<i32> = gather()
+    testout.line(format("{from_generic.sum - 1} {size.len()}"))
+
+    let list: List<i32> = collect_all([1, 2, 3].into_iter())
+    testout.line(format("{list:?}"))
+    let heap: PriorityHeap<i32> = collect_all([1, 2, 3].into_iter())
+    testout.line(format("{heap.len()}"))
+    assert_eq(testout.taken(), testout.lines(["6", "3 [10, 20, 30]", "5 3", "[1, 2, 3]", "3"]))?
+}
+
+// A `String` is built from views of `String` items, which the list keeps, and from the owned items of a consumed
+// list. A chain over borrowed items cannot be collected into a `List`, because a list element must be an owned value
+// (`to_list` makes the second-class list for a chain that is used where it was made) (IT18).
+
+test "collect views" {
+    let words: List<String> = [String.from("a"), String.from("b"), String.from("c")].into_iter().collect()
+    let views: String = words.iter().collect()
+    testout.line(format("{views.len()}"))
+    let owned: String = words.into_iter().collect()
+    testout.line(format("{owned}"))
+    assert_eq(testout.taken(), testout.lines(["3", "abc"]))?
+}
+
+// Every `Iterable` row of the interface table (`spec/stdlib.md`, "Interface coverage"): `for` works over a list,
+// an array, a slice, a range, the characters of a text, a map's entries, a set's elements, a deque, and a heap.
+
+test "interfaces iterable" {
+    let mut list = List<i32>.new()
+    list.push(1)
+    list.push(2)
+    let mut n = 0
+    for value in list {
+        n = n + value
+    }
+    testout.line(format("{} list", n))
+
+    let values = [1, 2, 3]
+    let mut n = 0
+    for value in values {
+        n = n + value
+    }
+    testout.line(format("{} array", n))
+
+    let mut n = 0
+    for value in values[0..2] {
+        n = n + value
+    }
+    testout.line(format("{} slice", n))
+
+    let mut n = 0
+    for value in 0..3 {
+        n = n + value
+    }
+    testout.line(format("{} range", n))
+
+    let mut n = 0
+    for _c in "abc".chars() {
+        n = n + 1
+    }
+    testout.line(format("{} chars", n))
+
+    let mut entries = Map<i32, i32>.new()
+    entries.insert(1, 10)
+    entries.insert(2, 20)
+    let mut n = 0
+    for entry in entries {
+        n = n + entry.1
+    }
+    testout.line(format("{} map", n))
+
+    let mut set = Set<i32>.new()
+    set.insert(1)
+    set.insert(2)
+    let mut n = 0
+    for value in set {
+        n = n + *value
+    }
+    testout.line(format("{} set", n))
+
+    let mut deque = Deque<i32>.new()
+    deque.push_back(1)
+    deque.push_back(2)
+    let mut n = 0
+    for value in deque {
+        n = n + *value
+    }
+    testout.line(format("{} deque", n))
+
+    let mut heap = PriorityHeap<i32>.new()
+    heap.push(1)
+    heap.push(2)
+    let mut n = 0
+    for value in heap {
+        n = n + *value
+    }
+    testout.line(format("{} heap", n))
+    assert_eq(testout.taken(), testout.lines([
+            "3 list",
+            "6 array",
+            "3 slice",
+            "3 range",
+            "3 chars",
+            "30 map",
+            "3 set",
+            "3 deque",
+            "3 heap",
+        ]))?
+}
+
+// A method of the type itself wins over the adapters the compiler resolves on every iterator (`rev`, `cycle`, ...), as
+// every method wins over an extension.
+
+priv struct Foo {
+    n: i32,
+}
+
+Foo : Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.n == 0 {
+            return Option.None
+        }
+        self.n = self.n - 1
+        Option.Some(self.n)
+    }
+}
+
+Foo {
+    fn rev(self): i32 {
+        99
+    }
+    fn cycle(self): i32 {
+        98
+    }
+}
+
+test "iter adapter user method" {
+    let f = Foo { n: 3 }
+    testout.line(format("{f.rev()} {f.cycle()}"))
+    assert_eq(testout.taken(), testout.lines(["99 98"]))?
+}
+
+// The new adapters run at compile time with the same results as in the compiled program: `rev` and `next_back` on a
+// slice, a range, and `Chars`, and `zip`, `chain`, `flat_map`, `flatten`, `cloned`, and `cycle`.
+
+// The adapters move their items through, so every item is dropped exactly once: the items that are yielded, the
+// items a `zip` discards when the other side ends first, and the items an adapter still holds when it is dropped.
+
+priv struct TokenInIterAdaptersDrops {
+    id: i32,
+}
+
+TokenInIterAdaptersDrops : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+priv fn tokens(from: i32, count: i32): List<TokenInIterAdaptersDrops> {
+    let mut out = List<TokenInIterAdaptersDrops>.new()
+    let mut i = from
+    while i < from + count {
+        out.push(TokenInIterAdaptersDrops { id: i })
+        i = i + 1
+    }
+    out
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_iter_adapters_drops() {
+    testout.line(format("zip"))
+    for (a, b) in tokens(1, 3).into_iter().zip(tokens(10, 2).into_iter()) {
+        testout.line(format("pair {a.id} {b.id}"))
+    }
+    testout.line(format("chain"))
+    for t in tokens(20, 1).into_iter().chain(tokens(30, 2).into_iter()) {
+        testout.line(format("item {t.id}"))
+    }
+    testout.line(format("partial"))
+    let mut c = tokens(40, 2).into_iter().chain(tokens(50, 2).into_iter())
+    match c.next() {
+        Option.Some(t) => testout.line(format("took {t.id}")),
+        Option.None => {}
+    }
+    testout.line(format("flat_map"))
+    let mut f = (0..2).iter().flat_map(|n| tokens(60 + n * 10, 2).into_iter())
+    match f.next() {
+        Option.Some(t) => testout.line(format("took {t.id}")),
+        Option.None => {}
+    }
+    testout.line(format("end"))
+}
+
+test "iter adapters drops" {
+    run_iter_adapters_drops()
+    assert_eq(testout.taken(), testout.lines([
+            "zip",
+            "pair 1 10",
+            "drop 10",
+            "drop 1",
+            "pair 2 11",
+            "drop 11",
+            "drop 2",
+            "drop 3",
+            "chain",
+            "item 20",
+            "drop 20",
+            "item 30",
+            "drop 30",
+            "item 31",
+            "drop 31",
+            "partial",
+            "took 40",
+            "drop 40",
+            "flat_map",
+            "took 60",
+            "drop 60",
+            "end",
+            "drop 61",
+            "drop 41",
+            "drop 50",
+            "drop 51",
+        ]))?
+}
+
+// `chain` yields every item of the first iterator and then every item of the second. Both must yield the same type.
+
+priv struct CountdownInIterChain {
+    from: i32,
+}
+
+CountdownInIterChain : Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.from <= 0 {
+            return Option.None
+        }
+        let v = self.from
+        self.from = v - 1
+        Option.Some(v)
+    }
+}
+
+test "iter chain" {
+    let mut xs = List<i32>.new()
+    for x in [1, 2, 3] {
+        xs.push(x)
+    }
+    let mut ys = List<i32>.new()
+    ys.push(10)
+    ys.push(20)
+    // Two lists.
+    for x in xs.iter().chain(ys.iter()) {
+        testout.line(format("{x}"))
+    }
+    // A list, a range, and a user iterator.
+    for x in xs.iter().chain((100..102).iter()).chain(CountdownInIterChain { from: 2 }) {
+        testout.line(format("{x}"))
+    }
+    // Views of items that are not `Copy`.
+    let mut a = List<String>.new()
+    a.push(String.from("a"))
+    let mut b = List<String>.new()
+    b.push(String.from("b"))
+    b.push(String.from("c"))
+    for s in a.iter().chain(b.iter()) {
+        testout.line(format("{s}"))
+    }
+    // The first source can be empty, and so can the second.
+    let empty = List<i32>.new()
+    testout.line(format("{empty.iter().chain(ys.iter()).count()}"))
+    testout.line(format("{ys.iter().chain(empty.iter()).count()}"))
+    // A chain is an iterator: it can be chained again, and a consumer can end it early.
+    testout.line(format("{xs.iter().chain(ys.iter()).sum()}"))
+    let mut c = (0..2).iter().chain((7..9).iter())
+    testout.line(format("{c.next():?} {c.next():?} {c.next():?} {c.next():?} {c.next():?} {c.next():?}"))
+    testout.line(format("{xs.iter().chain(ys.iter()).take(4).count()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "1",
+            "2",
+            "3",
+            "10",
+            "20",
+            "1",
+            "2",
+            "3",
+            "100",
+            "101",
+            "2",
+            "1",
+            "a",
+            "b",
+            "c",
+            "2",
+            "2",
+            "36",
+            "Some(0) Some(1) Some(7) Some(8) None None",
+            "4",
+        ]))?
+}
+
+// `cloned` and `copied` turn an iterator of views into an iterator of owned values: `cloned` clones each item, and
+// `copied` copies a `Copy` item. A list of `Copy` items already yields values, so they apply to the iterators
+// that yield views: a list of strings, a deque, and a map's keys through a `map`.
+
+test "iter cloned copied" {
+    let mut names = List<String>.new()
+    names.push(String.from("ann"))
+    names.push(String.from("bob"))
+    // The items are owned, so they can be collected into a list that outlives the source.
+    let mut owned = List<String>.new()
+    for s in names.iter().cloned() {
+        owned.push(s)
+    }
+    names.push(String.from("cy"))
+    testout.line(format("{owned.len()} {names.len()}"))
+    testout.line(format("{owned[0]} {owned[1]}"))
+    // `to_list` of the cloned items is an ordinary owned list.
+    let copy = names.iter().cloned().to_list()
+    testout.line(format("{copy.len()}"))
+
+    let mut d = Deque<i32>.new()
+    d.push_back(2)
+    d.push_back(3)
+    d.push_front(1)
+    // `copied` over views of a `Copy` element.
+    let mut total = 0
+    for x in d.iter().copied() {
+        total = total + x
+    }
+    testout.line(format("{total}"))
+    testout.line(format("{d.iter().copied().map(|x| x * x).sum()}"))
+    // The adapters still compose after them.
+    for (i, x) in d.iter().copied().enumerate() {
+        testout.line(format("{i}:{x}"))
+    }
+    testout.line(format("{names.iter().cloned().count()}"))
+    let mut it = names.iter().cloned()
+    testout.line(format("{it.next():?} {it.next():?} {it.next():?} {it.next():?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "2 3",
+            "ann bob",
+            "3",
+            "6",
+            "14",
+            "0:1",
+            "1:2",
+            "2:3",
+            "3",
+            "Some(\"ann\") Some(\"bob\") Some(\"cy\") None",
+        ]))?
+}
+
+// The new consumers work on a user type that implements `Iterator`, and through a type parameter bounded by it (`min`, `max`, `eq`, `cmp`, `sum`, and `product` only: the interface's
+// own default methods, such as `try_fold`, are not callable on a type parameter yet).
+
+priv struct Evens {
+    next_value: i32,
+    end: i32,
+}
+
+Evens : Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.next_value >= self.end {
+            return Option.None
+        }
+        let v = self.next_value
+        self.next_value = v + 2
+        Option.Some(v)
+    }
+}
+
+priv fn evens(from: i32, to: i32): Evens {
+    Evens { next_value: from, end: to }
+}
+
+priv fn smallest<I: Iterator<i32>>(own it: I): Option<i32> {
+    it.min()
+}
+
+priv fn largest<I: Iterator<i32>>(own it: I): Option<i32> {
+    it.max()
+}
+
+test "iter consumers user iterator" {
+    testout.line(format("{evens(2, 10).min():?} {evens(2, 10).max():?} {evens(2, 10).sum()}"))
+    testout.line(format("{evens(0, 6).eq(evens(0, 6))} {evens(0, 6).eq(evens(0, 8))} {evens(0, 6).cmp(evens(2, 4)):?}"))
+    testout.line(format("{smallest(evens(3, 9).map(|x| x - 1)):?} {largest(evens(0, 8)):?} {evens(1, 5).product()}"))
+    assert_eq(testout.taken(), testout.lines(["Some(2) Some(8) 20", "true false Less", "Some(2) Some(6) 3"]))?
+}
+
+// `cycle` repeats a clonable iterator forever, so it is used with `take`, `zip`, or an early `break`. A slice, a
+// range, `Chars`, and a user iterator that derives `Clone` can be cycled, and so can the chains built from them that
+// hold no closure (a closure cannot be cloned).
+
+priv struct CountdownInIterCycle : Clone {
+    from: i32,
+}
+
+CountdownInIterCycle : Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.from <= 0 {
+            return Option.None
+        }
+        let v = self.from
+        self.from = v - 1
+        Option.Some(v)
+    }
+}
+
+test "iter cycle" {
+    let xs = [1, 2, 3]
+    for x in xs.iter().cycle().take(7) {
+        testout.line(format("{x}"))
+    }
+    let mut names = List<String>.new()
+    names.push(String.from("a"))
+    names.push(String.from("b"))
+    for s in names.iter().cycle().take(5) {
+        testout.line(format("{s}"))
+    }
+    for x in (0..2).iter().cycle().take(5) {
+        testout.line(format("r{x}"))
+    }
+    for c in "xy".chars().cycle().take(5) {
+        testout.line(format("{c}"))
+    }
+    for x in (CountdownInIterCycle { from: 2 }).cycle().take(5) {
+        testout.line(format("cd{x}"))
+    }
+    // A cycle of a chain, and a cycle that is zipped with a finite source.
+    for x in xs.iter().step_by(2).cycle().take(4) {
+        testout.line(format("s{x}"))
+    }
+    for (i, x) in (0..3).iter().zip(xs.iter().cycle().skip(1)) {
+        testout.line(format("{i}:{x}"))
+    }
+    // An empty source cycles to nothing instead of looping forever.
+    let empty = List<i32>.new()
+    testout.line(format("{empty.iter().cycle().take(3).count()}"))
+    testout.line(format("{(0..0).iter().cycle().count()}"))
+    // Each pass starts from the source as it was.
+    let mut c = (0..2).iter().cycle()
+    testout.line(format("{c.next():?} {c.next():?} {c.next():?} {c.next():?} {c.next():?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "1",
+            "2",
+            "3",
+            "1",
+            "2",
+            "3",
+            "1",
+            "a",
+            "b",
+            "a",
+            "b",
+            "a",
+            "r0",
+            "r1",
+            "r0",
+            "r1",
+            "r0",
+            "x",
+            "y",
+            "x",
+            "y",
+            "x",
+            "cd2",
+            "cd1",
+            "cd2",
+            "cd1",
+            "cd2",
+            "s1",
+            "s3",
+            "s1",
+            "s3",
+            "0:2",
+            "1:3",
+            "2:1",
+            "0",
+            "0",
+            "Some(0) Some(1) Some(0) Some(1) Some(0)",
+        ]))?
+}
+
+// `enumerate` pairs each item with its position, counting from 0, over any iterator: a list, a range, or a chain.
+
+test "iter enumerate" {
+    let mut xs = List<i32>.new()
+    for x in [10, 20, 30] {
+        xs.push(x)
+    }
+    for (i, x) in xs.iter().enumerate() {
+        testout.line(format("{i}:{x}"))
+    }
+    let mut names = List<String>.new()
+    names.push(String.from("a"))
+    names.push(String.from("b"))
+    for (i, name) in names.iter().enumerate() {
+        testout.line(format("{i}:{name}"))
+    }
+    testout.line(format("{(0..5).iter().enumerate().count()}"))
+    assert_eq(testout.taken(), testout.lines(["0:10", "1:20", "2:30", "0:a", "1:b", "5"]))?
+}
+
+// `eq` compares two iterators item by item and needs both to end together; `cmp` orders them lexicographically and
+// puts a prefix before the longer iterator.
+
+test "iter eq cmp" {
+    let a = [1, 2, 3]
+    let b = [1, 2, 3]
+    let c = [1, 2]
+    let d = [1, 2, 4]
+    testout.line(
+        format("{a.iter().eq(b.iter())} {a.iter().eq(c.iter())} {c.iter().eq(a.iter())} {c.iter().eq(c.iter())}"),
+    )
+    testout.line(
+        format(
+            "{a.iter().cmp(d.iter()):?} {d.iter().cmp(a.iter()):?} {a.iter().cmp(b.iter()):?} {c.iter().cmp(a.iter()):?} {a.iter().cmp(c.iter()):?}",
+        ),
+    )
+    assert_eq(testout.taken(), testout.lines(["true false false true", "Less Greater Equal Less Greater"]))?
+}
+
+// `flat_map` maps each item to an iterator and yields the items of those iterators one after another. The closure
+// returns an owning iterator; the next one is created only when the previous one runs out.
+
+priv struct CountdownInIterFlatMap {
+    from: i32,
+}
+
+CountdownInIterFlatMap : Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.from <= 0 {
+            return Option.None
+        }
+        let v = self.from
+        self.from = v - 1
+        Option.Some(v)
+    }
+}
+
+test "iter flat map" {
+    // A range of ranges.
+    for x in (0..4).iter().flat_map(|n| (0..n).iter()) {
+        testout.line(format("fm {x}"))
+    }
+    // A list source and a user iterator as the inner iterator.
+    let mut xs = List<i32>.new()
+    for x in [3, 0, 2] {
+        xs.push(x)
+    }
+    for x in xs.iter().flat_map(|n| CountdownInIterFlatMap { from: n }) {
+        testout.line(format("cd {x}"))
+    }
+    // The inner iterator is created lazily, one item at a time.
+    let mut it = (1..4).iter().flat_map(|n| {
+            testout.line(format("open {n}"))
+            (0..n).iter()
+        })
+    testout.line(format("{it.next():?}"))
+    testout.line(format("{it.next():?}"))
+    testout.line(format("{it.next():?}"))
+    testout.line(format("{it.next():?}"))
+    // A source that yields nothing, and the adapters and consumers after `flat_map`.
+    let empty = List<i32>.new()
+    testout.line(format("{empty.iter().flat_map(|n| (0..n).iter()).count()}"))
+    testout.line(format("{(0..5).iter().flat_map(|n| (0..n).iter()).sum()}"))
+    testout.line(format("{(0..5).iter().flat_map(|n| (0..n).iter()).take(4).count()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "fm 0",
+            "fm 0",
+            "fm 1",
+            "fm 0",
+            "fm 1",
+            "fm 2",
+            "cd 3",
+            "cd 2",
+            "cd 1",
+            "cd 2",
+            "cd 1",
+            "open 1",
+            "Some(0)",
+            "open 2",
+            "Some(0)",
+            "Some(1)",
+            "open 3",
+            "Some(0)",
+            "0",
+            "10",
+            "4",
+        ]))?
+}
+
+// `flatten` yields the items of each iterator the source yields. It applies to any iterator whose items are
+// iterators: a `map` that returns ranges, or a user iterator of user iterators.
+
+priv struct CountdownInIterFlatten {
+    from: i32,
+}
+
+CountdownInIterFlatten : Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.from <= 0 {
+            return Option.None
+        }
+        let v = self.from
+        self.from = v - 1
+        Option.Some(v)
+    }
+}
+
+priv struct Rows {
+    next_row: i32,
+    rows: i32,
+}
+
+Rows : Iterator<CountdownInIterFlatten> {
+    fn next(mut self): Option<CountdownInIterFlatten> {
+        if self.next_row >= self.rows {
+            return Option.None
+        }
+        let n = self.next_row
+        self.next_row = n + 1
+        Option.Some(CountdownInIterFlatten { from: n })
+    }
+}
+
+test "iter flatten" {
+    let mut xs = List<i32>.new()
+    for x in [3, 0, 2] {
+        xs.push(x)
+    }
+    // A list mapped to ranges, then flattened.
+    for x in xs.iter().map(|n| (0..n).iter()).flatten() {
+        testout.line(format("fl {x}"))
+    }
+    // A user iterator of user iterators.
+    for x in (Rows { next_row: 0, rows: 4 }).flatten() {
+        testout.line(format("row {x}"))
+    }
+    testout.line(format("{(0..4).iter().map(|n| CountdownInIterFlatten { from: n }).flatten().sum()}"))
+    // Nothing to flatten, and an empty inner iterator in the middle.
+    let empty = List<i32>.new()
+    testout.line(format("{empty.iter().map(|n| (0..n).iter()).flatten().count()}"))
+    testout.line(format("{xs.iter().map(|n| (0..n).iter()).flatten().count()}"))
+    // The result is an iterator like any other.
+    let mut f = (0..3).iter().map(|n| (0..n).iter()).flatten()
+    testout.line(format("{f.next():?} {f.next():?} {f.next():?}"))
+    testout.line(format("{(0..4).iter().map(|n| (0..n).iter()).flatten().skip(2).take(3).sum()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "fl 0",
+            "fl 1",
+            "fl 2",
+            "fl 0",
+            "fl 1",
+            "row 1",
+            "row 2",
+            "row 1",
+            "row 3",
+            "row 2",
+            "row 1",
+            "10",
+            "0",
+            "5",
+            "Some(0) Some(0) Some(1)",
+            "2",
+        ]))?
+}
+
+// `for_each` runs a closure on every item; `reduce` folds with the first item as the start and is `None` for an empty
+// iterator.
+
+test "iter for each reduce" {
+    let mut xs = List<i32>.new()
+    for x in [30, 10, 50] {
+        xs.push(x)
+    }
+    xs.iter().for_each(|x| testout.line(format("e{x}")))
+    testout.line(format("{xs.iter().reduce(|a, b| a + b):?}"))
+    let empty = List<i32>.new()
+    testout.line(format("{empty.iter().reduce(|a, b| a + b):?}"))
+    let mut one = List<i32>.new()
+    one.push(7)
+    testout.line(format("{one.iter().reduce(|a, b| a + b):?}"))
+    assert_eq(testout.taken(), testout.lines(["e30", "e10", "e50", "Some(90)", "None", "Some(7)"]))?
+}
+
+// `inspect` sees each item as it passes. `peekable` adds `peek`, which looks at the next item without taking it and
+// reports `None` at the end; a view from `peek` keeps the iterator borrowed until it is last used.
+
+test "iter inspect peekable" {
+    let n = (1..3).iter().inspect(|x| testout.line(format("saw {x}"))).count()
+    testout.line(format("{n}"))
+
+    let mut p = (1..4).iter().peekable()
+    let a = p.peek()
+    testout.line(format("{a:?}"))
+    let b = p.peek()
+    testout.line(format("{b:?}"))
+    testout.line(format("{p.next():?}"))
+    let c = p.peek()
+    testout.line(format("{c:?}"))
+    testout.line(format("{p.next():?}"))
+    testout.line(format("{p.next():?}"))
+    let d = p.peek()
+    testout.line(format("{d:?}"))
+    testout.line(format("{p.next():?}"))
+    let total = (1..4).iter().peekable().fold(0, |acc, x| acc + x)
+    testout.line(format("{total}"))
+    assert_eq(testout.taken(), testout.lines([
+            "saw 1",
+            "saw 2",
+            "2",
+            "Some(1)",
+            "Some(1)",
+            "Some(1)",
+            "Some(2)",
+            "Some(2)",
+            "Some(3)",
+            "None",
+            "None",
+            "6",
+        ]))?
+}
+
+// itertools combinatorics: `combinations`, `combinations_with_replacement`, `permutations`, `powerset`.
+
+test "iter itertools combinatorics" {
+    // combinations
+    let c = [1, 2, 3, 4].into_iter().combinations(2).to_list()
+    assert_eq(c.len(), 6)?
+    assert_eq(c[0][0], 1)?
+    assert_eq(c[0][1], 2)?
+    assert_eq(c[5][0], 3)?
+    assert_eq(c[5][1], 4)?
+
+    let c0 = [1, 2].into_iter().combinations(0).to_list()
+    assert_eq(c0.len(), 1)?
+    assert_eq(c0[0].len(), 0)?
+
+    let c_over = [1, 2].into_iter().combinations(3).to_list()
+    assert_eq(c_over.len(), 0)?
+
+    // combinations_with_replacement
+    let cwr = [1, 2, 3].into_iter().combinations_with_replacement(2).to_list()
+    assert_eq(cwr.len(), 6)?
+    assert_eq(cwr[0][0], 1)?
+    assert_eq(cwr[0][1], 1)?
+    assert_eq(cwr[5][0], 3)?
+    assert_eq(cwr[5][1], 3)?
+
+    // permutations
+    let p = [1, 2, 3].into_iter().permutations(2).to_list()
+    assert_eq(p.len(), 6)?
+    assert_eq(p[0][0], 1)?
+    assert_eq(p[0][1], 2)?
+    assert_eq(p[5][0], 3)?
+    assert_eq(p[5][1], 2)?
+
+    let p3 = [1, 2, 3].into_iter().permutations(3).to_list()
+    assert_eq(p3.len(), 6)?
+
+    // powerset
+    let ps = [1, 2, 3].into_iter().powerset().to_list()
+    assert_eq(ps.len(), 8)?
+    assert_eq(ps[0].len(), 0)?
+    assert_eq(ps[7].len(), 3)?
+    assert_eq(ps[7][0], 1)?
+    assert_eq(ps[7][2], 3)?
+
+    testout.line(format("ok"))
+    assert_eq(testout.taken(), testout.lines(["ok"]))?
+}
+
+// itertools combining, zipping, interleaving, cartesian product, and merging.
+
+test "iter itertools combine" {
+    // interleave & interleave_shortest
+    let il = [1, 3, 5].into_iter().interleave([2, 4].into_iter()).to_list()
+    assert_eq(il.len(), 5)?
+    assert_eq(il[0], 1)?
+    assert_eq(il[1], 2)?
+    assert_eq(il[4], 5)?
+
+    let il2 = [1].into_iter().interleave([2, 4, 6].into_iter()).to_list()
+    assert_eq(il2.len(), 4)?
+    assert_eq(il2[3], 6)?
+
+    let ils = [1, 3, 5, 7].into_iter().interleave_shortest([2, 4].into_iter()).to_list()
+    assert_eq(ils.len(), 5)?
+    assert_eq(ils[4], 5)?
+
+    // intersperse & intersperse_with
+    let sp = [1, 2, 3].into_iter().intersperse(0).to_list()
+    assert_eq(sp.len(), 5)?
+    assert_eq(sp[1], 0)?
+    assert_eq(sp[3], 0)?
+    assert_eq(sp[4], 3)?
+
+    let mut sep_n = 100
+    let spw = [1, 2, 3]
+        .into_iter()
+        .intersperse_with(|| {
+            sep_n = sep_n + 1
+            sep_n
+        })
+        .to_list()
+    assert_eq(spw.len(), 5)?
+    assert_eq(spw[1], 101)?
+    assert_eq(spw[3], 102)?
+
+    // zip_longest & zip_eq
+    let zl = [1, 2].into_iter().zip_longest(['a', 'b', 'c'].into_iter()).to_list()
+    assert_eq(zl.len(), 3)?
+    assert_eq(zl[0], EitherOrBoth.Both(1, 'a'))?
+    assert_eq(zl[1], EitherOrBoth.Both(2, 'b'))?
+    let zl2: EitherOrBoth<i32, char> = EitherOrBoth.Right('c')
+    assert_eq(zl[2], zl2)?
+
+    let ze = [1, 2, 3].into_iter().zip_eq([10, 20, 30].into_iter()).to_list()
+    assert_eq(ze.len(), 3)?
+    assert_eq(ze[2], (3, 30))?
+
+    // cartesian_product
+    let cp = [1, 2].into_iter().cartesian_product(['a', 'b', 'c'].iter()).to_list()
+    assert_eq(cp.len(), 6)?
+    assert_eq(cp[0], (1, 'a'))?
+    assert_eq(cp[2], (1, 'c'))?
+    assert_eq(cp[5], (2, 'c'))?
+
+    // multi_cartesian_product
+    let mut lists = List<List<i32>>.new()
+    lists.push(List.from([1, 2]))
+    lists.push(List.from([10, 20]))
+    let mcp = lists.into_iter().map(|l| l.into_iter()).multi_cartesian_product().to_list()
+    assert_eq(mcp.len(), 4)?
+    assert_eq(mcp[0][0], 1)?
+    assert_eq(mcp[0][1], 10)?
+    assert_eq(mcp[3][0], 2)?
+    assert_eq(mcp[3][1], 20)?
+
+    // merge & merge_by
+    let m = [1, 4, 7].into_iter().merge([2, 3, 8].into_iter()).to_list()
+    assert_eq(m.len(), 6)?
+    assert_eq(m[0], 1)?
+    assert_eq(m[1], 2)?
+    assert_eq(m[2], 3)?
+    assert_eq(m[3], 4)?
+    assert_eq(m[5], 8)?
+
+    let mb = [7, 4, 1].into_iter().merge_by([8, 3, 2].into_iter(), |a, b| *a >= *b).to_list()
+    assert_eq(mb.len(), 6)?
+    assert_eq(mb[0], 8)?
+    assert_eq(mb[5], 1)?
+
+    // kmerge & kmerge_by
+    let mut ks = List<List<i32>>.new()
+    ks.push(List.from([1, 5, 9]))
+    ks.push(List.from([2, 6]))
+    ks.push(List.from([3, 4, 7, 8]))
+    let km = ks.into_iter().map(|l| l.into_iter()).kmerge().to_list()
+    assert_eq(km.len(), 9)?
+    assert_eq(km[0], 1)?
+    assert_eq(km[3], 4)?
+    assert_eq(km[8], 9)?
+
+    let mut ksd = List<List<i32>>.new()
+    ksd.push(List.from([9, 5, 1]))
+    ksd.push(List.from([6, 2]))
+    let kmb = ksd.into_iter().map(|l| l.into_iter()).kmerge_by(|a, b| *a >= *b).to_list()
+    assert_eq(kmb.len(), 5)?
+    assert_eq(kmb[0], 9)?
+    assert_eq(kmb[4], 1)?
+
+    // merge_join_by
+    let mj = [1, 2, 4].into_iter().merge_join_by([2, 3, 4, 5].into_iter(), |a, b| (*a).cmp(*b)).to_list()
+    assert_eq(mj.len(), 5)?
+    let e0: EitherOrBoth<i32, i32> = EitherOrBoth.Left(1)
+    let e2: EitherOrBoth<i32, i32> = EitherOrBoth.Right(3)
+    let e4: EitherOrBoth<i32, i32> = EitherOrBoth.Right(5)
+    assert_eq(mj[0], e0)?
+    assert_eq(mj[1], EitherOrBoth.Both(2, 2))?
+    assert_eq(mj[2], e2)?
+    assert_eq(mj[3], EitherOrBoth.Both(4, 4))?
+    assert_eq(mj[4], e4)?
+
+    testout.line(format("ok"))
+    assert_eq(testout.taken(), testout.lines(["ok"]))?
+}
+
+// itertools filtering, deduplication, uniqueness, and Result helpers.
+
+test "iter itertools dedup ok" {
+    // unique & unique_by
+    let u = [1, 2, 1, 3, 2, 4].into_iter().unique().to_list()
+    assert_eq(u.len(), 4)?
+    assert_eq(u[0], 1)?
+    assert_eq(u[1], 2)?
+    assert_eq(u[2], 3)?
+    assert_eq(u[3], 4)?
+
+    let ub = [1, 3, 2, 4, 5].into_iter().unique_by(|x| *x % 2).to_list()
+    assert_eq(ub.len(), 2)?
+    assert_eq(ub[0], 1)?
+    assert_eq(ub[1], 2)?
+
+    // duplicates & duplicates_by
+    let d = [1, 2, 1, 3, 2, 1, 4].into_iter().duplicates().to_list()
+    assert_eq(d.len(), 2)?
+    assert_eq(d[0], 1)?
+    assert_eq(d[1], 2)?
+
+    let db = [1, 2, 3, 4, 5].into_iter().duplicates_by(|x| *x % 2).to_list()
+    assert_eq(db.len(), 2)?
+    assert_eq(db[0], 3)?
+    assert_eq(db[1], 4)?
+
+    // dedup, dedup_by, dedup_with_count, dedup_by_with_count
+    let dd = [1, 1, 2, 2, 2, 1, 1].into_iter().dedup().to_list()
+    assert_eq(dd.len(), 3)?
+    assert_eq(dd[0], 1)?
+    assert_eq(dd[1], 2)?
+    assert_eq(dd[2], 1)?
+
+    let ddb = [1, 3, 2, 4, 5].into_iter().dedup_by(|a, b| *a % 2 == *b % 2).to_list()
+    assert_eq(ddb.len(), 3)?
+    assert_eq(ddb[0], 1)?
+    assert_eq(ddb[1], 2)?
+    assert_eq(ddb[2], 5)?
+
+    let ddc = [1, 1, 2, 2, 2, 1].into_iter().dedup_with_count().to_list()
+    assert_eq(ddc.len(), 3)?
+    assert_eq(ddc[0], (2, 1))?
+    assert_eq(ddc[1], (3, 2))?
+    assert_eq(ddc[2], (1, 1))?
+
+    let ddbc = [1, 3, 2, 4].into_iter().dedup_by_with_count(|a, b| *a % 2 == *b % 2).to_list()
+    assert_eq(ddbc.len(), 2)?
+    assert_eq(ddbc[0], (2, 1))?
+    assert_eq(ddbc[1], (2, 2))?
+
+    // filter_ok, filter_map_ok, map_ok, fold_ok, process_results, try_collect
+    let mut rs = List<Result<i32, i32>>.new()
+    rs.push(Result.Ok(1))
+    rs.push(Result.Ok(2))
+    rs.push(Result.Err(99))
+    rs.push(Result.Ok(4))
+
+    let fok = rs.clone().into_iter().filter_ok(|x| *x % 2 == 0).to_list()
+    assert_eq(fok.len(), 3)?
+    assert_eq(fok[0], Result.Ok(2))?
+    assert_eq(fok[1], Result.Err(99))?
+    assert_eq(fok[2], Result.Ok(4))?
+
+    let fmok = rs.clone().into_iter().filter_map_ok(|x| if x > 1 { Option.Some(x * 10) } else { Option.None }).to_list()
+    assert_eq(fmok.len(), 3)?
+    assert_eq(fmok[0], Result.Ok(20))?
+    assert_eq(fmok[1], Result.Err(99))?
+    assert_eq(fmok[2], Result.Ok(40))?
+
+    let mok = rs.clone().into_iter().map_ok(|x| x + 1).to_list()
+    assert_eq(mok[0], Result.Ok(2))?
+    assert_eq(mok[2], Result.Err(99))?
+
+    let fold_err = rs.clone().into_iter().fold_ok(0, |acc, x| acc + x)
+    assert_eq(fold_err, Result.Err(99))?
+
+    let mut all_ok = List<Result<i32, i32>>.new()
+    all_ok.push(Result.Ok(10))
+    all_ok.push(Result.Ok(20))
+    all_ok.push(Result.Ok(30))
+    assert_eq(all_ok.clone().into_iter().fold_ok(0, |acc, x| acc + x), Result.Ok(60))?
+
+    let pr_ok = all_ok.clone().into_iter().process_results(|it| it.sum())
+    assert_eq(pr_ok, Result.Ok(60))?
+    let pr_err = rs.clone().into_iter().process_results(|it| it.sum())
+    assert_eq(pr_err, Result.Err(99))?
+
+    let tc_ok = all_ok.into_iter().try_collect()
+    assert_eq(tc_ok.unwrap().len(), 3)?
+    let tc_err = rs.into_iter().try_collect()
+    assert_eq(tc_err, Result.Err(99))?
+
+    testout.line(format("ok"))
+    assert_eq(testout.taken(), testout.lines(["ok"]))?
+}
+
+// itertools grouping, chunking, windowing, coalescing, and tree_reduce.
+
+test "iter itertools grouping" {
+    // chunks (includes shorter trailing chunk)
+    let cs = [1, 2, 3, 4, 5].into_iter().chunks(2).to_list()
+    assert_eq(cs.len(), 3)?
+    assert_eq(cs[0].len(), 2)?
+    assert_eq(cs[1][0], 3)?
+    assert_eq(cs[2].len(), 1)?
+    assert_eq(cs[2][0], 5)?
+
+    // batching
+    let bs = [1, 2, 3, 4, 5]
+        .into_iter()
+        .batching(|it| {
+            match (*it).next() {
+                Option.Some(a) => match (*it).next() {
+                    Option.Some(b) => Option.Some(a + b),
+                    Option.None => Option.Some(a),
+                }
+                Option.None => Option.None,
+            }
+        })
+        .to_list()
+    assert_eq(bs.len(), 3)?
+    assert_eq(bs[0], 3)?
+    assert_eq(bs[1], 7)?
+    assert_eq(bs[2], 5)?
+
+    // tuples
+    let ts = [1, 2, 3, 4, 5].into_iter().tuples().to_list()
+    assert_eq(ts.len(), 2)?
+    assert_eq(ts[0], (1, 2))?
+    assert_eq(ts[1], (3, 4))?
+
+    // tuple_windows
+    let tw = [1, 2, 3, 4].into_iter().tuple_windows().to_list()
+    assert_eq(tw.len(), 3)?
+    assert_eq(tw[0], (1, 2))?
+    assert_eq(tw[1], (2, 3))?
+    assert_eq(tw[2], (3, 4))?
+
+    // circular_tuple_windows
+    let ctw = [1, 2, 3].into_iter().circular_tuple_windows().to_list()
+    assert_eq(ctw.len(), 3)?
+    assert_eq(ctw[0], (1, 2))?
+    assert_eq(ctw[1], (2, 3))?
+    assert_eq(ctw[2], (3, 1))?
+
+    // tuple_combinations
+    let tc = [1, 2, 3, 4].into_iter().tuple_combinations().to_list()
+    assert_eq(tc.len(), 6)?
+    assert_eq(tc[0], (1, 2))?
+    assert_eq(tc[5], (3, 4))?
+
+    // chunk_by
+    let groups = [1, 1, 2, 2, 2, 1].into_iter().chunk_by(|x| *x).to_list()
+    assert_eq(groups.len(), 3)?
+    assert_eq(groups[0].0, 1)?
+    assert_eq(groups[0].1.len(), 2)?
+    assert_eq(groups[1].0, 2)?
+    assert_eq(groups[1].1.len(), 3)?
+    assert_eq(groups[2].0, 1)?
+    assert_eq(groups[2].1.len(), 1)?
+
+    // coalesce
+    let coal = [1, 1, 2, 3, 3, 3]
+        .into_iter()
+        .coalesce(|a, b| {
+            if a == b {
+                Result.Ok(a + b)
+            } else {
+                Result.Err((a, b))
+            }
+        })
+        .to_list()
+    assert_eq(coal.len(), 3)?
+    assert_eq(coal[0], 4)?
+    assert_eq(coal[1], 6)?
+    assert_eq(coal[2], 3)?
+
+    // tree_reduce
+    assert_eq([1, 2, 3, 4, 5].into_iter().tree_reduce(|a, b| a + b), Option.Some(15))?
+    let empty = List<i32>.new()
+    assert(empty.into_iter().tree_reduce(|a, b| a + b).is_none())?
+
+    testout.line(format("ok"))
+    assert_eq(testout.taken(), testout.lines(["ok"]))?
+}
+
+// itertools partitioning, grouping maps, counts, tuples, multiunzip, concat, and formatting.
+
+test "iter itertools maps" {
+    // partition_map
+    let (evens, odds) = [1, 2, 3, 4, 5].into_iter().partition_map(|x|: Either<i32, i32> {
+            if x % 2 == 0 {
+                Either.Left(x)
+            } else {
+                Either.Right(x * 10)
+            }
+        })
+    assert_eq(evens.len(), 2)?
+    assert_eq(evens[0], 2)?
+    assert_eq(odds.len(), 3)?
+    assert_eq(odds[0], 10)?
+
+    // into_group_map & into_group_map_by
+    let gm = [(1, 10), (2, 20), (1, 30)].into_iter().into_group_map()
+    assert_eq(gm.len(), 2)?
+    assert_eq((*gm.get(1).unwrap()).len(), 2)?
+    assert_eq((*gm.get(1).unwrap())[1], 30)?
+
+    let gmb = [1, 2, 3, 4, 5].into_iter().into_group_map_by(|x| *x % 2)
+    assert_eq((*gmb.get(0).unwrap()).len(), 2)?
+    assert_eq((*gmb.get(1).unwrap()).len(), 3)?
+
+    // into_grouping_map & into_grouping_map_by
+    let gsums = [(1, 10), (2, 20), (1, 30)].into_iter().into_grouping_map().fold(0, |acc, _k, v| acc + v)
+    assert_eq(*gsums.get(1).unwrap(), 40)?
+    assert_eq(*gsums.get(2).unwrap(), 20)?
+
+    let gred = [(1, 10), (1, 5), (2, 7)].into_iter().into_grouping_map().reduce(|a, _k, b| a + b)
+    assert_eq(*gred.get(1).unwrap(), 15)?
+
+    let gcnt = [(1, 'a'), (1, 'b'), (2, 'c')].into_iter().into_grouping_map().count()
+    assert_eq(*gcnt.get(1).unwrap(), 2)?
+
+    let gby = [1, 2, 3, 4].into_iter().into_grouping_map_by(|x| *x % 2).fold(0, |acc, _k, v| acc + v)
+    assert_eq(*gby.get(0).unwrap(), 6)?
+    assert_eq(*gby.get(1).unwrap(), 4)?
+
+    // counts & counts_by
+    let cnts = [1, 2, 1, 3, 1, 2].into_iter().counts()
+    assert_eq(*cnts.get(1).unwrap(), 3)?
+    assert_eq(*cnts.get(2).unwrap(), 2)?
+    assert_eq(*cnts.get(3).unwrap(), 1)?
+
+    let cntsb = [1, 2, 3, 4, 5].into_iter().counts_by(|x| *x % 2)
+    assert_eq(*cntsb.get(1).unwrap(), 3)?
+
+    // next_tuple & collect_tuple
+    let mut nt = [1, 2, 3].into_iter()
+    assert_eq(nt.next_tuple(), Option.Some((1, 2)))?
+    assert(nt.next_tuple().is_none())?
+    assert_eq([10, 20].into_iter().collect_tuple(), Option.Some((10, 20)))?
+    assert([10, 20, 30].into_iter().collect_tuple().is_none())?
+
+    // multiunzip
+    let (a3, b3, c3) = [(1, 'a', true), (2, 'b', false)].into_iter().multiunzip()
+    assert_eq(a3[1], 2)?
+    assert_eq(b3[0], 'a')?
+    assert_eq(c3[1], false)?
+
+    // concat
+    let mut nested = List<List<i32>>.new()
+    nested.push(List.from([1, 2]))
+    nested.push(List.from([3, 4, 5]))
+    let flat = nested.into_iter().map(|l| l.into_iter()).concat()
+    assert_eq(flat.len(), 5)?
+    assert_eq(flat[4], 5)?
+
+    // join, format, format_with
+    assert_eq([1, 2, 3].into_iter().join(", "), String.from("1, 2, 3"))?
+    assert_eq(format("{}", [1, 2, 3].into_iter().format("-")), String.from("1-2-3"))?
+    let fw = format("{}", [1, 2, 3].into_iter().format_with(":", |x, f| { (*f).write_str(format("[{}]", x).as_str()) }))
+    assert_eq(fw, String.from("[1]:[2]:[3]"))?
+
+    testout.line(format("ok"))
+    assert_eq(testout.taken(), testout.lines(["ok"]))?
+}
+
+// itertools peeking, padding, positions, predicates, slicing, tee, update, fold_while, and fold_options.
+
+test "iter itertools misc" {
+    // take_while_ref
+    let mut pk = [1, 2, 3, 4].into_iter().peekable()
+    let taken = pk.take_while_ref(|x| *x < 3).to_list()
+    assert_eq(taken.len(), 2)?
+    assert_eq(pk.next(), Option.Some(3))?
+    assert_eq(pk.next(), Option.Some(4))?
+
+    // while_some
+    let mut opts = List<Option<i32>>.new()
+    opts.push(Option.Some(10))
+    opts.push(Option.Some(20))
+    opts.push(Option.None)
+    opts.push(Option.Some(30))
+    let ws = opts.clone().into_iter().while_some().to_list()
+    assert_eq(ws.len(), 2)?
+    assert_eq(ws[1], 20)?
+
+    // fold_options
+    assert(opts.into_iter().fold_options(0, |acc, x| acc + x).is_none())?
+    let mut all_some = List<Option<i32>>.new()
+    all_some.push(Option.Some(1))
+    all_some.push(Option.Some(2))
+    all_some.push(Option.Some(3))
+    assert_eq(all_some.into_iter().fold_options(0, |acc, x| acc + x), Option.Some(6))?
+
+    // pad_using
+    let pad = [10, 20].into_iter().pad_using(4, |i| (i as i32) * 100).to_list()
+    assert_eq(pad.len(), 4)?
+    assert_eq(pad[0], 10)?
+    assert_eq(pad[2], 200)?
+    assert_eq(pad[3], 300)?
+
+    // with_position
+    let wp1 = [42].into_iter().with_position().to_list()
+    assert_eq(wp1[0], Position.Only(42))?
+    let wp3 = [1, 2, 3].into_iter().with_position().to_list()
+    assert_eq(wp3[0], Position.First(1))?
+    assert_eq(wp3[1], Position.Middle(2))?
+    assert_eq(wp3[2], Position.Last(3))?
+
+    // positions & find_position
+    let pos = [10, 21, 30, 41].into_iter().positions(|x| x % 2 == 1).to_list()
+    assert_eq(pos.len(), 2)?
+    assert_eq(pos[0], 1)?
+    assert_eq(pos[1], 3)?
+    assert_eq([10, 20, 30].into_iter().find_position(|x| *x == 20), Option.Some((1, 20)))?
+
+    // find_or_last & find_or_first
+    assert_eq([1, 2, 3].into_iter().find_or_last(|x| *x == 2), Option.Some(2))?
+    assert_eq([1, 2, 3].into_iter().find_or_last(|x| *x > 9), Option.Some(3))?
+    assert_eq([1, 2, 3].into_iter().find_or_first(|x| *x > 9), Option.Some(1))?
+
+    // exactly_one & at_most_one
+    let eo_ok: Result<i32, Option<(i32, i32)>> = Result.Ok(7)
+    let eo_two: Result<i32, Option<(i32, i32)>> = Result.Err(Option.Some((7, 8)))
+    let eo_zero: Result<i32, Option<(i32, i32)>> = Result.Err(Option.None)
+    assert_eq([7].into_iter().exactly_one(), eo_ok)?
+    assert_eq([7, 8].into_iter().exactly_one(), eo_two)?
+    let empty = List<i32>.new()
+    assert_eq(empty.clone().into_iter().exactly_one(), eo_zero)?
+
+    let amo_zero: Result<Option<i32>, (i32, i32)> = Result.Ok(Option.None)
+    let amo_one: Result<Option<i32>, (i32, i32)> = Result.Ok(Option.Some(7))
+    let amo_two: Result<Option<i32>, (i32, i32)> = Result.Err((7, 8))
+    assert_eq(empty.into_iter().at_most_one(), amo_zero)?
+    assert_eq([7].into_iter().at_most_one(), amo_one)?
+    assert_eq([7, 8].into_iter().at_most_one(), amo_two)?
+
+    // all_equal, all_equal_value, all_unique, contains
+    assert([5, 5, 5].into_iter().all_equal())?
+    assert(![5, 5, 6].into_iter().all_equal())?
+    let aev_ok: Result<i32, Option<(i32, i32)>> = Result.Ok(5)
+    let aev_err: Result<i32, Option<(i32, i32)>> = Result.Err(Option.Some((5, 6)))
+    assert_eq([5, 5, 5].into_iter().all_equal_value(), aev_ok)?
+    assert_eq([5, 6].into_iter().all_equal_value(), aev_err)?
+    assert([1, 2, 3].into_iter().all_unique())?
+    assert(![1, 2, 1].into_iter().all_unique())?
+    assert([1, 2, 3].into_iter().contains(2))?
+    assert(![1, 2, 3].into_iter().contains(9))?
+
+    // tail, dropping, dropping_back
+    let tl = [1, 2, 3, 4, 5].into_iter().tail(3).to_list()
+    assert_eq(tl.len(), 3)?
+    assert_eq(tl[0], 3)?
+    assert_eq(tl[2], 5)?
+
+    let dr = [1, 2, 3, 4].into_iter().dropping(2).to_list()
+    assert_eq(dr.len(), 2)?
+    assert_eq(dr[0], 3)?
+
+    let drb = [1, 2, 3, 4].iter().dropping_back(2).to_list()
+    assert_eq(drb.len(), 2)?
+    assert_eq(drb[1], 2)?
+
+    // tee
+    let (ta, mut tb) = [1, 2, 3].into_iter().tee()
+    assert_eq(ta.sum(), 6)?
+    assert_eq(tb.count(), 3)?
+
+    // update
+    let upd = [1, 2, 3].into_iter().update(|x| *x = *x + 10).to_list()
+    assert_eq(upd[0], 11)?
+    assert_eq(upd[2], 13)?
+
+    // fold_while
+    let fw_res = [1, 2, 10, 4].into_iter().fold_while(0, |acc, x| {
+            if acc + x > 5 {
+                FoldWhile.Done(acc)
+            } else {
+                FoldWhile.Continue(acc + x)
+            }
+        })
+    assert_eq(fw_res, FoldWhile.Done(3))?
+    assert(fw_res.is_done())?
+    assert_eq(fw_res.into_inner(), 3)?
+
+    testout.line(format("ok"))
+    assert_eq(testout.taken(), testout.lines(["ok"]))?
+}
+
+// itertools sorting, extrema, position_min/max, and k-selection.
+
+test "iter itertools sort extrema" {
+    // sorted, sorted_by, sorted_by_key
+    let s = [3, 1, 4, 1, 5, 2].into_iter().sorted().to_list()
+    assert_eq(s[0], 1)?
+    assert_eq(s[1], 1)?
+    assert_eq(s[5], 5)?
+
+    let sb = [1, 3, 2].into_iter().sorted_by(|a, b| (*b).cmp(*a)).to_list()
+    assert_eq(sb[0], 3)?
+    assert_eq(sb[2], 1)?
+
+    let sbk = [-3, 1, -2].into_iter().sorted_by_key(|x| (*x).abs()).to_list()
+    assert_eq(sbk[0], 1)?
+    assert_eq(sbk[1], -2)?
+    assert_eq(sbk[2], -3)?
+
+    // sorted_unstable, sorted_unstable_by, sorted_unstable_by_key
+    let su = [3, 1, 2].into_iter().sorted_unstable().to_list()
+    assert_eq(su[0], 1)?
+    assert_eq(su[2], 3)?
+
+    let sub = [1, 3, 2].into_iter().sorted_unstable_by(|a, b| (*b).cmp(*a)).to_list()
+    assert_eq(sub[0], 3)?
+
+    let subk = [-3, 1, -2].into_iter().sorted_unstable_by_key(|x| (*x).abs()).to_list()
+    assert_eq(subk[0], 1)?
+
+    // minmax, minmax_by, minmax_by_key
+    let empty = List<i32>.new()
+    assert_eq(empty.into_iter().minmax(), MinMaxResult.NoElements)?
+    assert_eq([7].into_iter().minmax(), MinMaxResult.OneElement(7))?
+    assert_eq([3, 1, 4, 1, 5].into_iter().minmax(), MinMaxResult.MinMax(1, 5))?
+    assert_eq([3, 1, 5].into_iter().minmax_by(|a, b| (*b).cmp(*a)), MinMaxResult.MinMax(5, 1))?
+    assert_eq([-5, 1, 3].into_iter().minmax_by_key(|x| (*x).abs()), MinMaxResult.MinMax(1, -5))?
+
+    // position_min, position_max, and _by / _by_key
+    assert_eq([3, 1, 4, 1, 5].into_iter().position_min(), Option.Some(1))?
+    assert_eq([3, 5, 4, 5, 1].into_iter().position_max(), Option.Some(3))?
+    assert_eq([3, 1, 5].into_iter().position_min_by(|a, b| (*b).cmp(*a)), Option.Some(2))?
+    assert_eq([3, 1, 5].into_iter().position_max_by(|a, b| (*b).cmp(*a)), Option.Some(1))?
+    assert_eq([-5, 1, 3].into_iter().position_min_by_key(|x| (*x).abs()), Option.Some(1))?
+    assert_eq([1, -5, 3].into_iter().position_max_by_key(|x| (*x).abs()), Option.Some(1))?
+
+    // k_smallest, k_smallest_by, k_smallest_by_key
+    let ks = [5, 2, 4, 1, 3].into_iter().k_smallest(3).to_list()
+    assert_eq(ks.len(), 3)?
+    assert_eq(ks[0], 1)?
+    assert_eq(ks[1], 2)?
+    assert_eq(ks[2], 3)?
+
+    let ksb = [5, 2, 4, 1, 3].into_iter().k_smallest_by(2, |a, b| (*a).cmp(*b)).to_list()
+    assert_eq(ksb[0], 1)?
+    assert_eq(ksb[1], 2)?
+
+    let ksbk = [-5, 2, -1, 3].into_iter().k_smallest_by_key(2, |x| (*x).abs()).to_list()
+    assert_eq(ksbk[0], -1)?
+    assert_eq(ksbk[1], 2)?
+
+    // k_largest, k_largest_by, k_largest_by_key
+    let kl = [5, 2, 4, 1, 3].into_iter().k_largest(2).to_list()
+    assert_eq(kl.len(), 2)?
+    assert_eq(kl[0], 5)?
+    assert_eq(kl[1], 4)?
+
+    let klb = [5, 2, 4, 1, 3].into_iter().k_largest_by(2, |a, b| (*a).cmp(*b)).to_list()
+    assert_eq(klb[0], 5)?
+    assert_eq(klb[1], 4)?
+
+    let klbk = [-5, 2, -1, 3].into_iter().k_largest_by_key(2, |x| (*x).abs()).to_list()
+    assert_eq(klbk[0], -5)?
+    assert_eq(klbk[1], 3)?
+
+    testout.line(format("ok"))
+    assert_eq(testout.taken(), testout.lines(["ok"]))?
+}
+
+// `last` and `nth` consume the iterator up to the item they return; `position` gives the index of the first match.
+
+test "iter last nth position" {
+    let mut xs = List<i32>.new()
+    for x in [30, 10, 50, 20, 50] {
+        xs.push(x)
+    }
+    let empty = List<i32>.new()
+    testout.line(format("{xs.iter().last():?} {empty.iter().last():?}"))
+    testout.line(format("{xs.iter().nth(2):?} {xs.iter().nth(3):?} {xs.iter().nth(9):?}"))
+    testout.line(
+        format(
+            "{xs.iter().position(|x| x == 50):?} {xs.iter().skip(3).position(|x| x == 50):?} {xs.iter().position(|x| x == 7):?}",
+        ),
+    )
+    assert_eq(testout.taken(), testout.lines(["Some(50) None", "Some(50) Some(20) None", "Some(2) Some(1) None"]))?
+}
+
+// `min_by` and `max_by` use a comparator, the `_key` versions a key that has `Ord`. Equal items: `min` keeps the first,
+// `max` keeps the last.
+
+test "iter min max" {
+    let mut xs = List<i32>.new()
+    for x in [30, 10, 50, 20, 50] {
+        xs.push(x)
+    }
+    testout.line(format("{xs.iter().min_by(|a, b| a.cmp(*b)):?} {xs.iter().max_by(|a, b| a.cmp(*b)):?}"))
+
+    let mut ws = List<String>.new()
+    ws.push(String.from("pear"))
+    ws.push(String.from("fig"))
+    testout.line(format("{ws.iter().min_by_key(|w| w.len()):?} {ws.iter().max_by_key(|w| w.len()):?}"))
+    testout.line(format("{xs.iter().min_by_key(|x| *x % 7):?} {xs.iter().max_by_key(|x| *x % 7):?}"))
+
+    let mut pairs = List<(i32, i32)>.new()
+    pairs.push((1, 5))
+    pairs.push((2, 5))
+    testout.line(
+        format("{pairs.iter().min_by_key(|p| p.1).map(|_p| 0):?} {pairs.iter().max_by_key(|p| p.1).map(|_p| 3):?}"),
+    )
+    let none = List<i32>.new()
+    testout.line(format("{none.iter().min_by(|a, b| a.cmp(*b)):?} {none.iter().max_by_key(|x| *x):?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "Some(10) Some(50)",
+            "Some(\"fig\") Some(\"pear\")",
+            "Some(50) Some(20)",
+            "Some(0) Some(3)",
+            "None None",
+        ]))?
+}
+
+// `min` and `max` consume the iterator: every item that does not win is dropped as soon as it loses, and the winner
+// is handed to the caller, which drops it at the end of its scope.
+
+priv struct Item {
+    value: i32,
+}
+
+Item : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.value}"))
+    }
+}
+
+Item : Ord {
+    fn lt(self, other: Item): bool {
+        self.value < other.value
+    }
+}
+
+priv fn items(a: i32, b: i32, c: i32): List<Item> {
+    let mut xs = List<Item>.new()
+    xs.push(Item { value: a })
+    xs.push(Item { value: b })
+    xs.push(Item { value: c })
+    xs
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_iter_min_max_drops() {
+    match items(1, 2, 3).into_iter().min() {
+        Option.Some(m) => testout.line(format("kept {m.value}")),
+        Option.None => testout.line(format("none")),
+    }
+    match items(9, 4, 1).into_iter().max() {
+        Option.Some(m) => testout.line(format("kept {m.value}")),
+        Option.None => testout.line(format("none")),
+    }
+}
+
+test "iter min max drops" {
+    run_iter_min_max_drops()
+    assert_eq(testout.taken(), testout.lines([
+            "drop 2",
+            "drop 3",
+            "kept 1",
+            "drop 1",
+            "drop 4",
+            "drop 1",
+            "kept 9",
+            "drop 9",
+        ]))?
+}
+
+// `min` and `max` need an item with `Ord`; an empty iterator gives `None`. Items of a `List` of non-`Copy` values are
+// views and have no `Ord`, so those lists go through `into_iter` and the items are owned.
+
+test "iter min max ord" {
+    let mut xs = List<i32>.new()
+    for x in [30, 10, 50, 20, 50] {
+        xs.push(x)
+    }
+    testout.line(format("{xs.iter().min():?} {xs.iter().max():?}"))
+
+    let mut lo = List<String>.new()
+    lo.push(String.from("pear"))
+    lo.push(String.from("fig"))
+    let mut hi = List<String>.new()
+    hi.push(String.from("fig"))
+    hi.push(String.from("pear"))
+    testout.line(format("{lo.into_iter().min():?} {hi.into_iter().max():?}"))
+
+    let none = List<i32>.new()
+    testout.line(format("{none.iter().min():?} {(0..0).iter().map(|x| x * 2).max():?}"))
+
+    testout.line(format("{(2..6).iter().min():?} {(2..6).iter().filter(|x| *x < 6).max():?}"))
+
+    let mut pairs = List<(i32, i32)>.new()
+    pairs.push((2, 1))
+    pairs.push((1, 9))
+    pairs.push((1, 10))
+    testout.line(
+        format("{pairs.into_iter().filter(|p| p.1 != 10).min():?} {(5..9).iter().map(|i| (i % 3, 9 - i)).max():?}"),
+    )
+    assert_eq(testout.taken(), testout.lines([
+            "Some(10) Some(50)",
+            "Some(\"fig\") Some(\"pear\")",
+            "None None",
+            "Some(2) Some(5)",
+            "Some((1, 9)) Some((2, 4))",
+        ]))?
+}
+
+// The mutable iterator is an ordinary `Iterator<&mut T>`, so `enumerate`, `take`, `skip`, and the rest of the
+// adapters apply to it (IT15). Each one passes the writable view through.
+
+test "iter mut adapters" {
+    let mut xs = List<i32>.new()
+    for i in 0..9 {
+        xs.push(i + 3)
+    }
+    // `enumerate` pairs the index with the view.
+    let mut ys = List<i32>.new()
+    ys.push(0)
+    ys.push(0)
+    ys.push(0)
+    for (i, y) in ys.iter_mut().enumerate() {
+        *y = 100 + i as i32
+    }
+    testout.line(format("{ys[0]} {ys[1]} {ys[2]}"))
+
+    // `skip` then `take` pick a window; the rest stays untouched.
+    for x in xs.iter_mut().skip(2).take(1) {
+        *x = *x + 100
+    }
+    testout.line(format("{xs[0]} {xs[1]} {xs[2]}"))
+    for x in xs.iter_mut().skip(5).step_by(3) {
+        *x = *x + 100
+    }
+    testout.line(format("{xs[5]} {xs[8]}"))
+
+    // The consumers work too: `count` and `for_each`.
+    let mut zs = List<i32>.new()
+    zs.push(100)
+    zs.push(101)
+    zs.push(10)
+    zs.iter_mut().skip(2).for_each(|z| { *z = *z + 2 })
+    testout.line(format("{zs[0]} {zs[1]} {zs[2]}"))
+    testout.line(format("{xs.iter_mut().count()}"))
+
+    // `zip` pairs a writable view with a read-only one from another list.
+    let mut a = List<i32>.new()
+    a.push(1)
+    a.push(2)
+    let mut b = List<i32>.new()
+    b.push(10)
+    b.push(20)
+    for (x, y) in a.iter_mut().zip(b.iter()) {
+        *x = *x + y
+    }
+    testout.line(format("{a[0]} {a[1]}"))
+    assert_eq(testout.taken(), testout.lines(["100 101 102", "3 4 105", "108 111", "100 101 12", "9", "11 22"]))?
+}
+
+// An array is walked through `for x in mut a` and `a.iter_mut()` the same way as a list: the array must be a mutable
+// place, and its elements are rewritten in place (IT15).
+
+test "iter mut array" {
+    let mut a = [1, 2, 3]
+    for x in mut a {
+        *x = *x + 1
+    }
+    testout.line(format("{a[0]} {a[1]} {a[2]}"))
+    let mut it = a.iter_mut()
+    loop {
+        match it.next() {
+            Option.Some(x) => { *x = *x * 2 }
+            Option.None => break,
+        }
+    }
+    testout.line(format("{a[0]} {a[1]} {a[2]}"))
+
+    // Nested arrays: the inner array is a mutable element place too.
+    let mut grid = [[0, 0], [0, 0]]
+    let mut n = 0
+    for row in mut grid {
+        n = n + 1
+        for cell in mut *row {
+            *cell = n
+        }
+    }
+    testout.line(format("{grid[0][0]}{grid[0][1]} {grid[1][0]}{grid[1][1]}"))
+
+    let mut last = [0]
+    for z in mut last {
+        *z = 9
+    }
+    testout.line(format("{last[0]}"))
+    assert_eq(testout.taken(), testout.lines(["2 3 4", "4 6 8", "11 22", "9"]))?
+}
+
+// `Deque` declares `iter_mut(mut self)` in `std`, so `for x in mut d` walks it from the front to the back and writes
+// every element, whichever of its two halves holds it (IT15).
+
+test "iter mut deque" {
+    let mut d = Deque<i32>.new()
+    d.push_back(2)
+    d.push_back(3)
+    d.push_front(1)
+    d.push_front(0)
+    for x in mut d {
+        *x = *x + 10
+    }
+    testout.line(format("{d[0]} {d[1]} {d[2]} {d[3]}"))
+    let mut it = d.iter_mut()
+    loop {
+        match it.next() {
+            Option.Some(x) => { *x = *x + 10 }
+            Option.None => break,
+        }
+    }
+    testout.line(format("{d[0]} {d[1]} {d[2]} {d[3]}"))
+    testout.line(format("{d.len()}"))
+    assert_eq(testout.taken(), testout.lines(["10 11 12 13", "20 21 22 23", "4"]))?
+}
+
+// A mutable iterator owns nothing: writing `*x = v` drops the element it replaces exactly once, and the new element
+// is dropped with the list (IT15).
+
+priv struct TokenInIterMutDrops {
+    id: i32,
+}
+
+TokenInIterMutDrops : Drop {
+    fn drop(mut self) {
+        testout.line(format("drop {self.id}"))
+    }
+}
+
+// The program's body: its values drop when it returns, before the test compares the output.
+priv fn run_iter_mut_drops() {
+    let mut xs = List<TokenInIterMutDrops>.new()
+    xs.push(TokenInIterMutDrops { id: 1 })
+    xs.push(TokenInIterMutDrops { id: 2 })
+    for t in mut xs {
+        *t = TokenInIterMutDrops { id: t.id * 10 }
+    }
+    testout.line(format("set {xs[0].id} {xs[1].id}"))
+}
+
+test "iter mut drops" {
+    run_iter_mut_drops()
+    assert_eq(testout.taken(), testout.lines(["drop 1", "drop 2", "set 10 20", "drop 10", "drop 20"]))?
+}
+
+// `for x in mut xs` walks a `List` and yields `&mut T`: every element is rewritten in place (IT15). `xs.iter_mut()`
+// is the same walk written out. The collection is usable again once the loop ends, and `break` and `continue` work as
+// in every other loop.
+
+priv struct Pair {
+    a: i32,
+    b: i32,
+}
+
+priv fn show(xs: List<i32>) {
+    testout.line(format("{xs[0]} {xs[1]} {xs[2]}"))
+}
+
+test "iter mut list" {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+    for x in mut xs {
+        *x = *x * 10
+    }
+    show(xs)
+    let mut it = xs.iter_mut()
+    loop {
+        match it.next() {
+            Option.Some(x) => { *x = *x + 1 }
+            Option.None => break,
+        }
+    }
+    show(xs)
+
+    // An element that is not `Copy` is written through the same view, and methods work through it.
+    let mut names = List<String>.new()
+    names.push(String.from("a"))
+    names.push(String.from("b"))
+    names.push(String.from("c"))
+    for name in mut names {
+        name.push_str("!")
+    }
+    testout.line(format("{names[0]} {names[1]} {names[2]}"))
+
+    // Struct fields are reached through the view without a `*`.
+    let mut pairs = List<Pair>.new()
+    pairs.push(Pair { a: 1, b: 0 })
+    pairs.push(Pair { a: 1, b: 0 })
+    pairs.push(Pair { a: 2, b: 0 })
+    for p in mut pairs {
+        p.b = p.a
+    }
+    testout.line(format("{pairs[0].b} {pairs[1].b} {pairs[2].b}"))
+
+    // `continue` skips an element, `break` stops the walk.
+    let mut ys = List<i32>.new()
+    ys.push(4)
+    ys.push(0)
+    ys.push(3)
+    ys.push(7)
+    for y in mut ys {
+        if *y == 0 {
+            continue
+        }
+        if *y == 7 {
+            break
+        }
+        *y = *y
+    }
+    testout.line(format("{ys[0]} {ys[1]} {ys[2]}"))
+
+    // An empty list runs the body zero times.
+    let mut empty = List<i32>.new()
+    let mut seen = 0
+    for e in mut empty {
+        *e = 9
+        seen = seen + 1
+    }
+    testout.line(format("{seen}"))
+    empty.push(5)
+    empty.push(6)
+    testout.line(format("{empty[0]} {empty[1]}"))
+    assert_eq(testout.taken(), testout.lines(["10 20 30", "11 21 31", "a! b! c!", "1 1 2", "4 0 3", "0", "5 6"]))?
+}
+
+// A map is walked as `(&K, &mut V)`: the keys are read, the values are rewritten in place (IT15). The order of the
+// walk is unspecified, so the program only looks at order-independent results.
+
+test "iter mut map" {
+    let mut m = Map<i32, i32>.new()
+    m.insert(1, 10)
+    m.insert(2, 20)
+    m.insert(3, 30)
+    let mut keys = 0
+    for (k, v) in mut m {
+        keys = keys + 1
+        *v = *v + *k
+    }
+    testout.line(format("{keys}"))
+    let a = m.get(1).unwrap()
+    let b = m.get(2).unwrap()
+    let c = m.get(3).unwrap()
+    testout.line(format("{*a} {*b} {*c}"))
+
+    // Strings as values.
+    let mut words = Map<i32, String>.new()
+    words.insert(1, String.from("x"))
+    words.insert(2, String.from("y"))
+    let mut total = 0
+    for (_k, w) in mut words {
+        w.push_str("!")
+        total = total + w.len() as i32
+    }
+    testout.line(format("{total}"))
+    assert_eq(testout.taken(), testout.lines(["3", "11 22 33", "4"]))?
+}
+
+// `partition` splits the items into two lists by a predicate and keeps the order; the items are moved, not cloned.
+
+test "iter partition" {
+    let mut xs = List<i32>.new()
+    for x in [30, 10, 50, 20, 50] {
+        xs.push(x)
+    }
+    let (big, small) = xs.iter().partition(|x| *x >= 30)
+    testout.line(format("{big:?} {small:?}"))
+
+    let mut ws = List<String>.new()
+    ws.push(String.from("pear"))
+    ws.push(String.from("fig"))
+    ws.push(String.from("apple"))
+    let (long, short) = ws.into_iter().partition(|w| w.len() > 3)
+    testout.line(format("{long:?} {short:?}"))
+    assert_eq(testout.taken(), testout.lines(["[30, 50, 50] [10, 20]", "[\"pear\", \"apple\"] [\"fig\"]"]))?
+}
+
+// `rev` walks a double-ended iterator from the back. The built-in slice, range, and `Chars` iterators are
+// double-ended, so are `Deque`'s, and a user type implements `DoubleEndedIterator<T>` to join them. `rev` passes
+// through the adapters that keep the order of their source.
+
+priv struct Span {
+    lo: i32,
+    hi: i32,
+}
+
+Span : Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.lo >= self.hi {
+            return Option.None
+        }
+        let v = self.lo
+        self.lo = v + 1
+        Option.Some(v)
+    }
+}
+
+Span : DoubleEndedIterator<i32> {
+    fn next_back(mut self): Option<i32> {
+        if self.lo >= self.hi {
+            return Option.None
+        }
+        self.hi = self.hi - 1
+        Option.Some(self.hi)
+    }
+}
+
+test "iter rev" {
+    // An array, a list, and a range, in reverse.
+    let array = [1, 2, 3]
+    for x in array.iter().rev() {
+        testout.line(format("{x}"))
+    }
+    let mut names = List<String>.new()
+    names.push(String.from("a"))
+    names.push(String.from("b"))
+    names.push(String.from("c"))
+    for s in names.iter().rev() {
+        testout.line(format("{s}"))
+    }
+    for i in (0..4).iter().rev() {
+        testout.line(format("{i}"))
+    }
+    // An inclusive range includes its upper endpoint, and reaches the limits of its type without overflowing.
+    for i in (1..=3).iter().rev() {
+        testout.line(format("{i}"))
+    }
+    testout.line(format("{((250 as u8)..=(255 as u8)).iter().rev().count()}"))
+    testout.line(format("{((0 as u8)..=(0 as u8)).iter().rev().count()}"))
+    testout.line(format("{(0..0).iter().rev().count()}"))
+    // A string is walked by scalar value, backwards.
+    for c in "añ😀z".chars().rev() {
+        testout.line(format("{c}"))
+    }
+    // A user iterator and a deque.
+    for x in (Span { lo: 0, hi: 3 }).rev() {
+        testout.line(format("{x}"))
+    }
+    let mut d = Deque<i32>.new()
+    d.push_back(2)
+    d.push_back(3)
+    d.push_front(1)
+    d.push_front(0)
+    for x in d.iter().rev() {
+        testout.line(format("{x}"))
+    }
+    // The adapters that keep the order: `map`, `filter`, `inspect`, `chain`, `cloned`, `copied`, and `rev` itself.
+    for x in (1..5).iter().map(|n| n * 10).rev() {
+        testout.line(format("{x}"))
+    }
+    for x in (1..8).iter().filter(|n| *n % 3 == 0).rev() {
+        testout.line(format("{x}"))
+    }
+    let low = [1, 2]
+    let high = [3, 4]
+    for x in low.iter().chain(high.iter()).rev() {
+        testout.line(format("{x}"))
+    }
+    for s in names.iter().cloned().rev() {
+        testout.line(format("{s}"))
+    }
+    for x in d.iter().copied().rev().rev() {
+        testout.line(format("{x}"))
+    }
+    // `rev` is lazy and composes with the consumers.
+    testout.line(format("{(0..100).iter().rev().take(3).sum()}"))
+    testout.line(format("{(0..10).iter().rev().skip(8).count()}"))
+    // `next` and `next_back` take from the two ends and meet in the middle.
+    let mut r = (1..=5).iter()
+    testout.line(
+        format(
+            "{r.next():?} {r.next_back():?} {r.next():?} {r.next_back():?} {r.next():?} {r.next():?} {r.next_back():?}",
+        ),
+    )
+    let xs = [1, 2, 3, 4]
+    let mut s = xs.iter()
+    testout.line(format("{s.next_back():?} {s.next():?} {s.next_back():?} {s.next_back():?} {s.next():?}"))
+    let mut c = "ab".chars()
+    testout.line(format("{c.next_back():?} {c.next():?} {c.next_back():?}"))
+    assert_eq(testout.taken(), testout.lines([
+            "3",
+            "2",
+            "1",
+            "c",
+            "b",
+            "a",
+            "3",
+            "2",
+            "1",
+            "0",
+            "3",
+            "2",
+            "1",
+            "6",
+            "1",
+            "0",
+            "z",
+            "😀",
+            "ñ",
+            "a",
+            "2",
+            "1",
+            "0",
+            "3",
+            "2",
+            "1",
+            "0",
+            "40",
+            "30",
+            "20",
+            "10",
+            "6",
+            "3",
+            "4",
+            "3",
+            "2",
+            "1",
+            "c",
+            "b",
+            "a",
+            "0",
+            "1",
+            "2",
+            "3",
+            "294",
+            "2",
+            "Some(1) Some(5) Some(2) Some(4) Some(3) None None",
+            "Some(4) Some(1) Some(3) Some(2) None",
+            "Some('b') Some('a') None",
+        ]))?
+}
+
+// Rust std::iter::Iterator adapters: `filter_map`, `fuse`, `scan`, `by_ref`, `map_windows`, `array_chunks`,
+// `size_hint`, and `try_len`.
+
+priv struct Toggle {
+    step: i32,
+}
+
+Toggle : Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        let s = self.step
+        self.step = s + 1
+        if s == 0 {
+            Option.Some(1)
+        } else if s == 1 {
+            Option.None
+        } else if s == 2 {
+            Option.Some(99)
+        } else {
+            Option.None
+        }
+    }
+}
+
+test "iter std adapters" {
+    // filter_map (forward and double-ended)
+    let fm = [1, 2, 3, 4, 5]
+        .into_iter()
+        .filter_map(|x| if x % 2 == 0 { Option.Some(x * 10) } else { Option.None })
+        .to_list()
+    assert_eq(fm.len(), 2)?
+    assert_eq(fm[0], 20)?
+    assert_eq(fm[1], 40)?
+
+    let fm_rev = [1, 2, 3, 4]
+        .iter()
+        .filter_map(|x| if x % 2 == 1 { Option.Some(x + 100) } else { Option.None })
+        .rev()
+        .to_list()
+    assert_eq(fm_rev.len(), 2)?
+    assert_eq(fm_rev[0], 103)?
+    assert_eq(fm_rev[1], 101)?
+
+    // fuse stops permanently after first None
+    let mut fused = (Toggle { step: 0 }).fuse()
+    assert_eq(fused.next(), Option.Some(1))?
+    assert(fused.next().is_none())?
+    assert(fused.next().is_none())?
+
+    // scan threads mutable state and stops on None
+    let scanned = [1, 2, 3, 4]
+        .into_iter()
+        .scan(0, |acc, x|: Option<i32> {
+            *acc = *acc + x
+            if *acc > 6 {
+                Option.None
+            } else {
+                Option.Some(*acc)
+            }
+        })
+        .to_list()
+    assert_eq(scanned.len(), 3)?
+    assert_eq(scanned[0], 1)?
+    assert_eq(scanned[1], 3)?
+    assert_eq(scanned[2], 6)?
+
+    // by_ref borrows iterator so it remains usable afterwards
+    let mut it = [10, 20, 30, 40].into_iter()
+    let head = it.by_ref().take(2).to_list()
+    assert_eq(head.len(), 2)?
+    assert_eq(head[0], 10)?
+    assert_eq(head[1], 20)?
+    assert_eq(it.next(), Option.Some(30))?
+    assert_eq(it.next(), Option.Some(40))?
+    assert(it.next().is_none())?
+
+    // map_windows
+    let wins = [1, 2, 3, 4, 5].into_iter().map_windows(3, |w| w[0] + w[1] + w[2]).to_list()
+    assert_eq(wins.len(), 3)?
+    assert_eq(wins[0], 6)?
+    assert_eq(wins[1], 9)?
+    assert_eq(wins[2], 12)?
+    let short_wins = [1, 2].into_iter().map_windows(3, |w| w[0]).to_list()
+    assert_eq(short_wins.len(), 0)?
+
+    // array_chunks drops trailing incomplete chunk
+    let chunks = [1, 2, 3, 4, 5].into_iter().array_chunks(2).to_list()
+    assert_eq(chunks.len(), 2)?
+    assert_eq(chunks[0][0], 1)?
+    assert_eq(chunks[0][1], 2)?
+    assert_eq(chunks[1][0], 3)?
+    assert_eq(chunks[1][1], 4)?
+
+    // size_hint and try_len
+    let hint = [1, 2, 3].into_iter().size_hint()
+    assert_eq(hint.0, 0)?
+    assert(hint.1.is_none())?
+    assert([1, 2, 3].into_iter().try_len().is_err())?
+
+    testout.line(format("ok"))
+    assert_eq(testout.taken(), testout.lines(["ok"]))?
+}
+
+// Rust std::iter::Iterator consumers, folds, double-ended consumers, and comparisons.
+
+test "iter std consumers" {
+    // find_map
+    assert_eq(
+        [1, 2, 3, 4].into_iter().find_map(|x| if x > 2 { Option.Some(x * 5) } else { Option.None }),
+        Option.Some(15),
+    )?
+    assert(([1, 2].into_iter().find_map(|x| if x > 5 { Option.Some(x) } else { Option.None })).is_none())?
+
+    // try_find
+    let tf_ok: Result<Option<i32>, String> = [1, 2, 3]
+        .into_iter()
+        .try_find(|x|: Result<bool, String> { Result.Ok(*x == 2) })
+    assert_eq(tf_ok.unwrap(), Option.Some(2))?
+    let tf_err: Result<Option<i32>, i32> = [1, 2, 3].into_iter().try_find(|x|: Result<bool, i32> {
+            if *x == 2 {
+                Result.Err(99)
+            } else {
+                Result.Ok(false)
+            }
+        })
+    assert_eq(tf_err, Result.Err(99))?
+
+    // try_reduce
+    let tr_ok: Result<Option<i32>, i32> = [1, 2, 3, 4]
+        .into_iter()
+        .try_reduce(|a, b|: Result<i32, i32> { Result.Ok(a + b) })
+    assert_eq(tr_ok.unwrap(), Option.Some(10))?
+    let tr_err: Result<Option<i32>, i32> = [1, 2, 3].into_iter().try_reduce(|a, b|: Result<i32, i32> {
+            if b == 3 {
+                Result.Err(-1)
+            } else {
+                Result.Ok(a + b)
+            }
+        })
+    assert_eq(tr_err, Result.Err(-1))?
+    let empty = List<i32>.new()
+    let tr_empty: Result<Option<i32>, i32> = empty.into_iter().try_reduce(|a, b|: Result<i32, i32> { Result.Ok(a + b) })
+    assert_eq(tr_empty.unwrap(), Option.None)?
+
+    // rfold & try_rfold
+    let rf = [1, 2, 3].iter().rfold(0, |acc, x| acc * 10 + x)
+    assert_eq(rf, 321)?
+    let trf: Result<i32, i32> = [1, 2, 3].iter().try_rfold(0, |acc, x|: Result<i32, i32> {
+            if x == 2 {
+                Result.Err(acc)
+            } else {
+                Result.Ok(acc + x)
+            }
+        })
+    assert_eq(trf, Result.Err(3))?
+
+    // rfind & rposition
+    assert_eq([1, 2, 3, 2, 1].iter().rfind(|x| *x == 2), Option.Some(2))?
+    assert_eq([10, 20, 30, 20, 10].iter().rposition(|x| x == 20), Option.Some(3))?
+    assert(([1, 2, 3].iter().rposition(|x| x == 9)).is_none())?
+
+    // nth_back
+    assert_eq([10, 20, 30, 40].iter().nth_back(0), Option.Some(40))?
+    assert_eq([10, 20, 30, 40].iter().nth_back(2), Option.Some(20))?
+    assert(([10, 20].iter().nth_back(5)).is_none())?
+
+    // advance_by & advance_back_by
+    let mut a = [1, 2, 3, 4].into_iter()
+    assert_eq(a.advance_by(2), Result.Ok(()))?
+    assert_eq(a.next(), Option.Some(3))?
+    assert_eq(a.advance_by(5), Result.Err(4))?
+
+    assert_eq([1, 2, 3].iter().advance_back_by(2), Result.Ok(()))?
+    assert_eq([1, 2, 3].iter().advance_back_by(5), Result.Err(2))?
+
+    // unzip
+    let (ls, rs) = [(1, 'a'), (2, 'b'), (3, 'c')].into_iter().unzip()
+    assert_eq(ls.len(), 3)?
+    assert_eq(ls[2], 3)?
+    assert_eq(rs[1], 'b')?
+
+    // cmp_by, partial_cmp, partial_cmp_by, eq_by, ne, lt, le, gt, ge
+    assert_eq([1, 2].into_iter().cmp_by([1, 3].into_iter(), |x, y| x.cmp(y)), Ordering.Less)?
+    assert_eq([1, 2].into_iter().partial_cmp([1, 2].into_iter()), Option.Some(Ordering.Equal))?
+    assert_eq(
+        [1, 2].into_iter().partial_cmp_by([1, 2].into_iter(), |x, y| Option.Some(x.cmp(y))),
+        Option.Some(Ordering.Equal),
+    )?
+    assert([1, 2].into_iter().partial_cmp_by([1, 2].into_iter(), |_a, _b|: Option<Ordering> { Option.None }).is_none())?
+    assert([1, 2, 3].into_iter().eq_by([2, 4, 6].into_iter(), |x, y| x * 2 == y))?
+    assert([1, 2].into_iter().ne([1, 3].into_iter()))?
+    assert(![1, 2].into_iter().ne([1, 2].into_iter()))?
+    assert([1, 2].into_iter().lt([1, 3].into_iter()))?
+    assert([1, 2].into_iter().le([1, 2].into_iter()))?
+    assert([1, 3].into_iter().gt([1, 2].into_iter()))?
+    assert([1, 2].into_iter().ge([1, 2].into_iter()))?
+
+    // is_sorted, is_sorted_by, is_sorted_by_key
+    assert([1, 2, 2, 3].into_iter().is_sorted())?
+    assert(![1, 3, 2].into_iter().is_sorted())?
+    assert([3, 2, 1].into_iter().is_sorted_by(|x, y| (*y).cmp(*x)))?
+    assert([1, -2, 3, -4].into_iter().is_sorted_by_key(|x| x.abs()))?
+    assert(![1, -5, 3].into_iter().is_sorted_by_key(|x| x.abs()))?
+
+    // is_partitioned
+    assert([2, 4, 6, 1, 3].into_iter().is_partitioned(|x| x % 2 == 0))?
+    assert(![2, 1, 4].into_iter().is_partitioned(|x| x % 2 == 0))?
+
+    testout.line(format("ok"))
+    assert_eq(testout.taken(), testout.lines(["ok"]))?
+}
+
+// `step_by(n)` yields the first item and then every nth one after it.
+
+test "iter step by" {
+    let mut xs = List<i32>.new()
+    for x in [10, 20, 30, 40, 50] {
+        xs.push(x)
+    }
+    testout.line(format("{xs.iter().step_by(2).to_list():?}"))
+    testout.line(format("{(0..10).iter().step_by(3).to_list():?}"))
+    testout.line(format("{(7..8).iter().step_by(5).to_list():?}"))
+    testout.line(format("{(0..0).iter().step_by(2).to_list():?}"))
+    assert_eq(testout.taken(), testout.lines(["[10, 30, 50]", "[0, 3, 6, 9]", "[7]", "[]"]))?
+}
+
+// `sum` and `product` work on integers and floats, and on views of them. An empty iterator gives 0 for `sum` and 1 for
+// `product`.
+
+test "iter sum product" {
+    let xs = [1, 2, 3, 4]
+    let empty = List<i32>.new()
+    testout.line(format("{xs.iter().product()} {empty.iter().product()} {empty.iter().sum()}"))
+
+    let fs = [1.5, 2.0, 4.0]
+    let half = [0.5]
+    let nothing = List<f64>.new()
+    testout.line(format("{fs.iter().sum()} {half.iter().product()} {nothing.iter().sum()} {nothing.iter().product()}"))
+
+    let mut ys = List<i64>.new()
+    for y in [2 as i64, 3, 4, 5] {
+        ys.push(y)
+    }
+    testout.line(format("{ys.iter().product()} {(1..4).iter().map(|x| 0 - x).sum()}"))
+    testout.line(format("{(1..11).iter().sum()} {(1..11).iter().product()}"))
+    assert_eq(testout.taken(), testout.lines(["24 1 0", "7.5 0.5 0 1", "120 -6", "55 3628800"]))?
+}
+
+// `take_while` stops for good at the first rejected item; `skip_while` stops skipping at the first accepted-no-more
+// item and then yields everything, including items the predicate would accept again; `map_while` stops at the first
+// `None`.
+
+test "iter take skip while" {
+    let mut xs = List<i32>.new()
+    for x in [10, 20, 30, 40, 5] {
+        xs.push(x)
+    }
+    testout.line(format("{xs.iter().take_while(|x| *x < 30).to_list():?}"))
+    testout.line(format("{xs.iter().skip_while(|x| *x < 30).to_list():?}"))
+    testout.line(format("{xs.iter().map_while(|x| if x < 40 { Option.Some(x * 2) } else { Option.None }).to_list():?}"))
+    testout.line(format("{xs.iter().take_while(|x| *x > 100).to_list():?}"))
+    assert_eq(testout.taken(), testout.lines(["[10, 20]", "[30, 40, 5]", "[20, 40, 60]", "[]"]))?
+}
+
+// `try_fold` and `try_for_each` stop at the first `Err` and return it; the items after it are not visited.
+
+priv fn add_positive(acc: i32, x: i32): Result<i32, i32> {
+    if x < 0 {
+        return Result.Err(x)
+    }
+    Result.Ok(acc + x)
+}
+
+priv fn add_times(acc: i32, x: i32): Result<i32, i32> {
+    Result.Ok(acc * x)
+}
+
+test "iter try fold" {
+    let good = [1, 2, 3, 4]
+    let bad = [1, -2, 3]
+    testout.line(
+        format(
+            "{good.iter().try_fold(0, |acc, x| add_positive(acc, x)):?} {bad.iter().try_fold(0, |acc, x| add_positive(acc, x)):?}",
+        ),
+    )
+
+    let mut seen = 0
+    let r = (1..10).iter().try_for_each(|x|: Result<(), i32> {
+            seen = seen + 1
+            if x == 3 {
+                return Result.Err(x)
+            }
+            Result.Ok(())
+        })
+    testout.line(format("{r:?} visited {seen}"))
+
+    let ok = [1, 2].iter().try_for_each(|x|: Result<(), i32> {
+            if x > 5 {
+                return Result.Err(x)
+            }
+            Result.Ok(())
+        })
+    let err = [1, 5, 9].iter().try_for_each(|x|: Result<(), i32> {
+            if x > 4 {
+                return Result.Err(x)
+            }
+            Result.Ok(())
+        })
+    testout.line(format("{ok:?} {err:?}"))
+    testout.line(format("{good.iter().try_fold(1, |acc, x| add_times(acc, x)):?}"))
+    assert_eq(testout.taken(), testout.lines(["Ok(10) Err(-2)", "Err(3) visited 3", "Ok(()) Err(5)", "Ok(24)"]))?
+}
+
+// `zip` pairs the items of two iterators and stops when either one ends. The two sources can be different kinds:
+// a list, a range, a user iterator, or another chain, and one list can be zipped with a view of itself.
+
+priv struct CountdownInIterZip {
+    from: i32,
+}
+
+CountdownInIterZip : Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.from <= 0 {
+            return Option.None
+        }
+        let v = self.from
+        self.from = v - 1
+        Option.Some(v)
+    }
+}
+
+test "iter zip" {
+    let mut xs = List<i32>.new()
+    for x in [10, 20, 30] {
+        xs.push(x)
+    }
+    // A list and a range: the shorter source ends the chain.
+    for (x, i) in xs.iter().zip((0..10).iter()) {
+        testout.line(format("{x}:{i}"))
+    }
+    // A user iterator on either side.
+    for (a, b) in (CountdownInIterZip { from: 5 }).zip(xs.iter()) {
+        testout.line(format("{a}-{b}"))
+    }
+    for (x, c) in xs.iter().zip(CountdownInIterZip { from: 2 }) {
+        testout.line(format("{x}+{c}"))
+    }
+    // Items that are not `Copy` come out as views, paired with items of another type.
+    let mut names = List<String>.new()
+    names.push(String.from("a"))
+    names.push(String.from("b"))
+    names.push(String.from("c"))
+    for (name, x) in names.iter().zip(xs.iter()) {
+        testout.line(format("{name}={x}"))
+    }
+    // One list zipped with a view of itself: adjacent pairs.
+    for (a, b) in xs.iter().zip(xs.iter().skip(1)) {
+        testout.line(format("{a}->{b}"))
+    }
+    // A zip is an iterator, so the adapters and the consumers apply.
+    testout.line(format("{xs.iter().zip(xs.iter()).map(|p| p.0 * p.1).sum()}"))
+    testout.line(format("{(0..4).iter().zip((0..100).iter()).count()}"))
+    let mut z = (0..3).iter().zip((5..9).iter())
+    testout.line(format("{z.next():?} {z.next():?} {z.next():?} {z.next():?}"))
+    // Zipping with an empty source gives nothing.
+    let empty = List<i32>.new()
+    testout.line(format("{xs.iter().zip(empty.iter()).count()}"))
+    assert_eq(testout.taken(), testout.lines([
+            "10:0",
+            "20:1",
+            "30:2",
+            "5-10",
+            "4-20",
+            "3-30",
+            "10+2",
+            "20+1",
+            "a=10",
+            "b=20",
+            "c=30",
+            "10->20",
+            "20->30",
+            "1400",
+            "4",
+            "Some((0, 5)) Some((1, 6)) Some((2, 7)) None",
+            "0",
+        ]))?
+}
+
+test "iter step by zero" [should_panic("step_by: the step is 0")] {
+    println("before")
+    println("{(0..4).iter().step_by(0).count()}")
+}
+
+// `zip_eq` panics when the two iterators have different lengths.
+
+test "iter zip eq mismatch" [should_panic("zip_eq: iterators had different lengths")] {
+    let _ = [1, 2, 3].into_iter().zip_eq([10, 20].into_iter()).to_list()
+}
+
+// Collecting `Result` items into a `Result<C, E>` stops at the first error and does not ask the iterator for more;
+// collecting `Option` items into an `Option<C>` stops at the first `None`. The target of the success value is any
+// `FromIterator` (IT19).
+
+priv fn check(n: i32): Result<i32, String> {
+    if n > 2 {
+        return Result.Err("{n} is too big")
+    }
+    Result.Ok(n)
+}
+
+priv fn even(n: i32): Option<i32> {
+    if n % 2 == 0 {
+        return Option.Some(n)
+    }
+    Option.None
+}
+
+test "collect result option" {
+    let failed: Result<List<i32>, String> = [1, 2, 3, 4]
+        .into_iter()
+        .inspect(|n| testout.line(format("pulled {n}")))
+        .map(|n| check(n))
+        .collect()
+    match failed {
+        Result.Ok(items) => testout.line(format("ok {items:?}")),
+        Result.Err(message) => testout.line(format("err: {message}")),
+    }
+
+    let fine: Result<List<i32>, String> = [1, 2].into_iter().map(|n| check(n)).collect()
+    match fine {
+        Result.Ok(items) => testout.line(format("ok {items:?}")),
+        Result.Err(message) => testout.line(format("err: {message}")),
+    }
+
+    let evens: Option<Set<i32>> = [2, 4, 2].into_iter().map(|n| even(n)).collect()
+    match evens {
+        Option.Some(items) => testout.line(format("some {items.len()}")),
+        Option.None => testout.line(format("none")),
+    }
+
+    let odd: Option<List<i32>> = [2, 5, 6]
+        .into_iter()
+        .inspect(|n| testout.line(format("pulled {n}")))
+        .map(|n| even(n))
+        .collect()
+    match odd {
+        Option.Some(items) => testout.line(format("some {items:?}")),
+        Option.None => testout.line(format("none")),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "pulled 1",
+            "pulled 2",
+            "pulled 3",
+            "err: 3 is too big",
+            "ok [1, 2]",
+            "some 2",
+            "pulled 2",
+            "pulled 5",
+            "none",
+        ]))?
 }

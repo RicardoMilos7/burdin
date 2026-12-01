@@ -1,0 +1,18 @@
+test "text format specifiers" {
+    let s = "burdin"
+    let owned = String.from("hello")
+    let c = 'z'
+    let t = true
+    assert_eq("[{s}] [{s:10}] [{s:>10}] [{s:^10}] [{s:<10}]".as_str(), "[burdin] [burdin    ] [    burdin] [  burdin  ] [burdin    ]")?
+    assert_eq("[{s:.3}] [{s:10.3}] [{s:>10.3}] [{s:*^11.4}]".as_str(), "[bur] [bur       ] [       bur] [***burd****]")?
+    assert_eq("[{owned:8}] [{owned:>8}] [{owned:.2}]".as_str(), "[hello   ] [   hello] [he]")?
+    assert_eq("[{c}] [{c:3}] [{c:>3}] [{c:-^5}]".as_str(), "[z] [z  ] [  z] [--z--]")?
+    assert_eq("[{t}] [{t:7}] [{t:>7}] [{t:.2}]".as_str(), "[true] [true   ] [   true] [tr]")?
+    let accented = "héllo"
+    let wide = "日本"
+    assert_eq("[{accented:6}] [{accented:.2}] [{wide:>5}]".as_str(), "[héllo ] [hé] [   日本]")?
+    assert_eq("[{s:2}] [{s:.0}]".as_str(), "[burdin] []")?
+    assert_eq("[{s:?}] [{owned:?}] [{c:?}]".as_str(), "[\"burdin\"] [\"hello\"] ['z']")?
+    assert_eq("[{"a\"b\\c\nd\te":?}] [{'\n':?}] [{'\'':?}] [{'"':?}]".as_str(), "[\"a\\\"b\\\\c\\nd\\te\"] ['\\n'] ['\\''] ['\"']")?
+    assert_eq("[{s:10?}] [{s:>10?}]".as_str(), "[\"burdin\"  ] [  \"burdin\"]")?
+}
