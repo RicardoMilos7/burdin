@@ -106,29 +106,11 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let a_tag = self.builder.build_load(i32_ty, a_tag, "").map_err(llvm_err)?.into_int_value();
                 let b_tag = self.builder.build_load(i32_ty, b_tag, "").map_err(llvm_err)?.into_int_value();
                 let tags = self.builder.build_int_compare(IntPredicate::EQ, a_tag, b_tag, "").map_err(llvm_err)?;
-                let mut payload = yes;
-                for vi in 0..self.program.enums[a.id].variants.len() {
-                    let tys = self.variant_tys(a.id, vi);
-                    if tys.is_empty() {
-                        continue;
-                    }
-                    let vt = self.variant_ty(a.id, vi);
-                    let lp = self.builder.build_struct_gep(et, l, 1, "").map_err(llvm_err)?;
-                    let rp = self.builder.build_struct_gep(et, r, 1, "").map_err(llvm_err)?;
-                    let mut acc = yes;
-                    for (i, fty) in tys.iter().enumerate() {
-                        let a = self.builder.build_struct_gep(vt, lp, i as u32, "").map_err(llvm_err)?;
-                        let b = self.builder.build_struct_gep(vt, rp, i as u32, "").map_err(llvm_err)?;
-                        let eq = self.eq_at(a, b, fty)?;
-                        acc = self.builder.build_and(acc, eq, "").map_err(llvm_err)?;
-                    }
-                    let is_this = self
-                        .builder
-                        .build_int_compare(IntPredicate::EQ, a_tag, i32_ty.const_int(vi as u64, false), "")
-                        .map_err(llvm_err)?;
-                    payload = self.builder.build_select(is_this, acc, payload, "").map_err(llvm_err)?.into_int_value();
-                }
-                self.builder.build_and(tags, payload, "").map_err(llvm_err)
+                let no = bool_ty.const_zero();
+                self.compare_payloads(l, r, et, a.id, a_tag, tags, no, yes, |cg, x, y, fty, acc| {
+                    let eq = cg.eq_at(x, y, fty)?;
+                    cg.builder.build_and(acc, eq, "").map_err(llvm_err)
+                })
             }
             Ty::Str | Ty::String => {
                 let (a_ptr, a_len) = self.parts_at(l, ty)?;
@@ -141,6 +123,74 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             _ => Err(format!("unsupported `==` on `{ty}`")),
         }
+    }
+
+    /// Compares the payloads of two values of enum `id` (laid out as `et`) whose tags are both `tag` when `same` holds;
+    /// gives `differ`
+    /// when it does not. Each variant's fields are compared only in the block for that variant: reading another
+    /// variant's fields would treat its bytes as, say, a `String` and dereference garbage. `fold` combines one field's
+    /// compare into the running result, which starts at `start` (also the result for a variant with no fields).
+    #[allow(clippy::too_many_arguments)]
+    fn compare_payloads(
+        &mut self,
+        l: PointerValue<'ctx>,
+        r: PointerValue<'ctx>,
+        et: inkwell::types::StructType<'ctx>,
+        id: usize,
+        tag: IntValue<'ctx>,
+        same: IntValue<'ctx>,
+        differ: IntValue<'ctx>,
+        start: IntValue<'ctx>,
+        mut fold: impl FnMut(
+            &mut Self,
+            PointerValue<'ctx>,
+            PointerValue<'ctx>,
+            &Ty,
+            IntValue<'ctx>,
+        ) -> GenResult<IntValue<'ctx>>,
+    ) -> GenResult<IntValue<'ctx>> {
+        let variants: Vec<Vec<Ty>> =
+            (0..self.program.enums[id].variants.len()).map(|vi| self.variant_tys(id, vi)).collect();
+        if variants.iter().all(Vec::is_empty) {
+            return Ok(self.builder.build_select(same, start, differ, "").map_err(llvm_err)?.into_int_value());
+        }
+        let i32_ty = self.cx.i32_type();
+        let entry = self.builder.get_insert_block().expect("positioned");
+        let dispatch = self.new_block("cmp.enum.dispatch");
+        let end = self.new_block("cmp.enum.end");
+        self.builder.build_conditional_branch(same, dispatch, end).map_err(llvm_err)?;
+        let mut incoming = vec![(differ, entry)];
+        self.builder.position_at_end(dispatch);
+        let mut cases = Vec::new();
+        for (vi, tys) in variants.iter().enumerate() {
+            if !tys.is_empty() {
+                cases.push((vi, self.new_block("cmp.enum.case")));
+            }
+        }
+        let switch_cases: Vec<_> = cases.iter().map(|&(vi, bb)| (i32_ty.const_int(vi as u64, false), bb)).collect();
+        self.builder.build_switch(tag, end, &switch_cases).map_err(llvm_err)?;
+        incoming.push((start, dispatch));
+        for (vi, bb) in cases {
+            self.builder.position_at_end(bb);
+            let vt = self.variant_ty(id, vi);
+            let lp = self.builder.build_struct_gep(et, l, 1, "").map_err(llvm_err)?;
+            let rp = self.builder.build_struct_gep(et, r, 1, "").map_err(llvm_err)?;
+            let mut acc = start;
+            for (i, fty) in variants[vi].iter().enumerate() {
+                let x = self.builder.build_struct_gep(vt, lp, i as u32, "").map_err(llvm_err)?;
+                let y = self.builder.build_struct_gep(vt, rp, i as u32, "").map_err(llvm_err)?;
+                acc = fold(self, x, y, fty, acc)?;
+            }
+            let from = self.builder.get_insert_block().expect("positioned");
+            self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
+            incoming.push((acc, from));
+        }
+        self.builder.position_at_end(end);
+        let result = self.builder.build_phi(start.get_type(), "cmp.enum").map_err(llvm_err)?;
+        for (v, bb) in &incoming {
+            result.add_incoming(&[(v, *bb)]);
+        }
+        Ok(result.as_basic_value().into_int_value())
     }
 
     /// The pointer and length of a `str` or `String` at `addr`.
@@ -281,37 +331,17 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let a_tag = self.builder.build_load(i32_ty, a_tag, "").map_err(llvm_err)?.into_int_value();
                 let b_tag = self.builder.build_load(i32_ty, b_tag, "").map_err(llvm_err)?.into_int_value();
                 let tag_order = self.cmp_ints(a_tag, b_tag, false)?;
-                let mut payload = i32_ty.const_zero();
-                for vi in 0..self.program.enums[a.id].variants.len() {
-                    let tys = self.variant_tys(a.id, vi);
-                    if tys.is_empty() {
-                        continue;
-                    }
-                    let vt = self.variant_ty(a.id, vi);
-                    let lp = self.builder.build_struct_gep(et, l, 1, "").map_err(llvm_err)?;
-                    let rp = self.builder.build_struct_gep(et, r, 1, "").map_err(llvm_err)?;
-                    let mut orders = Vec::new();
-                    for (i, fty) in tys.iter().enumerate() {
-                        let x = self.builder.build_struct_gep(vt, lp, i as u32, "").map_err(llvm_err)?;
-                        let y = self.builder.build_struct_gep(vt, rp, i as u32, "").map_err(llvm_err)?;
-                        orders.push(self.cmp_at(x, y, fty)?);
-                    }
-                    let variant_order = self.first_difference(&orders)?;
-                    let is_this = self
-                        .builder
-                        .build_int_compare(IntPredicate::EQ, a_tag, i32_ty.const_int(vi as u64, false), "")
-                        .map_err(llvm_err)?;
-                    payload = self
-                        .builder
-                        .build_select(is_this, variant_order, payload, "")
-                        .map_err(llvm_err)?
-                        .into_int_value();
-                }
                 let same_tag = self
                     .builder
                     .build_int_compare(IntPredicate::EQ, tag_order, i32_ty.const_zero(), "")
                     .map_err(llvm_err)?;
-                Ok(self.builder.build_select(same_tag, payload, tag_order, "").map_err(llvm_err)?.into_int_value())
+                let zero = i32_ty.const_zero();
+                // Fields compare in declaration order: the first non-zero ordering wins.
+                self.compare_payloads(l, r, et, a.id, a_tag, same_tag, tag_order, zero, |cg, x, y, fty, acc| {
+                    let order = cg.cmp_at(x, y, fty)?;
+                    let undecided = cg.builder.build_int_compare(IntPredicate::EQ, acc, zero, "").map_err(llvm_err)?;
+                    Ok(cg.builder.build_select(undecided, order, acc, "").map_err(llvm_err)?.into_int_value())
+                })
             }
             _ => Err(format!("unsupported ordering on `{ty}`")),
         }
