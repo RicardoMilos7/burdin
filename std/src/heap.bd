@@ -6,6 +6,7 @@
 // heap's O(log n) push, because a swap of two elements of one list cannot be written without a placeholder value.
 // Elements that compare equal come out in the order they were pushed.
 
+use cmp.Reverse
 use fmt.{Debug, Formatter}
 use iter.{FromIterator, Iterable, Iterator}
 use ops.Index
@@ -459,4 +460,49 @@ test "heap index out of bounds" [should_panic("PriorityHeap index out of bounds"
     h.push(1)
     println("before")
     println("{h[1]}")
+}
+
+// A type that is only `Ord` works as a priority. Elements of equal priority come out in the order they were
+// pushed.
+
+priv struct Job {
+    priority: i32,
+    name: String,
+}
+
+Job : Ord {
+    fn lt(self, other: Job): bool {
+        self.priority < other.priority
+    }
+}
+
+test "heap equal priorities" {
+    let mut h = PriorityHeap<Job>.new()
+    h.push(Job { priority: 1, name: String.from("d") })
+    h.push(Job { priority: 2, name: String.from("a") })
+    h.push(Job { priority: 3, name: String.from("b") })
+    h.push(Job { priority: 2, name: String.from("c") })
+    loop {
+        match h.pop() {
+            Option.Some(job) => testout.line(format("{job.name}")),
+            Option.None => break,
+        }
+    }
+    assert_eq(testout.taken(), testout.lines(["b", "a", "c", "d"]))?
+}
+
+// `Reverse` turns the max-heap into a min-heap.
+
+test "heap min heap" {
+    let mut h = PriorityHeap<Reverse<i32>>.new()
+    h.push(Reverse { value: 3 })
+    h.push(Reverse { value: 8 })
+    h.push(Reverse { value: 1 })
+    loop {
+        match h.pop() {
+            Option.Some(r) => testout.line(format("{r.value}")),
+            Option.None => break,
+        }
+    }
+    assert_eq(testout.taken(), testout.lines(["1", "3", "8"]))?
 }

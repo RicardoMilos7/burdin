@@ -494,7 +494,7 @@ same function for every integer source, written `T.try_from(v)` and returning `R
 Conversions from `char`, and a `try_from` for other primitive types, are not part of this section.
 
 Tests: `std/src/int.bd`, `m24_stdlib/try_from_bound_arity`, `m24_stdlib/try_from_bound_body_mismatch`, `m24_stdlib/try_from_bound_call`,
-`m24_stdlib/try_from_bound_no_bound`, `m24_stdlib/try_from_bound_projection`, `m24_stdlib/try_from_bound_wrong_source`; `std/src/int.bd`, `m24_stdlib/try_from_user`, `std/src/int.bd`, `m24_stdlib/try_from_str`, `std/src/int.bd`, `m24_stdlib/try_from_bad_return`, `m24_stdlib/try_from_missing_method`, `m24_stdlib/try_from_orphan`, `m24_stdlib/try_from_bad_source`,
+`m24_stdlib/try_from_bound_no_bound`, `m24_stdlib/try_from_bound_projection`, `m24_stdlib/try_from_bound_wrong_source`; `std/src/int.bd`, `m24_stdlib/try_from_bad_return`, `m24_stdlib/try_from_missing_method`, `m24_stdlib/try_from_orphan`, `m24_stdlib/try_from_bad_source`,
 `m24_stdlib/try_from_arity`, `m24_stdlib/try_from_duplicate`, `m24_stdlib/try_from_member_clash`, `m24_stdlib/try_from_int_float`, `m24_stdlib/try_from_int_arity`,
 `m24_stdlib/try_from_no_source`, `m24_stdlib/try_from_no_impl`, `m24_stdlib/try_from_derive`, `m24_stdlib/try_from_any`, `m24_stdlib/try_from_question_missing`.
 
@@ -1372,7 +1372,7 @@ element by element, so when their elements are equal in priority order. Elements
 order, so an `Ord` that ignores a field can make two heaps with the same elements unequal. `Hash` is not implemented.
 Tests: `std/src/heap.bd`.
 
-Tests: `std/src/heap.bd`, `m24_stdlib/heap_equal_priorities`, `m24_stdlib/heap_min_heap`, `std/src/heap.bd`,
+Tests: `std/src/heap.bd`,
 `m24_stdlib/heap_needs_ord`.
 
 ## `Once<T>` and `Lazy<T, F>` (issue #420)
@@ -2098,7 +2098,7 @@ Set<T, A>.extend_iter    Deque<T>.extend_iter    PriorityHeap<T>.extend_iter    
 `String.from_iter` accepts items of `char`, `str`, `String`, and `&String`; `String.extend_iter` takes `char` items, because
 an extension cannot pick its body by item type. A `Map` built from pairs keeps the last value of a repeated key.
 
-Tests: `std/src/iter.bd`, `m24_stdlib/collect_result_option`, `std/src/iter.bd`,
+Tests: `std/src/iter.bd`,
 `m24_stdlib/collect_allocator`, `std/src/iter.bd`, `m24_stdlib/extend_iter`, `std/src/int.bd`, and the compile-fail cases
 `m24_stdlib/collect_needs_target` (E0003), `m24_stdlib/collect_not_from_iterator` (E0141), `m24_stdlib/collect_allocator_target` (E0272, E0141),
 `m24_stdlib/collect_map_needs_eq` (E0141), `m24_stdlib/collect_view_target` (E0141), and `m24_stdlib/from_array_view_key` (E0120). The explicit target
@@ -2759,7 +2759,7 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | `Once` and `Lazy` | `std/src/lazy.bd` |
 | Integer functions | `std/src/int.bd`, `m24_stdlib/int_unknown_names`, `std/src/int.bd` |
 | Integer radix and parse range | `std/src/int.bd`, `m24_stdlib/int_radix_allocations`, `std/src/int.bd` |
-| Fallible conversions (`TryFrom`, `try_from`) | `std/src/int.bd`, `m24_stdlib/try_from_user`, `std/src/int.bd`, `m24_stdlib/try_from_str`, `std/src/int.bd`, and the `try_from_*` compile-fail cases |
+| Fallible conversions (`TryFrom`, `try_from`) | `std/src/int.bd`, and the `try_from_*` compile-fail cases |
 | Fallible allocation (`AllocError`, `try_` forms, AL11) | `std/src/alloc.bd`, `m24_stdlib/try_alloc_test_no_leak` |
 | Numeric `From`, `into`, and `as` (FR1-FR6) | `std/src/int.bd`, `m24_stdlib/from_lossy`, `m24_stdlib/from_arity`, `m24_stdlib/into_no_target`, `m24_stdlib/into_no_impl`, `std/src/int.bd`, `from_bound_*` |
 | Interface coverage | `std/src/text.bd`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `std/src/time.bd`, `std/src/iter.bd`, `m24_stdlib/interfaces_missing` |
@@ -2771,7 +2771,7 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Float parsing | `std/src/float.bd` |
 | Float functions | `std/src/float.bd`, `m24_stdlib/float_unknown_names` |
 | Characters | `std/src/unicode.bd` |
-| `PriorityHeap` | `std/src/heap.bd`, `m24_stdlib/heap_equal_priorities`, `m24_stdlib/heap_min_heap`, `std/src/heap.bd`, `m24_stdlib/heap_needs_ord`, `std/src/heap.bd` |
+| `PriorityHeap` | `std/src/heap.bd`, `m24_stdlib/heap_needs_ord`, `std/src/heap.bd` |
 | Mutable iteration | `std/src/iter.bd`, `m24_stdlib/iter_mut_mutates_collection`, `m24_stdlib/iter_mut_nested_loops`, `m24_stdlib/iter_mut_hold_past_loop`, `m24_stdlib/iter_mut_immutable`, `m24_stdlib/iter_mut_map_key_readonly`, `m24_stdlib/iter_mut_no_iter_mut`, `m24_stdlib/iter_mut_const` |
 | `Deque` | `std/src/deque.bd` |
 | `Set` | `std/src/set.bd`, `m24_stdlib/set_needs_eq` |

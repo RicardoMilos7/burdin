@@ -8661,3 +8661,134 @@ test "try from expect aborts" [should_panic("panic: the byte")] {
     let b = u8.try_from(big).expect("the byte")
     println("after {}", b)
 }
+
+// A `str` source takes a string literal, and a `String` is borrowed as a `str` (IC1), as for any argument.
+
+priv struct Name {
+    text: String,
+}
+
+Name : TryFrom<str> {
+    fn try_from(s: str): Result<Name, str> {
+        if s.len() == 0 {
+            return Result.Err("empty")
+        }
+        Result.Ok(Name { text: String.from(s) })
+    }
+}
+
+priv fn show_try_from_str(text: str) {
+    match Name.try_from(text) {
+        Result.Ok(n) => testout.line(format("{}", n.text)),
+        Result.Err(e) => testout.line(format("{}", e)),
+    }
+}
+
+test "try from str" {
+    show_try_from_str("ana")
+    let owned = String.from("bo")
+    show_try_from_str(owned)
+    show_try_from_str("")
+    assert_eq(testout.taken(), testout.lines(["ana", "bo", "empty"]))?
+}
+
+// A user `TryFrom` block (spec/stdlib.md, "Conversions"). A type converts from each source type once, and
+// `Type.try_from(v)` picks the block by the type of `v`. `?` converts each error through the error enum's `From`
+// blocks, so the conversion's error needs no special handling.
+
+priv struct PercentInTryFromUser {
+    value: u8,
+}
+
+priv enum PercentErrorInTryFromUser : Debug {
+    Negative,
+    TooLarge,
+    NotANumber,
+}
+
+PercentInTryFromUser : TryFrom<i32> {
+    fn try_from(v: i32): Result<PercentInTryFromUser, PercentErrorInTryFromUser> {
+        if v < 0 {
+            return Result.Err(PercentErrorInTryFromUser.Negative)
+        }
+        if v > 100 {
+            return Result.Err(PercentErrorInTryFromUser.TooLarge)
+        }
+        Result.Ok(PercentInTryFromUser { value: v as u8 })
+    }
+}
+
+PercentInTryFromUser : TryFrom<str> {
+    fn try_from(s: str): Result<PercentInTryFromUser, PercentErrorInTryFromUser> {
+        match i32.parse(s) {
+            Result.Ok(n) => PercentInTryFromUser.try_from(n),
+            Result.Err(_) => Result.Err(PercentErrorInTryFromUser.NotANumber),
+        }
+    }
+}
+
+priv error enum AppError {
+    Bad(PercentErrorInTryFromUser) from "percent: {0:?}",
+    Range(TryFromIntError) from "range: {0}",
+    Number(ParseIntError) from "number: {0}",
+}
+
+priv fn percent_of_text(s: str): Result<PercentInTryFromUser, AppError> {
+    let p = PercentInTryFromUser.try_from(s)?
+    Result.Ok(p)
+}
+
+priv fn byte_of(v: i64): Result<u8, AppError> {
+    let b = u8.try_from(v)?
+    Result.Ok(b)
+}
+
+priv fn parsed(s: str): Result<i32, AppError> {
+    let n = i32.parse(s)?
+    Result.Ok(n)
+}
+
+priv fn report_percent(s: str) {
+    match percent_of_text(s) {
+        Result.Ok(p) => testout.line(format("ok {}", p.value)),
+        Result.Err(e) => testout.line(format("err {}", e)),
+    }
+}
+
+priv fn report_byte(v: i64) {
+    match byte_of(v) {
+        Result.Ok(b) => testout.line(format("ok {}", b)),
+        Result.Err(e) => testout.line(format("err {}", e)),
+    }
+}
+
+test "try from user" {
+    report_percent("42")
+    report_percent("-3")
+    report_percent("150")
+    report_percent("x")
+    report_byte(255)
+    report_byte(300)
+
+    match parsed("zz") {
+        Result.Ok(n) => testout.line(format("ok {}", n)),
+        Result.Err(e) => testout.line(format("err {}", e)),
+    }
+
+    // The same name dispatches to the block for the argument's type, and the literal takes the `i32` block.
+    let direct = PercentInTryFromUser.try_from(7)
+    match direct {
+        Result.Ok(p) => testout.line(format("ok {}", p.value)),
+        Result.Err(_) => testout.line(format("unexpected")),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "ok 42",
+            "err percent: Negative",
+            "err percent: TooLarge",
+            "err percent: NotANumber",
+            "ok 255",
+            "err range: out of range integral type conversion attempted",
+            "err number: invalid integer",
+            "ok 7",
+        ]))?
+}
