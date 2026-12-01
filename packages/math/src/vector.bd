@@ -263,3 +263,45 @@ Vector<3> {
         Vector { data: [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
     }
 }
+
+// Tests (issue #941).
+
+test "vector arithmetic" {
+    let a = Vector<3>.from_array([1.0, 2.0, 2.0])
+    let b = Vector<3>.from_array([4.0, 0.0, -3.0])
+    assert_eq(a.len(), 3)?
+    assert_eq(a.get(2), 2.0)?
+    assert_eq(a[1], 2.0)?
+    assert_eq(a.dot(b), -2.0)?
+    assert_eq(a.norm_squared(), 9.0)?
+    assert_eq(a.norm(), 3.0)?
+    assert_eq(b.norm(), 5.0)?
+    let sum = a + b
+    assert(sum.approx_eq(Vector<3>.from_array([5.0, 2.0, -1.0]), 0.0))?
+    let difference = a - b
+    assert(difference.approx_eq(Vector<3>.from_array([-3.0, 2.0, 5.0]), 0.0))?
+    assert((-a).approx_eq(Vector<3>.from_array([-1.0, -2.0, -2.0]), 0.0))?
+    assert(a.scale(2.0).approx_eq(Vector<3>.from_array([2.0, 4.0, 4.0]), 0.0))?
+    assert(a.map(|x: f64| x * x).approx_eq(Vector<3>.from_array([1.0, 4.0, 4.0]), 0.0))?
+    assert_eq(Vector<2>.from_array([0.0, 0.0]).distance(Vector<2>.from_array([3.0, 4.0])), 5.0)?
+}
+
+test "a vector's direction and angle" {
+    let v = Vector<2>.from_array([3.0, 4.0])
+    assert(v.normalized().unwrap().approx_eq(Vector<2>.from_array([0.6, 0.8]), 0.000000000001))?
+    assert(Vector<2>.zero().normalized().is_none())?
+    let x = Vector<2>.from_array([1.0, 0.0])
+    let y = Vector<2>.from_array([0.0, 2.0])
+    assert(((x.angle(y).unwrap()) - 1.5707963267948966).abs() < 0.000000000001)?
+    assert(x.angle(Vector<2>.zero()).is_none())?
+}
+
+test "cross product and writing a component" {
+    let x = Vector<3>.from_array([1.0, 0.0, 0.0])
+    let y = Vector<3>.from_array([0.0, 1.0, 0.0])
+    assert(x.cross(y).approx_eq(Vector<3>.from_array([0.0, 0.0, 1.0]), 0.0))?
+    assert(y.cross(x).approx_eq(Vector<3>.from_array([0.0, 0.0, -1.0]), 0.0))?
+    let mut v = Vector<3>.zero()
+    v[1] = 7.0
+    assert_eq(v.get(1), 7.0)?
+}

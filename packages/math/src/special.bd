@@ -82,3 +82,26 @@ fn ln_gamma(x: f64): f64 {
     }
     log_gamma_positive(x)
 }
+
+// Tests (issue #941). The expected values are Python's `math.gamma` and `math.lgamma`.
+
+priv fn test_close(a: f64, b: f64, tolerance: f64): bool {
+    (a - b).abs() <= tolerance * b.abs().max(1.0)
+}
+
+test "gamma at integers is a factorial" {
+    assert(test_close(gamma(1.0), 1.0, 0.000000000001))?
+    assert(test_close(gamma(5.0), 24.0, 0.000000000001))?
+    assert(test_close(gamma(11.0), 3628800.0, 0.000000000001))?
+}
+
+test "gamma between the integers" {
+    assert(test_close(gamma(0.5), 1.7724538509055159, 0.000000000001))?
+    assert(test_close(gamma(5.5), 52.34277778455352, 0.000000000001))?
+}
+
+test "ln_gamma grows without overflowing" {
+    assert(test_close(ln_gamma(10.0), 12.801827480081467, 0.000000000001))?
+    assert(test_close(ln_gamma(100.0), 359.1342053695754, 0.000000000001))?
+    assert(test_close(ln_gamma(1.0), 0.0, 0.000000000001))?
+}

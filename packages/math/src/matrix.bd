@@ -335,3 +335,62 @@ Matrix<R, C> : Neg {
         self.scale(-1.0)
     }
 }
+
+// Tests (issue #941).
+
+test "matrix shape, product, and transpose" {
+    let a = Matrix<2, 3>.from_array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    let b = Matrix<3, 2>.from_array([7.0, 8.0, 9.0, 10.0, 11.0, 12.0])
+    assert_eq(a.rows(), 2)?
+    assert_eq(a.cols(), 3)?
+    assert_eq(a.get(1, 2), 6.0)?
+    let product = a.times(b)
+    assert_eq(product.get(0, 0), 58.0)?
+    assert_eq(product.get(0, 1), 64.0)?
+    assert_eq(product.get(1, 0), 139.0)?
+    assert_eq(product.get(1, 1), 154.0)?
+    let t = a.transpose()
+    assert_eq(t.rows(), 3)?
+    assert_eq(t.get(2, 1), 6.0)?
+    let v = a.mul_vector(Vector<3>.from_array([1.0, 0.0, -1.0]))
+    assert_eq(v.get(0), -2.0)?
+    assert_eq(v.get(1), -2.0)?
+}
+
+test "elementwise operations and the norm" {
+    let a = Matrix<2, 2>.from_array([1.0, 2.0, 3.0, 4.0])
+    let b = Matrix<2, 2>.from_array([4.0, 3.0, 2.0, 1.0])
+    let sum = a + b
+    assert_eq(sum.get(0, 0), 5.0)?
+    assert_eq(sum.get(1, 1), 5.0)?
+    assert_eq((a - b).get(0, 1), -1.0)?
+    assert_eq((-a).get(1, 0), -3.0)?
+    assert_eq(a.scale(0.5).get(1, 1), 2.0)?
+    assert_eq(Matrix<2, 2>.from_array([3.0, 0.0, 0.0, 4.0]).frobenius_norm(), 5.0)?
+    let mut m = Matrix<2, 2>.zero()
+    m.set(0, 1, 9.0)
+    assert_eq(m.get(0, 1), 9.0)?
+    assert_eq(m.get(1, 0), 0.0)?
+}
+
+test "square matrices: trace, determinant, inverse, and solve" {
+    let a = Matrix<2, 2>.from_array([4.0, 7.0, 2.0, 6.0])
+    assert_eq(a.trace(), 10.0)?
+    assert((a.det() - 10.0).abs() < 0.000000000001)?
+    let inverse = a.inverse().unwrap()
+    let identity = a.times(inverse)
+    assert((identity.get(0, 0) - 1.0).abs() < 0.000000000001)?
+    assert(identity.get(0, 1).abs() < 0.000000000001)?
+    assert(identity.get(1, 0).abs() < 0.000000000001)?
+    assert((identity.get(1, 1) - 1.0).abs() < 0.000000000001)?
+    let b = Matrix<2, 1>.from_array([1.0, 2.0])
+    let x = a.solve(b).unwrap()
+    // 4x + 7y = 1 and 2x + 6y = 2 give x = -0.8, y = 0.6.
+    assert((x.get(0, 0) + 0.8).abs() < 0.000000000001)?
+    assert((x.get(1, 0) - 0.6).abs() < 0.000000000001)?
+    let singular = Matrix<2, 2>.from_array([1.0, 2.0, 2.0, 4.0])
+    assert_eq(singular.det(), 0.0)?
+    assert(singular.inverse().is_none())?
+    assert(singular.solve(b).is_none())?
+    assert_eq(Matrix<3, 3>.identity().trace(), 3.0)?
+}
