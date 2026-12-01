@@ -1,0 +1,54 @@
+//@ run
+//> 1
+//> 1
+//> 2
+//> 3
+
+// A discarded mutable-view result ends its borrow with its statement (RF2 / DR5), even inside a nested block
+// whose statements share the enclosing top-level statement index (issue #1157).
+
+struct Cell {
+    n: i32
+}
+
+Cell {
+    fn get_mut(mut self): &mut i32 {
+        &mut self.n
+    }
+}
+
+fn main() {
+    {
+        let mut m = Map<i32, i32>.new()
+        m.get_or_insert(7, 1)
+        m.get_or_insert(7, 2)
+        println("{m.len()}")
+    }
+
+    if true {
+        let mut m = Map<i32, i32>.new()
+        m.get_or_insert(7, 1)
+        m.get_or_insert(7, 2)
+        let _ = m.get_or_insert(7, 3)
+        println("{m.len()}")
+    }
+
+    {
+        let mut m = Map<i32, i32>.new()
+        m.get_or_insert_with(1, || 10)
+        m.get_or_insert_with(1, || 20)
+        m.get_or_insert_with(2, || 30)
+        println("{m.len()}")
+    }
+
+    if true {
+        let mut xs = [1, 2, 3].to_list()
+        xs.get_mut(0)
+        xs.get_mut(1)
+        let mut c = Cell { n: 1 }
+        c.get_mut()
+        c.get_mut()
+        *c.get_mut() = xs.len() as i32
+        println("{c.n}")
+    }
+}
