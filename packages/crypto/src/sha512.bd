@@ -344,13 +344,24 @@ fn sha384(data: [u8]): List<u8> {
     h.finish()
 }
 
-
 // Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hashlib, and
 // tests/crypto holds the full published vectors that tests/check_crypto.py runs.
 
 test "sha512 and sha384 of the empty and the abc message" {
-    assert_eq(sha512("".as_bytes()).to_hex().as_str(), "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e")?
-    assert_eq(sha512("abc".as_bytes()).to_hex().as_str(), "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")?
-    assert_eq(sha384("".as_bytes()).to_hex().as_str(), "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b")?
-    assert_eq(sha384("abc".as_bytes()).to_hex().as_str(), "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")?
+    assert_eq(
+        sha512("".as_bytes()).to_hex().as_str(),
+        "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+    )?
+    assert_eq(
+        sha512("abc".as_bytes()).to_hex().as_str(),
+        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+    )?
+    assert_eq(
+        sha384("".as_bytes()).to_hex().as_str(),
+        "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+    )?
+    assert_eq(
+        sha384("abc".as_bytes()).to_hex().as_str(),
+        "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+    )?
 }

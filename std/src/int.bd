@@ -7470,3 +7470,5 @@ priv fn usize_from_be_bytes(b: [u8; 8]): usize {
 priv fn usize_from_ne_bytes(b: [u8; 8]): usize {
     usize_from_le_bytes(b)
 }
+
+// Tests, written by hand: tests/gen_int_std.py keeps everything from this line on.

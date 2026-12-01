@@ -314,7 +314,6 @@ fn md5(data: [u8]): List<u8> {
     h.finish()
 }
 
-
 // Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hashlib, and
 // tests/crypto holds the full published vectors that tests/check_crypto.py runs.
 

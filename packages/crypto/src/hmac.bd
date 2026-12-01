@@ -236,22 +236,33 @@ fn pbkdf2(alg: HashAlg, password: [u8], salt: [u8], iterations: u32, length: usi
     Result.Ok(out)
 }
 
-
 // Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hmac and hashlib,
 // and tests/crypto holds the RFC 4231, 5869, and 6070 vectors that tests/check_crypto.py runs.
 
 test "hmac known answers" {
     let fox = "The quick brown fox jumps over the lazy dog".as_bytes()
-    assert_eq(hmac(HashAlg.Sha256, "key".as_bytes(), fox).to_hex().as_str(), "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")?
+    assert_eq(
+        hmac(HashAlg.Sha256, "key".as_bytes(), fox).to_hex().as_str(),
+        "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+    )?
     assert_eq(hmac(HashAlg.Sha1, "key".as_bytes(), fox).to_hex().as_str(), "de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9")?
-    assert_eq(hmac(HashAlg.Sha512, "key".as_bytes(), fox).to_hex().as_str(), "b42af09057bac1e2d41708e48a902e09b5ff7f12ab428a4fe86653c73dd248fb82f948a549f7b791a5b41915ee4d1ec3935357e4e2317250d0372afa2ebeeb3a")?
+    assert_eq(
+        hmac(HashAlg.Sha512, "key".as_bytes(), fox).to_hex().as_str(),
+        "b42af09057bac1e2d41708e48a902e09b5ff7f12ab428a4fe86653c73dd248fb82f948a549f7b791a5b41915ee4d1ec3935357e4e2317250d0372afa2ebeeb3a",
+    )?
     // An empty key and message, and a key longer than the block, which is hashed first.
-    assert_eq(hmac(HashAlg.Sha256, "".as_bytes(), "".as_bytes()).to_hex().as_str(), "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad")?
+    assert_eq(
+        hmac(HashAlg.Sha256, "".as_bytes(), "".as_bytes()).to_hex().as_str(),
+        "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad",
+    )?
     let mut long_key = List<u8>.new()
     for _ in 0..200 {
         long_key.push(107)
     }
-    assert_eq(hmac(HashAlg.Sha256, long_key.as_slice(), "data".as_bytes()).to_hex().as_str(), "0163658d479ec73f2b801df07141db1426aaae2c6b5e8e6d9e6789f92f5e2b4f")?
+    assert_eq(
+        hmac(HashAlg.Sha256, long_key.as_slice(), "data".as_bytes()).to_hex().as_str(),
+        "0163658d479ec73f2b801df07141db1426aaae2c6b5e8e6d9e6789f92f5e2b4f",
+    )?
 }
 
 test "hmac_verify accepts the tag and rejects any change" {
@@ -292,5 +303,10 @@ test "hkdf is extract then expand, and refuses an output past 255 blocks" {
     assert_eq(okm.len(), 42)?
     assert_eq(hkdf(HashAlg.Sha256, salt, ikm, info, 255 * 32).unwrap().len(), 8160)?
     let too_long = hkdf(HashAlg.Sha256, salt, ikm, info, 255 * 32 + 1)
-    assert_eq(too_long, Result.Err(CryptoError.InvalidLength { what: String.from("HKDF output longer than 255 times the digest size") }))?
+    assert_eq(
+        too_long,
+        Result.Err(
+            CryptoError.InvalidLength { what: String.from("HKDF output longer than 255 times the digest size") },
+        ),
+    )?
 }

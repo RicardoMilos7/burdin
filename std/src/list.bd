@@ -1227,10 +1227,10 @@ priv static mut DROPPED: [i32; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 priv static mut DROPPED_LEN: usize = 0
 
 priv struct Noisy {
-    id: i32
+    id: i32,
 }
 
-Noisy: Drop {
+Noisy : Drop {
     fn drop(mut self) {
         unsafe {
             DROPPED[DROPPED_LEN] = self.id
@@ -1260,12 +1260,12 @@ test "push, index, insert, remove, pop, last, contains, and clear" {
     assert_eq(xs[2], 30)?
     xs[1] = 25
     assert_eq(xs[1], 25)?
-    xs.insert(1, 15)              // [10, 15, 25, 30]
+    xs.insert(1, 15) // [10, 15, 25, 30]
     assert_eq(xs[1], 15)?
-    let removed = xs.remove(0)    // [15, 25, 30]
+    let removed = xs.remove(0) // [15, 25, 30]
     assert_eq(removed, 10)?
     assert_eq(xs[0], 15)?
-    assert_eq(xs.pop(), Option.Some(30))?    // [15, 25]
+    assert_eq(xs.pop(), Option.Some(30))? // [15, 25]
     assert_eq("{xs.last():?}".as_str(), "Some(25)")?
     assert_eq(xs.contains(25), true)?
     assert_eq(xs.contains(99), false)?
@@ -1300,9 +1300,9 @@ test "a list drops its elements in index order" {
     list.push(Noisy { id: 1 })
     list.push(Noisy { id: 2 })
     list.push(Noisy { id: 3 })
-    let second = list.remove(1)   // moves element 2 out of the list
+    let second = list.remove(1) // moves element 2 out of the list
     assert_eq(dropped().len(), 2)?
-    list.clear()                  // drops the remaining elements in order
+    list.clear() // drops the remaining elements in order
     assert_eq("{dropped():?}".as_str(), "[10, 11, 1, 3]")?
     assert_eq(second.id, 2)?
 }

@@ -319,13 +319,18 @@ fn sha224(data: [u8]): List<u8> {
     h.finish()
 }
 
-
 // Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hashlib, and
 // tests/crypto holds the full published vectors that tests/check_crypto.py runs.
 
 test "sha256 and sha224 of the empty and the abc message" {
-    assert_eq(sha256("".as_bytes()).to_hex().as_str(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")?
-    assert_eq(sha256("abc".as_bytes()).to_hex().as_str(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")?
+    assert_eq(
+        sha256("".as_bytes()).to_hex().as_str(),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    )?
+    assert_eq(
+        sha256("abc".as_bytes()).to_hex().as_str(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    )?
     assert_eq(sha224("".as_bytes()).to_hex().as_str(), "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f")?
     assert_eq(sha224("abc".as_bytes()).to_hex().as_str(), "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7")?
 }
@@ -335,7 +340,10 @@ test "sha256 of a million a crosses many blocks" {
     for _ in 0..1000000 {
         data.push(97)
     }
-    assert_eq(sha256(data.as_slice()).to_hex().as_str(), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")?
+    assert_eq(
+        sha256(data.as_slice()).to_hex().as_str(),
+        "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+    )?
 }
 
 test "an incremental hash equals the one-shot hash, however the input is split" {

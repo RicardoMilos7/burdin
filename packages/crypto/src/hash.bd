@@ -123,12 +123,22 @@ HashAlg {
     }
 }
 
-
 // Tests (issue #941). `tests/check_source_tests.py` runs them; the known answers come from Python's hashlib, and
 // tests/crypto holds the full published vectors that tests/check_crypto.py runs.
 
 test "every algorithm's digest, sizes, and name agree with its function" {
-    let algs = [HashAlg.Md5, HashAlg.Sha1, HashAlg.Sha224, HashAlg.Sha256, HashAlg.Sha384, HashAlg.Sha512, HashAlg.Sha3_224, HashAlg.Sha3_256, HashAlg.Sha3_384, HashAlg.Sha3_512]
+    let algs = [
+        HashAlg.Md5,
+        HashAlg.Sha1,
+        HashAlg.Sha224,
+        HashAlg.Sha256,
+        HashAlg.Sha384,
+        HashAlg.Sha512,
+        HashAlg.Sha3_224,
+        HashAlg.Sha3_256,
+        HashAlg.Sha3_384,
+        HashAlg.Sha3_512,
+    ]
     let outputs: [usize; 10] = [16, 20, 28, 32, 48, 64, 28, 32, 48, 64]
     let blocks: [usize; 10] = [64, 64, 64, 64, 128, 128, 144, 136, 104, 72]
     for i in 0..algs.len() {

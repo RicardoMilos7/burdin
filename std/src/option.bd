@@ -623,20 +623,26 @@ fn Result<T, E>.is_err_and<F: FnOnce(&E): bool>(self, own f: F): bool {
 // Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; a test's helpers are `priv` so they never
 // reach the prelude.
 
-priv enum TestMathError: Copy, Clone, Eq {
-    DivideByZero
-    Negative
+priv enum TestMathError : Copy, Clone, Eq {
+    DivideByZero,
+    Negative,
 }
 
 priv fn test_find_index(xs: [i32], target: i32): Option<usize> {
     for i in 0..xs.len() {
-        if xs[i] == target { return Option.Some(i) }
+        if xs[i] == target {
+            return Option.Some(i)
+        }
     }
     Option.None
 }
 
 priv fn test_safe_div(a: i32, b: i32): Result<i32, TestMathError> {
-    if b == 0 { Result.Err(TestMathError.DivideByZero) } else { Result.Ok(a / b) }
+    if b == 0 {
+        Result.Err(TestMathError.DivideByZero)
+    } else {
+        Result.Ok(a / b)
+    }
 }
 
 test "Option: match, orelse, unwrap, expect, and the predicates" {

@@ -8,6 +8,7 @@
 
 use cstring.CString
 use fmt.{Debug, Display, Formatter}
+use io.write_file
 use target.{Os, os}
 
 // Every operation below reads the path's bytes by offset. The separators, the drive colon, and the dots it looks for
@@ -518,4 +519,248 @@ Path : Debug {
         self.text.as_str().debug(mut f)
         f.write_str(")")
     }
+}
+
+// Tests moved from tests/m24_stdlib (issue #1145).
+
+// `Display` writes the path text as it is and `Debug` quotes it as `Path("...")`. A path is a value: it can be
+// cloned and compared, and two paths are equal when their text is.
+
+test "path display debug" {
+    let unix = Path.unix("a/b").join("c.txt")
+    testout.line(format("{unix}"))
+    testout.line(format("{unix:?}"))
+    let windows = Path.windows("a\\b").join("c.txt")
+    testout.line(format("{windows}"))
+    testout.line(format("{windows:?}"))
+    let copy = unix.clone()
+    testout.line(format("{copy == unix} {copy == Path.unix("a/b")} {copy == Path.unix("a/b/c.txt")}"))
+    assert_eq(testout.taken(), testout.lines([
+            "a/b/c.txt",
+            "Path(\"a/b/c.txt\")",
+            "a\\b\\c.txt",
+            "Path(\"a\\\\b\\\\c.txt\")",
+            "true false true",
+        ]))?
+}
+
+// `with_file_name` and `with_extension` rewrite the last name, and `normalize` cancels `.` and `name/..` lexically.
+
+test "path edit" {
+    testout.line(
+        format(
+            "{} {} {} {} {} {}",
+            Path.unix("/a/b/old.txt").with_file_name("new.txt"),
+            Path.unix("/a/b/c.txt").with_extension("rs"),
+            Path.unix("/a/b/c.txt").with_extension(""),
+            Path.unix("/a/b/c.tar").with_extension("tar.d"),
+            Path.unix("/a/b/.hidden").with_extension("x"),
+            Path.unix("").with_file_name("x"),
+        ),
+    )
+    testout.line(
+        format(
+            "{} {} {}",
+            Path.unix("/a/b/c").with_extension("tar.gz"),
+            Path.unix("/a/b/c.tar.xz").with_extension("gz").with_file_name("c.gz"),
+            Path.unix("x").with_extension("rs"),
+        ),
+    )
+    testout.line(
+        format(
+            "{} {} {} {} {} {} {} {}",
+            Path.unix("/a/./b/../../..//c/").normalize(),
+            Path.unix("//../c").normalize(),
+            Path.unix("a/../..").normalize().join("a/../.."),
+            Path.unix("./").normalize(),
+            Path.unix("a/../..").normalize(),
+            Path.unix("../a/../..").normalize(),
+            Path.unix("a/b/../c").normalize(),
+            Path.unix("/a/..").normalize(),
+        ),
+    )
+    testout.line(
+        format(
+            "{} {} {} {} {} {}",
+            Path.windows("C:/a/./b/../c").normalize(),
+            Path.windows("C:\\a\\..").normalize(),
+            Path.windows("\\\\server\\share").normalize(),
+            Path.windows("C:\\a/b").normalize(),
+            Path.windows("a/b/../c").normalize(),
+            Path.windows("C:..\\x").normalize(),
+        ),
+    )
+    testout.line(format("{} {}", Path.unix("a/./b") == Path.unix("a/./b"), Path.unix("a/./b") == Path.unix("a/b")))
+    assert_eq(testout.taken(), testout.lines([
+            "/a/b/new.txt /a/b/c.rs /a/b/c /a/b/c.tar.d /a/b/.hidden.x x",
+            "/a/b/c.tar.gz /a/b/c.gz x.rs",
+            "/c /c ../a/../.. . .. ../.. a/c /",
+            "C:\\a\\c C:\\ \\\\server\\share C:\\a\\b a\\c C:..\\x",
+            "true false",
+        ]))?
+}
+
+// `exists` asks the operating system: the current directory is there, a made-up name is not, and a file that was just
+// written is. `Path.new` follows the rules of the system the test runs on.
+
+test "path exists" {
+    let name = "path_exists_probe.tmp"
+    let probe = Path.new(name)
+    testout.line(format("{} {}", Path.new(".").exists(), probe.exists()))
+    write_file(name, "x").unwrap()
+    testout.line(format("{}", probe.exists()))
+    testout.line(format("{}", Path.new("a").join("b").parent().unwrap() == Path.new("a")))
+    assert_eq(testout.taken(), testout.lines(["true false", "true", "true"]))?
+}
+
+// Path text is read with Unix rules: `/` separates, a path is absolute when it starts with one, and every operation is
+// lexical.
+
+priv fn show(own name: Option<String>): String {
+    match name {
+        Option.Some(s) => s,
+        Option.None => "none".to_string(),
+    }
+}
+
+test "path unix" {
+    let p = Path.unix("/usr/local/lib/libfoo.so.1")
+    testout.line(format("{} {} {}", p.is_absolute(), p.is_relative(), Path.unix("a/b").is_relative()))
+    testout.line(format("{:?}", p.components()))
+    testout.line(
+        format(
+            "{} | {} | {} | {}",
+            p,
+            show(p.file_name()),
+            show(p.file_stem()),
+            show(p.extension()),
+        ),
+    )
+    testout.line(
+        format(
+            "{:?} {:?} {:?} {:?} {:?}",
+            p.parent(),
+            Path.unix("/a").parent(),
+            Path.unix("a").parent(),
+            Path.unix("/").parent(),
+            Path.unix("").parent(),
+        ),
+    )
+    testout.line(
+        format(
+            "{} {} {} {} {}",
+            Path.unix("/a/b").join("c"),
+            Path.unix("a").join("b"),
+            Path.unix("a/b").join("/c"),
+            Path.unix("a/").join("x"),
+            Path.unix("/a").join("b").parent().unwrap(),
+        ),
+    )
+    testout.line(
+        format(
+            "{} {} {} {}",
+            show(Path.unix("/").file_name()),
+            show(Path.unix("a/..").file_name()),
+            show(Path.unix("").file_name()),
+            show(Path.unix("/").extension()),
+        ),
+    )
+    let hidden = Path.unix("/home/me/.profile")
+    testout.line(
+        format(
+            "{} {} {:?} {}",
+            show(hidden.file_name()),
+            Path.unix("a/b/.").file_name().unwrap(),
+            hidden.file_stem(),
+            show(hidden.extension()),
+        ),
+    )
+    testout.line(
+        format(
+            "{} {} | {} {} | {}",
+            show(Path.unix("archive.tar.gz").file_stem()),
+            show(Path.unix("archive.tar.gz").extension()),
+            show(Path.unix("no.ext/Makefile").file_name()),
+            show(Path.unix("no.ext/Makefile").extension()),
+            show(Path.unix("trailing.").file_name()),
+        ),
+    )
+    testout.line(format("{}", Path.unix("x/file.").extension() == Option.Some("".to_string())))
+    assert_eq(testout.taken(), testout.lines([
+            "true false true",
+            "[\"usr\", \"local\", \"lib\", \"libfoo.so.1\"]",
+            "/usr/local/lib/libfoo.so.1 | libfoo.so.1 | libfoo.so | 1",
+            "Some(Path(\"/usr/local/lib\")) Some(Path(\"/\")) Some(Path(\"\")) None None",
+            "/a/b/c a/b /c a/x /a",
+            "none none none none",
+            ".profile b Some(\".profile\") none",
+            "archive.tar gz | Makefile none | trailing.",
+            "true",
+        ]))?
+}
+
+// Windows rules: `/` and `\` both separate, a drive such as `C:` is a prefix, and only a drive with a separator (or a
+// share) is absolute. The rules are chosen with `Path.windows`, so this runs on every system.
+
+priv fn show_path_windows(own name: Option<String>): String {
+    match name {
+        Option.Some(s) => s,
+        Option.None => "none".to_string(),
+    }
+}
+
+test "path windows" {
+    testout.line(
+        format(
+            "{} {} {} {} {}",
+            Path.windows("\\temp").is_absolute(),
+            Path.windows("C:temp").is_absolute(),
+            Path.windows("C:\\temp").is_absolute(),
+            Path.windows("C:/temp").is_absolute(),
+            Path.windows("\\\\server\\share").is_absolute(),
+        ),
+    )
+    testout.line(format("{:?} {:?}", Path.windows("C:\\a").drive(), Path.windows("a\\b").drive()))
+    let p = Path.windows("C:\\Users/me\\a.txt")
+    testout.line(format("{:?}", p.components()))
+    testout.line(
+        format(
+            "{} {} {}",
+            show_path_windows(p.file_name()),
+            show_path_windows(p.file_stem()),
+            show_path_windows(p.extension()),
+        ),
+    )
+    testout.line(
+        format(
+            "{:?} {:?} {:?}",
+            p.parent().unwrap().parent(),
+            Path.windows("C:\\Users").parent(),
+            Path.windows("C:\\").parent(),
+        ),
+    )
+    let base = Path.windows("C:\\Users")
+    testout.line(
+        format(
+            "{} {} {} {} {} {}",
+            Path.windows("C:\\Users\\me").as_str(),
+            base.join("me\\x").as_str(),
+            base.join("D:\\other").as_str(),
+            base.join("\\x").as_str(),
+            Path.windows("C:").join("x").as_str(),
+            Path.windows("C:\\a/b").join("c").as_str(),
+        ),
+    )
+    testout.line(format("{}", Path.windows("a\\b") == Path.windows("a\\b")))
+    testout.line(format("ok"))
+    assert_eq(testout.taken(), testout.lines([
+            "false false true true true",
+            "Some(\"C:\") None",
+            "[\"Users\", \"me\", \"a.txt\"]",
+            "a.txt a txt",
+            "Some(Path(\"C:\\\\Users\")) Some(Path(\"C:\\\\\")) None",
+            "C:\\Users\\me C:\\Users\\me\\x D:\\other C:\\x C:x C:\\a/b\\c",
+            "true",
+            "ok",
+        ]))?
 }

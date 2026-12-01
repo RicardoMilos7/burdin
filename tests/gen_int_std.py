@@ -7,12 +7,16 @@ copy of each function per type, and this script writes them. Edit the templates 
     python3 tests/gen_int_std.py
 
 `python3 tests/gen_int_std.py --check` fails when std/src/int.bd differs from the generated text (`tests/check_tests.py` runs it in CI).
+
+The file's tests are written by hand: everything from the line `TESTS_MARKER` to the end is kept as it is, so the tests of
+the integer functions live in the file they test (tests/README.md, "Tests in the sources").
 """
 
 import sys
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "std" / "src" / "int.bd"
+TESTS_MARKER = "// Tests, written by hand: tests/gen_int_std.py keeps everything from this line on."
 
 TYPES = [
     # name, bits, signed
@@ -639,7 +643,13 @@ def or_chain(items: list, prefix: str) -> str:
 
 
 def render() -> str:
-    return HEADER + "\n" + "\n".join(gen(*spec) for spec in TYPES)
+    """The generated functions, then the hand-written tests the current file holds after `TESTS_MARKER`."""
+    text = HEADER + "\n" + "\n".join(gen(*spec) for spec in TYPES)
+    current = OUT.read_text(encoding="utf-8").replace("\r\n", "\n") if OUT.exists() else ""
+    at = current.find(TESTS_MARKER + "\n")
+    if at >= 0:
+        text += "\n" + current[at:]
+    return text
 
 
 def main() -> int:

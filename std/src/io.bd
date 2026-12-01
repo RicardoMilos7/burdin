@@ -358,7 +358,7 @@ test "a written file reads back" {
     let path = "burdin_test_file_io.txt"
     assert(write_file(path, "alpha\nbeta\n").is_ok())?
     let text = read_to_string(path).unwrap()
-    assert_eq(text.len(), 11)?       // 11 bytes: no newline translation on Windows
+    assert_eq(text.len(), 11)? // 11 bytes: no newline translation on Windows
     let i = text.find('\n').unwrap()
     assert_eq(text[0..i], "alpha")?
 }

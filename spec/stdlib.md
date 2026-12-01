@@ -1303,8 +1303,8 @@ fn is_disjoint(self, other: Set<T>): bool
 `Iterable<&T>`, and, for the default allocator, `FromIterator<T>` (issue #708). `MapEntries<&Map<K, V>>` is the type of the iterator `map.iter()` returns, which a library type can
 wrap. Operations that copy elements need `Clone`; they return a set that uses the default allocator.
 
-Tests: `m24_stdlib/set_basic`, `set_construction`, `set_algebra`, `set_iteration`, `set_strings_and_drops`, `set_allocator`,
-`set_needs_eq`.
+Tests: `std/src/set.bd`,
+`m24_stdlib/set_needs_eq`.
 
 ## `Deque<T>` (issue #191)
 
@@ -1344,8 +1344,7 @@ bounds` past the end), `Eq` (same length and equal elements), `Debug` (`[1, 2, 3
 shared view `&X` satisfies an interface bound that `X` satisfies. `DequeIterMut<D, T>` needs `D: IndexMut<T> + DequeLen`,
 and a mutable view `&mut X` satisfies the bounds `X` does as well.
 
-Tests: `m24_stdlib/deque_basic`, `deque_construction`, `deque_index_iteration`, `deque_strings_and_drops`,
-`deque_index_out_of_bounds`, `iter_mut_deque`.
+Tests: `std/src/deque.bd`, `m24_stdlib/iter_mut_deque`.
 
 ## `PriorityHeap<T>` (issue #192)
 
@@ -1382,10 +1381,10 @@ min-heap, wrap the elements in `Reverse<T>`.
 `PriorityHeap<T>` derives `Eq` (issue #928, `derives.md`): two heaps are equal when their sorted lists are equal
 element by element, so when their elements are equal in priority order. Elements that `Ord` ranks equal keep their push
 order, so an `Ord` that ignores a field can make two heaps with the same elements unequal. `Hash` is not implemented.
-Tests: `m24_stdlib/heap_equality`.
+Tests: `std/src/heap.bd`.
 
-Tests: `m24_stdlib/heap_basic`, `heap_construction`, `heap_iteration`, `heap_equal_priorities`, `heap_min_heap`, `heap_drops`, `heap_index_out_of_bounds`,
-`heap_needs_ord`.
+Tests: `std/src/heap.bd`, `m24_stdlib/heap_equal_priorities`, `m24_stdlib/heap_min_heap`, `std/src/heap.bd`,
+`m24_stdlib/heap_needs_ord`.
 
 ## `Once<T>` and `Lazy<T, F>` (issue #420)
 
@@ -1463,7 +1462,7 @@ outlives the `Path` it came from. `m24_stdlib/path_allocations` pins these count
 (`allocators.md`, AL9), and `benches/std/src/path.bd` measures `components`, `file_name`, `extension`, `parent`,
 `join`, and `normalize`.
 
-Tests: `m24_stdlib/path_unix`, `path_windows`, `path_edit`, `path_display_debug`, `path_exists`, `path_allocations`.
+Tests: `std/src/path.bd`, `m24_stdlib/path_allocations`.
 
 ## Directories, metadata, and walking (issue #411)
 
@@ -1778,8 +1777,7 @@ Random {
 - **Compile time.** `random_seed` and `from_entropy` fail with E0224 at compile time; `seeded` and every draw are
   pure and work there (`const-eval.md`, CE6).
 
-Tests: `m24_stdlib/random_seeded` (known answers from an independent implementation), `random_properties`,
-`random_entropy`, `random_below_zero`, `random_range_empty`, `time_const`, `time_const_impure`.
+Tests: `std/src/random.bd` (known answers from an independent implementation), `std/src/random.bd`, `m24_stdlib/time_const`, `m24_stdlib/time_const_impure`.
 
 ## Roundout tests (issue #196)
 
@@ -2767,7 +2765,7 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | String capacity and editing | `m24_stdlib/string_capacity`, `string_editing`, `string_edit_const`, `string_edit_boundary_aborts`, `string_edit_bounds_aborts`, `string_truncate_bounds_aborts`, `string_plus_unsupported` |
 | Map in-place operations | `m24_stdlib/map_get_mut`, `map_get_or_insert`, `map_get_or_insert_drops`, `map_get_or_insert_borrow`, `map_get_mut_needs_eq` |
 | Map views, updates, and construction | `m24_stdlib/map_views`, `map_in_place`, `map_capacity_interfaces`, `map_views_allocator`, `map_borrowed_key`, `map_borrowed_key_type`, `map_get_or_needs_eq`, `map_with_capacity_allocator` |
-| Encodings | `m24_stdlib/encoding_hex`, `encoding_base64`, `encoding_url`, `encoding_utf8`, `encoding_allocations` |
+| Encodings | `std/src/encoding.bd`, `m24_stdlib/encoding_allocations` |
 | Readers and writers | `m24_stdlib/rw_cursor_read`, `rw_cursor_write_seek`, `rw_read_exact_eof`, `rw_read_chunks`, `rw_write_all`, `rw_bufreader_lines`, `rw_bufreader_buffering`, `rw_bufwriter`, `rw_bufwriter_drop`, `rw_seek_buffered`, `rw_copy`, `rw_bytesmut_write`, `rw_error_propagation`, `rw_reader_needs_read`, `rw_bufreader_capacity_zero`, `rw_bufwriter_capacity_zero` |
 | Byte buffers | `m24_stdlib/bytes_mut`, `bytes_share`, `bytes_slice_out_of_bounds`, `bytes_index_out_of_bounds`, `shared_get_view`, `shared_get_view_outlives` |
 | `Once` and `Lazy` | `m24_stdlib/once_basic`, `lazy_basic`, `once_lazy_drops` |
@@ -2776,19 +2774,19 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Fallible conversions (`TryFrom`, `try_from`) | `m24_stdlib/try_from_int`, `try_from_user`, `try_from_from_sources`, `try_from_str`, `try_from_error`, `try_from_expect_aborts`, and the `try_from_*` compile-fail cases |
 | Fallible allocation (`AllocError`, `try_` forms, AL11) | `m24_stdlib/try_alloc_list`, `try_alloc_out_of_memory`, `try_alloc_reserve`, `try_alloc_map_string`, `try_alloc_arena`, `try_alloc_infallible_aborts`, `try_alloc_stored_aborts`, `try_alloc_test_no_leak` |
 | Numeric `From`, `into`, and `as` (FR1-FR6) | `m24_stdlib/from_numeric`, `from_as_lossy`, `into_numeric`, `from_lossy`, `from_arity`, `into_no_target`, `into_no_impl`, `into_method_wins`, `from_bound_*` |
-| Interface coverage | `m24_stdlib/interfaces_text`, `interfaces_list`, `interfaces_map`, `interfaces_option_result`, `interfaces_tuples_arrays`, `interfaces_ranges_ordering`, `interfaces_std_containers`, `interfaces_time_path`, `interfaces_iterable`, `interfaces_missing` |
-| Paths | `m24_stdlib/path_unix`, `path_windows`, `path_edit`, `path_display_debug`, `path_exists` |
+| Interface coverage | `m24_stdlib/interfaces_text`, `m24_stdlib/interfaces_list`, `m24_stdlib/interfaces_map`, `m24_stdlib/interfaces_option_result`, `m24_stdlib/interfaces_tuples_arrays`, `m24_stdlib/interfaces_ranges_ordering`, `std/src/set.bd`, `m24_stdlib/interfaces_time_path`, `m24_stdlib/interfaces_iterable`, `m24_stdlib/interfaces_missing` |
+| Paths | `std/src/path.bd` |
 | Directories, metadata, and walking | `m24_stdlib/dir_basic`, `dir_errors`, `dir_canonicalize`, `dir_walk`, `dir_glob_prune`, `dir_glob_utf8`, `dir_read_dir_iter`, `dir_read_dir_entries`, `dir_entries_symlink`, `fs_allocations` |
 | Files and file handles | `m24_stdlib/file_handles`, `file_errors`, `file_const` |
 | Time | `m24_stdlib/time_duration`, `time_instant`, `time_duration_underflow`, `time_duration_negative_float`, `time_calendar`, `time_clock`, `time_const`, `time_const_impure` |
-| Random numbers | `m24_stdlib/random_seeded`, `random_properties`, `random_entropy`, `random_below_zero`, `random_range_empty`, `time_const`, `time_const_impure` |
+| Random numbers | `std/src/random.bd`, `m24_stdlib/time_const`, `m24_stdlib/time_const_impure` |
 | Float parsing | `m24_stdlib/float_parse`, `float_round_trip` |
 | Float functions | `m24_stdlib/float_math`, `float_constants`, `float_predicates`, `float_min_max`, `float_bits`, `float_clamp_abort`, `float_clamp_nan_abort`, `float_unknown_names` |
 | Characters | `m24_stdlib/char_ascii`, `char_control`, `char_unicode_classes`, `char_case`, `char_digits_and_code_points`, `char_bad_radix` |
-| `PriorityHeap` | `m24_stdlib/heap_basic`, `heap_construction`, `heap_iteration`, `heap_equal_priorities`, `heap_min_heap`, `heap_drops`, `heap_index_out_of_bounds`, `heap_needs_ord`, `heap_equality` |
+| `PriorityHeap` | `std/src/heap.bd`, `m24_stdlib/heap_equal_priorities`, `m24_stdlib/heap_min_heap`, `std/src/heap.bd`, `m24_stdlib/heap_needs_ord`, `std/src/heap.bd` |
 | Mutable iteration | `m24_stdlib/iter_mut_list`, `iter_mut_array`, `iter_mut_map`, `iter_mut_deque`, `iter_mut_adapters`, `iter_mut_drops`, `iter_mut_mutates_collection`, `iter_mut_nested_loops`, `iter_mut_hold_past_loop`, `iter_mut_immutable`, `iter_mut_map_key_readonly`, `iter_mut_no_iter_mut`, `iter_mut_const` |
-| `Deque` | `m24_stdlib/deque_basic`, `deque_construction`, `deque_index_iteration`, `deque_strings_and_drops`, `deque_index_out_of_bounds` |
-| `Set` | `m24_stdlib/set_basic`, `set_construction`, `set_algebra`, `set_iteration`, `set_strings_and_drops`, `set_allocator`, `set_needs_eq` |
+| `Deque` | `std/src/deque.bd` |
+| `Set` | `std/src/set.bd`, `m24_stdlib/set_needs_eq` |
 | Roundout (containers, text, paths, time, random together) | `m24_stdlib/containers_graph_search`, `containers_const`, `roundout_text_and_time` |
 | `List` convenience methods | `m24_stdlib/list_retain_reverse`, `list_dedup`, `list_position`, `list_extend_resize`, `list_drops` |
 | `Option` and `Result` combinators | `m24_stdlib/option_combinators`, `option_take_replace`, `result_combinators` |

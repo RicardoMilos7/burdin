@@ -1110,12 +1110,12 @@ fn Map<K, V>.upsert<F: FnOnce(&mut V)>(mut self, own key: K, own value: V, own c
 // Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; a test's helpers are `priv` so they never
 // reach the prelude.
 
-priv struct TestPoint: Eq {
+priv struct TestPoint : Eq {
     x: i32,
     y: i32,
 }
 
-priv enum TestLabel: Eq {
+priv enum TestLabel : Eq {
     Num(i32),
     Text(String),
 }
@@ -1125,7 +1125,7 @@ test "insert, replace, get, contains_key, remove, growth, and iteration" {
     assert(m.is_empty())?
     m.insert(1, 100)
     m.insert(2, 200)
-    m.insert(1, 111)              // replaces the value for key 1
+    m.insert(1, 111) // replaces the value for key 1
     assert_eq(m.len(), 2)?
     assert_eq("{m.get(1):?}".as_str(), "Some(111)")?
     assert_eq("{m.get(5):?}".as_str(), "None")?

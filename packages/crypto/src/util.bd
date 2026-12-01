@@ -77,7 +77,6 @@ fn random_bytes(count: usize): List<u8> {
     out
 }
 
-
 // Tests (issue #941). `tests/check_source_tests.py` runs them; tests/crypto holds the published vectors that
 // tests/check_crypto.py runs, so these cover the round trips, the edges, and every documented error.
 

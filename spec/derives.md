@@ -198,7 +198,7 @@ either interface by hand instead (SER3).
 | `Hash` | `m07_generics/derives`, `derive_values` |
 | `Default` | `m07_generics/derives`, `derive_values`, `derive_enum_default`, `derive_enum_default_errors` (E0130) |
 | Requirement failures | `m07_generics/derive_field_not_eq` (E0130), `m05_ownership/copy_with_drop` (E0130) |
-| Interface coverage | `m24_stdlib/interfaces_text`, `interfaces_list`, `interfaces_map`, `interfaces_option_result`, `interfaces_tuples_arrays`, `interfaces_ranges_ordering`, `interfaces_std_containers`, `interfaces_time_path`, `interfaces_iterable`, `interfaces_missing` |
+| Interface coverage | `m24_stdlib/interfaces_text`, `m24_stdlib/interfaces_list`, `m24_stdlib/interfaces_map`, `m24_stdlib/interfaces_option_result`, `m24_stdlib/interfaces_tuples_arrays`, `m24_stdlib/interfaces_ranges_ordering`, `std/src/set.bd`, `m24_stdlib/interfaces_time_path`, `m24_stdlib/interfaces_iterable`, `m24_stdlib/interfaces_missing` |
 | `Debug` | `m14_format/unit/src/debug_derive`, `m14_format/unit/src/debug_manual` |
 | `Serialize`, `Deserialize` | `s3_serialize/derive_struct`, `derive_enum`, `derive_generic`, `derive_errors` |
 | `Drop` not derivable | `m05_ownership/drop_derive` (E0234) |
