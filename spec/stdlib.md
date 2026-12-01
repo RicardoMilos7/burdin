@@ -2590,8 +2590,7 @@ derived scalars call them too, while the derived containers are written out unti
 built-in types land (SER12, SER14). Map keys are `String` in v1. The test format is a small human-readable syntax
 (`Point { x: 1, y: 2 }`, `Shape.Circle(1.5)`, `[1, 2]`, `{ "k": 1 }`) with line-and-column errors.
 
-Tests: `s3_serialize/all_scalars`, `scalars`, `nested`, `enum_hand`, `error_path`, `derive_struct`, `derive_enum`,
-`derive_generic`, `derive_errors`.
+Tests: `std/src/serialize.bd`, `s3_serialize/derive_errors`.
 
 ## Interface coverage (issue #716)
 

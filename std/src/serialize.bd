@@ -11,7 +11,7 @@
 
 use alloc.Allocator
 use anyerror.Error
-use fmt.{Display, Formatter}
+use fmt.{Debug, Display, Formatter}
 use text.chars
 
 /// The format side of writing: a writer implements this interface. Each method borrows the writer exclusively for
@@ -2543,4 +2543,1115 @@ priv fn expected_message(b: u8): String {
     out.push(b as char)
     out.push('\'')
     out
+}
+
+// Tests moved from tests/s3_serialize (issue #1145).
+
+// Every scalar of the data model, at every width, plus bytes (spec/serialization.md, SER1, SER2, SER14). The
+// hand-written impl calls the per-shape helpers; the compiler's generated impls call the same functions.
+
+priv struct EveryScalar : Debug {
+    unit: (),
+    b: bool,
+    i8v: i8,
+    i16v: i16,
+    i32v: i32,
+    i64v: i64,
+    isizev: isize,
+    u8v: u8,
+    u16v: u16,
+    u32v: u32,
+    u64v: u64,
+    usizev: usize,
+    f32v: f32,
+    f64v: f64,
+    c: char,
+    s: String,
+    bytes: List<u8>,
+}
+
+EveryScalar : Serialize {
+    fn serialize<S: Serializer>(self, mut s: S): Result<(), DeError> {
+        s.begin_struct("EveryScalar", 17)?
+        s.struct_field("unit")?
+        serialize_unit(mut s)?
+        s.struct_field("b")?
+        serialize_bool(mut s, self.b)?
+        s.struct_field("i8v")?
+        serialize_i8(mut s, self.i8v)?
+        s.struct_field("i16v")?
+        serialize_i16(mut s, self.i16v)?
+        s.struct_field("i32v")?
+        serialize_i32(mut s, self.i32v)?
+        s.struct_field("i64v")?
+        serialize_i64(mut s, self.i64v)?
+        s.struct_field("isizev")?
+        serialize_isize(mut s, self.isizev)?
+        s.struct_field("u8v")?
+        serialize_u8(mut s, self.u8v)?
+        s.struct_field("u16v")?
+        serialize_u16(mut s, self.u16v)?
+        s.struct_field("u32v")?
+        serialize_u32(mut s, self.u32v)?
+        s.struct_field("u64v")?
+        serialize_u64(mut s, self.u64v)?
+        s.struct_field("usizev")?
+        serialize_usize(mut s, self.usizev)?
+        s.struct_field("f32v")?
+        serialize_f32(mut s, self.f32v)?
+        s.struct_field("f64v")?
+        serialize_f64(mut s, self.f64v)?
+        s.struct_field("c")?
+        serialize_char(mut s, self.c)?
+        s.struct_field("s")?
+        serialize_str(mut s, self.s.as_str())?
+        s.struct_field("bytes")?
+        serialize_bytes(mut s, self.bytes.as_slice())?
+        s.end_struct()
+    }
+}
+
+EveryScalar : Deserialize {
+    fn deserialize<D: Deserializer>(mut d: D): Result<EveryScalar, DeError> {
+        d.begin_struct("EveryScalar")?
+        let mut unit: () = ()
+        let mut b: bool = false
+        let mut i8v: i8 = 0
+        let mut i16v: i16 = 0
+        let mut i32v: i32 = 0
+        let mut i64v: i64 = 0
+        let mut isizev: isize = 0
+        let mut u8v: u8 = 0
+        let mut u16v: u16 = 0
+        let mut u32v: u32 = 0
+        let mut u64v: u64 = 0
+        let mut usizev: usize = 0
+        let mut f32v: f32 = 0.0
+        let mut f64v: f64 = 0.0
+        let mut c: char = '\0'
+        let mut s = String.new()
+        let mut bytes = List<u8>.new()
+        loop {
+            let more = d.has_next_field()?
+            if !more {
+                break
+            }
+            let name = d.field_name()?
+            if name.as_str() == "unit" {
+                unit = deserialize_unit(mut d)?
+            } else if name.as_str() == "b" {
+                b = deserialize_bool(mut d)?
+            } else if name.as_str() == "i8v" {
+                i8v = deserialize_i8(mut d)?
+            } else if name.as_str() == "i16v" {
+                i16v = deserialize_i16(mut d)?
+            } else if name.as_str() == "i32v" {
+                i32v = deserialize_i32(mut d)?
+            } else if name.as_str() == "i64v" {
+                i64v = deserialize_i64(mut d)?
+            } else if name.as_str() == "isizev" {
+                isizev = deserialize_isize(mut d)?
+            } else if name.as_str() == "u8v" {
+                u8v = deserialize_u8(mut d)?
+            } else if name.as_str() == "u16v" {
+                u16v = deserialize_u16(mut d)?
+            } else if name.as_str() == "u32v" {
+                u32v = deserialize_u32(mut d)?
+            } else if name.as_str() == "u64v" {
+                u64v = deserialize_u64(mut d)?
+            } else if name.as_str() == "usizev" {
+                usizev = deserialize_usize(mut d)?
+            } else if name.as_str() == "f32v" {
+                f32v = deserialize_f32(mut d)?
+            } else if name.as_str() == "f64v" {
+                f64v = deserialize_f64(mut d)?
+            } else if name.as_str() == "c" {
+                c = deserialize_char(mut d)?
+            } else if name.as_str() == "s" {
+                s = deserialize_str(mut d)?
+            } else if name.as_str() == "bytes" {
+                bytes = deserialize_bytes(mut d)?
+            } else {
+                let failure = unknown_field(name.as_str())
+                return Result.Err(failure.field(name.as_str()))
+            }
+        }
+        d.end_struct()?
+        Result.Ok(EveryScalar {
+            unit,
+            b,
+            i8v,
+            i16v,
+            i32v,
+            i64v,
+            isizev,
+            u8v,
+            u16v,
+            u32v,
+            u64v,
+            usizev,
+            f32v,
+            f64v,
+            c,
+            s,
+            bytes,
+        })
+    }
+}
+
+test "all scalars" {
+    let mut bytes = List<u8>.new()
+    bytes.push(1)
+    bytes.push(2)
+    bytes.push(3)
+    let value = EveryScalar {
+        unit: (),
+        b: true,
+        i8v: -8,
+        i16v: -16,
+        i32v: -32,
+        i64v: -64,
+        isizev: -1,
+        u8v: 8,
+        u16v: 16,
+        u32v: 32,
+        u64v: 64,
+        usizev: 1,
+        f32v: 1.5,
+        f64v: 2.5,
+        c: 'z',
+        s: "text".to_string(),
+        bytes,
+    }
+    let text = to_text(value).unwrap()
+    testout.line(format("{}", text))
+    let read: Result<EveryScalar, DeError> = from_text(text)
+    testout.line(format("{:?}", read.unwrap()))
+    assert_eq(testout.taken(), testout.lines([
+            "EveryScalar {{ unit: (), b: true, i8v: -8, i16v: -16, i32v: -32, i64v: -64, isizev: -1, u8v: 8, u16v: 16, u32v: 32, u64v: 64, usizev: 1, f32v: 1.5, f64v: 2.5, c: 'z', s: \"text\", bytes: [1, 2, 3] }}",
+            "EveryScalar {{ unit: (), b: true, i8v: -8, i16v: -16, i32v: -32, i64v: -64, isizev: -1, u8v: 8, u16v: 16, u32v: 32, u64v: 64, usizev: 1, f32v: 1.5, f64v: 2.5, c: 'z', s: \"text\", bytes: [1, 2, 3] }}",
+        ]))?
+}
+
+// The built-in types implement `Serialize` and `Deserialize` without an impl block (issue #853, spec/serialization.md,
+// SER14), so a manual impl delegates to them. `String.deserialize(mut d)?` reads a string and then validates it, and
+// `self.to_hex().serialize(mut s)` writes a transformed value through the `String` impl. A generic function bounded
+// by the two interfaces accepts the built-in types, and `T.deserialize(mut d)` reaches them too.
+
+priv struct Color {
+    red: u8,
+    green: u8,
+    blue: u8,
+}
+
+priv fn hex_digit(c: char): Option<u8> {
+    match c {
+        '0' => Option.Some(0),
+        '1' => Option.Some(1),
+        '2' => Option.Some(2),
+        '3' => Option.Some(3),
+        '4' => Option.Some(4),
+        '5' => Option.Some(5),
+        '6' => Option.Some(6),
+        '7' => Option.Some(7),
+        '8' => Option.Some(8),
+        '9' => Option.Some(9),
+        'a' => Option.Some(10),
+        'b' => Option.Some(11),
+        'c' => Option.Some(12),
+        'd' => Option.Some(13),
+        'e' => Option.Some(14),
+        'f' => Option.Some(15),
+        _ => Option.None,
+    }
+}
+
+priv fn hex_byte(digits: List<char>, at: usize): Option<u8> {
+    let high = hex_digit(digits[at])?
+    let low = hex_digit(digits[at + 1])?
+    Option.Some(high * 16 + low)
+}
+
+Color {
+    fn to_hex(self): String {
+        format("#{:02x}{:02x}{:02x}", self.red, self.green, self.blue)
+    }
+
+    fn from_hex(text: str): Option<Color> {
+        let digits: List<char> = text.chars().collect()
+        if digits.len() != 7 || digits[0] != '#' {
+            return Option.None
+        }
+        Option.Some(Color { red: hex_byte(digits, 1)?, green: hex_byte(digits, 3)?, blue: hex_byte(digits, 5)? })
+    }
+}
+
+Color : Deserialize {
+    fn deserialize<D: Deserializer>(mut d: D): Result<Self, DeError> {
+        let s = String.deserialize(mut d)?
+        match Color.from_hex(s.as_str()) {
+            Option.Some(color) => Result.Ok(color),
+            Option.None => Result.Err(DeError.new(format("Invalid hex color: {s}"))),
+        }
+    }
+}
+
+Color : Serialize {
+    fn serialize<S: Serializer>(self, mut s: S): Result<(), DeError> {
+        self.to_hex().serialize(mut s)
+    }
+}
+
+priv struct Theme : Serialize, Deserialize {
+    accent: Color,
+    background: Color,
+}
+
+// A hand-written impl that reads a list of the built-in type through the path form.
+
+priv struct Batch {
+    values: List<i32>,
+}
+
+Batch : Deserialize {
+    fn deserialize<D: Deserializer>(mut d: D): Result<Batch, DeError> {
+        let values = List<i32>.deserialize(mut d)?
+        Result.Ok(Batch { values })
+    }
+}
+
+// Writes a value and reads it back with the same bounds a generic caller would use.
+
+priv fn echo<T: Serialize + Deserialize>(value: T): Result<T, DeError> {
+    let text = to_text(value)?
+    from_text(text)
+}
+
+test "builtin impls" {
+    testout.line(format("{}", to_text(42).unwrap()))
+    testout.line(format("{}", to_text("text".to_string()).unwrap()))
+
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    xs.push(2)
+    testout.line(format("{}", to_text(xs).unwrap()))
+    testout.line(format("{}", to_text(Option.Some(3)).unwrap()))
+    testout.line(format("{}", to_text((1, "a".to_string())).unwrap()))
+
+    let n: Result<i32, DeError> = from_text("12")
+    let ok = echo("ok".to_string()).unwrap()
+    testout.line(format("{} {}", n.unwrap(), ok))
+
+    let theme = Theme {
+        accent: Color { red: 255, green: 136, blue: 0 },
+        background: Color { red: 0, green: 255, blue: 127 },
+    }
+    let text = to_text(theme).unwrap()
+    testout.line(format("{}", text))
+    let back: Result<Theme, DeError> = from_text(text)
+    let back = back.unwrap()
+    testout.line(format("{} {}", back.accent.to_hex(), back.background.to_hex()))
+
+    let bad: Result<Theme, DeError> = from_text("Theme {{ accent: \"#zz0000\", background: \"#000000\" }}")
+    testout.line(format("{}", bad.unwrap_err().to_string()))
+
+    let batch: Result<Batch, DeError> = from_text("[4, 5]")
+    testout.line(format("{}", to_text(batch.unwrap().values).unwrap()))
+    assert_eq(testout.taken(), testout.lines([
+            "42",
+            "\"text\"",
+            "[1, 2]",
+            "Option.Some(3)",
+            "[1, \"a\"]",
+            "12 ok",
+            "Theme {{ accent: \"#ff8800\", background: \"#00ff7f\" }}",
+            "#ff8800 #00ff7f",
+            "Invalid hex color: #zz0000 at accent",
+            "[4, 5]",
+        ]))?
+}
+
+// The built-in types have the methods of the interfaces: `value.serialize(mut s)` writes any of them, and
+// `T.deserialize(mut d)` reads one (issue #853, spec/serialization.md, SER14). A `List<u8>` is written as the bytes
+// shape, and a float with no fraction as its shortest text. A tuple is a sequence of its parts.
+
+test "builtin methods" {
+    let mut s = TextSerializer.new()
+    42.serialize(mut s).unwrap()
+    testout.line(format("{}", s.finish()))
+
+    let mut m = Map<String, f64>.new()
+    m.insert("k".to_string(), 1.5)
+    let mut s2 = TextSerializer.new()
+    m.serialize(mut s2).unwrap()
+    testout.line(format("{}", s2.finish()))
+
+    let mut blob = List<u8>.new()
+    blob.push(7)
+    let mut s3 = TextSerializer.new()
+    blob.serialize(mut s3).unwrap()
+    testout.line(format("{}", s3.finish()))
+
+    let mut s4 = TextSerializer.new()
+    (true, 2.0, Option.Some("x".to_string())).serialize(mut s4).unwrap()
+    testout.line(format("{}", s4.finish()))
+
+    let back: Result<bool, DeError> = from_text("true")
+    testout.line(format("{:?}", back.unwrap()))
+
+    let mut d = TextDeserializer.new("false")
+    let flag = bool.deserialize(mut d).unwrap()
+    testout.line(format("{:?}", flag))
+    assert_eq(testout.taken(), testout.lines([
+            "42",
+            "{{ \"k\": 1.5 }}",
+            "[7]",
+            "[true, 2, Option.Some(\"x\")]",
+            "true",
+            "false",
+        ]))?
+}
+
+// A derived enum impl writes each variant externally tagged with its declaration index: a unit variant, a tuple
+// variant, and a struct variant round-trip. A struct variant's payload is positional (spec/serialization.md, SER8,
+// SER12).
+
+priv enum Shape : Serialize, Deserialize {
+    Empty,
+    Circle(f64),
+    Rect(f64, f64),
+    Named { id: i32, label: String },
+}
+
+priv fn show(shape: Shape) {
+    match shape {
+        Shape.Empty => testout.line(format("empty")),
+        Shape.Circle(radius) => testout.line(format("circle {radius}")),
+        Shape.Rect(width, height) => testout.line(format("rect {width} {height}")),
+        Shape.Named { id, label } => testout.line(format("named {id} {label}")),
+    }
+}
+
+test "derive enum" {
+    let empty = to_text(Shape.Empty).unwrap()
+    testout.line(format("{}", empty))
+    let empty_read: Result<Shape, DeError> = from_text(empty)
+    show(empty_read.unwrap())
+
+    let circle = to_text(Shape.Circle(1.5)).unwrap()
+    testout.line(format("{}", circle))
+    let circle_read: Result<Shape, DeError> = from_text(circle)
+    show(circle_read.unwrap())
+
+    let rect = to_text(Shape.Rect(1.0, 2.5)).unwrap()
+    testout.line(format("{}", rect))
+    let rect_read: Result<Shape, DeError> = from_text(rect)
+    show(rect_read.unwrap())
+
+    let named = to_text(Shape.Named { id: 5, label: "n".to_string() }).unwrap()
+    testout.line(format("{}", named))
+    let named_read: Result<Shape, DeError> = from_text(named)
+    show(named_read.unwrap())
+    assert_eq(testout.taken(), testout.lines([
+            "Shape.Empty",
+            "empty",
+            "Shape.Circle(1.5)",
+            "circle 1.5",
+            "Shape.Rect(1, 2.5)",
+            "rect 1 2.5",
+            "Shape.Named(5, \"n\")",
+            "named 5 n",
+        ]))?
+}
+
+// A generic type gets one bound per type parameter, and a user type that derives both interfaces nests inside it.
+// The container shapes (`List`, `Map`, `Option`, `Result`, a tuple, and the `List<u8>` bytes shape) round-trip
+// (spec/serialization.md, SER2, SER12, SER14).
+
+priv struct Leaf : Serialize, Deserialize {
+    value: i32,
+}
+
+priv struct Pair<T> : Serialize, Deserialize {
+    first: T,
+    second: T,
+}
+
+priv struct Collection : Serialize, Deserialize {
+    values: List<i32>,
+    counts: Map<String, i32>,
+}
+
+priv struct Wrapped : Serialize, Deserialize {
+    maybe: Option<i32>,
+    outcome: Result<Leaf, String>,
+    pair: (i32, Leaf),
+    blob: List<u8>,
+}
+
+test "derive generic" {
+    let pair = Pair { first: Leaf { value: 1 }, second: Leaf { value: 2 } }
+    let pair_text = to_text(pair).unwrap()
+    testout.line(format("{}", pair_text))
+    let pair_read: Result<Pair<Leaf>, DeError> = from_text(pair_text)
+    let pair_back = pair_read.unwrap()
+    testout.line(format("{} {}", pair_back.first.value, pair_back.second.value))
+
+    let mut values = List<i32>.new()
+    values.push(1)
+    values.push(2)
+    let mut counts = Map<String, i32>.new()
+    counts.insert("a".to_string(), 3)
+    let collection_text = to_text(Collection { values, counts }).unwrap()
+    testout.line(format("{}", collection_text))
+    let collection_read: Result<Collection, DeError> = from_text(collection_text)
+    let back = collection_read.unwrap()
+    testout.line(format("{} {} {}", back.values.len(), back.values[1], *back.counts.get("a".to_string()).unwrap()))
+
+    let mut blob = List<u8>.new()
+    blob.push(1)
+    blob.push(2)
+    let wrapped = Wrapped {
+        maybe: Option.Some(7),
+        outcome: Result.Ok(Leaf { value: 1 }),
+        pair: (2, Leaf { value: 3 }),
+        blob,
+    }
+    let wrapped_text = to_text(wrapped).unwrap()
+    testout.line(format("{}", wrapped_text))
+    let wrapped_read: Result<Wrapped, DeError> = from_text(wrapped_text)
+    let wrapped_back = wrapped_read.unwrap()
+    let maybe = match wrapped_back.maybe {
+        Option.Some(value) => value,
+        Option.None => 0,
+    }
+    let outcome = match wrapped_back.outcome {
+        Result.Ok(leaf) => leaf.value,
+        Result.Err(_) => -1,
+    }
+    testout.line(format("{} {} {} {}", maybe, outcome, wrapped_back.pair.1.value, wrapped_back.blob.len()))
+    assert_eq(testout.taken(), testout.lines([
+            "Pair {{ first: Leaf {{ value: 1 }}, second: Leaf {{ value: 2 }} }}",
+            "1 2",
+            "Collection {{ values: [1, 2], counts: {{ \"a\": 3 }} }}",
+            "2 2 3",
+            "Wrapped {{ maybe: Option.Some(7), outcome: Result.Ok(Leaf {{ value: 1 }}), pair: [2, Leaf {{ value: 3 }}], blob: [1, 2] }}",
+            "7 1 3 2",
+        ]))?
+}
+
+// `struct T: Serialize, Deserialize` generates both impl blocks: a struct of mixed scalars round-trips through the
+// test format and its text is pinned (spec/serialization.md, SER12).
+
+priv struct Scalarish : Serialize, Deserialize {
+    flag: bool,
+    count: u16,
+    big: i64,
+    ratio: f64,
+    letter: char,
+    label: String,
+}
+
+test "derive struct" {
+    let value = Scalarish { flag: true, count: 7, big: -9000000000, ratio: 1.25, letter: 'q', label: "hi!".to_string() }
+    let text = to_text(value).unwrap()
+    testout.line(format("{}", text))
+    let read: Result<Scalarish, DeError> = from_text(text)
+    let back = read.unwrap()
+    testout.line(format("{back.flag}"))
+    testout.line(format("{back.count}"))
+    testout.line(format("{back.big}"))
+    testout.line(format("{back.ratio}"))
+    testout.line(format("{back.letter}"))
+    testout.line(format("{back.label}"))
+    assert_eq(testout.taken(), testout.lines([
+            "Scalarish {{ flag: true, count: 7, big: -9000000000, ratio: 1.25, letter: 'q', label: \"hi!\" }}",
+            "true",
+            "7",
+            "-9000000000",
+            "1.25",
+            "q",
+            "hi!",
+        ]))?
+}
+
+// A hand-written enum impl: externally tagged variants, one unit, one newtype, one two-field variant
+// (spec/serialization.md, SER1, SER5, SER8, SER13).
+
+priv enum ShapeInEnumHand : Debug {
+    Circle(f64),
+    Rect(f64, f64),
+    Empty,
+}
+
+ShapeInEnumHand : Serialize {
+    fn serialize<S: Serializer>(self, mut s: S): Result<(), DeError> {
+        match self {
+            ShapeInEnumHand.Circle(radius) => {
+                s.begin_variant("ShapeInEnumHand", "Circle", 0, 1)?
+                serialize_f64(mut s, radius)?
+                s.end_variant(1)
+            }
+            ShapeInEnumHand.Rect(width, height) => {
+                s.begin_variant("ShapeInEnumHand", "Rect", 1, 2)?
+                serialize_f64(mut s, width)?
+                serialize_f64(mut s, height)?
+                s.end_variant(2)
+            }
+            ShapeInEnumHand.Empty => {
+                s.begin_variant("ShapeInEnumHand", "Empty", 2, 0)?
+                s.end_variant(0)
+            }
+        }
+    }
+}
+
+ShapeInEnumHand : Deserialize {
+    fn deserialize<D: Deserializer>(mut d: D): Result<ShapeInEnumHand, DeError> {
+        d.begin_enum("ShapeInEnumHand")?
+        let name = d.variant_name()?
+        if name.as_str() == "Circle" {
+            d.begin_variant_payload(1)?
+            d.variant_payload_field(0)?
+            let radius = match deserialize_f64(mut d) {
+                Result.Ok(value) => value,
+                Result.Err(e) => return Result.Err(e.variant("Circle")),
+            }
+            d.end_variant_payload(1)?
+            Result.Ok(ShapeInEnumHand.Circle(radius))
+        } else if name.as_str() == "Rect" {
+            d.begin_variant_payload(2)?
+            d.variant_payload_field(0)?
+            let width = match deserialize_f64(mut d) {
+                Result.Ok(value) => value,
+                Result.Err(e) => return Result.Err(e.variant("Rect")),
+            }
+            d.variant_payload_field(1)?
+            let height = match deserialize_f64(mut d) {
+                Result.Ok(value) => value,
+                Result.Err(e) => return Result.Err(e.variant("Rect")),
+            }
+            d.end_variant_payload(2)?
+            Result.Ok(ShapeInEnumHand.Rect(width, height))
+        } else if name.as_str() == "Empty" {
+            d.begin_variant_payload(0)?
+            d.end_variant_payload(0)?
+            Result.Ok(ShapeInEnumHand.Empty)
+        } else {
+            let failure = unknown_variant("ShapeInEnumHand", name.as_str())
+            Result.Err(failure.variant(name.as_str()))
+        }
+    }
+}
+
+test "enum hand" {
+    let circle = ShapeInEnumHand.Circle(1.5)
+    let circle_text = to_text(circle).unwrap()
+    testout.line(format("{}", circle_text))
+    let circle_read: Result<ShapeInEnumHand, DeError> = from_text(circle_text)
+    let circle_back = circle_read.unwrap()
+    testout.line(format("{:?}", circle_back))
+
+    let rect = ShapeInEnumHand.Rect(1.0, 2.5)
+    let rect_text = to_text(rect).unwrap()
+    testout.line(format("{}", rect_text))
+    let rect_read: Result<ShapeInEnumHand, DeError> = from_text(rect_text)
+    let rect_back = rect_read.unwrap()
+    testout.line(format("{:?}", rect_back))
+
+    let empty = ShapeInEnumHand.Empty
+    let empty_text = to_text(empty).unwrap()
+    testout.line(format("{}", empty_text))
+    let empty_read: Result<ShapeInEnumHand, DeError> = from_text(empty_text)
+    let empty_back = empty_read.unwrap()
+    testout.line(format("{:?}", empty_back))
+    assert_eq(testout.taken(), testout.lines([
+            "ShapeInEnumHand.Circle(1.5)",
+            "Circle(1.5)",
+            "ShapeInEnumHand.Rect(1, 2.5)",
+            "Rect(1.0, 2.5)",
+            "ShapeInEnumHand.Empty",
+            "Empty",
+        ]))?
+}
+
+// The error path and the three field messages (spec/serialization.md, SER6, SER9, SER10). A reader wraps the error
+// it got for a field or an element, so an error deep inside a value names the whole route to it.
+
+priv struct Server : Debug {
+    host: String,
+    port: u16,
+}
+
+priv struct Config : Debug {
+    name: String,
+    servers: List<Server>,
+}
+
+Server : Serialize {
+    fn serialize<S: Serializer>(self, mut s: S): Result<(), DeError> {
+        s.begin_struct("Server", 2)?
+        s.struct_field("host")?
+        serialize_str(mut s, self.host.as_str())?
+        s.struct_field("port")?
+        serialize_u16(mut s, self.port)?
+        s.end_struct()
+    }
+}
+
+Server : Deserialize {
+    fn deserialize<D: Deserializer>(mut d: D): Result<Server, DeError> {
+        d.begin_struct("Server")?
+        let mut host: Option<String> = Option.None
+        let mut port: Option<u16> = Option.None
+        loop {
+            let more = d.has_next_field()?
+            if !more {
+                break
+            }
+            let name = d.field_name()?
+            if name.as_str() == "host" {
+                if host.is_some() {
+                    return Result.Err(duplicate_field("host").field("host"))
+                }
+                let value = match deserialize_str(mut d) {
+                    Result.Ok(value) => value,
+                    Result.Err(e) => return Result.Err(e.field("host")),
+                }
+                host = Option.Some(value)
+            } else if name.as_str() == "port" {
+                if port.is_some() {
+                    return Result.Err(duplicate_field("port").field("port"))
+                }
+                let value = match deserialize_u16(mut d) {
+                    Result.Ok(value) => value,
+                    Result.Err(e) => return Result.Err(e.field("port")),
+                }
+                port = Option.Some(value)
+            } else {
+                let failure = unknown_field(name.as_str())
+                return Result.Err(failure.field(name.as_str()))
+            }
+        }
+        d.end_struct()?
+        let host = match host {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(missing_field("host")),
+        }
+        let port = match port {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(missing_field("port")),
+        }
+        Result.Ok(Server { host, port })
+    }
+}
+
+Config : Serialize {
+    fn serialize<S: Serializer>(self, mut s: S): Result<(), DeError> {
+        s.begin_struct("Config", 2)?
+        s.struct_field("name")?
+        serialize_str(mut s, self.name.as_str())?
+        s.struct_field("servers")?
+        s.begin_seq(self.servers.len())?
+        for server in self.servers {
+            server.serialize(mut s)?
+        }
+        s.end_seq()?
+        s.end_struct()
+    }
+}
+
+Config : Deserialize {
+    fn deserialize<D: Deserializer>(mut d: D): Result<Config, DeError> {
+        d.begin_struct("Config")?
+
+        if !d.has_next_field()? {
+            return Result.Err(missing_field("name"))
+        }
+        let first = d.field_name()?
+        if first.as_str() != "name" {
+            let failure = unknown_field(first.as_str())
+            return Result.Err(failure.field(first.as_str()))
+        }
+        let name = match deserialize_str(mut d) {
+            Result.Ok(value) => value,
+            Result.Err(e) => return Result.Err(e.field("name")),
+        }
+
+        if !d.has_next_field()? {
+            return Result.Err(missing_field("servers"))
+        }
+        let second = d.field_name()?
+        if second.as_str() != "servers" {
+            let failure = unknown_field(second.as_str())
+            return Result.Err(failure.field(second.as_str()))
+        }
+        d.begin_seq()?
+        let mut servers = List<Server>.new()
+        let mut index: usize = 0
+        loop {
+            let more = d.has_next_seq_element()?
+            if !more {
+                break
+            }
+            match Server.deserialize(mut d) {
+                Result.Ok(server) => servers.push(server),
+                Result.Err(e) => return Result.Err(e.index(index).field("servers")),
+            }
+            index = index + 1
+        }
+        d.end_seq()?
+
+        d.end_struct()?
+        Result.Ok(Config { name, servers })
+    }
+}
+
+test "error path" {
+    let mut servers = List<Server>.new()
+    servers.push(Server { host: "a".to_string(), port: 1 })
+    servers.push(Server { host: "b".to_string(), port: 2 })
+    servers.push(Server { host: "c".to_string(), port: 3 })
+    let value = Config { name: "cfg".to_string(), servers }
+
+    let text = to_text(value).unwrap()
+    let read: Result<Config, DeError> = from_text(text)
+    let back = read.unwrap()
+    testout.line(format("{}", back.servers.len()))
+    testout.line(format("{}", back.servers[2].port))
+
+    let bad = "Config {{ name: \"cfg\", servers: [Server {{ host: \"a\", port: 1 }}, Server {{ host: \"b\", port: 2 }}, Server {{ host: \"c\", port: x }}] }}"
+    let failed: Result<Config, DeError> = from_text(bad)
+    match failed {
+        Result.Ok(_) => testout.line(format("unexpected ok")),
+        Result.Err(e) => {
+            let message = e.to_string()
+            testout.line(format("{}", message))
+        }
+    }
+
+    let missing: Result<Server, DeError> = from_text("Server {{ host: \"a\" }}")
+    match missing {
+        Result.Ok(_) => testout.line(format("unexpected ok")),
+        Result.Err(e) => testout.line(format("{}", e)),
+    }
+
+    let extra: Result<Server, DeError> = from_text("Server {{ host: \"a\", port: 1, extra: 2 }}")
+    match extra {
+        Result.Ok(_) => testout.line(format("unexpected ok")),
+        Result.Err(e) => testout.line(format("{}", e)),
+    }
+
+    let twice: Result<Server, DeError> = from_text("Server {{ host: \"a\", host: \"b\", port: 1 }}")
+    match twice {
+        Result.Ok(_) => testout.line(format("unexpected ok")),
+        Result.Err(e) => testout.line(format("{}", e)),
+    }
+
+    let keyed = DeError.new("boom").key("host").field("table")
+    testout.line(format("{}", keyed))
+    let shaped = DeError.new("boom").index(0).variant("Circle").field("shape")
+    testout.line(format("{}", shaped))
+    assert_eq(testout.taken(), testout.lines([
+            "3",
+            "3",
+            "line 1, column 121: expected a number at servers[2].port",
+            "missing field 'port'",
+            "unknown field 'extra' at extra",
+            "duplicate field 'host' at host",
+            "boom at table[\"host\"]",
+            "boom at shape.Circle[0]",
+        ]))?
+}
+
+// Nested sequences and a map with String keys (spec/serialization.md, SER5, SER7, SER13).
+
+priv struct Nested : Debug {
+    rows: List<List<i32>>,
+    counts: Map<String, i32>,
+}
+
+Nested : Serialize {
+    fn serialize<S: Serializer>(self, mut s: S): Result<(), DeError> {
+        s.begin_struct("Nested", 2)?
+        s.struct_field("rows")?
+        s.begin_seq(self.rows.len())?
+        for row in self.rows {
+            s.begin_seq(row.len())?
+            for cell in row {
+                serialize_i32(mut s, cell)?
+            }
+            s.end_seq()?
+        }
+        s.end_seq()?
+        s.struct_field("counts")?
+        s.begin_map(self.counts.len())?
+        for (key, value) in self.counts {
+            s.map_key(key.as_str())?
+            serialize_i32(mut s, value)?
+        }
+        s.end_map()?
+        s.end_struct()
+    }
+}
+
+Nested : Deserialize {
+    fn deserialize<D: Deserializer>(mut d: D): Result<Nested, DeError> {
+        d.begin_struct("Nested")?
+
+        if !d.has_next_field()? {
+            return Result.Err(missing_field("rows"))
+        }
+        let first = d.field_name()?
+        if first.as_str() != "rows" {
+            let failure = unknown_field(first.as_str())
+            return Result.Err(failure.field(first.as_str()))
+        }
+        d.begin_seq()?
+        let mut rows = List<List<i32>>.new()
+        loop {
+            let more = d.has_next_seq_element()?
+            if !more {
+                break
+            }
+            d.begin_seq()?
+            let mut row = List<i32>.new()
+            loop {
+                let more_cell = d.has_next_seq_element()?
+                if !more_cell {
+                    break
+                }
+                row.push(deserialize_i32(mut d)?)
+            }
+            d.end_seq()?
+            rows.push(row)
+        }
+        d.end_seq()?
+
+        if !d.has_next_field()? {
+            return Result.Err(missing_field("counts"))
+        }
+        let second = d.field_name()?
+        if second.as_str() != "counts" {
+            let failure = unknown_field(second.as_str())
+            return Result.Err(failure.field(second.as_str()))
+        }
+        d.begin_map()?
+        let mut counts = Map<String, i32>.new()
+        loop {
+            let more = d.has_next_map_entry()?
+            if !more {
+                break
+            }
+            let key = d.map_key()?
+            let value = deserialize_i32(mut d)?
+            counts.insert(key, value)
+        }
+        d.end_map()?
+
+        d.end_struct()?
+        Result.Ok(Nested { rows, counts })
+    }
+}
+
+test "nested" {
+    let mut row_one = List<i32>.new()
+    row_one.push(1)
+    row_one.push(2)
+    let mut row_two = List<i32>.new()
+    row_two.push(3)
+    let mut rows = List<List<i32>>.new()
+    rows.push(row_one)
+    rows.push(row_two)
+    let mut counts = Map<String, i32>.new()
+    counts.insert("only".to_string(), 7)
+
+    let text = to_text(Nested { rows, counts }).unwrap()
+    testout.line(format("{}", text))
+    let read: Result<Nested, DeError> = from_text(text)
+    let back = read.unwrap()
+    testout.line(format("{}", back.rows.len()))
+    testout.line(format("{}", back.rows[0].len()))
+    testout.line(format("{}", back.rows[0][1]))
+    testout.line(format("{}", back.rows[1][0]))
+    testout.line(format("{}", *back.counts.get("only".to_string()).unwrap()))
+    assert_eq(testout.taken(), testout.lines([
+            "Nested {{ rows: [[1, 2], [3]], counts: {{ \"only\": 7 }} }}",
+            "2",
+            "2",
+            "2",
+            "3",
+            "7",
+        ]))?
+}
+
+// The framework's scalar shapes round-trip through the test format (spec/serialization.md, SER1-SER6, SER13, SER14).
+// The impls are written by hand: the built-in impls and the derives are the next phase.
+
+priv struct Scalars : Debug {
+    b: bool,
+    i: i32,
+    j: i64,
+    u: u64,
+    f: f64,
+    c: char,
+    t: String,
+}
+
+Scalars : Serialize {
+    fn serialize<S: Serializer>(self, mut s: S): Result<(), DeError> {
+        s.begin_struct("Scalars", 7)?
+        s.struct_field("b")?
+        serialize_bool(mut s, self.b)?
+        s.struct_field("i")?
+        serialize_i32(mut s, self.i)?
+        s.struct_field("j")?
+        serialize_i64(mut s, self.j)?
+        s.struct_field("u")?
+        serialize_u64(mut s, self.u)?
+        s.struct_field("f")?
+        serialize_f64(mut s, self.f)?
+        s.struct_field("c")?
+        serialize_char(mut s, self.c)?
+        s.struct_field("t")?
+        serialize_str(mut s, self.t.as_str())?
+        s.end_struct()
+    }
+}
+
+Scalars : Deserialize {
+    fn deserialize<D: Deserializer>(mut d: D): Result<Scalars, DeError> {
+        d.begin_struct("Scalars")?
+        let mut b: bool = false
+        let mut i: i32 = 0
+        let mut j: i64 = 0
+        let mut u: u64 = 0
+        let mut f: f64 = 0.0
+        let mut c: char = '\0'
+        let mut t = String.new()
+        loop {
+            let more = d.has_next_field()?
+            if !more {
+                break
+            }
+            let name = d.field_name()?
+            if name.as_str() == "b" {
+                b = deserialize_bool(mut d)?
+            } else if name.as_str() == "i" {
+                i = deserialize_i32(mut d)?
+            } else if name.as_str() == "j" {
+                j = deserialize_i64(mut d)?
+            } else if name.as_str() == "u" {
+                u = deserialize_u64(mut d)?
+            } else if name.as_str() == "f" {
+                f = deserialize_f64(mut d)?
+            } else if name.as_str() == "c" {
+                c = deserialize_char(mut d)?
+            } else if name.as_str() == "t" {
+                t = deserialize_str(mut d)?
+            } else {
+                let failure = unknown_field(name.as_str())
+                return Result.Err(failure.field(name.as_str()))
+            }
+        }
+        d.end_struct()?
+        Result.Ok(Scalars { b, i, j, u, f, c, t })
+    }
+}
+
+test "scalars" {
+    let value = Scalars { b: true, i: -7, j: 1234567890123, u: 42, f: 1.5, c: 'x', t: "hi\n!".to_string() }
+    let text = to_text(value).unwrap()
+    testout.line(format("{}", text))
+    let read: Result<Scalars, DeError> = from_text(text)
+    let back = read.unwrap()
+    testout.line(format("{:?}", back))
+
+    // The non-finite floats are written as their words and read back (spec/serialization.md, SER13).
+    let infinite = Scalars { b: false, i: 0, j: 0, u: 0, f: 1.0 / 0.0, c: 'y', t: "n".to_string() }
+    let infinite_text = to_text(infinite).unwrap()
+    testout.line(format("{}", infinite_text))
+    let infinite_read: Result<Scalars, DeError> = from_text(infinite_text)
+    testout.line(format("{:?}", infinite_read.unwrap()))
+
+    let negative = Scalars { b: false, i: 0, j: 0, u: 0, f: -1.0 / 0.0, c: 'y', t: "n".to_string() }
+    let negative_text = to_text(negative).unwrap()
+    testout.line(format("{}", negative_text))
+    let negative_read: Result<Scalars, DeError> = from_text(negative_text)
+    testout.line(format("{:?}", negative_read.unwrap()))
+
+    let not_a_number = Scalars { b: false, i: 0, j: 0, u: 0, f: 0.0 / 0.0, c: 'y', t: "n".to_string() }
+    let nan_text = to_text(not_a_number).unwrap()
+    testout.line(format("{}", nan_text))
+    let nan_read: Result<Scalars, DeError> = from_text(nan_text)
+    testout.line(format("{:?}", nan_read.unwrap()))
+    assert_eq(testout.taken(), testout.lines([
+            "Scalars {{ b: true, i: -7, j: 1234567890123, u: 42, f: 1.5, c: 'x', t: \"hi\\n!\" }}",
+            "Scalars {{ b: true, i: -7, j: 1234567890123, u: 42, f: 1.5, c: 'x', t: \"hi\\n!\" }}",
+            "Scalars {{ b: false, i: 0, j: 0, u: 0, f: inf, c: 'y', t: \"n\" }}",
+            "Scalars {{ b: false, i: 0, j: 0, u: 0, f: inf, c: 'y', t: \"n\" }}",
+            "Scalars {{ b: false, i: 0, j: 0, u: 0, f: -inf, c: 'y', t: \"n\" }}",
+            "Scalars {{ b: false, i: 0, j: 0, u: 0, f: -inf, c: 'y', t: \"n\" }}",
+            "Scalars {{ b: false, i: 0, j: 0, u: 0, f: NaN, c: 'y', t: \"n\" }}",
+            "Scalars {{ b: false, i: 0, j: 0, u: 0, f: NaN, c: 'y', t: \"n\" }}",
+        ]))?
+}
+
+// The tuple helpers write a tuple as a sequence and read the separators between its parts; a sequence that ends
+// before every part was read is the helper's error, not a syntax error of the format (spec/serialization.md, SER7,
+// SER14).
+//
+// The reader's annotation is on the call's result rather than on a value read with `?`: the checker infers a
+// function's type arguments from the expected type when the two spellings match exactly, and `T?` drops the
+// `Result` that the helper's signature has (SER16).
+
+priv struct LeafInTupleHand : Copy, Clone, Debug {
+    v: i32,
+}
+
+LeafInTupleHand : Serialize {
+    fn serialize<S: Serializer>(self, mut s: S): Result<(), DeError> {
+        serialize_i32(mut s, self.v)
+    }
+}
+
+LeafInTupleHand : Deserialize {
+    fn deserialize<D: Deserializer>(mut d: D): Result<LeafInTupleHand, DeError> {
+        let v = deserialize_i32(mut d)?
+        Result.Ok(LeafInTupleHand { v })
+    }
+}
+
+priv struct Two : Debug {
+    pair: (LeafInTupleHand, LeafInTupleHand),
+}
+
+Two : Serialize {
+    fn serialize<S: Serializer>(self, mut s: S): Result<(), DeError> {
+        serialize_tuple2(mut s, self.pair)
+    }
+}
+
+Two : Deserialize {
+    fn deserialize<D: Deserializer>(mut d: D): Result<Two, DeError> {
+        let read: Result<(LeafInTupleHand, LeafInTupleHand), DeError> = deserialize_tuple2(mut d)
+        let pair = match read {
+            Result.Ok(value) => value,
+            Result.Err(e) => return Result.Err(e),
+        }
+        Result.Ok(Two { pair })
+    }
+}
+
+test "tuple hand" {
+    let value = Two { pair: (LeafInTupleHand { v: 1 }, LeafInTupleHand { v: 2 }) }
+    let text = to_text(value).unwrap()
+    testout.line(format("{}", text))
+    let read: Result<Two, DeError> = from_text(text)
+    let back = read.unwrap()
+    testout.line(format("{} {}", back.pair.0.v, back.pair.1.v))
+
+    let short: Result<Two, DeError> = from_text("[1]")
+    testout.line(format("{}", short.unwrap_err().to_string()))
+    assert_eq(testout.taken(), testout.lines(["[1, 2]", "1 2", "expected 2 elements in a tuple"]))?
 }
