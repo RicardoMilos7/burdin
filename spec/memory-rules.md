@@ -56,7 +56,7 @@ Test: `m05_ownership/moved_in_loop`.
 
 **MV4 Reinitialization.** A moved binding declared `let mut` may be assigned again and is then initialized.
 Assigning to a place that is initialized drops the old value first (DR4). An immutable binding can be moved but not reassigned (MU1).
-Tests: `m05_ownership/move_and_reinit`, `m09_stdlib/word_count` (reinitializes `word` after moving it).
+Tests: `m05_ownership/move_and_reinit`, `m09_stdlib/unit/src/word_count` (reinitializes `word` after moving it).
 
 **MV5 Partial moves.** Moving a field out of an owned place makes the parent *partially moved*. The other fields stay
 usable, and the parent as a whole can no longer be used (E0100). If the parent's type implements `Drop`, moving a field out of it
@@ -159,7 +159,7 @@ in one of these positions keeps the type `String` and is E0003 when `str` is exp
 too, and so does the `String` operand of `String + str` (`operators.md` OP14). `.as_str()` is the explicit conversion. These are
 the **only** implicit conversions in the language. There are no `&mut T` to `&T`, `&T` to `&mut T`, `&String` to
 `str`, `String` to `[u8]`, numeric widening, or user-defined conversions (all E0003).
-Tests: `m06_conventions/string_str_conversion`, `string_str_positions`, `let_string_to_str`, `m09_stdlib/string_ops`,
+Tests: `m06_conventions/string_str_conversion`, `string_str_positions`, `let_string_to_str`, `m09_stdlib/unit/src/strings`,
 `m19_operators/string_str_operators`; errors: `string_str_not_nested`, `return_temp_string_as_str`, `mut_ref_to_shared_ref`,
 `ref_string_to_str`, `string_to_slice`.
 
@@ -361,7 +361,7 @@ Copy values are never dropped.
 **DR2 Order.** Locals are dropped in reverse order of declaration (shadowed bindings included, DR9). When a value is dropped, its
 `Drop::drop` runs first, then its fields in declaration order (struct and enum payload), tuple elements in order, array and `List`
 elements in index order.
-Tests: `m05_ownership/drop_order`, `m09_stdlib/list_of_drops`.
+Tests: `m05_ownership/drop_order`, `m09_stdlib/unit/src/collections`.
 
 **DR3 Parameters.** Owned parameters are dropped when the function returns, after all locals, in reverse order of declaration.
 Read-only and `mut` parameters are not dropped by the callee.
@@ -380,7 +380,7 @@ order, before control transfers. A returned value is computed before the drops r
 the loop then gives back). A labeled `break 'l` or `continue 'l`
 leaves every loop between it and the loop labeled `'l`, and drops the scopes of all of them, innermost first (issue #275).
 Tests: `m02_basics/unit/src/labeled_loops` (the drops of a labeled `break` and of a labeled `continue`).
-Tests: `m05_ownership/drop_early_return`, `m09_stdlib/question_and_from`.
+Tests: `m05_ownership/drop_early_return`, `m09_stdlib/unit/src/question_and_from`.
 
 **DR7 Partial and conditional moves.** Remaining fields of a partially moved owner are dropped at its scope end (in field order;
 an array or `List` drops its remaining elements in index order, and a `Heap` drops the remaining pointee fields and frees).

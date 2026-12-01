@@ -1,0 +1,22 @@
+test "assert, mem.swap, mem.replace, and find_str" {
+    assert(1 + 1 == 2)?
+    assert_eq(3, 3)?
+
+    let mut a = String.from("a")
+    let mut b = String.from("b")
+    mem.swap(mut a, mut b)
+    assert_eq(a.as_str(), "b")?
+    assert_eq(b.as_str(), "a")?
+
+    let mut n = 5
+    let old = mem.replace(mut n, 10)
+    assert_eq(old, 5)?
+    assert_eq(n, 10)?
+
+    assert_eq("hello world".find_str("world"), Option.Some(6))?
+    assert_eq("hello".find_str("zzz"), Option.None)?
+}
+
+test "unreachable aborts" [should_panic("unreachable")] {
+    unreachable()
+}

@@ -1,0 +1,42 @@
+enum MathError: Copy, Clone, Eq {
+    DivideByZero
+    Negative
+}
+
+fn find_index(xs: [i32], target: i32): Option<usize> {
+    for i in 0..xs.len() {
+        if xs[i] == target { return Option.Some(i) }
+    }
+    Option.None
+}
+
+fn safe_div(a: i32, b: i32): Result<i32, MathError> {
+    if b == 0 { Result.Err(MathError.DivideByZero) } else { Result.Ok(a / b) }
+}
+
+test "Option: match, orelse, unwrap, expect, and the predicates" {
+    let xs = [5, 8, 13]
+    let s = xs[0..3]
+    assert_eq(find_index(s, 13), Option.Some(2))?
+    let a = find_index(s, 8) orelse 100
+    let b = find_index(s, 9) orelse 100
+    assert_eq(a, 1)?
+    assert_eq(b, 100)?
+    assert_eq(find_index(s, 5).unwrap(), 0)?
+    assert_eq(find_index(s, 8).expect("present"), 1)?
+    assert_eq(find_index(s, 5).is_some(), true)?
+    assert_eq(find_index(s, 6).is_none(), true)?
+}
+
+test "Result: match on the error variant, orelse, and unwrap" {
+    assert_eq(safe_div(10, 2).unwrap(), 5)?
+    let what = match safe_div(1, 0) {
+        Result.Ok(_) => "ok",
+        Result.Err(MathError.DivideByZero) => "div by zero",
+        Result.Err(_) => "other",
+    }
+    assert_eq(what, "div by zero")?
+    let v = safe_div(7, 0) orelse -1
+    assert_eq(v, -1)?
+    assert_eq(safe_div(9, 3).unwrap(), 3)?
+}

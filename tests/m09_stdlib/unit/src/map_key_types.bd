@@ -1,0 +1,62 @@
+// Every type with `==` is a valid map key, not only integers: a derived-`Eq` struct, an enum with a `String`
+// payload, `Option`, `Result`, and a float (where `0.0` and `-0.0` must hash alike) (issue #82).
+
+struct Point: Eq {
+    x: i32,
+    y: i32,
+}
+
+enum Label: Eq {
+    Num(i32),
+    Text(String),
+}
+
+test "a derived-Eq struct as the key" {
+    let mut points = Map<Point, i32>.new()
+    points.insert(Point { x: 1, y: 2 }, 12)
+    points.insert(Point { x: 2, y: 1 }, 21)
+    points.insert(Point { x: 1, y: 2 }, 13)
+    assert_eq(points.len(), 2)?
+    assert_eq("{points.get(Point { x: 1, y: 2 }):?}".as_str(), "Some(13)")?
+    assert_eq(points.contains_key(Point { x: 3, y: 3 }), false)?
+}
+
+test "an enum with a String payload as the key" {
+    let mut labels = Map<Label, i32>.new()
+    labels.insert(Label.Num(1), 10)
+    labels.insert(Label.Text(String.from("a")), 20)
+    labels.insert(Label.Text(String.from("a")), 21)
+    assert_eq(labels.len(), 2)?
+    assert_eq(labels.remove(Label.Num(1)), Option.Some(10))?
+    assert_eq(labels.len(), 1)?
+}
+
+test "Option as the key" {
+    let mut opts = Map<Option<i32>, i32>.new()
+    opts.insert(Option.None, 1)
+    opts.insert(Option.Some(5), 2)
+    opts.insert(Option.None, 3)
+    assert_eq(opts.len(), 2)?
+    assert_eq(opts.contains_key(Option.Some(5)), true)?
+    assert_eq(opts.contains_key(Option.Some(6)), false)?
+    assert_eq("{opts.get(Option.None):?}".as_str(), "Some(3)")?
+}
+
+test "a float as the key" {
+    let mut floats = Map<f64, i32>.new()
+    floats.insert(0.0, 7)
+    floats.insert(1.5, 8)
+    assert_eq("{floats.get(-0.0):?}".as_str(), "Some(7)")?
+    assert_eq(floats.contains_key(-1.5), false)?
+    assert_eq(floats.len(), 2)?
+}
+
+test "Result as the key" {
+    let mut results = Map<Result<i32, i32>, i32>.new()
+    results.insert(Result.Ok(1), 10)
+    results.insert(Result.Err(2), 20)
+    results.insert(Result.Ok(1), 11)
+    assert_eq(results.len(), 2)?
+    assert_eq("{results.get(Result.Ok(1)):?}".as_str(), "Some(11)")?
+    assert_eq(results.contains_key(Result.Err(3)), false)?
+}

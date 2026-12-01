@@ -1,0 +1,25 @@
+// Every test runs in a fresh, empty working directory (spec/test-runner.md), so the relative paths below are private.
+
+test "a written file reads back" {
+    let path = "burdin_test_file_io.txt"
+    assert(write_file(path, "alpha\nbeta\n").is_ok())?
+    let text = read_to_string(path).unwrap()
+    assert_eq(text.len(), 11)?       // 11 bytes: no newline translation on Windows
+    let i = text.find('\n').unwrap()
+    assert_eq(text[0..i], "alpha")?
+}
+
+test "reading a missing file is an error" {
+    assert(read_to_string("definitely_missing_file.bd").is_err())?
+}
+
+test "file I/O is byte for byte" {
+    // No newline translation on Windows, no normalization.
+    let path = "burdin_test_binary_io.txt"
+    assert(write_file(path, "a\r\nb\0c").is_ok())?
+    let text = read_to_string(path).unwrap()
+    assert_eq(text.len(), 6)?
+    assert_eq(text.find('\r'), Option.Some(1))?
+    assert_eq(text.find('\n'), Option.Some(2))?
+    assert_eq(text.find('\0'), Option.Some(4))?
+}

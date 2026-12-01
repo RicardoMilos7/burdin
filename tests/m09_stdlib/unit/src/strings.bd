@@ -1,0 +1,59 @@
+test "String building, searching, slicing, and cloning" {
+    let mut s = String.from("hello")
+    s.push_str(", ")
+    s.push_str("world")
+    assert_eq(s.as_str(), "hello, world")?
+    assert_eq(s.len(), 12)?
+    assert_eq(s.starts_with("hello"), true)?
+    assert_eq(s.starts_with("world"), false)?
+    assert_eq(s.find(','), Option.Some(5))?
+    assert_eq(s[7..12], "world")?
+
+    let t = s.clone()
+    s.push_str("!")
+    assert_eq(t.as_str(), "hello, world")?
+    assert_eq(s.as_str(), "hello, world!")?
+
+    let mut chars = List<char>.new()
+    for c in "abc".chars() {
+        chars.push(c)
+    }
+    assert_eq(chars[0], 'a')?
+    assert_eq(chars[1], 'b')?
+    assert_eq(chars[2], 'c')?
+
+    let n = i32.parse("123") orelse 0
+    assert_eq(n + 1, 124)?
+    let bad = i32.parse("12x") orelse -1
+    assert_eq(bad, -1)?
+
+    assert_eq("abc" == "abc", true)?
+    assert_eq(s == t, false)?
+
+    let mut u = String.new()
+    u.push('x')
+    u.push('y')
+    assert_eq(u.as_str(), "xy")?
+
+    // len counts bytes, chars() counts characters: é takes two bytes.
+    assert_eq("héllo".len(), 6)?
+    let mut count = 0
+    for _ in "héllo".chars() {
+        count = count + 1
+    }
+    assert_eq(count, 5)?
+}
+
+// `String` and `str` compare byte for byte; `List<String>.sort()` uses the same order.
+test "strings order byte for byte" {
+    assert_eq("b" < "a", false)?
+    assert_eq("a" < "b", true)?
+    assert_eq(String.from("a") < String.from("b"), true)?
+
+    let mut xs = List<String>.new()
+    xs.push(String.from("b"))
+    xs.push(String.from("a"))
+    xs.sort()
+    assert_eq(xs[0].as_str(), "a")?
+    assert_eq(xs[1].as_str(), "b")?
+}

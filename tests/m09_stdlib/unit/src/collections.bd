@@ -1,0 +1,202 @@
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+test "List: push, index, insert, remove, pop, last, contains, sort, clear" {
+    let mut xs = List<i32>.new()
+    assert_eq(xs.len(), 0)?
+    xs.push(10)
+    xs.push(20)
+    xs.push(30)
+    assert_eq(xs.len(), 3)?
+    assert_eq(xs[0], 10)?
+    assert_eq(xs[2], 30)?
+    xs[1] = 25
+    assert_eq(xs[1], 25)?
+    xs.insert(1, 15)              // [10, 15, 25, 30]
+    assert_eq(xs[1], 15)?
+    let removed = xs.remove(0)    // [15, 25, 30]
+    assert_eq(removed, 10)?
+    assert_eq(xs[0], 15)?
+    assert_eq(xs.pop(), Option.Some(30))?    // [15, 25]
+    assert_eq("{xs.last():?}".as_str(), "Some(25)")?
+    assert_eq(xs.contains(25), true)?
+    assert_eq(xs.contains(99), false)?
+
+    let mut ys = List<i32>.new()
+    for v in [5, 3, 9, 1, 7] {
+        ys.push(v)
+    }
+    ys.sort()
+    assert_eq(ys[0], 1)?
+    assert_eq(ys[1], 3)?
+    assert_eq(ys[2], 5)?
+    assert_eq(ys[3], 7)?
+    assert_eq(ys[4], 9)?
+
+    xs.clear()
+    assert_eq(xs.len(), 0)?
+}
+
+test "a list drops its elements in index order" {
+    {
+        let mut inner = List<Noisy>.new()
+        inner.push(Noisy { id: 10 })
+        inner.push(Noisy { id: 11 })
+        assert_eq(droplog.count(), 0)?
+    }
+    assert_eq(droplog.count(), 2)?
+    assert_eq(droplog.at(0), 10)?
+    assert_eq(droplog.at(1), 11)?
+
+    let mut list = List<Noisy>.new()
+    list.push(Noisy { id: 1 })
+    list.push(Noisy { id: 2 })
+    list.push(Noisy { id: 3 })
+    let second = list.remove(1)   // moves element 2 out of the list
+    assert_eq(droplog.count(), 2)?
+    list.clear()                  // drops the remaining elements in order
+    assert_eq(droplog.count(), 4)?
+    assert_eq(droplog.at(2), 1)?
+    assert_eq(droplog.at(3), 3)?
+    assert_eq(second.id, 2)?
+}
+
+test "Map: insert, replace, get, contains_key, remove, growth, iteration" {
+    let mut m = Map<i32, i32>.new()
+    m.insert(1, 100)
+    m.insert(2, 200)
+    m.insert(1, 111)              // replaces the value for key 1
+    assert_eq(m.len(), 2)?
+    assert_eq("{m.get(1):?}".as_str(), "Some(111)")?
+    assert_eq("{m.get(5):?}".as_str(), "None")?
+    assert_eq(m.contains_key(2), true)?
+    assert_eq(m.contains_key(3), false)?
+    assert_eq(m.remove(2), Option.Some(200))?
+    assert_eq(m.len(), 1)?
+
+    // Enough inserts to force the table to grow.
+    for k in 0..50 {
+        m.insert(k + 10, k)
+    }
+    assert_eq(m.len(), 51)?
+
+    // Iteration order is not specified, so only order-independent results are checked.
+    let mut value_sum = 0
+    let mut key_sum = 0
+    for (k, v) in m {
+        key_sum = key_sum + k
+        value_sum = value_sum + v
+    }
+    assert_eq(value_sum, 1336)?
+    assert_eq(key_sum, 1726)?
+}
+
+// Removing keys is a linear-probing delete: the rest of each probe cluster moves back, so later lookups still find
+// their keys and no tombstones accumulate. Strings as keys also exercise hashing by content (issue #82).
+test "Map: removing string keys and clearing" {
+    let mut m = Map<String, i32>.new()
+    for i in 0..40 {
+        m.insert(i.to_string(), i)
+    }
+    for i in 0..40 {
+        if i % 2 == 0 {
+            m.remove(i.to_string())
+        }
+    }
+    assert_eq(m.len(), 20)?
+
+    let mut sum = 0
+    for (k, v) in m {
+        sum = sum + v
+    }
+    assert_eq(sum, 400)?
+
+    for i in 0..40 {
+        if i % 2 == 1 {
+            m.insert(i.to_string(), i * 2)
+        }
+    }
+    assert_eq(m.len(), 20)?
+
+    let mut sum = 0
+    for (k, v) in m {
+        sum = sum + v
+    }
+    assert_eq(sum, 800)?
+
+    m.clear()
+    assert_eq(m.len(), 0)?
+    assert_eq(m.contains_key(String.from("1")), false)?
+}
+
+// A larger integer map deletes interleaved keys, checks every key's membership, then empties itself.
+test "Map: removing every third integer key, then every key" {
+    let mut n = Map<i32, i32>.new()
+    for i in 0..100 {
+        n.insert(i, i * 10)
+    }
+    for i in 0..100 {
+        if i % 3 == 0 {
+            n.remove(i)
+        }
+    }
+    assert_eq(n.len(), 66)?
+
+    let mut bad = 0
+    for i in 0..100 {
+        if i % 3 == 0 {
+            if n.contains_key(i) {
+                bad = bad + 1
+            }
+        } else if !n.contains_key(i) {
+            bad = bad + 1
+        }
+    }
+    assert_eq(bad, 0)?
+
+    let mut sum = 0
+    for (k, v) in n {
+        sum = sum + k + v
+    }
+    assert_eq(sum, 35937)?
+
+    for i in 0..100 {
+        n.remove(i)
+    }
+    assert_eq(n.len(), 0)?
+}
+
+// A map stays fast with a million keys: lookups and inserts must not scan every entry. A linear-scan map takes
+// minutes here and fails the runner's timeout; a hash table finishes in well under a second (issue #82).
+test "Map: a million keys" {
+    let n = 1000000
+    let mut m = Map<i64, i64>.new()
+    for k in 0..n {
+        m.insert(k as i64, (k as i64) * 2)
+    }
+    assert_eq(m.len(), 1000000)?
+
+    let mut sum: i64 = 0
+    for (k, v) in m {
+        sum = sum + k + v
+    }
+    assert_eq(sum, 1499998500000)?
+
+    let mut found = 0
+    for k in 0..n {
+        if m.contains_key(k as i64) {
+            found = found + 1
+        }
+    }
+    assert_eq(found, 1000000)?
+    assert_eq(m.contains_key(-1), false)?
+}

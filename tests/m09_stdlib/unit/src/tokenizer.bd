@@ -1,8 +1,3 @@
-//@ run
-//> 9
-//> 12|+|(|3|*|45|)|-|6|
-//> bad char at 4
-
 enum Token: Clone, Eq {
     Num(i32)
     Plus
@@ -10,10 +5,6 @@ enum Token: Clone, Eq {
     Star
     LParen
     RParen
-}
-
-fn show(n: i32) {
-    println(n.to_string())
 }
 
 // Err carries the index of the first character that is not part of the language.
@@ -61,25 +52,21 @@ fn token_text(t: Token): String {
     }
 }
 
-fn main() {
-    match tokenize("12 + (3*45) - 6") {
-        Result.Ok(tokens) => {
-            show(tokens.len() as i32)
-            let mut out = String.new()
-            for t in tokens {
-                out.push_str(token_text(t))
-                out.push_str("|")
-            }
-            println(out)
-        },
-        Result.Err(_) => println("unexpected error"),
+test "tokenizing an expression" {
+    let tokens = tokenize("12 + (3*45) - 6").unwrap()
+    assert_eq(tokens.len(), 9)?
+    let mut out = String.new()
+    for t in tokens {
+        out.push_str(token_text(t))
+        out.push_str("|")
     }
-    match tokenize("1 + x") {
-        Result.Ok(_) => println("unexpected success"),
-        Result.Err(pos) => {
-            let mut msg = String.from("bad char at ")
-            msg.push_str(pos.to_string())
-            println(msg)
-        },
+    assert_eq(out.as_str(), "12|+|(|3|*|45|)|-|6|")?
+}
+
+test "the first character outside the language is an error" {
+    let pos = match tokenize("1 + x") {
+        Result.Ok(_) => -1,
+        Result.Err(pos) => pos,
     }
+    assert_eq("bad char at {pos}".as_str(), "bad char at 4")?
 }

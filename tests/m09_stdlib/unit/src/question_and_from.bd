@@ -1,14 +1,4 @@
-//@ run
-//> ok
-//> empty
-//> not a number
-//> too big
-//> 5
-//> -1
-//> drop 1
-//> failed
-//> drop 1
-//> ok
+use droplog
 
 enum ParseError {
     Empty
@@ -31,18 +21,8 @@ struct Noisy {
 
 Noisy: Drop {
     fn drop(mut self) {
-        announce("drop ", self.id)
+        droplog.record(self.id)
     }
-}
-
-fn announce(prefix: str, id: i32) {
-    let mut line = String.from(prefix)
-    line.push_str(id.to_string())
-    println(line)
-}
-
-fn show(n: i32) {
-    println(n.to_string())
 }
 
 fn parse_num(s: str): Result<i32, ParseError> {
@@ -81,21 +61,25 @@ fn with_cleanup(fail: bool): Result<i32, ParseError> {
     Result.Ok(n)
 }
 
-fn main() {
-    println(describe(checked_num("42")))
-    println(describe(checked_num("")))
-    println(describe(checked_num("abc")))
-    println(describe(checked_num("500")))
+test "? converts the error through From" {
+    assert_eq(describe(checked_num("42")), "ok")?
+    assert_eq(describe(checked_num("")), "empty")?
+    assert_eq(describe(checked_num("abc")), "not a number")?
+    assert_eq(describe(checked_num("500")), "too big")?
+}
 
-    show(add_options(Option.Some(2), Option.Some(3)) orelse -1)
-    show(add_options(Option.Some(2), Option.None) orelse -1)
+test "? on Option" {
+    assert_eq(add_options(Option.Some(2), Option.Some(3)) orelse -1, 5)?
+    assert_eq(add_options(Option.Some(2), Option.None) orelse -1, -1)?
+}
 
-    match with_cleanup(true) {
-        Result.Err(_) => println("failed"),
-        Result.Ok(_) => println("ok"),
-    }
-    match with_cleanup(false) {
-        Result.Err(_) => println("failed"),
-        Result.Ok(_) => println("ok"),
-    }
+test "an early return through ? drops the locals" {
+    let failed = with_cleanup(true)
+    assert_eq(droplog.count(), 1)?
+    assert_eq(droplog.at(0), 1)?
+    assert(failed.is_err())?
+    let ok = with_cleanup(false)
+    assert_eq(droplog.count(), 2)?
+    assert_eq(droplog.at(1), 1)?
+    assert(ok.is_ok())?
 }
