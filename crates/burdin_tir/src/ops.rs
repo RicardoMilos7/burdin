@@ -148,11 +148,12 @@ pub enum Builtin {
     StdinReadLine,
     /// `__stdin_read_to_string()`: the rest of standard input as a `String`.
     StdinReadToString,
-    /// `__stdin_avail()`: how many bytes of standard input are buffered, reading a block first when none are; 0 is
-    /// the end of the input and -1 a read error.
-    StdinAvail,
-    /// `__stdin_next_byte()`: takes the next buffered byte of standard input (only after `__stdin_avail` was positive).
-    StdinNextByte,
+    /// `__stdin_read(mut buf, max) -> isize`: appends up to `max` buffered bytes of standard input to `buf` in one
+    /// copy, reading a block first when none are buffered; 0 is the end of the input and -1 a read error.
+    StdinRead,
+    /// `__stdin_read_until(delim, mut buf) -> isize`: appends standard input to `buf` up to and including the first
+    /// `delim` (or to the end of the input), one block at a time; returns the count, or -1 on a read error.
+    StdinReadUntil,
     /// `__stdin_error()`: the OS code of the last standard-input read error (`spec/errors.md`, ERR11).
     StdinError,
     /// `__read_dir(path)`: the names of the entries in a directory (`spec/stdlib.md`, issue #411).

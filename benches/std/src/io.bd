@@ -1,0 +1,72 @@
+// `std/src/io.bd` (issue #1035): reading 100 MiB of standard input through `Stdin.read` and through
+// `Stdin.read_until`. Each call of a body makes the file the process's standard input (`dup2` onto descriptor 0) and
+// reads it to the end, so every call measures the same bytes; the runtime's buffer is empty again at the end of the
+// input, so the next redirect starts clean. The file lives under `target/`, which git ignores; the first call writes
+// it, during the warmup.
+
+extern "C" {
+    fn fopen(path: CPtr<CChar>, mode: CPtr<CChar>): CPtr<u8>
+    fn fileno(file: CPtr<u8>): i32
+    fn fclose(file: CPtr<u8>): i32
+    fn dup2(from: i32, to: i32): i32
+}
+
+const ROOT: str = "target/stdbench-io"
+const INPUT: str = "target/stdbench-io/stdin.txt"
+
+// 64 bytes per line: 63 characters and a newline. 1,638,400 lines = 100 MiB.
+const LINE_64: str = "the quick brown fox jumps over the lazy dog 0123456789 abcdefgh\n"
+
+/// Makes the 100 MiB input file the process's standard input, writing the file first when it is missing.
+fn stdin_from_file() {
+    if !exists(INPUT) {
+        create_dir_all(ROOT).unwrap()
+        let mut w = BufWriter.with_capacity(65536, File.create(INPUT).unwrap())
+        let block = LINE_64.repeat(1024)
+        let mut i = 0
+        while i < 1600 {
+            w.write_text(block.as_str()).unwrap()
+            i = i + 1
+        }
+        w.flush().unwrap()
+    }
+    let path = CString.from(INPUT)
+    let mode = CString.from("rb")
+    let file = unsafe { fopen(path.as_ptr(), mode.as_ptr()) }
+    if unsafe { file.is_null() || dup2(fileno(file), 0) < 0 } {
+        panic("cannot redirect standard input")
+    }
+    let _ = unsafe { fclose(file) }
+}
+
+bench "stdin read 100 MiB" {
+    stdin_from_file()
+    let mut input = stdin()
+    let mut buf = List<u8>.with_capacity(65536)
+    let mut total: usize = 0
+    loop {
+        let n = input.read(mut buf, 65536).unwrap()
+        if n == 0 {
+            break
+        }
+        total = total + n
+        buf.clear()
+    }
+    black_box(total)
+}
+
+bench "stdin read_until 100 MiB" {
+    stdin_from_file()
+    let mut input = stdin()
+    let mut line = List<u8>.with_capacity(128)
+    let mut total: usize = 0
+    loop {
+        let n = input.read_until(10, mut line).unwrap()
+        if n == 0 {
+            break
+        }
+        total = total + n
+        line.clear()
+    }
+    black_box(total)
+}

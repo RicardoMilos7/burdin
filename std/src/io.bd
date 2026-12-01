@@ -299,76 +299,46 @@ Stdin {
     }
 }
 
+/// The error of a failed standard-input read, from the operating system's code.
+priv fn stdin_error(code: i32): IoError {
+    IoError.Read { path: String.from("<stdin>"), kind: __io_kind(code), os_code: Option.Some(code) }
+}
+
 Stdin : Read {
     /// Appends up to `max` bytes to `buf`. A read takes what the runtime has buffered, reading one block from the
     /// operating system when the buffer is empty, so it returns as soon as some input is there and never waits for
-    /// `max` bytes. `Ok(0)` is the end of the input (or a `max` of 0).
+    /// `max` bytes. `Ok(0)` is the end of the input (or a `max` of 0). The bytes are copied in one block, after
+    /// `buf` has grown to hold them.
     fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
         if max == 0 {
             return Result.Ok(0)
         }
-        let avail = __stdin_avail()
-        if avail < 0 {
-            let code = __stdin_error()
-            return Result.Err(IoError.Read {
-                path: String.from("<stdin>"),
-                kind: __io_kind(code),
-                os_code: Option.Some(code),
-            })
+        let n = __stdin_read(mut buf, max)
+        if n < 0 {
+            return Result.Err(stdin_error(__stdin_error()))
         }
-        let mut n = avail as usize
-        if n > max {
-            n = max
-        }
-        let mut i: usize = 0
-        while i < n {
-            buf.push(__stdin_next_byte())
-            i = i + 1
-        }
-        Result.Ok(n)
+        Result.Ok(n as usize)
     }
 
     /// Reads everything left, up to the end of the input. The bytes are not checked for UTF-8, like a file's.
     fn read_to_string(mut self): Result<String, IoError> {
         match __stdin_read_to_string() {
             Result.Ok(text) => Result.Ok(text),
-            Result.Err(code) => Result.Err(IoError.Read {
-                path: String.from("<stdin>"),
-                kind: __io_kind(code),
-                os_code: Option.Some(code),
-            }),
+            Result.Err(code) => Result.Err(stdin_error(code)),
         }
     }
 }
 
 Stdin : BufRead {
-    /// Appends bytes to `buf` up to and including the first `delim`, or up to the end of the input.
+    /// Appends bytes to `buf` up to and including the first `delim`, or up to the end of the input. The runtime
+    /// searches each buffered block for `delim` and copies the bytes up to it in one block. On a read error the
+    /// bytes read before it stay in `buf`.
     fn read_until(mut self, delim: u8, mut buf: List<u8>): Result<usize, IoError> {
-        let mut total: usize = 0
-        loop {
-            let avail = __stdin_avail()
-            if avail < 0 {
-                let code = __stdin_error()
-                return Result.Err(IoError.Read {
-                    path: String.from("<stdin>"),
-                    kind: __io_kind(code),
-                    os_code: Option.Some(code),
-                })
-            }
-            if avail == 0 {
-                return Result.Ok(total)
-            }
-            let mut left = avail as usize
-            while left > 0 {
-                let b = __stdin_next_byte()
-                buf.push(b)
-                total = total + 1
-                left = left - 1
-                if b == delim {
-                    return Result.Ok(total)
-                }
-            }
+        let n = __stdin_read_until(delim, mut buf)
+        if n < 0 {
+            return Result.Err(stdin_error(__stdin_error()))
         }
+        Result.Ok(n as usize)
     }
 
     /// Reads one line without its terminator (a `\n`, or the `\r` of a `\r\n`). `Ok(None)` is the end of the
@@ -376,11 +346,7 @@ Stdin : BufRead {
     fn read_line(mut self): Result<Option<String>, IoError> {
         match __stdin_read_line() {
             Result.Ok(line) => Result.Ok(line),
-            Result.Err(code) => Result.Err(IoError.Read {
-                path: String.from("<stdin>"),
-                kind: __io_kind(code),
-                os_code: Option.Some(code),
-            }),
+            Result.Err(code) => Result.Err(stdin_error(code)),
         }
     }
 }

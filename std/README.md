@@ -51,7 +51,7 @@ the number methods (`to_string`, `parse`, `wrapping_*`, `checked_*`, `min`, `max
 `__file_set_len`, `__file_close`, `__file_error`, `__read_dir`, `__create_dir`, `__remove_dir`, `__remove_file`,
 `__rename`, `__metadata`, `__canonicalize`, `__io_kind`, `__stdout_write`, `__stdout_write_line`,
 `__stdout_write_bytes`, `__stdout_flush`, `__stderr_write`, `__stderr_write_line`, `__stderr_write_bytes`,
-`__is_terminal`, `__stdin_read_line`, `__stdin_read_to_string`, `__stdin_avail`, `__stdin_next_byte`,
+`__is_terminal`, `__stdin_read_line`, `__stdin_read_to_string`, `__stdin_read`, `__stdin_read_until`,
 `__stdin_error`, `__args`, `__env_get`, `__env_set`, `__env_set_bytes`, `__env_remove`, `__current_dir`,
 `__set_current_dir`, `__set_current_dir_bytes`, `__env_list`, `__process_spawn`, `__process_wait`,
 `__process_close`, `__pipe_read_to_string`, `__pipe_read_line`, `__pipe_read_both`, `__pipe_write`,

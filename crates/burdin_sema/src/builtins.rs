@@ -31,8 +31,8 @@ pub(crate) fn builtin(name: &str) -> Option<Builtin> {
         "__is_terminal" => Builtin::IsTerminal,
         "__stdin_read_line" => Builtin::StdinReadLine,
         "__stdin_read_to_string" => Builtin::StdinReadToString,
-        "__stdin_avail" => Builtin::StdinAvail,
-        "__stdin_next_byte" => Builtin::StdinNextByte,
+        "__stdin_read" => Builtin::StdinRead,
+        "__stdin_read_until" => Builtin::StdinReadUntil,
         "__stdin_error" => Builtin::StdinError,
         "__read_dir" => Builtin::ReadDir,
         "__dir_open" => Builtin::DirOpen,
@@ -220,8 +220,7 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
         Builtin::StdinReadLine => globals.result_ty(globals.option_ty(Ty::String), os_code()),
         Builtin::StdinReadToString => globals.result_ty(Ty::String, os_code()),
         Builtin::IsTerminal => Ty::Bool,
-        Builtin::StdinAvail => Ty::Int(IntTy::Isize),
-        Builtin::StdinNextByte => Ty::Int(IntTy::U8),
+        Builtin::StdinRead | Builtin::StdinReadUntil => Ty::Int(IntTy::Isize),
         Builtin::StdinError => Ty::Int(IntTy::I32),
         Builtin::FileError => Ty::Int(IntTy::I32),
         Builtin::ReadDir => globals.result_ty(globals.list_of(Ty::String), os_code()),
@@ -306,8 +305,6 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
         | Builtin::StdoutFlush
         | Builtin::StdinReadLine
         | Builtin::StdinReadToString
-        | Builtin::StdinAvail
-        | Builtin::StdinNextByte
         | Builtin::StdinError
         | Builtin::FileError => Vec::new(),
         Builtin::ProcessClose | Builtin::PipeClose => vec![ParamSig::plain(Ty::Int(IntTy::Usize))],
@@ -371,6 +368,18 @@ pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
             buf.mut_param = true;
             buf.exclusive = true;
             vec![ParamSig::plain(Ty::Int(IntTy::I32)), buf, ParamSig::plain(Ty::Int(IntTy::Usize))]
+        }
+        // The buffer is the caller's list, as for `__file_read`: the runtime appends a block of standard input.
+        Builtin::StdinRead | Builtin::StdinReadUntil => {
+            let mut buf = ParamSig::plain(globals.list_of(Ty::Int(IntTy::U8)));
+            buf.by_ref = true;
+            buf.mut_param = true;
+            buf.exclusive = true;
+            if b == Builtin::StdinRead {
+                vec![buf, ParamSig::plain(Ty::Int(IntTy::Usize))]
+            } else {
+                vec![ParamSig::plain(Ty::Int(IntTy::U8)), buf]
+            }
         }
         Builtin::FileWrite => {
             vec![ParamSig::plain(Ty::Int(IntTy::I32)), ParamSig::plain(Ty::Slice(Box::new(Ty::Int(IntTy::U8))))]
@@ -1037,14 +1046,22 @@ mod tests {
         assert_eq!(bytes.params[0].ty, Ty::Slice(Box::new(Ty::Int(IntTy::U8))));
         assert_eq!(bytes.ret, Ty::Unit);
 
-        assert_eq!(builtin("__stdin_avail"), Some(Builtin::StdinAvail));
-        assert_eq!(builtin("__stdin_next_byte"), Some(Builtin::StdinNextByte));
-        let avail = builtin_sig(Builtin::StdinAvail, &globals);
-        assert!(avail.params.is_empty());
-        assert_eq!(avail.ret, Ty::Int(IntTy::Isize));
-        let next = builtin_sig(Builtin::StdinNextByte, &globals);
-        assert!(next.params.is_empty());
-        assert_eq!(next.ret, Ty::Int(IntTy::U8));
+        assert_eq!(builtin("__stdin_read"), Some(Builtin::StdinRead));
+        assert_eq!(builtin("__stdin_read_until"), Some(Builtin::StdinReadUntil));
+        assert_eq!(builtin("__stdin_avail"), None);
+        assert_eq!(builtin("__stdin_next_byte"), None);
+        let (read, g) = sig_of(Builtin::StdinRead);
+        assert_eq!(read.params.len(), 2);
+        assert_eq!(read.params[0].ty, g.list_of(Ty::Int(IntTy::U8)));
+        assert!(read.params[0].by_ref && read.params[0].mut_param && read.params[0].exclusive);
+        assert_eq!(read.params[1].ty, Ty::Int(IntTy::Usize));
+        assert_eq!(read.ret, Ty::Int(IntTy::Isize));
+        let (until, g) = sig_of(Builtin::StdinReadUntil);
+        assert_eq!(until.params.len(), 2);
+        assert_eq!(until.params[0].ty, Ty::Int(IntTy::U8));
+        assert_eq!(until.params[1].ty, g.list_of(Ty::Int(IntTy::U8)));
+        assert!(until.params[1].by_ref && until.params[1].mut_param && until.params[1].exclusive);
+        assert_eq!(until.ret, Ty::Int(IntTy::Isize));
 
         let tty = builtin_sig(Builtin::IsTerminal, &globals);
         assert_eq!(tty.params[0].ty, Ty::Int(IntTy::I32));

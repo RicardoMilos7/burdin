@@ -194,13 +194,15 @@ pub(crate) struct Runtime<'ctx> {
     /// `(out: *String, err: *i32) -> i32`: reads the rest of standard input; 0 is success and -1 an error,
     /// whose OS code is stored in `err`.
     pub in_read_to_string: FunctionValue<'ctx>,
-    /// `() -> isize`: how many standard-input bytes are buffered, reading a block when none are; 0 is the end of
-    /// the input and -1 a read error, whose OS code `in_error` then reports.
-    pub in_avail: FunctionValue<'ctx>,
+    /// `(out: *List<u8>, max: usize) -> isize`: appends up to `max` buffered standard-input bytes to `out` in one
+    /// copy, reading a block when none are buffered; 0 is the end of the input and -1 a read error, whose OS code
+    /// `in_error` then reports.
+    pub in_read: FunctionValue<'ctx>,
+    /// `(delim: i8, out: *List<u8>) -> isize`: appends standard input to `out` up to and including the first
+    /// `delim`, or to the end of the input, a block at a time; the count, or -1 on a read error (`in_error`).
+    pub in_read_until: FunctionValue<'ctx>,
     /// `() -> i32`: the OS code of the last standard-input read error.
     pub in_error: FunctionValue<'ctx>,
-    /// `() -> i8`: takes the next buffered standard-input byte.
-    pub in_next: FunctionValue<'ctx>,
     /// `(msg, msg_len: usize, file, file_len: usize, line: i32, col: i32)`, never returns.
     pub panic: FunctionValue<'ctx>,
     /// `(msg, msg_len: usize, snip, snip_len: usize, file, file_len: usize, line: i32, col: i32)`, never returns.
@@ -1354,7 +1356,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         argv.set_initializer(&self.ptr_ty.const_null());
         argv.set_linkage(Linkage::Internal);
         // The standard-input block buffer, shared by every read of standard input, and the last read error's
-        // OS code, which `__stdin_avail`'s failure path reports through `__stdin_error`. The file operations keep
+        // OS code, which the failure path of `__stdin_read` and `__stdin_read_until` reports through `__stdin_error`. The file operations keep
         // their last error code the same way, for `__file_error`.
         let in_fill = self.in_fill()?;
         let in_error = self.module.add_global(argc_ty, None, "burdin_rt_in_err");
@@ -1390,9 +1392,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             is_terminal: self.is_terminal()?,
             in_read_line: self.in_read_line(string_push_str, in_fill)?,
             in_read_to_string: self.in_read_to_string(string_push_str, in_fill)?,
-            in_avail: self.in_avail(in_fill, in_error_ptr)?,
+            in_read: self.in_read(string_push_str, in_fill, in_error_ptr)?,
+            in_read_until: self.in_read_until(string_push_str, in_fill, in_error_ptr)?,
             in_error: self.in_error(in_error_ptr)?,
-            in_next: self.in_next()?,
             panic: self.panic(&h)?,
             panic_ctx: self.panic_ctx(&h)?,
             panic_with_str: self.panic_with_str(&h)?,
@@ -2035,33 +2037,113 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(f)
     }
 
-    /// `in_avail() -> isize`: the number of buffered bytes, after reading a block when the buffer is empty. 0 is the
-    /// end of the input and -1 a read error, whose OS code `in_error` then reports.
-    fn in_avail(&mut self, fill: FunctionValue<'ctx>, in_error: PointerValue<'ctx>) -> GenResult<FunctionValue<'ctx>> {
-        let (_, pos, len) = self.in_globals();
-        let (i32_ty, usize_ty) = (self.i32(), self.usize_ty);
-        let f = self.function("burdin_rt_in_avail", usize_ty.fn_type(&[], false));
+    /// `in_read(out: *List<u8>, max) -> isize`: makes the block hold at least one byte, then appends up to `max` of
+    /// its bytes to `out` with one copy (`string_push_str` grows the list first, since a `List<u8>` has a
+    /// `String`'s layout). 0 is the end of the input and -1 a read error, whose OS code `fill` stored in `in_error`.
+    fn in_read(
+        &mut self,
+        push: FunctionValue<'ctx>,
+        fill: FunctionValue<'ctx>,
+        in_error: PointerValue<'ctx>,
+    ) -> GenResult<FunctionValue<'ctx>> {
+        let (buf, pos, len) = self.in_globals();
+        let (i32_ty, usize_ty, ptr_ty) = (self.i32(), self.usize_ty, self.ptr_ty);
+        let f = self.function("burdin_rt_in_read", usize_ty.fn_type(&[ptr_ty.into(), usize_ty.into()], false));
+        let (out, max) = (Self::ptr_param(f, 0), Self::int_param(f, 1));
         let ok = self.block(f, "ok");
         let end = self.block(f, "end");
         let error = self.block(f, "error");
         let check = self.block(f, "check");
-        let err_slot = self.b.build_alloca(i32_ty, "in.err").map_err(llvm_err)?;
-        let r = self.call(fill, &[err_slot.into()])?.expect("fill returns a status").into_int_value();
+        let r = self.call(fill, &[in_error.into()])?.expect("fill returns a status").into_int_value();
         let failed = self.b.build_int_compare(IntPredicate::SLT, r, i32_ty.const_zero(), "failed").map_err(llvm_err)?;
         self.b.build_conditional_branch(failed, error, check).map_err(llvm_err)?;
         self.b.position_at_end(check);
         let ended = self.b.build_int_compare(IntPredicate::EQ, r, i32_ty.const_zero(), "ended").map_err(llvm_err)?;
         self.b.build_conditional_branch(ended, end, ok).map_err(llvm_err)?;
+
         self.b.position_at_end(ok);
         let pos_v = self.b.build_load(usize_ty, pos, "pos").map_err(llvm_err)?.into_int_value();
         let len_v = self.b.build_load(usize_ty, len, "len").map_err(llvm_err)?.into_int_value();
-        let count = self.b.build_int_sub(len_v, pos_v, "count").map_err(llvm_err)?;
-        self.b.build_return(Some(&count)).map_err(llvm_err)?;
+        let avail = self.b.build_int_sub(len_v, pos_v, "avail").map_err(llvm_err)?;
+        let less = self.b.build_int_compare(IntPredicate::ULT, max, avail, "less").map_err(llvm_err)?;
+        let n = self.b.build_select(less, max, avail, "n").map_err(llvm_err)?.into_int_value();
+        let src = self.offset(buf, pos_v)?;
+        self.call(push, &[out.into(), src.into(), n.into()])?;
+        let next = self.b.build_int_add(pos_v, n, "next").map_err(llvm_err)?;
+        self.b.build_store(pos, next).map_err(llvm_err)?;
+        self.b.build_return(Some(&n)).map_err(llvm_err)?;
+
         self.b.position_at_end(end);
         self.b.build_return(Some(&usize_ty.const_zero())).map_err(llvm_err)?;
         self.b.position_at_end(error);
-        let code = self.b.build_load(i32_ty, err_slot, "in.code").map_err(llvm_err)?.into_int_value();
-        self.b.build_store(in_error, code).map_err(llvm_err)?;
+        self.b.build_return(Some(&usize_ty.const_all_ones())).map_err(llvm_err)?;
+        Ok(f)
+    }
+
+    /// `in_read_until(delim: i8, out: *List<u8>) -> isize`: appends standard input to `out` up to and including the
+    /// first `delim`, or up to the end of the input. Each block is searched with `memchr` and its bytes up to the
+    /// match (or all of them) are appended with one copy. Returns the count, or -1 on a read error, whose OS code
+    /// `fill` stored in `in_error`; the bytes appended before the error stay in `out`.
+    fn in_read_until(
+        &mut self,
+        push: FunctionValue<'ctx>,
+        fill: FunctionValue<'ctx>,
+        in_error: PointerValue<'ctx>,
+    ) -> GenResult<FunctionValue<'ctx>> {
+        let (buf, pos, len) = self.in_globals();
+        let (i32_ty, usize_ty, ptr_ty, i8_ty) = (self.i32(), self.usize_ty, self.ptr_ty, self.i8());
+        let f = self.function("burdin_rt_in_read_until", usize_ty.fn_type(&[i8_ty.into(), ptr_ty.into()], false));
+        let (delim, out) = (Self::int_param(f, 0), Self::ptr_param(f, 1));
+        let memchr =
+            libc(self.module, "memchr", ptr_ty.fn_type(&[ptr_ty.into(), i32_ty.into(), usize_ty.into()], false));
+        let total = self.b.build_alloca(usize_ty, "total").map_err(llvm_err)?;
+        self.b.build_store(total, usize_ty.const_zero()).map_err(llvm_err)?;
+        let lp = self.block(f, "loop");
+        let check = self.block(f, "check");
+        let scan = self.block(f, "scan");
+        let end = self.block(f, "end");
+        let error = self.block(f, "error");
+        let found = self.block(f, "found");
+        self.b.build_unconditional_branch(lp).map_err(llvm_err)?;
+
+        self.b.position_at_end(lp);
+        let r = self.call(fill, &[in_error.into()])?.expect("fill returns a status").into_int_value();
+        let failed = self.b.build_int_compare(IntPredicate::SLT, r, i32_ty.const_zero(), "failed").map_err(llvm_err)?;
+        self.b.build_conditional_branch(failed, error, check).map_err(llvm_err)?;
+        self.b.position_at_end(check);
+        let ended = self.b.build_int_compare(IntPredicate::EQ, r, i32_ty.const_zero(), "ended").map_err(llvm_err)?;
+        self.b.build_conditional_branch(ended, end, scan).map_err(llvm_err)?;
+
+        self.b.position_at_end(scan);
+        let pos_v = self.b.build_load(usize_ty, pos, "pos").map_err(llvm_err)?.into_int_value();
+        let len_v = self.b.build_load(usize_ty, len, "len").map_err(llvm_err)?.into_int_value();
+        let avail = self.b.build_int_sub(len_v, pos_v, "avail").map_err(llvm_err)?;
+        let src = self.offset(buf, pos_v)?;
+        let byte = self.b.build_int_z_extend(delim, i32_ty, "delim").map_err(llvm_err)?;
+        let hit = self
+            .call(memchr, &[src.into(), byte.into(), avail.into()])?
+            .expect("memchr returns a pointer")
+            .into_pointer_value();
+        let missed = self.b.build_is_null(hit, "missed").map_err(llvm_err)?;
+        let hit_at = self.b.build_ptr_to_int(hit, usize_ty, "hit").map_err(llvm_err)?;
+        let src_at = self.b.build_ptr_to_int(src, usize_ty, "src").map_err(llvm_err)?;
+        let before = self.b.build_int_sub(hit_at, src_at, "before").map_err(llvm_err)?;
+        let through = self.b.build_int_add(before, usize_ty.const_int(1, false), "through").map_err(llvm_err)?;
+        let n = self.b.build_select(missed, avail, through, "n").map_err(llvm_err)?.into_int_value();
+        self.call(push, &[out.into(), src.into(), n.into()])?;
+        let next = self.b.build_int_add(pos_v, n, "next").map_err(llvm_err)?;
+        self.b.build_store(pos, next).map_err(llvm_err)?;
+        let sum = self.b.build_load(usize_ty, total, "sum").map_err(llvm_err)?.into_int_value();
+        let sum = self.b.build_int_add(sum, n, "sum").map_err(llvm_err)?;
+        self.b.build_store(total, sum).map_err(llvm_err)?;
+        self.b.build_conditional_branch(missed, lp, found).map_err(llvm_err)?;
+
+        self.b.position_at_end(found);
+        self.b.build_return(Some(&sum)).map_err(llvm_err)?;
+        self.b.position_at_end(end);
+        let sum = self.b.build_load(usize_ty, total, "sum").map_err(llvm_err)?.into_int_value();
+        self.b.build_return(Some(&sum)).map_err(llvm_err)?;
+        self.b.position_at_end(error);
         self.b.build_return(Some(&usize_ty.const_all_ones())).map_err(llvm_err)?;
         Ok(f)
     }
@@ -2072,20 +2154,6 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let f = self.function("burdin_rt_in_error", i32_ty.fn_type(&[], false));
         let code = self.b.build_load(i32_ty, global, "in.error").map_err(llvm_err)?;
         self.b.build_return(Some(&code)).map_err(llvm_err)?;
-        Ok(f)
-    }
-
-    /// `in_next() -> i8`: takes the next byte of the standard-input block. The caller has checked `in_avail`.
-    fn in_next(&mut self) -> GenResult<FunctionValue<'ctx>> {
-        let (buf, pos, _) = self.in_globals();
-        let (usize_ty, i8_ty) = (self.usize_ty, self.i8());
-        let f = self.function("burdin_rt_in_next", i8_ty.fn_type(&[], false));
-        let pos_v = self.b.build_load(usize_ty, pos, "pos").map_err(llvm_err)?.into_int_value();
-        let at = self.offset(buf, pos_v)?;
-        let byte = self.b.build_load(i8_ty, at, "byte").map_err(llvm_err)?;
-        let next = self.b.build_int_add(pos_v, usize_ty.const_int(1, false), "next").map_err(llvm_err)?;
-        self.b.build_store(pos, next).map_err(llvm_err)?;
-        self.b.build_return(Some(&byte)).map_err(llvm_err)?;
         Ok(f)
     }
 

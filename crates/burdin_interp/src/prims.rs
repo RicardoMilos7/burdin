@@ -602,8 +602,8 @@ impl<'p> Interp<'p, '_> {
             }
             Builtin::StdinReadLine
             | Builtin::StdinReadToString
-            | Builtin::StdinAvail
-            | Builtin::StdinNextByte
+            | Builtin::StdinRead
+            | Builtin::StdinReadUntil
             | Builtin::StdinError => {
                 return Err(impure("reading standard input", span));
             }
