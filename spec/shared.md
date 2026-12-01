@@ -50,7 +50,7 @@ value that is unsafe to share. `Weak` handles remain deferred.
 `get()` gives a shared view of the value (`&T`); there is no way to mutate through a `Shared`, so a changeable value in
 one is a type that changes through a shared view: a lock (SH8, SH10) or an atomic (SH7).
 
-Tests: `s2_shared/shared_count_stress`, `atomic_shared_handle`, `shared_across_tasks`.
+Tests: `s2_shared/shared_count_stress`, `std/src/sync.bd`.
 
 ## SH2. `Shared<T>` is `Send` and `Sync` when `T` is both
 
@@ -70,7 +70,7 @@ When the count reaches zero the value is dropped and its cell freed, in whicheve
 runs exactly once, whatever the schedule. A handle moved into a task lives as long as that task's closure, and goes
 away when the task finishes.
 
-Tests: `s2_shared/shared_across_tasks`, `leak_free`, `shared_count_stress`.
+Tests: `std/src/sync.bd`, `s2_shared/leak_free`, `s2_shared/shared_count_stress`.
 
 ## SH4. `Send` and `Sync` are derived (decision, issue #214, #218)
 
@@ -149,8 +149,8 @@ what the type must be:
 * A value the task moves in must be `Send`, as for `task.spawn`.
 
 `Mutex<T>` and the atomics are `Sync`, which is why scoped tasks can borrow them and take turns without a `Shared`
-(`s2_shared/atomic_counter`, `mutex_scoped`). A borrow of a value that is not `Sync` is E0280 at the `spawn`
-(`s2_shared/scope_borrow_not_sync`, `lock_not_send`).
+(`std/src/sync.bd`). A borrow of a value that is not `Sync` is E0280 at the `spawn`
+(`s2_shared/scope_borrow_not_sync`, `s2_shared/lock_not_send`).
 
 ## SH7. Atomics (decision, issue #217)
 
@@ -183,7 +183,7 @@ every integer), and `tests/check_tests.py` fails when it is out of date. The ope
 which only the standard library calls and only in `unsafe`. `fetch_max` and `fetch_min` are compare-exchange loops over
 them.
 
-Tests: `s2_shared/atomic_ops`, `atomic_counter`, `atomic_shared_handle`, `shared_count_stress`.
+Tests: `std/src/sync.bd`, `s2_shared/shared_count_stress`.
 
 ## SH8. `Mutex<T>` (decision, issue #216)
 
@@ -212,7 +212,7 @@ m.into_inner(): T               // takes the value out
   `Option.None` and is how a task tests. (The deadlock is not detected.)
 * Dropping a `Mutex<T>` drops the value; the lock's state is freed with it.
 
-Tests: `s2_shared/mutex_basic`, `mutex_counter`, `mutex_scoped`, `stress_mutex`, `stress_mutex_threads`, `lock_not_send`.
+Tests: `std/src/sync.bd`, `s2_shared/stress_mutex`, `s2_shared/stress_mutex_threads`, `s2_shared/lock_not_send`.
 
 ## SH9. Waiting parks the task
 
@@ -245,7 +245,7 @@ rw.get_mut(): &mut T             rw.into_inner(): T
 * Like `Mutex`, the closure forms mean no guard, no poisoning, and no re-entrance: `read` inside `write` on the same
   lock waits forever, `try_read` returns `Option.None`.
 
-Tests: `s2_shared/rwlock_basic`, `stress_rwlock`, `lock_not_send`.
+Tests: `std/src/sync.bd`, `s2_shared/stress_rwlock`, `s2_shared/lock_not_send`.
 
 ## SH11. Nothing is leaked
 
@@ -270,14 +270,14 @@ Tests: `s2_shared/leak_free`.
 
 | Rule | Tests |
 |---|---|
-| SH1 | `s2_shared/shared_count_stress`, `atomic_shared_handle`, `shared_across_tasks` |
-| SH2 | `s2_shared/shared_not_send` (E0280), `shared_across_tasks`, `send_derived` |
-| SH3 | `s2_shared/shared_across_tasks`, `leak_free`, `shared_count_stress` |
+| SH1 | `s2_shared/shared_count_stress`, `std/src/sync.bd` |
+| SH2 | `s2_shared/shared_not_send` (E0280), `std/src/sync.bd`, `s2_shared/send_derived` |
+| SH3 | `std/src/sync.bd`, `s2_shared/leak_free`, `s2_shared/shared_count_stress` |
 | SH4 | `s2_shared/send_derived`, `spawn_non_send`, `spawn_result_non_send`, `thread_non_send`, `channel_non_send`, `generic_send_bound`, `closure_annotation_not_send` (E0280) |
 | SH5 | `s2_shared/send_explicit_impl`, `marker_impl_errors` (E0281) |
-| SH6 | `s2_shared/scope_borrow_not_sync` (E0280), `lock_not_send`, `atomic_counter`, `mutex_scoped` |
-| SH7 | `s2_shared/atomic_ops`, `atomic_counter`, `atomic_shared_handle`, `shared_count_stress` |
-| SH8 | `s2_shared/mutex_basic`, `mutex_counter`, `mutex_scoped`, `stress_mutex`, `stress_mutex_threads`, `lock_not_send` |
+| SH6 | `s2_shared/scope_borrow_not_sync` (E0280), `s2_shared/lock_not_send`, `std/src/sync.bd` |
+| SH7 | `std/src/sync.bd`, `s2_shared/shared_count_stress` |
+| SH8 | `std/src/sync.bd`, `s2_shared/stress_mutex`, `s2_shared/stress_mutex_threads`, `s2_shared/lock_not_send` |
 | SH9 | `s2_shared/mutex_waits_for_holder`, `stress_mutex` |
-| SH10 | `s2_shared/rwlock_basic`, `stress_rwlock`, `lock_not_send` |
+| SH10 | `std/src/sync.bd`, `s2_shared/stress_rwlock`, `s2_shared/lock_not_send` |
 | SH11 | `s2_shared/leak_free` |

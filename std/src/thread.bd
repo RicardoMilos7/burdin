@@ -191,3 +191,17 @@ Thread<T> : Drop {
         }
     }
 }
+
+// Tests moved from tests/s2_tasks (issue #1145).
+
+// `is_finished` reports whether the thread or task is done without waiting; `join` after it never blocks.
+
+test "thread is finished" {
+    let h = thread.spawn(|| 7)
+    while !h.is_finished() {
+        thread.yield_now()
+    }
+    testout.line(format("finished"))
+    testout.line(format("{}", h.join()))
+    assert_eq(testout.taken(), testout.lines(["finished", "7"]))?
+}

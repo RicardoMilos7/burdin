@@ -2656,7 +2656,7 @@ fn thread.yield_now()
 Thread<T> { fn join(own self): T; fn is_finished(self): bool }          // Drop detaches an unjoined thread
 ```
 
-Tests: `s2_tasks/two_tasks`, `moved_value`, `yield_interleave`, `scope_disjoint`, `thread_spawn`, and the rest of the
+Tests: `std/src/task.bd`, `s2_tasks/thread_spawn`, and the rest of the
 folder (`tasks.md` lists them by rule).
 
 ## Channels and `select` (issue #207)
@@ -2717,7 +2717,7 @@ RwLock<T> {
 }
 ```
 
-Tests: `s2_shared/atomic_ops`, `mutex_basic`, `rwlock_basic`, `send_derived`, and the rest of the folder (`shared.md`
+Tests: `std/src/sync.bd`, `s2_shared/send_derived`, and the rest of the folder (`shared.md`
 lists them by rule).
 
 ## Tests
@@ -2736,7 +2736,7 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | `List` capacity, access, and bulk edits | `std/src/list.bd`, `m24_stdlib/list_leaks`, `std/src/list.bd`, `m24_stdlib/list_get_mut_immutable`, `m24_stdlib/list_extend_from_slice_needs_clone`, `m24_stdlib/list_capacity_stored_allocator`, `m24_stdlib/list_with_capacity_in_not_allocator`, `m24_stdlib/list_drain_not_range`, `m24_stdlib/list_append_wrong_allocator`, `m24_stdlib/list_get_mut_borrow`, `std/src/list.bd` |
 | `Map` | `std/src/map`, `m09_stdlib/unit/src/word_count` |
 | Iteration | `m13_iterators/*` (`iterators.md`); `m06_conventions/return_aggregate_two_sources` and its error tests (RT3a) |
-| Tasks, scopes, and threads | `s2_tasks/two_tasks`, `moved_value`, `detach_runs`, `yield_interleave`, `scope_disjoint`, `thread_spawn`, `workers_steal`, `stress_many_tasks` |
+| Tasks, scopes, and threads | `std/src/task.bd`, `s2_tasks/detach_runs`, `std/src/task.bd`, `s2_tasks/thread_spawn`, `std/src/task.bd`, `s2_tasks/stress_many_tasks` |
 | Channels and `select` | `std/src/channel.bd`, `s2_channels/stress_mpmc`, `s2_channels/select_stress` |
 | Networking and asynchronous I/O | `s2_io/net_tcp_echo`, `net_tcp_messages`, `net_tcp_timeout`, `net_tcp_refused`, `net_udp`, `net_lookup_host`, `file_in_task`, `file_fifo_offload`, `blocking_parks_worker`, `timer_parks_task`, `stress_files`, `stress_connections` (`io.md` lists them by rule) |
 | `Ordering`, `cmp`, `Reverse` | `std/src/cmp.bd`, `reverse` |
