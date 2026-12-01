@@ -82,6 +82,6 @@ and compile-fail tests, or are implemented; nothing here was assigned to a futur
 | A runtime-reserved `extern` symbol, a generic `extern` function, or a conflicting declaration signature | `E0163` | `m08_modules/extern_invalid`, `extern_signature_conflict` |
 | A `repr` other than `repr(C)` | `E0164` | `m08_modules/repr_other` |
 | Type arguments on a non-generic type | `E0180` | `m07_generics/type_args_on_non_generic` |
-| A string literal pattern, which the grammar's `Literal` already includes | implemented (no code) | `m04_data/string_patterns`, `nonexhaustive_string` |
+| A string literal pattern, which the grammar's `Literal` already includes | implemented (no code) | `m04_data/unit/src/string_patterns`, `m04_data/nonexhaustive_string` |
 | An inclusive slice range (`s[a..=b]`), which `spec/stdlib.md` already promises | implemented (no code) | `m09_stdlib/slice_inclusive`, `slice_inclusive_bounds`, `slice_inclusive_reversed` |
 | Comparing strings, a branch made unreachable when string ordering landed | removed (dead code) | `m09_stdlib/string_order` |

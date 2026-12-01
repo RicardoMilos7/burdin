@@ -1,0 +1,63 @@
+fn describe(n: i32): str {
+    match n {
+        0 => "zero",
+        1 | 2 | 3 => "small",
+        4..=9 => "medium",
+        x if x < 0 => "negative",
+        10 => "ten",
+        else => "large",
+    }
+}
+
+fn at_binding(n: i32): i32 {
+    match n {
+        v @ 10..=20 => v * 2,
+        else => n,
+    }
+}
+
+fn where_is(x: i32, y: i32): str {
+    match (x, y) {
+        (0, 0) => "origin",
+        (0, _) => "y-axis",
+        (_, 0) => "x-axis",
+        else => "plane",
+    }
+}
+
+fn opt_name(o: Option<i32>): str {
+    match o {
+        Option.Some(0) => "some zero",
+        Option.Some(n) if n > 100 => "some big",
+        Option.Some(_) => "some",
+        Option.None => "none",
+    }
+}
+
+test "literal, or, range, guard, and else patterns" {
+    assert_eq(describe(-5), "negative")?
+    assert_eq(describe(0), "zero")?
+    assert_eq(describe(2), "small")?
+    assert_eq(describe(7), "medium")?
+    assert_eq(describe(10), "ten")?
+    assert_eq(describe(99), "large")?
+}
+
+test "a binding with @" {
+    assert_eq(at_binding(15), 30)?
+    assert_eq(at_binding(5), 5)?
+}
+
+test "tuple patterns" {
+    assert_eq(where_is(0, 0), "origin")?
+    assert_eq(where_is(0, 3), "y-axis")?
+    assert_eq(where_is(4, 0), "x-axis")?
+    assert_eq(where_is(2, 2), "plane")?
+}
+
+test "variant patterns with literals and guards" {
+    assert_eq(opt_name(Option.Some(0)), "some zero")?
+    assert_eq(opt_name(Option.Some(500)), "some big")?
+    assert_eq(opt_name(Option.Some(7)), "some")?
+    assert_eq(opt_name(Option.None), "none")?
+}

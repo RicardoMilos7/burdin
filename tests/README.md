@@ -738,7 +738,7 @@ rule; the existing tests listed in that section remain the main coverage, and th
 | 10. Binary-safe file I/O (#34) | `m09_stdlib/file_io_binary` |
 | 11. `Drop` declaration (#35) | `m05_ownership/drop_signature`, `drop_derive` |
 | 12. Literals and division (#36) | `m02_basics/unit/src/division`, `m02_basics/literal_suffix`, `m02_basics/unit/src/literal_inference` |
-| 13. Declaration layout (#37) | `m04_data/declaration_layout` |
+| 13. Declaration layout (#37) | `m04_data/unit/src/declaration_layout` |
 | 14. Temporary drop timing (#38) | `m05_ownership/drop_block_tail` |
 | 15. Derive outputs (#39) | `m07_generics/derive_values` |
 | 16. Exclusivity places (#40) | the existing `m06_conventions/exclusivity_*` and `disjoint_field_borrows` |

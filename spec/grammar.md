@@ -492,7 +492,7 @@ A bare identifier pattern is a binding unless a unit variant or constant with th
 `Ok`, and `Err` are not such names (they are E0305; write `Option.None` or `.None`). A pattern `.Name` names a variant of
 the scrutinee's enum (`target-typing.md`, TT13). The linter requires bindings to be lowercase. A string literal pattern compares a `str` scrutinee byte
 for byte; the domain of `str` is open, so it never makes a `match` exhaustive without an `else` or `_` arm, and a
-`String` scrutinee needs `as_str` first. `tests/m04_data/string_patterns` and `nonexhaustive_string` witness both.
+`String` scrutinee needs `as_str` first. `tests/m04_data/unit/src/string_patterns` and `tests/m04_data/nonexhaustive_string` witness both.
 
 ## 8. Disambiguation rules
 

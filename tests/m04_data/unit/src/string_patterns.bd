@@ -1,0 +1,60 @@
+// A string literal pattern compares the bytes of a `str` scrutinee. It works on a literal, a slice view, and the
+// empty string, in an or-pattern, and with a guard.
+
+fn let_else(s: str): str {
+    let "abc" = s else {
+        return "let else"
+    }
+    "let else ok"
+}
+
+test "string literal patterns" {
+    let s = "abc"
+    let a = match s {
+        "abc" => "matched",
+        else => "other",
+    }
+    assert_eq(a, "matched")?
+
+    let v = "hello"[1..3]
+    let b = match v {
+        "el" => "view",
+        else => "no",
+    }
+    assert_eq(b, "view")?
+
+    let e = ""
+    let c = match e {
+        "" => "empty",
+        else => "not empty",
+    }
+    assert_eq(c, "empty")?
+
+    let d = match s {
+        "x" | "abc" => "or",
+        else => "other2",
+    }
+    assert_eq(d, "or")?
+
+    let g = match s {
+        "abc" if true => "guarded",
+        else => "unguarded",
+    }
+    assert_eq(g, "guarded")?
+
+    let mut took_if_let = false
+    if let "abc" = s {
+        took_if_let = true
+    }
+    assert(took_if_let)?
+
+    assert_eq(let_else(s), "let else ok")?
+
+    let o: Option<str> = Option.Some("abc")
+    let h = match o {
+        Option.Some("abc") => "some abc",
+        Option.Some(_) => "some other",
+        Option.None => "none",
+    }
+    assert_eq(h, "some abc")?
+}

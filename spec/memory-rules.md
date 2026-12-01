@@ -144,7 +144,7 @@ Tests: `m06_conventions/conventions_basic`, `forward_mut_param`, `mut_needs_mut_
 **CV4 Receivers.** `self` is read-only, `mut self` needs a mutable place and borrows it exclusively, `own self` moves.
 The receiver of a `mut self` method is borrowed mutably without a marker (`c.bump()`); a `mut` marker in receiver
 position is a syntax error (E0001).
-Tests: `m06_conventions/conventions_basic`, `call_site_markers`, `receiver_mut_marker`, `m04_data/struct_and_methods`.
+Tests: `m06_conventions/conventions_basic`, `call_site_markers`, `receiver_mut_marker`, `m04_data/unit/src/struct_and_methods`.
 
 **IC1 Implicit conversion.** A `String` value at a position whose type is `str` is borrowed as a `str`; the `String`
 is not moved, and the view follows the lifetime rules of an explicit `.as_str()` (a view of a temporary or a local

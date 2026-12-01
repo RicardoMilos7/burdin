@@ -1,0 +1,34 @@
+type Id = i32
+
+struct Pair {
+    first: Id
+    second: Id
+}
+
+fn min_max(a: i32, b: i32): (i32, i32) {
+    if a < b { (a, b) } else { (b, a) }
+}
+
+test "tuples are destructured, indexed, and assigned by field" {
+    let (lo, hi) = min_max(9, 4)
+    assert_eq(lo, 4)?
+    assert_eq(hi, 9)?
+
+    let t = (1, "one", true)
+    assert_eq(t.0, 1)?
+    assert_eq(t.1, "one")?
+    assert_eq(t.2, true)?
+
+    let mut m = (0, 0)
+    m.0 = 5
+    m.1 = m.0 + 1
+    assert_eq(m.0, 5)?
+    assert_eq(m.1, 6)?
+}
+
+test "a type alias is the aliased type" {
+    let id: Id = 42
+    assert_eq(id, 42)?
+    let pr = Pair { first: 1, second: 2 }
+    assert_eq(pr.first + pr.second, 3)?
+}
