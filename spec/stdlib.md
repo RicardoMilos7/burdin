@@ -133,6 +133,10 @@ Stdin  { fn is_terminal(self): bool }
   and the last line may have no terminator. `read_to_string` returns everything left, as the empty `String` at the
   end. All of them take bytes from the same buffer, so they can be mixed. Unlike the `Read` and `BufRead` defaults,
   `Stdin.read_line` and `Stdin.read_to_string` do not check the bytes for UTF-8, as with files.
+- `Stdin.read` and `Stdin.read_until` copy from the runtime's buffer a block at a time, never a byte per call:
+  `read` appends what it takes with one copy, after growing `buf` to hold it, and `read_until` searches each
+  buffered block for the delimiter and appends the bytes up to it the same way (issue #1035). On a read error, the
+  bytes `read_until` appended before it stay in `buf`.
 - A read error is `IoError.Read` with the path `<stdin>`, the portable kind, and the OS code (`errors.md`,
   ERR10-ERR11).
 - Because the handles implement interfaces whose methods take `mut self`, a handle is bound with `mut`
@@ -252,7 +256,7 @@ The tests are `m24_stdlib/rw_cursor_read`, `rw_cursor_write_seek`, `rw_read_exac
 `rw_bufreader_lines`, `rw_bufreader_buffering`, `rw_bufwriter`, `rw_bufwriter_drop`, `rw_seek_buffered`, `rw_copy`,
 `rw_bytesmut_write`, `rw_error_propagation`, `rw_reader_needs_read`, `rw_bufreader_capacity_zero`, `rw_allocations`, and
 `rw_bufwriter_capacity_zero`; the stream handles are covered by `io_stdout_handle`, `io_stdout_write_bytes`,
-`io_stderr_write_bytes`, `io_stdin_read_line`, `io_stdin_read_to_string`, `io_stdin_read_bytes`, and
+`io_stderr_write_bytes`, `io_stdin_read_line`, `io_stdin_read_to_string`, `io_stdin_read_bytes`, `io_stdin_blocks`, and
 `io_stdin_buffered_lines`.
 
 ## Numbers and parsing

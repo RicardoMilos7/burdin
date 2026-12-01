@@ -250,11 +250,11 @@ cannot remove (`IoErrorKind.Other`), and a process or pipe failure whose runtime
 
 The compiler primitives behind the I/O functions (`__read_to_string`, `__write_file`, `__file_open` and the other
 file-handle primitives, `__run`, `__read_dir`, `__create_dir`, `__remove_dir`, `__remove_file`, `__rename`,
-`__metadata`, `__canonicalize`, `__stdin_read_line`, `__stdin_read_to_string`, `__stdin_avail`, `__process_spawn`,
+`__metadata`, `__canonicalize`, `__stdin_read_line`, `__stdin_read_to_string`, `__process_spawn`,
 `__pipe_read_to_string`, `__pipe_read_line`, and `__pipe_read_both`) are typed `Result<..., i32>`: the error is the
 operating system's code, which the `std` wrapper turns into the `IoError` with `__io_kind(code)` (ERR11).
-`__stdin_avail` and `__file_*` report the code separately through `__stdin_error` and `__file_error`, because their
-results are the byte counts or a descriptor. The process and pipe primitives report 0 when their runtime path has no
+`__stdin_read`, `__stdin_read_until`, and `__file_*` report the code separately through `__stdin_error` and
+`__file_error`, because their results are the byte counts or a descriptor. The process and pipe primitives report 0 when their runtime path has no
 code, and `std` maps 0 to `IoErrorKind.Other` with `os_code() == Option.None`. The integer parsers stay typed with
 `ParseIntError` and produce a placeholder error value, which the `std` wrapper replaces with `Invalid`.
 

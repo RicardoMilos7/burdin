@@ -1058,25 +1058,36 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.builder.build_call(self.rt.print, &args, "").map_err(llvm_err)?;
                 return Ok(None);
             }
-            Builtin::StdinAvail => {
-                let avail = self
+            Builtin::StdinRead => {
+                // The buffer is the caller's list; the runtime appends to it in place, as `__file_read` does.
+                let Some(buf) = self.place_ptr(&args[0])? else {
+                    return Err("the standard-input read buffer is not a place".into());
+                };
+                let max = self.expr_mode(&args[1], Mode::Use)?;
+                let max = self.need_int(max, &Ty::Int(burdin_tir::IntTy::Usize));
+                let n = self
                     .builder
-                    .build_call(self.rt.in_avail, &[], "avail")
+                    .build_call(self.rt.in_read, &[buf.into(), max.into()], "stdin.read")
                     .map_err(llvm_err)?
                     .try_as_basic_value()
                     .basic()
-                    .expect("in_avail returns a count");
-                return Ok(Some(avail));
+                    .expect("in_read returns a count");
+                return Ok(Some(n));
             }
-            Builtin::StdinNextByte => {
-                let byte = self
+            Builtin::StdinReadUntil => {
+                let delim = self.expr_mode(&args[0], Mode::Use)?;
+                let delim = self.need_int(delim, &Ty::Int(burdin_tir::IntTy::U8));
+                let Some(buf) = self.place_ptr(&args[1])? else {
+                    return Err("the standard-input read buffer is not a place".into());
+                };
+                let n = self
                     .builder
-                    .build_call(self.rt.in_next, &[], "byte")
+                    .build_call(self.rt.in_read_until, &[delim.into(), buf.into()], "stdin.until")
                     .map_err(llvm_err)?
                     .try_as_basic_value()
                     .basic()
-                    .expect("in_next returns a byte");
-                return Ok(Some(byte));
+                    .expect("in_read_until returns a count");
+                return Ok(Some(n));
             }
             Builtin::StdinError => {
                 let code = self

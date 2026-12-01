@@ -1,0 +1,162 @@
+//@ run
+//@ skip-platform: windows
+//> file read_until: 303 chunks, 17598 bytes, equal true
+//> file read: 17598 bytes, every read within max true, equal true
+//> file read mixed: equal true
+//> delim 0: 3 bytes, ends with 0 true
+//> delim 255: 2 bytes, ends with 255 true
+//> missing delim: 5002 bytes, to the end true
+//> pipe read_until: 1200 chunks, 12000 bytes, equal true
+//> eof: 0 0
+
+// `Stdin.read` and `Stdin.read_until` copy whole blocks from the runtime's standard-input buffer (issue #1035).
+// Standard input is replaced with a file and then a pipe (`dup2` onto descriptor 0), each holding more than one
+// block: a 10000-byte line spans blocks, the delimiters 0 and 255 are found, a missing delimiter reads to the end,
+// and reads of different sizes mix with `read_line` on the same buffer. Each redirect happens after the previous
+// input was read to its end, because the runtime keeps the bytes it buffered from the old descriptor.
+
+extern "C" {
+    fn fopen(path: CPtr<CChar>, mode: CPtr<CChar>): CPtr<u8>
+    fn fileno(file: CPtr<u8>): i32
+    fn fclose(file: CPtr<u8>): i32
+    fn dup2(from: i32, to: i32): i32
+    fn close(fd: i32): i32
+    fn pipe(fds: CPtr<i32>): i32
+    fn write(fd: i32, data: CPtr<CChar>, len: usize): isize
+}
+
+fn content(): List<u8> {
+    let mut out = List<u8>.new()
+    let mut i = 0
+    while i < 10000 {
+        out.push(97)
+        i = i + 1
+    }
+    out.push(10)
+    let mut k = 0
+    while k < 300 {
+        out.extend_from_slice("line {k}\n".as_bytes())
+        k = k + 1
+    }
+    for b in [1, 2, 0, 3, 255, 4, 10] {
+        out.push(b as u8)
+    }
+    let mut j = 0
+    while j < 5000 {
+        out.push(122)
+        j = j + 1
+    }
+    out
+}
+
+/// Makes the file at `path` the process's standard input.
+fn stdin_from(path: str) {
+    let c = CString.from(path)
+    let mode = CString.from("rb")
+    let file = unsafe { fopen(c.as_ptr(), mode.as_ptr()) }
+    if unsafe { file.is_null() || dup2(fileno(file), 0) < 0 } {
+        panic("cannot redirect standard input")
+    }
+    let _ = unsafe { fclose(file) }
+}
+
+fn main() {
+    let data = content()
+    File.create("stdin-blocks.bin").unwrap().write_all(data[0..data.len()]).unwrap()
+
+    stdin_from("stdin-blocks.bin")
+    let mut all = List<u8>.new()
+    let mut chunks = 0
+    loop {
+        let before = all.len()
+        let n = stdin().read_until(10, mut all).unwrap()
+        if n == 0 {
+            break
+        }
+        assert_eq(all.len() - before, n)
+        chunks = chunks + 1
+    }
+    println("file read_until: {} chunks, {} bytes, equal {}", chunks, all.len(), all == data)
+
+    stdin_from("stdin-blocks.bin")
+    let mut read = List<u8>.new()
+    let mut within = true
+    loop {
+        let n = stdin().read(mut read, 1000).unwrap()
+        if n == 0 {
+            break
+        }
+        within = within && n <= 1000
+    }
+    println("file read: {} bytes, every read within max {}, equal {}", read.len(), within, read == data)
+
+    // `read` with a small and a large `max`, then `read_line`, then `read_until`, all from one buffer.
+    stdin_from("stdin-blocks.bin")
+    let mut mixed = List<u8>.new()
+    stdin().read(mut mixed, 7).unwrap()
+    stdin().read(mut mixed, 100000).unwrap()
+    stdin().read_until(10, mut mixed).unwrap()
+    let line = stdin().read_line().unwrap().unwrap()
+    mixed.extend_from_slice(line.as_bytes())
+    mixed.push(10)
+    loop {
+        if stdin().read_until(10, mut mixed).unwrap() == 0 {
+            break
+        }
+    }
+    println("file read mixed: equal {}", mixed == data)
+
+    // Past the long line and the 300 numbered lines come the bytes 1, 2, 0, 3, 255, 4.
+    stdin_from("stdin-blocks.bin")
+    let mut skip = List<u8>.new()
+    let mut k = 0
+    while k < 301 {
+        stdin().read_until(10, mut skip).unwrap()
+        k = k + 1
+    }
+    let mut zero = List<u8>.new()
+    let z = stdin().read_until(0, mut zero).unwrap()
+    println("delim 0: {} bytes, ends with 0 {}", z, zero[zero.len() - 1] == 0)
+    let mut high = List<u8>.new()
+    let h = stdin().read_until(255, mut high).unwrap()
+    println("delim 255: {} bytes, ends with 255 {}", h, high[high.len() - 1] == 255)
+
+    // No `~` is left: the rest, 4, a newline, and 5000 `z`s, is read to the end.
+    let mut rest = List<u8>.new()
+    let m = stdin().read_until(126, mut rest).unwrap()
+    println("missing delim: {} bytes, to the end {}", m, rest[0] == 4 && rest[rest.len() - 1] == 122)
+
+    // A pipe: 12000 bytes of ten-byte lines, written before the read end replaces standard input. 12000 bytes fit in
+    // the pipe's buffer on Linux and macOS, so the write does not wait for a reader.
+    let mut fds: [i32; 2] = [0, 0]
+    if unsafe { pipe(&mut fds as CPtr<[i32; 2]> as CPtr<i32>) } != 0 {
+        panic("cannot create a pipe")
+    }
+    let mut piped = List<u8>.new()
+    let mut p = 0
+    while p < 1200 {
+        piped.extend_from_slice("{p:>9}\n".as_bytes())
+        p = p + 1
+    }
+    let text = CString.from(from_utf8(piped[0..piped.len()]).unwrap())
+    let wrote = unsafe { write(fds[1], text.as_ptr(), piped.len()) }
+    assert_eq(wrote as usize, piped.len())
+    let _ = unsafe { close(fds[1]) }
+    if unsafe { dup2(fds[0], 0) } < 0 {
+        panic("cannot redirect standard input")
+    }
+    let _ = unsafe { close(fds[0]) }
+    let mut got = List<u8>.new()
+    let mut lines = 0
+    loop {
+        if stdin().read_until(10, mut got).unwrap() == 0 {
+            break
+        }
+        lines = lines + 1
+    }
+    println("pipe read_until: {} chunks, {} bytes, equal {}", lines, got.len(), got == piped)
+
+    let mut none = List<u8>.new()
+    println("eof: {} {}", stdin().read(mut none, 8).unwrap(), stdin().read_until(10, mut none).unwrap())
+    remove_file("stdin-blocks.bin").unwrap()
+}
