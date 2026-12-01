@@ -28,6 +28,11 @@ enum Either<L, R> : Copy, Clone, Eq, Debug {
 
 Either<L, R> {
     /// Whether this value is `Left`.
+    ///
+    /// ```
+    /// let e: Either<i32, str> = Either.Left(7)
+    /// assert(e.is_left())
+    /// ```
     fn is_left(self): bool {
         match self {
             Either.Left(_) => true,
@@ -36,6 +41,11 @@ Either<L, R> {
     }
 
     /// Whether this value is `Right`.
+    ///
+    /// ```
+    /// let e: Either<i32, str> = Either.Right("ok")
+    /// assert(e.is_right())
+    /// ```
     fn is_right(self): bool {
         match self {
             Either.Left(_) => false,
@@ -44,6 +54,11 @@ Either<L, R> {
     }
 
     /// The `Left` value, or `None` if `Right`.
+    ///
+    /// ```
+    /// let e: Either<i32, str> = Either.Left(7)
+    /// assert_eq(e.left(), Option.Some(7))
+    /// ```
     fn left(own self): Option<L> {
         match self {
             Either.Left(l) => Option.Some(l),
@@ -52,6 +67,11 @@ Either<L, R> {
     }
 
     /// The `Right` value, or `None` if `Left`.
+    ///
+    /// ```
+    /// let e: Either<i32, i32> = Either.Right(9)
+    /// assert_eq(e.right(), Option.Some(9))
+    /// ```
     fn right(own self): Option<R> {
         match self {
             Either.Left(_) => Option.None,
@@ -74,6 +94,11 @@ enum EitherOrBoth<A, B> : Copy, Clone, Eq, Debug {
 
 EitherOrBoth<A, B> {
     /// Whether both items are present.
+    ///
+    /// ```
+    /// let v: EitherOrBoth<i32, char> = EitherOrBoth.Both(1, 'a')
+    /// assert(v.is_both())
+    /// ```
     fn is_both(self): bool {
         match self {
             EitherOrBoth.Both(_, _) => true,
@@ -82,6 +107,11 @@ EitherOrBoth<A, B> {
     }
 
     /// Whether only the left item is present.
+    ///
+    /// ```
+    /// let v: EitherOrBoth<i32, char> = EitherOrBoth.Left(1)
+    /// assert(v.is_left())
+    /// ```
     fn is_left(self): bool {
         match self {
             EitherOrBoth.Left(_) => true,
@@ -90,6 +120,11 @@ EitherOrBoth<A, B> {
     }
 
     /// Whether only the right item is present.
+    ///
+    /// ```
+    /// let v: EitherOrBoth<i32, char> = EitherOrBoth.Right('a')
+    /// assert(v.is_right())
+    /// ```
     fn is_right(self): bool {
         match self {
             EitherOrBoth.Right(_) => true,
@@ -98,6 +133,11 @@ EitherOrBoth<A, B> {
     }
 
     /// The left item if present (`Left` or `Both`).
+    ///
+    /// ```
+    /// let v: EitherOrBoth<i32, char> = EitherOrBoth.Left(1)
+    /// assert_eq(v.left(), Option.Some(1))
+    /// ```
     fn left(own self): Option<A> {
         match self {
             EitherOrBoth.Both(a, _) => Option.Some(a),
@@ -107,6 +147,11 @@ EitherOrBoth<A, B> {
     }
 
     /// The right item if present (`Right` or `Both`).
+    ///
+    /// ```
+    /// let v: EitherOrBoth<i32, char> = EitherOrBoth.Right('a')
+    /// assert_eq(v.right(), Option.Some('a'))
+    /// ```
     fn right(own self): Option<B> {
         match self {
             EitherOrBoth.Both(_, b) => Option.Some(b),
@@ -116,6 +161,11 @@ EitherOrBoth<A, B> {
     }
 
     /// Both items as a pair if present.
+    ///
+    /// ```
+    /// let v: EitherOrBoth<i32, char> = EitherOrBoth.Both(1, 'a')
+    /// assert_eq(v.both(), Option.Some((1, 'a')))
+    /// ```
     fn both(own self): Option<(A, B)> {
         match self {
             EitherOrBoth.Both(a, b) => Option.Some((a, b)),
@@ -152,6 +202,10 @@ enum Position<T> : Copy, Clone, Eq, Debug {
 
 Position<T> {
     /// Unwraps the inner item.
+    ///
+    /// ```
+    /// assert_eq(Position.Only(42).into_inner(), 42)
+    /// ```
     fn into_inner(own self): T {
         match self {
             Position.First(x) => x,
@@ -166,8 +220,12 @@ Position<T> {
 ///
 /// ```
 /// let r = [1, 2, 10, 4].into_iter().fold_while(0, |acc, x| {
-///     if acc + x > 5 { FoldWhile.Done(acc) } else { FoldWhile.Continue(acc + x) }
-/// })
+///         if acc + x > 5 {
+///             FoldWhile.Done(acc)
+///         } else {
+///             FoldWhile.Continue(acc + x)
+///         }
+///     })
 /// assert_eq(r, FoldWhile.Done(3))
 /// ```
 enum FoldWhile<T> : Copy, Clone, Eq, Debug {
@@ -177,6 +235,10 @@ enum FoldWhile<T> : Copy, Clone, Eq, Debug {
 
 FoldWhile<T> {
     /// Unwraps the accumulator.
+    ///
+    /// ```
+    /// assert_eq(FoldWhile.Done(5).into_inner(), 5)
+    /// ```
     fn into_inner(own self): T {
         match self {
             FoldWhile.Continue(x) => x,
@@ -185,6 +247,10 @@ FoldWhile<T> {
     }
 
     /// Whether the fold stopped early with `Done`.
+    ///
+    /// ```
+    /// assert(FoldWhile.Done(5).is_done())
+    /// ```
     fn is_done(self): bool {
         match self {
             FoldWhile.Continue(_) => false,
@@ -205,11 +271,21 @@ struct FormatDisplay : Clone, Eq, Debug {
 
 FormatDisplay {
     /// The formatted text as a `str` view.
+    ///
+    /// ```
+    /// let fd = [1, 2].into_iter().format("-")
+    /// assert_eq(fd.as_str(), "1-2")
+    /// ```
     fn as_str(self): str {
         self.text.as_str()
     }
 
     /// Consumes the wrapper and returns the formatted `String`.
+    ///
+    /// ```
+    /// let s = [1, 2].into_iter().format("-").into_string()
+    /// assert_eq(s, String.from("1-2"))
+    /// ```
     fn into_string(own self): String {
         self.text
     }
@@ -750,7 +826,10 @@ interface Iterator<T> {
     /// A lazy chain that both filters and maps each item: keeps the `Some` values `f` returns and drops `None`.
     ///
     /// ```
-    /// let out = [1, 2, 3, 4].into_iter().filter_map(|x| if x % 2 == 0 { Option.Some(x * 10) } else { Option.None }).to_list()
+    /// let out = [1, 2, 3, 4]
+    ///     .into_iter()
+    ///     .filter_map(|x| if x % 2 == 0 { Option.Some(x * 10) } else { Option.None })
+    ///     .to_list()
     /// assert_eq(out.len(), 2)
     /// assert_eq(out[0], 20)
     /// ```
@@ -773,10 +852,13 @@ interface Iterator<T> {
     /// A lazy chain that threads mutable state through `f` for each item, stopping at the first `None`.
     ///
     /// ```
-    /// let sums = [1, 2, 3].into_iter().scan(0, |st, x| {
-    ///     *st = *st + x
-    ///     Option.Some(*st)
-    /// }).to_list()
+    /// let sums = [1, 2, 3]
+    ///     .into_iter()
+    ///     .scan(0, |st, x| {
+    ///         *st = *st + x
+    ///         Option.Some(*st)
+    ///     })
+    ///     .to_list()
     /// assert_eq(sums[2], 6)
     /// ```
     fn scan<St, U, F: FnMut(&mut St, T): Option<U>>(own self, own state: St, own f: F): ScanIter<Self, T, St, U, F> {
@@ -827,7 +909,10 @@ interface Iterator<T> {
     /// Applies `f` to each item and returns the first `Some` result.
     ///
     /// ```
-    /// assert_eq([1, 2, 3].into_iter().find_map(|x| if x > 1 { Option.Some(x * 10) } else { Option.None }), Option.Some(20))
+    /// assert_eq(
+    ///     [1, 2, 3].into_iter().find_map(|x| if x > 1 { Option.Some(x * 10) } else { Option.None }),
+    ///     Option.Some(20),
+    /// )
     /// ```
     fn find_map<U, F: FnMut(T): Option<U>>(mut self, own f: F): Option<U> {
         let mut f = f
@@ -847,7 +932,9 @@ interface Iterator<T> {
     /// The first item for which `f` returns `Ok(true)`, stopping at the first `Err`.
     ///
     /// ```
-    /// let r: Result<Option<i32>, String> = [1, 2, 3].into_iter().try_find(|x| Result.Ok(*x == 2))
+    /// let r: Result<Option<i32>, String> = [1, 2, 3]
+    ///     .into_iter()
+    ///     .try_find(|x|: Result<bool, String> { Result.Ok(*x == 2) })
     /// assert_eq(r.unwrap(), Option.Some(2))
     /// ```
     fn try_find<E, F: FnMut(&T): Result<bool, E>>(mut self, own f: F): Result<Option<T>, E> {
@@ -872,7 +959,9 @@ interface Iterator<T> {
     /// Reduces the items with a fallible function `f`, stopping at the first `Err`.
     ///
     /// ```
-    /// let r: Result<Option<i32>, String> = [1, 2, 3].into_iter().try_reduce(|a, b| Result.Ok(a + b))
+    /// let r: Result<Option<i32>, String> = [1, 2, 3]
+    ///     .into_iter()
+    ///     .try_reduce(|a, b|: Result<i32, String> { Result.Ok(a + b) })
     /// assert_eq(r.unwrap(), Option.Some(6))
     /// ```
     fn try_reduce<E, F: FnMut(T, T): Result<T, E>>(mut self, own f: F): Result<Option<T>, E> {
@@ -949,7 +1038,10 @@ interface Iterator<T> {
     /// Lexicographically compares the items of `self` and `other` using a partial comparator `f`.
     ///
     /// ```
-    /// assert_eq([1, 2].into_iter().partial_cmp_by([1, 2].into_iter(), |a, b| Option.Some(a.cmp(b))), Option.Some(Ordering.Equal))
+    /// assert_eq(
+    ///     [1, 2].into_iter().partial_cmp_by([1, 2].into_iter(), |a, b| Option.Some(a.cmp(b))),
+    ///     Option.Some(Ordering.Equal),
+    /// )
     /// ```
     fn partial_cmp_by<U, J: Iterator<U>, F: FnMut(T, U): Option<Ordering>>(
         mut self,
@@ -1141,10 +1233,17 @@ interface Iterator<T> {
     /// and continues with `b`.
     ///
     /// ```
-    /// let merged = [1, 1, 2, 3, 3].into_iter().coalesce(|a, b| {
-    ///     if a == b { Result.Ok(a + b) } else { Result.Err((a, b)) }
-    /// }).to_list()
-    /// assert_eq(merged[0], 2)
+    /// let merged = [1, 1, 2, 3, 3]
+    ///     .into_iter()
+    ///     .coalesce(|a, b| {
+    ///         if a == b {
+    ///             Result.Ok(a + b)
+    ///         } else {
+    ///             Result.Err((a, b))
+    ///         }
+    ///     })
+    ///     .to_list()
+    /// assert_eq(merged[0], 4)
     /// ```
     fn coalesce<F: FnMut(T, T): Result<T, (T, T)>>(own self, own f: F): CoalesceIter<Self, T, F> {
         let current: Option<T> = Option.None
@@ -1637,7 +1736,13 @@ interface Iterator<T> {
     /// Maps each item to `Either<L, R>` and collects `Left` and `Right` values into two lists.
     ///
     /// ```
-    /// let (l, r) = [1, 2, 3].into_iter().partition_map(|x| if x % 2 == 0 { Either.Left(x) } else { Either.Right(x * 10) })
+    /// let (l, r) = [1, 2, 3].into_iter().partition_map(|x|: Either<i32, i32> {
+    ///         if x % 2 == 0 {
+    ///             Either.Left(x)
+    ///         } else {
+    ///             Either.Right(x * 10)
+    ///         }
+    ///     })
     /// assert_eq(l.len(), 1)
     /// assert_eq(r.len(), 2)
     /// ```
@@ -2018,8 +2123,12 @@ interface Iterator<T> {
     ///
     /// ```
     /// let r = [1, 2, 10, 4].into_iter().fold_while(0, |acc, x| {
-    ///     if acc + x > 5 { FoldWhile.Done(acc) } else { FoldWhile.Continue(acc + x) }
-    /// })
+    ///         if acc + x > 5 {
+    ///             FoldWhile.Done(acc)
+    ///         } else {
+    ///             FoldWhile.Continue(acc + x)
+    ///         }
+    ///     })
     /// assert_eq(r, FoldWhile.Done(3))
     /// ```
     fn fold_while<A, F: FnMut(A, T): FoldWhile<A>>(mut self, own init: A, own f: F): FoldWhile<A> {
@@ -2575,10 +2684,13 @@ FuseIter<I, T> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T> {
 /// The lazy `scan` chain: threads mutable state through each item.
 ///
 /// ```
-/// let out = [1, 2, 3].into_iter().scan(0, |s, x| {
-///     *s = *s + x
-///     Option.Some(*s)
-/// }).to_list()
+/// let out = [1, 2, 3]
+///     .into_iter()
+///     .scan(0, |s, x| {
+///         *s = *s + x
+///         Option.Some(*s)
+///     })
+///     .to_list()
 /// assert_eq(out[2], 6)
 /// ```
 struct ScanIter<I, T, St, U, F: FnMut(&mut St, T): Option<U>> {
@@ -3317,6 +3429,12 @@ PeekIter<I, T> where I: Iterator<T> {
 }
 
 /// The lazy `take_while_ref` chain over a borrowed `PeekIter`.
+///
+/// ```
+/// let mut it = [1, 2, 3].into_iter().peekable()
+/// assert_eq(it.take_while_ref(|x| *x < 3).count(), 2)
+/// assert_eq(it.next(), Option.Some(3))
+/// ```
 struct TakeWhileRefIter<R, F> {
     inner: R,
     f: F,
@@ -3403,6 +3521,10 @@ priv fn iter_cycle<I: Iterator<T> + Clone, T>(own it: I): CycleIter<I, T> {
 // ---- itertools-inspired adapters and helper structs -----------------------------------------------------------------
 
 /// The lazy `chunks` chain: yields non-overlapping `List<T>` chunks of at most `size` items.
+///
+/// ```
+/// assert_eq([1, 2, 3].into_iter().chunks(2).count(), 2)
+/// ```
 struct IterChunks<I, T> : Clone {
     inner: I,
     size: usize,
@@ -3425,6 +3547,11 @@ IterChunks<I, T> : Iterator<List<T>> where I: Iterator<T> {
 }
 
 /// The lazy `batching` chain.
+///
+/// ```
+/// let out = [1, 2, 3, 4].into_iter().batching(|it| (*it).next()).to_list()
+/// assert_eq(out.len(), 4)
+/// ```
 struct BatchingIter<I, T, U, F: FnMut(&mut I): Option<U>> {
     inner: I,
     f: F,
@@ -3441,6 +3568,10 @@ where
 }
 
 /// The lazy `tuples` chain: yields non-overlapping pairs `(T, T)`.
+///
+/// ```
+/// assert_eq([1, 2, 3, 4].into_iter().tuples().count(), 2)
+/// ```
 struct TuplesIter<I, T> : Clone {
     inner: I,
 }
@@ -3460,6 +3591,10 @@ TuplesIter<I, T> : Iterator<(T, T)> where I: Iterator<T> {
 }
 
 /// The lazy `tuple_windows` chain: yields overlapping pairs `(T, T)`.
+///
+/// ```
+/// assert_eq([1, 2, 3].into_iter().tuple_windows().count(), 2)
+/// ```
 struct TupleWindowsIter<I, T> : Clone {
     inner: I,
     prev: Option<T>,
@@ -3491,6 +3626,10 @@ where
 }
 
 /// The lazy `circular_tuple_windows` chain: yields overlapping pairs `(T, T)` wrapping the last item to the first.
+///
+/// ```
+/// assert_eq([1, 2, 3].into_iter().circular_tuple_windows().count(), 3)
+/// ```
 struct CircularTupleWindowsIter<T> : Clone {
     items: List<T>,
     index: usize,
@@ -3511,6 +3650,10 @@ CircularTupleWindowsIter<T> : Iterator<(T, T)> where T: Clone {
 }
 
 /// The lazy `tuple_combinations` chain: yields all 2-element combinations `(T, T)`.
+///
+/// ```
+/// assert_eq([1, 2, 3].into_iter().tuple_combinations().count(), 3)
+/// ```
 struct TupleCombinationsIter<T> : Clone {
     items: List<T>,
     i: usize,
@@ -3534,6 +3677,10 @@ TupleCombinationsIter<T> : Iterator<(T, T)> where T: Clone {
 }
 
 /// The lazy `chunk_by` chain: yields `(K, List<T>)` for each consecutive run with equal key.
+///
+/// ```
+/// assert_eq([1, 1, 2].into_iter().chunk_by(|x| *x).count(), 2)
+/// ```
 struct ChunkByIter<I, T, K: Eq, F: FnMut(&T): K> {
     inner: I,
     key: F,
@@ -3579,6 +3726,14 @@ where
 }
 
 /// The lazy `coalesce` chain.
+///
+/// ```
+/// let out = [1, 1, 3]
+///     .into_iter()
+///     .coalesce(|a, b| if a == b { Result.Ok(a + b) } else { Result.Err((a, b)) })
+///     .to_list()
+/// assert_eq(out[0], 2)
+/// ```
 struct CoalesceIter<I, T, F: FnMut(T, T): Result<T, (T, T)>> {
     inner: I,
     f: F,
@@ -3618,6 +3773,10 @@ where
 }
 
 /// The lazy `unique` chain.
+///
+/// ```
+/// assert_eq([1, 2, 1].into_iter().unique().count(), 2)
+/// ```
 struct UniqueIter<I, T: Eq> {
     inner: I,
     seen: Set<T>,
@@ -3643,6 +3802,10 @@ where
 }
 
 /// The lazy `unique_by` chain.
+///
+/// ```
+/// assert_eq([1, 3, 2].into_iter().unique_by(|x| *x % 2).count(), 2)
+/// ```
 struct UniqueByIter<I, T, K: Eq, F: FnMut(&T): K> {
     inner: I,
     f: F,
@@ -3671,6 +3834,10 @@ where
 }
 
 /// The lazy `duplicates` chain.
+///
+/// ```
+/// assert_eq([1, 2, 1].into_iter().duplicates().count(), 1)
+/// ```
 struct DuplicatesIter<I, T: Eq> {
     inner: I,
     seen: Map<T, bool>,
@@ -3711,6 +3878,10 @@ where
 }
 
 /// The lazy `duplicates_by` chain.
+///
+/// ```
+/// assert_eq([1, 3, 2].into_iter().duplicates_by(|x| *x % 2).count(), 1)
+/// ```
 struct DuplicatesByIter<I, T, K: Eq, F: FnMut(&T): K> {
     inner: I,
     f: F,
@@ -3754,6 +3925,10 @@ where
 }
 
 /// The lazy `dedup` chain: keeps the first item of each consecutive run of equal items.
+///
+/// ```
+/// assert_eq([1, 1, 2].into_iter().dedup().count(), 2)
+/// ```
 struct DedupIter<I, T> : Clone {
     inner: I,
     current: Option<T>,
@@ -3789,6 +3964,10 @@ where
 }
 
 /// The lazy `dedup_by` chain.
+///
+/// ```
+/// assert_eq([1, 1, 2].into_iter().dedup_by(|a, b| *a == *b).count(), 2)
+/// ```
 struct DedupByIter<I, T, F: FnMut(&T, &T): bool> {
     inner: I,
     same: F,
@@ -3825,6 +4004,10 @@ where
 }
 
 /// The lazy `dedup_with_count` chain: yields `(count, first_item)` for each consecutive run.
+///
+/// ```
+/// assert_eq([1, 1, 2].into_iter().dedup_with_count().count(), 2)
+/// ```
 struct DedupWithCountIter<I, T> : Clone {
     inner: I,
     current: Option<T>,
@@ -3871,6 +4054,10 @@ where
 }
 
 /// The lazy `dedup_by_with_count` chain.
+///
+/// ```
+/// assert_eq([1, 1, 2].into_iter().dedup_by_with_count(|a, b| *a == *b).count(), 2)
+/// ```
 struct DedupByWithCountIter<I, T, F: FnMut(&T, &T): bool> {
     inner: I,
     same: F,
@@ -3918,6 +4105,12 @@ where
 }
 
 /// The lazy `filter_ok` chain.
+///
+/// ```
+/// let mut rs = List<Result<i32, i32>>.new()
+/// rs.push(Result.Ok(2))
+/// assert_eq(rs.into_iter().filter_ok(|x| *x > 0).count(), 1)
+/// ```
 struct FilterOkIter<I, U, E, F: FnMut(&U): bool> {
     inner: I,
     f: F,
@@ -3944,6 +4137,12 @@ where
 }
 
 /// The lazy `filter_map_ok` chain.
+///
+/// ```
+/// let mut rs = List<Result<i32, i32>>.new()
+/// rs.push(Result.Ok(2))
+/// assert_eq(rs.into_iter().filter_map_ok(|x| Option.Some(x + 1)).count(), 1)
+/// ```
 struct FilterMapOkIter<I, U, E, V, F: FnMut(U): Option<V>> {
     inner: I,
     f: F,
@@ -3971,6 +4170,12 @@ where
 }
 
 /// The lazy `map_ok` chain.
+///
+/// ```
+/// let mut rs = List<Result<i32, i32>>.new()
+/// rs.push(Result.Ok(2))
+/// assert_eq(rs.into_iter().map_ok(|x| x + 1).count(), 1)
+/// ```
 struct MapOkIter<I, U, E, V, F: FnMut(U): V> {
     inner: I,
     f: F,
@@ -3991,6 +4196,13 @@ where
 }
 
 /// The iterator handed to the closure of `process_results`.
+///
+/// ```
+/// let mut rs = List<Result<i32, i32>>.new()
+/// rs.push(Result.Ok(2))
+/// rs.push(Result.Ok(3))
+/// assert_eq(rs.into_iter().process_results(|it| it.sum()), Result.Ok(5))
+/// ```
 struct ProcessResultsIter<R, I, U> {
     inner: I,
     err: R,
@@ -4013,6 +4225,10 @@ ProcessResultsIter<&mut Option<E>, I, U> : Iterator<U> where I: Iterator<Result<
 }
 
 /// The lazy `interleave` chain.
+///
+/// ```
+/// assert_eq([1, 3].into_iter().interleave([2, 4].into_iter()).count(), 4)
+/// ```
 struct InterleaveIter<I, J, T> : Clone {
     first: I,
     second: J,
@@ -4042,6 +4258,10 @@ where
 }
 
 /// The lazy `interleave_shortest` chain.
+///
+/// ```
+/// assert_eq([1, 3, 5].into_iter().interleave_shortest([2].into_iter()).count(), 3)
+/// ```
 struct InterleaveShortestIter<I, J, T> : Clone {
     first: I,
     second: J,
@@ -4069,6 +4289,10 @@ where
 }
 
 /// The lazy `intersperse` chain.
+///
+/// ```
+/// assert_eq([1, 2, 3].into_iter().intersperse(0).count(), 5)
+/// ```
 struct IntersperseIter<I, T> : Clone {
     inner: I,
     sep: T,
@@ -4102,6 +4326,10 @@ where
 }
 
 /// The lazy `intersperse_with` chain.
+///
+/// ```
+/// assert_eq([1, 2, 3].into_iter().intersperse_with(|| 0).count(), 5)
+/// ```
 struct IntersperseWithIter<I, T, F: FnMut(): T> {
     inner: I,
     f: F,
@@ -4135,6 +4363,10 @@ where
 }
 
 /// The lazy `zip_longest` chain.
+///
+/// ```
+/// assert_eq([1].into_iter().zip_longest([2, 3].into_iter()).count(), 2)
+/// ```
 struct ZipLongestIter<I, T, J, U> : Clone {
     first: I,
     second: J,
@@ -4156,6 +4388,10 @@ where
 }
 
 /// The lazy `zip_eq` chain: panics if the two iterators have different lengths.
+///
+/// ```
+/// assert_eq([1, 2].into_iter().zip_eq([3, 4].into_iter()).count(), 2)
+/// ```
 struct ZipEqIter<I, T, J, U> : Clone {
     first: I,
     second: J,
@@ -4176,6 +4412,10 @@ where
 }
 
 /// The lazy `cartesian_product` chain.
+///
+/// ```
+/// assert_eq([1, 2].into_iter().cartesian_product([3, 4].iter()).count(), 4)
+/// ```
 struct CartesianProductIter<I, T, J, U> : Clone {
     a: I,
     b_orig: J,
@@ -4223,6 +4463,13 @@ where
 }
 
 /// The lazy `multi_cartesian_product` chain.
+///
+/// ```
+/// let mut ls = List<List<i32>>.new()
+/// ls.push(List.from([1, 2]))
+/// ls.push(List.from([3, 4]))
+/// assert_eq(ls.into_iter().map(|l| l.into_iter()).multi_cartesian_product().count(), 4)
+/// ```
 struct MultiCartesianProductIter<U> : Clone {
     pools: List<List<U>>,
     indices: List<usize>,
@@ -4260,6 +4507,10 @@ MultiCartesianProductIter<U> : Iterator<List<U>> where U: Clone {
 }
 
 /// The lazy `merge` chain for two `Ord` iterators.
+///
+/// ```
+/// assert_eq([1, 3].into_iter().merge([2, 4].into_iter()).count(), 4)
+/// ```
 struct MergeIter<I, J, T> : Clone {
     first: I,
     second: J,
@@ -4300,6 +4551,10 @@ where
 }
 
 /// The lazy `merge_by` chain.
+///
+/// ```
+/// assert_eq([1, 3].into_iter().merge_by([2, 4].into_iter(), |a, b| *a <= *b).count(), 4)
+/// ```
 struct MergeByIter<I, J, T, F: FnMut(&T, &T): bool> {
     first: I,
     second: J,
@@ -4341,6 +4596,13 @@ where
 }
 
 /// The lazy `kmerge` chain: merges `k` sorted iterators in ascending order.
+///
+/// ```
+/// let mut ls = List<List<i32>>.new()
+/// ls.push(List.from([1, 3]))
+/// ls.push(List.from([2, 4]))
+/// assert_eq(ls.into_iter().map(|l| l.into_iter()).kmerge().count(), 4)
+/// ```
 struct KMergeIter<J, U> {
     iters: List<J>,
     heads: List<U>,
@@ -4379,6 +4641,13 @@ where
 }
 
 /// The lazy `kmerge_by` chain: merges `k` iterators using `is_first(&a, &b)`.
+///
+/// ```
+/// let mut ls = List<List<i32>>.new()
+/// ls.push(List.from([3, 1]))
+/// ls.push(List.from([4, 2]))
+/// assert_eq(ls.into_iter().map(|l| l.into_iter()).kmerge_by(|a, b| *a >= *b).count(), 4)
+/// ```
 struct KMergeByIter<J, U, F: FnMut(&U, &U): bool> {
     iters: List<J>,
     heads: Option<List<U>>,
@@ -4425,6 +4694,10 @@ where
 }
 
 /// The lazy `merge_join_by` chain.
+///
+/// ```
+/// assert_eq([1, 2].into_iter().merge_join_by([2, 3].into_iter(), |a, b| (*a).cmp(*b)).count(), 3)
+/// ```
 struct MergeJoinByIter<I, T, J, U, F: FnMut(&T, &U): Ordering> {
     first: I,
     second: J,
@@ -4470,6 +4743,10 @@ where
 }
 
 /// The lazy `combinations` chain: yields all `k`-element combinations as `List<T>`.
+///
+/// ```
+/// assert_eq([1, 2, 3].into_iter().combinations(2).count(), 3)
+/// ```
 struct CombinationsIter<T> : Clone {
     items: List<T>,
     indices: List<usize>,
@@ -4516,6 +4793,10 @@ CombinationsIter<T> : Iterator<List<T>> where T: Clone {
 }
 
 /// The lazy `combinations_with_replacement` chain.
+///
+/// ```
+/// assert_eq([1, 2].into_iter().combinations_with_replacement(2).count(), 3)
+/// ```
 struct CombinationsWithReplacementIter<T> : Clone {
     items: List<T>,
     indices: List<usize>,
@@ -4562,6 +4843,10 @@ CombinationsWithReplacementIter<T> : Iterator<List<T>> where T: Clone {
 }
 
 /// The lazy `permutations` chain: yields all `k`-element permutations as `List<T>`.
+///
+/// ```
+/// assert_eq([1, 2, 3].into_iter().permutations(2).count(), 6)
+/// ```
 struct PermutationsIter<T> : Clone {
     items: List<T>,
     indices: List<usize>,
@@ -4617,6 +4902,10 @@ PermutationsIter<T> : Iterator<List<T>> where T: Clone {
 }
 
 /// The lazy `powerset` chain: yields all subsets of size `0..=n` in order.
+///
+/// ```
+/// assert_eq([1, 2].into_iter().powerset().count(), 4)
+/// ```
 struct PowersetIter<T> : Clone {
     items: List<T>,
     k: usize,
@@ -4679,6 +4968,11 @@ PowersetIter<T> : Iterator<List<T>> where T: Clone {
 }
 
 /// Wrapper for per-key aggregations over an iterator of `(K, V)` pairs (`into_grouping_map`).
+///
+/// ```
+/// let sums = [(1, 10), (1, 20)].into_iter().into_grouping_map().fold(0, |acc, _k, v| acc + v)
+/// assert_eq(*sums.get(1).unwrap(), 30)
+/// ```
 struct GroupingMap<I, K: Eq, V> {
     inner: I,
 }
@@ -4689,6 +4983,11 @@ where
     K: Eq,
 {
     /// Folds values per key starting from a clone of `init`.
+    ///
+    /// ```
+    /// let sums = [(1, 10), (1, 20)].into_iter().into_grouping_map().fold(0, |acc, _k, v| acc + v)
+    /// assert_eq(*sums.get(1).unwrap(), 30)
+    /// ```
     fn fold<A: Clone, F: FnMut(A, &K, V): A>(own self, own init: A, own f: F): Map<K, A> {
         let mut it = self.inner
         let mut f = f
@@ -4709,6 +5008,11 @@ where
     }
 
     /// Reduces values per key using `f(acc, &key, val)`.
+    ///
+    /// ```
+    /// let sums = [(1, 10), (1, 5)].into_iter().into_grouping_map().reduce(|a, _k, b| a + b)
+    /// assert_eq(*sums.get(1).unwrap(), 15)
+    /// ```
     fn reduce<F: FnMut(V, &K, V): V>(own self, own f: F): Map<K, V> {
         let mut it = self.inner
         let mut f = f
@@ -4730,6 +5034,11 @@ where
     }
 
     /// Counts items per key.
+    ///
+    /// ```
+    /// let cnt = [(1, 'a'), (1, 'b')].into_iter().into_grouping_map().count()
+    /// assert_eq(*cnt.get(1).unwrap(), 2)
+    /// ```
     fn count(own self): Map<K, usize> {
         let mut it = self.inner
         let mut out = Map<K, usize>.new()
@@ -4742,12 +5051,22 @@ where
     }
 
     /// Collects values per key into a `List<V>`.
+    ///
+    /// ```
+    /// let groups = [(1, 'a'), (1, 'b')].into_iter().into_grouping_map().collect_list()
+    /// assert_eq((*groups.get(1).unwrap()).len(), 2)
+    /// ```
     fn collect_list(own self): Map<K, List<V>> {
         iter_into_group_map(self.inner)
     }
 }
 
 /// Wrapper for per-key aggregations over an iterator keyed by `f` (`into_grouping_map_by`).
+///
+/// ```
+/// let sums = [1, 2, 3, 4].into_iter().into_grouping_map_by(|x| *x % 2).fold(0, |acc, _k, v| acc + v)
+/// assert_eq(*sums.get(0).unwrap(), 6)
+/// ```
 struct GroupingMapBy<I, T, K: Eq, F: FnMut(&T): K> {
     inner: I,
     f: F,
@@ -4760,6 +5079,11 @@ where
     F: FnMut(&T): K,
 {
     /// Folds values per key starting from a clone of `init`.
+    ///
+    /// ```
+    /// let sums = [1, 2, 3, 4].into_iter().into_grouping_map_by(|x| *x % 2).fold(0, |acc, _k, v| acc + v)
+    /// assert_eq(*sums.get(0).unwrap(), 6)
+    /// ```
     fn fold<A: Clone, G: FnMut(A, &K, T): A>(own self, own init: A, own g: G): Map<K, A> {
         let mut it = self.inner
         let mut f = self.f
@@ -4782,6 +5106,11 @@ where
     }
 
     /// Reduces values per key using `g(acc, &key, val)`.
+    ///
+    /// ```
+    /// let sums = [1, 2, 3, 4].into_iter().into_grouping_map_by(|x| *x % 2).reduce(|a, _k, b| a + b)
+    /// assert_eq(*sums.get(0).unwrap(), 6)
+    /// ```
     fn reduce<G: FnMut(T, &K, T): T>(own self, own g: G): Map<K, T> {
         let mut it = self.inner
         let mut f = self.f
@@ -4805,12 +5134,22 @@ where
     }
 
     /// Counts items per key.
+    ///
+    /// ```
+    /// let cnt = [1, 2, 3].into_iter().into_grouping_map_by(|x| *x % 2).count()
+    /// assert_eq(*cnt.get(1).unwrap(), 2)
+    /// ```
     fn count(own self): Map<K, usize> {
         let mut it = self.inner
         it.counts_by(self.f)
     }
 
     /// Collects items per key into a `List<T>`.
+    ///
+    /// ```
+    /// let groups = [1, 2, 3].into_iter().into_grouping_map_by(|x| *x % 2).collect_list()
+    /// assert_eq((*groups.get(1).unwrap()).len(), 2)
+    /// ```
     fn collect_list(own self): Map<K, List<T>> {
         let mut it = self.inner
         it.into_group_map_by(self.f)
@@ -4818,6 +5157,13 @@ where
 }
 
 /// The lazy `while_some` chain: yields `U` until the first `Option.None`.
+///
+/// ```
+/// let mut opts = List<Option<i32>>.new()
+/// opts.push(Option.Some(1))
+/// opts.push(Option.None)
+/// assert_eq(opts.into_iter().while_some().count(), 1)
+/// ```
 struct WhileSomeIter<I, U> : Clone {
     inner: I,
     done: bool,
@@ -4839,6 +5185,10 @@ WhileSomeIter<I, U> : Iterator<U> where I: Iterator<Option<U>> {
 }
 
 /// The lazy `pad_using` chain.
+///
+/// ```
+/// assert_eq([1].into_iter().pad_using(3, |i| i as i32).count(), 3)
+/// ```
 struct PadUsingIter<I, T, F: FnMut(usize): T> {
     inner: I,
     min: usize,
@@ -4871,6 +5221,10 @@ where
 }
 
 /// The lazy `with_position` chain.
+///
+/// ```
+/// assert_eq([1, 2].into_iter().with_position().count(), 2)
+/// ```
 struct WithPositionIter<I, T> : Clone {
     inner: I,
     next_item: Option<T>,
@@ -4920,6 +5274,10 @@ WithPositionIter<I, T> : Iterator<Position<T>> where I: Iterator<T> {
 }
 
 /// The lazy `positions` chain: yields indices of items accepted by `f`.
+///
+/// ```
+/// assert_eq([1, 2, 3].into_iter().positions(|x| x % 2 == 1).count(), 2)
+/// ```
 struct PositionsIter<I, T, F: FnMut(T): bool> {
     inner: I,
     f: F,
@@ -4948,6 +5306,11 @@ where
 }
 
 /// The lazy `update` chain: mutates each item in place with `f(&mut x)` before yielding it.
+///
+/// ```
+/// let out = [1, 2].into_iter().update(|x| *x = *x + 1).to_list()
+/// assert_eq(out[0], 2)
+/// ```
 struct UpdateIter<I, T, F: FnMut(&mut T)> {
     inner: I,
     f: F,
@@ -5080,7 +5443,13 @@ priv fn iter_fold_ok<I: Iterator<Result<U, E>>, U, E, A, F: FnMut(A, U): A>(
 }
 
 /// `it.process_results(f)`: passes an iterator of `Ok` items to `f`, returning the first `Err` if one occurs.
-priv fn iter_process_results<I: Iterator<Result<U, E>>, U, E, R, F: FnOnce(ProcessResultsIter<&mut Option<E>, I, U>): R>(
+priv fn iter_process_results<
+    I: Iterator<Result<U, E>>,
+    U,
+    E,
+    R,
+    F: FnOnce(ProcessResultsIter<&mut Option<E>, I, U>): R,
+>(
     own it: I,
     own f: F,
 ): Result<R, E> {
