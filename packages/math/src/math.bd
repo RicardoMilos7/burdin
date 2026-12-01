@@ -20,7 +20,7 @@ use vector.Vector
 
 // Tests moved from tests/s3_math (issue #1145).
 
-// The `math` package end to end (issue #268; spec/md): integers and number theory, the scalar functions,
+// The `math` package end to end (issue #268; spec/math.md): integers and number theory, the scalar functions,
 // closures passed to bisect and simpson, statistics, vectors, a heap-backed matrix, and a fixed-size matrix. The
 // known answers are in tests/math and are checked by tests/check_math.py; this case shows the calls a program makes.
 // Floats are printed rounded to six places, so the output does not depend on the last bit.
@@ -153,7 +153,7 @@ test "usage" {
         ]))?
 }
 
-// Every public member of the `math` package at least once (issue #268; spec/md MA5-MA8): the members the usage
+// Every public member of the `math` package at least once (issue #268; spec/math.md MA5-MA8): the members the usage
 // case does not call, with values small enough to check by hand. The known answers of the algorithms are in tests/
 
 priv fn round6_surface(x: f64): f64 {
@@ -257,7 +257,7 @@ test "surface" {
         ]))?
 }
 
-// A negative tolerance is a programming error (spec/md, MA4, MA9).
+// A negative tolerance is a programming error (spec/math.md, MA4, MA9).
 
 test "abort approx tolerance" [should_panic("approx_eq: a tolerance is negative")] {
     println("before")
@@ -265,7 +265,7 @@ test "abort approx tolerance" [should_panic("approx_eq: a tolerance is negative"
     println("after")
 }
 
-// A bad argument is a programming error: the call panics with a message that names the function (spec/md, MA9).
+// A bad argument is a programming error: the call panics with a message that names the function (spec/math.md, MA9).
 
 test "abort bisect" [should_panic("bisect: the tolerance must be positive")] {
     println("before")
@@ -274,7 +274,7 @@ test "abort bisect" [should_panic("bisect: the tolerance must be positive")] {
     println("after")
 }
 
-// Two slices of different lengths have no covariance: a programming error that panics (spec/md, MA5, MA9).
+// Two slices of different lengths have no covariance: a programming error that panics (spec/math.md, MA5, MA9).
 
 test "abort covariance" [should_panic("covariance: the slices differ in length")] {
     println("before")
@@ -284,7 +284,7 @@ test "abort covariance" [should_panic("covariance: the slices differ in length")
     println("after")
 }
 
-// A bad argument is a programming error: the call panics with a message that names the function (spec/md, MA9).
+// A bad argument is a programming error: the call panics with a message that names the function (spec/math.md, MA9).
 
 test "abort dyn shape" [
     should_panic("DynMatrix.times: the columns of the left side differ from the rows of the right side"),
@@ -297,7 +297,7 @@ test "abort dyn shape" [
     println("after")
 }
 
-// A `DynMatrix` whose value count is not rows times columns is a programming error (spec/md, MA8, MA9).
+// A `DynMatrix` whose value count is not rows times columns is a programming error (spec/math.md, MA8, MA9).
 
 test "abort from list" [should_panic("DynMatrix.from_list: the number of values is not rows * cols")] {
     println("before")
@@ -310,7 +310,7 @@ test "abort from list" [should_panic("DynMatrix.from_list: the number of values 
     println("after")
 }
 
-// A bad argument is a programming error: the call panics with a message that names the function (spec/md, MA9).
+// A bad argument is a programming error: the call panics with a message that names the function (spec/math.md, MA9).
 
 test "abort mod pow" [should_panic("mod_pow: the modulus is zero")] {
     println("before")
@@ -318,7 +318,7 @@ test "abort mod pow" [should_panic("mod_pow: the modulus is zero")] {
     println("after")
 }
 
-// A bad argument is a programming error: the call panics with a message that names the function (spec/md, MA9).
+// A bad argument is a programming error: the call panics with a message that names the function (spec/math.md, MA9).
 
 test "abort not square" [should_panic("Matrix: the matrix is not square")] {
     println("before")
@@ -327,7 +327,7 @@ test "abort not square" [should_panic("Matrix: the matrix is not square")] {
     println("after")
 }
 
-// A bad argument is a programming error: the call panics with a message that names the function (spec/md, MA9).
+// A bad argument is a programming error: the call panics with a message that names the function (spec/math.md, MA9).
 
 test "abort quantile" [should_panic("quantile: p must be between 0 and 1")] {
     println("before")
@@ -336,7 +336,7 @@ test "abort quantile" [should_panic("quantile: p must be between 0 and 1")] {
     println("after")
 }
 
-// Zero intervals are a programming error (spec/md, MA4, MA9).
+// Zero intervals are a programming error (spec/math.md, MA4, MA9).
 
 test "abort simpson" [should_panic("simpson: needs at least one interval")] {
     println("before")

@@ -896,7 +896,7 @@ test "split and splitn" {
 
 // Tests moved from tests/s3_regex (issue #1145).
 
-// The public surface of the `regex` package (spec/md, RX9-RX13): matching, groups and names, iteration,
+// The public surface of the `regex` package (spec/regex.md, RX9-RX13): matching, groups and names, iteration,
 // replacement templates, splitting, escaping, and the error values. The expected lines are the ones the spec's
 // semantics give; tests/check_regex.py checks the same behavior against Python's `re`.
 
