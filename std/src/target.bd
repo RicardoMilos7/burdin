@@ -130,9 +130,9 @@ const env: Env = match os {
 /// ```
 // lint: allow(non_screaming_case)
 const triple: str = match os {
-    Os.Linux => if arch == Arch.Aarch64 { "aarch64-unknown-linux-gnu" } else { "x86_64-unknown-linux-gnu" },
-    Os.MacOs => if arch == Arch.Aarch64 { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" },
-    Os.Windows => if arch == Arch.Aarch64 { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" },
+    Os.Linux => if arch == Arch.Aarch64 { "aarch64-unknown-linux-gnu" } else { "x86_64-unknown-linux-gnu" }
+    Os.MacOs => if arch == Arch.Aarch64 { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" }
+    Os.Windows => if arch == Arch.Aarch64 { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
 }
 
 /// The width of a pointer, and so of `isize` and `usize`, in bits.

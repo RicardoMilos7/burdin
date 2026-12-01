@@ -9,7 +9,11 @@
 // facts agree with each other on every one of the six targets (spec/cross-compilation.md, XC1).
 
 fn verdict(ok: bool): str {
-    if ok { "consistent" } else { "INCONSISTENT" }
+    if ok {
+        "consistent"
+    } else {
+        "INCONSISTENT"
+    }
 }
 
 fn main() {
@@ -36,14 +40,18 @@ fn main() {
     println("triple: {verdict(target.triple == "{arch}{rest}" && vendor_ok && env_ok)}")
 
     let exe = target.exe_suffix == (if windows { ".exe" } else { "" })
-    let dll = target.dll_prefix == (if windows { "" } else { "lib" })
-        && target.dll_suffix == (match target.os {
-            target.Os.Linux => ".so",
-            target.Os.MacOs => ".dylib",
-            target.Os.Windows => ".dll",
-        })
-    let lib = target.staticlib_prefix == target.dll_prefix
-        && target.staticlib_suffix == (if windows { ".lib" } else { ".a" })
+    let dll =
+        target.dll_prefix == (if windows { "" } else { "lib" })
+        && target.dll_suffix ==
+            (
+                match target.os {
+                    target.Os.Linux => ".so",
+                    target.Os.MacOs => ".dylib",
+                    target.Os.Windows => ".dll",
+                }
+            )
+    let lib =
+        target.staticlib_prefix == target.dll_prefix && target.staticlib_suffix == (if windows { ".lib" } else { ".a" })
     println("files: {verdict(exe && dll && lib)}")
 
     let sep = target.path_separator == (if windows { '\\' } else { '/' })
