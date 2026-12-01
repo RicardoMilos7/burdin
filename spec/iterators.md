@@ -261,9 +261,47 @@ return type; a closure with an early `return Result.Err(..)` needs its return ty
 interface default methods, and they are callable on a type parameter bounded by `Iterator<T>` like every other default
 method (IT23).
 
-**Consumers that are not provided (issue #707).** `unzip` needs the pair's two types, which only appear in a bound, so
-a call cannot infer them. `rposition` needs a double-ended source (IT14), which exists now, but it is not written yet. These stay open on the
-issue, as do the language changes they wait for.
+**Consumers that are now provided (issue #1133).** `unzip` (pairs) and `multiunzip` (triples) infer their element types
+from `I: Iterator<(A, B)>` / `I: Iterator<(A, B, C)>`, and the double-ended consumers (`rfold`, `try_rfold`, `rfind`,
+`rposition`, `nth_back`, `advance_back_by`, `dropping_back`) require `I: Iterator<T> + DoubleEndedIterator<T>`.
+
+**Extended `Iterator` and `itertools`-inspired surface (issue #1133).** `std/src/iter.bd` also provides:
+
+- **Additional `std::iter::Iterator` adapters and consumers:** `filter_map`, `fuse`, `scan`, `by_ref`,
+  `map_windows(size, f)` (sliding `[T]` windows), `array_chunks(size)` (full `List<T>` chunks, discarding a shorter
+  tail), `find_map`, `try_find`, `try_reduce`, `advance_by`, `cmp_by`, `partial_cmp`, `partial_cmp_by`, `eq_by`, `ne`,
+  `lt`, `le`, `gt`, `ge`, `is_sorted`, `is_sorted_by`, `is_sorted_by_key`, `is_partitioned`, `size_hint`, `try_len`.
+- **Grouping, chunking, and windowing:** `chunks(size)`, `batching(f)`, `tuples()`, `tuple_windows()`,
+  `circular_tuple_windows()`, `tuple_combinations()`, `chunk_by(key)`, `coalesce(f)`, `tree_reduce(f)`.
+- **Filtering, deduplication, uniqueness, and `Result`/`Option` helpers:** `unique`, `unique_by`, `duplicates`,
+  `duplicates_by`, `dedup`, `dedup_by`, `dedup_with_count`, `dedup_by_with_count`, `filter_ok`, `filter_map_ok`,
+  `map_ok`, `fold_ok`, `process_results`, `try_collect`, `while_some`, `fold_options`.
+- **Combining, zipping, interleaving, and merging:** `interleave`, `interleave_shortest`, `intersperse`,
+  `intersperse_with`, `zip_longest`, `zip_eq`, `cartesian_product`, `multi_cartesian_product`, `merge`, `merge_by`,
+  `kmerge`, `kmerge_by`, `merge_join_by`.
+- **Combinatorics:** `combinations(k)`, `combinations_with_replacement(k)`, `permutations(k)`, `powerset()`.
+- **Sorting, extrema, and k-selection:** `sorted`, `sorted_by`, `sorted_by_key`, `sorted_unstable`,
+  `sorted_unstable_by`, `sorted_unstable_by_key`, `minmax`, `minmax_by`, `minmax_by_key`, `position_min`,
+  `position_max`, `position_min_by`, `position_max_by`, `position_min_by_key`, `position_max_by_key`, `k_smallest`,
+  `k_smallest_by`, `k_smallest_by_key`, `k_largest`, `k_largest_by`, `k_largest_by_key`.
+- **Partitioning, grouping maps, counts, formatting, and misc:** `partition_map`, `into_group_map`,
+  `into_group_map_by`, `into_grouping_map`, `into_grouping_map_by`, `counts`, `counts_by`, `collect_tuple`,
+  `next_tuple`, `multiunzip`, `concat`, `join`, `format`, `format_with`, `PeekIter.take_while_ref`, `pad_using`,
+  `with_position`, `positions`, `find_position`, `find_or_last`, `find_or_first`, `exactly_one`, `at_most_one`,
+  `all_equal`, `all_equal_value`, `all_unique`, `contains`, `tail`, `dropping`, `dropping_back`, `tee`, `update`,
+  `fold_while`.
+- **Helper types:** `Either<L, R>`, `EitherOrBoth<A, B>`, `MinMaxResult<T>`, `Position<T>`, `FoldWhile<T>`,
+  `FormatDisplay`, `GroupingMap<I, K, V>`, and `GroupingMapBy<I, T, K, F>`.
+- **Precedence with `std` collection extensions:** a `std` extension method on a collection (`List.dedup`,
+  `List.rposition`, `List.is_sorted_by`, `List<String>.join`, `Map.update`, `[T].chunks`, `[T].contains`,
+  `[T].is_sorted_by`, `[[T]].concat`, `[String].join`, `[str].join`) wins over the `Iterable` / `Iterator` method of
+  the same name; call `.into_iter()` or chain an adapter first to reach the `Iterator` form.
+- **Not provided:** `map_into` is omitted because Burdin does not define a `From`/`Into` conversion interface; use
+  `map` instead.
+
+Tests: `tests/m24_stdlib/iter_std_adapters.bd`, `iter_std_consumers.bd`, `iter_itertools_grouping.bd`,
+`iter_itertools_dedup_ok.bd`, `iter_itertools_combine.bd`, `iter_itertools_combinatorics.bd`,
+`iter_itertools_sort_extrema.bd`, `iter_itertools_maps.bd`, `iter_itertools_misc.bd`, and `iter_zip_eq_mismatch.bd`.
 
 
 `any` is a keyword (it begins the `any I` existential type, `existentials.md`). A keyword is a member name in a method

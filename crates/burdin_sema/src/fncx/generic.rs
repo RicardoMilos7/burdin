@@ -107,6 +107,7 @@ impl FnCx<'_> {
                 None => self.expr_arg(&args[ai].expr, hint.as_ref(), p.mut_param),
             };
             globals.unify(&p.ty, &e.ty, &mut bindings);
+            bound_iterator_inference(globals, &info.params, &info.bounds, &self.bounds, &mut bindings);
             checked[ai] = Some(e);
         }
         // A type parameter that only appears in another parameter's `Fn` bound (`fn map<U, F: Fn(T): U>`) is
@@ -269,9 +270,11 @@ impl FnCx<'_> {
         {
             return self.generic_call_with_receiver(g, recv, "cmp", args, span);
         }
-        // `sum`, `product`, `min`, `max`, `eq`, and `cmp` of an iterator are compiler-known or functions in `std`,
+        // `sum`, `product`, and the item/shape-bound iterator helpers are compiler-known or functions in `std`,
         // not interface methods, so they apply to a type parameter bounded by `Iterator` here.
-        if (matches!(name.name.as_str(), "sum" | "product") || self.globals.iterator_item_fn(&name.name).is_some())
+        if (matches!(name.name.as_str(), "sum" | "product")
+            || self.globals.iterator_item_fn(&name.name).is_some()
+            || self.globals.iterator_adapter_fn(&name.name).is_some())
             && let Some(e) = self.iterator_method(recv.clone(), name, explicit, args, span, expect)
         {
             return e;
@@ -1093,6 +1096,7 @@ impl FnCx<'_> {
             let hint = generic_hint(globals, &p.ty, &params, &bounds, &bindings);
             let e = self.expr_arg(&args[ai].expr, hint.as_ref(), p.mut_param);
             globals.unify(&p.ty, &e.ty, &mut bindings);
+            bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
             checked[ai] = Some(e);
         }
         let per_param: Vec<Option<tir::Expr>> =
@@ -1198,6 +1202,7 @@ impl FnCx<'_> {
                 None => self.expr_arg(&args[ai].expr, hint.as_ref(), p.mut_param),
             };
             globals.unify(&p.ty, &e.ty, &mut bindings);
+            bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
             checked[ai] = Some(e);
         }
         let per_param: Vec<Option<tir::Expr>> =
@@ -1319,12 +1324,14 @@ impl FnCx<'_> {
         }
         let mut bindings = seed.to_vec();
         globals.unify(&receiver.ty, &recv.ty, &mut bindings);
+        bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
         let mut checked: Vec<Option<tir::Expr>> = (0..args.len()).map(|_| None).collect();
         for (i, p) in pattern.params[1..].iter().enumerate() {
             let Some(ai) = slots[i] else { continue };
             let hint = generic_hint(globals, &p.ty, &params, &bounds, &bindings);
             let e = self.expr_arg(&args[ai].expr, hint.as_ref(), p.mut_param);
             globals.unify(&p.ty, &e.ty, &mut bindings);
+            bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
             checked[ai] = Some(e);
         }
         let per_param: Vec<Option<tir::Expr>> =

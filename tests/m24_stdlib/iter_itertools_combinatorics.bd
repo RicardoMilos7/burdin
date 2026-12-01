@@ -1,0 +1,50 @@
+//@ run
+//> ok
+
+// itertools combinatorics: `combinations`, `combinations_with_replacement`, `permutations`, `powerset`.
+
+fn main() {
+    // combinations
+    let c = [1, 2, 3, 4].into_iter().combinations(2).to_list()
+    assert_eq(c.len(), 6)
+    assert_eq(c[0][0], 1)
+    assert_eq(c[0][1], 2)
+    assert_eq(c[5][0], 3)
+    assert_eq(c[5][1], 4)
+
+    let c0 = [1, 2].into_iter().combinations(0).to_list()
+    assert_eq(c0.len(), 1)
+    assert_eq(c0[0].len(), 0)
+
+    let c_over = [1, 2].into_iter().combinations(3).to_list()
+    assert_eq(c_over.len(), 0)
+
+    // combinations_with_replacement
+    let cwr = [1, 2, 3].into_iter().combinations_with_replacement(2).to_list()
+    assert_eq(cwr.len(), 6)
+    assert_eq(cwr[0][0], 1)
+    assert_eq(cwr[0][1], 1)
+    assert_eq(cwr[5][0], 3)
+    assert_eq(cwr[5][1], 3)
+
+    // permutations
+    let p = [1, 2, 3].into_iter().permutations(2).to_list()
+    assert_eq(p.len(), 6)
+    assert_eq(p[0][0], 1)
+    assert_eq(p[0][1], 2)
+    assert_eq(p[5][0], 3)
+    assert_eq(p[5][1], 2)
+
+    let p3 = [1, 2, 3].into_iter().permutations(3).to_list()
+    assert_eq(p3.len(), 6)
+
+    // powerset
+    let ps = [1, 2, 3].into_iter().powerset().to_list()
+    assert_eq(ps.len(), 8)
+    assert_eq(ps[0].len(), 0)
+    assert_eq(ps[7].len(), 3)
+    assert_eq(ps[7][0], 1)
+    assert_eq(ps[7][2], 3)
+
+    println("ok")
+}

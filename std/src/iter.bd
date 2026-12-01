@@ -9,7 +9,217 @@
 // the same surface, with the lazy adapters written here as default methods.
 //
 use cmp.Ordering
+use fmt.{Debug, Display, Formatter}
+use list.ListIntoIter
 use option.take
+use set.Set
+use sort.{sort_by, sort_by_cached_key, sort_unstable_by, sort_unstable_by_key}
+
+/// A value that is either `Left(L)` or `Right(R)`, used by `partition_map`.
+///
+/// ```
+/// let e: Either<i32, str> = Either.Left(7)
+/// assert(e.is_left())
+/// ```
+enum Either<L, R> : Copy, Clone, Eq, Debug {
+    Left(L),
+    Right(R),
+}
+
+Either<L, R> {
+    /// Whether this value is `Left`.
+    fn is_left(self): bool {
+        match self {
+            Either.Left(_) => true,
+            Either.Right(_) => false,
+        }
+    }
+
+    /// Whether this value is `Right`.
+    fn is_right(self): bool {
+        match self {
+            Either.Left(_) => false,
+            Either.Right(_) => true,
+        }
+    }
+
+    /// The `Left` value, or `None` if `Right`.
+    fn left(own self): Option<L> {
+        match self {
+            Either.Left(l) => Option.Some(l),
+            Either.Right(_) => Option.None,
+        }
+    }
+
+    /// The `Right` value, or `None` if `Left`.
+    fn right(own self): Option<R> {
+        match self {
+            Either.Left(_) => Option.None,
+            Either.Right(r) => Option.Some(r),
+        }
+    }
+}
+
+/// A value from `zip_longest` or `merge_join_by`: either both items or only the left or right one.
+///
+/// ```
+/// let v: EitherOrBoth<i32, char> = EitherOrBoth.Both(1, 'a')
+/// assert(v.is_both())
+/// ```
+enum EitherOrBoth<A, B> : Copy, Clone, Eq, Debug {
+    Both(A, B),
+    Left(A),
+    Right(B),
+}
+
+EitherOrBoth<A, B> {
+    /// Whether both items are present.
+    fn is_both(self): bool {
+        match self {
+            EitherOrBoth.Both(_, _) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether only the left item is present.
+    fn is_left(self): bool {
+        match self {
+            EitherOrBoth.Left(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether only the right item is present.
+    fn is_right(self): bool {
+        match self {
+            EitherOrBoth.Right(_) => true,
+            _ => false,
+        }
+    }
+
+    /// The left item if present (`Left` or `Both`).
+    fn left(own self): Option<A> {
+        match self {
+            EitherOrBoth.Both(a, _) => Option.Some(a),
+            EitherOrBoth.Left(a) => Option.Some(a),
+            EitherOrBoth.Right(_) => Option.None,
+        }
+    }
+
+    /// The right item if present (`Right` or `Both`).
+    fn right(own self): Option<B> {
+        match self {
+            EitherOrBoth.Both(_, b) => Option.Some(b),
+            EitherOrBoth.Right(b) => Option.Some(b),
+            EitherOrBoth.Left(_) => Option.None,
+        }
+    }
+
+    /// Both items as a pair if present.
+    fn both(own self): Option<(A, B)> {
+        match self {
+            EitherOrBoth.Both(a, b) => Option.Some((a, b)),
+            _ => Option.None,
+        }
+    }
+}
+
+/// The result of `minmax`, `minmax_by`, and `minmax_by_key`.
+///
+/// ```
+/// let r = [3, 1, 2].into_iter().minmax()
+/// assert_eq(r, MinMaxResult.MinMax(1, 3))
+/// ```
+enum MinMaxResult<T> : Copy, Clone, Eq, Debug {
+    NoElements,
+    OneElement(T),
+    MinMax(T, T),
+}
+
+/// The position of an item in `with_position`.
+///
+/// ```
+/// let pos = [1, 2].into_iter().with_position().to_list()
+/// assert_eq(pos[0], Position.First(1))
+/// assert_eq(pos[1], Position.Last(2))
+/// ```
+enum Position<T> : Copy, Clone, Eq, Debug {
+    First(T),
+    Middle(T),
+    Last(T),
+    Only(T),
+}
+
+Position<T> {
+    /// Unwraps the inner item.
+    fn into_inner(own self): T {
+        match self {
+            Position.First(x) => x,
+            Position.Middle(x) => x,
+            Position.Last(x) => x,
+            Position.Only(x) => x,
+        }
+    }
+}
+
+/// Control flow for `fold_while`: keep folding with `Continue(acc)` or stop early with `Done(acc)`.
+///
+/// ```
+/// let r = [1, 2, 10, 4].into_iter().fold_while(0, |acc, x| {
+///     if acc + x > 5 { FoldWhile.Done(acc) } else { FoldWhile.Continue(acc + x) }
+/// })
+/// assert_eq(r, FoldWhile.Done(3))
+/// ```
+enum FoldWhile<T> : Copy, Clone, Eq, Debug {
+    Continue(T),
+    Done(T),
+}
+
+FoldWhile<T> {
+    /// Unwraps the accumulator.
+    fn into_inner(own self): T {
+        match self {
+            FoldWhile.Continue(x) => x,
+            FoldWhile.Done(x) => x,
+        }
+    }
+
+    /// Whether the fold stopped early with `Done`.
+    fn is_done(self): bool {
+        match self {
+            FoldWhile.Continue(_) => false,
+            FoldWhile.Done(_) => true,
+        }
+    }
+}
+
+/// Formatted text produced by `Iterator.format` and `Iterator.format_with`. Implements `Display`.
+///
+/// ```
+/// let s = format("{}", [1, 2, 3].into_iter().format(", "))
+/// assert_eq(s, String.from("1, 2, 3"))
+/// ```
+struct FormatDisplay : Clone, Eq, Debug {
+    priv text: String,
+}
+
+FormatDisplay {
+    /// The formatted text as a `str` view.
+    fn as_str(self): str {
+        self.text.as_str()
+    }
+
+    /// Consumes the wrapper and returns the formatted `String`.
+    fn into_string(own self): String {
+        self.text
+    }
+}
+
+FormatDisplay : Display {
+    fn fmt(self, mut f: Formatter) {
+        f.write_str(self.text.as_str())
+    }
+}
 
 // A lazy chain borrows its source: its iterator types carry the source's view type, so a chain is second-class
 // (memory-rules SC2/SC3) and cannot be stored in a field or a collection.
@@ -537,6 +747,1297 @@ interface Iterator<T> {
         }
     }
 
+    /// A lazy chain that both filters and maps each item: keeps the `Some` values `f` returns and drops `None`.
+    ///
+    /// ```
+    /// let out = [1, 2, 3, 4].into_iter().filter_map(|x| if x % 2 == 0 { Option.Some(x * 10) } else { Option.None }).to_list()
+    /// assert_eq(out.len(), 2)
+    /// assert_eq(out[0], 20)
+    /// ```
+    fn filter_map<U, F: FnMut(T): Option<U>>(own self, own f: F): FilterMapIter<Self, T, U, F> {
+        FilterMapIter { inner: self, f: f }
+    }
+
+    /// A lazy chain that yields `None` forever after the first `None` from the source.
+    ///
+    /// ```
+    /// let mut it = [1].into_iter().fuse()
+    /// assert_eq(it.next(), Option.Some(1))
+    /// assert(it.next().is_none())
+    /// assert(it.next().is_none())
+    /// ```
+    fn fuse(own self): FuseIter<Self, T> {
+        FuseIter { inner: self, done: false }
+    }
+
+    /// A lazy chain that threads mutable state through `f` for each item, stopping at the first `None`.
+    ///
+    /// ```
+    /// let sums = [1, 2, 3].into_iter().scan(0, |st, x| {
+    ///     *st = *st + x
+    ///     Option.Some(*st)
+    /// }).to_list()
+    /// assert_eq(sums[2], 6)
+    /// ```
+    fn scan<St, U, F: FnMut(&mut St, T): Option<U>>(own self, own state: St, own f: F): ScanIter<Self, T, St, U, F> {
+        ScanIter { inner: self, state: state, f: f }
+    }
+
+    /// Borrows the iterator so an adapter can take some items while leaving the iterator usable afterwards.
+    ///
+    /// ```
+    /// let mut it = [1, 2, 3, 4].into_iter()
+    /// let first_two = it.by_ref().take(2).to_list()
+    /// assert_eq(first_two.len(), 2)
+    /// assert_eq(it.next(), Option.Some(3))
+    /// ```
+    fn by_ref(mut self): ByRefIter<&mut Self, T> {
+        ByRefIter { inner: &mut self }
+    }
+
+    /// A lazy chain that calls `f` on each contiguous sliding window of `size` items. Panics if `size` is 0.
+    ///
+    /// ```
+    /// let sums = [1, 2, 3, 4].into_iter().map_windows(2, |w| w[0] + w[1]).to_list()
+    /// assert_eq(sums.len(), 3)
+    /// assert_eq(sums[0], 3)
+    /// ```
+    fn map_windows<U, F: FnMut([T]): U>(own self, size: usize, own f: F): MapWindowsIter<Self, T, U, F> {
+        if size == 0 {
+            panic("map_windows: the window size is 0")
+        }
+        MapWindowsIter { inner: self, size: size, window: List<T>.new(), f: f, done: false }
+    }
+
+    /// A lazy chain of full non-overlapping chunks of `size` items, discarding any shorter trailing remainder.
+    /// Panics if `size` is 0.
+    ///
+    /// ```
+    /// let chunks = [1, 2, 3, 4, 5].into_iter().array_chunks(2).to_list()
+    /// assert_eq(chunks.len(), 2)
+    /// assert_eq(chunks[1][1], 4)
+    /// ```
+    fn array_chunks(own self, size: usize): ArrayChunksIter<Self, T> {
+        if size == 0 {
+            panic("array_chunks: the chunk size is 0")
+        }
+        ArrayChunksIter { inner: self, size: size }
+    }
+
+    /// Applies `f` to each item and returns the first `Some` result.
+    ///
+    /// ```
+    /// assert_eq([1, 2, 3].into_iter().find_map(|x| if x > 1 { Option.Some(x * 10) } else { Option.None }), Option.Some(20))
+    /// ```
+    fn find_map<U, F: FnMut(T): Option<U>>(mut self, own f: F): Option<U> {
+        let mut f = f
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    match f(x) {
+                        Option.Some(y) => { return Option.Some(y) }
+                        Option.None => {}
+                    }
+                }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+
+    /// The first item for which `f` returns `Ok(true)`, stopping at the first `Err`.
+    ///
+    /// ```
+    /// let r: Result<Option<i32>, String> = [1, 2, 3].into_iter().try_find(|x| Result.Ok(*x == 2))
+    /// assert_eq(r.unwrap(), Option.Some(2))
+    /// ```
+    fn try_find<E, F: FnMut(&T): Result<bool, E>>(mut self, own f: F): Result<Option<T>, E> {
+        let mut f = f
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    match f(&x) {
+                        Result.Ok(matched) => {
+                            if matched {
+                                return Result.Ok(Option.Some(x))
+                            }
+                        }
+                        Result.Err(e) => { return Result.Err(e) }
+                    }
+                }
+                Option.None => { return Result.Ok(Option.None) }
+            }
+        }
+    }
+
+    /// Reduces the items with a fallible function `f`, stopping at the first `Err`.
+    ///
+    /// ```
+    /// let r: Result<Option<i32>, String> = [1, 2, 3].into_iter().try_reduce(|a, b| Result.Ok(a + b))
+    /// assert_eq(r.unwrap(), Option.Some(6))
+    /// ```
+    fn try_reduce<E, F: FnMut(T, T): Result<T, E>>(mut self, own f: F): Result<Option<T>, E> {
+        let mut f = f
+        match self.next() {
+            Option.Some(first) => {
+                let mut acc = first
+                loop {
+                    match self.next() {
+                        Option.Some(x) => {
+                            match f(acc, x) {
+                                Result.Ok(next) => { acc = next }
+                                Result.Err(e) => { return Result.Err(e) }
+                            }
+                        }
+                        Option.None => { return Result.Ok(Option.Some(acc)) }
+                    }
+                }
+            }
+            Option.None => Result.Ok(Option.None),
+        }
+    }
+
+    /// Advances the iterator by `n` items. Returns `Ok(())` if `n` items were consumed, or `Err(remaining)` when the
+    /// iterator ended with `remaining` items left to skip.
+    ///
+    /// ```
+    /// let mut it = [1, 2, 3].into_iter()
+    /// assert(it.advance_by(2).is_ok())
+    /// assert_eq(it.next(), Option.Some(3))
+    /// ```
+    fn advance_by(mut self, n: usize): Result<(), usize> {
+        let mut left = n
+        while left > 0 {
+            match self.next() {
+                Option.Some(_) => { left = left - 1 }
+                Option.None => { return Result.Err(left) }
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// Lexicographically compares the items of `self` and `other` using `f`.
+    ///
+    /// ```
+    /// assert_eq([1, 2].into_iter().cmp_by([1, 3].into_iter(), |a, b| a.cmp(b)), Ordering.Less)
+    /// ```
+    fn cmp_by<U, J: Iterator<U>, F: FnMut(T, U): Ordering>(mut self, own other: J, own f: F): Ordering {
+        let mut other = other
+        let mut f = f
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    match other.next() {
+                        Option.Some(y) => {
+                            let order = f(x, y)
+                            if !order.is_eq() {
+                                return order
+                            }
+                        }
+                        Option.None => { return Ordering.Greater }
+                    }
+                }
+                Option.None => {
+                    if other.next().is_none() {
+                        return Ordering.Equal
+                    }
+                    return Ordering.Less
+                }
+            }
+        }
+    }
+
+    /// Lexicographically compares the items of `self` and `other` using a partial comparator `f`.
+    ///
+    /// ```
+    /// assert_eq([1, 2].into_iter().partial_cmp_by([1, 2].into_iter(), |a, b| Option.Some(a.cmp(b))), Option.Some(Ordering.Equal))
+    /// ```
+    fn partial_cmp_by<U, J: Iterator<U>, F: FnMut(T, U): Option<Ordering>>(
+        mut self,
+        own other: J,
+        own f: F,
+    ): Option<Ordering> {
+        let mut other = other
+        let mut f = f
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    match other.next() {
+                        Option.Some(y) => {
+                            match f(x, y) {
+                                Option.Some(order) => {
+                                    if !order.is_eq() {
+                                        return Option.Some(order)
+                                    }
+                                }
+                                Option.None => { return Option.None }
+                            }
+                        }
+                        Option.None => { return Option.Some(Ordering.Greater) }
+                    }
+                }
+                Option.None => {
+                    if other.next().is_none() {
+                        return Option.Some(Ordering.Equal)
+                    }
+                    return Option.Some(Ordering.Less)
+                }
+            }
+        }
+    }
+
+    /// Whether `self` and `other` yield the same number of items and `f` returns `true` for every pair.
+    ///
+    /// ```
+    /// assert([1, 2].into_iter().eq_by([2, 4].into_iter(), |a, b| a * 2 == b))
+    /// ```
+    fn eq_by<U, J: Iterator<U>, F: FnMut(T, U): bool>(mut self, own other: J, own f: F): bool {
+        let mut other = other
+        let mut f = f
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    match other.next() {
+                        Option.Some(y) => {
+                            if !f(x, y) {
+                                return false
+                            }
+                        }
+                        Option.None => { return false }
+                    }
+                }
+                Option.None => { return other.next().is_none() }
+            }
+        }
+    }
+
+    /// Whether every item is not greater than the next one under the comparator `f`.
+    ///
+    /// ```
+    /// assert([1, 2, 2, 3].into_iter().is_sorted_by(|a, b| (*a).cmp(*b)))
+    /// assert(![1, 3, 2].into_iter().is_sorted_by(|a, b| (*a).cmp(*b)))
+    /// ```
+    fn is_sorted_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F): bool {
+        let mut f = f
+        match self.next() {
+            Option.Some(first) => {
+                let mut prev = first
+                loop {
+                    match self.next() {
+                        Option.Some(x) => {
+                            if is_greater(mut f, prev, x) {
+                                return false
+                            }
+                            prev = x
+                        }
+                        Option.None => { return true }
+                    }
+                }
+            }
+            Option.None => true,
+        }
+    }
+
+    /// Whether the keys extracted by `f` are in non-decreasing order.
+    ///
+    /// ```
+    /// assert([1, -2, 3].into_iter().is_sorted_by_key(|x| x.abs()))
+    /// ```
+    fn is_sorted_by_key<K: Ord, F: FnMut(T): K>(mut self, own f: F): bool {
+        let mut f = f
+        match self.next() {
+            Option.Some(first) => {
+                let mut prev_key = f(first)
+                loop {
+                    match self.next() {
+                        Option.Some(x) => {
+                            let k = f(x)
+                            if prev_key.cmp(k).is_gt() {
+                                return false
+                            }
+                            prev_key = k
+                        }
+                        Option.None => { return true }
+                    }
+                }
+            }
+            Option.None => true,
+        }
+    }
+
+    /// Whether all items for which `f` returns `true` appear before all items for which `f` returns `false`.
+    ///
+    /// ```
+    /// assert([2, 4, 1, 3].into_iter().is_partitioned(|x| x % 2 == 0))
+    /// assert(![2, 1, 4].into_iter().is_partitioned(|x| x % 2 == 0))
+    /// ```
+    fn is_partitioned<F: FnMut(T): bool>(mut self, own f: F): bool {
+        let mut f = f
+        let mut seen_false = false
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    if f(x) {
+                        if seen_false {
+                            return false
+                        }
+                    } else {
+                        seen_false = true
+                    }
+                }
+                Option.None => { return true }
+            }
+        }
+    }
+
+    /// Lower and optional upper bounds on the number of items remaining. Defaults to `(0, Option.None)`.
+    ///
+    /// ```
+    /// let (lo, _hi) = [1, 2, 3].into_iter().size_hint()
+    /// assert_eq(lo, 0)
+    /// ```
+    fn size_hint(self): (usize, Option<usize>) {
+        (0, Option.None)
+    }
+
+    /// A lazy chain of non-overlapping chunks of at most `size` items; the last chunk may be shorter. Panics if
+    /// `size` is 0.
+    ///
+    /// ```
+    /// let cs = [1, 2, 3, 4, 5].into_iter().chunks(2).to_list()
+    /// assert_eq(cs.len(), 3)
+    /// assert_eq(cs[2].len(), 1)
+    /// ```
+    fn chunks(own self, size: usize): IterChunks<Self, T> {
+        if size == 0 {
+            panic("chunks: the chunk size is 0")
+        }
+        IterChunks { inner: self, size: size }
+    }
+
+    /// A lazy chain of non-overlapping pairs `(T, T)`; a trailing single item is dropped.
+    ///
+    /// ```
+    /// let ps = [1, 2, 3, 4, 5].into_iter().tuples().to_list()
+    /// assert_eq(ps.len(), 2)
+    /// assert_eq(ps[1], (3, 4))
+    /// ```
+    fn tuples(own self): TuplesIter<Self, T> {
+        TuplesIter { inner: self }
+    }
+
+    /// A lazy chain grouping consecutive items with equal keys (under `key`) into `(K, List<T>)`.
+    ///
+    /// ```
+    /// let groups = [1, 1, 2, 2, 2, 1].into_iter().chunk_by(|x| *x).to_list()
+    /// assert_eq(groups.len(), 3)
+    /// assert_eq(groups[1].1.len(), 3)
+    /// ```
+    fn chunk_by<K: Eq, F: FnMut(&T): K>(own self, own key: F): ChunkByIter<Self, T, K, F> {
+        let pending: Option<(K, T)> = Option.None
+        ChunkByIter { inner: self, key: key, pending: pending }
+    }
+
+    /// A lazy chain that folds adjacent items with `f(a, b)`: `Ok(merged)` keeps merging, `Err((a, b))` yields `a`
+    /// and continues with `b`.
+    ///
+    /// ```
+    /// let merged = [1, 1, 2, 3, 3].into_iter().coalesce(|a, b| {
+    ///     if a == b { Result.Ok(a + b) } else { Result.Err((a, b)) }
+    /// }).to_list()
+    /// assert_eq(merged[0], 2)
+    /// ```
+    fn coalesce<F: FnMut(T, T): Result<T, (T, T)>>(own self, own f: F): CoalesceIter<Self, T, F> {
+        let current: Option<T> = Option.None
+        CoalesceIter { inner: self, f: f, current: current }
+    }
+
+    /// Reduces the items in a balanced binary-tree order; `None` when the iterator is empty.
+    ///
+    /// ```
+    /// assert_eq([1, 2, 3, 4].into_iter().tree_reduce(|a, b| a + b), Option.Some(10))
+    /// ```
+    fn tree_reduce<F: FnMut(T, T): T>(mut self, own f: F): Option<T> {
+        let mut f = f
+        let mut level = self.to_list()
+        if level.len() == 0 {
+            return Option.None
+        }
+        while level.len() > 1 {
+            let mut next_level = List<T>.new()
+            let mut it = level.into_iter()
+            loop {
+                match it.next() {
+                    Option.Some(a) => {
+                        match it.next() {
+                            Option.Some(b) => { next_level.push(f(a, b)) }
+                            Option.None => { next_level.push(a) }
+                        }
+                    }
+                    Option.None => { break }
+                }
+            }
+            level = next_level
+        }
+        level.pop()
+    }
+
+    /// A lazy chain keeping the first item for each distinct key returned by `f`.
+    ///
+    /// ```
+    /// let out = [1, 2, 3, 4].into_iter().unique_by(|x| *x % 2).to_list()
+    /// assert_eq(out.len(), 2)
+    /// ```
+    fn unique_by<K: Eq, F: FnMut(&T): K>(own self, own f: F): UniqueByIter<Self, T, K, F> {
+        UniqueByIter { inner: self, f: f, seen: Set<K>.new() }
+    }
+
+    /// A lazy chain yielding the second occurrence of each key that appears more than once.
+    ///
+    /// ```
+    /// let out = [1, 2, 3, 4, 5].into_iter().duplicates_by(|x| *x % 2).to_list()
+    /// assert_eq(out.len(), 2)
+    /// ```
+    fn duplicates_by<K: Eq, F: FnMut(&T): K>(own self, own f: F): DuplicatesByIter<Self, T, K, F> {
+        DuplicatesByIter { inner: self, f: f, seen: Map<K, bool>.new() }
+    }
+
+    /// A lazy chain removing consecutive items for which `same` returns `true` (keeping the first of each run).
+    ///
+    /// ```
+    /// let out = [1, 1, 2, 2, 1].into_iter().dedup_by(|a, b| *a == *b).to_list()
+    /// assert_eq(out.len(), 3)
+    /// ```
+    fn dedup_by<F: FnMut(&T, &T): bool>(own self, own same: F): DedupByIter<Self, T, F> {
+        let current: Option<T> = Option.None
+        DedupByIter { inner: self, same: same, current: current }
+    }
+
+    /// A lazy chain collapsing consecutive runs where `same` returns `true` into `(count, first_item)`.
+    ///
+    /// ```
+    /// let out = [1, 1, 2, 2, 2].into_iter().dedup_by_with_count(|a, b| *a == *b).to_list()
+    /// assert_eq(out[1], (3, 2))
+    /// ```
+    fn dedup_by_with_count<F: FnMut(&T, &T): bool>(own self, own same: F): DedupByWithCountIter<Self, T, F> {
+        let current: Option<T> = Option.None
+        DedupByWithCountIter { inner: self, same: same, current: current, count: 0 }
+    }
+
+    /// A lazy chain alternating items from `self` and `other`; when one ends, yields the rest of the other.
+    ///
+    /// ```
+    /// let out = [1, 3].into_iter().interleave([2, 4, 5].into_iter()).to_list()
+    /// assert_eq(out.len(), 5)
+    /// assert_eq(out[1], 2)
+    /// ```
+    fn interleave<J: Iterator<T>>(own self, own other: J): InterleaveIter<Self, J, T> {
+        InterleaveIter { first: self, second: other, next_is_first: true }
+    }
+
+    /// A lazy chain alternating items from `self` and `other`, stopping as soon as the next iterator to pull from is
+    /// empty.
+    ///
+    /// ```
+    /// let out = [1, 3, 5].into_iter().interleave_shortest([2, 4].into_iter()).to_list()
+    /// assert_eq(out.len(), 5)
+    /// ```
+    fn interleave_shortest<J: Iterator<T>>(own self, own other: J): InterleaveShortestIter<Self, J, T> {
+        InterleaveShortestIter { first: self, second: other, next_is_first: true, done: false }
+    }
+
+    /// A lazy chain inserting the value of `f()` between every two adjacent items.
+    ///
+    /// ```
+    /// let out = [1, 2, 3].into_iter().intersperse_with(|| 0).to_list()
+    /// assert_eq(out.len(), 5)
+    /// assert_eq(out[1], 0)
+    /// ```
+    fn intersperse_with<F: FnMut(): T>(own self, own f: F): IntersperseWithIter<Self, T, F> {
+        let pending: Option<T> = Option.None
+        IntersperseWithIter { inner: self, f: f, pending: pending, started: false }
+    }
+
+    /// A lazy chain zipping `self` and `other` into `EitherOrBoth<T, U>` until both end.
+    ///
+    /// ```
+    /// let out = [1].into_iter().zip_longest([2, 3].into_iter()).to_list()
+    /// assert_eq(out[1], EitherOrBoth.Right(3))
+    /// ```
+    fn zip_longest<U, J: Iterator<U>>(own self, own other: J): ZipLongestIter<Self, T, J, U> {
+        ZipLongestIter { first: self, second: other }
+    }
+
+    /// A lazy chain zipping `self` and `other` of equal length; panics if one ends before the other.
+    ///
+    /// ```
+    /// let out = [1, 2].into_iter().zip_eq([3, 4].into_iter()).to_list()
+    /// assert_eq(out[1], (2, 4))
+    /// ```
+    fn zip_eq<U, J: Iterator<U>>(own self, own other: J): ZipEqIter<Self, T, J, U> {
+        ZipEqIter { first: self, second: other }
+    }
+
+    /// A lazy chain merging two iterators using `is_first(&a, &b)`: picks from `self` when `is_first` is `true`.
+    ///
+    /// ```
+    /// let out = [1, 4].into_iter().merge_by([2, 3].into_iter(), |a, b| *a <= *b).to_list()
+    /// assert_eq(out[2], 3)
+    /// ```
+    fn merge_by<J: Iterator<T>, F: FnMut(&T, &T): bool>(
+        own self,
+        own other: J,
+        own is_first: F,
+    ): MergeByIter<Self, J, T, F> {
+        let a: Option<T> = Option.None
+        let b: Option<T> = Option.None
+        MergeByIter { first: self, second: other, is_first: is_first, peek_a: a, peek_b: b }
+    }
+
+    /// A lazy chain merging two sorted iterators into `EitherOrBoth<T, U>` according to `cmp`.
+    ///
+    /// ```
+    /// let out = [1, 2].into_iter().merge_join_by([2, 3].into_iter(), |a, b| (*a).cmp(*b)).to_list()
+    /// assert_eq(out[1], EitherOrBoth.Both(2, 2))
+    /// ```
+    fn merge_join_by<U, J: Iterator<U>, F: FnMut(&T, &U): Ordering>(
+        own self,
+        own other: J,
+        own cmp: F,
+    ): MergeJoinByIter<Self, T, J, U, F> {
+        let a: Option<T> = Option.None
+        let b: Option<U> = Option.None
+        MergeJoinByIter { first: self, second: other, cmp: cmp, peek_a: a, peek_b: b }
+    }
+
+    /// Collects and stably sorts the items using `cmp`, returning an iterator over the sorted items.
+    ///
+    /// ```
+    /// let out = [3, 1, 2].into_iter().sorted_by(|a, b| (*a).cmp(*b)).to_list()
+    /// assert_eq(out[0], 1)
+    /// ```
+    fn sorted_by<F: FnMut(&T, &T): Ordering>(own self, own cmp: F): ListIntoIter<T> {
+        let mut it = self
+        let mut list = it.to_list()
+        list.sort_by(cmp)
+        list.into_iter()
+    }
+
+    /// Collects and stably sorts the items by the key `f` extracts (computed once per item).
+    ///
+    /// ```
+    /// let out = [-3, 1, -2].into_iter().sorted_by_key(|x| (*x).abs()).to_list()
+    /// assert_eq(out[0], 1)
+    /// ```
+    fn sorted_by_key<K: Ord, F: FnMut(&T): K>(own self, own f: F): ListIntoIter<T> {
+        let mut it = self
+        let mut f = f
+        let mut list = it.to_list()
+        list.sort_by_cached_key(|x| f(x))
+        list.into_iter()
+    }
+
+    /// Collects and unstably sorts the items using `cmp`, returning an iterator over the sorted items.
+    ///
+    /// ```
+    /// let out = [3, 1, 2].into_iter().sorted_unstable_by(|a, b| (*a).cmp(*b)).to_list()
+    /// assert_eq(out[2], 3)
+    /// ```
+    fn sorted_unstable_by<F: FnMut(&T, &T): Ordering>(own self, own cmp: F): ListIntoIter<T> {
+        let mut it = self
+        let mut list = it.to_list()
+        list.sort_unstable_by(cmp)
+        list.into_iter()
+    }
+
+    /// Collects and unstably sorts the items by the key `f` extracts.
+    ///
+    /// ```
+    /// let out = [-3, 1, -2].into_iter().sorted_unstable_by_key(|x| (*x).abs()).to_list()
+    /// assert_eq(out[0], 1)
+    /// ```
+    fn sorted_unstable_by_key<K: Ord, F: FnMut(&T): K>(own self, own f: F): ListIntoIter<T> {
+        let mut it = self
+        let mut f = f
+        let mut list = it.to_list()
+        list.sort_unstable_by_key(|x| f(x))
+        list.into_iter()
+    }
+
+    /// Both the least and greatest items under `cmp` in one pass.
+    ///
+    /// ```
+    /// assert_eq([3, 1, 2].into_iter().minmax_by(|a, b| (*a).cmp(*b)), MinMaxResult.MinMax(1, 3))
+    /// ```
+    fn minmax_by<F: FnMut(&T, &T): Ordering>(mut self, own cmp: F): MinMaxResult<T> {
+        let mut cmp = cmp
+        match self.next() {
+            Option.None => MinMaxResult.NoElements,
+            Option.Some(first) => {
+                match self.next() {
+                    Option.None => MinMaxResult.OneElement(first),
+                    Option.Some(second) => {
+                        let mut lo = first
+                        let mut hi = second
+                        if is_less(mut cmp, hi, lo) {
+                            let tmp = lo
+                            lo = hi
+                            hi = tmp
+                        }
+                        loop {
+                            match self.next() {
+                                Option.Some(x) => {
+                                    if is_less(mut cmp, x, lo) {
+                                        lo = x
+                                    } else if !is_less(mut cmp, x, hi) {
+                                        hi = x
+                                    }
+                                }
+                                Option.None => { return MinMaxResult.MinMax(lo, hi) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Both the least and greatest items by the key `f` extracts in one pass.
+    ///
+    /// ```
+    /// assert_eq([-3, 1, 2].into_iter().minmax_by_key(|x| (*x).abs()), MinMaxResult.MinMax(1, -3))
+    /// ```
+    fn minmax_by_key<K: Ord, F: FnMut(&T): K>(mut self, own f: F): MinMaxResult<T> {
+        let mut f = f
+        match self.next() {
+            Option.None => MinMaxResult.NoElements,
+            Option.Some(first) => {
+                match self.next() {
+                    Option.None => MinMaxResult.OneElement(first),
+                    Option.Some(second) => {
+                        let mut lo_k = f(&first)
+                        let mut hi_k = f(&second)
+                        let mut lo = first
+                        let mut hi = second
+                        if hi_k.cmp(lo_k).is_lt() {
+                            let tmp = lo
+                            lo = hi
+                            hi = tmp
+                            let tmp_k = lo_k
+                            lo_k = hi_k
+                            hi_k = tmp_k
+                        }
+                        loop {
+                            match self.next() {
+                                Option.Some(x) => {
+                                    let k = f(&x)
+                                    if k.cmp(lo_k).is_lt() {
+                                        lo = x
+                                        lo_k = k
+                                    } else if !k.cmp(hi_k).is_lt() {
+                                        hi = x
+                                        hi_k = k
+                                    }
+                                }
+                                Option.None => { return MinMaxResult.MinMax(lo, hi) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The index of the least item under `cmp`; the first of equal items.
+    ///
+    /// ```
+    /// assert_eq([3, 1, 2].into_iter().position_min_by(|a, b| (*a).cmp(*b)), Option.Some(1))
+    /// ```
+    fn position_min_by<F: FnMut(&T, &T): Ordering>(mut self, own cmp: F): Option<usize> {
+        let mut cmp = cmp
+        match self.next() {
+            Option.None => Option.None,
+            Option.Some(first) => {
+                let mut best = first
+                let mut best_idx: usize = 0
+                let mut idx: usize = 1
+                loop {
+                    match self.next() {
+                        Option.Some(x) => {
+                            if is_less(mut cmp, x, best) {
+                                best = x
+                                best_idx = idx
+                            }
+                            idx = idx + 1
+                        }
+                        Option.None => { return Option.Some(best_idx) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The index of the greatest item under `cmp`; the last of equal items.
+    ///
+    /// ```
+    /// assert_eq([1, 3, 2].into_iter().position_max_by(|a, b| (*a).cmp(*b)), Option.Some(1))
+    /// ```
+    fn position_max_by<F: FnMut(&T, &T): Ordering>(mut self, own cmp: F): Option<usize> {
+        let mut cmp = cmp
+        match self.next() {
+            Option.None => Option.None,
+            Option.Some(first) => {
+                let mut best = first
+                let mut best_idx: usize = 0
+                let mut idx: usize = 1
+                loop {
+                    match self.next() {
+                        Option.Some(x) => {
+                            if !is_less(mut cmp, x, best) {
+                                best = x
+                                best_idx = idx
+                            }
+                            idx = idx + 1
+                        }
+                        Option.None => { return Option.Some(best_idx) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The index of the item with the least key; the first of equal keys.
+    ///
+    /// ```
+    /// assert_eq([-5, 1, 3].into_iter().position_min_by_key(|x| (*x).abs()), Option.Some(1))
+    /// ```
+    fn position_min_by_key<K: Ord, F: FnMut(&T): K>(mut self, own f: F): Option<usize> {
+        let mut f = f
+        match self.next() {
+            Option.None => Option.None,
+            Option.Some(first) => {
+                let mut best_key = f(&first)
+                let mut best_idx: usize = 0
+                let mut idx: usize = 1
+                loop {
+                    match self.next() {
+                        Option.Some(x) => {
+                            let k = f(&x)
+                            if k.cmp(best_key).is_lt() {
+                                best_key = k
+                                best_idx = idx
+                            }
+                            idx = idx + 1
+                        }
+                        Option.None => { return Option.Some(best_idx) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The index of the item with the greatest key; the last of equal keys.
+    ///
+    /// ```
+    /// assert_eq([1, -5, 3].into_iter().position_max_by_key(|x| (*x).abs()), Option.Some(1))
+    /// ```
+    fn position_max_by_key<K: Ord, F: FnMut(&T): K>(mut self, own f: F): Option<usize> {
+        let mut f = f
+        match self.next() {
+            Option.None => Option.None,
+            Option.Some(first) => {
+                let mut best_key = f(&first)
+                let mut best_idx: usize = 0
+                let mut idx: usize = 1
+                loop {
+                    match self.next() {
+                        Option.Some(x) => {
+                            let k = f(&x)
+                            if !k.cmp(best_key).is_lt() {
+                                best_key = k
+                                best_idx = idx
+                            }
+                            idx = idx + 1
+                        }
+                        Option.None => { return Option.Some(best_idx) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The `k` smallest items under `cmp`, in ascending order.
+    ///
+    /// ```
+    /// let out = [5, 2, 4, 1, 3].into_iter().k_smallest_by(2, |a, b| (*a).cmp(*b)).to_list()
+    /// assert_eq(out[0], 1)
+    /// assert_eq(out[1], 2)
+    /// ```
+    fn k_smallest_by<F: FnMut(&T, &T): Ordering>(own self, k: usize, own cmp: F): ListIntoIter<T> {
+        let mut it = self
+        let mut list = it.to_list()
+        list.sort_by(cmp)
+        while list.len() > k {
+            let _ = list.pop()
+        }
+        list.into_iter()
+    }
+
+    /// The `k` smallest items by the key `f` extracts, in ascending order.
+    ///
+    /// ```
+    /// let out = [-5, 2, -1, 3].into_iter().k_smallest_by_key(2, |x| (*x).abs()).to_list()
+    /// assert_eq(out[0], -1)
+    /// ```
+    fn k_smallest_by_key<K: Ord, F: FnMut(&T): K>(own self, k: usize, own f: F): ListIntoIter<T> {
+        let mut it = self
+        let mut f = f
+        let mut list = it.to_list()
+        list.sort_by_cached_key(|x| f(x))
+        while list.len() > k {
+            let _ = list.pop()
+        }
+        list.into_iter()
+    }
+
+    /// The `k` largest items under `cmp`, in descending order.
+    ///
+    /// ```
+    /// let out = [5, 2, 4, 1, 3].into_iter().k_largest_by(2, |a, b| (*a).cmp(*b)).to_list()
+    /// assert_eq(out[0], 5)
+    /// assert_eq(out[1], 4)
+    /// ```
+    fn k_largest_by<F: FnMut(&T, &T): Ordering>(own self, k: usize, own cmp: F): ListIntoIter<T> {
+        let mut it = self
+        let mut cmp = cmp
+        let mut list = it.to_list()
+        list.sort_by(|a, b| cmp(b, a))
+        while list.len() > k {
+            let _ = list.pop()
+        }
+        list.into_iter()
+    }
+
+    /// The `k` largest items by the key `f` extracts, in descending order.
+    ///
+    /// ```
+    /// let out = [-5, 2, -1, 3].into_iter().k_largest_by_key(2, |x| (*x).abs()).to_list()
+    /// assert_eq(out[0], -5)
+    /// ```
+    fn k_largest_by_key<K: Ord, F: FnMut(&T): K>(own self, k: usize, own f: F): ListIntoIter<T> {
+        let mut it = self
+        let mut f = f
+        let mut list = it.to_list()
+        list.sort_by(|a, b| f(b).cmp(f(a)))
+        while list.len() > k {
+            let _ = list.pop()
+        }
+        list.into_iter()
+    }
+
+    /// Maps each item to `Either<L, R>` and collects `Left` and `Right` values into two lists.
+    ///
+    /// ```
+    /// let (l, r) = [1, 2, 3].into_iter().partition_map(|x| if x % 2 == 0 { Either.Left(x) } else { Either.Right(x * 10) })
+    /// assert_eq(l.len(), 1)
+    /// assert_eq(r.len(), 2)
+    /// ```
+    fn partition_map<L, R, F: FnMut(T): Either<L, R>>(mut self, own f: F): (List<L>, List<R>) {
+        let mut f = f
+        let mut left = List<L>.new()
+        let mut right = List<R>.new()
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    match f(x) {
+                        Either.Left(a) => { left.push(a) }
+                        Either.Right(b) => { right.push(b) }
+                    }
+                }
+                Option.None => { return (left, right) }
+            }
+        }
+    }
+
+    /// Groups items into a `Map<K, List<T>>` keyed by `f`.
+    ///
+    /// ```
+    /// let m = [1, 2, 3, 4].into_iter().into_group_map_by(|x| *x % 2)
+    /// assert_eq(m.len(), 2)
+    /// ```
+    fn into_group_map_by<K: Eq, F: FnMut(&T): K>(mut self, own f: F): Map<K, List<T>> {
+        let mut f = f
+        let mut out = Map<K, List<T>>.new()
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    let k = f(&x)
+                    map_push_group(mut out, k, x)
+                }
+                Option.None => { return out }
+            }
+        }
+    }
+
+    /// Wraps the iterator in a `GroupingMapBy` for per-key aggregations keyed by `f`.
+    ///
+    /// ```
+    /// let sums = [1, 2, 3, 4].into_iter().into_grouping_map_by(|x| *x % 2).fold(0, |acc, _k, x| acc + x)
+    /// assert_eq(*sums.get(0).unwrap(), 6)
+    /// ```
+    fn into_grouping_map_by<K: Eq, F: FnMut(&T): K>(own self, own f: F): GroupingMapBy<Self, T, K, F> {
+        GroupingMapBy { inner: self, f: f }
+    }
+
+    /// Counts occurrences of each key extracted by `f`.
+    ///
+    /// ```
+    /// let c = [1, 2, 3, 4, 5].into_iter().counts_by(|x| *x % 2)
+    /// assert_eq(*c.get(1).unwrap(), 3)
+    /// ```
+    fn counts_by<K: Eq, F: FnMut(&T): K>(mut self, own f: F): Map<K, usize> {
+        let mut f = f
+        let mut out = Map<K, usize>.new()
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    let k = f(&x)
+                    map_inc_count(mut out, k)
+                }
+                Option.None => { return out }
+            }
+        }
+    }
+
+    /// Pulls the next two items as a pair `(T, T)`, or returns `None` if fewer than two remain.
+    ///
+    /// ```
+    /// let mut it = [1, 2, 3].into_iter()
+    /// assert_eq(it.next_tuple(), Option.Some((1, 2)))
+    /// assert(it.next_tuple().is_none())
+    /// ```
+    fn next_tuple(mut self): Option<(T, T)> {
+        match self.next() {
+            Option.Some(a) => {
+                match self.next() {
+                    Option.Some(b) => Option.Some((a, b)),
+                    Option.None => Option.None,
+                }
+            }
+            Option.None => Option.None,
+        }
+    }
+
+    /// Collects the items into a pair `(T, T)` if and only if the iterator yields exactly two items.
+    ///
+    /// ```
+    /// assert_eq([1, 2].into_iter().collect_tuple(), Option.Some((1, 2)))
+    /// assert([1, 2, 3].into_iter().collect_tuple().is_none())
+    /// ```
+    fn collect_tuple(mut self): Option<(T, T)> {
+        match self.next() {
+            Option.Some(a) => {
+                match self.next() {
+                    Option.Some(b) => {
+                        match self.next() {
+                            Option.None => Option.Some((a, b)),
+                            Option.Some(_) => Option.None,
+                        }
+                    }
+                    Option.None => Option.None,
+                }
+            }
+            Option.None => Option.None,
+        }
+    }
+
+    /// Formats every item using `f`, separated by `sep`, returning a `FormatDisplay`.
+    ///
+    /// ```
+    /// let s = format("{}", [1, 2, 3].into_iter().format_with("-", |x, f| (*f).write_str(format("{}", x).as_str())))
+    /// assert_eq(s, String.from("1-2-3"))
+    /// ```
+    fn format_with<F: FnMut(T, &mut Formatter)>(mut self, sep: str, own f: F): FormatDisplay {
+        let mut f = f
+        let mut fmt = Formatter.new()
+        let mut first = true
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    if !first {
+                        fmt.write_str(sep)
+                    }
+                    first = false
+                    apply_fmt(mut f, x, mut fmt)
+                }
+                Option.None => { return FormatDisplay { text: fmt.finish() } }
+            }
+        }
+    }
+
+    /// A lazy chain yielding all items of `self`, then padding with `f(index)` until at least `min` items have been
+    /// yielded.
+    ///
+    /// ```
+    /// let out = [10, 20].into_iter().pad_using(4, |i| (i as i32) * 100).to_list()
+    /// assert_eq(out.len(), 4)
+    /// assert_eq(out[3], 300)
+    /// ```
+    fn pad_using<F: FnMut(usize): T>(own self, min: usize, own f: F): PadUsingIter<Self, T, F> {
+        PadUsingIter { inner: self, min: min, index: 0, f: f }
+    }
+
+    /// A lazy chain tagging each item with its `Position` (`First`, `Middle`, `Last`, or `Only`).
+    ///
+    /// ```
+    /// let out = [42].into_iter().with_position().to_list()
+    /// assert_eq(out[0], Position.Only(42))
+    /// ```
+    fn with_position(own self): WithPositionIter<Self, T> {
+        let next_item: Option<T> = Option.None
+        WithPositionIter { inner: self, next_item: next_item, started: false, done: false }
+    }
+
+    /// A lazy chain yielding the 0-based indices of every item for which `f` returns `true`.
+    ///
+    /// ```
+    /// let idxs = [10, 21, 30, 41].into_iter().positions(|x| x % 2 == 1).to_list()
+    /// assert_eq(idxs.len(), 2)
+    /// assert_eq(idxs[1], 3)
+    /// ```
+    fn positions<F: FnMut(T): bool>(own self, own f: F): PositionsIter<Self, T, F> {
+        PositionsIter { inner: self, f: f, index: 0 }
+    }
+
+    /// Returns `(index, item)` for the first item `f` accepts.
+    ///
+    /// ```
+    /// assert_eq([10, 20, 30].into_iter().find_position(|x| *x == 20), Option.Some((1, 20)))
+    /// ```
+    fn find_position<F: FnMut(&T): bool>(mut self, own f: F): Option<(usize, T)> {
+        let mut f = f
+        let mut idx: usize = 0
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    if f(&x) {
+                        return Option.Some((idx, x))
+                    }
+                    idx = idx + 1
+                }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+
+    /// The first item `f` accepts, or the last item if none match, or `None` when empty.
+    ///
+    /// ```
+    /// assert_eq([1, 2, 3].into_iter().find_or_last(|x| *x > 5), Option.Some(3))
+    /// ```
+    fn find_or_last<F: FnMut(&T): bool>(mut self, own f: F): Option<T> {
+        let mut f = f
+        let mut last: Option<T> = Option.None
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    if f(&x) {
+                        return Option.Some(x)
+                    }
+                    last = Option.Some(x)
+                }
+                Option.None => { return last }
+            }
+        }
+    }
+
+    /// The first item `f` accepts, or the first item if none match, or `None` when empty.
+    ///
+    /// ```
+    /// assert_eq([1, 2, 3].into_iter().find_or_first(|x| *x > 5), Option.Some(1))
+    /// ```
+    fn find_or_first<F: FnMut(&T): bool>(mut self, own f: F): Option<T> {
+        let mut f = f
+        match self.next() {
+            Option.None => Option.None,
+            Option.Some(first) => {
+                if f(&first) {
+                    return Option.Some(first)
+                }
+                loop {
+                    match self.next() {
+                        Option.Some(x) => {
+                            if f(&x) {
+                                return Option.Some(x)
+                            }
+                        }
+                        Option.None => { return Option.Some(first) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns `Ok(item)` if the iterator yields exactly one item; `Err(None)` if empty, or `Err(Some((a, b)))`
+    /// with the first two items if more than one.
+    ///
+    /// ```
+    /// assert_eq([7].into_iter().exactly_one(), Result.Ok(7))
+    /// ```
+    fn exactly_one(mut self): Result<T, Option<(T, T)>> {
+        match self.next() {
+            Option.None => Result.Err(Option.None),
+            Option.Some(first) => {
+                match self.next() {
+                    Option.None => Result.Ok(first),
+                    Option.Some(second) => Result.Err(Option.Some((first, second))),
+                }
+            }
+        }
+    }
+
+    /// Returns `Ok(None)` if empty, `Ok(Some(item))` if one item, or `Err((a, b))` with the first two items if more
+    /// than one.
+    ///
+    /// ```
+    /// assert_eq([7].into_iter().at_most_one(), Result.Ok(Option.Some(7)))
+    /// ```
+    fn at_most_one(mut self): Result<Option<T>, (T, T)> {
+        match self.next() {
+            Option.None => Result.Ok(Option.None),
+            Option.Some(first) => {
+                match self.next() {
+                    Option.None => Result.Ok(Option.Some(first)),
+                    Option.Some(second) => Result.Err((first, second)),
+                }
+            }
+        }
+    }
+
+    /// Consumes the iterator and returns an iterator over its last `n` items.
+    ///
+    /// ```
+    /// let out = [1, 2, 3, 4, 5].into_iter().tail(2).to_list()
+    /// assert_eq(out[0], 4)
+    /// assert_eq(out[1], 5)
+    /// ```
+    fn tail(own self, n: usize): ListIntoIter<T> {
+        let mut it = self
+        if n == 0 {
+            for _ in it {}
+            return List<T>.new().into_iter()
+        }
+        let mut ring = List<T>.new()
+        let mut pos: usize = 0
+        let mut wrapped = false
+        loop {
+            match it.next() {
+                Option.Some(x) => {
+                    if ring.len() < n {
+                        ring.push(x)
+                    } else {
+                        ring[pos] = x
+                        pos = pos + 1
+                        if pos == n {
+                            pos = 0
+                        }
+                        wrapped = true
+                    }
+                }
+                Option.None => { break }
+            }
+        }
+        if !wrapped || pos == 0 {
+            return ring.into_iter()
+        }
+        let mut out = List<T>.new()
+        let mut all = ring.into_iter()
+        let mut head = List<T>.new()
+        let mut i: usize = 0
+        for x in all {
+            if i < pos {
+                head.push(x)
+            } else {
+                out.push(x)
+            }
+            i = i + 1
+        }
+        for x in head.into_iter() {
+            out.push(x)
+        }
+        out.into_iter()
+    }
+
+    /// Eagerly drops `n` items from the front and returns the remaining iterator.
+    ///
+    /// ```
+    /// let out = [1, 2, 3, 4].into_iter().dropping(2).to_list()
+    /// assert_eq(out[0], 3)
+    /// ```
+    fn dropping(own self, n: usize): Self {
+        let mut it = self
+        let mut left = n
+        while left > 0 {
+            match it.next() {
+                Option.Some(_) => { left = left - 1 }
+                Option.None => { break }
+            }
+        }
+        it
+    }
+
+    /// A lazy chain that calls `f(&mut item)` on each item before yielding it.
+    ///
+    /// ```
+    /// let out = [1, 2, 3].into_iter().update(|x| *x = *x + 10).to_list()
+    /// assert_eq(out[0], 11)
+    /// ```
+    fn update<F: FnMut(&mut T)>(own self, own f: F): UpdateIter<Self, T, F> {
+        UpdateIter { inner: self, f: f }
+    }
+
+    /// The exact remaining length if `size_hint()` has matching lower and upper bounds, or `Err(size_hint())`.
+    ///
+    /// ```
+    /// assert([1, 2].into_iter().try_len().is_err())
+    /// ```
+    fn try_len(self): Result<usize, (usize, Option<usize>)> {
+        let hint = self.size_hint()
+        match hint.1 {
+            Option.Some(hi) => {
+                if hint.0 == hi {
+                    Result.Ok(hi)
+                } else {
+                    Result.Err(hint)
+                }
+            }
+            Option.None => Result.Err(hint),
+        }
+    }
+
+    /// Folds the items with `f`, stopping early when `f` returns `FoldWhile.Done(acc)`.
+    ///
+    /// ```
+    /// let r = [1, 2, 10, 4].into_iter().fold_while(0, |acc, x| {
+    ///     if acc + x > 5 { FoldWhile.Done(acc) } else { FoldWhile.Continue(acc + x) }
+    /// })
+    /// assert_eq(r, FoldWhile.Done(3))
+    /// ```
+    fn fold_while<A, F: FnMut(A, T): FoldWhile<A>>(mut self, own init: A, own f: F): FoldWhile<A> {
+        let mut acc = init
+        let mut f = f
+        loop {
+            match self.next() {
+                Option.Some(x) => {
+                    match f(acc, x) {
+                        FoldWhile.Continue(next) => { acc = next }
+                        FoldWhile.Done(done) => { return FoldWhile.Done(done) }
+                    }
+                }
+                Option.None => { return FoldWhile.Continue(acc) }
+            }
+        }
+    }
+
     /// Collects the remaining items into the collection the context asks for: `let names: Set<String> =
     /// it.collect()`. The target type comes from the expected type (the annotation, the parameter, or the return
     /// type), and any type that implements `FromIterator<T>` can be a target (spec/iterators.md, IT17).
@@ -656,6 +2157,199 @@ priv fn iter_cmp<T: Ord, I: Iterator<T>, J: Iterator<T>>(own a: I, own b: J): Or
             }
         }
     }
+}
+
+/// `a.ne(b)`: whether the two iterators differ in items or length.
+priv fn iter_ne<T: Eq, I: Iterator<T>, J: Iterator<T>>(own a: I, own b: J): bool {
+    !iter_eq(a, b)
+}
+
+/// `a.partial_cmp(b)`: lexicographic comparison wrapped in `Option.Some`.
+priv fn iter_partial_cmp<T: Ord, I: Iterator<T>, J: Iterator<T>>(own a: I, own b: J): Option<Ordering> {
+    Option.Some(iter_cmp(a, b))
+}
+
+/// `a.lt(b)`: whether `a` is lexicographically less than `b`.
+priv fn iter_lt<T: Ord, I: Iterator<T>, J: Iterator<T>>(own a: I, own b: J): bool {
+    iter_cmp(a, b).is_lt()
+}
+
+/// `a.le(b)`: whether `a` is lexicographically less than or equal to `b`.
+priv fn iter_le<T: Ord, I: Iterator<T>, J: Iterator<T>>(own a: I, own b: J): bool {
+    iter_cmp(a, b).is_le()
+}
+
+/// `a.gt(b)`: whether `a` is lexicographically greater than `b`.
+priv fn iter_gt<T: Ord, I: Iterator<T>, J: Iterator<T>>(own a: I, own b: J): bool {
+    iter_cmp(a, b).is_gt()
+}
+
+/// `a.ge(b)`: whether `a` is lexicographically greater than or equal to `b`.
+priv fn iter_ge<T: Ord, I: Iterator<T>, J: Iterator<T>>(own a: I, own b: J): bool {
+    iter_cmp(a, b).is_ge()
+}
+
+/// `it.is_sorted()`: whether every item is not greater than the next one.
+priv fn iter_is_sorted<T: Ord, I: Iterator<T>>(own it: I): bool {
+    let mut it = it
+    match it.next() {
+        Option.Some(first) => {
+            let mut prev = first
+            loop {
+                match it.next() {
+                    Option.Some(x) => {
+                        if prev.cmp(x).is_gt() {
+                            return false
+                        }
+                        prev = x
+                    }
+                    Option.None => { return true }
+                }
+            }
+        }
+        Option.None => true,
+    }
+}
+
+/// `it.unzip()`: splits an iterator of pairs `(A, B)` into two lists `(List<A>, List<B>)`.
+priv fn iter_unzip<A, B, I: Iterator<(A, B)>>(own it: I): (List<A>, List<B>) {
+    let mut it = it
+    let mut left = List<A>.new()
+    let mut right = List<B>.new()
+    loop {
+        match it.next() {
+            Option.Some((a, b)) => {
+                left.push(a)
+                right.push(b)
+            }
+            Option.None => { return (left, right) }
+        }
+    }
+}
+
+/// `it.rfold(init, f)`: folds the items from the back, right to left.
+priv fn iter_rfold<T, A, I: Iterator<T> + DoubleEndedIterator<T>, F: FnMut(A, T): A>(
+    own it: I,
+    own init: A,
+    own f: F,
+): A {
+    let mut it = it
+    let mut acc = init
+    let mut f = f
+    loop {
+        match it.next_back() {
+            Option.Some(x) => { acc = f(acc, x) }
+            Option.None => { return acc }
+        }
+    }
+}
+
+/// `it.try_rfold(init, f)`: fallible fold from the back, stopping at the first `Err`.
+priv fn iter_try_rfold<T, A, E, I: Iterator<T> + DoubleEndedIterator<T>, F: FnMut(A, T): Result<A, E>>(
+    own it: I,
+    own init: A,
+    own f: F,
+): Result<A, E> {
+    let mut it = it
+    let mut acc = init
+    let mut f = f
+    loop {
+        match it.next_back() {
+            Option.Some(x) => {
+                match f(acc, x) {
+                    Result.Ok(next) => { acc = next }
+                    Result.Err(e) => { return Result.Err(e) }
+                }
+            }
+            Option.None => { return Result.Ok(acc) }
+        }
+    }
+}
+
+/// `it.rfind(f)`: the last item `f` accepts, searching from the back.
+priv fn iter_rfind<T, I: Iterator<T> + DoubleEndedIterator<T>, F: FnMut(&T): bool>(own it: I, own f: F): Option<T> {
+    let mut it = it
+    let mut f = f
+    loop {
+        match it.next_back() {
+            Option.Some(x) => {
+                if f(&x) {
+                    return Option.Some(x)
+                }
+            }
+            Option.None => { return Option.None }
+        }
+    }
+}
+
+/// `it.rposition(f)`: the index from the front of the last item `f` accepts, searching from the back.
+priv fn iter_rposition<T, I: Iterator<T> + DoubleEndedIterator<T>, F: FnMut(T): bool>(
+    own it: I,
+    own f: F,
+): Option<usize> {
+    let mut it = it
+    let mut f = f
+    let mut items = List<T>.new()
+    loop {
+        match it.next_back() {
+            Option.Some(x) => { items.push(x) }
+            Option.None => { break }
+        }
+    }
+    let total = items.len()
+    let mut idx: usize = 0
+    for x in items.into_iter() {
+        if f(x) {
+            return Option.Some(total - 1 - idx)
+        }
+        idx = idx + 1
+    }
+    Option.None
+}
+
+/// `it.nth_back(n)`: the `n`th item from the back (counting from 0), consuming the items after it.
+priv fn iter_nth_back<T, I: Iterator<T> + DoubleEndedIterator<T>>(own it: I, n: usize): Option<T> {
+    let mut it = it
+    let mut left = n
+    loop {
+        match it.next_back() {
+            Option.Some(x) => {
+                if left == 0 {
+                    return Option.Some(x)
+                }
+                left = left - 1
+            }
+            Option.None => { return Option.None }
+        }
+    }
+}
+
+/// `it.advance_back_by(n)`: advances from the back by `n` items; returns `Err(remaining)` if exhausted early.
+priv fn iter_advance_back_by<T, I: Iterator<T> + DoubleEndedIterator<T>>(own it: I, n: usize): Result<(), usize> {
+    let mut it = it
+    let mut left = n
+    while left > 0 {
+        match it.next_back() {
+            Option.Some(_) => { left = left - 1 }
+            Option.None => { return Result.Err(left) }
+        }
+    }
+    Result.Ok(())
+}
+
+/// Calls `f(x, &mut fmt)` in its own scope so the borrow of `fmt` ends with the call.
+priv fn apply_fmt<T, F: FnMut(T, &mut Formatter)>(mut f: F, own x: T, mut fmt: Formatter) {
+    f(x, &mut fmt)
+}
+
+/// Calls `f(&mut x)` in its own scope so the borrow of `x` ends with the call.
+priv fn apply_mut<T, F: FnMut(&mut T)>(mut f: F, mut x: T) {
+    f(&mut x)
+}
+
+/// Whether the comparator `f` puts `a` strictly after `b`.
+priv fn is_greater<T, F: FnMut(&T, &T): Ordering>(mut f: F, a: T, b: T): bool {
+    f(&a, &b).is_gt()
 }
 
 /// Whether the comparator `f` puts `a` strictly before `b`. The items are plain (borrowed) parameters, so the views
@@ -782,6 +2476,223 @@ where
                 Option.None => { return Option.None }
             }
         }
+    }
+}
+
+/// The lazy `filter_map` chain.
+///
+/// ```
+/// let evens = [1, 2, 3, 4].into_iter().filter_map(|x| if x % 2 == 0 { Option.Some(x) } else { Option.None }).to_list()
+/// assert_eq(evens.len(), 2)
+/// ```
+struct FilterMapIter<I, T, U, F: FnMut(T): Option<U>> {
+    inner: I,
+    f: F,
+}
+
+FilterMapIter<I, T, U, F> : Iterator<U>
+where
+    I: Iterator<T>,
+    F: FnMut(T): Option<U>,
+{
+    fn next(mut self): Option<U> {
+        loop {
+            match self.inner.next() {
+                Option.Some(x) => {
+                    match self.f(x) {
+                        Option.Some(y) => { return Option.Some(y) }
+                        Option.None => {}
+                    }
+                }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+}
+
+FilterMapIter<I, T, U, F> : DoubleEndedIterator<U>
+where
+    I: DoubleEndedIterator<T>,
+    F: FnMut(T): Option<U>,
+{
+    fn next_back(mut self): Option<U> {
+        loop {
+            match self.inner.next_back() {
+                Option.Some(x) => {
+                    match self.f(x) {
+                        Option.Some(y) => { return Option.Some(y) }
+                        Option.None => {}
+                    }
+                }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+}
+
+/// The lazy `fuse` chain: stays at `None` once the source returns `None`.
+///
+/// ```
+/// let mut it = [1].into_iter().fuse()
+/// assert_eq(it.next(), Option.Some(1))
+/// assert(it.next().is_none())
+/// ```
+struct FuseIter<I, T> : Clone {
+    inner: I,
+    done: bool,
+}
+
+FuseIter<I, T> : Iterator<T> where I: Iterator<T> {
+    fn next(mut self): Option<T> {
+        if self.done {
+            return Option.None
+        }
+        match self.inner.next() {
+            Option.Some(x) => Option.Some(x),
+            Option.None => {
+                self.done = true
+                Option.None
+            }
+        }
+    }
+}
+
+FuseIter<I, T> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T> {
+    fn next_back(mut self): Option<T> {
+        if self.done {
+            return Option.None
+        }
+        match self.inner.next_back() {
+            Option.Some(x) => Option.Some(x),
+            Option.None => {
+                self.done = true
+                Option.None
+            }
+        }
+    }
+}
+
+/// The lazy `scan` chain: threads mutable state through each item.
+///
+/// ```
+/// let out = [1, 2, 3].into_iter().scan(0, |s, x| {
+///     *s = *s + x
+///     Option.Some(*s)
+/// }).to_list()
+/// assert_eq(out[2], 6)
+/// ```
+struct ScanIter<I, T, St, U, F: FnMut(&mut St, T): Option<U>> {
+    inner: I,
+    state: St,
+    f: F,
+}
+
+ScanIter<I, T, St, U, F> : Iterator<U>
+where
+    I: Iterator<T>,
+    F: FnMut(&mut St, T): Option<U>,
+{
+    fn next(mut self): Option<U> {
+        match self.inner.next() {
+            Option.Some(x) => self.f(&mut self.state, x),
+            Option.None => Option.None,
+        }
+    }
+}
+
+/// The lazy `by_ref` adapter: borrows an iterator exclusively so adapters do not consume it.
+///
+/// ```
+/// let mut it = [1, 2, 3].into_iter()
+/// assert_eq(it.by_ref().take(1).count(), 1)
+/// assert_eq(it.next(), Option.Some(2))
+/// ```
+struct ByRefIter<R, T> {
+    inner: R,
+}
+
+ByRefIter<&mut I, T> : Iterator<T> where I: Iterator<T> {
+    fn next(mut self): Option<T> {
+        (*self.inner).next()
+    }
+}
+
+ByRefIter<&mut I, T> : DoubleEndedIterator<T> where I: DoubleEndedIterator<T> {
+    fn next_back(mut self): Option<T> {
+        (*self.inner).next_back()
+    }
+}
+
+/// The lazy `map_windows` chain: applies `f` to each sliding window of `size` items.
+///
+/// ```
+/// let sums = [1, 2, 3, 4].into_iter().map_windows(2, |w| w[0] + w[1]).to_list()
+/// assert_eq(sums[2], 7)
+/// ```
+struct MapWindowsIter<I, T, U, F: FnMut([T]): U> {
+    inner: I,
+    size: usize,
+    window: List<T>,
+    f: F,
+    done: bool,
+}
+
+MapWindowsIter<I, T, U, F> : Iterator<U>
+where
+    I: Iterator<T>,
+    F: FnMut([T]): U,
+{
+    fn next(mut self): Option<U> {
+        if self.done {
+            return Option.None
+        }
+        if self.window.len() == 0 {
+            while self.window.len() < self.size {
+                match self.inner.next() {
+                    Option.Some(x) => { self.window.push(x) }
+                    Option.None => {
+                        self.done = true
+                        return Option.None
+                    }
+                }
+            }
+            return Option.Some(self.f(self.window.as_slice()))
+        }
+        match self.inner.next() {
+            Option.Some(x) => {
+                let _ = self.window.remove(0)
+                self.window.push(x)
+                Option.Some(self.f(self.window.as_slice()))
+            }
+            Option.None => {
+                self.done = true
+                Option.None
+            }
+        }
+    }
+}
+
+/// The lazy `array_chunks` chain: yields full chunks of `size` items, discarding any shorter trailing remainder.
+///
+/// ```
+/// let cs = [1, 2, 3, 4, 5].into_iter().array_chunks(2).to_list()
+/// assert_eq(cs.len(), 2)
+/// ```
+struct ArrayChunksIter<I, T> : Clone {
+    inner: I,
+    size: usize,
+}
+
+ArrayChunksIter<I, T> : Iterator<List<T>> where I: Iterator<T> {
+    fn next(mut self): Option<List<T>> {
+        let mut chunk = List<T>.new()
+        while chunk.len() < self.size {
+            match self.inner.next() {
+                Option.Some(x) => { chunk.push(x) }
+                Option.None => { return Option.None }
+            }
+        }
+        Option.Some(chunk)
     }
 }
 
@@ -1390,6 +3301,53 @@ PeekIter<I, T> where I: Iterator<T> {
         }
         Option.Some(&self.buffer[0])
     }
+
+    /// A lazy chain borrowing this `PeekIter` that yields items while `f` accepts them, leaving the first rejected
+    /// item peeked inside the `PeekIter`.
+    ///
+    /// ```
+    /// let mut it = [1, 2, 3, 4].into_iter().peekable()
+    /// let small = it.take_while_ref(|x| *x < 3).to_list()
+    /// assert_eq(small.len(), 2)
+    /// assert_eq(it.next(), Option.Some(3))
+    /// ```
+    fn take_while_ref<F: FnMut(&T): bool>(mut self, own f: F): TakeWhileRefIter<&mut PeekIter<I, T>, F> {
+        TakeWhileRefIter { inner: &mut self, f: f, done: false }
+    }
+}
+
+/// The lazy `take_while_ref` chain over a borrowed `PeekIter`.
+struct TakeWhileRefIter<R, F> {
+    inner: R,
+    f: F,
+    done: bool,
+}
+
+TakeWhileRefIter<&mut PeekIter<I, T>, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(&T): bool,
+{
+    fn next(mut self): Option<T> {
+        if self.done {
+            return Option.None
+        }
+        match (*self.inner).next() {
+            Option.Some(x) => {
+                if accepts(mut self.f, x) {
+                    return Option.Some(x)
+                }
+                (*self.inner).buffer.push(x)
+                (*self.inner).looked = true
+                self.done = true
+                Option.None
+            }
+            Option.None => {
+                self.done = true
+                Option.None
+            }
+        }
+    }
 }
 
 PeekIter<I, T> : Iterator<T> where I: Iterator<T> {
@@ -1440,6 +3398,2161 @@ priv fn iter_rev<I: Iterator<T> + DoubleEndedIterator<T>, T>(own it: I): RevIter
 priv fn iter_cycle<I: Iterator<T> + Clone, T>(own it: I): CycleIter<I, T> {
     let original = it.clone()
     CycleIter { original: original, current: it }
+}
+
+// ---- itertools-inspired adapters and helper structs -----------------------------------------------------------------
+
+/// The lazy `chunks` chain: yields non-overlapping `List<T>` chunks of at most `size` items.
+struct IterChunks<I, T> : Clone {
+    inner: I,
+    size: usize,
+}
+
+IterChunks<I, T> : Iterator<List<T>> where I: Iterator<T> {
+    fn next(mut self): Option<List<T>> {
+        let mut chunk = List<T>.new()
+        while chunk.len() < self.size {
+            match self.inner.next() {
+                Option.Some(x) => { chunk.push(x) }
+                Option.None => { break }
+            }
+        }
+        if chunk.len() == 0 {
+            return Option.None
+        }
+        Option.Some(chunk)
+    }
+}
+
+/// The lazy `batching` chain.
+struct BatchingIter<I, T, U, F: FnMut(&mut I): Option<U>> {
+    inner: I,
+    f: F,
+}
+
+BatchingIter<I, T, U, F> : Iterator<U>
+where
+    I: Iterator<T>,
+    F: FnMut(&mut I): Option<U>,
+{
+    fn next(mut self): Option<U> {
+        self.f(&mut self.inner)
+    }
+}
+
+/// The lazy `tuples` chain: yields non-overlapping pairs `(T, T)`.
+struct TuplesIter<I, T> : Clone {
+    inner: I,
+}
+
+TuplesIter<I, T> : Iterator<(T, T)> where I: Iterator<T> {
+    fn next(mut self): Option<(T, T)> {
+        match self.inner.next() {
+            Option.Some(a) => {
+                match self.inner.next() {
+                    Option.Some(b) => Option.Some((a, b)),
+                    Option.None => Option.None,
+                }
+            }
+            Option.None => Option.None,
+        }
+    }
+}
+
+/// The lazy `tuple_windows` chain: yields overlapping pairs `(T, T)`.
+struct TupleWindowsIter<I, T> : Clone {
+    inner: I,
+    prev: Option<T>,
+}
+
+TupleWindowsIter<I, T> : Iterator<(T, T)>
+where
+    I: Iterator<T>,
+    T: Clone,
+{
+    fn next(mut self): Option<(T, T)> {
+        let first = match self.prev.take() {
+            Option.Some(p) => p,
+            Option.None => {
+                match self.inner.next() {
+                    Option.Some(x) => x,
+                    Option.None => { return Option.None }
+                }
+            }
+        }
+        match self.inner.next() {
+            Option.Some(second) => {
+                self.prev = Option.Some(second.clone())
+                Option.Some((first, second))
+            }
+            Option.None => Option.None,
+        }
+    }
+}
+
+/// The lazy `circular_tuple_windows` chain: yields overlapping pairs `(T, T)` wrapping the last item to the first.
+struct CircularTupleWindowsIter<T> : Clone {
+    items: List<T>,
+    index: usize,
+}
+
+CircularTupleWindowsIter<T> : Iterator<(T, T)> where T: Clone {
+    fn next(mut self): Option<(T, T)> {
+        let n = self.items.len()
+        if n == 0 || self.index >= n {
+            return Option.None
+        }
+        let a = self.items[self.index].clone()
+        let next_idx = if self.index + 1 < n { self.index + 1 } else { 0 }
+        let b = self.items[next_idx].clone()
+        self.index = self.index + 1
+        Option.Some((a, b))
+    }
+}
+
+/// The lazy `tuple_combinations` chain: yields all 2-element combinations `(T, T)`.
+struct TupleCombinationsIter<T> : Clone {
+    items: List<T>,
+    i: usize,
+    j: usize,
+}
+
+TupleCombinationsIter<T> : Iterator<(T, T)> where T: Clone {
+    fn next(mut self): Option<(T, T)> {
+        let n = self.items.len()
+        if self.i + 1 >= n {
+            return Option.None
+        }
+        let pair = (self.items[self.i].clone(), self.items[self.j].clone())
+        self.j = self.j + 1
+        if self.j >= n {
+            self.i = self.i + 1
+            self.j = self.i + 1
+        }
+        Option.Some(pair)
+    }
+}
+
+/// The lazy `chunk_by` chain: yields `(K, List<T>)` for each consecutive run with equal key.
+struct ChunkByIter<I, T, K: Eq, F: FnMut(&T): K> {
+    inner: I,
+    key: F,
+    pending: Option<(K, T)>,
+}
+
+ChunkByIter<I, T, K, F> : Iterator<(K, List<T>)>
+where
+    I: Iterator<T>,
+    K: Eq,
+    F: FnMut(&T): K,
+{
+    fn next(mut self): Option<(K, List<T>)> {
+        let (group_key, first_item) = match self.pending.take() {
+            Option.Some(p) => p,
+            Option.None => {
+                match self.inner.next() {
+                    Option.Some(x) => {
+                        let k = self.key(&x)
+                        (k, x)
+                    }
+                    Option.None => { return Option.None }
+                }
+            }
+        }
+        let mut group = List<T>.new()
+        group.push(first_item)
+        loop {
+            match self.inner.next() {
+                Option.Some(x) => {
+                    let k = self.key(&x)
+                    if k == group_key {
+                        group.push(x)
+                    } else {
+                        self.pending = Option.Some((k, x))
+                        return Option.Some((group_key, group))
+                    }
+                }
+                Option.None => { return Option.Some((group_key, group)) }
+            }
+        }
+    }
+}
+
+/// The lazy `coalesce` chain.
+struct CoalesceIter<I, T, F: FnMut(T, T): Result<T, (T, T)>> {
+    inner: I,
+    f: F,
+    current: Option<T>,
+}
+
+CoalesceIter<I, T, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(T, T): Result<T, (T, T)>,
+{
+    fn next(mut self): Option<T> {
+        let mut cur = match self.current.take() {
+            Option.Some(x) => x,
+            Option.None => {
+                match self.inner.next() {
+                    Option.Some(x) => x,
+                    Option.None => { return Option.None }
+                }
+            }
+        }
+        loop {
+            match self.inner.next() {
+                Option.Some(next) => {
+                    match self.f(cur, next) {
+                        Result.Ok(merged) => { cur = merged }
+                        Result.Err((left, right)) => {
+                            self.current = Option.Some(right)
+                            return Option.Some(left)
+                        }
+                    }
+                }
+                Option.None => { return Option.Some(cur) }
+            }
+        }
+    }
+}
+
+/// The lazy `unique` chain.
+struct UniqueIter<I, T: Eq> {
+    inner: I,
+    seen: Set<T>,
+}
+
+UniqueIter<I, T> : Iterator<T>
+where
+    I: Iterator<T>,
+    T: Eq + Clone,
+{
+    fn next(mut self): Option<T> {
+        loop {
+            match self.inner.next() {
+                Option.Some(x) => {
+                    if self.seen.insert(x.clone()) {
+                        return Option.Some(x)
+                    }
+                }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+}
+
+/// The lazy `unique_by` chain.
+struct UniqueByIter<I, T, K: Eq, F: FnMut(&T): K> {
+    inner: I,
+    f: F,
+    seen: Set<K>,
+}
+
+UniqueByIter<I, T, K, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    K: Eq,
+    F: FnMut(&T): K,
+{
+    fn next(mut self): Option<T> {
+        loop {
+            match self.inner.next() {
+                Option.Some(x) => {
+                    let k = self.f(&x)
+                    if self.seen.insert(k) {
+                        return Option.Some(x)
+                    }
+                }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+}
+
+/// The lazy `duplicates` chain.
+struct DuplicatesIter<I, T: Eq> {
+    inner: I,
+    seen: Map<T, bool>,
+}
+
+DuplicatesIter<I, T> : Iterator<T>
+where
+    I: Iterator<T>,
+    T: Eq + Clone,
+{
+    fn next(mut self): Option<T> {
+        loop {
+            match self.inner.next() {
+                Option.Some(x) => {
+                    let already_in = self.seen.contains_key(x)
+                    if !already_in {
+                        self.seen.insert(x, false)
+                    } else {
+                        let mut should_yield = false
+                        match self.seen.get_mut(x) {
+                            Option.Some(yielded) => {
+                                if !(*yielded) {
+                                    *yielded = true
+                                    should_yield = true
+                                }
+                            }
+                            Option.None => {}
+                        }
+                        if should_yield {
+                            return Option.Some(x)
+                        }
+                    }
+                }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+}
+
+/// The lazy `duplicates_by` chain.
+struct DuplicatesByIter<I, T, K: Eq, F: FnMut(&T): K> {
+    inner: I,
+    f: F,
+    seen: Map<K, bool>,
+}
+
+DuplicatesByIter<I, T, K, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    K: Eq,
+    F: FnMut(&T): K,
+{
+    fn next(mut self): Option<T> {
+        loop {
+            match self.inner.next() {
+                Option.Some(x) => {
+                    let k = self.f(&x)
+                    let already_in = self.seen.contains_key(k)
+                    if !already_in {
+                        self.seen.insert(k, false)
+                    } else {
+                        let mut should_yield = false
+                        match self.seen.get_mut(k) {
+                            Option.Some(yielded) => {
+                                if !(*yielded) {
+                                    *yielded = true
+                                    should_yield = true
+                                }
+                            }
+                            Option.None => {}
+                        }
+                        if should_yield {
+                            return Option.Some(x)
+                        }
+                    }
+                }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+}
+
+/// The lazy `dedup` chain: keeps the first item of each consecutive run of equal items.
+struct DedupIter<I, T> : Clone {
+    inner: I,
+    current: Option<T>,
+}
+
+DedupIter<I, T> : Iterator<T>
+where
+    I: Iterator<T>,
+    T: Eq,
+{
+    fn next(mut self): Option<T> {
+        let cur = match self.current.take() {
+            Option.Some(x) => x,
+            Option.None => {
+                match self.inner.next() {
+                    Option.Some(x) => x,
+                    Option.None => { return Option.None }
+                }
+            }
+        }
+        loop {
+            match self.inner.next() {
+                Option.Some(next) => {
+                    if next != cur {
+                        self.current = Option.Some(next)
+                        return Option.Some(cur)
+                    }
+                }
+                Option.None => { return Option.Some(cur) }
+            }
+        }
+    }
+}
+
+/// The lazy `dedup_by` chain.
+struct DedupByIter<I, T, F: FnMut(&T, &T): bool> {
+    inner: I,
+    same: F,
+    current: Option<T>,
+}
+
+DedupByIter<I, T, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(&T, &T): bool,
+{
+    fn next(mut self): Option<T> {
+        let cur = match self.current.take() {
+            Option.Some(x) => x,
+            Option.None => {
+                match self.inner.next() {
+                    Option.Some(x) => x,
+                    Option.None => { return Option.None }
+                }
+            }
+        }
+        loop {
+            match self.inner.next() {
+                Option.Some(next) => {
+                    if !self.same(&cur, &next) {
+                        self.current = Option.Some(next)
+                        return Option.Some(cur)
+                    }
+                }
+                Option.None => { return Option.Some(cur) }
+            }
+        }
+    }
+}
+
+/// The lazy `dedup_with_count` chain: yields `(count, first_item)` for each consecutive run.
+struct DedupWithCountIter<I, T> : Clone {
+    inner: I,
+    current: Option<T>,
+    count: usize,
+}
+
+DedupWithCountIter<I, T> : Iterator<(usize, T)>
+where
+    I: Iterator<T>,
+    T: Eq,
+{
+    fn next(mut self): Option<(usize, T)> {
+        let cur = match self.current.take() {
+            Option.Some(x) => x,
+            Option.None => {
+                match self.inner.next() {
+                    Option.Some(x) => {
+                        self.count = 1
+                        x
+                    }
+                    Option.None => { return Option.None }
+                }
+            }
+        }
+        let mut cnt = self.count
+        loop {
+            match self.inner.next() {
+                Option.Some(next) => {
+                    if next == cur {
+                        cnt = cnt + 1
+                    } else {
+                        self.current = Option.Some(next)
+                        self.count = 1
+                        return Option.Some((cnt, cur))
+                    }
+                }
+                Option.None => {
+                    self.count = 0
+                    return Option.Some((cnt, cur))
+                }
+            }
+        }
+    }
+}
+
+/// The lazy `dedup_by_with_count` chain.
+struct DedupByWithCountIter<I, T, F: FnMut(&T, &T): bool> {
+    inner: I,
+    same: F,
+    current: Option<T>,
+    count: usize,
+}
+
+DedupByWithCountIter<I, T, F> : Iterator<(usize, T)>
+where
+    I: Iterator<T>,
+    F: FnMut(&T, &T): bool,
+{
+    fn next(mut self): Option<(usize, T)> {
+        let cur = match self.current.take() {
+            Option.Some(x) => x,
+            Option.None => {
+                match self.inner.next() {
+                    Option.Some(x) => {
+                        self.count = 1
+                        x
+                    }
+                    Option.None => { return Option.None }
+                }
+            }
+        }
+        let mut cnt = self.count
+        loop {
+            match self.inner.next() {
+                Option.Some(next) => {
+                    if self.same(&cur, &next) {
+                        cnt = cnt + 1
+                    } else {
+                        self.current = Option.Some(next)
+                        self.count = 1
+                        return Option.Some((cnt, cur))
+                    }
+                }
+                Option.None => {
+                    self.count = 0
+                    return Option.Some((cnt, cur))
+                }
+            }
+        }
+    }
+}
+
+/// The lazy `filter_ok` chain.
+struct FilterOkIter<I, U, E, F: FnMut(&U): bool> {
+    inner: I,
+    f: F,
+}
+
+FilterOkIter<I, U, E, F> : Iterator<Result<U, E>>
+where
+    I: Iterator<Result<U, E>>,
+    F: FnMut(&U): bool,
+{
+    fn next(mut self): Option<Result<U, E>> {
+        loop {
+            match self.inner.next() {
+                Option.Some(Result.Ok(x)) => {
+                    if self.f(&x) {
+                        return Option.Some(Result.Ok(x))
+                    }
+                }
+                Option.Some(Result.Err(e)) => { return Option.Some(Result.Err(e)) }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+}
+
+/// The lazy `filter_map_ok` chain.
+struct FilterMapOkIter<I, U, E, V, F: FnMut(U): Option<V>> {
+    inner: I,
+    f: F,
+}
+
+FilterMapOkIter<I, U, E, V, F> : Iterator<Result<V, E>>
+where
+    I: Iterator<Result<U, E>>,
+    F: FnMut(U): Option<V>,
+{
+    fn next(mut self): Option<Result<V, E>> {
+        loop {
+            match self.inner.next() {
+                Option.Some(Result.Ok(x)) => {
+                    match self.f(x) {
+                        Option.Some(y) => { return Option.Some(Result.Ok(y)) }
+                        Option.None => {}
+                    }
+                }
+                Option.Some(Result.Err(e)) => { return Option.Some(Result.Err(e)) }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+}
+
+/// The lazy `map_ok` chain.
+struct MapOkIter<I, U, E, V, F: FnMut(U): V> {
+    inner: I,
+    f: F,
+}
+
+MapOkIter<I, U, E, V, F> : Iterator<Result<V, E>>
+where
+    I: Iterator<Result<U, E>>,
+    F: FnMut(U): V,
+{
+    fn next(mut self): Option<Result<V, E>> {
+        match self.inner.next() {
+            Option.Some(Result.Ok(x)) => Option.Some(Result.Ok(self.f(x))),
+            Option.Some(Result.Err(e)) => Option.Some(Result.Err(e)),
+            Option.None => Option.None,
+        }
+    }
+}
+
+/// The iterator handed to the closure of `process_results`.
+struct ProcessResultsIter<R, I, U> {
+    inner: I,
+    err: R,
+}
+
+ProcessResultsIter<&mut Option<E>, I, U> : Iterator<U> where I: Iterator<Result<U, E>> {
+    fn next(mut self): Option<U> {
+        if (*self.err).is_some() {
+            return Option.None
+        }
+        match self.inner.next() {
+            Option.Some(Result.Ok(x)) => Option.Some(x),
+            Option.Some(Result.Err(e)) => {
+                *self.err = Option.Some(e)
+                Option.None
+            }
+            Option.None => Option.None,
+        }
+    }
+}
+
+/// The lazy `interleave` chain.
+struct InterleaveIter<I, J, T> : Clone {
+    first: I,
+    second: J,
+    next_is_first: bool,
+}
+
+InterleaveIter<I, J, T> : Iterator<T>
+where
+    I: Iterator<T>,
+    J: Iterator<T>,
+{
+    fn next(mut self): Option<T> {
+        let take_first = self.next_is_first
+        self.next_is_first = !self.next_is_first
+        if take_first {
+            match self.first.next() {
+                Option.Some(x) => Option.Some(x),
+                Option.None => self.second.next(),
+            }
+        } else {
+            match self.second.next() {
+                Option.Some(x) => Option.Some(x),
+                Option.None => self.first.next(),
+            }
+        }
+    }
+}
+
+/// The lazy `interleave_shortest` chain.
+struct InterleaveShortestIter<I, J, T> : Clone {
+    first: I,
+    second: J,
+    next_is_first: bool,
+    done: bool,
+}
+
+InterleaveShortestIter<I, J, T> : Iterator<T>
+where
+    I: Iterator<T>,
+    J: Iterator<T>,
+{
+    fn next(mut self): Option<T> {
+        if self.done {
+            return Option.None
+        }
+        let take_first = self.next_is_first
+        self.next_is_first = !self.next_is_first
+        let res = if take_first { self.first.next() } else { self.second.next() }
+        if res.is_none() {
+            self.done = true
+        }
+        res
+    }
+}
+
+/// The lazy `intersperse` chain.
+struct IntersperseIter<I, T> : Clone {
+    inner: I,
+    sep: T,
+    pending: Option<T>,
+    started: bool,
+}
+
+IntersperseIter<I, T> : Iterator<T>
+where
+    I: Iterator<T>,
+    T: Clone,
+{
+    fn next(mut self): Option<T> {
+        if !self.started {
+            self.started = true
+            return self.inner.next()
+        }
+        match self.pending.take() {
+            Option.Some(x) => Option.Some(x),
+            Option.None => {
+                match self.inner.next() {
+                    Option.Some(x) => {
+                        self.pending = Option.Some(x)
+                        Option.Some(self.sep.clone())
+                    }
+                    Option.None => Option.None,
+                }
+            }
+        }
+    }
+}
+
+/// The lazy `intersperse_with` chain.
+struct IntersperseWithIter<I, T, F: FnMut(): T> {
+    inner: I,
+    f: F,
+    pending: Option<T>,
+    started: bool,
+}
+
+IntersperseWithIter<I, T, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(): T,
+{
+    fn next(mut self): Option<T> {
+        if !self.started {
+            self.started = true
+            return self.inner.next()
+        }
+        match self.pending.take() {
+            Option.Some(x) => Option.Some(x),
+            Option.None => {
+                match self.inner.next() {
+                    Option.Some(x) => {
+                        self.pending = Option.Some(x)
+                        Option.Some(self.f())
+                    }
+                    Option.None => Option.None,
+                }
+            }
+        }
+    }
+}
+
+/// The lazy `zip_longest` chain.
+struct ZipLongestIter<I, T, J, U> : Clone {
+    first: I,
+    second: J,
+}
+
+ZipLongestIter<I, T, J, U> : Iterator<EitherOrBoth<T, U>>
+where
+    I: Iterator<T>,
+    J: Iterator<U>,
+{
+    fn next(mut self): Option<EitherOrBoth<T, U>> {
+        match (self.first.next(), self.second.next()) {
+            (Option.Some(a), Option.Some(b)) => Option.Some(EitherOrBoth.Both(a, b)),
+            (Option.Some(a), Option.None) => Option.Some(EitherOrBoth.Left(a)),
+            (Option.None, Option.Some(b)) => Option.Some(EitherOrBoth.Right(b)),
+            (Option.None, Option.None) => Option.None,
+        }
+    }
+}
+
+/// The lazy `zip_eq` chain: panics if the two iterators have different lengths.
+struct ZipEqIter<I, T, J, U> : Clone {
+    first: I,
+    second: J,
+}
+
+ZipEqIter<I, T, J, U> : Iterator<(T, U)>
+where
+    I: Iterator<T>,
+    J: Iterator<U>,
+{
+    fn next(mut self): Option<(T, U)> {
+        match (self.first.next(), self.second.next()) {
+            (Option.Some(a), Option.Some(b)) => Option.Some((a, b)),
+            (Option.None, Option.None) => Option.None,
+            _ => panic("zip_eq: iterators had different lengths"),
+        }
+    }
+}
+
+/// The lazy `cartesian_product` chain.
+struct CartesianProductIter<I, T, J, U> : Clone {
+    a: I,
+    b_orig: J,
+    b_cur: J,
+    cur_a: Option<T>,
+    done: bool,
+}
+
+CartesianProductIter<I, T, J, U> : Iterator<(T, U)>
+where
+    I: Iterator<T>,
+    J: Iterator<U> + Clone,
+    T: Clone,
+{
+    fn next(mut self): Option<(T, U)> {
+        if self.done {
+            return Option.None
+        }
+        loop {
+            let a_val = match self.cur_a.take() {
+                Option.Some(x) => x,
+                Option.None => {
+                    match self.a.next() {
+                        Option.Some(x) => {
+                            self.b_cur = self.b_orig.clone()
+                            x
+                        }
+                        Option.None => {
+                            self.done = true
+                            return Option.None
+                        }
+                    }
+                }
+            }
+            match self.b_cur.next() {
+                Option.Some(y) => {
+                    let out = (a_val.clone(), y)
+                    self.cur_a = Option.Some(a_val)
+                    return Option.Some(out)
+                }
+                Option.None => {}
+            }
+        }
+    }
+}
+
+/// The lazy `multi_cartesian_product` chain.
+struct MultiCartesianProductIter<U> : Clone {
+    pools: List<List<U>>,
+    indices: List<usize>,
+    done: bool,
+}
+
+MultiCartesianProductIter<U> : Iterator<List<U>> where U: Clone {
+    fn next(mut self): Option<List<U>> {
+        if self.done {
+            return Option.None
+        }
+        let k = self.pools.len()
+        if k == 0 {
+            self.done = true
+            return Option.Some(List<U>.new())
+        }
+        let mut out = List<U>.new()
+        let mut i: usize = 0
+        while i < k {
+            out.push(self.pools[i][self.indices[i]].clone())
+            i = i + 1
+        }
+        let mut pos = k
+        while pos > 0 {
+            pos = pos - 1
+            self.indices[pos] = self.indices[pos] + 1
+            if self.indices[pos] < self.pools[pos].len() {
+                return Option.Some(out)
+            }
+            self.indices[pos] = 0
+        }
+        self.done = true
+        Option.Some(out)
+    }
+}
+
+/// The lazy `merge` chain for two `Ord` iterators.
+struct MergeIter<I, J, T> : Clone {
+    first: I,
+    second: J,
+    peek_a: Option<T>,
+    peek_b: Option<T>,
+}
+
+MergeIter<I, J, T> : Iterator<T>
+where
+    I: Iterator<T>,
+    J: Iterator<T>,
+    T: Ord,
+{
+    fn next(mut self): Option<T> {
+        let a = match self.peek_a.take() {
+            Option.Some(x) => Option.Some(x),
+            Option.None => self.first.next(),
+        }
+        let b = match self.peek_b.take() {
+            Option.Some(y) => Option.Some(y),
+            Option.None => self.second.next(),
+        }
+        match (a, b) {
+            (Option.Some(x), Option.Some(y)) => {
+                if !y.cmp(x).is_lt() {
+                    self.peek_b = Option.Some(y)
+                    Option.Some(x)
+                } else {
+                    self.peek_a = Option.Some(x)
+                    Option.Some(y)
+                }
+            }
+            (Option.Some(x), Option.None) => Option.Some(x),
+            (Option.None, Option.Some(y)) => Option.Some(y),
+            (Option.None, Option.None) => Option.None,
+        }
+    }
+}
+
+/// The lazy `merge_by` chain.
+struct MergeByIter<I, J, T, F: FnMut(&T, &T): bool> {
+    first: I,
+    second: J,
+    is_first: F,
+    peek_a: Option<T>,
+    peek_b: Option<T>,
+}
+
+MergeByIter<I, J, T, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    J: Iterator<T>,
+    F: FnMut(&T, &T): bool,
+{
+    fn next(mut self): Option<T> {
+        let a = match self.peek_a.take() {
+            Option.Some(x) => Option.Some(x),
+            Option.None => self.first.next(),
+        }
+        let b = match self.peek_b.take() {
+            Option.Some(y) => Option.Some(y),
+            Option.None => self.second.next(),
+        }
+        match (a, b) {
+            (Option.Some(x), Option.Some(y)) => {
+                if self.is_first(&x, &y) {
+                    self.peek_b = Option.Some(y)
+                    Option.Some(x)
+                } else {
+                    self.peek_a = Option.Some(x)
+                    Option.Some(y)
+                }
+            }
+            (Option.Some(x), Option.None) => Option.Some(x),
+            (Option.None, Option.Some(y)) => Option.Some(y),
+            (Option.None, Option.None) => Option.None,
+        }
+    }
+}
+
+/// The lazy `kmerge` chain: merges `k` sorted iterators in ascending order.
+struct KMergeIter<J, U> {
+    iters: List<J>,
+    heads: List<U>,
+}
+
+KMergeIter<J, U> : Iterator<U>
+where
+    J: Iterator<U>,
+    U: Ord,
+{
+    fn next(mut self): Option<U> {
+        let n = self.heads.len()
+        if n == 0 {
+            return Option.None
+        }
+        let mut bi: usize = 0
+        let mut i: usize = 1
+        while i < n {
+            if self.heads[i].cmp(self.heads[bi]).is_lt() {
+                bi = i
+            }
+            i = i + 1
+        }
+        match self.iters[bi].next() {
+            Option.Some(nxt) => {
+                self.heads.push(nxt)
+                self.heads.swap(bi, n)
+                self.heads.pop()
+            }
+            Option.None => {
+                let _ = self.iters.remove(bi)
+                Option.Some(self.heads.remove(bi))
+            }
+        }
+    }
+}
+
+/// The lazy `kmerge_by` chain: merges `k` iterators using `is_first(&a, &b)`.
+struct KMergeByIter<J, U, F: FnMut(&U, &U): bool> {
+    iters: List<J>,
+    heads: Option<List<U>>,
+    is_first: F,
+}
+
+KMergeByIter<J, U, F> : Iterator<U>
+where
+    J: Iterator<U>,
+    F: FnMut(&U, &U): bool,
+{
+    fn next(mut self): Option<U> {
+        let mut heads = match self.heads.take() {
+            Option.Some(h) => h,
+            Option.None => { return Option.None }
+        }
+        let n = heads.len()
+        if n == 0 {
+            self.heads = Option.Some(heads)
+            return Option.None
+        }
+        let mut bi: usize = 0
+        let mut i: usize = 1
+        while i < n {
+            if !self.is_first(&heads[bi], &heads[i]) {
+                bi = i
+            }
+            i = i + 1
+        }
+        let out = match self.iters[bi].next() {
+            Option.Some(nxt) => {
+                heads.push(nxt)
+                heads.swap(bi, n)
+                heads.pop()
+            }
+            Option.None => {
+                let _ = self.iters.remove(bi)
+                Option.Some(heads.remove(bi))
+            }
+        }
+        self.heads = Option.Some(heads)
+        out
+    }
+}
+
+/// The lazy `merge_join_by` chain.
+struct MergeJoinByIter<I, T, J, U, F: FnMut(&T, &U): Ordering> {
+    first: I,
+    second: J,
+    cmp: F,
+    peek_a: Option<T>,
+    peek_b: Option<U>,
+}
+
+MergeJoinByIter<I, T, J, U, F> : Iterator<EitherOrBoth<T, U>>
+where
+    I: Iterator<T>,
+    J: Iterator<U>,
+    F: FnMut(&T, &U): Ordering,
+{
+    fn next(mut self): Option<EitherOrBoth<T, U>> {
+        let a = match self.peek_a.take() {
+            Option.Some(x) => Option.Some(x),
+            Option.None => self.first.next(),
+        }
+        let b = match self.peek_b.take() {
+            Option.Some(y) => Option.Some(y),
+            Option.None => self.second.next(),
+        }
+        match (a, b) {
+            (Option.Some(x), Option.Some(y)) => {
+                match self.cmp(&x, &y) {
+                    Ordering.Less => {
+                        self.peek_b = Option.Some(y)
+                        Option.Some(EitherOrBoth.Left(x))
+                    }
+                    Ordering.Greater => {
+                        self.peek_a = Option.Some(x)
+                        Option.Some(EitherOrBoth.Right(y))
+                    }
+                    Ordering.Equal => Option.Some(EitherOrBoth.Both(x, y)),
+                }
+            }
+            (Option.Some(x), Option.None) => Option.Some(EitherOrBoth.Left(x)),
+            (Option.None, Option.Some(y)) => Option.Some(EitherOrBoth.Right(y)),
+            (Option.None, Option.None) => Option.None,
+        }
+    }
+}
+
+/// The lazy `combinations` chain: yields all `k`-element combinations as `List<T>`.
+struct CombinationsIter<T> : Clone {
+    items: List<T>,
+    indices: List<usize>,
+    k: usize,
+    done: bool,
+}
+
+CombinationsIter<T> : Iterator<List<T>> where T: Clone {
+    fn next(mut self): Option<List<T>> {
+        if self.done {
+            return Option.None
+        }
+        if self.k == 0 {
+            self.done = true
+            return Option.Some(List<T>.new())
+        }
+        let n = self.items.len()
+        let mut out = List<T>.new()
+        let mut i: usize = 0
+        while i < self.k {
+            out.push(self.items[self.indices[i]].clone())
+            i = i + 1
+        }
+        let mut pos = self.k
+        let mut advanced = false
+        while pos > 0 {
+            pos = pos - 1
+            if self.indices[pos] != pos + n - self.k {
+                self.indices[pos] = self.indices[pos] + 1
+                let mut j = pos + 1
+                while j < self.k {
+                    self.indices[j] = self.indices[j - 1] + 1
+                    j = j + 1
+                }
+                advanced = true
+                break
+            }
+        }
+        if !advanced {
+            self.done = true
+        }
+        Option.Some(out)
+    }
+}
+
+/// The lazy `combinations_with_replacement` chain.
+struct CombinationsWithReplacementIter<T> : Clone {
+    items: List<T>,
+    indices: List<usize>,
+    k: usize,
+    done: bool,
+}
+
+CombinationsWithReplacementIter<T> : Iterator<List<T>> where T: Clone {
+    fn next(mut self): Option<List<T>> {
+        if self.done {
+            return Option.None
+        }
+        if self.k == 0 {
+            self.done = true
+            return Option.Some(List<T>.new())
+        }
+        let n = self.items.len()
+        let mut out = List<T>.new()
+        let mut i: usize = 0
+        while i < self.k {
+            out.push(self.items[self.indices[i]].clone())
+            i = i + 1
+        }
+        let mut pos = self.k
+        let mut advanced = false
+        while pos > 0 {
+            pos = pos - 1
+            if self.indices[pos] + 1 < n {
+                let next_val = self.indices[pos] + 1
+                let mut j = pos
+                while j < self.k {
+                    self.indices[j] = next_val
+                    j = j + 1
+                }
+                advanced = true
+                break
+            }
+        }
+        if !advanced {
+            self.done = true
+        }
+        Option.Some(out)
+    }
+}
+
+/// The lazy `permutations` chain: yields all `k`-element permutations as `List<T>`.
+struct PermutationsIter<T> : Clone {
+    items: List<T>,
+    indices: List<usize>,
+    cycles: List<usize>,
+    k: usize,
+    done: bool,
+}
+
+PermutationsIter<T> : Iterator<List<T>> where T: Clone {
+    fn next(mut self): Option<List<T>> {
+        if self.done {
+            return Option.None
+        }
+        if self.k == 0 {
+            self.done = true
+            return Option.Some(List<T>.new())
+        }
+        let n = self.items.len()
+        let mut out = List<T>.new()
+        let mut i: usize = 0
+        while i < self.k {
+            out.push(self.items[self.indices[i]].clone())
+            i = i + 1
+        }
+        let mut pos = self.k
+        let mut advanced = false
+        while pos > 0 {
+            pos = pos - 1
+            self.cycles[pos] = self.cycles[pos] - 1
+            if self.cycles[pos] == 0 {
+                let first = self.indices[pos]
+                let mut j = pos
+                while j + 1 < n {
+                    self.indices[j] = self.indices[j + 1]
+                    j = j + 1
+                }
+                self.indices[n - 1] = first
+                self.cycles[pos] = n - pos
+            } else {
+                let swap_idx = n - self.cycles[pos]
+                let tmp = self.indices[pos]
+                self.indices[pos] = self.indices[swap_idx]
+                self.indices[swap_idx] = tmp
+                advanced = true
+                break
+            }
+        }
+        if !advanced {
+            self.done = true
+        }
+        Option.Some(out)
+    }
+}
+
+/// The lazy `powerset` chain: yields all subsets of size `0..=n` in order.
+struct PowersetIter<T> : Clone {
+    items: List<T>,
+    k: usize,
+    indices: List<usize>,
+    done: bool,
+}
+
+PowersetIter<T> : Iterator<List<T>> where T: Clone {
+    fn next(mut self): Option<List<T>> {
+        if self.done {
+            return Option.None
+        }
+        let n = self.items.len()
+        if self.k == 0 {
+            if n == 0 {
+                self.done = true
+            } else {
+                self.k = 1
+                self.indices = List<usize>.new()
+                self.indices.push(0)
+            }
+            return Option.Some(List<T>.new())
+        }
+        let mut out = List<T>.new()
+        let mut i: usize = 0
+        while i < self.k {
+            out.push(self.items[self.indices[i]].clone())
+            i = i + 1
+        }
+        let mut pos = self.k
+        let mut advanced = false
+        while pos > 0 {
+            pos = pos - 1
+            if self.indices[pos] != pos + n - self.k {
+                self.indices[pos] = self.indices[pos] + 1
+                let mut j = pos + 1
+                while j < self.k {
+                    self.indices[j] = self.indices[j - 1] + 1
+                    j = j + 1
+                }
+                advanced = true
+                break
+            }
+        }
+        if !advanced {
+            self.k = self.k + 1
+            if self.k > n {
+                self.done = true
+            } else {
+                self.indices = List<usize>.new()
+                let mut j: usize = 0
+                while j < self.k {
+                    self.indices.push(j)
+                    j = j + 1
+                }
+            }
+        }
+        Option.Some(out)
+    }
+}
+
+/// Wrapper for per-key aggregations over an iterator of `(K, V)` pairs (`into_grouping_map`).
+struct GroupingMap<I, K: Eq, V> {
+    inner: I,
+}
+
+GroupingMap<I, K, V>
+where
+    I: Iterator<(K, V)>,
+    K: Eq,
+{
+    /// Folds values per key starting from a clone of `init`.
+    fn fold<A: Clone, F: FnMut(A, &K, V): A>(own self, own init: A, own f: F): Map<K, A> {
+        let mut it = self.inner
+        let mut f = f
+        let mut out = Map<K, A>.new()
+        loop {
+            match it.next() {
+                Option.Some((k, v)) => {
+                    let prev = match out.remove(k) {
+                        Option.Some(a) => a,
+                        Option.None => init.clone(),
+                    }
+                    let next = f(prev, &k, v)
+                    out.insert(k, next)
+                }
+                Option.None => { return out }
+            }
+        }
+    }
+
+    /// Reduces values per key using `f(acc, &key, val)`.
+    fn reduce<F: FnMut(V, &K, V): V>(own self, own f: F): Map<K, V> {
+        let mut it = self.inner
+        let mut f = f
+        let mut out = Map<K, V>.new()
+        loop {
+            match it.next() {
+                Option.Some((k, v)) => {
+                    match out.remove(k) {
+                        Option.Some(prev) => {
+                            let next = f(prev, &k, v)
+                            out.insert(k, next)
+                        }
+                        Option.None => { out.insert(k, v) }
+                    }
+                }
+                Option.None => { return out }
+            }
+        }
+    }
+
+    /// Counts items per key.
+    fn count(own self): Map<K, usize> {
+        let mut it = self.inner
+        let mut out = Map<K, usize>.new()
+        loop {
+            match it.next() {
+                Option.Some((k, _)) => { map_inc_count(mut out, k) }
+                Option.None => { return out }
+            }
+        }
+    }
+
+    /// Collects values per key into a `List<V>`.
+    fn collect_list(own self): Map<K, List<V>> {
+        iter_into_group_map(self.inner)
+    }
+}
+
+/// Wrapper for per-key aggregations over an iterator keyed by `f` (`into_grouping_map_by`).
+struct GroupingMapBy<I, T, K: Eq, F: FnMut(&T): K> {
+    inner: I,
+    f: F,
+}
+
+GroupingMapBy<I, T, K, F>
+where
+    I: Iterator<T>,
+    K: Eq,
+    F: FnMut(&T): K,
+{
+    /// Folds values per key starting from a clone of `init`.
+    fn fold<A: Clone, G: FnMut(A, &K, T): A>(own self, own init: A, own g: G): Map<K, A> {
+        let mut it = self.inner
+        let mut f = self.f
+        let mut g = g
+        let mut out = Map<K, A>.new()
+        loop {
+            match it.next() {
+                Option.Some(v) => {
+                    let k = f(&v)
+                    let prev = match out.remove(k) {
+                        Option.Some(a) => a,
+                        Option.None => init.clone(),
+                    }
+                    let next = g(prev, &k, v)
+                    out.insert(k, next)
+                }
+                Option.None => { return out }
+            }
+        }
+    }
+
+    /// Reduces values per key using `g(acc, &key, val)`.
+    fn reduce<G: FnMut(T, &K, T): T>(own self, own g: G): Map<K, T> {
+        let mut it = self.inner
+        let mut f = self.f
+        let mut g = g
+        let mut out = Map<K, T>.new()
+        loop {
+            match it.next() {
+                Option.Some(v) => {
+                    let k = f(&v)
+                    match out.remove(k) {
+                        Option.Some(prev) => {
+                            let next = g(prev, &k, v)
+                            out.insert(k, next)
+                        }
+                        Option.None => { out.insert(k, v) }
+                    }
+                }
+                Option.None => { return out }
+            }
+        }
+    }
+
+    /// Counts items per key.
+    fn count(own self): Map<K, usize> {
+        let mut it = self.inner
+        it.counts_by(self.f)
+    }
+
+    /// Collects items per key into a `List<T>`.
+    fn collect_list(own self): Map<K, List<T>> {
+        let mut it = self.inner
+        it.into_group_map_by(self.f)
+    }
+}
+
+/// The lazy `while_some` chain: yields `U` until the first `Option.None`.
+struct WhileSomeIter<I, U> : Clone {
+    inner: I,
+    done: bool,
+}
+
+WhileSomeIter<I, U> : Iterator<U> where I: Iterator<Option<U>> {
+    fn next(mut self): Option<U> {
+        if self.done {
+            return Option.None
+        }
+        match self.inner.next() {
+            Option.Some(Option.Some(x)) => Option.Some(x),
+            _ => {
+                self.done = true
+                Option.None
+            }
+        }
+    }
+}
+
+/// The lazy `pad_using` chain.
+struct PadUsingIter<I, T, F: FnMut(usize): T> {
+    inner: I,
+    min: usize,
+    index: usize,
+    f: F,
+}
+
+PadUsingIter<I, T, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(usize): T,
+{
+    fn next(mut self): Option<T> {
+        let idx = self.index
+        match self.inner.next() {
+            Option.Some(x) => {
+                self.index = idx + 1
+                Option.Some(x)
+            }
+            Option.None => {
+                if idx < self.min {
+                    self.index = idx + 1
+                    Option.Some(self.f(idx))
+                } else {
+                    Option.None
+                }
+            }
+        }
+    }
+}
+
+/// The lazy `with_position` chain.
+struct WithPositionIter<I, T> : Clone {
+    inner: I,
+    next_item: Option<T>,
+    started: bool,
+    done: bool,
+}
+
+WithPositionIter<I, T> : Iterator<Position<T>> where I: Iterator<T> {
+    fn next(mut self): Option<Position<T>> {
+        if self.done {
+            return Option.None
+        }
+        let cur = match self.next_item.take() {
+            Option.Some(x) => x,
+            Option.None => {
+                match self.inner.next() {
+                    Option.Some(x) => x,
+                    Option.None => {
+                        self.done = true
+                        return Option.None
+                    }
+                }
+            }
+        }
+        let has_more = match self.inner.next() {
+            Option.Some(nxt) => {
+                self.next_item = Option.Some(nxt)
+                true
+            }
+            Option.None => {
+                self.done = true
+                false
+            }
+        }
+        let was_first = !self.started
+        self.started = true
+        if was_first && !has_more {
+            Option.Some(Position.Only(cur))
+        } else if was_first {
+            Option.Some(Position.First(cur))
+        } else if !has_more {
+            Option.Some(Position.Last(cur))
+        } else {
+            Option.Some(Position.Middle(cur))
+        }
+    }
+}
+
+/// The lazy `positions` chain: yields indices of items accepted by `f`.
+struct PositionsIter<I, T, F: FnMut(T): bool> {
+    inner: I,
+    f: F,
+    index: usize,
+}
+
+PositionsIter<I, T, F> : Iterator<usize>
+where
+    I: Iterator<T>,
+    F: FnMut(T): bool,
+{
+    fn next(mut self): Option<usize> {
+        loop {
+            match self.inner.next() {
+                Option.Some(x) => {
+                    let i = self.index
+                    self.index = i + 1
+                    if self.f(x) {
+                        return Option.Some(i)
+                    }
+                }
+                Option.None => { return Option.None }
+            }
+        }
+    }
+}
+
+/// The lazy `update` chain: mutates each item in place with `f(&mut x)` before yielding it.
+struct UpdateIter<I, T, F: FnMut(&mut T)> {
+    inner: I,
+    f: F,
+}
+
+UpdateIter<I, T, F> : Iterator<T>
+where
+    I: Iterator<T>,
+    F: FnMut(&mut T),
+{
+    fn next(mut self): Option<T> {
+        match self.inner.next() {
+            Option.Some(x) => {
+                let mut x = x
+                apply_mut(mut self.f, mut x)
+                Option.Some(x)
+            }
+            Option.None => Option.None,
+        }
+    }
+}
+
+UpdateIter<I, T, F> : DoubleEndedIterator<T>
+where
+    I: DoubleEndedIterator<T>,
+    F: FnMut(&mut T),
+{
+    fn next_back(mut self): Option<T> {
+        match self.inner.next_back() {
+            Option.Some(x) => {
+                let mut x = x
+                apply_mut(mut self.f, mut x)
+                Option.Some(x)
+            }
+            Option.None => Option.None,
+        }
+    }
+}
+
+// ---- item-bound and shape-bound itertools helpers -------------------------------------------------------------------
+
+/// `it.batching(f)`: calls `f(&mut inner)` on each step to produce the next item.
+priv fn iter_batching<T, I: Iterator<T>, U, F: FnMut(&mut I): Option<U>>(
+    own it: I,
+    own f: F,
+): BatchingIter<I, T, U, F> {
+    BatchingIter { inner: it, f: f }
+}
+
+/// `it.tuple_windows()`: overlapping pairs `(T, T)`.
+priv fn iter_tuple_windows<T: Clone, I: Iterator<T>>(own it: I): TupleWindowsIter<I, T> {
+    let prev: Option<T> = Option.None
+    TupleWindowsIter { inner: it, prev: prev }
+}
+
+/// `it.circular_tuple_windows()`: overlapping pairs `(T, T)` wrapping the last item to the first.
+priv fn iter_circular_tuple_windows<T: Clone, I: Iterator<T>>(own it: I): CircularTupleWindowsIter<T> {
+    let mut it = it
+    CircularTupleWindowsIter { items: it.to_list(), index: 0 }
+}
+
+/// `it.tuple_combinations()`: all 2-element combinations `(T, T)`.
+priv fn iter_tuple_combinations<T: Clone, I: Iterator<T>>(own it: I): TupleCombinationsIter<T> {
+    let mut it = it
+    TupleCombinationsIter { items: it.to_list(), i: 0, j: 1 }
+}
+
+/// `it.unique()`: keeps the first occurrence of each distinct item.
+priv fn iter_unique<T: Eq + Clone, I: Iterator<T>>(own it: I): UniqueIter<I, T> {
+    UniqueIter { inner: it, seen: Set<T>.new() }
+}
+
+/// `it.duplicates()`: yields each duplicated item once.
+priv fn iter_duplicates<T: Eq + Clone, I: Iterator<T>>(own it: I): DuplicatesIter<I, T> {
+    DuplicatesIter { inner: it, seen: Map<T, bool>.new() }
+}
+
+/// `it.dedup()`: removes consecutive duplicate items.
+priv fn iter_dedup<T: Eq, I: Iterator<T>>(own it: I): DedupIter<I, T> {
+    let cur: Option<T> = Option.None
+    DedupIter { inner: it, current: cur }
+}
+
+/// `it.dedup_with_count()`: collapses consecutive duplicate runs into `(count, item)`.
+priv fn iter_dedup_with_count<T: Eq, I: Iterator<T>>(own it: I): DedupWithCountIter<I, T> {
+    let cur: Option<T> = Option.None
+    DedupWithCountIter { inner: it, current: cur, count: 0 }
+}
+
+/// `it.filter_ok(f)`: filters `Ok` items while passing `Err` items through.
+priv fn iter_filter_ok<I: Iterator<Result<U, E>>, U, E, F: FnMut(&U): bool>(
+    own it: I,
+    own f: F,
+): FilterOkIter<I, U, E, F> {
+    FilterOkIter { inner: it, f: f }
+}
+
+/// `it.filter_map_ok(f)`: filter-maps `Ok` items while passing `Err` items through.
+priv fn iter_filter_map_ok<I: Iterator<Result<U, E>>, U, E, V, F: FnMut(U): Option<V>>(
+    own it: I,
+    own f: F,
+): FilterMapOkIter<I, U, E, V, F> {
+    FilterMapOkIter { inner: it, f: f }
+}
+
+/// `it.map_ok(f)`: maps `Ok` items while passing `Err` items through.
+priv fn iter_map_ok<I: Iterator<Result<U, E>>, U, E, V, F: FnMut(U): V>(
+    own it: I,
+    own f: F,
+): MapOkIter<I, U, E, V, F> {
+    MapOkIter { inner: it, f: f }
+}
+
+/// `it.fold_ok(init, f)`: folds `Ok` items, short-circuiting on the first `Err`.
+priv fn iter_fold_ok<I: Iterator<Result<U, E>>, U, E, A, F: FnMut(A, U): A>(
+    own it: I,
+    own init: A,
+    own f: F,
+): Result<A, E> {
+    let mut it = it
+    let mut acc = init
+    let mut f = f
+    loop {
+        match it.next() {
+            Option.Some(Result.Ok(x)) => { acc = f(acc, x) }
+            Option.Some(Result.Err(e)) => { return Result.Err(e) }
+            Option.None => { return Result.Ok(acc) }
+        }
+    }
+}
+
+/// `it.process_results(f)`: passes an iterator of `Ok` items to `f`, returning the first `Err` if one occurs.
+priv fn iter_process_results<I: Iterator<Result<U, E>>, U, E, R, F: FnOnce(ProcessResultsIter<&mut Option<E>, I, U>): R>(
+    own it: I,
+    own f: F,
+): Result<R, E> {
+    let mut err: Option<E> = Option.None
+    let adapter: ProcessResultsIter<&mut Option<E>, I, U> = ProcessResultsIter { inner: it, err: &mut err }
+    let res = f(adapter)
+    match err {
+        Option.Some(e) => Result.Err(e),
+        Option.None => Result.Ok(res),
+    }
+}
+
+/// `it.try_collect()`: collects `Result<U, E>` items into `Result<List<U>, E>`, stopping at the first `Err`.
+priv fn iter_try_collect<I: Iterator<Result<U, E>>, U, E>(own it: I): Result<List<U>, E> {
+    let mut it = it
+    let mut out = List<U>.new()
+    loop {
+        match it.next() {
+            Option.Some(Result.Ok(x)) => { out.push(x) }
+            Option.Some(Result.Err(e)) => { return Result.Err(e) }
+            Option.None => { return Result.Ok(out) }
+        }
+    }
+}
+
+/// `it.intersperse(sep)`: inserts a clone of `sep` between every two adjacent items.
+priv fn iter_intersperse<T: Clone, I: Iterator<T>>(own it: I, own sep: T): IntersperseIter<I, T> {
+    let pending: Option<T> = Option.None
+    IntersperseIter { inner: it, sep: sep, pending: pending, started: false }
+}
+
+/// `a.cartesian_product(b)`: all pairs `(x, y)` with `x` from `a` and `y` from `b`.
+priv fn iter_cartesian_product<T: Clone, U, I: Iterator<T>, J: Iterator<U> + Clone>(
+    own a: I,
+    own b: J,
+): CartesianProductIter<I, T, J, U> {
+    let b_cur = b.clone()
+    let cur_a: Option<T> = Option.None
+    CartesianProductIter { a: a, b_orig: b, b_cur: b_cur, cur_a: cur_a, done: false }
+}
+
+/// `it.multi_cartesian_product()`: n-ary Cartesian product over an iterator of iterators.
+priv fn iter_multi_cartesian_product<I: Iterator<J>, J: Iterator<U>, U: Clone>(
+    own it: I,
+): MultiCartesianProductIter<U> {
+    let mut it = it
+    let mut pools = List<List<U>>.new()
+    let mut indices = List<usize>.new()
+    let mut empty = false
+    loop {
+        match it.next() {
+            Option.Some(sub) => {
+                let mut sub = sub
+                let items = sub.to_list()
+                if items.len() == 0 {
+                    empty = true
+                }
+                pools.push(items)
+                indices.push(0)
+            }
+            Option.None => { break }
+        }
+    }
+    MultiCartesianProductIter { pools: pools, indices: indices, done: empty }
+}
+
+/// `a.merge(b)`: merges two sorted iterators in ascending order.
+priv fn iter_merge<T: Ord, I: Iterator<T>, J: Iterator<T>>(own a: I, own b: J): MergeIter<I, J, T> {
+    let pa: Option<T> = Option.None
+    let pb: Option<T> = Option.None
+    MergeIter { first: a, second: b, peek_a: pa, peek_b: pb }
+}
+
+/// `it.kmerge()`: merges `k` sorted iterators in ascending order.
+priv fn iter_kmerge<I: Iterator<J>, J: Iterator<U>, U: Ord>(own it: I): KMergeIter<J, U> {
+    let mut it = it
+    let mut iters = List<J>.new()
+    let mut heads = List<U>.new()
+    loop {
+        match it.next() {
+            Option.Some(sub) => {
+                let mut sub = sub
+                match sub.next() {
+                    Option.Some(h) => {
+                        iters.push(sub)
+                        heads.push(h)
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => { break }
+        }
+    }
+    KMergeIter { iters: iters, heads: heads }
+}
+
+/// `it.kmerge_by(is_first)`: merges `k` iterators using `is_first(&a, &b)`.
+priv fn iter_kmerge_by<I: Iterator<J>, J: Iterator<U>, U, F: FnMut(&U, &U): bool>(
+    own it: I,
+    own is_first: F,
+): KMergeByIter<J, U, F> {
+    let mut it = it
+    let mut iters = List<J>.new()
+    let mut heads = List<U>.new()
+    loop {
+        match it.next() {
+            Option.Some(sub) => {
+                let mut sub = sub
+                match sub.next() {
+                    Option.Some(h) => {
+                        iters.push(sub)
+                        heads.push(h)
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => { break }
+        }
+    }
+    KMergeByIter { iters: iters, heads: Option.Some(heads), is_first: is_first }
+}
+
+/// `it.combinations(k)`: all `k`-element combinations.
+priv fn iter_combinations<T: Clone, I: Iterator<T>>(own it: I, k: usize): CombinationsIter<T> {
+    let mut it = it
+    let items = it.to_list()
+    let n = items.len()
+    let mut indices = List<usize>.new()
+    if k > n {
+        return CombinationsIter { items: items, indices: indices, k: k, done: true }
+    }
+    let mut i: usize = 0
+    while i < k {
+        indices.push(i)
+        i = i + 1
+    }
+    CombinationsIter { items: items, indices: indices, k: k, done: false }
+}
+
+/// `it.combinations_with_replacement(k)`: all `k`-element combinations allowing repeated elements.
+priv fn iter_combinations_with_replacement<T: Clone, I: Iterator<T>>(
+    own it: I,
+    k: usize,
+): CombinationsWithReplacementIter<T> {
+    let mut it = it
+    let items = it.to_list()
+    let n = items.len()
+    let mut indices = List<usize>.new()
+    if k > 0 && n == 0 {
+        return CombinationsWithReplacementIter { items: items, indices: indices, k: k, done: true }
+    }
+    let mut i: usize = 0
+    while i < k {
+        indices.push(0)
+        i = i + 1
+    }
+    CombinationsWithReplacementIter { items: items, indices: indices, k: k, done: false }
+}
+
+/// `it.permutations(k)`: all `k`-element permutations.
+priv fn iter_permutations<T: Clone, I: Iterator<T>>(own it: I, k: usize): PermutationsIter<T> {
+    let mut it = it
+    let items = it.to_list()
+    let n = items.len()
+    let mut indices = List<usize>.new()
+    let mut cycles = List<usize>.new()
+    if k > n {
+        return PermutationsIter { items: items, indices: indices, cycles: cycles, k: k, done: true }
+    }
+    let mut i: usize = 0
+    while i < n {
+        indices.push(i)
+        i = i + 1
+    }
+    let mut j: usize = 0
+    while j < k {
+        cycles.push(n - j)
+        j = j + 1
+    }
+    PermutationsIter { items: items, indices: indices, cycles: cycles, k: k, done: false }
+}
+
+/// `it.powerset()`: all subsets of size `0..=n`.
+priv fn iter_powerset<T: Clone, I: Iterator<T>>(own it: I): PowersetIter<T> {
+    let mut it = it
+    let items = it.to_list()
+    PowersetIter { items: items, k: 0, indices: List<usize>.new(), done: false }
+}
+
+/// `it.sorted()`: stably sorts `Ord` items and returns an iterator over them.
+priv fn iter_sorted<T: Ord, I: Iterator<T>>(own it: I): ListIntoIter<T> {
+    let mut it = it
+    let mut list = it.to_list()
+    list.sort_by(|a, b| (*a).cmp(*b))
+    list.into_iter()
+}
+
+/// `it.sorted_unstable()`: unstably sorts `Ord` items and returns an iterator over them.
+priv fn iter_sorted_unstable<T: Ord, I: Iterator<T>>(own it: I): ListIntoIter<T> {
+    let mut it = it
+    let mut list = it.to_list()
+    list.sort_unstable_by(|a, b| (*a).cmp(*b))
+    list.into_iter()
+}
+
+/// `it.minmax()`: both the least and greatest `Ord` items in one pass.
+priv fn iter_minmax<T: Ord, I: Iterator<T>>(own it: I): MinMaxResult<T> {
+    let mut it = it
+    it.minmax_by(|a, b| (*a).cmp(*b))
+}
+
+/// `it.position_min()`: index of the least `Ord` item.
+priv fn iter_position_min<T: Ord, I: Iterator<T>>(own it: I): Option<usize> {
+    let mut it = it
+    it.position_min_by(|a, b| (*a).cmp(*b))
+}
+
+/// `it.position_max()`: index of the greatest `Ord` item.
+priv fn iter_position_max<T: Ord, I: Iterator<T>>(own it: I): Option<usize> {
+    let mut it = it
+    it.position_max_by(|a, b| (*a).cmp(*b))
+}
+
+/// `it.k_smallest(k)`: the `k` smallest `Ord` items in ascending order.
+priv fn iter_k_smallest<T: Ord, I: Iterator<T>>(own it: I, k: usize): ListIntoIter<T> {
+    it.k_smallest_by(k, |a, b| (*a).cmp(*b))
+}
+
+/// `it.k_largest(k)`: the `k` largest `Ord` items in descending order.
+priv fn iter_k_largest<T: Ord, I: Iterator<T>>(own it: I, k: usize): ListIntoIter<T> {
+    it.k_largest_by(k, |a, b| (*a).cmp(*b))
+}
+
+/// `it.multiunzip()`: splits an iterator of triples `(A, B, C)` into `(List<A>, List<B>, List<C>)`.
+priv fn iter_multiunzip<A, B, C, I: Iterator<(A, B, C)>>(own it: I): (List<A>, List<B>, List<C>) {
+    let mut it = it
+    let mut la = List<A>.new()
+    let mut lb = List<B>.new()
+    let mut lc = List<C>.new()
+    loop {
+        match it.next() {
+            Option.Some((a, b, c)) => {
+                la.push(a)
+                lb.push(b)
+                lc.push(c)
+            }
+            Option.None => { return (la, lb, lc) }
+        }
+    }
+}
+
+/// Appends `v` to `out[k]`, creating a new list if `k` is not yet present.
+priv fn map_push_group<K: Eq, V>(mut out: Map<K, List<V>>, own k: K, own v: V) {
+    if out.contains_key(k) {
+        match out.get_mut(k) {
+            Option.Some(group) => { (*group).push(v) }
+            Option.None => {}
+        }
+        return
+    }
+    let mut group = List<V>.new()
+    group.push(v)
+    out.insert(k, group)
+}
+
+/// Increments `out[k]` by 1, inserting 1 if `k` is not yet present.
+priv fn map_inc_count<K: Eq>(mut out: Map<K, usize>, own k: K) {
+    if out.contains_key(k) {
+        match out.get_mut(k) {
+            Option.Some(n) => { *n = *n + 1 }
+            Option.None => {}
+        }
+        return
+    }
+    out.insert(k, 1)
+}
+
+/// `it.into_group_map()`: groups `(K, V)` pairs into `Map<K, List<V>>`.
+priv fn iter_into_group_map<K: Eq, V, I: Iterator<(K, V)>>(own it: I): Map<K, List<V>> {
+    let mut it = it
+    let mut out = Map<K, List<V>>.new()
+    loop {
+        match it.next() {
+            Option.Some((k, v)) => { map_push_group(mut out, k, v) }
+            Option.None => { return out }
+        }
+    }
+}
+
+/// `it.into_grouping_map()`: wraps an iterator of `(K, V)` pairs in a `GroupingMap`.
+priv fn iter_into_grouping_map<K: Eq, V, I: Iterator<(K, V)>>(own it: I): GroupingMap<I, K, V> {
+    GroupingMap { inner: it }
+}
+
+/// `it.counts()`: counts occurrences of each `Eq` item in a `Map<T, usize>`.
+priv fn iter_counts<T: Eq, I: Iterator<T>>(own it: I): Map<T, usize> {
+    let mut it = it
+    let mut out = Map<T, usize>.new()
+    loop {
+        match it.next() {
+            Option.Some(x) => { map_inc_count(mut out, x) }
+            Option.None => { return out }
+        }
+    }
+}
+
+/// `it.concat()`: flattens an iterator of iterators into a `List<U>`.
+priv fn iter_concat<I: Iterator<J>, J: Iterator<U>, U>(own it: I): List<U> {
+    let mut it = it
+    let mut out = List<U>.new()
+    loop {
+        match it.next() {
+            Option.Some(sub) => {
+                let mut sub = sub
+                loop {
+                    match sub.next() {
+                        Option.Some(x) => { out.push(x) }
+                        Option.None => { break }
+                    }
+                }
+            }
+            Option.None => { return out }
+        }
+    }
+}
+
+/// `it.join(sep)`: formats every `Display` item and joins them with `sep`.
+priv fn iter_join<T: Display, I: Iterator<T>>(own it: I, sep: str): String {
+    let mut it = it
+    let mut fmt = Formatter.new()
+    let mut first = true
+    loop {
+        match it.next() {
+            Option.Some(x) => {
+                if !first {
+                    fmt.write_str(sep)
+                }
+                first = false
+                x.fmt(mut fmt)
+            }
+            Option.None => { return fmt.finish() }
+        }
+    }
+}
+
+/// `it.format(sep)`: formats every `Display` item separated by `sep`, returning a `FormatDisplay`.
+priv fn iter_format<T: Display, I: Iterator<T>>(own it: I, sep: str): FormatDisplay {
+    FormatDisplay { text: iter_join(it, sep) }
+}
+
+/// `it.while_some()`: yields `U` until the first `Option.None` item.
+priv fn iter_while_some<I: Iterator<Option<U>>, U>(own it: I): WhileSomeIter<I, U> {
+    WhileSomeIter { inner: it, done: false }
+}
+
+/// `it.fold_options(init, f)`: folds `Option<U>` items, returning `None` at the first `None` item.
+priv fn iter_fold_options<I: Iterator<Option<U>>, U, A, F: FnMut(A, U): A>(
+    own it: I,
+    own init: A,
+    own f: F,
+): Option<A> {
+    let mut it = it
+    let mut acc = init
+    let mut f = f
+    loop {
+        match it.next() {
+            Option.Some(Option.Some(x)) => { acc = f(acc, x) }
+            Option.Some(Option.None) => { return Option.None }
+            Option.None => { return Option.Some(acc) }
+        }
+    }
+}
+
+/// `it.all_equal()`: whether all items are equal (true for 0 or 1 items).
+priv fn iter_all_equal<T: Eq, I: Iterator<T>>(own it: I): bool {
+    let mut it = it
+    match it.next() {
+        Option.None => true,
+        Option.Some(first) => {
+            loop {
+                match it.next() {
+                    Option.Some(x) => {
+                        if x != first {
+                            return false
+                        }
+                    }
+                    Option.None => { return true }
+                }
+            }
+        }
+    }
+}
+
+/// `it.all_equal_value()`: `Ok(v)` if non-empty and all equal, `Err(None)` if empty, `Err(Some((a, b)))` if two
+/// items differ.
+priv fn iter_all_equal_value<T: Eq, I: Iterator<T>>(own it: I): Result<T, Option<(T, T)>> {
+    let mut it = it
+    match it.next() {
+        Option.None => Result.Err(Option.None),
+        Option.Some(first) => {
+            loop {
+                match it.next() {
+                    Option.Some(x) => {
+                        if x != first {
+                            return Result.Err(Option.Some((first, x)))
+                        }
+                    }
+                    Option.None => { return Result.Ok(first) }
+                }
+            }
+        }
+    }
+}
+
+/// `it.all_unique()`: whether every item is distinct.
+priv fn iter_all_unique<T: Eq, I: Iterator<T>>(own it: I): bool {
+    let mut it = it
+    let mut seen = Set<T>.new()
+    loop {
+        match it.next() {
+            Option.Some(x) => {
+                if !seen.insert(x) {
+                    return false
+                }
+            }
+            Option.None => { return true }
+        }
+    }
+}
+
+/// `it.contains(value)`: whether any item equals `value`.
+priv fn iter_contains<T: Eq, I: Iterator<T>>(own it: I, value: T): bool {
+    let mut it = it
+    loop {
+        match it.next() {
+            Option.Some(x) => {
+                if x == value {
+                    return true
+                }
+            }
+            Option.None => { return false }
+        }
+    }
+}
+
+/// `it.dropping_back(n)`: eagerly drops `n` items from the back and returns the remaining iterator.
+priv fn iter_dropping_back<T, I: Iterator<T> + DoubleEndedIterator<T>>(own it: I, n: usize): I {
+    let mut it = it
+    let mut left = n
+    while left > 0 {
+        match it.next_back() {
+            Option.Some(_) => { left = left - 1 }
+            Option.None => { break }
+        }
+    }
+    it
+}
+
+/// `it.tee()`: splits an iterator into two independent iterators yielding the same sequence of items.
+priv fn iter_tee<T: Clone, I: Iterator<T>>(own it: I): (ListIntoIter<T>, ListIntoIter<T>) {
+    let mut it = it
+    let mut a = List<T>.new()
+    let mut b = List<T>.new()
+    loop {
+        match it.next() {
+            Option.Some(x) => {
+                b.push(x.clone())
+                a.push(x)
+            }
+            Option.None => { return (a.into_iter(), b.into_iter()) }
+        }
+    }
 }
 
 // The `FromIterator` implementations of the built-in collections (spec/iterators.md, IT18). The `List`, `Map`,
