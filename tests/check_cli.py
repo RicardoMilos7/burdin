@@ -327,7 +327,8 @@ with harness.temporary_dir("burdin-completions-") as scratch:
             "zsh": ["zsh", "-n", str(file)],
             "fish": ["fish", "--no-execute", str(file)],
         }.get(shell)
-        if syntax is not None and shutil.which(syntax[0]):
+        # On Windows `bash` resolves to the WSL launcher, which cannot read a Windows path.
+        if syntax is not None and shutil.which(syntax[0]) and harness.PLATFORM != "windows":
             parsed = harness.run(syntax)
             check(parsed.returncode == 0, f"the {shell} script does not parse: {stderr(parsed)[:300]}")
     powershell = shutil.which("pwsh")
