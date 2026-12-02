@@ -1,0 +1,77 @@
+// `std/src/fmt.bd` (issue #1032): integer, float, char, and string formatting (`Display` and `Debug`), with and
+// without width/fill padding.
+
+bench "fmt i64 1M" {
+    let mut n: i64 = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let v = black_box(n * 7919 - 3_000_000_000)
+        total = total + "{v}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "fmt i64 padded 1M" {
+    let mut n: i64 = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let v = black_box(n * 7919 - 3_000_000_000)
+        total = total + "{v:>16} {v:#012x}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "fmt f64 1M" {
+    let values: [f64; 6] = [1.5, -0.25, 100.0, 0.000001, 3.141592653589793, 123456789.125]
+    let mut n: usize = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let v = values[black_box(n) % 6]
+        total = total + "{v}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "fmt char 1M" {
+    let chars: [char; 4] = ['a', 'Z', '0', 'é']
+    let mut n: usize = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let c = chars[black_box(n) % 4]
+        total = total + "{c} {c:?}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "fmt debug str 100k" {
+    let texts = [
+        "hello world without any escapes at all",
+        "line one\nline two\twith \"quotes\" and \\backslash\\",
+        "short",
+        "café naïve résumé — unicode text",
+    ]
+    let mut n: usize = 0
+    let mut total: usize = 0
+    while n < 100_000 {
+        let s = texts[black_box(n) % 4]
+        total = total + "{s:?} {s:>48?}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "fmt str 1M" {
+    let texts = ["hello world", "burdin programming language", "café", "x"]
+    let mut n: usize = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let s = texts[black_box(n) % 4]
+        total = total + "{s} {s:*>32}".len()
+        n = n + 1
+    }
+    black_box(total)
+}

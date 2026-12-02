@@ -3,8 +3,8 @@
 // `to_string_radix` writes its digits into a stack buffer and then into one buffer of exactly the text's length that
 // becomes the `String` (issue #1034), so it allocates once under `burdin test`'s checking allocator
 // (`spec/allocators.md`, AL9), where it used to build a `List<char>` and then grow the `String` digit by digit.
-// `parse_radix` reads the bytes in place and allocates nothing, and an integer's `Display` copies its one digit
-// buffer into the formatter, whose own output buffer is the second allocation.
+// `parse_radix` reads the bytes in place and allocates nothing, and an integer's `Display` writes its digits from a
+// stack buffer straight into the formatter (issue #1032), so only the formatter's output buffer allocates.
 
 test "to_string_radix allocates once" {
     let widest: u128 = u128.MAX
@@ -55,7 +55,7 @@ test "parse_radix allocates nothing" {
     assert(c.is_err())?
 }
 
-test "integer Display allocates its digits once" {
+test "integer Display allocates only the formatter output" {
     let values: [u64; 3] = [0, 255, 18446744073709551615]
     let expected = ["0 0", "255 ff", "18446744073709551615 ffffffffffffffff"]
     let mut i: usize = 0
@@ -63,8 +63,8 @@ test "integer Display allocates its digits once" {
         let mut f = Formatter.new()
         let before = __alloc_count()
         values[i].fmt(mut f)
-        // The digits, then the formatter's output buffer.
-        assert_eq(__alloc_count() - before, 2)?
+        // Digits live on the stack; only the formatter's output buffer allocates.
+        assert_eq(__alloc_count() - before, 1)?
         assert_eq("{values[i]} {values[i]:x}".as_str(), expected[i])?
         i = i + 1
     }
