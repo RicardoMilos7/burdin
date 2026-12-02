@@ -1171,25 +1171,68 @@ jobs:
           test -f "C:/llvm/lib/LLVM-C.lib"
           echo 'C:\llvm\bin' >> "$GITHUB_PATH"
 
+      - name: Cache OpenSSL 3
+        id: cache-openssl
+        uses: actions/cache@v4
+        with:
+          path: C:/openssl-cache/openssl.msi
+          key: ${{ runner.os }}-openssl-3.5
+
       # The `tls` package links OpenSSL 3 (spec/tls.md, TLS7): `libssl.lib` and `libcrypto.lib` must be on LIB, and
-      # their DLLs on PATH at run time. The runner image may already have OpenSSL; installing it again is harmless,
-      # and the step finds the import library wherever the installer put it.
+      # their DLLs on PATH at run time. Use the runner image's pre-installed OpenSSL 3 when present so jobs do not
+      # depend on slproweb.com, falling back to the cached/downloaded OpenSSL 3.5 MSI otherwise.
       - name: Install OpenSSL 3
         shell: pwsh
         run: |
-          # Chocolatey's openssl packages point at installers slproweb has removed, so install the current
-          # OpenSSL 3.5 (LTS) MSI named by slproweb's published hash list, checking its SHA-256.
-          $hashes = Invoke-RestMethod 'https://raw.githubusercontent.com/slproweb/opensslhashes/master/win32_openssl_hashes.json'
-          $entry = $hashes.files.PSObject.Properties | Where-Object { $_.Name -match '^Win64OpenSSL-3_5_\d+\.msi$' } | ForEach-Object { $_.Value } | Sort-Object { [version]$_.basever } | Select-Object -Last 1
-          if (-not $entry) { throw 'no Win64 OpenSSL 3.5 MSI in the slproweb hash list' }
-          $msi = Join-Path $env:RUNNER_TEMP 'openssl.msi'
-          Invoke-WebRequest $entry.url -OutFile $msi
-          if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne $entry.sha256.ToUpper()) { throw "checksum mismatch for $($entry.url)" }
-          $install = Start-Process msiexec.exe -ArgumentList '/i', $msi, '/qn', '/norestart' -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "msiexec failed with exit code $($install.ExitCode)" }
           $roots = @('C:\Program Files\OpenSSL', 'C:\Program Files\OpenSSL-Win64', 'C:\OpenSSL-Win64')
-          $found = $roots | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -Recurse -Filter libssl.lib -ErrorAction SilentlyContinue } | Where-Object { $_.FullName -match '\\x64\\MD\\|\\lib\\libssl\.lib$' } | Select-Object -First 1
-          if (-not $found) { throw 'libssl.lib was not found under any OpenSSL install directory' }
+          $findOpenSsl = {
+            $roots | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -Recurse -Filter libssl.lib -ErrorAction SilentlyContinue } | Where-Object { $_.FullName -match '\\x64\\MD\\|\\lib\\libssl\.lib$' } | Select-Object -First 1
+          }
+          $found = & $findOpenSsl
+          if ($found) {
+            $root = $found.DirectoryName -replace '\\lib(\\.*)?$', ''
+            if (-not (Get-ChildItem "$root\bin" -Filter 'libssl-3*.dll' -ErrorAction SilentlyContinue)) {
+              $found = $null
+            }
+          }
+          if (-not $found) {
+            # Chocolatey's openssl packages point at installers slproweb has removed, so install the current
+            # OpenSSL 3.5 (LTS) MSI named by slproweb's published hash list, checking its SHA-256.
+            $msi = 'C:\openssl-cache\openssl.msi'
+            New-Item -ItemType Directory -Force -Path (Split-Path $msi) | Out-Null
+            $hashes = $null
+            for ($attempt = 1; $attempt -le 5; $attempt++) {
+              try {
+                $hashes = Invoke-RestMethod 'https://raw.githubusercontent.com/slproweb/opensslhashes/master/win32_openssl_hashes.json'
+                break
+              } catch {
+                if ($attempt -eq 5) { throw }
+                Write-Warning "hash list fetch failed (attempt $attempt/5): $_"
+                Start-Sleep -Seconds (5 * $attempt)
+              }
+            }
+            $entries = @($hashes.files.PSObject.Properties | Where-Object { $_.Name -match '^Win64OpenSSL-3_5_\d+\.msi$' } | ForEach-Object { $_.Value })
+            $entry = $entries | Sort-Object { [version]$_.basever } | Select-Object -Last 1
+            if (-not $entry) { throw 'no Win64 OpenSSL 3.5 MSI in the slproweb hash list' }
+            $knownHashes = @($entries | ForEach-Object { $_.sha256.ToUpper() })
+            $needDownload = -not (Test-Path $msi) -or -not ($knownHashes -contains (Get-FileHash $msi -Algorithm SHA256).Hash)
+            if ($needDownload) {
+              for ($attempt = 1; $attempt -le 5; $attempt++) {
+                Remove-Item -Force -ErrorAction SilentlyContinue $msi
+                & curl.exe -fsSL --connect-timeout 30 --max-time 600 -o $msi $entry.url
+                if ($LASTEXITCODE -eq 0 -and (Test-Path $msi) -and (Get-FileHash $msi -Algorithm SHA256).Hash -eq $entry.sha256.ToUpper()) {
+                  break
+                }
+                if ($attempt -eq 5) { throw "failed to download or verify $($entry.url) after 5 attempts" }
+                Write-Warning "OpenSSL download attempt $attempt/5 failed (exit $LASTEXITCODE); retrying..."
+                Start-Sleep -Seconds (5 * $attempt)
+              }
+            }
+            $install = Start-Process msiexec.exe -ArgumentList '/i', $msi, '/qn', '/norestart' -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "msiexec failed with exit code $($install.ExitCode)" }
+            $found = & $findOpenSsl
+            if (-not $found) { throw 'libssl.lib was not found under any OpenSSL install directory' }
+          }
           $lib = $found.DirectoryName
           $root = $lib -replace '\\lib(\\.*)?$', ''
           "LIB=$env:LIB;$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
