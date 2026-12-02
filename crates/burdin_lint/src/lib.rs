@@ -49,6 +49,10 @@ pub struct Input<'a> {
     pub files: Vec<Source<'a>>,
     /// The checked program. Its tree is the one `burdin build` would compile.
     pub program: &'a Program,
+    /// Every `derive` declaration the compilation loaded, from every package. A derive's body resolves its names
+    /// where it is applied (`spec/reflection.md`, RFL8), so the module that applies one uses the names its body
+    /// mentions.
+    pub derives: Vec<&'a ast::DeriveDecl>,
     pub config: &'a Config,
 }
 

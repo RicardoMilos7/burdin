@@ -1,0 +1,14 @@
+// A derive whose body names `Label` and `prefix` without importing them: its names resolve where it is applied
+// (spec/reflection.md, RFL8), so the module that applies it imports them.
+interface Describe {
+    fn describe(self): String
+}
+
+derive Describe {
+    fn describe(self): String {
+        let label = Label { text: String.from(Self.name) }
+        let mut out = prefix()
+        out.push_str(label.text.as_str())
+        out
+    }
+}

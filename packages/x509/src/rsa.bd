@@ -6,9 +6,7 @@ use crypto.{HashAlg, constant_time_eq, random_bytes}
 
 use asn1.{Asn1, Unsigned, asn1_decode, asn1_encode}
 use bigint.BigUint
-// Used by the `Asn1` derive on the two structs below, whose methods are resolved here; the linter does not see uses
-// inside a derive expansion (issue #1181).
-// lint: allow(unused_imports)
+// Used by the `Asn1` derive on the two structs below, whose methods are resolved here.
 use der.{DerReader, DerWriter}
 use errors.X509Error
 

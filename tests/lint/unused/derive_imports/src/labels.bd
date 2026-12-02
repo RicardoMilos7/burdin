@@ -1,0 +1,7 @@
+struct Label {
+    text: String
+}
+
+fn prefix(): String { String.from("type ") }
+
+fn unrelated(): i32 { 1 }
