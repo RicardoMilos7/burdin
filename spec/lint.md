@@ -111,9 +111,10 @@ Tests: `naming/bad_names.bd`, `naming/good_names.bd`, `naming/allow_comments.bd`
 
 **LN14. `unused_imports` (L0006).** A name brought in with `use` that the file never mentions is reported at the name
 (or at the `use` for a module import or alias). A `use` in a library's root module re-exports its names, so it is
-never reported; a `priv use` there is. Fix: remove the name from the list, or the
-whole `use` line when no name is left.
-Tests: `unused/imports`, `fix_packages/imports`, the `L0006` example in `docs/lints.md`.
+never reported; a `priv use` there is. A derive's body resolves its names where the derive is applied
+(`reflection.md`, RFL8), so a name that the body of a derive the file applies mentions is used. Fix: remove the name
+from the list, or the whole `use` line when no name is left.
+Tests: `unused/imports`, `unused/derive_imports`, `fix_packages/imports`, the `L0006` example in `docs/lints.md`.
 
 **LN15. `unused_variables` (L0007).** A local that is never read: a `let` binding, a pattern binding (`match`, `if let`,
 `for`), or a closure parameter. Writing to a variable is not reading it; a name with a leading underscore is exempt. Names
