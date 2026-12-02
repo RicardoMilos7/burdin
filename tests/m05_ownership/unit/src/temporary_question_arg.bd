@@ -1,0 +1,93 @@
+// A value that a read-only parameter borrows is a temporary of the statement that passes it (DR5). When that value
+// comes out of a block, `if`, or `match`, the block's tail moves it out, so it drops exactly once.
+//
+// Events: `in show n` records 100 + n, and a drop records its id. 200 is `after let _`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn make(id: i32): Option<Noisy> {
+    if id < 0 { return Option.None }
+    Option.Some(Noisy { id })
+}
+
+fn make_result(id: i32): Result<Noisy, i32> {
+    if id < 0 { return Result.Err(id) }
+    Result.Ok(Noisy { id })
+}
+
+// `n` is read-only, so the caller's argument is a temporary that it does not own.
+fn show(n: Noisy): i32 {
+    droplog.record(100 + n.id)
+    n.id
+}
+
+fn from_option(id: i32): Option<i32> {
+    let v = show(make(id)?)
+    Option.Some(v)
+}
+
+fn from_result(id: i32): Result<i32, i32> {
+    let v = show(make_result(id)?)
+    Result.Ok(v)
+}
+
+// The statement that passes the temporary is the tail, so the temporary drops when `show` returns.
+fn from_match(id: i32): i32 {
+    show(match make_result(id) {
+        Result.Ok(n) => n,
+        Result.Err(_) => Noisy { id: 0 },
+    })
+}
+
+fn field_of_block(id: i32): i32 {
+    let x = match make_result(id) {
+        Result.Ok(n) => n,
+        Result.Err(_) => Noisy { id: 0 },
+    }.id
+    x
+}
+
+test "a question mark argument of an option drops once" {
+    assert_eq("{from_option(7):?}".as_str(), "Some(7)")?
+    assert_eq(droplog.text().as_str(), "107 7")?
+}
+
+test "a question mark argument that returns early drops nothing" {
+    assert_eq("{from_option(-1):?}".as_str(), "None")?
+    assert_eq(droplog.count(), 0)?
+}
+
+test "a question mark argument of a result drops once" {
+    assert_eq("{from_result(8):?}".as_str(), "Ok(8)")?
+    assert_eq(droplog.text().as_str(), "108 8")?
+}
+
+test "a result's error returns early and drops nothing" {
+    assert_eq("{from_result(-2):?}".as_str(), "Err(-2)")?
+    assert_eq(droplog.count(), 0)?
+}
+
+test "a match value passed as a tail argument drops once" {
+    assert_eq(from_match(9), 9)?
+    assert_eq(droplog.text().as_str(), "109 9")?
+}
+
+test "a match value discarded by let underscore drops at the statement" {
+    let _ = match make_result(10) {
+        Result.Ok(n) => n,
+        Result.Err(_) => Noisy { id: 0 },
+    }
+    droplog.record(200)
+    assert_eq(field_of_block(11), 11)?
+    assert_eq(droplog.text().as_str(), "10 200 11")?
+}

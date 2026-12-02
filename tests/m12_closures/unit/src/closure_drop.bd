@@ -1,0 +1,47 @@
+// A closure owns the captures it moves in: dropping the closure drops them (CL4). A `FnOnce` call moves the
+// value out of the record, so the caller drops it instead.
+use droplog
+
+struct Loud {
+    value: i32
+}
+
+Loud: Drop {
+    fn drop(mut self) {
+        droplog.record(self.value)
+    }
+}
+
+Loud {
+    fn clone_value(self): i32 {
+        self.value
+    }
+}
+
+// The `FnOnce` half: returns the value read from the moved-out `Loud` and the drops seen before the caller drops it.
+fn call_once(): (i32, usize) {
+    let other = Loud { value: 1 }
+    let once: FnOnce(): Loud = || other
+    let taken = once()
+    (taken.value, droplog.count())
+}
+
+test "dropping a closure drops what it owns" {
+    {
+        let loud = Loud { value: 7 }
+        let f: Fn(): i32 = || loud.clone_value()
+        assert_eq(droplog.count(), 0)?
+        assert_eq(f(), 7)?
+        assert_eq(droplog.count(), 0)?
+    }
+    assert_eq(droplog.count(), 1)?
+    assert_eq(droplog.at(0), 7)?
+}
+
+test "a FnOnce call moves the value out, so the caller drops it" {
+    let (value, seen) = call_once()
+    assert_eq(value, 1)?
+    assert_eq(seen, 0)?
+    assert_eq(droplog.count(), 1)?
+    assert_eq(droplog.at(0), 1)?
+}

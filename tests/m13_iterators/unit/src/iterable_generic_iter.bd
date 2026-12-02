@@ -1,0 +1,19 @@
+// `Iterable<T>` declares `type Iter: Iterator<T>` and `fn iter(self): Self.Iter` (spec/iterators.md, IT4), so
+// generic code can call `iter()` on a bounded value and drive the iterator by hand.
+
+fn first_two<C: Iterable<i32>>(c: C): (i32, i32) {
+    let mut it = c.iter()
+    (it.next().unwrap(), it.next().unwrap())
+}
+
+fn first<C: Iterable<&String>>(c: C): usize {
+    let mut it = c.iter()
+    it.next().unwrap().len()
+}
+
+test "generic code calls iter on a bounded value" {
+    let (a, b) = first_two(List.from([10, 20, 30]))
+    assert_eq("{a} {b}".as_str(), "10 20")?
+    assert_eq(first(List.from(["x".to_string()])), 1)?
+    assert_eq(first_two(1..5).1, 2)?
+}

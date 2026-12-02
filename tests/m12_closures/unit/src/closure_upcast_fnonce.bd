@@ -1,0 +1,23 @@
+// A closure whose body only reads a moved-in capture is `Fn`, but it may be used where `FnOnce` is expected.
+// Calling it there consumes the record, so the capture is dropped exactly once (CL5, CL6, CL8).
+use droplog
+
+struct Loud {
+    value: i32
+}
+
+Loud: Drop {
+    fn drop(mut self) {
+        droplog.record(self.value)
+    }
+}
+
+test "an Fn closure used as FnOnce drops its capture exactly once" {
+    let loud = Loud { value: 42 }
+    let f: FnOnce(): i32 = || loud.value
+    assert_eq(droplog.count(), 0)?
+    let result = f()
+    assert_eq(droplog.count(), 1)?
+    assert_eq(droplog.at(0), 42)?
+    assert_eq(result, 42)?
+}

@@ -1,0 +1,12 @@
+// Closure values are storable: an array, a `List`, and a `Map` own their closures (CL3).
+test "an array and a List own their closures" {
+    let fs: [Fn(i32): i32; 2] = [|x| x + 1, |x| x * 2]
+    assert_eq(fs[0](10), 11)?
+    assert_eq(fs[1](10), 20)?
+
+    let mut list: List<Fn(i32): i32> = List<Fn(i32): i32>.new()
+    list.push(|x| x - 2)
+    list.push(|x| x + 2)
+    assert_eq(list[0](5), 3)?
+    assert_eq(list[1](5), 7)?
+}

@@ -1,0 +1,73 @@
+// The lazy adapters build a chain over the source and allocate nothing until an item is asked for.
+
+fn xs(): List<i32> {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+    xs.push(4)
+    xs
+}
+
+test "map yields each item doubled" {
+    let xs = xs()
+    let mut it = xs.iter().map(|x| x * 2)
+    let mut seen = List<i32>.new()
+    loop {
+        match it.next() {
+            Option.Some(x) => seen.push(x),
+            Option.None => break,
+        }
+    }
+    assert_eq("{seen:?}".as_str(), "[2, 4, 6, 8]")?
+}
+
+test "filter keeps the items that pass" {
+    let xs = xs()
+    let mut filtered = xs.iter().filter(|x| *x > 2)
+    let mut seen = List<i32>.new()
+    loop {
+        match filtered.next() {
+            Option.Some(x) => seen.push(x),
+            Option.None => break,
+        }
+    }
+    assert_eq("{seen:?}".as_str(), "[3, 4]")?
+}
+
+test "take and skip" {
+    let xs = xs()
+    let mut first_two = xs.iter().take(2)
+    let mut seen = List<i32>.new()
+    loop {
+        match first_two.next() {
+            Option.Some(x) => seen.push(x),
+            Option.None => break,
+        }
+    }
+    assert_eq("{seen:?}".as_str(), "[1, 2]")?
+
+    let mut after_two = xs.iter().skip(2)
+    let mut rest = List<i32>.new()
+    loop {
+        match after_two.next() {
+            Option.Some(x) => rest.push(x),
+            Option.None => break,
+        }
+    }
+    assert_eq("{rest:?}".as_str(), "[3, 4]")?
+}
+
+test "consumers: fold, count, any, all, find, to_list, sum" {
+    let xs = xs()
+    assert_eq(xs.iter().fold(0, |acc, x| acc + x), 10)?
+    assert_eq(xs.iter().count(), 4)?
+    assert(xs.iter().any(|x| x > 3))?
+    assert(xs.iter().all(|x| x > 0))?
+    match xs.iter().find(|x| *x > 2) {
+        Option.Some(x) => assert_eq(x, 3)?,
+        Option.None => assert(false)?,
+    }
+    assert_eq(xs.iter().to_list().len(), 4)?
+    assert_eq(xs.iter().sum(), 10)?
+}

@@ -1,0 +1,79 @@
+// The box is consumed only by the arm that takes it: the arm for another type leaves the box alone, so the
+// catch-all still owns the whole value (AN15, rules 2 and 3).
+//
+// What the original program printed is recorded in the drop log: `1001` for `first`, `1002` for `second`, `1003` for
+// `fallback 3`, and the id of each value for its `drop`.
+use droplog
+
+interface Thing {
+    fn id(self): i32
+}
+
+struct First {
+    id: i32
+}
+
+struct Second {
+    id: i32
+}
+
+struct Third {
+    id: i32
+}
+
+First: Thing {
+    fn id(self): i32 {
+        self.id
+    }
+}
+
+Second: Thing {
+    fn id(self): i32 {
+        self.id
+    }
+}
+
+Third: Thing {
+    fn id(self): i32 {
+        self.id
+    }
+}
+
+First: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+Second: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+Third: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn run(own thing: any Thing) {
+    match thing {
+        _: First => droplog.record(1001),
+        s: Second => droplog.record(1002),
+        other => droplog.record(1000 + other.id()),
+    }
+}
+
+test "an arm for another type leaves the box to the catch-all" {
+    run(First { id: 1 })
+    run(Second { id: 2 })
+    run(Third { id: 3 })
+    assert_eq(droplog.count(), 6)?
+    assert_eq(droplog.at(0), 1001)?
+    assert_eq(droplog.at(1), 1)?
+    assert_eq(droplog.at(2), 1002)?
+    assert_eq(droplog.at(3), 2)?
+    assert_eq(droplog.at(4), 1003)?
+    assert_eq(droplog.at(5), 3)?
+}

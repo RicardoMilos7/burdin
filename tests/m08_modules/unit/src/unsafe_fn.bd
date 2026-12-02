@@ -1,0 +1,20 @@
+// An `unsafe fn` body is an unsafe context, so raw-pointer work needs no nested `unsafe` block; calling the
+// function still requires one (issue #85).
+
+extern "C" {
+    fn malloc(size: CSize): CPtr<CVoid>
+    fn free(p: CPtr<CVoid>)
+}
+
+unsafe fn write_and_read(p: CPtr<i32>, value: i32): i32 {
+    *p = value
+    *p
+}
+
+test "an unsafe fn body does raw-pointer work without a nested unsafe block" {
+    unsafe {
+        let p = malloc(4) as CPtr<i32>
+        assert_eq(write_and_read(p, 7), 7)?
+        free(p as CPtr<CVoid>)
+    }
+}

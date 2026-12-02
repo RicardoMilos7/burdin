@@ -1,0 +1,137 @@
+// Wrapping, checked, saturating, and overflowing arithmetic; casts; comparisons; patterns; byte order; formatting;
+// derived ordering; sorting; maps and sets (spec/int128.md, I128-4, I128-7, I128-8, I128-10, I128-11).
+
+const BIG: u128 = 340282366920938463463374607431768211455
+const SMALL: i128 = -170141183460469231731687303715884105728
+const SHIFTED: u128 = 1 << 100
+
+struct Pair: Clone, Copy, Eq, Ord, Debug, Hash {
+    a: u128,
+    b: i128,
+}
+
+fn classify(x: u128): i32 {
+    match x {
+        0 => 0,
+        1..=9 => 1,
+        340282366920938463463374607431768211455 => 2,
+        _ => 3,
+    }
+}
+
+fn sign(x: i128): i32 {
+    match x {
+        -170141183460469231731687303715884105728..=-1 => -1,
+        0 => 0,
+        _ => 1,
+    }
+}
+
+test "constants" {
+    assert_eq(BIG.to_string().as_str(), "340282366920938463463374607431768211455")?
+    assert_eq(SMALL.to_string().as_str(), "-170141183460469231731687303715884105728")?
+    assert_eq(SHIFTED.to_string().as_str(), "1267650600228229401496703205376")?
+}
+
+test "wrapping, checked, overflowing, and saturating arithmetic" {
+    assert_eq(BIG.wrapping_add(2).to_string().as_str(), "1")?
+    assert(BIG.checked_add(1).is_none())?
+    assert_eq(BIG.checked_add(0).unwrap().to_string().as_str(), "340282366920938463463374607431768211455")?
+    assert_eq(SMALL.wrapping_sub(1).to_string().as_str(), "170141183460469231731687303715884105727")?
+    assert(SMALL.checked_neg().is_none())?
+    assert_eq(SMALL.wrapping_neg().to_string().as_str(), "-170141183460469231731687303715884105728")?
+    assert_eq(SMALL.saturating_sub(1).to_string().as_str(), "-170141183460469231731687303715884105728")?
+    assert_eq(BIG.saturating_add(5).to_string().as_str(), "340282366920938463463374607431768211455")?
+    assert_eq(BIG.count_ones().to_string().as_str(), "128")?
+    assert_eq(SMALL.count_ones().to_string().as_str(), "1")?
+    assert_eq(SHIFTED.trailing_zeros().to_string().as_str(), "100")?
+    assert_eq(SHIFTED.leading_zeros().to_string().as_str(), "27")?
+}
+
+test "casts" {
+    assert_eq((SMALL as u128).to_string().as_str(), "170141183460469231731687303715884105728")?
+    assert_eq((BIG as i128).to_string().as_str(), "-1")?
+    assert((BIG as f64) > 3.4e38)?
+    assert(1e40 as u128 == BIG)?
+    assert_eq((-5.0 as u128).to_string().as_str(), "0")?
+    assert(-1e40 as i128 == SMALL)?
+    let k: i8 = -1
+    assert_eq((k as u128).to_string().as_str(), "340282366920938463463374607431768211455")?
+    assert_eq((k as i128).to_string().as_str(), "-1")?
+    assert_eq(((BIG >> 1) as i64).to_string().as_str(), "-1")?
+}
+
+test "comparisons and patterns across the top bit" {
+    let lo: u128 = 1
+    assert(lo < BIG)?
+    assert(BIG > lo)?
+    assert(SMALL < 0)?
+    assert_eq((BIG.max(lo)).to_string().as_str(), "340282366920938463463374607431768211455")?
+    assert_eq((lo.min(BIG)).to_string().as_str(), "1")?
+    assert_eq((SMALL.min(0)).to_string().as_str(), "-170141183460469231731687303715884105728")?
+    assert_eq(classify(0).to_string().as_str(), "0")?
+    assert_eq(classify(5).to_string().as_str(), "1")?
+    assert_eq(classify(BIG).to_string().as_str(), "2")?
+    assert_eq(classify(SHIFTED).to_string().as_str(), "3")?
+    assert_eq(sign(SMALL).to_string().as_str(), "-1")?
+    assert_eq(sign(0).to_string().as_str(), "0")?
+}
+
+test "byte order" {
+    let bytes = BIG.to_le_bytes()
+    assert_eq(bytes[0].to_string().as_str(), "255")?
+    assert_eq(u128.from_le_bytes(bytes).to_string().as_str(), "340282366920938463463374607431768211455")?
+    assert_eq(i128.from_be_bytes(SMALL.to_be_bytes()).to_string().as_str(), "-170141183460469231731687303715884105728")?
+}
+
+test "radix, width, and Debug formatting" {
+    let lo: u128 = 1
+    assert_eq(format("{:>45}|", SHIFTED).len().to_string().as_str(), "46")?
+    assert_eq(format("{:#x}", SHIFTED).as_str(), "0x10000000000000000000000000")?
+    assert_eq(format("{:b}", lo << 3).as_str(), "1000")?
+    assert_eq(SMALL.to_string_radix(16).as_str(), "-80000000000000000000000000000000")?
+    assert_eq(
+        format("{:?}", Pair { a: BIG, b: SMALL }).as_str(),
+        "Pair {{ a: 340282366920938463463374607431768211455, b: -170141183460469231731687303715884105728 }}",
+    )?
+}
+
+test "derived ordering and sorting" {
+    let p = Pair { a: BIG, b: 0 }
+    let q = Pair { a: 1, b: SMALL }
+    assert(p > q)?
+    let mut xs: List<u128> = List<u128>.new()
+    xs.push(BIG)
+    xs.push(1)
+    xs.push(SHIFTED)
+    xs.sort()
+    let mut seen = List<String>.new()
+    for x in xs {
+        seen.push(x.to_string())
+    }
+    assert_eq(seen.len(), 3)?
+    assert_eq(seen[0].as_str(), "1")?
+    assert_eq(seen[1].as_str(), "1267650600228229401496703205376")?
+    assert_eq(seen[2].as_str(), "340282366920938463463374607431768211455")?
+    let mut ys: List<i128> = List<i128>.new()
+    ys.push(5)
+    ys.push(SMALL)
+    ys.push(BIG as i128)
+    ys.sort()
+    assert_eq(ys[0].to_string().as_str(), "-170141183460469231731687303715884105728")?
+    assert_eq(ys[2].to_string().as_str(), "5")?
+}
+
+test "maps, sets, and hashing" {
+    let mut m: Map<u128, i32> = Map<u128, i32>.new()
+    m.insert(BIG, 1)
+    m.insert(SHIFTED, 2)
+    m.insert(1, 3)
+    assert_eq(m.get(BIG).unwrap().to_string().as_str(), "1")?
+    assert_eq(m.get(SHIFTED).unwrap().to_string().as_str(), "2")?
+    assert_eq(m.len().to_string().as_str(), "3")?
+    let mut s: Set<i128> = Set<i128>.new()
+    s.insert(SMALL)
+    s.insert(0 - 1)
+    assert(s.contains(SMALL))?
+}

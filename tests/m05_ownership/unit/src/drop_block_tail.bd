@@ -1,0 +1,33 @@
+// A block's tail-expression temporaries drop when the expression finishes, before the block's locals.
+//
+// Events: 200 is `before`, 201 is `after`; 111 is the printed 11.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn make(id: i32): Noisy {
+    Noisy { id }
+}
+
+fn block(id: i32): i32 {
+    let local = make(id)
+    make(id + 10).id
+}
+
+test "tail temporaries drop before the block's locals" {
+    droplog.record(200)
+    let n = block(1)
+    droplog.record(100 + n)
+    droplog.record(201)
+    assert_eq(n, 11)?
+    assert_eq(droplog.text().as_str(), "200 11 1 111 201")?
+}

@@ -1,0 +1,37 @@
+// Locals drop in reverse order of declaration, the fields of a struct drop in declaration order, and an inner block's
+// locals drop at the end of the block.
+//
+// Events: 200 is `end of inner block`, 201 is `end of main`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+struct Pair {
+    a: Noisy
+    b: Noisy
+}
+
+fn run() {
+    let _x = Noisy { id: 1 }
+    let _y = Noisy { id: 2 }
+    {
+        let _inner = Noisy { id: 3 }
+        droplog.record(200)
+    }
+    let _p = Pair { a: Noisy { id: 4 }, b: Noisy { id: 5 } }
+    droplog.record(201)
+}
+
+test "locals drop in reverse order and fields in declaration order" {
+    run()
+    assert_eq(droplog.text().as_str(), "200 3 201 4 5 2 1")?
+}

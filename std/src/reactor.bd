@@ -11,6 +11,7 @@
 // word and carries its event kind at offset 24, so its layout is fixed.
 
 use option.take
+use target.{Os, os}
 use task.{Waiter, current_worker, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_new, waiter_notify}
 
 // The reactor lives as long as the process, so its record comes straight from the C allocator; timer nodes are
@@ -360,4 +361,52 @@ priv fn sleep_async(nanos: u64) {
 /// thunk runs on the helper pool, so the calling task parks instead of holding a worker.
 priv fn offload_blocking(own code: CPtr<u8>, own env: CPtr<u8>) {
     unsafe { offload_raw(code, env) }
+}
+
+// The operating system's sleep, as `blocking` externs: a `blocking` extern runs on a helper thread, so the task that
+// calls one parks (spec/io.md, IO4). Only the one of the host's system is called.
+extern "C" {
+    priv blocking fn usleep(usec: u32): i32
+    priv blocking fn Sleep(ms: u32)
+}
+
+priv fn pause(ms: u32) {
+    if os == Os.Windows {
+        unsafe { Sleep(ms) }
+    } else {
+        unsafe {
+            let _ = usleep(ms * 1000)
+        }
+    }
+}
+
+// A `blocking` extern runs on a helper thread, so a task that calls one parks and its worker keeps running other
+// tasks (spec/io.md, IO4). With one worker, the fast task must finish first.
+
+test "blocking call parks the worker" {
+    task.set_workers(1)
+    let slow = task.spawn(|| {
+        pause(200)
+        testout.line(format("slow done"))
+    })
+    let fast = task.spawn(|| { testout.line(format("fast done")) })
+    slow.join()
+    fast.join()
+    assert_eq(testout.taken(), testout.lines(["fast done", "slow done"]))?
+}
+
+// Two tasks call a blocking extern at the same time; both calls run on the helper pool and both tasks get their
+// results (spec/io.md, IO4).
+
+test "two blocking calls at once" {
+    task.set_workers(2)
+    let a = task.spawn(|| {
+        pause(40)
+        1
+    })
+    let b = task.spawn(|| {
+        pause(40)
+        2
+    })
+    assert_eq(a.join() + b.join(), 3)?
 }

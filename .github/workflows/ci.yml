@@ -562,7 +562,7 @@ jobs:
           python3 tests/run_tests.py --repeat 20 s2_channels/stress s2_channels/select_stress s2_channels/ping_pong
           python3 tests/run_tests.py --repeat 20 s2_shared/stress s2_shared/shared_count_stress
           python3 tests/run_tests.py --repeat 20 s3_parallel/stress s3_parallel/nested
-          python3 tests/run_tests.py --repeat 20 s2_io/stress s2_io/net_tcp_messages s2_io/channel_watchdog
+          python3 tests/run_tests.py --repeat 20 s2_io/stress
 
       - name: Channel and shared-state stress tests (repeated, release)
         if: matrix.part == 'release-1'
@@ -570,7 +570,7 @@ jobs:
           python3 tests/run_tests.py --release --repeat 20 s2_channels/stress s2_channels/select_stress s2_channels/ping_pong
           python3 tests/run_tests.py --release --repeat 20 s2_shared/stress s2_shared/shared_count_stress
           python3 tests/run_tests.py --release --repeat 20 s3_parallel/stress s3_parallel/nested
-          python3 tests/run_tests.py --release --repeat 20 s2_io/stress s2_io/net_tcp_messages s2_io/channel_watchdog
+          python3 tests/run_tests.py --release --repeat 20 s2_io/stress
 
   # macOS on arm64: proves the host-triple target, the C libc calls, and LLVM-C linking on Apple's
   # toolchain (issues #16, #17, #18). Homebrew's LLVM is keg-only, so point inkwell at its prefix and
@@ -1074,7 +1074,7 @@ jobs:
           python3 tests/run_tests.py -v --repeat 20 s2_channels/stress s2_channels/select_stress s2_channels/ping_pong
           python3 tests/run_tests.py -v --repeat 20 s2_shared/stress s2_shared/shared_count_stress
           python3 tests/run_tests.py -v --repeat 20 s3_parallel/stress s3_parallel/nested
-          python3 tests/run_tests.py -v --repeat 20 s2_io/stress s2_io/net_tcp_messages s2_io/channel_watchdog
+          python3 tests/run_tests.py -v --repeat 20 s2_io/stress
 
       - name: Channel and shared-state stress tests (repeated, release)
         if: matrix.part == 'release-1'
@@ -1082,7 +1082,7 @@ jobs:
           python3 tests/run_tests.py -v --release --repeat 20 s2_channels/stress s2_channels/select_stress s2_channels/ping_pong
           python3 tests/run_tests.py -v --release --repeat 20 s2_shared/stress s2_shared/shared_count_stress
           python3 tests/run_tests.py -v --release --repeat 20 s3_parallel/stress s3_parallel/nested
-          python3 tests/run_tests.py -v --release --repeat 20 s2_io/stress s2_io/net_tcp_messages s2_io/channel_watchdog
+          python3 tests/run_tests.py -v --release --repeat 20 s2_io/stress
 
   windows:
     runs-on: windows-latest
@@ -1617,7 +1617,7 @@ jobs:
           python tests/run_tests.py --repeat 20 s2_channels/stress s2_channels/select_stress s2_channels/ping_pong
           python tests/run_tests.py --repeat 20 s2_shared/stress s2_shared/shared_count_stress
           python tests/run_tests.py --repeat 20 s3_parallel/stress s3_parallel/nested
-          python tests/run_tests.py --repeat 20 s2_io/stress s2_io/net_tcp_messages s2_io/channel_watchdog
+          python tests/run_tests.py --repeat 20 s2_io/stress
 
       - name: Channel and shared-state stress tests (repeated, release)
         if: matrix.part == 'release-1'
@@ -1625,7 +1625,7 @@ jobs:
           python tests/run_tests.py --release --repeat 20 s2_channels/stress s2_channels/select_stress s2_channels/ping_pong
           python tests/run_tests.py --release --repeat 20 s2_shared/stress s2_shared/shared_count_stress
           python tests/run_tests.py --release --repeat 20 s3_parallel/stress s3_parallel/nested
-          python tests/run_tests.py --release --repeat 20 s2_io/stress s2_io/net_tcp_messages s2_io/channel_watchdog
+          python tests/run_tests.py --release --repeat 20 s2_io/stress
 
       # The default linker on Windows is already `cl`; this proves the `BURDIN_CC` override takes the same path.
       - name: Conformance tests with BURDIN_CC=cl

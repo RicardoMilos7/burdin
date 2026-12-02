@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: the E0215 shadowing warning the compiler prints on stderr is the point
 //@ stderr: warning[E0215]
 //> method
 

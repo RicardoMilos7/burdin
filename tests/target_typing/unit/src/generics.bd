@@ -1,0 +1,52 @@
+// Target-typed initializers of generic types (spec/target-typing.md, TT4): the type arguments of a generic struct,
+// enum, or associated function come from the expected type, and a generic callee's parameter type comes from the
+// call's explicit type arguments.
+
+struct Pair<A, B> {
+    a: A,
+    b: B,
+}
+
+enum Stack<T> {
+    Empty,
+    Node(T, Heap<Stack<T>>),
+}
+
+Stack<T> {
+    fn new(): Stack<T> {
+        Stack.Empty
+    }
+}
+
+fn first(p: Pair<i32, String>): i32 {
+    p.a
+}
+
+fn wrap<T>(): List<T> {
+    .new()
+}
+
+test "a generic struct takes its type arguments from the expected type" {
+    let p: Pair<i32, String> = .{ a: 1, b: String.from("x") }
+    assert_eq(p.a, 1)?
+    assert_eq(p.b.as_str(), "x")?
+    assert_eq(first(.{ a: 4, b: String.from("y") }), 4)?
+}
+
+test "an associated function of a generic type" {
+    let v: List<Pair<i32, String>> = .new()
+    assert_eq(v.len(), 0)?
+
+    let s: Stack<i32> = .new()
+    let mut empty = false
+    match s {
+        Stack.Empty => empty = true,
+        Stack.Node(_, _) => empty = false,
+    }
+    assert(empty)?
+}
+
+test "a generic callee's parameter type comes from the call's explicit type arguments" {
+    let w: List<i32> = wrap<i32>()
+    assert_eq(w.len(), 0)?
+}

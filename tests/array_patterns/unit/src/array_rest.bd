@@ -1,0 +1,21 @@
+// A rest element in an array pattern stands for the elements it does not name (AP4). `..name` binds them as an array
+// (AP6): `tail` is `[i32; 3]`, `middle` is `[i32; 2]`, and `whole` is the whole array.
+
+test "a rest element binds the elements the pattern does not name" {
+    let arr = [1, 2, 3, 4]
+    let [head, ..tail] = arr
+    assert_eq(head, 1)?
+    assert_eq(tail[0], 2)?
+    assert_eq(tail[1], 3)?
+    assert_eq(tail[2], 4)?
+    let [.., last] = arr
+    assert_eq(last, 4)?
+    let [first, .., end] = arr
+    assert_eq(first, 1)?
+    assert_eq(end, 4)?
+    let [_, ..middle, _] = arr
+    assert_eq(middle[0], 2)?
+    assert_eq(middle[1], 3)?
+    let [..whole] = arr
+    assert_eq(whole[3], 4)?
+}

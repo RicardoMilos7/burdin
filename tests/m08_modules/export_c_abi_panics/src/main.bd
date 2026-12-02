@@ -1,4 +1,5 @@
 //@ run-abort
+//@ keep-run: its subject is a panic in an exported C ABI function aborting the process
 //@ stderr: panic: boom
 //> before
 

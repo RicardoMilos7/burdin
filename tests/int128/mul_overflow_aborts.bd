@@ -1,4 +1,5 @@
 //@ run-abort
+//@ keep-run: the overflow panic text of a whole program, debug profile only
 //@ debug-only
 //@ stderr: attempt to multiply with overflow
 //> before

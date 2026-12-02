@@ -1,0 +1,46 @@
+// Lazy `filter` and `find` (both directly on a `List` and through `iter()`) keep views and never clone, so a struct
+// that is not `Clone` works with them (spec/iterators.md, IT10).
+struct Plain {
+    v: i32
+}
+
+fn sample(): List<Plain> {
+    let mut xs = List<Plain>.new()
+    xs.push(Plain { v: 1 })
+    xs.push(Plain { v: 2 })
+    xs.push(Plain { v: 3 })
+    xs
+}
+
+test "filter counts without cloning" {
+    let xs = sample()
+    assert_eq(xs.filter(|p| p.v > 1).count(), 2)?
+    assert_eq(xs.iter().filter(|p| p.v > 1).count(), 2)?
+}
+
+test "find yields a view without cloning" {
+    let xs = sample()
+    match xs.find(|p| p.v == 2) {
+        Option.Some(p) => assert_eq(p.v, 2)?,
+        Option.None => assert(false)?,
+    }
+    match xs.iter().find(|p| p.v == 2) {
+        Option.Some(p) => assert_eq(p.v, 2)?,
+        Option.None => assert(false)?,
+    }
+}
+
+test "a for loop over a filtered list" {
+    let xs = sample()
+    let mut kept = 0
+    for p in xs.filter(|p| p.v < 3) {
+        kept = kept + 1
+    }
+    assert_eq(kept + 1, 3)?
+
+    let mut kept2 = 0
+    for p in xs.iter().filter(|p| p.v < 3) {
+        kept2 = kept2 + 1
+    }
+    assert_eq(kept2 + 1, 3)?
+}

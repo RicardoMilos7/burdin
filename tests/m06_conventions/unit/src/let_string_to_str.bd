@@ -1,0 +1,8 @@
+// A `let` annotation is a type-directed position: the `String` is borrowed as a `str` (IC1).
+
+test "a let annotation borrows a String as a str" {
+    let s = String.from("abc")
+    let t: str = s
+    assert_eq(t, "abc")?
+    assert_eq(s.as_str(), "abc")?
+}

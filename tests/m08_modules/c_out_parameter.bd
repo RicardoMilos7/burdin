@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: its subject is an extern C function writing through an out-parameter
 //> 123
 //> abc
 

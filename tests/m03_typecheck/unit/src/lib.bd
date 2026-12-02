@@ -1,0 +1,4 @@
+//@ burdin-test passed=2 failed=0
+
+// The run-and-compare program of m03_typecheck as `test` items (issue #1145), with `assert_eq` in place of each
+// expected output line. `tests/README.md` ("Unit packages") describes the layout.

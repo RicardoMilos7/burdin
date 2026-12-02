@@ -1,0 +1,52 @@
+// `Name { field: value, ..base }` sets the named fields and takes the rest from the base (spec/struct-update.md,
+// SU1 and SU2): a `Copy` field is copied, and the base's type is the literal's type.
+
+struct Config {
+    host: String
+    port: i32
+    retries: i32
+    verbose: bool
+}
+
+struct Opts: Default {
+    level: i32
+    name: String
+}
+
+struct Pair<T> {
+    left: T
+    right: T
+}
+
+test "the named fields are set and the rest comes from the base" {
+    let p = Config { host: String.from("example.org"), port: 8080, retries: 3, verbose: false }
+    let q = Config { port: 9090, ..p }
+    assert_eq(q.host.as_str(), "example.org")?
+    assert_eq(q.port, 9090)?
+    assert_eq(q.retries, 3)?
+    assert(!q.verbose)?
+
+    // `p.port` was named in no literal taken from p, and it is `Copy`, so it is still there.
+    assert_eq(p.port, 8080)?
+    let r = Config { ..q }
+    assert_eq(r.host.as_str(), "example.org")?
+    assert_eq(r.port, 9090)?
+}
+
+test "a default value is a base" {
+    let o = Opts { level: 3, ..Opts.default() }
+    assert_eq(o.name.as_str(), "")?
+    assert_eq(o.level, 3)?
+}
+
+test "a generic struct updates with Copy and with owned fields" {
+    let a = Pair { left: 1, right: 2 }
+    let b = Pair { left: 5, ..a }
+    assert_eq(b.left, 5)?
+    assert_eq(b.right, 2)?
+
+    let s = Pair { left: String.from("x"), right: String.from("y") }
+    let t = Pair { right: String.from("z"), ..s }
+    assert_eq(t.left.as_str(), "x")?
+    assert_eq(t.right.as_str(), "z")?
+}

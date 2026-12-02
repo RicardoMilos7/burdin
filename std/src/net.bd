@@ -7,6 +7,7 @@
 //
 // A socket descriptor is an `i64`, because a Windows `SOCKET` is pointer-sized.
 
+use encoding.{from_utf8, to_utf8}
 use fmt.{Debug, Display, Formatter}
 use io.{IoError, IoErrorKind}
 use reactor.{offload, wait_io}
@@ -969,4 +970,400 @@ test "socket addr parse port" {
         ),
     )
     assert_eq(testout.taken(), testout.lines(["443 127.0.0.1:80", "true true true"]))?
+}
+
+// Host-name resolution runs on the helper pool, so a slow resolver parks the task instead of holding a worker
+// (spec/io.md, IO6; issue #408).
+
+test "lookup host parks" {
+    task.set_workers(1)
+    let found = lookup_host("localhost", 8080).unwrap()
+    assert(found.len() != 0)?
+    assert_eq(found[0].port(), 8080)?
+    let numeric = lookup_host("127.0.0.1", 9).unwrap()
+    assert_eq(numeric[0].to_text().as_str(), "127.0.0.1:9")?
+}
+
+/// The text a client connects to for a listener on the loopback.
+priv fn loopback(listener: TcpListener): String {
+    let port = listener.local_addr().unwrap().port()
+    let mut target = "127.0.0.1:".to_string()
+    target.push_str(port.to_string().as_str())
+    target
+}
+
+// A scoped task may borrow the listener and the target address: the scope waits for its tasks, so the places
+// outlive them (spec/tasks.md, TK7; spec/io.md, IO5).
+
+test "scope borrows listener" {
+    task.set_workers(2)
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let target = loopback(listener)
+    let mut echoed: usize = 0
+    task.scope(|s| {
+        s.spawn(|| {
+            let (mut conn, _) = listener.accept().unwrap()
+            let mut buf = List<u8>.new()
+            let n = conn.read(mut buf, 4).unwrap()
+            conn.write_all(buf[0..n]).unwrap()
+            conn.close().unwrap()
+        })
+        s.spawn(|| {
+            let mut client = TcpStream.connect(target.as_str()).unwrap()
+            let data = "ping".to_utf8()
+            client.write_all(data[0..4]).unwrap()
+            let mut buf = List<u8>.new()
+            echoed = client.read(mut buf, 4).unwrap()
+            client.close().unwrap()
+        })
+    })
+    assert_eq(echoed, 4)?
+}
+
+// `connect_timeout` is `connect` with a deadline on the wait for the connection (spec/io.md, IO5). A listener on the
+// loopback accepts at once, so the connection is established well inside the timeout, and a closed port is refused,
+// not timed out. The deadline passing is the same reactor timer `tcp read timeout` covers for reads.
+
+test "connect timeout" {
+    task.set_workers(2)
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let target = loopback(listener)
+    let mut greeting = String.new()
+    task.scope(|s| {
+        s.spawn(|| {
+            let (mut conn, _) = listener.accept().unwrap()
+            let data = "hello".to_utf8()
+            conn.write_all(data[0..data.len()]).unwrap()
+            conn.close().unwrap()
+        })
+        s.spawn(|| {
+            let mut client = TcpStream.connect_timeout(target.as_str(), Duration.from_secs(5)).unwrap()
+            let mut buf = List<u8>.new()
+            let n = client.read(mut buf, 16).unwrap()
+            greeting = from_utf8(buf[0..n]).unwrap()
+            client.close().unwrap()
+        })
+    })
+    assert_eq(greeting.as_str(), "hello")?
+    let mut refused = false
+    match TcpStream.connect_timeout("127.0.0.1:1", Duration.from_secs(5)) {
+        Result.Ok(stream) => {
+            let _ = stream.close()
+        }
+        Result.Err(failure) => match failure.kind() {
+            IoErrorKind.ConnectionRefused => refused = true,
+            _ => {}
+        }
+    }
+    assert(refused)?
+}
+
+// A server task accepts a connection and echoes it, and a client task sends a line and reads it back. The test is
+// hermetic: localhost and a port the system assigns (spec/io.md, IO5; issue #225).
+
+test "tcp echo" {
+    task.set_workers(2)
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let target = loopback(listener)
+    let mut received: usize = 0
+    let mut text = String.new()
+    task.scope(|s| {
+        s.spawn(|| {
+            let (mut conn, _peer) = listener.accept().unwrap()
+            let mut buf = List<u8>.new()
+            let n = conn.read(mut buf, 5).unwrap()
+            conn.write_all(buf[0..n]).unwrap()
+            conn.close().unwrap()
+        })
+        s.spawn(|| {
+            let mut client = TcpStream.connect(target.clone()).unwrap()
+            let data = "hello".to_utf8()
+            client.write_all(data[0..data.len()]).unwrap()
+            let mut reply = List<u8>.new()
+            received = client.read(mut reply, 16).unwrap()
+            text = from_utf8(reply[0..received]).unwrap()
+            client.close().unwrap()
+        })
+    })
+    assert_eq(received, 5)?
+    assert_eq(text.as_str(), "hello")?
+}
+
+priv fn echo_messages(own conn: TcpStream): i32 {
+    let mut conn = conn
+    let mut i: i32 = 0
+    let mut done = false
+    while !done {
+        let mut buf = List<u8>.new()
+        let n = conn.read(mut buf, 4).unwrap()
+        if n == 0 {
+            done = true
+        } else {
+            conn.write_all(buf[0..n]).unwrap()
+            i = i + 1
+        }
+    }
+    conn.close().unwrap()
+    i
+}
+
+// One connection carries two hundred messages in both directions: every read waits for the reactor and every
+// write returns to the same task (spec/io.md, IO5). Both tasks return what they did, and the test checks the two
+// results after joining them, so the check does not depend on which task finishes first.
+
+test "tcp messages" {
+    task.set_workers(2)
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let target = loopback(listener)
+    let server_task = task.spawn(|| {
+        let (conn, _) = listener.accept().unwrap()
+        echo_messages(conn)
+    })
+    let address = target
+    let client_task = task.spawn(|| {
+        let mut client = TcpStream.connect(address.clone()).unwrap()
+        let mut sum: i32 = 0
+        let mut i: i32 = 1
+        while i <= 200 {
+            let text_out = i.to_string()
+            let bytes = text_out.to_utf8()
+            client.write_all(bytes[0..bytes.len()]).unwrap()
+            let mut buf = List<u8>.new()
+            let n = client.read(mut buf, 4).unwrap()
+            let text = from_utf8(buf[0..n]).unwrap()
+            sum = sum + i32.parse(text.as_str()).unwrap()
+            i = i + 1
+        }
+        client.close().unwrap()
+        sum
+    })
+    let echoed = server_task.join()
+    let sum = client_task.join()
+    assert_eq(echoed, 200)?
+    assert_eq(sum, 20100)?
+}
+
+// A non-blocking connect that the system refuses reports the portable kind (spec/io.md, IO5). Port 1 on localhost
+// has no listener in the test environment.
+
+test "tcp refused" {
+    task.set_workers(1)
+    let mut refused = false
+    match TcpStream.connect("127.0.0.1:1") {
+        Result.Ok(stream) => {
+            let _ = stream.close()
+        }
+        Result.Err(failure) => match failure.kind() {
+            IoErrorKind.ConnectionRefused => refused = true,
+            _ => {}
+        }
+    }
+    assert(refused)?
+}
+
+// A socket timeout parks the task on the reactor with a deadline; when it passes, the read or write reports
+// `TimedOut` (spec/io.md, IO5-IO7).
+
+test "tcp read timeout" {
+    task.set_workers(2)
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let target = loopback(listener)
+    let mut timed_out = false
+    task.scope(|s| {
+        s.spawn(|| {
+            // Accept and then say nothing until the client's timeouts have passed.
+            let (conn, _) = listener.accept().unwrap()
+            let _ = conn.local_addr()
+            time.sleep(Duration.from_millis(500))
+            conn.close().unwrap()
+        })
+        s.spawn(|| {
+            let mut client = TcpStream.connect(target.clone()).unwrap()
+            client.set_read_timeout(Option.Some(Duration.from_millis(50)))
+            let mut buf = List<u8>.new()
+            match client.read(mut buf, 16) {
+                Result.Ok(_) => {}
+                Result.Err(failure) => match failure.kind() {
+                    IoErrorKind.TimedOut => timed_out = true,
+                    _ => {}
+                }
+            }
+            client.close().unwrap()
+        })
+    })
+    assert(timed_out)?
+}
+
+// UDP send/receive inside tasks: the two sockets exchange a datagram each way, and `recv_from` reports the sender
+// (spec/io.md, IO5; issue #408).
+
+test "udp exchange" {
+    task.set_workers(2)
+    let mut peer = UdpSocket.bind("127.0.0.1:0").unwrap()
+    let mut client = UdpSocket.bind("127.0.0.1:0").unwrap()
+    let peer_addr = peer.local_addr().unwrap().to_text()
+    let mut sent: usize = 0
+    let mut received: usize = 0
+    let mut reply = String.new()
+    task.scope(|s| {
+        s.spawn(|| {
+            let mut buf = List<u8>.new()
+            let (n, from) = peer.recv_from(mut buf, 32).unwrap()
+            received = n
+            let pong = "pong".to_utf8()
+            let _ = peer.send_to(pong[0..4], from.to_text().as_str()).unwrap()
+        })
+        s.spawn(|| {
+            let data = "ping".to_utf8()
+            sent = client.send_to(data[0..4], peer_addr.as_str()).unwrap()
+            let mut buf = List<u8>.new()
+            let (n, _) = client.recv_from(mut buf, 32).unwrap()
+            reply = from_utf8(buf[0..n]).unwrap()
+        })
+    })
+    assert_eq(sent, 4)?
+    assert_eq(received, 4)?
+    assert_eq(reply.as_str(), "pong")?
+}
+
+/// Sends `chunk` again and again until a send fails, and says why. The stream is closed when `client` is dropped.
+priv fn send_until_failure(mut client: TcpStream, chunk: [u8]): String {
+    let mut sent: usize = 0
+    let mut result = "accepted everything".to_string()
+    let mut going = true
+    while going {
+        match client.write_all(chunk[0..chunk.len()]) {
+            Result.Ok(_) => {
+                sent = sent + chunk.len()
+                if sent >= 268435456 {
+                    going = false
+                }
+            }
+            Result.Err(failure) => {
+                result = match failure.kind() {
+                    IoErrorKind.TimedOut => "timed out".to_string(),
+                    _ => "failed".to_string(),
+                }
+                going = false
+            }
+        }
+    }
+    result
+}
+
+priv fn chunk_of_sevens(): List<u8> {
+    let mut chunk = List<u8>.new()
+    let mut i: usize = 0
+    while i < 65536 {
+        chunk.push(7)
+        i = i + 1
+    }
+    chunk
+}
+
+// A write to a peer that has gone away returns an error: it neither ends the process with `SIGPIPE` nor waits on the
+// reactor forever (spec/io.md, IO5; issue #867). The first two cases close the peer before the write and while the
+// writer waits for room. The third case shuts the peer's write side and never reads, so the writer waits for room
+// until its timeout and reports `TimedOut`. Each writer keeps sending chunks until one fails, so the outcome does not
+// depend on how much the socket buffers can hold. The cap only stops a test that would otherwise never end.
+
+test "write peer closed before" {
+    task.set_workers(2)
+    let chunk = chunk_of_sevens()
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let target = loopback(listener)
+    let mut outcome = String.new()
+    task.scope(|s| {
+        s.spawn(|| {
+            let (conn, _) = listener.accept().unwrap()
+            conn.close().unwrap()
+        })
+        s.spawn(|| {
+            let mut client = TcpStream.connect(target.clone()).unwrap()
+            time.sleep(Duration.from_millis(100))
+            outcome = send_until_failure(mut client, chunk[0..chunk.len()])
+        })
+    })
+    assert_eq(outcome.as_str(), "failed")?
+}
+
+test "write peer closed while waiting" {
+    task.set_workers(2)
+    let chunk = chunk_of_sevens()
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let target = loopback(listener)
+    let mut outcome = String.new()
+    task.scope(|s| {
+        s.spawn(|| {
+            let (conn, _) = listener.accept().unwrap()
+            time.sleep(Duration.from_millis(300))
+            conn.close().unwrap()
+        })
+        s.spawn(|| {
+            let mut client = TcpStream.connect(target.clone()).unwrap()
+            client.set_write_timeout(Option.Some(Duration.from_millis(5000)))
+            outcome = send_until_failure(mut client, chunk[0..chunk.len()])
+        })
+    })
+    assert_eq(outcome.as_str(), "failed")?
+}
+
+test "write silent peer times out" {
+    task.set_workers(2)
+    let chunk = chunk_of_sevens()
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let target = loopback(listener)
+    let mut outcome = String.new()
+    task.scope(|s| {
+        s.spawn(|| {
+            let (mut conn, _) = listener.accept().unwrap()
+            conn.shutdown_write().unwrap()
+            time.sleep(Duration.from_millis(1500))
+            conn.close().unwrap()
+        })
+        s.spawn(|| {
+            let mut client = TcpStream.connect(target.clone()).unwrap()
+            client.set_write_timeout(Option.Some(Duration.from_millis(300)))
+            outcome = send_until_failure(mut client, chunk[0..chunk.len()])
+        })
+    })
+    assert_eq(outcome.as_str(), "timed out")?
+}
+
+// A write with no timeout waits while the peer shuts its write side and does not read. When the peer finally reads,
+// the waiting write must wake and finish, and every byte must arrive. The payload is larger than the socket buffers, so
+// the write has to wait (spec/io.md, IO5; issue #867). On Windows the wait also covers the hang-up that `WSAPoll`
+// reports for a half-closed peer, which the write must pause over rather than spin on.
+
+test "write waits for room" {
+    task.set_workers(2)
+    let mut data = List<u8>.new()
+    let mut i: usize = 0
+    while i < 4194304 {
+        data.push(7)
+        i = i + 1
+    }
+
+    let listener = TcpListener.bind("127.0.0.1:0").unwrap()
+    let target = loopback(listener)
+    let mut read_by_peer: usize = 0
+    let mut wrote = false
+    task.scope(|s| {
+        s.spawn(|| {
+            let (mut conn, _) = listener.accept().unwrap()
+            conn.shutdown_write().unwrap()
+            time.sleep(Duration.from_millis(300))
+            let mut got = List<u8>.new()
+            read_by_peer = conn.read_to_end(mut got).unwrap()
+            conn.close().unwrap()
+        })
+        s.spawn(|| {
+            let mut client = TcpStream.connect(target.clone()).unwrap()
+            client.write_all(data[0..data.len()]).unwrap()
+            wrote = true
+            client.close().unwrap()
+        })
+    })
+    assert(wrote)?
+    assert_eq(read_by_peer, 4194304)?
 }

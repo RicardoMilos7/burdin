@@ -1,0 +1,15 @@
+// Two arms cover every slice: the empty one, and every non-empty one through a rest element (AP8).
+
+fn show(xs: [i32]): String {
+    match xs {
+        [] => String.from("none")
+        [x, ..] => "starts {x}"
+    }
+}
+
+test "the empty slice and a rest element cover every slice" {
+    let arr = [1, 2]
+    assert_eq(show(arr[0..0]).as_str(), "none")?
+    assert_eq(show(arr[0..2]).as_str(), "starts 1")?
+    assert_eq(show(arr[1..2]).as_str(), "starts 2")?
+}

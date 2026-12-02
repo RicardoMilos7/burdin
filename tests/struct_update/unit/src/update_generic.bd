@@ -1,0 +1,37 @@
+// A generic struct takes its type arguments from the named fields and the expected type, and the base must be the
+// same instance (SU2). `Self { ... ..Self.default() }` is the common form inside a method block.
+
+struct Pair<T> {
+    left: T
+    right: T
+}
+
+struct Counter {
+    n: i32
+    step: i32
+}
+
+Counter {
+    fn reset(self): Counter {
+        Self { n: 7, ..self }
+    }
+}
+
+test "the type arguments come from the named fields and the base" {
+    let a = Pair { left: 1, right: 2 }
+    let b = Pair { left: 5, ..a }
+    assert_eq(b.left, 5)?
+    assert_eq(b.right, 2)?
+
+    let s = Pair { left: String.from("x"), right: String.from("y") }
+    let t = Pair { right: String.from("z"), ..s }
+    assert_eq(t.left.as_str(), "x")?
+    assert_eq(t.right.as_str(), "z")?
+}
+
+test "Self with a base inside a method block" {
+    let c = Counter { n: 0, step: 1 }
+    let d = c.reset()
+    assert_eq(d.n, 7)?
+    assert_eq(d.step, 1)?
+}

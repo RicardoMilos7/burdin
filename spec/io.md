@@ -122,9 +122,9 @@ helper, so it pays one round trip rather than one per call: `walk` and `walk_glo
 entry's metadata when the listing did not report its kind), and `copy_file`'s read and write loop (issue #1021). Dropping a `ReadDir` closes the directory
 inline too.
 
-Tests: `s2_io/file_in_task` (correctness), `file_fifo_offload` (a blocking `open` on a FIFO parks the task while
-another task writes; with one worker, an inline open would deadlock), `stress_files` (many tasks at once, repeated in
-CI), `offload_leak_free` (the checking allocator sees no leak).
+Tests: `std/src/fs.bd` (`file in task`: correctness), `s2_io/file_fifo_offload` (a blocking `open` on a FIFO parks the task while
+another task writes; with one worker, an inline open would deadlock), `s2_io/stress_files` (many tasks at once, repeated in
+CI), `s2_io/offload_leak_free` (the checking allocator sees no leak).
 
 ## IO4. `blocking` extern functions (decision, issue #223)
 
@@ -159,8 +159,8 @@ The same soundness argument as IO3 applies: the caller waits for the thunk, so a
 call is exclusive for the duration. A program without a blocking extern carries neither the thunk machinery nor the
 standard library's shim: reachability roots the shim only when `program.externs` has a blocking declaration.
 
-Tests: `s2_io/blocking_parks_worker` (one worker; the fast task runs first), `blocking_two_tasks` (two helpers at
-once), `blocking_outside_extern`, `blocking_variadic` (E0290).
+Tests: `std/src/reactor.bd` (`blocking call parks the worker`: one worker, the fast task runs first; `two blocking calls at
+once`: two helpers), `s2_io/unit/src/blocking_identifier`, `s2_io/blocking_outside_extern`, `s2_io/blocking_variadic` (E0290).
 
 ## IO5. Sockets
 
@@ -197,12 +197,13 @@ fn lookup_host(host: str, port: u16): Result<List<SocketAddr>, IoError>
   socket sets `SO_NOSIGPIPE` when it is created (an accepted socket inherits it from its listener), so `SIGPIPE` does
   not end the process. The error is the system's own (`BrokenPipe`, `ConnectionReset`, or `ConnectionAborted`), and a
   write waiting for room returns it when the peer goes away, or `TimedOut` when its deadline passes first.
-  `s2_io/net_write_peer_closed` covers a peer closed before the write, a peer closed during the wait, and a silent
+  The tests `write peer closed before`, `write peer closed while waiting`, and `write silent peer times out` in
+  `std/src/net.bd` cover a peer closed before the write, a peer closed during the wait, and a silent
   peer under a write timeout (issue #867).
 * A write whose wait woke but made no room pauses for 10 ms (or until its deadline, if sooner) before it waits again.
   Windows reports a half-closed peer as a hang-up at once, even with a full send buffer (a `WSAPoll` probe confirms it),
   so without the pause a writer could wake and re-register in a tight loop. Measured runs of the writer did not spin,
-  so the pause is a guard. The pause adds at most 10 ms to a real wake-up. `s2_io/net_write_waits_for_room`
+  so the pause is a guard. The pause adds at most 10 ms to a real wake-up. The test `write waits for room` in `std/src/net.bd`
   covers a write with no timeout that waits on a peer which shuts its write side and reads later: it must finish, with
   every byte delivered.
 * Dropping a socket closes it; `close(own self)` does the same and reports a failure. `TcpListener`/`TcpStream`/
@@ -217,9 +218,10 @@ Limits: **IPv4 only**. `SocketAddr` holds four bytes, `lookup_host` returns IPv4
 answers is `NotFound`. IPv6 is a later item; the address type and the primitives are shaped so it can be added
 without changing the socket surface.
 
-Tests: `s2_io/net_tcp_echo` (issue #225: a server task, a client task, one echo), `net_tcp_messages` (200 messages
-each way), `net_tcp_timeout`, `net_tcp_refused`, `net_scope_borrow`, `stress_connections` (six clients at once,
-repeated in CI), `net_borrow_conflict` (E0111), `net_view_channel` (E0120), `net_udp`.
+Tests: `std/src/net.bd` (`tcp echo`, issue #225: a server task, a client task, one echo; `tcp messages`: 200 messages
+each way; `tcp read timeout`, `tcp refused`, `scope borrows listener`, `connect timeout`, `udp exchange`),
+`s2_io/stress_connections` (six clients at once, repeated in CI), `s2_io/net_borrow_conflict` (E0111),
+`s2_io/net_view_channel` (E0120).
 
 ## IO6. Name resolution (decision, issue #408)
 
@@ -230,7 +232,7 @@ with the caller's port. The first address is the preferred one. A failure carrie
 Unix, `WSAHOST_NOT_FOUND` and friends on Windows), and an empty answer is `NotFound`. The primitive is impure: a
 Compile-time evaluation that reaches it is E0224.
 
-Tests: `s2_io/net_lookup_host`.
+Tests: `std/src/net.bd` (`lookup host parks`).
 
 ## IO7. Timers
 
@@ -240,7 +242,7 @@ least the requested time (the system may round it up), and a socket timeout uses
 waits on a socket and a program that sleeps use one mechanism. A `select` over a channel and a task that sleeps after
 a deadline is the timeout pattern the tests use; there is no separate timer channel.
 
-Tests: `s2_io/timer_parks_task`, `timer_sleep_accuracy`, `channel_watchdog`.
+Tests: `std/src/time.bd` (`sleep parks the task`, `sleep lasts at least the requested time`), `std/src/channel.bd` (`select watchdog`).
 
 ## IO8. What is not promised
 
@@ -262,10 +264,10 @@ Tests: `s2_io/timer_parks_task`, `timer_sleep_accuracy`, `channel_watchdog`.
 
 | Rule | Tests |
 | --- | --- |
-| IO1, IO3 | `s2_io/file_in_task`, `stress_files`, `offload_leak_free` |
-| IO2 | `s2_io/timer_parks_task`, `channel_watchdog`, `stress_connections` |
+| IO1, IO3 | `std/src/fs.bd` (`file in task`), `s2_io/stress_files`, `s2_io/offload_leak_free` |
+| IO2 | `std/src/time.bd` (`sleep parks the task`), `std/src/channel.bd` (`select watchdog`), `s2_io/stress_connections` |
 | IO3 | `s2_io/file_fifo_offload` |
-| IO4 | `s2_io/blocking_parks_worker`, `blocking_two_tasks`, `blocking_outside_extern`, `blocking_variadic` |
-| IO5 | `s2_io/net_tcp_echo`, `net_tcp_messages`, `net_tcp_timeout`, `net_tcp_connect_timeout`, `net_tcp_refused`, `net_scope_borrow`, `net_udp`, `stress_connections`, `net_borrow_conflict`, `net_view_channel`, `net_write_peer_closed`, `net_write_waits_for_room` |
-| IO6 | `s2_io/net_lookup_host` |
-| IO7 | `s2_io/timer_parks_task`, `timer_sleep_accuracy`, `channel_watchdog` |
+| IO4 | `std/src/reactor.bd`, `s2_io/unit/src/blocking_identifier`, `s2_io/blocking_outside_extern`, `s2_io/blocking_variadic` |
+| IO5 | `std/src/net.bd`, `s2_io/stress_connections`, `s2_io/net_borrow_conflict`, `s2_io/net_view_channel` |
+| IO6 | `std/src/net.bd` (`lookup host parks`) |
+| IO7 | `std/src/time.bd`, `std/src/channel.bd` (`select watchdog`) |

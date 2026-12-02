@@ -1,9 +1,10 @@
 //@ run-abort
+//@ keep-run: the trace frames the runtime prints after the error of `main`, debug profile only
 //@ debug-only
 //@ stderr: loading settings: cannot read cfg.toml: not found
 //@ stderr: at __burdin_main_result (
-//@ stderr: :21:13)
-//@ stderr: :21:47)
+//@ stderr: :22:13)
+//@ stderr: :22:47)
 //> before
 
 // The generated `main` of `fn main(): Result<T>` prints the error's trace frames after its message

@@ -1,0 +1,13 @@
+// `[..all]` matches every slice, the empty one included, so it is irrefutable and binds the whole view (AP5).
+
+fn count(xs: [i32]): usize {
+    match xs {
+        [..all] => all.len()
+    }
+}
+
+test "a lone rest pattern matches every slice, the empty one included" {
+    let arr = [7, 8, 9]
+    assert_eq(count(arr[0..3]), 3)?
+    assert_eq(count(arr[0..0]), 0)?
+}

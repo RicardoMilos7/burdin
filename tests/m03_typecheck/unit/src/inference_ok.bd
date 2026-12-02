@@ -1,0 +1,26 @@
+// Inferred and annotated types in ordinary code: an integer literal is `i32`, a float literal `f64`, and a literal
+// takes the annotated type.
+
+fn add(a: i32, b: i32): i32 {
+    a + b
+}
+
+test "literals take their default or annotated type" {
+    let a = 1                    // i32
+    let b = 2.5                  // f64
+    let c = true
+    let d = 'x'
+    let f: u8 = 7                // the literal takes the annotated type
+    let k = add(a, 1)
+    assert_eq(k, 2)?
+    assert_eq((b * 2.0) as i32, 5)?
+    assert_eq(f as i32, 7)?
+    assert(c)?
+    assert_eq(d.to_string().as_str(), "x")?
+}
+
+test "a tuple pattern infers each element's type" {
+    let (p, q) = (1, "two")
+    assert_eq(p, 1)?
+    assert_eq(q, "two")?
+}

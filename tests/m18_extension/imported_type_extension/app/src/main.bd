@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: a two-package workspace whose subject is how an extension crosses a package boundary
 //> 3,4 sum 7
 
 // An extension may be declared for a type from another package; it is visible in the module that declares it

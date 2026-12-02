@@ -1,0 +1,22 @@
+// A shared reference ends at its last use, a mutable reference writes through, and a field access goes through a
+// reference.
+
+struct Counter {
+    n: i32
+}
+
+test "a mutable reference after the last use of a shared one" {
+    let mut x = 10
+    let r = &x
+    assert_eq(*r, 10)?
+    let m = &mut x                // r is not used again, so this is allowed
+    *m = *m + 5
+    assert_eq(x, 15)?
+}
+
+test "a field is assigned through a mutable reference" {
+    let mut s = Counter { n: 1 }
+    let rs = &mut s
+    rs.n = 42                     // field access goes through the reference
+    assert_eq(s.n, 42)?
+}

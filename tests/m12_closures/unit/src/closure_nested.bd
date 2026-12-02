@@ -1,0 +1,15 @@
+// A nested closure captures from the closure that encloses it (CL1).
+test "a nested closure captures from the enclosing closure" {
+    let n = 5
+    let outer = || {
+        let inner = || n + 1
+        inner()
+    }
+    assert_eq(outer(), 6)?
+
+    let add = |x: i32| {
+        let twice = || x * 2
+        twice() + x
+    }
+    assert_eq(add(4), 12)?
+}

@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: a stress program that hammers the scheduler and the locks; CI repeats it as a whole program
 //> 4 tasks and 4 threads x 1500 increments: 12000
 
 // Tasks and operating-system threads contend for one mutex (spec/shared.md, SH9): a waiting task parks and a waiting

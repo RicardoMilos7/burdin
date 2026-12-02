@@ -1,0 +1,26 @@
+// `==`, `<`, and `hash` work on a generic instance when the type parameter's bounds provide them (issue #69).
+
+struct Wrapper<T>: Eq, Ord, Hash {
+    value: T
+}
+
+fn same<T: Eq>(a: Wrapper<T>, b: Wrapper<T>): bool {
+    a == b
+}
+
+fn before<T: Ord>(a: Wrapper<T>, b: Wrapper<T>): bool {
+    a < b
+}
+
+fn same_hash<T: Hash>(a: Wrapper<T>, b: Wrapper<T>): bool {
+    a.hash() == b.hash()
+}
+
+test "a generic instance compares and hashes through its bounds" {
+    let a = Wrapper { value: 1 }
+    let b = Wrapper { value: 1 }
+    let c = Wrapper { value: 2 }
+    assert(same(a, b))?
+    assert(before(a, c))?
+    assert(same_hash(a, b))?
+}

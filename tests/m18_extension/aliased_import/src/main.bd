@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: a multi-module package whose subject is how a use declaration imports an extension
 //> !
 
 // An extension can be imported under another method name: `use text.shout as yell` makes `yell` the method, and

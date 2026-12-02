@@ -1,0 +1,44 @@
+use droplog
+
+interface Number {
+    fn value(self): i32
+}
+
+struct Four {
+    v: i32
+}
+
+Four: Number {
+    fn value(self): i32 {
+        self.v
+    }
+}
+
+struct Nine {
+    v: i32
+}
+
+Nine: Number {
+    fn value(self): i32 {
+        self.v
+    }
+}
+
+struct Holder {
+    item: any Number
+}
+
+fn make(): any Number {
+    // Records that `make` ran, in place of the line it printed.
+    droplog.record(4)
+    Four { v: 4 }
+}
+
+test "a box is returned from a function and held in a field" {
+    let made = make()
+    assert_eq(droplog.count(), 1)?
+    assert_eq(droplog.at(0), 4)?
+    assert_eq(made.value(), 4)?
+    let holder = Holder { item: Nine { v: 9 } }
+    assert_eq("held {holder.item.value()}".as_str(), "held 9")?
+}

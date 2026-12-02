@@ -311,7 +311,8 @@ A `match` with type arms is the chain of `is<T>`/`downcast<T>` it stands for: `i
 
 ## Tests
 
-The executable form is `tests/m15_any/`:
+The executable form is `tests/m15_any/`. The programs that run are modules of the unit package `tests/m15_any/unit/src/`
+(`test` items, issue #1145); the compile-fail tests are files in `tests/m15_any/`. Both are listed here by file name:
 
 | Rule | Tests |
 | --- | --- |

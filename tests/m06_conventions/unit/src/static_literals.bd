@@ -1,0 +1,41 @@
+// String literals are static views, in any returned expression, and so are `str` constants whose value is a literal.
+
+const GREETING: str = "greeting"
+const ALSO: str = GREETING
+
+fn pick(flag: bool): str {
+    if flag { "yes" } else { "no" }
+}
+
+fn block(): str {
+    { "hi" }
+}
+
+fn constant(): str {
+    ALSO
+}
+
+fn sign(n: i32): str {
+    match n {
+        0 => "zero"
+        _ => "other"
+    }
+}
+
+test "a literal is returned from an if" {
+    assert_eq(pick(true), "yes")?
+    assert_eq(pick(false), "no")?
+}
+
+test "a literal is returned from a block" {
+    assert_eq(block(), "hi")?
+}
+
+test "a str constant is returned" {
+    assert_eq(constant(), "greeting")?
+}
+
+test "a literal is returned from a match" {
+    assert_eq(sign(0), "zero")?
+    assert_eq(sign(1), "other")?
+}

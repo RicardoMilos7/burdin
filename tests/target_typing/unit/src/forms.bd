@@ -1,0 +1,129 @@
+// Target-typed initializers (spec/target-typing.md, TT1-TT7): `.name`, `.name(args)`, and `.{ fields }` take their
+// type from the expected type of the place they are written in. Each expected-type source is covered: a `let`
+// annotation, an argument, a return value and a body's tail, a struct field, an assignment, an `if` arm, a generic
+// argument, and a type alias.
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+struct Holder {
+    list: List<i32>,
+    count: i32,
+}
+
+enum Color: Eq {
+    Red,
+    Green,
+}
+
+type Names = List<String>
+
+Point {
+    fn new(x: i32, y: i32): Self {
+        Self { x, y }
+    }
+
+    fn sum(self): i32 {
+        self.x + self.y
+    }
+}
+
+fn take(p: Point): i32 {
+    p.sum()
+}
+
+fn pick(c: Color): i32 {
+    match c {
+        Color.Red => 1,
+        Color.Green => 2,
+    }
+}
+
+fn origin(): Point {
+    .{ x: 0, y: 0 }
+}
+
+fn make_point(x: i32): Point {
+    .new(x, x)
+}
+
+fn keep<A, B>(own a: A, own b: B): B {
+    b
+}
+
+test "a let with an annotation takes its type" {
+    // `.new()` is `List<String>.new()`.
+    let mut list: List<String> = .new()
+    list.push(String.from("a"))
+    list.push(String.from("b"))
+    assert_eq(list.len(), 2)?
+
+    let names: Names = .new()
+    assert_eq(names.len(), 0)?
+}
+
+test "an argument takes its parameter's type" {
+    assert_eq(take(.{ x: 10, y: 20 }), 30)?
+    assert_eq(pick(.Green), 2)?
+}
+
+test "a return value and the tail of a body take their type" {
+    let o = origin()
+    assert_eq(o.x, 0)?
+    assert_eq(o.y, 0)?
+    assert_eq(make_point(4).sum(), 8)?
+}
+
+test "a struct field's type is the expected type" {
+    let h = Holder { list: .new(), count: 0 }
+    assert_eq(h.list.len(), 0)?
+}
+
+test "the prelude constructors by a let annotation" {
+    let some: Option<i32> = .Some(3)
+    let none: Option<i32> = .None
+    let mut got = 0
+    match some {
+        Option.Some(v) => got = v,
+        Option.None => got = -1,
+    }
+    assert_eq(got, 3)?
+    assert(none.is_none())?
+    let bad: Result<i32, String> = .Err(String.from("bad"))
+    let mut message = String.from("")
+    match bad {
+        Result.Ok(v) => message = "ok {v}",
+        Result.Err(e) => message = "err {e}",
+    }
+    assert_eq(message.as_str(), "err bad")?
+}
+
+test "an if gives its arms its type, and an assignment takes the type of its target" {
+    let flag = true
+    let p: Point = if flag { .{ x: 1, y: 2 } } else { .new(3, 4) }
+    assert_eq(p.sum(), 3)?
+    let mut cur = Point.new(0, 0)
+    cur = .{ x: 2, y: 3 }
+    assert_eq(cur.sum(), 5)?
+}
+
+test "a struct literal with a shorthand field and a plain field" {
+    let x = 4
+    let q: Point = .{ x, y: 11 }
+    assert_eq(q.sum(), 15)?
+}
+
+test "a generic argument whose parameter type comes from the explicit type arguments" {
+    let got = keep<i32, List<String>>(1, .new())
+    assert_eq(got.len(), 0)?
+}
+
+test "a nested field and an associated function" {
+    let nested: Holder = .{ list: .new(), count: 1 }
+    assert_eq(nested.count, 1)?
+    let v = Point.new(1, 2)
+    assert_eq(v.x, 1)?
+    assert_eq(v.y, 2)?
+}

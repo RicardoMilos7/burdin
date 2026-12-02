@@ -1,0 +1,54 @@
+// Iterating a map: the built-in `for` keeps borrowing entries, `iter()` yields `(&K, &V)`, and
+// `into_iter()` yields owned `(K, V)` pairs.
+
+fn sample(): Map<i32, i32> {
+    let mut m = Map<i32, i32>.new()
+    m.insert(1, 10)
+    m.insert(2, 20)
+    m
+}
+
+test "the built-in for over a map borrows its entries" {
+    let m = sample()
+    let mut key_sum = 0
+    for (k, v) in m {
+        key_sum = key_sum + k + v
+    }
+    assert_eq(key_sum, 33)?
+}
+
+test "iter yields borrowed pairs" {
+    let m = sample()
+    let mut total = 0
+    let mut n = 0
+    let mut it = m.iter()
+    loop {
+        match it.next() {
+            Option.Some((k, v)) => {
+                n = n + 1
+                total = total + *k + *v
+            }
+            Option.None => break,
+        }
+    }
+    assert_eq(total, 33)?
+    assert_eq(n, 2)?
+}
+
+test "into_iter yields owned pairs" {
+    let m = sample()
+    let mut moved = 0
+    let mut count = 0
+    let mut it2 = m.into_iter()
+    loop {
+        match it2.next() {
+            Option.Some((k, v)) => {
+                count = count + 1
+                moved = moved + k + v
+            }
+            Option.None => break,
+        }
+    }
+    assert_eq(moved, 33)?
+    assert_eq(count, 2)?
+}

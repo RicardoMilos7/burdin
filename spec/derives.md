@@ -128,7 +128,7 @@ declaration index (as an `i32` word) followed by the active variant's payload fi
 `Option`'s tag (`false` = `Option.None`, `true` = `Option.Some`) followed by the payload when `Option.Some`; a `Result`'s tag (`true` =
 `Result.Ok`) followed by the payload of the active variant. `str` and `String` fold their bytes in order. The derive requires
 every field to be `Hash`. Equal values hash equally; the values themselves are pinned by
-`m07_generics/derive_values`. `x.hash_from(state)` runs the same fold from `state` instead of the offset basis, and
+`m07_generics/unit/src/derive_values`. `x.hash_from(state)` runs the same fold from `state` instead of the offset basis, and
 `std.hash` builds `Hasher` on it (`stdlib.md`, "Hashing").
 
 Worked examples (these are the expected values in that test):
@@ -192,16 +192,16 @@ either interface by hand instead (SER3).
 
 | Derive | Tests |
 | --- | --- |
-| `Copy`, `Clone` | `m05_ownership/copy_and_clone`, `m07_generics/derives` |
-| `Eq`, `Ord` | `m07_generics/derives`, `derive_values` |
+| `Copy`, `Clone` | `m05_ownership/unit/src/copy_and_clone`, `m07_generics/unit/src/derives` |
+| `Eq`, `Ord` | `m07_generics/unit/src/derives`, `m07_generics/unit/src/derive_values` |
 | `Eq` on `List` | `std/src/list.bd`, `m24_stdlib/list_equality_needs_eq` |
-| `Hash` | `m07_generics/derives`, `derive_values` |
-| `Default` | `m07_generics/derives`, `derive_values`, `derive_enum_default`, `derive_enum_default_errors` (E0130) |
+| `Hash` | `m07_generics/unit/src/derives`, `m07_generics/unit/src/derive_values` |
+| `Default` | `m07_generics/unit/src/derives`, `m07_generics/unit/src/derive_values`, `m07_generics/unit/src/derive_enum_default`, `derive_enum_default_errors` (E0130) |
 | Requirement failures | `m07_generics/derive_field_not_eq` (E0130), `m05_ownership/copy_with_drop` (E0130) |
 | Interface coverage | `std/src/text.bd`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `std/src/time.bd`, `std/src/iter.bd`, `m24_stdlib/interfaces_missing` |
 | `Debug` | `m14_format/unit/src/debug_derive`, `m14_format/unit/src/debug_manual` |
-| `Serialize`, `Deserialize` | `std/src/serialize.bd`, `s3_serialize/derive_errors` |
+| `Serialize`, `Deserialize` | `std/src/serialize.bd` (`derive errors`) |
 | `Drop` not derivable | `m05_ownership/drop_derive` (E0234) |
-| Interfaces with default methods | `m07_generics/derive_default_interface`, `derive_default_bound` (E0141) |
+| Interfaces with default methods | `m07_generics/unit/src/derive_default_interface`, `m07_generics/derive_default_bound` (E0141) |
 | Not derivable, unknown name | `m07_generics/derive_not_derivable` (E0234, E0002) |
 | The old `derives (...)` clause | `m07_generics/derives_old_syntax` (E0001) |

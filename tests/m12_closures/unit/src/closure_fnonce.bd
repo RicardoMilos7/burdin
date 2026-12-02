@@ -1,0 +1,17 @@
+// A closure that moves a captured value out of its record is `FnOnce` (CL5). Calling it consumes the
+// closure; the value it moved out is returned to the caller.
+fn call_once<F: FnOnce(): String>(own f: F): String {
+    f()
+}
+
+test "a closure that moves a capture out is FnOnce" {
+    let s = String.from("once")
+    assert_eq(call_once(|| s).as_str(), "once")?
+
+    let t = String.from("in option")
+    let o: Option<FnOnce(): String> = Option.Some(|| t)
+    assert_eq(o.unwrap()().as_str(), "in option")?
+
+    let n: FnOnce(): i32 = || 42
+    assert_eq(n(), 42)?
+}

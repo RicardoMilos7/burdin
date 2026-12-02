@@ -1,0 +1,27 @@
+// The shift operators take an integer amount of any integer type, as `<<` and `>>` do, and `>>=` on a signed value is
+// an arithmetic shift (spec/compound-assignment.md, CA3).
+
+test "the shift amount may be any integer type" {
+    let mut a: i64 = 1
+    let k: u8 = 10
+    a <<= k
+    assert_eq(a, 1024)?
+
+    let mut b: i32 = -16
+    let two: u32 = 2
+    b >>= two
+    assert_eq(b, -4)?
+
+    let mut c: u8 = 3
+    c <<= 2
+    assert_eq(c, 12)?
+
+    let mut d: u8 = 200
+    d >>= 3
+    assert_eq(d, 25)?
+
+    let mut e: i64 = 1
+    let amt: i64 = 3
+    e <<= amt
+    assert_eq(e, 8)?
+}

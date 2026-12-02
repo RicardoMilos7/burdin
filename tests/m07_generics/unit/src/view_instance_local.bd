@@ -1,0 +1,11 @@
+// A generic instance with a view argument is allowed as a local; its arguments make it second-class (SC3).
+
+struct Wrapper<T> {
+    value: T
+}
+
+test "a generic instance with a view argument is a local" {
+    let n = 3
+    let w = Wrapper { value: &n }
+    assert_eq(w.value.to_string().as_str(), "3")?
+}

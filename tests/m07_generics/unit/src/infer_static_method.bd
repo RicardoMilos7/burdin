@@ -1,0 +1,23 @@
+// A static method of a generic type infers its type arguments from its own parameters (issue #65).
+
+struct Holder<T> {
+    value: T
+}
+
+Holder<T> {
+    fn make(own value: T): Holder<T> {
+        Holder { value }
+    }
+
+    fn get(own self): T {
+        self.value
+    }
+}
+
+test "a static method of a generic type infers its arguments" {
+    let h = Holder.make(7)
+    assert_eq(h.get(), 7)?
+
+    let h2: Holder<i32> = Holder.make(42)
+    assert_eq(h2.get(), 42)?
+}

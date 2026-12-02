@@ -1,0 +1,33 @@
+// A named function, a built-in function, and `Some`, `Ok`, and `Err` are first-class where a closure type is
+// expected (CL11). The expected closure type fixes the constructor's type arguments.
+fn add(x: i32, y: i32): i32 {
+    x + y
+}
+
+test "a named function is a function value" {
+    let f: Fn(i32, i32): i32 = add
+    assert_eq(f(2, 3), 5)?
+}
+
+// What `println` wrote is stdout text, which a test cannot read; `panic` is the built-in function whose effect a test
+// observes, through its message.
+test "a built-in output function is a function value" {
+    let p: Fn(str): () = println
+    p("builtin")
+}
+
+test "a built-in panic function is a function value" [should_panic("builtin")] {
+    let boom: Fn(str): ! = panic
+    boom("builtin")
+}
+
+test "Some, Ok, and Err are function values" {
+    let s: Fn(i32): Option<i32> = Option.Some
+    assert_eq(s(7).unwrap(), 7)?
+
+    let ok: Fn(i32): Result<i32, String> = Result.Ok
+    assert_eq(ok(8).unwrap(), 8)?
+
+    let err: Fn(String): Result<i32, String> = Result.Err
+    assert_eq(err("bad".to_string()).unwrap_err().as_str(), "bad")?
+}

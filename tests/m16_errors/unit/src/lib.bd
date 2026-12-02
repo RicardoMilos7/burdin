@@ -1,0 +1,6 @@
+//@ burdin-test passed=25 failed=0
+
+// The run-and-compare programs of m16_errors as `test` items (issue #1145): one module per former program, with
+// `assert_eq` in place of each expected output line. The programs whose subject is `main(): Result<T>` (the error the
+// runtime prints, the exit status, the trace on standard error) stay programs in `tests/m16_errors/`.
+// `tests/README.md` ("Unit packages") describes the layout.

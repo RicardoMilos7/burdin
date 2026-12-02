@@ -1,0 +1,49 @@
+// `mut` parameters take a marker, `own` parameters and receivers do not.
+
+struct Counter {
+    n: i32
+}
+
+Counter {
+    fn bump(mut self) {
+        self.n = self.n + 1
+    }
+    fn finish(own self): i32 {
+        self.n
+    }
+}
+
+fn add(mut x: i32, amount: i32) {
+    x = x + amount
+}
+
+fn length(s: String): usize {
+    s.len()
+}
+
+fn eat(own s: String): usize {
+    s.len()
+}
+
+test "a mut receiver takes no marker" {
+    let mut c = Counter { n: 0 }
+    c.bump()
+    c.bump()
+    assert_eq(c.n, 2)?
+}
+
+test "a mut parameter takes a marker" {
+    let mut v = 1
+    add(mut v, 5)
+    assert_eq(v, 6)?
+}
+
+test "an own parameter and an own receiver take no marker" {
+    let s = String.from("hello")
+    assert_eq(length(s), 5)?
+    assert_eq(eat(s), 5)?
+    let mut c = Counter { n: 0 }
+    c.bump()
+    c.bump()
+    assert_eq(c.finish(), 2)?
+}

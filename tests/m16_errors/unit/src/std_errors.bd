@@ -1,0 +1,17 @@
+// The standard-library errors are real error types with messages (spec/errors.md, ERR10).
+
+test "ParseIntError has a message" {
+    match i32.parse("nope") {
+        Result.Ok(n) => assert_eq("ok {n}".as_str(), "unexpected")?,
+        Result.Err(e) => assert_eq("{e}".as_str(), "invalid integer")?,
+    }
+    assert(i32.parse("nope").is_err())?
+}
+
+test "IoError has a message" {
+    match read_to_string("missing.txt") {
+        Result.Ok(text) => assert_eq("read {text.len()}".as_str(), "unexpected")?,
+        Result.Err(e) => assert_eq("{e}".as_str(), "cannot read missing.txt: not found")?,
+    }
+    assert(read_to_string("missing.txt").is_err())?
+}

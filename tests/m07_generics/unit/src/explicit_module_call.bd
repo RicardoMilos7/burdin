@@ -1,0 +1,10 @@
+// A module-qualified generic function takes explicit type arguments (`spec/arguments.md`, TA1): `util.convert<i32>(4)`
+// is the call form of `json.from_str<Data>(text)` in issue #847.
+
+use util
+
+test "a module-qualified generic call takes explicit type arguments" {
+    let n = util.convert<i32>(4)
+    assert_eq(n, 4)?
+    assert_eq(util.pick<String>("two".to_string()).as_str(), "two")?
+}
