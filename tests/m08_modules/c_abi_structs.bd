@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: its subject is the C ABI: a repr(C) struct crossing to C and a variadic extern function
 //> 10
 //> 3
 //> 8

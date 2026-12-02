@@ -1,0 +1,25 @@
+// On a user type, `a op= b` is `a = a op b` through the operator's interface (spec/compound-assignment.md, CA5).
+// The operator borrows both operands, so `extra` is not moved and stays usable, and `m += m` passes the same value
+// twice.
+
+struct Money {
+    cents: i64
+}
+
+Money: Add {
+    fn add(self, other: Money): Money {
+        Money { cents: self.cents + other.cents }
+    }
+}
+
+test "a compound assignment on a user type goes through the operator's interface" {
+    let mut m = Money { cents: 100 }
+    m += Money { cents: 50 }
+    assert_eq(m.cents, 150)?
+    m += m
+    assert_eq(m.cents, 300)?
+    let extra = Money { cents: 5 }
+    m += extra
+    assert_eq(extra.cents, 5)?
+    assert_eq(m.cents, 305)?
+}

@@ -1,0 +1,16 @@
+// A receiver's type arguments may be concrete types: `Option<i32>` has no type parameters of its own, so the
+// extension applies to exactly that type (EX1, EX3).
+
+fn Option<i32>.or_zero(self): i32 {
+    match self {
+        Option.Some(v) => v,
+        Option.None => 0,
+    }
+}
+
+test "an extension on a concrete instance" {
+    let a: Option<i32> = Option.Some(5)
+    let b: Option<i32> = Option.None
+    assert_eq(a.or_zero(), 5)?
+    assert_eq(b.or_zero(), 0)?
+}

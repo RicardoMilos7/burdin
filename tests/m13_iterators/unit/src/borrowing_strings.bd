@@ -1,0 +1,19 @@
+// A borrowing collection yields a view of a non-`Copy` element, and `into_iter` moves it out.
+
+test "iter views the strings and into_iter moves them out" {
+    let mut xs = List<String>.new()
+    xs.push(String.from("a"))
+    xs.push(String.from("bb"))
+    let mut seen = List<String>.new()
+    for s in xs.iter() {
+        seen.push(s.clone())
+    }
+    assert_eq(seen.len(), 2)?
+    assert_eq(seen[0].as_str(), "a")?
+    assert_eq(seen[1].as_str(), "bb")?
+    let mut n: usize = 0
+    for s in xs.into_iter() {
+        n = n + s.len()
+    }
+    assert_eq(n, 3)?
+}

@@ -1,0 +1,48 @@
+// `for` borrows its collection for the whole loop; the collection stays usable after.
+
+test "an array is usable after a for loop over it" {
+    let xs = [1, 2, 3]
+    let mut seen = List<i32>.new()
+    for x in xs {
+        seen.push(x)
+    }
+    assert_eq(seen.len(), 3)?
+    assert_eq(seen[0], 1)?
+    assert_eq(seen[1], 2)?
+    assert_eq(seen[2], 3)?
+    assert_eq(xs.len(), 3)?
+}
+
+test "a slice is usable after a for loop over it" {
+    let xs = [1, 2, 3]
+    let sl = xs[0..2]
+    let mut seen = List<i32>.new()
+    for x in sl {
+        seen.push(x)
+    }
+    assert_eq(seen.len(), 2)?
+    assert_eq(seen[0], 1)?
+    assert_eq(seen[1], 2)?
+    assert_eq(sl.len(), 2)?
+}
+
+test "a string is usable after a loop over its chars" {
+    let s = String.from("ab")
+    let mut seen = String.new()
+    for c in s.chars() {
+        seen.push_str(c.to_string())
+    }
+    assert_eq(seen.as_str(), "ab")?
+    assert_eq(s.len(), 2)?
+}
+
+test "a map is iterated by key and value" {
+    let mut m = Map<i32, i32>.new()
+    m.insert(1, 10)
+    let mut seen = List<i32>.new()
+    for (k, v) in m {
+        seen.push(k + v)
+    }
+    assert_eq(seen.len(), 1)?
+    assert_eq(seen[0], 11)?
+}

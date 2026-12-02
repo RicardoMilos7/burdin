@@ -97,7 +97,7 @@ E0161 (GL4), E0220 and E0224 (GL1, GL7), E0221 (GL2), and E0251 (GL7).
   functions and initialized from constants and a block initializer (GL1, GL3).
 - `m20_const/static_mut`: a `static mut` counter written in `unsafe` blocks and read back (GL4).
 - `m20_const/static_view`: `&NAME` of an immutable static returned from a function (GL3).
-- `s2_tasks/static_in_task`: two tasks read a static (GL3, GL6).
+- `s2_tasks/unit/src/static_in_task`: two tasks read a static (GL3, GL6).
 - `m20_const/static_in_block`: E0302 (GL1).
 - `m20_const/static_string`: E0303 for a `String` (GL2).
 - `m20_const/static_drop`: E0303 for a struct with a `Drop` implementation (GL2).

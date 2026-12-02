@@ -1,0 +1,14 @@
+// A `for` pattern destructures each item. The items are arrays of known length, so the pattern is irrefutable (AP7).
+
+test "a for pattern destructures arrays of known length" {
+    let pairs = [[1, 2], [3, 4]]
+    let mut sums: [i32; 2] = [0, 0]
+    let mut n: usize = 0
+    for [a, b] in pairs {
+        sums[n] = a + b
+        n = n + 1
+    }
+    assert_eq(n, 2)?
+    assert_eq(sums[0], 3)?
+    assert_eq(sums[1], 7)?
+}

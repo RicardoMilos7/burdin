@@ -1,0 +1,29 @@
+// Raw pointer load/store, null test, equality, element offsets, difference, and casts (issue #72).
+
+extern "C" {
+    fn malloc(size: CSize): CPtr<CVoid>
+    fn free(p: CPtr<CVoid>)
+}
+
+test "a raw pointer loads, stores, offsets, and compares" {
+    unsafe {
+        let raw = malloc(12)
+        let p = raw as CPtr<i32>
+        *p = 7
+        *(p + 1) = 8
+        assert_eq(*p, 7)?
+        assert_eq(*(p + 1), 8)?
+
+        let q = p + 1
+        assert_eq(p == q, false)?
+        assert_eq(p.is_null(), false)?
+        assert_eq(q - p, 1)?
+
+        let address = p as usize
+        assert_eq(address == 0, false)?
+
+        *p = 9
+        assert_eq(*p, 9)?
+        free(raw)
+    }
+}

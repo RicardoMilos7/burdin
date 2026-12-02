@@ -1,0 +1,26 @@
+// Shadowing does not drop the old value; both live until the end of the scope.
+//
+// Events: 200 is `shadowed`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn run() {
+    let _a = Noisy { id: 1 }
+    let _a = Noisy { id: 2 }
+    droplog.record(200)
+}
+
+test "a shadowed value lives to the end of the scope" {
+    run()
+    assert_eq(droplog.text().as_str(), "200 2 1")?
+}

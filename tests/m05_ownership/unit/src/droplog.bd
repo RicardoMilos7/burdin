@@ -1,0 +1,42 @@
+// The events of a test, recorded by the `Drop` implementations and by the markers the tests place between them. Each
+// test runs in its own process (spec/test-runner.md), so the log starts empty in every test. A test compares the whole
+// log as text, `text()`, so the order of drops against the other events is part of what it checks.
+//
+// The ids follow one convention in the modules of this package: the drop of a value with id `n` records `n`, a value
+// the former program printed from a function body records `100 + n`, and a named point (`end of main`) records a
+// number from 200 up, which each module lists.
+
+static mut LOG: [i32; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+static mut LEN: usize = 0
+
+// Appends `id` to the log.
+fn record(id: i32) {
+    unsafe {
+        LOG[LEN] = id
+        LEN = LEN + 1
+    }
+}
+
+// The number of events recorded so far.
+fn count(): usize {
+    unsafe { LEN }
+}
+
+// The id of the event at `index`, in the order they happened.
+fn at(index: usize): i32 {
+    unsafe { LOG[index] }
+}
+
+// The whole log as text: the ids in order, separated by spaces.
+fn text(): String {
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < count() {
+        if i > 0 {
+            out.push_str(" ")
+        }
+        out.push_str(at(i).to_string())
+        i = i + 1
+    }
+    out
+}

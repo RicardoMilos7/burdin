@@ -1,0 +1,19 @@
+// A user function can return `Chars<str>` when the text comes from a parameter: the iterator borrows the caller's text
+// (RT, SC2), like any view.
+
+fn letters(s: str): Chars<str> {
+    s.chars()
+}
+
+fn without_spaces(s: str): Chars<str> {
+    letters(s)
+}
+
+test "a returned Chars borrows the caller's text" {
+    let owned = String.from("a b c")
+    assert_eq(without_spaces(owned.as_str()).filter(|c| *c != ' ').count(), 3)?
+    let mut it = letters("ñb")
+    it.next()
+    assert_eq(it.clone().count() + 1, 2)?
+    assert_eq("{it.next().unwrap()}".as_str(), "b")?
+}

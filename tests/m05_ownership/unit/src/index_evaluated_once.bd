@@ -1,0 +1,26 @@
+// An index expression is evaluated exactly once, when the place's address is computed. A tracked move uses a constant
+// index, so there is nothing to evaluate; a move through a runtime index is still E9000 (issue #59, `memory-rules.md`
+// MV6).
+
+static mut CALLS: i32 = 0
+
+struct Noisy {
+    id: i32
+}
+
+fn idx(): usize {
+    unsafe { CALLS = CALLS + 1 }
+    1
+}
+
+fn calls(): i32 {
+    unsafe { CALLS }
+}
+
+test "an index expression is evaluated once" {
+    let xs = [Noisy { id: 1 }, Noisy { id: 2 }]
+    assert_eq(xs[idx()].id, 2)?
+    assert_eq(calls(), 1)?
+    assert_eq(xs[1].id, 2)?
+    assert_eq(calls(), 1)?
+}

@@ -59,7 +59,7 @@ A call to a generic function infers a const parameter the way it infers a type p
 (`fn sum<const N: usize>(a: [i32; N])` called with `[1, 2, 3]` gives `N = 3`), from the arguments of a generic type
 (`m: Matrix<T, R, C>`), or from the expected type. A const parameter that nothing determines is E0252. A const
 argument can also be written in a call's explicit list, like a type argument: `len_of<3>([1, 2, 3])`
-(`arguments.md`, TA1; `tests/m07_generics/explicit_type_args.bd`). A struct literal takes its arguments from its
+(`arguments.md`, TA1; `tests/m07_generics/unit/src/explicit_type_args.bd`). A struct literal takes its arguments from its
 annotation.
 
 ## CG7. Derives

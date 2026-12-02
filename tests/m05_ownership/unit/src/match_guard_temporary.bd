@@ -1,0 +1,29 @@
+// A guard may fail on an arm that moves out of a temporary: the next arm still owns the value, which drops once.
+//
+// Events: 101 is the printed id 1; 200 is `end of main`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+test "a failed guard leaves the temporary to the next arm" {
+    match Option.Some(Noisy { id: 1 }) {
+        Option.Some(n) if n.id > 5 => {
+            droplog.record(100 + n.id)
+        }
+        Option.Some(n) => {
+            droplog.record(100 + n.id)
+        }
+        Option.None => {}
+    }
+    droplog.record(200)
+    assert_eq(droplog.text().as_str(), "101 1 200")?
+}

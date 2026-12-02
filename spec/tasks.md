@@ -220,7 +220,7 @@ The decision order was deliberate: `Send` is derived from field types, and the t
 | TK6 | `std/src/task.bd` |
 | TK7 | `std/src/task.bd`, `s2_tasks/scope_conflict_write`, `s2_tasks/scope_conflict_body`, `s2_tasks/scope_conflict_loop`, `s2_tasks/scope_borrow_local`, `s2_tasks/scope_named_closure` |
 | TK8 | `std/src/task.bd` |
-| TK9 | `s2_tasks/thread_spawn`, `std/src/thread.bd`, `s2_tasks/detach_and_drop` |
+| TK9 | `s2_tasks/unit/src/thread_spawn`, `std/src/thread.bd`, `s2_tasks/detach_and_drop` |
 | TK10 | `s2_tasks/exit_with_running_tasks` |
 | TK12 | `s2_tasks/detach_and_drop` (leak check) |
 

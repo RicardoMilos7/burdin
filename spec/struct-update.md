@@ -11,36 +11,36 @@ Every rule below is witnessed by the tests named in it. A rule without a witness
 The base is the last item. It takes no separator after it, so `Config { ..p, }` is an error, and no field may follow it
 (E0014). A second base is E0013. A literal may be only a base, `Config { ..p }`, which copies every field. The base is
 an ordinary expression, so `..Config.default()` and `..(make())` work. Patterns have no base form; `..` in a pattern is
-`spec/rest-patterns.md`. Tests: `struct_update/update_basic.bd` (run), `struct_update/update_syntax_errors.bd`
+`spec/rest-patterns.md`. Tests: `struct_update/unit/src/update_basic.bd` (test), `struct_update/update_syntax_errors.bd`
 (E0013, E0014).
 
 **SU2 Meaning.** The literal's fields are the ones it names, and every other field is read from the base. The base must
 have the literal's type exactly: the same struct, with the same type arguments (E0003). For a generic struct the type
 arguments come from the named fields and the expected type, as they do without a base, and the base is checked against
 that type afterwards, so the base does not decide a type argument on its own. `Self { x: 1, ..Self.default() }` is the
-common case. Tests: `struct_update/update_basic.bd`, `struct_update/update_generic.bd` (run),
+common case. Tests: `struct_update/unit/src/update_basic.bd`, `struct_update/unit/src/update_generic.bd` (test),
 `struct_update/update_type_errors.bd` (E0003).
 
 **SU3 Evaluation order.** The named field values are evaluated in source order, then the base, then the fields taken
 from it. A named field's value is therefore evaluated before anything the base expression does. Test:
-`struct_update/update_order.bd` (run, output printed by the operands).
+`struct_update/unit/src/update_order.bd` (test, the order recorded by the operands).
 
 **SU4 Moves from a place base.** When the base is a place (an owned local, a field of one, or a field of an owned
 `self` or `own` parameter), each field taken from it is moved out if it is not `Copy` (a partial move, MV5, and a later
 use of that field or of the whole base is E0100), and copied if it is `Copy`. A field the literal names is not read
-from the base, so it is not moved and stays usable there. Tests: `struct_update/update_partial_move.bd` (run),
+from the base, so it is not moved and stays usable there. Tests: `struct_update/unit/src/update_partial_move.bd` (test),
 `struct_update/update_moved_field.bd` (E0100).
 
 **SU5 Moves from a temporary base.** When the base is not a place (a call, a literal, a block), it is evaluated into a
 compiler-made local of the literal. The fields taken from it are moved out as in SU4. The fields the literal names
 are dropped when the literal has been evaluated, because the local goes out of scope then (DR7). The timing is that of a
-block's locals, not of the enclosing statement's temporaries. Test: `struct_update/update_temporary.bd` (run, with a
+block's locals, not of the enclosing statement's temporaries. Test: `struct_update/unit/src/update_temporary.bd` (test, with a
 `Drop` type that prints).
 
 **SU6 Drop types.** A struct that implements `Drop` may be a base. A field taken from it must be `Copy`; a non-`Copy`
 field taken from it is E0103, as a move out of a `Drop` type always is (MV5, DR8). A base of such a type that takes only
 `Copy` fields is read, and its `Drop` runs when the base's owner goes out of scope (a place) or when the literal has
-been evaluated (a temporary, SU5). Tests: `struct_update/update_drop.bd` (run), `struct_update/update_drop_move.bd` (E0103).
+been evaluated (a temporary, SU5). Tests: `struct_update/unit/src/update_drop.bd` (test), `struct_update/update_drop_move.bd` (E0103).
 
 **SU7 Struct-like enum variants.** `..base` is not allowed on an enum variant with named fields (`Shape.Rect { w: 2, ..r }`):
 the fields a variant has depend on which variant the base holds, so a base cannot supply them. That is E0015. Struct

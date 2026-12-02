@@ -18,7 +18,7 @@ the longest match, so `<<=` is not `<` `<=`). `place op= value` is an expression
 ends the statement, as it does before `=`. Inside generic arguments the token `>>=` splits like `>>`, so the first `>`
 closes the arguments and `>=` is left for the rest.
 
-Witnesses: `tests/compound_assign/all_operators.bd` (every operator on a `let`, a field, and an element),
+Witnesses: `tests/compound_assign/unit/src/all_operators.bd` (every operator on a `let`, a field, and an element),
 `tests/compound_assign/newline_before_operator.bd` (E0001 at the operator on its own line).
 
 ## CA2. Meaning on built-in types
@@ -31,9 +31,9 @@ shift by the bit width or more panics in a debug build.
 The order of evaluation matches `=`. The value is evaluated first, then the place, so `v[i] += f()` calls `f` before the
 index is computed. The place's address is computed once, so `v[next()] += 1` calls `next` exactly once.
 
-Witnesses: `tests/compound_assign/all_operators.bd` (results), `tests/compound_assign/evaluation_order.bd` (the order and
-the single evaluation of the place), `tests/compound_assign/overflow_aborts.bd` and `divide_by_zero_aborts.bd` (the
-panics), `tests/compound_assign/shift_aborts.bd` (the shift panic), `tests/compound_assign/shifts.bd` (shift amounts of
+Witnesses: `tests/compound_assign/unit/src/all_operators.bd` (results), `tests/compound_assign/unit/src/evaluation_order.bd` (the order and
+the single evaluation of the place), `tests/compound_assign/overflow_aborts.bd` and `tests/compound_assign/unit/src/divide_by_zero_aborts.bd` (the
+panics), `tests/compound_assign/unit/src/shift_aborts.bd` (the shift panic), `tests/compound_assign/unit/src/shifts.bd` (shift amounts of
 several integer types and an arithmetic `>>=` on a signed value), `tests/compound_assign/overflow_wraps_release.bd`
 (the release wrap).
 
@@ -80,11 +80,11 @@ operator with the interface it names (`Add` for `+=`, `Sub` for `-=`, `Mul` for 
 - A type parameter follows the same rule through its bounds: `T: Add` makes `x += y` valid in a generic body, and a
   type parameter without the bound is E0141.
 
-Witnesses: `tests/compound_assign/overloaded.bd` (run: the operator, `a += a`, the value is not moved, and the result
-replaces the place), `tests/compound_assign/overloaded_twice.bd` (run: the place's index runs twice, as above),
+Witnesses: `tests/compound_assign/unit/src/overloaded.bd` (test: the operator, `a += a`, the value is not moved, and the result
+replaces the place), `tests/compound_assign/unit/src/overloaded_twice.bd` (test: the place's index runs twice, as above),
 `tests/compound_assign/overloaded_errors.bd` (E0005 on an immutable place, E0003 for `<<=`, E0003 for a value of another
 type), `tests/m19_operators/compound_assignment.bd` (a struct without `Add`, E0141),
-`tests/compound_assign/generic_overloaded.bd` (run: `T: Add`), `tests/compound_assign/generic_no_bound.bd` (E0141).
+`tests/compound_assign/unit/src/generic_overloaded.bd` (test: `T: Add`), `tests/compound_assign/generic_no_bound.bd` (E0141).
 
 A place of a built-in type that has no operator (`String`, `List`, a tuple, an array) is E0003, as `+` on those types is
 (`tests/compound_assign/type_errors.bd`).
@@ -94,11 +94,11 @@ A place of a built-in type that has no operator (`String`, `List`, a tuple, an a
 A compound assignment inside a `const` initializer runs in the compile-time interpreter with the same rules as the run-time form:
 the same operators, the same overflow and division panics, and the same order (`spec/const-eval.md`, CE1).
 
-Witness: `tests/compound_assign/const.bd`.
+Witness: `tests/compound_assign/unit/src/const.bd`.
 
 ## Tests
 
-| Rule | Tests (in `tests/compound_assign/`) |
+| Rule | Tests (in `tests/compound_assign/`; the `test` items are in `unit/src/`) |
 | --- | --- |
 | CA1 | `all_operators`, `newline_before_operator` |
 | CA2 | `all_operators`, `evaluation_order`, `overflow_aborts`, `overflow_wraps_release`, `divide_by_zero_aborts`, `shift_aborts`, `shifts` |

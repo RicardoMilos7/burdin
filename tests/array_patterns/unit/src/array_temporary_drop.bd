@@ -1,0 +1,36 @@
+// The unmoved element of a temporary array drops at the end of the `let` statement that destructured it (AP10, DR5).
+// The bound element `a` lives to the end of the scope.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn make(): [Noisy; 2] {
+    [Noisy { id: 4 }, Noisy { id: 5 }]
+}
+
+// Returns the number of drops seen right after the `let` and the id of the first one, then `a`'s id.
+priv fn run(): (usize, i32, i32) {
+    let [a, _] = make()
+    (droplog.count(), droplog.at(0), a.id)
+}
+
+test "the unmoved element of a temporary array drops at the end of the let" {
+    let (seen, first, bound) = run()
+    // The unmoved element (id 5) is already dropped when the next statement runs; `a` is still alive.
+    assert_eq(seen, 1)?
+    assert_eq(first, 5)?
+    assert_eq(bound, 4)?
+    // `a` drops when the function ends.
+    assert_eq(droplog.count(), 2)?
+    assert_eq(droplog.at(0), 5)?
+    assert_eq(droplog.at(1), 4)?
+}

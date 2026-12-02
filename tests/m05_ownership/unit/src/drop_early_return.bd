@@ -1,0 +1,45 @@
+// An early `return` and a `break` drop the locals of the scopes they leave, innermost first.
+//
+// Events: 99 is `show(-1)` and 100 is `show(0)` (the printed value is added to 100); 201 is `--`, 202 is
+// `work done`, 203 is `loop`, 204 is `loop done`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn show(n: i32) {
+    droplog.record(100 + n)
+}
+
+fn work(fail: bool): i32 {
+    let _a = Noisy { id: 1 }
+    if fail {
+        let _b = Noisy { id: 2 }
+        return -1
+    }
+    let _c = Noisy { id: 3 }
+    droplog.record(202)
+    0
+}
+
+test "return and break drop the scopes they leave" {
+    show(work(true))
+    droplog.record(201)
+    show(work(false))
+
+    droplog.record(203)
+    for i in 0..3 {
+        let _n = Noisy { id: 10 + i }
+        if i == 1 { break }
+    }
+    droplog.record(204)
+    assert_eq(droplog.text().as_str(), "2 1 99 201 202 3 1 100 203 10 11 204")?
+}

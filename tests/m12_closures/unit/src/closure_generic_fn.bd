@@ -1,0 +1,23 @@
+// A type parameter with an `Fn` bound is monomorphized for the closure's type. A closure passed to it keeps
+// its borrow captures (CL9), and an `Fn` value may be called repeatedly.
+fn apply<F: Fn(i32): i32>(f: F, x: i32): i32 {
+    f(x)
+}
+
+fn twice<F: Fn(i32): i32>(f: F, x: i32): i32 {
+    f(f(x))
+}
+
+test "a closure passed to an Fn-bound parameter keeps its borrow captures" {
+    let base = 10
+    let add = |x: i32| x + base
+    assert_eq(apply(add, 6), 16)?
+    assert_eq(base, 10)?
+}
+
+test "an Fn value may be called repeatedly" {
+    let base = 10
+    let add = |x: i32| x + base
+    assert_eq(twice(|x| x + 1, 7), 9)?
+    assert_eq(twice(add, 8) - 17, 11)?
+}

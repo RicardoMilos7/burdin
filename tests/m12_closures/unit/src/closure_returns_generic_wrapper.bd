@@ -1,0 +1,20 @@
+// A closure bound whose return type wraps a type parameter that only the closure determines
+// (`F: FnOnce(T): Option<U>`): the closure's body decides `U`.
+
+fn apply<T, U, F: FnOnce(T): Option<U>>(own o: Option<T>, own f: F): Option<U> {
+    match o {
+        Option.Some(x) => f(x),
+        Option.None => Option.None,
+    }
+}
+
+test "the closure's body decides the wrapped type parameter" {
+    let a: Option<i32> = Option.Some(3)
+    assert_eq("{apply(a, |x| Option.Some(x * 2)):?}".as_str(), "Some(6)")?
+    assert_eq("{apply(a, |x| if x > 5 { Option.Some(x) } else { Option.None }):?}".as_str(), "None")?
+    let c = apply(a, |x| {
+        let y = x * 2
+        Option.Some(y)
+    })
+    assert_eq("{c:?}".as_str(), "Some(6)")?
+}

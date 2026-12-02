@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: `main` returns `Ok`: the whole program exits 0 and prints nothing more
 //> done
 
 // `main` may return a `Result`: `Ok` prints nothing and exits 0 (spec/errors.md, ERR8).

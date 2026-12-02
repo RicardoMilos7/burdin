@@ -1,0 +1,15 @@
+// Only the whole pointee moves out of a Heap. A field of the pointee moves out after the pointee has been moved into a
+// local.
+
+struct Pair {
+    a: String
+    b: String
+}
+
+test "a field moves out after the pointee moved into a local" {
+    let h = Heap.new(Pair { a: String.from("a"), b: String.from("b") })
+    let p = *h
+    let a = p.a
+    assert_eq(a.as_str(), "a")?
+    assert_eq(p.b.as_str(), "b")?
+}

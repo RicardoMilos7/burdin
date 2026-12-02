@@ -1,0 +1,29 @@
+// `own self` takes the receiver by value; the extension's receiver is dropped when it returns, like any other
+// owned parameter (EX6, EX7).
+
+use droplog
+
+struct Noisy {
+    name: String,
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(2)
+    }
+}
+
+fn Noisy.consume(own self): String {
+    droplog.record(1)
+    self.name.clone()
+}
+
+test "an own self extension drops its receiver when it returns" {
+    let n = Noisy { name: String.from("abc") }
+    let copy = n.consume()
+    assert_eq(copy.as_str(), "abc")?
+    // The body ran first (1), then the receiver was dropped (2).
+    assert_eq(droplog.count(), 2)?
+    assert_eq(droplog.at(0), 1)?
+    assert_eq(droplog.at(1), 2)?
+}

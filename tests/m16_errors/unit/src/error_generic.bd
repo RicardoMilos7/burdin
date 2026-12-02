@@ -1,0 +1,15 @@
+// An error enum may be generic; its generated `Display` and `Error` impls require `Display` of each parameter
+// (spec/errors.md, ERR1).
+
+error enum Slot<T> {
+    Value(T) "value {0}"
+    Empty "empty"
+}
+
+test "a generic error enum displays for each parameter" {
+    assert_eq("{Slot.Value(5)}".as_str(), "value 5")?
+    let empty: Slot<String> = Slot.Empty
+    assert_eq("{empty}".as_str(), "empty")?
+    let text: Slot<String> = Slot.Value("x".to_string())
+    assert_eq("{text}".as_str(), "value x")?
+}

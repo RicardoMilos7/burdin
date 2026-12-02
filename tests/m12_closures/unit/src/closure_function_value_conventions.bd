@@ -1,0 +1,24 @@
+// A function value forwards each argument with the function's own convention: read-only, `own`, and `mut`.
+fn length(s: String): usize {
+    s.len()
+}
+
+fn take(own s: String): usize {
+    s.len()
+}
+
+fn bump(mut x: i32): i32 {
+    x = x + 1
+    x
+}
+
+test "a function value forwards each argument's convention" {
+    let read: Fn(String): usize = length
+    assert_eq(read(String.from("abc")), 3)?
+
+    let owned: Fn(String): usize = take
+    assert_eq(owned(String.from("abcd")), 4)?
+
+    let mutating: Fn(i32): i32 = bump
+    assert_eq(mutating(4), 5)?
+}

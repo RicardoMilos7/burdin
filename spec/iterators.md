@@ -346,10 +346,10 @@ the resulting iterator:
 - **Removed eager `List` methods.** The old eager `List.map`, `filter`, `fold`, `any`, `all`, `find` helpers and the
   `&T`-taking `List.position` extension are removed; the direct lazy forms replace them.
 
-Tests: `tests/m13_iterators/iterable_direct_chaining` (direct `map`, `filter`, `find`, `fold`, `zip`, `rev`, `sum`,
+Tests: `tests/m13_iterators/unit/src/iterable_direct_chaining.bd` (direct `map`, `filter`, `find`, `fold`, `zip`, `rev`, `sum`,
 `collect`, `to_list` on `List`, `[T]`, arrays, `Map`, ranges, and user `Iterable`),
-`tests/m13_iterators/eager_lazy_same_items` (`xs.map(f).to_list()` and `xs.iter().map(f).to_list()` agree),
-`lazy_no_clone_plain` (direct `filter` and `find` on a struct that is not `Clone`), `lazy_map_closure_item` (E0003:
+`tests/m13_iterators/unit/src/eager_lazy_same_items.bd` (`xs.map(f).to_list()` and `xs.iter().map(f).to_list()` agree),
+`lazy_no_clone_plain.bd` (direct `filter` and `find` on a struct that is not `Clone`), `lazy_map_closure_item` (E0003:
 direct `map` takes the item, not `&T`), and `iterable_map_is_lazy` (E0002: `xs.map(f)` returns an adapter, not a `List`).
 
 **IT11 Ranges.** `Range<T>` and `RangeInclusive<T>` are `Iterable<T>`: `r.iter()` and `r.into_iter()` both give a
@@ -524,8 +524,8 @@ standard ones included:
 5. A closure argument to such a method takes its parameter types from the closure bound, as a generic function's
    argument does.
 
-Tests: `tests/m13_iterators/generic_bound_default_methods` (rules 4 and 5, with `map`, `zip`, `flat_map`, and `max`
-on an `Iterator<i32>` parameter), `generic_interface_requires` (rules 1 and 2 and default methods that use a bound of
+Tests: `tests/m13_iterators/unit/src/generic_bound_default_methods.bd` (rules 4 and 5, with `map`, `zip`, `flat_map`, and `max`
+on an `Iterator<i32>` parameter), `generic_interface_requires.bd` (rules 1 and 2 and default methods that use a bound of
 their parameter), `generic_interface_unmet` (E0141), `generic_interface_arity` (E0003), and
 `generic_method_uninferred` (E0003 at the call). The unit test `generics::tests::a_bound_provides_its_generic_methods_with_the_arguments_substituted`
 covers the lookup.

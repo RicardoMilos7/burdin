@@ -1,0 +1,46 @@
+// A `<` is a comparison, not a type-argument list, when the tokens between it and a later `>` are not all type
+// syntax (`spec/grammar.md`, rule 8.2). Before issue #847, `s.len < n && s.cap > (k)` was read as type arguments of
+// `len` and rejected. The call case shows the one shape that still reads as type arguments when unparenthesized: the
+// first comparison in parentheses is a comparison, and so is a shift inside a comparison.
+
+struct S {
+    len: i32,
+    cap: i32,
+}
+
+fn both(x: bool, y: bool): bool {
+    x && y
+}
+
+test "a member comparison is not read as type arguments" {
+    let s = S { len: 1, cap: 5 }
+    let n = 3
+    let k = 2
+    let hit = s.len < n && s.cap > (k)
+    assert(hit)?
+    assert(s.len < n && s.cap > (k))?
+}
+
+test "a lowercase comparison is not read as type arguments" {
+    let a = 1
+    let b = 2
+    let c = 5
+    let d = 3
+    let hit = a < b && c > (d)
+    assert(hit)?
+}
+
+test "a parenthesized first comparison in a call is a comparison" {
+    let a = 1
+    let b = 2
+    let c = 5
+    let d = 3
+    assert(both((a < b), c > (d)))?
+}
+
+test "a shift inside a comparison is a comparison" {
+    let a = 1
+    let e = 8
+    let big = a < e >> 1
+    assert(big)?
+}

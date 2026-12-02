@@ -1,0 +1,122 @@
+// Direct lazy chaining on every `Iterable` (`List`, `[T]`, `[T; N]`, `Map`, `Range`, `RangeInclusive`, and user
+// `Iterable`) without `.iter()`, plus `.into_iter()` for the consuming form (`spec/iterators.md`, IT10).
+
+struct Countdown {
+    from: i32
+}
+
+struct CountdownIter {
+    n: i32
+}
+
+CountdownIter: Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.n <= 0 {
+            return Option.None
+        }
+        let v = self.n
+        self.n = self.n - 1
+        Option.Some(v)
+    }
+}
+
+Countdown: Iterable<i32> {
+    type Iter = CountdownIter
+}
+
+Countdown {
+    fn iter(self): CountdownIter {
+        CountdownIter { n: self.from }
+    }
+}
+
+test "a List chains lazily without iter" {
+    let xs = List.from([1, 2, 3])
+    let ys = List.from([10, 20, 30])
+    assert_eq("{xs.map(|x| x * 2).to_list():?}".as_str(), "[2, 4, 6]")?
+    assert_eq("{xs.map(|x| x * 2).filter(|x| *x > 2).to_list():?}".as_str(), "[4, 6]")?
+    assert_eq(xs.map(|x| x * 2).sum(), 12)?
+    assert_eq("{xs.find(|x| *x == 3):?}".as_str(), "Some(3)")?
+    assert(xs.any(|x| x == 2))?
+    assert(xs.all(|x| x > 0))?
+    let zipped: List<i32> = xs.zip(ys.iter()).map(|p| p.0 + p.1).collect()
+    assert_eq(zipped[0], 11)?
+    assert_eq(zipped[1], 22)?
+    assert_eq(zipped[2], 33)?
+    assert_eq("{xs.rev().to_list():?}".as_str(), "[3, 2, 1]")?
+    // `List` was borrowed, not consumed.
+    assert_eq(xs.len(), 3)?
+}
+
+test "a List of non-Copy elements yields views" {
+    let mut words = List<String>.new()
+    words.push(String.from("a"))
+    words.push(String.from("bb"))
+    words.push(String.from("ccc"))
+    assert_eq("{words.map(|w| w.len()).filter(|n| *n > 1).to_list():?}".as_str(), "[2, 3]")?
+}
+
+fn check_slice(s: [i32]): Result<()> {
+    assert_eq("{s.map(|x| x).to_list():?}".as_str(), "[10, 20, 30]")?
+    assert_eq("{s.find(|x| *x == 20):?}".as_str(), "Some(20)")?
+    assert_eq(s.fold(0, |a, x| a + x), 60)?
+    assert_eq("{s.rev().to_list():?}".as_str(), "[30, 20, 10]")?
+    // Slice's own `last` wins over `Iterator.last` (EX3): returns `Option<&i32>`.
+    match s.last() {
+        Option.Some(v) => assert_eq(*v, 30)?,
+        Option.None => assert(false)?,
+    }
+    Result.Ok(())
+}
+
+test "a slice chains lazily" {
+    let arr = [10, 20, 30]
+    check_slice(arr[0..3])?
+}
+
+test "an array chains lazily" {
+    let arr = [10, 20, 30]
+    assert_eq("{arr.map(|x| x * 2).to_list():?}".as_str(), "[20, 40, 60]")?
+    assert_eq("{arr.find(|x| *x == 20):?}".as_str(), "Some(20)")?
+    assert_eq(arr.fold(0, |a, x| a + x), 60)?
+    assert_eq("{arr.rev().to_list():?}".as_str(), "[30, 20, 10]")?
+    // Array delegates to slice's own `last` (EX3): returns `Option<&i32>`.
+    match arr.last() {
+        Option.Some(v) => assert_eq(*v, 30)?,
+        Option.None => assert(false)?,
+    }
+}
+
+test "a Map chains lazily" {
+    let mut m = Map<i32, i32>.new()
+    m.insert(1, 10)
+    m.insert(2, 20)
+    assert_eq(m.map(|p| *p.0 + *p.1).sum(), 33)?
+    assert(m.find(|p| *p.0 == 2).is_some())?
+    assert_eq(m.fold(0, |acc, p| acc + *p.0 + *p.1), 33)?
+}
+
+test "a Range and a RangeInclusive chain lazily" {
+    assert_eq("{(0..4).map(|x| x * 2).to_list():?}".as_str(), "[0, 2, 4, 6]")?
+    assert_eq((1..4).filter(|x| *x > 0).sum(), 6)?
+    assert_eq("{(1..5).find(|x| *x == 3):?}".as_str(), "Some(3)")?
+    let mut rev_r = List<i32>.new()
+    for x in (0..4).rev() {
+        rev_r.push(x)
+    }
+    assert_eq("{rev_r:?}".as_str(), "[3, 2, 1, 0]")?
+    assert_eq("{(1..=4).rev().to_list():?}".as_str(), "[4, 3, 2, 1]")?
+}
+
+test "a user Iterable chains lazily" {
+    let cd = Countdown { from: 3 }
+    assert_eq("{cd.map(|x| x * 2).to_list():?}".as_str(), "[6, 4, 2]")?
+    assert_eq(cd.fold(0, |a, x| a + x), 6)?
+    assert_eq("{cd.find(|x| *x == 2):?}".as_str(), "Some(2)")?
+    assert_eq("{cd.filter(|x| *x > 1).map(|x| x * 2).to_list():?}".as_str(), "[6, 4]")?
+}
+
+test "into_iter is the consuming form" {
+    let xs = List.from([1, 2, 3])
+    assert_eq("{xs.into_iter().map(|x| x * 2).to_list():?}".as_str(), "[2, 4, 6]")?
+}
