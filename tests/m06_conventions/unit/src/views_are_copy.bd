@@ -1,0 +1,37 @@
+// `&T`, `str`, and `[T]` are Copy; `&mut T` is reborrowed by a call.
+
+fn read_ref(r: &i32): i32 { *r }
+
+fn read_str(s: str): str { s }
+
+fn read_slice(xs: [i32]): i32 { xs[0] }
+
+fn bump(r: &mut i32) { *r = *r + 1 }
+
+test "a reference is Copy" {
+    let n = 1
+    let r = &n
+    assert_eq(read_ref(r), 1)?
+    assert_eq(read_ref(r), 1)?
+}
+
+test "a str is Copy" {
+    let s = "abc"
+    assert_eq(read_str(s), "abc")?
+    assert_eq(read_str(s), "abc")?
+}
+
+test "a slice is Copy" {
+    let xs = [7, 8]
+    let sl = xs[0..2]
+    assert_eq(read_slice(sl), 7)?
+    assert_eq(read_slice(sl), 7)?
+}
+
+test "a mutable reference is reborrowed by a call" {
+    let mut m = 10
+    let a = &mut m
+    bump(a)
+    bump(a)
+    assert_eq(m, 12)?
+}

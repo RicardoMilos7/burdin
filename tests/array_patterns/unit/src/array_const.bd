@@ -1,0 +1,17 @@
+// A constant array is destructured like a run-time one (AP12): the constant's elements are read at compile time.
+
+const PAIR: [i32; 2] = [3, 4]
+
+const TOTAL: i32 = {
+    let [x, y] = PAIR
+    x + y
+}
+
+test "a constant array is destructured at compile time" {
+    assert_eq(TOTAL, 7)?
+}
+
+test "a constant array is destructured at run time" {
+    let [first, _] = PAIR
+    assert_eq(first, 3)?
+}

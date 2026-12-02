@@ -1,0 +1,55 @@
+// A `blocking` extern runs on a helper thread, so the task that calls one parks (spec/io.md, IO4). These tests stay
+// out of std: a blocking declaration there would root the thunk machinery in every program.
+//
+// Events: 1 is `fast done`, 2 is `slow done`.
+
+use droplog
+
+extern "C" {
+    blocking fn usleep(usec: u32): i32
+    blocking fn Sleep(ms: u32)
+}
+
+fn block(ms: u32) {
+    if target.os == target.Os.Windows {
+        unsafe {
+            Sleep(ms)
+        }
+    } else {
+        unsafe {
+            let _ = usleep(ms * 1000)
+        }
+    }
+}
+
+// With one worker, the fast task must finish first: the slow task's blocking call parks it instead of the worker.
+test "blocking call parks the worker" {
+    task.set_workers(1)
+    let slow = task.spawn(|| {
+        block(200)
+        droplog.record(2)
+    })
+    let fast = task.spawn(|| {
+        droplog.record(1)
+    })
+    slow.join()
+    fast.join()
+    assert_eq(droplog.count(), 2)?
+    assert_eq(droplog.at(0), 1)?
+    assert_eq(droplog.at(1), 2)?
+}
+
+// Two tasks call a blocking extern at the same time; both calls run on the helper pool and both tasks get their
+// results.
+test "two blocking calls at once" {
+    task.set_workers(2)
+    let a = task.spawn(|| {
+        block(40)
+        1
+    })
+    let b = task.spawn(|| {
+        block(40)
+        2
+    })
+    assert_eq(a.join() + b.join(), 3)?
+}

@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: a two-package workspace whose subject is how an extension crosses a package boundary
 //> hey!
 
 use lib.shout

@@ -1,0 +1,19 @@
+// Fixed-size array patterns name every element, in order (spec/array-patterns.md, AP1 and AP3). A nested pattern
+// destructures an array of arrays.
+
+test "a fixed-size array pattern names every element" {
+    let arr = [1, 2, 3]
+    let [first, second, third] = arr
+    assert_eq(first, 1)?
+    assert_eq(second, 2)?
+    assert_eq(third, 3)?
+    assert_eq(first + second + third, 6)?
+}
+
+test "a nested array pattern destructures an array of arrays" {
+    let [[a, b], [c, d]] = [[4, 5], [6, 7]]
+    assert_eq(a, 4)?
+    assert_eq(b, 5)?
+    assert_eq(c, 6)?
+    assert_eq(d, 7)?
+}

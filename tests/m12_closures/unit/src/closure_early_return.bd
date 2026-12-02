@@ -1,0 +1,27 @@
+// An early `return` in a `Fn` body called through a weakened `FnOnce` type must still destroy the record once
+// (CL8). The body only reads its moved-in capture, so the closure itself is `Fn`.
+use droplog
+
+struct Loud {
+    value: i32
+}
+
+Loud: Drop {
+    fn drop(mut self) {
+        droplog.record(self.value)
+    }
+}
+
+test "an early return still destroys the record once" {
+    let loud = Loud { value: 1 }
+    let f: FnOnce(): i32 = || {
+        if loud.value == 1 {
+            return 1
+        }
+        0
+    }
+    let result = f()
+    assert_eq(droplog.count(), 1)?
+    assert_eq(droplog.at(0), 1)?
+    assert_eq(result, 1)?
+}

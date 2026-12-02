@@ -1,0 +1,23 @@
+// The drop order of a test, recorded by the `Drop` implementations of the tests that print from `drop` in their
+// former programs. Each test runs in its own process (spec/test-runner.md), so the log starts empty in every test.
+
+static mut LOG: [i32; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+static mut LEN: usize = 0
+
+// Appends `id` to the log.
+fn record(id: i32) {
+    unsafe {
+        LOG[LEN] = id
+        LEN = LEN + 1
+    }
+}
+
+// The number of drops recorded so far.
+fn count(): usize {
+    unsafe { LEN }
+}
+
+// The id of the drop at `index`, in the order they happened.
+fn at(index: usize): i32 {
+    unsafe { LOG[index] }
+}

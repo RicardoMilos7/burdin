@@ -62,7 +62,7 @@ The generated block is the ordinary `Name: From<Source> { fn from(value: Source)
 `?` converts a `Result<T, Source>` into a `Result<T, Name>` exactly as it converts through a hand-written block
 (`spec/stdlib.md`). Only the error side of a `?` has to fit the enclosing function: the operand's success type is
 unwrapped whatever it is, so a `Result<usize, E>` is unwrapped inside a function that returns `Result<(), E>`, and an
-`Option<i32>` inside one that returns `Option<String>` (`m16_errors/question_other_ok_type`).
+`Option<i32>` inside one that returns `Option<String>` (`m16_errors/unit/src/question_other_ok_type.bd`).
 
 ## ERR4. The dynamic `AnyError`
 

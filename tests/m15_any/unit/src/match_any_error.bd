@@ -1,0 +1,52 @@
+// `match` on a dynamic `AnyError` and on an `any Error` takes the original error out by type (AN15).
+
+error enum ConfigError {
+    Missing(String) "missing key {0}"
+}
+
+error enum OtherError {
+    Parse "parse failed"
+}
+
+fn classify(own err: AnyError): String {
+    match err {
+        c: ConfigError => "config: {c}",
+        i: IoError => "io: {i}",
+        rest => "other: {rest}",
+    }
+}
+
+test "match on an AnyError takes the original error out by type" {
+    assert_eq(classify(ConfigError.Missing("port".to_string())).as_str(), "config: missing key port")?
+    let io: AnyError = IoError.Read {
+        path: "cfg.toml".to_string(),
+        kind: IoErrorKind.NotFound,
+        os_code: Option.None,
+    }
+    assert_eq(classify(io).as_str(), "io: cannot read cfg.toml: not found")?
+    assert_eq(classify(OtherError.Parse).as_str(), "other: parse failed")?
+}
+
+test "match on an any Error" {
+    let boxed: any Error = ConfigError.Missing("x".to_string())
+    let mut which = "?"
+    match boxed {
+        _: IoError => which = "io",
+        _: ConfigError => which = "config",
+        else => which = "?",
+    }
+    assert_eq(which, "config")?
+}
+
+test "a context-wrapped error keeps its original under a wildcard arm" {
+    let failed: Result<i32> = Result.Err(ConfigError.Missing("y".to_string()))
+    let mut kept = String.new()
+    match failed.context("loading") {
+        Result.Ok(_) => kept = "ok".to_string(),
+        Result.Err(e) => match e {
+            _: IoError => kept = "io".to_string(),
+            rest => kept = "kept: {rest}",
+        },
+    }
+    assert_eq(kept.as_str(), "kept: loading: missing key y")?
+}

@@ -1,0 +1,11 @@
+// A division by zero in a compound assignment panics in both profiles (spec/compound-assignment.md, CA2).
+
+fn zero(): i32 {
+    0
+}
+
+test "a division by zero in a compound assignment panics" [should_panic("division by zero")] {
+    let mut x = 10
+    x /= zero()
+    assert_eq(x, 0)?
+}

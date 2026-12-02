@@ -1,0 +1,18 @@
+// Message templates are interpolated strings, so the format specifiers work as they do anywhere else
+// (spec/errors.md, ERR2, and spec/format.md).
+
+error enum Fancy {
+    Num(i32) "n={0:>4}"
+    Pair(i32, i32) "[{0:?} {1:x}]"
+    Json(String) "{{{0}}}"
+    Named { value: i32 } "v={value:08}"
+    Float(f64) "{0:.2}"
+}
+
+test "message templates take format specifiers" {
+    assert_eq("{Fancy.Num(7)}".as_str(), "n=   7")?
+    assert_eq("{Fancy.Pair(10, 255)}".as_str(), "[10 ff]")?
+    assert_eq("{Fancy.Json("x".to_string())}".as_str(), "{{x}}")?
+    assert_eq("{Fancy.Named { value: 42 }}".as_str(), "v=00000042")?
+    assert_eq("{Fancy.Float(3.14159)}".as_str(), "3.14")?
+}

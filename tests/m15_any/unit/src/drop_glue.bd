@@ -1,0 +1,64 @@
+// What the original program printed is recorded in the drop log: `1000` for `boxed`, `2000 + id` for `moved out`,
+// `-1` for `none`, and the id of each value for its `drop`.
+use droplog
+
+interface Thing {
+    fn touch(self): i32
+}
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+Noisy: Thing {
+    fn touch(self): i32 {
+        droplog.record(1000)
+        self.id
+    }
+}
+
+struct Other {
+    id: i32
+}
+
+Other: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+Other: Thing {
+    fn touch(self): i32 {
+        self.id
+    }
+}
+
+test "a box drops its value, and a failed downcast drops the box" {
+    {
+        let a: any Thing = Noisy { id: 1 }
+        let _ = a.touch()
+    }
+    let b: any Thing = Noisy { id: 2 }
+    match b.downcast<Noisy>() {
+        Option.Some(noisy) => droplog.record(2000 + noisy.id),
+        Option.None => droplog.record(-1),
+    }
+    let c: any Thing = Other { id: 3 }
+    match c.downcast<Noisy>() {
+        Option.Some(noisy) => droplog.record(2000 + noisy.id),
+        Option.None => droplog.record(-1),
+    }
+    assert_eq(droplog.count(), 6)?
+    assert_eq(droplog.at(0), 1000)?
+    assert_eq(droplog.at(1), 1)?
+    assert_eq(droplog.at(2), 2002)?
+    assert_eq(droplog.at(3), 2)?
+    assert_eq(droplog.at(4), 3)?
+    assert_eq(droplog.at(5), -1)?
+}

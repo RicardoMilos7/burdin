@@ -1,0 +1,20 @@
+// `parse` accepts exactly the values of its type: the two ends of each range parse, and one past either end, a
+// negative unsigned value, an empty string, and a non-digit are errors (spec/int128.md, I128-6).
+
+test "parse accepts exactly the values of the type" {
+    match i128.parse("-170141183460469231731687303715884105728") {
+        Result.Ok(v) => assert_eq(v.to_string().as_str(), "-170141183460469231731687303715884105728")?,
+        Result.Err(_) => assert(false)?,
+    }
+    match u128.parse("340282366920938463463374607431768211455") {
+        Result.Ok(v) => assert_eq(v.to_string().as_str(), "340282366920938463463374607431768211455")?,
+        Result.Err(_) => assert(false)?,
+    }
+    assert(u128.parse("340282366920938463463374607431768211456").is_err())?
+    assert(u128.parse("-1").is_err())?
+    assert(i128.parse("170141183460469231731687303715884105728").is_err())?
+    assert(i128.parse("-170141183460469231731687303715884105729").is_err())?
+    assert(i128.parse("").is_err())?
+    assert(i128.parse("12x").is_err())?
+    assert_eq(u128.parse("0").unwrap().to_string().as_str(), "0")?
+}

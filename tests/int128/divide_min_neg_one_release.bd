@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: release-profile wrapping of MIN / -1, which a debug build panics on
 //@ release-only
 //> -170141183460469231731687303715884105728
 //> 0

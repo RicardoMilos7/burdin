@@ -1,0 +1,34 @@
+// `Result<T>` means `Result<T, AnyError>` (spec/errors.md, ERR5), and an error type converts into the dynamic
+// error wherever `AnyError` is expected.
+
+error enum ConfigError {
+    Missing(String) "missing key {0}"
+}
+
+fn get(ok: bool): Result<i32> {
+    if ok { Result.Ok(5) } else { Result.Err(ConfigError.Missing("port".to_string())) }
+}
+
+fn twice(ok: bool): Result<i32> {
+    let n = get(ok)?
+    Result.Ok(n * 2)
+}
+
+test "Result<T> holds an error type converted to AnyError" {
+    match get(true) {
+        Result.Ok(n) => assert_eq("ok {n}".as_str(), "ok 5")?,
+        Result.Err(e) => assert_eq("err {e}".as_str(), "unexpected")?,
+    }
+    match get(false) {
+        Result.Ok(n) => assert_eq("ok {n}".as_str(), "unexpected")?,
+        Result.Err(e) => assert_eq("err {e}".as_str(), "err missing key port")?,
+    }
+}
+
+test "is_ok, is_err, unwrap, and orelse on a dynamic Result" {
+    assert(get(true).is_ok())?
+    assert(get(false).is_err())?
+    assert_eq(get(true).unwrap(), 5)?
+    assert_eq(get(false) orelse -1, -1)?
+    assert_eq(twice(true) orelse -1, 10)?
+}

@@ -1,0 +1,55 @@
+// The named values are evaluated first, in source order, and then the base (SU3). A base that is a call runs when
+// the literal is built, after the named fields.
+
+struct Pair {
+    left: i32
+    right: i32
+}
+
+// The order of the evaluations: `show` records its value and `make` records 99.
+static mut EVENTS: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+static mut EVENT_COUNT: usize = 0
+
+fn record(code: i32) {
+    unsafe {
+        EVENTS[EVENT_COUNT] = code
+        EVENT_COUNT = EVENT_COUNT + 1
+    }
+}
+
+fn event_count(): usize {
+    unsafe { EVENT_COUNT }
+}
+
+fn event(i: usize): i32 {
+    unsafe { EVENTS[i] }
+}
+
+fn show(v: i32): i32 {
+    record(v)
+    v
+}
+
+fn make(): Pair {
+    record(99)
+    Pair { left: 5, right: 6 }
+}
+
+test "the named values are evaluated first, in source order, then the base" {
+    let x = Pair { left: show(1), right: show(2), ..make() }
+    assert_eq(x.left, 1)?
+    assert_eq(x.right, 2)?
+    assert_eq(event_count(), 3)?
+    assert_eq(event(0), 1)?
+    assert_eq(event(1), 2)?
+    assert_eq(event(2), 99)?
+}
+
+test "a base that is a call runs after the named field" {
+    let y = Pair { left: show(7), ..make() }
+    assert_eq(y.left, 7)?
+    assert_eq(y.right, 6)?
+    assert_eq(event_count(), 2)?
+    assert_eq(event(0), 7)?
+    assert_eq(event(1), 99)?
+}

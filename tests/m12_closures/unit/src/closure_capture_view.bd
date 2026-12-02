@@ -1,0 +1,9 @@
+// A closure may capture a view in place; it is second-class, so it stays a local and is called directly (CL3).
+fn count(s: str): usize {
+    let f = || s.len()
+    f()
+}
+
+test "a closure captures a view in place" {
+    assert_eq(count("abc"), 3)?
+}

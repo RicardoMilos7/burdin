@@ -1,0 +1,24 @@
+// A chain only pulls what the consumer asks for: `take(2)` runs `map`'s closure twice, and `any` stops at the first
+// item its closure accepts.
+
+test "take(2) runs the map closure twice" {
+    let xs = [1, 2, 3, 4]
+    let mut calls = 0
+    let total = xs.iter().map(|x: i32|: i32 {
+        calls = calls + 1
+        x
+    }).take(2).sum()
+    assert_eq(calls, 2)?
+    assert_eq(total, 3)?
+}
+
+test "any stops at the first accepted item" {
+    let xs = [1, 2, 3, 4]
+    let mut calls = 0
+    let hit = xs.iter().any(|x: i32|: bool {
+        calls = calls + 1
+        x > 1
+    })
+    assert_eq(calls, 2)?
+    assert(hit)?
+}

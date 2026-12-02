@@ -1,0 +1,22 @@
+// Every expression of a closure type is callable: a local, a struct field, a list element, and a call result.
+struct Holder {
+    f: Fn(i32): i32
+}
+
+fn make(own n: i32): Fn(i32): i32 {
+    |x| x + n
+}
+
+test "every expression of a closure type is callable" {
+    let f = |x: i32| x + 1
+    assert_eq(f(4), 5)?
+
+    let h = Holder { f: |x| x + 2 }
+    assert_eq(h.f(4), 6)?
+
+    let mut list: List<Fn(i32): i32> = List<Fn(i32): i32>.new()
+    list.push(|x| x + 3)
+    assert_eq(list[0](4), 7)?
+
+    assert_eq(make(4)(4), 8)?
+}

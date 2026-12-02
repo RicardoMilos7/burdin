@@ -1,0 +1,30 @@
+// Moving one field out of a temporary scrutinee drops the untouched fields exactly once.
+//
+// Events: 101 is the printed id 1; 200 is `end of main`.
+
+use droplog
+
+struct Pair {
+    a: Noisy
+    b: Noisy
+}
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+test "the untouched fields of a temporary drop once" {
+    match (Pair { a: Noisy { id: 1 }, b: Noisy { id: 2 } }) {
+        Pair { a } => {
+            droplog.record(100 + a.id)
+        }
+    }
+    droplog.record(200)
+    assert_eq(droplog.text().as_str(), "101 1 2 200")?
+}

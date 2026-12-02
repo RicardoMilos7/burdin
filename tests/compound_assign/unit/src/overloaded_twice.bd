@@ -1,0 +1,31 @@
+// The desugaring `a = a op b` reads the place for the operator and then writes it, so on a user type the index of the
+// place is evaluated twice (spec/compound-assignment.md, CA5). A built-in place is evaluated once (CA2).
+
+struct Cell {
+    n: i64
+}
+
+Cell: Add {
+    fn add(self, other: Cell): Cell {
+        Cell { n: self.n + other.n }
+    }
+}
+
+static mut PICKS: i32 = 0
+
+fn pick(i: usize): usize {
+    unsafe { PICKS = PICKS + 1 }
+    i
+}
+
+fn picks(): i32 {
+    unsafe { PICKS }
+}
+
+test "the index of a place of a user type is evaluated twice" {
+    let mut cells = [Cell { n: 1 }, Cell { n: 10 }]
+    cells[pick(1)] += Cell { n: 5 }
+    assert_eq(picks(), 2)?
+    assert_eq(cells[0].n, 1)?
+    assert_eq(cells[1].n, 15)?
+}

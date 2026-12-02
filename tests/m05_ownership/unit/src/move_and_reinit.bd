@@ -1,0 +1,42 @@
+// A moved binding is not dropped at the end of the scope; re-initializing a moved binding drops nothing; assigning over
+// a live value drops the old one.
+//
+// Events: 101 is `took 1`; 200 is `moved`, 201 is `after take`, 202 is `reinit`, 203 is `replaced`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn take(own n: Noisy) {
+    droplog.record(100 + n.id)
+}
+
+fn run() {
+    let a = Noisy { id: 1 }
+    let b = a                     // a is moved: it is not dropped at the end
+    droplog.record(200)
+    take(b)                       // the callee owns it and drops it
+    droplog.record(201)
+
+    let mut c = Noisy { id: 2 }
+    let d = c                     // c is moved out
+    c = Noisy { id: 3 }           // re-initializing a moved binding drops nothing
+    droplog.record(202)
+
+    let mut e = Noisy { id: 4 }
+    e = Noisy { id: 5 }           // assigning over a live value drops the old one
+    droplog.record(203)
+}
+
+test "moves, re-initialization, and assignment drop the right values" {
+    run()
+    assert_eq(droplog.text().as_str(), "200 101 1 201 202 4 203 5 2 3")?
+}

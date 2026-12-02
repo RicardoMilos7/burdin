@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: a stress program that mixes tasks, threads, and channels; CI repeats stress programs as whole programs
 //> 200 rounds ok
 
 // Repeats a mix of everything the scheduler does, so that races show up as wrong sums or hangs rather than as one lucky

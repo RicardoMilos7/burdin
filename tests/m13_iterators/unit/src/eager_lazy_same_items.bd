@@ -1,0 +1,47 @@
+// Direct adapters on a `List` (`xs.map(f)`) and explicit `xs.iter().map(f)` have the same lazy meaning and yield
+// the same items; `to_list()` collects the eager `List` result (spec/iterators.md, IT10).
+
+fn items(xs: List<i32>): String {
+    let mut out = String.new()
+    for x in xs {
+        out.push_str(x.to_string())
+        out.push_str(",")
+    }
+    out
+}
+
+fn sample(): List<i32> {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+    xs
+}
+
+test "map yields the same items directly and through iter" {
+    let xs = sample()
+    assert_eq(items(xs.map(|x| x * 2).to_list()).as_str(), "2,4,6,")?
+    assert_eq(items(xs.iter().map(|x| x * 2).to_list()).as_str(), "2,4,6,")?
+}
+
+test "filter yields the same items directly and through iter" {
+    let xs = sample()
+    assert_eq(items(xs.filter(|x| *x > 1).to_list()).as_str(), "2,3,")?
+    assert_eq(items(xs.iter().filter(|x| *x > 1).to_list()).as_str(), "2,3,")?
+}
+
+test "fold, any, and find agree directly and through iter" {
+    let xs = sample()
+    assert_eq(xs.fold(0, |acc, x| acc + x), 6)?
+    assert_eq(xs.iter().fold(0, |acc, x| acc + x), 6)?
+    assert(xs.any(|x| x == 2))?
+    assert(xs.iter().any(|x| x == 2))?
+    match xs.find(|x| *x == 3) {
+        Option.Some(v) => assert_eq(v, 3)?,
+        Option.None => assert(false)?,
+    }
+    match xs.iter().find(|x| *x == 3) {
+        Option.Some(v) => assert_eq(v, 3)?,
+        Option.None => assert(false)?,
+    }
+}

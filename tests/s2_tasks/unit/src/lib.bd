@@ -1,0 +1,5 @@
+//@ burdin-test passed=4 failed=0
+
+// The run-and-compare programs of s2_tasks that test the language and the runtime as `test` items (issue #1145): one
+// module per former program, with `assert_eq` in place of each expected output line. `tests/README.md` ("Unit
+// packages") describes the layout.

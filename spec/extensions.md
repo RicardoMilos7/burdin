@@ -188,12 +188,12 @@ i32.doubled(21)
 
 | Rule | Tests |
 | --- | --- |
-| EX1 declaration, receiver types, generics | `m18_extension/string_extension.bd`, `user_type_extension.bd`, `enum_extension.bd`, `concrete_receiver_args.bd`, `generic_receiver.bd`, `generic_user_type.bd`, `method_type_params.bd`, `missing_self.bd`, `where_not_parameter.bd`, `duplicate_receiver_arg.bd` |
+| EX1 declaration, receiver types, generics | `m18_extension/unit/src/string_extension.bd`, `unit/src/user_type_extension.bd`, `unit/src/enum_extension.bd`, `unit/src/concrete_receiver_args.bd`, `unit/src/generic_receiver.bd`, `unit/src/generic_user_type.bd`, `unit/src/method_type_params.bd`, `missing_self.bd`, `where_not_parameter.bd`, `duplicate_receiver_arg.bd` |
 | EX2 visibility and imports | `m18_extension/imported_extension/`, `module_import/`, `module_import_same_declaration/`, `module_import_collision/`, `module_import_private/`, `module_reexport/`, `not_imported/`, `aliased_import/`, `alias_hides_declared_name/`, `alias_collision/`, `alias_shadowed/`, `duplicate_import/`, `private_extension/`, `imported_type_extension/`, `reexported_extension/` |
 | EX3 resolution order | `m18_extension/shadowed_method.bd`, `shadowed_builtin_method.bd`, `shadowed_interface_method.bd`, `receiver_mismatch.bd`, `receiver_concrete_arg_mismatch.bd`, `receiver_allocator_mismatch.bd`, `not_callable_by_name.bd` |
 | EX4 shadowing warning | `m18_extension/shadowed_method.bd`, `shadowed_builtin_method.bd`, `shadowed_interface_method.bd` |
-| EX5 conflicts | `m18_extension/same_name_different_receivers.bd`, `duplicate_extension.bd`, `duplicate_receiver_arg.bd`, `duplicate_import/`, `module_import_collision/`, `alias_collision/`, `missing_self.bd`, `where_not_parameter.bd` |
-| EX6 calls and conventions | `m18_extension/mut_receiver.bd`, `own_receiver_drop.bd`, `mut_requires_mutable.bd`, `view_of_self.bd`, `view_of_temporary.bd`, `generic_body_calls_extension.bd`, `unsafe_extension.bd`, `unsafe_extension_outside.bd` |
-| EX7 code generation | `m18_extension/own_receiver_drop.bd`, `generic_receiver.bd`, `generic_user_type.bd` |
+| EX5 conflicts | `m18_extension/unit/src/same_name_different_receivers.bd`, `duplicate_extension.bd`, `duplicate_receiver_arg.bd`, `duplicate_import/`, `module_import_collision/`, `alias_collision/`, `missing_self.bd`, `where_not_parameter.bd` |
+| EX6 calls and conventions | `m18_extension/unit/src/mut_receiver.bd`, `unit/src/own_receiver_drop.bd`, `mut_requires_mutable.bd`, `unit/src/view_of_self.bd`, `view_of_temporary.bd`, `unit/src/generic_body_calls_extension.bd`, `unit/src/unsafe_extension.bd`, `unsafe_extension_outside.bd` |
+| EX7 code generation | `m18_extension/unit/src/own_receiver_drop.bd`, `unit/src/generic_receiver.bd`, `unit/src/generic_user_type.bd` |
 | EX8 not a function value | `m18_extension/not_callable_by_name.bd` |
-| EX9 associated form | `m18_extension/assoc_call.bd`, `assoc_call_shadowed.bd`, `assoc_call_no_receiver.bd`, `assoc_call_wrong_receiver.bd`, `assoc_call_marker.bd`, `assoc_call_not_mutable.bd`, `assoc_call_not_visible/` |
+| EX9 associated form | `m18_extension/unit/src/assoc_call.bd`, `assoc_call_shadowed.bd`, `assoc_call_no_receiver.bd`, `assoc_call_wrong_receiver.bd`, `assoc_call_marker.bd`, `assoc_call_not_mutable.bd`, `assoc_call_not_visible/` |

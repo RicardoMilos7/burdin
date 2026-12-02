@@ -1,0 +1,9 @@
+// Moving the pointee out of an allocator-aware `Heap` frees the allocation through the heap's allocator, once
+// (`spec/allocators.md`, AL5; `spec/memory-rules.md`, MV6).
+
+test "moving the pointee out of an arena-backed heap" {
+    let h = Heap.new_in(Arena.new(), 5)
+    let value = *h
+    assert_eq(value, 5)?
+    assert(value == 5)?
+}

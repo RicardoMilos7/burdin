@@ -1,0 +1,22 @@
+// An extension on a generic user type, with `where` bounds on the receiver's parameter.
+
+struct Pair<T> {
+    left: T,
+    right: T,
+}
+
+fn Pair<T>.first(self): T where T: Copy {
+    self.left
+}
+
+fn Pair<T>.second_label(self): String where T: Copy + Display {
+    let mut out = String.from("right ")
+    out.push_str(self.right.to_string())
+    out
+}
+
+test "an extension on a generic struct" {
+    let p = Pair { left: 7, right: 8 }
+    assert_eq(p.first(), 7)?
+    assert_eq(p.second_label().as_str(), "right 8")?
+}

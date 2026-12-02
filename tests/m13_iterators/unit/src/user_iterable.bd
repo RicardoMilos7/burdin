@@ -1,0 +1,51 @@
+// A user type joins `for` by implementing `Iterable<T>` (with an `iter` method) and `Iterator<T>`.
+struct Countdown {
+    from: i32
+}
+
+Countdown: Iterable<i32> {
+    type Iter = Countdown
+
+    fn iter(self): Countdown {
+        Countdown { from: self.from }
+    }
+}
+
+Countdown: Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.from <= 0 {
+            return Option.None
+        }
+        let v = self.from
+        self.from = v - 1
+        Option.Some(v)
+    }
+}
+
+test "for over a user iterable, by temporary and by binding" {
+    let mut a = List<i32>.new()
+    for x in (Countdown { from: 3 }) {
+        a.push(x)
+    }
+    assert_eq("{a:?}".as_str(), "[3, 2, 1]")?
+
+    let c = Countdown { from: 4 }
+    let mut b = List<i32>.new()
+    for x in c {
+        b.push(x)
+    }
+    assert_eq("{b:?}".as_str(), "[4, 3, 2, 1]")?
+}
+
+test "the protocol gives a user iterator the lazy adapters" {
+    let mut chain = (Countdown { from: 4 }).iter().map(|x| x * 2)
+    let mut seen = List<i32>.new()
+    loop {
+        match chain.next() {
+            Option.Some(x) => seen.push(x),
+            Option.None => break,
+        }
+    }
+    assert_eq("{seen:?}".as_str(), "[8, 6, 4, 2]")?
+    assert_eq((Countdown { from: 4 }).iter().sum(), 10)?
+}

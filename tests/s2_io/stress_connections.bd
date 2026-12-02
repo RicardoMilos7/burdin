@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: a stress program that hammers the reactor; CI repeats stress programs as whole programs
 //> 6 connections echoed their messages
 //> done
 

@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: its subject is declaring and calling extern C functions
 //> 5
 //> 11
 

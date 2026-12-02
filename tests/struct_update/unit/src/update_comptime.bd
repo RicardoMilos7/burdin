@@ -1,0 +1,20 @@
+// The interpreter reads the same tree as the code generator (SU2 and SU3): a base that is a constant is a
+// value, and the struct update is evaluated while compiling.
+
+struct Pair {
+    left: i32
+    right: i32
+}
+
+const ORIGIN: Pair = Pair { left: 0, right: 2 }
+
+const C: Pair = Pair { left: 1, ..ORIGIN }
+
+test "a struct update with a constant base is evaluated while compiling" {
+    let c = C
+    assert_eq(c.left, 1)?
+    assert_eq(c.right, 2)?
+    let d = Pair { left: 0, ..ORIGIN }
+    assert_eq(d.left, 0)?
+    assert_eq(d.right, 2)?
+}

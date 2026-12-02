@@ -1,0 +1,46 @@
+// `chars()` is a lazy iterator (`Chars<str>`, issue #1083): `for` decodes as it goes, `rev()` decodes UTF-8 backwards,
+// and `filter`, `count`, and `to_list` work on it like on any iterator. Only `to_list` allocates.
+
+test "for decodes each character" {
+    let text = "añ😀"
+    let mut seen = String.new()
+    for c in text.chars() {
+        seen.push_str("{c}|")
+    }
+    assert_eq(seen.as_str(), "a|ñ|😀|")?
+}
+
+test "rev decodes backwards" {
+    let text = "añ😀"
+    let mut seen = String.new()
+    for c in text.chars().rev() {
+        seen.push_str("{c}|")
+    }
+    assert_eq(seen.as_str(), "😀|ñ|a|")?
+}
+
+test "filter, count, and to_list" {
+    let text = "añ😀"
+    assert_eq(text.chars().filter(|c| *c != 'a').count(), 2)?
+    assert_eq(text.chars().count(), 3)?
+    let list = text.chars().to_list()
+    assert_eq(list.len(), 3)?
+    assert_eq("{list[2]}".as_str(), "😀")?
+}
+
+test "next skips one character" {
+    let text = "añ😀"
+    let mut it = text.chars()
+    it.next()
+    assert_eq("{it.next().unwrap()}".as_str(), "ñ")?
+}
+
+test "both ends meet in the middle and each character is yielded once" {
+    let text = "añ😀"
+    let mut both = text.chars()
+    let first = both.next().unwrap()
+    let last = both.next_back().unwrap()
+    let middle = both.next().unwrap()
+    assert_eq("{first} {last} {middle}".as_str(), "a 😀 ñ")?
+    assert(both.next().is_none() && both.next_back().is_none())?
+}

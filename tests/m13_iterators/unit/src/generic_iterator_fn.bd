@@ -1,0 +1,59 @@
+// A generic function can require `Iterator<T>` or `Iterable<T>` from its type parameter.
+struct Countdown {
+    from: i32
+}
+
+Countdown: Iterable<i32> {
+    type Iter = Countdown
+
+    fn iter(self): Countdown {
+        Countdown { from: self.from }
+    }
+}
+
+Countdown: Iterator<i32> {
+    fn next(mut self): Option<i32> {
+        if self.from <= 0 {
+            return Option.None
+        }
+        let v = self.from
+        self.from = v - 1
+        Option.Some(v)
+    }
+}
+
+fn total<I: Iterator<i32>>(mut it: I): i32 {
+    let mut sum = 0
+    loop {
+        match it.next() {
+            Option.Some(x) => sum = sum + x,
+            Option.None => return sum,
+        }
+    }
+}
+
+fn collect_all<I: Iterable<i32>>(c: I): List<i32> {
+    let mut out = List<i32>.new()
+    for x in c {
+        out.push(x)
+    }
+    out
+}
+
+test "a generic function that requires Iterator" {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    xs.push(2)
+    let mut it = xs.iter()
+    assert_eq(total(mut it), 3)?
+    let mut mapped = xs.iter().map(|x| x * 10)
+    assert_eq(total(mut mapped), 30)?
+    let mut c = Countdown { from: 3 }
+    let mut from_c = c.iter()
+    assert_eq(total(mut from_c), 6)?
+}
+
+test "a generic function that requires Iterable" {
+    let seen = collect_all((Countdown { from: 2 }).iter())
+    assert_eq("{seen:?}".as_str(), "[2, 1]")?
+}

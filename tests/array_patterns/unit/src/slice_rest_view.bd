@@ -1,0 +1,16 @@
+// `..rest` on a slice binds a view of the elements the pattern does not name (AP6). The recursion walks the view
+// down to the empty slice.
+
+fn total(xs: [i32]): i32 {
+    match xs {
+        [] => 0
+        [first, ..rest] => first + total(rest)
+    }
+}
+
+test "a rest binding on a slice is a view of the remaining elements" {
+    let arr = [1, 2, 3, 4]
+    assert_eq(total(arr[0..4]), 10)?
+    assert_eq(total(arr[1..4]), 9)?
+    assert_eq(total(arr[4..4]), 0)?
+}

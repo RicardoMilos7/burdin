@@ -1,0 +1,21 @@
+// `Arena.reset` frees every block and leaves the arena usable; `bytes_allocated` counts what it handed out
+// (`spec/allocators.md`, AL6).
+
+test "an arena counts its bytes and is usable after reset" {
+    let mut a = Arena.new()
+    assert_eq(a.bytes_allocated(), 0)?
+    unsafe {
+        let p = a.allocate(100, 8)
+        assert(!p.is_null())?
+        let q = a.allocate(8, 8)
+        assert(q - p >= 100)?
+    }
+    assert(a.bytes_allocated() >= 108)?
+    a.reset()
+    assert_eq(a.bytes_allocated(), 0)?
+    unsafe {
+        let p = a.allocate(16, 8)
+        assert(!p.is_null())?
+    }
+    assert(a.bytes_allocated() >= 16)?
+}

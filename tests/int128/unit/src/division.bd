@@ -1,0 +1,29 @@
+// Division and remainder truncate toward zero, including divisors above 2^64, which take the long-division path
+// (spec/int128.md, I128-3).
+
+test "division and remainder truncate toward zero" {
+    let a: i128 = -170141183460469231731687303715884105728
+    let three: i128 = 3
+    assert_eq((a / three).to_string().as_str(), "-56713727820156410577229101238628035242")?
+    assert_eq((a % three).to_string().as_str(), "-2")?
+    let big: i128 = 170141183460469231731687303715884105727
+    let d: i128 = 100000000000000000000000000000000000001
+    assert_eq((big / d).to_string().as_str(), "1")?
+    assert_eq((big % d).to_string().as_str(), "70141183460469231731687303715884105726")?
+    let u: u128 = 340282366920938463463374607431768211455
+    let v: u128 = 18446744073709551617
+    assert_eq((u / v).to_string().as_str(), "18446744073709551615")?
+    assert_eq((u % v).to_string().as_str(), "0")?
+    let w: u128 = 18446744073709551616
+    assert_eq((u / w).to_string().as_str(), "18446744073709551615")?
+    assert_eq((u % w).to_string().as_str(), "18446744073709551615")?
+    let s: i128 = 7
+    let t: i128 = -2
+    assert_eq((s / t).to_string().as_str(), "-3")?
+    assert_eq((s % t).to_string().as_str(), "1")?
+    let n: i128 = -7
+    assert_eq((n / 2).to_string().as_str(), "-3")?
+    assert_eq((n % 2).to_string().as_str(), "-1")?
+    assert_eq(n.div_euclid(2).to_string().as_str(), "-4")?
+    assert_eq(n.rem_euclid(2).to_string().as_str(), "1")?
+}

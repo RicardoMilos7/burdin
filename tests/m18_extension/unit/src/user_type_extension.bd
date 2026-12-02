@@ -1,0 +1,27 @@
+// Extensions on a user struct; `Self` means the receiver type in an extension's signature and body, as in a method.
+
+struct Gadget {
+    name: String,
+    label: char,
+    count: i32,
+}
+
+fn Gadget.describe(self): String {
+    let mut out = self.name.clone()
+    out.push_str("/")
+    out.push_str(self.count.to_string())
+    out.push_str("/")
+    out.push(self.label)
+    out
+}
+
+fn Gadget.with_label(self, label: char): Self {
+    Gadget { name: self.name.clone(), label, count: self.count }
+}
+
+test "extensions on a user struct" {
+    let g = Gadget { name: String.from("gear"), label: 'a', count: 3 }
+    assert_eq(g.describe().as_str(), "gear/3/a")?
+    let relabeled = g.with_label('b')
+    assert_eq(relabeled.describe().as_str(), "gear/3/b")?
+}

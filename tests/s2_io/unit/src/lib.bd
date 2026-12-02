@@ -1,0 +1,4 @@
+//@ burdin-test passed=3 failed=0
+
+// The run-and-compare programs of s2_io that test the language as `test` items (issue #1145); the ones that test the
+// standard library are `test` items in `std/src`. `tests/README.md` ("Unit packages") describes the layout.

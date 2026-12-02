@@ -1,0 +1,34 @@
+// A moving pattern with a guard on a temporary scrutinee restores the moved fields when the guard fails, so the next
+// arm and the temporary's drop both see them initialized (issue #62).
+//
+// Events: 101 is the printed id 1; 200 is `end of main`.
+
+use droplog
+
+struct Pair {
+    a: Noisy
+    b: Noisy
+}
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+test "a failed guard restores the moved fields of the temporary" {
+    match (Pair { a: Noisy { id: 1 }, b: Noisy { id: 2 } }) {
+        Pair { a } if a.id > 5 => {
+            droplog.record(100 + a.id)
+        }
+        Pair { a } => {
+            droplog.record(100 + a.id)
+        }
+    }
+    droplog.record(200)
+    assert_eq(droplog.text().as_str(), "101 1 2 200")?
+}

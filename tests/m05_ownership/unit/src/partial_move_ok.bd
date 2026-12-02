@@ -1,0 +1,32 @@
+// Pair has no Drop of its own, so one field can be moved out of it. At the end of the scope `first` drops (declared
+// last), then the remaining field `p.b`.
+//
+// Events: 200 is `moved a`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+struct Pair {
+    a: Noisy
+    b: Noisy
+}
+
+fn run() {
+    let p = Pair { a: Noisy { id: 1 }, b: Noisy { id: 2 } }
+    let first = p.a
+    droplog.record(200)
+}
+
+test "a field moves out of a struct without Drop" {
+    run()
+    assert_eq(droplog.text().as_str(), "200 1 2")?
+}

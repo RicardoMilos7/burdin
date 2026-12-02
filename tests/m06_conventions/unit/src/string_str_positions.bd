@@ -1,0 +1,41 @@
+// IC1 applies at every type-directed position: `let`, assignment, `return`, a function's tail, an array element, a
+// tuple element, and a struct-literal field of a generic struct. The `String` stays usable afterwards.
+
+struct Holder<T> {
+    value: T,
+}
+
+fn pick(s: String): str {
+    return s
+}
+
+fn tail(s: String): str {
+    s
+}
+
+test "a String is a str at every type-directed position" {
+    let s = String.from("abc")
+    let a: str = s
+    assert_eq(a, "abc")?
+
+    let other = String.from("xyz")
+    let mut b: str = "init"
+    b = other
+    assert_eq(b, "xyz")?
+
+    assert_eq(pick(s), "abc")?
+    assert_eq(tail(s), "abc")?
+
+    let arr: [str; 2] = [s, s]
+    assert_eq(arr[0], "abc")?
+    assert_eq(arr[1], "abc")?
+
+    let pair: (str, i32) = (s, 1)
+    assert_eq(pair.0, "abc")?
+    assert_eq(pair.1, 1)?
+
+    let h: Holder<str> = Holder { value: s }
+    assert_eq(h.value, "abc")?
+
+    assert_eq(s.as_str(), "abc")?
+}

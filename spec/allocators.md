@@ -1,7 +1,7 @@
 # Allocators, arenas, and shared values
 
 Milestone 23 settles where a container's memory comes from, what an allocator parameter is, how a container
-stores one, and what `Shared<T>` means. This page is the exact behavior; the tests are `tests/m23_allocators/`,
+stores one, and what `Shared<T>` means. This page is the exact behavior; the tests are `tests/m23_allocators/` (the programs moved into `unit/src/` as `test` items),
 the leak fixture is `tests/runner/leaks/`, and the runtime side is checked by `tests/check_test_runner.py`. Rule
 IDs are AL1-AL10.
 
@@ -105,7 +105,7 @@ allocator argument stores nothing, so `List<i32, Global>.new()` is the same call
 `collect`, `E0141`) for a stored allocator; a container that stores one is filled with `extend_iter`
 (`iterators.md` IT22).
 
-`fn sum_with(own alloc: impl Allocator)` in `tests/m23_allocators/allocator_function_param.bd` passes the same
+`fn sum_with(own alloc: impl Allocator)` in `tests/m23_allocators/unit/src/allocator_function_param.bd` passes the same
 parameter to `new_in` and returns the list: the returned `List<i32, A>` carries the allocator value out of the
 function.
 
@@ -126,7 +126,7 @@ The rules and their diagnostics (`E0271`):
   end: `struct Pair<A, B = i32>` is valid, `struct Bad<A = i32, B>` is `E0271`.
 
 The default is filled at each use, and the bounds of every argument are checked there, defaults included. The
-`default_type_param.bd` test declares `Buffer<A: Allocator = Global>`, writes `Buffer` with no arguments, and
+`unit/src/default_type_param.bd` test declares `Buffer<A: Allocator = Global>`, writes `Buffer` with no arguments, and
 shows that `Buffer` is `Buffer<Global>` while `Buffer<Arena>` stores an arena.
 
 An impl block follows the same filling. An inherent or `Drop` block written with no type arguments covers every
@@ -153,16 +153,16 @@ container, and returned. There are no arena handles and no compile-time tracking
 invalidates. Safety comes from ownership: every safe way to get an arena-backed buffer (a `List`, `Map`, or
 `Heap` made with `new_in`) also takes the arena value, so the arena cannot be reset while that container lives.
 Manual allocation returns a raw `CPtr` and is `unsafe`; a program that resets an arena and then reads a buffer it
-handed out is using unsafe code incorrectly. `arena_reset.bd` exercises allocation, `bytes_allocated`, reset,
+handed out is using unsafe code incorrectly. `unit/src/arena_reset.bd` exercises allocation, `bytes_allocated`, reset,
 and reuse.
 
 ## AL7. Drop, clone, and iteration
 
 Dropping a container with a stored allocator drops each element, frees the buffer through the allocator with the
-buffer's exact size and alignment, and then drops the allocator value. `drop_through_allocator.bd` shows the
+buffer's exact size and alignment, and then drops the allocator value. `unit/src/drop_through_allocator.bd` shows the
 element order, and `tests/m23_allocators/list_into_iter_arena.bd` checks that the freeing goes through the
 allocator. Moving the pointee out of an allocator-aware `Heap` frees the allocation through the heap's allocator
-(`heap_arena_move_out.bd`). These are the ordinary drop and move rules of `spec/memory-rules.md` (DR1-DR7,
+(`unit/src/heap_arena_move_out.bd`). These are the ordinary drop and move rules of `spec/memory-rules.md` (DR1-DR7,
 MV6); the allocator only supplies the function that frees.
 
 `List<T, A>` and `Map<K, V, A>` are `Clone` when their elements and their allocator value are `Clone` — a
@@ -170,7 +170,7 @@ container with a non-`Clone` allocator cannot be cloned (`E0141` on the call). C
 allocator value first, then allocates the new buffer through that clone and deep-clones the elements, so the
 clone frees its buffer through its own allocator. `Heap<T, A>` likewise clones its allocator and its pointee.
 `Global` is a zero-sized struct with no stored value, so the default-layout containers keep the clone rules
-they had. `allocator_clone.bd` clones an arena-backed list through a `Clone` pool allocator.
+they had. `unit/src/allocator_clone.bd` clones an arena-backed list through a `Clone` pool allocator.
 
 The owning iterators carry the allocator. `List.into_iter()` on a `List<T, A>` yields a `ListIntoIter<T, A>`
 that owns the buffer and the allocator value; `Map.into_iter()` yields a `MapIntoIter<K, V, A>`. Dropping such
@@ -191,9 +191,9 @@ allocated through `Global`.
   `get()`; a type with interior mutability would add its own methods on top.
 * `s.strong_count(): usize` is the number of live handles.
 * Dropping a handle decrements the count. The last handle drops the value and frees the cell, so the value is
-  dropped exactly once (`shared_drop_once.bd`) and a handle moved or cloned out of a function keeps the value
-  alive past that scope (`shared_scope.bd`). A struct that derives `Clone` and holds a `Shared<T>` shares the
-  cell when it is cloned (`shared_in_struct.bd`).
+  dropped exactly once (`unit/src/shared_drop_once.bd`) and a handle moved or cloned out of a function keeps the value
+  alive past that scope (`unit/src/shared_scope.bd`). A struct that derives `Clone` and holds a `Shared<T>` shares the
+  cell when it is cloned (`unit/src/shared_in_struct.bd`).
 * The value of a `Shared<T>` is stored, so it must be storable: `Shared.new(&n)` is `E0120` (`shared_view.bd`).
 
 The count was not atomic in stage 1. Milestone 2.3 made it atomic and added the `Send` marker and the sharing rules
@@ -244,7 +244,7 @@ The compile-time interpreter (`spec/const-eval.md`) models the containers on its
 an explicit allocator is an impure operation (`E0224`): `new_in`, `__alloc`, `__realloc`, and `__dealloc` reach
 outside the evaluator, so a `const` initializer that calls them is rejected
 (`const_allocation_is_impure.bd`). A `Shared<T>` is modeled as the value it holds, so a pure expression may
-create, clone, and read one (`shared_const.bd`); the model is transient and a value whose type contains a
+create, clone, and read one (`unit/src/shared_const.bd`); the model is transient and a value whose type contains a
 `Shared` is not materializable into the program (`E0221`).
 
 ## AL11. Fallible allocation

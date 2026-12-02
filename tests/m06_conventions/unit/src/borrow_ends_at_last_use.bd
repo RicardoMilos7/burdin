@@ -1,0 +1,12 @@
+// A borrow ends at its last use: after the last use of a reference the borrowed value can be written again.
+
+test "a write is allowed after the borrow's last use" {
+    let mut v = 1
+    let r = &v
+    assert_eq(*r, 1)?
+    v = 2                         // r is dead here, so the write is allowed
+    assert_eq(v, 2)?
+    let r2 = &mut v
+    *r2 = 3
+    assert_eq(v, 3)?
+}

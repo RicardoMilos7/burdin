@@ -1,0 +1,18 @@
+// A closure is an expression with a callable interface type. A parameter type comes from the expected
+// `Fn(...)` type when it is not written.
+test "a closure is an expression with a callable type" {
+    let add = |a: i32, b: i32| a + b
+    assert_eq(add(3, 5), 8)?
+
+    let one = || 1
+    assert_eq(one(), 1)?
+
+    let f: Fn(i32): i32 = |x| x + 10
+    assert_eq(f(1), 11)?
+
+    let block = |x: i32|: i32 {
+        let doubled = x * 2
+        doubled
+    }
+    assert_eq(block(2 + 1), 6)?
+}

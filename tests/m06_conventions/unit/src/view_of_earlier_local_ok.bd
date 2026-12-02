@@ -1,0 +1,11 @@
+// A reference or a slice of an earlier local is valid; the source outlives the view.
+
+test "a reference and a slice of an earlier local" {
+    let n = 7
+    let r = &n
+    assert_eq(*r, 7)?
+
+    let s = String.from("abcdef")
+    let t = s[0..3]
+    assert_eq(t, "abc")?
+}

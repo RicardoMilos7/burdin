@@ -1,0 +1,35 @@
+// An interface method can be `unsafe`: the implementation repeats the marker, a call needs an `unsafe` context,
+// and the interface's default body runs as an unsafe context too (issue #86).
+
+interface Reader {
+    unsafe fn read_raw(self): i32
+}
+
+struct Buffer {
+    n: i32
+}
+
+Buffer: Reader {
+    unsafe fn read_raw(self): i32 {
+        self.n
+    }
+}
+
+interface Fallback {
+    unsafe fn base(self): i32 { 42 }
+}
+
+struct Thing {
+    n: i32
+}
+
+Thing: Fallback {}
+
+test "an unsafe interface method is called in an unsafe context" {
+    unsafe {
+        let b = Buffer { n: 21 }
+        assert_eq(b.read_raw(), 21)?
+        let t = Thing { n: 0 }
+        assert_eq(t.base(), 42)?
+    }
+}

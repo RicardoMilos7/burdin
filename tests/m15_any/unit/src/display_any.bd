@@ -1,0 +1,25 @@
+struct Tag {
+    v: i32
+}
+
+Tag: Display {
+    fn fmt(self, mut f: Formatter) {
+        f.write_str("tag ")
+        self.v.fmt(mut f)
+    }
+}
+
+test "any Display formats and converts to a string" {
+    let mut items: List<any Display> = List<any Display>.new()
+    items.push(Tag { v: 7 })
+    items.push(Tag { v: 8 })
+    let expected = ["tag 7", "tag 8"]
+    let mut i: usize = 0
+    for item in items {
+        assert_eq("{item}".as_str(), expected[i])?
+        i = i + 1
+    }
+    assert_eq(i, 2 as usize)?
+    let one: any Display = Tag { v: 9 }
+    assert_eq(one.to_string().as_str(), "tag 9")?
+}

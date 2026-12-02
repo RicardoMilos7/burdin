@@ -1,0 +1,58 @@
+// An owning iterator drops the items it has not yielded when it is dropped, and an entry it already
+// moved out is not dropped again.
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+// Runs the program's body and returns how many drops had happened at each of its three checkpoints: after the list's
+// first item was taken, after the array's, and after the map's iterator was made. The rest of the drops happen when
+// this function returns, in reverse order of declaration.
+fn run(): (usize, usize, usize) {
+    let mut xs = List<Noisy>.new()
+    xs.push(Noisy { id: 1 })
+    xs.push(Noisy { id: 2 })
+    xs.push(Noisy { id: 3 })
+    let mut it = xs.into_iter()
+    match it.next() {
+        Option.Some(_) => {}
+        Option.None => {}
+    }
+    let after_list = droplog.count()
+
+    let ys = [Noisy { id: 4 }, Noisy { id: 5 }]
+    let mut ait = ys.into_iter()
+    match ait.next() {
+        Option.Some(_) => {}
+        Option.None => {}
+    }
+    let after_array = droplog.count()
+
+    let mut m = Map<i32, Noisy>.new()
+    m.insert(7, Noisy { id: 6 })
+    let mit = m.into_iter()
+    (after_list, after_array, droplog.count())
+}
+
+test "into_iter drops the unyielded items, and a moved-out entry once" {
+    let (after_list, after_array, after_map) = run()
+    // The taken item is dropped at the end of its arm, before the next statement.
+    assert_eq(after_list, 1)?
+    assert_eq(after_array, 2)?
+    assert_eq(after_map, 2)?
+    assert_eq(droplog.count(), 6)?
+    assert_eq(droplog.at(0), 1)?
+    assert_eq(droplog.at(1), 4)?
+    // The iterators drop in reverse order of declaration, each with the items it had not yielded.
+    assert_eq(droplog.at(2), 6)?
+    assert_eq(droplog.at(3), 5)?
+    assert_eq(droplog.at(4), 2)?
+    assert_eq(droplog.at(5), 3)?
+}

@@ -3655,3 +3655,43 @@ test "tuple hand" {
     testout.line(format("{}", short.unwrap_err().to_string()))
     assert_eq(testout.taken(), testout.lines(["[1, 2]", "1 2", "expected 2 elements in a tuple"]))?
 }
+
+// The derived reader reports the three field failures with their paths and an unknown variant
+// (spec/serialization.md, SER6, SER8, SER12).
+
+priv struct Endpoint : Serialize, Deserialize {
+    host: String,
+    port: u16,
+}
+
+test "derive errors" {
+    let missing: Result<Endpoint, DeError> = from_text("Endpoint {{ host: \"a\" }}")
+    match missing {
+        Result.Ok(_) => testout.line(format("unexpected ok")),
+        Result.Err(e) => testout.line(format("{e}")),
+    }
+
+    let extra: Result<Endpoint, DeError> = from_text("Endpoint {{ host: \"a\", port: 1, extra: 2 }}")
+    match extra {
+        Result.Ok(_) => testout.line(format("unexpected ok")),
+        Result.Err(e) => testout.line(format("{e}")),
+    }
+
+    let twice: Result<Endpoint, DeError> = from_text("Endpoint {{ host: \"a\", host: \"b\", port: 1 }}")
+    match twice {
+        Result.Ok(_) => testout.line(format("unexpected ok")),
+        Result.Err(e) => testout.line(format("{e}")),
+    }
+
+    let variant: Result<Shape, DeError> = from_text("Shape.Square")
+    match variant {
+        Result.Ok(_) => testout.line(format("unexpected ok")),
+        Result.Err(e) => testout.line(format("{e}")),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "missing field 'port'",
+            "unknown field 'extra' at extra",
+            "duplicate field 'host' at host",
+            "unknown variant 'Square' of Shape",
+        ]))?
+}

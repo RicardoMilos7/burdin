@@ -1,0 +1,55 @@
+// An extension is called as an associated function with its receiver type in front: `Type.name(recv, args)` is the
+// call `recv.name(args)` (EX9). The receiver takes no marker, the same as an impl method's receiver.
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+struct Counter {
+    n: i32,
+}
+
+Counter {
+    fn value(self): i32 {
+        self.n
+    }
+}
+
+fn String.shout(self): String {
+    let mut out = String.new()
+    out.push_str(self)
+    out.push_str("!")
+    out
+}
+
+fn Point.manhattan(self): i32 {
+    self.x.abs() + self.y.abs()
+}
+
+fn Counter.bump(mut self) {
+    self.n = self.n + 1
+}
+
+fn i32.doubled(self): i32 {
+    self * 2
+}
+
+fn List<T>.count_all(self): usize {
+    self.len()
+}
+
+test "an extension called through its receiver type" {
+    assert_eq(String.shout(String.from("hi")).as_str(), "hi!")?
+    let p = Point { x: 3, y: -4 }
+    assert_eq(Point.manhattan(p), 7)?
+    assert_eq(i32.doubled(21), 42)?
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+    assert_eq(List<i32>.count_all(xs), 3)?
+    let mut c = Counter { n: 1 }
+    Counter.bump(c)
+    assert_eq(Counter.value(c), 2)?
+}

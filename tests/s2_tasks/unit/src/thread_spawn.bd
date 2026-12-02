@@ -1,0 +1,36 @@
+// `thread.spawn` runs a closure on an operating-system thread; `join` returns its result. A thread, a task, and the main
+// thread can run at the same time. Dropping the handle detaches the thread (spec/tasks.md, TK9).
+
+fn work(n: i32): i32 {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s = s + i
+        i = i + 1
+    }
+    s
+}
+
+test "threads, a task, and the main thread run at the same time" {
+    let a = thread.spawn(|| work(1000))
+    let b = thread.spawn(|| work(2000))
+    let t = task.spawn(|| work(10))
+    assert_eq(a.join(), 499500)?
+    assert_eq(b.join(), 1999000)?
+    assert_eq(t.join(), 45)?
+}
+
+test "a thread takes a moved value" {
+    let name = "moved".to_string()
+    let h = thread.spawn(|| name.len())
+    assert_eq(h.join(), 5)?
+}
+
+test "dropping a thread handle detaches the thread" {
+    let d = thread.spawn(|| work(5))
+    // A thread still running when the test ends cannot be told from a leak by the checking allocator, so wait for
+    // the thread to finish before the handle drops.
+    while !d.is_finished() {
+        thread.yield_now()
+    }
+}
