@@ -2473,12 +2473,13 @@ panics and returns `()`. Outside `burdin test` it only formats the value. The ru
 the values nor the message are evaluated, so side effects in them never run. They are the only assertions with this
 behavior, and they keep it in a `burdin test` build (a failure is a panic, which the runner reports as a failed test).
 
-In a `burdin test` build the prelude replaces `assert`, `assert_eq`, and `assert_ne` with `test_assert`,
-`test_assert_eq`, and `test_assert_ne`, which return `Result<(), AssertError>` instead of panicking: a failure is
-one of `AssertError.Failed`, `FailedMsg`, `FailedEq`, `FailedEqMsg`, `FailedNe`, or `FailedNeMsg`, where `condition`
-is the call's source text, `left` and `right` are its values formatted with `Debug`, `message` is the formatted
-message (only present when the call wrote one), and `location` is its `path:line:col` (`errors.md`, ERR9). A normal
-build keeps the panicking assertions.
+In a `burdin test` build, inside a `test` block or a function whose `Result` return type can propagate `AssertError`,
+`assert`, `assert_eq`, and `assert_ne` resolve to `test_assert`, `test_assert_eq`, and `test_assert_ne`, which return
+`Result<(), AssertError>` instead of panicking (discarding that result is **E0306**): a failure is one of
+`AssertError.Failed`, `FailedMsg`, `FailedEq`, `FailedEqMsg`, `FailedNe`, or `FailedNeMsg`, where `condition` is the
+call's source text, `left` and `right` are its values formatted with `Debug`, `message` is the formatted message (only
+present when the call wrote one), and `location` is its `path:line:col` (`errors.md`, ERR9). Functions that cannot
+propagate `AssertError` and normal builds keep the panicking assertions.
 
 ## The optimizer barrier
 

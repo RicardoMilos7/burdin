@@ -260,7 +260,7 @@ def smoke_test_manager(manager: Path) -> None:
 
 def smoke_test(binary: Path, work: Path) -> None:
     harness.write_text(work / "smoke_main.bd", 'fn main() {\n    println("release smoke")\n}\n')
-    harness.write_text(work / "smoke_test.bd", 'test "release smoke" {\n    assert_eq(1 + 1, 2)\n}\n')
+    harness.write_text(work / "smoke_test.bd", 'test "release smoke" {\n    assert_eq(1 + 1, 2)?\n}\n')
     print("smoke-testing build, run, and test", file=sys.stderr)
     built = harness.run([binary, "build", "smoke_main.bd", "-o", "smoke_program"], cwd=work)
     if built.returncode != 0:

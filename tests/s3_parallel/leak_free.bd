@@ -13,7 +13,7 @@ test "owned items are dropped" {
         i = i + 1
     }
     let lens = words.par_into_iter().map(|w| w.len()).reduce(|| 0, |a, b| a + b)
-    assert_eq(lens, 10 + 90 * 2 + 900 * 3 + 3000 * 4)
+    assert_eq(lens, 10 + 90 * 2 + 900 * 3 + 3000 * 4)?
 }
 
 test "unconsumed items and collected lists are dropped" {
@@ -24,6 +24,6 @@ test "unconsumed items and collected lists are dropped" {
         i = i + 1
     }
     let firsts = words.par_into_iter().take(10).map(|w| format("{}!", w)).collect()
-    assert_eq(firsts.len(), 10)
-    assert_eq(firsts[3], "3!".to_string())
+    assert_eq(firsts.len(), 10)?
+    assert_eq(firsts[3], "3!".to_string())?
 }

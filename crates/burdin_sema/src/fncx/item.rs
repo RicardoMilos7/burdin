@@ -299,6 +299,10 @@ fn check_function_with(
     cx.bounds = item.bounds.clone();
     let params = cx.declare_params(f, sig);
     let (mut body, mut body_ty) = cx.block(&f.body, Some(&ret));
+    let generic_instance = !cx.symbolic && !cx.subst.is_empty();
+    if !cx.infer_returns && !generic_instance {
+        cx.check_discarded_assert_results(&body);
+    }
     // A `String` tail where the return type is `str` is borrowed, as `return` borrows it.
     if body_ty == Ty::String
         && ret == Ty::Str

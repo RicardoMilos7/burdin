@@ -9,8 +9,10 @@ the code blocks in its doc comments. The syntax is in
 
 The runner builds the selected packages in test mode, into a cached binary under
 `<package>/target/burdin/<profile>/test/` (`spec/target.md`, TG1). A test body is compiled as a function that returns
-`Result<()>`, the dynamic error type, so `?` accepts both an assertion failure and any other error type; `assert`
-and `assert_eq` return a typed error in test mode, and a helper can propagate it with `?`. A failing assertion's
+`Result<()>`, the dynamic error type, so `?` accepts both an assertion failure and any other error type; inside a `test`
+block or a `Result` helper that can propagate `AssertError`, `assert`, `assert_eq`, and `assert_ne` return
+`Result<(), AssertError>` (discarding that result is **E0306**), while plain helpers without a `Result` return type
+keep the panicking assertions (`spec/errors.md`, ERR9). A failing assertion's
 message (the condition text, the values, and the location) is printed to standard
 error before the exit status, so it appears in the captured stderr section of the failure report. A test that
 returns `Result.Err` is reported as failed; the generated dispatcher exits 1 for `Result.Err` and 0 for `Result.Ok`.

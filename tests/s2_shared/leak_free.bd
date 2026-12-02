@@ -6,7 +6,7 @@
 test "a mutex frees its state and its value" {
     let m = Mutex.new("text".to_string())
     m.lock(|s| { s.push_str(" more") })
-    assert_eq(m.lock(|s| s.len()), 9)
+    assert_eq(m.lock(|s| s.len()), 9)?
 }
 
 test "a mutex that made a task wait leaves no waiter behind" {
@@ -34,9 +34,9 @@ test "a mutex that made a task wait leaves no waiter behind" {
 test "a read-write lock frees its state after readers and writers" {
     let rw = RwLock.new(List<String>.new())
     rw.write(|l| { l.push("a".to_string()) })
-    assert_eq(rw.read(|l| l.len()), 1)
+    assert_eq(rw.read(|l| l.len()), 1)?
     let v = rw.into_inner()
-    assert_eq(v.len(), 1)
+    assert_eq(v.len(), 1)?
 }
 
 test "atomics free their cells" {
@@ -45,7 +45,7 @@ test "atomics free their cells" {
     let c = AtomicI32.new(-1)
     let _ = a.fetch_add(1)
     b.store(false)
-    assert_eq(c.load() as i64 + a.load() as i64, 1)
+    assert_eq(c.load() as i64 + a.load() as i64, 1)?
 }
 
 test "a shared lock in many tasks is freed with its last handle" {
@@ -63,12 +63,12 @@ test "a shared lock in many tasks is freed with its last handle" {
     for h in handles.into_iter() {
         h.join()
     }
-    assert_eq(shared.get().lock(|l| l.len()), 4)
+    assert_eq(shared.get().lock(|l| l.len()), 4)?
 }
 
 test "a try_lock that fails frees nothing it did not take" {
     let m = Shared.new(Mutex.new("x".to_string()))
     let inner = m.clone()
     let outer = m.get().lock(|unused| inner.get().try_lock(|s| s.len()))
-    assert_eq(outer, Option.None)
+    assert_eq(outer, Option.None)?
 }

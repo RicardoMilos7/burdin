@@ -1,0 +1,28 @@
+//@ burdin-test passed=2 failed=1
+//@ failed-test: plain helper panics on failure
+
+// Outside `test` blocks and `Result` helpers that can propagate `AssertError`, `assert`, `assert_eq`, and
+// `assert_ne` keep their panicking behavior in `burdin test` (`spec/errors.md`, ERR9). Inside a `test` block,
+// `let _ = assert(...)` explicitly ignores the `Result`.
+
+fn helper_fails() {
+    assert(1 == 2)
+    println("after helper assert")
+}
+
+fn helper_eq_fails() {
+    assert_eq(1, 2, "not equal")
+}
+
+test "plain helper panics on failure" {
+    helper_fails()
+}
+
+test "should_panic catches plain helper assertion" [should_panic("not equal")] {
+    helper_eq_fails()
+}
+
+test "explicit let underscore ignores assertion result" {
+    let _ = assert(1 == 2)
+    let _ = assert_eq(1, 2)
+}

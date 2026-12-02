@@ -133,6 +133,7 @@ impl Sema<'_> {
         self.globals.alloc_error_ty = self.globals.std_adt_ty("AllocError");
         self.globals.try_from_int_error_ty = self.globals.std_adt_ty("TryFromIntError");
         self.globals.de_error_ty = self.globals.std_adt_ty("DeError");
+        self.globals.assert_error_ty = self.globals.std_adt_ty("AssertError");
         // The one-segment standard modules are usable as modules: `env.args()`, `mem.swap(...)`.
         let aliases: Vec<(String, usize)> = std_modules
             .iter()

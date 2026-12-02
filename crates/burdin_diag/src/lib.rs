@@ -395,6 +395,9 @@ impl Code {
     pub const STATIC_MUT_BORROW: Code = Code("E0304");
     /// A bare `Some`, `None`, `Ok`, or `Err`: `Option` and `Result` provide no bare names (`spec/target-typing.md`, TT13).
     pub const REMOVED_PRELUDE_NAME: Code = Code("E0305");
+    /// A test-mode assertion (or a call returning `Result<(), AssertError>`) whose `Result` is discarded
+    /// (`spec/errors.md`, ERR9).
+    pub const DISCARDED_ASSERT_RESULT: Code = Code("E0306");
     /// Not in the registry: a construct the language has but this compiler does not implement yet.
     /// Every remaining site is assigned to a milestone in `spec/e9000-audit.md`, and `tests/check_e9000.py`
     /// fails when a site is unassigned, stale, or belongs to a milestone that has shipped.

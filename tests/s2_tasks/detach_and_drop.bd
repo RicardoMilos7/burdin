@@ -11,7 +11,7 @@ struct Counted {
 test "joined result is dropped by the caller" {
     let h = task.spawn(|| Counted { n: 4 })
     let c = h.join()
-    assert(c.n == 4)
+    assert(c.n == 4)?
 }
 
 test "thread handle can be dropped after the thread finished" {
@@ -22,5 +22,5 @@ test "thread handle can be dropped after the thread finished" {
         thread.yield_now()
     }
     let kept = thread.spawn(|| "other".to_string())
-    assert(kept.join().len() == 5)
+    assert(kept.join().len() == 5)?
 }

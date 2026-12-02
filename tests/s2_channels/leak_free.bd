@@ -24,7 +24,7 @@ test "a blocked receiver and its waiter are freed" {
         n = n + s.len()
     }
     let _ = h.join()
-    assert_eq(n, 2)
+    assert_eq(n, 2)?
 }
 
 test "a select that waited is freed" {
@@ -40,7 +40,7 @@ test "a select that waited is freed" {
         w = b.recv() => w.unwrap()
     }
     let _ = h.join()
-    assert_eq(got, "late".to_string())
+    assert_eq(got, "late".to_string())?
 }
 
 test "unchosen send values are freed" {
@@ -51,5 +51,5 @@ test "unchosen send values are freed" {
         a.send("to a".to_string()) => { }
         b.send("to b".to_string()) => { }
     }
-    assert_eq(a.len(), 1)
+    assert_eq(a.len(), 1)?
 }

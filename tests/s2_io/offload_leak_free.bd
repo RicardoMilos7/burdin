@@ -18,11 +18,11 @@ test "two tasks read at once" {
     task.scope(|s| {
         s.spawn(|| {
             let a = fs.read("leak-check.txt").unwrap()
-            assert_eq(a.len(), 24).unwrap()
+            assert_eq(a.len(), 24)
         })
         s.spawn(|| {
             let b = fs.read("leak-check.txt").unwrap()
-            assert_eq(b.len(), 24).unwrap()
+            assert_eq(b.len(), 24)
         })
     })
 }
