@@ -166,7 +166,7 @@ Tests: `tests/s3_tls/conformance` sections "verification" (`expired`, `unknown a
   read); text that holds no certificate is `BadCertificate` ("no certificate found in the PEM text"), not an empty
   success.
 - **No X.509 object beyond the accessors is exposed.** A stream reports the peer's leaf as a `Certificate`
-  (`peer_certificate()`), whose `to_der` a program may hand to the X.509 package when #559 lands.
+  (`peer_certificate()`), whose `to_der` a program may hand to the `x509` package (`spec/x509.md`).
 
 Tests: `tests/s3_tls/conformance` section "certificates, keys, and configurations" (`root`, `der round trip`,
 `duplicate`, `garbage der`, `chain`, `bundle`, `plain text`, `empty text`, `a key is not a certificate`, `file`,

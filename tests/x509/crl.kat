@@ -1,0 +1,4 @@
+inter_revokes|inter_revokes.pem|CN=Burdin Intermediate CA,O=Burdin Fixtures|2025-01-01T00:00:00Z|2125-01-01T00:00:00Z|1000|4005:1|inter.pem
+root_empty|root_empty.pem|CN=Burdin Root CA,O=Burdin Fixtures|2025-01-01T00:00:00Z|2125-01-01T00:00:00Z|a|-|root.pem
+inter_expired|inter_expired.pem|CN=Burdin Intermediate CA,O=Burdin Fixtures|2025-01-01T00:00:00Z|2025-02-01T00:00:00Z|1001|-|inter.pem
+ed25519_root|ed25519_root.pem|CN=Burdin Ed25519 Root|2025-01-01T00:00:00Z|2125-01-01T00:00:00Z|7|3003:1|root_ed25519.pem

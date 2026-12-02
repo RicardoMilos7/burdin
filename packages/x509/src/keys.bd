@@ -1,0 +1,795 @@
+use crypto.{HashAlg, ed25519_generate, ed25519_public_key, ed25519_sign, ed25519_verify}
+
+// Public and private keys of the three kinds this package handles (RSA, ECDSA on P-256 and P-384, Ed25519), in
+// their standard encodings: SubjectPublicKeyInfo (RFC 5280), PKCS#8 (RFC 5958) plain and PBES2-encrypted, PKCS#1
+// (RFC 8017), and SEC 1 (RFC 5915), each as DER or PEM.
+
+use algorithm.SignatureAlgorithm
+use asn1.{Asn1, Explicit, OctetString, asn1_decode, asn1_encode}
+use der.{BitString, DerReader, DerWriter, Oid, TAG_NULL, TAG_OID, context_tag}
+use ec.{Curve, ec_decode_point, ec_generate_secret, ec_public_key, ecdsa_sign_digest, ecdsa_verify_digest}
+use errors.X509Error
+use oids
+use pbes2.{pbes2_decrypt, pbes2_encrypt}
+use pem.{pem_decode, pem_encode}
+use rsa.{RsaPrivateKey, RsaPublicKey}
+
+/// An ECDSA public key: the curve and the point, uncompressed (`04 || x || y`).
+///
+/// ```
+/// # use x509
+/// # use x509.{Curve, EcPrivateKey}
+/// let key = EcPrivateKey.generate(Curve.P256)
+/// let public = key.public_key()
+/// assert(public.curve == Curve.P256)
+/// assert_eq(public.point.len(), 65)
+/// ```
+struct EcPublicKey : Clone, Eq, Debug {
+    curve: Curve,
+    point: List<u8>,
+}
+
+/// An ECDSA private key: the curve, the secret scalar (big-endian, `curve.size()` bytes), and the public point.
+///
+/// ```
+/// # use x509
+/// # use x509.{Curve, EcPrivateKey}
+/// let key = EcPrivateKey.generate(Curve.P384)
+/// assert_eq(key.secret.len(), 48)
+/// assert_eq(key.point[0], 0x04)
+/// ```
+struct EcPrivateKey : Clone, Eq, Debug {
+    curve: Curve,
+    secret: List<u8>,
+    point: List<u8>,
+}
+
+// ECPrivateKey ::= SEQUENCE { version INTEGER (1), privateKey OCTET STRING, parameters [0] ECParameters OPTIONAL,
+// publicKey [1] BIT STRING OPTIONAL } (RFC 5915)
+priv struct Sec1Der : Default, Asn1 {
+    version: u64,
+    private_key: OctetString,
+    parameters: Option<Explicit<0, Oid>>,
+    public_key: Option<Explicit<1, BitString>>,
+}
+
+EcPrivateKey {
+    /// A new random key on `curve`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, EcPrivateKey}
+    /// let key = EcPrivateKey.generate(Curve.P256)
+    /// assert_eq(key.secret.len(), 32)
+    /// ```
+    fn generate(curve: Curve): EcPrivateKey {
+        let secret = ec_generate_secret(curve)
+        let point = ec_public_key(curve, secret.as_slice()).unwrap()
+        EcPrivateKey { curve, secret, point }
+    }
+
+    /// The key whose secret scalar is `secret` (big-endian, `curve.size()` bytes).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, EcPrivateKey}
+    /// let secret = hex_decode("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721").unwrap()
+    /// let key = EcPrivateKey.from_secret(Curve.P256, secret.as_slice()).unwrap()
+    /// assert_eq(key.point.to_hex().as_str(), "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")
+    /// ```
+    fn from_secret(curve: Curve, secret: [u8]): Result<EcPrivateKey, X509Error> {
+        let point = ec_public_key(curve, secret)?
+        Result.Ok(EcPrivateKey { curve, secret: secret.to_list(), point })
+    }
+
+    /// Reads an RFC 5915 ECPrivateKey; it must name its curve.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, EcPrivateKey}
+    /// let key = EcPrivateKey.generate(Curve.P256)
+    /// assert_eq(EcPrivateKey.from_sec1_der(key.to_sec1_der().as_slice()).unwrap(), key)
+    /// ```
+    fn from_sec1_der(der: [u8]): Result<EcPrivateKey, X509Error> {
+        read_sec1(der, Option.None)
+    }
+
+    /// The RFC 5915 ECPrivateKey DER, with the curve and the public key.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, EcPrivateKey, PrivateKey, pem_encode}
+    /// let key = EcPrivateKey.generate(Curve.P256)
+    /// let pem = pem_encode("EC PRIVATE KEY", key.to_sec1_der().as_slice())
+    /// assert_eq(PrivateKey.from_pem(pem.as_str()).unwrap(), PrivateKey.Ec(key))
+    /// ```
+    fn to_sec1_der(self): List<u8> {
+        asn1_encode(
+            Sec1Der {
+                version: 1,
+                private_key: OctetString { bytes: self.secret.clone() },
+                parameters: Option.Some(Explicit { value: Oid.parse(self.curve.oid()).unwrap() }),
+                public_key: Option.Some(Explicit { value: BitString.from_bytes(self.point.as_slice()) }),
+            },
+        )
+    }
+
+    /// The public half.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, EcPrivateKey}
+    /// let key = EcPrivateKey.generate(Curve.P384)
+    /// assert_eq(key.public_key().point, key.point)
+    /// ```
+    fn public_key(self): EcPublicKey {
+        EcPublicKey { curve: self.curve, point: self.point.clone() }
+    }
+}
+
+priv fn read_sec1(der: [u8], curve_from_outside: Option<Curve>): Result<EcPrivateKey, X509Error> {
+    let raw = asn1_decode<Sec1Der>(der)?
+    if raw.version != 1 {
+        return Result.Err(X509Error.InvalidKey { what: "an ECPrivateKey must have version 1".to_string() })
+    }
+    let mut curve = curve_from_outside
+    match raw.parameters {
+        Option.Some(p) => {
+            let named = match Curve.from_oid(p.value.as_str()) {
+                Option.Some(c) => c,
+                Option.None => return Result.Err(X509Error.Unsupported { what: format("elliptic curve {}", p.value) }),
+            }
+            match curve {
+                Option.Some(c) => {
+                    if c != named {
+                        return Result.Err(
+                            X509Error.InvalidKey { what: "the key names two different curves".to_string() },
+                        )
+                    }
+                }
+                Option.None => curve = Option.Some(named),
+            }
+        }
+        Option.None => {}
+    }
+    let c = match curve {
+        Option.Some(c) => c,
+        Option.None => return Result.Err(
+            X509Error.InvalidKey { what: "the EC private key does not name its curve".to_string() },
+        ),
+    }
+    // RFC 5915: the private key is ceiling(log2(n) / 8) bytes; a shorter one is padded.
+    let mut secret = List<u8>.new()
+    if raw.private_key.bytes.len() > c.size() {
+        return Result.Err(
+            X509Error.InvalidKey { what: format("a {} private key is at most {} bytes", c.name(), c.size()) },
+        )
+    }
+    secret.resize(c.size() - raw.private_key.bytes.len(), 0)
+    secret.extend_from_slice(raw.private_key.bytes.as_slice())
+    let key = EcPrivateKey.from_secret(c, secret.as_slice())?
+    match raw.public_key {
+        Option.Some(p) => {
+            let given = ec_decode_point(c, p.value.bytes.as_slice())?
+            if given != key.point {
+                return Result.Err(
+                    X509Error.InvalidKey { what: "the EC public key does not match the private key".to_string() },
+                )
+            }
+        }
+        Option.None => {}
+    }
+    Result.Ok(key)
+}
+
+/// A public key.
+///
+/// ```
+/// # use x509
+/// # use x509.{PrivateKey, PublicKey}
+/// let key = PrivateKey.from_ed25519_seed(hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap().as_slice()).unwrap()
+/// let public = key.public_key()
+/// let spki = public.to_spki_der()
+/// assert_eq(PublicKey.from_spki_der(spki.as_slice()).unwrap(), public)
+/// assert_eq(public.describe().as_str(), "Ed25519")
+/// ```
+enum PublicKey : Clone, Eq, Debug {
+    Rsa(RsaPublicKey),
+    Ec(EcPublicKey),
+    Ed25519(List<u8>),
+}
+
+PublicKey {
+    /// Reads a SubjectPublicKeyInfo from a reader.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader, PrivateKey, PublicKey}
+    /// let der = PrivateKey.generate_ed25519().public_key().to_spki_der()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// assert_eq(PublicKey.read_spki(mut r).unwrap().describe().as_str(), "Ed25519")
+    /// ```
+    fn read_spki(mut r: DerReader): Result<PublicKey, X509Error> {
+        let mut spki = r.read_sequence()?
+        let mut alg = spki.read_sequence()?
+        let oid = alg.read_oid()?
+        let key = if oid.is(oids.RSA_ENCRYPTION) {
+            alg.read_null()?
+            alg.finish()?
+            let bits = spki.read_bit_string_bytes()?
+            PublicKey.Rsa(RsaPublicKey.from_pkcs1_der(bits.as_slice())?)
+        } else if oid.is(oids.EC_PUBLIC_KEY) {
+            let curve = read_named_curve(mut alg)?
+            alg.finish()?
+            let bits = spki.read_bit_string_bytes()?
+            PublicKey.Ec(EcPublicKey { curve, point: ec_decode_point(curve, bits.as_slice())? })
+        } else if oid.is(oids.ED25519) {
+            alg.finish()?
+            let bits = spki.read_bit_string_bytes()?
+            if bits.len() != 32 {
+                return Result.Err(X509Error.InvalidKey { what: "an Ed25519 public key is 32 bytes".to_string() })
+            }
+            PublicKey.Ed25519(bits)
+        } else {
+            return Result.Err(X509Error.Unsupported { what: format("public key algorithm {}", oid) })
+        }
+        spki.finish()?
+        Result.Ok(key)
+    }
+
+    /// Reads a SubjectPublicKeyInfo (`PUBLIC KEY` in PEM).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey, PublicKey}
+    /// # let seed = hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap()
+    ///
+    /// let public = PrivateKey.from_ed25519_seed(seed.as_slice()).unwrap().public_key()
+    /// let der = public.to_spki_der()
+    /// assert_eq(der.to_hex().as_str(), "302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    /// assert_eq(PublicKey.from_spki_der(der.as_slice()).unwrap(), public)
+    /// ```
+    fn from_spki_der(der: [u8]): Result<PublicKey, X509Error> {
+        let mut r = DerReader.new(der)
+        let key = PublicKey.read_spki(mut r)?
+        r.finish()?
+        Result.Ok(key)
+    }
+
+    /// The SubjectPublicKeyInfo DER.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey}
+    /// # let seed = hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap()
+    ///
+    /// let public = PrivateKey.from_ed25519_seed(seed.as_slice()).unwrap().public_key()
+    /// assert_eq(public.to_spki_der().len(), 44)
+    /// ```
+    fn to_spki_der(self): List<u8> {
+        let mut alg = DerWriter.new()
+        let mut bits = List<u8>.new()
+        match self {
+            PublicKey.Rsa(k) => {
+                alg.write_oid(Oid.parse(oids.RSA_ENCRYPTION).unwrap())
+                alg.write_null()
+                bits = k.to_pkcs1_der()
+            }
+            PublicKey.Ec(k) => {
+                alg.write_oid(Oid.parse(oids.EC_PUBLIC_KEY).unwrap())
+                alg.write_oid(Oid.parse(k.curve.oid()).unwrap())
+                bits = k.point.clone()
+            }
+            PublicKey.Ed25519(k) => {
+                alg.write_oid(Oid.parse(oids.ED25519).unwrap())
+                bits = k.clone()
+            }
+        }
+        let mut spki = DerWriter.new()
+        spki.write_sequence(alg)
+        spki.write_bit_string_bytes(bits.as_slice())
+        let mut out = DerWriter.new()
+        out.write_sequence(spki)
+        out.finish()
+    }
+
+    /// Reads the first `PUBLIC KEY` (SubjectPublicKeyInfo) or `RSA PUBLIC KEY` (PKCS#1) block in `text`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PublicKey}
+    /// let text = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n"
+    /// assert_eq(PublicKey.from_pem(text).unwrap().describe().as_str(), "Ed25519")
+    /// ```
+    fn from_pem(text: str): Result<PublicKey, X509Error> {
+        let blocks = pem_decode(text)?
+        for block in blocks.as_slice() {
+            if block.label.as_str() == "PUBLIC KEY" {
+                return PublicKey.from_spki_der(block.data.as_slice())
+            }
+            if block.label.as_str() == "RSA PUBLIC KEY" {
+                return Result.Ok(PublicKey.Rsa(RsaPublicKey.from_pkcs1_der(block.data.as_slice())?))
+            }
+        }
+        Result.Err(X509Error.Pem { what: "no PUBLIC KEY block".to_string() })
+    }
+
+    /// The SubjectPublicKeyInfo as a `PUBLIC KEY` PEM block.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey}
+    /// # let seed = hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap()
+    ///
+    /// let public = PrivateKey.from_ed25519_seed(seed.as_slice()).unwrap().public_key()
+    /// assert_eq(public.to_pem().as_str(), "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n")
+    /// ```
+    fn to_pem(self): String {
+        pem_encode("PUBLIC KEY", self.to_spki_der().as_slice())
+    }
+
+    /// A short description: `RSA 2048`, `EC P-256`, or `Ed25519`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, PrivateKey}
+    /// assert_eq(PrivateKey.generate_ec(Curve.P384).public_key().describe().as_str(), "EC P-384")
+    /// ```
+    fn describe(self): String {
+        match self {
+            PublicKey.Rsa(k) => format("RSA {}", k.bits()),
+            PublicKey.Ec(k) => format("EC {}", k.curve.name()),
+            PublicKey.Ed25519(_) => "Ed25519".to_string(),
+        }
+    }
+
+    /// The signature algorithm a certificate signed by this key uses by default: RSASSA-PKCS1-v1_5 with SHA-256,
+    /// ECDSA with SHA-256 on P-256 and SHA-384 on P-384, or Ed25519.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, HashAlg, PrivateKey, SignatureAlgorithm}
+    /// let public = PrivateKey.generate_ec(Curve.P384).public_key()
+    /// assert_eq(public.default_signature_algorithm(), SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha384 })
+    /// ```
+    fn default_signature_algorithm(self): SignatureAlgorithm {
+        match self {
+            PublicKey.Rsa(_) => SignatureAlgorithm.RsaPkcs1 { hash: HashAlg.Sha256 },
+            PublicKey.Ec(k) => SignatureAlgorithm.Ecdsa { hash: k.curve.default_hash() },
+            PublicKey.Ed25519(_) => SignatureAlgorithm.Ed25519,
+        }
+    }
+
+    /// Checks that `signature` is a valid signature of `message` by this key with `alg`. A signature that does not
+    /// verify is `BadSignature`; an algorithm for another kind of key is `InvalidKey`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, PrivateKey}
+    /// let key = PrivateKey.generate_ec(Curve.P256)
+    /// let alg = key.public_key().default_signature_algorithm()
+    /// let signature = key.sign(alg, "hello".as_bytes()).unwrap()
+    /// key.public_key().verify(alg, "hello".as_bytes(), signature.as_slice()).unwrap()
+    /// assert(key.public_key().verify(alg, "hullo".as_bytes(), signature.as_slice()).is_err())
+    /// ```
+    fn verify(self, alg: SignatureAlgorithm, message: [u8], signature: [u8]): Result<(), X509Error> {
+        let mismatch = X509Error.InvalidKey { what: format("a {} key cannot verify {}", self.describe(), alg) }
+        let ok = match self {
+            PublicKey.Rsa(k) => match alg {
+                SignatureAlgorithm.RsaPkcs1 { hash } => k.verify_pkcs1(hash, message, signature),
+                SignatureAlgorithm.RsaPss { hash, salt_len } => k.verify_pss(hash, salt_len, message, signature),
+                // lint: allow(else_on_local_enum)
+                else => return Result.Err(mismatch),
+            }
+            PublicKey.Ec(k) => match alg {
+                SignatureAlgorithm.Ecdsa { hash } => match read_ecdsa_signature(signature) {
+                    Result.Ok((r, s)) => ecdsa_verify_digest(
+                        k.curve,
+                        k.point.as_slice(),
+                        hash.digest(message).as_slice(),
+                        r.as_slice(),
+                        s.as_slice(),
+                    ),
+                    Result.Err(_) => false,
+                }
+                // lint: allow(else_on_local_enum)
+                else => return Result.Err(mismatch),
+            }
+            PublicKey.Ed25519(k) => match alg {
+                SignatureAlgorithm.Ed25519 => ed25519_verify(k.as_slice(), message, signature),
+                // lint: allow(else_on_local_enum)
+                else => return Result.Err(mismatch),
+            }
+        }
+        if ok {
+            Result.Ok(())
+        } else {
+            Result.Err(X509Error.BadSignature)
+        }
+    }
+}
+
+priv fn read_named_curve(mut alg: DerReader): Result<Curve, X509Error> {
+    if !alg.next_is(TAG_OID) {
+        return Result.Err(
+            X509Error.Unsupported { what: "elliptic-curve keys with explicit or implicit parameters".to_string() },
+        )
+    }
+    let curve_oid = alg.read_oid()?
+    match Curve.from_oid(curve_oid.as_str()) {
+        Option.Some(c) => Result.Ok(c),
+        Option.None => Result.Err(X509Error.Unsupported { what: format("elliptic curve {}", curve_oid) }),
+    }
+}
+
+// ECDSA-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER }
+priv fn read_ecdsa_signature(signature: [u8]): Result<(List<u8>, List<u8>), X509Error> {
+    let mut outer = DerReader.new(signature)
+    let mut seq = outer.read_sequence()?
+    let r = seq.read_unsigned()?
+    let s = seq.read_unsigned()?
+    seq.finish()?
+    outer.finish()?
+    Result.Ok((r, s))
+}
+
+priv fn write_ecdsa_signature(r: [u8], s: [u8]): List<u8> {
+    let mut seq = DerWriter.new()
+    seq.write_unsigned(r)
+    seq.write_unsigned(s)
+    let mut out = DerWriter.new()
+    out.write_sequence(seq)
+    out.finish()
+}
+
+/// A private key.
+///
+/// ```
+/// # use x509
+/// # use x509.{Curve, PrivateKey}
+/// let key = PrivateKey.generate_ec(Curve.P256)
+/// let alg = key.public_key().default_signature_algorithm()
+/// let sig = key.sign(alg, "message".as_bytes()).unwrap()
+/// key.public_key().verify(alg, "message".as_bytes(), sig.as_slice()).unwrap()
+/// let again = PrivateKey.from_pem(key.to_pem().as_str()).unwrap()
+/// assert_eq(again, key)
+/// ```
+enum PrivateKey : Clone, Eq, Debug {
+    Rsa(RsaPrivateKey),
+    Ec(EcPrivateKey),
+    Ed25519(List<u8>),
+}
+
+PrivateKey {
+    /// A new random Ed25519 key.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey}
+    /// let key = PrivateKey.generate_ed25519()
+    /// assert_eq(key.public_key().describe().as_str(), "Ed25519")
+    /// ```
+    fn generate_ed25519(): PrivateKey {
+        let (seed, _) = ed25519_generate()
+        PrivateKey.Ed25519(seed)
+    }
+
+    /// A new random ECDSA key on `curve`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, PrivateKey}
+    /// let key = PrivateKey.generate_ec(Curve.P256)
+    /// assert_eq(key.public_key().describe().as_str(), "EC P-256")
+    /// ```
+    fn generate_ec(curve: Curve): PrivateKey {
+        PrivateKey.Ec(EcPrivateKey.generate(curve))
+    }
+
+    /// The Ed25519 key with the 32-byte seed `seed`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey, SignatureAlgorithm}
+    /// # let seed = hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap()
+    ///
+    /// let key = PrivateKey.from_ed25519_seed(seed.as_slice()).unwrap()
+    /// let signature = key.sign(SignatureAlgorithm.Ed25519, "".as_bytes()).unwrap()
+    /// assert(signature.to_hex().starts_with("e5564300c360ac72"))
+    /// ```
+    fn from_ed25519_seed(seed: [u8]): Result<PrivateKey, X509Error> {
+        if seed.len() != 32 {
+            return Result.Err(X509Error.InvalidKey { what: "an Ed25519 private key is 32 bytes".to_string() })
+        }
+        Result.Ok(PrivateKey.Ed25519(seed.to_list()))
+    }
+
+    /// Reads a PKCS#8 PrivateKeyInfo (`PRIVATE KEY` in PEM), version 1 or 2.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, PrivateKey}
+    /// let key = PrivateKey.generate_ec(Curve.P256)
+    /// assert_eq(PrivateKey.from_pkcs8_der(key.to_pkcs8_der().as_slice()).unwrap(), key)
+    /// ```
+    fn from_pkcs8_der(der: [u8]): Result<PrivateKey, X509Error> {
+        let mut outer = DerReader.new(der)
+        let mut info = outer.read_sequence()?
+        let version = info.read_u64()?
+        if version > 1 {
+            return Result.Err(X509Error.InvalidKey { what: format("PKCS#8 version {}", version + 1) })
+        }
+        let mut alg = info.read_sequence()?
+        let oid = alg.read_oid()?
+        let inner = info.read_octet_string()?
+        // [0] attributes and [1] publicKey are skipped.
+        if info.next_is(context_tag(0, true)) {
+            info.read_raw()?
+        }
+        if info.next_is(context_tag(1, false)) {
+            info.read_raw()?
+        }
+        info.finish()?
+        outer.finish()?
+        if oid.is(oids.RSA_ENCRYPTION) {
+            if alg.next_is(TAG_NULL) {
+                alg.read_null()?
+            }
+            alg.finish()?
+            Result.Ok(PrivateKey.Rsa(RsaPrivateKey.from_pkcs1_der(inner.as_slice())?))
+        } else if oid.is(oids.EC_PUBLIC_KEY) {
+            let curve = read_named_curve(mut alg)?
+            alg.finish()?
+            Result.Ok(PrivateKey.Ec(read_sec1(inner.as_slice(), Option.Some(curve))?))
+        } else if oid.is(oids.ED25519) {
+            alg.finish()?
+            // CurvePrivateKey ::= OCTET STRING
+            let mut r = DerReader.new(inner.as_slice())
+            let seed = r.read_octet_string()?
+            r.finish()?
+            PrivateKey.from_ed25519_seed(seed.as_slice())
+        } else {
+            Result.Err(X509Error.Unsupported { what: format("private key algorithm {}", oid) })
+        }
+    }
+
+    /// The PKCS#8 PrivateKeyInfo DER (version 1).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey}
+    /// # let seed = hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap()
+    ///
+    /// let key = PrivateKey.from_ed25519_seed(seed.as_slice()).unwrap()
+    /// assert_eq(key.to_pkcs8_der().to_hex().as_str(), "302e020100300506032b6570042204209d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    /// ```
+    fn to_pkcs8_der(self): List<u8> {
+        let mut alg = DerWriter.new()
+        let mut inner = List<u8>.new()
+        match self {
+            PrivateKey.Rsa(k) => {
+                alg.write_oid(Oid.parse(oids.RSA_ENCRYPTION).unwrap())
+                alg.write_null()
+                inner = k.to_pkcs1_der()
+            }
+            PrivateKey.Ec(k) => {
+                alg.write_oid(Oid.parse(oids.EC_PUBLIC_KEY).unwrap())
+                alg.write_oid(Oid.parse(k.curve.oid()).unwrap())
+                inner = asn1_encode(
+                    Sec1Der {
+                        version: 1,
+                        private_key: OctetString { bytes: k.secret.clone() },
+                        parameters: Option.None,
+                        public_key: Option.Some(Explicit { value: BitString.from_bytes(k.point.as_slice()) }),
+                    },
+                )
+            }
+            PrivateKey.Ed25519(seed) => {
+                alg.write_oid(Oid.parse(oids.ED25519).unwrap())
+                let mut w = DerWriter.new()
+                w.write_octet_string(seed.as_slice())
+                inner = w.finish()
+            }
+        }
+        let mut info = DerWriter.new()
+        info.write_u64(0)
+        info.write_sequence(alg)
+        info.write_octet_string(inner.as_slice())
+        let mut out = DerWriter.new()
+        out.write_sequence(info)
+        out.finish()
+    }
+
+    /// Reads an EncryptedPrivateKeyInfo (`ENCRYPTED PRIVATE KEY` in PEM) encrypted with PBES2.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey}
+    /// let key = PrivateKey.generate_ed25519()
+    /// let sealed = key.to_encrypted_pkcs8_der("secret", 1000).unwrap()
+    /// assert_eq(PrivateKey.from_encrypted_pkcs8_der(sealed.as_slice(), "secret").unwrap(), key)
+    /// assert(PrivateKey.from_encrypted_pkcs8_der(sealed.as_slice(), "guess").is_err())
+    /// ```
+    fn from_encrypted_pkcs8_der(der: [u8], password: str): Result<PrivateKey, X509Error> {
+        let mut outer = DerReader.new(der)
+        let mut info = outer.read_sequence()?
+        let alg = info.read_raw()?
+        let data = info.read_octet_string()?
+        info.finish()?
+        outer.finish()?
+        let mut alg_reader = DerReader.new(alg.as_slice())
+        let plain = pbes2_decrypt(mut alg_reader, password.as_bytes(), data.as_slice())?
+        match PrivateKey.from_pkcs8_der(plain.as_slice()) {
+            Result.Ok(k) => Result.Ok(k),
+            // Garbage that happened to have valid padding.
+            Result.Err(X509Error.Der { offset: _, what: _ }) => Result.Err(X509Error.BadPassword),
+            Result.Err(e) => Result.Err(e),
+        }
+    }
+
+    /// The EncryptedPrivateKeyInfo DER: PBES2 with PBKDF2-HMAC-SHA256 (`iterations` rounds) and AES-256-CBC.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, PrivateKey}
+    /// let key = PrivateKey.generate_ec(Curve.P256)
+    /// let sealed = key.to_encrypted_pkcs8_der("secret", 1000).unwrap()
+    /// assert_eq(PrivateKey.from_encrypted_pkcs8_der(sealed.as_slice(), "secret").unwrap(), key)
+    /// ```
+    fn to_encrypted_pkcs8_der(self, password: str, iterations: u32): Result<List<u8>, X509Error> {
+        let (alg, data) = pbes2_encrypt(password.as_bytes(), self.to_pkcs8_der().as_slice(), iterations)?
+        let mut info = DerWriter.new()
+        info.write_raw(alg.as_slice())
+        info.write_octet_string(data.as_slice())
+        let mut out = DerWriter.new()
+        out.write_sequence(info)
+        Result.Ok(out.finish())
+    }
+
+    /// Reads the first private key in `text`: `PRIVATE KEY` (PKCS#8), `RSA PRIVATE KEY` (PKCS#1), or
+    /// `EC PRIVATE KEY` (SEC 1). Other blocks, such as `EC PARAMETERS`, are skipped. An `ENCRYPTED PRIVATE KEY`
+    /// needs `from_pem_encrypted`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, PrivateKey}
+    /// let key = PrivateKey.generate_ec(Curve.P384)
+    /// assert_eq(PrivateKey.from_pem(key.to_pem().as_str()).unwrap(), key)
+    /// ```
+    fn from_pem(text: str): Result<PrivateKey, X509Error> {
+        let blocks = pem_decode(text)?
+        for block in blocks.as_slice() {
+            let label = block.label.as_str()
+            if label == "PRIVATE KEY" {
+                return PrivateKey.from_pkcs8_der(block.data.as_slice())
+            }
+            if label == "RSA PRIVATE KEY" {
+                return Result.Ok(PrivateKey.Rsa(RsaPrivateKey.from_pkcs1_der(block.data.as_slice())?))
+            }
+            if label == "EC PRIVATE KEY" {
+                return Result.Ok(PrivateKey.Ec(EcPrivateKey.from_sec1_der(block.data.as_slice())?))
+            }
+            if label == "ENCRYPTED PRIVATE KEY" {
+                return Result.Err(X509Error.Pem { what: "the key is encrypted; it needs a password".to_string() })
+            }
+        }
+        Result.Err(X509Error.Pem { what: "no private key block".to_string() })
+    }
+
+    /// Reads the first private key in `text`, decrypting an `ENCRYPTED PRIVATE KEY` with `password`; an unencrypted
+    /// key is read as `from_pem` reads it.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey}
+    /// let key = PrivateKey.generate_ed25519()
+    /// let text = key.to_pem_encrypted("secret", 1000).unwrap()
+    /// assert_eq(PrivateKey.from_pem_encrypted(text.as_str(), "secret").unwrap(), key)
+    /// ```
+    fn from_pem_encrypted(text: str, password: str): Result<PrivateKey, X509Error> {
+        let blocks = pem_decode(text)?
+        for block in blocks.as_slice() {
+            if block.label.as_str() == "ENCRYPTED PRIVATE KEY" {
+                return PrivateKey.from_encrypted_pkcs8_der(block.data.as_slice(), password)
+            }
+        }
+        PrivateKey.from_pem(text)
+    }
+
+    /// The PKCS#8 form as a `PRIVATE KEY` PEM block.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey}
+    /// # let seed = hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap()
+    ///
+    /// let key = PrivateKey.from_ed25519_seed(seed.as_slice()).unwrap()
+    /// assert(key.to_pem().starts_with("-----BEGIN PRIVATE KEY-----\n"))
+    /// ```
+    fn to_pem(self): String {
+        pem_encode("PRIVATE KEY", self.to_pkcs8_der().as_slice())
+    }
+
+    /// The encrypted PKCS#8 form as an `ENCRYPTED PRIVATE KEY` PEM block.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey}
+    /// let key = PrivateKey.generate_ed25519()
+    /// let text = key.to_pem_encrypted("secret", 1000).unwrap()
+    /// assert(text.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----\n"))
+    /// ```
+    fn to_pem_encrypted(self, password: str, iterations: u32): Result<String, X509Error> {
+        Result.Ok(pem_encode("ENCRYPTED PRIVATE KEY", self.to_encrypted_pkcs8_der(password, iterations)?.as_slice()))
+    }
+
+    /// The public half.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey, PublicKey}
+    /// # let seed = hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap()
+    ///
+    /// let key = PrivateKey.from_ed25519_seed(seed.as_slice()).unwrap()
+    /// assert_eq(key.public_key(), PublicKey.Ed25519(hex_decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a").unwrap()))
+    /// ```
+    fn public_key(self): PublicKey {
+        match self {
+            PrivateKey.Rsa(k) => PublicKey.Rsa(k.public_key()),
+            PrivateKey.Ec(k) => PublicKey.Ec(k.public_key()),
+            PrivateKey.Ed25519(seed) => PublicKey.Ed25519(ed25519_public_key(seed.as_slice()).unwrap()),
+        }
+    }
+
+    /// The signature of `message` with `alg`, in the form X.509 carries it (ECDSA as a DER `SEQUENCE { r, s }`).
+    /// RSASSA-PKCS1-v1_5 with SHA-1 is refused: it is accepted for verification only.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{PrivateKey, SignatureAlgorithm}
+    /// let key = PrivateKey.generate_ed25519()
+    /// let signature = key.sign(SignatureAlgorithm.Ed25519, "hello".as_bytes()).unwrap()
+    /// assert_eq(signature.len(), 64)
+    /// key.public_key().verify(SignatureAlgorithm.Ed25519, "hello".as_bytes(), signature.as_slice()).unwrap()
+    /// ```
+    fn sign(self, alg: SignatureAlgorithm, message: [u8]): Result<List<u8>, X509Error> {
+        let mismatch = X509Error.InvalidKey {
+            what: format("a {} key cannot sign with {}", self.public_key().describe(), alg),
+        }
+        match self {
+            PrivateKey.Rsa(k) => match alg {
+                SignatureAlgorithm.RsaPkcs1 { hash } => {
+                    if hash == HashAlg.Sha1 {
+                        return Result.Err(X509Error.Unsupported { what: "signing with SHA-1".to_string() })
+                    }
+                    k.sign_pkcs1(hash, message)
+                }
+                SignatureAlgorithm.RsaPss { hash, salt_len } => {
+                    if salt_len != hash.output_len() {
+                        return Result.Err(
+                            X509Error.Unsupported {
+                                what: "RSASSA-PSS signing with a salt other than the digest length".to_string(),
+                            },
+                        )
+                    }
+                    k.sign_pss(hash, message)
+                }
+                // lint: allow(else_on_local_enum)
+                else => Result.Err(mismatch),
+            }
+            PrivateKey.Ec(k) => match alg {
+                SignatureAlgorithm.Ecdsa { hash } => {
+                    let (r, s) = ecdsa_sign_digest(k.curve, k.secret.as_slice(), hash, hash.digest(message).as_slice())?
+                    Result.Ok(write_ecdsa_signature(r.as_slice(), s.as_slice()))
+                }
+                // lint: allow(else_on_local_enum)
+                else => Result.Err(mismatch),
+            }
+            PrivateKey.Ed25519(seed) => match alg {
+                SignatureAlgorithm.Ed25519 => Result.Ok(ed25519_sign(seed.as_slice(), message).unwrap()),
+                // lint: allow(else_on_local_enum)
+                else => Result.Err(mismatch),
+            }
+        }
+    }
+}

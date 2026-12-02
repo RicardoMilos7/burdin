@@ -1,0 +1,551 @@
+use crypto.constant_time_eq
+
+// Certificate revocation lists (RFC 5280 5): reading, checking a signature, looking up a serial number, and
+// building and signing one.
+
+use algorithm.SignatureAlgorithm
+use cert.{Certificate, Extension, write_extension}
+use der.{
+    DateTime,
+    DerReader,
+    DerWriter,
+    TAG_BOOLEAN,
+    TAG_GENERALIZED_TIME,
+    TAG_INTEGER,
+    TAG_SEQUENCE,
+    TAG_UTC_TIME,
+    context_tag,
+}
+use errors.X509Error
+use keys.{PrivateKey, PublicKey}
+use name.Name
+use oids
+use pem.{pem_decode, pem_encode}
+
+/// One entry of a CRL: the serial number (two's-complement bytes), the revocation date, and the reasonCode entry
+/// extension when present (RFC 5280 5.3.1: 1 is keyCompromise, 4 superseded, ...).
+///
+/// ```
+/// # use x509
+/// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey, crl_reason_name}
+/// # let ca_key = PrivateKey.generate_ed25519()
+/// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+/// # ca_builder.ca(Option.None)
+/// # let ca = ca_builder.self_signed(ca_key).unwrap()
+/// # let mut crl_builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+/// # crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), DateTime.now(), Option.Some(1))
+/// # let crl = crl_builder.sign(ca, ca_key).unwrap()
+///
+/// let entry = crl.find(hex_decode("1001").unwrap().as_slice()).unwrap()
+/// assert_eq(entry.reason.unwrap(), 1)
+/// assert_eq(crl_reason_name(entry.reason.unwrap()), "keyCompromise")
+/// ```
+struct RevokedCertificate : Clone, Eq, Debug {
+    serial: List<u8>,
+    date: DateTime,
+    reason: Option<i64>,
+    /// whether the entry has a critical extension this package does not know, which makes the CRL unusable for
+    /// path validation
+    priv unknown_critical: bool,
+}
+
+RevokedCertificate {
+    /// An entry for the certificate with serial `serial` (two's-complement bytes), revoked at `date`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DateTime, RevokedCertificate}
+    /// let entry = RevokedCertificate.new(hex_decode("1001").unwrap().as_slice(), DateTime.now(), Option.None)
+    /// assert_eq(entry.serial.to_hex().as_str(), "1001")
+    /// ```
+    fn new(serial: [u8], date: DateTime, reason: Option<i64>): RevokedCertificate {
+        RevokedCertificate { serial: serial.to_list(), date, reason, unknown_critical: false }
+    }
+}
+
+/// The name RFC 5280 gives a CRLReason code, such as `keyCompromise`.
+///
+/// ```
+/// # use x509
+/// assert_eq(x509.crl_reason_name(1), "keyCompromise")
+/// ```
+fn crl_reason_name(code: i64): str {
+    let names = [
+        "unspecified",
+        "keyCompromise",
+        "cACompromise",
+        "affiliationChanged",
+        "superseded",
+        "cessationOfOperation",
+        "certificateHold",
+        "unknown",
+        "removeFromCRL",
+        "privilegeWithdrawn",
+        "aACompromise",
+    ]
+    if code >= 0 && code < 11 {
+        names[code as usize]
+    } else {
+        "unknown"
+    }
+}
+
+/// A certificate revocation list.
+///
+/// ```
+/// # use x509
+/// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey}
+/// # let ca_key = PrivateKey.generate_ed25519()
+/// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+/// # ca_builder.ca(Option.None)
+/// # let ca = ca_builder.self_signed(ca_key).unwrap()
+/// # let mut crl_builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+/// # crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), DateTime.now(), Option.Some(1))
+/// # let crl = crl_builder.sign(ca, ca_key).unwrap()
+///
+/// assert_eq(crl.issuer.to_string().as_str(), "CN=Example CA")
+/// assert_eq(crl.revoked.len(), 1)
+/// assert(crl.next_update.is_some())
+/// ```
+struct Crl : Clone, Eq, Debug {
+    priv der: List<u8>,
+    priv tbs: List<u8>,
+    /// 1 or 2
+    version: u8,
+    signature_algorithm: SignatureAlgorithm,
+    issuer: Name,
+    this_update: DateTime,
+    next_update: Option<DateTime>,
+    revoked: List<RevokedCertificate>,
+    extensions: List<Extension>,
+    /// the cRLNumber extension, as two's-complement bytes
+    crl_number: Option<List<u8>>,
+    authority_key_id: Option<List<u8>>,
+    signature: List<u8>,
+}
+
+Crl {
+    /// Reads a DER CRL.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Crl, CrlBuilder, DateTime, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let mut crl_builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+    /// # crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), DateTime.now(), Option.Some(1))
+    /// # let crl = crl_builder.sign(ca, ca_key).unwrap()
+    ///
+    /// assert_eq(Crl.from_der(crl.to_der().as_slice()).unwrap(), crl)
+    /// ```
+    fn from_der(der: [u8]): Result<Crl, X509Error> {
+        let mut outer = DerReader.new(der)
+        let mut list = outer.read_sequence()?
+        outer.finish()?
+        let tbs = list.read_raw()?
+        let outer_alg = list.read_raw()?
+        let signature = list.read_bit_string_bytes()?
+        list.finish()?
+
+        let mut tbs_outer = DerReader.new(tbs.as_slice())
+        let mut t = tbs_outer.read_sequence()?
+        let mut version: u8 = 1
+        if t.next_is(TAG_INTEGER) {
+            if t.read_u64()? != 1 {
+                return Result.Err(X509Error.Malformed { what: "CRL: version is not 2".to_string() })
+            }
+            version = 2
+        }
+        let inner_alg = t.read_raw()?
+        if inner_alg != outer_alg {
+            return Result.Err(X509Error.Malformed { what: "CRL: the two signature algorithms differ".to_string() })
+        }
+        let signature_algorithm = SignatureAlgorithm.from_der(inner_alg.as_slice())?
+        let issuer = Name.read(mut t)?
+        let this_update = t.read_time()?
+        let mut next_update: Option<DateTime> = Option.None
+        if t.next_is(TAG_UTC_TIME) || t.next_is(TAG_GENERALIZED_TIME) {
+            next_update = Option.Some(t.read_time()?)
+        }
+        let mut revoked = List<RevokedCertificate>.new()
+        if t.next_is(TAG_SEQUENCE) {
+            let mut entries = t.read_sequence()?
+            while !entries.is_empty() {
+                let mut e = entries.read_sequence()?
+                let serial = e.read_integer()?
+                let date = e.read_time()?
+                let mut reason: Option<i64> = Option.None
+                let mut unknown_critical = false
+                if !e.is_empty() {
+                    if version != 2 {
+                        return Result.Err(
+                            X509Error.Malformed { what: "CRL: entry extensions in a version 1 CRL".to_string() },
+                        )
+                    }
+                    for ext in read_crl_extensions(mut e)?.as_slice() {
+                        if ext.oid.is(oids.EXT_CRL_REASON) {
+                            let mut r = DerReader.new(ext.value.as_slice())
+                            reason = Option.Some(r.read_enumerated()?)
+                            r.finish()?
+                        } else if ext.critical {
+                            unknown_critical = true
+                        }
+                    }
+                }
+                e.finish()?
+                revoked.push(RevokedCertificate { serial, date, reason, unknown_critical })
+            }
+        }
+        let mut extensions = List<Extension>.new()
+        let mut crl_number: Option<List<u8>> = Option.None
+        let mut authority_key_id: Option<List<u8>> = Option.None
+        match t.read_explicit(0)? {
+            Option.Some(mut x) => {
+                if version != 2 {
+                    return Result.Err(X509Error.Malformed { what: "CRL: extensions in a version 1 CRL".to_string() })
+                }
+                extensions = read_crl_extensions(mut x)?
+                x.finish()?
+                for ext in extensions.as_slice() {
+                    let mut r = DerReader.new(ext.value.as_slice())
+                    if ext.oid.is(oids.EXT_CRL_NUMBER) {
+                        crl_number = Option.Some(r.read_integer()?)
+                        r.finish()?
+                    } else if ext.oid.is(oids.EXT_AUTHORITY_KEY_ID) {
+                        let mut seq = r.read_sequence()?
+                        if seq.next_is(context_tag(0, false)) {
+                            authority_key_id = Option.Some(seq.read_element(context_tag(0, false))?)
+                        }
+                    }
+                }
+            }
+            Option.None => {}
+        }
+        t.finish()?
+        tbs_outer.finish()?
+        Result.Ok(
+            Crl {
+                der: der.to_list(),
+                tbs,
+                version,
+                signature_algorithm,
+                issuer,
+                this_update,
+                next_update,
+                revoked,
+                extensions,
+                crl_number,
+                authority_key_id,
+                signature,
+            },
+        )
+    }
+
+    /// Reads the first `X509 CRL` block in `text`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Crl, CrlBuilder, DateTime, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let mut crl_builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+    /// # crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), DateTime.now(), Option.Some(1))
+    /// # let crl = crl_builder.sign(ca, ca_key).unwrap()
+    ///
+    /// assert_eq(Crl.from_pem(crl.to_pem().as_str()).unwrap().revoked.len(), 1)
+    /// ```
+    fn from_pem(text: str): Result<Crl, X509Error> {
+        let blocks = pem_decode(text)?
+        for b in blocks.as_slice() {
+            if b.label.as_str() == "X509 CRL" {
+                return Crl.from_der(b.data.as_slice())
+            }
+        }
+        Result.Err(X509Error.Pem { what: "no X509 CRL block".to_string() })
+    }
+
+    /// The DER encoding.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let mut crl_builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+    /// # crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), DateTime.now(), Option.Some(1))
+    /// # let crl = crl_builder.sign(ca, ca_key).unwrap()
+    ///
+    /// assert_eq(crl.to_der()[0], 0x30)
+    /// ```
+    fn to_der(self): List<u8> {
+        self.der.clone()
+    }
+
+    /// The CRL as an `X509 CRL` PEM block.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let mut crl_builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+    /// # crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), DateTime.now(), Option.Some(1))
+    /// # let crl = crl_builder.sign(ca, ca_key).unwrap()
+    ///
+    /// assert(crl.to_pem().starts_with("-----BEGIN X509 CRL-----"))
+    /// ```
+    fn to_pem(self): String {
+        pem_encode("X509 CRL", self.der.as_slice())
+    }
+
+    /// Checks the signature with `key`, the issuer's public key.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let mut crl_builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+    /// # crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), DateTime.now(), Option.Some(1))
+    /// # let crl = crl_builder.sign(ca, ca_key).unwrap()
+    ///
+    /// crl.verify_signature(ca.public_key().unwrap()).unwrap()
+    /// ```
+    fn verify_signature(self, key: PublicKey): Result<(), X509Error> {
+        key.verify(self.signature_algorithm, self.tbs.as_slice(), self.signature.as_slice())
+    }
+
+    /// The entry for the serial number `serial` (two's-complement bytes, as `Certificate.serial` holds it).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let mut crl_builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+    /// # crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), DateTime.now(), Option.Some(1))
+    /// # let crl = crl_builder.sign(ca, ca_key).unwrap()
+    ///
+    /// assert(crl.find(hex_decode("1001").unwrap().as_slice()).is_some())
+    /// assert(crl.find(hex_decode("1002").unwrap().as_slice()).is_none())
+    /// ```
+    fn find(self, serial: [u8]): Option<RevokedCertificate> {
+        for e in self.revoked.as_slice() {
+            if e.serial.len() == serial.len() && constant_time_eq(e.serial.as_slice(), serial) {
+                return Option.Some(e.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// Whether the CRL or one of its entries has a critical extension this package does not handle (such a CRL
+    /// cannot be used to decide revocation, RFC 5280 5.2).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let mut crl_builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+    /// # crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), DateTime.now(), Option.Some(1))
+    /// # let crl = crl_builder.sign(ca, ca_key).unwrap()
+    ///
+    /// assert(!crl.has_unknown_critical())
+    /// ```
+    fn has_unknown_critical(self): bool {
+        for e in self.extensions.as_slice() {
+            if e.critical && !e.oid.is(oids.EXT_CRL_NUMBER) && !e.oid.is(oids.EXT_AUTHORITY_KEY_ID) {
+                return true
+            }
+        }
+        for r in self.revoked.as_slice() {
+            if r.unknown_critical {
+                return true
+            }
+        }
+        false
+    }
+}
+
+priv fn read_crl_extensions(mut r: DerReader): Result<List<Extension>, X509Error> {
+    let mut seq = r.read_sequence()?
+    let mut out = List<Extension>.new()
+    while !seq.is_empty() {
+        let mut e = seq.read_sequence()?
+        let oid = e.read_oid()?
+        let mut critical = false
+        if e.next_is(TAG_BOOLEAN) {
+            critical = e.read_bool()?
+        }
+        let value = e.read_octet_string()?
+        e.finish()?
+        out.push(Extension { oid, critical, value })
+    }
+    Result.Ok(out)
+}
+
+/// Builds a version 2 CRL and signs it with the issuer's key.
+///
+/// ```
+/// # use x509
+/// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey}
+/// let key = PrivateKey.generate_ed25519()
+/// let mut b = CertificateBuilder.new(Name.parse("CN=Test CA").unwrap(), key.public_key())
+/// b.ca(Option.None)
+/// let ca = b.self_signed(key).unwrap()
+/// let now = DateTime.now()
+/// let mut crl = CrlBuilder.new(now, now.add_seconds(86400))
+/// crl.revoke(hex_decode("1234").unwrap().as_slice(), now, Option.Some(1))
+/// let signed = crl.sign(ca, key).unwrap()
+/// signed.verify_signature(ca.public_key().unwrap()).unwrap()
+/// assert(signed.find(hex_decode("1234").unwrap().as_slice()).is_some())
+/// ```
+struct CrlBuilder : Clone, Debug {
+    this_update: DateTime,
+    next_update: DateTime,
+    number: u64,
+    revoked: List<RevokedCertificate>,
+}
+
+CrlBuilder {
+    /// A CRL issued at `this_update` whose next one is due at `next_update`, with cRLNumber 1.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    ///
+    /// let builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(7 * 86400))
+    /// let crl = builder.sign(ca, ca_key).unwrap()
+    /// assert(crl.revoked.is_empty())
+    /// ```
+    fn new(this_update: DateTime, next_update: DateTime): CrlBuilder {
+        CrlBuilder { this_update, next_update, number: 1, revoked: List<RevokedCertificate>.new() }
+    }
+
+    /// Sets the cRLNumber.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    ///
+    /// let mut builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+    /// builder.number(7)
+    /// let crl = builder.sign(ca, ca_key).unwrap()
+    /// assert_eq(crl.crl_number.unwrap().to_hex().as_str(), "07")
+    /// ```
+    fn number(mut self, n: u64) {
+        self.number = n
+    }
+
+    /// Adds an entry for the serial number `serial` (two's-complement bytes).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey, crl_reason_name}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    ///
+    /// let mut builder = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400))
+    /// builder.revoke(hex_decode("2a").unwrap().as_slice(), DateTime.now(), Option.Some(4))
+    /// let crl = builder.sign(ca, ca_key).unwrap()
+    /// assert_eq(crl_reason_name(crl.revoked[0].reason.unwrap()), "superseded")
+    /// ```
+    fn revoke(mut self, serial: [u8], date: DateTime, reason: Option<i64>) {
+        self.revoked.push(RevokedCertificate.new(serial, date, reason))
+    }
+
+    /// Signs the CRL with `key`, the private key of `issuer`, with the key's default signature algorithm.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, CrlBuilder, DateTime, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    ///
+    /// let crl = CrlBuilder.new(DateTime.now(), DateTime.now().add_seconds(86400)).sign(ca, ca_key).unwrap()
+    /// crl.verify_signature(ca.public_key().unwrap()).unwrap()
+    /// ```
+    fn sign(self, issuer: Certificate, key: PrivateKey): Result<Crl, X509Error> {
+        let alg = key.public_key().default_signature_algorithm()
+        let mut t = DerWriter.new()
+        t.write_u64(1)
+        alg.write(mut t)
+        t.write_raw(issuer.subject.to_der().as_slice())
+        t.write_time(self.this_update)
+        t.write_time(self.next_update)
+        if !self.revoked.is_empty() {
+            let mut entries = DerWriter.new()
+            for r in self.revoked.as_slice() {
+                let mut e = DerWriter.new()
+                e.write_integer(r.serial.as_slice())
+                e.write_time(r.date)
+                match r.reason {
+                    Option.Some(code) => {
+                        let mut value = DerWriter.new()
+                        value.write_enumerated(code)
+                        let mut exts = DerWriter.new()
+                        write_extension(mut exts, oids.EXT_CRL_REASON, false, value.finish().as_slice())
+                        e.write_sequence(exts)
+                    }
+                    Option.None => {}
+                }
+                entries.write_sequence(e)
+            }
+            t.write_sequence(entries)
+        }
+        let mut exts = DerWriter.new()
+        match issuer.subject_key_id {
+            Option.Some(id) => {
+                let mut aki = DerWriter.new()
+                aki.write_tlv(context_tag(0, false), id.as_slice())
+                let mut value = DerWriter.new()
+                value.write_sequence(aki)
+                write_extension(mut exts, oids.EXT_AUTHORITY_KEY_ID, false, value.finish().as_slice())
+            }
+            Option.None => {}
+        }
+        let mut number = DerWriter.new()
+        number.write_u64(self.number)
+        write_extension(mut exts, oids.EXT_CRL_NUMBER, false, number.finish().as_slice())
+        let mut ext_seq = DerWriter.new()
+        ext_seq.write_sequence(exts)
+        t.write_explicit(0, ext_seq)
+        let mut tbs = DerWriter.new()
+        tbs.write_sequence(t)
+        let tbs_der = tbs.finish()
+        let signature = key.sign(alg, tbs_der.as_slice())?
+        let mut body = DerWriter.new()
+        body.write_raw(tbs_der.as_slice())
+        alg.write(mut body)
+        body.write_bit_string_bytes(signature.as_slice())
+        let mut out = DerWriter.new()
+        out.write_sequence(body)
+        Crl.from_der(out.finish().as_slice())
+    }
+}

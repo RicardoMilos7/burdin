@@ -1,0 +1,758 @@
+// Distinguished names (RFC 5280 4.1.2.4) and general names (4.2.1.6). A Name keeps its DER so that it re-encodes
+// exactly; its text form is RFC 4514's (the last RDN first, `CN=a,O=b`).
+
+use der.{
+    DerReader,
+    DerWriter,
+    Oid,
+    TAG_IA5_STRING,
+    TAG_PRINTABLE_STRING,
+    TAG_UTF8_STRING,
+    context_tag,
+    is_printable_text,
+}
+use errors.X509Error
+
+/// One attribute of a relative distinguished name: its type, the string tag it was encoded with, and its text.
+///
+/// ```
+/// # use x509
+/// # use x509.{Name}
+/// let name = Name.parse("CN=example.test").unwrap()
+/// let attribute = name.rdns[0][0].clone()
+/// assert_eq(attribute.oid.as_str(), "2.5.4.3")
+/// assert_eq(attribute.tag, x509.der.TAG_UTF8_STRING)
+/// assert_eq(attribute.value.as_str(), "example.test")
+/// ```
+struct NameAttribute : Clone, Eq, Debug {
+    oid: Oid,
+    tag: u8,
+    value: String,
+}
+
+/// A distinguished name: a sequence of RDNs, each a set of attributes (usually one).
+///
+/// ```
+/// # use x509
+/// # use x509.{Name}
+/// let name = Name.parse("CN=example.com,O=Example\\, Inc.,C=US").unwrap()
+/// assert_eq(name.to_string().as_str(), "CN=example.com,O=Example\\, Inc.,C=US")
+/// assert_eq(name.common_name().unwrap().as_str(), "example.com")
+/// let again = Name.from_der(name.to_der().as_slice()).unwrap()
+/// assert(again.matches(name))
+/// ```
+struct Name : Clone, Eq, Debug, Default {
+    rdns: List<List<NameAttribute>>,
+    priv der: List<u8>,
+}
+
+// short names, RFC 4514 and common use
+priv fn short_name(oid: str): Option<str> {
+    if oid == "2.5.4.3" {
+        Option.Some("CN")
+    } else if oid == "2.5.4.6" {
+        Option.Some("C")
+    } else if oid == "2.5.4.7" {
+        Option.Some("L")
+    } else if oid == "2.5.4.8" {
+        Option.Some("ST")
+    } else if oid == "2.5.4.10" {
+        Option.Some("O")
+    } else if oid == "2.5.4.11" {
+        Option.Some("OU")
+    } else if oid == "2.5.4.9" {
+        Option.Some("STREET")
+    } else if oid == "0.9.2342.19200300.100.1.25" {
+        Option.Some("DC")
+    } else if oid == "0.9.2342.19200300.100.1.1" {
+        Option.Some("UID")
+    } else if oid == "2.5.4.5" {
+        Option.Some("serialNumber")
+    } else if oid == "1.2.840.113549.1.9.1" {
+        Option.Some("emailAddress")
+    } else {
+        Option.None
+    }
+}
+
+priv fn oid_of_short(name: str): Option<str> {
+    let names = ["CN", "C", "L", "ST", "O", "OU", "STREET", "DC", "UID", "serialNumber", "emailAddress"]
+    let oids = [
+        "2.5.4.3",
+        "2.5.4.6",
+        "2.5.4.7",
+        "2.5.4.8",
+        "2.5.4.10",
+        "2.5.4.11",
+        "2.5.4.9",
+        "0.9.2342.19200300.100.1.25",
+        "0.9.2342.19200300.100.1.1",
+        "2.5.4.5",
+        "1.2.840.113549.1.9.1",
+    ]
+    let mut i: usize = 0
+    while i < names.len() {
+        if names[i].eq_ignore_ascii_case(name) {
+            return Option.Some(oids[i])
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+Name {
+    /// The empty name.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Name}
+    /// assert(Name.empty().is_empty())
+    /// assert_eq(Name.empty().to_string().as_str(), "")
+    /// ```
+    fn empty(): Name {
+        let mut w = DerWriter.new()
+        w.write_sequence(DerWriter.new())
+        Name { rdns: List<List<NameAttribute>>.new(), der: w.finish() }
+    }
+
+    /// Reads a Name from a reader.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader, Name}
+    /// let der = Name.parse("CN=a").unwrap().to_der()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// assert_eq(Name.read(mut r).unwrap().to_string().as_str(), "CN=a")
+    /// ```
+    fn read(mut r: DerReader): Result<Name, X509Error> {
+        let der = r.read_raw()?
+        let mut outer = DerReader.new(der.as_slice())
+        let mut seq = outer.read_sequence()?
+        let mut rdns = List<List<NameAttribute>>.new()
+        while !seq.is_empty() {
+            let mut set = seq.read_set()?
+            let mut rdn = List<NameAttribute>.new()
+            while !set.is_empty() {
+                let mut atv = set.read_sequence()?
+                let oid = atv.read_oid()?
+                let (value, tag) = atv.read_any_string()?
+                atv.finish()?
+                rdn.push(NameAttribute { oid, tag, value })
+            }
+            if rdn.is_empty() {
+                return Result.Err(
+                    X509Error.Malformed { what: "name: an empty relative distinguished name".to_string() },
+                )
+            }
+            rdns.push(rdn)
+        }
+        Result.Ok(Name { rdns, der })
+    }
+
+    /// Reads a Name that is all of `der`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Name}
+    /// let der = Name.parse("O=Burdin").unwrap().to_der()
+    /// assert_eq(Name.from_der(der.as_slice()).unwrap().get("O").unwrap().as_str(), "Burdin")
+    /// ```
+    fn from_der(der: [u8]): Result<Name, X509Error> {
+        let mut r = DerReader.new(der)
+        let name = Name.read(mut r)?
+        r.finish()?
+        Result.Ok(name)
+    }
+
+    /// The DER encoding.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Name}
+    /// assert_eq(Name.parse("CN=a").unwrap().to_der().to_hex().as_str(), "300c310a300806035504030c0161")
+    /// ```
+    fn to_der(self): List<u8> {
+        self.der.clone()
+    }
+
+    /// Parses the RFC 4514 text form (`CN=a,O=b`; `+` joins attributes of one RDN, `\` escapes a character, and a type
+    /// is a short name or a dotted OID). The first RDN written is the last in the encoding, as RFC 4514 orders them.
+    /// `C` and `serialNumber` are PrintableString, `DC` and `emailAddress` IA5String, and the rest UTF8String.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Name}
+    /// let name = Name.parse("CN=www.example.test,O=Example\\, Inc.,C=ES").unwrap()
+    /// assert_eq(name.get("O").unwrap().as_str(), "Example, Inc.")
+    /// assert_eq(name.to_string().as_str(), "CN=www.example.test,O=Example\\, Inc.,C=ES")
+    /// ```
+    fn parse(text: str): Result<Name, X509Error> {
+        let mut rdns_text = List<List<(String, String)>>.new()
+        let mut current = List<(String, String)>.new()
+        let mut key = String.new()
+        let mut value = String.new()
+        let mut in_value = false
+        let mut escaped = false
+        for c in text.chars() {
+            if escaped {
+                value.push(c)
+                escaped = false
+            } else if !in_value {
+                if c == '=' {
+                    in_value = true
+                } else {
+                    key.push(c)
+                }
+            } else if c == '\\' {
+                escaped = true
+            } else if c == ',' || c == '+' {
+                current.push((key.trim().to_string(), value.clone()))
+                key = String.new()
+                value = String.new()
+                in_value = false
+                if c == ',' {
+                    rdns_text.push(current)
+                    current = List<(String, String)>.new()
+                }
+            } else {
+                value.push(c)
+            }
+        }
+        if escaped || (!in_value && !key.trim().is_empty()) {
+            return Result.Err(X509Error.Malformed { what: format("name `{}`", text) })
+        }
+        if in_value {
+            current.push((key.trim().to_string(), value))
+            rdns_text.push(current)
+        }
+        let mut rdns = List<List<NameAttribute>>.new()
+        let mut i = rdns_text.len()
+        while i > 0 {
+            i = i - 1
+            let mut rdn = List<NameAttribute>.new()
+            for (k, v) in rdns_text[i].as_slice() {
+                let dotted = match oid_of_short(k.as_str()) {
+                    Option.Some(d) => d.to_string(),
+                    Option.None => k.clone(),
+                }
+                let oid = match Oid.parse(dotted.as_str()) {
+                    Result.Ok(o) => o,
+                    Result.Err(_) => return Result.Err(
+                        X509Error.Malformed { what: format("name: unknown attribute type `{}`", k) },
+                    ),
+                }
+                let tag = default_tag(oid.as_str(), v.as_str())?
+                rdn.push(NameAttribute { oid, tag, value: v.clone() })
+            }
+            rdns.push(rdn)
+        }
+        Result.Ok(Name.from_rdns(rdns))
+    }
+
+    /// The name with these RDNs, in encoding order.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Name, NameAttribute, Oid}
+    /// let cn = NameAttribute { oid: Oid.parse("2.5.4.3").unwrap(), tag: x509.der.TAG_UTF8_STRING, value: "a".to_string() }
+    /// let mut rdn = List<NameAttribute>.new()
+    /// rdn.push(cn)
+    /// let mut rdns = List<List<NameAttribute>>.new()
+    /// rdns.push(rdn)
+    /// assert_eq(Name.from_rdns(rdns).to_string().as_str(), "CN=a")
+    /// ```
+    fn from_rdns(own rdns: List<List<NameAttribute>>): Name {
+        let mut seq = DerWriter.new()
+        for rdn in rdns.as_slice() {
+            let mut elements = List<List<u8>>.new()
+            for a in rdn.as_slice() {
+                let mut atv = DerWriter.new()
+                atv.write_oid(a.oid)
+                atv.write_string(a.tag, a.value.as_str())
+                let mut one = DerWriter.new()
+                one.write_sequence(atv)
+                elements.push(one.finish())
+            }
+            seq.write_set_of(elements)
+        }
+        let mut w = DerWriter.new()
+        w.write_sequence(seq)
+        Name { rdns, der: w.finish() }
+    }
+
+    /// Whether the name has no RDN.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Name}
+    /// assert(!Name.parse("CN=a").unwrap().is_empty())
+    /// ```
+    fn is_empty(self): bool {
+        self.rdns.is_empty()
+    }
+
+    /// The value of the last attribute of type `short` (a short name such as `CN` or a dotted OID).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Name}
+    /// let name = Name.parse("CN=a,O=Burdin").unwrap()
+    /// assert_eq(name.get("O").unwrap().as_str(), "Burdin")
+    /// assert_eq(name.get("2.5.4.3").unwrap().as_str(), "a")
+    /// assert(name.get("OU").is_none())
+    /// ```
+    fn get(self, short: str): Option<String> {
+        let dotted = match oid_of_short(short) {
+            Option.Some(d) => d,
+            Option.None => short,
+        }
+        let mut found: Option<String> = Option.None
+        for rdn in self.rdns.as_slice() {
+            for a in rdn.as_slice() {
+                if a.oid.is(dotted) {
+                    found = Option.Some(a.value.clone())
+                }
+            }
+        }
+        found
+    }
+
+    /// The most specific common name (the last CN attribute).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Name}
+    /// assert_eq(Name.parse("CN=www.example.test,O=Burdin").unwrap().common_name().unwrap().as_str(), "www.example.test")
+    /// ```
+    fn common_name(self): Option<String> {
+        self.get("CN")
+    }
+
+    /// Whether two names are the same for certificate path building (RFC 5280 7.1, simplified): equal encodings,
+    /// or the same attribute types in the same structure with values equal after ASCII case folding and collapsing
+    /// runs of spaces.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Name}
+    /// let a = Name.parse("CN=Example  CA").unwrap()
+    /// assert(a.matches(Name.parse("CN=example ca").unwrap()))
+    /// assert(!a.matches(Name.parse("CN=other").unwrap()))
+    /// ```
+    fn matches(self, other: Name): bool {
+        if self.der == other.der {
+            return true
+        }
+        if self.rdns.len() != other.rdns.len() {
+            return false
+        }
+        let mut i: usize = 0
+        while i < self.rdns.len() {
+            let a = self.rdns[i].as_slice()
+            let b = other.rdns[i].as_slice()
+            if a.len() != b.len() {
+                return false
+            }
+            // An RDN is a set: each attribute of `a` must match one of `b`.
+            for x in a {
+                let mut hit = false
+                for y in b {
+                    if x.oid == y.oid && normalize(x.value.as_str()) == normalize(y.value.as_str()) {
+                        hit = true
+                    }
+                }
+                if !hit {
+                    return false
+                }
+            }
+            i = i + 1
+        }
+        true
+    }
+}
+
+Name : Display {
+    fn fmt(self, mut f: Formatter) {
+        let mut out = String.new()
+        let mut i = self.rdns.len()
+        while i > 0 {
+            i = i - 1
+            if i + 1 < self.rdns.len() {
+                out.push(',')
+            }
+            let mut j: usize = 0
+            for a in self.rdns[i].as_slice() {
+                if j > 0 {
+                    out.push('+')
+                }
+                match short_name(a.oid.as_str()) {
+                    Option.Some(s) => out.push_str(s),
+                    Option.None => out.push_str(a.oid.as_str()),
+                }
+                out.push('=')
+                out.push_str(escape_value(a.value.as_str()).as_str())
+                j = j + 1
+            }
+        }
+        f.pad_plain(out.as_str())
+    }
+}
+
+priv fn default_tag(oid: str, value: str): Result<u8, X509Error> {
+    if oid == "2.5.4.6" || oid == "2.5.4.5" {
+        if !is_printable_text(value) {
+            return Result.Err(X509Error.Malformed { what: format("name: `{}` is not a PrintableString", value) })
+        }
+        if oid == "2.5.4.6" && value.len() != 2 {
+            return Result.Err(X509Error.Malformed { what: "name: a country (C) is two letters".to_string() })
+        }
+        return Result.Ok(TAG_PRINTABLE_STRING)
+    }
+    if oid == "0.9.2342.19200300.100.1.25" || oid == "1.2.840.113549.1.9.1" {
+        if !value.is_ascii() {
+            return Result.Err(X509Error.Malformed { what: format("name: `{}` is not an IA5String", value) })
+        }
+        return Result.Ok(TAG_IA5_STRING)
+    }
+    Result.Ok(TAG_UTF8_STRING)
+}
+
+// RFC 4514 2.4: escape , + " \ < > ; and a leading # or space, and a trailing space.
+priv fn escape_value(value: str): String {
+    let mut out = String.new()
+    let n = value.char_count()
+    let mut i: usize = 0
+    for c in value.chars() {
+        let special = c == ',' || c == '+' || c == '"' || c == '\\' || c == '<' || c == '>' || c == ';'
+        if special || (i == 0 && (c == '#' || c == ' ')) || (i + 1 == n && c == ' ') {
+            out.push('\\')
+        }
+        out.push(c)
+        i = i + 1
+    }
+    out
+}
+
+priv fn normalize(value: str): String {
+    let mut out = String.new()
+    let mut space = false
+    for c in value.trim().chars() {
+        if c == ' ' {
+            space = true
+        } else {
+            if space {
+                out.push(' ')
+                space = false
+            }
+            out.push(c.to_ascii_lowercase())
+        }
+    }
+    out
+}
+
+// ----- general names ---------------------------------------------------------------------------------------------
+
+/// One GeneralName (RFC 5280 4.2.1.6) of the forms this package uses; the others are kept as their tag and DER.
+///
+/// ```
+/// # use x509
+/// # use x509.{GeneralName, parse_ip}
+/// let ip = GeneralName.Ip(parse_ip("192.0.2.1").unwrap())
+/// assert_eq(ip.to_string().as_str(), "IP:192.0.2.1")
+/// assert_eq(GeneralName.Dns("example.test".to_string()).to_string().as_str(), "DNS:example.test")
+/// ```
+enum GeneralName : Clone, Eq, Debug {
+    /// `[2] dNSName`
+    Dns(String),
+    /// `[1] rfc822Name`, an email address
+    Email(String),
+    /// `[6] uniformResourceIdentifier`
+    Uri(String),
+    /// `[7] iPAddress`: 4 or 16 bytes (or twice that, address and mask, in name constraints)
+    Ip(List<u8>),
+    /// `[4] directoryName`
+    Directory(Name),
+    /// any other form: its context tag number and its whole encoding
+    Other { tag: u8, der: List<u8> },
+}
+
+GeneralName {
+    /// Reads one GeneralName.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader, GeneralName}
+    /// let der = hex_decode("820161").unwrap()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// assert_eq(GeneralName.read(mut r).unwrap(), GeneralName.Dns("a".to_string()))
+    /// ```
+    fn read(mut r: DerReader): Result<GeneralName, X509Error> {
+        let at = r.offset()
+        let tag = match r.peek_tag() {
+            Option.Some(t) => t,
+            Option.None => return Result.Err(X509Error.Der { offset: at, what: "expected a GeneralName".to_string() }),
+        }
+        if tag == context_tag(1, false) || tag == context_tag(2, false) || tag == context_tag(6, false) {
+            let content = r.read_element(tag)?
+            for b in content.as_slice() {
+                if b >= 0x80 {
+                    return Result.Err(
+                        X509Error.Der { offset: at, what: "a name in a GeneralName is not ASCII".to_string() },
+                    )
+                }
+            }
+            let text = from_utf8(content.as_slice()).unwrap()
+            if tag == context_tag(1, false) {
+                return Result.Ok(GeneralName.Email(text))
+            }
+            if tag == context_tag(2, false) {
+                return Result.Ok(GeneralName.Dns(text))
+            }
+            return Result.Ok(GeneralName.Uri(text))
+        }
+        if tag == context_tag(7, false) {
+            let content = r.read_element(tag)?
+            if content.len() != 4 && content.len() != 16 && content.len() != 8 && content.len() != 32 {
+                return Result.Err(
+                    X509Error.Der { offset: at, what: "an iPAddress is not 4, 8, 16, or 32 bytes".to_string() },
+                )
+            }
+            return Result.Ok(GeneralName.Ip(content))
+        }
+        if tag == context_tag(4, true) {
+            let mut inner = r.read_tagged(tag)?
+            let name = Name.read(mut inner)?
+            inner.finish()?
+            return Result.Ok(GeneralName.Directory(name))
+        }
+        if tag & 0xc0 != 0x80 {
+            return Result.Err(X509Error.Der { offset: at, what: "a GeneralName must have a context tag".to_string() })
+        }
+        let der = r.read_raw()?
+        Result.Ok(GeneralName.Other { tag: tag & 0x1f, der })
+    }
+
+    /// Appends the GeneralName.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter, GeneralName}
+    /// let mut w = DerWriter.new()
+    /// GeneralName.Email("a@b".to_string()).write(mut w)
+    /// assert_eq(w.finish().to_hex().as_str(), "8103614062")
+    /// ```
+    fn write(self, mut w: DerWriter) {
+        match self {
+            GeneralName.Dns(s) => w.write_tlv(context_tag(2, false), s.as_bytes()),
+            GeneralName.Email(s) => w.write_tlv(context_tag(1, false), s.as_bytes()),
+            GeneralName.Uri(s) => w.write_tlv(context_tag(6, false), s.as_bytes()),
+            GeneralName.Ip(b) => w.write_tlv(context_tag(7, false), b.as_slice()),
+            GeneralName.Directory(n) => {
+                let mut inner = DerWriter.new()
+                inner.write_raw(n.to_der().as_slice())
+                w.write_explicit(4, inner)
+            }
+            GeneralName.Other { tag: _, der } => w.write_raw(der.as_slice()),
+        }
+    }
+}
+
+GeneralName : Display {
+    fn fmt(self, mut f: Formatter) {
+        let text = match self {
+            GeneralName.Dns(s) => format("DNS:{}", s),
+            GeneralName.Email(s) => format("email:{}", s),
+            GeneralName.Uri(s) => format("URI:{}", s),
+            GeneralName.Ip(b) => format("IP:{}", ip_to_string(b.as_slice())),
+            GeneralName.Directory(n) => format("DirName:{}", n),
+            GeneralName.Other { tag, der: _ } => format("othername[{}]", tag),
+        }
+        f.pad_plain(text.as_str())
+    }
+}
+
+/// Reads a GeneralNames: SEQUENCE OF GeneralName, at least one.
+priv fn read_general_names(mut r: DerReader): Result<List<GeneralName>, X509Error> {
+    let mut seq = r.read_sequence()?
+    let mut names = List<GeneralName>.new()
+    while !seq.is_empty() {
+        names.push(GeneralName.read(mut seq)?)
+    }
+    if names.is_empty() {
+        return Result.Err(X509Error.Malformed { what: "GeneralNames: the sequence is empty".to_string() })
+    }
+    Result.Ok(names)
+}
+
+/// Appends a GeneralNames.
+priv fn write_general_names(mut w: DerWriter, names: [GeneralName]) {
+    let mut seq = DerWriter.new()
+    for n in names {
+        n.write(mut seq)
+    }
+    w.write_sequence(seq)
+}
+
+/// The text form of an IPv4 (dotted) or IPv6 (eight groups of hex, without `::` compression) address; an address
+/// with a mask (8 or 32 bytes) prints as `address/mask`.
+///
+/// ```
+/// # use x509
+/// # use x509.{ip_to_string}
+/// assert_eq(ip_to_string(hex_decode("c0000201").unwrap().as_slice()).as_str(), "192.0.2.1")
+/// ```
+fn ip_to_string(bytes: [u8]): String {
+    if bytes.len() == 8 || bytes.len() == 32 {
+        let half = bytes.len() / 2
+        return format("{}/{}", ip_to_string(bytes[0..half]), ip_to_string(bytes[half..bytes.len()]))
+    }
+    let mut out = String.new()
+    if bytes.len() == 4 {
+        let mut i: usize = 0
+        while i < 4 {
+            if i > 0 {
+                out.push('.')
+            }
+            out.push_str(bytes[i].to_string().as_str())
+            i = i + 1
+        }
+        return out
+    }
+    let mut i: usize = 0
+    while i + 1 < bytes.len() {
+        if i > 0 {
+            out.push(':')
+        }
+        let group = ((bytes[i] as u32) << 8) | (bytes[i + 1] as u32)
+        out.push_str(group.to_string_radix(16).as_str())
+        i = i + 2
+    }
+    out
+}
+
+/// Parses an IPv4 address (`192.0.2.1`) or an IPv6 address (`2001:db8::1`, with `::` allowed) into its bytes.
+///
+/// ```
+/// # use x509
+/// # use x509.{parse_ip}
+/// assert_eq(parse_ip("10.0.0.1").unwrap().to_hex().as_str(), "0a000001")
+/// assert_eq(parse_ip("::1").unwrap().len(), 16)
+/// assert(parse_ip("example.test").is_none())
+/// ```
+fn parse_ip(text: str): Option<List<u8>> {
+    if text.contains_str(":") {
+        return parse_ipv6(text)
+    }
+    let mut out = List<u8>.new()
+    for part in text.split(".") {
+        if part.is_empty() || part.len() > 3 {
+            return Option.None
+        }
+        match u32.parse(part) {
+            Result.Ok(v) => {
+                if v > 255 {
+                    return Option.None
+                }
+                out.push(v as u8)
+            }
+            Result.Err(_) => return Option.None,
+        }
+    }
+    if out.len() != 4 {
+        return Option.None
+    }
+    Option.Some(out)
+}
+
+priv fn parse_ipv6(text: str): Option<List<u8>> {
+    let mut head = List<u32>.new()
+    let mut tail = List<u32>.new()
+    let mut seen_gap = false
+    let parts = match text.find_str("::") {
+        Option.Some(at) => {
+            seen_gap = true
+            (text[0..at].to_string(), text[at + 2..text.len()].to_string())
+        }
+        Option.None => (text.to_string(), String.new()),
+    }
+    let (first, second) = parts
+    if !first.is_empty() {
+        for g in first.as_str().split(":") {
+            match parse_group(g) {
+                Option.Some(v) => head.push(v),
+                Option.None => return Option.None,
+            }
+        }
+    }
+    if !second.is_empty() {
+        for g in second.as_str().split(":") {
+            match parse_group(g) {
+                Option.Some(v) => tail.push(v),
+                Option.None => return Option.None,
+            }
+        }
+    }
+    let total = head.len() + tail.len()
+    if (seen_gap && total > 7) || (!seen_gap && total != 8) {
+        return Option.None
+    }
+    let mut groups = head
+    while groups.len() + tail.len() < 8 {
+        groups.push(0)
+    }
+    groups.extend_from_slice(tail.as_slice())
+    let mut out = List<u8>.new()
+    for g in groups.as_slice() {
+        out.push((g >> 8) as u8)
+        out.push((g & 0xff) as u8)
+    }
+    Option.Some(out)
+}
+
+priv fn parse_group(g: str): Option<u32> {
+    if g.is_empty() || g.len() > 4 {
+        return Option.None
+    }
+    match u32.parse_radix(g, 16) {
+        Result.Ok(v) => Option.Some(v),
+        Result.Err(_) => Option.None,
+    }
+}
+
+// ----- tests -----------------------------------------------------------------------------------------------------
+
+test "rfc 4514 text" {
+    let name = Name.parse("CN=a\\+b,OU=x+OU=y,O=Example\\, Inc.,DC=example,DC=test").unwrap()
+    assert_eq(name.rdns.len(), 5)?
+    assert_eq(name.rdns[3].len(), 2)?
+    assert_eq(name.to_string().as_str(), "CN=a\\+b,OU=x+OU=y,O=Example\\, Inc.,DC=example,DC=test")?
+    assert_eq(Name.parse("CN= padded ").unwrap().to_string().as_str(), "CN=\\ padded\\ ")?
+    assert_eq(Name.parse("CN=#hash").unwrap().to_string().as_str(), "CN=\\#hash")?
+    assert_eq(Name.parse("2.5.4.3=dotted").unwrap().common_name().unwrap().as_str(), "dotted")?
+    assert(Name.parse("CN").is_err())?
+    assert(Name.parse("XX=1").is_err())?
+    assert(Name.parse("C=USA").is_err())?
+    assert(Name.empty().is_empty())?
+    assert_eq(Name.empty().to_der().to_hex().as_str(), "3000")?
+}
+
+test "name matching folds case and spaces" {
+    let a = Name.parse("CN=Example  CA,O=Burdin").unwrap()
+    let b = Name.parse("CN=example ca,O=BURDIN").unwrap()
+    let c = Name.parse("CN=example ca,O=Other").unwrap()
+    assert(a.matches(b))?
+    assert(!a.matches(c))?
+    assert(!a.matches(Name.parse("O=Burdin").unwrap()))?
+}
+
+test "ip addresses" {
+    assert_eq(parse_ip("192.0.2.1").unwrap().to_hex().as_str(), "c0000201")?
+    assert_eq(parse_ip("2001:db8::1").unwrap().to_hex().as_str(), "20010db8000000000000000000000001")?
+    assert_eq(parse_ip("::").unwrap().to_hex().as_str(), "00000000000000000000000000000000")?
+    assert_eq(parse_ip("::ffff:1").unwrap().len(), 16)?
+    assert(parse_ip("256.0.0.1").is_none())?
+    assert(parse_ip("1.2.3").is_none())?
+    assert(parse_ip("1::2::3").is_none())?
+    assert(parse_ip("example.com").is_none())?
+    assert_eq(ip_to_string(parse_ip("2001:db8::1").unwrap().as_slice()).as_str(), "2001:db8:0:0:0:0:0:1")?
+}

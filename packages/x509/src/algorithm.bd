@@ -1,0 +1,309 @@
+// Signature algorithms and their AlgorithmIdentifier encodings (RFC 5280 4.1.1.2, RFC 4055, RFC 5758, RFC 8410).
+
+use crypto.HashAlg
+
+use der.{DerReader, DerWriter, Oid, TAG_NULL}
+use errors.X509Error
+use oids
+
+/// A signature algorithm this package verifies and creates.
+///
+/// ```
+/// # use x509
+/// # use x509.{SignatureAlgorithm}
+/// # use crypto.HashAlg
+/// let alg = SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha256 }
+/// assert_eq(alg.name().as_str(), "ecdsa-with-SHA256")
+/// let der = alg.to_der()
+/// assert_eq(SignatureAlgorithm.from_der(der.as_slice()).unwrap(), alg)
+/// ```
+enum SignatureAlgorithm : Copy, Clone, Eq, Debug {
+    /// RSASSA-PKCS1-v1_5 (RFC 8017) with SHA-1 (verification only), SHA-224, SHA-256, SHA-384, or SHA-512.
+    RsaPkcs1 { hash: HashAlg },
+    /// RSASSA-PSS (RFC 8017) with MGF1 over the same hash and a salt of `salt_len` bytes.
+    RsaPss { hash: HashAlg, salt_len: usize },
+    /// ECDSA with SHA-256, SHA-384, or SHA-512; the signature is the DER `SEQUENCE { r, s }`.
+    Ecdsa { hash: HashAlg },
+    /// Ed25519 (RFC 8032, pure).
+    Ed25519,
+}
+
+SignatureAlgorithm {
+    /// The algorithm's conventional name, such as `sha256WithRSAEncryption` or `ecdsa-with-SHA384`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{HashAlg, SignatureAlgorithm}
+    /// assert_eq(SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha256 }.name().as_str(), "ecdsa-with-SHA256")
+    /// assert_eq(SignatureAlgorithm.RsaPkcs1 { hash: HashAlg.Sha384 }.name().as_str(), "sha384WithRSAEncryption")
+    /// ```
+    fn name(self): String {
+        match self {
+            SignatureAlgorithm.RsaPkcs1 { hash } => format("{}WithRSAEncryption", hash_short(hash)),
+            SignatureAlgorithm.RsaPss { hash, salt_len } => format("rsassa-pss({}, salt {})", hash.name(), salt_len),
+            SignatureAlgorithm.Ecdsa { hash } => format("ecdsa-with-{}", hash_short(hash).to_ascii_uppercase()),
+            SignatureAlgorithm.Ed25519 => "Ed25519".to_string(),
+        }
+    }
+
+    /// The hash the algorithm signs with (`None` for Ed25519, which hashes internally).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{HashAlg, SignatureAlgorithm}
+    /// assert(SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha384 }.hash() == Option.Some(HashAlg.Sha384))
+    /// assert(SignatureAlgorithm.Ed25519.hash().is_none())
+    /// ```
+    fn hash(self): Option<HashAlg> {
+        match self {
+            SignatureAlgorithm.RsaPkcs1 { hash } => Option.Some(hash),
+            SignatureAlgorithm.RsaPss { hash, salt_len: _ } => Option.Some(hash),
+            SignatureAlgorithm.Ecdsa { hash } => Option.Some(hash),
+            SignatureAlgorithm.Ed25519 => Option.None,
+        }
+    }
+
+    /// Reads an AlgorithmIdentifier.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader, SignatureAlgorithm}
+    /// let der = hex_decode("300506032b6570").unwrap()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// assert_eq(SignatureAlgorithm.read(mut r).unwrap(), SignatureAlgorithm.Ed25519)
+    /// ```
+    fn read(mut r: DerReader): Result<SignatureAlgorithm, X509Error> {
+        let mut seq = r.read_sequence()?
+        let oid = seq.read_oid()?
+        let alg = if oid.is(oids.RSASSA_PSS) {
+            read_pss_params(mut seq)?
+        } else if oid.is(oids.ED25519) {
+            SignatureAlgorithm.Ed25519
+        } else if oid.is(oids.ECDSA_SHA256) {
+            SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha256 }
+        } else if oid.is(oids.ECDSA_SHA384) {
+            SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha384 }
+        } else if oid.is(oids.ECDSA_SHA512) {
+            SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha512 }
+        } else {
+            let hash = if oid.is(oids.SHA1_WITH_RSA) {
+                HashAlg.Sha1
+            } else if oid.is(oids.SHA224_WITH_RSA) {
+                HashAlg.Sha224
+            } else if oid.is(oids.SHA256_WITH_RSA) {
+                HashAlg.Sha256
+            } else if oid.is(oids.SHA384_WITH_RSA) {
+                HashAlg.Sha384
+            } else if oid.is(oids.SHA512_WITH_RSA) {
+                HashAlg.Sha512
+            } else {
+                return Result.Err(X509Error.Unsupported { what: format("signature algorithm {}", oid) })
+            }
+            // The parameters are NULL (RFC 4055); an absent NULL is accepted too.
+            if seq.next_is(TAG_NULL) {
+                seq.read_null()?
+            }
+            SignatureAlgorithm.RsaPkcs1 { hash }
+        }
+        seq.finish()?
+        Result.Ok(alg)
+    }
+
+    /// Reads an AlgorithmIdentifier that is all of `der`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{HashAlg, SignatureAlgorithm}
+    /// let der = hex_decode("300a06082a8648ce3d040302").unwrap()
+    /// assert_eq(SignatureAlgorithm.from_der(der.as_slice()).unwrap(), SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha256 })
+    /// ```
+    fn from_der(der: [u8]): Result<SignatureAlgorithm, X509Error> {
+        let mut r = DerReader.new(der)
+        let alg = SignatureAlgorithm.read(mut r)?
+        r.finish()?
+        Result.Ok(alg)
+    }
+
+    /// Appends the AlgorithmIdentifier.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter, SignatureAlgorithm}
+    /// let mut w = DerWriter.new()
+    /// SignatureAlgorithm.Ed25519.write(mut w)
+    /// assert_eq(w.finish().to_hex().as_str(), "300506032b6570")
+    /// ```
+    fn write(self, mut w: DerWriter) {
+        let mut seq = DerWriter.new()
+        match self {
+            SignatureAlgorithm.RsaPkcs1 { hash } => {
+                let oid = match hash {
+                    HashAlg.Sha1 => oids.SHA1_WITH_RSA,
+                    HashAlg.Sha224 => oids.SHA224_WITH_RSA,
+                    HashAlg.Sha384 => oids.SHA384_WITH_RSA,
+                    HashAlg.Sha512 => oids.SHA512_WITH_RSA,
+                    // lint: allow(else_on_local_enum)
+                    else => oids.SHA256_WITH_RSA,
+                }
+                seq.write_oid(Oid.parse(oid).unwrap())
+                seq.write_null()
+            }
+            SignatureAlgorithm.RsaPss { hash, salt_len } => {
+                seq.write_oid(Oid.parse(oids.RSASSA_PSS).unwrap())
+                let mut params = DerWriter.new()
+                let mut h = DerWriter.new()
+                write_hash_identifier(mut h, hash)
+                params.write_explicit(0, h)
+                let mut mgf = DerWriter.new()
+                let mut mgf_seq = DerWriter.new()
+                mgf_seq.write_oid(Oid.parse(oids.MGF1).unwrap())
+                write_hash_identifier(mut mgf_seq, hash)
+                mgf.write_sequence(mgf_seq)
+                params.write_explicit(1, mgf)
+                let mut salt = DerWriter.new()
+                salt.write_u64(salt_len as u64)
+                params.write_explicit(2, salt)
+                seq.write_sequence(params)
+            }
+            SignatureAlgorithm.Ecdsa { hash } => {
+                let oid = match hash {
+                    HashAlg.Sha384 => oids.ECDSA_SHA384,
+                    HashAlg.Sha512 => oids.ECDSA_SHA512,
+                    // lint: allow(else_on_local_enum)
+                    else => oids.ECDSA_SHA256,
+                }
+                seq.write_oid(Oid.parse(oid).unwrap())
+            }
+            SignatureAlgorithm.Ed25519 => seq.write_oid(Oid.parse(oids.ED25519).unwrap()),
+        }
+        w.write_sequence(seq)
+    }
+
+    /// The AlgorithmIdentifier's DER.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{HashAlg, SignatureAlgorithm}
+    /// assert_eq(SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha256 }.to_der().to_hex().as_str(), "300a06082a8648ce3d040302")
+    /// ```
+    fn to_der(self): List<u8> {
+        let mut w = DerWriter.new()
+        self.write(mut w)
+        w.finish()
+    }
+}
+
+SignatureAlgorithm : Display {
+    fn fmt(self, mut f: Formatter) {
+        f.pad_plain(self.name().as_str())
+    }
+}
+
+priv fn hash_short(hash: HashAlg): str {
+    match hash {
+        HashAlg.Sha1 => "sha1",
+        HashAlg.Sha224 => "sha224",
+        HashAlg.Sha256 => "sha256",
+        HashAlg.Sha384 => "sha384",
+        HashAlg.Sha512 => "sha512",
+        // lint: allow(else_on_local_enum)
+        else => hash.name(),
+    }
+}
+
+/// The hash a hash AlgorithmIdentifier names.
+priv fn read_hash_identifier(mut r: DerReader): Result<HashAlg, X509Error> {
+    let mut seq = r.read_sequence()?
+    let oid = seq.read_oid()?
+    if seq.next_is(TAG_NULL) {
+        seq.read_null()?
+    }
+    seq.finish()?
+    hash_from_oid(oid)
+}
+
+priv fn hash_from_oid(oid: Oid): Result<HashAlg, X509Error> {
+    if oid.is(oids.SHA1) {
+        Result.Ok(HashAlg.Sha1)
+    } else if oid.is(oids.SHA224) {
+        Result.Ok(HashAlg.Sha224)
+    } else if oid.is(oids.SHA256) {
+        Result.Ok(HashAlg.Sha256)
+    } else if oid.is(oids.SHA384) {
+        Result.Ok(HashAlg.Sha384)
+    } else if oid.is(oids.SHA512) {
+        Result.Ok(HashAlg.Sha512)
+    } else {
+        Result.Err(X509Error.Unsupported { what: format("hash algorithm {}", oid) })
+    }
+}
+
+priv fn write_hash_identifier(mut w: DerWriter, hash: HashAlg) {
+    let oid = match hash {
+        HashAlg.Sha1 => oids.SHA1,
+        HashAlg.Sha224 => oids.SHA224,
+        HashAlg.Sha384 => oids.SHA384,
+        HashAlg.Sha512 => oids.SHA512,
+        // lint: allow(else_on_local_enum)
+        else => oids.SHA256,
+    }
+    let mut seq = DerWriter.new()
+    seq.write_oid(Oid.parse(oid).unwrap())
+    seq.write_null()
+    w.write_sequence(seq)
+}
+
+// RSASSA-PSS-params (RFC 4055 3.1): [0] hash DEFAULT sha1, [1] MGF1 over a hash DEFAULT sha1, [2] salt length
+// DEFAULT 20, [3] trailer field DEFAULT 1. MGF1 must use the signature's hash.
+priv fn read_pss_params(mut r: DerReader): Result<SignatureAlgorithm, X509Error> {
+    let mut params = r.read_sequence()?
+    let mut hash = HashAlg.Sha1
+    let mut mgf_hash = HashAlg.Sha1
+    let mut salt_len: u64 = 20
+    match params.read_explicit(0)? {
+        Option.Some(mut inner) => {
+            hash = read_hash_identifier(mut inner)?
+            inner.finish()?
+        }
+        Option.None => {}
+    }
+    match params.read_explicit(1)? {
+        Option.Some(mut inner) => {
+            let mut mgf = inner.read_sequence()?
+            let oid = mgf.read_oid()?
+            if !oid.is(oids.MGF1) {
+                return Result.Err(X509Error.Unsupported { what: format("mask generation function {}", oid) })
+            }
+            mgf_hash = read_hash_identifier(mut mgf)?
+            mgf.finish()?
+            inner.finish()?
+        }
+        Option.None => {}
+    }
+    match params.read_explicit(2)? {
+        Option.Some(mut inner) => {
+            salt_len = inner.read_u64()?
+            inner.finish()?
+        }
+        Option.None => {}
+    }
+    match params.read_explicit(3)? {
+        Option.Some(mut inner) => {
+            if inner.read_u64()? != 1 {
+                return Result.Err(
+                    X509Error.Unsupported { what: "an RSASSA-PSS trailer field other than 1".to_string() },
+                )
+            }
+            inner.finish()?
+        }
+        Option.None => {}
+    }
+    params.finish()?
+    if mgf_hash != hash {
+        return Result.Err(X509Error.Unsupported { what: "RSASSA-PSS with MGF1 over a different hash".to_string() })
+    }
+    if salt_len > 1024 {
+        return Result.Err(X509Error.Unsupported { what: "an RSASSA-PSS salt longer than 1024 bytes".to_string() })
+    }
+    Result.Ok(SignatureAlgorithm.RsaPss { hash, salt_len: salt_len as usize })
+}

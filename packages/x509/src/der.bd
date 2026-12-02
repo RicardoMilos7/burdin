@@ -1,0 +1,1855 @@
+// DER (ITU-T X.690, Distinguished Encoding Rules): a strict reader and a writer, and the value types they share:
+// object identifiers, bit strings, and times. The reader accepts DER only: definite, minimal lengths, minimal
+// integers, `0x00`/`0xff` booleans, zero unused bits in a bit string, and the time forms RFC 5280 allows. A tag is
+// one byte, so tag numbers above 30 are not supported.
+
+use errors.X509Error
+
+/// The universal tags this package reads and writes.
+const TAG_BOOLEAN: u8 = 0x01
+/// The tag of INTEGER.
+const TAG_INTEGER: u8 = 0x02
+/// The tag of BIT STRING.
+const TAG_BIT_STRING: u8 = 0x03
+/// The tag of OCTET STRING.
+const TAG_OCTET_STRING: u8 = 0x04
+/// The tag of NULL.
+const TAG_NULL: u8 = 0x05
+/// The tag of OBJECT IDENTIFIER.
+const TAG_OID: u8 = 0x06
+/// The tag of ENUMERATED.
+const TAG_ENUMERATED: u8 = 0x0a
+/// The tag of UTF8String.
+const TAG_UTF8_STRING: u8 = 0x0c
+/// The tag of NumericString.
+const TAG_NUMERIC_STRING: u8 = 0x12
+/// The tag of PrintableString.
+const TAG_PRINTABLE_STRING: u8 = 0x13
+/// The tag of TeletexString (T61String).
+const TAG_TELETEX_STRING: u8 = 0x14
+/// The tag of IA5String.
+const TAG_IA5_STRING: u8 = 0x16
+/// The tag of UTCTime.
+const TAG_UTC_TIME: u8 = 0x17
+/// The tag of GeneralizedTime.
+const TAG_GENERALIZED_TIME: u8 = 0x18
+/// The tag of VisibleString.
+const TAG_VISIBLE_STRING: u8 = 0x1a
+/// The tag of UniversalString.
+const TAG_UNIVERSAL_STRING: u8 = 0x1c
+/// The tag of BMPString.
+const TAG_BMP_STRING: u8 = 0x1e
+/// The tag of SEQUENCE (constructed).
+const TAG_SEQUENCE: u8 = 0x30
+/// The tag of SET (constructed).
+const TAG_SET: u8 = 0x31
+
+/// The tag of a context-specific element `[n]`: constructed for an explicit tag or a constructed implicit one,
+/// primitive otherwise.
+///
+/// ```
+/// # use x509
+/// assert_eq(x509.context_tag(0, true), 0xa0)
+/// assert_eq(x509.context_tag(2, false), 0x82)
+/// ```
+fn context_tag(n: u8, constructed: bool): u8 {
+    if constructed {
+        0xa0 | n
+    } else {
+        0x80 | n
+    }
+}
+
+priv fn der_error(offset: usize, what: str): X509Error {
+    X509Error.Der { offset, what: what.to_string() }
+}
+
+// ----- object identifiers ----------------------------------------------------------------------------------------
+
+/// An object identifier, kept in its dotted form and in its DER content bytes.
+///
+/// ```
+/// # use x509
+/// # use x509.{Oid}
+/// let oid = Oid.parse("1.2.840.113549.1.1.11").unwrap()
+/// assert_eq(oid.content().to_hex().as_str(), "2a864886f70d01010b")
+/// assert(oid.is("1.2.840.113549.1.1.11"))
+/// assert_eq(Oid.from_content(oid.content().as_slice()).unwrap(), oid)
+/// ```
+struct Oid : Clone, Eq, Hash, Debug, Default {
+    priv text: String,
+    priv bytes: List<u8>,
+}
+
+Oid {
+    /// Parses the dotted form: at least two arcs, the first 0, 1, or 2, the second below 40 unless the first is 2.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Oid}
+    /// let oid = Oid.parse("2.5.4.3").unwrap()
+    /// assert_eq(oid.to_string().as_str(), "2.5.4.3")
+    /// assert(Oid.parse("3.1").is_err())
+    /// ```
+    fn parse(text: str): Result<Oid, X509Error> {
+        let mut arcs = List<u64>.new()
+        for part in text.split(".") {
+            if part.is_empty() || part.len() > 19 {
+                return Result.Err(X509Error.Malformed { what: format("object identifier `{}`", text) })
+            }
+            for c in part.chars() {
+                if !c.is_ascii_digit() {
+                    return Result.Err(X509Error.Malformed { what: format("object identifier `{}`", text) })
+                }
+            }
+            if part.len() > 1 && part.starts_with("0") {
+                return Result.Err(X509Error.Malformed { what: format("object identifier `{}`", text) })
+            }
+            arcs.push(u64.parse(part).unwrap())
+        }
+        if arcs.len() < 2 || arcs[0] > 2 || (arcs[0] < 2 && arcs[1] >= 40) || arcs[1] > 0xffff_ffff_ffff {
+            return Result.Err(X509Error.Malformed { what: format("object identifier `{}`", text) })
+        }
+        let mut bytes = List<u8>.new()
+        push_base128(mut bytes, arcs[0] * 40 + arcs[1])
+        let mut i: usize = 2
+        while i < arcs.len() {
+            push_base128(mut bytes, arcs[i])
+            i = i + 1
+        }
+        Result.Ok(Oid { text: text.to_string(), bytes })
+    }
+
+    /// Reads the content bytes of an OBJECT IDENTIFIER element (the bytes after its tag and length).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Oid}
+    /// let oid = Oid.from_content(hex_decode("550403").unwrap().as_slice()).unwrap()
+    /// assert_eq(oid.as_str(), "2.5.4.3")
+    /// ```
+    fn from_content(content: [u8]): Result<Oid, X509Error> {
+        if content.is_empty() {
+            return Result.Err(der_error(0, "empty object identifier"))
+        }
+        let mut text = String.new()
+        let mut value: u64 = 0
+        let mut start = true
+        let mut first = true
+        let mut i: usize = 0
+        while i < content.len() {
+            let b = content[i]
+            if start && b == 0x80 {
+                return Result.Err(der_error(i, "object identifier arc with a leading zero byte"))
+            }
+            if value > (0xffff_ffff_ffff_ffff >> 7) {
+                return Result.Err(der_error(i, "object identifier arc does not fit in 64 bits"))
+            }
+            value = (value << 7) | ((b & 0x7f) as u64)
+            start = false
+            if b & 0x80 == 0 {
+                if first {
+                    if value < 40 {
+                        text.push_str("0.")
+                        text.push_str(value.to_string().as_str())
+                    } else if value < 80 {
+                        text.push_str("1.")
+                        text.push_str((value - 40).to_string().as_str())
+                    } else {
+                        text.push_str("2.")
+                        text.push_str((value - 80).to_string().as_str())
+                    }
+                    first = false
+                } else {
+                    text.push('.')
+                    text.push_str(value.to_string().as_str())
+                }
+                value = 0
+                start = true
+            }
+            i = i + 1
+        }
+        if !start {
+            return Result.Err(der_error(content.len(), "object identifier ends inside an arc"))
+        }
+        Result.Ok(Oid { text, bytes: content.to_list() })
+    }
+
+    /// The dotted form, such as `2.5.4.3`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Oid}
+    /// assert_eq(Oid.parse("1.3.101.112").unwrap().as_str(), "1.3.101.112")
+    /// ```
+    fn as_str(self): str {
+        self.text.as_str()
+    }
+
+    /// Whether this is the identifier written `dotted`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Oid}
+    /// let oid = Oid.parse("1.3.101.112").unwrap()
+    /// assert(oid.is("1.3.101.112"))
+    /// assert(!oid.is("1.3.101.113"))
+    /// ```
+    fn is(self, dotted: str): bool {
+        self.text.as_str() == dotted
+    }
+
+    /// The DER content bytes.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Oid}
+    /// assert_eq(Oid.parse("2.5.4.3").unwrap().content().to_hex().as_str(), "550403")
+    /// ```
+    fn content(self): List<u8> {
+        self.bytes.clone()
+    }
+}
+
+Oid : Display {
+    fn fmt(self, mut f: Formatter) {
+        f.pad_plain(self.text.as_str())
+    }
+}
+
+priv fn push_base128(mut out: List<u8>, value: u64) {
+    let mut groups = List<u8>.new()
+    let mut v = value
+    groups.push((v & 0x7f) as u8)
+    v = v >> 7
+    while v > 0 {
+        groups.push(((v & 0x7f) as u8) | 0x80)
+        v = v >> 7
+    }
+    let mut i = groups.len()
+    while i > 0 {
+        i = i - 1
+        out.push(groups[i])
+    }
+}
+
+// ----- bit strings -----------------------------------------------------------------------------------------------
+
+/// A BIT STRING: whole bytes and the number of unused low bits in the last one (0 to 7, always 0 when empty).
+///
+/// ```
+/// # use x509
+/// # use x509.{BitString}
+/// let bits = BitString.from_bytes("ab".as_bytes())
+/// assert_eq(bits.unused, 0)
+/// assert(bits.bit(1))
+/// ```
+struct BitString : Clone, Eq, Debug, Default {
+    bytes: List<u8>,
+    unused: u8,
+}
+
+BitString {
+    /// A bit string of whole bytes.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{BitString}
+    /// let bits = BitString.from_bytes(hex_decode("80").unwrap().as_slice())
+    /// assert(bits.bit(0))
+    /// assert_eq(bits.len(), 8)
+    /// ```
+    fn from_bytes(bytes: [u8]): BitString {
+        BitString { bytes: bytes.to_list(), unused: 0 }
+    }
+
+    /// The bit string whose bit `i` (counted from the first, most significant bit) is set for each index in `bits`,
+    /// with trailing zero bits removed (the DER form of a named-bit list such as KeyUsage).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{BitString}
+    /// let named = List<usize>.from([0, 5])
+    /// let bits = BitString.from_named_bits(named.as_slice())
+    /// assert_eq(bits.bytes.to_hex().as_str(), "84")
+    /// assert_eq(bits.unused, 2)
+    /// ```
+    fn from_named_bits(bits: [usize]): BitString {
+        let mut highest: usize = 0
+        let mut seen = false
+        for b in bits {
+            if !seen || b > highest {
+                highest = b
+            }
+            seen = true
+        }
+        if !seen {
+            return BitString { bytes: List<u8>.new(), unused: 0 }
+        }
+        let mut bytes = List<u8>.new()
+        bytes.resize(highest / 8 + 1, 0)
+        for b in bits {
+            bytes[b / 8] = bytes[b / 8] | (0x80 >> ((b % 8) as u8))
+        }
+        BitString { bytes, unused: (7 - highest % 8) as u8 }
+    }
+
+    /// Whether bit `i` (from the first, most significant bit) is set; bits past the end are clear.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{BitString}
+    /// let bits = BitString.from_bytes(hex_decode("40").unwrap().as_slice())
+    /// assert(bits.bit(1))
+    /// assert(!bits.bit(0))
+    /// assert(!bits.bit(100))
+    /// ```
+    fn bit(self, i: usize): bool {
+        if i / 8 >= self.bytes.len() {
+            return false
+        }
+        if i / 8 == self.bytes.len() - 1 && (i % 8) >= 8 - (self.unused as usize) {
+            return false
+        }
+        (self.bytes[i / 8] >> ((7 - i % 8) as u8)) & 1 == 1
+    }
+
+    /// The number of bits.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{BitString}
+    /// assert_eq(BitString.from_bytes(hex_decode("ff00").unwrap().as_slice()).len(), 16)
+    /// ```
+    fn len(self): usize {
+        self.bytes.len() * 8 - (self.unused as usize)
+    }
+}
+
+// ----- times -----------------------------------------------------------------------------------------------------
+
+/// A UTC date and time to the second, as UTCTime and GeneralizedTime carry it. Ordering is chronological.
+///
+/// ```
+/// # use x509
+/// # use x509.{DateTime}
+/// let t = DateTime.from_unix(1700000000)
+/// assert_eq(format("{}", t).as_str(), "2023-11-14T22:13:20Z")
+/// assert_eq(t.to_unix(), 1700000000)
+/// ```
+struct DateTime : Copy, Clone, Eq, Ord, Hash, Debug, Default {
+    year: i32,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+}
+
+DateTime {
+    /// The time `secs` seconds after 1970-01-01T00:00:00Z (negative before it).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DateTime}
+    /// assert_eq(DateTime.from_unix(1700000000).to_string().as_str(), "2023-11-14T22:13:20Z")
+    /// ```
+    fn from_unix(secs: i64): DateTime {
+        let days = secs.div_euclid(86400)
+        let rem = secs.rem_euclid(86400)
+        // Howard Hinnant's civil_from_days.
+        let z = days + 719468
+        let era = z.div_euclid(146097)
+        let doe = z - era * 146097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = if mp < 10 { mp + 3 } else { mp - 9 }
+        let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+        DateTime {
+            year: y as i32,
+            month: m as u8,
+            day: d as u8,
+            hour: (rem / 3600) as u8,
+            minute: ((rem % 3600) / 60) as u8,
+            second: (rem % 60) as u8,
+        }
+    }
+
+    /// Seconds since 1970-01-01T00:00:00Z.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DateTime}
+    /// assert_eq(DateTime.new(2023, 11, 14, 22, 13, 20).unwrap().to_unix(), 1700000000)
+    /// ```
+    fn to_unix(self): i64 {
+        let m = self.month as i64
+        let y = (self.year as i64) - (if m <= 2 { 1 } else { 0 })
+        let era = y.div_euclid(400)
+        let yoe = y - era * 400
+        let mp = if m > 2 { m - 3 } else { m + 9 }
+        let doy = (153 * mp + 2) / 5 + (self.day as i64) - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let days = era * 146097 + doe - 719468
+        days * 86400 + (self.hour as i64) * 3600 + (self.minute as i64) * 60 + (self.second as i64)
+    }
+
+    /// The current time from the system clock.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DateTime}
+    /// assert(DateTime.now() > DateTime.new(2020, 1, 1, 0, 0, 0).unwrap())
+    /// ```
+    fn now(): DateTime {
+        DateTime.from_unix(SystemTime.now().unix_secs())
+    }
+
+    /// Builds a time from its parts; `None` when a part is out of range.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DateTime}
+    /// assert(DateTime.new(2024, 2, 29, 12, 0, 0).is_some())
+    /// assert(DateTime.new(2023, 2, 29, 12, 0, 0).is_none())
+    /// ```
+    fn new(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8): Option<DateTime> {
+        if year < 0 || year > 9999 || month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) {
+            return Option.None
+        }
+        if hour > 23 || minute > 59 || second > 59 {
+            return Option.None
+        }
+        Option.Some(DateTime { year, month, day, hour, minute, second })
+    }
+
+    /// This time plus `secs` seconds.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DateTime}
+    /// let t = DateTime.new(2024, 12, 31, 23, 0, 0).unwrap().add_seconds(3600)
+    /// assert_eq(t.to_string().as_str(), "2025-01-01T00:00:00Z")
+    /// ```
+    fn add_seconds(self, secs: i64): DateTime {
+        DateTime.from_unix(self.to_unix() + secs)
+    }
+}
+
+DateTime : Display {
+    fn fmt(self, mut f: Formatter) {
+        f.pad_plain(
+            format(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                self.year,
+                self.month,
+                self.day,
+                self.hour,
+                self.minute,
+                self.second,
+            ).as_str(),
+        )
+    }
+}
+
+priv fn days_in_month(year: i32, month: u8): u8 {
+    if month == 2 {
+        if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+            return 29
+        }
+        return 28
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 {
+        return 30
+    }
+    31
+}
+
+priv fn digits(content: [u8], at: usize, count: usize): Option<u32> {
+    let mut v: u32 = 0
+    let mut i: usize = 0
+    while i < count {
+        let c = content[at + i]
+        if c < 0x30 || c > 0x39 {
+            return Option.None
+        }
+        v = v * 10 + ((c - 0x30) as u32)
+        i = i + 1
+    }
+    Option.Some(v)
+}
+
+priv fn parse_time(tag: u8, content: [u8], offset: usize): Result<DateTime, X509Error> {
+    // UTCTime is YYMMDDHHMMSSZ and GeneralizedTime YYYYMMDDHHMMSSZ (RFC 5280, 4.1.2.5): seconds present, `Z`, and
+    // no fraction.
+    let year_len: usize = if tag == TAG_UTC_TIME { 2 } else { 4 }
+    if content.len() != year_len + 11 || content[content.len() - 1] != 0x5a {
+        return Result.Err(der_error(offset, "time is not in the form YYMMDDHHMMSSZ or YYYYMMDDHHMMSSZ"))
+    }
+    let mut year: i32 = 0
+    match digits(content, 0, year_len) {
+        Option.Some(v) => year = v as i32,
+        Option.None => return Result.Err(der_error(offset, "time has a non-digit")),
+    }
+    if tag == TAG_UTC_TIME {
+        year = if year >= 50 { 1900 + year } else { 2000 + year }
+    }
+    let mut parts = List<u8>.new()
+    let mut i: usize = 0
+    while i < 5 {
+        match digits(content, year_len + 2 * i, 2) {
+            Option.Some(v) => parts.push(v as u8),
+            Option.None => return Result.Err(der_error(offset, "time has a non-digit")),
+        }
+        i = i + 1
+    }
+    match DateTime.new(year, parts[0], parts[1], parts[2], parts[3], parts[4]) {
+        Option.Some(t) => Result.Ok(t),
+        Option.None => Result.Err(der_error(offset, "time is out of range")),
+    }
+}
+
+// ----- elements --------------------------------------------------------------------------------------------------
+
+/// One element: its tag, its content bytes, and the offset of its tag in the outermost input.
+///
+/// ```
+/// # use x509
+/// # use x509.{DerReader}
+/// let der = hex_decode("0403616263").unwrap()
+/// let tlv = DerReader.new(der.as_slice()).read_tlv().unwrap()
+/// assert_eq(tlv.tag, 0x04)
+/// assert_eq(tlv.content.to_hex().as_str(), "616263")
+/// assert_eq(tlv.offset, 0)
+/// ```
+struct Tlv : Clone, Eq, Debug {
+    tag: u8,
+    content: List<u8>,
+    offset: usize,
+}
+
+// ----- the reader ------------------------------------------------------------------------------------------------
+
+/// Reads a sequence of DER elements from a byte string, one at a time. A constructed element is read with
+/// `read_sequence` (or `read_set`, `read_explicit`), which gives a reader over its content; `finish` checks that a
+/// reader has nothing left. Offsets in errors count from the start of the outermost input.
+///
+/// ```
+/// # use x509
+/// # use x509.{DerReader}
+/// let der = hex_decode("3006020105010100").unwrap()
+/// let mut outer = DerReader.new(der.as_slice())
+/// let mut seq = outer.read_sequence().unwrap()
+/// assert_eq(seq.read_u64().unwrap(), 5)
+/// assert_eq(seq.read_bool().unwrap(), false)
+/// seq.finish().unwrap()
+/// outer.finish().unwrap()
+/// ```
+struct DerReader : Clone, Debug {
+    priv data: List<u8>,
+    priv pos: usize,
+    priv base: usize,
+}
+
+DerReader {
+    /// A reader over `data`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0500").unwrap()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// r.read_null().unwrap()
+    /// r.finish().unwrap()
+    /// ```
+    fn new(data: [u8]): DerReader {
+        DerReader { data: data.to_list(), pos: 0, base: 0 }
+    }
+
+    /// Whether every element has been read.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0500").unwrap()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// assert(!r.is_empty())
+    /// r.read_null().unwrap()
+    /// assert(r.is_empty())
+    /// ```
+    fn is_empty(self): bool {
+        self.pos >= self.data.len()
+    }
+
+    /// The offset of the next element in the outermost input.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("05000500").unwrap()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// r.read_null().unwrap()
+    /// assert_eq(r.offset(), 2)
+    /// ```
+    fn offset(self): usize {
+        self.base + self.pos
+    }
+
+    /// The tag of the next element, without reading it.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("020101").unwrap()
+    /// let r = DerReader.new(der.as_slice())
+    /// assert_eq(r.peek_tag(), Option.Some(0x02))
+    /// ```
+    fn peek_tag(self): Option<u8> {
+        if self.pos < self.data.len() {
+            Option.Some(self.data[self.pos])
+        } else {
+            Option.None
+        }
+    }
+
+    /// Whether the next element has tag `tag`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("020101").unwrap()
+    /// let r = DerReader.new(der.as_slice())
+    /// assert(r.next_is(x509.der.TAG_INTEGER))
+    /// assert(!r.next_is(x509.der.TAG_NULL))
+    /// ```
+    fn next_is(self, tag: u8): bool {
+        match self.peek_tag() {
+            Option.Some(t) => t == tag,
+            Option.None => false,
+        }
+    }
+
+    // Reads the next element's header and returns (tag, content start, content end) in `data`.
+    priv fn header(mut self): Result<(u8, usize, usize), X509Error> {
+        let start = self.pos
+        let at = self.base + start
+        if start >= self.data.len() {
+            return Result.Err(der_error(at, "expected an element, found the end of the input"))
+        }
+        let tag = self.data[start]
+        if tag & 0x1f == 0x1f {
+            return Result.Err(der_error(at, "tag numbers above 30 are not supported"))
+        }
+        if start + 1 >= self.data.len() {
+            return Result.Err(der_error(at, "element has no length"))
+        }
+        let first = self.data[start + 1]
+        let mut len: usize = 0
+        let mut content = start + 2
+        if first < 0x80 {
+            len = first as usize
+        } else if first == 0x80 {
+            return Result.Err(der_error(at, "indefinite length is not DER"))
+        } else {
+            let count = (first & 0x7f) as usize
+            if count > 4 {
+                return Result.Err(der_error(at, "length is too long"))
+            }
+            if start + 2 + count > self.data.len() {
+                return Result.Err(der_error(at, "length runs past the end of the input"))
+            }
+            if self.data[start + 2] == 0 {
+                return Result.Err(der_error(at, "length is not minimal"))
+            }
+            let mut i: usize = 0
+            while i < count {
+                len = (len << 8) | (self.data[start + 2 + i] as usize)
+                i = i + 1
+            }
+            if len < 0x80 {
+                return Result.Err(der_error(at, "length is not minimal"))
+            }
+            content = start + 2 + count
+        }
+        if len > self.data.len() - content {
+            return Result.Err(der_error(at, "element runs past the end of the input"))
+        }
+        self.pos = content + len
+        Result.Ok((tag, content, content + len))
+    }
+
+    /// Reads the next element, whatever its tag.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0101ff").unwrap()
+    /// let tlv = DerReader.new(der.as_slice()).read_tlv().unwrap()
+    /// assert_eq(tlv.tag, 0x01)
+    /// assert_eq(tlv.content.to_hex().as_str(), "ff")
+    /// ```
+    fn read_tlv(mut self): Result<Tlv, X509Error> {
+        let offset = self.base + self.pos
+        let (tag, from, to) = self.header()?
+        Result.Ok(Tlv { tag, content: self.data[from..to].to_list(), offset })
+    }
+
+    /// Reads the next element whatever its tag and returns its whole encoding: tag, length, and content.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0101ff0500").unwrap()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// assert_eq(r.read_raw().unwrap().to_hex().as_str(), "0101ff")
+    /// ```
+    fn read_raw(mut self): Result<List<u8>, X509Error> {
+        let start = self.pos
+        let (_, _, to) = self.header()?
+        Result.Ok(self.data[start..to].to_list())
+    }
+
+    /// Reads the next element, which must have tag `tag`, and returns its content.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0403616263").unwrap()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// assert_eq(r.read_element(x509.der.TAG_OCTET_STRING).unwrap().to_hex().as_str(), "616263")
+    /// ```
+    fn read_element(mut self, tag: u8): Result<List<u8>, X509Error> {
+        let at = self.offset()
+        match self.peek_tag() {
+            Option.Some(t) => {
+                if t != tag {
+                    return Result.Err(der_error(at, format("expected tag 0x{:02x}, found 0x{:02x}", tag, t).as_str()))
+                }
+            }
+            Option.None => {
+                return Result.Err(
+                    der_error(at, format("expected tag 0x{:02x}, found the end of the input", tag).as_str()),
+                )
+            }
+        }
+        let (_, from, to) = self.header()?
+        Result.Ok(self.data[from..to].to_list())
+    }
+
+    // A reader over the content of the next element, which must have tag `tag`.
+    priv fn read_constructed(mut self, tag: u8): Result<DerReader, X509Error> {
+        let at = self.offset()
+        match self.peek_tag() {
+            Option.Some(t) => {
+                if t != tag {
+                    return Result.Err(der_error(at, format("expected tag 0x{:02x}, found 0x{:02x}", tag, t).as_str()))
+                }
+            }
+            Option.None => {
+                return Result.Err(
+                    der_error(at, format("expected tag 0x{:02x}, found the end of the input", tag).as_str()),
+                )
+            }
+        }
+        let (_, from, to) = self.header()?
+        Result.Ok(DerReader { data: self.data[from..to].to_list(), pos: 0, base: self.base + from })
+    }
+
+    /// A reader over the content of the next element, a SEQUENCE.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("3003020107").unwrap()
+    /// let mut seq = DerReader.new(der.as_slice()).read_sequence().unwrap()
+    /// assert_eq(seq.read_u64().unwrap(), 7)
+    /// seq.finish().unwrap()
+    /// ```
+    fn read_sequence(mut self): Result<DerReader, X509Error> {
+        self.read_constructed(TAG_SEQUENCE)
+    }
+
+    /// A reader over the content of the next element, a SET.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("3103020107").unwrap()
+    /// let mut set = DerReader.new(der.as_slice()).read_set().unwrap()
+    /// assert_eq(set.read_u64().unwrap(), 7)
+    /// ```
+    fn read_set(mut self): Result<DerReader, X509Error> {
+        self.read_constructed(TAG_SET)
+    }
+
+    /// A reader over the content of the next element when it is the explicit tag `[n]`, or `None` when the next
+    /// element is something else (or there is none).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("a003020102").unwrap()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// assert(r.read_explicit(1).unwrap().is_none())
+    /// let mut inner = r.read_explicit(0).unwrap().unwrap()
+    /// assert_eq(inner.read_u64().unwrap(), 2)
+    /// ```
+    fn read_explicit(mut self, n: u8): Result<Option<DerReader>, X509Error> {
+        if !self.next_is(context_tag(n, true)) {
+            return Result.Ok(Option.None)
+        }
+        Result.Ok(Option.Some(self.read_constructed(context_tag(n, true))?))
+    }
+
+    /// A reader over the content of the next element, any constructed element with tag `tag`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader, context_tag}
+    /// let der = hex_decode("a103020102").unwrap()
+    /// let mut inner = DerReader.new(der.as_slice()).read_tagged(context_tag(1, true)).unwrap()
+    /// assert_eq(inner.read_u64().unwrap(), 2)
+    /// ```
+    fn read_tagged(mut self, tag: u8): Result<DerReader, X509Error> {
+        self.read_constructed(tag)
+    }
+
+    /// Reads a BOOLEAN.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0101ff").unwrap()
+    /// assert(DerReader.new(der.as_slice()).read_bool().unwrap())
+    /// let bad = hex_decode("010101").unwrap()
+    /// assert(DerReader.new(bad.as_slice()).read_bool().is_err())
+    /// ```
+    fn read_bool(mut self): Result<bool, X509Error> {
+        let at = self.offset()
+        let content = self.read_element(TAG_BOOLEAN)?
+        if content.len() != 1 {
+            return Result.Err(der_error(at, "BOOLEAN must be one byte"))
+        }
+        if content[0] == 0 {
+            Result.Ok(false)
+        } else if content[0] == 0xff {
+            Result.Ok(true)
+        } else {
+            Result.Err(der_error(at, "BOOLEAN must be 0x00 or 0xff"))
+        }
+    }
+
+    /// Reads an INTEGER (or, with `tag`, an implicitly tagged one) and returns its minimal two's-complement bytes.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader, context_tag}
+    /// let der = hex_decode("8001ff").unwrap()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// assert_eq(r.read_integer_tagged(context_tag(0, false)).unwrap().to_hex().as_str(), "ff")
+    /// ```
+    fn read_integer_tagged(mut self, tag: u8): Result<List<u8>, X509Error> {
+        let at = self.offset()
+        let content = self.read_element(tag)?
+        check_integer(content.as_slice(), at)?
+        Result.Ok(content)
+    }
+
+    /// Reads an INTEGER and returns its minimal two's-complement bytes.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0202ff7f").unwrap()
+    /// assert_eq(DerReader.new(der.as_slice()).read_integer().unwrap().to_hex().as_str(), "ff7f")
+    /// ```
+    fn read_integer(mut self): Result<List<u8>, X509Error> {
+        self.read_integer_tagged(TAG_INTEGER)
+    }
+
+    /// Reads a non-negative INTEGER and returns its magnitude, big-endian with no leading zero byte (one zero byte for
+    /// zero).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("02020080").unwrap()
+    /// assert_eq(DerReader.new(der.as_slice()).read_unsigned().unwrap().to_hex().as_str(), "80")
+    /// let negative = hex_decode("020180").unwrap()
+    /// assert(DerReader.new(negative.as_slice()).read_unsigned().is_err())
+    /// ```
+    fn read_unsigned(mut self): Result<List<u8>, X509Error> {
+        let at = self.offset()
+        let content = self.read_integer()?
+        if content[0] & 0x80 != 0 {
+            return Result.Err(der_error(at, "INTEGER is negative"))
+        }
+        if content.len() > 1 && content[0] == 0 {
+            return Result.Ok(content[1..content.len()].to_list())
+        }
+        Result.Ok(content)
+    }
+
+    /// Reads an INTEGER that fits in an `i64`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0202ff7f").unwrap()
+    /// assert_eq(DerReader.new(der.as_slice()).read_i64().unwrap(), -129)
+    /// ```
+    fn read_i64(mut self): Result<i64, X509Error> {
+        let at = self.offset()
+        let content = self.read_integer()?
+        integer_to_i64(content.as_slice(), at)
+    }
+
+    /// Reads a non-negative INTEGER that fits in a `u64`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("02020100").unwrap()
+    /// assert_eq(DerReader.new(der.as_slice()).read_u64().unwrap(), 256)
+    /// ```
+    fn read_u64(mut self): Result<u64, X509Error> {
+        let at = self.offset()
+        let magnitude = self.read_unsigned()?
+        if magnitude.len() > 8 {
+            return Result.Err(der_error(at, "INTEGER does not fit in 64 bits"))
+        }
+        let mut v: u64 = 0
+        for b in magnitude.as_slice() {
+            v = (v << 8) | (b as u64)
+        }
+        Result.Ok(v)
+    }
+
+    /// Reads an ENUMERATED that fits in an `i64`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0a0101").unwrap()
+    /// assert_eq(DerReader.new(der.as_slice()).read_enumerated().unwrap(), 1)
+    /// ```
+    fn read_enumerated(mut self): Result<i64, X509Error> {
+        let at = self.offset()
+        let content = self.read_element(TAG_ENUMERATED)?
+        check_integer(content.as_slice(), at)?
+        integer_to_i64(content.as_slice(), at)
+    }
+
+    /// Reads a NULL.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0500").unwrap()
+    /// DerReader.new(der.as_slice()).read_null().unwrap()
+    /// ```
+    fn read_null(mut self): Result<(), X509Error> {
+        let at = self.offset()
+        let content = self.read_element(TAG_NULL)?
+        if !content.is_empty() {
+            return Result.Err(der_error(at, "NULL has content"))
+        }
+        Result.Ok(())
+    }
+
+    /// Reads an OBJECT IDENTIFIER.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0603550403").unwrap()
+    /// assert_eq(DerReader.new(der.as_slice()).read_oid().unwrap().as_str(), "2.5.4.3")
+    /// ```
+    fn read_oid(mut self): Result<Oid, X509Error> {
+        let at = self.offset()
+        let content = self.read_element(TAG_OID)?
+        match Oid.from_content(content.as_slice()) {
+            Result.Ok(oid) => Result.Ok(oid),
+            Result.Err(X509Error.Der { offset, what }) => Result.Err(X509Error.Der { offset: at + 2 + offset, what }),
+            Result.Err(e) => Result.Err(e),
+        }
+    }
+
+    /// Reads an OCTET STRING.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0402abcd").unwrap()
+    /// assert_eq(DerReader.new(der.as_slice()).read_octet_string().unwrap().to_hex().as_str(), "abcd")
+    /// ```
+    fn read_octet_string(mut self): Result<List<u8>, X509Error> {
+        self.read_element(TAG_OCTET_STRING)
+    }
+
+    /// Reads a BIT STRING (or, with `tag`, an implicitly tagged one).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader, context_tag}
+    /// let der = hex_decode("81020680").unwrap()
+    /// let bits = DerReader.new(der.as_slice()).read_bit_string_tagged(context_tag(1, false)).unwrap()
+    /// assert(bits.bit(0))
+    /// ```
+    fn read_bit_string_tagged(mut self, tag: u8): Result<BitString, X509Error> {
+        let at = self.offset()
+        let content = self.read_element(tag)?
+        if content.is_empty() {
+            return Result.Err(der_error(at, "BIT STRING has no unused-bits byte"))
+        }
+        let unused = content[0]
+        if unused > 7 || (content.len() == 1 && unused != 0) {
+            return Result.Err(der_error(at, "BIT STRING has a bad unused-bits count"))
+        }
+        if unused > 0 && content[content.len() - 1] & ((1 << unused) - 1) != 0 {
+            return Result.Err(der_error(at, "BIT STRING has unused bits that are not zero"))
+        }
+        Result.Ok(BitString { bytes: content[1..content.len()].to_list(), unused })
+    }
+
+    /// Reads a BIT STRING.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("03020780").unwrap()
+    /// let bits = DerReader.new(der.as_slice()).read_bit_string().unwrap()
+    /// assert_eq(bits.unused, 7)
+    /// assert(bits.bit(0))
+    /// ```
+    fn read_bit_string(mut self): Result<BitString, X509Error> {
+        self.read_bit_string_tagged(TAG_BIT_STRING)
+    }
+
+    /// Reads a BIT STRING of whole bytes (a key or a signature) and returns them.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("030300abcd").unwrap()
+    /// assert_eq(DerReader.new(der.as_slice()).read_bit_string_bytes().unwrap().to_hex().as_str(), "abcd")
+    /// ```
+    fn read_bit_string_bytes(mut self): Result<List<u8>, X509Error> {
+        let at = self.offset()
+        let bits = self.read_bit_string()?
+        if bits.unused != 0 {
+            return Result.Err(der_error(at, "BIT STRING is not a whole number of bytes"))
+        }
+        Result.Ok(bits.bytes)
+    }
+
+    /// Reads any of the character-string types X.509 uses (UTF8String, PrintableString, IA5String, VisibleString,
+    /// NumericString, TeletexString as Latin-1, BMPString, UniversalString) and returns the text and the tag.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("13024869").unwrap()
+    /// let (text, tag) = DerReader.new(der.as_slice()).read_any_string().unwrap()
+    /// assert_eq(text.as_str(), "Hi")
+    /// assert_eq(tag, x509.der.TAG_PRINTABLE_STRING)
+    /// ```
+    fn read_any_string(mut self): Result<(String, u8), X509Error> {
+        let at = self.offset()
+        let tlv = self.read_tlv()?
+        let text = decode_string(tlv.tag, tlv.content.as_slice(), at)?
+        Result.Ok((text, tlv.tag))
+    }
+
+    /// Reads a character string with tag `tag`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("0c024869").unwrap()
+    /// assert_eq(DerReader.new(der.as_slice()).read_string(x509.der.TAG_UTF8_STRING).unwrap().as_str(), "Hi")
+    /// ```
+    fn read_string(mut self, tag: u8): Result<String, X509Error> {
+        let at = self.offset()
+        let content = self.read_element(tag)?
+        decode_string(tag, content.as_slice(), at)
+    }
+
+    /// Reads a UTCTime or a GeneralizedTime.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("170d3235303130313030303030305a").unwrap()
+    /// let t = DerReader.new(der.as_slice()).read_time().unwrap()
+    /// assert_eq(t.to_string().as_str(), "2025-01-01T00:00:00Z")
+    /// ```
+    fn read_time(mut self): Result<DateTime, X509Error> {
+        let at = self.offset()
+        let tag = match self.peek_tag() {
+            Option.Some(t) => t,
+            Option.None => return Result.Err(der_error(at, "expected a time, found the end of the input")),
+        }
+        if tag != TAG_UTC_TIME && tag != TAG_GENERALIZED_TIME {
+            return Result.Err(der_error(at, format("expected a time, found tag 0x{:02x}", tag).as_str()))
+        }
+        let content = self.read_element(tag)?
+        parse_time(tag, content.as_slice(), at)
+    }
+
+    /// Checks that nothing is left.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerReader}
+    /// let der = hex_decode("05000500").unwrap()
+    /// let mut r = DerReader.new(der.as_slice())
+    /// r.read_null().unwrap()
+    /// assert(r.finish().is_err())
+    /// ```
+    fn finish(self): Result<(), X509Error> {
+        if self.pos < self.data.len() {
+            return Result.Err(der_error(self.base + self.pos, "unexpected data after the last element"))
+        }
+        Result.Ok(())
+    }
+}
+
+priv fn check_integer(content: [u8], at: usize): Result<(), X509Error> {
+    if content.is_empty() {
+        return Result.Err(der_error(at, "INTEGER has no content"))
+    }
+    if content.len() > 1 {
+        if (content[0] == 0 && content[1] & 0x80 == 0) || (content[0] == 0xff && content[1] & 0x80 != 0) {
+            return Result.Err(der_error(at, "INTEGER is not minimal"))
+        }
+    }
+    Result.Ok(())
+}
+
+priv fn integer_to_i64(content: [u8], at: usize): Result<i64, X509Error> {
+    if content.len() > 8 {
+        return Result.Err(der_error(at, "INTEGER does not fit in 64 bits"))
+    }
+    let mut v: i64 = if content[0] & 0x80 != 0 { -1 } else { 0 }
+    for b in content {
+        v = (v << 8) | (b as i64)
+    }
+    Result.Ok(v)
+}
+
+priv fn decode_string(tag: u8, content: [u8], at: usize): Result<String, X509Error> {
+    if tag == TAG_UTF8_STRING {
+        return match from_utf8(content) {
+            Result.Ok(s) => Result.Ok(s),
+            Result.Err(_) => Result.Err(der_error(at, "UTF8String is not UTF-8")),
+        }
+    }
+    if tag == TAG_PRINTABLE_STRING || tag == TAG_IA5_STRING || tag == TAG_VISIBLE_STRING || tag == TAG_NUMERIC_STRING {
+        let mut out = String.new()
+        for b in content {
+            let ok = if tag == TAG_IA5_STRING {
+                b < 0x80
+            } else if tag == TAG_VISIBLE_STRING {
+                b >= 0x20 && b < 0x7f
+            } else if tag == TAG_NUMERIC_STRING {
+                b == 0x20 || (b >= 0x30 && b <= 0x39)
+            } else {
+                is_printable(b)
+            }
+            if !ok {
+                return Result.Err(der_error(at, format("byte 0x{:02x} is not allowed in this string type", b).as_str()))
+            }
+            out.push(b as char)
+        }
+        return Result.Ok(out)
+    }
+    if tag == TAG_TELETEX_STRING {
+        let mut out = String.new()
+        for b in content {
+            out.push((b as u32).to_char().unwrap())
+        }
+        return Result.Ok(out)
+    }
+    if tag == TAG_BMP_STRING || tag == TAG_UNIVERSAL_STRING {
+        let width: usize = if tag == TAG_BMP_STRING { 2 } else { 4 }
+        if content.len() % width != 0 {
+            return Result.Err(der_error(at, "wide string has a partial character"))
+        }
+        let mut out = String.new()
+        let mut i: usize = 0
+        while i < content.len() {
+            let mut code: u32 = 0
+            let mut j: usize = 0
+            while j < width {
+                code = (code << 8) | (content[i + j] as u32)
+                j = j + 1
+            }
+            match code.to_char() {
+                Option.Some(c) => out.push(c),
+                Option.None => return Result.Err(
+                    der_error(at, "wide string has a character that is not a scalar value"),
+                ),
+            }
+            i = i + width
+        }
+        return Result.Ok(out)
+    }
+    Result.Err(der_error(at, format("expected a string, found tag 0x{:02x}", tag).as_str()))
+}
+
+/// Whether `b` may appear in a PrintableString.
+priv fn is_printable(b: u8): bool {
+    (b >= 0x41 && b <= 0x5a)
+        || (b >= 0x61 && b <= 0x7a)
+        || (b >= 0x30 && b <= 0x39)
+        || b == 0x20
+        || b == 0x27
+        || b == 0x28
+        || b == 0x29
+        || b == 0x2b
+        || b == 0x2c
+        || b == 0x2d
+        || b == 0x2e
+        || b == 0x2f
+        || b == 0x3a
+        || b == 0x3d
+        || b == 0x3f
+}
+
+/// Whether every byte of `text` may appear in a PrintableString.
+priv fn is_printable_text(text: str): bool {
+    for b in text.as_bytes() {
+        if !is_printable(b) {
+            return false
+        }
+    }
+    true
+}
+
+// ----- the writer ------------------------------------------------------------------------------------------------
+
+/// Builds DER. Primitive values are appended with the `write_*` methods; a constructed value is built in its own
+/// writer and appended with `write_sequence`, `write_set`, `write_explicit`, or `write_constructed`.
+///
+/// ```
+/// # use x509
+/// # use x509.{DerWriter}
+/// let mut inner = DerWriter.new()
+/// inner.write_u64(5)
+/// inner.write_bool(false)
+/// let mut outer = DerWriter.new()
+/// outer.write_sequence(inner)
+/// assert_eq(outer.finish().to_hex().as_str(), "3006020105010100")
+/// ```
+struct DerWriter : Clone, Debug, Default {
+    priv out: List<u8>,
+}
+
+DerWriter {
+    /// An empty writer.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_null()
+    /// assert_eq(w.finish().to_hex().as_str(), "0500")
+    /// ```
+    fn new(): DerWriter {
+        DerWriter { out: List<u8>.new() }
+    }
+
+    /// The bytes written so far.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_bool(true)
+    /// assert_eq(w.finish().to_hex().as_str(), "0101ff")
+    /// ```
+    fn finish(own self): List<u8> {
+        self.out
+    }
+
+    /// The bytes written so far, copied.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_null()
+    /// assert_eq(w.bytes().to_hex().as_str(), "0500")
+    /// w.write_null()
+    /// assert_eq(w.bytes().len(), 4)
+    /// ```
+    fn bytes(self): List<u8> {
+        self.out.clone()
+    }
+
+    /// Appends an element with tag `tag` and content `content`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_tlv(x509.der.TAG_OCTET_STRING, "abc".as_bytes())
+    /// assert_eq(w.finish().to_hex().as_str(), "0403616263")
+    /// ```
+    fn write_tlv(mut self, tag: u8, content: [u8]) {
+        self.out.push(tag)
+        push_length(mut self.out, content.len())
+        self.out.extend_from_slice(content)
+    }
+
+    /// Appends bytes that are already DER.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_raw(hex_decode("0500").unwrap().as_slice())
+    /// assert_eq(w.finish().to_hex().as_str(), "0500")
+    /// ```
+    fn write_raw(mut self, der: [u8]) {
+        self.out.extend_from_slice(der)
+    }
+
+    /// Appends a constructed element with tag `tag` whose content is what `inner` wrote.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter, context_tag}
+    /// let mut inner = DerWriter.new()
+    /// inner.write_null()
+    /// let mut w = DerWriter.new()
+    /// w.write_constructed(context_tag(3, true), inner)
+    /// assert_eq(w.finish().to_hex().as_str(), "a3020500")
+    /// ```
+    fn write_constructed(mut self, tag: u8, own inner: DerWriter) {
+        self.write_tlv(tag, inner.out.as_slice())
+    }
+
+    /// Appends a SEQUENCE whose content is what `inner` wrote.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut inner = DerWriter.new()
+    /// inner.write_u64(7)
+    /// let mut w = DerWriter.new()
+    /// w.write_sequence(inner)
+    /// assert_eq(w.finish().to_hex().as_str(), "3003020107")
+    /// ```
+    fn write_sequence(mut self, own inner: DerWriter) {
+        self.write_constructed(TAG_SEQUENCE, inner)
+    }
+
+    /// Appends a SET whose content is what `inner` wrote, unchanged (a SET of one element, or elements already in
+    /// order).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut inner = DerWriter.new()
+    /// inner.write_u64(7)
+    /// let mut w = DerWriter.new()
+    /// w.write_set(inner)
+    /// assert_eq(w.finish().to_hex().as_str(), "3103020107")
+    /// ```
+    fn write_set(mut self, own inner: DerWriter) {
+        self.write_constructed(TAG_SET, inner)
+    }
+
+    /// Appends a SET OF: the encodings in `elements`, sorted as DER requires.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut elements = List<List<u8>>.new()
+    /// elements.push(hex_decode("020102").unwrap())
+    /// elements.push(hex_decode("020101").unwrap())
+    /// let mut w = DerWriter.new()
+    /// w.write_set_of(elements)
+    /// assert_eq(w.finish().to_hex().as_str(), "3106020101020102")
+    /// ```
+    fn write_set_of(mut self, own elements: List<List<u8>>) {
+        // insertion sort by the encodings' bytes (a set holds few elements)
+        let mut order = List<usize>.new()
+        let mut i: usize = 0
+        while i < elements.len() {
+            let mut j = order.len()
+            while j > 0 && bytes_less(elements[i].as_slice(), elements[order[j - 1]].as_slice()) {
+                j = j - 1
+            }
+            order.insert(j, i)
+            i = i + 1
+        }
+        let mut content = List<u8>.new()
+        for k in order.as_slice() {
+            content.extend_from_slice(elements[k].as_slice())
+        }
+        self.write_tlv(TAG_SET, content.as_slice())
+    }
+
+    /// Appends the explicit tag `[n]` around what `inner` wrote.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut inner = DerWriter.new()
+    /// inner.write_u64(2)
+    /// let mut w = DerWriter.new()
+    /// w.write_explicit(0, inner)
+    /// assert_eq(w.finish().to_hex().as_str(), "a003020102")
+    /// ```
+    fn write_explicit(mut self, n: u8, own inner: DerWriter) {
+        self.write_constructed(context_tag(n, true), inner)
+    }
+
+    /// Appends a BOOLEAN.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_bool(false)
+    /// assert_eq(w.finish().to_hex().as_str(), "010100")
+    /// ```
+    fn write_bool(mut self, value: bool) {
+        let content: [u8; 1] = [if value { 0xff } else { 0 }]
+        self.write_tlv(TAG_BOOLEAN, content[0..1])
+    }
+
+    /// Appends an INTEGER whose content is the two's-complement bytes `twos`, made minimal.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_integer(hex_decode("ffff80").unwrap().as_slice())
+    /// assert_eq(w.finish().to_hex().as_str(), "020180")
+    /// ```
+    fn write_integer(mut self, twos: [u8]) {
+        let mut start: usize = 0
+        while start + 1 < twos.len()
+            && (
+                (twos[start] == 0 && twos[start + 1] & 0x80 == 0)
+                    || (twos[start] == 0xff && twos[start + 1] & 0x80 != 0)
+            ) {
+            start = start + 1
+        }
+        if twos.is_empty() {
+            let zero: [u8; 1] = [0]
+            self.write_tlv(TAG_INTEGER, zero[0..1])
+        } else {
+            self.write_tlv(TAG_INTEGER, twos[start..twos.len()])
+        }
+    }
+
+    /// Appends a non-negative INTEGER from its big-endian magnitude (leading zeros are dropped and a zero byte is
+    /// added when the top bit is set).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter, context_tag}
+    /// let mut w = DerWriter.new()
+    /// w.write_unsigned_tagged(context_tag(0, false), hex_decode("80").unwrap().as_slice())
+    /// assert_eq(w.finish().to_hex().as_str(), "80020080")
+    /// ```
+    fn write_unsigned_tagged(mut self, tag: u8, magnitude: [u8]) {
+        let mut start: usize = 0
+        while start < magnitude.len() && magnitude[start] == 0 {
+            start = start + 1
+        }
+        let mut content = List<u8>.new()
+        if start == magnitude.len() || magnitude[start] & 0x80 != 0 {
+            content.push(0)
+        }
+        content.extend_from_slice(magnitude[start..magnitude.len()])
+        self.write_tlv(tag, content.as_slice())
+    }
+
+    /// Appends a non-negative INTEGER from its big-endian magnitude.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_unsigned(hex_decode("0080").unwrap().as_slice())
+    /// assert_eq(w.finish().to_hex().as_str(), "02020080")
+    /// ```
+    fn write_unsigned(mut self, magnitude: [u8]) {
+        self.write_unsigned_tagged(TAG_INTEGER, magnitude)
+    }
+
+    /// Appends an INTEGER.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_i64(-1)
+    /// assert_eq(w.finish().to_hex().as_str(), "0201ff")
+    /// ```
+    fn write_i64(mut self, value: i64) {
+        let mut bytes = List<u8>.new()
+        let mut i: usize = 0
+        while i < 8 {
+            bytes.push(((value >> ((56 - 8 * i) as i64)) & 0xff) as u8)
+            i = i + 1
+        }
+        self.write_integer(bytes.as_slice())
+    }
+
+    /// Appends a non-negative INTEGER.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_u64(128)
+    /// assert_eq(w.finish().to_hex().as_str(), "02020080")
+    /// ```
+    fn write_u64(mut self, value: u64) {
+        let mut bytes = List<u8>.new()
+        let mut i: usize = 0
+        while i < 8 {
+            bytes.push(((value >> ((56 - 8 * i) as u64)) & 0xff) as u8)
+            i = i + 1
+        }
+        self.write_unsigned(bytes.as_slice())
+    }
+
+    /// Appends an ENUMERATED.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_enumerated(1)
+    /// assert_eq(w.finish().to_hex().as_str(), "0a0101")
+    /// ```
+    fn write_enumerated(mut self, value: i64) {
+        let mut inner = DerWriter.new()
+        inner.write_i64(value)
+        let mut bytes = inner.finish()
+        bytes[0] = TAG_ENUMERATED
+        self.out.extend_from_slice(bytes.as_slice())
+    }
+
+    /// Appends a NULL.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_null()
+    /// assert_eq(w.finish().to_hex().as_str(), "0500")
+    /// ```
+    fn write_null(mut self) {
+        self.out.push(TAG_NULL)
+        self.out.push(0)
+    }
+
+    /// Appends an OBJECT IDENTIFIER.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter, Oid}
+    /// let mut w = DerWriter.new()
+    /// w.write_oid(Oid.parse("2.5.4.3").unwrap())
+    /// assert_eq(w.finish().to_hex().as_str(), "0603550403")
+    /// ```
+    fn write_oid(mut self, oid: Oid) {
+        self.write_tlv(TAG_OID, oid.bytes.as_slice())
+    }
+
+    /// Appends an OCTET STRING.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_octet_string(hex_decode("abcd").unwrap().as_slice())
+    /// assert_eq(w.finish().to_hex().as_str(), "0402abcd")
+    /// ```
+    fn write_octet_string(mut self, bytes: [u8]) {
+        self.write_tlv(TAG_OCTET_STRING, bytes)
+    }
+
+    /// Appends a BIT STRING (or, with `tag`, an implicitly tagged one).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{BitString, DerWriter, context_tag}
+    /// let mut w = DerWriter.new()
+    /// w.write_bit_string_tagged(context_tag(1, false), BitString.from_bytes(hex_decode("80").unwrap().as_slice()))
+    /// assert_eq(w.finish().to_hex().as_str(), "81020080")
+    /// ```
+    fn write_bit_string_tagged(mut self, tag: u8, bits: BitString) {
+        let mut content = List<u8>.new()
+        content.push(bits.unused)
+        content.extend_from_slice(bits.bytes.as_slice())
+        self.write_tlv(tag, content.as_slice())
+    }
+
+    /// Appends a BIT STRING.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{BitString, DerWriter}
+    /// let named = List<usize>.from([0])
+    /// let mut w = DerWriter.new()
+    /// w.write_bit_string(BitString.from_named_bits(named.as_slice()))
+    /// assert_eq(w.finish().to_hex().as_str(), "03020780")
+    /// ```
+    fn write_bit_string(mut self, bits: BitString) {
+        self.write_bit_string_tagged(TAG_BIT_STRING, bits)
+    }
+
+    /// Appends a BIT STRING of whole bytes.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_bit_string_bytes(hex_decode("abcd").unwrap().as_slice())
+    /// assert_eq(w.finish().to_hex().as_str(), "030300abcd")
+    /// ```
+    fn write_bit_string_bytes(mut self, bytes: [u8]) {
+        self.write_bit_string(BitString.from_bytes(bytes))
+    }
+
+    /// Appends a character string with tag `tag`. UTF8String is written as UTF-8, BMPString as UTF-16BE, and the
+    /// ASCII types byte for byte (the caller checks the characters).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_string(x509.der.TAG_PRINTABLE_STRING, "Hi")
+    /// assert_eq(w.finish().to_hex().as_str(), "13024869")
+    /// ```
+    fn write_string(mut self, tag: u8, text: str) {
+        if tag == TAG_BMP_STRING {
+            let mut content = List<u8>.new()
+            for c in text.chars() {
+                let code = c as u32
+                if code >= 0x10000 {
+                    let v = code - 0x10000
+                    let hi = 0xd800 + (v >> 10)
+                    let lo = 0xdc00 + (v & 0x3ff)
+                    content.push((hi >> 8) as u8)
+                    content.push((hi & 0xff) as u8)
+                    content.push((lo >> 8) as u8)
+                    content.push((lo & 0xff) as u8)
+                } else {
+                    content.push((code >> 8) as u8)
+                    content.push((code & 0xff) as u8)
+                }
+            }
+            self.write_tlv(tag, content.as_slice())
+        } else {
+            self.write_tlv(tag, text.as_bytes())
+        }
+    }
+
+    /// Appends a UTF8String.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_utf8("é")
+    /// assert_eq(w.finish().to_hex().as_str(), "0c02c3a9")
+    /// ```
+    fn write_utf8(mut self, text: str) {
+        self.write_string(TAG_UTF8_STRING, text)
+    }
+
+    /// Appends a time as RFC 5280 requires: UTCTime for the years 1950 to 2049, GeneralizedTime otherwise.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DateTime, DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_time(DateTime.new(2025, 1, 1, 0, 0, 0).unwrap())
+    /// w.write_time(DateTime.new(2125, 1, 1, 0, 0, 0).unwrap())
+    /// let der = w.finish()
+    /// assert_eq(der[0], x509.der.TAG_UTC_TIME)
+    /// assert_eq(der[15], x509.der.TAG_GENERALIZED_TIME)
+    /// ```
+    fn write_time(mut self, t: DateTime) {
+        if t.year >= 1950 && t.year < 2050 {
+            self.write_utc_time(t)
+        } else {
+            self.write_generalized_time(t)
+        }
+    }
+
+    /// Appends a UTCTime (the year must be 1950 to 2049).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DateTime, DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_utc_time(DateTime.new(2025, 1, 1, 0, 0, 0).unwrap())
+    /// assert_eq(w.finish().to_hex().as_str(), "170d3235303130313030303030305a")
+    /// ```
+    fn write_utc_time(mut self, t: DateTime) {
+        let text = format(
+            "{:02}{:02}{:02}{:02}{:02}{:02}Z",
+            t.year % 100,
+            t.month,
+            t.day,
+            t.hour,
+            t.minute,
+            t.second,
+        )
+        self.write_tlv(TAG_UTC_TIME, text.as_bytes())
+    }
+
+    /// Appends a GeneralizedTime.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DateTime, DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_generalized_time(DateTime.new(2025, 1, 1, 0, 0, 0).unwrap())
+    /// assert_eq(w.finish().to_hex().as_str(), "180f32303235303130313030303030305a")
+    /// ```
+    fn write_generalized_time(mut self, t: DateTime) {
+        let text = format("{:04}{:02}{:02}{:02}{:02}{:02}Z", t.year, t.month, t.day, t.hour, t.minute, t.second)
+        self.write_tlv(TAG_GENERALIZED_TIME, text.as_bytes())
+    }
+}
+
+// Whether `a` sorts before `b` byte by byte, a prefix first.
+priv fn bytes_less(a: [u8], b: [u8]): bool {
+    let mut i: usize = 0
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return a[i] < b[i]
+        }
+        i = i + 1
+    }
+    a.len() < b.len()
+}
+
+priv fn push_length(mut out: List<u8>, len: usize) {
+    if len < 0x80 {
+        out.push(len as u8)
+        return
+    }
+    let mut bytes = List<u8>.new()
+    let mut v = len
+    while v > 0 {
+        bytes.push((v & 0xff) as u8)
+        v = v >> 8
+    }
+    out.push(0x80 | (bytes.len() as u8))
+    let mut i = bytes.len()
+    while i > 0 {
+        i = i - 1
+        out.push(bytes[i])
+    }
+}
+
+/// The DER encoding of one element: `tag`, the length, and `content`.
+///
+/// ```
+/// # use x509
+/// assert_eq(x509.der_element(0x04, "hi".as_bytes()).to_hex().as_str(), "04026869")
+/// ```
+fn der_element(tag: u8, content: [u8]): List<u8> {
+    let mut w = DerWriter.new()
+    w.write_tlv(tag, content)
+    w.finish()
+}
+
+// ----- tests -----------------------------------------------------------------------------------------------------
+
+test "unix time" {
+    let cases: [(i64, str); 6] = [
+        (0, "1970-01-01T00:00:00Z"),
+        (951782400, "2000-02-29T00:00:00Z"),
+        (-1, "1969-12-31T23:59:59Z"),
+        (4102444799, "2099-12-31T23:59:59Z"),
+        (4107542400, "2100-03-01T00:00:00Z"),
+        (253402300799, "9999-12-31T23:59:59Z"),
+    ]
+    for (secs, text) in cases {
+        let t = DateTime.from_unix(secs)
+        assert_eq(t.to_string().as_str(), text)?
+        assert_eq(t.to_unix(), secs)?
+    }
+    assert(DateTime.new(2023, 2, 29, 0, 0, 0).is_none())?
+    assert(DateTime.new(2024, 2, 29, 0, 0, 0).is_some())?
+    assert(DateTime.new(2025, 1, 1, 0, 0, 0).unwrap() < DateTime.new(2025, 1, 1, 0, 0, 1).unwrap())?
+}
+
+test "times are written as rfc 5280 requires" {
+    let mut w = DerWriter.new()
+    w.write_time(DateTime.new(2049, 12, 31, 23, 59, 59).unwrap())
+    w.write_time(DateTime.new(2050, 1, 1, 0, 0, 0).unwrap())
+    w.write_time(DateTime.new(1949, 1, 1, 0, 0, 0).unwrap())
+    let der = w.finish()
+    let mut r = DerReader.new(der.as_slice())
+    assert_eq(r.peek_tag().unwrap(), TAG_UTC_TIME)?
+    assert_eq(r.read_time().unwrap().to_string().as_str(), "2049-12-31T23:59:59Z")?
+    assert_eq(r.peek_tag().unwrap(), TAG_GENERALIZED_TIME)?
+    assert_eq(r.read_time().unwrap().to_string().as_str(), "2050-01-01T00:00:00Z")?
+    assert_eq(r.read_time().unwrap().to_string().as_str(), "1949-01-01T00:00:00Z")?
+    r.finish().unwrap()
+}
+
+test "object identifiers" {
+    assert(Oid.parse("1.2").is_ok())?
+    assert(Oid.parse("3.1").is_err())?
+    assert(Oid.parse("1.40").is_err())?
+    assert(Oid.parse("1").is_err())?
+    assert(Oid.parse("1..2").is_err())?
+    assert(Oid.parse("1.02").is_err())?
+    let big = Oid.parse("2.25.9223372036854775807").unwrap()
+    assert_eq(Oid.from_content(big.content().as_slice()).unwrap().as_str(), "2.25.9223372036854775807")?
+}
+
+test "integers and lengths" {
+    let mut w = DerWriter.new()
+    w.write_i64(-129)
+    w.write_i64(127)
+    w.write_u64(0xffff_ffff_ffff_ffff)
+    w.write_unsigned(hex_decode("000080").unwrap().as_slice())
+    let mut content = List<u8>.new()
+    content.resize(300, 7)
+    w.write_octet_string(content.as_slice())
+    let der = w.finish()
+    assert_eq(der[0..18].to_list().to_hex().as_str(), "0202ff7f02017f020900ffffffffffffffff")?
+    let mut r = DerReader.new(der.as_slice())
+    assert_eq(r.read_i64().unwrap(), -129)?
+    assert_eq(r.read_i64().unwrap(), 127)?
+    assert_eq(r.read_u64().unwrap(), 0xffff_ffff_ffff_ffff)?
+    assert_eq(r.read_unsigned().unwrap().to_hex().as_str(), "80")?
+    assert_eq(r.read_octet_string().unwrap().len(), 300)?
+    r.finish().unwrap()
+    let mut big = DerReader.new(hex_decode("02090100000000000000").unwrap().as_slice())
+    assert(big.read_u64().is_err())?
+}
+
+test "named bits" {
+    let named: [usize; 3] = [0, 5, 6]
+    let bits = BitString.from_named_bits(named[0..3])
+    assert_eq(bits.bytes.to_hex().as_str(), "86")?
+    assert_eq(bits.unused, 1)?
+    let eight: [usize; 1] = [8]
+    let wide = BitString.from_named_bits(eight[0..1])
+    assert_eq(wide.bytes.to_hex().as_str(), "0080")?
+    assert_eq(wide.unused, 7)?
+    assert(wide.bit(8))?
+    assert(!wide.bit(9))?
+    assert_eq(BitString.from_named_bits(List<usize>.new().as_slice()).len(), 0)?
+}

@@ -1,0 +1,810 @@
+use crypto.HashAlg
+
+// X.509 v1 and v3 certificates (RFC 5280 4.1) and the common extensions (4.2.1). A certificate keeps its DER and
+// the DER of its to-be-signed part, so its signature is checked over the exact bytes that were signed.
+
+use algorithm.SignatureAlgorithm
+use der.{BitString, DateTime, DerReader, DerWriter, Oid, TAG_BOOLEAN, TAG_INTEGER, context_tag}
+use errors.X509Error
+use keys.PublicKey
+use name.{GeneralName, Name, parse_ip, read_general_names, write_general_names}
+use oids
+use pem.{pem_decode, pem_encode}
+
+/// One extension, undecoded: its identifier, whether it is critical, and the DER inside its OCTET STRING.
+///
+/// ```
+/// # use x509
+/// # use x509.{CertificateBuilder, Name, PrivateKey}
+/// # let key = PrivateKey.generate_ed25519()
+/// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+/// # builder.dns_name("example.test")
+/// # let cert = builder.self_signed(key).unwrap()
+///
+/// let san = cert.extension("2.5.29.17").unwrap()
+/// assert(!san.critical)
+/// assert_eq(san.oid.as_str(), "2.5.29.17")
+/// ```
+struct Extension : Clone, Eq, Debug {
+    oid: Oid,
+    critical: bool,
+    value: List<u8>,
+}
+
+/// basicConstraints (RFC 5280 4.2.1.9).
+///
+/// ```
+/// # use x509
+/// # use x509.{CertificateBuilder, Name, PrivateKey}
+/// # let ca_key = PrivateKey.generate_ed25519()
+/// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+/// # ca_builder.ca(Option.None)
+/// # let ca = ca_builder.self_signed(ca_key).unwrap()
+///
+/// let bc = ca.basic_constraints.unwrap()
+/// assert(bc.ca)
+/// assert(bc.path_len.is_none())
+/// ```
+struct BasicConstraints : Clone, Eq, Debug {
+    ca: bool,
+    path_len: Option<u64>,
+}
+
+/// The bits of keyUsage (RFC 5280 4.2.1.3), by position.
+const KU_DIGITAL_SIGNATURE: usize = 0
+/// keyUsage bit 1, contentCommitment (formerly nonRepudiation).
+const KU_CONTENT_COMMITMENT: usize = 1
+/// keyUsage bit 2, keyEncipherment.
+const KU_KEY_ENCIPHERMENT: usize = 2
+/// keyUsage bit 3, dataEncipherment.
+const KU_DATA_ENCIPHERMENT: usize = 3
+/// keyUsage bit 4, keyAgreement.
+const KU_KEY_AGREEMENT: usize = 4
+/// keyUsage bit 5, keyCertSign: the key signs certificates.
+const KU_KEY_CERT_SIGN: usize = 5
+/// keyUsage bit 6, cRLSign: the key signs CRLs.
+const KU_CRL_SIGN: usize = 6
+/// keyUsage bit 7, encipherOnly.
+const KU_ENCIPHER_ONLY: usize = 7
+/// keyUsage bit 8, decipherOnly.
+const KU_DECIPHER_ONLY: usize = 8
+
+/// The extended key usages of RFC 5280 4.2.1.12, as dotted OIDs.
+const EKU_SERVER_AUTH: str = "1.3.6.1.5.5.7.3.1"
+/// The extended key usage id-kp-clientAuth: TLS client authentication.
+const EKU_CLIENT_AUTH: str = "1.3.6.1.5.5.7.3.2"
+/// The extended key usage id-kp-codeSigning.
+const EKU_CODE_SIGNING: str = "1.3.6.1.5.5.7.3.3"
+/// The extended key usage id-kp-emailProtection.
+const EKU_EMAIL_PROTECTION: str = "1.3.6.1.5.5.7.3.4"
+/// The extended key usage id-kp-timeStamping.
+const EKU_TIME_STAMPING: str = "1.3.6.1.5.5.7.3.8"
+/// The extended key usage id-kp-OCSPSigning.
+const EKU_OCSP_SIGNING: str = "1.3.6.1.5.5.7.3.9"
+
+/// keyUsage: the bits that are set.
+///
+/// ```
+/// # use x509
+/// # use x509.{BitString, KU_CRL_SIGN, KU_KEY_CERT_SIGN, KeyUsage}
+/// let usage = KeyUsage { bits: BitString.from_bytes(hex_decode("06").unwrap().as_slice()) }
+/// assert(usage.has(KU_KEY_CERT_SIGN))
+/// assert(usage.has(KU_CRL_SIGN))
+/// ```
+struct KeyUsage : Clone, Eq, Debug {
+    bits: BitString,
+}
+
+KeyUsage {
+    /// Whether bit `bit` (one of the `KU_*` constants) is set.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{BitString, KU_DIGITAL_SIGNATURE, KU_KEY_ENCIPHERMENT, KeyUsage}
+    /// let usage = KeyUsage { bits: BitString.from_bytes(hex_decode("80").unwrap().as_slice()) }
+    /// assert(usage.has(KU_DIGITAL_SIGNATURE))
+    /// assert(!usage.has(KU_KEY_ENCIPHERMENT))
+    /// ```
+    fn has(self, bit: usize): bool {
+        self.bits.bit(bit)
+    }
+
+    /// The names of the bits that are set, in bit order (`digitalSignature`, `keyCertSign`, ...).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{BitString, KeyUsage}
+    /// let usage = KeyUsage { bits: BitString.from_bytes(hex_decode("86").unwrap().as_slice()) }
+    /// assert_eq(usage.names().join(", ").as_str(), "digitalSignature, keyCertSign, cRLSign")
+    /// ```
+    fn names(self): List<String> {
+        let all = [
+            "digitalSignature",
+            "contentCommitment",
+            "keyEncipherment",
+            "dataEncipherment",
+            "keyAgreement",
+            "keyCertSign",
+            "cRLSign",
+            "encipherOnly",
+            "decipherOnly",
+        ]
+        let mut out = List<String>.new()
+        let mut i: usize = 0
+        while i < all.len() {
+            if self.bits.bit(i) {
+                out.push(all[i].to_string())
+            }
+            i = i + 1
+        }
+        out
+    }
+}
+
+/// nameConstraints (RFC 5280 4.2.1.10): the permitted and excluded subtrees (their `base` names; a minimum other
+/// than 0 or a maximum is rejected, as RFC 5280 requires of conforming certificates).
+///
+/// ```
+/// # use x509
+/// # use x509.{GeneralName, NameConstraints}
+/// let mut constraints = NameConstraints { permitted: List<GeneralName>.new(), excluded: List<GeneralName>.new() }
+/// constraints.permitted.push(GeneralName.Dns("example.test".to_string()))
+/// assert_eq(constraints.permitted.len(), 1)
+/// ```
+struct NameConstraints : Clone, Eq, Debug {
+    permitted: List<GeneralName>,
+    excluded: List<GeneralName>,
+}
+
+/// A certificate.
+///
+/// ```no_run
+/// # use x509
+/// # use x509.{Certificate}
+/// let pem = fs.read_to_string("server.pem").unwrap()
+/// let cert = Certificate.from_pem(pem.as_str()).unwrap()
+/// println("{} issued by {}, valid until {}", cert.subject, cert.issuer, cert.not_after)
+/// ```
+struct Certificate : Clone, Eq, Debug {
+    priv der: List<u8>,
+    priv tbs: List<u8>,
+    priv spki: List<u8>,
+    /// 1 or 3 (2 is read as well)
+    version: u8,
+    /// the serial number's two's-complement bytes
+    serial: List<u8>,
+    signature_algorithm: SignatureAlgorithm,
+    issuer: Name,
+    subject: Name,
+    not_before: DateTime,
+    not_after: DateTime,
+    extensions: List<Extension>,
+    signature: List<u8>,
+    basic_constraints: Option<BasicConstraints>,
+    key_usage: Option<KeyUsage>,
+    ext_key_usage: Option<List<Oid>>,
+    subject_alt_names: List<GeneralName>,
+    subject_key_id: Option<List<u8>>,
+    authority_key_id: Option<List<u8>>,
+    name_constraints: Option<NameConstraints>,
+}
+
+Certificate {
+    /// Reads a DER certificate. Every field is checked, the outer and inner signature algorithms must agree, an
+    /// extension may appear once, and the extensions this package knows are decoded (a malformed one is an error).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Certificate, CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// let back = Certificate.from_der(cert.to_der().as_slice()).unwrap()
+    /// assert_eq(back, cert)
+    /// assert(Certificate.from_der(hex_decode("3000").unwrap().as_slice()).is_err())
+    /// ```
+    fn from_der(der: [u8]): Result<Certificate, X509Error> {
+        let mut outer = DerReader.new(der)
+        let mut cert = outer.read_sequence()?
+        outer.finish()?
+        let tbs = cert.read_raw()?
+        let outer_alg = cert.read_raw()?
+        let signature = cert.read_bit_string_bytes()?
+        cert.finish()?
+
+        let mut tbs_outer = DerReader.new(tbs.as_slice())
+        let mut t = tbs_outer.read_sequence()?
+        let mut version: u8 = 1
+        match t.read_explicit(0)? {
+            Option.Some(mut v) => {
+                let n = v.read_u64()?
+                v.finish()?
+                if n > 2 {
+                    return Result.Err(X509Error.Malformed { what: format("certificate: version {}", n + 1) })
+                }
+                if n == 0 {
+                    return Result.Err(
+                        X509Error.Malformed { what: "certificate: version 1 must not be written (DER)".to_string() },
+                    )
+                }
+                version = (n + 1) as u8
+            }
+            Option.None => {}
+        }
+        let serial = t.read_integer()?
+        let inner_alg = t.read_raw()?
+        if inner_alg != outer_alg {
+            return Result.Err(
+                X509Error.Malformed { what: "certificate: the two signature algorithms differ".to_string() },
+            )
+        }
+        let signature_algorithm = SignatureAlgorithm.from_der(inner_alg.as_slice())?
+        let issuer = Name.read(mut t)?
+        let mut validity = t.read_sequence()?
+        let not_before = validity.read_time()?
+        let not_after = validity.read_time()?
+        validity.finish()?
+        let subject = Name.read(mut t)?
+        let spki = t.read_raw()?
+        // issuerUniqueID [1] and subjectUniqueID [2] (v2 and v3) are skipped.
+        if t.next_is(context_tag(1, false)) {
+            t.read_raw()?
+        }
+        if t.next_is(context_tag(2, false)) {
+            t.read_raw()?
+        }
+        let mut extensions = List<Extension>.new()
+        match t.read_explicit(3)? {
+            Option.Some(mut e) => {
+                if version != 3 {
+                    return Result.Err(
+                        X509Error.Malformed {
+                            what: "certificate: extensions in a version 1 or 2 certificate".to_string(),
+                        },
+                    )
+                }
+                extensions = read_extensions(mut e)?
+                e.finish()?
+            }
+            Option.None => {}
+        }
+        t.finish()?
+        tbs_outer.finish()?
+
+        let mut c = Certificate {
+            der: der.to_list(),
+            tbs,
+            spki,
+            version,
+            serial,
+            signature_algorithm,
+            issuer,
+            subject,
+            not_before,
+            not_after,
+            extensions: List<Extension>.new(),
+            signature,
+            basic_constraints: Option.None,
+            key_usage: Option.None,
+            ext_key_usage: Option.None,
+            subject_alt_names: List<GeneralName>.new(),
+            subject_key_id: Option.None,
+            authority_key_id: Option.None,
+            name_constraints: Option.None,
+        }
+        for ext in extensions.as_slice() {
+            c.decode_extension(ext)?
+        }
+        c.extensions = extensions
+        Result.Ok(c)
+    }
+
+    priv fn decode_extension(mut self, ext: Extension): Result<(), X509Error> {
+        let mut r = DerReader.new(ext.value.as_slice())
+        let id = ext.oid.as_str()
+        if id == oids.EXT_BASIC_CONSTRAINTS {
+            let mut seq = r.read_sequence()?
+            let mut ca = false
+            if seq.next_is(TAG_BOOLEAN) {
+                ca = seq.read_bool()?
+                if !ca {
+                    return Result.Err(
+                        X509Error.Malformed { what: "basicConstraints: cA FALSE must be omitted (DER)".to_string() },
+                    )
+                }
+            }
+            let mut path_len: Option<u64> = Option.None
+            if seq.next_is(TAG_INTEGER) {
+                path_len = Option.Some(seq.read_u64()?)
+            }
+            seq.finish()?
+            self.basic_constraints = Option.Some(BasicConstraints { ca, path_len })
+        } else if id == oids.EXT_KEY_USAGE {
+            let bits = r.read_bit_string()?
+            self.key_usage = Option.Some(KeyUsage { bits })
+        } else if id == oids.EXT_EXT_KEY_USAGE {
+            let mut seq = r.read_sequence()?
+            let mut usages = List<Oid>.new()
+            while !seq.is_empty() {
+                usages.push(seq.read_oid()?)
+            }
+            if usages.is_empty() {
+                return Result.Err(X509Error.Malformed { what: "extKeyUsage: the sequence is empty".to_string() })
+            }
+            self.ext_key_usage = Option.Some(usages)
+        } else if id == oids.EXT_SUBJECT_ALT_NAME {
+            self.subject_alt_names = read_general_names(mut r)?
+        } else if id == oids.EXT_SUBJECT_KEY_ID {
+            self.subject_key_id = Option.Some(r.read_octet_string()?)
+        } else if id == oids.EXT_AUTHORITY_KEY_ID {
+            let mut seq = r.read_sequence()?
+            if seq.next_is(context_tag(0, false)) {
+                self.authority_key_id = Option.Some(seq.read_element(context_tag(0, false))?)
+            }
+            // authorityCertIssuer [1] and authorityCertSerialNumber [2] are read past.
+            if seq.next_is(context_tag(1, true)) {
+                seq.read_raw()?
+            }
+            if seq.next_is(context_tag(2, false)) {
+                seq.read_integer_tagged(context_tag(2, false))?
+            }
+            seq.finish()?
+        } else if id == oids.EXT_NAME_CONSTRAINTS {
+            let mut seq = r.read_sequence()?
+            let mut nc = NameConstraints { permitted: List<GeneralName>.new(), excluded: List<GeneralName>.new() }
+            if seq.next_is(context_tag(0, true)) {
+                let mut subtrees = seq.read_tagged(context_tag(0, true))?
+                nc.permitted = read_subtrees(mut subtrees)?
+            }
+            if seq.next_is(context_tag(1, true)) {
+                let mut subtrees = seq.read_tagged(context_tag(1, true))?
+                nc.excluded = read_subtrees(mut subtrees)?
+            }
+            seq.finish()?
+            if nc.permitted.is_empty() && nc.excluded.is_empty() {
+                return Result.Err(X509Error.Malformed { what: "nameConstraints: no subtrees".to_string() })
+            }
+            self.name_constraints = Option.Some(nc)
+        } else {
+            return Result.Ok(())
+        }
+        r.finish()
+    }
+
+    /// Reads the first `CERTIFICATE` block in `text`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Certificate, CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// let back = Certificate.from_pem(cert.to_pem().as_str()).unwrap()
+    /// assert_eq(back.subject.to_string().as_str(), "CN=example.test")
+    /// ```
+    fn from_pem(text: str): Result<Certificate, X509Error> {
+        let blocks = pem_decode(text)?
+        for b in blocks.as_slice() {
+            if b.label.as_str() == "CERTIFICATE" {
+                return Certificate.from_der(b.data.as_slice())
+            }
+        }
+        Result.Err(X509Error.Pem { what: "no CERTIFICATE block".to_string() })
+    }
+
+    /// The DER encoding.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// let der = cert.to_der()
+    /// assert_eq(der[0], 0x30)
+    /// ```
+    fn to_der(self): List<u8> {
+        self.der.clone()
+    }
+
+    /// The certificate as a `CERTIFICATE` PEM block.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// assert(cert.to_pem().starts_with("-----BEGIN CERTIFICATE-----\n"))
+    /// ```
+    fn to_pem(self): String {
+        pem_encode("CERTIFICATE", self.der.as_slice())
+    }
+
+    /// The DER of the to-be-signed part, the bytes the signature covers.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// let tbs = cert.tbs_der()
+    /// cert.public_key().unwrap().verify(cert.signature_algorithm, tbs.as_slice(), cert.signature.as_slice()).unwrap()
+    /// ```
+    fn tbs_der(self): List<u8> {
+        self.tbs.clone()
+    }
+
+    /// The DER of the SubjectPublicKeyInfo.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// assert_eq(cert.spki_der(), cert.public_key().unwrap().to_spki_der())
+    /// ```
+    fn spki_der(self): List<u8> {
+        self.spki.clone()
+    }
+
+    /// The subject's public key; an algorithm this package does not implement is `Unsupported`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// assert_eq(cert.public_key().unwrap().describe().as_str(), "Ed25519")
+    /// ```
+    fn public_key(self): Result<PublicKey, X509Error> {
+        PublicKey.from_spki_der(self.spki.as_slice())
+    }
+
+    /// The serial number in lowercase hexadecimal, without a leading zero sign byte.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// assert_eq(cert.serial_hex().len(), 32)
+    /// ```
+    fn serial_hex(self): String {
+        if self.serial.len() > 1 && self.serial[0] == 0 {
+            return self.serial[1..self.serial.len()].to_list().to_hex()
+        }
+        self.serial.to_hex()
+    }
+
+    /// The hash of the DER, such as a SHA-256 fingerprint.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, HashAlg, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// assert_eq(cert.fingerprint(HashAlg.Sha256).len(), 32)
+    /// ```
+    fn fingerprint(self, alg: HashAlg): List<u8> {
+        alg.digest(self.der.as_slice())
+    }
+
+    /// The extension with identifier `oid` (dotted), if present.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// assert(cert.extension("2.5.29.17").is_some())
+    /// assert(cert.extension("2.5.29.30").is_none())
+    /// ```
+    fn extension(self, oid: str): Option<Extension> {
+        for e in self.extensions.as_slice() {
+            if e.oid.is(oid) {
+                return Option.Some(e.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// Whether the certificate is a CA certificate: basicConstraints with cA set.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    ///
+    /// assert(ca.is_ca())
+    /// ```
+    fn is_ca(self): bool {
+        match self.basic_constraints {
+            Option.Some(bc) => bc.ca,
+            Option.None => false,
+        }
+    }
+
+    /// Whether the issuer and the subject are the same name.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// assert(cert.is_self_issued())
+    /// ```
+    fn is_self_issued(self): bool {
+        self.issuer.matches(self.subject)
+    }
+
+    /// Whether `t` is within the validity period (both ends included).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, DateTime, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// assert(cert.valid_at(DateTime.now()))
+    /// assert(!cert.valid_at(DateTime.now().add_seconds(400 * 86400)))
+    /// ```
+    fn valid_at(self, t: DateTime): bool {
+        self.not_before <= t && t <= self.not_after
+    }
+
+    /// Checks the signature with `key`, the issuer's public key.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// cert.verify_signature(cert.public_key().unwrap()).unwrap()
+    /// let other = PrivateKey.generate_ed25519().public_key()
+    /// assert(cert.verify_signature(other).is_err())
+    /// ```
+    fn verify_signature(self, key: PublicKey): Result<(), X509Error> {
+        key.verify(self.signature_algorithm, self.tbs.as_slice(), self.signature.as_slice())
+    }
+
+    /// Checks that `issuer` issued this certificate: its subject is this certificate's issuer and its key verifies
+    /// the signature.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// # let ca_key = PrivateKey.generate_ed25519()
+    /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
+    /// # ca_builder.ca(Option.None)
+    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    ///
+    /// let key = PrivateKey.generate_ed25519()
+    /// let cert = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key()).sign(ca, ca_key).unwrap()
+    /// cert.verify_signed_by(ca).unwrap()
+    /// assert(ca.verify_signed_by(cert).is_err())
+    /// ```
+    fn verify_signed_by(self, issuer: Certificate): Result<(), X509Error> {
+        if !issuer.subject.matches(self.issuer) {
+            return Result.Err(X509Error.UnknownIssuer { subject: self.subject.to_string() })
+        }
+        self.verify_signature(issuer.public_key()?)
+    }
+
+    /// Whether the certificate is valid for the host `host`: a DNS name matched against the dNSName entries of
+    /// subjectAltName (case-insensitively, with a `*` allowed as the whole leftmost label of an entry that has at
+    /// least two more labels), or an IP address matched against the iPAddress entries. The common name is not
+    /// consulted (RFC 9525).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey}
+    /// let key = PrivateKey.generate_ed25519()
+    /// let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// builder.dns_name("*.example.test")
+    /// let cert = builder.self_signed(key).unwrap()
+    /// assert(cert.matches_hostname("www.example.test"))
+    /// assert(!cert.matches_hostname("a.b.example.test"))
+    /// assert(!cert.matches_hostname("example.test"))
+    /// ```
+    fn matches_hostname(self, host: str): bool {
+        match parse_ip(strip_brackets(host)) {
+            Option.Some(ip) => {
+                for n in self.subject_alt_names.as_slice() {
+                    match n {
+                        GeneralName.Ip(b) => {
+                            if b == ip {
+                                return true
+                            }
+                        }
+                        // lint: allow(else_on_local_enum)
+                        else => {}
+                    }
+                }
+                return false
+            }
+            Option.None => {}
+        }
+        let wanted = without_dot(host).to_ascii_lowercase()
+        for n in self.subject_alt_names.as_slice() {
+            match n {
+                GeneralName.Dns(pattern) => {
+                    if dns_matches(pattern.as_str().to_ascii_lowercase().as_str(), wanted.as_str()) {
+                        return true
+                    }
+                }
+                // lint: allow(else_on_local_enum)
+                else => {}
+            }
+        }
+        false
+    }
+}
+
+// `[::1]` is the bracketed form of an IPv6 host.
+priv fn strip_brackets(host: str): str {
+    match host.strip_prefix("[") {
+        Option.Some(rest) => match rest.strip_suffix("]") {
+            Option.Some(inner) => inner,
+            Option.None => rest,
+        }
+        Option.None => host,
+    }
+}
+
+// A fully qualified name's trailing dot is dropped.
+priv fn without_dot(name: str): str {
+    match name.strip_suffix(".") {
+        Option.Some(n) => n,
+        Option.None => name,
+    }
+}
+
+priv fn dns_matches(pattern: str, host: str): bool {
+    let p = without_dot(pattern)
+    if p.is_empty() || host.is_empty() {
+        return false
+    }
+    match p.strip_prefix("*.") {
+        Option.Some(rest) => {
+            // `*.example.com` matches exactly one label in front of example.com.
+            if !rest.contains_str(".") || rest.contains_str("*") {
+                return false
+            }
+            match host.find('.') {
+                Option.Some(dot) => dot > 0 && host[dot + 1..host.len()] == rest,
+                Option.None => false,
+            }
+        }
+        Option.None => !p.contains_str("*") && p == host,
+    }
+}
+
+priv fn read_extensions(mut r: DerReader): Result<List<Extension>, X509Error> {
+    let mut seq = r.read_sequence()?
+    let mut out = List<Extension>.new()
+    while !seq.is_empty() {
+        let mut e = seq.read_sequence()?
+        let oid = e.read_oid()?
+        let mut critical = false
+        if e.next_is(TAG_BOOLEAN) {
+            critical = e.read_bool()?
+            if !critical {
+                return Result.Err(
+                    X509Error.Malformed { what: "extension: critical FALSE must be omitted (DER)".to_string() },
+                )
+            }
+        }
+        let value = e.read_octet_string()?
+        e.finish()?
+        for prior in out.as_slice() {
+            if prior.oid == oid {
+                return Result.Err(X509Error.Malformed { what: format("certificate: extension {} appears twice", oid) })
+            }
+        }
+        out.push(Extension { oid, critical, value })
+    }
+    if out.is_empty() {
+        return Result.Err(X509Error.Malformed { what: "certificate: an empty extensions sequence".to_string() })
+    }
+    Result.Ok(out)
+}
+
+priv fn read_subtrees(mut r: DerReader): Result<List<GeneralName>, X509Error> {
+    let mut out = List<GeneralName>.new()
+    while !r.is_empty() {
+        let mut subtree = r.read_sequence()?
+        out.push(GeneralName.read(mut subtree)?)
+        if !subtree.is_empty() {
+            return Result.Err(X509Error.Unsupported { what: "name constraints with a minimum or maximum".to_string() })
+        }
+    }
+    Result.Ok(out)
+}
+
+/// Appends an Extension.
+priv fn write_extension(mut w: DerWriter, oid: str, critical: bool, value: [u8]) {
+    let mut e = DerWriter.new()
+    e.write_oid(Oid.parse(oid).unwrap())
+    if critical {
+        e.write_bool(true)
+    }
+    e.write_octet_string(value)
+    w.write_sequence(e)
+}
+
+/// The DER of a basicConstraints value.
+priv fn basic_constraints_der(bc: BasicConstraints): List<u8> {
+    let mut seq = DerWriter.new()
+    if bc.ca {
+        seq.write_bool(true)
+    }
+    match bc.path_len {
+        Option.Some(n) => seq.write_u64(n),
+        Option.None => {}
+    }
+    let mut w = DerWriter.new()
+    w.write_sequence(seq)
+    w.finish()
+}
+
+/// The DER of a subjectAltName value.
+priv fn subject_alt_name_der(names: [GeneralName]): List<u8> {
+    let mut w = DerWriter.new()
+    write_general_names(mut w, names)
+    w.finish()
+}
+
+/// Reads every `CERTIFICATE` block in `text`, in order (a chain file or a bundle of trusted roots).
+///
+/// ```
+/// # use x509
+/// assert_eq(x509.certificates_from_pem("no certificates here").unwrap().len(), 0)
+/// ```
+fn certificates_from_pem(text: str): Result<List<Certificate>, X509Error> {
+    let blocks = pem_decode(text)?
+    let mut out = List<Certificate>.new()
+    for b in blocks.as_slice() {
+        if b.label.as_str() == "CERTIFICATE" {
+            out.push(Certificate.from_der(b.data.as_slice())?)
+        }
+    }
+    Result.Ok(out)
+}
