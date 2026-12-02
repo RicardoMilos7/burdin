@@ -29,10 +29,11 @@ impl FnCx<'_> {
         let cond = self.expr(cond, Some(&Ty::Bool));
         let cond = self.expect_ty(cond, &Ty::Bool);
         let cond = self.mark_const_condition(cond);
-        let (then, then_ty) = self.block(then_block, if else_expr.is_some() { expect } else { None });
         let Some(else_expr) = else_expr else {
+            let then = self.discard_block(then_block);
             return mk(tir::ExprKind::If(Box::new(cond), then, None), Ty::Unit, span);
         };
+        let (then, then_ty) = self.block(then_block, expect);
         let else_expect = if then_ty == Ty::Never { expect.cloned() } else { Some(then_ty.clone()) };
         let other = self.expr(else_expr, else_expect.as_ref());
         let ty = self.unify(then_ty, &other.ty, other.span, "`if` and `else` have different types");
@@ -89,7 +90,7 @@ impl FnCx<'_> {
         span: Span,
     ) -> tir::Expr {
         self.loops.push(LoopScope::loop_body(label, expect));
-        let (body, _) = self.block(body, None);
+        let body = self.discard_block(body);
         let scope = self.loops.pop().expect("pushed above");
         let ty = if scope.has_break { scope.break_ty.unwrap_or(Ty::Unit) } else { Ty::Never };
         Self::with_label(label, mk(tir::ExprKind::Loop(body), ty, span))
@@ -106,7 +107,7 @@ impl FnCx<'_> {
         let cond = self.expr(cond, Some(&Ty::Bool));
         let cond = self.expect_ty(cond, &Ty::Bool);
         self.loops.push(LoopScope::while_body(label));
-        let (body, _) = self.block(body, None);
+        let body = self.discard_block(body);
         self.loops.pop();
         Self::with_label(label, mk(tir::ExprKind::While(Box::new(cond), body), Ty::Unit, span))
     }
@@ -139,7 +140,7 @@ impl FnCx<'_> {
                 "this pattern always matches, so `while let` never ends; use `while` or `loop` instead",
             );
         }
-        let (then, _) = self.block(body, None);
+        let then = self.discard_block(body);
         self.scopes.pop();
         self.loops.pop();
         let then = mk(tir::ExprKind::Block(then), Ty::Unit, body.span);
@@ -317,7 +318,7 @@ impl FnCx<'_> {
                 }
             };
             self.loops.push(LoopScope::for_body(label));
-            let (body, _) = self.block(body, None);
+            let body = self.discard_block(body);
             self.loops.pop();
             self.scopes.pop();
             let kind = tir::ExprKind::ForRange { var, lo: Box::new(lo), hi: Box::new(hi), inclusive: *inclusive, body };
@@ -411,7 +412,7 @@ impl FnCx<'_> {
                 }
             };
             self.loops.push(LoopScope::for_body(label));
-            let (body, _) = self.block(body, None);
+            let body = self.discard_block(body);
             self.loops.pop();
             self.scopes.pop();
             let kind = tir::ExprKind::ForRangeValue { var, range: Box::new(iterable), body };
@@ -430,7 +431,7 @@ impl FnCx<'_> {
             );
         }
         self.loops.push(LoopScope::for_body(label));
-        let (body, _) = self.block(body, None);
+        let body = self.discard_block(body);
         self.loops.pop();
         self.scopes.pop();
         let array = Box::new(iterable);
@@ -742,17 +743,22 @@ impl FnCx<'_> {
         let owned = self.owns_scrutinee(&scrutinee);
         self.scopes.push(Default::default());
         let pat = self.pattern(pattern, &scrutinee.ty, owned);
-        let (then, then_ty) = self.block(then_block, if else_expr.is_some() { expect } else { None });
-        self.scopes.pop();
-        let then = mk(tir::ExprKind::Block(then), then_ty.clone(), then_block.span);
-        let (other, ty) = match else_expr {
+        let (then, other, ty) = match else_expr {
             Some(e) => {
+                let (then, then_ty) = self.block(then_block, expect);
+                self.scopes.pop();
+                let then = mk(tir::ExprKind::Block(then), then_ty.clone(), then_block.span);
                 let else_expect = if then_ty == Ty::Never { expect.cloned() } else { Some(then_ty.clone()) };
                 let other = self.expr(e, else_expect.as_ref());
                 let ty = self.unify(then_ty, &other.ty, other.span, "`if let` and `else` have different types");
-                (other, ty)
+                (then, other, ty)
             }
-            None => (mk(tir::ExprKind::Unit, Ty::Unit, span), Ty::Unit),
+            None => {
+                let then = self.discard_block(then_block);
+                self.scopes.pop();
+                let then = mk(tir::ExprKind::Block(then), Ty::Unit, then_block.span);
+                (then, mk(tir::ExprKind::Unit, Ty::Unit, span), Ty::Unit)
+            }
         };
         let arms =
             vec![tir::Arm { pat, guard: None, body: then }, tir::Arm { pat: Pat::Wild, guard: None, body: other }];

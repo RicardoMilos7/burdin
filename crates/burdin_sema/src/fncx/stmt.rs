@@ -82,6 +82,17 @@ impl FnCx<'_> {
         (tir::Block { stmts, tail, close }, ty)
     }
 
+    /// Checks a block whose value is discarded (an `if` / `if let` without `else`, or a loop body). Its tail
+    /// expression becomes a trailing `Stmt::Expr` so the checker, interpreter, and code generator all drop the
+    /// discarded value at the end of that statement (DR5, issue #1175).
+    pub(super) fn discard_block(&mut self, b: &ast::Block) -> tir::Block {
+        let (mut block, _) = self.block(b, None);
+        if let Some(tail) = block.tail.take() {
+            block.stmts.push(tir::Stmt::Expr(*tail));
+        }
+        block
+    }
+
     /// Reports `E0306` when a `Result<(), AssertError>` from a test-mode assertion (or a call returning
     /// `Result<(), AssertError>`) is discarded without `?`, `match`, `.unwrap()`, or an explicit `let _ = ...`
     /// (`spec/errors.md`, ERR9).
@@ -255,5 +266,71 @@ impl FnCx<'_> {
         } else {
             d.help("handle the `Result` with `.unwrap()` or `match`, or bind `let _ = ...` to ignore it explicitly");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Edition, EntryMode, Module, Package, check};
+    use burdin_diag::{Diagnostics, SourceMap};
+    use burdin_tir::{ExprKind, Stmt};
+
+    #[test]
+    fn discarded_control_flow_bodies_lower_tail_as_stmt() {
+        let src = r#"
+fn make(): i32 { 1 }
+fn main() {
+    if true { make() }
+    while false { make() }
+    loop { break; make() }
+    for i in 0..1 { make() }
+}
+"#;
+        let mut sources = SourceMap::default();
+        let file = sources.add("main.bd".to_string(), src.to_string());
+        let mut diags = Diagnostics::default();
+        let ast = burdin_syntax::parse(file, src, &mut diags);
+        assert!(!diags.has_errors(), "unexpected parse errors");
+        let pkg = Package {
+            name: "app".to_string(),
+            is_root: true,
+            edition: Edition::E2024,
+            deps: Vec::new(),
+            root_module: Some(0),
+            official: Vec::new(),
+            modules: vec![Module { file, path: vec!["main".to_string()], ast: &ast }],
+        };
+        let program = check(&[pkg], 0, 0, EntryMode::Build, false, &sources, &mut diags);
+        assert!(!diags.has_errors(), "unexpected sema errors");
+        let main = &program.functions[program.main.expect("main function").0];
+        let mut checked = 0;
+        let check_expr = |e: &burdin_tir::Expr| -> bool {
+            match &e.kind {
+                ExprKind::If(_, then_block, None) => {
+                    assert!(then_block.tail.is_none(), "`if` without `else` must have no tail");
+                    assert!(matches!(then_block.stmts.last(), Some(Stmt::Expr(_))));
+                    true
+                }
+                ExprKind::While(_, body) | ExprKind::Loop(body) | ExprKind::ForRange { body, .. } => {
+                    assert!(body.tail.is_none(), "loop body must have no tail");
+                    assert!(matches!(body.stmts.last(), Some(Stmt::Expr(_))));
+                    true
+                }
+                _ => false,
+            }
+        };
+        for stmt in &main.body.stmts {
+            if let Stmt::Expr(e) = stmt
+                && check_expr(e)
+            {
+                checked += 1;
+            }
+        }
+        if let Some(tail) = &main.body.tail
+            && check_expr(tail)
+        {
+            checked += 1;
+        }
+        assert_eq!(checked, 4, "expected all four discarded control-flow bodies to be checked");
     }
 }
