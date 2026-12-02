@@ -139,7 +139,7 @@ struct Delta {
 }
 
 /// The lengths of the registries and the shared closure list before an item is checked.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Mark {
     requests: usize,
     ifaces: usize,
@@ -170,6 +170,12 @@ impl Mark {
             diags: diags.len(),
             closures,
         }
+    }
+
+    /// Whether the registries and diagnostics stayed identical since this mark was taken (closures excluded).
+    pub(crate) fn registries_and_diags_unchanged(&self, globals: &Globals, diags: &Diagnostics) -> bool {
+        let after = Mark::take(globals, diags, self.closures);
+        *self == after
     }
 }
 
@@ -342,6 +348,9 @@ impl CheckCache {
     /// and warm runs.
     pub(crate) fn record_std_cache_hit(&mut self, pass: &mut Pass) {
         self.stats.reused += 1;
+        if !self.enabled {
+            return;
+        }
         let mut h = Fingerprinter::new();
         h.fp(pass.chain);
         Delta::default().absorb_into(&mut h);
@@ -473,6 +482,9 @@ impl Entry {
                     f(span);
                 }
             }
+            for l in &mut d.labels {
+                f(&mut l.span);
+            }
             for e in d.suggestions.iter_mut().flat_map(|s| s.edits.iter_mut()) {
                 f(&mut e.span);
             }
@@ -573,11 +585,14 @@ impl CheckCache {
     /// Starts a pass over the bodies. `instances` fingerprints the generic instances allocated so far: bodies read
     /// the methods and signatures of instances, so a body checked before an instance existed is not the same body
     /// checked after it.
-    pub(crate) fn begin_pass(&mut self, globals: &Globals, instances: Fp) -> Pass {
+    pub(crate) fn begin_pass(&mut self, globals: &Globals, instances: impl FnOnce() -> Fp) -> Pass {
         self.stats.passes += 1;
+        if !self.enabled {
+            return Pass { chain: Fp(0, 0) };
+        }
         let mut h = Fingerprinter::new();
         h.fp(registry_fingerprint(globals));
-        h.fp(instances);
+        h.fp(instances());
         Pass { chain: h.finish_fp() }
     }
 

@@ -208,6 +208,9 @@ impl Sema<'_> {
         let s = &mut self.globals.structs[id];
         s.fields = vec![tir::FieldDef { name: "impl value".to_string(), ty: ty.clone(), span, is_priv: false }];
         s.derives.copy = copy;
+        if self.globals.opaques[k].concrete.as_ref() != Some(&ty) {
+            self.opaque_epoch += 1;
+        }
         self.globals.opaques[k].concrete = Some(ty);
     }
 }

@@ -104,6 +104,8 @@ pub(crate) struct GenericAdt {
     pub defaults: Vec<Option<ast::Type>>,
     /// Index into the template list of structs or of enums.
     pub decl: usize,
+    /// Where the type name is declared, for diagnostics.
+    pub decl_span: Span,
     /// The instance whose arguments are its own parameters. Its fields are the pattern that struct literals and
     /// variant constructors are matched against to infer the arguments.
     pub identity: (bool, usize),
@@ -438,6 +440,101 @@ impl Globals {
             },
             _ => false,
         }
+    }
+
+    /// Maximum nesting depth of type constructors across `args`, memoized over generic ADT instances and `Rc<FnSig>`.
+    pub(crate) fn max_type_depth(&self, args: &[Ty]) -> usize {
+        let mut adt_memo = std::collections::HashMap::new();
+        let mut sig_memo = std::collections::HashMap::new();
+        args.iter().map(|t| self.ty_depth_with(t, &mut adt_memo, &mut sig_memo)).max().unwrap_or(0)
+    }
+
+    /// Nesting depth of `ty`: `0` for leaf types, `1 + max(child)` for compound types and instantiated ADTs.
+    pub(crate) fn ty_depth(&self, ty: &Ty) -> usize {
+        let mut adt_memo = std::collections::HashMap::new();
+        let mut sig_memo = std::collections::HashMap::new();
+        self.ty_depth_with(ty, &mut adt_memo, &mut sig_memo)
+    }
+
+    fn ty_depth_with(
+        &self,
+        ty: &Ty,
+        adt_memo: &mut std::collections::HashMap<(bool, usize), usize>,
+        sig_memo: &mut std::collections::HashMap<usize, usize>,
+    ) -> usize {
+        match ty {
+            Ty::Ref { inner, .. } | Ty::Slice(inner) | Ty::Array(inner, _) | Ty::CPtr(inner) => {
+                1 + self.ty_depth_with(inner, adt_memo, sig_memo)
+            }
+            Ty::Heap(inner, alloc) => {
+                let inner_d = self.ty_depth_with(inner, adt_memo, sig_memo);
+                let alloc_d = alloc.allocator_ty().map_or(0, |a| self.ty_depth_with(a, adt_memo, sig_memo));
+                1 + inner_d.max(alloc_d)
+            }
+            Ty::Tuple(ts) => 1 + ts.iter().map(|t| self.ty_depth_with(t, adt_memo, sig_memo)).max().unwrap_or(0),
+            Ty::Fn { sig, .. } => {
+                let key = Rc::as_ptr(sig) as usize;
+                if let Some(&cached) = sig_memo.get(&key) {
+                    return cached;
+                }
+                let params_d = sig.params.iter().map(|t| self.ty_depth_with(t, adt_memo, sig_memo)).max().unwrap_or(0);
+                let ret_d = self.ty_depth_with(&sig.ret, adt_memo, sig_memo);
+                let d = 1 + params_d.max(ret_d);
+                sig_memo.insert(key, d);
+                d
+            }
+            Ty::Any(a) => 1 + a.args.iter().map(|t| self.ty_depth_with(t, adt_memo, sig_memo)).max().unwrap_or(0),
+            Ty::Projection { self_ty, args, .. } => {
+                let s = self.ty_depth_with(self_ty, adt_memo, sig_memo);
+                let a = args.iter().map(|t| self.ty_depth_with(t, adt_memo, sig_memo)).max().unwrap_or(0);
+                1 + s.max(a)
+            }
+            Ty::TryFromError { self_ty, source } => {
+                let s = self.ty_depth_with(self_ty, adt_memo, sig_memo);
+                let src = self.ty_depth_with(source, adt_memo, sig_memo);
+                1 + s.max(src)
+            }
+            Ty::Struct(_) | Ty::Enum(_) => {
+                let Some(key) = adt_key(ty) else { return 0 };
+                if let Some(&cached) = adt_memo.get(&key) {
+                    return cached;
+                }
+                let d = match self.adt_origin.get(&key) {
+                    Some((_, args)) => {
+                        1 + args.iter().map(|a| self.ty_depth_with(a, adt_memo, sig_memo)).max().unwrap_or(0)
+                    }
+                    None => 0,
+                };
+                adt_memo.insert(key, d);
+                d
+            }
+            _ => 0,
+        }
+    }
+
+    /// Reports `E0181` when instantiating `name` exceeds `MAX_TYPE_DEPTH`, naming both the generic and the site.
+    pub(crate) fn report_depth_limit(
+        &self,
+        diags: &mut Diagnostics,
+        span: Span,
+        what: &str,
+        name: &str,
+        decl_span: Option<Span>,
+        depth: usize,
+    ) {
+        let limit = crate::instances::MAX_TYPE_DEPTH;
+        let d = diags.error(
+            Code::INSTANTIATION_LIMIT,
+            span,
+            format!(
+                "recursion limit reached while instantiating `{name}`: type argument nests {depth} levels deep (limit is {limit})"
+            ),
+        );
+        d.label(span, format!("instantiates `{name}` past the depth limit of {limit}"));
+        if let Some(decl) = decl_span {
+            d.label(decl, format!("generic {what} `{name}` declared here"));
+        }
+        d.help("a generic function or type may be instantiating itself with an ever larger type");
     }
 
     /// Matches a type written with type parameters (`pat`) against an actual type, recording what each parameter
@@ -1759,6 +1856,32 @@ mod tests {
         assert!(g.ty_has_param(&instance));
         g.adt_origin.insert((false, 0), (7, vec![i32_()]));
         assert!(!g.ty_has_param(&instance));
+    }
+
+    #[test]
+    fn ty_depth_counts_nested_constructors_and_adt_instances() {
+        let mut g = lang_globals();
+        assert_eq!(g.ty_depth(&i32_()), 0);
+        assert_eq!(g.ty_depth(&Ty::Str), 0);
+        assert_eq!(g.ty_depth(&param("T")), 0);
+        assert_eq!(g.ty_depth(&Ty::Tuple(vec![i32_(), bool_()])), 1);
+
+        let opt1 = g.test_option(i32_());
+        assert_eq!(g.ty_depth(&opt1), 1);
+
+        // Nested generic ADT instances accumulate depth through `adt_origin`.
+        let mut cur = i32_();
+        for expected in 1..=10 {
+            let id = expected + 100;
+            g.adt_origin.insert((false, id), (7, vec![cur]));
+            cur = Ty::Struct(AdtRef { id, name: Rc::from("W"), second_class: false });
+            assert_eq!(g.ty_depth(&cur), expected);
+        }
+        assert_eq!(g.max_type_depth(&[i32_(), cur.clone()]), 10);
+
+        // A DAG that duplicates a deep subtree in two tuple fields still computes the exact depth quickly.
+        let dag = Ty::Tuple(vec![cur.clone(), cur]);
+        assert_eq!(g.ty_depth(&dag), 11);
     }
 
     #[test]

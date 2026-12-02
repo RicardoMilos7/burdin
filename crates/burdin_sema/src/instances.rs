@@ -4,15 +4,20 @@ use crate::generics::{Bound, Request, nowhere};
 use crate::globals::Globals;
 use crate::impls::MethodScope;
 use crate::session::{FnItem, ImplTemplate, Sema};
-use burdin_diag::{Code, Diagnostics, FileId};
+use burdin_diag::{Code, Diagnostics, FileId, Span};
 use burdin_syntax::ast;
 use burdin_tir::{self as tir, AdtRef, Ty};
 use std::rc::Rc;
 
-/// The most functions and types a program may have, instances included. It stops a generic that instantiates
-/// itself with ever larger types. It must stay above what a large real program needs: the test build of `std`, with
-/// the tests written in its sources (issue #1145), has more than 12000.
-const MAX_ITEMS: usize = 20000;
+/// Maximum nesting depth of type arguments on a generic instantiation (matches rustc's recursion limit of 128).
+/// Catches runaway recursive generic instantiations after a small fixed number of steps instead of waiting for
+/// the item-count backstop.
+pub(crate) const MAX_TYPE_DEPTH: usize = 128;
+
+/// Backstop on total functions and types (instances included) to stop exponential branching at shallow depth
+/// (such as `tests/check/err_instance_limit.bd`). Kept well above what a large real program needs (the test
+/// build of `std`, issue #1145, has >12000).
+const MAX_ITEMS: usize = 50_000;
 
 impl<'t> Sema<'t> {
     /// Makes the struct or enum for a generic type and these arguments, and registers the methods of its impl blocks.
@@ -300,6 +305,28 @@ impl<'t> Sema<'t> {
         );
     }
 
+    fn check_drain_depth(
+        &mut self,
+        args: &[Ty],
+        extra: Option<&Ty>,
+        what: &str,
+        name: &str,
+        decl_span: Span,
+        diags: &mut Diagnostics,
+    ) -> bool {
+        let mut depth = self.globals.max_type_depth(args);
+        if let Some(ty) = extra {
+            depth = depth.max(self.globals.ty_depth(ty));
+        }
+        if depth <= MAX_TYPE_DEPTH {
+            return true;
+        }
+        if !std::mem::replace(&mut self.instance_limit_reported, true) {
+            self.globals.report_depth_limit(diags, decl_span, what, name, None, depth);
+        }
+        false
+    }
+
     /// Allocates what the last pass asked for. Returns whether anything was allocated, which means the pass has to
     /// be repeated.
     ///
@@ -313,7 +340,7 @@ impl<'t> Sema<'t> {
             if self.fn_items.len() + self.globals.structs.len() + self.globals.enums.len() > MAX_ITEMS {
                 if !std::mem::replace(&mut self.instance_limit_reported, true) {
                     diags.error(
-                        Code::UNSUPPORTED, // e9000: instances-limit
+                        Code::INSTANTIATION_LIMIT,
                         nowhere(file),
                         "too many generic instantiations; a generic type or function may instantiate itself without end",
                     );
@@ -323,18 +350,39 @@ impl<'t> Sema<'t> {
             match r {
                 Request::Adt(template, args) => {
                     if !self.globals.adt_instances.contains_key(&(template, args.clone())) {
+                        let (name, decl_span) = {
+                            let g = &self.globals.generic_adts[template];
+                            (g.name.clone(), g.decl_span)
+                        };
+                        if !self.check_drain_depth(&args, None, "type", &name, decl_span, diags) {
+                            return any;
+                        }
                         self.allocate_adt(template, args, diags);
                         any = true;
                     }
                 }
                 Request::Func(template, args) => {
                     if !self.globals.fn_instances.contains_key(&(template, args.clone())) {
+                        let (name, decl_span) = {
+                            let g = &self.globals.generic_fns[template];
+                            (g.name.clone(), self.globals.fn_spans[g.identity.0])
+                        };
+                        if !self.check_drain_depth(&args, None, "function", &name, decl_span, diags) {
+                            return any;
+                        }
                         self.allocate_fn(template, args);
                         any = true;
                     }
                 }
                 Request::Method(template, args) => {
                     if !self.globals.method_instances.contains_key(&(template, args.clone())) {
+                        let (name, decl_span, self_ty) = {
+                            let t = &self.tpl.methods[template];
+                            (t.name.clone(), t.decl.name.span, t.self_ty.clone())
+                        };
+                        if !self.check_drain_depth(&args, self_ty.as_ref(), "method", &name, decl_span, diags) {
+                            return any;
+                        }
                         self.allocate_method(template, args);
                         any = true;
                     }
@@ -342,6 +390,13 @@ impl<'t> Sema<'t> {
                 Request::BuiltinMethodTemplate { iface, method, self_ty, iface_args } => {
                     let key = (iface, method, self_ty.clone(), iface_args.clone());
                     if !self.globals.builtin_method_templates.contains_key(&key) {
+                        let (name, decl_span) = {
+                            let decl = &self.tpl.ifaces[iface].methods[method].decl;
+                            (format!("{}.{}", self.globals.interfaces[iface].name, decl.name.name), decl.name.span)
+                        };
+                        if !self.check_drain_depth(&iface_args, Some(&self_ty), "method", &name, decl_span, diags) {
+                            return any;
+                        }
                         self.allocate_builtin_template(iface, method, self_ty, iface_args, diags);
                         any = true;
                     }

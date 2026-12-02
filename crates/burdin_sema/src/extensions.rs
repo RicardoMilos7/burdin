@@ -156,18 +156,33 @@ impl<'t> Sema<'t> {
     /// Resolves each extension's receiver again, after instances were allocated. A receiver that names a generic
     /// type is an instance, which may not exist in the first pass; `resolve_all` repeats until it does.
     pub(crate) fn refresh_extensions(&mut self, diags: &mut Diagnostics) {
-        for id in 0..self.globals.extensions.len() {
+        self.extension_clean.resize(self.globals.extensions.len(), false);
+        while self.first_dirty_extension < self.extension_clean.len()
+            && self.extension_clean[self.first_dirty_extension]
+        {
+            self.first_dirty_extension += 1;
+        }
+        for id in self.first_dirty_extension..self.globals.extensions.len() {
+            if self.extension_clean[id] {
+                continue;
+            }
             let Some(func) = self.globals.extensions[id].func else { continue };
+            let diags_before = diags.len();
+            let reqs_before = self.globals.requests.borrow().len();
             let recv_ast = self.extension_srcs[id].recv;
             let module = self.extension_srcs[id].module;
             let params = self.globals.extensions[id].params.clone();
             let subst: Vec<(String, Ty)> = params.iter().map(|p| (p.clone(), param_ty(p))).collect();
             let recv = self.globals.resolve_type_in(recv_ast, None, &subst, module, diags);
+            let clean = diags.len() == diags_before
+                && self.globals.requests.borrow().len() == reqs_before
+                && !crate::resolve::ty_has_error(&recv);
             self.globals.extensions[id].recv = recv.clone();
             self.fn_items[func.0].self_ty = Some(recv.clone());
             if let Some(g) = self.globals.extensions[id].generic {
                 self.globals.generic_fns[g].recv = Some(recv);
             }
+            self.extension_clean[id] = clean;
         }
     }
 
