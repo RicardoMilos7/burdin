@@ -237,7 +237,9 @@ Map<K, V> where K: Eq {
     /// assert_eq(*m.get(1).unwrap(), 30)
     /// ```
     fn from<const N: usize>(own items: [(K, V); N]): Map<K, V> {
-        map_from_iter(items.into_iter())
+        let mut out = Map<K, V>.with_capacity(N)
+        out.extend_iter(items.into_iter())
+        out
     }
 }
 
@@ -396,6 +398,10 @@ Map<K, V, A> {
     /// }
     /// ```
     fn try_reserve(mut self, additional: usize): Result<(), AllocError> {
+        // Reserving nothing allocates nothing, so `with_capacity(0)` and a reserve from an empty size hint stay free.
+        if additional == 0 {
+            return Result.Ok(())
+        }
         if additional > usize.MAX - self.len {
             return Result.Err(AllocError.CapacityOverflow)
         }
@@ -551,10 +557,17 @@ where
         }
     }
 
+    // `put`, `put_with`, and `put_or_change` are every operation that may insert. Each hashes the key once and
+    // probes once (issue #1031). The table grows first when one more entry would pass the load factor, so the slot
+    // the probe finds is still right when the key turns out to be absent; checking that inline and calling
+    // `make_room` only then keeps the three small enough to be inlined where they are called.
+
     /// Stores `value` under `key` and returns the slot. A key that is already there keeps its slot: its value is
     /// replaced when `replace` is set and the incoming value is dropped otherwise, and the incoming key is dropped.
     priv fn put(mut self, own key: K, own value: V, replace: bool): usize {
-        self.make_room()
+        if self.cap == 0 || (self.len + 1) * 4 > self.cap * 3 {
+            self.make_room()
+        }
         let hash = map_hash(&key)
         let (found, at) = self.find_slot(key, hash)
         unsafe {
@@ -571,6 +584,38 @@ where
             }
         }
         at
+    }
+
+    /// The value for `key`, storing the result of `make` first when there is none.
+    priv fn put_with<F: FnOnce(): V>(mut self, own key: K, own make: F): &mut V {
+        // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
+        let mut make = make
+        if self.cap == 0 || (self.len + 1) * 4 > self.cap * 3 {
+            self.make_room()
+        }
+        let hash = map_hash(&key)
+        let (found, at) = self.find_slot(key, hash)
+        if !found {
+            unsafe { __write(self.ptr + at, (key, make(), hash)) }
+            self.len = self.len + 1
+        }
+        unsafe { &mut (*(self.ptr + at)).1 }
+    }
+
+    /// Runs `change` on the value for `key`, or stores `value` when there is none. The incoming key and the unused
+    /// value are dropped after `change` runs.
+    priv fn put_or_change<F: FnOnce(&mut V)>(mut self, own key: K, own value: V, own change: F) {
+        if self.cap == 0 || (self.len + 1) * 4 > self.cap * 3 {
+            self.make_room()
+        }
+        let hash = map_hash(&key)
+        let (found, at) = self.find_slot(key, hash)
+        if found {
+            change(unsafe { &mut (*(self.ptr + at)).1 })
+            return
+        }
+        unsafe { __write(self.ptr + at, (key, value, hash)) }
+        self.len = self.len + 1
     }
 
     /// Inserts the entry, replacing the value of an existing key.
@@ -1038,14 +1083,7 @@ fn Map<K, V>.extend<I: Iterator<(K, V)>>(mut self, own items: I) where K: Eq {
 /// }
 /// ```
 fn Map<K, V>.get_or_insert_with<F: FnOnce(): V>(mut self, own key: K, own make: F): &mut V where K: Eq {
-    if self.contains_key(key) {
-        match self.get_mut(key) {
-            Option.Some(value) => return value,
-            Option.None => panic("`contains_key` found a key that `get_mut` cannot"),
-        }
-    }
-    let value = make()
-    self.get_or_insert(key, value)
+    self.put_with(key, make)
 }
 
 /// Runs `change` on the value for `key` and returns `true`, or returns `false` without calling it when the key is
@@ -1081,6 +1119,7 @@ where
     A: Allocator,
 {
     let mut iter = iter
+    self.reserve(iter.size_hint().0)
     loop {
         match iter.next() {
             Option.Some((key, value)) => { self.insert(key, value) }
@@ -1102,14 +1141,7 @@ where
 /// }
 /// ```
 fn Map<K, V>.upsert<F: FnOnce(&mut V)>(mut self, own key: K, own value: V, own change: F) where K: Eq {
-    if self.contains_key(key) {
-        match self.get_mut(key) {
-            Option.Some(existing) => { change(existing) }
-            Option.None => {}
-        }
-        return
-    }
-    self.insert(key, value)
+    self.put_or_change(key, value, change)
 }
 
 // Tests (issues #940, #1145). `tests/check_source_tests.py` runs them; a test's helpers are `priv` so they never

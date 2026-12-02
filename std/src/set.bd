@@ -3,6 +3,10 @@
 // A set is a `Map<T, bool>` whose values are ignored, so it follows the map's rules exactly: an element needs only
 // `==`, lookup, insert, and remove are expected O(1), and the iteration order is not specified. Like `List` and
 // `Map`, a set takes an allocator as its last type argument and stores it (spec/allocators.md).
+//
+// Inserting hashes and probes once (issue #1029): `insert` is the map's `insert`, which keeps the stored element of
+// a key that is already there, and the length tells whether it was new. Every constructor and operation whose size
+// is known reserves the table first, so it grows at most once.
 
 use alloc.{Allocator, Arena, Global}
 use deque.Deque
@@ -62,6 +66,11 @@ Set<T> where T: Eq {
         set
     }
 
+    /// An empty set with room for `n` elements: what the constructors and the operations below start from.
+    priv fn with_room(n: usize): Set<T> {
+        Set { map: Map<T, bool>.with_capacity(n) }
+    }
+
     /// A set of the elements of an array: `Set.from([1, 2, 3])`. A repeated element is stored once.
     ///
     /// ```
@@ -69,7 +78,7 @@ Set<T> where T: Eq {
     /// assert_eq(s.len(), 2)
     /// ```
     fn from<const N: usize>(own items: [T; N]): Set<T> {
-        let mut set = Set<T>.new()
+        let mut set = Set<T>.with_room(N)
         set.extend_iter(items.into_iter())
         set
     }
@@ -139,12 +148,10 @@ where
     /// assert(!s.insert(1))
     /// ```
     fn insert(mut self, own value: T): bool {
-        let present = self.map.contains_key(value)
-        if present {
-            return false
-        }
+        // One hash and one probe: the map keeps the stored element of a key that is already there and drops `value`.
+        let before = self.map.len()
         self.map.insert(value, true)
-        true
+        self.map.len() != before
     }
 
     /// Removes `value`. Returns `true` when it was an element.
@@ -183,14 +190,19 @@ where
     /// assert_eq(s.len(), 1)
     /// ```
     fn extend(mut self, own items: List<T>) {
-        let mut items = items
-        loop {
-            match items.pop() {
-                Option.Some(x) => {
-                    let _ = self.insert(x)
-                }
-                Option.None => break,
-            }
+        self.reserve_for(items.len())
+        for x in items.into_iter() {
+            let _ = self.insert(x)
+        }
+    }
+
+    /// Reserves for `incoming` elements that may repeat ones already there: all of them into an empty set, and half
+    /// otherwise, so a mostly-repeated batch does not double a large table it does not need.
+    priv fn reserve_for(mut self, incoming: usize) {
+        if self.map.len() == 0 {
+            self.map.reserve(incoming)
+        } else {
+            self.map.reserve((incoming + 1) / 2)
         }
     }
 
@@ -204,6 +216,7 @@ where
     /// ```
     fn extend_iter<I: Iterator<T>>(mut self, own iter: I) {
         let mut iter = iter
+        self.reserve_for(iter.size_hint().0)
         loop {
             match iter.next() {
                 Option.Some(x) => {
@@ -221,7 +234,7 @@ where
     /// assert_eq(s.into_list().len(), 2)
     /// ```
     fn into_list(own self): List<T> {
-        let mut out = List<T>.new()
+        let mut out = List<T>.with_capacity(self.map.len())
         let mut entries = self.map.into_iter()
         loop {
             match entries.next() {
@@ -266,7 +279,7 @@ Set<T> where T: Eq + Clone {
     /// assert_eq(l[0], 5)
     /// ```
     fn to_list(self): List<T> {
-        let mut out = List<T>.new()
+        let mut out = List<T>.with_capacity(self.map.len())
         for (key, _) in self.map {
             out.push(key.clone())
         }
@@ -282,7 +295,7 @@ Set<T> where T: Eq + Clone {
     /// assert(b.contains(1))
     /// ```
     fn clone(self): Set<T> {
-        let mut out = Set<T>.new()
+        let mut out = Set<T>.with_room(self.map.len())
         for (key, _) in self.map {
             let _ = out.insert(key.clone())
         }
@@ -297,9 +310,15 @@ Set<T> where T: Eq + Clone {
     /// assert_eq(a.union(b).len(), 3)
     /// ```
     fn union(self, other: Set<T>): Set<T> {
-        let mut out = self.clone()
-        for (key, _) in other.map {
+        let mut out = Set<T>.with_room(self.map.len() + other.map.len())
+        for (key, _) in self.map {
             let _ = out.insert(key.clone())
+        }
+        // Only the elements `self` lacks are cloned.
+        for (key, _) in other.map {
+            if !self.contains(key) {
+                let _ = out.insert(key.clone())
+            }
         }
         out
     }
@@ -314,7 +333,11 @@ Set<T> where T: Eq + Clone {
     /// assert(both.contains(2))
     /// ```
     fn intersection(self, other: Set<T>): Set<T> {
-        let mut out = Set<T>.new()
+        // Walk the smaller set and look each element up in the larger one.
+        if other.map.len() < self.map.len() {
+            return other.intersection(self)
+        }
+        let mut out = Set<T>.with_room(self.map.len())
         for (key, _) in self.map {
             if other.contains(key) {
                 let _ = out.insert(key.clone())
@@ -333,7 +356,7 @@ Set<T> where T: Eq + Clone {
     /// assert(d.contains(1))
     /// ```
     fn difference(self, other: Set<T>): Set<T> {
-        let mut out = Set<T>.new()
+        let mut out = Set<T>.with_room(self.map.len())
         for (key, _) in self.map {
             if !other.contains(key) {
                 let _ = out.insert(key.clone())
@@ -352,7 +375,12 @@ Set<T> where T: Eq + Clone {
     /// assert(d.contains(1) && d.contains(3))
     /// ```
     fn symmetric_difference(self, other: Set<T>): Set<T> {
-        let mut out = self.difference(other)
+        let mut out = Set<T>.with_room(self.map.len() + other.map.len())
+        for (key, _) in self.map {
+            if !other.contains(key) {
+                let _ = out.insert(key.clone())
+            }
+        }
         for (key, _) in other.map {
             if !self.contains(key) {
                 let _ = out.insert(key.clone())
@@ -401,6 +429,10 @@ Set<T> where T: Eq {
     /// assert(a.is_disjoint(b))
     /// ```
     fn is_disjoint(self, other: Set<T>): bool {
+        // Walk the smaller set.
+        if other.map.len() < self.map.len() {
+            return other.is_disjoint(self)
+        }
         for (key, _) in self.map {
             if other.contains(key) {
                 return false

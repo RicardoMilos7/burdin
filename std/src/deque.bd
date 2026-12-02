@@ -2,10 +2,17 @@
 //
 // It is two lists. `front` holds the first elements in reverse order and `back` holds the rest in order, so the
 // logical sequence is `front` read from its end to its start, then `back` from start to end. Pushing at either end is
-// a `push` on one list; popping from an end whose list is empty first moves the other list over. `List` is unchanged.
+// a `push` on one list. Popping from an end whose list is empty first refills it from the other list (`rebalance`):
+// all of it when the same end was refilled last, as a queue does, and the nearer half when the ends alternate. Either
+// way every element moves a bounded number of times, so pops from either end, in any mix, are amortized O(1) (issue
+// #1028); before, alternating ends moved every element on every pop. `List` is unchanged.
+//
+// The deque is built only from `List` operations, not raw storage, so a `const` initializer and `burdin test
+// --interpret` run it like any other library code (spec/const-eval.md).
 
 use fmt.{Debug, Formatter}
 use iter.{DoubleEndedIterator, FromIterator, Iterable, Iterator}
+use mem
 use ops.{Index, IndexMut}
 
 /// A double-ended queue. Its default is the empty deque.
@@ -18,6 +25,8 @@ use ops.{Index, IndexMut}
 struct Deque<T> : Default {
     front: List<T>,
     back: List<T>,
+    /// Which end was refilled last: 0 for neither yet, 1 for the front, 2 for the back.
+    last_refill: u8,
 }
 
 /// The iterator of `deque.iter()`: it yields a view of each element from the front to the back. `D` is the view of
@@ -74,6 +83,55 @@ Deque<T> : DequeLen {
     }
 }
 
+/// Refills the empty list `to` from `from` when a pop finds its end empty. With `all`, every element moves over in
+/// reverse, which is the layout the other end needs. Otherwise only the half of `from` nearest the empty end (its
+/// first `(n + 1) / 2` elements, which are the elements closest to that end in both lists' layouts) moves over in
+/// reverse, and the rest stays in `from`, in order.
+///
+/// The deque moves everything when the same end is refilled twice in a row, as a queue does, so each element moves
+/// once, and half when the ends alternate, so a pop from the other end does not move it all back. A half refill
+/// leaves at least half the elements at each end, so the next refill waits for that many pops; a full refill moves
+/// only elements pushed since that end was last refilled, or kept back by that refill and matched by the pops that
+/// emptied the end. So pushes and pops in any mix are amortized O(1). The two lists keep their buffers, so a deque
+/// that has grown refills without allocating.
+priv fn rebalance<T>(mut from: List<T>, mut to: List<T>, all: bool) {
+    let keep: usize = if all { 0 } else { from.len() / 2 }
+    if keep == 0 {
+        // Everything moves: the lists trade buffers and the full one is reversed in place, with no push.
+        mem.swap(mut from, mut to)
+        reverse_in_place(mut to)
+        return
+    }
+    to.reserve(keep)
+    // Park the elements that stay in `to`, last first; `from` keeps the ones that move, in order.
+    let mut parked: usize = 0
+    while parked < keep {
+        match from.pop() {
+            Option.Some(x) => to.push(x),
+            Option.None => break,
+        }
+        parked = parked + 1
+    }
+    // Reversed, each list has the layout the other side needs, so the two trade places.
+    reverse_in_place(mut to)
+    reverse_in_place(mut from)
+    mem.swap(mut from, mut to)
+}
+
+/// Reverses `xs` with swaps, which `const` evaluation runs as well as compiled code.
+priv fn reverse_in_place<T>(mut xs: List<T>) {
+    if xs.len() < 2 {
+        return
+    }
+    let mut i: usize = 0
+    let mut j = xs.len() - 1
+    while i < j {
+        xs.swap(i, j)
+        i = i + 1
+        j = j - 1
+    }
+}
+
 Deque<T> {
     /// An empty deque.
     ///
@@ -82,7 +140,7 @@ Deque<T> {
     /// assert(d.is_empty())
     /// ```
     fn new(): Deque<T> {
-        Deque { front: List<T>.new(), back: List<T>.new() }
+        Deque { front: List<T>.new(), back: List<T>.new(), last_refill: 0 }
     }
 
     /// A deque holding the elements of `items`, in order.
@@ -94,9 +152,8 @@ Deque<T> {
     /// assert_eq(d.len(), 1)
     /// ```
     fn from_list(own items: List<T>): Deque<T> {
-        let mut out = Deque<T>.new()
-        out.extend(items)
-        out
+        // The list becomes the back half as it is: no copy and no allocation.
+        Deque { front: List<T>.new(), back: items, last_refill: 0 }
     }
 
     /// A deque holding the elements of an array, in order: `Deque.from([1, 2, 3])`.
@@ -106,9 +163,11 @@ Deque<T> {
     /// assert_eq(*d.front().unwrap(), 1)
     /// ```
     fn from<const N: usize>(own items: [T; N]): Deque<T> {
-        let mut out = Deque<T>.new()
-        out.extend_iter(items.into_iter())
-        out
+        let mut back = List<T>.with_capacity(N)
+        for x in items.into_iter() {
+            back.push(x)
+        }
+        Deque { front: List<T>.new(), back: back, last_refill: 0 }
     }
 
     /// The number of elements.
@@ -164,12 +223,8 @@ Deque<T> {
     /// ```
     fn pop_front(mut self): Option<T> {
         if self.front.len() == 0 {
-            loop {
-                match self.back.pop() {
-                    Option.Some(x) => self.front.push(x),
-                    Option.None => break,
-                }
-            }
+            rebalance(mut self.back, mut self.front, self.last_refill != 2)
+            self.last_refill = 1
         }
         self.front.pop()
     }
@@ -183,12 +238,8 @@ Deque<T> {
     /// ```
     fn pop_back(mut self): Option<T> {
         if self.back.len() == 0 {
-            loop {
-                match self.front.pop() {
-                    Option.Some(x) => self.back.push(x),
-                    Option.None => break,
-                }
-            }
+            rebalance(mut self.front, mut self.back, self.last_refill != 1)
+            self.last_refill = 2
         }
         self.back.pop()
     }
@@ -256,9 +307,8 @@ Deque<T> {
     /// assert_eq(*d.front().unwrap(), 3)
     /// ```
     fn extend(mut self, own items: List<T>) {
-        for x in items.into_iter() {
-            self.back.push(x)
-        }
+        // One reserve and a bulk move.
+        self.back.append(items)
     }
 
     /// Adds every item `iter` yields at the back, in order.
@@ -270,6 +320,7 @@ Deque<T> {
     /// ```
     fn extend_iter<I: Iterator<T>>(mut self, own iter: I) {
         let mut iter = iter
+        self.back.reserve(iter.size_hint().0)
         loop {
             match iter.next() {
                 Option.Some(x) => self.back.push(x),
@@ -288,14 +339,19 @@ Deque<T> {
     /// assert_eq(l[1], 2)
     /// ```
     fn into_list(own self): List<T> {
-        let mut out = List<T>.new()
         let mut deque = self
+        if deque.front.len() == 0 {
+            // The back half already holds every element in order: it is the list, with no copy.
+            return deque.back
+        }
+        let mut out = List<T>.with_capacity(deque.len())
         loop {
-            match deque.pop_front() {
+            match deque.front.pop() {
                 Option.Some(x) => out.push(x),
                 Option.None => break,
             }
         }
+        out.append(deque.back)
         out
     }
 }
@@ -403,11 +459,11 @@ Deque<T> where T: Clone {
     /// assert_eq(b.len(), 1)
     /// ```
     fn clone(self): Deque<T> {
-        let mut out = Deque<T>.new()
+        let mut back = List<T>.with_capacity(self.len())
         for x in self {
-            out.push_back((*x).clone())
+            back.push((*x).clone())
         }
-        out
+        Deque { front: List<T>.new(), back: back, last_refill: 0 }
     }
 }
 

@@ -1,0 +1,116 @@
+//@ burdin-test passed=4 failed=0
+
+// `Map.upsert` and `Map.get_or_insert_with` look the key up once: one hash and one probe whether the key is there or
+// not (issue #1031). Keys hash structurally and `Hash` cannot be written by hand (spec/derives.md), so the tests count
+// the key comparisons a probe makes instead: a probe that finds its key compares it once, and a second probe would
+// compare it again. A probe compares only entries with the same hash, so the absent-key path is observed with
+// `Lonely`, a key that never equals itself (like a NaN): a second, structurally identical one collides with the
+// first, compares once per probe, and is stored as new. Under `burdin test`'s checking allocator
+// (spec/allocators.md, AL9), `Map.from` and `extend_iter` size the table once, and reserving nothing allocates
+// nothing. `get_or_insert_with` also takes a closure that changes what it captures (an `FnMut` instance).
+
+static mut EQ_CALLS: i32 = 0
+
+struct Key : Hash {
+    id: i32,
+}
+
+Key : Eq {
+    fn eq(self, other: Key): bool {
+        unsafe { EQ_CALLS = EQ_CALLS + 1 }
+        self.id == other.id
+    }
+}
+
+struct Lonely : Hash {
+    id: i32,
+}
+
+Lonely : Eq {
+    fn eq(self, other: Lonely): bool {
+        unsafe { EQ_CALLS = EQ_CALLS + 1 }
+        false
+    }
+}
+
+fn eq_calls(): i32 {
+    unsafe { EQ_CALLS }
+}
+
+fn bump(v: &mut i32) {
+    *v = *v + 1
+}
+
+test "upsert probes once on both paths" {
+    let mut m = Map<Key, i32>.new()
+    let before_miss = eq_calls()
+    m.upsert(Key { id: 1 }, 10, bump)
+    // A miss in an empty slot compares nothing; the old upsert compared nothing here either, but probed twice.
+    assert_eq(eq_calls() - before_miss, 0)?
+    assert_eq(*m.get(Key { id: 1 }).unwrap(), 10)?
+
+    let before_hit = eq_calls()
+    m.upsert(Key { id: 1 }, 99, bump)
+    assert_eq(eq_calls() - before_hit, 1)?
+    assert_eq(m.len(), 1)?
+    assert_eq(*m.get(Key { id: 1 }).unwrap(), 11)?
+
+    let mut lonely = Map<Lonely, i32>.new()
+    lonely.upsert(Lonely { id: 1 }, 1, bump)
+    let before_collision = eq_calls()
+    lonely.upsert(Lonely { id: 1 }, 2, bump)
+    // One probe past the colliding entry; the old upsert probed twice and compared twice.
+    assert_eq(eq_calls() - before_collision, 1)?
+    assert_eq(lonely.len(), 2)?
+}
+
+test "get_or_insert_with probes once on both paths" {
+    let mut m = Map<Key, i32>.new()
+    let before_miss = eq_calls()
+    let made = m.get_or_insert_with(Key { id: 7 }, || 70)
+    *made = *made + 1
+    assert_eq(eq_calls() - before_miss, 0)?
+
+    let before_hit = eq_calls()
+    let mut ran = false
+    let kept = m.get_or_insert_with(Key { id: 7 }, || {
+        ran = true
+        0
+    })
+    assert_eq(*kept, 71)?
+    assert_eq(eq_calls() - before_hit, 1)?
+    assert(!ran)?
+
+    let mut lonely = Map<Lonely, i32>.new()
+    lonely.get_or_insert_with(Lonely { id: 1 }, || 1)
+    let before_collision = eq_calls()
+    lonely.get_or_insert_with(Lonely { id: 1 }, || 2)
+    assert_eq(eq_calls() - before_collision, 1)?
+    assert_eq(lonely.len(), 2)?
+}
+
+test "upsert counts words" {
+    let mut counts = Map<String, i32>.new()
+    for w in ["a", "b", "a", "c", "a", "b"] {
+        counts.upsert(w.to_string(), 1, |n| { *n = *n + 1 })
+    }
+    assert_eq(counts.len(), 3)?
+    assert_eq(*counts.get("a".to_string()).unwrap(), 3)?
+    assert_eq(*counts.get("b".to_string()).unwrap(), 2)?
+    assert_eq(*counts.get("c".to_string()).unwrap(), 1)?
+}
+
+test "construction sizes the table once" {
+    let before_from = __alloc_count()
+    let m = Map.from([(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7), (8, 8), (9, 9), (10, 10)])
+    // Ten entries need a 16-slot table: one allocation, not an 8-slot table and a rehash.
+    assert_eq(__alloc_count() - before_from, 1)?
+    assert_eq(m.len(), 10)?
+
+    let before_zero = __alloc_count()
+    let mut empty = Map<i32, i32>.with_capacity(0)
+    empty.reserve(0)
+    empty.extend_iter(List<(i32, i32)>.new().into_iter())
+    assert_eq(__alloc_count() - before_zero, 0)?
+    assert(empty.is_empty())?
+}

@@ -1,0 +1,60 @@
+// `std/src/set.bd` (issue #1029): single-probe `insert`, the reserved conversions, and the set operations.
+
+priv fn range_list(lo: i32, hi: i32): List<i32> {
+    let mut xs = List<i32>.with_capacity((hi - lo) as usize)
+    let mut i = lo
+    while i < hi {
+        xs.push(i)
+        i = i + 1
+    }
+    xs
+}
+
+bench "insert 1M keys" {
+    let mut s = Set<i32>.new()
+    let mut i = 0
+    while i < 1000000 {
+        s.insert(i)
+        i = i + 1
+    }
+    black_box(s)
+}
+
+bench "insert 1M repeated keys" {
+    let mut s = Set<i32>.new()
+    let mut i = 0
+    while i < 1000000 {
+        s.insert(i % 1000)
+        i = i + 1
+    }
+    black_box(s)
+}
+
+bench "from_list to_list 1M" {
+    let s = Set<i32>.from_list(range_list(0, 1000000))
+    black_box(s.to_list())
+}
+
+bench "union 100k" {
+    let a = Set<i32>.from_list(range_list(0, 100000))
+    let b = Set<i32>.from_list(range_list(50000, 150000))
+    black_box(a.union(b))
+}
+
+bench "intersection 100k" {
+    let a = Set<i32>.from_list(range_list(0, 100000))
+    let b = Set<i32>.from_list(range_list(50000, 150000))
+    black_box(a.intersection(b))
+}
+
+bench "difference 100k" {
+    let a = Set<i32>.from_list(range_list(0, 100000))
+    let b = Set<i32>.from_list(range_list(50000, 150000))
+    black_box(a.difference(b))
+}
+
+bench "symmetric_difference 100k" {
+    let a = Set<i32>.from_list(range_list(0, 100000))
+    let b = Set<i32>.from_list(range_list(50000, 150000))
+    black_box(a.symmetric_difference(b))
+}
