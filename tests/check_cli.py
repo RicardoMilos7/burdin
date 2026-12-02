@@ -319,7 +319,8 @@ check("Register-ArgumentCompleter -Native -CommandName 'burdin'" in SCRIPTS["pow
 # The scripts parse in their shells (those installed here).
 with harness.temporary_dir("burdin-completions-") as scratch:
     for shell, script in SCRIPTS.items():
-        file = scratch / f"burdin.{shell}"
+        # PowerShell only dot-sources a `.ps1` file; any other extension is run as a program.
+        file = scratch / f"burdin.{'ps1' if shell == 'powershell' else shell}"
         harness.write_text(file, script)
         syntax = {
             "bash": ["bash", "-n", str(file)],
@@ -332,7 +333,7 @@ with harness.temporary_dir("burdin-completions-") as scratch:
     powershell = shutil.which("pwsh")
     if powershell:
         probe = (
-            f". '{scratch / 'burdin.powershell'}'; "
+            f". '{scratch / 'burdin.ps1'}'; "
             "foreach ($line in 'burdin bu', 'burdin build --rel', 'burdin completions ') { "
             "$r = TabExpansion2 -inputScript $line -cursorColumn $line.Length; "
             "($r.CompletionMatches | ForEach-Object CompletionText) -join ' ' }"
