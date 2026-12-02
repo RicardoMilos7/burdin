@@ -32,6 +32,9 @@ Official packages today:
   not a security claim (issue #266; `packages/crypto/README.md`, `spec/crypto.md`).
 - `math` — numbers, statistics, `Vector<N>`, and fixed-size and heap-backed matrices over `f64`, with integer number theory
   and root finding (issue #268; `packages/math/README.md`, `spec/math.md`).
+- `x509` — DER and `derive Asn1`, PEM, RSA/EC/Ed25519 keys, X.509 certificates, CRLs, CSRs, PKCS#12 import, RFC 5280
+  path validation, and certificate generation for tests, in pure Burdin on `crypto`; an experiment, not a security
+  claim (issue #559; `packages/x509/README.md`, `spec/x509.md`).
 
 - `tls` — TLS 1.2 and 1.3 over OpenSSL 3 through the C bridge: certificates and keys, verified client connections, servers,
   and a `Read`/`Write` stream over `TcpStream` (issue #262; `packages/tls/README.md`, `spec/tls.md`). It links a system

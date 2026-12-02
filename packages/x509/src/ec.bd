@@ -1,0 +1,455 @@
+use crypto
+use crypto.{HashAlg, Hmac, hmac, random_bytes}
+
+// ECDSA over the NIST curves P-256 and P-384 (FIPS 186-4, SEC 1), with deterministic signatures (RFC 6979). Points
+// are kept in Jacobian coordinates over `BigUint`; both curves have a = -3. The arithmetic branches on secret values
+// and is not constant time (see the package README).
+
+use bigint.BigUint
+use errors.X509Error
+
+/// A named elliptic curve this package implements for ECDSA.
+///
+/// ```
+/// # use x509
+/// # use x509.{Curve, PrivateKey}
+/// let key = PrivateKey.generate_ec(Curve.P256)
+/// assert_eq(key.public_key().describe().as_str(), "EC P-256")
+/// ```
+enum Curve : Copy, Clone, Eq, Debug {
+    P256,
+    P384,
+}
+
+Curve {
+    /// The curve's name, `P-256` or `P-384`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve}
+    /// assert_eq(Curve.P384.name(), "P-384")
+    /// ```
+    fn name(self): str {
+        match self {
+            Curve.P256 => "P-256",
+            Curve.P384 => "P-384",
+        }
+    }
+
+    /// The size in bytes of a coordinate and of a private scalar.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve}
+    /// assert_eq(Curve.P256.size(), 32)
+    /// assert_eq(Curve.P384.size(), 48)
+    /// ```
+    fn size(self): usize {
+        match self {
+            Curve.P256 => 32,
+            Curve.P384 => 48,
+        }
+    }
+
+    /// The object identifier that names the curve in a key (`namedCurve`).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve}
+    /// assert_eq(Curve.P256.oid(), "1.2.840.10045.3.1.7")
+    /// ```
+    fn oid(self): str {
+        match self {
+            Curve.P256 => "1.2.840.10045.3.1.7",
+            Curve.P384 => "1.3.132.0.34",
+        }
+    }
+
+    /// The curve an object identifier names, if this package implements it.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve}
+    /// assert(Curve.from_oid("1.3.132.0.34") == Option.Some(Curve.P384))
+    /// assert(Curve.from_oid("1.3.132.0.35").is_none())
+    /// ```
+    fn from_oid(oid: str): Option<Curve> {
+        if oid == "1.2.840.10045.3.1.7" {
+            Option.Some(Curve.P256)
+        } else if oid == "1.3.132.0.34" {
+            Option.Some(Curve.P384)
+        } else {
+            Option.None
+        }
+    }
+
+    /// The hash a signature on this curve uses by default: SHA-256 for P-256, SHA-384 for P-384.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{Curve, HashAlg}
+    /// assert(Curve.P384.default_hash() == HashAlg.Sha384)
+    /// ```
+    fn default_hash(self): HashAlg {
+        match self {
+            Curve.P256 => HashAlg.Sha256,
+            Curve.P384 => HashAlg.Sha384,
+        }
+    }
+}
+
+// The domain parameters of a curve.
+priv struct Params {
+    p: BigUint,
+    b: BigUint,
+    n: BigUint,
+    g: Point,
+    size: usize,
+}
+
+// A point in Jacobian coordinates (x = X/Z^2, y = Y/Z^3); Z = 0 is the point at infinity.
+priv struct Point : Clone {
+    x: BigUint,
+    y: BigUint,
+    z: BigUint,
+}
+
+priv fn params(curve: Curve): Params {
+    match curve {
+        Curve.P256 => make_params(
+            "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+            "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
+            "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+            "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+            "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+            32,
+        ),
+        Curve.P384 => make_params(
+            "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+            "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+            "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+            "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
+            48,
+        ),
+    }
+}
+
+priv fn make_params(p: str, b: str, n: str, gx: str, gy: str, size: usize): Params {
+    Params {
+        p: BigUint.from_hex(p).unwrap(),
+        b: BigUint.from_hex(b).unwrap(),
+        n: BigUint.from_hex(n).unwrap(),
+        g: Point { x: BigUint.from_hex(gx).unwrap(), y: BigUint.from_hex(gy).unwrap(), z: BigUint.from_u64(1) },
+        size,
+    }
+}
+
+priv fn infinity(): Point {
+    Point { x: BigUint.from_u64(1), y: BigUint.from_u64(1), z: BigUint.zero() }
+}
+
+priv fn double(c: Params, a: Point): Point {
+    if a.z.is_zero() || a.y.is_zero() {
+        return infinity()
+    }
+    let p = c.p.clone()
+    // dbl-2001-b, for a = -3
+    let delta = a.z.mod_mul(a.z, p)
+    let gamma = a.y.mod_mul(a.y, p)
+    let beta = a.x.mod_mul(gamma, p)
+    let t1 = a.x.mod_sub(delta, p)
+    let t2 = a.x.mod_add(delta, p)
+    let t3 = t1.mod_mul(t2, p)
+    let alpha = t3.mod_add(t3, p).mod_add(t3, p)
+    let beta4 = beta.mod_add(beta, p).mod_add(beta.mod_add(beta, p), p)
+    let beta8 = beta4.mod_add(beta4, p)
+    let x3 = alpha.mod_mul(alpha, p).mod_sub(beta8, p)
+    let yz = a.y.mod_add(a.z, p)
+    let z3 = yz.mod_mul(yz, p).mod_sub(gamma, p).mod_sub(delta, p)
+    let gamma2 = gamma.mod_mul(gamma, p)
+    let gamma2x4 = gamma2.mod_add(gamma2, p).mod_add(gamma2.mod_add(gamma2, p), p)
+    let gamma2x8 = gamma2x4.mod_add(gamma2x4, p)
+    let y3 = alpha.mod_mul(beta4.mod_sub(x3, p), p).mod_sub(gamma2x8, p)
+    Point { x: x3, y: y3, z: z3 }
+}
+
+priv fn add(c: Params, a: Point, b: Point): Point {
+    if a.z.is_zero() {
+        return b.clone()
+    }
+    if b.z.is_zero() {
+        return a.clone()
+    }
+    let p = c.p.clone()
+    // add-2007-bl
+    let z1z1 = a.z.mod_mul(a.z, p)
+    let z2z2 = b.z.mod_mul(b.z, p)
+    let u1 = a.x.mod_mul(z2z2, p)
+    let u2 = b.x.mod_mul(z1z1, p)
+    let s1 = a.y.mod_mul(b.z, p).mod_mul(z2z2, p)
+    let s2 = b.y.mod_mul(a.z, p).mod_mul(z1z1, p)
+    let h = u2.mod_sub(u1, p)
+    let r = s2.mod_sub(s1, p)
+    if h.is_zero() {
+        if r.is_zero() {
+            return double(c, a)
+        }
+        return infinity()
+    }
+    let hh = h.mod_mul(h, p)
+    let hhh = h.mod_mul(hh, p)
+    let v = u1.mod_mul(hh, p)
+    let x3 = r.mod_mul(r, p).mod_sub(hhh, p).mod_sub(v.mod_add(v, p), p)
+    let y3 = r.mod_mul(v.mod_sub(x3, p), p).mod_sub(s1.mod_mul(hhh, p), p)
+    let z3 = a.z.mod_mul(b.z, p).mod_mul(h, p)
+    Point { x: x3, y: y3, z: z3 }
+}
+
+priv fn multiply(c: Params, k: BigUint, a: Point): Point {
+    let mut r = infinity()
+    let mut i = k.bits()
+    while i > 0 {
+        i = i - 1
+        r = double(c, r)
+        if k.bit(i) {
+            r = add(c, r, a)
+        }
+    }
+    r
+}
+
+// The affine (x, y) of a point that is not infinity.
+priv fn to_affine(c: Params, a: Point): (BigUint, BigUint) {
+    let zinv = a.z.mod_inv_prime(c.p)
+    let zinv2 = zinv.mod_mul(zinv, c.p)
+    let x = a.x.mod_mul(zinv2, c.p)
+    let y = a.y.mod_mul(zinv2.mod_mul(zinv, c.p), c.p)
+    (x, y)
+}
+
+// y^2 = x^3 - 3x + b
+priv fn on_curve(c: Params, x: BigUint, y: BigUint): bool {
+    if !x.less_than(c.p) || !y.less_than(c.p) {
+        return false
+    }
+    let p = c.p.clone()
+    let x3 = x.mod_mul(x, p).mod_mul(x, p)
+    let three_x = x.mod_add(x, p).mod_add(x, p)
+    let rhs = x3.mod_sub(three_x, p).mod_add(c.b, p)
+    y.mod_mul(y, p) == rhs
+}
+
+/// Decodes an encoded point (SEC 1, 2.3.4): uncompressed `04 || x || y` or compressed `02`/`03 || x`, and returns
+/// the uncompressed form after checking that it is on the curve.
+priv fn ec_decode_point(curve: Curve, data: [u8]): Result<List<u8>, X509Error> {
+    let c = params(curve)
+    let size = c.size
+    if data.len() == 1 + 2 * size && data[0] == 4 {
+        let x = BigUint.from_bytes_be(data[1..1 + size])
+        let y = BigUint.from_bytes_be(data[1 + size..1 + 2 * size])
+        if !on_curve(c, x, y) {
+            return Result.Err(X509Error.InvalidKey { what: format("the point is not on {}", curve.name()) })
+        }
+        return Result.Ok(data.to_list())
+    }
+    if data.len() == 1 + size && (data[0] == 2 || data[0] == 3) {
+        let x = BigUint.from_bytes_be(data[1..1 + size])
+        if !x.less_than(c.p) {
+            return Result.Err(X509Error.InvalidKey { what: format("the point is not on {}", curve.name()) })
+        }
+        let p = c.p.clone()
+        let rhs = x.mod_mul(x, p).mod_mul(x, p).mod_sub(x.mod_add(x, p).mod_add(x, p), p).mod_add(c.b, p)
+        // p = 3 mod 4 for both curves, so a square root is rhs^((p + 1) / 4).
+        let mut y = rhs.mod_pow(p.add(BigUint.from_u64(1)).shr(2), p)
+        if y.mod_mul(y, p) != rhs {
+            return Result.Err(X509Error.InvalidKey { what: format("the point is not on {}", curve.name()) })
+        }
+        if y.is_odd() != (data[0] == 3) {
+            y = p.sub(y)
+        }
+        let mut out = List<u8>.new()
+        out.push(4)
+        out.extend_from_slice(x.to_bytes_be_padded(size).unwrap().as_slice())
+        out.extend_from_slice(y.to_bytes_be_padded(size).unwrap().as_slice())
+        return Result.Ok(out)
+    }
+    Result.Err(
+        X509Error.InvalidKey { what: format("a {} point must be 33/49 or 65/97 bytes in SEC 1 form", curve.name()) },
+    )
+}
+
+/// The public point (uncompressed) of the private scalar `secret` (big-endian, `curve.size()` bytes, in
+/// `[1, n - 1]`).
+priv fn ec_public_key(curve: Curve, secret: [u8]): Result<List<u8>, X509Error> {
+    let c = params(curve)
+    let d = BigUint.from_bytes_be(secret)
+    if secret.len() != c.size || d.is_zero() || !d.less_than(c.n) {
+        return Result.Err(X509Error.InvalidKey { what: format("a {} private key must be in [1, n - 1]", curve.name()) })
+    }
+    let q = multiply(c, d, c.g.clone())
+    let (x, y) = to_affine(c, q)
+    let mut out = List<u8>.new()
+    out.push(4)
+    out.extend_from_slice(x.to_bytes_be_padded(c.size).unwrap().as_slice())
+    out.extend_from_slice(y.to_bytes_be_padded(c.size).unwrap().as_slice())
+    Result.Ok(out)
+}
+
+/// A new random private scalar for `curve`.
+priv fn ec_generate_secret(curve: Curve): List<u8> {
+    let c = params(curve)
+    loop {
+        let candidate = random_bytes(c.size)
+        let d = BigUint.from_bytes_be(candidate.as_slice())
+        if !d.is_zero() && d.less_than(c.n) {
+            return candidate
+        }
+    }
+}
+
+// The leftmost bits of a digest as an integer, as many as the order has (SEC 1, 4.1.3 step 5).
+priv fn digest_int(c: Params, digest: [u8]): BigUint {
+    let e = BigUint.from_bytes_be(digest)
+    let nbits = c.n.bits()
+    if digest.len() * 8 > nbits {
+        e.shr(digest.len() * 8 - nbits)
+    } else {
+        e
+    }
+}
+
+/// Whether `(r, s)` (big-endian integers) is a valid ECDSA signature by the uncompressed point `public` over
+/// `digest`, the hash of the message.
+priv fn ecdsa_verify_digest(curve: Curve, public: [u8], digest: [u8], r_bytes: [u8], s_bytes: [u8]): bool {
+    let c = params(curve)
+    if public.len() != 1 + 2 * c.size || public[0] != 4 {
+        return false
+    }
+    let r = BigUint.from_bytes_be(r_bytes)
+    let s = BigUint.from_bytes_be(s_bytes)
+    if r.is_zero() || s.is_zero() || !r.less_than(c.n) || !s.less_than(c.n) {
+        return false
+    }
+    let qx = BigUint.from_bytes_be(public[1..1 + c.size])
+    let qy = BigUint.from_bytes_be(public[1 + c.size..1 + 2 * c.size])
+    if !on_curve(c, qx, qy) {
+        return false
+    }
+    let n = c.n.clone()
+    let e = digest_int(c, digest).rem(n)
+    let w = s.mod_inv_prime(n)
+    let u1 = e.mod_mul(w, n)
+    let u2 = r.mod_mul(w, n)
+    let q = Point { x: qx, y: qy, z: BigUint.from_u64(1) }
+    let sum = add(c, multiply(c, u1, c.g.clone()), multiply(c, u2, q))
+    if sum.z.is_zero() {
+        return false
+    }
+    let (x, _) = to_affine(c, sum)
+    x.rem(n) == r
+}
+
+/// The deterministic ECDSA signature (RFC 6979) of `digest` by the private scalar `secret`, as big-endian `r` and
+/// `s` of `curve.size()` bytes each. `hash` is the hash that produced the digest; RFC 6979 uses it for its HMAC.
+priv fn ecdsa_sign_digest(curve: Curve, secret: [u8], hash: HashAlg, digest: [u8]): Result<
+    (List<u8>, List<u8>),
+    X509Error,
+> {
+    let c = params(curve)
+    let x = BigUint.from_bytes_be(secret)
+    if secret.len() != c.size || x.is_zero() || !x.less_than(c.n) {
+        return Result.Err(X509Error.InvalidKey { what: format("a {} private key must be in [1, n - 1]", curve.name()) })
+    }
+    let n = c.n.clone()
+    let rlen = (n.bits() + 7) / 8
+    let e = digest_int(c, digest)
+    let h1 = e.rem(n).to_bytes_be_padded(rlen).unwrap()
+    let xbytes = x.to_bytes_be_padded(rlen).unwrap()
+    let hlen = hash.output_len()
+    let mut v = List<u8>.new()
+    v.resize(hlen, 1)
+    let mut k = List<u8>.new()
+    k.resize(hlen, 0)
+    // K = HMAC_K(V || 0x00 || int2octets(x) || bits2octets(h1)), V = HMAC_K(V), then again with 0x01
+    let mut round: u8 = 0
+    while round < 2 {
+        let mut m = Hmac.new(hash, k.as_slice())
+        m.update(v.as_slice())
+        let sep: [u8; 1] = [round]
+        m.update(sep[0..1])
+        m.update(xbytes.as_slice())
+        m.update(h1.as_slice())
+        k = m.finish()
+        v = hmac(hash, k.as_slice(), v.as_slice())
+        round = round + 1
+    }
+    loop {
+        let mut t = List<u8>.new()
+        while t.len() < rlen {
+            v = hmac(hash, k.as_slice(), v.as_slice())
+            t.extend_from_slice(v.as_slice())
+        }
+        let kint = digest_int(c, t[0..rlen])
+        if !kint.is_zero() && kint.less_than(n) {
+            let point = multiply(c, kint, c.g.clone())
+            let (px, _) = to_affine(c, point)
+            let r = px.rem(n)
+            if !r.is_zero() {
+                let kinv = kint.mod_inv_prime(n)
+                let s = kinv.mod_mul(e.rem(n).mod_add(x.mod_mul(r, n), n), n)
+                if !s.is_zero() {
+                    return Result.Ok((r.to_bytes_be_padded(c.size).unwrap(), s.to_bytes_be_padded(c.size).unwrap()))
+                }
+            }
+        }
+        let mut m = Hmac.new(hash, k.as_slice())
+        m.update(v.as_slice())
+        let zero: [u8; 1] = [0]
+        m.update(zero[0..1])
+        k = m.finish()
+        v = hmac(hash, k.as_slice(), v.as_slice())
+    }
+}
+
+// ----- tests -----------------------------------------------------------------------------------------------------
+
+// RFC 6979, A.2.5 (P-256) and A.2.6 (P-384), the message "sample".
+test "rfc 6979 p-256 sha-256" {
+    let x = hex_decode("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721").unwrap()
+    let public = ec_public_key(Curve.P256, x.as_slice()).unwrap()
+    assert_eq(
+        public.to_hex().as_str(),
+        "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+    )?
+    let digest = crypto.sha256("sample".as_bytes())
+    let (r, s) = ecdsa_sign_digest(Curve.P256, x.as_slice(), HashAlg.Sha256, digest.as_slice()).unwrap()
+    assert_eq(r.to_hex().as_str(), "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716")?
+    assert_eq(s.to_hex().as_str(), "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8")?
+    assert(ecdsa_verify_digest(Curve.P256, public.as_slice(), digest.as_slice(), r.as_slice(), s.as_slice()))?
+    let other = crypto.sha256("samplf".as_bytes())
+    assert(!ecdsa_verify_digest(Curve.P256, public.as_slice(), other.as_slice(), r.as_slice(), s.as_slice()))?
+    // the compressed form decodes to the same point
+    let mut compressed = List<u8>.new()
+    compressed.push(if public[64] & 1 == 1 { 3 } else { 2 })
+    compressed.extend_from_slice(public[1..33])
+    assert_eq(ec_decode_point(Curve.P256, compressed.as_slice()).unwrap(), public)?
+}
+
+test "rfc 6979 p-384 sha-384" {
+    let x = hex_decode(
+        "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5",
+    ).unwrap()
+    let public = ec_public_key(Curve.P384, x.as_slice()).unwrap()
+    let digest = crypto.sha384("sample".as_bytes())
+    let (r, s) = ecdsa_sign_digest(Curve.P384, x.as_slice(), HashAlg.Sha384, digest.as_slice()).unwrap()
+    assert_eq(
+        r.to_hex().as_str(),
+        "94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe46",
+    )?
+    assert_eq(
+        s.to_hex().as_str(),
+        "99ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8",
+    )?
+    assert(ecdsa_verify_digest(Curve.P384, public.as_slice(), digest.as_slice(), r.as_slice(), s.as_slice()))?
+}

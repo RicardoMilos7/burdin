@@ -1,0 +1,688 @@
+// Certificate path building and validation (RFC 5280 6), with the hostname check of RFC 9525 and the purpose check
+// of extendedKeyUsage. Paths are built depth-first from the leaf toward a trust anchor, trying every candidate
+// issuer, so a cross-signed or re-issued intermediate does not stop a valid path from being found.
+
+use cert.{Certificate, KU_CRL_SIGN, KU_KEY_CERT_SIGN, NameConstraints}
+use crl.Crl
+use der.DateTime
+use errors.X509Error
+use keys.PublicKey
+use name.{GeneralName, Name, NameAttribute}
+use oids
+use pem.pem_decode
+
+/// The trusted root certificates (trust anchors).
+///
+/// ```
+/// # use x509
+/// # use x509.{TrustStore}
+/// let store = TrustStore.from_pem("").unwrap()
+/// assert_eq(store.len(), 0)
+/// ```
+struct TrustStore : Clone, Debug, Default {
+    roots: List<Certificate>,
+}
+
+TrustStore {
+    /// An empty store.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{TrustStore}
+    /// let store = TrustStore.new()
+    /// assert_eq(store.len(), 0)
+    /// ```
+    fn new(): TrustStore {
+        TrustStore { roots: List<Certificate>.new() }
+    }
+
+    /// A store holding every `CERTIFICATE` block in `text` (a CA bundle).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey, TrustStore}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// let store = TrustStore.from_pem(cert.to_pem().as_str()).unwrap()
+    /// assert_eq(store.len(), 1)
+    /// assert(store.contains(cert))
+    /// ```
+    fn from_pem(text: str): Result<TrustStore, X509Error> {
+        let mut store = TrustStore.new()
+        let blocks = pem_decode(text)?
+        for b in blocks.as_slice() {
+            if b.label.as_str() == "CERTIFICATE" {
+                store.add(Certificate.from_der(b.data.as_slice())?)
+            }
+        }
+        Result.Ok(store)
+    }
+
+    /// Adds a trusted certificate (a second copy is ignored).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey, TrustStore}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// let mut store = TrustStore.new()
+    /// store.add(cert.clone())
+    /// store.add(cert.clone())
+    /// assert_eq(store.len(), 1)
+    /// ```
+    fn add(mut self, own cert: Certificate) {
+        if !self.contains(cert) {
+            self.roots.push(cert)
+        }
+    }
+
+    /// Whether `cert` is in the store (the same DER).
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey, TrustStore}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// let mut store = TrustStore.new()
+    /// assert(!store.contains(cert))
+    /// store.add(cert.clone())
+    /// assert(store.contains(cert))
+    /// ```
+    fn contains(self, cert: Certificate): bool {
+        for r in self.roots.as_slice() {
+            if r.to_der() == cert.to_der() {
+                return true
+            }
+        }
+        false
+    }
+
+    /// The number of certificates.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{CertificateBuilder, Name, PrivateKey, TrustStore}
+    /// # let key = PrivateKey.generate_ed25519()
+    /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
+    /// # builder.dns_name("example.test")
+    /// # let cert = builder.self_signed(key).unwrap()
+    ///
+    /// let mut store = TrustStore.new()
+    /// store.add(cert.clone())
+    /// assert_eq(store.len(), 1)
+    /// ```
+    fn len(self): usize {
+        self.roots.len()
+    }
+}
+
+/// What `verify_chain` checks besides the path itself.
+///
+/// ```
+/// # use x509
+/// # use x509.{EKU_SERVER_AUTH, VerifyOptions}
+/// let mut options = VerifyOptions.new()
+/// options.hostname = Option.Some("www.example.test".to_string())
+/// options.purpose = Option.Some(EKU_SERVER_AUTH.to_string())
+/// options.max_depth = 4
+/// assert(options.crls.is_empty())
+/// ```
+struct VerifyOptions : Clone, Debug {
+    /// the time the certificates must be valid at
+    time: DateTime,
+    /// the host the leaf must be valid for (a DNS name or an IP address), if any
+    hostname: Option<String>,
+    /// the extended key usage the leaf (and any CA certificate that restricts its usages) must allow, as a dotted
+    /// OID such as `EKU_SERVER_AUTH`, if any
+    purpose: Option<String>,
+    /// CRLs: a certificate whose issuer published one here is checked against it; the others are not checked
+    crls: List<Crl>,
+    /// the most certificates a path may have, the anchor included
+    max_depth: usize,
+}
+
+VerifyOptions {
+    /// The current time, no hostname, no purpose, no CRLs, and paths of at most 10 certificates.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{VerifyOptions}
+    /// let options = VerifyOptions.new()
+    /// assert_eq(options.max_depth, 10)
+    /// assert(options.hostname.is_none())
+    /// ```
+    fn new(): VerifyOptions {
+        VerifyOptions.at(DateTime.now())
+    }
+
+    /// The same, at time `time`.
+    ///
+    /// ```
+    /// # use x509
+    /// # use x509.{DateTime, VerifyOptions}
+    /// let options = VerifyOptions.at(DateTime.new(2030, 1, 1, 0, 0, 0).unwrap())
+    /// assert_eq(options.time.to_string().as_str(), "2030-01-01T00:00:00Z")
+    /// ```
+    fn at(time: DateTime): VerifyOptions {
+        VerifyOptions {
+            time,
+            hostname: Option.None,
+            purpose: Option.None,
+            crls: List<Crl>.new(),
+            max_depth: 10,
+        }
+    }
+}
+
+/// Builds a path from `leaf` through `intermediates` to a certificate in `store` and validates it: signatures,
+/// validity periods, basicConstraints and path lengths, keyUsage, name constraints, unhandled critical extensions,
+/// revocation against `options.crls`, then the hostname and purpose of the leaf. Returns the path, leaf first and
+/// trust anchor last. When no path validates, the error is the one from the first path that reached a trust
+/// anchor, or `UnknownIssuer` when none did.
+///
+/// Certificate policies are not processed (any policy is accepted), and a trust anchor is used as a name and a key:
+/// its own extensions are not checked, except its validity period and its name constraints.
+///
+/// ```
+/// # use x509
+/// # use x509.{Certificate, CertificateBuilder, Curve, Name, PrivateKey, TrustStore, VerifyOptions, verify_chain}
+/// let root_key = PrivateKey.generate_ed25519()
+/// let mut root_builder = CertificateBuilder.new(Name.parse("CN=Example Root").unwrap(), root_key.public_key())
+/// root_builder.ca(Option.None)
+/// let root = root_builder.self_signed(root_key).unwrap()
+///
+/// let leaf_key = PrivateKey.generate_ec(Curve.P256)
+/// let mut leaf_builder = CertificateBuilder.new(Name.parse("CN=www.example.test").unwrap(), leaf_key.public_key())
+/// leaf_builder.dns_name("www.example.test")
+/// let leaf = leaf_builder.sign(root, root_key).unwrap()
+///
+/// let mut store = TrustStore.new()
+/// store.add(root.clone())
+/// let mut options = VerifyOptions.new()
+/// options.hostname = Option.Some("www.example.test".to_string())
+/// let path = verify_chain(leaf, List<Certificate>.new().as_slice(), store, options).unwrap()
+/// assert_eq(path.len(), 2)
+///
+/// options.hostname = Option.Some("mail.example.test".to_string())
+/// assert(verify_chain(leaf, List<Certificate>.new().as_slice(), store, options).is_err())
+/// ```
+fn verify_chain(leaf: Certificate, intermediates: [Certificate], store: TrustStore, options: VerifyOptions): Result<
+    List<Certificate>,
+    X509Error,
+> {
+    // A leaf that is itself trusted needs no path.
+    if store.contains(leaf) {
+        check_time(leaf, options.time)?
+        check_leaf(leaf, options)?
+        let mut path = List<Certificate>.new()
+        path.push(leaf.clone())
+        return Result.Ok(path)
+    }
+    let mut path = List<Certificate>.new()
+    path.push(leaf.clone())
+    let mut first_error: Option<X509Error> = Option.None
+    match build(mut path, intermediates, store, options, mut first_error) {
+        Option.Some(found) => Result.Ok(found),
+        Option.None => match first_error {
+            Option.Some(e) => Result.Err(e),
+            Option.None => Result.Err(X509Error.UnknownIssuer { subject: path[path.len() - 1].subject.to_string() }),
+        }
+    }
+}
+
+// Extends `path` (leaf first) toward an anchor; returns the first path that validates. The first validation error
+// of a path that reached an anchor is kept in `first_error`.
+priv fn build(
+    mut path: List<Certificate>,
+    intermediates: [Certificate],
+    store: TrustStore,
+    options: VerifyOptions,
+    mut first_error: Option<X509Error>,
+): Option<List<Certificate>> {
+    let current = path[path.len() - 1].clone()
+    // anchors first
+    for root in store.roots.as_slice() {
+        if is_candidate_issuer(root, current) && !in_path(path.as_slice(), root) {
+            match validate(path.as_slice(), root, options) {
+                Result.Ok(()) => {
+                    let mut full = path.clone()
+                    full.push(root.clone())
+                    return Option.Some(full)
+                }
+                Result.Err(e) => {
+                    if first_error.is_none() {
+                        first_error = Option.Some(e)
+                    }
+                }
+            }
+        }
+    }
+    if path.len() + 1 >= options.max_depth {
+        if first_error.is_none() {
+            first_error = Option.Some(X509Error.TooDeep)
+        }
+        return Option.None
+    }
+    for c in intermediates {
+        if is_candidate_issuer(c, current) && !in_path(path.as_slice(), c) && !store.contains(c) {
+            path.push(c.clone())
+            match build(mut path, intermediates, store, options, mut first_error) {
+                Option.Some(found) => return Option.Some(found),
+                Option.None => {}
+            }
+            // `let _ =`: a discarded tail value here is not dropped yet (issue #1175)
+            let _ = path.pop()
+        }
+    }
+    Option.None
+}
+
+priv fn in_path(path: [Certificate], c: Certificate): bool {
+    for p in path {
+        if p.to_der() == c.to_der() {
+            return true
+        }
+    }
+    false
+}
+
+// `issuer` could have issued `cert`: its subject is the issuer name, and the key identifiers agree when both exist.
+priv fn is_candidate_issuer(issuer: Certificate, cert: Certificate): bool {
+    if !issuer.subject.matches(cert.issuer) {
+        return false
+    }
+    match cert.authority_key_id {
+        Option.Some(a) => match issuer.subject_key_id {
+            Option.Some(s) => a == s,
+            Option.None => true,
+        }
+        Option.None => true,
+    }
+}
+
+// The extensions RFC 5280 path validation (or this package) processes; another critical one fails the path.
+priv fn handled(oid: str): bool {
+    oid == oids.EXT_BASIC_CONSTRAINTS
+        || oid == oids.EXT_KEY_USAGE
+        || oid == oids.EXT_EXT_KEY_USAGE
+        || oid == oids.EXT_SUBJECT_ALT_NAME
+        || oid == oids.EXT_NAME_CONSTRAINTS
+        || oid == oids.EXT_SUBJECT_KEY_ID
+        || oid == oids.EXT_AUTHORITY_KEY_ID
+        || oid == oids.EXT_CERTIFICATE_POLICIES
+}
+
+priv fn check_time(cert: Certificate, t: DateTime): Result<(), X509Error> {
+    if t < cert.not_before {
+        return Result.Err(X509Error.NotYetValid { subject: cert.subject.to_string() })
+    }
+    if t > cert.not_after {
+        return Result.Err(X509Error.Expired { subject: cert.subject.to_string() })
+    }
+    Result.Ok(())
+}
+
+priv fn check_leaf(leaf: Certificate, options: VerifyOptions): Result<(), X509Error> {
+    match options.purpose {
+        Option.Some(p) => check_purpose(leaf, p.as_str())?,
+        Option.None => {}
+    }
+    match options.hostname {
+        Option.Some(h) => {
+            if !leaf.matches_hostname(h.as_str()) {
+                return Result.Err(X509Error.Hostname { name: h.clone() })
+            }
+        }
+        Option.None => {}
+    }
+    Result.Ok(())
+}
+
+priv fn check_purpose(cert: Certificate, purpose: str): Result<(), X509Error> {
+    match cert.ext_key_usage {
+        Option.Some(usages) => {
+            for u in usages.as_slice() {
+                if u.is(purpose) || u.is(oids.EKU_ANY) {
+                    return Result.Ok(())
+                }
+            }
+            Result.Err(X509Error.Purpose { subject: cert.subject.to_string(), purpose: purpose.to_string() })
+        }
+        Option.None => Result.Ok(()),
+    }
+}
+
+// RFC 5280 6.1: `path` is leaf first, `anchor` issued the last certificate of `path`.
+priv fn validate(path: [Certificate], anchor: Certificate, options: VerifyOptions): Result<(), X509Error> {
+    let t = options.time
+    check_time(anchor, t)?
+    let mut working_key = anchor.public_key()?
+    let mut working_issuer = anchor.clone()
+    let mut constraints = List<NameConstraints>.new()
+    match anchor.name_constraints {
+        Option.Some(nc) => constraints.push(nc.clone()),
+        Option.None => {}
+    }
+    let n = path.len()
+    let mut max_path_length = n
+    let mut k = n
+    while k > 0 {
+        k = k - 1
+        let cert = path[k].clone()
+        let is_leaf = k == 0
+        // (a) signature, validity, revocation, and name chaining
+        if !working_issuer.subject.matches(cert.issuer) {
+            return Result.Err(X509Error.UnknownIssuer { subject: cert.subject.to_string() })
+        }
+        cert.verify_signature(working_key)?
+        check_time(cert, t)?
+        check_revocation(cert, working_issuer, working_key, options)?
+        // (b, c) name constraints, for every certificate but a self-issued intermediate
+        if is_leaf || !cert.is_self_issued() {
+            for nc in constraints.as_slice() {
+                check_name_constraints(cert, nc)?
+            }
+        }
+        // critical extensions
+        for e in cert.extensions.as_slice() {
+            if e.critical && !handled(e.oid.as_str()) {
+                return Result.Err(
+                    X509Error.CriticalExtension { subject: cert.subject.to_string(), oid: e.oid.to_string() },
+                )
+            }
+        }
+        if !is_leaf {
+            // (k) a CA certificate
+            if cert.version != 3 || !cert.is_ca() {
+                return Result.Err(X509Error.NotCa { subject: cert.subject.to_string() })
+            }
+            // (l, m) path length
+            if !cert.is_self_issued() {
+                if max_path_length == 0 {
+                    return Result.Err(X509Error.PathLength { subject: cert.subject.to_string() })
+                }
+                max_path_length = max_path_length - 1
+            }
+            match cert.basic_constraints.clone() {
+                Option.Some(bc) => match bc.path_len {
+                    Option.Some(limit) => {
+                        if (limit as usize) < max_path_length {
+                            max_path_length = limit as usize
+                        }
+                    }
+                    Option.None => {}
+                }
+                Option.None => {}
+            }
+            // (n) keyCertSign
+            match cert.key_usage.clone() {
+                Option.Some(ku) => {
+                    if !ku.has(KU_KEY_CERT_SIGN) {
+                        return Result.Err(
+                            X509Error.KeyUsage {
+                                subject: cert.subject.to_string(),
+                                what: "certificate signing".to_string(),
+                            },
+                        )
+                    }
+                }
+                Option.None => {}
+            }
+            // a CA that restricts its extended key usages must allow the purpose too
+            match options.purpose {
+                Option.Some(p) => check_purpose(cert, p.as_str())?,
+                Option.None => {}
+            }
+            match cert.name_constraints.clone() {
+                Option.Some(nc) => constraints.push(nc),
+                Option.None => {}
+            }
+            working_key = cert.public_key()?
+            working_issuer = cert.clone()
+        }
+    }
+    check_leaf(path[0], options)
+}
+
+priv fn check_revocation(cert: Certificate, issuer: Certificate, issuer_key: PublicKey, options: VerifyOptions): Result<
+    (),
+    X509Error,
+> {
+    for crl in options.crls.as_slice() {
+        if crl.issuer.matches(cert.issuer) {
+            match crl.verify_signature(issuer_key) {
+                Result.Ok(()) => {}
+                Result.Err(_) => {
+                    // A CRL from another key of the same name says nothing about this certificate.
+                    continue
+                }
+            }
+            match issuer.key_usage {
+                Option.Some(ku) => {
+                    if !ku.has(KU_CRL_SIGN) {
+                        return Result.Err(X509Error.CrlInvalid { what: format("{} may not sign CRLs", issuer.subject) })
+                    }
+                }
+                Option.None => {}
+            }
+            if crl.has_unknown_critical() {
+                return Result.Err(
+                    X509Error.CrlInvalid {
+                        what: format("the CRL of {} has an unhandled critical extension", crl.issuer),
+                    },
+                )
+            }
+            if options.time < crl.this_update {
+                return Result.Err(X509Error.CrlInvalid { what: format("the CRL of {} is not yet valid", crl.issuer) })
+            }
+            match crl.next_update {
+                Option.Some(next) => {
+                    if options.time > next {
+                        return Result.Err(
+                            X509Error.CrlInvalid { what: format("the CRL of {} has expired", crl.issuer) },
+                        )
+                    }
+                }
+                Option.None => {}
+            }
+            if crl.find(cert.serial.as_slice()).is_some() {
+                return Result.Err(X509Error.Revoked { subject: cert.subject.to_string() })
+            }
+        }
+    }
+    Result.Ok(())
+}
+
+// ----- name constraints ------------------------------------------------------------------------------------------
+
+priv fn check_name_constraints(cert: Certificate, nc: NameConstraints): Result<(), X509Error> {
+    // The names of the certificate: its subject as a directory name, and the subjectAltName entries. Email
+    // addresses in the subject (emailAddress) are checked as rfc822Names too.
+    let mut names = List<GeneralName>.new()
+    if !cert.subject.is_empty() {
+        names.push(GeneralName.Directory(cert.subject.clone()))
+    }
+    match cert.subject.get("emailAddress") {
+        Option.Some(e) => names.push(GeneralName.Email(e)),
+        Option.None => {}
+    }
+    for n in cert.subject_alt_names.as_slice() {
+        names.push(n.clone())
+    }
+    for name in names.as_slice() {
+        for ex in nc.excluded.as_slice() {
+            if same_form(name, ex) && within(name, ex) {
+                return Result.Err(
+                    X509Error.NameConstraints { subject: cert.subject.to_string(), name: name.to_string() },
+                )
+            }
+        }
+        let mut restricted = false
+        let mut allowed = false
+        for p in nc.permitted.as_slice() {
+            if same_form(name, p) {
+                restricted = true
+                if within(name, p) {
+                    allowed = true
+                }
+            }
+        }
+        if restricted && !allowed {
+            return Result.Err(X509Error.NameConstraints { subject: cert.subject.to_string(), name: name.to_string() })
+        }
+    }
+    Result.Ok(())
+}
+
+// A number for each form of name, the same for two names of the same form (0 for forms that are not constrained).
+priv fn form(n: GeneralName): u8 {
+    match n {
+        GeneralName.Dns(_) => 1,
+        GeneralName.Email(_) => 2,
+        GeneralName.Uri(_) => 3,
+        GeneralName.Ip(b) => if b.len() == 4 || b.len() == 8 { 4 } else { 5 }
+        GeneralName.Directory(_) => 6,
+        GeneralName.Other { tag: _, der: _ } => 0,
+    }
+}
+
+priv fn same_form(a: GeneralName, b: GeneralName): bool {
+    form(a) != 0 && form(a) == form(b)
+}
+
+// Whether `name` is inside the subtree `base` (RFC 5280 4.2.1.10).
+priv fn within(name: GeneralName, base: GeneralName): bool {
+    match name {
+        GeneralName.Dns(n) => match base {
+            GeneralName.Dns(b) => dns_within(n.as_str(), b.as_str()),
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+        GeneralName.Email(n) => match base {
+            GeneralName.Email(b) => email_within(n.as_str(), b.as_str()),
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+        GeneralName.Uri(n) => match base {
+            GeneralName.Uri(b) => uri_within(n.as_str(), b.as_str()),
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+        GeneralName.Ip(n) => match base {
+            GeneralName.Ip(b) => ip_within(n.as_slice(), b.as_slice()),
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+        GeneralName.Directory(n) => match base {
+            GeneralName.Directory(b) => directory_within(n, b),
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+        GeneralName.Other { tag: _, der: _ } => false,
+    }
+}
+
+priv fn uri_within(name: str, base: str): bool {
+    match uri_host(name) {
+        Option.Some(host) => {
+            if base.starts_with(".") {
+                host.to_ascii_lowercase().ends_with(base.to_ascii_lowercase().as_str())
+            } else {
+                host.eq_ignore_ascii_case(base)
+            }
+        }
+        Option.None => false,
+    }
+}
+
+// An address within an address and mask of twice its length.
+priv fn ip_within(n: [u8], b: [u8]): bool {
+    if b.len() != 2 * n.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i < n.len() {
+        let mask = b[n.len() + i]
+        if n[i] & mask != b[i] & mask {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn dns_within(name: str, base: str): bool {
+    let n = name.to_ascii_lowercase()
+    let lowered = base.to_ascii_lowercase()
+    if lowered.is_empty() {
+        return true
+    }
+    let b = match lowered.as_str().strip_prefix(".") {
+        Option.Some(rest) => rest.to_string(),
+        Option.None => lowered,
+    }
+    if n == b {
+        return true
+    }
+    let mut suffix = String.from(".")
+    suffix.push_str(b.as_str())
+    n.ends_with(suffix.as_str())
+}
+
+priv fn email_within(name: str, base: str): bool {
+    if base.contains_str("@") {
+        return name.eq_ignore_ascii_case(base)
+    }
+    let host = match name.rfind('@') {
+        Option.Some(at) => name[at + 1..name.len()].to_ascii_lowercase(),
+        Option.None => return false,
+    }
+    let b = base.to_ascii_lowercase()
+    if b.starts_with(".") {
+        host.ends_with(b.as_str())
+    } else {
+        host == b
+    }
+}
+
+priv fn uri_host(uri: str): Option<String> {
+    let rest = match uri.find_str("://") {
+        Option.Some(at) => uri[at + 3..uri.len()].to_string(),
+        Option.None => return Option.None,
+    }
+    let mut host = String.new()
+    for c in rest.chars() {
+        if c == '/' || c == ':' || c == '?' || c == '#' {
+            break
+        }
+        host.push(c)
+    }
+    let at = host.rfind('@')
+    let found = match at {
+        Option.Some(i) => host.as_str()[i + 1..host.len()].to_string(),
+        Option.None => host,
+    }
+    Option.Some(found)
+}
+
+priv fn directory_within(name: Name, base: Name): bool {
+    if base.rdns.len() > name.rdns.len() {
+        return false
+    }
+    let mut prefix = List<List<NameAttribute>>.new()
+    let mut i: usize = 0
+    while i < base.rdns.len() {
+        prefix.push(name.rdns[i].clone())
+        i = i + 1
+    }
+    Name.from_rdns(prefix).matches(base)
+}

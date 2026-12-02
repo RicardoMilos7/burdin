@@ -1,0 +1,524 @@
+use crypto.{HashAlg, constant_time_eq, random_bytes}
+
+// RSA (RFC 8017): the PKCS#1 key encodings, RSASSA-PKCS1-v1_5, and RSASSA-PSS. This package loads RSA keys but does
+// not generate them (prime generation is out of scope). The private operation uses the Chinese remainder theorem
+// and checks its result with the public exponent. Like the rest of the big-integer code it is not constant time.
+
+use asn1.{Asn1, Unsigned, asn1_decode, asn1_encode}
+use bigint.BigUint
+// Used by the `Asn1` derive on the two structs below, whose methods are resolved here; the linter does not see uses
+// inside a derive expansion (issue #1181).
+// lint: allow(unused_imports)
+use der.{DerReader, DerWriter}
+use errors.X509Error
+
+/// An RSA public key: the modulus `n` and the public exponent `e`.
+///
+/// ```no_run
+/// # use x509
+/// # use x509.{PublicKey}
+/// let key = PublicKey.from_pem(read_to_string("rsa_public.pem").unwrap().as_str()).unwrap()
+/// match key {
+///     PublicKey.Rsa(rsa) => {
+///         println("RSA {} bits", rsa.bits())
+///     },
+///     else => println("not an RSA key"),
+/// }
+/// ```
+struct RsaPublicKey : Clone, Eq, Debug {
+    priv n: BigUint,
+    priv e: BigUint,
+}
+
+/// An RSA private key in the two-prime form of PKCS#1.
+///
+/// ```no_run
+/// # use x509
+/// # use x509.{PrivateKey}
+/// let key = PrivateKey.from_pem(read_to_string("rsa_private.pem").unwrap().as_str()).unwrap()
+/// match key {
+///     PrivateKey.Rsa(rsa) => {
+///         println("RSA {} bits", rsa.public_key().bits())
+///     },
+///     else => println("not an RSA key"),
+/// }
+/// ```
+struct RsaPrivateKey : Clone, Eq, Debug {
+    priv n: BigUint,
+    priv e: BigUint,
+    priv d: BigUint,
+    priv p: BigUint,
+    priv q: BigUint,
+    priv dp: BigUint,
+    priv dq: BigUint,
+    priv qinv: BigUint,
+}
+
+// RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER }
+priv struct RsaPublicKeyDer : Default, Asn1 {
+    n: Unsigned,
+    e: Unsigned,
+}
+
+// RSAPrivateKey ::= SEQUENCE { version, modulus, publicExponent, privateExponent, prime1, prime2, exponent1,
+// exponent2, coefficient } (version 0: two primes; version 1, multi-prime, is not supported)
+priv struct RsaPrivateKeyDer : Default, Asn1 {
+    version: u64,
+    n: Unsigned,
+    e: Unsigned,
+    d: Unsigned,
+    p: Unsigned,
+    q: Unsigned,
+    dp: Unsigned,
+    dq: Unsigned,
+    qinv: Unsigned,
+}
+
+priv fn big(u: Unsigned): BigUint {
+    BigUint.from_bytes_be(u.magnitude.as_slice())
+}
+
+priv fn unsigned(b: BigUint): Unsigned {
+    Unsigned { magnitude: b.to_bytes_be() }
+}
+
+RsaPublicKey {
+    /// Reads a PKCS#1 RSAPublicKey. The modulus must be odd and at least 1024 bits, and the exponent odd and above 1.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{PublicKey, RsaPublicKey}
+    /// let key = PublicKey.from_pem(read_to_string("rsa_public.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PublicKey.Rsa(rsa) => {
+    ///         let back = RsaPublicKey.from_pkcs1_der(rsa.to_pkcs1_der().as_slice()).unwrap()
+    ///         assert_eq(back, rsa)
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn from_pkcs1_der(der: [u8]): Result<RsaPublicKey, X509Error> {
+        let raw = asn1_decode<RsaPublicKeyDer>(der)?
+        let key = RsaPublicKey { n: big(raw.n), e: big(raw.e) }
+        key.check()?
+        Result.Ok(key)
+    }
+
+    /// The PKCS#1 RSAPublicKey DER.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{PublicKey, pem_encode}
+    /// let key = PublicKey.from_pem(read_to_string("rsa_public.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PublicKey.Rsa(rsa) => {
+    ///         println("{}", pem_encode("RSA PUBLIC KEY", rsa.to_pkcs1_der().as_slice()))
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn to_pkcs1_der(self): List<u8> {
+        asn1_encode(RsaPublicKeyDer { n: unsigned(self.n), e: unsigned(self.e) })
+    }
+
+    /// The size of the modulus in bits.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{PublicKey}
+    /// let key = PublicKey.from_pem(read_to_string("rsa_public.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PublicKey.Rsa(rsa) => {
+    ///         assert(rsa.bits() >= 2048)
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn bits(self): usize {
+        self.n.bits()
+    }
+
+    /// The modulus, big-endian with no leading zero bytes.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{PublicKey}
+    /// let key = PublicKey.from_pem(read_to_string("rsa_public.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PublicKey.Rsa(rsa) => {
+    ///         assert_eq(rsa.modulus().len() * 8 >= rsa.bits(), true)
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn modulus(self): List<u8> {
+        self.n.to_bytes_be()
+    }
+
+    /// The public exponent, big-endian with no leading zero bytes.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{PublicKey}
+    /// let key = PublicKey.from_pem(read_to_string("rsa_public.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PublicKey.Rsa(rsa) => {
+    ///         assert_eq(rsa.exponent().to_hex().as_str(), "010001")
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn exponent(self): List<u8> {
+        self.e.to_bytes_be()
+    }
+
+    priv fn check(self): Result<(), X509Error> {
+        if self.n.bits() < 1024 || !self.n.is_odd() {
+            return Result.Err(
+                X509Error.InvalidKey { what: "an RSA modulus must be odd and at least 1024 bits".to_string() },
+            )
+        }
+        if self.n.bits() > 16384 {
+            return Result.Err(
+                X509Error.InvalidKey { what: "an RSA modulus above 16384 bits is not supported".to_string() },
+            )
+        }
+        if !self.e.is_odd() || self.e.bits() < 2 || !self.e.less_than(self.n) {
+            return Result.Err(
+                X509Error.InvalidKey { what: "an RSA public exponent must be odd, above 1, and below n".to_string() },
+            )
+        }
+        Result.Ok(())
+    }
+
+    // RSAVP1: s^e mod n as `len` bytes, or None when s >= n or the result needs more bytes.
+    priv fn public_op(self, signature: [u8], len: usize): Option<List<u8>> {
+        let s = BigUint.from_bytes_be(signature)
+        if !s.less_than(self.n) {
+            return Option.None
+        }
+        s.mod_pow(self.e, self.n).to_bytes_be_padded(len)
+    }
+
+    /// Whether `signature` is a valid RSASSA-PKCS1-v1_5 signature of `message` with `hash`.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{HashAlg, PublicKey, read}
+    /// let key = PublicKey.from_pem(read_to_string("rsa_public.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PublicKey.Rsa(rsa) => {
+    ///         let signature = read("message.sig").unwrap()
+    ///         assert(rsa.verify_pkcs1(HashAlg.Sha256, "message".as_bytes(), signature.as_slice()))
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn verify_pkcs1(self, hash: HashAlg, message: [u8], signature: [u8]): bool {
+        let k = (self.n.bits() + 7) / 8
+        if signature.len() != k {
+            return false
+        }
+        let em = match self.public_op(signature, k) {
+            Option.Some(em) => em,
+            Option.None => return false,
+        }
+        match pkcs1_encode(hash, hash.digest(message).as_slice(), k) {
+            Option.Some(expected) => constant_time_eq(em.as_slice(), expected.as_slice()),
+            Option.None => false,
+        }
+    }
+
+    /// Whether `signature` is a valid RSASSA-PSS signature of `message` with `hash`, MGF1 over `hash`, and a salt of
+    /// `salt_len` bytes.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{HashAlg, PublicKey, read}
+    /// let key = PublicKey.from_pem(read_to_string("rsa_public.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PublicKey.Rsa(rsa) => {
+    ///         let signature = read("message.sig").unwrap()
+    ///         assert(rsa.verify_pss(HashAlg.Sha256, 32, "message".as_bytes(), signature.as_slice()))
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn verify_pss(self, hash: HashAlg, salt_len: usize, message: [u8], signature: [u8]): bool {
+        let k = (self.n.bits() + 7) / 8
+        if signature.len() != k {
+            return false
+        }
+        let em_bits = self.n.bits() - 1
+        let em_len = (em_bits + 7) / 8
+        let em = match self.public_op(signature, em_len) {
+            Option.Some(em) => em,
+            Option.None => return false,
+        }
+        let h_len = hash.output_len()
+        if em_len < h_len + salt_len + 2 || em[em_len - 1] != 0xbc {
+            return false
+        }
+        let db_len = em_len - h_len - 1
+        let zero_bits = 8 * em_len - em_bits
+        if zero_bits > 0 && (em[0] >> ((8 - zero_bits) as u8)) != 0 {
+            return false
+        }
+        let h = em[db_len..db_len + h_len]
+        let mask = mgf1(hash, h, db_len)
+        let mut db = List<u8>.new()
+        let mut i: usize = 0
+        while i < db_len {
+            db.push(em[i] ^ mask[i])
+            i = i + 1
+        }
+        if zero_bits > 0 {
+            db[0] = db[0] & (0xff >> (zero_bits as u8))
+        }
+        let ps_len = em_len - h_len - salt_len - 2
+        let mut j: usize = 0
+        while j < ps_len {
+            if db[j] != 0 {
+                return false
+            }
+            j = j + 1
+        }
+        if db[ps_len] != 1 {
+            return false
+        }
+        let mut m = List<u8>.new()
+        m.resize(8, 0)
+        m.extend_from_slice(hash.digest(message).as_slice())
+        m.extend_from_slice(db[db_len - salt_len..db_len])
+        constant_time_eq(hash.digest(m.as_slice()).as_slice(), h)
+    }
+}
+
+RsaPrivateKey {
+    /// Reads a PKCS#1 RSAPrivateKey (two primes) and checks that its parts agree.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{PrivateKey, RsaPrivateKey}
+    /// let key = PrivateKey.from_pem(read_to_string("rsa_private.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PrivateKey.Rsa(rsa) => {
+    ///         assert_eq(RsaPrivateKey.from_pkcs1_der(rsa.to_pkcs1_der().as_slice()).unwrap(), rsa)
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn from_pkcs1_der(der: [u8]): Result<RsaPrivateKey, X509Error> {
+        let raw = asn1_decode<RsaPrivateKeyDer>(der)?
+        if raw.version != 0 {
+            return Result.Err(X509Error.Unsupported { what: "multi-prime RSA keys".to_string() })
+        }
+        let key = RsaPrivateKey {
+            n: big(raw.n),
+            e: big(raw.e),
+            d: big(raw.d),
+            p: big(raw.p),
+            q: big(raw.q),
+            dp: big(raw.dp),
+            dq: big(raw.dq),
+            qinv: big(raw.qinv),
+        }
+        key.public_key().check()?
+        if key.p.bits() < 2 || key.q.bits() < 2 || key.p.mul(key.q) != key.n {
+            return Result.Err(
+                X509Error.InvalidKey { what: "the RSA primes do not multiply to the modulus".to_string() },
+            )
+        }
+        if !key.dp.less_than(key.p) || !key.dq.less_than(key.q) || !key.qinv.less_than(key.p) {
+            return Result.Err(X509Error.InvalidKey { what: "the RSA CRT values are out of range".to_string() })
+        }
+        // A test signature checks d, dp, dq, and qinv together.
+        let probe = BigUint.from_u64(0x1234_5678_9abc_def1)
+        if key.private_op(probe).mod_pow(key.e, key.n) != probe {
+            return Result.Err(X509Error.InvalidKey { what: "the RSA private exponent does not match".to_string() })
+        }
+        Result.Ok(key)
+    }
+
+    /// The PKCS#1 RSAPrivateKey DER.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{PrivateKey, pem_encode}
+    /// let key = PrivateKey.from_pem(read_to_string("rsa_private.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PrivateKey.Rsa(rsa) => {
+    ///         println("{}", pem_encode("RSA PRIVATE KEY", rsa.to_pkcs1_der().as_slice()))
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn to_pkcs1_der(self): List<u8> {
+        asn1_encode(
+            RsaPrivateKeyDer {
+                version: 0,
+                n: unsigned(self.n),
+                e: unsigned(self.e),
+                d: unsigned(self.d),
+                p: unsigned(self.p),
+                q: unsigned(self.q),
+                dp: unsigned(self.dp),
+                dq: unsigned(self.dq),
+                qinv: unsigned(self.qinv),
+            },
+        )
+    }
+
+    /// The public half.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{PrivateKey}
+    /// let key = PrivateKey.from_pem(read_to_string("rsa_private.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PrivateKey.Rsa(rsa) => {
+    ///         println("{}", rsa.public_key().bits())
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn public_key(self): RsaPublicKey {
+        RsaPublicKey { n: self.n.clone(), e: self.e.clone() }
+    }
+
+    // m^d mod n by the Chinese remainder theorem.
+    priv fn private_op(self, m: BigUint): BigUint {
+        let m1 = m.mod_pow(self.dp, self.p)
+        let m2 = m.mod_pow(self.dq, self.q)
+        let m2p = m2.rem(self.p)
+        let h = self.qinv.mod_mul(m1.mod_sub(m2p, self.p), self.p)
+        m2.add(h.mul(self.q))
+    }
+
+    // RSASP1 on an encoded message, checked with the public exponent.
+    priv fn sign_encoded(self, em: [u8]): Result<List<u8>, X509Error> {
+        let k = (self.n.bits() + 7) / 8
+        let m = BigUint.from_bytes_be(em)
+        let s = self.private_op(m)
+        if s.mod_pow(self.e, self.n) != m {
+            return Result.Err(X509Error.InvalidKey { what: "the RSA private operation failed its check".to_string() })
+        }
+        Result.Ok(s.to_bytes_be_padded(k).unwrap())
+    }
+
+    /// The RSASSA-PKCS1-v1_5 signature of `message` with `hash`.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{HashAlg, PrivateKey}
+    /// let key = PrivateKey.from_pem(read_to_string("rsa_private.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PrivateKey.Rsa(rsa) => {
+    ///         let signature = rsa.sign_pkcs1(HashAlg.Sha256, "message".as_bytes()).unwrap()
+    ///         assert(rsa.public_key().verify_pkcs1(HashAlg.Sha256, "message".as_bytes(), signature.as_slice()))
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn sign_pkcs1(self, hash: HashAlg, message: [u8]): Result<List<u8>, X509Error> {
+        let k = (self.n.bits() + 7) / 8
+        let em = match pkcs1_encode(hash, hash.digest(message).as_slice(), k) {
+            Option.Some(em) => em,
+            Option.None => return Result.Err(
+                X509Error.InvalidKey { what: "the RSA key is too small for the hash".to_string() },
+            ),
+        }
+        self.sign_encoded(em.as_slice())
+    }
+
+    /// The RSASSA-PSS signature of `message` with `hash`, MGF1 over `hash`, and a random salt as long as the digest.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{HashAlg, PrivateKey}
+    /// let key = PrivateKey.from_pem(read_to_string("rsa_private.pem").unwrap().as_str()).unwrap()
+    /// match key {
+    ///     PrivateKey.Rsa(rsa) => {
+    ///         let signature = rsa.sign_pss(HashAlg.Sha256, "message".as_bytes()).unwrap()
+    ///         assert(rsa.public_key().verify_pss(HashAlg.Sha256, 32, "message".as_bytes(), signature.as_slice()))
+    ///     },
+    ///     else => println("not an RSA key"),
+    /// }
+    /// ```
+    fn sign_pss(self, hash: HashAlg, message: [u8]): Result<List<u8>, X509Error> {
+        let h_len = hash.output_len()
+        let salt_len = h_len
+        let em_bits = self.n.bits() - 1
+        let em_len = (em_bits + 7) / 8
+        if em_len < h_len + salt_len + 2 {
+            return Result.Err(X509Error.InvalidKey { what: "the RSA key is too small for the hash".to_string() })
+        }
+        let salt = random_bytes(salt_len)
+        let mut m = List<u8>.new()
+        m.resize(8, 0)
+        m.extend_from_slice(hash.digest(message).as_slice())
+        m.extend_from_slice(salt.as_slice())
+        let h = hash.digest(m.as_slice())
+        let db_len = em_len - h_len - 1
+        let mut db = List<u8>.new()
+        db.resize(em_len - salt_len - h_len - 2, 0)
+        db.push(1)
+        db.extend_from_slice(salt.as_slice())
+        let mask = mgf1(hash, h.as_slice(), db_len)
+        let mut em = List<u8>.new()
+        let mut i: usize = 0
+        while i < db_len {
+            em.push(db[i] ^ mask[i])
+            i = i + 1
+        }
+        let zero_bits = 8 * em_len - em_bits
+        if zero_bits > 0 {
+            em[0] = em[0] & (0xff >> (zero_bits as u8))
+        }
+        em.extend_from_slice(h.as_slice())
+        em.push(0xbc)
+        self.sign_encoded(em.as_slice())
+    }
+}
+
+// EMSA-PKCS1-v1_5: 00 01 FF..FF 00 DigestInfo, `k` bytes, or None when `k` is too small.
+priv fn pkcs1_encode(hash: HashAlg, digest: [u8], k: usize): Option<List<u8>> {
+    let prefix = match hash {
+        HashAlg.Sha1 => "3021300906052b0e03021a05000414",
+        HashAlg.Sha224 => "302d300d06096086480165030402040500041c",
+        HashAlg.Sha256 => "3031300d060960864801650304020105000420",
+        HashAlg.Sha384 => "3041300d060960864801650304020205000430",
+        HashAlg.Sha512 => "3051300d060960864801650304020305000440",
+        // lint: allow(else_on_local_enum)
+        else => return Option.None,
+    }
+    let mut t = hex_decode(prefix).unwrap()
+    t.extend_from_slice(digest)
+    if k < t.len() + 11 {
+        return Option.None
+    }
+    let mut em = List<u8>.new()
+    em.push(0)
+    em.push(1)
+    em.resize(k - t.len() - 1, 0xff)
+    em.push(0)
+    em.extend_from_slice(t.as_slice())
+    Option.Some(em)
+}
+
+// MGF1 (RFC 8017 B.2.1): `len` bytes of Hash(seed || counter) for counter = 0, 1, ...
+priv fn mgf1(hash: HashAlg, seed: [u8], len: usize): List<u8> {
+    let mut out = List<u8>.new()
+    let mut counter: u32 = 0
+    while out.len() < len {
+        let mut input = seed.to_list()
+        input.push((counter >> 24) as u8)
+        input.push(((counter >> 16) & 0xff) as u8)
+        input.push(((counter >> 8) & 0xff) as u8)
+        input.push((counter & 0xff) as u8)
+        out.extend_from_slice(hash.digest(input.as_slice()).as_slice())
+        counter = counter + 1
+    }
+    out.truncate(len)
+    out
+}

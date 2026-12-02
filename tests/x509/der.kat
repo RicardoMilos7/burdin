@@ -1,0 +1,42 @@
+bool_true|bool|0101ff|ok:true
+bool_false|bool|010100|ok:false
+bool_not_der|bool|010101|error:BOOLEAN must be 0x00 or 0xff
+int_zero|integer|020100|ok:0
+int_minus_one|integer|0201ff|ok:-1
+int_128|integer|02020080|ok:128
+int_not_minimal|integer|02020001|error:INTEGER is not minimal
+int_negative_not_minimal|integer|0202ff80|error:INTEGER is not minimal
+int_empty|integer|0200|error:INTEGER has no content
+oid_rsa|oid|06092a864886f70d010101|ok:1.2.840.113549.1.1.1
+oid_large_arc|oid|0603883703|ok:2.999.3
+oid_padded_arc|oid|06042a808648|error:leading zero byte
+oid_truncated|oid|06022a86|error:ends inside an arc
+utc_time|time|170d3235303130313030303030305a|ok:2025-01-01T00:00:00Z
+utc_time_1950|time|170d3530303130313030303030305a|ok:1950-01-01T00:00:00Z
+generalized_time|time|180f32313235303130313030303030305a|ok:2125-01-01T00:00:00Z
+time_without_seconds|time|170b323530313031303030305a|error:time is not in the form
+time_with_offset|time|17113235303130313030303030302b30313030|error:time is not in the form
+time_bad_month|time|170d3235313330313030303030305a|error:time is out of range
+time_feb_29_2023|time|170d3233303232393030303030305a|error:time is out of range
+time_feb_29_2024|time|170d3234303232393030303030305a|ok:2024-02-29T00:00:00Z
+bits_ok|bits|03020780|ok:1/7
+bits_unused_set|bits|03020781|error:unused bits that are not zero
+bits_unused_too_many|bits|03020800|error:bad unused-bits count
+bits_empty_with_unused|bits|030101|error:bad unused-bits count
+printable|string|13024142|ok:AB
+printable_bad_char|string|13012a|error:is not allowed
+utf8|string|0c03e282ac|ok:€
+utf8_bad|string|0c02c328|error:not UTF-8
+bmp|string|1e0400410042|ok:AB
+ia5_high_bit|string|160180|error:is not allowed
+seq_roundtrip|tree|3009020101300404020000|ok:roundtrip
+long_length|tree|0481800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000|ok:roundtrip
+indefinite_length|tree|30800201010000|error:indefinite length is not DER
+length_not_minimal|tree|04810100|error:length is not minimal
+length_leading_zero|tree|0482000100|error:length is not minimal
+length_past_end|tree|040500|error:runs past the end
+trailing_data|bool|0101ff0500|error:unexpected data after the last element
+zero_tag_without_length|tree|050000|error:element has no length
+high_tag|tree|1f2200|error:tag numbers above 30
+truncated_header|tree|30|error:element has no length
+five_byte_length|tree|0485010000000000|error:length is too long

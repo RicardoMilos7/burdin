@@ -1,0 +1,405 @@
+use crypto.{HashAlg, constant_time_eq, hmac}
+
+// PKCS#12 import (RFC 7292): the private key and certificates of a `.p12`/`.pfx` file. The MAC is checked (the
+// PKCS#12 key derivation over SHA-1, SHA-224, SHA-256, SHA-384, or SHA-512), and encrypted bags must use PBES2
+// (PBKDF2 and AES-CBC), the scheme OpenSSL 3 writes by default. The legacy schemes (`pbeWithSHAAnd3-KeyTripleDES-CBC`,
+// RC2) are `Unsupported`. The file must be DER; a BER file with indefinite lengths is rejected.
+
+use cert.Certificate
+use der.{DerReader, Oid, TAG_INTEGER, TAG_SET, context_tag}
+use errors.X509Error
+use keys.PrivateKey
+use oids
+use pbes2.pbes2_decrypt
+
+/// What a PKCS#12 file holds: its private key, the certificate of that key, and the other certificates (usually
+/// the chain).
+///
+/// ```no_run
+/// # use x509
+/// # use x509.{pkcs12_import, read}
+/// let bundle = pkcs12_import(read("server.p12").unwrap().as_slice(), "password").unwrap()
+/// match bundle.certificate {
+///     Option.Some(cert) => println("{}", cert.subject),
+///     Option.None => println("no certificate"),
+/// }
+/// println("{} CA certificates", bundle.ca_certificates.len())
+/// ```
+struct Pkcs12 : Clone, Debug {
+    private_key: Option<PrivateKey>,
+    certificate: Option<Certificate>,
+    ca_certificates: List<Certificate>,
+}
+
+/// The most MAC iterations a file may ask for.
+priv const MAX_MAC_ITERATIONS: u64 = 10_000_000
+
+// A bag read from the file, with its localKeyId attribute.
+priv struct Bag {
+    key: Option<PrivateKey>,
+    cert: Option<Certificate>,
+    local_key_id: Option<List<u8>>,
+}
+
+/// Reads a PKCS#12 file with `password`. A wrong password is `BadPassword` (the MAC does not match, or, in a file
+/// without a MAC, a bag does not decrypt). The certificate whose localKeyId matches the key's (or, without
+/// identifiers, whose public key is the key's) is `certificate`; the others are `ca_certificates`, in file order.
+///
+/// ```no_run
+/// # use x509
+/// # use x509.{pkcs12_import, read}
+/// let bundle = pkcs12_import(read("server.p12").unwrap().as_slice(), "password").unwrap()
+/// let key = bundle.private_key.unwrap()
+/// println("{}", key.public_key().describe())
+/// ```
+fn pkcs12_import(der: [u8], password: str): Result<Pkcs12, X509Error> {
+    let mut outer = DerReader.new(der)
+    let mut pfx = outer.read_sequence()?
+    outer.finish()?
+    if pfx.read_u64()? != 3 {
+        return Result.Err(X509Error.Unsupported { what: "a PKCS#12 version other than 3".to_string() })
+    }
+    // authSafe ContentInfo: data, holding the AuthenticatedSafe
+    let mut auth_safe = pfx.read_sequence()?
+    let content_type = auth_safe.read_oid()?
+    if !content_type.is(oids.PKCS7_DATA) {
+        return Result.Err(X509Error.Unsupported { what: "public-key integrity mode (a signed PKCS#12)".to_string() })
+    }
+    let mut wrapped = match auth_safe.read_explicit(0)? {
+        Option.Some(w) => w,
+        Option.None => return Result.Err(
+            X509Error.Malformed { what: "PKCS#12: the authSafe has no content".to_string() },
+        ),
+    }
+    let auth_content = wrapped.read_octet_string()?
+    wrapped.finish()?
+    auth_safe.finish()?
+    // macData
+    if !pfx.is_empty() {
+        let mut mac_data = pfx.read_sequence()?
+        let mut digest_info = mac_data.read_sequence()?
+        let mut alg = digest_info.read_sequence()?
+        let hash = hash_from_oid(alg.read_oid()?)?
+        if !alg.is_empty() {
+            alg.read_null()?
+        }
+        alg.finish()?
+        let expected = digest_info.read_octet_string()?
+        digest_info.finish()?
+        let salt = mac_data.read_octet_string()?
+        let mut iterations: u64 = 1
+        if mac_data.next_is(TAG_INTEGER) {
+            iterations = mac_data.read_u64()?
+        }
+        mac_data.finish()?
+        if iterations == 0 || iterations > MAX_MAC_ITERATIONS {
+            return Result.Err(X509Error.Unsupported { what: format("{} MAC iterations", iterations) })
+        }
+        let key = pkcs12_kdf(hash, bmp_password(password).as_slice(), salt.as_slice(), 3, iterations, hash.output_len())
+        let mac = hmac(hash, key.as_slice(), auth_content.as_slice())
+        if mac.len() != expected.len() || !constant_time_eq(mac.as_slice(), expected.as_slice()) {
+            return Result.Err(X509Error.BadPassword)
+        }
+    }
+    pfx.finish()?
+
+    let mut bags = List<Bag>.new()
+    let mut safe = DerReader.new(auth_content.as_slice())
+    let mut infos = safe.read_sequence()?
+    safe.finish()?
+    while !infos.is_empty() {
+        let mut info = infos.read_sequence()?
+        let kind = info.read_oid()?
+        let mut content = match info.read_explicit(0)? {
+            Option.Some(c) => c,
+            Option.None => return Result.Err(
+                X509Error.Malformed { what: "PKCS#12: a ContentInfo has no content".to_string() },
+            ),
+        }
+        info.finish()?
+        if kind.is(oids.PKCS7_DATA) {
+            let safe_contents = content.read_octet_string()?
+            content.finish()?
+            read_safe_contents(safe_contents.as_slice(), password, mut bags)?
+        } else if kind.is(oids.PKCS7_ENCRYPTED_DATA) {
+            // EncryptedData ::= SEQUENCE { version, EncryptedContentInfo { contentType, algorithm, [0] IMPLICIT data } }
+            let mut enc = content.read_sequence()?
+            content.finish()?
+            enc.read_u64()?
+            let mut eci = enc.read_sequence()?
+            enc.finish()?
+            let inner_type = eci.read_oid()?
+            if !inner_type.is(oids.PKCS7_DATA) {
+                return Result.Err(
+                    X509Error.Malformed { what: "PKCS#12: encrypted content that is not data".to_string() },
+                )
+            }
+            let alg = eci.read_raw()?
+            let ciphertext = eci.read_element(context_tag(0, false))?
+            eci.finish()?
+            let mut alg_reader = DerReader.new(alg.as_slice())
+            let plain = pbes2_decrypt(mut alg_reader, password.as_bytes(), ciphertext.as_slice())?
+            read_safe_contents(plain.as_slice(), password, mut bags)?
+        } else {
+            return Result.Err(X509Error.Unsupported { what: format("PKCS#12 content type {}", kind) })
+        }
+    }
+
+    // Pair the key with its certificate.
+    let mut private_key: Option<PrivateKey> = Option.None
+    let mut key_id: Option<List<u8>> = Option.None
+    for b in bags.as_slice() {
+        match b.key {
+            Option.Some(k) => {
+                if private_key.is_some() {
+                    return Result.Err(
+                        X509Error.Unsupported { what: "a PKCS#12 file with more than one private key".to_string() },
+                    )
+                }
+                private_key = Option.Some(k.clone())
+                key_id = b.local_key_id.clone()
+            }
+            Option.None => {}
+        }
+    }
+    let mut certificate: Option<Certificate> = Option.None
+    let mut ca_certificates = List<Certificate>.new()
+    for b in bags.as_slice() {
+        match b.cert {
+            Option.Some(c) => {
+                let mine = certificate.is_none() && belongs_to(c, b.local_key_id, private_key, key_id)
+                if mine {
+                    certificate = Option.Some(c.clone())
+                } else {
+                    ca_certificates.push(c.clone())
+                }
+            }
+            Option.None => {}
+        }
+    }
+    Result.Ok(Pkcs12 { private_key, certificate, ca_certificates })
+}
+
+priv fn belongs_to(
+    cert: Certificate,
+    cert_id: Option<List<u8>>,
+    key: Option<PrivateKey>,
+    key_id: Option<List<u8>>,
+): bool {
+    match key {
+        Option.Some(k) => {
+            match key_id {
+                Option.Some(kid) => match cert_id {
+                    Option.Some(cid) => return kid == cid,
+                    Option.None => {}
+                }
+                Option.None => {}
+            }
+            match cert.public_key() {
+                Result.Ok(p) => p == k.public_key(),
+                Result.Err(_) => false,
+            }
+        }
+        Option.None => false,
+    }
+}
+
+// SafeContents ::= SEQUENCE OF SafeBag { bagId, [0] EXPLICIT bagValue, bagAttributes SET OF Attribute OPTIONAL }
+priv fn read_safe_contents(der: [u8], password: str, mut bags: List<Bag>): Result<(), X509Error> {
+    let mut outer = DerReader.new(der)
+    let mut seq = outer.read_sequence()?
+    outer.finish()?
+    while !seq.is_empty() {
+        let mut bag = seq.read_sequence()?
+        let id = bag.read_oid()?
+        let mut value = match bag.read_explicit(0)? {
+            Option.Some(v) => v,
+            Option.None => return Result.Err(X509Error.Malformed { what: "PKCS#12: a bag has no value".to_string() }),
+        }
+        let mut local_key_id: Option<List<u8>> = Option.None
+        if bag.next_is(TAG_SET) {
+            let mut attrs = bag.read_set()?
+            while !attrs.is_empty() {
+                let mut attr = attrs.read_sequence()?
+                let attr_id = attr.read_oid()?
+                let mut values = attr.read_set()?
+                attr.finish()?
+                if attr_id.is(oids.PKCS9_LOCAL_KEY_ID) {
+                    local_key_id = Option.Some(values.read_octet_string()?)
+                }
+            }
+        }
+        bag.finish()?
+        if id.is(oids.PKCS12_KEY_BAG) {
+            let key_der = value.read_raw()?
+            value.finish()?
+            bags.push(
+                Bag {
+                    key: Option.Some(PrivateKey.from_pkcs8_der(key_der.as_slice())?),
+                    cert: Option.None,
+                    local_key_id,
+                },
+            )
+        } else if id.is(oids.PKCS12_SHROUDED_KEY_BAG) {
+            let key_der = value.read_raw()?
+            value.finish()?
+            let key = PrivateKey.from_encrypted_pkcs8_der(key_der.as_slice(), password)?
+            bags.push(Bag { key: Option.Some(key), cert: Option.None, local_key_id })
+        } else if id.is(oids.PKCS12_CERT_BAG) {
+            let mut cert_bag = value.read_sequence()?
+            value.finish()?
+            let cert_type = cert_bag.read_oid()?
+            if cert_type.is(oids.PKCS9_X509_CERTIFICATE) {
+                let mut inner = match cert_bag.read_explicit(0)? {
+                    Option.Some(i) => i,
+                    Option.None => return Result.Err(
+                        X509Error.Malformed { what: "PKCS#12: a certificate bag has no value".to_string() },
+                    ),
+                }
+                let cert_der = inner.read_octet_string()?
+                inner.finish()?
+                bags.push(
+                    Bag {
+                        key: Option.None,
+                        cert: Option.Some(Certificate.from_der(cert_der.as_slice())?),
+                        local_key_id,
+                    },
+                )
+            }
+            // other certificate types (SDSI) are skipped
+        }
+        // CRL bags, secret bags, and nested SafeContents are skipped
+    }
+    Result.Ok(())
+}
+
+priv fn hash_from_oid(oid: Oid): Result<HashAlg, X509Error> {
+    if oid.is(oids.SHA1) {
+        Result.Ok(HashAlg.Sha1)
+    } else if oid.is(oids.SHA224) {
+        Result.Ok(HashAlg.Sha224)
+    } else if oid.is(oids.SHA256) {
+        Result.Ok(HashAlg.Sha256)
+    } else if oid.is(oids.SHA384) {
+        Result.Ok(HashAlg.Sha384)
+    } else if oid.is(oids.SHA512) {
+        Result.Ok(HashAlg.Sha512)
+    } else {
+        Result.Err(X509Error.Unsupported { what: format("PKCS#12 MAC hash {}", oid) })
+    }
+}
+
+// The password as a BMPString with a terminating NUL (RFC 7292 B.1).
+priv fn bmp_password(password: str): List<u8> {
+    let mut out = List<u8>.new()
+    for c in password.chars() {
+        let code = c as u32
+        if code >= 0x10000 {
+            let v = code - 0x10000
+            let hi = 0xd800 + (v >> 10)
+            let lo = 0xdc00 + (v & 0x3ff)
+            out.push((hi >> 8) as u8)
+            out.push((hi & 0xff) as u8)
+            out.push((lo >> 8) as u8)
+            out.push((lo & 0xff) as u8)
+        } else {
+            out.push((code >> 8) as u8)
+            out.push((code & 0xff) as u8)
+        }
+    }
+    out.push(0)
+    out.push(0)
+    out
+}
+
+/// The PKCS#12 key derivation (RFC 7292 B.2): `n` bytes for purpose `id` (1 key, 2 IV, 3 MAC key).
+priv fn pkcs12_kdf(hash: HashAlg, password: [u8], salt: [u8], id: u8, iterations: u64, n: usize): List<u8> {
+    let u = hash.output_len()
+    let v = hash.block_len()
+    let mut d = List<u8>.new()
+    d.resize(v, id)
+    let mut i_buf = repeat_to_block(salt, v)
+    i_buf.extend_from_slice(repeat_to_block(password, v).as_slice())
+    let mut out = List<u8>.new()
+    while out.len() < n {
+        let mut input = d.clone()
+        input.extend_from_slice(i_buf.as_slice())
+        let mut a = hash.digest(input.as_slice())
+        let mut r: u64 = 1
+        while r < iterations {
+            a = hash.digest(a.as_slice())
+            r = r + 1
+        }
+        out.extend_from_slice(a.as_slice())
+        if out.len() >= n {
+            break
+        }
+        // B = A repeated to v bytes; each v-byte block of I becomes (I_j + B + 1) mod 2^(8v).
+        let mut b = List<u8>.new()
+        while b.len() < v {
+            let at = b.len() % u
+            b.push(a[at])
+        }
+        let mut j: usize = 0
+        while j < i_buf.len() {
+            let mut carry: u32 = 1
+            let mut k = v
+            while k > 0 {
+                k = k - 1
+                let sum = (i_buf[j + k] as u32) + (b[k] as u32) + carry
+                i_buf[j + k] = (sum & 0xff) as u8
+                carry = sum >> 8
+            }
+            j = j + v
+        }
+    }
+    out.truncate(n)
+    out
+}
+
+priv fn repeat_to_block(data: [u8], v: usize): List<u8> {
+    let mut out = List<u8>.new()
+    if data.is_empty() {
+        return out
+    }
+    let len = v * ((data.len() + v - 1) / v)
+    while out.len() < len {
+        let at = out.len() % data.len()
+        out.push(data[at])
+    }
+    out
+}
+
+// ----- tests -----------------------------------------------------------------------------------------------------
+
+// The `smeg` vectors of RFC 7292's key derivation (also in OpenSSL's tests), with the BMPString password, and others
+// from `openssl kdf ... PKCS12KDF` over raw password bytes.
+test "pkcs12 kdf" {
+    let salt = hex_decode("0a58cf64530d823f").unwrap()
+    let key = pkcs12_kdf(HashAlg.Sha1, bmp_password("smeg").as_slice(), salt.as_slice(), 1, 1, 24)
+    assert_eq(key.to_hex().as_str(), "8aaae6297b6cb04642ab5b077851284eb7128f1a2a7fbca3")?
+    let raw = pkcs12_kdf(HashAlg.Sha1, "smeg".as_bytes(), salt.as_slice(), 1, 1, 24)
+    assert_eq(raw.to_hex().as_str(), "cdf5d700bdb714fdc96a189db3acc281be29a33e39facb89")?
+    let iv = pkcs12_kdf(HashAlg.Sha1, "smeg".as_bytes(), salt.as_slice(), 2, 1, 8)
+    assert_eq(iv.to_hex().as_str(), "f90c6f00ed097684")?
+    let mac_salt = hex_decode("00112233445566778899").unwrap()
+    let mac = pkcs12_kdf(HashAlg.Sha256, "burdin".as_bytes(), mac_salt.as_slice(), 3, 2048, 32)
+    assert_eq(mac.to_hex().as_str(), "0df60bdb5e04223ad6c1bb3c02af0328c50e99e0bf426f963df3991315c1b148")?
+    // more than one output block, with SHA-512's 128-byte blocks
+    let long = pkcs12_kdf(HashAlg.Sha512, "x".as_bytes(), hex_decode("01").unwrap().as_slice(), 1, 3, 70)
+    assert_eq(
+        long.to_hex().as_str(),
+        "ce7003f4f3296a1d9232f393f151e0aede8ef27e9842f89575280f1d2e80c551bebc7efc140703207d17fb2bf0ee807d80623cb2e3a9e3f10c23d0518d88ff890faa9bfe03aa",
+    )?
+}
+
+test "pkcs12 garbage" {
+    match pkcs12_import(hex_decode("3003020103").unwrap().as_slice(), "x") {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(e) => assert(format("{}", e).starts_with("malformed DER"))?,
+    }
+    match pkcs12_import(hex_decode("3003020102").unwrap().as_slice(), "x") {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(e) => assert_eq(format("{}", e).as_str(), "unsupported: a PKCS#12 version other than 3")?,
+    }
+}

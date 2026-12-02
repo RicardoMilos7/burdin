@@ -1,0 +1,34 @@
+// The error every fallible function in this package reports.
+
+/// The error every fallible function of this package reports: malformed input (DER, PEM, a key, a certificate), an
+/// algorithm the package does not implement, a failed signature or MAC check, or the reason a certificate path did not
+/// validate. Each variant's message names what was wrong.
+///
+/// ```
+/// # use x509
+/// # use x509.{X509Error}
+/// let err = X509Error.BadSignature
+/// assert_eq(format("{}", err).as_str(), "signature verification failed")
+/// ```
+error enum X509Error : Clone, Eq, Debug {
+    Der { offset: usize, what: String } "malformed DER at byte {offset}: {what}",
+    Pem { what: String } "malformed PEM: {what}",
+    Malformed { what: String } "malformed {what}",
+    Unsupported { what: String } "unsupported: {what}",
+    InvalidKey { what: String } "invalid key: {what}",
+    BadSignature "signature verification failed",
+    BadPassword "wrong password or corrupted data",
+    Expired { subject: String } "certificate has expired: {subject}",
+    NotYetValid { subject: String } "certificate is not yet valid: {subject}",
+    UnknownIssuer { subject: String } "no trusted issuer found for: {subject}",
+    NotCa { subject: String } "issuer is not a CA certificate: {subject}",
+    PathLength { subject: String } "path length constraint exceeded at: {subject}",
+    KeyUsage { subject: String, what: String } "key usage of {subject} does not allow {what}",
+    CriticalExtension { subject: String, oid: String } "unhandled critical extension {oid} in: {subject}",
+    NameConstraints { subject: String, name: String } "name {name} violates the name constraints of: {subject}",
+    Revoked { subject: String } "certificate has been revoked: {subject}",
+    CrlInvalid { what: String } "invalid CRL: {what}",
+    Hostname { name: String } "certificate is not valid for host {name}",
+    Purpose { subject: String, purpose: String } "certificate is not valid for {purpose}: {subject}",
+    TooDeep "certificate path is longer than the maximum depth",
+}

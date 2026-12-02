@@ -12,6 +12,7 @@ The official packages ship with the compiler. A program reaches one with `use <n
 | `regex` | `0.1.0` | `sha256:7d687124ec676c7c263b325c83365de7128095cf31866a441eb2283c4f1bae43` | Nothing beyond the compiler | [regex](regex.md) |
 | `tls` | `0.1.0` | `sha256:75b581628ef1cca7265b06a021bcc55f79166dc994a2c57e274b6d26e97947df` | Linux and macOS: OpenSSL 3; Windows: nothing | [tls](tls.md) |
 | `toml` | `0.1.0` | `sha256:38dd59b6f0ae98350beafbfbd16218baa0515c3de853312b74ff9c9ae98a44a9` | Nothing beyond the compiler | [toml](toml.md) |
+| `x509` | `0.1.0` | `sha256:79eb814644adb72e0670816eb0585deaf7b407199b794d4200209d47e82bc3e3` | Nothing beyond the compiler | [x509](x509.md) |
 | `xml` | `0.1.0` | `sha256:4c15016426a3b9e2c3643bca08a4112cdc87812d85428bb86cdc2330f13160e6` | Nothing beyond the compiler | [xml](xml.md) |
 | `yaml` | `0.1.0` | `sha256:65cab4ece8cade4b73b18df743d1210b965932926bbedbe9be15928fddb12f24` | Nothing beyond the compiler | [yaml](yaml.md) |
 

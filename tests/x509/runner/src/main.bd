@@ -1,0 +1,774 @@
+// The fixture runner behind tests/check_x509.py (issue #559): `x509kat <mode> <fixture.kat>`, or
+// `x509kat generate <dir> <rsa key>`.
+//
+// A fixture line is `name|field|...` (`-` is empty, lists are joined with `;`); the modes are der, key, cert, crl,
+// csr, p12, and verify, and the files a line names are in the folder of that name next to the .kat file (keys/,
+// certs/, crl/, csr/, p12/). For each line the runner prints `name: ok` or `name: FAIL ...`, then
+// `cases=N failures=M`. `generate` writes certificates, a CSR, a CRL, and keys made by this package into a folder,
+// for OpenSSL to check.
+
+use crypto.{HashAlg, sha256}
+use x509.{
+    Certificate,
+    CertificateBuilder,
+    Crl,
+    CrlBuilder,
+    Csr,
+    CsrBuilder,
+    Curve,
+    DateTime,
+    DerReader,
+    DerWriter,
+    EKU_SERVER_AUTH,
+    GeneralName,
+    KU_CRL_SIGN,
+    KU_DIGITAL_SIGNATURE,
+    KU_KEY_CERT_SIGN,
+    Name,
+    PrivateKey,
+    PublicKey,
+    SignatureAlgorithm,
+    TrustStore,
+    VerifyOptions,
+    X509Error,
+    certificates_from_pem,
+    generate_self_signed,
+    pem_decode,
+    pem_encode,
+    pkcs12_import,
+    verify_chain,
+}
+
+priv const MESSAGE: str = "burdin x509 fixture message\n"
+
+struct Tally {
+    cases: i32,
+    failures: i32,
+}
+
+Tally {
+    fn check(mut self, name: str, ok: bool, detail: str) {
+        self.cases = self.cases + 1
+        if ok {
+            println("{}: ok", name)
+        } else {
+            self.failures = self.failures + 1
+            println("{}: FAIL {}", name, detail)
+        }
+    }
+
+    fn same(mut self, name: str, what: str, got: str, want: str): bool {
+        if got == want {
+            return true
+        }
+        self.cases = self.cases + 1
+        self.failures = self.failures + 1
+        println("{}: FAIL {}: got `{}` want `{}`", name, what, got, want)
+        false
+    }
+}
+
+// The variant name of an error, as the fixtures spell it.
+fn error_name(e: X509Error): str {
+    match e {
+        X509Error.Der { offset: _, what: _ } => "Der",
+        X509Error.Pem { what: _ } => "Pem",
+        X509Error.Malformed { what: _ } => "Malformed",
+        X509Error.Unsupported { what: _ } => "Unsupported",
+        X509Error.InvalidKey { what: _ } => "InvalidKey",
+        X509Error.BadSignature => "BadSignature",
+        X509Error.BadPassword => "BadPassword",
+        X509Error.Expired { subject: _ } => "Expired",
+        X509Error.NotYetValid { subject: _ } => "NotYetValid",
+        X509Error.UnknownIssuer { subject: _ } => "UnknownIssuer",
+        X509Error.NotCa { subject: _ } => "NotCa",
+        X509Error.PathLength { subject: _ } => "PathLength",
+        X509Error.KeyUsage { subject: _, what: _ } => "KeyUsage",
+        X509Error.CriticalExtension { subject: _, oid: _ } => "CriticalExtension",
+        X509Error.NameConstraints { subject: _, name: _ } => "NameConstraints",
+        X509Error.Revoked { subject: _ } => "Revoked",
+        X509Error.CrlInvalid { what: _ } => "CrlInvalid",
+        X509Error.Hostname { name: _ } => "Hostname",
+        X509Error.Purpose { subject: _, purpose: _ } => "Purpose",
+        X509Error.TooDeep => "TooDeep",
+    }
+}
+
+fn path_in(dir: str, sub: str, file: str): String {
+    format("{}/{}/{}", dir, sub, file)
+}
+
+fn read_text(path: str): String {
+    match read_to_string(path) {
+        Result.Ok(t) => t,
+        Result.Err(_) => panic("cannot read {path}"),
+    }
+}
+
+fn read_bytes(path: str): List<u8> {
+    match read(path) {
+        Result.Ok(b) => b,
+        Result.Err(_) => panic("cannot read {path}"),
+    }
+}
+
+// The hexadecimal digits of a big-endian magnitude, with no leading zeros.
+fn hex_of(magnitude: [u8]): String {
+    let hex = magnitude.to_list().to_hex()
+    let mut out = String.new()
+    for c in hex.chars() {
+        if c != '0' || !out.is_empty() {
+            out.push(c)
+        }
+    }
+    if out.is_empty() {
+        out.push('0')
+    }
+    out
+}
+
+fn split_list(field: str): List<String> {
+    let mut out = List<String>.new()
+    if field != "-" {
+        for part in field.split(";") {
+            out.push(part.to_string())
+        }
+    }
+    out
+}
+
+fn join(items: List<String>): String {
+    if items.is_empty() {
+        return "-".to_string()
+    }
+    items.join(";")
+}
+
+fn signature_algorithm(name: str): SignatureAlgorithm {
+    match name {
+        "rsa-pkcs1-sha256" => SignatureAlgorithm.RsaPkcs1 { hash: HashAlg.Sha256 },
+        "rsa-pkcs1-sha384" => SignatureAlgorithm.RsaPkcs1 { hash: HashAlg.Sha384 },
+        "rsa-pkcs1-sha512" => SignatureAlgorithm.RsaPkcs1 { hash: HashAlg.Sha512 },
+        "rsa-pss-sha256" => SignatureAlgorithm.RsaPss { hash: HashAlg.Sha256, salt_len: 32 },
+        "ecdsa-sha256" => SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha256 },
+        "ecdsa-sha384" => SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha384 },
+        "ed25519" => SignatureAlgorithm.Ed25519,
+        _ => panic("unknown signature algorithm {name}"),
+    }
+}
+
+// ----- der --------------------------------------------------------------------------------------------------------
+
+// Re-encodes every element of a tree with the writer: constructed elements recursively.
+fn reencode(mut r: DerReader, mut w: DerWriter): Result<(), X509Error> {
+    while !r.is_empty() {
+        let tlv = r.read_tlv()?
+        if tlv.tag & 0x20 != 0 {
+            let mut inner_r = DerReader.new(tlv.content.as_slice())
+            let mut inner_w = DerWriter.new()
+            reencode(mut inner_r, mut inner_w)?
+            w.write_constructed(tlv.tag, inner_w)
+        } else {
+            w.write_tlv(tlv.tag, tlv.content.as_slice())
+        }
+    }
+    Result.Ok(())
+}
+
+fn der_value(kind: str, data: [u8]): Result<String, X509Error> {
+    let mut r = DerReader.new(data)
+    let value = match kind {
+        "bool" => r.read_bool()?.to_string(),
+        "integer" => r.read_i64()?.to_string(),
+        "oid" => r.read_oid()?.to_string(),
+        "time" => r.read_time()?.to_string(),
+        "bits" => {
+            let b = r.read_bit_string()?
+            format("{}/{}", b.bytes.len(), b.unused)
+        }
+        "string" => {
+            let (text, _) = r.read_any_string()?
+            text
+        }
+        "tree" => {
+            let mut w = DerWriter.new()
+            reencode(mut r, mut w)?
+            if w.finish() == data.to_list() {
+                "roundtrip".to_string()
+            } else {
+                "changed".to_string()
+            }
+        }
+        _ => panic("unknown der kind {kind}"),
+    }
+    r.finish()?
+    Result.Ok(value)
+}
+
+fn run_der(mut t: Tally, p: List<String>) {
+    let name = p[0].as_str()
+    let data = hex_decode(p[2].as_str()).unwrap()
+    let want = p[3].as_str()
+    match der_value(p[1].as_str(), data.as_slice()) {
+        Result.Ok(v) => {
+            let ok = want.starts_with("ok:") && v.as_str() == want[3..want.len()]
+            t.check(name, ok, format("got value `{}` want {}", v, want).as_str())
+        }
+        Result.Err(e) => {
+            let message = e.to_string()
+            let ok = want.starts_with("error:") && message.contains_str(want[6..want.len()])
+            t.check(name, ok, format("got error `{}` want {}", message, want).as_str())
+        }
+    }
+}
+
+// ----- keys -------------------------------------------------------------------------------------------------------
+
+fn load_private(path: str, password: str): Result<PrivateKey, X509Error> {
+    if path.ends_with(".der") {
+        return PrivateKey.from_pkcs8_der(read_bytes(path).as_slice())
+    }
+    let text = read_text(path)
+    if password == "-" {
+        PrivateKey.from_pem(text.as_str())
+    } else {
+        PrivateKey.from_pem_encrypted(text.as_str(), password)
+    }
+}
+
+fn load_public(path: str): Result<PublicKey, X509Error> {
+    if path.ends_with(".der") {
+        return PublicKey.from_spki_der(read_bytes(path).as_slice())
+    }
+    PublicKey.from_pem(read_text(path).as_str())
+}
+
+// The re-encoding of a key in the form of the file's first block, or None for a form not re-encoded here.
+fn reencoded_private(key: PrivateKey, label: str): Option<List<u8>> {
+    match label {
+        "PRIVATE KEY" => Option.Some(key.to_pkcs8_der()),
+        "RSA PRIVATE KEY" => match key {
+            PrivateKey.Rsa(k) => Option.Some(k.to_pkcs1_der()),
+            // lint: allow(else_on_local_enum)
+            else => Option.None,
+        }
+        "EC PRIVATE KEY" => match key {
+            PrivateKey.Ec(k) => Option.Some(k.to_sec1_der()),
+            // lint: allow(else_on_local_enum)
+            else => Option.None,
+        }
+        _ => Option.None,
+    }
+}
+
+fn run_key(mut t: Tally, dir: str, p: List<String>) {
+    let name = p[0].as_str()
+    let path = path_in(dir, "keys", p[1].as_str())
+    let form = p[2].as_str()
+    let password = p[3].as_str()
+    let kind = p[4].as_str()
+    let public: PublicKey = if form == "private" {
+        match load_private(path.as_str(), password) {
+            Result.Ok(k) => {
+                if kind.starts_with("error:") {
+                    t.check(name, false, format("loaded, want {}", kind).as_str())
+                    return
+                }
+                // PKCS#8 and encrypted round trips
+                let again = PrivateKey.from_pkcs8_der(k.to_pkcs8_der().as_slice())
+                if !t.same(name, "pkcs8 round trip", format("{:?}", again.is_ok()).as_str(), "true") {
+                    return
+                }
+                let sealed = k.to_pem_encrypted("pw", 1000).unwrap()
+                let opened = PrivateKey.from_pem_encrypted(sealed.as_str(), "pw").unwrap()
+                if !t.same(name, "encrypted round trip", format("{}", opened == k).as_str(), "true") {
+                    return
+                }
+                let wrong = PrivateKey.from_pem_encrypted(sealed.as_str(), "other")
+                let wrong_name = match wrong {
+                    Result.Ok(_) => "ok",
+                    Result.Err(e) => error_name(e),
+                }
+                if !t.same(name, "wrong password", wrong_name, "BadPassword") {
+                    return
+                }
+                // the same bytes as the file, in the file's own form
+                if password == "-" && path.ends_with(".pem") {
+                    let blocks = pem_decode(read_text(path.as_str()).as_str()).unwrap()
+                    let last = blocks[blocks.len() - 1].clone()
+                    match reencoded_private(k, last.label.as_str()) {
+                        Option.Some(der) => {
+                            if !t.same(name, "re-encoding", der.to_hex().as_str(), last.data.to_hex().as_str()) {
+                                return
+                            }
+                        }
+                        Option.None => {}
+                    }
+                } else if path.ends_with(".der") {
+                    if !t.same(
+                        name,
+                        "re-encoding",
+                        k.to_pkcs8_der().to_hex().as_str(),
+                        read_bytes(path.as_str()).to_hex().as_str(),
+                    ) {
+                        return
+                    }
+                }
+                // a signature of ours verifies with the public key
+                let pk = k.public_key()
+                if p[6].as_str() != "-" {
+                    let alg = signature_algorithm(p[6].as_str())
+                    match k.sign(alg, MESSAGE.as_bytes()) {
+                        Result.Ok(sig) => {
+                            let verified = pk.verify(alg, MESSAGE.as_bytes(), sig.as_slice()).is_ok()
+                            if !t.same(name, "own signature", format("{}", verified).as_str(), "true") {
+                                return
+                            }
+                        }
+                        Result.Err(e) => {
+                            t.check(name, false, format("sign: {}", e).as_str())
+                            return
+                        }
+                    }
+                }
+                pk
+            }
+            Result.Err(e) => {
+                t.check(name, kind == format("error:{}", error_name(e)).as_str(), format("{}", e).as_str())
+                return
+            }
+        }
+    } else {
+        match load_public(path.as_str()) {
+            Result.Ok(k) => {
+                if kind.starts_with("error:") {
+                    t.check(name, false, format("loaded, want {}", kind).as_str())
+                    return
+                }
+                if path.ends_with(".der") {
+                    if !t.same(
+                        name,
+                        "re-encoding",
+                        k.to_spki_der().to_hex().as_str(),
+                        read_bytes(path.as_str()).to_hex().as_str(),
+                    ) {
+                        return
+                    }
+                } else {
+                    let blocks = pem_decode(read_text(path.as_str()).as_str()).unwrap()
+                    let der = if blocks[0].label.as_str() == "RSA PUBLIC KEY" {
+                        match k.clone() {
+                            PublicKey.Rsa(r) => r.to_pkcs1_der(),
+                            // lint: allow(else_on_local_enum)
+                            else => List<u8>.new(),
+                        }
+                    } else {
+                        k.to_spki_der()
+                    }
+                    // a compressed point is re-encoded uncompressed, so it is not compared
+                    if !name.ends_with("compressed") {
+                        if !t.same(name, "re-encoding", der.to_hex().as_str(), blocks[0].data.to_hex().as_str()) {
+                            return
+                        }
+                    }
+                }
+                k
+            }
+            Result.Err(e) => {
+                t.check(name, kind == format("error:{}", error_name(e)).as_str(), format("{}", e).as_str())
+                return
+            }
+        }
+    }
+    if !t.same(name, "kind", public.describe().as_str(), kind) {
+        return
+    }
+    if !t.same(name, "spki", sha256(public.to_spki_der().as_slice()).to_hex().as_str(), p[5].as_str()) {
+        return
+    }
+    // OpenSSL's signature verifies, and a changed one does not
+    if p[7].as_str() != "-" {
+        let alg = signature_algorithm(p[6].as_str())
+        let sig = hex_decode(p[7].as_str()).unwrap()
+        let good = public.verify(alg, MESSAGE.as_bytes(), sig.as_slice()).is_ok()
+        let mut bad_sig = sig.clone()
+        let last = bad_sig.len() - 1
+        bad_sig[last] = bad_sig[last] ^ 0x40
+        let bad = public.verify(alg, MESSAGE.as_bytes(), bad_sig.as_slice()).is_ok()
+        let other = public.verify(alg, "another message".as_bytes(), sig.as_slice()).is_ok()
+        t.check(
+            name,
+            good && !bad && !other,
+            format("openssl signature {}, changed {}, other message {}", good, bad, other).as_str(),
+        )
+        return
+    }
+    t.check(name, true, "")
+}
+
+// ----- certificates -----------------------------------------------------------------------------------------------
+
+fn load_cert(dir: str, name: str): Certificate {
+    match Certificate.from_pem(read_text(path_in(dir, "certs", format("{}.pem", name).as_str()).as_str()).as_str()) {
+        Result.Ok(c) => c,
+        Result.Err(e) => panic("cannot read certificate {name}: {e}"),
+    }
+}
+
+fn describe_bc(c: Certificate): String {
+    match c.basic_constraints.clone() {
+        Option.Some(bc) => {
+            if !bc.ca {
+                return "ee".to_string()
+            }
+            match bc.path_len {
+                Option.Some(n) => format("ca:{}", n),
+                Option.None => "ca".to_string(),
+            }
+        }
+        Option.None => "-".to_string(),
+    }
+}
+
+fn run_cert(mut t: Tally, dir: str, p: List<String>) {
+    let name = p[0].as_str()
+    let text = read_text(path_in(dir, "certs", p[1].as_str()).as_str())
+    let c = match Certificate.from_pem(text.as_str()) {
+        Result.Ok(c) => c,
+        Result.Err(e) => {
+            t.check(name, false, format("{}", e).as_str())
+            return
+        }
+    }
+    let mut sans = List<String>.new()
+    for n in c.subject_alt_names.as_slice() {
+        sans.push(n.to_string())
+    }
+    let ku = match c.key_usage.clone() {
+        Option.Some(k) => k.names(),
+        Option.None => List<String>.new(),
+    }
+    let mut eku = List<String>.new()
+    match c.ext_key_usage.clone() {
+        Option.Some(list) => {
+            for o in list.as_slice() {
+                eku.push(o.to_string())
+            }
+        }
+        Option.None => {}
+    }
+    let ski = match c.subject_key_id.clone() {
+        Option.Some(id) => id.to_hex(),
+        Option.None => "-".to_string(),
+    }
+    let aki = match c.authority_key_id.clone() {
+        Option.Some(id) => id.to_hex(),
+        Option.None => "-".to_string(),
+    }
+    let key = match c.public_key() {
+        Result.Ok(k) => k.describe(),
+        Result.Err(e) => format("error:{}", error_name(e)),
+    }
+    let fields = [
+        ("version", c.version.to_string(), 2 as usize),
+        ("serial", c.serial_hex(), 3),
+        ("subject", c.subject.to_string(), 4),
+        ("issuer", c.issuer.to_string(), 5),
+        ("not_before", c.not_before.to_string(), 6),
+        ("not_after", c.not_after.to_string(), 7),
+        ("signature", c.signature_algorithm.name(), 8),
+        ("key", key, 9),
+        ("sans", join(sans), 10),
+        ("basic_constraints", describe_bc(c), 11),
+        ("key_usage", join(ku), 12),
+        ("ext_key_usage", join(eku), 13),
+        ("subject_key_id", ski, 14),
+        ("authority_key_id", aki, 15),
+        ("sha256", c.fingerprint(HashAlg.Sha256).to_hex(), 16),
+    ]
+    for (what, got, index) in fields {
+        if !t.same(name, what, got.as_str(), p[index].as_str()) {
+            return
+        }
+    }
+    // PEM and DER round trips give the same certificate
+    let again = Certificate.from_pem(c.to_pem().as_str()).unwrap()
+    let from_der = Certificate.from_der(c.to_der().as_slice()).unwrap()
+    t.check(name, again == c && from_der == c, "the PEM or DER round trip changed the certificate")
+}
+
+// ----- CRLs -------------------------------------------------------------------------------------------------------
+
+fn run_crl(mut t: Tally, dir: str, p: List<String>) {
+    let name = p[0].as_str()
+    let crl = match Crl.from_pem(read_text(path_in(dir, "crl", p[1].as_str()).as_str()).as_str()) {
+        Result.Ok(c) => c,
+        Result.Err(e) => {
+            t.check(name, false, format("{}", e).as_str())
+            return
+        }
+    }
+    let issuer = Certificate.from_pem(read_text(path_in(dir, "certs", p[7].as_str()).as_str()).as_str()).unwrap()
+    let next = match crl.next_update.clone() {
+        Option.Some(n) => n.to_string(),
+        Option.None => "-".to_string(),
+    }
+    let number = match crl.crl_number.clone() {
+        Option.Some(n) => hex_of(n.as_slice()),
+        Option.None => "-".to_string(),
+    }
+    let mut revoked = List<String>.new()
+    for r in crl.revoked.as_slice() {
+        let reason = match r.reason {
+            Option.Some(code) => code.to_string(),
+            Option.None => "-".to_string(),
+        }
+        revoked.push(format("{}:{}", hex_of(r.serial.as_slice()), reason))
+    }
+    if !t.same(name, "issuer", crl.issuer.to_string().as_str(), p[2].as_str())
+        || !t.same(name, "this_update", crl.this_update.to_string().as_str(), p[3].as_str())
+        || !t.same(name, "next_update", next.as_str(), p[4].as_str())
+        || !t.same(name, "number", number.as_str(), p[5].as_str())
+        || !t.same(name, "revoked", join(revoked).as_str(), p[6].as_str()) {
+        return
+    }
+    let signed = crl.verify_signature(issuer.public_key().unwrap()).is_ok()
+    let other = Certificate.from_pem(read_text(path_in(dir, "certs", "untrusted_root.pem").as_str()).as_str()).unwrap()
+    let wrong = crl.verify_signature(other.public_key().unwrap()).is_ok()
+    let again = Crl.from_pem(crl.to_pem().as_str()).unwrap() == crl
+    t.check(
+        name,
+        signed && !wrong && again,
+        format("signature {}, other key {}, round trip {}", signed, wrong, again).as_str(),
+    )
+}
+
+// ----- CSRs -------------------------------------------------------------------------------------------------------
+
+fn run_csr(mut t: Tally, dir: str, p: List<String>) {
+    let name = p[0].as_str()
+    let csr = match Csr.from_pem(read_text(path_in(dir, "csr", p[1].as_str()).as_str()).as_str()) {
+        Result.Ok(c) => c,
+        Result.Err(e) => {
+            t.check(name, false, format("{}", e).as_str())
+            return
+        }
+    }
+    let mut sans = List<String>.new()
+    for n in csr.subject_alt_names.as_slice() {
+        sans.push(n.to_string())
+    }
+    if !t.same(name, "subject", csr.subject.to_string().as_str(), p[2].as_str())
+        || !t.same(name, "key", csr.public_key().unwrap().describe().as_str(), p[3].as_str())
+        || !t.same(name, "sans", join(sans).as_str(), p[4].as_str()) {
+        return
+    }
+    let verdict = match csr.verify() {
+        Result.Ok(()) => "ok".to_string(),
+        Result.Err(e) => format("error:{}", error_name(e)),
+    }
+    t.check(name, verdict.as_str() == p[5].as_str(), format("verify: got {} want {}", verdict, p[5]).as_str())
+}
+
+// ----- PKCS#12 ----------------------------------------------------------------------------------------------------
+
+fn run_p12(mut t: Tally, dir: str, p: List<String>) {
+    let name = p[0].as_str()
+    let data = read_bytes(path_in(dir, "p12", p[1].as_str()).as_str())
+    let password = if p[2].as_str() == "-" { "" } else { p[2].as_str() }
+    match pkcs12_import(data.as_slice(), password) {
+        Result.Ok(bundle) => {
+            if p[3].starts_with("error:") {
+                t.check(name, false, format("imported, want {}", p[3]).as_str())
+                return
+            }
+            let key = match bundle.private_key.clone() {
+                Option.Some(k) => sha256(k.public_key().to_spki_der().as_slice()).to_hex(),
+                Option.None => "-".to_string(),
+            }
+            let cert = match bundle.certificate.clone() {
+                Option.Some(c) => c.fingerprint(HashAlg.Sha256).to_hex(),
+                Option.None => "-".to_string(),
+            }
+            if !t.same(name, "key", key.as_str(), p[3].as_str())
+                || !t.same(name, "certificate", cert.as_str(), p[4].as_str()) {
+                return
+            }
+            let count = bundle.ca_certificates.len().to_string()
+            t.check(
+                name,
+                count.as_str() == p[5].as_str(),
+                format("ca certificates: got {} want {}", count, p[5]).as_str(),
+            )
+        }
+        Result.Err(e) => {
+            let got = format("error:{}", error_name(e))
+            t.check(name, got.as_str() == p[3].as_str(), format("got {} ({}) want {}", got, e, p[3]).as_str())
+        }
+    }
+}
+
+// ----- path validation --------------------------------------------------------------------------------------------
+
+fn run_verify(mut t: Tally, dir: str, p: List<String>) {
+    let name = p[0].as_str()
+    let leaf = load_cert(dir, p[1].as_str())
+    let mut intermediates = List<Certificate>.new()
+    // an intermediates file may hold several certificates
+    for i in split_list(p[2].as_str()).as_slice() {
+        let text = read_text(path_in(dir, "certs", format("{}.pem", i).as_str()).as_str())
+        for c in certificates_from_pem(text.as_str()).unwrap().into_iter() {
+            intermediates.push(c)
+        }
+    }
+    let mut store = TrustStore.new()
+    for r in split_list(p[3].as_str()).as_slice() {
+        store.add(load_cert(dir, r.as_str()))
+    }
+    let mut options = VerifyOptions.at(DateTime.from_unix(i64.parse(p[5].as_str()).unwrap()))
+    for c in split_list(p[4].as_str()).as_slice() {
+        options.crls.push(
+            Crl.from_pem(read_text(path_in(dir, "crl", format("{}.pem", c).as_str()).as_str()).as_str()).unwrap(),
+        )
+    }
+    if p[6].as_str() != "-" {
+        options.hostname = Option.Some(p[6].clone())
+    }
+    if p[7].as_str() != "-" {
+        options.purpose = Option.Some(p[7].clone())
+    }
+    let got = match verify_chain(leaf, intermediates.as_slice(), store, options) {
+        Result.Ok(path) => format("ok:{}", path.len()),
+        Result.Err(e) => error_name(e).to_string(),
+    }
+    t.check(name, got.as_str() == p[8].as_str(), format("got {} want {}", got, p[8]).as_str())
+}
+
+// ----- generate ---------------------------------------------------------------------------------------------------
+
+fn write_out(dir: str, file: str, text: String) {
+    write_file(format("{}/{}", dir, file).as_str(), text.as_str()).unwrap()
+}
+
+// Certificates, a CSR, a CRL, and keys made by this package, for OpenSSL to read: an Ed25519 root, a P-384
+// intermediate, a P-256 leaf, an RSA root (PKCS#1 v1.5) and an RSA-PSS certificate from the given RSA key, a
+// self-signed P-256 certificate from `generate_self_signed`, a CSR, a CRL revoking the leaf, and the leaf key in
+// plain and encrypted PKCS#8.
+fn generate(dir: str, rsa_key_path: str) {
+    let start = DateTime.new(2025, 1, 1, 0, 0, 0).unwrap()
+    let end = DateTime.new(2125, 1, 1, 0, 0, 0).unwrap()
+
+    let root_key = PrivateKey.generate_ed25519()
+    let mut rb = CertificateBuilder.new(Name.parse("CN=Generated Root,O=Burdin").unwrap(), root_key.public_key())
+    rb.validity(start, end)
+    rb.ca(Option.None)
+    rb.key_usage([KU_KEY_CERT_SIGN, KU_CRL_SIGN])
+    let root = rb.self_signed(root_key).unwrap()
+
+    let inter_key = PrivateKey.generate_ec(Curve.P384)
+    let mut ib = CertificateBuilder.new(
+        Name.parse("CN=Generated Intermediate,O=Burdin").unwrap(),
+        inter_key.public_key(),
+    )
+    ib.validity(start, end)
+    ib.ca(Option.Some(0))
+    ib.key_usage([KU_KEY_CERT_SIGN, KU_CRL_SIGN])
+    let inter = ib.sign(root, root_key).unwrap()
+
+    let leaf_key = PrivateKey.generate_ec(Curve.P256)
+    let mut lb = CertificateBuilder.new(Name.parse("CN=generated.example.test").unwrap(), leaf_key.public_key())
+    lb.validity(start, end)
+    lb.end_entity()
+    lb.key_usage([KU_DIGITAL_SIGNATURE])
+    lb.extended_key_usage(EKU_SERVER_AUTH)
+    lb.dns_name("generated.example.test")
+    lb.dns_name("192.0.2.77")
+    let leaf = lb.sign(inter, inter_key).unwrap()
+
+    let rsa_key = PrivateKey.from_pem(read_text(rsa_key_path).as_str()).unwrap()
+    let mut rsab = CertificateBuilder.new(Name.parse("CN=Generated RSA Root").unwrap(), rsa_key.public_key())
+    rsab.validity(start, end)
+    rsab.ca(Option.None)
+    let rsa_root = rsab.self_signed(rsa_key).unwrap()
+    let mut pssb = CertificateBuilder.new(Name.parse("CN=Generated RSA-PSS").unwrap(), rsa_key.public_key())
+    pssb.validity(start, end)
+    pssb.signature_algorithm = Option.Some(SignatureAlgorithm.RsaPss { hash: HashAlg.Sha256, salt_len: 32 })
+    let pss = pssb.self_signed(rsa_key).unwrap()
+
+    let (self_signed, _) = generate_self_signed(["localhost", "127.0.0.1", "::1"], 30).unwrap()
+
+    let mut cb = CsrBuilder.new(Name.parse("CN=csr.example.test,O=Burdin").unwrap())
+    cb.add_san(GeneralName.Dns("csr.example.test".to_string()))
+    let csr = cb.sign(leaf_key).unwrap()
+
+    let mut crlb = CrlBuilder.new(DateTime.new(2025, 6, 1, 0, 0, 0).unwrap(), end)
+    crlb.number(42)
+    crlb.revoke(leaf.serial.as_slice(), DateTime.new(2025, 6, 1, 0, 0, 0).unwrap(), Option.Some(1))
+    let crl = crlb.sign(inter, inter_key).unwrap()
+
+    write_out(dir, "root.pem", root.to_pem())
+    write_out(dir, "inter.pem", inter.to_pem())
+    write_out(dir, "leaf.pem", leaf.to_pem())
+    write_out(dir, "rsa_root.pem", rsa_root.to_pem())
+    write_out(dir, "pss.pem", pss.to_pem())
+    write_out(dir, "self_signed.pem", self_signed.to_pem())
+    write_out(dir, "csr.pem", csr.to_pem())
+    write_out(dir, "crl.pem", crl.to_pem())
+    write_out(dir, "leaf.key", leaf_key.to_pem())
+    write_out(dir, "leaf_encrypted.key", leaf_key.to_pem_encrypted("generated", 2048).unwrap())
+    write_out(dir, "ed25519.key", root_key.to_pem())
+    write_out(dir, "p384.key", inter_key.to_pem())
+    match inter_key {
+        PrivateKey.Ec(k) => write_out(dir, "p384_sec1.key", pem_encode("EC PRIVATE KEY", k.to_sec1_der().as_slice())),
+        // lint: allow(else_on_local_enum)
+        else => {}
+    }
+    // The package accepts its own chain, and sees the leaf revoked by its own CRL.
+    let mut store = TrustStore.new()
+    store.add(root.clone())
+    let mut ints = List<Certificate>.new()
+    ints.push(inter.clone())
+    let mut options = VerifyOptions.at(DateTime.new(2030, 1, 1, 0, 0, 0).unwrap())
+    options.hostname = Option.Some("192.0.2.77".to_string())
+    let ok = verify_chain(leaf, ints.as_slice(), store, options).is_ok()
+    options.crls.push(crl)
+    let revoked = match verify_chain(leaf, ints.as_slice(), store, options) {
+        Result.Ok(_) => "ok",
+        Result.Err(e) => error_name(e),
+    }
+    println("generated: chain {} revoked {}", ok, revoked)
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1].clone()
+    if mode.as_str() == "generate" {
+        generate(args[2].as_str(), args[3].as_str())
+        return
+    }
+    let kat = args[2].clone()
+    let dir = match kat.as_str().rfind('/') {
+        Option.Some(i) => kat.as_str()[0..i].to_string(),
+        Option.None => ".".to_string(),
+    }
+    let text = read_text(kat.as_str())
+    let mut t = Tally { cases: 0, failures: 0 }
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.len() == 0 {
+            continue
+        }
+        let p: List<String> = trimmed.split("|").collect()
+        match mode.as_str() {
+            "der" => run_der(mut t, p),
+            "key" => run_key(mut t, dir.as_str(), p),
+            "cert" => run_cert(mut t, dir.as_str(), p),
+            "crl" => run_crl(mut t, dir.as_str(), p),
+            "csr" => run_csr(mut t, dir.as_str(), p),
+            "p12" => run_p12(mut t, dir.as_str(), p),
+            "verify" => run_verify(mut t, dir.as_str(), p),
+            _ => panic("unknown mode {mode}"),
+        }
+    }
+    println("cases={} failures={}", t.cases, t.failures)
+}

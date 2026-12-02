@@ -1,0 +1,151 @@
+// PEM armor (RFC 7468): `-----BEGIN LABEL-----`, base64 lines, `-----END LABEL-----`. Text outside the blocks is
+// ignored, as RFC 7468 allows (explanatory text before a certificate is common). Headers in the old RFC 1421 style
+// (`Proc-Type:`, which marks a legacy encrypted key) are rejected.
+
+use errors.X509Error
+
+/// One PEM block: its label (`CERTIFICATE`, `PRIVATE KEY`, ...) and the bytes it armors.
+///
+/// ```
+/// # use x509
+/// # use x509.{PemBlock, pem_decode, pem_encode}
+/// let text = pem_encode("TEST", "hello".as_bytes())
+/// assert_eq(text.as_str(), "-----BEGIN TEST-----\naGVsbG8=\n-----END TEST-----\n")
+/// let blocks = pem_decode(text.as_str()).unwrap()
+/// assert_eq(blocks[0].label.as_str(), "TEST")
+/// assert_eq(blocks[0].data, "hello".as_bytes().to_list())
+/// ```
+struct PemBlock : Clone, Eq, Debug {
+    label: String,
+    data: List<u8>,
+}
+
+/// Every PEM block in `text`, in order. An unterminated block, an END line whose label differs from its BEGIN line,
+/// bad base64, or an RFC 1421 header line is an error; text between blocks is skipped.
+///
+/// ```
+/// # use x509
+/// # use x509.{pem_decode}
+/// let text = "-----BEGIN DATA-----\naGk=\n-----END DATA-----\n"
+/// let blocks = pem_decode(text).unwrap()
+/// assert_eq(blocks.len(), 1)
+/// assert_eq(blocks[0].label.as_str(), "DATA")
+/// assert_eq(blocks[0].data.to_hex().as_str(), "6869")
+/// ```
+fn pem_decode(text: str): Result<List<PemBlock>, X509Error> {
+    let mut blocks = List<PemBlock>.new()
+    let mut label = String.new()
+    let mut inside = false
+    let mut body = String.new()
+    let mut line_no: usize = 0
+    for raw in text.lines() {
+        line_no = line_no + 1
+        let line = raw.trim()
+        if !inside {
+            match line.strip_prefix("-----BEGIN ") {
+                Option.Some(rest) => {
+                    match rest.strip_suffix("-----") {
+                        Option.Some(l) => {
+                            label = l.to_string()
+                            inside = true
+                            body = String.new()
+                        }
+                        Option.None => {
+                            return Result.Err(X509Error.Pem { what: format("line {}: malformed BEGIN line", line_no) })
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+        } else {
+            match line.strip_prefix("-----END ") {
+                Option.Some(rest) => {
+                    let end_label = match rest.strip_suffix("-----") {
+                        Option.Some(l) => l,
+                        Option.None => {
+                            return Result.Err(X509Error.Pem { what: format("line {}: malformed END line", line_no) })
+                        }
+                    }
+                    if end_label != label.as_str() {
+                        return Result.Err(
+                            X509Error.Pem {
+                                what: format("line {}: END {} does not match BEGIN {}", line_no, end_label, label),
+                            },
+                        )
+                    }
+                    let data = match base64_decode(body.as_str()) {
+                        Result.Ok(d) => d,
+                        Result.Err(_) => {
+                            return Result.Err(X509Error.Pem { what: format("bad base64 in the {} block", label) })
+                        }
+                    }
+                    blocks.push(PemBlock { label: label.clone(), data })
+                    inside = false
+                }
+                Option.None => {
+                    if line.contains_str(":") {
+                        return Result.Err(
+                            X509Error.Pem {
+                                what: format(
+                                    "line {}: RFC 1421 headers (legacy encrypted keys) are not supported",
+                                    line_no,
+                                ),
+                            },
+                        )
+                    }
+                    body.push_str(line)
+                }
+            }
+        }
+    }
+    if inside {
+        return Result.Err(X509Error.Pem { what: format("the {} block has no END line", label) })
+    }
+    Result.Ok(blocks)
+}
+
+/// The first block labelled `label` in `text`.
+///
+/// ```
+/// # use x509
+/// # use x509.{pem_decode_label, pem_encode}
+/// let text = pem_encode("CERTIFICATE", "hi".as_bytes())
+/// assert_eq(pem_decode_label(text.as_str(), "CERTIFICATE").unwrap().to_hex().as_str(), "6869")
+/// assert(pem_decode_label(text.as_str(), "PRIVATE KEY").is_err())
+/// ```
+fn pem_decode_label(text: str, label: str): Result<List<u8>, X509Error> {
+    let blocks = pem_decode(text)?
+    for b in blocks.as_slice() {
+        if b.label.as_str() == label {
+            return Result.Ok(b.data.clone())
+        }
+    }
+    Result.Err(X509Error.Pem { what: format("no {} block", label) })
+}
+
+/// `data` armored with `label`, in 64-character lines, ending with a line feed.
+///
+/// ```
+/// # use x509
+/// # use x509.{pem_encode}
+/// assert_eq(pem_encode("DATA", "hi".as_bytes()).as_str(), "-----BEGIN DATA-----\naGk=\n-----END DATA-----\n")
+/// ```
+fn pem_encode(label: str, data: [u8]): String {
+    let encoded = base64_encode(data)
+    let mut out = String.new()
+    out.push_str("-----BEGIN ")
+    out.push_str(label)
+    out.push_str("-----\n")
+    let bytes = encoded.as_bytes()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let end = if i + 64 < bytes.len() { i + 64 } else { bytes.len() }
+        out.push_str(from_utf8(bytes[i..end]).unwrap().as_str())
+        out.push('\n')
+        i = end
+    }
+    out.push_str("-----END ")
+    out.push_str(label)
+    out.push_str("-----\n")
+    out
+}

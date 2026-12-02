@@ -1,0 +1,209 @@
+use crypto.HashAlg
+
+use algorithm
+use algorithm.SignatureAlgorithm
+use asn1
+use asn1.{AnyDer, Asn1, Explicit, Implicit, Null, OctetString, Unsigned, asn1_decode, asn1_encode}
+use builder
+use builder.{CertificateBuilder, generate_self_signed}
+use cert
+use cert.{
+    BasicConstraints,
+    Certificate,
+    EKU_CLIENT_AUTH,
+    EKU_CODE_SIGNING,
+    EKU_EMAIL_PROTECTION,
+    EKU_OCSP_SIGNING,
+    EKU_SERVER_AUTH,
+    EKU_TIME_STAMPING,
+    Extension,
+    KU_CONTENT_COMMITMENT,
+    KU_CRL_SIGN,
+    KU_DATA_ENCIPHERMENT,
+    KU_DECIPHER_ONLY,
+    KU_DIGITAL_SIGNATURE,
+    KU_ENCIPHER_ONLY,
+    KU_KEY_AGREEMENT,
+    KU_KEY_CERT_SIGN,
+    KU_KEY_ENCIPHERMENT,
+    KeyUsage,
+    NameConstraints,
+    certificates_from_pem,
+}
+use crl
+use crl.{Crl, CrlBuilder, RevokedCertificate, crl_reason_name}
+use csr
+use csr.{Csr, CsrBuilder}
+use der
+use der.{BitString, DateTime, DerReader, DerWriter, Oid, Tlv, context_tag, der_element}
+use ec
+use ec.Curve
+use errors
+use errors.X509Error
+use keys
+use keys.{EcPrivateKey, EcPublicKey, PrivateKey, PublicKey}
+use name
+use name.{GeneralName, Name, NameAttribute, ip_to_string, parse_ip}
+use pem
+use pem.{PemBlock, pem_decode, pem_decode_label, pem_encode}
+use pkcs12
+use pkcs12.{Pkcs12, pkcs12_import}
+use rsa
+use rsa.{RsaPrivateKey, RsaPublicKey}
+use testout
+use verify
+use verify.{TrustStore, VerifyOptions, verify_chain}
+
+// One run through the package with fixed keys, serial numbers, and dates, so every line it prints is the same each
+// time: a root, an intermediate, and a server certificate; the chain's verification and its failures; a CRL; a CSR;
+// and the text and DER forms read back.
+test "usage" {
+    let at = DateTime.new(2030, 1, 1, 0, 0, 0).unwrap()
+    let start = DateTime.new(2025, 1, 1, 0, 0, 0).unwrap()
+    let end = DateTime.new(2035, 1, 1, 0, 0, 0).unwrap()
+    let mut seed1 = List<u8>.new()
+    seed1.resize(32, 1)
+    let root_key = PrivateKey.from_ed25519_seed(seed1.as_slice()).unwrap()
+    let mut seed2 = List<u8>.new()
+    seed2.resize(32, 2)
+    let ca_key = PrivateKey.from_ed25519_seed(seed2.as_slice()).unwrap()
+    let mut seed3 = List<u8>.new()
+    seed3.resize(32, 3)
+    let leaf_key = PrivateKey.from_ed25519_seed(seed3.as_slice()).unwrap()
+
+    let mut root_builder = CertificateBuilder.new(Name.parse("CN=Burdin Root,O=Burdin").unwrap(), root_key.public_key())
+    root_builder.serial_number(hex_decode("01").unwrap().as_slice())
+    root_builder.validity(start, end)
+    root_builder.ca(Option.None)
+    root_builder.key_usage([KU_KEY_CERT_SIGN, KU_CRL_SIGN])
+    let root = root_builder.self_signed(root_key).unwrap()
+
+    let mut ca_builder = CertificateBuilder.new(
+        Name.parse("CN=Burdin Issuing CA,O=Burdin").unwrap(),
+        ca_key.public_key(),
+    )
+    ca_builder.serial_number(hex_decode("02").unwrap().as_slice())
+    ca_builder.validity(start, end)
+    ca_builder.ca(Option.Some(0))
+    ca_builder.key_usage([KU_KEY_CERT_SIGN, KU_CRL_SIGN])
+    let ca = ca_builder.sign(root, root_key).unwrap()
+
+    let mut leaf_builder = CertificateBuilder.new(Name.parse("CN=www.example.test").unwrap(), leaf_key.public_key())
+    leaf_builder.serial_number(hex_decode("1001").unwrap().as_slice())
+    leaf_builder.validity(start, end)
+    leaf_builder.end_entity()
+    leaf_builder.key_usage([KU_DIGITAL_SIGNATURE])
+    leaf_builder.extended_key_usage(EKU_SERVER_AUTH)
+    leaf_builder.dns_name("www.example.test")
+    leaf_builder.dns_name("*.api.example.test")
+    leaf_builder.dns_name("192.0.2.7")
+    let leaf = leaf_builder.sign(ca, ca_key).unwrap()
+
+    testout.line(format("root: {} (serial {}, ca {})", root.subject, root.serial_hex(), root.is_ca()))
+    testout.line(format("leaf: {} issued by {}", leaf.subject, leaf.issuer))
+    testout.line(format("algorithm: {}", leaf.signature_algorithm))
+    testout.line(format("key: {}", leaf.public_key().unwrap().describe()))
+    let mut sans = List<String>.new()
+    for san in leaf.subject_alt_names {
+        sans.push(san.to_string())
+    }
+    testout.line(format("names: {}", sans.join(", ")))
+    testout.line(format("fingerprint: {}", leaf.fingerprint(HashAlg.Sha256).to_hex()))
+
+    // the chain, and what makes it fail
+    let mut store = TrustStore.new()
+    store.add(root.clone())
+    let intermediates = [ca.clone()]
+    let mut options = VerifyOptions.at(at)
+    options.hostname = Option.Some("x.api.example.test".to_string())
+    options.purpose = Option.Some(EKU_SERVER_AUTH.to_string())
+    match verify_chain(leaf, intermediates[0..1], store, options) {
+        Result.Ok(path) => {
+            let mut names = List<String>.new()
+            for c in path {
+                names.push(c.subject.common_name().unwrap())
+            }
+            testout.line(format("path: {}", names.join(" <- ")))
+        }
+        Result.Err(e) => testout.line(format("path: {}", e)),
+    }
+    let mut wrong_host = VerifyOptions.at(at)
+    wrong_host.hostname = Option.Some("a.b.api.example.test".to_string())
+    match verify_chain(leaf, intermediates[0..1], store, wrong_host) {
+        Result.Ok(_) => testout.line("wrong host: accepted".to_string()),
+        Result.Err(e) => testout.line(format("wrong host: {}", e)),
+    }
+    match verify_chain(leaf, intermediates[0..1], store, VerifyOptions.at(DateTime.new(2040, 1, 1, 0, 0, 0).unwrap())) {
+        Result.Ok(_) => testout.line("later: accepted".to_string()),
+        Result.Err(e) => testout.line(format("later: {}", e)),
+    }
+    match verify_chain(leaf, List<Certificate>.new().as_slice(), store, VerifyOptions.at(at)) {
+        Result.Ok(_) => testout.line("no intermediate: accepted".to_string()),
+        Result.Err(e) => testout.line(format("no intermediate: {}", e)),
+    }
+
+    // revocation
+    let mut crl_builder = CrlBuilder.new(at, at.add_seconds(7 * 86400))
+    crl_builder.number(1)
+    crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), start, Option.Some(1))
+    let crl = crl_builder.sign(ca, ca_key).unwrap()
+    let crl_back = Crl.from_pem(crl.to_pem().as_str()).unwrap()
+    crl_back.verify_signature(ca.public_key().unwrap()).unwrap()
+    testout.line(
+        format(
+            "crl: {} revoked, reason {}",
+            crl_back.revoked.len(),
+            crl_reason_name(crl_back.revoked[0].reason.unwrap()),
+        ),
+    )
+    let mut with_crl = VerifyOptions.at(at)
+    with_crl.crls.push(crl_back)
+    match verify_chain(leaf, intermediates[0..1], store, with_crl) {
+        Result.Ok(_) => testout.line("revoked: accepted".to_string()),
+        Result.Err(e) => testout.line(format("revoked: {}", e)),
+    }
+
+    // a request, and the forms read back
+    let mut request = CsrBuilder.new(Name.parse("CN=client,O=Burdin").unwrap())
+    request.add_san(GeneralName.Email("client@example.test".to_string()))
+    let csr = Csr.from_pem(request.sign(leaf_key).unwrap().to_pem().as_str()).unwrap()
+    csr.verify().unwrap()
+    testout.line(format("csr: {} with {}", csr.subject, csr.subject_alt_names[0]))
+    testout.line(format("pem round trip: {}", Certificate.from_pem(leaf.to_pem().as_str()).unwrap() == leaf))
+    testout.line(format("der round trip: {}", Certificate.from_der(leaf.to_der().as_slice()).unwrap() == leaf))
+    let sealed = leaf_key.to_pem_encrypted("secret", 1000).unwrap()
+    testout.line(
+        format("encrypted key: {}", PrivateKey.from_pem_encrypted(sealed.as_str(), "secret").unwrap() == leaf_key),
+    )
+    match PrivateKey.from_pem_encrypted(sealed.as_str(), "guess") {
+        Result.Ok(_) => testout.line("wrong password: accepted".to_string()),
+        Result.Err(e) => testout.line(format("wrong password: {}", e)),
+    }
+    let mut tampered = leaf.to_der()
+    let last = tampered.len() - 1
+    tampered[last] = tampered[last] ^ 1
+    match Certificate.from_der(tampered.as_slice()).unwrap().verify_signed_by(ca) {
+        Result.Ok(_) => testout.line("tampered: accepted".to_string()),
+        Result.Err(e) => testout.line(format("tampered: {}", e)),
+    }
+    assert_eq(testout.taken(), testout.lines([
+            "root: CN=Burdin Root,O=Burdin (serial 01, ca true)",
+            "leaf: CN=www.example.test issued by CN=Burdin Issuing CA,O=Burdin",
+            "algorithm: Ed25519",
+            "key: Ed25519",
+            "names: DNS:www.example.test, DNS:*.api.example.test, IP:192.0.2.7",
+            "fingerprint: a49d7651af1e43cb12279c13b41d6f8dc511d976f7cfe4ba7cd1c3dbd7768626",
+            "path: www.example.test <- Burdin Issuing CA <- Burdin Root",
+            "wrong host: certificate is not valid for host a.b.api.example.test",
+            "later: certificate has expired: CN=Burdin Root,O=Burdin",
+            "no intermediate: no trusted issuer found for: CN=www.example.test",
+            "crl: 1 revoked, reason keyCompromise",
+            "revoked: certificate has been revoked: CN=www.example.test",
+            "csr: CN=client,O=Burdin with email:client@example.test",
+            "pem round trip: true",
+            "der round trip: true",
+            "encrypted key: true",
+            "wrong password: wrong password or corrupted data",
+            "tampered: signature verification failed",
+        ]))?
+}

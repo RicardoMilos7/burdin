@@ -1,0 +1,139 @@
+// PBES2 (RFC 8018 6.2): PBKDF2 with HMAC and AES-CBC, the scheme of encrypted PKCS#8 keys and of the PKCS#12 files
+// OpenSSL 3 writes. The older PBES1 and PKCS#12 schemes (DES, RC2, RC4) are not supported.
+
+use crypto.{HashAlg, aes_cbc_decrypt, aes_cbc_encrypt, pbkdf2, random_bytes}
+
+use der.{DerReader, DerWriter, Oid, TAG_INTEGER, TAG_SEQUENCE}
+use errors.X509Error
+use oids
+
+/// The most PBKDF2 iterations a file may ask for (a guard against a file that would take hours to open).
+priv const MAX_ITERATIONS: u64 = 10_000_000
+
+/// Decrypts `ciphertext` under the encryption AlgorithmIdentifier read from `r` (which must be PBES2) and the
+/// password bytes. A wrong password shows as bad padding and is `BadPassword`.
+priv fn pbes2_decrypt(mut r: DerReader, password: [u8], ciphertext: [u8]): Result<List<u8>, X509Error> {
+    let mut alg = r.read_sequence()?
+    let oid = alg.read_oid()?
+    if !oid.is(oids.PBES2) {
+        return Result.Err(X509Error.Unsupported { what: format("password-based encryption {} (only PBES2 is)", oid) })
+    }
+    let mut params = alg.read_sequence()?
+    alg.finish()?
+    // keyDerivationFunc: PBKDF2
+    let mut kdf = params.read_sequence()?
+    let kdf_oid = kdf.read_oid()?
+    if !kdf_oid.is(oids.PBKDF2) {
+        return Result.Err(X509Error.Unsupported { what: format("key derivation function {}", kdf_oid) })
+    }
+    let mut kdf_params = kdf.read_sequence()?
+    kdf.finish()?
+    let salt = kdf_params.read_octet_string()?
+    let iterations = kdf_params.read_u64()?
+    let mut key_len: Option<u64> = Option.None
+    if kdf_params.next_is(TAG_INTEGER) {
+        key_len = Option.Some(kdf_params.read_u64()?)
+    }
+    let mut prf = HashAlg.Sha1
+    if kdf_params.next_is(TAG_SEQUENCE) {
+        let mut prf_seq = kdf_params.read_sequence()?
+        let prf_oid = prf_seq.read_oid()?
+        if !prf_seq.is_empty() {
+            prf_seq.read_null()?
+        }
+        prf_seq.finish()?
+        prf = hmac_hash(prf_oid)?
+    }
+    kdf_params.finish()?
+    // encryptionScheme: AES-CBC with a 16-byte IV
+    let mut enc = params.read_sequence()?
+    let enc_oid = enc.read_oid()?
+    let aes_len: usize = if enc_oid.is(oids.AES128_CBC) {
+        16
+    } else if enc_oid.is(oids.AES192_CBC) {
+        24
+    } else if enc_oid.is(oids.AES256_CBC) {
+        32
+    } else {
+        return Result.Err(X509Error.Unsupported { what: format("encryption scheme {}", enc_oid) })
+    }
+    let iv = enc.read_octet_string()?
+    enc.finish()?
+    params.finish()?
+    if iv.len() != 16 {
+        return Result.Err(X509Error.Malformed { what: "PBES2 parameters: the AES-CBC IV is not 16 bytes".to_string() })
+    }
+    match key_len {
+        Option.Some(n) => {
+            if n != aes_len as u64 {
+                return Result.Err(
+                    X509Error.Malformed {
+                        what: "PBES2 parameters: the key length does not match the cipher".to_string(),
+                    },
+                )
+            }
+        }
+        Option.None => {}
+    }
+    if iterations == 0 || iterations > MAX_ITERATIONS {
+        return Result.Err(X509Error.Unsupported { what: format("{} PBKDF2 iterations", iterations) })
+    }
+    let key = match pbkdf2(prf, password, salt.as_slice(), iterations as u32, aes_len) {
+        Result.Ok(k) => k,
+        Result.Err(_) => return Result.Err(X509Error.Malformed { what: "PBES2 parameters".to_string() }),
+    }
+    match aes_cbc_decrypt(key.as_slice(), iv.as_slice(), ciphertext) {
+        Result.Ok(plain) => Result.Ok(plain),
+        Result.Err(_) => Result.Err(X509Error.BadPassword),
+    }
+}
+
+/// Encrypts `plaintext` with PBES2: PBKDF2 with HMAC-SHA256, `iterations` rounds, and a random 16-byte salt, and
+/// AES-256-CBC with a random IV. Returns the AlgorithmIdentifier's DER and the ciphertext.
+priv fn pbes2_encrypt(password: [u8], plaintext: [u8], iterations: u32): Result<(List<u8>, List<u8>), X509Error> {
+    if iterations == 0 || iterations as u64 > MAX_ITERATIONS {
+        return Result.Err(X509Error.Unsupported { what: format("{} PBKDF2 iterations", iterations) })
+    }
+    let salt = random_bytes(16)
+    let iv = random_bytes(16)
+    let key = pbkdf2(HashAlg.Sha256, password, salt.as_slice(), iterations, 32).unwrap()
+    let ciphertext = aes_cbc_encrypt(key.as_slice(), iv.as_slice(), plaintext).unwrap()
+    let mut kdf_params = DerWriter.new()
+    kdf_params.write_octet_string(salt.as_slice())
+    kdf_params.write_u64(iterations as u64)
+    let mut prf = DerWriter.new()
+    prf.write_oid(Oid.parse(oids.HMAC_SHA256).unwrap())
+    prf.write_null()
+    kdf_params.write_sequence(prf)
+    let mut kdf = DerWriter.new()
+    kdf.write_oid(Oid.parse(oids.PBKDF2).unwrap())
+    kdf.write_sequence(kdf_params)
+    let mut enc = DerWriter.new()
+    enc.write_oid(Oid.parse(oids.AES256_CBC).unwrap())
+    enc.write_octet_string(iv.as_slice())
+    let mut params = DerWriter.new()
+    params.write_sequence(kdf)
+    params.write_sequence(enc)
+    let mut alg = DerWriter.new()
+    alg.write_oid(Oid.parse(oids.PBES2).unwrap())
+    alg.write_sequence(params)
+    let mut out = DerWriter.new()
+    out.write_sequence(alg)
+    Result.Ok((out.finish(), ciphertext))
+}
+
+priv fn hmac_hash(oid: Oid): Result<HashAlg, X509Error> {
+    if oid.is(oids.HMAC_SHA1) {
+        Result.Ok(HashAlg.Sha1)
+    } else if oid.is(oids.HMAC_SHA224) {
+        Result.Ok(HashAlg.Sha224)
+    } else if oid.is(oids.HMAC_SHA256) {
+        Result.Ok(HashAlg.Sha256)
+    } else if oid.is(oids.HMAC_SHA384) {
+        Result.Ok(HashAlg.Sha384)
+    } else if oid.is(oids.HMAC_SHA512) {
+        Result.Ok(HashAlg.Sha512)
+    } else {
+        Result.Err(X509Error.Unsupported { what: format("PBKDF2 pseudorandom function {}", oid) })
+    }
+}

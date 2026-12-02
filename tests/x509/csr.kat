@@ -1,0 +1,4 @@
+rsa|rsa.pem|CN=rsa.example.test,O=Burdin,C=ES|RSA 2048|DNS:rsa.example.test;DNS:www.rsa.example.test|ok
+p384|p384.pem|CN=p384.example.test|EC P-384|DNS:p384.example.test;IP:198.51.100.7|ok
+ed25519|ed25519.pem|CN=ed25519.example.test|Ed25519|-|ok
+tampered|tampered.pem|CN=p384.example.test|EC P-384|DNS:p384.example.test;IP:198.51.100.7|error:BadSignature
