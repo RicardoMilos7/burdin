@@ -911,6 +911,10 @@ fn fmt() -> Command {
             )
             .args([
                 flag("check", "Change nothing; list the files that are not formatted and exit with status 1"),
+                flag(
+                    "diff",
+                    "Change nothing; print a unified diff of the files that are not formatted and exit with status 1",
+                ),
                 flag("stdin", "Format standard input to standard output"),
                 option(
                     "stdin-filepath",
