@@ -1177,7 +1177,16 @@ jobs:
       - name: Install OpenSSL 3
         shell: pwsh
         run: |
-          choco install openssl --no-progress -y
+          # Chocolatey's openssl packages point at installers slproweb has removed, so install the current
+          # OpenSSL 3.5 (LTS) MSI named by slproweb's published hash list, checking its SHA-256.
+          $hashes = Invoke-RestMethod 'https://raw.githubusercontent.com/slproweb/opensslhashes/master/win32_openssl_hashes.json'
+          $entry = $hashes.files.PSObject.Properties | Where-Object { $_.Name -match '^Win64OpenSSL-3_5_\d+\.msi$' } | ForEach-Object { $_.Value } | Sort-Object { [version]$_.basever } | Select-Object -Last 1
+          if (-not $entry) { throw 'no Win64 OpenSSL 3.5 MSI in the slproweb hash list' }
+          $msi = Join-Path $env:RUNNER_TEMP 'openssl.msi'
+          Invoke-WebRequest $entry.url -OutFile $msi
+          if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne $entry.sha256.ToUpper()) { throw "checksum mismatch for $($entry.url)" }
+          $install = Start-Process msiexec.exe -ArgumentList '/i', $msi, '/qn', '/norestart' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "msiexec failed with exit code $($install.ExitCode)" }
           $roots = @('C:\Program Files\OpenSSL', 'C:\Program Files\OpenSSL-Win64', 'C:\OpenSSL-Win64')
           $found = $roots | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -Recurse -Filter libssl.lib -ErrorAction SilentlyContinue } | Where-Object { $_.FullName -match '\\x64\\MD\\|\\lib\\libssl\.lib$' } | Select-Object -First 1
           if (-not $found) { throw 'libssl.lib was not found under any OpenSSL install directory' }
