@@ -158,6 +158,43 @@ with harness.temporary_dir("burdin-fmt-dir-") as work:
     )
     check("1 file" not in stderr_text(result) and "3 files would be reformatted" in stderr_text(result), f"the --check summary: {stderr_text(result)!r}")
 
+    # --diff and --check --diff: unified diffs on stdout, summary on stderr, files untouched, exit 1.
+    for diff_flags in (["--diff"], ["--check", "--diff"]):
+        diff_res = fmt(*diff_flags, str(package), cwd=package)
+        diff_out = stdout_text(diff_res)
+        check(diff_res.returncode == 1, f"package {' '.join(diff_flags)} exited {diff_res.returncode}")
+        check("3 files would be reformatted" in stderr_text(diff_res), f"the --diff summary: {stderr_text(diff_res)!r}")
+        expected_diff = (
+            "--- a/src/deep/inner.bd\n"
+            "+++ b/src/deep/inner.bd\n"
+            "@@ -1,2 +1,3 @@\n"
+            "-fn  main( ){let x=1\n"
+            "+fn main() {\n"
+            "+    let x = 1\n"
+            " }\n"
+            "--- a/src/main.bd\n"
+            "+++ b/src/main.bd\n"
+            "@@ -1,5 +1,7 @@\n"
+            "-use shapes\n"
+            "-use json\n"
+            " use io\n"
+            " \n"
+            "+use json\n"
+            "+\n"
+            "+use shapes\n"
+            "+\n"
+            " fn main() {}\n"
+            "--- a/src/shapes.bd\n"
+            "+++ b/src/shapes.bd\n"
+            "@@ -1,2 +1,3 @@\n"
+            "-fn  main( ){let x=1\n"
+            "+fn main() {\n"
+            "+    let x = 1\n"
+            " }\n"
+        )
+        check(diff_out == expected_diff, f"{' '.join(diff_flags)} golden diff mismatch:\n{first_difference(expected_diff, diff_out)}")
+        check((package / "src" / "shapes.bd").read_bytes().decode() == UNFORMATTED, "--diff wrote to the file")
+
     result = fmt(str(package))
     check(result.returncode == 0, f"package fmt exited {result.returncode}")
     check(
@@ -168,6 +205,20 @@ with harness.temporary_dir("burdin-fmt-dir-") as work:
     check((package / "target" / "skipped.bd").read_bytes().decode() == UNFORMATTED, "`target` is skipped")
     check((package / ".hidden" / "skipped.bd").read_bytes().decode() == UNFORMATTED, "a hidden directory is skipped")
     check(fmt("--check", str(package)).returncode == 0, "a formatted package passes --check")
+    diff_clean = fmt("--diff", str(package))
+    check(diff_clean.returncode == 0 and stdout_text(diff_clean) == "" and stderr_text(diff_clean) == "", "a formatted package passes --diff with empty output")
+
+    # --stdin --diff: unified diff on unformatted input, empty output on formatted input.
+    stdin_diff = format_stdin(UNFORMATTED, "--diff")
+    check(stdin_diff.returncode == 1, f"--stdin --diff exited {stdin_diff.returncode}")
+    check(
+        stdout_text(stdin_diff) == "--- a/<stdin>\n+++ b/<stdin>\n@@ -1,2 +1,3 @@\n-fn  main( ){let x=1\n+fn main() {\n+    let x = 1\n }\n",
+        f"--stdin --diff output: {stdout_text(stdin_diff)!r}",
+    )
+    stdin_named_diff = format_stdin(UNFORMATTED, "--diff", "--stdin-filepath", "src/shapes.bd")
+    check(stdin_named_diff.returncode == 1 and stdout_text(stdin_named_diff).startswith("--- a/src/shapes.bd\n+++ b/src/shapes.bd\n"), f"--stdin --diff --stdin-filepath header: {stdout_text(stdin_named_diff)!r}")
+    stdin_clean_diff = format_stdin(FORMATTED, "--diff")
+    check(stdin_clean_diff.returncode == 0 and stdout_text(stdin_clean_diff) == "", "--stdin --diff on formatted source exits 0 with no output")
 
     # No path: the current directory.
     (work / "loose").mkdir()

@@ -187,9 +187,9 @@ space between items, are unchanged, so formatting a range inside an already form
 ## FM12: the command
 
 ```
-burdin fmt [<file.bd | directory>]... [--check] [-j <n>] [diagnostics]
-burdin fmt -p <member>... | --workspace [--exclude <member>]... [--check] [-j <n>] [diagnostics]
-burdin fmt --stdin [--stdin-filepath <path>] [--range <lo>:<hi>] [--check] [diagnostics]
+burdin fmt [<file.bd | directory>]... [--check] [--diff] [-j <n>] [diagnostics]
+burdin fmt -p <member>... | --workspace [--exclude <member>]... [--check] [--diff] [-j <n>] [diagnostics]
+burdin fmt --stdin [--stdin-filepath <path>] [--range <lo>:<hi>] [--check] [--diff] [diagnostics]
 ```
 
 - In a manifest-level workspace (`spec/workspaces.md`, WS13), `-p`, `--workspace`, and `--exclude` select the
@@ -204,18 +204,21 @@ burdin fmt --stdin [--stdin-filepath <path>] [--range <lo>:<hi>] [--check] [diag
   the same bytes and leave the same files.
 - `--check` writes nothing. It prints the path of every file that is not formatted, one per line on standard output,
   prints a one-line summary on standard error, and exits with status 1 when there is at least one. It is meant for CI.
+- `--diff` writes nothing and has the same exit status as `--check`. Instead of listing paths, it prints a unified diff
+  of every file that would change on standard output (when combined with `--check`, the diff is printed instead of the
+  path list).
 - `--stdin` reads one source from standard input and writes the formatted source to standard output (nothing else is
   written there). `--stdin-filepath` says which file the source stands for: its name appears in diagnostics and the
-  `burdin.toml` above it tells FM9 which names are dependencies. With `--check`, nothing is written to standard
-  output except the name of the file when it would change.
+  `burdin.toml` above it tells FM9 which names are dependencies. With `--check` or `--diff`, nothing is written to
+  standard output except the name of the file (or its unified diff with `--diff`) when it would change.
 - `--range` selects FM11.
 - The diagnostic options (`--diagnostic-format`, `--color`, `--no-color`, `--width`, `--error-limit`) apply to syntax
   errors, which are reported exactly as `burdin build` reports them. `--diagnostic-format sarif` is the exception: `fmt`
   reports file by file and a SARIF log is one document, so it is a usage error (`spec/diagnostics.md`, DG11).
 
-**Exit status.** 0: everything is formatted (or was formatted). 1: `--check` found files that are not formatted.
-2: a usage error, a file or standard input that cannot be read or written, a syntax error in a file, or an internal
-formatter error. When some files fail, the others are still formatted. A file that fails is never modified.
+**Exit status.** 0: everything is formatted (or was formatted). 1: `--check` or `--diff` found files that are not
+formatted. 2: a usage error, a file or standard input that cannot be read or written, a syntax error in a file, or an
+internal formatter error. When some files fail, the others are still formatted. A file that fails is never modified.
 
 ## FM13: how the formatter is tested
 

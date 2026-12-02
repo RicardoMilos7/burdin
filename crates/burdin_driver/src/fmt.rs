@@ -21,6 +21,7 @@ use std::process::ExitCode;
 struct FmtArgs {
     paths: Vec<PathBuf>,
     check: bool,
+    diff: bool,
     stdin: bool,
     stdin_filepath: Option<PathBuf>,
     range: Option<(usize, usize)>,
@@ -52,6 +53,7 @@ fn parse_fmt_args(argv: &[String]) -> Result<FmtArgs, String> {
         };
         match a {
             "--check" => args.check = flag_without_value(a, inline)?,
+            "--diff" => args.diff = flag_without_value(a, inline)?,
             "--stdin" => args.stdin = flag_without_value(a, inline)?,
             "-j" | "--jobs" => args.jobs = Some(parse_jobs(&mut it, inline, a)?),
             "-p" | "--package" => args.packages.push(option_value(&mut it, inline, a, "a package name")?),
@@ -251,11 +253,15 @@ fn run_stdin(args: &FmtArgs) -> ExitCode {
     let options = Grouping::new().options_for(&path);
     let name = source_path_text(&path);
     match format_one(&name, &text, &options, args.range, args) {
-        Outcome::Formatted(out) if args.check => {
+        Outcome::Formatted(out) if args.check || args.diff => {
             if out == text {
                 ExitCode::SUCCESS
             } else {
-                println!("{name}");
+                if args.diff {
+                    print!("{}", burdin_diag::edit::unified_diff(&crate::lint::diff_path(&path), &text, &out));
+                } else {
+                    println!("{name}");
+                }
                 ExitCode::from(1)
             }
         }
@@ -284,6 +290,7 @@ fn run_files(args: &FmtArgs) -> ExitCode {
     let mut grouping = Grouping::new();
     let jobs: Vec<(PathBuf, Options)> = files.iter().map(|file| (file.clone(), grouping.options_for(file))).collect();
     let results = format_all(&jobs, jobs_or_default(args.jobs));
+    let dry_run = args.check || args.diff;
     let (mut differing, mut failed) = (0usize, 0usize);
     for (file, result) in files.iter().zip(results) {
         let (text, result) = match result {
@@ -299,14 +306,16 @@ fn run_files(args: &FmtArgs) -> ExitCode {
             Outcome::Formatted(out) if out == text => {}
             Outcome::Formatted(out) => {
                 differing += 1;
-                if !args.check
-                    && let Err(e) = std::fs::write(file, out)
-                {
+                if !dry_run && let Err(e) = std::fs::write(file, &out) {
                     eprintln!("error: cannot write {}: {e}", file.display());
                     failed += 1;
                     continue;
                 }
-                println!("{name}");
+                if args.diff {
+                    print!("{}", burdin_diag::edit::unified_diff(&crate::lint::diff_path(file), &text, &out));
+                } else {
+                    println!("{name}");
+                }
             }
             Outcome::Rejected | Outcome::Failed => failed += 1,
         }
@@ -314,7 +323,7 @@ fn run_files(args: &FmtArgs) -> ExitCode {
     if failed > 0 {
         return ExitCode::from(2);
     }
-    if args.check && differing > 0 {
+    if dry_run && differing > 0 {
         eprintln!(
             "{differing} file{} would be reformatted; run `burdin fmt` to fix",
             if differing == 1 { "" } else { "s" }
@@ -385,5 +394,13 @@ mod tests {
         assert!(parse_range("5").is_err());
         assert!(parse_range("9:3").is_err());
         assert_eq!(parse_range("0:10").unwrap(), (0, 10));
+    }
+
+    #[test]
+    fn diff_and_check_flags_parse() {
+        let args = parse(&["--diff"]).unwrap();
+        assert!(args.diff && !args.check);
+        let args = parse(&["--check", "--diff", "--stdin"]).unwrap();
+        assert!(args.diff && args.check && args.stdin);
     }
 }
