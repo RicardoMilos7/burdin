@@ -382,8 +382,8 @@ Test: `m05_ownership/unit/src/move_and_reinit`.
 order (DR7). `let _ = e` does not bind, so `e` is a temporary. `let _x = e` binds. The temporaries of a block's tail
 expression are dropped when that expression finishes, before the block's locals.
 Tests: `m05_ownership/unit/src/drop_temporaries`, `m05_ownership/unit/src/drop_block_tail`,
-`m05_ownership/unit/src/drop_params_and_let_underscore`, `m05_ownership/unit/src/move_temp_field`,
-`m05_ownership/move_temp_field_leaks`.
+`m05_ownership/unit/src/drop_discarded_tail`, `m05_ownership/unit/src/drop_params_and_let_underscore`,
+`m05_ownership/unit/src/move_temp_field`, `m05_ownership/move_temp_field_leaks`.
 
 **DR6 Early exits.** `return`, `break`, `continue`, and `?` drop every initialized value in the scopes being left, in reverse
 order, before control transfers. A returned value is computed before the drops run, and so is a `break` value (which

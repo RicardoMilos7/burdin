@@ -413,7 +413,7 @@ impl FnCx<'_> {
                 format!("this pattern does not match every value of `{item}`"),
             );
         }
-        let (body, _) = self.block(body, None);
+        let body = self.discard_block(body);
         self.loops.pop();
         self.scopes.pop();
         let next = self.iterator_next_call(mk(tir::ExprKind::Local(it), iter_ty.clone(), span), &item, span);

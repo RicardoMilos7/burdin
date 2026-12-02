@@ -202,11 +202,11 @@ impl FnCx<'_> {
             // `break` and `continue` cannot leave the unrolled body: it is not a loop in the generated code.
             let saved_barrier = self.reflect_loop_barrier.replace(self.loops.len());
             self.loops.push(LoopScope::for_body(None));
-            let (block, ty) = self.block(body, None);
+            let block = self.discard_block(body);
             self.loops.pop();
             self.reflect_loop_barrier = saved_barrier;
             self.scopes.pop();
-            copies.push(tir::Stmt::Expr(mk(tir::ExprKind::Block(block), ty, span)));
+            copies.push(tir::Stmt::Expr(mk(tir::ExprKind::Block(block), Ty::Unit, span)));
         }
         Some(mk(tir::ExprKind::Block(tir::Block { stmts: copies, tail: None, close: span }), Ty::Unit, span))
     }
