@@ -213,6 +213,16 @@ The compiler lowers `"a {x} b"` to a block equivalent to
 with `f.set_spec(...)` before and `f.reset_spec()` after a value whose placeholder has a specifier, and `debug`
 instead of `fmt` for `{:?}`. The block's value is a `String`.
 
+**Cost (issue #1032).** The built-in types write straight into the formatter's output. An integer of any width
+writes its digits into a stack buffer through the one routine every integer shares (`radix_digits`, also behind
+`to_string_radix`) and the formatter copies them from a view of it; a `char`, `Debug` text with its escapes, and a
+float's positional digits are written in place, with no temporary `String`. Each padded value reserves its whole
+length (text, sign, prefix, and fill) before writing, so it grows the output at most once. Formatting an integer,
+`bool`, `char`, `str`, or `Debug` text into a fresh formatter therefore allocates only the output; a float also
+allocates the runtime's digit text (FM8). Counting characters for a width reads the bytes, and `pad` and `pad_plain`
+count nothing when there is no width or precision. Tests: `m24_stdlib/fmt_allocations`,
+`m24_stdlib/int_radix_allocations`; benchmarks: `benches/std/src/fmt.bd`.
+
 ## FM8. Floats
 
 A float without a precision prints the shortest text that reads back as the same number: `0.1` stays `0.1`,
