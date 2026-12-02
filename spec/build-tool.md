@@ -44,6 +44,8 @@ ones last; `burdin commands` lists every command alphabetically):
 | `lsp` | run the language server on standard input and output | `spec/lsp.md` |
 | `dap` | run the debug adapter on standard input and output | `spec/debug.md` |
 | `commands` | list every command with its summary, alphabetically | this page |
+| `completions` | print the completion script for bash, zsh, fish, or PowerShell | this page, BT9 |
+| `man` | print a manual page in roff, or write all of them to a directory | this page, BT9 |
 | `help` | print the help of a command | this page |
 
 The `burdin` **proxy** (`spec/toolchain.md`) adds `toolchain` and `+<toolchain>` before it runs a compiler. A
@@ -64,7 +66,6 @@ These Cargo commands are in the plan, each owned by its issue. Until that lands,
 | workspace member selection | issues #342 and #240 |
 | `--lib`/`--bin`/`--example`/`--test`/`--bench` target selection | issue #355 |
 | semver compatibility checking | issue #359 |
-| shell completions and man pages | issue #363 |
 | build timing reports | issue #472 |
 | `--quiet` and a global `--verbose` output control (the `-v` of `test` and `bench` shows passing output) | issue #799 |
 
@@ -113,7 +114,7 @@ is still missing.
   `burdin r app` is `burdin run app`. The aliases are: `b` build, `r` run, `t` test, `c` check, `n` new, `i` init,
   `a` add, `f` fmt, `l` lint, `fx` fix, `d` doc, `bn` bench, `w` watch, `rp` repl, `dbg` debug, `fz` fuzz,
   `cl` clean, `s` ssr, `rf` refactor, `xp` expand, `as` asm, `bl` bloat, `ex` explain, `pk` package, `v` vendor,
-  `in` install, `bg` bindgen, and `h` help. `std`, `lsp`, `dap`, and `commands` have none.
+  `in` install, `bg` bindgen, and `h` help. `std`, `lsp`, `dap`, `commands`, `completions`, and `man` have none.
 - Long options accept `--option value` and `--option=value`. A flag that takes no value rejects `--flag=value`.
   `-j4` is `-j 4`.
 
@@ -169,6 +170,26 @@ BT2 holds.
 The flags change only what is printed: `--error-limit`, `--color`, `--width`, and `--diagnostic-format` keep their
 meaning under both.
 
+## BT9. Shell completions and manual pages
+
+Both are generated from the command tree that `burdin --help` renders (`crates/burdin_driver/src/cli.rs`), so a new
+command or option appears in them with its help text and there is no second list to keep in step (issue #363). Neither
+needs a project, a network, or a toolchain other than the driver, and both write the same bytes on every run.
+
+- `burdin completions <bash|zsh|fish|powershell>` writes the shell's script to standard output. The script completes
+  the command names and their aliases, every option of a command (long and short, with the help text where the shell
+  shows one), an option's value (a file or directory for a path, the listed words for `a|b|c` and for a fixed set such
+  as `--color`), the command after `help` and `man`, the shell after `completions`, and a file or directory for a
+  command's target. No shell, a second word, or an unknown shell is a usage error (exit status 2).
+- `burdin man [<command>]` writes one manual page in roff to standard output: `burdin(1)` for the tool, or
+  `burdin-<command>(1)` for a command (its alias is accepted). A page has NAME, SYNOPSIS, ARGUMENTS, OPTIONS, and the
+  command's notes; the `burdin(1)` page lists every command and the environment variables (BT5). `--out <dir>` writes
+  `burdin.1` and `burdin-<command>.1` for every command, or only the named page, into the directory (created when
+  missing) and prints each path. An unknown command, a second word, or an unknown option is a usage error.
+- The scripts are installed by the user; `burdin completions --help` shows where each shell reads them. The manual
+  pages are the same text as `burdin help <command>`, so `burdin help` remains the reference when `man` is not
+  installed.
+
 ## Tests
 
 `tests/check_cli.py` checks:
@@ -179,7 +200,11 @@ meaning under both.
 - an unknown command exits 2 with `unknown command` and a suggestion for a near miss;
 - every out-of-scope command in BT2 is rejected as unknown with exit status 2;
 - `burdin -V` and `burdin --version build` behave as BT4 says;
-- one fixture package goes through `build`, `run`, `check`, and `test` (BT7).
+- one fixture package goes through `build`, `run`, `check`, and `test` (BT7);
+- each completion script names every command, alias, and option of the tree, is deterministic, parses in bash, zsh,
+  and fish (when installed), and completes through bash and PowerShell (when installed); `burdin man` pages name every
+  option, `new`'s page is golden, `--out` writes one file per page, and groff accepts them without warnings
+  (BT9).
 
 `tests/check_verbosity.py` checks BT8 with the fixture packages under `tests/verbosity/`: the quiet output of a
 warning-only package and of a failing one (golden text under `tests/verbosity/golden/`), in every format; the phases
