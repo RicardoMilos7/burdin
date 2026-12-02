@@ -1,7 +1,7 @@
 //! Strings, string literals, and slices.
 
 use super::fallible::{TRY_OK, TRY_OUT_OF_MEMORY, TRY_OVERFLOW};
-use super::place::is_place;
+use super::place::is_lvalue;
 use super::{Codegen, GenResult, Mode, llvm_err, undef};
 use burdin_diag::Span;
 use burdin_tir::{self as tir, Method, Ty};
@@ -53,9 +53,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// ends and is freed then (DR5).
     pub(super) fn view_parts(&mut self, e: &'a tir::Expr) -> GenResult<(BasicValueEnum<'ctx>, BasicValueEnum<'ctx>)> {
         let ty = e.ty.clone();
-        let place = is_place(e);
+        let lvalue = is_lvalue(e);
         let v = self.expr_mode(e, Mode::Use)?;
-        if !place {
+        if !lvalue {
             self.add_temp_value(v, &ty)?;
         }
         let v = self.need(v, &ty);

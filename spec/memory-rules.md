@@ -371,9 +371,12 @@ Test: `m05_ownership/drop_params_and_let_underscore`, `m05_ownership/drop_condit
 Test: `m05_ownership/move_and_reinit`.
 
 **DR5 Temporaries.** A temporary is dropped in reverse creation order at the end of the statement that created it, including the
-`let` statement itself. Reading a field of a temporary does not extend its life. `let _ = e` does not bind, so `e` is a
-temporary. `let _x = e` binds. The temporaries of a block's tail expression are dropped when that expression finishes, before the block's locals.
-Tests: `m05_ownership/drop_temporaries`, `drop_block_tail`, `drop_params_and_let_underscore`.
+`let` statement itself. Reading a field of a temporary does not extend its life; moving a field, constant element, or
+`Heap` pointee out of a temporary drops only the remaining unmoved parts at the end of the statement in field or index
+order (DR7). `let _ = e` does not bind, so `e` is a temporary. `let _x = e` binds. The temporaries of a block's tail
+expression are dropped when that expression finishes, before the block's locals.
+Tests: `m05_ownership/drop_temporaries`, `drop_block_tail`, `drop_params_and_let_underscore`, `move_temp_field`,
+`move_temp_field_leaks`.
 
 **DR6 Early exits.** `return`, `break`, `continue`, and `?` drop every initialized value in the scopes being left, in reverse
 order, before control transfers. A returned value is computed before the drops run, and so is a `break` value (which

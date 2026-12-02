@@ -6,7 +6,7 @@
 //! slot and frees `data`; a `downcast` that matches moves the value out and frees `data` without running the
 //! drop, because the new owner drops it.
 
-use super::place::is_place;
+use super::place::is_lvalue;
 use super::{Codegen, GenResult, Mode, llvm_err, undef};
 use burdin_tir::{self as tir, Ty};
 use inkwell::module::Linkage;
@@ -115,7 +115,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// it is kept alive and dropped at the end of it (DR5), like a temporary `String` in `view_parts`.
     fn any_borrow(&mut self, e: &'a tir::Expr) -> GenResult<StructValue<'ctx>> {
         let v = self.expr_mode(e, Mode::Use)?;
-        if !is_place(e) {
+        if !is_lvalue(e) {
             self.add_temp_value(v, &e.ty)?;
         }
         Ok(self.need(v, &e.ty).into_struct_value())

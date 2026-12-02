@@ -17,6 +17,7 @@
 
 use crate::Env;
 use burdin_diag::{Code, Diagnostic, Diagnostics, Span};
+use burdin_tir::place::{constant_index, temp_projection_path};
 use burdin_tir::{self as tir, BindMode, LocalId, LocalKind, Pat, Ty, TypeDefs};
 use std::collections::HashMap;
 
@@ -1136,15 +1137,19 @@ impl<'a> Checker<'a> {
         // A place behind a call (the referent of a user `Index` implementation's reference) has no local root
         // the checker can follow. Reading a non-Copy value from it would move out of borrowed content (MV7,
         // `spec/operators.md`, OP10).
-        if mode == Mode::Move
-            && !self.is_copy(&e.ty)
-            && (is_view_place(e) || reaches_static(e))
-            && self.place_of(e).is_none()
-        {
-            self.error(Code::MOVE_FROM_BORROW, e.span, "cannot move out of borrowed content").help(TRACE_HELP);
+        let place = self.place_of(e);
+        if mode == Mode::Move && !self.is_copy(&e.ty) && place.is_none() {
+            if is_view_place(e) || reaches_static(e) {
+                self.error(Code::MOVE_FROM_BORROW, e.span, "cannot move out of borrowed content").help(TRACE_HELP);
+            } else if let Some((root_expr, path)) = temp_projection_path(&self.env.defs, e) {
+                let root_ty = root_expr.ty.clone();
+                self.check_partial_move(&root_ty, &path, e.span);
+            } else {
+                self.report_runtime_index_move(e.span);
+            }
             return;
         }
-        let Some((root, path)) = self.place_of(e) else { return };
+        let Some((root, path)) = place else { return };
         // The expression's own type is the place's type: an indexed element, a dereferenced pointee, or a field.
         let ty = e.ty.clone();
         if mode == Mode::Move && !self.is_copy(&ty) {
@@ -1153,11 +1158,7 @@ impl<'a> Checker<'a> {
                 if is_view_place(e) {
                     self.error(Code::MOVE_FROM_BORROW, e.span, "cannot move out of borrowed content").help(TRACE_HELP);
                 } else {
-                    self.error(
-                        Code::UNSUPPORTED, // e9000: move-runtime-index-place
-                        e.span,
-                        "moving a non-Copy value through a runtime index is not implemented in this compiler yet",
-                    );
+                    self.report_runtime_index_move(e.span);
                 }
                 return;
             }
@@ -1168,6 +1169,14 @@ impl<'a> Checker<'a> {
             }
             self.read_place(root, &path, e.span);
         }
+    }
+
+    fn report_runtime_index_move(&mut self, span: Span) {
+        self.error(
+            Code::UNSUPPORTED, // e9000: move-runtime-index-place
+            span,
+            "moving a non-Copy value through a runtime index is not implemented in this compiler yet",
+        );
     }
 
     /// Evaluates the parts of a place expression that are not places themselves (indices, a call under a field).
@@ -1570,20 +1579,14 @@ fn is_tracked_place(defs: &TypeDefs, e: &tir::Expr) -> bool {
     }
 }
 
-/// An index written as a non-negative integer literal.
-fn constant_index(e: &tir::Expr) -> Option<usize> {
-    match e.kind {
-        tir::ExprKind::Int(v) if v >= 0 => usize::try_from(v).ok(),
-        _ => None,
-    }
-}
-
 /// Whether a place expression goes through a reference or a slice, so its storage belongs to someone else.
 /// Whether a place is part of a static, whose storage no function owns (spec/globals.md, GL3).
 fn reaches_static(e: &tir::Expr) -> bool {
     match &e.kind {
         tir::ExprKind::Static(_) => true,
-        tir::ExprKind::Field(base, _) | tir::ExprKind::Index(base, _) => reaches_static(base),
+        tir::ExprKind::Field(base, _) | tir::ExprKind::Index(base, _) | tir::ExprKind::Deref(base) => {
+            reaches_static(base)
+        }
         _ => false,
     }
 }
@@ -1592,7 +1595,7 @@ fn is_view_place(e: &tir::Expr) -> bool {
     match &e.kind {
         tir::ExprKind::DerefRef(_) | tir::ExprKind::PtrDeref(_) => true,
         tir::ExprKind::Index(base, _) => is_view_place(base) || matches!(base.ty, Ty::Slice(_)),
-        tir::ExprKind::Field(base, _) => is_view_place(base),
+        tir::ExprKind::Field(base, _) | tir::ExprKind::Deref(base) => is_view_place(base),
         _ => false,
     }
 }

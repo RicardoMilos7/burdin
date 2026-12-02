@@ -1,7 +1,8 @@
 //! Drop flags and the addresses of locals and their fields.
 
-use super::place::{constant_index, is_tracked_place};
+use super::place::is_tracked_place;
 use super::{Codegen, GenResult, llvm_err};
+use burdin_tir::place::constant_index;
 use burdin_tir::{self as tir, Ty};
 use inkwell::values::PointerValue;
 

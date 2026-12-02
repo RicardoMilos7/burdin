@@ -1,7 +1,8 @@
 //! Places: the expressions that name storage. Shared by the type checker, the move checker, and the borrow checker.
 
 use crate::ops::LocalId;
-use crate::tree::{Block, Expr, ExprKind, Stmt};
+use crate::query::TypeDefs;
+use crate::tree::{Block, Expr, ExprKind, MOVED_DEREF, Stmt};
 use crate::ty::Ty;
 
 /// The local at the root of a place expression, looking through every field, index, and dereference.
@@ -221,6 +222,52 @@ pub fn places_overlap(a: &(LocalId, Vec<usize>), b: &(LocalId, Vec<usize>)) -> b
     a.0 == b.0 && (a.1.starts_with(&b.1) || b.1.starts_with(&a.1))
 }
 
+/// An index written as a non-negative integer literal.
+pub fn constant_index(e: &Expr) -> Option<usize> {
+    match e.kind {
+        ExprKind::Int(v) if v >= 0 => usize::try_from(v).ok(),
+        _ => None,
+    }
+}
+
+/// When `e` is a projection (`Field`, constant `Index`, or `Heap` `Deref`) rooted at a temporary value rather than a
+/// local, static, reference, or raw pointer, returns `(root_expr, path)` from that temporary down to `e`.
+pub fn temp_projection_path<'a>(defs: &TypeDefs, e: &'a Expr) -> Option<(&'a Expr, Vec<usize>)> {
+    match &e.kind {
+        ExprKind::Field(base, i) => {
+            let (root, mut path) = temp_projection_base(defs, base)?;
+            path.push(*i);
+            Some((root, path))
+        }
+        ExprKind::Index(base, index) => {
+            if !(matches!(base.ty, Ty::Array(..)) || defs.list_parts(&base.ty).is_some()) {
+                return None;
+            }
+            let i = constant_index(index)?;
+            let (root, mut path) = temp_projection_base(defs, base)?;
+            path.push(i);
+            Some((root, path))
+        }
+        ExprKind::Deref(base) => {
+            if !matches!(base.ty, Ty::Heap(..)) {
+                return None;
+            }
+            let (root, mut path) = temp_projection_base(defs, base)?;
+            path.push(MOVED_DEREF);
+            Some((root, path))
+        }
+        _ => None,
+    }
+}
+
+fn temp_projection_base<'a>(defs: &TypeDefs, e: &'a Expr) -> Option<(&'a Expr, Vec<usize>)> {
+    match &e.kind {
+        ExprKind::Local(_) | ExprKind::Static(_) | ExprKind::DerefRef(_) | ExprKind::PtrDeref(_) => None,
+        ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Deref(..) => temp_projection_path(defs, e),
+        _ => Some((e, Vec::new())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,5 +403,25 @@ mod tests {
         let mut out = Vec::new();
         place_mentions(&call(vec![arg, indexed]), &mut out);
         assert_eq!(out, vec![(LocalId(0), vec![1]), (LocalId(1), vec![]), (LocalId(2), vec![])]);
+    }
+
+    #[test]
+    fn temp_projection_paths_stop_at_temporary_roots_only() {
+        let defs = TypeDefs { structs: &[], enums: &[] };
+        let c = call(vec![]);
+        let nested = field(field(c.clone(), 1), 0);
+        let (root, path) = temp_projection_path(&defs, &nested).expect("temporary field chain");
+        assert!(matches!(root.kind, ExprKind::Call(..)));
+        assert_eq!(path, vec![1, 0]);
+
+        let arr_call = Expr { kind: ExprKind::Call(FuncId(0), vec![], Vec::new()), ty: array(i32_()), span: span() };
+        let idx_const = Expr { kind: ExprKind::Int(2), ty: i32_(), span: span() };
+        let (_, path) = temp_projection_path(&defs, &index(arr_call.clone(), idx_const)).expect("constant index");
+        assert_eq!(path, vec![2]);
+        assert!(temp_projection_path(&defs, &index(arr_call, local(0, i32_()))).is_none());
+
+        assert!(temp_projection_path(&defs, &field(local(0, i32_()), 0)).is_none());
+        assert!(temp_projection_path(&defs, &field(deref_ref(c.clone()), 0)).is_none());
+        assert!(temp_projection_path(&defs, &c).is_none());
     }
 }

@@ -1,0 +1,118 @@
+//@ run
+//> hello
+//> world
+//> drop 10
+//> drop 12
+//> after triple
+//> drop 20
+//> drop 21
+//> drop 23
+//> after outer
+//> drop 31
+//> after tuple
+//> in take
+//> drop 41
+//> drop 40
+//> drop 42
+//> drop 50
+//> drop 30
+//> drop 22
+//> drop 11
+
+// Moving a field out of a temporary struct or tuple leaves the unmoved fields to drop once at the end of the
+// statement (DR5, DR7).
+
+struct Text {
+    s: String,
+}
+
+struct Noisy {
+    id: i32,
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        println("drop {self.id}")
+    }
+}
+
+struct NoisyText {
+    n: Noisy,
+}
+
+struct Triple {
+    first: Noisy,
+    middle: Noisy,
+    last: Noisy,
+}
+
+struct Inner {
+    a: Noisy,
+    b: Noisy,
+}
+
+struct Outer {
+    before: Noisy,
+    inner: Inner,
+    after: Noisy,
+}
+
+fn make_text(): Text {
+    Text { s: "hello".to_string() }
+}
+
+fn make_option(): Option<Text> {
+    Option.Some(Text { s: "world".to_string() })
+}
+
+fn make_triple(): Triple {
+    Triple {
+        first: Noisy { id: 10 },
+        middle: Noisy { id: 11 },
+        last: Noisy { id: 12 },
+    }
+}
+
+fn make_outer(): Outer {
+    Outer {
+        before: Noisy { id: 20 },
+        inner: Inner {
+            a: Noisy { id: 21 },
+            b: Noisy { id: 22 },
+        },
+        after: Noisy { id: 23 },
+    }
+}
+
+fn make_tuple(a: i32, b: i32): (Noisy, Noisy) {
+    (Noisy { id: a }, Noisy { id: b })
+}
+
+fn make_noisy_text(id: i32): NoisyText {
+    NoisyText { n: Noisy { id } }
+}
+
+fn take(own x: Noisy, own y: Noisy) {
+    println("in take")
+}
+
+fn main() {
+    let a = make_text().s
+    println("{a}")
+
+    let b = make_option().unwrap().s
+    println("{b}")
+
+    let mid = make_triple().middle
+    println("after triple")
+
+    let inner_b = make_outer().inner.b
+    println("after outer")
+
+    let first = make_tuple(30, 31).0
+    println("after tuple")
+
+    take(make_tuple(40, 42).0, Noisy { id: 41 })
+
+    let _ = make_noisy_text(50).n
+}
