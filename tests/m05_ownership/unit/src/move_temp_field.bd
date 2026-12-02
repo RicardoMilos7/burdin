@@ -1,26 +1,9 @@
-//@ run
-//> hello
-//> world
-//> drop 10
-//> drop 12
-//> after triple
-//> drop 20
-//> drop 21
-//> drop 23
-//> after outer
-//> drop 31
-//> after tuple
-//> in take
-//> drop 41
-//> drop 40
-//> drop 42
-//> drop 50
-//> drop 30
-//> drop 22
-//> drop 11
-
 // Moving a field out of a temporary struct or tuple leaves the unmoved fields to drop once at the end of the
 // statement (DR5, DR7).
+//
+// Events: 10..50 are `Noisy` drops; 101 is `after triple`, 102 is `after outer`, 103 is `after tuple`, 104 is `in take`.
+
+use droplog
 
 struct Text {
     s: String,
@@ -32,7 +15,7 @@ struct Noisy {
 
 Noisy: Drop {
     fn drop(mut self) {
-        println("drop {self.id}")
+        droplog.record(self.id)
     }
 }
 
@@ -93,26 +76,32 @@ fn make_noisy_text(id: i32): NoisyText {
 }
 
 fn take(own x: Noisy, own y: Noisy) {
-    println("in take")
+    droplog.record(104)
 }
 
-fn main() {
+priv fn run_moves(): (String, String) {
     let a = make_text().s
-    println("{a}")
-
     let b = make_option().unwrap().s
-    println("{b}")
 
     let mid = make_triple().middle
-    println("after triple")
+    droplog.record(101)
 
     let inner_b = make_outer().inner.b
-    println("after outer")
+    droplog.record(102)
 
     let first = make_tuple(30, 31).0
-    println("after tuple")
+    droplog.record(103)
 
     take(make_tuple(40, 42).0, Noisy { id: 41 })
 
     let _ = make_noisy_text(50).n
+
+    (a, b)
+}
+
+test "moving fields out of temporaries drops only unmoved parts in order" {
+    let (a, b) = run_moves()
+    assert_eq(a.as_str(), "hello")?
+    assert_eq(b.as_str(), "world")?
+    assert_eq(droplog.text().as_str(), "10 12 101 20 21 23 102 31 103 104 41 40 42 50 30 22 11")?
 }
