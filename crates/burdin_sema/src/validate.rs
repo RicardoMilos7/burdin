@@ -61,12 +61,27 @@ fn impl_self_and_methods(
 /// or as its own method (`spec/impls.md`, IM12). It runs once every signature is resolved, so the type's own methods
 /// are known whichever block comes first. A built-in head's methods are the block's own, which
 /// `check_missing_methods` already checked.
-pub(crate) fn check_impl_methods(globals: &Globals, diags: &mut Diagnostics) {
-    for (index, info) in globals.impls.iter().enumerate() {
+pub(crate) fn check_impl_methods(
+    globals: &Globals,
+    clean: &mut [bool],
+    first_dirty: &mut usize,
+    diags: &mut Diagnostics,
+) {
+    while *first_dirty < clean.len() && clean[*first_dirty] {
+        *first_dirty += 1;
+    }
+    for (index, info) in globals.impls.iter().enumerate().skip(*first_dirty) {
+        if clean.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         if info.head == Head::Builtin {
+            if let Some(slot) = clean.get_mut(index) {
+                *slot = true;
+            }
             continue;
         }
         let Some((_, methods)) = impl_self_and_methods(globals, index, info) else { continue };
+        let diags_before = diags.len();
         let iface = &globals.interfaces[info.iface];
         for m in iface.methods.iter().filter(|m| !m.has_default) {
             if !methods.iter().any(|(n, ..)| *n == m.name) {
@@ -78,14 +93,32 @@ pub(crate) fn check_impl_methods(globals: &Globals, diags: &mut Diagnostics) {
                 d.label(info.span, format!("missing `{}`", m.name));
             }
         }
+        if diags.len() == diags_before
+            && let Some(slot) = clean.get_mut(index)
+        {
+            *slot = true;
+        }
     }
 }
 
 /// E0141: an impl of an interface must also implement everything the interface requires, and bind each associated
 /// type to a type that meets its declared bounds.
-pub(crate) fn check_impl_requirements(globals: &Globals, diags: &mut Diagnostics) {
-    for (index, info) in globals.impls.iter().enumerate() {
+pub(crate) fn check_impl_requirements(
+    globals: &Globals,
+    clean: &mut [bool],
+    first_dirty: &mut usize,
+    diags: &mut Diagnostics,
+) {
+    while *first_dirty < clean.len() && clean[*first_dirty] {
+        *first_dirty += 1;
+    }
+    for (index, info) in globals.impls.iter().enumerate().skip(*first_dirty) {
+        if clean.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         let Some((ty, _)) = impl_self_and_methods(globals, index, info) else { continue };
+        let diags_before = diags.len();
+        let reqs_before = globals.requests.borrow().len();
         let iface = &globals.interfaces[info.iface];
         check_assoc_bounds(globals, info, &ty, diags);
         // A generic interface's `requires` bounds name its parameters; the impl's arguments replace them.
@@ -103,6 +136,14 @@ pub(crate) fn check_impl_requirements(globals: &Globals, diags: &mut Diagnostics
                     ),
                 );
             }
+        }
+        let clean_entry = diags.len() == diags_before
+            && globals.requests.borrow().len() == reqs_before
+            && !crate::resolve::ty_has_error(&ty)
+            && info.iface_args.iter().all(|a| !crate::resolve::ty_has_error(a))
+            && info.assoc.iter().all(|(_, a)| !crate::resolve::ty_has_error(a));
+        if clean_entry && let Some(slot) = clean.get_mut(index) {
+            *slot = true;
         }
     }
 }
@@ -137,9 +178,24 @@ fn check_assoc_bounds(globals: &Globals, info: &crate::generics::ImplInfo, ty: &
 
 /// E0003: a method in a `Type: Interface` implementation must have the interface method's signature: the same
 /// receiver and conventions, the same parameter types, and the same return type (issue #68).
-pub(crate) fn check_impl_signatures(globals: &Globals, diags: &mut Diagnostics) {
-    for (index, info) in globals.impls.iter().enumerate() {
+pub(crate) fn check_impl_signatures(
+    globals: &Globals,
+    clean: &mut [bool],
+    first_dirty: &mut usize,
+    diags: &mut Diagnostics,
+) {
+    while *first_dirty < clean.len() && clean[*first_dirty] {
+        *first_dirty += 1;
+    }
+    for (index, info) in globals.impls.iter().enumerate().skip(*first_dirty) {
+        if clean.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         let Some((self_ty, methods)) = impl_self_and_methods(globals, index, info) else { continue };
+        let diags_before = diags.len();
+        let reqs_before = globals.requests.borrow().len();
+        let mut all_resolved =
+            !crate::resolve::ty_has_error(&self_ty) && info.iface_args.iter().all(|a| !crate::resolve::ty_has_error(a));
         let mut env: Vec<(String, Ty)> = vec![("Self".to_string(), self_ty)];
         // A generic interface's parameters stand for the impl's arguments in every method signature.
         env.extend(globals.interfaces[info.iface].params.iter().cloned().zip(info.iface_args.iter().cloned()));
@@ -156,7 +212,14 @@ pub(crate) fn check_impl_signatures(globals: &Globals, diags: &mut Diagnostics) 
             let want_ret = globals.subst_ty(&expected.sig.ret, &env);
             // A generic instance the substitution needed may not exist yet; the next pass compares it.
             if want_ret == Ty::Error || want_params.iter().any(|p| p.ty == Ty::Error) {
+                all_resolved = false;
                 continue;
+            }
+            if crate::resolve::sig_has_error(got)
+                || crate::resolve::ty_has_error(&want_ret)
+                || want_params.iter().any(|p| crate::resolve::ty_has_error(&p.ty))
+            {
+                all_resolved = false;
             }
             let mut what = Vec::new();
             if got.has_self != expected.sig.has_self {
@@ -203,6 +266,13 @@ pub(crate) fn check_impl_signatures(globals: &Globals, diags: &mut Diagnostics) 
                     ),
                 );
             }
+        }
+        if all_resolved
+            && diags.len() == diags_before
+            && globals.requests.borrow().len() == reqs_before
+            && let Some(slot) = clean.get_mut(index)
+        {
+            *slot = true;
         }
     }
 }
@@ -276,7 +346,13 @@ pub(crate) fn check_public_signatures(
 }
 
 /// A struct or enum that contains itself by value would have infinite size.
-pub(crate) fn check_infinite_size(globals: &Globals, src: &AdtSrc, diags: &mut Diagnostics) {
+pub(crate) fn check_infinite_size(
+    globals: &Globals,
+    src: &AdtSrc,
+    struct_cycle_free: &mut [bool],
+    enum_cycle_free: &mut [bool],
+    diags: &mut Diagnostics,
+) {
     fn contained(ty: &Ty, out: &mut Vec<(bool, usize)>) {
         match ty {
             Ty::Struct(a) => out.push((false, a.id)),
@@ -297,12 +373,27 @@ pub(crate) fn check_infinite_size(globals: &Globals, src: &AdtSrc, diags: &mut D
         }
         out
     };
+    let adt_has_error = |key: (bool, usize)| -> bool {
+        if key.0 {
+            globals.enums[key.1].variants.iter().any(|v| v.fields.iter().any(|f| crate::resolve::ty_has_error(&f.ty)))
+        } else {
+            globals.structs[key.1].fields.iter().any(|f| crate::resolve::ty_has_error(&f.ty))
+        }
+    };
     // A wrapper of an `impl Interface` return has no declaration, so it has no source name to report.
     let keys = (0..src.structs.len())
         .filter(|&i| src.structs[i].is_some())
         .map(|i| (false, i))
         .chain((0..src.enums.len()).map(|i| (true, i)));
     for key in keys {
+        let already_clean = if key.0 {
+            enum_cycle_free.get(key.1).copied().unwrap_or(false)
+        } else {
+            struct_cycle_free.get(key.1).copied().unwrap_or(false)
+        };
+        if already_clean {
+            continue;
+        }
         let mut seen = Vec::new();
         let mut stack = direct(key);
         let mut cyclic = false;
@@ -333,6 +424,14 @@ pub(crate) fn check_infinite_size(globals: &Globals, src: &AdtSrc, diags: &mut D
             );
             d.label(name.span, "recursive type has infinite size");
             d.help("wrap the recursive field in `Heap<...>` to give it finite size");
+        } else if !adt_has_error(key) && seen.iter().all(|&k| !adt_has_error(k)) {
+            if key.0 {
+                if let Some(slot) = enum_cycle_free.get_mut(key.1) {
+                    *slot = true;
+                }
+            } else if let Some(slot) = struct_cycle_free.get_mut(key.1) {
+                *slot = true;
+            }
         }
     }
 }

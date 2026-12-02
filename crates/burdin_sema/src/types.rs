@@ -645,6 +645,13 @@ impl Globals {
             check_storable(ty, arg.span, "a `Channel` value", diags);
             return Ty::Error;
         }
+        if !self.adt_instances.contains_key(&(g, resolved.clone())) {
+            let depth = self.max_type_depth(&resolved);
+            if depth > crate::instances::MAX_TYPE_DEPTH {
+                self.report_depth_limit(diags, span, "type", &info.name, Some(info.decl_span), depth);
+                return Ty::Error;
+            }
+        }
         self.adt_instance_ty(g, resolved)
     }
 

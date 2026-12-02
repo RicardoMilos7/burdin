@@ -10,6 +10,28 @@ use burdin_tir::{self as tir, Builtin, FnKind, IntTy, Method, ParamSig, Ty};
 use std::rc::Rc;
 
 impl FnCx<'_> {
+    /// Checks that an instance's type arguments do not nest past `MAX_TYPE_DEPTH`. Reports `E0181` at `span` and
+    /// returns `false` when the limit is exceeded.
+    pub(super) fn check_instantiation_depth(
+        &mut self,
+        args: &[Ty],
+        extra: Option<&Ty>,
+        span: Span,
+        what: &str,
+        name: &str,
+        decl_span: Option<Span>,
+    ) -> bool {
+        let mut depth = self.globals.max_type_depth(args);
+        if let Some(ty) = extra {
+            depth = depth.max(self.globals.ty_depth(ty));
+        }
+        if depth <= crate::instances::MAX_TYPE_DEPTH {
+            return true;
+        }
+        self.globals.report_depth_limit(self.diags, span, what, name, decl_span, depth);
+        false
+    }
+
     /// A call to a generic function: the arguments are checked first, the type arguments are inferred from
     /// them, and the call goes to the instance for those arguments.
     pub(super) fn generic_call(
@@ -183,7 +205,11 @@ impl FnCx<'_> {
                     (sig.params.clone(), sig.ret.clone(), f)
                 }
                 None => {
-                    globals.requests.borrow_mut().push(Request::Func(g, targs));
+                    let decl_span = globals.fn_spans[info.identity.0];
+                    let fn_name = info.name.clone();
+                    if self.check_instantiation_depth(&targs, None, span, "function", &fn_name, Some(decl_span)) {
+                        self.globals.requests.borrow_mut().push(Request::Func(g, targs));
+                    }
                     return error_expr(span);
                 }
             }
@@ -579,7 +605,14 @@ impl FnCx<'_> {
         if !globals.check_adt_bounds(g, &args, span, self.diags) {
             return Some(Ty::Error);
         }
-        Some(globals.adt_instance_ty(g, args))
+        if !globals.adt_instances.contains_key(&(g, args.clone())) {
+            let gname = info.name.clone();
+            let decl_span = info.decl_span;
+            if !self.check_instantiation_depth(&args, None, span, "type", &gname, Some(decl_span)) {
+                return Some(Ty::Error);
+            }
+        }
+        Some(self.globals.adt_instance_ty(g, args))
     }
 
     /// `Stack.new()` and `Stack.Node(value, rest)` on a generic type written without arguments.
@@ -1149,7 +1182,10 @@ impl FnCx<'_> {
             return mk(tir::ExprKind::Call(SYMBOLIC_CALL, checked.args, checked.order), ret, span);
         }
         let Some(&f) = globals.method_instances.get(&(info.template, targs.clone())) else {
-            globals.requests.borrow_mut().push(Request::Method(info.template, targs));
+            let decl_span = globals.fn_spans[info.identity.0];
+            if self.check_instantiation_depth(&targs, Some(&recv.ty), span, "method", name, Some(decl_span)) {
+                self.globals.requests.borrow_mut().push(Request::Method(info.template, targs));
+            }
             return error_expr(span);
         };
         let sig = globals.sigs[f.0].clone();
@@ -1249,7 +1285,10 @@ impl FnCx<'_> {
             return mk(tir::ExprKind::Call(SYMBOLIC_CALL, checked.args, checked.order), ret, span);
         }
         let Some(&f) = globals.method_instances.get(&(info.template, targs.clone())) else {
-            globals.requests.borrow_mut().push(Request::Method(info.template, targs));
+            let decl_span = globals.fn_spans[info.identity.0];
+            if self.check_instantiation_depth(&targs, None, span, "method", name, Some(decl_span)) {
+                self.globals.requests.borrow_mut().push(Request::Method(info.template, targs));
+            }
             return error_expr(span);
         };
         let sig = globals.sigs[f.0].clone();
@@ -1381,7 +1420,11 @@ impl FnCx<'_> {
             return mk(tir::ExprKind::Call(SYMBOLIC_CALL, checked.args, checked.order), ret, span);
         }
         let Some(&f) = globals.fn_instances.get(&(g, targs.clone())) else {
-            globals.requests.borrow_mut().push(Request::Func(g, targs));
+            let decl_span = globals.fn_spans[info.identity.0];
+            let fn_name = info.name.clone();
+            if self.check_instantiation_depth(&targs, Some(&recv.ty), span, "function", &fn_name, Some(decl_span)) {
+                self.globals.requests.borrow_mut().push(Request::Func(g, targs));
+            }
             return error_expr(span);
         };
         let sig = globals.sigs[f.0].clone();

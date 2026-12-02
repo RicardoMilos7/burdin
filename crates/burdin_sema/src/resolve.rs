@@ -15,8 +15,23 @@ impl Sema<'_> {
     /// a generic type in its arguments (`I: Iterator<Option<T>>`) held `Error` before the instance existed, and
     /// inference reads those arguments. Errors were reported by the first resolution.
     fn refresh_generic_bounds(&mut self) {
+        self.generic_fn_bounds_clean.resize(self.globals.generic_fns.len(), false);
+        self.method_bounds_clean.resize(self.tpl.methods.len(), false);
+        while self.first_dirty_generic_fn_bound < self.generic_fn_bounds_clean.len()
+            && self.generic_fn_bounds_clean[self.first_dirty_generic_fn_bound]
+        {
+            self.first_dirty_generic_fn_bound += 1;
+        }
+        while self.first_dirty_method_bound < self.method_bounds_clean.len()
+            && self.method_bounds_clean[self.first_dirty_method_bound]
+        {
+            self.first_dirty_method_bound += 1;
+        }
         let mut quiet = Diagnostics::default();
-        for g in 0..self.globals.generic_fns.len() {
+        for g in self.first_dirty_generic_fn_bound..self.globals.generic_fns.len() {
+            if self.generic_fn_bounds_clean[g] {
+                continue;
+            }
             let info = &self.globals.generic_fns[g];
             let (decl, module, identity) = (self.tpl.fns[info.decl], info.module, info.identity);
             let params = info.params.clone();
@@ -30,10 +45,14 @@ impl Sema<'_> {
                 self.globals.extensions[ext].bounds = bounds.clone();
                 bounds
             };
+            self.generic_fn_bounds_clean[g] = !bounds_have_error(&bounds);
             self.fn_items[identity.0].bounds = params.iter().cloned().zip(bounds.iter().cloned()).collect();
             self.globals.generic_fns[g].bounds = bounds;
         }
-        for t in 0..self.tpl.methods.len() {
+        for t in self.first_dirty_method_bound..self.tpl.methods.len() {
+            if self.method_bounds_clean[t] {
+                continue;
+            }
             let template = &self.tpl.methods[t];
             // The impl's free parameters (IM11) lead the method's own and keep the bounds they were given.
             let free = &template.params[..template.free_bounds.len()];
@@ -52,6 +71,7 @@ impl Sema<'_> {
             else {
                 continue;
             };
+            self.method_bounds_clean[t] = !bounds_have_error(&bounds);
             entry.bounds = bounds.clone();
             let template = &mut self.tpl.methods[t];
             let mut env: Vec<(String, Vec<Bound>)> =
@@ -90,9 +110,28 @@ impl Sema<'_> {
     /// runs again after each round of instances, because a type that mentioned an instance that did not exist yet
     /// resolved to `Error`.
     pub(crate) fn resolve_all(&mut self, diags: &mut Diagnostics) {
-        let mut state = vec![0u8; self.alias_decls.len()];
-        for i in 0..self.alias_decls.len() {
-            resolve_alias(i, &self.alias_decls, &mut self.globals, &mut state, diags);
+        self.struct_clean.resize(self.globals.structs.len(), false);
+        self.enum_clean.resize(self.globals.enums.len(), false);
+        self.struct_cycle_free.resize(self.globals.structs.len(), false);
+        self.enum_cycle_free.resize(self.globals.enums.len(), false);
+        self.iface_clean.resize(self.globals.interfaces.len(), false);
+        self.const_clean.resize(self.const_decls.len(), false);
+        self.default_sig_clean.resize(self.fn_items.len(), false);
+        self.pending_assoc_clean.resize(self.pending_assoc.len(), false);
+        self.impl_methods_clean.resize(self.globals.impls.len(), false);
+        self.impl_reqs_clean.resize(self.globals.impls.len(), false);
+        self.impl_sigs_clean.resize(self.globals.impls.len(), false);
+
+        if !self.aliases_clean {
+            let diags_before = diags.len();
+            let reqs_before = self.globals.requests.borrow().len();
+            let mut state = vec![0u8; self.alias_decls.len()];
+            for i in 0..self.alias_decls.len() {
+                resolve_alias(i, &self.alias_decls, &mut self.globals, &mut state, diags);
+            }
+            self.aliases_clean = diags.len() == diags_before
+                && self.globals.requests.borrow().len() == reqs_before
+                && self.globals.aliases.iter().all(|t| !ty_has_error(t));
         }
         // A generic impl's bindings are resolved again once the instance they write against exists, so a binding
         // may use `Self` (`spec/associated-types.md`, AT2).
@@ -104,11 +143,24 @@ impl Sema<'_> {
         if self.resolve_passes > 0 {
             self.refresh_generic_bounds();
         }
-        for id in 0..self.globals.structs.len() {
+        while self.first_dirty_struct < self.struct_clean.len() && self.struct_clean[self.first_dirty_struct] {
+            self.first_dirty_struct += 1;
+        }
+        let mut any_adt_resolved = false;
+        for id in self.first_dirty_struct..self.globals.structs.len() {
+            if self.struct_clean[id] {
+                continue;
+            }
+            any_adt_resolved = true;
             // An `impl Interface` wrapper has no declaration: its field is set when its concrete type is known.
-            let Some(entry) = &self.src.structs[id] else { continue };
+            let Some(entry) = &self.src.structs[id] else {
+                self.struct_clean[id] = true;
+                continue;
+            };
+            let diags_before = diags.len();
+            let reqs_before = self.globals.requests.borrow().len();
             let module = entry.module;
-            let fields = entry
+            let fields: Vec<tir::FieldDef> = entry
                 .decl
                 .fields
                 .iter()
@@ -123,6 +175,9 @@ impl Sema<'_> {
                 })
                 .collect();
             check_unique_fields(entry.decl.fields.iter().map(|f| &f.name), diags);
+            let clean = diags.len() == diags_before
+                && self.globals.requests.borrow().len() == reqs_before
+                && fields.iter().all(|f| !ty_has_error(&f.ty));
             let derives = parse_derives(&entry.decl.derives);
             let s = &mut self.globals.structs[id];
             s.fields = fields;
@@ -130,8 +185,18 @@ impl Sema<'_> {
             let clone_method = s.derives.clone_method;
             s.derives = derives;
             s.derives.clone_method = clone_method;
+            self.struct_clean[id] = clean;
         }
-        for id in 0..self.globals.enums.len() {
+        while self.first_dirty_enum < self.enum_clean.len() && self.enum_clean[self.first_dirty_enum] {
+            self.first_dirty_enum += 1;
+        }
+        for id in self.first_dirty_enum..self.globals.enums.len() {
+            if self.enum_clean[id] {
+                continue;
+            }
+            any_adt_resolved = true;
+            let diags_before = diags.len();
+            let reqs_before = self.globals.requests.borrow().len();
             let entry = &self.src.enums[id];
             let module = entry.module;
             let mut variants: Vec<tir::VariantDef> = Vec::new();
@@ -188,62 +253,94 @@ impl Sema<'_> {
                     fields,
                 });
             }
+            let clean = diags.len() == diags_before
+                && self.globals.requests.borrow().len() == reqs_before
+                && variants.iter().all(|v| v.fields.iter().all(|f| !ty_has_error(&f.ty)));
             let derives = parse_derives(&entry.decl.derives);
             let e = &mut self.globals.enums[id];
             e.variants = variants;
             let clone_method = e.derives.clone_method;
             e.derives = derives;
             e.derives.clone_method = clone_method;
+            self.enum_clean[id] = clean;
         }
-        check_infinite_size(&self.globals, &self.src, diags);
-        for i in 0..self.globals.interfaces.len() {
-            let module = self.globals.interfaces[i].module;
-            let params = self.globals.interfaces[i].params.clone();
-            let iface_bounds = self.globals.interfaces[i].bounds.clone();
-            let subst: Vec<(String, Ty)> = params.iter().map(|p| (p.clone(), param_ty(p))).collect();
-            // An interface's own signatures see `Self` as a parameter bound by the interface, so `Self.Item`
-            // resolves through the interface's associated types; the interface's parameters keep their bounds
-            // (`spec/associated-types.md`, AT3).
-            let self_args: Vec<Ty> = params.iter().map(|p| param_ty(p)).collect();
-            let mut bounds: Vec<(String, Vec<Bound>)> = vec![("Self".to_string(), vec![Bound::User(i, self_args)])];
-            bounds.extend(params.iter().cloned().zip(iface_bounds));
-            for k in 0..self.globals.interfaces[i].methods.len() {
-                let decl = &self.tpl.ifaces[i].methods[k].decl;
-                // A method-level type parameter is opaque in the interface's own signature.
-                let mut method_subst = subst.clone();
-                for g in &decl.generics {
-                    method_subst.push((g.name.name.clone(), param_ty(&g.name.name)));
+        if any_adt_resolved || self.struct_cycle_free.iter().any(|c| !*c) || self.enum_cycle_free.iter().any(|c| !*c) {
+            check_infinite_size(
+                &self.globals,
+                &self.src,
+                &mut self.struct_cycle_free,
+                &mut self.enum_cycle_free,
+                diags,
+            );
+        }
+        if !self.all_ifaces_clean {
+            let mut all_clean = true;
+            for i in 0..self.globals.interfaces.len() {
+                if self.iface_clean[i] {
+                    continue;
                 }
-                let sig = fn_signature(
-                    decl,
-                    Some(&param_ty("Self")),
-                    &method_subst,
-                    &bounds,
-                    module,
-                    &self.globals,
-                    false,
-                    false,
-                    diags,
-                );
-                // A default argument is a call-site convenience of one concrete function; an interface's
-                // signature is shared by every implementation, so it cannot declare one
-                // (spec/arguments.md, AG5).
-                for p in &decl.params {
-                    if let Some(default) = &p.default {
-                        diags.error(
-                            Code::INVALID_DEFAULT,
-                            default.span,
-                            "an interface method cannot declare a default argument; only a function or method with one implementation can",
-                        );
+                let diags_before = diags.len();
+                let reqs_before = self.globals.requests.borrow().len();
+                let module = self.globals.interfaces[i].module;
+                let params = self.globals.interfaces[i].params.clone();
+                let iface_bounds = self.globals.interfaces[i].bounds.clone();
+                let subst: Vec<(String, Ty)> = params.iter().map(|p| (p.clone(), param_ty(p))).collect();
+                // An interface's own signatures see `Self` as a parameter bound by the interface, so `Self.Item`
+                // resolves through the interface's associated types; the interface's parameters keep their bounds
+                // (`spec/associated-types.md`, AT3).
+                let self_args: Vec<Ty> = params.iter().map(|p| param_ty(p)).collect();
+                let mut bounds: Vec<(String, Vec<Bound>)> = vec![("Self".to_string(), vec![Bound::User(i, self_args)])];
+                bounds.extend(params.iter().cloned().zip(iface_bounds));
+                let mut any_err = false;
+                for k in 0..self.globals.interfaces[i].methods.len() {
+                    let decl = &self.tpl.ifaces[i].methods[k].decl;
+                    // A method-level type parameter is opaque in the interface's own signature.
+                    let mut method_subst = subst.clone();
+                    for g in &decl.generics {
+                        method_subst.push((g.name.name.clone(), param_ty(&g.name.name)));
                     }
+                    let sig = fn_signature(
+                        decl,
+                        Some(&param_ty("Self")),
+                        &method_subst,
+                        &bounds,
+                        module,
+                        &self.globals,
+                        false,
+                        false,
+                        diags,
+                    );
+                    // A default argument is a call-site convenience of one concrete function; an interface's
+                    // signature is shared by every implementation, so it cannot declare one
+                    // (spec/arguments.md, AG5).
+                    for p in &decl.params {
+                        if let Some(default) = &p.default {
+                            diags.error(
+                                Code::INVALID_DEFAULT,
+                                default.span,
+                                "an interface method cannot declare a default argument; only a function or method with one implementation can",
+                            );
+                        }
+                    }
+                    let mut quiet = Diagnostics::default();
+                    let refreshed = crate::declare::method_bounds(decl, &subst, &self.globals, module, &mut quiet);
+                    if sig_has_error(&sig) || bounds_have_error(&refreshed) {
+                        any_err = true;
+                    }
+                    self.globals.interfaces[i].methods[k].sig = sig;
+                    self.globals.interfaces[i].methods[k].bounds = refreshed;
                 }
-                self.globals.interfaces[i].methods[k].sig = sig;
-                let mut quiet = Diagnostics::default();
-                let refreshed = crate::declare::method_bounds(decl, &subst, &self.globals, module, &mut quiet);
-                self.globals.interfaces[i].methods[k].bounds = refreshed;
+                let clean =
+                    !any_err && diags.len() == diags_before && self.globals.requests.borrow().len() == reqs_before;
+                self.iface_clean[i] = clean;
+                all_clean &= clean;
             }
+            self.all_ifaces_clean = all_clean;
         }
-        for i in 0..self.fn_items.len() {
+        while self.first_dirty_sig < self.sig_clean.len() && self.sig_clean[self.first_dirty_sig] {
+            self.first_dirty_sig += 1;
+        }
+        for i in self.first_dirty_sig..self.fn_items.len() {
             if self.sig_clean[i] {
                 continue;
             }
@@ -287,11 +384,37 @@ impl Sema<'_> {
             self.sig_clean[i] = clean;
         }
         self.resolve_passes += 1;
-        for (i, c) in self.const_decls.iter().enumerate() {
-            self.globals.const_tys[i] = self.globals.resolve_type(&c.decl.ty, None, c.module, diags);
+        if !self.all_consts_clean {
+            let mut all_clean = true;
+            for (i, c) in self.const_decls.iter().enumerate() {
+                if self.const_clean[i] {
+                    continue;
+                }
+                let diags_before = diags.len();
+                let reqs_before = self.globals.requests.borrow().len();
+                let ty = self.globals.resolve_type(&c.decl.ty, None, c.module, diags);
+                let clean = diags.len() == diags_before
+                    && self.globals.requests.borrow().len() == reqs_before
+                    && !ty_has_error(&ty);
+                self.const_clean[i] = clean;
+                all_clean &= clean;
+                self.globals.const_tys[i] = ty;
+            }
+            self.all_consts_clean = all_clean;
         }
         let const_base = self.const_decls.len();
-        for (i, item) in self.fn_items.iter().enumerate() {
+        while self.first_dirty_default_sig < self.default_sig_clean.len()
+            && self.default_sig_clean[self.first_dirty_default_sig]
+        {
+            self.first_dirty_default_sig += 1;
+        }
+        for i in self.first_dirty_default_sig..self.fn_items.len() {
+            let item = &self.fn_items[i];
+            if self.default_sig_clean[i] {
+                continue;
+            }
+            let diags_before = diags.len();
+            let reqs_before = self.globals.requests.borrow().len();
             let mut sig = std::mem::replace(&mut self.globals.sigs[i], Signature::placeholder());
             crate::fncx::check_default_signatures(
                 &self.globals,
@@ -311,53 +434,103 @@ impl Sema<'_> {
                 },
                 diags,
             );
+            let clean = self.sig_clean[i]
+                && diags.len() == diags_before
+                && self.globals.requests.borrow().len() == reqs_before
+                && !sig_has_error(&sig);
             self.globals.sigs[i] = sig;
+            self.default_sig_clean[i] = clean;
         }
-        let externs: Vec<(usize, &ast::FnDecl, usize, String)> = self
-            .extern_srcs
-            .iter()
-            .map(|s| (s.extern_id, s.decl, s.module, self.globals.externs[s.extern_id].symbol.clone()))
-            .collect();
-        let mut signatures: Vec<(usize, String, Signature)> = Vec::new();
-        for (id, decl, module, symbol) in externs {
-            let sig = extern_signature(decl, module, &self.globals, diags);
-            // One symbol has one declaration; the second must agree with the first about `blocking` too, because
-            // it decides how every call in the program is made (`spec/io.md`, IO4).
-            if self.globals.externs[id].blocking != decl.is_blocking {
-                diags.error(
-                    Code::INVALID_BLOCKING,
-                    decl.name.span,
-                    format!("the C function `{symbol}` is declared both with and without `blocking`"),
-                );
-            }
-            match signatures.iter().find(|(other, _, _)| *other == id) {
-                Some((_, _, first)) if !same_signature(first, &sig) => {
+        if !self.externs_clean {
+            let diags_before = diags.len();
+            let reqs_before = self.globals.requests.borrow().len();
+            let externs: Vec<(usize, &ast::FnDecl, usize, String)> = self
+                .extern_srcs
+                .iter()
+                .map(|s| (s.extern_id, s.decl, s.module, self.globals.externs[s.extern_id].symbol.clone()))
+                .collect();
+            let mut signatures: Vec<(usize, String, Signature)> = Vec::new();
+            for (id, decl, module, symbol) in externs {
+                let sig = extern_signature(decl, module, &self.globals, diags);
+                // One symbol has one declaration; the second must agree with the first about `blocking` too, because
+                // it decides how every call in the program is made (`spec/io.md`, IO4).
+                if self.globals.externs[id].blocking != decl.is_blocking {
                     diags.error(
-                        Code::INVALID_EXTERN,
+                        Code::INVALID_BLOCKING,
                         decl.name.span,
-                        format!("the C function `{symbol}` is declared with a different signature here"),
+                        format!("the C function `{symbol}` is declared both with and without `blocking`"),
                     );
                 }
-                Some(_) => {}
-                None => signatures.push((id, symbol, sig)),
+                match signatures.iter().find(|(other, _, _)| *other == id) {
+                    Some((_, _, first)) if !same_signature(first, &sig) => {
+                        diags.error(
+                            Code::INVALID_EXTERN,
+                            decl.name.span,
+                            format!("the C function `{symbol}` is declared with a different signature here"),
+                        );
+                    }
+                    Some(_) => {}
+                    None => signatures.push((id, symbol, sig)),
+                }
             }
-        }
-        for (id, _, sig) in signatures {
-            self.globals.externs[id].sig = sig;
+            let all_ok = signatures.iter().all(|(_, _, sig)| !sig_has_error(sig));
+            for (id, _, sig) in signatures {
+                self.globals.externs[id].sig = sig;
+            }
+            self.externs_clean =
+                all_ok && diags.len() == diags_before && self.globals.requests.borrow().len() == reqs_before;
         }
         // Object safety is checked once every interface signature is resolved, so the reasons are final
         // (spec/existentials.md, AN2).
-        self.globals.check_any_uses(diags);
+        let any_uses_len = self.globals.any.borrow().uses.len();
+        if !(self.all_ifaces_clean && self.any_uses_clean == Some(any_uses_len)) {
+            let diags_before = diags.len();
+            self.globals.check_any_uses(diags);
+            if self.all_ifaces_clean && diags.len() == diags_before {
+                self.any_uses_clean = Some(any_uses_len);
+            }
+        }
         // Duplicate declarations and shadowed extensions need the resolved receiver and every method in place
         // (`spec/extensions.md`, EX4 and EX5).
-        self.check_extension_problems(diags);
-        check_conversion_signatures(&self.globals, diags);
+        let all_ext_clean = self.first_dirty_extension >= self.extension_clean.len();
+        let methods_len = self.globals.methods.len();
+        if !(all_ext_clean && self.ext_problems_clean == Some(methods_len)) {
+            let diags_before = diags.len();
+            self.check_extension_problems(diags);
+            if all_ext_clean && diags.len() == diags_before {
+                self.ext_problems_clean = Some(methods_len);
+            }
+        }
+        if !self.conversions_clean {
+            let diags_before = diags.len();
+            check_conversion_signatures(&self.globals, diags);
+            let convs_resolved = self
+                .globals
+                .from_impls
+                .iter()
+                .chain(&self.globals.try_from_impls)
+                .all(|c| self.sig_clean.get(c.func.0).copied().unwrap_or(false));
+            if convs_resolved && diags.len() == diags_before {
+                self.conversions_clean = true;
+            }
+        }
     }
 
     /// Re-resolves the associated bindings of a generic impl now that its instance exists, so a binding may name
     /// `Self` (`spec/associated-types.md`, AT2). The names and errors were settled when the impl was registered.
     fn re_resolve_pending_assoc(&mut self, diags: &mut Diagnostics) {
-        for p in &self.pending_assoc {
+        while self.first_dirty_pending_assoc < self.pending_assoc_clean.len()
+            && self.pending_assoc_clean[self.first_dirty_pending_assoc]
+        {
+            self.first_dirty_pending_assoc += 1;
+        }
+        for idx in self.first_dirty_pending_assoc..self.pending_assoc.len() {
+            let p = &self.pending_assoc[idx];
+            if self.pending_assoc_clean[idx] {
+                continue;
+            }
+            let diags_before = diags.len();
+            let reqs_before = self.globals.requests.borrow().len();
             let self_ty = match &p.generic {
                 Some((template, pattern)) => self.globals.adt_instance_ty(*template, pattern.clone()),
                 None => p.self_ty.clone().unwrap_or(Ty::Error),
@@ -377,6 +550,11 @@ impl Sema<'_> {
                 let mut quiet = Diagnostics::default();
                 self.resolve_iface_args(i, seg, &p.subst, &p.bounds, p.module, p.decl.span, &mut quiet)
             });
+            let clean = diags.len() == diags_before
+                && self.globals.requests.borrow().len() == reqs_before
+                && !ty_has_error(&self_ty)
+                && resolved.iter().all(|(_, t)| !ty_has_error(t))
+                && iface_args.as_ref().is_none_or(|args| args.iter().all(|t| !ty_has_error(t)));
             if let Some(info) = self.globals.impls.get_mut(p.index) {
                 info.assoc = resolved;
                 if let Some(args) = &iface_args {
@@ -386,6 +564,7 @@ impl Sema<'_> {
             if let (Some(args), Some(t)) = (iface_args, p.template) {
                 self.tpl.impls[t].iface_args = args;
             }
+            self.pending_assoc_clean[idx] = clean;
         }
     }
 }
@@ -710,11 +889,22 @@ fn same_signature(a: &Signature, b: &Signature) -> bool {
     a.ret == b.ret && a.params.len() == b.params.len() && a.params.iter().zip(&b.params).all(|(x, y)| x.ty == y.ty)
 }
 
-fn sig_has_error(sig: &Signature) -> bool {
+pub(crate) fn sig_has_error(sig: &Signature) -> bool {
     ty_has_error(&sig.ret) || sig.params.iter().any(|p| ty_has_error(&p.ty))
 }
 
-fn ty_has_error(ty: &Ty) -> bool {
+pub(crate) fn bounds_have_error(bounds: &[Vec<Bound>]) -> bool {
+    bounds.iter().any(|bs| {
+        bs.iter().any(|b| match b {
+            Bound::User(_, args) => args.iter().any(ty_has_error),
+            Bound::From(t) | Bound::TryFrom(t) | Bound::ConstOf(t) => ty_has_error(t),
+            Bound::Projected(t, inner) => ty_has_error(t) || bounds_have_error(&[vec![(**inner).clone()]]),
+            _ => false,
+        })
+    })
+}
+
+pub(crate) fn ty_has_error(ty: &Ty) -> bool {
     match ty {
         Ty::Error => true,
         Ty::Ref { inner, .. } | Ty::Slice(inner) | Ty::Array(inner, _) | Ty::CPtr(inner) => ty_has_error(inner),
@@ -723,6 +913,7 @@ fn ty_has_error(ty: &Ty) -> bool {
         Ty::Fn { sig, .. } => ty_has_error(&sig.ret) || sig.params.iter().any(ty_has_error),
         Ty::Any(a) => a.args.iter().any(ty_has_error),
         Ty::Projection { self_ty, args, .. } => ty_has_error(self_ty) || args.iter().any(ty_has_error),
+        Ty::TryFromError { self_ty, source } => ty_has_error(self_ty) || ty_has_error(source),
         _ => false,
     }
 }

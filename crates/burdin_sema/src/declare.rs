@@ -209,6 +209,7 @@ impl<'t> Sema<'t> {
                     bounds: Vec::new(),
                     defaults: defaults.clone(),
                     decl: self.tpl.structs.len(),
+                    decl_span: name.span,
                     identity: (false, 0),
                 });
                 self.tpl.structs.push(s);
@@ -225,6 +226,7 @@ impl<'t> Sema<'t> {
                     bounds: Vec::new(),
                     defaults: defaults.clone(),
                     decl: self.tpl.enums.len(),
+                    decl_span: name.span,
                     identity: (false, 0),
                 });
                 self.tpl.enums.push(e);

@@ -1105,6 +1105,36 @@ fn main() {
 **How to fix:** remove the type arguments, or declare the type with the parameters the program needs
 (`struct Pair<T> { ... }`).
 
+## E0181: Generic instantiation recursion limit
+
+Instantiating a generic function, method, or type produced type arguments nested deeper than the compiler's recursion
+limit (`128`), or exceeded the instantiation budget (`50000` items). This happens when a generic function calls itself
+with an ever larger type (such as `W<T>`) or a generic type expands without end during monomorphization.
+
+<!-- error-example: E0181 -->
+```burdin
+struct W<T> {
+    v: T,
+}
+
+fn deep<T>(own x: T, n: i32): i32 {
+    if n == 0 {
+        0
+    } else {
+        deep(W { v: x }, n - 1) //~ E0181
+    }
+}
+
+fn main() {
+    println("{deep(1, 3)}")
+}
+```
+<!-- /error-example -->
+
+**How to fix:** break the type-level recursion so each recursive call uses the same concrete type instead of wrapping
+its type parameter further—for example, box the recursive layer behind `any` or an enum so the static type stays
+fixed across calls.
+
 ## E0190: Format specifier that is malformed or does not apply
 
 The text after the `:` of a placeholder (`{value:spec}`) follows the grammar

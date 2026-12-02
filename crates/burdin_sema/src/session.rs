@@ -159,6 +159,20 @@ pub(crate) struct DefaultConst<'t> {
     pub(crate) default: &'t ast::Expr,
 }
 
+/// Direct function and ADT reachability edges recorded for a cleanly checked constant.
+pub(crate) type ConstDeps = (Vec<tir::FuncId>, Vec<(bool, usize)>);
+
+/// A function body checked cleanly in an earlier `settle` pass (`0` requests, `0` diagnostics, `0` `Ty::Error`),
+/// cached across passes of the same `settle` run along with its direct reachability edges for [`DemandWalker`].
+pub(crate) struct CleanBody {
+    pub(crate) func: tir::Function,
+    pub(crate) closures: Vec<tir::Closure>,
+    pub(crate) closure_base: usize,
+    pub(crate) opaque_epoch: usize,
+    pub(crate) direct_fns: Vec<tir::FuncId>,
+    pub(crate) direct_adts: Vec<(bool, usize)>,
+}
+
 /// Everything the checker knows while it works on the program.
 pub(crate) struct Sema<'t> {
     pub(crate) globals: Globals,
@@ -210,6 +224,42 @@ pub(crate) struct Sema<'t> {
     /// Parallel to `fn_items`: true once `resolve_all` resolved this signature with no `Ty::Error`, no diagnostics,
     /// and no pending generic-instance requests, so subsequent `settle` passes skip re-resolving it (issue #1121).
     pub(crate) sig_clean: Vec<bool>,
+    pub(crate) struct_clean: Vec<bool>,
+    pub(crate) enum_clean: Vec<bool>,
+    pub(crate) struct_cycle_free: Vec<bool>,
+    pub(crate) enum_cycle_free: Vec<bool>,
+    pub(crate) iface_clean: Vec<bool>,
+    pub(crate) const_clean: Vec<bool>,
+    pub(crate) default_sig_clean: Vec<bool>,
+    pub(crate) pending_assoc_clean: Vec<bool>,
+    pub(crate) generic_fn_bounds_clean: Vec<bool>,
+    pub(crate) method_bounds_clean: Vec<bool>,
+    pub(crate) extension_clean: Vec<bool>,
+    pub(crate) aliases_clean: bool,
+    pub(crate) externs_clean: bool,
+    pub(crate) impl_methods_clean: Vec<bool>,
+    pub(crate) impl_reqs_clean: Vec<bool>,
+    pub(crate) impl_sigs_clean: Vec<bool>,
+    pub(crate) clean_consts: Vec<Option<tir::Const>>,
+    pub(crate) clean_const_deps: Vec<Option<ConstDeps>>,
+    pub(crate) clean_bodies: Vec<Option<CleanBody>>,
+    pub(crate) first_dirty_impl_method: usize,
+    pub(crate) first_dirty_impl_req: usize,
+    pub(crate) first_dirty_impl_sig: usize,
+    pub(crate) opaque_epoch: usize,
+    pub(crate) first_dirty_struct: usize,
+    pub(crate) first_dirty_enum: usize,
+    pub(crate) first_dirty_sig: usize,
+    pub(crate) first_dirty_default_sig: usize,
+    pub(crate) first_dirty_pending_assoc: usize,
+    pub(crate) first_dirty_extension: usize,
+    pub(crate) first_dirty_generic_fn_bound: usize,
+    pub(crate) first_dirty_method_bound: usize,
+    pub(crate) all_ifaces_clean: bool,
+    pub(crate) all_consts_clean: bool,
+    pub(crate) conversions_clean: bool,
+    pub(crate) ext_problems_clean: Option<usize>,
+    pub(crate) any_uses_clean: Option<usize>,
 }
 
 impl<'t> Sema<'t> {
@@ -298,6 +348,42 @@ impl<'t> Sema<'t> {
             sources,
             resolve_passes: 0,
             sig_clean: Vec::new(),
+            struct_clean: Vec::new(),
+            enum_clean: Vec::new(),
+            struct_cycle_free: Vec::new(),
+            enum_cycle_free: Vec::new(),
+            iface_clean: Vec::new(),
+            const_clean: Vec::new(),
+            default_sig_clean: Vec::new(),
+            pending_assoc_clean: Vec::new(),
+            generic_fn_bounds_clean: Vec::new(),
+            method_bounds_clean: Vec::new(),
+            extension_clean: Vec::new(),
+            aliases_clean: false,
+            externs_clean: false,
+            impl_methods_clean: Vec::new(),
+            impl_reqs_clean: Vec::new(),
+            impl_sigs_clean: Vec::new(),
+            clean_consts: Vec::new(),
+            clean_const_deps: Vec::new(),
+            clean_bodies: Vec::new(),
+            first_dirty_impl_method: 0,
+            first_dirty_impl_req: 0,
+            first_dirty_impl_sig: 0,
+            opaque_epoch: 0,
+            first_dirty_struct: 0,
+            first_dirty_enum: 0,
+            first_dirty_sig: 0,
+            first_dirty_default_sig: 0,
+            first_dirty_pending_assoc: 0,
+            first_dirty_extension: 0,
+            first_dirty_generic_fn_bound: 0,
+            first_dirty_method_bound: 0,
+            all_ifaces_clean: false,
+            all_consts_clean: false,
+            conversions_clean: false,
+            ext_problems_clean: None,
+            any_uses_clean: None,
         }
     }
 
@@ -361,7 +447,12 @@ impl<'t> Sema<'t> {
                     break;
                 }
             }
-            crate::validate::check_impl_methods(&self.globals, &mut sig_diags);
+            crate::validate::check_impl_methods(
+                &self.globals,
+                &mut self.impl_methods_clean,
+                &mut self.first_dirty_impl_method,
+                &mut sig_diags,
+            );
             body_diags = Diagnostics::default();
             // The concrete types of `impl Interface` returns come first: a body that calls one is checked against it.
             self.resolve_opaque_returns(&mut body_diags);
@@ -370,8 +461,18 @@ impl<'t> Sema<'t> {
             bodies_time += bodies_start.elapsed();
             // Impl signatures and requirements may substitute generic instances, so they run inside the loop:
             // what they request is allocated by the drain below and checked again on the next pass.
-            crate::validate::check_impl_requirements(&self.globals, &mut body_diags);
-            crate::validate::check_impl_signatures(&self.globals, &mut body_diags);
+            crate::validate::check_impl_requirements(
+                &self.globals,
+                &mut self.impl_reqs_clean,
+                &mut self.first_dirty_impl_req,
+                &mut body_diags,
+            );
+            crate::validate::check_impl_signatures(
+                &self.globals,
+                &mut self.impl_sigs_clean,
+                &mut self.first_dirty_impl_sig,
+                &mut body_diags,
+            );
             if !self.drain(file, &mut alloc_diags) {
                 break checked;
             }
@@ -384,7 +485,7 @@ impl<'t> Sema<'t> {
             diags.absorb(sig_diags);
             diags.absorb(body_diags);
         }
-        Some(checked)
+        Some(self.materialize_bodies(checked))
     }
 
     /// The declaration-level checks that need every body done, and the finished program.

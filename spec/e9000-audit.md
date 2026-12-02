@@ -33,7 +33,6 @@ page.
 | `impl-builtin-hand` | `crates/burdin_sema/src/impls.rs` | A built-in interface implemented by hand (`Type: Eq { ... }`) | Stage 1 | #402 |
 | `impl-interface-path-kind` | `crates/burdin_sema/src/impls.rs` | An interface path that is not a type path | Stage 1 | #400 |
 | `impl-where-non-param` | `crates/burdin_sema/src/impls.rs` | A `where` predicate on something other than a type parameter or a projection of one in an impl block | Stage 1 | #394 |
-| `instances-limit` | `crates/burdin_sema/src/instances.rs` | The monomorphization limit (the diagnostic fires when a generic type or function instantiates itself without end). This is a compiler safety limit, not a language construct, so it has no feature issue; the limit should get a permanent code when it is next reworked | Stage 1 | #493 |
 
 ## Why the owners differ
 
@@ -82,6 +81,7 @@ and compile-fail tests, or are implemented; nothing here was assigned to a futur
 | A runtime-reserved `extern` symbol, a generic `extern` function, or a conflicting declaration signature | `E0163` | `m08_modules/extern_invalid`, `extern_signature_conflict` |
 | A `repr` other than `repr(C)` | `E0164` | `m08_modules/repr_other` |
 | Type arguments on a non-generic type | `E0180` | `m07_generics/type_args_on_non_generic` |
+| Generic instantiation recursion limit or instance budget reached (`instances-limit`, #1159) | `E0181` | `m07_generics/recursion_limit`, `check/err_instance_limit` |
 | A string literal pattern, which the grammar's `Literal` already includes | implemented (no code) | `m04_data/unit/src/string_patterns`, `m04_data/nonexhaustive_string` |
 | An inclusive slice range (`s[a..=b]`), which `spec/stdlib.md` already promises | implemented (no code) | `m09_stdlib/unit/src/slice_inclusive` |
 | Comparing strings, a branch made unreachable when string ordering landed | removed (dead code) | `std/src/text` |

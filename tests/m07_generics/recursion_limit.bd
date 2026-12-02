@@ -1,0 +1,20 @@
+//@ compile-fail
+
+// A generic function that instantiates itself with an ever deeper type hits the recursion limit instead of
+// running until the item-count backstop (issue #1159, E0181).
+
+struct W<T> {
+    v: T,
+}
+
+fn deep<T>(own x: T, n: i32): i32 {
+    if n == 0 {
+        0
+    } else {
+        deep(W { v: x }, n - 1) //~ E0181
+    }
+}
+
+fn main() {
+    println("{deep(1, 3)}")
+}

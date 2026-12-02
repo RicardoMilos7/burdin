@@ -1,4 +1,4 @@
-// The instance limit is reported once, at the start of the file. //~ E9000
+// The instance limit is reported once, at the start of the file. //~ E0181
 // It is an error, not a crash: `Chain`'s provided methods wrap `Self` in a struct that is a `Chain` too, so every
 // wrapper has three more, without end. Instances were still unresolved when the limit stopped the allocation, and the
 // next body that built a struct literal of one indexed a field list that was empty (issue #910).

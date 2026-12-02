@@ -1,0 +1,16 @@
+//@ compile-fail
+
+// Polymorphic recursion in a generic type's field hits the recursion limit at the offending field type (E0181).
+
+struct W<T> {
+    v: T,
+}
+
+struct Loop<T> {
+    next: Heap<Loop<W<T>>>, //~ E0181
+}
+
+fn main() {
+    let x: Option<Loop<i32>> = Option.None
+    println("{x.is_some()}")
+}
