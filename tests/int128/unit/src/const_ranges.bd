@@ -1,0 +1,66 @@
+// Constant evaluation of `u128` values and ranges above `i128::MAX`: the bounds of a range are compared in their own
+// type, so the loops run in order and stop at the top of the type (spec/int128.md, I128-8).
+
+const COUNT: u128 = {
+    let lo: u128 = 170141183460469231731687303715884105726;
+    let hi: u128 = 170141183460469231731687303715884105729;
+    let mut n: u128 = 0;
+    for i in lo..=hi {
+        n = n + 1;
+    };
+    n
+}
+
+const LAST: u128 = {
+    let lo: u128 = 340282366920938463463374607431768211450;
+    let hi: u128 = 340282366920938463463374607431768211455;
+    let mut last: u128 = 0;
+    for i in lo..=hi {
+        last = i;
+    };
+    last
+}
+
+const ORDERED: bool = {
+    let lo: u128 = 170141183460469231731687303715884105726;
+    let hi: u128 = 170141183460469231731687303715884105729;
+    let mut ok = true;
+    let mut prev: u128 = 0;
+    let mut first = true;
+    let r = lo..=hi;
+    for i in r {
+        if !first && i <= prev {
+            ok = false;
+        };
+        first = false;
+        prev = i;
+    };
+    ok
+}
+
+const ITER_COUNT: u128 = {
+    let lo: u128 = 170141183460469231731687303715884105726;
+    let hi: u128 = 170141183460469231731687303715884105730;
+    let mut n: u128 = 0;
+    let mut it = (lo..hi).iter();
+    loop {
+        match it.next() {
+            Option.Some(x) => n = n + 1,
+            Option.None => break,
+        }
+    };
+    n
+}
+
+const TOP: u128 = {
+    let one: u128 = 1;
+    one << 127
+}
+
+test "constant evaluation of ranges above i128::MAX" {
+    assert_eq(COUNT.to_string().as_str(), "4")?
+    assert_eq(LAST.to_string().as_str(), "340282366920938463463374607431768211455")?
+    assert_eq(ORDERED.to_string().as_str(), "true")?
+    assert_eq(ITER_COUNT.to_string().as_str(), "4")?
+    assert_eq(TOP.to_string().as_str(), "170141183460469231731687303715884105728")?
+}

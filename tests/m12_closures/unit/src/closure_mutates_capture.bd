@@ -1,0 +1,21 @@
+// Writing a captured place makes the capture mutable and the closure `FnMut` (CL3, CL5). The mutation is
+// visible through the borrowed place after the closure's last use.
+test "writing a captured place makes the closure FnMut" {
+    let mut list = List<i32>.new()
+    list.push(1)
+
+    let mut add = || {
+        list.push(2)
+        list.len()
+    }
+    assert_eq(add(), 2)?
+    assert_eq(list.len(), 2)?
+
+    let mut total = 1
+    let mut bump = || {
+        total = total + 2
+        total
+    }
+    assert_eq(bump(), 3)?
+    assert_eq(total, 3)?
+}

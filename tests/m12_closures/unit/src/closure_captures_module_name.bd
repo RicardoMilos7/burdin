@@ -1,0 +1,15 @@
+// A local that a closure captures shadows a standard-library module of the same name: `list` is a module of
+// `std` and also an ordinary variable name.
+test "a captured local shadows a std module of the same name" {
+    let mut list = List<i32>.new()
+    list.push(1)
+    let mut cmp = 1
+
+    let mut add = || {
+        list.push(2)
+        list.push(3)
+        list.len()
+    }
+    assert_eq(add(), 3)?
+    assert_eq(cmp, 1)?
+}

@@ -1,0 +1,35 @@
+// A slice parameter is a view; a function can return a reference into it.
+
+fn sum(xs: [i32]): i32 {
+    let mut total = 0
+    for x in xs {
+        total = total + x
+    }
+    total
+}
+
+fn largest(xs: [i32]): &i32 {
+    let mut best: usize = 0
+    for i in 1..xs.len() {
+        if xs[i] > xs[best] {
+            best = i
+        }
+    }
+    &xs[best]
+}
+
+test "slices of an array are summed" {
+    let arr = [4, 9, 2, 7, 1]
+    assert_eq(sum(arr[0..5]), 23)?
+    assert_eq(sum(arr[1..4]), 18)?
+}
+
+test "the largest element is returned by reference" {
+    let arr = [4, 9, 2, 7, 1]
+    assert_eq(*largest(arr[0..5]), 9)?
+}
+
+test "an empty slice sums to zero" {
+    let arr = [4, 9, 2, 7, 1]
+    assert_eq(sum(arr[2..2]), 0)?   // empty slice
+}

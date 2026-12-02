@@ -1,0 +1,63 @@
+// The parts a `..` stands for stay where they were (spec/rest-patterns.md, RP2): an owned place keeps them and drops
+// them with itself (DR7), and a temporary drops them at the end of its statement (DR5).
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+// Pair has no Drop of its own, so a field can be moved out of it.
+struct Pair {
+    a: Noisy
+    b: Noisy
+}
+
+struct Named {
+    name: String
+    age: i32
+}
+
+fn make_pair(id: i32): Pair {
+    Pair { a: Noisy { id }, b: Noisy { id: id + 10 } }
+}
+
+// The log holds the drops, with a marker (1000 or more) where the former program printed a line.
+priv fn run(): String {
+    let p = Pair { a: Noisy { id: 1 }, b: Noisy { id: 2 } }
+    {
+        let Pair { a, .. } = p
+        droplog.record(1000 + a.id)
+    }
+    droplog.record(2000)
+
+    let Pair { .. } = make_pair(3)
+    droplog.record(2001)
+
+    let Pair { b, .. } = make_pair(4)
+    droplog.record(1000 + b.id)
+
+    // Only the Copy field is bound, so the String stays in `n` and `n.name` is still usable.
+    let n = Named { name: String.from("Ann"), age: 30 }
+    let Named { age, .. } = n
+    droplog.record(age)
+    n.name.clone()
+    // end of the function: `b` drops (declared last), then the remaining field p.b
+}
+
+test "the parts a rest stands for drop with their owner or at the end of the statement" {
+    assert_eq(run().as_str(), "Ann")?
+    let expected = [1001, 1, 2000, 3, 13, 2001, 4, 1014, 30, 14, 2]
+    assert_eq(droplog.count(), expected.len())?
+    let mut i: usize = 0
+    while i < expected.len() {
+        assert_eq(droplog.at(i), expected[i])?
+        i = i + 1
+    }
+}

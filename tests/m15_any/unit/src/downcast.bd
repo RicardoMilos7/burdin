@@ -1,0 +1,49 @@
+interface Named {
+    fn label(self): String
+}
+
+struct Rect {
+    w: i32
+    h: i32
+}
+
+Rect: Named {
+    fn label(self): String {
+        String.from("rect")
+    }
+}
+
+struct Square {
+    side: i32
+}
+
+Square: Named {
+    fn label(self): String {
+        String.from("square")
+    }
+}
+
+test "downcast to the boxed type gives the value" {
+    let a: any Named = Rect { w: 1, h: 2 }
+    match a.downcast<Rect>() {
+        Option.Some(rect) => assert_eq(rect.label().as_str(), "rect")?,
+        Option.None => assert(false)?,
+    }
+}
+
+test "downcast to another type gives none" {
+    let b: any Named = Square { side: 3 }
+    match b.downcast<Rect>() {
+        Option.Some(_) => assert(false)?,
+        Option.None => {}
+    }
+}
+
+test "is, then downcast moves the value out" {
+    let c: any Named = Rect { w: 3, h: 4 }
+    assert(c.is<Rect>())?
+    match c.downcast<Rect>() {
+        Option.Some(rect) => assert_eq("moved {rect.w + rect.h}".as_str(), "moved 7")?,
+        Option.None => assert(false)?,
+    }
+}

@@ -1,0 +1,9 @@
+// The module `explicit_module_call` calls through its qualified name.
+
+fn convert<T>(own x: T): T {
+    x
+}
+
+fn pick<T>(own x: T): T {
+    x
+}

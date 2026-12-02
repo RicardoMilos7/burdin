@@ -1,0 +1,79 @@
+// `Self` in expressions, struct literals, variant paths, and patterns, including a generic impl (issue #70).
+
+struct Counter {
+    n: i32
+}
+
+Counter {
+    fn new(n: i32): Self {
+        Self { n }
+    }
+
+    fn bump(mut self) {
+        self.n = self.n + 1
+    }
+
+    fn value(self): i32 {
+        match self {
+            Self { n } => n
+        }
+    }
+
+    fn twin(self): Self {
+        Self { n: self.n }
+    }
+}
+
+enum Flag {
+    On
+    Off
+}
+
+Flag {
+    fn on(): Self {
+        Self.On
+    }
+
+    fn is_on(self): bool {
+        match self {
+            Self.On => true
+            Self.Off => false
+        }
+    }
+}
+
+struct Boxed<T> {
+    value: T
+}
+
+Boxed<T> {
+    fn wrap(value: T): Self {
+        Self { value }
+    }
+
+    fn unwrap(self): T {
+        match self {
+            Self { value } => value
+        }
+    }
+}
+
+test "Self builds and matches a struct" {
+    let mut c = Counter.new(7)
+    assert_eq(c.value(), 7)?
+    c.bump()
+    assert_eq(c.value(), 8)?
+
+    let t = Counter.new(7).twin()
+    assert_eq(t.value(), 7)?
+}
+
+test "Self names a variant" {
+    let f = Flag.on()
+    assert_eq(f.is_on(), true)?
+}
+
+test "Self in a generic impl" {
+    let b = Boxed.wrap(9)
+    assert_eq(b.unwrap(), 9)?
+}

@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: a stress program that hammers the scheduler and the locks; CI repeats it as a whole program
 //> 16 tasks x 2000 increments with yields inside the lock: 32000
 //> no update was lost and nobody was left waiting
 

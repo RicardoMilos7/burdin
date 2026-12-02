@@ -1,0 +1,23 @@
+// A `Copy` struct is used again after a copy; a `Clone` that holds a `Heap` copies the heap value too.
+
+struct Id: Copy, Clone, Eq {
+    n: i32
+}
+
+struct Boxed: Clone {
+    v: Heap<i32>
+}
+
+test "a Copy value stays usable after the copy" {
+    let i = Id { n: 1 }
+    let j = i                     // Copy: both stay usable
+    assert_eq(i.n + j.n, 2)?
+}
+
+test "a clone is a deep copy, including the heap value" {
+    let mut a = Boxed { v: Heap.new(1) }
+    let b = a.clone()             // deep copy, including the heap value
+    *a.v = 99
+    assert_eq(*a.v, 99)?
+    assert_eq(*b.v, 1)?
+}

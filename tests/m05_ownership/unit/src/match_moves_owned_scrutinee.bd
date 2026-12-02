@@ -1,0 +1,33 @@
+// A binding in a `match` on an owned local moves the payload out of it, and the binding is dropped at the end of the
+// arm.
+//
+// Events: 200 is `got it`, 201 is `after match`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+enum Holder {
+    Full(Noisy)
+    Empty
+}
+
+test "a match binding moves the payload out of an owned local" {
+    let h = Holder.Full(Noisy { id: 1 })
+    // h is an owned local, so the binding `n` moves the payload out of it.
+    // n is dropped at the end of the arm.
+    match h {
+        Holder.Full(n) => droplog.record(200),
+        Holder.Empty => droplog.record(202),
+    }
+    droplog.record(201)
+    assert_eq(droplog.text().as_str(), "200 1 201")?
+}

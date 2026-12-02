@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: its subject is a Burdin function exported with the C ABI, called through an extern declaration
 //> 42
 
 // The C caller of `defs.bd`'s exported function is another module that declares it `extern "C"`.

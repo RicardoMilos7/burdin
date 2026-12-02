@@ -1,0 +1,23 @@
+// `orelse` with a closure handler: the closure receives the error of a `Result` and no argument for an
+// `Option` (issue #488).
+
+fn parse(n: i32): Result<i32, ParseIntError> {
+    if n > 0 { Result.Ok(n) } else { Result.Err(ParseIntError.Invalid) }
+}
+
+test "orelse with a closure on a Result" {
+    assert_eq(parse(3) orelse |e| 0, 3)?
+    assert_eq(parse(-1) orelse |e| 7, 7)?
+}
+
+test "orelse with a closure on an Option" {
+    let none: Option<i32> = Option.None
+    assert_eq(none orelse || 9, 9)?
+    assert_eq(Option.Some(4) orelse || 9, 4)?
+}
+
+test "the handler closure reads a variable of its scope" {
+    let mut bonus = 10
+    bonus = bonus + 1
+    assert_eq(parse(-1) orelse |e| bonus, 11)?
+}

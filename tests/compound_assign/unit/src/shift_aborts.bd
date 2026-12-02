@@ -1,0 +1,8 @@
+// A shift by the bit width or more panics in a debug build, as the binary shift does (spec/compound-assignment.md, CA2).
+
+test "a compound shift by the bit width or more panics" [should_panic("attempt to shift with overflow")] {
+    let amount = 40
+    let mut x: i32 = 1
+    x <<= amount
+    assert_eq(x, 0)?
+}

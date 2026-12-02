@@ -1,0 +1,122 @@
+use droplog
+
+interface Shape {
+    fn area(self): i32
+    fn scale(mut self, k: i32)
+    fn describe(self): i32 {
+        self.area() + 100
+    }
+}
+
+struct Rect {
+    w: i32
+    h: i32
+}
+
+Rect: Shape {
+    fn area(self): i32 {
+        self.w * self.h
+    }
+    fn scale(mut self, k: i32) {
+        self.w = self.w * k
+    }
+}
+
+Rect {
+    fn as_shape(own self): impl Shape {
+        self
+    }
+}
+
+struct Pt: Copy, Clone {
+    v: i32
+}
+
+Pt: Shape {
+    fn area(self): i32 {
+        self.v
+    }
+    fn scale(mut self, k: i32) {
+        self.v = self.v * k
+    }
+}
+
+struct Guard {
+    id: i32
+}
+
+Guard: Shape {
+    fn area(self): i32 {
+        self.id
+    }
+    fn scale(mut self, k: i32) {
+        self.id = self.id * k
+    }
+}
+
+Guard: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn make(): impl Shape {
+    Rect { w: 2, h: 3 }
+}
+
+fn wrap<T: Shape>(own x: T): impl Shape {
+    x
+}
+
+fn copy_pt(): impl Shape {
+    Pt { v: 7 }
+}
+
+fn guard(): impl Shape {
+    Guard { id: 4 }
+}
+
+fn total(s: impl Shape): i32 {
+    s.describe()
+}
+
+// The two guards the program made, and the values it read from them before they were dropped.
+fn run_guards(): (i32, i32) {
+    let g = guard()
+    let mut h = guard()
+    h.scale(3)
+    (g.area(), h.area())
+}
+
+test "an impl Shape is used through its methods and default method" {
+    let mut s = make()
+    s.scale(2)
+    assert_eq(s.area(), 12)?
+    assert_eq(s.describe(), 112)?
+}
+
+test "a generic function wraps a value as an impl type" {
+    let w = wrap(Rect { w: 1, h: 5 })
+    assert_eq(w.area(), 5)?
+    assert_eq(total(wrap(Rect { w: 2, h: 2 })), 104)?
+}
+
+test "a method returns self as an impl type" {
+    assert_eq(Rect { w: 3, h: 3 }.as_shape().area(), 9)?
+}
+
+test "an impl type over a Copy value is copied" {
+    let p = copy_pt()
+    let q = p
+    assert_eq(p.area(), 7)?
+    assert_eq(q.area(), 7)?
+}
+
+test "an impl type over a Drop value is dropped once, in reverse order" {
+    let (a, b) = run_guards()
+    assert_eq(a, 4)?
+    assert_eq(b, 12)?
+    assert_eq(droplog.count(), 2)?
+    assert_eq(droplog.at(0), 12)?
+    assert_eq(droplog.at(1), 4)?
+}

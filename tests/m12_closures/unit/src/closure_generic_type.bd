@@ -1,0 +1,20 @@
+// An `Fn` bound on a generic type's parameter is inferred from the closure value, and a closure may be
+// returned from a closure: the inner one moves the outer capture through both records.
+struct Holder<F: Fn(i32): i32> {
+    f: F
+}
+
+fn make(own n: i32): Fn(): Fn(i32): i32 {
+    || |x| x + n
+}
+
+test "an Fn bound on a generic type is inferred from the closure" {
+    let h = Holder { f: |x| x + 1 }
+    assert_eq(h.f(1), 2)?
+}
+
+test "a closure may be returned from a closure" {
+    let outer = make(10)
+    let inner = outer()
+    assert_eq(inner(20), 30)?
+}

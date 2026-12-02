@@ -1,0 +1,21 @@
+// A view of an earlier local (in the same block, or in an enclosing one) is valid for as long as the binding.
+
+struct Pair {
+    a: i32
+    b: i32
+}
+
+fn first_of(p: Pair): &i32 {
+    &p.a
+}
+
+test "a view of an earlier local, in the block and in an inner one" {
+    let p = Pair { a: 1, b: 2 }
+    let r = first_of(p)
+    assert_eq(*r, 1)?
+
+    {
+        let inner = first_of(p)
+        assert_eq(*inner, 1)?
+    }
+}

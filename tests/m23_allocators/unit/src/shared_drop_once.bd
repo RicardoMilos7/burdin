@@ -1,0 +1,29 @@
+// The value inside a `Shared<T>` is dropped once, when the last owner goes away (`spec/allocators.md`, AL8).
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+test "the value inside a Shared is dropped once, with the last owner" {
+    {
+        let a = Shared.new(Noisy { id: 1 })
+        assert_eq(droplog.count(), 0)?
+        let b = a.clone()
+        assert_eq(b.strong_count(), 2)?
+        {
+            let c = b.clone()
+            assert_eq(c.strong_count(), 3)?
+        }
+        assert_eq(droplog.count(), 0)?
+    }
+    assert_eq(droplog.count(), 1)?
+    assert_eq(droplog.at(0), 1)?
+}

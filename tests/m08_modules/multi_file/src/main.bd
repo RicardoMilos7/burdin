@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: its subject is the module and import layout of a multi-file package
 //> 7
 //> 12
 //> 16

@@ -1,0 +1,33 @@
+struct Version: Copy, Clone, Eq, Ord, Hash, Default {
+    major: i32
+    minor: i32
+}
+
+// Variants compare in declaration order.
+enum Level: Copy, Clone, Eq, Ord {
+    Low
+    Mid
+    High
+}
+
+test "derived Eq, Ord, and Hash on a struct" {
+    let a = Version { major: 1, minor: 2 }
+    let b = Version { major: 1, minor: 10 }
+    let c = a.clone()
+    assert(a == c)?
+    assert(a != b)?
+    assert(a < b)?                  // fields compare in order: minor 2 < 10
+    assert(b > a)?
+    let d = Version { major: 2, minor: 0 }
+    assert(d > b)?                  // the first field dominates
+    let z = Version.default()
+    assert_eq(z.major, 0)?
+    assert_eq(z.minor, 0)?
+    assert(a.hash() == c.hash())?   // equal values hash equally
+}
+
+test "enum variants compare in declaration order" {
+    assert(Level.Low < Level.High)?
+    assert(Level.Mid == Level.Mid)?
+    assert_eq(Level.High < Level.Mid, false)?
+}

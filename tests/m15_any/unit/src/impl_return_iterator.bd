@@ -1,0 +1,15 @@
+fn nums(): impl Iterator<i32> {
+    (0..6).iter()
+}
+
+test "a function returns an impl Iterator" {
+    let mut total = 0
+    for x in nums() {
+        total = total + x
+    }
+    assert_eq(total, 15)?
+    let mut it = nums()
+    assert_eq("{it.next():?}".as_str(), "Some(0)")?
+    let doubled: List<i32> = nums().map(|x| x * 2).collect()
+    assert_eq(doubled.len(), 6)?
+}

@@ -1,0 +1,35 @@
+// A type parameter with a default: `Buffer` means `Buffer<Global>`, and `Buffer<Arena>` stores the arena
+// (`spec/allocators.md`, AL5).
+
+struct Buffer<A: Allocator = Global> {
+    items: List<i32, A>
+}
+
+Buffer {
+    fn add(mut self, value: i32) {
+        self.items.push(value)
+    }
+
+    fn len(self): usize {
+        self.items.len()
+    }
+}
+
+Buffer: Drop {
+    fn drop(mut self) { }
+}
+
+test "a defaulted allocator parameter means Global" {
+    let mut b: Buffer = Buffer { items: List<i32>.new() }
+    b.add(5)
+    assert_eq(b.len(), 1)?
+
+    let mut arena_buf: Buffer<Arena> = Buffer { items: List<i32>.new_in(Arena.new()) }
+    arena_buf.add(1)
+    arena_buf.add(2)
+    arena_buf.add(3)
+    assert_eq(arena_buf.len(), 3)?
+
+    let empty: Buffer = Buffer { items: List<i32>.new() }
+    assert_eq(empty.len(), 0)?
+}

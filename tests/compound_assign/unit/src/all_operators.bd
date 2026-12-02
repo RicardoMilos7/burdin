@@ -1,0 +1,72 @@
+// Every compound operator on the built-in integers, on a local, a field, an element of an array and of a `List`, and
+// through a `&mut` parameter (spec/compound-assignment.md, CA1 and CA2). The type annotation `List<List<i32>>=` splits
+// its `>>=` token where the generic arguments end (CA1).
+
+struct Acc {
+    n: i32,
+    f: f64
+}
+
+fn bump(r: &mut i32) {
+    *r += 2
+}
+
+test "each operator on locals" {
+    let mut a = 10
+    a += 5
+    a -= 3
+    a *= 2
+    a /= 5
+    a %= 3
+    assert_eq(a, 1)?
+    let mut bits = 12
+    bits &= 10
+    bits |= 3
+    bits ^= 6
+    assert_eq(bits, 13)?
+    let mut s = 1
+    s <<= 4
+    s >>= 2
+    assert_eq(s, 4)?
+}
+
+test "a field of a struct" {
+    let mut acc = Acc { n: 7, f: 1.5 }
+    acc.n += 3
+    acc.f *= 4.0
+    assert_eq(acc.n, 10)?
+    assert(acc.f == 6.0)?
+}
+
+test "elements of an array and of a list" {
+    // The value may read the same collection.
+    let mut xs = [1, 2, 3]
+    xs[1] += 10
+    xs[2] *= xs[0] + 1
+    assert_eq(xs[1], 12)?
+    assert_eq(xs[2], 6)?
+    let mut v = List<i32>.new()
+    v.push(5)
+    v[0] -= 1
+    assert_eq(v[0], 4)?
+}
+
+test "through a mutable reference parameter" {
+    let mut n = 1
+    bump(&mut n)
+    assert_eq(n, 3)?
+}
+
+test "a type annotation whose >>= closes two generic argument lists" {
+    let grid: List<List<i32>>= List<List<i32>>.new()
+    assert_eq(grid.len(), 0)?
+}
+
+test "a zero bit pattern and a shift of the top bit of a u8" {
+    let mut z = 1
+    z -= 1
+    assert_eq(z, 0)?
+    let mut top: u8 = 1
+    top <<= 7
+    assert_eq(top, 128)?
+}

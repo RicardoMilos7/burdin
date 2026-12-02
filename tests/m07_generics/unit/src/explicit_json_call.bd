@@ -1,0 +1,16 @@
+// The example of issue #847: `json.from_str<Data>` names the type argument that `from_str` takes from the call. The
+// official `json` package is a module, so this is a module-qualified generic call (`spec/arguments.md`, TA1).
+
+use json
+
+struct Data: Serialize, Deserialize {
+    name: String,
+}
+
+test "json.from_str takes its type argument from the call" {
+    let data = json.from_str<Data>("{{\"name\": \"Eneko\"}}")
+    let value = data.unwrap()
+    assert_eq(value.name.as_str(), "Eneko")?
+    let count = json.from_str<Data>("{{\"name\": \"seven\"}}")
+    assert_eq(count.is_ok(), true)?
+}

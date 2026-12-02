@@ -1,0 +1,35 @@
+// The exact FNV-1a values `Hash` produces, and the default values `Default` builds.
+
+struct Pair: Copy, Clone, Eq, Ord, Hash, Default {
+    a: i32
+    b: i32
+}
+
+enum E: Copy, Hash {
+    A
+    B(i32)
+}
+
+struct Text: Default {
+    s: String
+}
+
+test "Hash produces the exact FNV-1a values" {
+    let zero = Pair { a: 0, b: 0 }
+    let one = Pair { a: 1, b: 2 }
+    let negative = Pair { a: -1, b: 2 }
+    assert_eq(zero.hash(), 590684067820433389)?
+    assert_eq(one.hash(), 589729691727335466)?
+    assert_eq(negative.hash(), 17855101231749507460)?
+    assert_eq(E.A.hash(), 12638153115695167455)?
+    assert_eq(E.B(2).hash(), 589729691727335466)?
+}
+
+test "Default builds the zero values" {
+    let d = Pair.default()
+    assert_eq(d.a, 0)?
+    assert_eq(d.b, 0)?
+
+    let t = Text.default()
+    assert_eq(t.s.len(), 0)?
+}

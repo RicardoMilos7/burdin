@@ -1,0 +1,24 @@
+// Compound assignment in constant evaluation has the run-time rules (spec/compound-assignment.md, CA6).
+
+fn sum_to(n: i32): i32 {
+    let mut total = 0
+    let mut i = 1
+    while i <= n {
+        total += i
+        i += 1
+    }
+    total
+}
+
+const T: i32 = sum_to(10)
+const BITS: i32 = {
+    let mut b = 1
+    b <<= 1
+    b |= 1
+    b
+}
+
+test "compound assignment in constant evaluation" {
+    assert_eq(T, 55)?
+    assert_eq(BITS, 3)?
+}

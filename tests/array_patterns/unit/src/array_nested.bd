@@ -1,0 +1,16 @@
+// Array patterns nest with other patterns: here, the elements are options (AP1, AP2). The three arms cover every pair
+// of options, so the match is exhaustive.
+
+fn describe(pair: [Option<i32>; 2]): String {
+    match pair {
+        [Option.Some(a), Option.Some(b)] => "both {a} {b}"
+        [Option.Some(a), Option.None] => "one {a}"
+        [Option.None, _] => String.from("none")
+    }
+}
+
+test "array patterns nest with option patterns" {
+    assert_eq(describe([Option.Some(1), Option.Some(2)]).as_str(), "both 1 2")?
+    assert_eq(describe([Option.Some(3), Option.None]).as_str(), "one 3")?
+    assert_eq(describe([Option.None, Option.Some(9)]).as_str(), "none")?
+}

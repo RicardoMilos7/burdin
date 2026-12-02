@@ -1,8 +1,9 @@
 //@ run
+//@ keep-run: the frames of a dynamic error are recorded only by a debug build, which a test item cannot select
 //@ debug-only
 //> frames 2
-//> load 17:13
-//> load 17:47
+//> load 18:13
+//> load 18:47
 
 // A debug build records the creation site and the propagation site of a dynamic error (spec/errors.md, ERR7),
 // and each frame also names the function the error passed through (`spec/debug.md`, DBG3): here the error is

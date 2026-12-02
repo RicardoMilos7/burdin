@@ -1,0 +1,74 @@
+use droplog
+
+interface Shape {
+    fn area(self): i32
+}
+
+struct Circle {
+    r: i32
+}
+
+struct Square {
+    side: i32
+}
+
+struct Tri {
+    base: i32
+}
+
+Circle: Shape {
+    fn area(self): i32 {
+        self.r
+    }
+}
+
+Square: Shape {
+    fn area(self): i32 {
+        self.side
+    }
+}
+
+Tri: Shape {
+    fn area(self): i32 {
+        self.base
+    }
+}
+
+Square: Drop {
+    fn drop(mut self) {
+        droplog.record(self.side)
+    }
+}
+
+fn describe(own shape: any Shape): String {
+    match shape {
+        c: Circle => "circle {c.r}",
+        s: Square => "square {s.side}",
+        other => "other {other.area()}",
+    }
+}
+
+test "match on a box takes the value out by type" {
+    assert_eq(describe(Circle { r: 3 }).as_str(), "circle 3")?
+    assert_eq(droplog.count(), 0)?
+    // The square is dropped inside `describe`, before the string comes back.
+    assert_eq(describe(Square { side: 4 }).as_str(), "square 4")?
+    assert_eq(droplog.count(), 1)?
+    assert_eq(droplog.at(0), 4)?
+    assert_eq(describe(Tri { base: 5 }).as_str(), "other 5")?
+}
+
+test "match on a popped box with a wildcard arm and an else" {
+    let mut shapes: List<any Shape> = List<any Shape>.new()
+    shapes.push(Circle { r: 1 })
+    shapes.push(Tri { base: 2 })
+    let mut circles = 0
+    while let Option.Some(shape) = shapes.pop() {
+        match shape {
+            _: Circle => circles += 1,
+            _: Tri => circles += 1,
+            else => assert(false)?,
+        }
+    }
+    assert_eq("count {circles}".as_str(), "count 2")?
+}

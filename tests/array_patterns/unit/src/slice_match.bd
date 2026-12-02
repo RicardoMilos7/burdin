@@ -1,0 +1,19 @@
+// A slice pattern without a rest element matches exactly its length, and a rest element matches the rest (AP5, AP11).
+// The four arms cover every length, so the match is exhaustive.
+
+fn describe(xs: [i32]): String {
+    match xs {
+        [] => String.from("empty")
+        [x] => "one {x}"
+        [x, y] => "two {x} {y}"
+        [first, ..] => "many, first {first}"
+    }
+}
+
+test "slice patterns match by length" {
+    let arr = [4, 9, 2]
+    assert_eq(describe(arr[0..0]).as_str(), "empty")?
+    assert_eq(describe(arr[0..1]).as_str(), "one 4")?
+    assert_eq(describe(arr[0..2]).as_str(), "two 4 9")?
+    assert_eq(describe(arr[0..3]).as_str(), "many, first 4")?
+}

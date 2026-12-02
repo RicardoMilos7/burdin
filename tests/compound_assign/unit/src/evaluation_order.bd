@@ -1,0 +1,70 @@
+// `place op= value` evaluates the value before the place, as `=` does, and it computes the place's address once
+// (spec/compound-assignment.md, CA2). The index expressions below record when they run, or advance a cursor.
+
+struct Cursor {
+    n: usize
+}
+
+// The order of the evaluations: `index` records `100 + i` and `amount` records `200 + x`.
+static mut EVENTS: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+static mut EVENT_COUNT: usize = 0
+
+fn record(code: i32) {
+    unsafe {
+        EVENTS[EVENT_COUNT] = code
+        EVENT_COUNT = EVENT_COUNT + 1
+    }
+}
+
+fn event_count(): usize {
+    unsafe { EVENT_COUNT }
+}
+
+fn event(i: usize): i32 {
+    unsafe { EVENTS[i] }
+}
+
+fn index(i: usize): usize {
+    record(100 + i as i32)
+    i
+}
+
+fn amount(x: i32): i32 {
+    record(200 + x)
+    x
+}
+
+fn next(c: &mut Cursor): usize {
+    let i = c.n
+    c.n = c.n + 1
+    i
+}
+
+test "the value is evaluated before the place, and the place once" {
+    let mut xs = [0, 0, 0, 0]
+
+    // The value is evaluated first, so its event comes before the place's.
+    xs[index(2)] += amount(7)
+
+    // The index expression runs exactly once, although the operator reads and then writes the element.
+    xs[index(3)] += 1
+
+    assert_eq(event_count(), 3)?
+    assert_eq(event(0), 207)?
+    assert_eq(event(1), 102)?
+    assert_eq(event(2), 103)?
+    assert_eq(xs[2], 7)?
+    assert_eq(xs[3], 1)?
+}
+
+test "a cursor that advances on each use gives each statement a different element" {
+    let mut xs = [0, 0, 0, 0]
+    let mut c = Cursor { n: 0 }
+    xs[next(&mut c)] += 5
+    xs[next(&mut c)] += 6
+    assert_eq(xs[0], 5)?
+    assert_eq(xs[1], 6)?
+    assert_eq(xs[2], 0)?
+    assert_eq(xs[3], 0)?
+    assert_eq(c.n, 2)?
+}

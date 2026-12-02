@@ -1,0 +1,34 @@
+struct Version: Copy, Clone, Eq, Ord {
+    major: i32
+    minor: i32
+}
+
+// Returning a parameter by value needs `own`: a read-only parameter is only borrowed.
+fn max_of<T: Ord>(own a: T, own b: T): T {
+    if a > b { a } else { b }
+}
+
+fn first_of_two<A, B>(own a: A, own b: B): A {
+    a
+}
+
+fn swap_pair<A, B>(own p: (A, B)): (B, A) {
+    (p.1, p.0)
+}
+
+test "a bounded generic function returns the larger value" {
+    assert_eq(max_of(3, 9), 9)?
+    let a: i64 = 5
+    let b: i64 = 8
+    assert_eq(max_of(a, b), 8)?
+    let v = max_of(Version { major: 1, minor: 9 }, Version { major: 2, minor: 0 })
+    assert_eq(v.major, 2)?
+    assert_eq(v.minor, 0)?
+}
+
+test "generic functions over two type parameters" {
+    assert_eq(first_of_two(5, true), 5)?
+    let s = swap_pair((1, true))
+    assert_eq(s.0, true)?
+    assert_eq(s.1, 1)?
+}

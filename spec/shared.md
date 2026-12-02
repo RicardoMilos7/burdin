@@ -108,8 +108,8 @@ a raw pointer is never `Send`
 An error caused by a failed requirement does not cascade: a type that was rejected as a whole is not rejected again
 inside the library code that uses it.
 
-Tests: `s2_shared/send_derived` (accepted), `spawn_non_send`, `spawn_result_non_send`, `thread_non_send`,
-`channel_non_send`, `generic_send_bound`, `closure_annotation_not_send` (E0280); `closure_fn_is_sync` (accepted), `closure_fnmut_not_sync`, `closure_capture_not_sync` (E0280).
+Tests: `s2_shared/unit/src/send_derived` (accepted), `spawn_non_send`, `spawn_result_non_send`, `thread_non_send`,
+`channel_non_send`, `generic_send_bound`, `closure_annotation_not_send` (E0280); `s2_shared/unit/src/closure_fn_is_sync` (accepted), `closure_fnmut_not_sync`, `closure_capture_not_sync` (E0280).
 
 ## SH5. Declaring them yourself: `unsafe` impl blocks (decision, issue #218)
 
@@ -136,7 +136,7 @@ unsafe Wrapper<T>: Send where T: Send { }     // the condition is a `where` clau
 
 The standard library uses these blocks for the atomics, `Mutex<T>`, `RwLock<T>`, `Channel<T>`, and the task types.
 
-Tests: `s2_shared/send_explicit_impl` (accepted), `marker_impl_errors` (E0281).
+Tests: `s2_shared/unit/src/send_explicit_impl` (accepted), `marker_impl_errors` (E0281).
 
 ## SH6. What a scoped task may borrow
 
@@ -222,7 +222,7 @@ waiters are guarded by the scheduler's lock (`spec/channels.md`, CH7), so a wake
 a lock while it waits for something else, such as a channel message; the other tasks that want the lock wait for it.
 
 With one worker, a waiter that kept the worker would deadlock the program, which is what
-`s2_shared/mutex_waits_for_holder` checks. A woken waiter looks at the lock again and waits again if it must; no order
+the test `mutex waits for holder` in `std/src/sync.bd` checks. A woken waiter looks at the lock again and waits again if it must; no order
 among waiters is promised (the schedule decides), only that every waiter eventually runs when the lock is released.
 
 ## SH10. `RwLock<T>` (issue #407)
@@ -271,13 +271,13 @@ Tests: `s2_shared/leak_free`.
 | Rule | Tests |
 |---|---|
 | SH1 | `s2_shared/shared_count_stress`, `std/src/sync.bd` |
-| SH2 | `s2_shared/shared_not_send` (E0280), `std/src/sync.bd`, `s2_shared/send_derived` |
+| SH2 | `s2_shared/shared_not_send` (E0280), `std/src/sync.bd`, `s2_shared/unit/src/send_derived` |
 | SH3 | `std/src/sync.bd`, `s2_shared/leak_free`, `s2_shared/shared_count_stress` |
-| SH4 | `s2_shared/send_derived`, `spawn_non_send`, `spawn_result_non_send`, `thread_non_send`, `channel_non_send`, `generic_send_bound`, `closure_annotation_not_send` (E0280) |
-| SH5 | `s2_shared/send_explicit_impl`, `marker_impl_errors` (E0281) |
+| SH4 | `s2_shared/unit/src/send_derived`, `spawn_non_send`, `spawn_result_non_send`, `thread_non_send`, `channel_non_send`, `generic_send_bound`, `closure_annotation_not_send` (E0280) |
+| SH5 | `s2_shared/unit/src/send_explicit_impl`, `marker_impl_errors` (E0281) |
 | SH6 | `s2_shared/scope_borrow_not_sync` (E0280), `s2_shared/lock_not_send`, `std/src/sync.bd` |
 | SH7 | `std/src/sync.bd`, `s2_shared/shared_count_stress` |
 | SH8 | `std/src/sync.bd`, `s2_shared/stress_mutex`, `s2_shared/stress_mutex_threads`, `s2_shared/lock_not_send` |
-| SH9 | `s2_shared/mutex_waits_for_holder`, `stress_mutex` |
+| SH9 | `std/src/sync.bd` (`mutex waits for holder`), `s2_shared/stress_mutex` |
 | SH10 | `std/src/sync.bd`, `s2_shared/stress_rwlock`, `s2_shared/lock_not_send` |
 | SH11 | `s2_shared/leak_free` |

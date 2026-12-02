@@ -1,0 +1,45 @@
+// A type with a `Drop` implementation may be a base when the fields taken from it are `Copy` (SU6). Its own
+// destructor runs for the base once the base is gone, and the temporary base runs it when the literal is evaluated.
+
+use droplog
+
+struct Tracker {
+    id: i32
+    count: i32
+}
+
+Tracker: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn make_tracker(id: i32): Tracker {
+    Tracker { id, count: 9 }
+}
+
+// The log holds the drops, with a marker (1000 or more) where the former program printed a line.
+priv fn run(): (i32, i32, i32, i32) {
+    let t = Tracker { id: 1, count: 5 }
+    let u = Tracker { id: 2, ..t }
+    droplog.record(1000)
+    let v = Tracker { id: 3, ..make_tracker(4) }
+    droplog.record(1001)
+    (u.id, u.count, v.id, v.count)
+}
+
+test "a Drop type is a base for Copy fields" {
+    let (uid, ucount, vid, vcount) = run()
+    assert_eq(uid, 2)?
+    assert_eq(ucount, 5)?
+    assert_eq(vid, 3)?
+    assert_eq(vcount, 9)?
+    // The temporary base (4) drops when the literal is evaluated, the others in reverse declaration order.
+    let expected = [1000, 4, 1001, 3, 2, 1]
+    assert_eq(droplog.count(), expected.len())?
+    let mut i: usize = 0
+    while i < expected.len() {
+        assert_eq(droplog.at(i), expected[i])?
+        i = i + 1
+    }
+}

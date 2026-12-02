@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: `main` returns an alias of `Result`, a property of the whole program
 //> done
 
 // An alias declared in main's file that expands to `Result<...>` is main's return type, exactly as `Result<...>`

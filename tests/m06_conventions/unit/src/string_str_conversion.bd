@@ -1,0 +1,20 @@
+// A String passed where a str is expected is borrowed as a str; the String stays usable.
+
+fn len(s: str): usize { s.len() }
+
+test "a String is borrowed as a str and stays usable" {
+    let s = String.from("hello")
+    assert_eq(len(s), 5)?
+    assert_eq(len(s), 5)?
+    assert_eq(s.as_str(), "hello")?
+    assert_eq(s.as_str().len(), 5)?
+
+    let o: Option<str> = Option.Some(s)
+    match o {
+        Option.Some(v) => assert_eq(v, "hello")?,
+        Option.None => assert(false)?,
+    }
+
+    assert_eq("abc", String.from("abc"))?
+    assert_eq(s.as_str(), "hello")?
+}

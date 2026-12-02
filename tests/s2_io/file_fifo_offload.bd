@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: a FIFO exists only on Unix, so the program is skipped on Windows, which a test item cannot select
 //@ skip-platform: windows
 //> mkfifo 0
 //> writer started

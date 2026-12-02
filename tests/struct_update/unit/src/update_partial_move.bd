@@ -1,0 +1,18 @@
+// A field taken from the base is moved out of a non-Copy place (SU4), so the base is partly moved; a field the literal
+// names is not read from the base, so the base keeps it.
+
+struct Config {
+    host: String
+    port: i32
+    tags: String
+}
+
+test "a field taken from the base is moved, a named field stays in the base" {
+    let p = Config { host: String.from("a.example"), port: 1, tags: String.from("t") }
+    let q = Config { host: String.from("b.example"), ..p }
+    assert_eq(q.host.as_str(), "b.example")?
+    assert_eq(q.port, 1)?
+    assert_eq(q.tags.as_str(), "t")?
+    assert_eq(p.host.as_str(), "a.example")?
+    assert_eq(p.port, 1)?
+}

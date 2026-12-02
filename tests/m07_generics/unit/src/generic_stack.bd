@@ -1,0 +1,53 @@
+// A persistent stack: pushing consumes the old stack and returns the new one.
+enum Stack<T> {
+    Empty
+    Node(T, Heap<Stack<T>>)
+}
+
+Stack<T> {
+    fn new(): Stack<T> { Stack.Empty }
+
+    fn push(own self, value: T): Stack<T> {
+        Stack.Node(value, Heap.new(self))
+    }
+
+    fn is_empty(self): bool {
+        match self {
+            Stack.Empty => true,
+            Stack.Node(_, _) => false,
+        }
+    }
+
+    fn len(self): i32 {
+        match self {
+            Stack.Empty => 0,
+            Stack.Node(_, rest) => 1 + (*rest).len(),
+        }
+    }
+
+    fn pop(own self): Option<(T, Stack<T>)> {
+        match self {
+            Stack.Empty => Option.None,
+            Stack.Node(v, rest) => Option.Some((v, *rest)),
+        }
+    }
+}
+
+test "a persistent generic stack pushes and pops" {
+    let s = Stack<i32>.new()
+    let s = s.push(1)
+    let s = s.push(2)
+    let s = s.push(3)
+    assert_eq(s.len(), 3)?
+    match s.pop() {
+        Option.Some((v, rest)) => {
+            assert_eq(v, 3)?
+            assert_eq(rest.len(), 2)?
+        },
+        Option.None => assert(false)?,
+    }
+
+    let t = Stack<bool>.new().push(true)
+    assert_eq(t.len(), 1)?
+    assert(Stack<i32>.new().is_empty())?
+}

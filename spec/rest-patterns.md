@@ -15,12 +15,12 @@ is E0001.
 in declaration order: `(first, .., last)` on a four-element tuple is `(first, _, _, last)`. The part it stands for is
 a wildcard: it binds nothing, and it neither moves nor copies what it ignores. The rest of the pattern follows the
 same rules as the same pattern with wildcards written out (`spec/memory-rules.md`, MV8).
-Tests: `rest_patterns/tuple_rest.bd`, `rest_patterns/struct_rest.bd` (run).
+Tests: `rest_patterns/unit/src/tuple_rest.bd`, `rest_patterns/unit/src/struct_rest.bd` (test).
 
 **RP2 Moves and drops.** A part a `..` stands for stays where it was. Matching an owned place moves only the parts the
 pattern binds, so the ignored parts remain in the place and are dropped with it when it goes out of scope (DR7). A
 temporary scrutinee is moved into a compiler-made local of the statement, so its ignored parts are dropped at the end of
-that statement (DR5), the same as `_`. Tests: `rest_patterns/rest_drops.bd` (run, drop order printed).
+that statement (DR5), the same as `_`. Tests: `rest_patterns/unit/src/rest_drops.bd` (test, drop order checked).
 
 **RP3 Position.** A `..` appears at most once in a pattern (E0010). In a struct pattern it is last: a field after it,
 or a `..` before a field, is E0012. A trailing separator after the `..` is allowed, as after any field.
@@ -32,7 +32,7 @@ parts, even if the pattern could be written without it.
 
 **RP5 Exhaustiveness.** A `..` does not change what a `match` covers: the pattern is checked as if its wildcards were
 written, so `Shape.Rect { w, .. }` covers the `Rect` variant and a `match` that omits `Circle` is still E0006.
-Tests: `rest_patterns/rest_exhaustive.bd` (run) and `rest_patterns/rest_not_exhaustive.bd` (E0006).
+Tests: `rest_patterns/unit/src/rest_exhaustive.bd` (test) and `rest_patterns/rest_not_exhaustive.bd` (E0006).
 
 **RP6 Patterns that bind nothing.** `Pair { .. }`, `Token.Pair(..)`, and `(..)` are accepted when they stand for at
 least one part (RP4). They bind nothing, and the linter does not report them (`spec/lint.md`).
@@ -43,7 +43,7 @@ issue #486), which also gives the named rest `..name` of a slice or array. A str
 
 **Omitted fields.** A struct pattern without a `..` may leave fields out: the omitted fields are not bound and stay where
 they are, as they do in an owned scrutinee (RP2). This is the existing behavior, and the `match` tests rely on it:
-`m05_ownership/match_guard_temporary_fields.bd` and `match_temporary_fields_drop.bd` match `Pair { a }` on a two-field
+`m05_ownership/unit/src/match_guard_temporary_fields.bd` and `match_temporary_fields_drop.bd` match `Pair { a }` on a two-field
 struct. The author decided that requiring a `..` there is not wanted: omitting fields stays legal, and no diagnostic
 is added for it.
 

@@ -1,0 +1,35 @@
+// The value is moved on one path only, so the drop at the end of the function must happen only on the other path (a
+// runtime drop flag).
+//
+// Events: 101 is `consumed 1`; 200 is `end of maybe_consume`, 201 is `--`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn consume(own n: Noisy) {
+    droplog.record(100 + n.id)
+}
+
+fn maybe_consume(flag: bool) {
+    let n = Noisy { id: 1 }
+    if flag {
+        consume(n)
+    }
+    droplog.record(200)
+}
+
+test "a value moved on one path drops on the other only" {
+    maybe_consume(true)
+    droplog.record(201)
+    maybe_consume(false)
+    assert_eq(droplog.text().as_str(), "101 1 200 201 200 1")?
+}

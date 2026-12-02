@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: wraps only in the release profile, which a test item cannot select
 //@ release-only
 //> -2147483648
 

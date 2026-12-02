@@ -45,7 +45,7 @@ generic instantiated with one). They may live in locals, parameters, return valu
 or variant constructor, and a binding in a pattern that matches an owned place (MV8). Reading a Copy place copies it.
 Everything else (a read-only or `mut` argument, field access, a method call with `self` or `mut self`, a comparison)
 borrows and does not move.
-Tests: `m05_ownership/move_and_reinit`, `m05_ownership/copy_and_clone`.
+Tests: `m05_ownership/unit/src/move_and_reinit`, `m05_ownership/unit/src/copy_and_clone`.
 
 **MV2 Use of a moved value.** Any use of a place that is *moved* or *maybe moved* is E0100, reported at the use.
 Tests: `use_after_move`, `use_after_let_move`, `maybe_moved_branch` (all in `m05_ownership`).
@@ -56,12 +56,12 @@ Test: `m05_ownership/moved_in_loop`.
 
 **MV4 Reinitialization.** A moved binding declared `let mut` may be assigned again and is then initialized.
 Assigning to a place that is initialized drops the old value first (DR4). An immutable binding can be moved but not reassigned (MU1).
-Tests: `m05_ownership/move_and_reinit`, `m09_stdlib/unit/src/word_count` (reinitializes `word` after moving it).
+Tests: `m05_ownership/unit/src/move_and_reinit`, `m09_stdlib/unit/src/word_count` (reinitializes `word` after moving it).
 
 **MV5 Partial moves.** Moving a field out of an owned place makes the parent *partially moved*. The other fields stay
 usable, and the parent as a whole can no longer be used (E0100). If the parent's type implements `Drop`, moving a field out of it
 is E0103.
-Tests: `m05_ownership/partial_move_ok`, `m05_ownership/partial_move_from_drop`.
+Tests: `m05_ownership/unit/src/partial_move_ok`, `m05_ownership/partial_move_from_drop`.
 
 **MV6 Heap.** `Heap.new(v)` moves `v`. `*h` on an owned `Heap<T>` binding moves the pointee out; the allocation is
 freed when the `Heap` is dropped (its flag records that the pointee is gone). Reading or assigning through `*h` does not
@@ -70,10 +70,13 @@ drops them and frees the allocation. A constant array or `List` index is tracked
 collection; moving through a runtime index is still E9000 (the checker cannot tell which element it is). An index
 expression is evaluated once, when the place's address is computed; a tracked move is written with a constant index,
 so there is no expression to re-evaluate.
-Tests: `m05_ownership/heap_tree_eval`, `heap_move_whole_then_field`, `move_heap_field`, `move_heap_field_reinit`,
-`move_heap_field_after_move` (E0100), `match_heap_pointee`, `match_heap_pointee_partial`, `move_index_array`,
-`move_index_list`, `move_index_after_move` (E0100), `index_evaluated_once`,
-`m07_generics/generic_stack`, `m05_ownership/copy_and_clone`.
+Tests: `m05_ownership/unit/src/heap_tree_eval`, `m05_ownership/unit/src/heap_move_whole_then_field`,
+`m05_ownership/unit/src/move_heap_field`, `m05_ownership/unit/src/move_heap_field_reinit`,
+`m05_ownership/move_heap_field_after_move` (E0100), `m05_ownership/unit/src/match_heap_pointee`,
+`m05_ownership/unit/src/match_heap_pointee_partial`, `m05_ownership/unit/src/move_index_array`,
+`m05_ownership/unit/src/move_index_list`, `m05_ownership/move_index_after_move` (E0100),
+`m05_ownership/unit/src/index_evaluated_once`, `m07_generics/unit/src/generic_stack`,
+`m05_ownership/unit/src/copy_and_clone`.
 
 **MV7 Move out of borrowed content.** Moving a non-Copy value out of a place that is only borrowed (a read-only or `mut`
 parameter, anything behind a reference, an element of a collection) is E0101.
@@ -91,9 +94,11 @@ once and a failed guard restores the parts an earlier arm bound.
 A `..` in a pattern (`spec/rest-patterns.md`, RP2) binds nothing, so the parts it stands for stay in the scrutinee
 exactly as a `_` would leave them. A struct update's taken fields are moved out of its base the same way
 (`spec/struct-update.md`, SU4 and SU5), and a base that is a temporary is held in a compiler-made local of the literal.
-Tests: `m05_ownership/match_moves_owned_scrutinee`, `m05_ownership/match_moves_then_use`, `match_temporary_fields_drop`,
-`match_guard_temporary`, `match_guard_temporary_fields`, `match_heap_pointee_partial`, `m06_conventions/match_borrowed_binding`, `match_borrowed_binding_readonly`,
-`m07_generics/generic_stack`.
+Tests: `m05_ownership/unit/src/match_moves_owned_scrutinee`, `m05_ownership/match_moves_then_use`,
+`m05_ownership/unit/src/match_temporary_fields_drop`, `m05_ownership/unit/src/match_guard_temporary`,
+`m05_ownership/unit/src/match_guard_temporary_fields`, `m05_ownership/unit/src/match_heap_pointee_partial`,
+`m06_conventions/unit/src/match_borrowed_binding`, `m05_ownership/match_borrowed_binding_readonly`,
+`m07_generics/unit/src/generic_stack`.
 
 **MV9 Block values.** The value of a block, an `if`, or a `match` (including the one a `?` lowers to) is an owned
 temporary whatever uses it. Its tail or arm moves the value out, even where the expression is only borrowed: a read-only
@@ -101,7 +106,7 @@ argument, a method receiver, a comparison operand, a `let _`. A `loop`'s value (
 same way. A temporary scrutinee of such a value is moved into its
 compiler-made local as MV8 says, so the value drops exactly once, at the end of the statement that created it (DR5),
 and a local the tail moves out is not usable afterwards (E0100).
-Tests: `m05_ownership/temporary_question_arg` (run), `m05_ownership/move_block_value_borrowed` (E0100).
+Tests: `m05_ownership/unit/src/temporary_question_arg` (run), `m05_ownership/move_block_value_borrowed` (E0100).
 
 ## 2. Mutability (MU)
 
@@ -130,21 +135,21 @@ Tests: `std/src/slice.bd`, `m24_stdlib/slice_reverse_immutable` (E0113), `m24_st
 **CV1 Read-only (default).** The callee may read the argument and pass it on to other read-only parameters. It may not mutate
 (E0005), move out of it (E0101), or pass it on as `mut`/`own`. The caller's place is borrowed for the duration of the call.
 The same value may be passed to several read-only parameters in one call.
-Tests: `m06_conventions/conventions_basic`, `m06_conventions/exclusivity_ok`.
+Tests: `m06_conventions/unit/src/conventions_basic`, `m06_conventions/unit/src/exclusivity_ok`.
 
 **CV2 `mut` parameter.** Exclusive mutable access for the duration of the call. The argument must be a mutable place (E0113 otherwise) and
 must be written with the marker `mut` (`f(mut x)`; E0114 if missing). A `mut` marker on an argument whose parameter is not
 `mut` (including an `own` parameter) is E0115. The callee cannot move out of a `mut` parameter (E0101). It may pass it on as `mut` (`bump(mut c)` inside a
 function whose own parameter is `mut c`).
-Tests: `m06_conventions/conventions_basic`, `forward_mut_param`, `mut_needs_mut_binding`, `missing_mut_marker`, `unneeded_mut_marker`,
-`call_site_markers`, `own_mut_marker`.
+Tests: `m06_conventions/unit/src/conventions_basic`, `m06_conventions/unit/src/forward_mut_param`, `mut_needs_mut_binding`, `missing_mut_marker`, `unneeded_mut_marker`,
+`m06_conventions/unit/src/call_site_markers`, `own_mut_marker`.
 
 **CV3 `own` parameter.** The argument is moved in (MV1) and the callee owns it and drops it at the end of the call (DR3). No marker at the call site; a `mut` marker is E0115.
 
 **CV4 Receivers.** `self` is read-only, `mut self` needs a mutable place and borrows it exclusively, `own self` moves.
 The receiver of a `mut self` method is borrowed mutably without a marker (`c.bump()`); a `mut` marker in receiver
 position is a syntax error (E0001).
-Tests: `m06_conventions/conventions_basic`, `call_site_markers`, `receiver_mut_marker`, `m04_data/unit/src/struct_and_methods`.
+Tests: `m06_conventions/unit/src/conventions_basic`, `m06_conventions/unit/src/call_site_markers`, `receiver_mut_marker`, `m04_data/unit/src/struct_and_methods`.
 
 **IC1 Implicit conversion.** A `String` value at a position whose type is `str` is borrowed as a `str`; the `String`
 is not moved, and the view follows the lifetime rules of an explicit `.as_str()` (a view of a temporary or a local
@@ -159,7 +164,7 @@ in one of these positions keeps the type `String` and is E0003 when `str` is exp
 too, and so does the `String` operand of `String + str` (`operators.md` OP14). `.as_str()` is the explicit conversion. These are
 the **only** implicit conversions in the language. There are no `&mut T` to `&T`, `&T` to `&mut T`, `&String` to
 `str`, `String` to `[u8]`, numeric widening, or user-defined conversions (all E0003).
-Tests: `m06_conventions/string_str_conversion`, `string_str_positions`, `let_string_to_str`, `std/src/text`,
+Tests: `m06_conventions/unit/src/string_str_conversion`, `m06_conventions/unit/src/string_str_positions`, `m06_conventions/unit/src/let_string_to_str`, `std/src/text`,
 `m19_operators/string_str_operators`; errors: `string_str_not_nested`, `return_temp_string_as_str`, `mut_ref_to_shared_ref`,
 `ref_string_to_str`, `string_to_slice`.
 
@@ -180,7 +185,7 @@ separate places even though they are different fields of different elements.
 
 **EX3** Each call is checked on its own. A `mut` borrow ends when the call returns, unless the call's result is a reference derived
 from that argument (RF5).
-Tests (allowed): `m06_conventions/exclusivity_ok`, `disjoint_field_borrows`.
+Tests (allowed): `m06_conventions/unit/src/exclusivity_ok`, `m06_conventions/unit/src/disjoint_field_borrows`.
 Tests (E0110): `exclusivity_same_twice`, `exclusivity_arg_reads_value`, `exclusivity_mut_and_read`, `exclusivity_same_field`,
 `exclusivity_struct_and_field`, `exclusivity_through_index`, `exclusivity_through_heap` (all in `m06_conventions`).
 
@@ -188,12 +193,12 @@ Tests (E0110): `exclusivity_same_twice`, `exclusivity_arg_reads_value`, `exclusi
 
 **RF1** `&P` creates a shared reference to place `P`, `&mut P` a mutable one (MU3). `*r` reads or writes the referent. Field access
 and method calls auto-dereference, so `r.n` works for `r: &Counter` and `r: &mut Counter`.
-Tests: `m06_conventions/references_basic`.
+Tests: `m06_conventions/unit/src/references_basic`.
 
 **RF2 Liveness.** A borrow is live from where it is created to the last use of the reference or of any value derived
 from it. It is not tied to a scope. Stage 0 computes liveness per top-level statement, so a use anywhere inside a loop
 keeps the loan live for the whole loop; that is conservative, not a full CFG analysis.
-Test: `m06_conventions/borrow_ends_at_last_use`.
+Test: `m06_conventions/unit/src/borrow_ends_at_last_use`.
 
 **RF3 Conflicts.** While a shared borrow of `P` is live, an overlapping place may not be assigned, moved, borrowed with `&mut`,
 or passed as `mut`. While a mutable borrow of `P` is live, an overlapping place may not be read, assigned, borrowed, or moved
@@ -205,19 +210,19 @@ Tests: `write_while_borrowed`, `two_mut_refs`, `shared_and_mut_ref`, `move_while
 stays usable. `&mut T` is not: assigning it to another local, returning it, or storing it in a struct moves it, and
 using the moved value is E0100. Passing it where a `&mut T` is expected, or dereferencing it with `*`, reborrows it,
 so it stays usable afterwards (`*m = *m + 5` then `x`; passing `m` to another `&mut` parameter).
-Tests: `m06_conventions/references_basic`, `views_are_copy`, `mut_ref_move_then_use`, `str_views`, `slice_views`.
+Tests: `m06_conventions/unit/src/references_basic`, `m06_conventions/unit/src/views_are_copy`, `mut_ref_move_then_use`, `m06_conventions/unit/src/str_views`, `m06_conventions/unit/src/slice_views`.
 
 **RF5 Borrows through a call.** An argument is borrowed for the duration of the call (shared for a read-only parameter,
 mutable for a `mut` parameter). If the result type is second-class and the callee's signature derives it from that parameter (RT),
 the borrow lasts until the last use of the result. Converting a reference to a raw pointer (`&mut x as CPtr<T>`) ends
 the loan at the conversion: the pointer is only usable inside `unsafe`, where the programmer is responsible for its
 validity (US).
-Tests: `m06_conventions/return_ref_single_source` (`*first_mut(mut p) = 9`), `derived_borrow_keeps_arg_borrowed`,
+Tests: `m06_conventions/unit/src/return_ref_single_source` (`*first_mut(mut p) = 9`), `derived_borrow_keeps_arg_borrowed`,
 `m08_modules/c_out_parameter`.
 
 **RF6 Reference parameters.** A parameter of type `&T` or `&mut T` is allowed. The call site passes `&x` or `&mut x`, with no `mut` marker. Inside the
 callee it is a reference like any other.
-Test: `m06_conventions/reference_parameters`.
+Test: `m06_conventions/unit/src/reference_parameters`.
 
 ## 6. Returned references and views (RT)
 
@@ -244,7 +249,7 @@ borrowed while the result is live (RF5): writing or moving any source is E0111 o
 asymmetry with RT3 is that a result that is a single view would force a caller to guess which source it came from,
 while an aggregate that holds several views is exactly their union. An origin that is a local or a temporary is still
 E0122 (RT2).
-Tests: `m06_conventions/return_aggregate_two_sources` (run); errors: `return_aggregate_two_sources_borrow`,
+Tests: `m06_conventions/unit/src/return_aggregate_two_sources` (run); errors: `return_aggregate_two_sources_borrow`,
 `return_aggregate_first_source_borrow` (E0111), `return_option_ref_two_sources` (E0121);
 `std/src/iter.bd` (the chains), `m24_stdlib/iter_chain_while_mutating_second`, `m24_stdlib/iter_zip_while_mutating_first`.
 
@@ -254,8 +259,8 @@ an `embed("path")` whose expected type is `str` or `[u8]` (`const-eval.md`, CE12
 of type `str` whose value is a string literal, directly or through another such constant, is static too (a constant may
 not have type `[u8]`, E0221). No other expression is static in stage 0: a view of a local, parameter, temporary, `String`, or non-`str` constant follows
 RT1-RT3, and `&` of a constant is E0003 because a constant is not a place.
-Tests: `m06_conventions/return_literal_ok`, `static_literals`, `const_is_not_a_place`, `return_ref_single_source`,
-`str_views`, `slice_views`, `option_of_reference_ok`, `m21_reflect/embed_slice`;
+Tests: `m06_conventions/unit/src/return_literal_ok`, `m06_conventions/unit/src/static_literals`, `const_is_not_a_place`, `m06_conventions/unit/src/return_ref_single_source`,
+`m06_conventions/unit/src/str_views`, `m06_conventions/unit/src/slice_views`, `m06_conventions/unit/src/option_of_reference_ok`, `m21_reflect/embed_slice`;
 errors: `return_ref_two_sources`, `return_str_two_sources` (E0121), `return_ref_to_local`, `return_view_of_local_string`,
 `return_ref_from_own_param` (E0122).
 
@@ -267,7 +272,7 @@ escapes. Violation: E0123, reported at the stored value. Bindings of a `match`, 
 not subject to RT5: their scrutinee's temporaries live until the end of the same statement, and the binding lives
 no longer than the arm or loop body. The same holds for a `while let` pattern: each pass evaluates the scrutinee
 again, and its bindings and temporaries end with that pass (`spec/grammar.md`, rule 8.11).
-Tests: `m06_conventions/view_lifetime_ok`, `view_of_earlier_local_ok`;
+Tests: `m06_conventions/unit/src/view_lifetime_ok`, `m06_conventions/unit/src/view_of_earlier_local_ok`;
 errors: `view_outlives_temporary`, `view_outlives_inner_local`, `view_outlives_string` (all in `m06_conventions`,
 E0123).
 
@@ -292,7 +297,7 @@ parameters (`Signature.ret_through`), and a call of it borrows what the argument
 
 A view that reaches its parameter's own storage keeps the plain rule (RF5): the call borrows the argument. RT2, RT5,
 and the conflict rules apply unchanged to the loans the result holds.
-Tests: `m06_conventions/view_through_iterator` (run), `view_through_mut_iterator` (run); errors:
+Tests: `m06_conventions/unit/src/view_through_iterator` (run), `m06_conventions/unit/src/view_through_mut_iterator` (run); errors:
 `view_through_own_storage` (E0111), `view_through_mut_without_unsafe` (E0111), `view_through_mutate_source` (E0111).
 
 ## 7. Iteration (IT)
@@ -310,7 +315,8 @@ is E0005; moving a non-Copy element out of it is E0101.
 of a `Map` (order unspecified). `for c in s.chars()` yields `char` scalar values, and `for i in a..b` / `a..=b`
 yields the integers of the range. A range is an ordinary `Copy` value, so `for i in r` over a stored range
 evaluates `r` once and does not borrow it.
-Tests: `m09_stdlib/for_borrows_list`, `for_borrow_forms`, `range_forms`; errors: `for_mutate_array`, `for_mutate_map`
+Tests: `m09_stdlib/for_borrows_list`, `m06_conventions/unit/src/for_borrow_forms`,
+`m06_conventions/unit/src/range_forms`; errors: `for_mutate_array`, `for_mutate_map`
 (E0111), `for_binding_readonly` (E0005).
 
 **IT15 Mutable iteration.** `for pattern in mut C { ... }` calls `C.iter_mut()` (`mut` receiver, so `C` must be a
@@ -349,8 +355,8 @@ The standard library's `Chars<S>` is
 written this way (`struct Chars<S> { text: S, ... }`, `str.chars(self): Chars<str>`, issue #1083), as are the adapter
 instances over slices (`ZipIter<[i32], i32, [i32], i32>`).
 Tests: `ref_in_struct_field`, `ref_in_enum_variant`, `ref_in_collection`, `str_in_struct_field`, `option_ref_in_struct_field`
-(E0120); `option_of_reference_ok`, `m07_generics/view_instance_in_field` (E0120), `view_instance_local`;
-`m13_iterators/chars_field` (E0120), `chars_escape` (E0122), `chars_mutate` (E0111), `chars_return`.
+(E0120); `option_of_reference_ok`, `m07_generics/view_instance_in_field` (E0120), `m07_generics/unit/src/view_instance_local`;
+`m13_iterators/chars_field` (E0120), `chars_escape` (E0122), `chars_mutate` (E0111), `m13_iterators/unit/src/chars_return.bd`.
 
 ## 9. Drop (DR)
 
@@ -361,35 +367,33 @@ Copy values are never dropped.
 **DR2 Order.** Locals are dropped in reverse order of declaration (shadowed bindings included, DR9). When a value is dropped, its
 `Drop::drop` runs first, then its fields in declaration order (struct and enum payload), tuple elements in order, array and `List`
 elements in index order.
-Tests: `m05_ownership/drop_order`, `std/src/list`.
+Tests: `m05_ownership/unit/src/drop_order`, `std/src/list`.
 
 **DR3 Parameters.** Owned parameters are dropped when the function returns, after all locals, in reverse order of declaration.
 Read-only and `mut` parameters are not dropped by the callee.
-Test: `m05_ownership/drop_params_and_let_underscore`, `m05_ownership/drop_conditional_move`.
+Test: `m05_ownership/unit/src/drop_params_and_let_underscore`, `m05_ownership/unit/src/drop_conditional_move`.
 
 **DR4 Assignment.** `x = v` evaluates `v`, then drops the old value of `x` if it is initialized, then stores `v`.
-Test: `m05_ownership/move_and_reinit`.
+Test: `m05_ownership/unit/src/move_and_reinit`.
 
 **DR5 Temporaries.** A temporary is dropped in reverse creation order at the end of the statement that created it, including the
-`let` statement itself. Reading a field of a temporary does not extend its life; moving a field, constant element, or
-`Heap` pointee out of a temporary drops only the remaining unmoved parts at the end of the statement in field or index
-order (DR7). `let _ = e` does not bind, so `e` is a temporary. `let _x = e` binds. The temporaries of a block's tail
-expression are dropped when that expression finishes, before the block's locals.
-Tests: `m05_ownership/drop_temporaries`, `drop_block_tail`, `drop_params_and_let_underscore`, `move_temp_field`,
-`move_temp_field_leaks`.
+`let` statement itself. Reading a field of a temporary does not extend its life. `let _ = e` does not bind, so `e` is a
+temporary. `let _x = e` binds. The temporaries of a block's tail expression are dropped when that expression finishes, before the block's locals.
+Tests: `m05_ownership/unit/src/drop_temporaries`, `m05_ownership/unit/src/drop_block_tail`,
+`m05_ownership/unit/src/drop_params_and_let_underscore`.
 
 **DR6 Early exits.** `return`, `break`, `continue`, and `?` drop every initialized value in the scopes being left, in reverse
 order, before control transfers. A returned value is computed before the drops run, and so is a `break` value (which
 the loop then gives back). A labeled `break 'l` or `continue 'l`
 leaves every loop between it and the loop labeled `'l`, and drops the scopes of all of them, innermost first (issue #275).
 Tests: `m02_basics/unit/src/labeled_loops` (the drops of a labeled `break` and of a labeled `continue`).
-Tests: `m05_ownership/drop_early_return`, `m09_stdlib/unit/src/question_and_from`.
+Tests: `m05_ownership/unit/src/drop_early_return`, `m09_stdlib/unit/src/question_and_from`.
 
 **DR7 Partial and conditional moves.** Remaining fields of a partially moved owner are dropped at its scope end (in field order;
 an array or `List` drops its remaining elements in index order, and a `Heap` drops the remaining pointee fields and frees).
 When a place is moved on only some paths, the compiler tracks it with a runtime drop flag and drops it only when the flag says it is
 initialized.
-Tests: `m05_ownership/partial_move_ok`, `m05_ownership/drop_conditional_move`.
+Tests: `m05_ownership/unit/src/partial_move_ok`, `m05_ownership/unit/src/drop_conditional_move`.
 
 **DR8 Types with Drop.** A type that implements `Drop` cannot be Copy (E0130), and its fields cannot be moved out (E0103).
 A generic type implements `Drop` once for every instance (`Type<T>: Drop { ... }`), and each instance's drop glue calls
@@ -402,10 +406,10 @@ Test: `m05_ownership/copy_with_drop`.
 allocator with the buffer's size and alignment, and then drops the allocator value; moving the container moves
 both. A `Shared<T>` owns one reference: dropping it decrements the count, and the last owner drops the value and
 frees the cell. The details are `spec/allocators.md` AL7-AL8.
-Tests: `m23_allocators/drop_through_allocator`, `m23_allocators/heap_arena_move_out`, `m23_allocators/shared_drop_once`.
+Tests: `m23_allocators/unit/src/drop_through_allocator`, `m23_allocators/unit/src/heap_arena_move_out`, `m23_allocators/unit/src/shared_drop_once`.
 
 **DR9 Shadowing.** `let x = ...` over an existing `x` does not drop the old value; both live to the end of the scope.
-Test: `m05_ownership/drop_shadowing`.
+Test: `m05_ownership/unit/src/drop_shadowing`.
 
 **DR10 Panics.** A panic prints `<file>:<line>:<column>: panic: <message>` to stderr, flushes stdout first, and aborts
 with a non-zero status (SIGABRT on POSIX, a non-zero exit on Windows). No drops run, and no further statements or
@@ -430,7 +434,7 @@ Tests: `m02_basics/*_aborts`, `panic_reports_location`, `panic_flushes_stdout`, 
 `Copy` requires every field to be Copy and the type to have no `Drop`; `Clone`, `Eq`, `Ord`, `Hash`, and `Default` require every field
 to implement them. A violation is E0130, reported at the offending field (or the derive clause for the `Drop` case). The exact
 derived members, their comparison orders, and the `Hash` algorithm are in `derives.md`.
-Tests: `m05_ownership/copy_with_drop`, `m07_generics/derive_field_not_eq`, `m07_generics/derive_values`.
+Tests: `m05_ownership/copy_with_drop`, `m07_generics/derive_field_not_eq`, `m07_generics/unit/src/derive_values`.
 
 ## 11. Unsafe (US)
 
@@ -442,8 +446,8 @@ operations. An `unsafe` impl block is a promise the compiler cannot check: for `
 safe to move or share across threads (`shared.md`, SH5); for `Iterator` and `DoubleEndedIterator`, that `next` and
 `next_back` never yield the same element twice, which lets their mutable items borrow the collection instead of the
 iterator (RT6).
-Tests: `m08_modules/unsafe_required`, `cptr_requires_unsafe`, `cptr_operations`, `unsafe_fn`,
-`unsafe_fn_call_requires_unsafe`, `m07_generics/unsafe_interface_method`, `m07_generics/unsafe_interface_mismatch`.
+Tests: `m08_modules/unsafe_required`, `cptr_requires_unsafe`, `m08_modules/unit/src/cptr_operations`, `m08_modules/unit/src/unsafe_fn`,
+`unsafe_fn_call_requires_unsafe`, `m07_generics/unit/src/unsafe_interface_method`, `m07_generics/unsafe_interface_mismatch`.
 
 ## 12. Closures (CL)
 
@@ -542,7 +546,8 @@ or `mut` method borrows the receiver, an `own self` method moves it, and an owne
 moves it too. A receiver that is any other expression, and a method with type parameters of its own, are E0002; the
 message says to bind the receiver to a name or to write a closure.
 
-Tests: `tests/m12_closures/` (`closure_function_value.bd`, `closure_constructor_value.bd`, `closure_method_value.bd`,
+Tests: `tests/m12_closures/` (`unit/src/closure_function_value.bd`, `unit/src/closure_constructor_value.bd`,
+`unit/src/closure_method_value.bd`,
 and the compile-fail `closure_constructor_untyped.bd`, `closure_constructor_mismatch.bd`, `closure_constructor_open.bd`,
 `closure_method_value_errors.bd`).
 

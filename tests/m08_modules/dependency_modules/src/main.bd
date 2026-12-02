@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: its subject is the module and import layout across a dependency package
 //> 42 5
 //> 0 7
 //> 7

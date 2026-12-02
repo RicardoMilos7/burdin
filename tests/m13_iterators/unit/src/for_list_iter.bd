@@ -1,0 +1,22 @@
+// `List.iter()` returns a slice view, and that view follows the `Iterator` protocol.
+
+test "iter on a list in a for loop and by hand" {
+    let mut xs = List<i32>.new()
+    xs.push(1)
+    xs.push(2)
+    xs.push(3)
+    let mut a = List<i32>.new()
+    for x in xs.iter() {
+        a.push(x)
+    }
+    assert_eq("{a:?}".as_str(), "[1, 2, 3]")?
+    let mut it = xs.iter()
+    let mut b = List<i32>.new()
+    loop {
+        match it.next() {
+            Option.Some(x) => b.push(x + 2),
+            Option.None => break,
+        }
+    }
+    assert_eq("{b:?}".as_str(), "[3, 4, 5]")?
+}

@@ -1,0 +1,38 @@
+// An extension method on a built-in type is called with dot syntax, exactly like a method of the type
+// (spec/extensions.md, EX1 and EX3). `str` and `String` are distinct receiver types.
+
+fn String.shout(self): String {
+    let mut out = String.new()
+    out.push_str(self)
+    out.push_str("!")
+    out
+}
+
+fn String.shout_len(self): usize {
+    self.len() + 1
+}
+
+fn str.odd_len(self): usize {
+    self.len() + 1
+}
+
+fn String.append_bang(mut self) {
+    self.push_str("!")
+}
+
+// An extension body calls another visible extension the same way any other body does.
+fn String.shout_twice(self): String {
+    let mut out = self.shout()
+    out.push_str("!")
+    out
+}
+
+test "extensions on String and str" {
+    assert_eq(String.from("hello").shout().as_str(), "hello!")?
+    assert_eq(String.from("hello").shout_twice().as_str(), "hello!!")?
+    assert_eq(String.from("hello").shout_len(), 6)?
+    assert_eq("abc".odd_len(), 4)?
+    let mut wow = String.from("wow")
+    wow.append_bang()
+    assert_eq(wow.as_str(), "wow!")?
+}

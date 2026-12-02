@@ -1,0 +1,45 @@
+// The break value is computed before the scopes it leaves are dropped (spec/memory-rules.md, DR6): the loop body's
+// `inner` drops when the `break` leaves it, and the moved `local` survives as the loop's result. The loop's value is
+// an owned temporary like a block's (MV9), so a borrowed use of it drops it exactly once.
+//
+// Events: 200 is `after`; 103 is the printed `n`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn take(): Noisy {
+    let local = Noisy { id: 1 }
+    loop {
+        let inner = Noisy { id: 2 }
+        break local
+    }
+}
+
+fn id_of(n: Noisy): i32 {
+    n.id
+}
+
+fn run(): i32 {
+    let x = take()
+    droplog.record(200)
+    // The read-only parameter borrows the loop's value, which is a temporary of this statement: it drops when the
+    // `let` finishes, then `n` is printed.
+    let n = id_of(loop { break Noisy { id: 3 } })
+    droplog.record(100 + n)
+    n
+}
+
+test "a break value survives the scopes it leaves and drops once" {
+    let n = run()
+    assert_eq(n, 3)?
+    assert_eq(droplog.text().as_str(), "2 200 3 103 1")?
+}

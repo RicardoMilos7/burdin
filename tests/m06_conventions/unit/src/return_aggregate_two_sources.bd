@@ -1,0 +1,60 @@
+// A tuple, or an instance of a generic struct or enum, that holds views may derive from several parameters (RT3a): the
+// result keeps every source borrowed.
+struct Counter {
+    n: i32
+}
+
+struct Pair<A, B> {
+    first: A
+    second: B
+}
+
+enum Choice<T> {
+    Left(T)
+    Right(T)
+}
+
+fn both(a: Counter, b: Counter): Pair<&i32, &i32> {
+    Pair { first: &a.n, second: &b.n }
+}
+
+fn words(a: str, b: str): (str, str) {
+    (a, b)
+}
+
+fn three(a: Counter, b: Counter, c: Counter): (&i32, &i32, &i32) {
+    (&a.n, &b.n, &c.n)
+}
+
+fn either(a: Counter, b: Counter, left: bool): Choice<&i32> {
+    if left { Choice.Left(&a.n) } else { Choice.Right(&b.n) }
+}
+
+test "a generic struct of views keeps both sources borrowed" {
+    let x = Counter { n: 1 }
+    let y = Counter { n: 2 }
+    let p = both(x, y)
+    assert_eq("{*p.first} {*p.second}".as_str(), "1 2")?
+}
+
+test "a tuple of strs derives from both parameters" {
+    let (s, t) = words("a", "b")
+    assert_eq("{s} {t}".as_str(), "a b")?
+}
+
+test "a tuple of three references" {
+    let x = Counter { n: 1 }
+    let y = Counter { n: 2 }
+    let z = Counter { n: 0 }
+    let (a, b, c) = three(x, y, z)
+    assert_eq(*a + *b + *c, 3)?
+}
+
+test "a generic enum of views" {
+    let x = Counter { n: 1 }
+    let five = Counter { n: 5 }
+    match either(x, five, false) {
+        Choice.Left(v) => assert(false)?,
+        Choice.Right(v) => assert_eq(*v, 5)?,
+    }
+}

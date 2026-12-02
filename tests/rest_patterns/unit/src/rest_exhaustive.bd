@@ -1,0 +1,36 @@
+// `..` does not change what a match covers (spec/rest-patterns.md, RP5): the arms below cover every variant.
+
+enum Shape {
+    Rect { w: i32, h: i32 }
+    Circle(i32)
+    Dot
+}
+
+struct Pair {
+    left: i32
+    right: i32
+}
+
+fn size(s: Shape): i32 {
+    match s {
+        Shape.Rect { w, .. } => w
+        Shape.Circle(..) => 1
+        Shape.Dot => 0
+    }
+}
+
+test "arms with a rest cover every variant" {
+    let rect = Shape.Rect { w: 5, h: 2 }
+    assert_eq(size(rect), 5)?
+    assert_eq(size(Shape.Circle(9)), 1)?
+    assert_eq(size(Shape.Dot), 0)?
+}
+
+test "a struct pattern of only a rest covers every value" {
+    let pair = Pair { left: 1, right: 2 }
+    let mut matched = false
+    match pair {
+        Pair { .. } => matched = true
+    }
+    assert(matched)?
+}

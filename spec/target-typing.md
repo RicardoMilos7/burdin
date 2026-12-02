@@ -168,9 +168,10 @@ resolves `.Variant` as a reference to the variant (hover, definition, references
 the E0305 suggestion as a quick fix (`lsp.md`); `burdin ssr` and `burdin refactor` see `.Variant` as a reference to
 the variant (`refactor.md`).
 
-**TT19 (tests).** `tests/target_typing/` has the folder's tests: `inferred_patterns` (run: unit, tuple, and struct
-variants, or-patterns, `if let`, `while let`, nested, a generic enum, `Option` and `Result`), `inferred_variants` (run:
-each expected-type position), `option_result_qualified` (run: the qualified spellings and function values),
+**TT19 (tests).** `tests/target_typing/` has the folder's tests. The programs that run are `test` items in
+`tests/target_typing/unit/src/`: `inferred_patterns` (unit, tuple, and struct variants, or-patterns, `if let`,
+`while let`, nested, a generic enum, `Option` and `Result`), `inferred_variants` (each expected-type position), and
+`option_result_qualified` (the qualified spellings and function values). The rest are compile-fail tests:
 `inferred_unknown_type` (E0003), `inferred_names` (E0002), `bare_prelude_names` (E0305 for each bare name, with
 suggestions), and `deferred_comparison` (E0003).
 
@@ -194,7 +195,7 @@ spellings.
 
 The conformance folder is `tests/target_typing/`:
 
-- `forms.bd` (run): each expected-type source at run time: a `let` annotation with `.new()`, `.with_capacity(16)`, and a
+- `unit/src/forms.bd` (test): each expected-type source at run time: a `let` annotation with `.new()`, `.with_capacity(16)`, and a
   type alias; an argument (`.{ ... }` and `.Green`); a return value and a body's tail; a struct field; `.Some`, `.None`,
   and `.Err` against `Option` and `Result`; the arms of an `if`; an assignment; a shorthand field; a generic argument
   with explicit type arguments (`keep<i32, List<String>>(1, .new())`); and a nested `.{ ... }` field.
