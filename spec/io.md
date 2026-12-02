@@ -159,8 +159,9 @@ The same soundness argument as IO3 applies: the caller waits for the thunk, so a
 call is exclusive for the duration. A program without a blocking extern carries neither the thunk machinery nor the
 standard library's shim: reachability roots the shim only when `program.externs` has a blocking declaration.
 
-Tests: `std/src/reactor.bd` (`blocking call parks the worker`: one worker, the fast task runs first; `two blocking calls at
-once`: two helpers), `s2_io/unit/src/blocking_identifier`, `s2_io/blocking_outside_extern`, `s2_io/blocking_variadic` (E0290).
+Tests: `s2_io/unit/src/blocking_extern` (`blocking call parks the worker`: one worker, the fast task runs first; `two
+blocking calls at once`: two helpers; they are not in std, whose blocking declaration would root the shim in every
+program), `s2_io/unit/src/blocking_identifier`, `s2_io/blocking_outside_extern`, `s2_io/blocking_variadic` (E0290).
 
 ## IO5. Sockets
 
