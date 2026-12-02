@@ -333,7 +333,8 @@ an error, not `1`.
 **Cost (issue #1034).** Each type's `to_string_radix` and `parse_radix` is a thin wrapper over one routine shared by
 every type, which works on the value's magnitude as a `u128`. `to_string_radix` writes the digits into a stack buffer
 and then into one buffer of exactly the text's length that becomes the `String`, so it allocates once; an integer's
-`Display` and `{:x}`, `{:b}`, and `{:o}` formatting use the same writer. A value past 64 bits is cut into chunks with
+`Display` and `{:x}`, `{:b}`, and `{:o}` formatting use the same writer and copy the digits from the stack buffer
+into the formatter, so they allocate nothing of their own (issue #1032, `spec/format.md` FM7). A value past 64 bits is cut into chunks with
 one 128-bit division each, and the digits of a chunk use 64-bit division. `parse_radix` reads the text's bytes in
 place and allocates nothing. `count_ones`, `leading_zeros`, and `trailing_zeros` are shared the same way and run
 without a loop over the bits. Tests: `std/src/int.bd` (every type's minimum and maximum in every radix

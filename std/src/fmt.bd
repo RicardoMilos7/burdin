@@ -308,16 +308,25 @@ Formatter {
     /// assert_eq(f.finish(), String.from("***ab"))
     /// ```
     fn pad(mut self, s: str) {
-        let mut bytes: usize = 0
-        let mut chars: usize = 0
-        for c in s.chars() {
-            if self.has_precision && chars >= self.precision {
-                break
-            }
-            bytes = bytes + utf8_len(c)
-            chars = chars + 1
+        if !self.has_precision {
+            self.pad_plain(s)
+            return
         }
-        self.pad_text(s[0..bytes], chars, 1)
+        // The text ends at the start of character number `precision`, or at its end. A byte starts a character
+        // unless it continues one (`10xxxxxx`).
+        let bytes = s.as_bytes()
+        let mut end: usize = 0
+        let mut chars: usize = 0
+        while end < bytes.len() {
+            if (bytes[end] & 192) != 128 {
+                if chars == self.precision {
+                    break
+                }
+                chars = chars + 1
+            }
+            end = end + 1
+        }
+        self.pad_text(s[0..end], chars, 1)
     }
 
     /// Writes `s` with the placeholder's width, fill, and alignment, but not its precision.
@@ -328,6 +337,10 @@ Formatter {
     /// assert_eq(f.finish(), String.from("ab"))
     /// ```
     fn pad_plain(mut self, s: str) {
+        if !self.has_width {
+            self.out.push_str(s)
+            return
+        }
         self.pad_text(s, count_chars(s), 1)
     }
 
@@ -340,14 +353,23 @@ Formatter {
     /// assert_eq(f.finish(), String.from("-42"))
     /// ```
     fn pad_number(mut self, sign: str, prefix: str, digits: str) {
-        let n = sign.len() + prefix.len() + digits.len()
+        let after = self.open_number(sign, prefix, sign.len() + prefix.len() + digits.len())
+        self.out.push_str(digits)
+        self.fill_n(after)
+    }
+
+    /// The part of a padded number before its digits: the fill before it, its sign, its prefix, and the zeros of the
+    /// `0` flag, for a number of `n` ASCII characters in all. Returns how many fill characters go after the digits.
+    /// It reserves the whole padded number first, so writing it allocates at most once.
+    priv fn open_number(mut self, sign: str, prefix: str, n: usize): usize {
         if !self.has_width || self.width <= n {
+            self.out.reserve(n)
             self.out.push_str(sign)
             self.out.push_str(prefix)
-            self.out.push_str(digits)
-            return
+            return 0
         }
         if self.zero {
+            self.out.reserve(self.width)
             self.out.push_str(sign)
             self.out.push_str(prefix)
             let mut i = n
@@ -355,21 +377,30 @@ Formatter {
                 self.out.push('0')
                 i = i + 1
             }
-            self.out.push_str(digits)
-            return
+            return 0
         }
-        let mut whole = String.from(sign)
-        whole.push_str(prefix)
-        whole.push_str(digits)
-        self.pad_text(whole, n, 3)
+        let after = self.open_text(n, n, 3)
+        self.out.push_str(sign)
+        self.out.push_str(prefix)
+        after
     }
 
     priv fn pad_text(mut self, text: str, chars: usize, default_align: i32) {
+        let after = self.open_text(chars, text.len(), default_align)
+        self.out.push_str(text)
+        self.fill_n(after)
+    }
+
+    /// Writes the fill before a text of `chars` characters and `bytes` bytes, by the placeholder's width and
+    /// alignment (or `default_align` when it has none), and returns how many fill characters go after the text. It
+    /// reserves the text and all of its fill first, so writing them allocates at most once.
+    priv fn open_text(mut self, chars: usize, bytes: usize, default_align: i32): usize {
         if !self.has_width || self.width <= chars {
-            self.out.push_str(text)
-            return
+            self.out.reserve(bytes)
+            return 0
         }
         let gap = self.width - chars
+        self.out.reserve(bytes + gap * utf8_len(self.fill))
         let mut align = self.align
         if align == 0 {
             align = default_align
@@ -381,20 +412,42 @@ Formatter {
             left = gap / 2
         }
         self.fill_n(left)
-        self.out.push_str(text)
-        self.fill_n(gap - left)
+        gap - left
     }
 
     priv fn fill_n(mut self, n: usize) {
+        if n == 0 {
+            return
+        }
         let c = self.fill
+        self.out.reserve(n * utf8_len(c))
         let mut i: usize = 0
         while i < n {
             self.out.push(c)
             i = i + 1
         }
     }
+
+    /// Appends `s` with the characters `Debug` escapes written as escapes: a newline, tab, carriage return, NUL,
+    /// backslash, and `quote`. Every one of them is ASCII, so the text between them is copied a run at a time.
+    priv fn push_escaped(mut self, s: str, quote: u8) {
+        let bytes = s.as_bytes()
+        let mut run: usize = 0
+        let mut i: usize = 0
+        while i < bytes.len() {
+            let esc = escape_text(bytes[i], quote)
+            if esc.len() > 0 {
+                self.out.push_str(s[run..i])
+                self.out.push_str(esc)
+                run = i + 1
+            }
+            i = i + 1
+        }
+        self.out.push_str(s[run..bytes.len()])
+    }
 }
 
+/// The number of bytes `c` takes in UTF-8.
 priv fn utf8_len(c: char): usize {
     let v = c as u32
     if v < 128 {
@@ -408,34 +461,39 @@ priv fn utf8_len(c: char): usize {
     }
 }
 
+/// The number of characters in `s`: the bytes that do not continue a character (`10xxxxxx`).
 priv fn count_chars(s: str): usize {
+    let bytes = s.as_bytes()
     let mut n: usize = 0
-    for _ in s.chars() {
-        n = n + 1
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if (bytes[i] & 192) != 128 {
+            n = n + 1
+        }
+        i = i + 1
     }
     n
 }
 
 // ----- integers ---------------------------------------------------------------------------------------------
 
-/// The text of an integer: `-` when `negative`, then the digits of `mag` in base `radix` (2 to 36), with `A` to `Z`
-/// for the digits past 9 when `upper` and `a` to `z` otherwise. Every integer's `to_string_radix` and its `Display`
-/// and `{:x}`/`{:b}`/`{:o}` formatting write through it (issue #1034): the digits go least significant first into a
-/// stack buffer, which holds the 128 binary digits of the widest value, and then into one buffer of exactly the
-/// text's length that becomes the `String` without a copy, so it allocates once.
-priv fn radix_text(negative: bool, mag: u128, radix: u32, upper: bool): String {
-    let mut digits: [u8; 128] = [0; 128]
-    let mut len: usize = 0
+/// Writes the digits of `mag` in base `radix` (2 to 36) at the end of `buf`, most significant first, with `A` to `Z`
+/// for the digits past 9 when `upper` and `a` to `z` otherwise, and returns the index of the first digit. The buffer
+/// holds the 128 binary digits of the widest value. Every integer's `to_string_radix` and its `Display` and
+/// `{:x}`/`{:b}`/`{:o}` formatting write through it (issues #1032 and #1034).
+priv fn radix_digits(mag: u128, radix: u32, upper: bool, mut buf: [u8; 128]): usize {
     let mut letter: u8 = 87
     if upper {
         letter = 55
     }
     let base: u64 = radix as u64
+    let mut at: usize = 128
     let mut rest = mag
     if rest > 18446744073709551615 {
         // A 128-bit division is a library call, and a 64-bit one is an instruction. So a wide value is cut into chunks
         // of `per` digits, `chunk` being `radix` to that power (the largest that fits in a `u64`): one 128-bit division
-        // per chunk, and 64-bit divisions for the digits in it.
+        // per chunk (the remainder is taken from the quotient, not from a second division), and 64-bit divisions for
+        // the digits in it.
         let mut chunk: u64 = base
         let mut per: usize = 1
         while chunk <= 18446744073709551615 / base {
@@ -444,50 +502,66 @@ priv fn radix_text(negative: bool, mag: u128, radix: u32, upper: bool): String {
         }
         let wide_chunk: u128 = chunk as u128
         while rest > 18446744073709551615 {
-            let mut low = (rest % wide_chunk) as u64
-            rest = rest / wide_chunk
+            let quotient = rest / wide_chunk
+            let mut low = (rest - quotient * wide_chunk) as u64
+            rest = quotient
             let mut k: usize = 0
             while k < per {
-                digits[len] = (low % base) as u8
+                at = at - 1
+                buf[at] = digit_byte((low % base) as u8, letter)
                 low = low / base
-                len = len + 1
                 k = k + 1
             }
         }
     }
     let mut narrow = rest as u64
     while narrow >= base {
-        digits[len] = (narrow % base) as u8
+        at = at - 1
+        buf[at] = digit_byte((narrow % base) as u8, letter)
         narrow = narrow / base
-        len = len + 1
     }
-    digits[len] = narrow as u8
-    len = len + 1
-    let mut out = List<u8>.with_capacity(len + negative as usize)
+    at = at - 1
+    buf[at] = digit_byte(narrow as u8, letter)
+    at
+}
+
+/// The ASCII byte of digit `d`: `0` to `9`, then `letter + d` (`letter` is `a` or `A` less ten).
+priv fn digit_byte(d: u8, letter: u8): u8 {
+    if d < 10 {
+        48 + d
+    } else {
+        letter + d
+    }
+}
+
+/// The text of an integer: `-` when `negative`, then the digits of `mag` in base `radix` (2 to 36), as `radix_digits`
+/// writes them. The digits go into a stack buffer and then into one buffer of exactly the text's length that
+/// becomes the `String` without a copy, so it allocates once.
+priv fn radix_text(negative: bool, mag: u128, radix: u32, upper: bool): String {
+    let mut digits: [u8; 128] = [0; 128]
+    let mut i = radix_digits(mag, radix, upper, mut digits)
+    let mut out = List<u8>.with_capacity(128 - i + negative as usize)
     if negative {
         out.push(45)
     }
-    while len > 0 {
-        len = len - 1
-        let d = digits[len]
-        if d < 10 {
-            out.push(48 + d)
-        } else {
-            out.push(letter + d)
-        }
+    while i < 128 {
+        out.push(digits[i])
+        i = i + 1
     }
     // Safety: the bytes are ASCII digits, letters, and `-`.
     unsafe { __bytes_into_string(out) }
 }
 
 /// An integer of magnitude `mag` in the formatter's radix (17 is upper-case hexadecimal), with its sign and the `#`
-/// prefix, padded.
+/// prefix, padded. The digits stay in a stack buffer and the formatter copies them from a view of it, so the only
+/// allocation is the formatter's own output growing (issue #1032).
 priv fn emit_int(negative: bool, mag: u128, mut f: Formatter) {
     let mut radix: u32 = 16
     if f.radix != 17 {
         radix = f.radix as u32
     }
-    let body = radix_text(false, mag, radix, f.radix == 17)
+    let mut buf: [u8; 128] = [0; 128]
+    let start = radix_digits(mag, radix, f.radix == 17, mut buf)
     let mut sign = ""
     if negative {
         sign = "-"
@@ -504,7 +578,9 @@ priv fn emit_int(negative: bool, mag: u128, mut f: Formatter) {
             prefix = "0o"
         }
     }
-    f.pad_number(sign, prefix, body)
+    // Safety: `radix_digits` writes ASCII digits and letters.
+    let digits = unsafe { __view_as_text(buf[start..128]) }
+    f.pad_number(sign, prefix, digits)
 }
 
 /// A signed integer of `bits` bits, widened to `i64`. In a radix other than ten a negative value shows its two's
@@ -558,54 +634,102 @@ priv fn fmt_u128(v: u128, mut f: Formatter) {
 
 // ----- floats -----------------------------------------------------------------------------------------------
 
-/// The digits of a finite, non-negative float in positional notation: the shortest text that reads back as the
-/// same number.
-priv fn float_shortest(a: f64, single: bool): String {
+/// Writes a finite, non-negative float in positional notation, after `sign` and padded: the shortest text that reads
+/// back as the same number, with `.0` added for `Debug` when it has no fraction. The runtime gives the digits as
+/// scientific notation (`d.ddde±x`); they are copied from that text straight into the formatter, which reserves the
+/// padded length first, so the runtime's text is the only allocation besides the output (issue #1032).
+priv fn write_shortest(a: f64, single: bool, debug: bool, sign: str, mut f: Formatter) {
     let sci = __float_str(a, -1, single)
-    let mut digits = String.new()
+    let b = sci.as_bytes()
+    // `e` is the end of the mantissa and `dot` its decimal point (or `e`, when it has none).
+    let mut e: usize = 0
+    let mut dot: usize = b.len()
+    while e < b.len() && b[e] != 101 {
+        if b[e] == 46 {
+            dot = e
+        }
+        e = e + 1
+    }
+    if dot > e {
+        dot = e
+    }
     let mut exp: i32 = 0
     let mut exp_negative = false
-    let mut in_exp = false
-    for c in sci.chars() {
-        if in_exp {
-            if c == '-' {
-                exp_negative = true
-            } else if c != '+' {
-                exp = exp * 10 + ((c as u8) - 48) as i32
-            }
-        } else if c == 'e' {
-            in_exp = true
-        } else if c != '.' {
-            digits.push(c)
+    let mut i = e + 1
+    while i < b.len() {
+        if b[i] == 45 {
+            exp_negative = true
+        } else if b[i] != 43 {
+            exp = exp * 10 + (b[i] - 48) as i32
         }
+        i = i + 1
     }
     if exp_negative {
         exp = 0 - exp
     }
-    let n = digits.len() as i32
-    let mut out = String.new()
-    if exp >= n - 1 {
-        out.push_str(digits)
-        let mut i = n - 1
-        while i < exp {
-            out.push('0')
-            i = i + 1
-        }
-    } else if exp >= 0 {
-        let split = (exp + 1) as usize
-        out.push_str(digits[0..split])
-        out.push('.')
-        out.push_str(digits[split..digits.len()])
-    } else {
-        out.push_str("0.")
-        let mut i = exp + 1
-        while i < 0 {
-            out.push('0')
-            i = i + 1
-        }
-        out.push_str(digits)
+    // The digits are `sci[0..dot]` followed by `sci[dot + 1..e]`; there are `n` of them.
+    let mut n = dot
+    if dot < e {
+        n = e - 1
     }
-    out
+    let ni = n as i32
+    if exp >= ni - 1 {
+        // An integer: the digits, then zeros up to the units.
+        let zeros = (exp - (ni - 1)) as usize
+        let mut len = sign.len() + n + zeros
+        if debug {
+            len = len + 2
+        }
+        let after = f.open_number(sign, "", len)
+        push_digits(sci, dot, e, 0, n, mut f)
+        let mut k: usize = 0
+        while k < zeros {
+            f.out.push('0')
+            k = k + 1
+        }
+        if debug {
+            f.out.push_str(".0")
+        }
+        f.fill_n(after)
+    } else if exp >= 0 {
+        // The point falls inside the digits.
+        let split = (exp + 1) as usize
+        let after = f.open_number(sign, "", sign.len() + n + 1)
+        push_digits(sci, dot, e, 0, split, mut f)
+        f.out.push('.')
+        push_digits(sci, dot, e, split, n, mut f)
+        f.fill_n(after)
+    } else {
+        // `0.`, the zeros after the point, then the digits.
+        let zeros = (0 - exp - 1) as usize
+        let after = f.open_number(sign, "", sign.len() + 2 + zeros + n)
+        f.out.push_str("0.")
+        let mut k: usize = 0
+        while k < zeros {
+            f.out.push('0')
+            k = k + 1
+        }
+        push_digits(sci, dot, e, 0, n, mut f)
+        f.fill_n(after)
+    }
+}
+
+/// Appends digits `from` to `to` of the mantissa `sci[0..e]`, skipping its decimal point at `dot`.
+priv fn push_digits(sci: str, dot: usize, e: usize, from: usize, to: usize, mut f: Formatter) {
+    if from < dot {
+        let mut stop = to
+        if stop > dot {
+            stop = dot
+        }
+        f.out.push_str(sci[from..stop])
+    }
+    if to > dot && dot < e {
+        let mut first = from
+        if first < dot {
+            first = dot
+        }
+        f.out.push_str(sci[first + 1..to + 1])
+    }
 }
 
 priv fn fmt_float(v: f64, single: bool, debug: bool, mut f: Formatter) {
@@ -628,20 +752,16 @@ priv fn fmt_float(v: f64, single: bool, debug: bool, mut f: Formatter) {
         f.pad_number(sign, "", "inf")
         return
     }
-    let mut body = String.new()
     if f.has_precision {
         let mut p = f.precision
         if p > 100 {
             p = 100
         }
-        body = __float_str(a, p as i32, single)
-    } else {
-        body = float_shortest(a, single)
-        if debug && body.find('.').is_none() {
-            body.push_str(".0")
-        }
+        let body = __float_str(a, p as i32, single)
+        f.pad_number(sign, "", body)
+        return
     }
-    f.pad_number(sign, "", body)
+    write_shortest(a, single, debug, sign, mut f)
 }
 
 // ----- text -------------------------------------------------------------------------------------------------
@@ -650,10 +770,15 @@ priv fn fmt_str(s: str, mut f: Formatter) {
     f.pad(s)
 }
 
+/// A character, written straight into the output: its padding needs only its count, which is one.
 priv fn fmt_char(c: char, mut f: Formatter) {
-    let mut s = String.new()
-    s.push(c)
-    f.pad(s)
+    if f.has_precision && f.precision == 0 {
+        f.pad("")
+        return
+    }
+    let after = f.open_text(1, utf8_len(c), 1)
+    f.out.push(c)
+    f.fill_n(after)
 }
 
 priv fn fmt_bool(b: bool, mut f: Formatter) {
@@ -664,41 +789,70 @@ priv fn fmt_bool(b: bool, mut f: Formatter) {
     }
 }
 
-priv fn escape(c: char, quote: char, mut out: String) {
-    if c == '\n' {
-        out.push_str("\\n")
-    } else if c == '\t' {
-        out.push_str("\\t")
-    } else if c == '\r' {
-        out.push_str("\\r")
-    } else if c == '\0' {
-        out.push_str("\\0")
-    } else if c == '\\' {
-        out.push_str("\\\\")
-    } else if c == quote {
-        out.push('\\')
-        out.push(c)
+/// The escape `Debug` writes for byte `b` inside quotes `quote`, or the empty text when it is written as it is.
+priv fn escape_text(b: u8, quote: u8): str {
+    if b == 10 {
+        "\\n"
+    } else if b == 9 {
+        "\\t"
+    } else if b == 13 {
+        "\\r"
+    } else if b == 0 {
+        "\\0"
+    } else if b == 92 {
+        "\\\\"
+    } else if b == quote && quote == 34 {
+        "\\\""
+    } else if b == quote && quote == 39 {
+        "\\'"
     } else {
-        out.push(c)
+        ""
     }
 }
 
+/// `s` quoted and escaped, written straight into the output after reserving its exact length. Every escape is two
+/// characters of two bytes where the original was one of one.
 priv fn debug_str(s: str, mut f: Formatter) {
-    let mut q = String.new()
-    q.push('"')
-    for c in s.chars() {
-        escape(c, '"', mut q)
+    let bytes = s.as_bytes()
+    let mut escapes: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if escape_text(bytes[i], 34).len() > 0 {
+            escapes = escapes + 1
+        }
+        i = i + 1
     }
-    q.push('"')
-    f.pad_plain(q)
+    let mut chars: usize = 0
+    if f.has_width {
+        chars = count_chars(s) + escapes + 2
+    }
+    let after = f.open_text(chars, s.len() + escapes + 2, 1)
+    f.out.push('"')
+    f.push_escaped(s, 34)
+    f.out.push('"')
+    f.fill_n(after)
 }
 
 priv fn debug_char(c: char, mut f: Formatter) {
-    let mut q = String.new()
-    q.push('\'')
-    escape(c, '\'', mut q)
-    q.push('\'')
-    f.pad_plain(q)
+    let mut esc = ""
+    if (c as u32) < 128 {
+        esc = escape_text(c as u8, 39)
+    }
+    let mut chars: usize = 3
+    let mut bytes = 2 + utf8_len(c)
+    if esc.len() > 0 {
+        chars = 4
+        bytes = 4
+    }
+    let after = f.open_text(chars, bytes, 1)
+    f.out.push('\'')
+    if esc.len() > 0 {
+        f.out.push_str(esc)
+    } else {
+        f.out.push(c)
+    }
+    f.out.push('\'')
+    f.fill_n(after)
 }
 
 // ----- boxing a built-in implementation (spec/existentials.md, AN14) ----------------------------------------

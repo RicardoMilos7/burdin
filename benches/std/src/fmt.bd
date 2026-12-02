@@ -1,0 +1,71 @@
+// `std/src/fmt.bd` (issue #1032): the formatter every `println`, interpolation, and `to_string` goes through. An
+// integer's digits stay in a stack buffer, a float's positional text is copied from the runtime's digits into the
+// output, and `char` and `Debug` text are written in place, each reserving its padded length once.
+
+bench "i64 Display 1M" {
+    let mut n: i64 = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let v = black_box(n * 7919 - 3_000_000_000)
+        total = total + "{v}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "integer padded and radix 1M" {
+    let mut n: u32 = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let v = black_box(n * 2_654_435_761)
+        total = total + "{v:>12} {v:#010x} {v:b}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "u128 Display 100k" {
+    let mut n: u128 = 0
+    let mut total: usize = 0
+    while n < 100_000 {
+        let v = black_box(n * 340282366920938463463374607431 + 1)
+        total = total + "{v}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "f64 Display 1M" {
+    let mut n: i64 = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let v = black_box((n as f64) * 1.25e-3 - 400.0)
+        total = total + "{v}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "f64 Debug padded 1M" {
+    let mut n: i64 = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let v = black_box((n as f64) * 3.0e7)
+        total = total + "{v:>30?}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
+
+bench "char and str Debug 1M" {
+    let words = ["plain", "tab\there", "quote\"d", "ünïcödé", "line\n"]
+    let mut n: usize = 0
+    let mut total: usize = 0
+    while n < 1_000_000 {
+        let s = words[black_box(n) % 5]
+        let c = black_box('x')
+        total = total + "{s:?} {c:>3} {c:?}".len()
+        n = n + 1
+    }
+    black_box(total)
+}
