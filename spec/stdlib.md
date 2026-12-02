@@ -908,10 +908,13 @@ and `Debug` (`Bytes[1, 2, 3]`). `Bytes` is `Clone`.
 
 The relationship to the other byte types: `List<u8>` is the plain owned vector, and `[u8]` is a borrowed view
 (`as_slice`); both stay. `BytesMut` is a `List<u8>` with a byte-oriented surface, built to be filled and then frozen.
-`Bytes` holds one `List<u8>` in a `Shared` handle and an offset and length into it, so `clone`, `slice`, and `split_at`
-copy no bytes and the storage lives until the last handle goes. `freeze` moves a `BytesMut`'s list into a `Bytes`
-without copying; going back, `to_list` copies and `into_list` (on `BytesMut`) does not. A `slice` or `split_at` that is
-reversed or past the end panics with `Bytes slice out of bounds`. The encodings of the previous section take `as_slice()`.
+`Bytes` holds one `List<u8>` in a `Shared` handle together with a direct pointer and length into it, so `clone`,
+`slice`, and `split_at` copy no bytes, indexed reads and `as_slice` need no indirection through `Shared`, and the
+storage lives until the last handle goes. `freeze` moves a `BytesMut`'s list into a `Bytes` without copying; going
+back, `to_list` allocates once and copies in bulk, while `into_list` (on `BytesMut`) does not copy. `extend`,
+`push_text`, and `from_text` reserve once and copy in bulk, and `==` compares in bulk without allocating. A `slice` or
+`split_at` that is reversed or past the end panics with `Bytes slice out of bounds`. The encodings of the previous
+section take `as_slice()`.
 
 ## Allocators
 
@@ -2755,7 +2758,7 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Map views, updates, and construction | `std/src/map.bd`, `map_borrowed_key`, `map_borrowed_key_type`, `m24_stdlib/map_get_or_needs_eq`, `m24_stdlib/map_with_capacity_allocator` |
 | Encodings | `std/src/encoding.bd`, `m24_stdlib/encoding_allocations` |
 | Readers and writers | `std/src/rw.bd`, `m24_stdlib/rw_reader_needs_read`, `std/src/rw.bd` |
-| Byte buffers | `std/src/bytes.bd`, `std/src/sync.bd`, `m24_stdlib/shared_get_view_outlives` |
+| Byte buffers | `std/src/bytes.bd`, `std/src/sync.bd`, `m24_stdlib/bytes_allocations`, `m24_stdlib/shared_get_view_outlives` |
 | `Once` and `Lazy` | `std/src/lazy.bd` |
 | Integer functions | `std/src/int.bd`, `m24_stdlib/int_unknown_names`, `std/src/int.bd` |
 | Integer radix and parse range | `std/src/int.bd`, `m24_stdlib/int_radix_allocations`, `std/src/int.bd` |

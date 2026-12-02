@@ -1,0 +1,58 @@
+// `std/src/bytes.bd` (issue #1033): `to_list`, `==`, `extend`, `push_text`, and indexed reads on 1 MiB buffers.
+
+// 64 bytes of ASCII; repeated 16,384 times = 1 MiB.
+const ASCII_64: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// 16 bytes of mixed UTF-8 ("aé€🎉012345"); repeated 4,096 times = 64 KiB.
+const UTF8_16: str = "aé€🎉012345"
+
+bench "BytesMut.to_list 1 MiB" {
+    let b = BytesMut.from_text(ASCII_64.repeat(16384).as_str())
+    black_box(black_box(b).to_list())
+}
+
+bench "Bytes.to_list 1 MiB" {
+    let b = Bytes.from_text(ASCII_64.repeat(16384).as_str())
+    black_box(black_box(b).to_list())
+}
+
+bench "Bytes == 1 MiB" {
+    let a = Bytes.from_text(ASCII_64.repeat(16384).as_str())
+    let b = Bytes.from_text(ASCII_64.repeat(16384).as_str())
+    black_box(black_box(a) == black_box(b))
+}
+
+bench "BytesMut == 1 MiB" {
+    let a = BytesMut.from_text(ASCII_64.repeat(16384).as_str())
+    let b = BytesMut.from_text(ASCII_64.repeat(16384).as_str())
+    black_box(black_box(a) == black_box(b))
+}
+
+bench "BytesMut.extend 1 MiB" {
+    let text = ASCII_64.repeat(16384)
+    let mut b = BytesMut.new()
+    b.extend(black_box(text).as_bytes())
+    black_box(b)
+}
+
+bench "BytesMut.push_text 64 KiB" {
+    let text = UTF8_16.repeat(4096)
+    let mut b = BytesMut.new()
+    b.push_text(black_box(text).as_str())
+    black_box(b)
+}
+
+bench "Bytes.get 1 MiB" {
+    let b = Bytes.from_text(ASCII_64.repeat(16384).as_str())
+    let mut sum: usize = 0
+    let mut i: usize = 0
+    let n = b.len()
+    while i < n {
+        match b.get(i) {
+            Option.Some(v) => { sum = sum + (v as usize) }
+            Option.None => {}
+        }
+        i = i + 1
+    }
+    black_box(sum)
+}
