@@ -333,7 +333,8 @@ an error, not `1`.
 **Cost (issue #1034).** Each type's `to_string_radix` and `parse_radix` is a thin wrapper over one routine shared by
 every type, which works on the value's magnitude as a `u128`. `to_string_radix` writes the digits into a stack buffer
 and then into one buffer of exactly the text's length that becomes the `String`, so it allocates once; an integer's
-`Display` and `{:x}`, `{:b}`, and `{:o}` formatting use the same writer. A value past 64 bits is cut into chunks with
+`Display` and `{:x}`, `{:b}`, and `{:o}` formatting use the same writer and copy the digits from the stack buffer
+into the formatter, so they allocate nothing of their own (issue #1032, `spec/format.md` FM7). A value past 64 bits is cut into chunks with
 one 128-bit division each, and the digits of a chunk use 64-bit division. `parse_radix` reads the text's bytes in
 place and allocates nothing. `count_ones`, `leading_zeros`, and `trailing_zeros` are shared the same way and run
 without a loop over the bits. Tests: `std/src/int.bd` (every type's minimum and maximum in every radix
@@ -908,10 +909,13 @@ and `Debug` (`Bytes[1, 2, 3]`). `Bytes` is `Clone`.
 
 The relationship to the other byte types: `List<u8>` is the plain owned vector, and `[u8]` is a borrowed view
 (`as_slice`); both stay. `BytesMut` is a `List<u8>` with a byte-oriented surface, built to be filled and then frozen.
-`Bytes` holds one `List<u8>` in a `Shared` handle and an offset and length into it, so `clone`, `slice`, and `split_at`
-copy no bytes and the storage lives until the last handle goes. `freeze` moves a `BytesMut`'s list into a `Bytes`
-without copying; going back, `to_list` copies and `into_list` (on `BytesMut`) does not. A `slice` or `split_at` that is
-reversed or past the end panics with `Bytes slice out of bounds`. The encodings of the previous section take `as_slice()`.
+`Bytes` holds one `List<u8>` in a `Shared` handle together with a direct pointer and length into it, so `clone`,
+`slice`, and `split_at` copy no bytes, indexed reads and `as_slice` need no indirection through `Shared`, and the
+storage lives until the last handle goes. `freeze` moves a `BytesMut`'s list into a `Bytes` without copying; going
+back, `to_list` allocates once and copies in bulk, while `into_list` (on `BytesMut`) does not copy. `extend`,
+`push_text`, and `from_text` reserve once and copy in bulk, and `==` compares in bulk without allocating. A `slice` or
+`split_at` that is reversed or past the end panics with `Bytes slice out of bounds`. The encodings of the previous
+section take `as_slice()`.
 
 ## Allocators
 
@@ -1184,6 +1188,12 @@ but calls `make` for the value only when the key is absent; the closure is consu
 the value for `key` and returns whether the key was there. `upsert` stores `value` for an absent key and otherwise
 runs `change` on the value already there, dropping `value`.
 
+`insert`, `get_or_insert`, `get_or`, `get_or_insert_with`, and `upsert` hash the key once and probe the table once,
+whether the key is there or not (issue #1031); the table grows before the probe when one more entry would pass the
+load factor. A closure passed to `get_or_insert_with` may change what it captures. `with_capacity(0)` and
+`reserve(0)` allocate nothing, `Map.from` sizes the table for its pairs once, and `extend_iter` reserves the lower
+bound of the iterator's `size_hint`. Tests: `m24_stdlib/map_single_probe`.
+
 ### Map views, updates, and construction (issue #712)
 
 ```
@@ -1292,16 +1302,27 @@ fn is_disjoint(self, other: Set<T>): bool
 `Iterable<&T>`, and, for the default allocator, `FromIterator<T>` (issue #708). `MapEntries<&Map<K, V>>` is the type of the iterator `map.iter()` returns, which a library type can
 wrap. Operations that copy elements need `Clone`; they return a set that uses the default allocator.
 
-Tests: `std/src/set.bd`,
+`insert` hashes the element once and probes once: it is the map's `insert`, which keeps the stored element of a key
+that is already there and drops the new one (issue #1029). Every constructor and operation whose size is known
+reserves the table first, so `from_list`, `from`, `to_list`, `into_list`, `clone`, and the four set operations
+allocate their result once; `extend` and `extend_iter` reserve all of the incoming count into an empty set and half of
+it otherwise. `intersection` and `is_disjoint` walk the smaller set, and `union` clones only the elements of `other`
+that `self` lacks.
+
+Tests: `std/src/set.bd`, `m24_stdlib/set_single_probe`,
 `m24_stdlib/set_needs_eq`.
 
 ## `Deque<T>` (issue #191)
 
 `std.deque` is a double-ended queue made of two lists: `front` holds the first elements in reverse order and `back`
-holds the rest, so a push at either end is one `List.push`. A pop from an end whose list is empty first moves the other
-list over, which makes a run of pops from one end amortized O(1); a program that alternates `pop_front` and `pop_back`
-on a deque held in one half pays O(n) for each switch. `List` is unchanged, and `Deque` always uses the default
-allocator.
+holds the rest, so a push at either end is one `List.push`. A pop from an end whose list is empty first refills it
+from the other list: all of it when the same end was refilled last (a queue), and the half nearest the empty end when
+the ends alternate (issue #1028). A half refill leaves at least half the elements at each end, and a full refill moves
+only elements that arrived, or were matched by pops, since that end was last refilled, so pushes and pops at both
+ends, in any mix, are amortized O(1). The lists keep their buffers, so a refill does not allocate. `from_list` adopts the list without copying it, `into_list` hands back the back list when it holds every
+element, and `extend` moves the list over with one reserve. The deque is built from `List` operations, not raw
+storage, so a `const` initializer and `burdin test --interpret` run it (`const-eval.md`). `List` is unchanged, and
+`Deque` always uses the default allocator.
 
 ```
 struct Deque<T> {
@@ -1333,7 +1354,7 @@ bounds` past the end), `Eq` (same length and equal elements), `Debug` (`[1, 2, 3
 shared view `&X` satisfies an interface bound that `X` satisfies. `DequeIterMut<D, T>` needs `D: IndexMut<T> + DequeLen`,
 and a mutable view `&mut X` satisfies the bounds `X` does as well.
 
-Tests: `std/src/deque.bd`, `std/src/iter.bd`.
+Tests: `std/src/deque.bd`, `std/src/iter.bd`, `m24_stdlib/deque_balance`.
 
 ## `PriorityHeap<T>` (issue #192)
 
@@ -2755,7 +2776,7 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Map views, updates, and construction | `std/src/map.bd`, `map_borrowed_key`, `map_borrowed_key_type`, `m24_stdlib/map_get_or_needs_eq`, `m24_stdlib/map_with_capacity_allocator` |
 | Encodings | `std/src/encoding.bd`, `m24_stdlib/encoding_allocations` |
 | Readers and writers | `std/src/rw.bd`, `m24_stdlib/rw_reader_needs_read`, `std/src/rw.bd` |
-| Byte buffers | `std/src/bytes.bd`, `std/src/sync.bd`, `m24_stdlib/shared_get_view_outlives` |
+| Byte buffers | `std/src/bytes.bd`, `std/src/sync.bd`, `m24_stdlib/bytes_allocations`, `m24_stdlib/shared_get_view_outlives` |
 | `Once` and `Lazy` | `std/src/lazy.bd` |
 | Integer functions | `std/src/int.bd`, `m24_stdlib/int_unknown_names`, `std/src/int.bd` |
 | Integer radix and parse range | `std/src/int.bd`, `m24_stdlib/int_radix_allocations`, `std/src/int.bd` |

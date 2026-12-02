@@ -1,160 +1,172 @@
 //@ burdin-test passed=5 failed=0
 
-// Formatting in `std/src/fmt.bd` (issue #1032) writes integers, chars, and `Debug` text from stack buffers directly
-// into the formatter's output buffer, and formats shortest floats without intermediate `digits` or `out` strings,
-// verified with `__alloc_count()` (`spec/allocators.md`, AL9).
+// Formatting writes straight into the formatter's output (issue #1032). An integer's digits go into a stack buffer
+// that the formatter copies from, a `char` and `Debug` text are written in place instead of through a temporary
+// `String`, and a float's positional text is copied from the runtime's digit string into the output. So formatting
+// into a fresh formatter allocates only its output buffer, reserved once for the whole padded value, plus the
+// runtime's digit string for a float. `__alloc_count()` pins the number of blocks (spec/allocators.md, AL9).
 
-test "integer formatting allocates nothing beyond the destination" {
+/// Formats `v` with the given specifier into a fresh formatter: the blocks it allocated, and the text.
+fn shown<T: Display>(
+    v: T,
+    fill: char,
+    align: i32,
+    plus: bool,
+    alt: bool,
+    zero: bool,
+    width: usize,
+    precision: i32,
+    radix: i32,
+): (u64, String) {
+    let mut f = Formatter.new()
+    f.set_spec(fill, align, plus, alt, zero, width > 0, width, precision >= 0, precision as usize, radix)
+    let before = __alloc_count()
+    v.fmt(mut f)
+    let blocks = __alloc_count() - before
+    (blocks, f.finish())
+}
+
+/// The same for `Debug`.
+fn debugged<T: Debug>(v: T, fill: char, align: i32, width: usize): (u64, String) {
+    let mut f = Formatter.new()
+    f.set_spec(fill, align, false, false, false, width > 0, width, false, 0, 10)
+    let before = __alloc_count()
+    v.debug(mut f)
+    let blocks = __alloc_count() - before
+    (blocks, f.finish())
+}
+
+test "integers of every width allocate only the output" {
     let a: i8 = -128
-    let b: u16 = 65535
-    let c: i64 = i64.MIN
-    let d: u128 = u128.MAX
-    let e: i128 = i128.MIN
+    let b: i16 = -300
+    let c: i32 = 255
+    let d: i64 = i64.MIN
+    let e: i128 = -1
+    let g: u8 = 200
+    let h: u16 = 5
+    let i: u32 = 42
+    let j: u64 = u64.MAX
+    let k: u128 = u128.MAX
+    let m: usize = 7
+    let n: i128 = i128.MIN
 
-    // Unpadded decimal, hex, binary, octal: 1 allocation for the empty Formatter's output buffer.
-    let mut f = Formatter.new()
-    let mut before = __alloc_count()
-    c.fmt(mut f)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f.finish().as_str(), "-9223372036854775808")?
-
-    let mut f2 = Formatter.new()
-    f2.set_spec(' ', 0, false, true, false, false, 0, false, 0, 17)
-    before = __alloc_count()
-    d.fmt(mut f2)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f2.finish().as_str(), "0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF")?
-
-    // Zero-padded and align-padded with fill: still only 1 allocation for the destination.
-    let mut f3 = Formatter.new()
-    f3.set_spec('*', 3, true, true, false, true, 24, false, 0, 16)
-    before = __alloc_count()
-    b.fmt(mut f3)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f3.finish().as_str(), "*****************+0xffff")?
-
-    let mut f4 = Formatter.new()
-    f4.set_spec(' ', 0, false, true, true, true, 16, false, 0, 2)
-    before = __alloc_count()
-    a.fmt(mut f4)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f4.finish().as_str(), "0b00000010000000")?
-
-    // When the formatter already has spare capacity, formatting an integer allocates 0 blocks.
-    let mut f5 = Formatter.new()
-    f5.set_spec(' ', 3, false, false, false, true, 200, false, 0, 10)
-    f5.pad_plain("seed")
-    f5.reset_spec()
-    // `f5` now holds 200 bytes; grow it once so it has ample spare capacity for another integer.
-    f5.write_str("!")
-    before = __alloc_count()
-    e.fmt(mut f5)
-    assert_eq(__alloc_count() - before, 0)?
+    let r = shown(a, ' ', 0, false, false, false, 0, -1, 10)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "-128")?
+    let r = shown(b, ' ', 0, false, false, true, 8, -1, 10)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "-0000300")?
+    let r = shown(c, ' ', 0, false, true, true, 8, -1, 16)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "0x0000ff")?
+    let r = shown(d, ' ', 0, false, false, false, 0, -1, 10)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "-9223372036854775808")?
+    let r = shown(e, ' ', 0, false, true, false, 0, -1, 16)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "0xffffffffffffffffffffffffffffffff")?
+    let r = shown(g, ' ', 0, false, true, false, 0, -1, 8)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "0o310")?
+    let r = shown(h, '*', 2, false, true, false, 10, -1, 2)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "**0b101***")?
+    let r = shown(i, ' ', 0, true, false, false, 6, -1, 10)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "   +42")?
+    let r = shown(j, ' ', 0, false, false, false, 0, -1, 17)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "FFFFFFFFFFFFFFFF")?
+    let r = shown(k, ' ', 0, false, false, false, 0, -1, 10)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "340282366920938463463374607431768211455")?
+    // A multi-byte fill: the reserve counts its bytes, so the padding does not grow the buffer again.
+    let r = shown(m, '·', 1, false, false, false, 4, -1, 10)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "7···")?
+    let r = shown(n, ' ', 0, false, false, false, 0, -1, 2)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.len(), 128)?
+    assert(r.1.starts_with("10000000"))?
 }
 
-test "char Display and Debug allocate nothing beyond the destination" {
-    let mut f = Formatter.new()
-    let mut before = __alloc_count()
-    'é'.fmt(mut f)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f.finish().as_str(), "é")?
-
-    let mut f2 = Formatter.new()
-    f2.set_spec('·', 2, false, false, false, true, 5, false, 0, 10)
-    before = __alloc_count()
-    'z'.fmt(mut f2)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f2.finish().as_str(), "··z··")?
-
-    let mut f3 = Formatter.new()
-    before = __alloc_count()
-    '\n'.debug(mut f3)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f3.finish().as_str(), "'\\n'")?
-
-    let mut f4 = Formatter.new()
-    f4.set_spec('-', 3, false, false, false, true, 8, false, 0, 10)
-    before = __alloc_count()
-    'é'.debug(mut f4)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f4.finish().as_str(), "-----'é'")?
+test "char and str are written in place" {
+    let r = shown('x', ' ', 0, false, false, false, 0, -1, 10)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "x")?
+    let r = shown('é', '*', 3, false, false, false, 4, -1, 10)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "***é")?
+    // Precision zero leaves no character, and the width is all fill.
+    let r = shown('é', ' ', 0, false, false, false, 3, 0, 10)
+    assert_eq(r.1.as_str(), "   ")?
+    let r = shown("héllo", ' ', 0, false, false, false, 5, 2, 10)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "hé   ")?
+    let r = shown("héllo", '-', 2, false, false, false, 9, -1, 10)
+    assert_eq(r.1.as_str(), "--héllo--")?
+    let r = shown("ab", ' ', 0, false, false, false, 0, 9, 10)
+    assert_eq(r.1.as_str(), "ab")?
 }
 
-test "str Display and Debug allocate nothing beyond the destination" {
-    let plain = "hello world"
-    let escaped = "a\nb\tc\"d\\e"
-
-    let mut f = Formatter.new()
-    let mut before = __alloc_count()
-    plain.debug(mut f)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f.finish().as_str(), "\"hello world\"")?
-
-    let mut f2 = Formatter.new()
-    before = __alloc_count()
-    escaped.debug(mut f2)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f2.finish().as_str(), "\"a\\nb\\tc\\\"d\\\\e\"")?
-
-    let mut f3 = Formatter.new()
-    f3.set_spec('*', 3, false, false, false, true, 20, false, 0, 10)
-    before = __alloc_count()
-    escaped.debug(mut f3)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f3.finish().as_str(), "*****\"a\\nb\\tc\\\"d\\\\e\"")?
-
-    let mut f4 = Formatter.new()
-    f4.set_spec('.', 2, false, false, false, true, 8, true, 4, 10)
-    before = __alloc_count()
-    "café!".fmt(mut f4)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f4.finish().as_str(), "..café..")?
+test "Debug text is escaped in place" {
+    let r = debugged("a\"b\n", ' ', 0, 0)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "\"a\\\"b\\n\"")?
+    // Eight characters once quoted and escaped: one fill on the left, one on the right.
+    let r = debugged("a\"b\n", '-', 2, 10)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "-\"a\\\"b\\n\"-")?
+    let r = debugged("it's\t\\\r\0ñ", ' ', 0, 0)
+    assert_eq(r.1.as_str(), "\"it's\\t\\\\\\r\\0ñ\"")?
+    let r = debugged('\'', ' ', 0, 0)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "'\\''")?
+    let r = debugged('"', ' ', 0, 0)
+    assert_eq(r.1.as_str(), "'\"'")?
+    let r = debugged('\t', ' ', 3, 6)
+    assert_eq(r.0, 1)?
+    assert_eq(r.1.as_str(), "  '\\t'")?
+    let r = debugged('ü', '*', 1, 4)
+    assert_eq(r.1.as_str(), "'ü'*")?
 }
 
-test "float formatting avoids intermediate strings" {
-    let mut f = Formatter.new()
-    let mut before = __alloc_count()
-    // 1 for `__float_str`, 1 for `f.out`.
-    (3.14159).fmt(mut f)
-    assert_eq(__alloc_count() - before, 2)?
-    assert_eq(f.finish().as_str(), "3.14159")?
-
-    let mut f2 = Formatter.new()
-    f2.set_spec('0', 0, true, false, true, true, 10, false, 0, 10)
-    before = __alloc_count()
-    (2.0).debug(mut f2)
-    assert_eq(__alloc_count() - before, 2)?
-    assert_eq(f2.finish().as_str(), "+0000002.0")?
-
-    let mut f3 = Formatter.new()
-    f3.set_spec('*', 3, false, false, false, true, 12, false, 0, 10)
-    before = __alloc_count()
-    (-0.25).fmt(mut f3)
-    assert_eq(__alloc_count() - before, 2)?
-    assert_eq(f3.finish().as_str(), "*******-0.25")?
-
-    let mut f4 = Formatter.new()
-    let nan = 0.0 / 0.0
-    before = __alloc_count()
-    nan.fmt(mut f4)
-    assert_eq(__alloc_count() - before, 1)?
-    assert_eq(f4.finish().as_str(), "NaN")?
+test "floats allocate the runtime's digits and the output" {
+    let r = shown(1.5, ' ', 0, false, false, false, 0, -1, 10)
+    assert_eq(r.0, 2)?
+    assert_eq(r.1.as_str(), "1.5")?
+    let r = shown(1e21, ' ', 0, false, false, false, 0, -1, 10)
+    assert_eq(r.0, 2)?
+    assert_eq(r.1.as_str(), "1000000000000000000000")?
+    let r = shown(0.00012, ' ', 0, false, false, false, 0, -1, 10)
+    assert_eq(r.0, 2)?
+    assert_eq(r.1.as_str(), "0.00012")?
+    let r = shown(-2.5, ' ', 0, false, false, true, 10, -1, 10)
+    assert_eq(r.0, 2)?
+    assert_eq(r.1.as_str(), "-0000002.5")?
+    let r = shown(0.25, '*', 2, false, false, false, 9, -1, 10)
+    assert_eq(r.0, 2)?
+    assert_eq(r.1.as_str(), "**0.25***")?
+    let r = shown(123.456, ' ', 0, true, false, false, 0, -1, 10)
+    assert_eq(r.1.as_str(), "+123.456")?
+    let r = shown(0.0, ' ', 0, false, false, false, 0, -1, 10)
+    assert_eq(r.1.as_str(), "0")?
+    let r = shown(1.0, ' ', 0, false, false, false, 0, 3, 10)
+    assert_eq(r.1.as_str(), "1.000")?
+    let small: f32 = 0.1
+    let r = shown(small, ' ', 0, false, false, false, 0, -1, 10)
+    assert_eq(r.1.as_str(), "0.1")?
 }
 
-test "edge cases for optimized formatting paths" {
-    let ch = 'x'
-    assert_eq("[{ch:>4.0}] [{ch:.0}] [{ch:>4}]".as_str(), "[    ] [] [   x]")?
-    let big_u128: u128 = u128.MAX
-    let min_i128: i128 = i128.MIN
-    assert_eq("{big_u128}".as_str(), "340282366920938463463374607431768211455")?
-    assert_eq("{min_i128}".as_str(), "-170141183460469231731687303715884105728")?
-    assert_eq("{big_u128:x}".as_str(), "ffffffffffffffffffffffffffffffff")?
-    assert_eq("{big_u128:o}".as_str(), "3777777777777777777777777777777777777777777")?
-    let zero_f: f64 = 0.0
-    assert_eq("{zero_f} {zero_f:?}".as_str(), "0 0.0")?
-    let all_esc = "\n\t\r\0\\\""
-    assert_eq("{all_esc:?}".as_str(), "\"\\n\\t\\r\\0\\\\\\\"\"")?
-    let quote_ch = '\''
-    let nul_ch = '\0'
-    assert_eq("{quote_ch:?} {nul_ch:?}".as_str(), "'\\'' '\\0'")?
+test "float Debug adds a fraction to a whole number" {
+    let r = debugged(123.0, ' ', 0, 0)
+    assert_eq(r.0, 2)?
+    assert_eq(r.1.as_str(), "123.0")?
+    let r = debugged(1e21, ' ', 0, 0)
+    assert_eq(r.1.as_str(), "1000000000000000000000.0")?
+    let r = debugged(0.0, '*', 3, 5)
+    assert_eq(r.1.as_str(), "**0.0")?
+    let r = debugged(0.5, ' ', 0, 0)
+    assert_eq(r.1.as_str(), "0.5")?
+    assert_eq(format("{:?} {} {:?}", 3.0, 3.0, 1.25e-7).as_str(), "3.0 3 0.000000125")?
 }

@@ -1,0 +1,77 @@
+// `std/src/deque.bd` (issue #1028): pushes and pops at both ends, the alternating pops that used to move every
+// element on every pop, and the conversions that now adopt a list instead of copying it.
+
+priv fn filled(n: i32): Deque<i32> {
+    let mut d = Deque<i32>.new()
+    let mut i = 0
+    while i < n {
+        d.push_back(i)
+        i = i + 1
+    }
+    d
+}
+
+bench "push_back pop_front 1M" {
+    let mut d = Deque<i32>.new()
+    let mut i = 0
+    while i < 1000000 {
+        d.push_back(i)
+        i = i + 1
+    }
+    let mut total: i64 = 0
+    while !d.is_empty() {
+        total = total + d.pop_front().unwrap() as i64
+    }
+    black_box(total)
+}
+
+bench "push_front pop_back 1M" {
+    let mut d = Deque<i32>.new()
+    let mut i = 0
+    while i < 1000000 {
+        d.push_front(i)
+        i = i + 1
+    }
+    let mut total: i64 = 0
+    while !d.is_empty() {
+        total = total + d.pop_back().unwrap() as i64
+    }
+    black_box(total)
+}
+
+bench "sliding window 1M" {
+    // A queue that stays 1000 long: push at the back, pop at the front.
+    let mut d = filled(1000)
+    let mut i = 0
+    let mut total: i64 = 0
+    while i < 1000000 {
+        d.push_back(i)
+        total = total + d.pop_front().unwrap() as i64
+        i = i + 1
+    }
+    black_box(total)
+}
+
+bench "alternating pops 20k" {
+    let mut d = filled(20000)
+    let mut total: i64 = 0
+    while !d.is_empty() {
+        total = total + d.pop_front().unwrap() as i64
+        match d.pop_back() {
+            Option.Some(x) => total = total + x as i64,
+            Option.None => {}
+        }
+    }
+    black_box(total)
+}
+
+bench "from_list into_list 1M" {
+    let mut xs = List<i32>.with_capacity(1000000)
+    let mut i = 0
+    while i < 1000000 {
+        xs.push(i)
+        i = i + 1
+    }
+    let d = Deque<i32>.from_list(xs)
+    black_box(d.into_list())
+}

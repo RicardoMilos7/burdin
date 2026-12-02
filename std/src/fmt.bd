@@ -543,8 +543,9 @@ priv fn write_radix_digits(mag: u128, radix: u32, upper: bool, mut buf: [u8; 128
         if rest > 18446744073709551615 {
             let chunk: u128 = 10_000_000_000_000_000_000
             while rest > 18446744073709551615 {
-                let mut low = (rest % chunk) as u64
-                rest = rest / chunk
+                let q = rest / chunk
+                let mut low = (rest - q * chunk) as u64
+                rest = q
                 let mut k: usize = 0
                 while k < 9 {
                     let pair = ((low % 100) * 2) as usize
@@ -629,8 +630,9 @@ priv fn write_radix_digits(mag: u128, radix: u32, upper: bool, mut buf: [u8; 128
         }
         let wide_chunk: u128 = chunk as u128
         while rest > 18446744073709551615 {
-            let mut low = (rest % wide_chunk) as u64
-            rest = rest / wide_chunk
+            let q = rest / wide_chunk
+            let mut low = (rest - q * wide_chunk) as u64
+            rest = q
             let mut k: usize = 0
             while k < per {
                 let d = (low % base) as u8
