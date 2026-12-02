@@ -193,8 +193,8 @@ with harness.temporary_dir("burdin-dap-") as work:
     harness.write_text(
         target,
         "fn load(): i32 {\n    let values = [1, 2, 3]\n    values[0]\n}\n\n"
-        'test "loads" {\n    assert(load() == 1)\n}\n\n'
-        'test "adds" {\n    assert(1 + 1 == 2)\n}\n\n'
+        'test "loads" {\n    assert(load() == 1)?\n}\n\n'
+        'test "adds" {\n    assert(1 + 1 == 2)?\n}\n\n'
         'fn main() {\n    println(load().to_string())\n}\n',
     )
 

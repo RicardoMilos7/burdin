@@ -432,7 +432,7 @@ with harness.temporary_dir("burdin-dbgp-") as work:
 
         # DBG10: the test index, resolved like the runner's filters.
         tests = work / "dbgtests.bd"
-        harness.write_text(tests, 'test "adds" {\n    assert(1 + 1 == 2)\n}\n\ntest "subtracts" {\n    assert(2 - 1 == 1)\n}\n')
+        harness.write_text(tests, 'test "adds" {\n    assert(1 + 1 == 2)?\n}\n\ntest "subtracts" {\n    assert(2 - 1 == 1)?\n}\n')
         for query, expected in (("1", "1"), ("subtracts", "1"), ("adds", "0")):
             debugged = harness.run([burdin, "debug", "dbgtests.bd", "--debugger", str(stub), "--test", query], cwd=work)
             recorded = harness.read_text(args_file).splitlines() if args_file.is_file() else []
