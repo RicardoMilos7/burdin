@@ -1,6 +1,6 @@
 //! Operators, arithmetic with overflow checks, and casts.
 
-use super::place::is_place;
+use super::place::is_lvalue;
 use super::{Codegen, GenResult, Mode, llvm_err};
 use burdin_diag::Span;
 use burdin_tir::{self as tir, BinOp, IntTy, Ty};
@@ -26,7 +26,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         // or a struct built for the comparison) is a temporary of the statement and is dropped at its end (DR5).
         if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge) {
             for (operand, value) in [(l, lv), (r, rv)] {
-                if !is_place(operand) && operand.ty != Ty::Never {
+                if !is_lvalue(operand) && operand.ty != Ty::Never {
                     self.add_temp_value(value, &operand.ty)?;
                 }
             }

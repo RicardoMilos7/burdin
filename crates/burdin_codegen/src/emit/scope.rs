@@ -1,8 +1,8 @@
 //! Statements, scopes, and temporaries: where values are dropped.
 
 use super::pattern::collect_bindings;
-use super::place::is_place;
-use super::{Codegen, GenResult, Mode, llvm_err, undef};
+use super::place::{is_lvalue, is_place};
+use super::{Codegen, GenResult, Mode, TempSlot, llvm_err, undef};
 use burdin_tir::{self as tir, LocalKind, Pat, Ty};
 use inkwell::basic_block::BasicBlock;
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
@@ -27,9 +27,10 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     self.scopes.last_mut().expect("a scope is open").push(*local);
                 }
                 tir::Stmt::Let(Pat::Wild, init, None) => {
-                    // `let _ = e` binds nothing. A place in `e` is only read; an rvalue becomes a temporary (DR5).
+                    // `let _ = e` binds nothing. A place in `e` is only read (and a temporary base under a
+                    // projection was already registered by `place_ptr`); an rvalue becomes a temporary (DR5).
                     let v = self.expr_mode(init, Mode::Use)?;
-                    if !is_place(init) {
+                    if !is_lvalue(init) {
                         self.add_temp_value(v, &init.ty)?;
                     }
                 }
@@ -343,18 +344,212 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// reverse creation order (DR5), so its newest temporary goes first. A temporary is dropped only on a path
     /// that created it: its live flag guards the drop.
     pub(super) fn free_temps_from(&mut self, depth: usize) -> GenResult<()> {
-        let units: Vec<(PointerValue<'ctx>, Ty, PointerValue<'ctx>)> =
+        let units: Vec<TempSlot<'ctx>> =
             self.temps[depth..].iter().rev().flat_map(|frame| frame.iter().rev()).cloned().collect();
-        for (slot, ty, live) in units {
-            let Some(t) = self.llvm_ty(&ty) else { continue };
-            let flag = self.builder.build_load(self.cx.bool_type(), live, "").map_err(llvm_err)?.into_int_value();
+        for temp in units {
+            let Some(t) = self.llvm_ty(&temp.ty) else { continue };
+            let flag = self.builder.build_load(self.cx.bool_type(), temp.live, "").map_err(llvm_err)?.into_int_value();
             self.if_then(flag, "temp.drop", |cg| {
-                cg.drop_value(slot, &ty)?;
-                cg.builder.build_store(slot, undef(t)).map_err(llvm_err)?;
-                cg.builder.build_store(live, cg.cx.bool_type().const_zero()).map_err(llvm_err)?;
+                if temp.moved.is_empty() {
+                    cg.drop_value(temp.slot, &temp.ty)?;
+                } else {
+                    cg.drop_unmoved_at(temp.slot, &temp.ty, &temp.moved)?;
+                }
+                cg.builder.build_store(temp.slot, undef(t)).map_err(llvm_err)?;
+                cg.builder.build_store(temp.live, cg.cx.bool_type().const_zero()).map_err(llvm_err)?;
                 Ok(())
             })?;
         }
+        Ok(())
+    }
+
+    /// Drops the parts of the temporary value at `addr` not named in `moved`, in declaration / index order (DR2).
+    fn drop_unmoved_at(&mut self, addr: PointerValue<'ctx>, ty: &Ty, moved: &[Vec<usize>]) -> GenResult<()> {
+        if !self.needs_drop(ty) || moved.iter().any(|path| path.is_empty()) {
+            return Ok(());
+        }
+        if moved.is_empty() {
+            return self.drop_value(addr, ty);
+        }
+        match ty {
+            _ if self.list_info(ty).is_some() => {
+                let (elem, alloc) = self.list_info(ty).expect("checked by the guard");
+                let elem = (*elem).clone();
+                let ptr_ty = self.cx.ptr_type(AddressSpace::default());
+                let seq_ty = self.seq_ty(&alloc);
+                let ptr_field = self.builder.build_struct_gep(seq_ty, addr, 0, "").map_err(llvm_err)?;
+                let len_field = self.builder.build_struct_gep(seq_ty, addr, 1, "").map_err(llvm_err)?;
+                let cap_field = self.builder.build_struct_gep(seq_ty, addr, 2, "").map_err(llvm_err)?;
+                let data = self.builder.build_load(ptr_ty, ptr_field, "").map_err(llvm_err)?.into_pointer_value();
+                let len = self.builder.build_load(self.usize_ty, len_field, "").map_err(llvm_err)?.into_int_value();
+                let cap = self.builder.build_load(self.usize_ty, cap_field, "").map_err(llvm_err)?.into_int_value();
+                let alloc_addr = match alloc.allocator_ty() {
+                    Some(_) => Some(self.builder.build_struct_gep(seq_ty, addr, 3, "seq.alloc").map_err(llvm_err)?),
+                    None => None,
+                };
+                self.drop_unmoved_elements(data, len, &elem, moved, "list")?;
+                let size = self.usize_ty.const_int(self.elem_size(&elem), false);
+                let bytes = self.builder.build_int_mul(cap, size, "").map_err(llvm_err)?;
+                let align = self.value_align(&elem);
+                self.dealloc_in(&alloc, alloc_addr, data, bytes, align)?;
+                self.drop_stored_allocator(&alloc, alloc_addr)
+            }
+            Ty::Struct(_) | Ty::Tuple(_) => {
+                let t = self.llvm_ty(ty).expect("an aggregate has a type").into_struct_type();
+                let fields = self.field_tys(ty);
+                for (i, fty) in fields.iter().enumerate() {
+                    let below: Vec<Vec<usize>> =
+                        moved.iter().filter(|path| path.first() == Some(&i)).map(|path| path[1..].to_vec()).collect();
+                    if !self.needs_drop(fty) || below.iter().any(|path| path.is_empty()) {
+                        continue;
+                    }
+                    let p = self.builder.build_struct_gep(t, addr, i as u32, "").map_err(llvm_err)?;
+                    self.drop_unmoved_at(p, fty, &below)?;
+                }
+                Ok(())
+            }
+            Ty::Enum(a) => {
+                let id = a.id;
+                let et = self.enum_ty(id);
+                let tag_ptr = self.builder.build_struct_gep(et, addr, 0, "tag").map_err(llvm_err)?;
+                let tag = self.builder.build_load(self.cx.i32_type(), tag_ptr, "").map_err(llvm_err)?.into_int_value();
+                let end = self.new_block("enum.drop.end");
+                let mut cases = Vec::new();
+                for (vi, v) in self.program.enums[id].variants.iter().enumerate() {
+                    if !v.fields.is_empty() {
+                        cases.push((vi, self.new_block("enum.drop")));
+                    }
+                }
+                let switch_cases: Vec<(IntValue<'ctx>, BasicBlock<'ctx>)> =
+                    cases.iter().map(|(vi, bb)| (self.cx.i32_type().const_int(*vi as u64, false), *bb)).collect();
+                self.builder.build_switch(tag, end, &switch_cases).map_err(llvm_err)?;
+                for (vi, case) in cases {
+                    self.builder.position_at_end(case);
+                    let payload = self.builder.build_struct_gep(et, addr, 1, "").map_err(llvm_err)?;
+                    let vt = self.variant_ty(id, vi);
+                    for (fi, fty) in self.variant_tys(id, vi).iter().enumerate() {
+                        let below: Vec<Vec<usize>> = moved
+                            .iter()
+                            .filter(|path| path.len() >= 2 && path[0] == vi && path[1] == fi)
+                            .map(|path| path[2..].to_vec())
+                            .collect();
+                        if !self.needs_drop(fty) || below.iter().any(|path| path.is_empty()) {
+                            continue;
+                        }
+                        let p = self.builder.build_struct_gep(vt, payload, fi as u32, "").map_err(llvm_err)?;
+                        self.drop_unmoved_at(p, fty, &below)?;
+                    }
+                    self.builder.build_unconditional_branch(end).map_err(llvm_err)?;
+                }
+                self.builder.position_at_end(end);
+                Ok(())
+            }
+            Ty::Array(elem, n) => {
+                let n = *n;
+                if n == 0 {
+                    return Ok(());
+                }
+                let elem = (**elem).clone();
+                let Some(array_t) = self.llvm_ty(ty) else { return Ok(()) };
+                let zero = self.usize_ty.const_zero();
+                // SAFETY (LLVM): index 0 is within the array (n > 0).
+                let data =
+                    unsafe { self.builder.build_in_bounds_gep(array_t, addr, &[zero, zero], "") }.map_err(llvm_err)?;
+                let len = self.usize_ty.const_int(n, false);
+                self.drop_unmoved_elements(data, len, &elem, moved, "array")
+            }
+            Ty::Heap(inner, alloc) => {
+                let inner = (**inner).clone();
+                let alloc = alloc.clone();
+                let ptr_ty = self.cx.ptr_type(AddressSpace::default());
+                let (slot, alloc_addr) = match alloc.allocator_ty() {
+                    None => (addr, None),
+                    Some(_) => {
+                        let heap_ty = self.heap_ty(&alloc).into_struct_type();
+                        let a = self.builder.build_struct_gep(heap_ty, addr, 1, "heap.alloc").map_err(llvm_err)?;
+                        let p = self.builder.build_struct_gep(heap_ty, addr, 0, "heap.ptr").map_err(llvm_err)?;
+                        (p, Some(a))
+                    }
+                };
+                let p = self.builder.build_load(ptr_ty, slot, "heap").map_err(llvm_err)?.into_pointer_value();
+                let below: Vec<Vec<usize>> = moved
+                    .iter()
+                    .filter(|path| path.first() == Some(&tir::MOVED_DEREF))
+                    .map(|path| path[1..].to_vec())
+                    .collect();
+                let is_null = self.builder.build_is_null(p, "").map_err(llvm_err)?;
+                let alive = self.builder.build_not(is_null, "").map_err(llvm_err)?;
+                let size = self.elem_size(&inner);
+                let align = self.value_align(&inner);
+                let alloc2 = alloc.clone();
+                self.if_then(alive, "heap.drop", move |cg| {
+                    if cg.llvm_ty(&inner).is_some() {
+                        cg.drop_unmoved_at(p, &inner, &below)?;
+                    }
+                    let bytes = cg.usize_ty.const_int(size, false);
+                    cg.dealloc_in(&alloc2, alloc_addr, p, bytes, align)
+                })?;
+                self.drop_stored_allocator(&alloc, alloc_addr)
+            }
+            _ => self.drop_value(addr, ty),
+        }
+    }
+
+    /// Loops `0..len` over elements at `data`, dropping unmoved elements in index order while honoring moved
+    /// constant indices in `moved`.
+    fn drop_unmoved_elements(
+        &mut self,
+        data: PointerValue<'ctx>,
+        len: IntValue<'ctx>,
+        elem: &Ty,
+        moved: &[Vec<usize>],
+        prefix: &str,
+    ) -> GenResult<()> {
+        let Some(elem_t) = self.llvm_ty(elem) else { return Ok(()) };
+        if !self.needs_drop(elem) {
+            return Ok(());
+        }
+        let mut steps: Vec<usize> = moved.iter().filter_map(|p| p.first().copied()).collect();
+        steps.sort_unstable();
+        steps.dedup();
+        let index = self.alloca(self.usize_ty.into(), "drop.i")?;
+        self.builder.build_store(index, self.usize_ty.const_zero()).map_err(llvm_err)?;
+        let header = self.new_block(&format!("{prefix}.drop.cond"));
+        let body = self.new_block(&format!("{prefix}.drop.body"));
+        let done = self.new_block(&format!("{prefix}.drop.done"));
+        let latch = self.new_block(&format!("{prefix}.drop.next"));
+        let end = self.new_block(&format!("{prefix}.drop.end"));
+        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        self.builder.position_at_end(header);
+        let i = self.builder.build_load(self.usize_ty, index, "").map_err(llvm_err)?.into_int_value();
+        let go = self.builder.build_int_compare(IntPredicate::ULT, i, len, "").map_err(llvm_err)?;
+        self.builder.build_conditional_branch(go, body, end).map_err(llvm_err)?;
+        self.builder.position_at_end(body);
+        // SAFETY (LLVM): i < len.
+        let p = unsafe { self.builder.build_in_bounds_gep(elem_t, data, &[i], "") }.map_err(llvm_err)?;
+        for step in steps {
+            let hit = self.new_block(&format!("{prefix}.drop.moved"));
+            let next = self.new_block(&format!("{prefix}.drop.check"));
+            let want = self.usize_ty.const_int(step as u64, false);
+            let is = self.builder.build_int_compare(IntPredicate::EQ, i, want, "").map_err(llvm_err)?;
+            self.builder.build_conditional_branch(is, hit, next).map_err(llvm_err)?;
+            self.builder.position_at_end(hit);
+            let below: Vec<Vec<usize>> =
+                moved.iter().filter(|path| path.first() == Some(&step)).map(|path| path[1..].to_vec()).collect();
+            self.drop_unmoved_at(p, elem, &below)?;
+            self.builder.build_unconditional_branch(done).map_err(llvm_err)?;
+            self.builder.position_at_end(next);
+        }
+        self.drop_value(p, elem)?;
+        self.builder.build_unconditional_branch(done).map_err(llvm_err)?;
+        self.builder.position_at_end(done);
+        self.builder.build_unconditional_branch(latch).map_err(llvm_err)?;
+        self.builder.position_at_end(latch);
+        let i = self.builder.build_load(self.usize_ty, index, "").map_err(llvm_err)?.into_int_value();
+        let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
+        self.builder.build_store(index, next).map_err(llvm_err)?;
+        self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
+        self.builder.position_at_end(end);
         Ok(())
     }
 
@@ -367,8 +562,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let slot = self.alloca(t, "tmp")?;
         let v = self.need(v, ty);
         self.builder.build_store(slot, v).map_err(llvm_err)?;
-        let live = self.mark_temp_live()?;
-        self.temps.last_mut().expect("a temporary frame is open").push((slot, ty.clone(), live));
+        self.add_temp_slot(slot, ty);
         Ok(())
     }
 
@@ -381,52 +575,22 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         ty: &Ty,
         moved: &[Vec<usize>],
     ) -> GenResult<()> {
-        if !self.needs_drop(ty) || moved.iter().any(|path| path.is_empty()) {
-            return Ok(());
-        }
-        if moved.is_empty() {
-            self.add_temp_slot(place, ty);
-            return Ok(());
-        }
-        // An array's elements are its constant indices: each one is registered on its own (`spec/array-patterns.md`,
-        // AP10).
-        if let Ty::Array(elem, n) = ty {
-            let Some(t) = self.llvm_ty(ty) else { return Ok(()) };
-            let elem = (**elem).clone();
-            let zero = self.usize_ty.const_int(0, false);
-            for i in 0..*n as usize {
-                let below: Vec<Vec<usize>> =
-                    moved.iter().filter(|path| path.first() == Some(&i)).map(|path| path[1..].to_vec()).collect();
-                let index = self.usize_ty.const_int(i as u64, false);
-                // SAFETY (LLVM): `i` is an element of the array.
-                let element =
-                    unsafe { self.builder.build_in_bounds_gep(t, place, &[zero, index], "") }.map_err(llvm_err)?;
-                self.add_unmoved_parts(element, &elem, &below)?;
-            }
-            return Ok(());
-        }
-        let fields: Vec<Ty> = match ty {
-            Ty::Tuple(ts) => ts.clone(),
-            Ty::Struct(a) => self.program.structs[a.id].fields.iter().map(|f| f.ty.clone()).collect(),
-            _ => return Ok(()),
-        };
-        let Some(t) = self.llvm_ty(ty) else { return Ok(()) };
-        for (i, field_ty) in fields.iter().enumerate() {
-            let below: Vec<Vec<usize>> =
-                moved.iter().filter(|path| path.first() == Some(&i)).map(|path| path[1..].to_vec()).collect();
-            let field = self.builder.build_struct_gep(t.into_struct_type(), place, i as u32, "").map_err(llvm_err)?;
-            self.add_unmoved_parts(field, field_ty, &below)?;
-        }
+        self.add_temp_slot_moved(place, ty, moved.to_vec());
         Ok(())
     }
 
     /// Records the value at `slot` as a temporary of the current statement.
     pub(super) fn add_temp_slot(&mut self, slot: PointerValue<'ctx>, ty: &Ty) {
-        if !self.needs_drop(ty) {
+        self.add_temp_slot_moved(slot, ty, Vec::new());
+    }
+
+    /// Records the value at `slot` as a temporary of the current statement, skipping any parts listed in `moved`.
+    pub(super) fn add_temp_slot_moved(&mut self, slot: PointerValue<'ctx>, ty: &Ty, moved: Vec<Vec<usize>>) {
+        if !self.needs_drop(ty) || moved.iter().any(|path| path.is_empty()) {
             return;
         }
         let live = self.mark_temp_live().expect("allocating a drop flag cannot fail");
-        self.temps.last_mut().expect("a temporary frame is open").push((slot, ty.clone(), live));
+        self.temps.last_mut().expect("a temporary frame is open").push(TempSlot { slot, ty: ty.clone(), live, moved });
     }
 
     /// The live flag of a new temporary, set on the current path. The flag is initialized to `false` in the entry

@@ -1,0 +1,108 @@
+//@ burdin-test passed=6 failed=0
+
+// Moving a field, constant element, or Heap pointee out of a temporary must neither double-free nor leak the
+// remaining unmoved parts under the checking allocator (DR5, DR7).
+
+struct Text {
+    s: String,
+}
+
+struct Pair {
+    first: String,
+    second: String,
+}
+
+struct Outer {
+    head: String,
+    inner: Pair,
+    tail: String,
+}
+
+fn make_text(): Text {
+    Text { s: "hello".to_string() }
+}
+
+fn make_option(): Option<Text> {
+    Option.Some(Text { s: "from option".to_string() })
+}
+
+fn make_pair(): Pair {
+    Pair {
+        first: "one".to_string(),
+        second: "two".to_string(),
+    }
+}
+
+fn make_outer(): Outer {
+    Outer {
+        head: "head".to_string(),
+        inner: make_pair(),
+        tail: "tail".to_string(),
+    }
+}
+
+fn make_tuple(): (String, String) {
+    ("left".to_string(), "right".to_string())
+}
+
+fn make_array(): [String; 2] {
+    ["a0".to_string(), "a1".to_string()]
+}
+
+fn make_list(): List<String> {
+    let mut xs = List<String>.new()
+    xs.push("l0".to_string())
+    xs.push("l1".to_string())
+    xs.push("l2".to_string())
+    xs
+}
+
+fn make_heap(): Heap<String> {
+    Heap.new("boxed".to_string())
+}
+
+fn make_heap_pair(): Heap<Pair> {
+    Heap.new(make_pair())
+}
+
+test "move single String field directly and via unwrap" {
+    let a = make_text().s
+    assert_eq(a.as_str(), "hello")?
+    let b = make_option().unwrap().s
+    assert_eq(b.as_str(), "from option")?
+}
+
+test "move one of two owned fields" {
+    let a = make_pair().first
+    assert_eq(a.as_str(), "one")?
+    let b = make_pair().second
+    assert_eq(b.as_str(), "two")?
+}
+
+test "move nested and tuple fields" {
+    let a = make_outer().inner.second
+    assert_eq(a.as_str(), "two")?
+    let b = make_tuple().0
+    assert_eq(b.as_str(), "left")?
+}
+
+test "move temporary array and list elements" {
+    let a = make_array()[0]
+    assert_eq(a.as_str(), "a0")?
+    let b = make_list()[1]
+    assert_eq(b.as_str(), "l1")?
+}
+
+test "move temporary heap pointee and field" {
+    let a = *make_heap()
+    assert_eq(a.as_str(), "boxed")?
+    let b = (*make_heap_pair()).first
+    assert_eq(b.as_str(), "one")?
+}
+
+test "borrow and wildcard temporary fields" {
+    let _ = make_text().s
+    let _ = make_pair().first
+    assert(make_text().s == "hello")?
+    assert_eq(make_pair().second.len(), 3)?
+}

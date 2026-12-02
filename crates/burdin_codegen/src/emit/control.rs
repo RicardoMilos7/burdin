@@ -1,7 +1,7 @@
 //! Control flow: loops, `if`, and `match`.
 
 use super::pattern::{collect_bindings, pattern_moves};
-use super::place::is_place;
+use super::place::is_lvalue;
 use super::{Codegen, GenResult, LoopTargets, Mode, llvm_err};
 use burdin_tir::{self as tir, Pat, Ty};
 use inkwell::basic_block::BasicBlock;
@@ -459,7 +459,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let v = self.expr_mode(map, Mode::Use)?;
         // `for` borrows the map (IT1): a map that is not a place is a temporary of the statement, dropped with its
         // entries after the loop (DR5).
-        if !is_place(map) {
+        if !is_lvalue(map) {
             self.add_temp_value(v, &map.ty)?;
         }
         let s = self.need(v, &map.ty).into_struct_value();

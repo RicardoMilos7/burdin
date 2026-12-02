@@ -1,0 +1,17 @@
+//@ compile-fail
+
+struct Holder {
+    inner: String,
+}
+
+Holder: Drop {
+    fn drop(mut self) {}
+}
+
+fn make(): Holder {
+    Holder { inner: "hi".to_string() }
+}
+
+fn main() {
+    let s = make().inner //~ E0103
+}

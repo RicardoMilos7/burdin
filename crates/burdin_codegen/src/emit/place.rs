@@ -1,15 +1,23 @@
 //! Places: assignment and the address of an lvalue.
 
 use super::{Codegen, GenResult, Mode, llvm_err};
+use burdin_tir::place::{constant_index, temp_projection_path};
 use burdin_tir::{self as tir, IntTy, Ty};
 use inkwell::module::Linkage;
 use inkwell::values::{BasicValueEnum, PointerValue};
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// Reads a place expression in `mode`; a move leaves the place uninitialized and frees a `Heap` whose pointee
-    /// was moved out (MV1, MV6).
+    /// was moved out (MV1, MV6), and a move out of a temporary projection records the moved path so the
+    /// temporary's unmoved parts drop at statement end (DR5).
     pub(super) fn expr_place(&mut self, e: &'a tir::Expr, mode: Mode) -> GenResult<Option<BasicValueEnum<'ctx>>> {
-        let Some(ptr) = self.place_ptr(e)? else { return Ok(None) };
+        let moved_temp = if mode == Mode::Move && !self.is_copy(&e.ty) && self.place_path(e).is_none() {
+            temp_projection_path(&self.defs(), e)
+        } else {
+            None
+        };
+        let root_moved = moved_temp.as_ref().map(|(root, path)| (*root as *const tir::Expr, path.as_slice()));
+        let Some(ptr) = self.place_ptr_with(e, root_moved)? else { return Ok(None) };
         let Some(t) = self.llvm_ty(&e.ty) else { return Ok(None) };
         let v = self.builder.build_load(t, ptr, "").map_err(llvm_err)?;
         // A whole `*h` move leaves the `Heap`'s drop to free the allocation (MV6): the flag for the pointee says
@@ -100,11 +108,19 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// The address of a place expression (a local or an element of one). Other expressions are evaluated into a
     /// temporary slot. `None` for values without storage.
     pub(super) fn place_ptr(&mut self, e: &'a tir::Expr) -> GenResult<Option<PointerValue<'ctx>>> {
+        self.place_ptr_with(e, None)
+    }
+
+    fn place_ptr_with(
+        &mut self,
+        e: &'a tir::Expr,
+        moved_temp: Option<(*const tir::Expr, &[usize])>,
+    ) -> GenResult<Option<PointerValue<'ctx>>> {
         match &e.kind {
             tir::ExprKind::Local(id) => Ok(self.slots[id.0]),
             tir::ExprKind::Static(id) => Ok(self.statics[id.0]),
             tir::ExprKind::Field(base, index) => {
-                let base_ptr = self.place_ptr(base)?;
+                let base_ptr = self.place_ptr_with(base, moved_temp)?;
                 let (Some(ptr), Some(t)) = (base_ptr, self.llvm_ty(&base.ty)) else { return Ok(None) };
                 let field =
                     self.builder.build_struct_gep(t.into_struct_type(), ptr, *index as u32, "").map_err(llvm_err)?;
@@ -113,7 +129,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             tir::ExprKind::Index(base, index) => match &base.ty {
                 Ty::Array(_, len) => {
                     let len = *len;
-                    let base_ptr = self.place_ptr(base)?;
+                    let base_ptr = self.place_ptr_with(base, moved_temp)?;
                     let i = self.expr_mode(index, Mode::Use)?;
                     let i = self.need_int(i, &Ty::Int(IntTy::Usize));
                     // A constant index in range needs no check, and neither does a loop index from
@@ -160,7 +176,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 _ if self.list_info(&base.ty).is_some() => {
                     let (elem, _) = self.list_info(&base.ty).expect("checked by the guard");
                     let elem = (*elem).clone();
-                    let base_ptr = self.place_ptr(base)?;
+                    let base_ptr = self.place_ptr_with(base, moved_temp)?;
                     let i = self.expr_mode(index, Mode::Use)?;
                     let i = self.need_int(i, &Ty::Int(IntTy::Usize));
                     let Some(base_ptr) = base_ptr else {
@@ -200,37 +216,25 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     None => Ok(None),
                 }
             }
-            // A `Heap<T>` with a stored allocator is `{ ptr, allocator }`: the pointee address is its first field.
-            tir::ExprKind::Deref(base) if matches!(&base.ty, Ty::Heap(_, burdin_tir::Alloc::Value(_))) => {
-                let Ty::Heap(_, alloc) = &base.ty else { unreachable!() };
-                let heap_ty = self.heap_ty(alloc).into_struct_type();
-                let storage = match self.place_ptr(base)? {
-                    Some(ptr) => ptr,
-                    None => {
-                        let v = self.expr_mode(base, Mode::Use)?;
-                        let slot = self.alloca(heap_ty.into(), "heap.place")?;
-                        let v = self.need(v, &base.ty);
-                        self.builder.build_store(slot, v).map_err(llvm_err)?;
-                        self.add_temp_slot(slot, &base.ty);
-                        slot
+            tir::ExprKind::Deref(base) => {
+                let Some(storage) = self.place_ptr_with(base, moved_temp)? else { return Ok(None) };
+                let ptr_slot = match &base.ty {
+                    Ty::Heap(_, alloc) if alloc.allocator_ty().is_some() => {
+                        let heap_ty = self.heap_ty(alloc).into_struct_type();
+                        self.builder.build_struct_gep(heap_ty, storage, 0, "heap.ptr").map_err(llvm_err)?
                     }
+                    _ => storage,
                 };
-                let ptr_field = self.builder.build_struct_gep(heap_ty, storage, 0, "heap.ptr").map_err(llvm_err)?;
-                let p = self.builder.build_load(self.ptr_ty(), ptr_field, "heap").map_err(llvm_err)?;
+                let p = self.builder.build_load(self.ptr_ty(), ptr_slot, "heap").map_err(llvm_err)?;
                 Ok(Some(p.into_pointer_value()))
             }
-            tir::ExprKind::PtrDeref(base) if self.undefined_checks => {
+            tir::ExprKind::PtrDeref(base) => {
                 let Some(v) = self.expr_mode(base, Mode::Use)? else { return Ok(None) };
                 let ptr = v.into_pointer_value();
-                self.check_raw_pointer(ptr, &e.ty, e.span)?;
-                Ok(Some(ptr))
-            }
-            tir::ExprKind::Deref(base) | tir::ExprKind::PtrDeref(base) => {
-                let v = self.expr_mode(base, Mode::Use)?;
-                match v {
-                    Some(v) => Ok(Some(v.into_pointer_value())),
-                    None => Ok(None),
+                if self.undefined_checks {
+                    self.check_raw_pointer(ptr, &e.ty, e.span)?;
                 }
+                Ok(Some(ptr))
             }
             _ => {
                 let v = self.expr_mode(e, Mode::Use)?;
@@ -239,8 +243,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                         let slot = self.alloca(t, "tmp")?;
                         let v = self.need(v, &e.ty);
                         self.builder.build_store(slot, v).map_err(llvm_err)?;
+                        let moved = match moved_temp {
+                            Some((root, path)) if std::ptr::eq(e, root) => vec![path.to_vec()],
+                            _ => Vec::new(),
+                        };
                         // The value is a temporary of the statement that contains this expression (DR5).
-                        self.add_temp_slot(slot, &e.ty);
+                        self.add_temp_slot_moved(slot, &e.ty, moved);
                         Ok(Some(slot))
                     }
                     None => Ok(None),
@@ -288,6 +296,22 @@ pub(super) fn is_place(e: &tir::Expr) -> bool {
     }
 }
 
+/// An expression whose `Mode::Use` evaluation reads storage without transferring ownership: either a place that
+/// outlives the statement (`is_place`), a `static`, or a projection whose temporary base `place_ptr` already
+/// registered in `self.temps`.
+pub(super) fn is_lvalue(e: &tir::Expr) -> bool {
+    matches!(
+        e.kind,
+        tir::ExprKind::Local(_)
+            | tir::ExprKind::Static(_)
+            | tir::ExprKind::Field(..)
+            | tir::ExprKind::Index(..)
+            | tir::ExprKind::Deref(..)
+            | tir::ExprKind::PtrDeref(_)
+            | tir::ExprKind::DerefRef(_)
+    )
+}
+
 /// A place whose path the drop flags follow: a local, its fields, constant array and `List` indices, and the
 /// fields of a `Heap` pointee.
 pub(super) fn is_tracked_place(defs: &burdin_tir::TypeDefs, e: &tir::Expr) -> bool {
@@ -301,13 +325,5 @@ pub(super) fn is_tracked_place(defs: &burdin_tir::TypeDefs, e: &tir::Expr) -> bo
         }
         tir::ExprKind::Deref(base) => is_tracked_place(defs, base) && matches!(base.ty, Ty::Heap(_, _)),
         _ => false,
-    }
-}
-
-/// An index written as a non-negative integer literal.
-pub(super) fn constant_index(e: &tir::Expr) -> Option<usize> {
-    match e.kind {
-        tir::ExprKind::Int(v) if v >= 0 => usize::try_from(v).ok(),
-        _ => None,
     }
 }

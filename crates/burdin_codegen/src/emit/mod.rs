@@ -65,6 +65,15 @@ enum Glue {
     Clone,
 }
 
+/// One statement-scoped temporary value, its live flag, and any paths already moved out of it (DR5).
+#[derive(Clone)]
+pub(super) struct TempSlot<'ctx> {
+    pub(super) slot: PointerValue<'ctx>,
+    pub(super) ty: Ty,
+    pub(super) live: PointerValue<'ctx>,
+    pub(super) moved: Vec<Vec<usize>>,
+}
+
 /// The generator state to restore after a glue function body, which is generated with its own function, locals,
 /// scopes, and flags.
 struct SavedContext<'ctx, 'a> {
@@ -74,7 +83,7 @@ struct SavedContext<'ctx, 'a> {
     locals: &'a [tir::Local],
     ret: &'a Ty,
     scopes: Vec<Vec<tir::LocalId>>,
-    temps: Vec<Vec<(PointerValue<'ctx>, Ty, PointerValue<'ctx>)>>,
+    temps: Vec<Vec<TempSlot<'ctx>>>,
     flags: Vec<(tir::MovedPlace, PointerValue<'ctx>)>,
     loops: Vec<LoopTargets<'ctx>>,
     debug_scope: Option<inkwell::debug_info::DISubprogram<'ctx>>,
@@ -175,9 +184,10 @@ pub(crate) struct Codegen<'ctx, 'a> {
     /// The drop flags of the places `tir::Function::moved` lists, innermost path last.
     flags: Vec<(tir::MovedPlace, PointerValue<'ctx>)>,
     /// One frame per statement being generated: values to drop at the end of the statement. Each slot holds a
-    /// value of its type and a live flag; the flag is set where the temporary is created and cleared once it is
-    /// dropped, so a temporary created on only one branch of a `match` is not dropped on the other (DR5).
-    temps: Vec<Vec<(PointerValue<'ctx>, Ty, PointerValue<'ctx>)>>,
+    /// value of its type, a live flag, and any field/element paths already moved out of it; the flag is set where
+    /// the temporary is created and cleared once it is dropped, so a temporary created on only one branch of a
+    /// `match` is not dropped on the other (DR5).
+    temps: Vec<Vec<TempSlot<'ctx>>>,
     /// The target is Windows (the runtime uses the Windows CRT).
     windows: bool,
     /// The target triple, for the parts of the task runtime that differ per architecture.

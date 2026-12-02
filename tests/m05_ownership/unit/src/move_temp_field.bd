@@ -1,0 +1,107 @@
+// Moving a field out of a temporary struct or tuple leaves the unmoved fields to drop once at the end of the
+// statement (DR5, DR7).
+//
+// Events: 10..50 are `Noisy` drops; 101 is `after triple`, 102 is `after outer`, 103 is `after tuple`, 104 is `in take`.
+
+use droplog
+
+struct Text {
+    s: String,
+}
+
+struct Noisy {
+    id: i32,
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+struct NoisyText {
+    n: Noisy,
+}
+
+struct Triple {
+    first: Noisy,
+    middle: Noisy,
+    last: Noisy,
+}
+
+struct Inner {
+    a: Noisy,
+    b: Noisy,
+}
+
+struct Outer {
+    before: Noisy,
+    inner: Inner,
+    after: Noisy,
+}
+
+fn make_text(): Text {
+    Text { s: "hello".to_string() }
+}
+
+fn make_option(): Option<Text> {
+    Option.Some(Text { s: "world".to_string() })
+}
+
+fn make_triple(): Triple {
+    Triple {
+        first: Noisy { id: 10 },
+        middle: Noisy { id: 11 },
+        last: Noisy { id: 12 },
+    }
+}
+
+fn make_outer(): Outer {
+    Outer {
+        before: Noisy { id: 20 },
+        inner: Inner {
+            a: Noisy { id: 21 },
+            b: Noisy { id: 22 },
+        },
+        after: Noisy { id: 23 },
+    }
+}
+
+fn make_tuple(a: i32, b: i32): (Noisy, Noisy) {
+    (Noisy { id: a }, Noisy { id: b })
+}
+
+fn make_noisy_text(id: i32): NoisyText {
+    NoisyText { n: Noisy { id } }
+}
+
+fn take(own x: Noisy, own y: Noisy) {
+    droplog.record(104)
+}
+
+priv fn run_moves(): (String, String) {
+    let a = make_text().s
+    let b = make_option().unwrap().s
+
+    let mid = make_triple().middle
+    droplog.record(101)
+
+    let inner_b = make_outer().inner.b
+    droplog.record(102)
+
+    let first = make_tuple(30, 31).0
+    droplog.record(103)
+
+    take(make_tuple(40, 42).0, Noisy { id: 41 })
+
+    let _ = make_noisy_text(50).n
+
+    (a, b)
+}
+
+test "moving fields out of temporaries drops only unmoved parts in order" {
+    let (a, b) = run_moves()
+    assert_eq(a.as_str(), "hello")?
+    assert_eq(b.as_str(), "world")?
+    assert_eq(droplog.text().as_str(), "10 12 101 20 21 23 102 31 103 104 41 40 42 50 30 22 11")?
+}
