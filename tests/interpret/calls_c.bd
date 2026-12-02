@@ -7,12 +7,12 @@ extern "C" {
 
 test "asks C for the process id" {
     let pid = unsafe { getpid() }
-    assert(pid > 0)
+    assert(pid > 0)?
 }
 
 test "reads the environment" {
     let _home = env.get("PATH")
-    assert(true)
+    assert(true)?
 }
 
 test "runs here" {

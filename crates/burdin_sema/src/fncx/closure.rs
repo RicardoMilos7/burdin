@@ -235,6 +235,7 @@ impl FnCx<'_> {
         );
         child.subst = subst;
         child.bounds = bounds;
+        child.infer_returns = self.infer_returns;
         child.capture =
             Some(CaptureCx { outer, captures: Vec::new(), parents: Vec::new(), move_captures, illegal_move: false });
         let mut param_ids = Vec::new();
@@ -270,6 +271,10 @@ impl FnCx<'_> {
         };
         if !open_return && !compatible(&body_ty, &ret_ty) {
             child.mismatch(body.span, &ret_ty, &body_ty);
+        }
+        let generic_instance = !child.symbolic && !child.subst.is_empty();
+        if !child.infer_returns && !generic_instance {
+            child.check_discarded_assert_results(&block);
         }
         // A view returned by a closure would point into the closure's capture record, which is gone once the
         // call returns. Stage 1 closures return owned values (CL9).

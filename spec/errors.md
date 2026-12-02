@@ -180,18 +180,24 @@ error enum AssertError {
 }
 ```
 
-In a `burdin test` build, `assert(cond)`, `assert_eq(a, b)`, and `assert_ne(a, b)` (with or without a message)
-return `Result<(), AssertError>` and build one of these values at the call site: `condition` is the source text of
-the whole call (`assert_eq(add(1, 1), 3)`), `location` is the call's `path:line:col`, `message` is the formatted
-message of the message form (the variant without `Msg` is used when the call wrote no message), and `assert_eq`/
-`assert_ne` store both values formatted with `Debug` (a type without `Debug` is E0141 at the call, because the
-test-mode function's signature requires it). A `test` block is compiled as a function returning `Result<()>`, so
-`assert(...)?` converts the `AssertError` into the dynamic error, and any other error type
-(`read_to_string(...)?` and so on) converts there too. A test that returns `Result.Err` prints the error's message to
-standard error before it reports the failure, so `burdin test` shows it with the captured output. A normal build
-keeps the panicking `assert`/`assert_eq`/`assert_ne` unchanged. The `debug_assert*` assertions keep their
-debug-or-release behavior in a test build: they are not replaced, a release build drops them, and a debug-build
-failure is a panic, which the runner reports as a failed test (`stdlib.md`, "Memory helpers and assertions").
+In a `burdin test` build, inside a `test` block or a function whose `Result` return type can propagate `AssertError`
+(`Result<_, AssertError>`, `Result<_, AnyError>`, or `Result<_, E>` with `E: From<AssertError>`), `assert(cond)`,
+`assert_eq(a, b)`, and `assert_ne(a, b)` (with or without a message) return `Result<(), AssertError>` and build one of
+these values at the call site: `condition` is the source text of the whole call (`assert_eq(add(1, 1), 3)`), `location`
+is the call's `path:line:col`, `message` is the formatted message of the message form (the variant without `Msg` is used
+when the call wrote no message), and `assert_eq`/`assert_ne` store both values formatted with `Debug` (a type without
+`Debug` is E0141 at the call, because the test-mode function's signature requires it). A `test` block is compiled as a
+function returning `Result<()>`, so `assert(...)?` converts the `AssertError` into the dynamic error, and any other
+error type (`read_to_string(...)?` and so on) converts there too. Discarding the `Result<(), AssertError>` returned by a
+test-mode assertion (or any call returning `Result<(), AssertError>`) without `?`, `match`, `.unwrap()`, or an explicit
+`let _ = ...` is **E0306** with a suggestion to add `?`. A function whose return type cannot propagate `AssertError`
+(for example a plain helper returning `()`, `main`, or an unannotated closure) keeps the panicking `assert`/`assert_eq`/
+`assert_ne` even in a `burdin test` build, so a shared helper panics when an assertion fails instead of silently
+passing. A test that returns `Result.Err` prints the error's message to standard error before it reports the failure,
+so `burdin test` shows it with the captured output. A normal build keeps the panicking `assert`/`assert_eq`/`assert_ne`
+unchanged. The `debug_assert*` assertions keep their debug-or-release behavior in a test build: they are not replaced,
+a release build drops them, and a debug-build failure is a panic, which the runner reports as a failed test
+(`stdlib.md`, "Memory helpers and assertions").
 
 ## ERR10. The standard-library errors
 

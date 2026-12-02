@@ -497,9 +497,9 @@ test "io error kinds" {
         Result.Ok(_) => testout.line(format("create succeeded")),
         Result.Err(e) => {
             if target.os == target.Os.Windows {
-                assert(e.os_code() == Option.Some(183)) // ERROR_ALREADY_EXISTS
+                assert(e.os_code() == Option.Some(183))? // ERROR_ALREADY_EXISTS
             } else {
-                assert(e.os_code() == Option.Some(17)) // EEXIST
+                assert(e.os_code() == Option.Some(17))? // EEXIST
             }
             report(e)
         }
@@ -509,9 +509,9 @@ test "io error kinds" {
         Result.Ok(_) => testout.line(format("read_dir succeeded")),
         Result.Err(e) => {
             if target.os == target.Os.Windows {
-                assert(e.os_code() == Option.Some(267)) // ERROR_DIRECTORY
+                assert(e.os_code() == Option.Some(267))? // ERROR_DIRECTORY
             } else {
-                assert(e.os_code() == Option.Some(20)) // ENOTDIR
+                assert(e.os_code() == Option.Some(20))? // ENOTDIR
             }
             report(e)
         }
@@ -523,11 +523,11 @@ test "io error kinds" {
         Result.Ok(_) => testout.line(format("remove_dir succeeded")),
         Result.Err(e) => {
             if target.os == target.Os.Windows {
-                assert(e.os_code() == Option.Some(145)) // ERROR_DIR_NOT_EMPTY
+                assert(e.os_code() == Option.Some(145))? // ERROR_DIR_NOT_EMPTY
             } else if target.os == target.Os.MacOs {
-                assert(e.os_code() == Option.Some(66)) // ENOTEMPTY
+                assert(e.os_code() == Option.Some(66))? // ENOTEMPTY
             } else {
-                assert(e.os_code() == Option.Some(39)) // ENOTEMPTY
+                assert(e.os_code() == Option.Some(39))? // ENOTEMPTY
             }
             report(e)
         }

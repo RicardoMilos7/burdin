@@ -140,9 +140,10 @@ Most of the run-and-compare programs of `m24_stdlib`, `s3_serialize`, `s3_math`,
 (`std/src/testout.bd`, and a copy in each package that needs it): `testout.line(format(...))` records a line, and the
 test ends with `assert_eq(testout.taken(), testout.lines([...]))?`, the program's expected lines. A program that printed
 from a `Drop` runs its body in a `priv fn run_<name>()`, so the drops come before the compare. A program that panicked is
-a `should_panic` test with its expected message. In a test build an assertion returns a `Result`, and a discarded one
-checks nothing (#1162). So a test ends each assertion statement with `?`, and a helper outside a `test` item uses
-`testout.check` and `testout.check_eq`, which panic. The programs that stay need what a `test` item cannot give:
+a `should_panic` test with its expected message. In a `test` item (or a `Result` helper that propagates `AssertError`),
+an assertion returns `Result<(), AssertError>`, and discarding it is E0306; a helper returning `()` keeps the
+panicking assertions (`spec/errors.md`, ERR9), and `testout.check` / `testout.check_eq` remain available in `std`. The
+programs that stay need what a `test` item cannot give:
 standard input, arguments, an exit status, a platform, a profile (`debug-only`, `release-only`), or the real standard
 output or error.
 
@@ -385,6 +386,7 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0303 | A `static` whose type is not plain data: it owns memory, or has a destructor, so it would have to be dropped (`spec/globals.md`, GL2) |
 | E0304 | A borrow of a `static mut`, shared, mutable, or a method's `self`: no reference may alias it (`spec/globals.md`, GL4) |
 | E0305 | A bare `Some`, `None`, `Ok`, or `Err`, as an expression, a call, a function value, or a pattern: `Option` and `Result` are enums whose variants are written `Option.Some(x)` or `.Some(x)` (`spec/target-typing.md`, TT15) |
+| E0306 | A test-mode assertion (or a call returning `Result<(), AssertError>`) whose `Result` is discarded without `?`, `match`, `.unwrap()`, or `let _ = ...` (`spec/errors.md`, ERR9) |
 
 Target-typed initializers (`spec/target-typing.md`, TT12) add no code: their errors are E0001, E0002, and E0003, which
 are registered above.
@@ -420,6 +422,7 @@ checks both. A machine-applicable suggestion is one `burdin fix` applies on its 
 | E0115 | removing a `mut` marker the parameter does not take | machine-applicable | `m06_conventions/suggest_remove_mut_marker.bd` |
 | E0301 | the replacement of a deprecated form | machine-applicable | `m24_stdlib/unimplemented_deprecated.bd` |
 | E0305 | `Option.` or `Result.` before a bare `Some`, `None`, `Ok`, or `Err` | machine-applicable | `target_typing/bare_prelude_names.bd` |
+| E0306 | `?` after a discarded test-mode assertion (or `Result<(), AssertError>` call) | machine-applicable | `m10_test_runner/assert_discarded_result.bd` |
 
 ## Decisions the tests encode
 

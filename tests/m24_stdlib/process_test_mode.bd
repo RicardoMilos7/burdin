@@ -10,15 +10,15 @@ test "spawn and capture" {
     cmd.arg("-c")
     cmd.arg("printf ok; printf err >&2")
     let result = cmd.output().unwrap()
-    assert(result.stdout.as_str() == "ok")
-    assert(result.stderr.as_str() == "err")
-    assert(result.status.success())
+    assert(result.stdout.as_str() == "ok")?
+    assert(result.stderr.as_str() == "err")?
+    assert(result.status.success())?
 
     let mut cmd = Command.new("sh")
     cmd.arg("-c")
     cmd.arg("exit 2")
     let status = cmd.status().unwrap()
-    assert(status.code().unwrap() == 2)
+    assert(status.code().unwrap() == 2)?
 
     let mut cmd = Command.new("sh")
     cmd.arg("-c")
@@ -31,6 +31,6 @@ test "spawn and capture" {
         input.write("echo").unwrap()
     }
     let text = child.stdout().unwrap().read_to_string().unwrap()
-    assert(text.as_str() == "echo")
-    assert(child.wait().unwrap().success())
+    assert(text.as_str() == "echo")?
+    assert(child.wait().unwrap().success())?
 }

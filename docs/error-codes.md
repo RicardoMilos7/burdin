@@ -2266,3 +2266,25 @@ fn main() {
 
 **How to fix:** write the enum's name, `Option.None` and `Option.Some(xs[0])`, or `.None` and `.Some(xs[0])` where the
 return type, the annotation, or the parameter gives the type. `burdin fix` applies the first spelling.
+
+## E0306: discarded assertion `Result`
+
+Inside a `test` block or a `Result`-returning helper that can propagate `AssertError`, `assert`, `assert_eq`, and
+`assert_ne` return `Result<(), AssertError>` (`spec/errors.md`, ERR9). If that `Result` is discarded in a statement,
+an `if` without `else`, or a loop body, a failing assertion would never fail the test. Calling such a test assertion
+(or a helper returning `Result<(), AssertError>`) without using its value is E0306.
+
+<!-- error-example: E0306 mode=test -->
+```burdin
+fn main() {}
+
+test "mid body" {
+    assert(1 == 2) //~ E0306
+    println("reached")
+}
+```
+<!-- /error-example -->
+
+**How to fix:** add `?` to propagate the failure to the test runner (`assert(1 == 2)?`), handle it with `match` or
+`.unwrap()`, or bind `let _ = assert(...)` to ignore the result explicitly. `burdin fix` adds `?` automatically when
+the enclosing body can propagate `AssertError`.

@@ -32,8 +32,10 @@ Two assertions cover most needs:
 | `assert_eq(a, b)` | `a` and `b` are equal |
 | `assert_ne(a, b)` | `a` and `b` are different |
 
-Each assertion returns a `Result`, so it ends with `?`. When an assertion fails, the test stops at that line and reports the
-values, and `?` is how that failure reaches the test runner.
+Each assertion inside a `test` block returns a `Result`, so it must end with `?` (discarding it is a compile error,
+`E0306`). When an assertion fails, the test stops at that line and reports the values, and `?` is how that failure
+reaches the test runner. Plain helper functions that do not return `Result` keep the panicking assertions of a normal
+build.
 
 `assert_eq` needs both values to have the same type. To compare a `String` with a `str`, view the `String` with `as_str()`
 first, as the [quickstart](/getting-started/quickstart/) shows.

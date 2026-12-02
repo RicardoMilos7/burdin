@@ -1,0 +1,36 @@
+//@ test-compile-fail
+//@ suggest: E0306 machine-applicable: propagate the assertion failure with `?`
+//@ suggest: E0306 machine-applicable: propagate the assertion failure with `?`
+//@ suggest: E0306 machine-applicable: propagate the assertion failure with `?`
+//@ suggest: E0306 machine-applicable: propagate the assertion failure with `?`
+//@ suggest: E0306 machine-applicable: propagate the assertion failure with `?`
+//@ suggest: E0306 machine-applicable: propagate the assertion failure with `?`
+
+// Discarding the `Result<(), AssertError>` from a test-mode assertion (or a helper returning one) is E0306,
+// with a machine-applicable suggestion to add `?` (`spec/errors.md`, ERR9).
+
+fn check_positive(n: i32): Result<(), AssertError> {
+    assert(n > 0)?
+    Result.Ok(())
+}
+
+fn check_dynamic(n: i32): Result<()> {
+    assert_eq(n, 1) //~ E0306
+    Result.Ok(())
+}
+
+test "mid body and tail" {
+    assert(1 == 2) //~ E0306
+    assert_eq(1, 2) //~ E0306
+}
+
+test "inside control flow" {
+    if true {
+        assert_ne(1, 1, "equal") //~ E0306
+    }
+    for i in 0..2 {
+        assert(i >= 0) //~ E0306
+    }
+    check_positive(1) //~ E0306
+    let _ = check_dynamic(1)
+}

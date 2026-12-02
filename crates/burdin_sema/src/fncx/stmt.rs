@@ -81,4 +81,179 @@ impl FnCx<'_> {
         let close = burdin_diag::Span::new(b.span.file, b.span.hi.saturating_sub(1), b.span.hi);
         (tir::Block { stmts, tail, close }, ty)
     }
+
+    /// Reports `E0306` when a `Result<(), AssertError>` from a test-mode assertion (or a call returning
+    /// `Result<(), AssertError>`) is discarded without `?`, `match`, `.unwrap()`, or an explicit `let _ = ...`
+    /// (`spec/errors.md`, ERR9).
+    pub(super) fn check_discarded_assert_results(&mut self, block: &tir::Block) {
+        self.check_block_discarded(block, false);
+    }
+
+    fn check_block_discarded(&mut self, block: &tir::Block, tail_discarded: bool) {
+        for stmt in &block.stmts {
+            match stmt {
+                tir::Stmt::Let(_, init, else_block) => {
+                    // Any `let` binding (including `let _ = ...`) explicitly consumes `init`; only nested control
+                    // flow inside `init` can discard a result.
+                    self.check_expr_discarded(init, false);
+                    if let Some(b) = else_block {
+                        self.check_block_discarded(b, false);
+                    }
+                }
+                tir::Stmt::Expr(e) => {
+                    self.check_expr_discarded(e, true);
+                }
+            }
+        }
+        if let Some(tail) = &block.tail {
+            self.check_expr_discarded(tail, tail_discarded);
+        }
+    }
+
+    fn check_expr_discarded(&mut self, expr: &tir::Expr, discarded: bool) {
+        use tir::ExprKind as K;
+        match &expr.kind {
+            K::Block(b) => self.check_block_discarded(b, discarded),
+            K::If(cond, then_block, else_expr) => {
+                self.check_expr_discarded(cond, false);
+                match else_expr {
+                    Some(e) => {
+                        self.check_block_discarded(then_block, discarded);
+                        self.check_expr_discarded(e, discarded);
+                    }
+                    None => self.check_block_discarded(then_block, true),
+                }
+            }
+            K::While(cond, body) => {
+                self.check_expr_discarded(cond, false);
+                self.check_block_discarded(body, true);
+            }
+            K::Loop(body) => self.check_block_discarded(body, true),
+            K::ForRange { lo, hi, body, .. } => {
+                self.check_expr_discarded(lo, false);
+                self.check_expr_discarded(hi, false);
+                self.check_block_discarded(body, true);
+            }
+            K::ForRangeValue { range, body, .. } => {
+                self.check_expr_discarded(range, false);
+                self.check_block_discarded(body, true);
+            }
+            K::ForArray { array, body, .. }
+            | K::ForSlice { slice: array, body, .. }
+            | K::ForMap { map: array, body, .. } => {
+                self.check_expr_discarded(array, false);
+                self.check_block_discarded(body, true);
+            }
+            K::Match(scrutinee, arms) => {
+                self.check_expr_discarded(scrutinee, false);
+                // `if let pat = scrutinee { ... }` without `else` lowers to a 2-arm `Match` of type `()` whose
+                // second arm is `Unit`: the `then` arm's value is always discarded.
+                let if_let_no_else = expr.ty == Ty::Unit && arms.len() == 2 && matches!(arms[1].body.kind, K::Unit);
+                for (i, arm) in arms.iter().enumerate() {
+                    if let Some(guard) = &arm.guard {
+                        self.check_expr_discarded(guard, false);
+                    }
+                    let arm_discarded = discarded || (if_let_no_else && i == 0);
+                    self.check_expr_discarded(&arm.body, arm_discarded);
+                }
+            }
+            K::Labeled(_, inner) => self.check_expr_discarded(inner, discarded),
+            K::Call(_, args, _) | K::ExternCall(_, args) | K::Builtin(_, args) | K::Method(_, args) => {
+                for a in args {
+                    self.check_expr_discarded(a, false);
+                }
+                if discarded && self.is_assert_result_ty(&expr.ty) {
+                    self.report_discarded_assert_result(expr.span);
+                }
+            }
+            K::ClosureCall { callee, args, .. } => {
+                self.check_expr_discarded(callee, false);
+                for a in args {
+                    self.check_expr_discarded(a, false);
+                }
+                if discarded && self.is_assert_result_ty(&expr.ty) {
+                    self.report_discarded_assert_result(expr.span);
+                }
+            }
+            K::AnyCall { recv, args, .. } => {
+                self.check_expr_discarded(recv, false);
+                for a in args {
+                    self.check_expr_discarded(a, false);
+                }
+                if discarded && self.is_assert_result_ty(&expr.ty) {
+                    self.report_discarded_assert_result(expr.span);
+                }
+            }
+            K::BoxAny { value, .. }
+            | K::AnyIs { value, .. }
+            | K::AnyDowncast { value, .. }
+            | K::AnyUpcast { value, .. }
+            | K::StringAsStr(value)
+            | K::Unary(_, value)
+            | K::Cast(value)
+            | K::Deref(value)
+            | K::PtrDeref(value)
+            | K::DerefRef(value)
+            | K::Field(value, _)
+            | K::ConstCond(value) => self.check_expr_discarded(value, false),
+            K::Ref { place, .. } => self.check_expr_discarded(place, false),
+            K::Break { value: Some(v), .. } | K::Return(Some(v)) => self.check_expr_discarded(v, false),
+            K::Assign(a, b) | K::CompoundAssign(_, a, b) | K::Binary(_, a, b) | K::Index(a, b) => {
+                self.check_expr_discarded(a, false);
+                self.check_expr_discarded(b, false);
+            }
+            K::Range { lo, hi, .. } => {
+                self.check_expr_discarded(lo, false);
+                self.check_expr_discarded(hi, false);
+            }
+            K::Slice { base, lo, hi, .. } => {
+                self.check_expr_discarded(base, false);
+                self.check_expr_discarded(lo, false);
+                self.check_expr_discarded(hi, false);
+            }
+            K::Array(es) | K::Tuple(es) => {
+                for e in es {
+                    self.check_expr_discarded(e, false);
+                }
+            }
+            K::ArrayRepeat(e, _) => self.check_expr_discarded(e, false),
+            K::Struct(fields) | K::Variant(_, fields) => {
+                for (_, e) in fields {
+                    self.check_expr_discarded(e, false);
+                }
+            }
+            K::Unit
+            | K::Bool(_)
+            | K::Int(_)
+            | K::Float(_)
+            | K::Char(_)
+            | K::Str(_)
+            | K::Bytes(_)
+            | K::Local(_)
+            | K::Const(_)
+            | K::Static(_)
+            | K::Closure { .. }
+            | K::Break { value: None, .. }
+            | K::Continue(_)
+            | K::Return(None)
+            | K::LayoutOf { .. } => {}
+        }
+    }
+
+    fn report_discarded_assert_result(&mut self, span: burdin_diag::Span) {
+        let can_try = self.can_propagate_assert_error();
+        let d = self.diags.error(
+            Code::DISCARDED_ASSERT_RESULT,
+            span,
+            "the `Result<(), AssertError>` returned by this assertion is discarded, so a failure will be ignored",
+        );
+        d.label(span, "discarded `Result<(), AssertError>`");
+        if can_try {
+            let at = burdin_diag::Span::new(span.file, span.hi, span.hi);
+            d.suggest_safe(at, "propagate the assertion failure with `?`", "?");
+            d.help("add `?` to fail the test when the assertion fails, or bind `let _ = ...` to ignore it explicitly");
+        } else {
+            d.help("handle the `Result` with `.unwrap()` or `match`, or bind `let _ = ...` to ignore it explicitly");
+        }
+    }
 }

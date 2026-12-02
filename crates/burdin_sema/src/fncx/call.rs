@@ -71,31 +71,55 @@ impl FnCx<'_> {
                         if let Some(rejected) = self.edition_gate(f, id, args, span) {
                             return rejected;
                         }
-                        // In a test build the prelude's `assert` is the typed one (`spec/errors.md`, ERR9).
+                        // In a test build the prelude's `assert` is the typed one (`spec/errors.md`, ERR9) when the
+                        // enclosing body can propagate `AssertError` with `?` (a `test` block or a `Result` helper).
+                        // Plain functions keep the panicking assertion so helpers do not stop checking under `burdin test`.
                         if self.globals.test_assert == Some(f) {
-                            return self.test_assert_call(f, args, span);
-                        }
-                        // The message form of `assert` and `debug_assert` are compiler-side
-                        // (`spec/stdlib.md`, "Memory helpers and assertions").
-                        if self.globals.debug_assert_fn == Some(f) {
+                            if self.can_propagate_assert_error() {
+                                return self.test_assert_call(f, args, span);
+                            }
+                            if args.len() > 1 {
+                                return self.assert_msg_call(args, span);
+                            }
+                            let panic_fn = self.globals.assert_fn.unwrap_or(f);
+                            self.check_unsafe_call(panic_fn, &id.name, id.span);
+                            let sig = &self.globals.sigs[panic_fn.0];
+                            (sig.params.clone(), sig.ret.clone(), Callee::User(panic_fn))
+                        } else if self.globals.debug_assert_fn == Some(f) {
+                            // The message form of `assert` and `debug_assert` are compiler-side
+                            // (`spec/stdlib.md`, "Memory helpers and assertions").
                             return self.debug_assert_call(args, span);
-                        }
-                        if self.globals.assert_fn == Some(f) && args.len() > 1 {
+                        } else if self.globals.assert_fn == Some(f) && args.len() > 1 {
                             return self.assert_msg_call(args, span);
+                        } else {
+                            self.check_unsafe_call(f, &id.name, id.span);
+                            let sig = &self.globals.sigs[f.0];
+                            (sig.params.clone(), sig.ret.clone(), Callee::User(f))
                         }
-                        self.check_unsafe_call(f, &id.name, id.span);
-                        let sig = &self.globals.sigs[f.0];
-                        (sig.params.clone(), sig.ret.clone(), Callee::User(f))
                     }
                     Some(Global::Generic(g)) => {
                         if !type_args.is_empty() && self.compiler_generic(g) {
                             return self.reject_type_args(&id.name, type_args, args, span);
                         }
                         if self.globals.test_assert_eq == Some(g) {
-                            return self.test_assert_eq_call(g, id, args, span, expect);
+                            if self.can_propagate_assert_error() {
+                                return self.test_assert_eq_call(g, id, args, span, expect);
+                            }
+                            if args.len() > 2 {
+                                return self.assert_compare_msg_call(args, span, AssertKind::Eq);
+                            }
+                            let panic_gen = self.globals.assert_eq_gen.unwrap_or(g);
+                            return self.generic_call(panic_gen, id, args, type_args, span, expect);
                         }
                         if self.globals.test_assert_ne == Some(g) {
-                            return self.test_assert_ne_call(g, id, args, span, expect);
+                            if self.can_propagate_assert_error() {
+                                return self.test_assert_ne_call(g, id, args, span, expect);
+                            }
+                            if args.len() > 2 {
+                                return self.assert_compare_msg_call(args, span, AssertKind::Ne);
+                            }
+                            let panic_gen = self.globals.assert_ne_gen.unwrap_or(g);
+                            return self.generic_call(panic_gen, id, args, type_args, span, expect);
                         }
                         if self.globals.snapshot_gen == Some(g) {
                             return self.snapshot_call(id, args, span, expect);

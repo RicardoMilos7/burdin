@@ -224,6 +224,33 @@ impl<'a> FnCx<'a> {
         matches!(ty, Ty::Param(_) | Ty::Projection { .. }) && self.globals.satisfies(ty, &bound, &self.bounds)
     }
 
+    /// Whether `Result<(), AssertError>` can propagate out of this body with `?`: true for `test` blocks
+    /// (`Result<()>`), helpers returning `Result<_, AssertError>` or `Result<_, AnyError>`, and `Result<_, E>`
+    /// when `E: From<AssertError>`. Plain functions keep panicking assertions even in `burdin test` (`spec/errors.md`,
+    /// ERR9).
+    pub(super) fn can_propagate_assert_error(&self) -> bool {
+        if self.const_init {
+            return false;
+        }
+        let Some((_, ret_err)) = self.globals.result_parts(&self.ret) else {
+            return false;
+        };
+        let Some(assert_err) = &self.globals.assert_error_ty else {
+            return false;
+        };
+        ret_err == *assert_err
+            || self.globals.is_error_ty(&ret_err)
+            || self.globals.conversion(assert_err, &ret_err).is_some()
+    }
+
+    /// Whether `ty` is `Result<(), AssertError>`, the return type of test-mode assertions (`spec/errors.md`, ERR9).
+    pub(super) fn is_assert_result_ty(&self, ty: &Ty) -> bool {
+        let Some((ok, err)) = self.globals.result_parts(ty) else {
+            return false;
+        };
+        ok == Ty::Unit && self.globals.assert_error_ty.as_ref().is_some_and(|ae| err == *ae)
+    }
+
     pub(super) fn exhaustive(&self, ty: &Ty, pats: &[&Pat]) -> bool {
         crate::exhaust::exhaustive(ty, pats, &self.globals.defs())
     }

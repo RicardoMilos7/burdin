@@ -5,13 +5,13 @@
 fn main() {}
 
 test "a Rust function is called through its shim" {
-    assert_eq(unsafe { geometry.geometry_native_add(40, 2) }, 42)
+    assert_eq(unsafe { geometry.geometry_native_add(40, 2) }, 42)?
 }
 
 test "a Rust handle is created, used, and freed" {
     unsafe {
         let counter = geometry.geometry_counter_new(1)
         geometry.geometry_counter_inc(counter)
-        assert_eq(geometry.geometry_counter_into_total(counter), 2)
+        assert_eq(geometry.geometry_counter_into_total(counter), 2)?
     }
 }

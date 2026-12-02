@@ -116,5 +116,5 @@ fn with_helper() {}
 fn whole_program() {}
 
 test "block runs too" {
-    assert_eq(double(2), 4)
+    assert_eq(double(2), 4)?
 }

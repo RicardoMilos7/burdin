@@ -344,6 +344,8 @@ pub(crate) struct Globals {
     pub(crate) test_assert: Option<FuncId>,
     pub(crate) test_assert_eq: Option<usize>,
     pub(crate) test_assert_ne: Option<usize>,
+    /// `std.assert.AssertError`, the typed error of test-mode assertions (`spec/errors.md`, ERR9).
+    pub(crate) assert_error_ty: Option<Ty>,
     /// `assert_snapshot` and the two helpers a call is routed to, by `display:` (`spec/test-runner.md`, "Snapshot
     /// tests"). Present in every build: outside `burdin test` a snapshot is formatted and not recorded.
     pub(crate) snapshot_gen: Option<usize>,
