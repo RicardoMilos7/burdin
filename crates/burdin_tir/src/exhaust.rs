@@ -146,9 +146,15 @@ fn is_useful(rows: Vec<Vec<P>>, q: Vec<P>, tys: &[Ty], adts: &TypeDefs) -> bool 
 /// string, a slice) that a pattern does not finish shows as `_`, so the list for a match on an integer is just `_`.
 /// Empty when `pats` cover every value of `ty`.
 pub fn missing_patterns(ty: &Ty, pats: &[&Pat], adts: &TypeDefs) -> Vec<String> {
+    missing_patterns_in(ty, pats, adts, false)
+}
+
+/// [`missing_patterns`] with the enum variants written in the dot shorthand (`.Some(_)`, `.None`) when `shorthand` is
+/// set: the form the language server writes into arms, where the scrutinee gives the type.
+pub fn missing_patterns_in(ty: &Ty, pats: &[&Pat], adts: &TypeDefs, shorthand: bool) -> Vec<String> {
     let rows: Vec<Vec<P>> = pats.iter().map(|p| vec![lower(p)]).collect();
     let mut out: Vec<String> = Vec::new();
-    for witness in witnesses(rows, std::slice::from_ref(ty), adts, true) {
+    for witness in witnesses(rows, std::slice::from_ref(ty), adts, true, shorthand) {
         let text = witness.into_iter().next().unwrap_or_else(|| "_".to_string());
         if !out.contains(&text) {
             out.push(text);
@@ -159,7 +165,7 @@ pub fn missing_patterns(ty: &Ty, pats: &[&Pat], adts: &TypeDefs) -> Vec<String> 
 
 /// The vectors of patterns (one per type of `tys`) that match the values no row matches. `top` is whether `rows` is
 /// the whole matrix: below the top, a matrix without rows is one wildcard per column, not every combination.
-fn witnesses(rows: Vec<Vec<P>>, tys: &[Ty], adts: &TypeDefs, top: bool) -> Vec<Vec<String>> {
+fn witnesses(rows: Vec<Vec<P>>, tys: &[Ty], adts: &TypeDefs, top: bool, short: bool) -> Vec<Vec<String>> {
     let Some((first, rest)) = tys.split_first() else {
         return if rows.is_empty() { vec![Vec::new()] } else { Vec::new() };
     };
@@ -180,9 +186,9 @@ fn witnesses(rows: Vec<Vec<P>>, tys: &[Ty], adts: &TypeDefs, top: bool) -> Vec<V
                 let mut sub = sub_tys(first, c.clone(), adts);
                 let arity = sub.len();
                 sub.extend_from_slice(rest);
-                for mut w in witnesses(specialize(&rows, c.clone(), arity), &sub, adts, false) {
+                for mut w in witnesses(specialize(&rows, c.clone(), arity), &sub, adts, false, short) {
                     let tail = w.split_off(arity);
-                    let mut full = vec![apply(first, &c, &w, adts)];
+                    let mut full = vec![apply(first, &c, &w, adts, short)];
                     full.extend(tail);
                     out.push(full);
                 }
@@ -193,7 +199,7 @@ fn witnesses(rows: Vec<Vec<P>>, tys: &[Ty], adts: &TypeDefs, top: bool) -> Vec<V
             let default: Vec<Vec<P>> =
                 rows.iter().filter(|r| matches!(r[0], P::Wild)).map(|r| r[1..].to_vec()).collect();
             let mut out = Vec::new();
-            for mut w in witnesses(default, rest, adts, false) {
+            for mut w in witnesses(default, rest, adts, false, short) {
                 w.insert(0, "_".to_string());
                 out.push(w);
             }
@@ -220,7 +226,7 @@ fn pattern_name(name: &str) -> &str {
 }
 
 /// The pattern of constructor `c` of `ty` with `args` as its fields.
-fn apply(ty: &Ty, c: &Ctor, args: &[String], adts: &TypeDefs) -> String {
+fn apply(ty: &Ty, c: &Ctor, args: &[String], adts: &TypeDefs, short: bool) -> String {
     match (ty, c) {
         (Ty::Bool, Ctor::Bool(b)) => b.to_string(),
         (Ty::Tuple(_), Ctor::Single) => format!("({})", args.join(", ")),
@@ -231,7 +237,11 @@ fn apply(ty: &Ty, c: &Ctor, args: &[String], adts: &TypeDefs) -> String {
         }
         (Ty::Enum(a), Ctor::Variant(i)) => {
             let variant = &adts.enums[a.id].variants[*i];
-            let name = format!("{}.{}", pattern_name(&a.name), variant.name);
+            let name = if short {
+                format!(".{}", variant.name)
+            } else {
+                format!("{}.{}", pattern_name(&a.name), variant.name)
+            };
             match variant.shape {
                 VariantShape::Unit => name,
                 VariantShape::Tuple => format!("{name}({})", args.join(", ")),
@@ -699,6 +709,18 @@ mod tests {
         assert!(missing_patterns(&ty, &[&Pat::Wild], &defs).is_empty());
         let none: [&Pat; 0] = [];
         assert_eq!(missing_patterns(&Ty::Int(IntTy::I32), &none, &defs), ["_"]);
+    }
+
+    #[test]
+    fn missing_patterns_in_writes_the_dot_shorthand() {
+        let shape =
+            enum_def("Shape", vec![variant("Dot", vec![]), variant("Circle", vec![field("r", Ty::Int(IntTy::I32))])]);
+        let enums = [shape];
+        let defs = TypeDefs { structs: &[], enums: &enums };
+        let ty = Ty::Enum(adt("Shape", 0));
+        let dot = Pat::Variant(0, vec![]);
+        assert_eq!(missing_patterns_in(&ty, &[&dot], &defs, true), [".Circle(_)"]);
+        assert_eq!(missing_patterns_in(&ty, &[&dot], &defs, false), ["Shape.Circle(_)"]);
     }
 
     #[test]

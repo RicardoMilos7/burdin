@@ -77,7 +77,7 @@ fn the_missing_arms_of_a_plain_enum_follow_the_declaration() {
     let body = format!("{COLOR}fn code(c: Color): i32 {{\n    match c {{\n        Color.Red => 1,\n    }}\n}}\n");
     let (_, fixed) = fill(&body);
     assert!(
-        fixed.contains("        Color.Red => 1,\n        Color.Green => todo(),\n        Color.Blue => todo(),\n    }"),
+        fixed.contains("        Color.Red => 1,\n        .Green => todo(),\n        .Blue => todo(),\n    }"),
         "{fixed}"
     );
 }
@@ -87,7 +87,7 @@ fn a_last_arm_without_a_comma_gets_one() {
     let body = format!("{COLOR}fn code(c: Color): i32 {{\n    match c {{\n        Color.Blue => 3\n    }}\n}}\n");
     let (_, fixed) = fill(&body);
     assert!(
-        fixed.contains("        Color.Blue => 3,\n        Color.Red => todo(),\n        Color.Green => todo(),\n    }"),
+        fixed.contains("        Color.Blue => 3,\n        .Red => todo(),\n        .Green => todo(),\n    }"),
         "{fixed}"
     );
 }
@@ -96,7 +96,7 @@ fn a_last_arm_without_a_comma_gets_one() {
 fn a_block_arm_needs_no_comma_before_the_new_arms() {
     let body = format!("{COLOR}fn code(c: Color): i32 {{\n    match c {{\n        Color.Blue => {{ 3 }}\n    }}\n}}\n");
     let (_, fixed) = fill(&body);
-    assert!(fixed.contains("        Color.Blue => { 3 }\n        Color.Red => todo(),\n"), "{fixed}");
+    assert!(fixed.contains("        Color.Blue => { 3 }\n        .Red => todo(),\n"), "{fixed}");
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn a_match_with_no_arms_gets_all_of_them() {
     let (_, fixed) = fill(&body);
     assert!(
         fixed.contains(
-            "    match c {\n        Color.Red => todo(),\n        Color.Green => todo(),\n        Color.Blue => todo(),\n    }"
+            "    match c {\n        .Red => todo(),\n        .Green => todo(),\n        .Blue => todo(),\n    }"
         ),
         "{fixed}"
     );
@@ -128,7 +128,7 @@ fn area(s: Shape): i32 {
     let (_, fixed) = fill(body);
     assert!(
         fixed.contains(
-            "        Shape.Dot => 0,\n        Shape.Circle(_) => todo(),\n        Shape.Rect { w: _, h: _ } => todo(),\n"
+            "        Shape.Dot => 0,\n        .Circle(_) => todo(),\n        .Rect { w: _, h: _ } => todo(),\n"
         ),
         "{fixed}"
     );
@@ -138,18 +138,18 @@ fn area(s: Shape): i32 {
 fn the_missing_arm_of_an_option_is_none() {
     let body = "fn get(o: Option<i32>): i32 {\n    match o {\n        Option.Some(v) => v,\n    }\n}\n";
     let (_, fixed) = fill(body);
-    assert!(fixed.contains("        Option.Some(v) => v,\n        Option.None => todo(),\n    }"), "{fixed}");
+    assert!(fixed.contains("        Option.Some(v) => v,\n        .None => todo(),\n    }"), "{fixed}");
 
     let body = "fn get(o: Option<i32>): i32 {\n    match o {\n        Option.None => 0,\n    }\n}\n";
     let (_, fixed) = fill(body);
-    assert!(fixed.contains("        Option.None => 0,\n        Option.Some(_) => todo(),\n    }"), "{fixed}");
+    assert!(fixed.contains("        Option.None => 0,\n        .Some(_) => todo(),\n    }"), "{fixed}");
 }
 
 #[test]
 fn the_missing_arm_of_a_result_is_err() {
     let body = "fn get(r: Result<i32, i32>): i32 {\n    match r {\n        Result.Ok(v) => v,\n    }\n}\n";
     let (_, fixed) = fill(body);
-    assert!(fixed.contains("        Result.Ok(v) => v,\n        Result.Err(_) => todo(),\n    }"), "{fixed}");
+    assert!(fixed.contains("        Result.Ok(v) => v,\n        .Err(_) => todo(),\n    }"), "{fixed}");
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn a_tuple_of_enums_lists_the_uncovered_pairs() {
     let (_, fixed) = fill(&body);
     assert!(
         fixed.contains(
-            "        (Color.Red, Color.Red) => 1,\n        (Color.Red, Color.Green) => todo(),\n        (Color.Red, Color.Blue) => todo(),\n        (Color.Green, _) => todo(),\n        (Color.Blue, _) => todo(),\n    }"
+            "        (Color.Red, Color.Red) => 1,\n        (.Red, .Green) => todo(),\n        (.Red, .Blue) => todo(),\n        (.Green, _) => todo(),\n        (.Blue, _) => todo(),\n    }"
         ),
         "{fixed}"
     );
@@ -173,7 +173,7 @@ fn a_nested_payload_names_the_uncovered_inner_case() {
     );
     let (_, fixed) = fill(&body);
     assert!(
-        fixed.contains("        Option.Some(Color.Red) => 1,\n        Option.Some(Color.Green) => todo(),\n        Option.Some(Color.Blue) => todo(),\n    }"),
+        fixed.contains("        Option.Some(Color.Red) => 1,\n        .Some(.Green) => todo(),\n        .Some(.Blue) => todo(),\n    }"),
         "{fixed}"
     );
 }
@@ -184,7 +184,7 @@ fn an_arm_with_a_guard_does_not_cover_its_pattern() {
         "{COLOR}fn code(c: Color, big: bool): i32 {{\n    match c {{\n        Color.Red if big => 1,\n        Color.Green => 2,\n        Color.Blue => 3,\n    }}\n}}\n"
     );
     let (_, fixed) = fill(&body);
-    assert!(fixed.contains("        Color.Blue => 3,\n        Color.Red => todo(),\n    }"), "{fixed}");
+    assert!(fixed.contains("        Color.Blue => 3,\n        .Red => todo(),\n    }"), "{fixed}");
 }
 
 #[test]
@@ -234,10 +234,7 @@ fn a_wildcard_arm_of_a_plain_enum_becomes_the_remaining_variants() {
         "{COLOR}fn code(c: Color): i32 {{\n    match c {{\n        Color.Red => 1,\n        _ => 0,\n    }}\n}}\n"
     );
     let fixed = expand(&body);
-    assert!(
-        fixed.contains("        Color.Red => 1,\n        Color.Green => 0,\n        Color.Blue => 0,\n    }"),
-        "{fixed}"
-    );
+    assert!(fixed.contains("        Color.Red => 1,\n        .Green => 0,\n        .Blue => 0,\n    }"), "{fixed}");
 }
 
 #[test]
@@ -247,7 +244,7 @@ fn the_body_is_copied_whole_into_each_arm() {
     );
     let fixed = expand(&body);
     let block = "{\n            let n = 4\n            n * 2\n        }";
-    assert!(fixed.contains(&format!("        Color.Red => {block}\n        Color.Blue => {block}\n    }}")), "{fixed}");
+    assert!(fixed.contains(&format!("        .Red => {block}\n        .Blue => {block}\n    }}")), "{fixed}");
 }
 
 #[test]
@@ -267,9 +264,7 @@ fn area(s: Shape): i32 {
 ";
     let fixed = expand(body);
     assert!(
-        fixed.contains(
-            "        Shape.Dot => 0,\n        Shape.Circle(_) => 1,\n        Shape.Rect { w: _, h: _ } => 1,\n    }"
-        ),
+        fixed.contains("        Shape.Dot => 0,\n        .Circle(_) => 1,\n        .Rect { w: _, h: _ } => 1,\n    }"),
         "{fixed}"
     );
 }
@@ -279,7 +274,7 @@ fn a_wildcard_arm_of_an_option_or_a_bool_is_the_other_case() {
     let fixed = expand(
         "fn get(o: Option<i32>): i32 {\n    match o {\n        Option.Some(v) => v,\n        _ => 0,\n    }\n}\n",
     );
-    assert!(fixed.contains("        Option.Some(v) => v,\n        Option.None => 0,\n    }"), "{fixed}");
+    assert!(fixed.contains("        Option.Some(v) => v,\n        .None => 0,\n    }"), "{fixed}");
 
     let fixed = expand("fn get(b: bool): i32 {\n    match b {\n        true => 1,\n        _ => 0,\n    }\n}\n");
     assert!(fixed.contains("        true => 1,\n        false => 0,\n    }"), "{fixed}");
@@ -292,9 +287,7 @@ fn a_wildcard_in_a_tuple_expands_to_the_pairs_it_covers() {
     );
     let fixed = expand(&body);
     assert!(
-        fixed.contains(
-            "        (Color.Red, _) => 1,\n        (Color.Green, _) => 0,\n        (Color.Blue, _) => 0,\n    }"
-        ),
+        fixed.contains("        (Color.Red, _) => 1,\n        (.Green, _) => 0,\n        (.Blue, _) => 0,\n    }"),
         "{fixed}"
     );
 }
@@ -307,10 +300,7 @@ fn an_else_arm_expands_like_a_wildcard() {
     let (mut client, uri, text) = open(&body);
     let found = rewrites(&mut client, &uri, &text, "else =>");
     let fixed = apply_only(&client, &text, &found, "expand `else` into the remaining cases");
-    assert!(
-        fixed.contains("        Color.Red => 1,\n        Color.Green => 0,\n        Color.Blue => 0,\n    }"),
-        "{fixed}"
-    );
+    assert!(fixed.contains("        Color.Red => 1,\n        .Green => 0,\n        .Blue => 0,\n    }"), "{fixed}");
     assert_checks(&mut client, &uri, &fixed);
     assert_eq!(client.shutdown(), 0);
 }
@@ -340,9 +330,7 @@ fn a_wildcard_with_nothing_before_it_is_not_expanded_beyond_the_variants() {
     let body = format!("{COLOR}fn code(c: Color): i32 {{\n    match c {{\n        _ => 0,\n    }}\n}}\n");
     let fixed = expand(&body);
     assert!(
-        fixed.contains(
-            "    match c {\n        Color.Red => 0,\n        Color.Green => 0,\n        Color.Blue => 0,\n    }"
-        ),
+        fixed.contains("    match c {\n        .Red => 0,\n        .Green => 0,\n        .Blue => 0,\n    }"),
         "{fixed}"
     );
 }
@@ -357,7 +345,7 @@ fn the_cursor_inside_the_body_offers_the_arm_it_is_in_not_the_wildcard_around_it
     // On the inner `_ =>` only the inner match is expanded.
     let found = rewrites(&mut client, &uri, &text, "_ => 3");
     let fixed = apply_only(&client, &text, &found, "expand `_` into the remaining cases");
-    assert!(fixed.contains("            Color.Green => 3,\n            Color.Blue => 3,\n"), "{fixed}");
+    assert!(fixed.contains("            .Green => 3,\n            .Blue => 3,\n"), "{fixed}");
     assert!(fixed.contains("        _ => match d {"), "{fixed}");
     assert_checks(&mut client, &uri, &fixed);
     assert_eq!(client.shutdown(), 0);
