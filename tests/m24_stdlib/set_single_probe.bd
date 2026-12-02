@@ -1,0 +1,161 @@
+//@ burdin-test passed=5 failed=0
+
+// `Set.insert` looks the element up once (issue #1029): the old insert asked `contains_key` and then `insert`, two
+// hashes and two probes for a new element. Elements hash structurally and `Hash` cannot be written by hand
+// (spec/derives.md), so the tests count the comparisons a probe makes. A probe compares only entries with the same
+// hash, so the new-element path is observed with `Lonely`, a key that never equals itself (like a NaN): inserting a
+// second, structurally identical one collides with the first, compares once per probe, and is stored as new. Under
+// `burdin test`'s checking allocator (spec/allocators.md, AL9), the conversions and the operations whose size is
+// known allocate their result once.
+
+static mut EQ_CALLS: i32 = 0
+
+struct Key : Hash {
+    id: i32,
+}
+
+Key : Eq {
+    fn eq(self, other: Key): bool {
+        unsafe { EQ_CALLS = EQ_CALLS + 1 }
+        self.id == other.id
+    }
+}
+
+struct Lonely : Hash {
+    id: i32,
+}
+
+Lonely : Eq {
+    fn eq(self, other: Lonely): bool {
+        unsafe { EQ_CALLS = EQ_CALLS + 1 }
+        false
+    }
+}
+
+fn eq_calls(): i32 {
+    unsafe { EQ_CALLS }
+}
+
+fn numbers(lo: i32, hi: i32): List<i32> {
+    let mut xs = List<i32>.with_capacity((hi - lo) as usize)
+    let mut i = lo
+    while i < hi {
+        xs.push(i)
+        i = i + 1
+    }
+    xs
+}
+
+test "insert probes once" {
+    let mut s = Set<Key>.new()
+    let before_new = eq_calls()
+    assert(s.insert(Key { id: 1 }))?
+    assert_eq(eq_calls() - before_new, 0)?
+
+    let before_again = eq_calls()
+    assert(!s.insert(Key { id: 1 }))?
+    assert_eq(eq_calls() - before_again, 1)?
+    assert_eq(s.len(), 1)?
+
+    let mut lonely = Set<Lonely>.new()
+    assert(lonely.insert(Lonely { id: 1 }))?
+    let before_collision = eq_calls()
+    assert(lonely.insert(Lonely { id: 1 }))?
+    // One probe past the colliding entry; the old insert probed twice and compared twice.
+    assert_eq(eq_calls() - before_collision, 1)?
+    assert_eq(lonely.len(), 2)?
+}
+
+test "conversions allocate once" {
+    let items = numbers(0, 100)
+    let before_from = __alloc_count()
+    let s = Set<i32>.from_list(items)
+    assert_eq(__alloc_count() - before_from, 1)?
+    assert_eq(s.len(), 100)?
+
+    let before_to = __alloc_count()
+    let listed = s.to_list()
+    assert_eq(__alloc_count() - before_to, 1)?
+    assert_eq(listed.len(), 100)?
+
+    let before_clone = __alloc_count()
+    let copy = s.clone()
+    assert_eq(__alloc_count() - before_clone, 1)?
+    assert(copy == s)?
+
+    let before_into = __alloc_count()
+    let owned = copy.into_list()
+    assert_eq(__alloc_count() - before_into, 1)?
+    assert_eq(owned.len(), 100)?
+
+    let before_array = __alloc_count()
+    let small = Set<i32>.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10])
+    assert_eq(__alloc_count() - before_array, 1)?
+    assert_eq(small.len(), 10)?
+}
+
+test "extend reserves" {
+    let mut s = Set<i32>.new()
+    let first = numbers(0, 100)
+    let before_empty = __alloc_count()
+    s.extend(first)
+    assert_eq(__alloc_count() - before_empty, 1)?
+
+    // Into a non-empty set, half the batch is reserved: a batch that is half new grows the table once.
+    let second = numbers(50, 150)
+    let before_more = __alloc_count()
+    s.extend(second)
+    assert(__alloc_count() - before_more <= 1)?
+    assert_eq(s.len(), 150)?
+}
+
+test "operations allocate their result once" {
+    let a = Set<i32>.from_list(numbers(0, 60))
+    let b = Set<i32>.from_list(numbers(40, 100))
+
+    let before_union = __alloc_count()
+    let u = a.union(b)
+    assert_eq(__alloc_count() - before_union, 1)?
+    assert_eq(u.len(), 100)?
+
+    let before_inter = __alloc_count()
+    let i = a.intersection(b)
+    assert_eq(__alloc_count() - before_inter, 1)?
+    assert_eq(i.len(), 20)?
+
+    let before_diff = __alloc_count()
+    let d = a.difference(b)
+    assert_eq(__alloc_count() - before_diff, 1)?
+    assert_eq(d.len(), 40)?
+
+    let before_sym = __alloc_count()
+    let x = a.symmetric_difference(b)
+    assert_eq(__alloc_count() - before_sym, 1)?
+    assert_eq(x.len(), 80)?
+
+    let none = Set<i32>.new()
+    let before_empty = __alloc_count()
+    let e = a.intersection(none)
+    assert_eq(__alloc_count() - before_empty, 0)?
+    assert(e.is_empty())?
+}
+
+test "operations keep their results" {
+    let small = Set<i32>.from([1, 2])
+    let large = Set<i32>.from([2, 3, 4, 5])
+    assert_eq(small.intersection(large), Set<i32>.from([2]))?
+    assert_eq(large.intersection(small), Set<i32>.from([2]))?
+    assert(!small.is_disjoint(large))?
+    assert(!large.is_disjoint(small))?
+    assert(Set<i32>.from([9]).is_disjoint(large))?
+    assert(large.is_disjoint(Set<i32>.from([9])))?
+    assert_eq(small.union(large), Set<i32>.from([1, 2, 3, 4, 5]))?
+    assert_eq(small.symmetric_difference(large), Set<i32>.from([1, 3, 4, 5]))?
+    assert_eq(large.difference(small), Set<i32>.from([3, 4, 5]))?
+
+    let mut words = Set<String>.new()
+    assert(words.insert(String.from("a")))?
+    assert(!words.insert(String.from("a")))?
+    assert(words.insert(String.from("b")))?
+    assert_eq(words.len(), 2)?
+}

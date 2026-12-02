@@ -1,0 +1,42 @@
+// `std/src/map.bd` (issue #1031): `upsert` and `get_or_insert_with` with one probe, on a word-count workload and on
+// integer keys.
+
+priv fn words(n: usize): List<String> {
+    let mut out = List<String>.with_capacity(n)
+    let mut i: usize = 0
+    while i < n {
+        out.push(format("word{}", (i * 7919) % 1000))
+        i = i + 1
+    }
+    out
+}
+
+bench "upsert word count 200k" {
+    let text = words(200000)
+    let mut counts = Map<String, i32>.new()
+    for w in text.into_iter() {
+        counts.upsert(w, 1, |n| { *n = *n + 1 })
+    }
+    black_box(counts)
+}
+
+bench "upsert 1M integer keys" {
+    let mut counts = Map<i32, i32>.new()
+    let mut i = 0
+    while i < 1000000 {
+        counts.upsert(i % 50000, 1, |n| { *n = *n + 1 })
+        i = i + 1
+    }
+    black_box(counts)
+}
+
+bench "get_or_insert_with 1M integer keys" {
+    let mut m = Map<i32, i32>.new()
+    let mut i = 0
+    while i < 1000000 {
+        let v = m.get_or_insert_with(i % 50000, || 0)
+        *v = *v + 1
+        i = i + 1
+    }
+    black_box(m)
+}

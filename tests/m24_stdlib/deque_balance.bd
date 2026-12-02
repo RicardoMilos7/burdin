@@ -1,0 +1,142 @@
+//@ burdin-test passed=5 failed=0
+
+// A pop from an empty end of a `Deque` moves the nearer half of the other end over, not all of it, so pops from
+// both ends in any mix are amortized O(1) (issue #1028). Before, alternating `pop_front` and `pop_back` on a deque
+// held in one half moved every element on every pop: 100,000 elements took over half a minute, and the timeout below
+// fails that. `from_list` adopts the list and `into_list` hands back the back half when it holds everything, so
+// under `burdin test`'s checking allocator (spec/allocators.md, AL9) neither allocates; `extend` grows once.
+
+test "alternating pops take linear time" [timeout(10000)] {
+    let mut d = Deque<i64>.new()
+    let mut i: i64 = 0
+    while i < 100000 {
+        d.push_back(i)
+        i = i + 1
+    }
+    let mut lo: i64 = 0
+    let mut hi: i64 = 99999
+    while !d.is_empty() {
+        assert_eq(d.pop_front(), Option.Some(lo))?
+        lo = lo + 1
+        if !d.is_empty() {
+            assert_eq(d.pop_back(), Option.Some(hi))?
+            hi = hi - 1
+        }
+    }
+    assert_eq(lo, hi + 1)?
+}
+
+// A deterministic mix of pushes and pops at both ends against a list kept in front-to-back order.
+test "mixed operations match a list" {
+    let mut d = Deque<String>.new()
+    let mut model = List<String>.new()
+    let mut seed: u32 = 12345
+    let mut step = 0
+    while step < 4000 {
+        seed = seed.wrapping_mul(1103515245).wrapping_add(12345)
+        let pick = (seed >> 16) % 5
+        if pick == 0 {
+            d.push_back(step.to_string())
+            model.push(step.to_string())
+        } else if pick == 1 {
+            d.push_front(step.to_string())
+            model.insert(0, step.to_string())
+        } else if pick == 2 {
+            let expected: Option<String> = if model.is_empty() { Option.None } else { Option.Some(model.remove(0)) }
+            assert_eq(d.pop_front(), expected)?
+        } else if pick == 3 {
+            assert_eq(d.pop_back(), model.pop())?
+        } else {
+            assert_eq(d.len(), model.len())?
+            if !model.is_empty() {
+                let mid = model.len() / 2
+                assert_eq(d[mid].as_str(), model[mid].as_str())?
+                assert_eq(d.front().unwrap().as_str(), model[0].as_str())?
+                assert_eq(d.back().unwrap().as_str(), model[model.len() - 1].as_str())?
+            }
+        }
+        step = step + 1
+    }
+    assert_eq(d.into_list(), model)?
+}
+
+test "conversions move without copying" {
+    let mut items = List<i32>.with_capacity(64)
+    for i in 0..64 {
+        items.push(i)
+    }
+    let before_from = __alloc_count()
+    let mut d = Deque<i32>.from_list(items)
+    assert_eq(__alloc_count() - before_from, 0)?
+    d.push_back(64)
+
+    let before_into = __alloc_count()
+    let back = d.into_list()
+    assert(__alloc_count() - before_into == 0)?
+    assert_eq(back.len(), 65)?
+    assert_eq(back[64], 64)?
+
+    // With elements in the front half, `into_list` allocates the result once.
+    let mut split = Deque<i32>.from([1, 2, 3])
+    split.push_front(0)
+    let before_split = __alloc_count()
+    let joined = split.into_list()
+    assert_eq(__alloc_count() - before_split, 1)?
+    assert_eq(joined, [0, 1, 2, 3].into_iter().collect())?
+}
+
+test "extend grows once" {
+    let mut d = Deque<i32>.from([1])
+    let mut more = List<i32>.with_capacity(100)
+    for i in 0..100 {
+        more.push(i)
+    }
+    let before = __alloc_count()
+    d.extend(more)
+    assert(__alloc_count() - before <= 1)?
+    assert_eq(d.len(), 101)?
+    assert_eq(d[100], 99)?
+
+    let before_array = __alloc_count()
+    let a = Deque<i32>.from([1, 2, 3, 4, 5, 6, 7, 8, 9])
+    assert_eq(__alloc_count() - before_array, 1)?
+    assert_eq(a.len(), 9)?
+}
+
+// A rebalance moves owned elements: each is dropped once, whichever end it leaves from.
+
+static mut DROPS: i32 = 0
+
+struct Token {
+    id: i32,
+}
+
+Token : Drop {
+    fn drop(mut self) {
+        unsafe { DROPS = DROPS + 1 }
+    }
+}
+
+fn drops(): i32 {
+    unsafe { DROPS }
+}
+
+test "rebalanced elements drop once" {
+    {
+        let mut d = Deque<Token>.new()
+        for i in 0..10 {
+            d.push_back(Token { id: i })
+        }
+        let first = d.pop_front().unwrap()
+        assert_eq(first.id, 0)?
+        let last = d.pop_back().unwrap()
+        assert_eq(last.id, 9)?
+        for i in 10..20 {
+            d.push_front(Token { id: i })
+        }
+        let again = d.pop_back().unwrap()
+        assert_eq(again.id, 8)?
+        assert_eq(d.len(), 17)?
+    }
+    assert_eq(drops(), 20)?
+}
