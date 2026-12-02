@@ -1,0 +1,145 @@
+// Small text helpers shared by the other modules: name conversions, edit distance, and the suggestion rule
+// (spec/args.md, ARG11).
+
+/// `dry_run` and `DryRun` both become `dry-run` (ARG3, ARG14).
+priv fn kebab(text: str): String {
+    let chars = text.to_char_list()
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < chars.len() {
+        let c = chars[i]
+        if c == '_' {
+            out.push('-')
+        } else if c.is_uppercase() {
+            let mut split = false
+            if i > 0 {
+                let prev = chars[i - 1]
+                if prev.is_lowercase() || prev.is_digit(10) {
+                    split = true
+                } else if prev.is_uppercase() && i + 1 < chars.len() && chars[i + 1].is_lowercase() {
+                    split = true
+                }
+            }
+            if split {
+                out.push('-')
+            }
+            out.push(c.to_lowercase())
+        } else {
+            out.push(c)
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// `dry-run` and `dry_run` become `DryRun`: the guess at a variant name when the real names are not known (ARG14).
+priv fn pascal(text: str): String {
+    let mut out = String.new()
+    let mut up = true
+    for c in text.chars() {
+        if c == '-' || c == '_' {
+            up = true
+        } else if up {
+            out.push(c.to_uppercase())
+            up = false
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+
+/// The edit distance of two texts, counting an insertion, a deletion, a substitution, and the swap of two
+/// neighbouring characters as one step.
+priv fn edit_distance(a: str, b: str): usize {
+    let x = a.to_char_list()
+    let y = b.to_char_list()
+    let width = y.len() + 1
+    let mut table = List<usize>.new()
+    table.resize((x.len() + 1) * width, 0)
+    let mut i: usize = 0
+    while i <= x.len() {
+        table[i * width] = i
+        i = i + 1
+    }
+    let mut j: usize = 0
+    while j <= y.len() {
+        table[j] = j
+        j = j + 1
+    }
+    i = 1
+    while i <= x.len() {
+        j = 1
+        while j <= y.len() {
+            let cost: usize = if x[i - 1] == y[j - 1] { 0 } else { 1 }
+            let mut best = table[(i - 1) * width + j] + 1
+            let left = table[i * width + j - 1] + 1
+            if left < best {
+                best = left
+            }
+            let diagonal = table[(i - 1) * width + j - 1] + cost
+            if diagonal < best {
+                best = diagonal
+            }
+            if i > 1 && j > 1 && x[i - 1] == y[j - 2] && x[i - 2] == y[j - 1] {
+                let swapped = table[(i - 2) * width + j - 2] + 1
+                if swapped < best {
+                    best = swapped
+                }
+            }
+            table[i * width + j] = best
+            j = j + 1
+        }
+        i = i + 1
+    }
+    table[x.len() * width + y.len()]
+}
+
+/// The candidate closest to `word`, when one is close enough to be a typo of it (ARG11): within one third of the
+/// word's length, and at least one step.
+priv fn closest(word: str, candidates: List<String>): Option<String> {
+    let mut limit = word.char_count() / 3
+    if limit < 1 {
+        limit = 1
+    }
+    let mut best: Option<String> = Option.None
+    let mut best_distance = limit + 1
+    for candidate in candidates {
+        let d = edit_distance(word, candidate.as_str())
+        if d < best_distance && d > 0 {
+            best_distance = d
+            best = Option.Some(candidate.clone())
+        }
+    }
+    best
+}
+
+/// Whether an environment value counts as "on" for a flag (ARG8): anything but empty, `0`, `false`, `no`, `off`.
+priv fn truthy(text: str): bool {
+    let lower = text.to_lowercase()
+    let t = lower.as_str()
+    !(t == "" || t == "0" || t == "false" || t == "no" || t == "off")
+}
+
+/// `text` padded with spaces on the right to `width` characters.
+priv fn pad(text: str, width: usize): String {
+    let mut out = String.from(text)
+    let mut n = text.char_count()
+    while n < width {
+        out.push(' ')
+        n = n + 1
+    }
+    out
+}
+
+/// The arguments of this process without the program name.
+priv fn env_args(): List<String> {
+    let all = env.args()
+    let mut out = List<String>.new()
+    let mut i: usize = 1
+    while i < all.len() {
+        out.push(all[i].clone())
+        i = i + 1
+    }
+    out
+}

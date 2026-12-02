@@ -72,7 +72,9 @@ not updated and may disagree with the repository.
    reports, and why it is an experiment, not a security claim, `spec/math.md` is the `math` package: the integer, scalar,
    statistics, vector, and matrix functions over `f64`, and which bad inputs panic and which give `Option.None`, `spec/x509.md`
    is the `x509` package: DER, `derive Asn1`, PEM, keys, certificates, CRLs, CSRs, PKCS#12 import, RFC 5280 path
-   validation, and certificate generation, and why it is an experiment, not a security claim, `spec/tls.md` is the `tls` package: OpenSSL 3 through the
+   validation, and certificate generation, and why it is an experiment, not a security claim, `spec/args.md` is the `args`
+   package: the `Command`/`Arg` builder, the parsing rules, environment fallbacks, the help and error texts, `derive Args`,
+   and the completion scripts and manual pages generated from the command, `spec/tls.md` is the `tls` package: OpenSSL 3 through the
    C bridge as the backend, the memory-BIO engine, configuration and verification, certificates and keys, the stream,
    errors, and linking (the decision, issue #322),
    `spec/toolchain.md` is the toolchain manager: `burdin
@@ -156,6 +158,7 @@ python3 tests/check_toml.py              check the `toml` official package: the 
 python3 tests/check_crypto.py            check the `crypto` official package: ~500 known-answer vectors (tests/crypto), the error messages, the implicit `use crypto` load, and its official pin
 python3 tests/check_math.py              check the `math` official package: ~2,400 known-answer cases (tests/math), the runner, the implicit `use math` load, and its official pin
 python3 tests/check_x509.py              check the `x509` official package: ~160 OpenSSL-made fixtures (tests/x509), generated objects read back by OpenSSL, the implicit `use x509` load, and its official pin
+python3 tests/check_args.py              check the `args` official package: the parse, derive, help, completion, and man-page fixtures (tests/args), exit statuses, shell syntax checks, the implicit `use args` load, and its official pin
 python3 tests/check_link.py              check the `[link]` manifest table: a dependency's libraries reach the link by name, target tables, and the manifest errors (needs a built driver)
 python3 tests/check_tls.py               check the `tls` official package: the committed test certificates, the conformance program (clients and servers over 127.0.0.1), the declared OpenSSL symbols, the README's examples, the implicit `use tls` load, and its official pin (needs OpenSSL 3 to link)
 python3 tests/check_toolchain.py         check the toolchain manager and the `burdin` proxy against fixture releases (needs rustc and curl)

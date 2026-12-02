@@ -1,0 +1,7 @@
+error kind: UnknownSubcommand
+error: unknown subcommand 'ad'
+  did you mean 'add'?
+
+Usage: git remote [OPTIONS] <COMMAND>
+
+For more information, try 'git remote --help'.

@@ -1,0 +1,10 @@
+ok
+command: git
+dir: values=[] n=0 present=false source=Default
+no_pager: values=[] n=0 present=false source=Default
+verbose: values=[] n=0 present=false source=Default
+subcommand: log
+  command: git log
+  format: values=["short"] n=0 present=true source=Default
+  max_count: values=["5"] n=1 present=true source=Env
+  author: values=[] n=0 present=false source=Default

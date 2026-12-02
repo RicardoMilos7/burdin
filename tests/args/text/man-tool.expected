@@ -1,0 +1,44 @@
+.TH TOOL 1 "" "tool 1.2.0"
+.SH NAME
+tool \- Does things
+.SH SYNOPSIS
+.nf
+tool [OPTIONS] <FILES>...
+.fi
+.SH ARGUMENTS
+.TP
+\fIFILES\fR
+Input files
+.SH OPTIONS
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+More output
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Less output
+.TP
+\fB\-j\fR, \fB\-\-jobs\fR \fIN\fR
+Parallel jobs
+.TP
+\fB\-\-color\fR \fICOLOR\fR
+When to color
+.TP
+\fB\-t\fR, \fB\-\-tag\fR \fITAG\fR
+A tag; may be repeated
+.TP
+\fB\-\-config\fR \fIFILE\fR
+Config file
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH NOTES
+.nf
+Examples:
+  tool \-vv a.txt b.txt
+  tool \-\-jobs 8 \-\- \-odd\-name
+.fi
+.SH "SEE ALSO"
+\fBtool\fR(1)

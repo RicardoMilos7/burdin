@@ -1,0 +1,1 @@
+Cli { verbose: 2, dry_run: true, jobs: Some(3), tags: ["a", "b"], color: HttpOnly, ratio: 1.5, name: "x", cmd: None }

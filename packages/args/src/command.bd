@@ -1,0 +1,514 @@
+// `Command`: a command with its arguments and subcommands, and the entry points that parse (spec/args.md, ARG1-ARG4).
+
+use arg.Arg
+use complete
+use complete.Shell
+use errors.ArgsError
+use help
+use man
+use matches.Matches
+use parse
+use util
+use util.kebab
+
+/// A command: its name, what it does, its arguments, and its subcommands. It is built by chaining; every method
+/// takes the command and returns the changed one.
+///
+/// ```
+/// # use args.{Arg, Command, split_args}
+/// let cmd = Command.new("tool")
+///     .version("1.2.0")
+///     .about("Does things")
+///     .arg(Arg.flag("verbose").short('v').count().help("More output"))
+///     .arg(Arg.option("jobs").short('j').value_name("N").default("4"))
+///     .arg(Arg.positional("files").repeated().required())
+/// let m = cmd.try_parse(split_args("-vv -j 8 a b")).unwrap()
+/// assert_eq(m.count("verbose"), 2)
+/// assert_eq(m.get<u32>("jobs").unwrap(), 8)
+/// assert_eq(m.get_all<String>("files").unwrap().len(), 2)
+/// ```
+struct Command {
+    name: String,
+    version: Option<String>,
+    about: Option<String>,
+    /// Text printed after the options in help and in the manual page's notes.
+    after_help: Option<String>,
+    args: List<Arg>,
+    subs: List<Heap<Command>>,
+    /// Whether a subcommand must be given.
+    sub_required: bool,
+    /// The struct field that holds the chosen subcommand (`subcommands_into`).
+    sub_field: Option<String>,
+    /// The enum variant this command is when it is a subcommand of an enum field (`variant`).
+    variant: Option<String>,
+    hidden: bool,
+}
+
+Command {
+    /// A command with no arguments.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let cmd = Command.new("tool")
+    /// assert_eq(cmd.usage().as_str(), "Usage: tool [OPTIONS]")
+    /// ```
+    fn new(name: str): Command {
+        Command {
+            name: name.to_string(),
+            version: Option.None,
+            about: Option.None,
+            after_help: Option.None,
+            args: List<Arg>.new(),
+            subs: List<Heap<Command>>.new(),
+            sub_required: false,
+            sub_field: Option.None,
+            variant: Option.None,
+            hidden: false,
+        }
+    }
+
+    /// The command for the type `derive Args` was applied to: its name is the type's name in kebab-case.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let c = Command.for_type("ListAll")
+    /// assert_eq(c.name.as_str(), "list-all")
+    /// ```
+    fn for_type(type_name: str): Command {
+        Command.new(kebab(type_name).as_str())
+    }
+
+    /// Changes the command's name (the program name, or the subcommand's word).
+    ///
+    /// ```
+    /// # use args.Command
+    /// let c = Command.new("tool").name("other")
+    /// assert_eq(c.name.as_str(), "other")
+    /// ```
+    fn name(own self, name: str): Command {
+        let mut c = self
+        c.name = name.to_string()
+        c
+    }
+
+    /// The version `--version` prints. A command with no version has no `-V`.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let c = Command.new("tool").version("1.2.0")
+    /// assert_eq(c.version, Option.Some("1.2.0".to_string()))
+    /// ```
+    fn version(own self, version: str): Command {
+        let mut c = self
+        c.version = Option.Some(version.to_string())
+        c
+    }
+
+    /// The description at the top of help.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let c = Command.new("tool").about("Does things")
+    /// assert_eq(c.about, Option.Some("Does things".to_string()))
+    /// ```
+    fn about(own self, text: str): Command {
+        let mut c = self
+        c.about = Option.Some(text.to_string())
+        c
+    }
+
+    /// Text printed after the options in help.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let c = Command.new("tool").after_help("Examples:\n  tool a.txt")
+    /// assert(c.help().contains("Examples:"))
+    /// ```
+    fn after_help(own self, text: str): Command {
+        let mut c = self
+        c.after_help = Option.Some(text.to_string())
+        c
+    }
+
+    /// Adds an argument. An argument with the id of an existing one replaces it.
+    ///
+    /// ```
+    /// # use args.{Arg, Command}
+    /// let c = Command.new("tool").arg(Arg.flag("quiet")).arg(Arg.flag("quiet").short('q'))
+    /// assert_eq(c.args.len(), 1)
+    /// assert_eq(c.args[0].short, Option.Some('q'))
+    /// ```
+    fn arg(own self, own arg: Arg): Command {
+        let mut c = self
+        let mut at: Option<usize> = Option.None
+        let mut i: usize = 0
+        while i < c.args.len() {
+            let same = c.args[i].id == arg.id
+            if same {
+                at = Option.Some(i)
+            }
+            i = i + 1
+        }
+        match at {
+            Option.Some(index) => c.args[index] = arg,
+            Option.None => c.args.push(arg),
+        }
+        c
+    }
+
+    /// Adds a subcommand.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let c = Command.new("git").subcommand(Command.new("add")).subcommand(Command.new("log"))
+    /// assert_eq(c.subs.len(), 2)
+    /// ```
+    fn subcommand(own self, own sub: Command): Command {
+        let mut c = self
+        c.subs.push(Heap.new(sub))
+        c
+    }
+
+    /// A subcommand must be given.
+    ///
+    /// ```
+    /// # use args.{Command, ErrorKind, split_args}
+    /// let c = Command.new("git").subcommand(Command.new("add")).subcommand_required()
+    /// let e = c.try_parse(split_args("")).unwrap_err()
+    /// assert_eq(e.kind, ErrorKind.MissingSubcommand)
+    /// ```
+    fn subcommand_required(own self): Command {
+        let mut c = self
+        c.sub_required = true
+        c
+    }
+
+    /// The name of the enum variant this command stands for when it is read into an enum field. The default is the
+    /// command's name in PascalCase (`list-all` is `ListAll`) (ARG14).
+    ///
+    /// ```
+    /// # use args.Command
+    /// let c = Command.new("ls").variant("List")
+    /// assert_eq(c.variant, Option.Some("List".to_string()))
+    /// ```
+    fn variant(own self, name: str): Command {
+        let mut c = self
+        c.variant = Option.Some(name.to_string())
+        c
+    }
+
+    /// The command is left out of help, completions, and the manual page.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let c = Command.new("git").subcommand(Command.new("internal").hidden())
+    /// assert(!c.help().contains("internal"))
+    /// ```
+    fn hidden(own self): Command {
+        let mut c = self
+        c.hidden = true
+        c
+    }
+
+    /// Changes the argument `id` with `edit`. It panics when the command has no argument of that name, naming it, so
+    /// a misspelt id cannot go unnoticed (ARG4).
+    ///
+    /// ```
+    /// # use args.{Arg, Command}
+    /// let cmd = Command.new("tool")
+    ///     .arg(Arg.flag("verbose"))
+    ///     .configure("verbose", |a| a.short('v').help("More output"))
+    /// assert_eq(cmd.args[0].short, Option.Some('v'))
+    /// ```
+    fn configure(own self, id: str, edit: Fn(Arg): Arg): Command {
+        let mut c = self
+        let old = c.args
+        let mut found = false
+        let mut args = List<Arg>.new()
+        for a in old.into_iter() {
+            let hit = a.id.as_str() == id
+            if hit {
+                found = true
+                args.push(edit(a))
+            } else {
+                args.push(a)
+            }
+        }
+        if !found {
+            panic(format("args: command '{}' has no argument named '{}'", c.name, id))
+        }
+        c.args = args
+        c
+    }
+
+    /// Changes the subcommand named `name` with `edit`. It panics when there is none.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let c = Command.new("git")
+    ///     .subcommand(Command.new("add"))
+    ///     .configure_subcommand("add", |s| s.about("Add files"))
+    /// assert(c.help().contains("Add files"))
+    /// ```
+    fn configure_subcommand(own self, name: str, edit: Fn(Command): Command): Command {
+        let mut c = self
+        let old = c.subs
+        let mut found = false
+        let mut subs = List<Heap<Command>>.new()
+        for h in old.into_iter() {
+            let s = *h
+            let hit = s.name.as_str() == name
+            if hit {
+                found = true
+                subs.push(Heap.new(edit(s)))
+            } else {
+                subs.push(Heap.new(s))
+            }
+        }
+        if !found {
+            panic(format("args: command '{}' has no subcommand named '{}'", c.name, name))
+        }
+        c.subs = subs
+        c
+    }
+
+    /// Declares that the enum field `field` of the struct `parse_into` reads holds the subcommand: the subcommand that
+    /// is chosen decides the variant (ARG14). The subcommands themselves are added with `subcommand`. It removes the
+    /// option `derive Args` made for the field.
+    ///
+    /// ```
+    /// # use args.{Arg, Command}
+    /// let c = Command.new("cli").arg(Arg.option("cmd")).subcommand_field("cmd")
+    /// assert_eq(c.sub_field, Option.Some("cmd".to_string()))
+    /// assert_eq(c.args.len(), 0)
+    /// ```
+    fn subcommand_field(own self, field: str): Command {
+        let mut c = self
+        let mut args = List<Arg>.new()
+        let old = c.args
+        for a in old.into_iter() {
+            let hit = a.id.as_str() == field
+            if !hit {
+                args.push(a)
+            }
+        }
+        c.args = args
+        c.sub_field = Option.Some(field.to_string())
+        c
+    }
+
+    /// Adds the argument a struct field stands for (`derive Args`, ARG13): `bool` is a flag, `Option<T>` an optional
+    /// option, `List<T>` a repeated option, and any other type a required option with one value.
+    ///
+    /// ```
+    /// # use args.{ArgKind, Command}
+    /// let c = Command.new("cli").field("verbose", "bool").field("jobs", "Option<u32>").field("name", "String")
+    /// assert_eq(c.args[0].kind, ArgKind.Flag)
+    /// assert(!c.args[1].required)
+    /// assert(c.args[2].required)
+    /// ```
+    fn field(own self, name: str, type_name: str): Command {
+        self.arg(parse.arg_for_field(name, type_name))
+    }
+
+    /// Checks the definition: no two arguments with one id, long name, or short name, no value after a repeated
+    /// positional, and subcommands with distinct names. Parsing does not call it; call it in a test of your command.
+    ///
+    /// ```
+    /// # use args.{Arg, Command}
+    /// let bad = Command.new("tool").arg(Arg.flag("a").short('x')).arg(Arg.flag("b").short('x'))
+    /// assert(bad.validate().is_err())
+    /// ```
+    fn validate(self): Result<(), ArgsError> {
+        parse.validate(self, self.name.as_str())
+    }
+
+    // ----- parsing -----
+
+    /// Parses the arguments of this process. `--help` and `--version` print to standard output and exit with status 0;
+    /// a usage error prints to standard error and exits with status 2 (ARG9).
+    ///
+    /// ```
+    /// # use args.{Arg, Command}
+    /// let cmd = Command.new("tool").arg(Arg.option("jobs").default("4"))
+    /// // A program calls `parse_env` where it starts; this guard only keeps a test from reading its own arguments.
+    /// if env.args().len() > 1000 {
+    ///     let m = cmd.parse_env()
+    ///     println("{}", m.get<u32>("jobs").unwrap())
+    /// }
+    /// ```
+    fn parse_env(self): Matches {
+        self.parse_args(util.env_args())
+    }
+
+    /// Like `parse_env` with the arguments given (the program name is not part of them).
+    ///
+    /// ```
+    /// # use args.{Arg, Command, split_args}
+    /// let cmd = Command.new("tool").arg(Arg.option("jobs").short('j').default("4"))
+    /// let m = cmd.parse_args(split_args("-j 8"))
+    /// assert_eq(m.get<u32>("jobs").unwrap(), 8)
+    /// ```
+    fn parse_args(self, argv: List<String>): Matches {
+        match self.try_parse(argv) {
+            Result.Ok(m) => m,
+            Result.Err(e) => exit_with(e),
+        }
+    }
+
+    /// Parses `argv` (the arguments after the program name). It never exits: `--help` and `--version` come back as
+    /// an error of kind `Help` or `Version` whose message is the text.
+    ///
+    /// ```
+    /// # use args.{Command, ErrorKind, split_args}
+    /// let cmd = Command.new("tool").version("1.0")
+    /// let e = cmd.try_parse(split_args("--version")).unwrap_err()
+    /// assert_eq(e.kind, ErrorKind.Version)
+    /// assert_eq(e.message.as_str(), "tool 1.0")
+    /// ```
+    fn try_parse(self, argv: List<String>): Result<Matches, ArgsError> {
+        parse.parse_command(self, argv, 0, self.name.as_str())
+    }
+
+    /// Parses `argv` and reads the result into a `T` (a struct with `derive Args` and `Deserialize`, ARG13).
+    ///
+    /// ```
+    /// # use args.{Args, Command, split_args}
+    /// struct Cli: Deserialize, Args {
+    ///     jobs: Option<u32>
+    ///     quiet: bool
+    /// }
+    /// let cli = Cli.command().try_parse_into<Cli>(split_args("--jobs 3 --quiet")).unwrap()
+    /// assert_eq(cli.jobs, Option.Some(3))
+    /// assert(cli.quiet)
+    /// ```
+    fn try_parse_into<T: Deserialize>(self, argv: List<String>): Result<T, ArgsError> {
+        let m = self.try_parse(argv)?
+        m.deserialize<T>()
+    }
+
+    /// Parses the arguments of this process into a `T`, exiting as `parse_env` does.
+    ///
+    /// ```
+    /// # use args.{Args, Command}
+    /// struct Cli: Deserialize, Args {
+    ///     jobs: Option<u32>
+    /// }
+    /// // A program calls `parse_into` where it starts; this guard only keeps a test from reading its own arguments.
+    /// if env.args().len() > 1000 {
+    ///     let cli = Cli.command().parse_into<Cli>()
+    ///     println("{:?}", cli.jobs)
+    /// }
+    /// ```
+    fn parse_into<T: Deserialize>(self): T {
+        self.parse_args_into<T>(util.env_args())
+    }
+
+    /// Like `parse_into` with the arguments given.
+    ///
+    /// ```
+    /// # use args.{Args, Command, split_args}
+    /// struct Cli: Deserialize, Args {
+    ///     name: String
+    /// }
+    /// let cli = Cli.command().parse_args_into<Cli>(split_args("--name Ada"))
+    /// assert_eq(cli.name.as_str(), "Ada")
+    /// ```
+    fn parse_args_into<T: Deserialize>(self, argv: List<String>): T {
+        match self.try_parse_into<T>(argv) {
+            Result.Ok(value) => value,
+            Result.Err(e) => exit_with(e),
+        }
+    }
+
+    // ----- text -----
+
+    /// The help text `--help` prints.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let c = Command.new("tool").about("Does things")
+    /// assert(c.help().starts_with("Does things\n\nUsage: tool [OPTIONS]"))
+    /// ```
+    fn help(self): String {
+        help.help_text(self, self.name.as_str())
+    }
+
+    /// The usage line: `Usage: tool [OPTIONS] <FILES>...`.
+    ///
+    /// ```
+    /// # use args.{Arg, Command}
+    /// let c = Command.new("tool").arg(Arg.positional("files").repeated())
+    /// assert_eq(c.usage().as_str(), "Usage: tool [OPTIONS] [FILES]...")
+    /// ```
+    fn usage(self): String {
+        format("Usage: {}", help.usage_text(self, self.name.as_str()))
+    }
+
+    /// The completion script for `shell`.
+    ///
+    /// ```
+    /// # use args.{Command, Shell}
+    /// let script = Command.new("tool").completions(Shell.Bash)
+    /// assert(script.contains("_tool"))
+    /// ```
+    fn completions(self, shell: Shell): String {
+        complete.completions(self, shell)
+    }
+
+    /// The manual page of the command, in roff.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let page = Command.new("tool").about("Does things").man_page()
+    /// assert(page.starts_with(".TH TOOL 1"))
+    /// ```
+    fn man_page(self): String {
+        man.man_page(self)
+    }
+
+    /// The manual pages of the command and of each of its subcommands.
+    ///
+    /// ```
+    /// # use args.Command
+    /// let pages = Command.new("tool").subcommand(Command.new("add")).man_pages()
+    /// assert_eq(pages.len(), 2)
+    /// ```
+    fn man_pages(self): List<man.ManPage> {
+        man.man_pages(self)
+    }
+}
+
+/// The words of `text`, split at white space: a convenient `argv` for a test or an example.
+///
+/// ```
+/// # use args.split_args
+/// assert_eq(split_args("--jobs 4 a").len(), 3)
+/// ```
+fn split_args(text: str): List<String> {
+    let mut out = List<String>.new()
+    for word in text.split_whitespace() {
+        out.push(word.to_string())
+    }
+    out
+}
+
+/// Prints what `e` says where it belongs and exits: `--help` and `--version` on standard output with status 0, a
+/// usage error on standard error with status 2.
+///
+/// ```
+/// # use args.{ArgsError, ErrorKind, exit_with}
+/// let e = ArgsError.new(ErrorKind.Help, "Usage: tool")
+/// // `exit_with` prints the help text and exits with status 0; the guard keeps this example running.
+/// if !e.is_info() {
+///     exit_with(e)
+/// }
+/// ```
+fn exit_with(e: ArgsError): ! {
+    if e.is_info() {
+        println("{}", e.message)
+    } else {
+        eprintln("{}", e)
+    }
+    process.exit(e.exit_code())
+}

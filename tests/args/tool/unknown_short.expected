@@ -1,0 +1,6 @@
+error kind: UnknownOption
+error: unknown option '-z'
+
+Usage: tool [OPTIONS] <FILES>...
+
+For more information, try 'tool --help'.

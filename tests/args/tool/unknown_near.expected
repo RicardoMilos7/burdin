@@ -1,0 +1,7 @@
+error kind: UnknownOption
+error: unknown option '--vebose'
+  did you mean '--verbose'?
+
+Usage: tool [OPTIONS] <FILES>...
+
+For more information, try 'tool --help'.

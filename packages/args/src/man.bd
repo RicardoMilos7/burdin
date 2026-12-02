@@ -1,0 +1,147 @@
+// Manual pages in roff, generated from the command tree (spec/args.md, ARG16). The page layout is that of
+// `burdin man` (`crates/burdin_driver/src/completions.rs`, spec/build-tool.md BT9): NAME, SYNOPSIS, COMMANDS (for a
+// command with subcommands), ARGUMENTS, OPTIONS, NOTES, and SEE ALSO.
+
+use command.Command
+use model.{Node, Value, model}
+
+/// One manual page: the file it is written to (`tool.1`, `tool-add.1`) and its roff text.
+///
+/// ```
+/// # use args.Command
+/// let pages = Command.new("tool").subcommand(Command.new("add")).man_pages()
+/// assert_eq(pages.len(), 2)
+/// assert_eq(pages[1].file.as_str(), "tool-add.1")
+/// ```
+struct ManPage : Clone, Debug {
+    file: String,
+    text: String,
+}
+
+/// `text` as roff: `-` and `\` are escaped, and a line that would start a request is shielded.
+priv fn roff(text: str): String {
+    let escaped = text.replace("\\", "\\\\").replace("-", "\\-")
+    let mut lines = List<String>.new()
+    for l in escaped.lines() {
+        if l.starts_with(".") || l.starts_with("'") {
+            lines.push(format("\\&{l}"))
+        } else {
+            lines.push(l.to_string())
+        }
+    }
+    lines.join("\n")
+}
+
+priv fn put(mut out: String, text: str) {
+    out.push_str(text)
+    out.push('\n')
+}
+
+priv fn page(node: Node, nodes: List<Node>): String {
+    let name = node.dashed()
+    let is_root = node.path.len() == 1
+    let mut out = String.new()
+    let version = nodes[0].version.clone()
+    let source = if version.len() > 0 { format("{} {}", node.path[0], version) } else { node.path[0].clone() }
+    put(
+        mut out,
+        format(".TH {} 1 \"\" \"{}\"", name.to_uppercase().replace("-", "\\-"), roff(source.as_str())).as_str(),
+    )
+    put(mut out, ".SH NAME")
+    if node.about.len() > 0 {
+        put(mut out, format("{} \\- {}", roff(name.as_str()), roff(node.about.as_str())).as_str())
+    } else {
+        put(mut out, roff(name.as_str()).as_str())
+    }
+    put(mut out, ".SH SYNOPSIS")
+    put(mut out, ".nf")
+    put(mut out, roff(node.usage.as_str()).as_str())
+    put(mut out, ".fi")
+    if node.subs.len() > 0 {
+        put(mut out, ".SH COMMANDS")
+        for s in node.subs {
+            put(mut out, ".TP")
+            put(mut out, format("\\fB{}\\-{}\\fR(1)", roff(name.as_str()), roff(s.name.as_str())).as_str())
+            put(mut out, roff(s.about.as_str()).as_str())
+        }
+    }
+    if node.positionals.len() > 0 {
+        put(mut out, ".SH ARGUMENTS")
+        for p in node.positionals {
+            put(mut out, ".TP")
+            put(mut out, format("\\fI{}\\fR", roff(p.name.as_str())).as_str())
+            put(mut out, roff(p.help.as_str()).as_str())
+        }
+    }
+    if node.opts.len() > 0 {
+        put(mut out, ".SH OPTIONS")
+        for o in node.opts {
+            let mut spellings = List<String>.new()
+            match o.short {
+                Option.Some(c) => spellings.push(format("\\fB\\-{c}\\fR")),
+                Option.None => {}
+            }
+            match o.long.clone() {
+                Option.Some(l) => spellings.push(format("\\fB\\-\\-{}\\fR", roff(l.as_str()))),
+                Option.None => {}
+            }
+            let value = if o.value == Value.None {
+                String.new()
+            } else {
+                format(" \\fI{}\\fR", roff(o.value_name.as_str()))
+            }
+            put(mut out, ".TP")
+            put(mut out, format("{}{value}", spellings.join(", ")).as_str())
+            put(mut out, roff(o.help.as_str()).as_str())
+        }
+    }
+    if node.after_help.len() > 0 {
+        put(mut out, ".SH NOTES")
+        let mut indented = false
+        for l in node.after_help.lines() {
+            if l.starts_with(" ") {
+                indented = true
+            }
+        }
+        if indented {
+            put(mut out, ".nf")
+        }
+        put(mut out, roff(node.after_help.trim_end()).as_str())
+        if indented {
+            put(mut out, ".fi")
+        }
+    }
+    put(mut out, ".SH \"SEE ALSO\"")
+    if is_root {
+        let mut refs = List<String>.new()
+        for s in node.subs {
+            refs.push(format("\\fB{}\\-{}\\fR(1)", roff(name.as_str()), roff(s.name.as_str())))
+        }
+        if refs.len() > 0 {
+            put(mut out, refs.join(", ").as_str())
+        } else {
+            put(mut out, format("\\fB{}\\fR(1)", roff(name.as_str())).as_str())
+        }
+    } else {
+        let mut parent = node.path.clone()
+        let _ = parent.pop()
+        put(mut out, format("\\fB{}\\fR(1)", roff(parent.join("-").as_str())).as_str())
+    }
+    out
+}
+
+/// The manual page of the root command.
+priv fn man_page(cmd: Command): String {
+    let nodes = model(cmd)
+    page(nodes[0].clone(), nodes)
+}
+
+/// The pages of the root and of every subcommand, depth first.
+priv fn man_pages(cmd: Command): List<ManPage> {
+    let nodes = model(cmd)
+    let mut out = List<ManPage>.new()
+    for node in nodes.clone() {
+        out.push(ManPage { file: format("{}.1", node.dashed()), text: page(node.clone(), nodes.clone()) })
+    }
+    out
+}

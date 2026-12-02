@@ -1,0 +1,7 @@
+error kind: MissingSubcommand
+error: a subcommand is required
+  the subcommands are: add, remove
+
+Usage: git remote [OPTIONS] <COMMAND>
+
+For more information, try 'git remote --help'.

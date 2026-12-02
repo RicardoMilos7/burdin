@@ -1,0 +1,164 @@
+// `ArgsError`: what parsing, reading a value, and checking a command definition report (spec/args.md, ARG10, ARG11).
+
+/// What went wrong. `Help` and `Version` are not failures: `--help` and `--version` come back as an error so that
+/// `try_parse` never exits, and `message` holds the text to print (ARG9).
+///
+/// ```
+/// # use args.ErrorKind
+/// assert(ErrorKind.Help != ErrorKind.UnknownOption)
+/// ```
+enum ErrorKind : Copy, Clone, Eq, Debug {
+    /// `-h` or `--help` was given; `message` is the help text.
+    Help,
+    /// `-V` or `--version` was given; `message` is the version line.
+    Version,
+    /// An option that the command does not declare.
+    UnknownOption,
+    /// A word that is not a subcommand, where a subcommand was expected.
+    UnknownSubcommand,
+    /// An option at the end of the arguments with no value after it.
+    MissingOptionValue,
+    /// `--flag=value` for an option that takes no value.
+    UnexpectedValue,
+    /// A positional argument the command has no place for.
+    UnexpectedArgument,
+    /// A required argument that is absent.
+    MissingRequired,
+    /// A value that is not one of the choices, or that does not convert to the type that was asked for.
+    InvalidValue,
+    /// An option given twice that may be given once.
+    RepeatedOption,
+    /// A command that needs a subcommand was given none.
+    MissingSubcommand,
+    /// `Matches.get` of an argument that has no value.
+    NoValue,
+    /// `Matches.get` of a name the command does not declare.
+    UnknownArgument,
+    /// A command definition that is not consistent (`Command.validate`).
+    Definition,
+}
+
+/// An error of the argument parser. `message` is the explanation without the `error: ` prefix, `hint` is a
+/// suggestion (a "did you mean"), `usage` is the usage line of the command that failed, and `command` is the path of
+/// that command (`tool add`). Printing it (`Display`) gives the text a usage error writes to standard error.
+///
+/// ```
+/// # use args.{ArgsError, ErrorKind}
+/// let e = ArgsError.new(ErrorKind.UnknownOption, "unknown option '--colour'")
+/// assert_eq(format("{}", e), String.from("error: unknown option '--colour'"))
+/// ```
+struct ArgsError : Clone, Debug {
+    kind: ErrorKind,
+    message: String,
+    hint: Option<String>,
+    usage: String,
+    command: String,
+}
+
+ArgsError {
+    /// An error with no usage line, such as a failed conversion.
+    ///
+    /// ```
+    /// # use args.{ArgsError, ErrorKind}
+    /// let e = ArgsError.new(ErrorKind.InvalidValue, "invalid value 'x' for --jobs")
+    /// assert_eq(e.kind, ErrorKind.InvalidValue)
+    /// assert(e.hint.is_none())
+    /// ```
+    fn new(kind: ErrorKind, message: str): ArgsError {
+        ArgsError {
+            kind,
+            message: message.to_string(),
+            hint: Option.None,
+            usage: String.new(),
+            command: String.new(),
+        }
+    }
+
+    /// The error with a suggestion.
+    ///
+    /// ```
+    /// # use args.{ArgsError, ErrorKind}
+    /// let e = ArgsError.new(ErrorKind.UnknownOption, "unknown option '--colour'").with_hint("did you mean '--color'?")
+    /// assert_eq(format("{}", e), String.from("error: unknown option '--colour'\n  did you mean '--color'?"))
+    /// ```
+    fn with_hint(own self, hint: str): ArgsError {
+        ArgsError {
+            kind: self.kind,
+            message: self.message,
+            hint: Option.Some(hint.to_string()),
+            usage: self.usage,
+            command: self.command,
+        }
+    }
+
+    /// The error with the usage line and path of the command that failed.
+    ///
+    /// ```
+    /// # use args.{ArgsError, ErrorKind}
+    /// let e = ArgsError.new(ErrorKind.MissingRequired, "missing required argument --name").with_command("tool", "tool --name <NAME>")
+    /// assert(format("{}", e).contains("Usage: tool --name <NAME>"))
+    /// assert(format("{}", e).ends_with("try 'tool --help'."))
+    /// ```
+    fn with_command(own self, command: str, usage: str): ArgsError {
+        ArgsError {
+            kind: self.kind,
+            message: self.message,
+            hint: self.hint,
+            usage: usage.to_string(),
+            command: command.to_string(),
+        }
+    }
+
+    /// Whether this is `--help` or `--version`, which a program prints and exits with status 0 (ARG9).
+    ///
+    /// ```
+    /// # use args.{ArgsError, ErrorKind}
+    /// assert(ArgsError.new(ErrorKind.Help, "text").is_info())
+    /// assert(!ArgsError.new(ErrorKind.UnknownOption, "text").is_info())
+    /// ```
+    fn is_info(self): bool {
+        self.kind == ErrorKind.Help || self.kind == ErrorKind.Version
+    }
+
+    /// The process exit status for the error: 0 for `--help` and `--version`, 2 for a usage error.
+    ///
+    /// ```
+    /// # use args.{ArgsError, ErrorKind}
+    /// assert_eq(ArgsError.new(ErrorKind.Version, "tool 1.0").exit_code(), 0)
+    /// assert_eq(ArgsError.new(ErrorKind.MissingRequired, "missing").exit_code(), 2)
+    /// ```
+    fn exit_code(self): i32 {
+        if self.is_info() {
+            0
+        } else {
+            2
+        }
+    }
+}
+
+ArgsError : Display {
+    fn fmt(self, mut f: Formatter) {
+        if self.is_info() {
+            f.write_str(self.message.as_str())
+            return
+        }
+        f.write_str("error: ")
+        f.write_str(self.message.as_str())
+        match self.hint {
+            Option.Some(hint) => {
+                f.write_str("\n  ")
+                f.write_str(hint.as_str())
+            }
+            Option.None => {}
+        }
+        if self.usage.len() > 0 {
+            f.write_str("\n\nUsage: ")
+            f.write_str(self.usage.as_str())
+            f.write_str("\n\nFor more information, try '")
+            f.write_str(self.command.as_str())
+            f.write_str(" --help'.")
+        }
+    }
+}
+
+ArgsError : Error {}

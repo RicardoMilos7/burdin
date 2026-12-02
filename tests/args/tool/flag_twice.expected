@@ -1,0 +1,6 @@
+error kind: RepeatedOption
+error: option '--quiet' was given more than once
+
+Usage: tool [OPTIONS] <FILES>...
+
+For more information, try 'tool --help'.

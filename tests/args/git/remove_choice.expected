@@ -1,0 +1,7 @@
+error kind: InvalidValue
+error: invalid value 'origin2' for <NAME>: expected one of origin, backup
+  did you mean 'origin'?
+
+Usage: git remote remove [OPTIONS] <NAME>
+
+For more information, try 'git remote remove --help'.

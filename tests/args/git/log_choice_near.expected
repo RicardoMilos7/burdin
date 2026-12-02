@@ -1,0 +1,7 @@
+error kind: InvalidValue
+error: invalid value 'ful' for --format: expected one of oneline, short, full
+  did you mean 'full'?
+
+Usage: git log [OPTIONS]
+
+For more information, try 'git log --help'.

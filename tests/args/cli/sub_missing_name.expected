@@ -1,0 +1,6 @@
+error kind: MissingRequired
+error: missing required argument --name
+
+Usage: cli add --name <NAME> [OPTIONS]
+
+For more information, try 'cli add --help'.

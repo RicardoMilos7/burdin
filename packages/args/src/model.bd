@@ -1,0 +1,257 @@
+// The command tree as plain data, for the completion scripts and the manual pages (spec/args.md, ARG15, ARG16).
+// It mirrors the model `crates/burdin_driver/src/completions.rs` builds for `burdin completions` and `burdin man`:
+// that code is Rust and cannot be shared with a Burdin package, so the shapes are kept in step by hand
+// (`spec/build-tool.md`, BT9).
+
+use arg.{Arg, ArgKind}
+use command.Command
+use help
+
+/// What an option's value is completed with.
+priv enum Value : Clone, Eq, Debug {
+    /// A flag: it takes no value.
+    None,
+    /// A value with no useful completion.
+    Free,
+    /// A file or directory.
+    Path,
+    /// One of these words.
+    Words(List<String>),
+}
+
+priv struct Opt : Clone, Debug {
+    long: Option<String>,
+    short: Option<char>,
+    value: Value,
+    value_name: String,
+    help: String,
+}
+
+priv struct Positional : Clone, Debug {
+    name: String,
+    help: String,
+}
+
+priv struct Sub : Clone, Debug {
+    name: String,
+    about: String,
+}
+
+/// One command of the tree: the root, or a subcommand at any depth.
+priv struct Node : Clone, Debug {
+    /// The names from the root down: `["tool", "add"]`.
+    path: List<String>,
+    about: String,
+    /// The usage line without `Usage: `.
+    usage: String,
+    after_help: String,
+    version: String,
+    opts: List<Opt>,
+    positionals: List<Positional>,
+    subs: List<Sub>,
+    /// What the first positional argument (or the subcommand word) is completed with.
+    first: Value,
+}
+
+Node {
+    /// The path as one word: `tool add`.
+    fn words(self): String {
+        self.path.join(" ")
+    }
+
+    /// The path joined with `-`: `tool-add`, the name of a manual page.
+    fn dashed(self): String {
+        self.path.join("-")
+    }
+
+    /// The path without the root, joined with spaces: `` for the root and `add sub` below it.
+    fn key(self): String {
+        let mut out = String.new()
+        let mut i: usize = 1
+        while i < self.path.len() {
+            if i > 1 {
+                out.push(' ')
+            }
+            out.push_str(self.path[i].as_str())
+            i = i + 1
+        }
+        out
+    }
+
+    /// Every spelling of every option: `-o`, `--release`, ...
+    fn flags(self): List<String> {
+        let mut out = List<String>.new()
+        for o in self.opts {
+            match o.short {
+                Option.Some(c) => out.push(format("-{c}")),
+                Option.None => {}
+            }
+            match o.long.clone() {
+                Option.Some(l) => out.push(format("--{l}")),
+                Option.None => {}
+            }
+        }
+        out
+    }
+}
+
+/// Whether a value name says it is a file, a directory, or a path.
+priv fn is_path_name(value_name: str): bool {
+    let name = value_name.to_lowercase()
+    let n = name.as_str()
+    n.contains("file") || n.contains("dir") || n.contains("path")
+}
+
+priv fn value_of(a: Arg): Value {
+    if !a.takes_value() {
+        return Value.None
+    }
+    if a.choices.len() > 0 {
+        return Value.Words(a.choices.clone())
+    }
+    if is_path_name(a.display_value().as_str()) {
+        return Value.Path
+    }
+    Value.Free
+}
+
+/// Help text on one line: its lines joined by single spaces.
+priv fn one_line(text: str): String {
+    let mut parts = List<String>.new()
+    for word in text.split_whitespace() {
+        parts.push(word.to_string())
+    }
+    parts.join(" ")
+}
+
+priv fn describe(cmd: Command, own path: List<String>): Node {
+    let words = path.join(" ")
+    let mut opts = List<Opt>.new()
+    let mut positionals = List<Positional>.new()
+    let mut first = Value.None
+    let mut seen_first = false
+    let mut help_long = true
+    let mut help_short = true
+    let mut version_long = cmd.version.is_some()
+    let mut version_short = cmd.version.is_some()
+    for a in cmd.args {
+        if a.long == Option.Some("help".to_string()) {
+            help_long = false
+        }
+        if a.short == Option.Some('h') {
+            help_short = false
+        }
+        if a.long == Option.Some("version".to_string()) {
+            version_long = false
+        }
+        if a.short == Option.Some('V') {
+            version_short = false
+        }
+        if a.hidden {
+            continue
+        }
+        let text = match a.help.clone() {
+            Option.Some(h) => one_line(h.as_str()),
+            Option.None => String.new(),
+        }
+        if a.kind == ArgKind.Positional {
+            if !seen_first {
+                first = value_of(a.clone())
+                if first == Value.Free {
+                    first = Value.Path
+                }
+                seen_first = true
+            }
+            positionals.push(Positional { name: a.display_value(), help: text })
+        } else {
+            opts.push(
+                Opt {
+                    long: a.long.clone(),
+                    short: a.short,
+                    value: value_of(a.clone()),
+                    value_name: a.display_value(),
+                    help: text,
+                },
+            )
+        }
+    }
+    if help_long || help_short {
+        opts.push(
+            Opt {
+                long: if help_long { Option.Some("help".to_string()) } else { Option.None },
+                short: if help_short { Option.Some('h') } else { Option.None },
+                value: Value.None,
+                value_name: String.new(),
+                help: "Print help".to_string(),
+            },
+        )
+    }
+    if version_long || version_short {
+        opts.push(
+            Opt {
+                long: if version_long { Option.Some("version".to_string()) } else { Option.None },
+                short: if version_short { Option.Some('V') } else { Option.None },
+                value: Value.None,
+                value_name: String.new(),
+                help: "Print version".to_string(),
+            },
+        )
+    }
+    let mut subs = List<Sub>.new()
+    let mut names = List<String>.new()
+    for h in cmd.subs {
+        let s = &*h
+        if !s.hidden {
+            let about = match s.about.clone() {
+                Option.Some(t) => one_line(t.as_str()),
+                Option.None => String.new(),
+            }
+            subs.push(Sub { name: s.name.clone(), about })
+            names.push(s.name.clone())
+        }
+    }
+    if names.len() > 0 {
+        first = Value.Words(names)
+    }
+    Node {
+        path,
+        about: match cmd.about.clone() {
+            Option.Some(t) => one_line(t.as_str()),
+            Option.None => String.new(),
+        },
+        usage: help.usage_text(cmd, words.as_str()),
+        after_help: match cmd.after_help.clone() {
+            Option.Some(t) => t,
+            Option.None => String.new(),
+        },
+        version: match cmd.version.clone() {
+            Option.Some(v) => v,
+            Option.None => String.new(),
+        },
+        opts,
+        positionals,
+        subs,
+        first,
+    }
+}
+
+/// The root first, then every subcommand depth first in declaration order.
+priv fn collect(cmd: Command, own path: List<String>, mut out: List<Node>) {
+    out.push(describe(cmd, path.clone()))
+    for h in cmd.subs {
+        let s = &*h
+        if !s.hidden {
+            let mut child = path.clone()
+            child.push(s.name.clone())
+            collect(*h, child, mut out)
+        }
+    }
+}
+
+priv fn model(cmd: Command): List<Node> {
+    let mut out = List<Node>.new()
+    let mut path = List<String>.new()
+    path.push(cmd.name.clone())
+    collect(cmd, path, mut out)
+    out
+}

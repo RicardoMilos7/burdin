@@ -1,0 +1,207 @@
+// The text of `--help` and of a usage line (spec/args.md, ARG9, ARG12).
+
+use arg.{Arg, ArgKind}
+use command.Command
+use util.pad
+
+/// The usage line without its `Usage: ` prefix: the command's path, its required options, `[OPTIONS]`, its
+/// positional arguments, and its subcommands.
+priv fn usage_text(cmd: Command, path: str): String {
+    let mut out = String.from(path)
+    for a in cmd.args {
+        if a.kind == ArgKind.Option && a.required && a.default.is_none() && !a.hidden {
+            out.push_str(format(" {} <{}>", a.display(), a.display_value()).as_str())
+        }
+    }
+    out.push_str(" [OPTIONS]")
+    for a in cmd.args {
+        if a.kind == ArgKind.Positional && !a.hidden {
+            let mut word = a.display()
+            if !a.required {
+                word = format("[{}]", a.display_value())
+            }
+            if a.repeated {
+                word.push_str("...")
+            }
+            out.push(' ')
+            out.push_str(word.as_str())
+        }
+    }
+    if cmd.subs.len() > 0 {
+        if cmd.sub_required {
+            out.push_str(" <COMMAND>")
+        } else {
+            out.push_str(" [COMMAND]")
+        }
+    }
+    out
+}
+
+/// What an option or positional is called in the left column of help: `-j, --jobs <N>`.
+priv fn left_column(a: Arg): String {
+    if a.kind == ArgKind.Positional {
+        let mut word = a.display()
+        if a.repeated {
+            word.push_str("...")
+        }
+        return word
+    }
+    let mut out = String.new()
+    match a.short {
+        Option.Some(c) => {
+            out.push('-')
+            out.push(c)
+            if a.long.is_some() {
+                out.push_str(", ")
+            }
+        }
+        Option.None => out.push_str("    "),
+    }
+    match a.long {
+        Option.Some(long) => {
+            out.push_str("--")
+            out.push_str(long.as_str())
+        }
+        Option.None => {}
+    }
+    if a.kind == ArgKind.Option {
+        out.push_str(format(" <{}>", a.display_value()).as_str())
+    }
+    out
+}
+
+/// The help line of an argument with what follows it in brackets: the environment variable, the default, and the
+/// choices.
+priv fn right_column(a: Arg): String {
+    let mut parts = List<String>.new()
+    match a.help {
+        Option.Some(text) => parts.push(text.clone()),
+        Option.None => {}
+    }
+    match a.env {
+        Option.Some(name) => parts.push(format("[env: {name}]")),
+        Option.None => {}
+    }
+    match a.default {
+        Option.Some(value) => parts.push(format("[default: {value}]")),
+        Option.None => {}
+    }
+    if a.choices.len() > 0 {
+        parts.push(format("[possible values: {}]", a.choices.join(", ")))
+    }
+    parts.join(" ")
+}
+
+priv struct Row {
+    left: String,
+    right: String,
+}
+
+priv fn section(mut text: String, title: str, rows: List<Row>) {
+    if rows.len() == 0 {
+        return
+    }
+    let mut width: usize = 0
+    for row in rows {
+        if row.left.char_count() > width {
+            width = row.left.char_count()
+        }
+    }
+    text.push_str(
+        format(
+            "
+{title}:
+",
+        ).as_str(),
+    )
+    for row in rows {
+        let mut line = String.from("  ")
+        line.push_str(pad(row.left.as_str(), width).as_str())
+        if row.right.len() > 0 {
+            line.push_str("  ")
+            line.push_str(row.right.as_str())
+        }
+        text.push_str(line.trim_end())
+        text.push('\n')
+    }
+}
+
+/// The text `--help` prints for the command at `path`.
+priv fn help_text(cmd: Command, path: str): String {
+    let mut out = String.new()
+    match cmd.about {
+        Option.Some(about) => {
+            out.push_str(about.as_str())
+            out.push_str("\n\n")
+        }
+        Option.None => {}
+    }
+    out.push_str(format("Usage: {}\n", usage_text(cmd, path)).as_str())
+
+    let mut commands = List<Row>.new()
+    for h in cmd.subs {
+        let s = &*h
+        if !s.hidden {
+            let about = match s.about {
+                Option.Some(text) => text.clone(),
+                Option.None => String.new(),
+            }
+            commands.push(Row { left: s.name.clone(), right: about })
+        }
+    }
+    let mut positionals = List<Row>.new()
+    let mut options = List<Row>.new()
+    for a in cmd.args {
+        if !a.hidden {
+            if a.kind == ArgKind.Positional {
+                positionals.push(Row { left: left_column(a.clone()), right: right_column(a.clone()) })
+            } else {
+                options.push(Row { left: left_column(a.clone()), right: right_column(a.clone()) })
+            }
+        }
+    }
+    let mut help_long = true
+    let mut help_short = true
+    let mut version_long = cmd.version.is_some()
+    let mut version_short = cmd.version.is_some()
+    for a in cmd.args {
+        if a.long == Option.Some("help".to_string()) {
+            help_long = false
+        }
+        if a.short == Option.Some('h') {
+            help_short = false
+        }
+        if a.long == Option.Some("version".to_string()) {
+            version_long = false
+        }
+        if a.short == Option.Some('V') {
+            version_short = false
+        }
+    }
+    if help_long || help_short {
+        let left = if help_short && help_long { "-h, --help" } else if help_long { "    --help" } else { "-h" }
+        options.push(Row { left: left.to_string(), right: "Print help".to_string() })
+    }
+    if version_long || version_short {
+        let left = if version_short && version_long {
+            "-V, --version"
+        } else if version_long {
+            "    --version"
+        } else {
+            "-V"
+        }
+        options.push(Row { left: left.to_string(), right: "Print version".to_string() })
+    }
+    section(mut out, "Commands", commands)
+    section(mut out, "Arguments", positionals)
+    section(mut out, "Options", options)
+    match cmd.after_help {
+        Option.Some(text) => {
+            out.push('\n')
+            out.push_str(text.as_str())
+            out.push('\n')
+        }
+        Option.None => {}
+    }
+    out.trim_end().to_string()
+}

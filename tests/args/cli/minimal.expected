@@ -1,0 +1,1 @@
+Cli { verbose: 0, dry_run: false, jobs: None, tags: [], color: Auto, ratio: 0.5, name: "x", cmd: None }

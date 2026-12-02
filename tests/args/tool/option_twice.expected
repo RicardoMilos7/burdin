@@ -1,0 +1,6 @@
+error kind: RepeatedOption
+error: option '--jobs' was given more than once
+
+Usage: tool [OPTIONS] <FILES>...
+
+For more information, try 'tool --help'.

@@ -4,6 +4,7 @@ The official packages ship with the compiler. A program reaches one with `use <n
 
 | Package | Version | Official pin | Requirements | Page |
 | --- | --- | --- | --- | --- |
+| `args` | `0.1.0` | `sha256:3eeab7b6cd40b3483272cf1eea16806f46d4a2064e76f7dfbfdd64c1cbb9a01c` | Nothing beyond the compiler | [args](args.md) |
 | `crypto` | `0.1.0` | `sha256:bdcac6d2320a9856457724e6cc0138812d16ee5865463dd42b85c66a301f2347` | Nothing beyond the compiler | [crypto](crypto.md) |
 | `csv` | `0.1.0` | `sha256:19739c027c548a1551329cbea1f55ff5456e5ae256567350854db2f13de7a19b` | Nothing beyond the compiler | [csv](csv.md) |
 | `http` | `0.1.0` | `sha256:8a6cb42529db52caec916e01b3bc787f925427eb27b9973121ea3a0654e9bd7d` | Nothing on Windows; on Linux and macOS, OpenSSL 3 through `tls` | [http](http.md) |

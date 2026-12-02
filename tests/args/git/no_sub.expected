@@ -1,0 +1,5 @@
+ok
+command: git
+dir: values=[] n=0 present=false source=Default
+no_pager: values=[] n=0 present=false source=Default
+verbose: values=[] n=0 present=false source=Default

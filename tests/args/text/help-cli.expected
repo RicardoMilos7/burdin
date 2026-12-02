@@ -1,0 +1,19 @@
+Reads a struct from the command line
+
+Usage: cli --name <NAME> [OPTIONS] [COMMAND]
+
+Commands:
+  add       Add one
+  list-all  List everything
+  sync
+
+Options:
+  -v, --verbose        More output
+      --dry-run        Do not change anything
+  -j, --jobs <JOBS>    [env: CLI_JOBS]
+  -t, --tag <TAGS>
+      --color <COLOR>  When to color [default: auto] [possible values: auto, always, http-only]
+      --ratio <RATIO>  [default: 0.5]
+      --name <NAME>
+  -h, --help           Print help
+  -V, --version        Print version

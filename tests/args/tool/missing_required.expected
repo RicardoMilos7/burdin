@@ -1,0 +1,6 @@
+error kind: MissingRequired
+error: missing required argument <FILES>
+
+Usage: tool [OPTIONS] <FILES>...
+
+For more information, try 'tool --help'.
