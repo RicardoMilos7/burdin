@@ -1,0 +1,156 @@
+//@ burdin-test passed=9 failed=0
+
+// `std/src/bytes.bd` (issue #1033): `to_list`, `from_text`, `extend`, and `push_text` copy in bulk and reserve once,
+// `==` compares in bulk without allocating, and `Bytes` stays `Send` and `Sync` (`__alloc_count()`, spec/allocators.md AL9).
+
+fn assert_send_sync<T: Send + Sync>(own value: T): T {
+    value
+}
+
+test "BytesMut.to_list allocates once and copies in bulk" {
+    let text = "aé€🎉012345".repeat(256)
+    let b = BytesMut.from_text(text.as_str())
+    let before = __alloc_count()
+    let list = b.to_list()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(list.len(), text.len())?
+    assert_eq(String.from_utf8(list).unwrap().as_str(), text.as_str())?
+
+    let empty = BytesMut.new()
+    let before_empty = __alloc_count()
+    let empty_list = empty.to_list()
+    assert_eq(__alloc_count() - before_empty, 0)?
+    assert_eq(empty_list.len(), 0)?
+}
+
+test "Bytes.to_list allocates once for whole and sliced views" {
+    let text = "0123456789abcdef".repeat(256)
+    let b = Bytes.from_text(text.as_str())
+    let before = __alloc_count()
+    let list = b.to_list()
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(list.len(), text.len())?
+    assert_eq(String.from_utf8(list).unwrap().as_str(), text.as_str())?
+
+    let sub = b.slice(16, 4000)
+    let before_sub = __alloc_count()
+    let sub_list = sub.to_list()
+    assert_eq(__alloc_count() - before_sub, 1)?
+    assert_eq(sub_list.len(), 3984)?
+    assert_eq(sub_list[0], 48)?
+    assert_eq(sub_list[3983], 102)?
+
+    let empty_sub = b.slice(10, 10)
+    let before_empty = __alloc_count()
+    let empty_list = empty_sub.to_list()
+    assert_eq(__alloc_count() - before_empty, 0)?
+    assert_eq(empty_list.len(), 0)?
+}
+
+test "from_text copies UTF-8 bytes directly" {
+    let text = "aé€🎉012345".repeat(128)
+    let before_mut = __alloc_count()
+    let bm = BytesMut.from_text(text.as_str())
+    assert_eq(__alloc_count() - before_mut, 1)?
+    assert_eq(bm.len(), text.len())?
+
+    let before_empty = __alloc_count()
+    let bm_empty = BytesMut.from_text("")
+    assert_eq(__alloc_count() - before_empty, 0)?
+    assert(bm_empty.is_empty())?
+
+    let before_frozen = __alloc_count()
+    let bf = Bytes.from_text(text.as_str())
+    // One allocation for the byte buffer and one for the Shared cell.
+    assert_eq(__alloc_count() - before_frozen, 2)?
+    assert_eq(bf.to_text().unwrap().as_str(), text.as_str())?
+}
+
+test "BytesMut.extend allocates once and copies in bulk" {
+    let text = "0123456789abcdef".repeat(256)
+    let mut b = BytesMut.new()
+    let before = __alloc_count()
+    b.extend(text.as_bytes())
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(b.len(), text.len())?
+    assert_eq(b.as_slice()[0], 48)?
+    assert_eq(b.as_slice()[b.len() - 1], 102)?
+
+    let before_empty = __alloc_count()
+    b.extend("".as_bytes())
+    assert_eq(__alloc_count() - before_empty, 0)?
+    assert_eq(b.len(), text.len())?
+}
+
+test "BytesMut.push_text allocates once for multi-byte UTF-8" {
+    let text = "aé€🎉012345".repeat(256)
+    let mut b = BytesMut.new()
+    let before = __alloc_count()
+    b.push_text(text.as_str())
+    assert_eq(__alloc_count() - before, 1)?
+    assert_eq(b.freeze().to_text().unwrap().as_str(), text.as_str())?
+
+    let mut empty = BytesMut.new()
+    let before_empty = __alloc_count()
+    empty.push_text("")
+    assert_eq(__alloc_count() - before_empty, 0)?
+    assert(empty.is_empty())?
+}
+
+test "equality compares in bulk without allocating" {
+    let text = "0123456789abcdef".repeat(256)
+    let a = Bytes.from_text(text.as_str())
+    let b = Bytes.from_text(text.as_str())
+    let clone = a.clone()
+    let mut diff_last = BytesMut.from_text(text.as_str())
+    diff_last[diff_last.len() - 1] = 0
+    let c = diff_last.freeze()
+    let mut diff_first = BytesMut.from_text(text.as_str())
+    diff_first[0] = 0
+    let d = diff_first.freeze()
+    let short = a.slice(0, a.len() - 1)
+    let empty1 = Bytes.new()
+    let empty2 = a.slice(5, 5)
+
+    let before = __alloc_count()
+    assert(a == b)?
+    assert(a == clone)?
+    assert(a != c)?
+    assert(a != d)?
+    assert(a != short)?
+    assert(empty1 == empty2)?
+    assert(a.slice(16, 48) == b.slice(16, 48))?
+    assert(a.slice(16, 48) != b.slice(17, 49))?
+    assert_eq(__alloc_count() - before, 0)?
+}
+
+test "BytesMut equality compares in bulk without allocating" {
+    let text = "0123456789abcdef".repeat(256)
+    let a = BytesMut.from_text(text.as_str())
+    let b = BytesMut.from_text(text.as_str())
+    let mut c = BytesMut.from_text(text.as_str())
+    c[100] = 0
+    let before = __alloc_count()
+    assert(a == b)?
+    assert(a != c)?
+    assert(BytesMut.new() == BytesMut.new())?
+    assert_eq(__alloc_count() - before, 0)?
+}
+
+test "BytesMut.truncate allocates nothing and keeps prefix" {
+    let mut b = BytesMut.from_text("hello, world")
+    let before = __alloc_count()
+    b.truncate(5)
+    b.truncate(99)
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(b.freeze().to_text().unwrap().as_str(), "hello")?
+}
+
+test "Bytes is Send and Sync and supports direct indexed reads" {
+    let b = assert_send_sync(Bytes.from_text("hello, world").slice(7, 12))
+    let before = __alloc_count()
+    assert_eq(b.get(0), Option.Some(119))?
+    assert_eq(b[4], 100)?
+    assert_eq(b.get(5), Option.None)?
+    assert_eq(__alloc_count() - before, 0)?
+}
