@@ -179,7 +179,7 @@ For an `https` URL the TLS handshake is part of opening the connection: each wai
 `TLS handshake with host:port` (HC17).
 
 The expiry of `connect_timeout` is not tested with a real stalled connection: a loopback connect never stalls, so
-nothing deterministic can make one. Its plumbing is covered by `tests/s2_io/net_tcp_connect_timeout.bd` (a connection
+nothing deterministic can make one. Its plumbing is covered by the `connect timeout` test in `std/src/net.bd` (a connection
 within the limit succeeds, and a refused one reports the refusal, not a timeout).
 
 Tests: `retries.bd`: `read_timeout`, `body_timeout`, `total_timeout`, `timeout_retried`, `connect_refused`.

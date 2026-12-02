@@ -1,0 +1,31 @@
+interface Describe {
+    fn describe(self): String
+}
+
+struct Wrapper<T> {
+    inner: T
+}
+
+struct Num {
+    n: i32
+}
+
+Num: Describe {
+    fn describe(self): String { self.n.to_string() }
+}
+
+Wrapper<T>: Describe where T: Describe {
+    fn describe(self): String {
+        let mut s = String.from("wrapper(")
+        s.push_str(self.inner.describe())
+        s.push_str(")")
+        s
+    }
+}
+
+test "an impl with a where clause describes nested wrappers" {
+    let w = Wrapper { inner: Num { n: 5 } }
+    assert_eq(w.describe().as_str(), "wrapper(5)")?
+    let ww = Wrapper { inner: Wrapper { inner: Num { n: 1 } } }
+    assert_eq(ww.describe().as_str(), "wrapper(wrapper(1))")?
+}

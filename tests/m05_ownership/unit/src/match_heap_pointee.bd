@@ -1,0 +1,32 @@
+// A match on `*h` moves the fields its pattern binds; the Heap frees the allocation without dropping them again.
+//
+// Events: 101 and 102 are the printed ids; 200 is `end of main`.
+
+use droplog
+
+struct Pair {
+    a: Noisy
+    b: Noisy
+}
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+test "a match on the pointee moves the bound fields out" {
+    let h = Heap.new(Pair { a: Noisy { id: 1 }, b: Noisy { id: 2 } })
+    match *h {
+        Pair { a, b } => {
+            droplog.record(100 + a.id)
+            droplog.record(100 + b.id)
+        }
+    }
+    droplog.record(200)
+    assert_eq(droplog.text().as_str(), "101 102 2 1 200")?
+}

@@ -53,6 +53,12 @@ object file. A program built for another platform cannot be run, tested, or benc
 only for `build` and `check`; it does not combine with `--sanitize`, profile-guided optimization, or a `[rust.crates]`
 package. See `spec/cross-compilation.md` for the exact rules.
 
+### Selecting features
+
+`build`, `run`, `check`, `test`, `bench`, and `fuzz` accept `--features <list>` (comma- or space-separated, repeatable),
+`--no-default-features`, and `--all-features` to select `[features]` of the entry package (`watch` passes them through).
+Single-file `.bd` targets have no manifest and reject feature flags. See [packages and modules](/guide/packages-and-modules/#features).
+
 ## Testing and measuring
 
 | Command | What it does |

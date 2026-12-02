@@ -1,0 +1,9 @@
+// The box holds the value and its type identity, so `is` and `downcast` see an `i32` (AN14).
+
+test "is and downcast see the built-in type" {
+    let x: any Display = 7
+    assert_eq("{x}".as_str(), "7")?
+    assert(x.is<i32>())?
+    assert(!x.is<i64>())?
+    assert_eq("{x.downcast<i32>():?}".as_str(), "Some(7)")?
+}

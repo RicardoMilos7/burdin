@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: a stress program that spawns very many tasks; CI repeats stress programs as whole programs
 //> 20000 tasks, sum 399980000
 //> 1000 yielding tasks, sum 499500
 

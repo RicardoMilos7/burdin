@@ -1,0 +1,14 @@
+// String literals are static, so a function may return one whatever its parameters are.
+fn greeting(): str {
+    "hello"
+}
+
+fn pick(flag: bool): str {
+    if flag { "yes" } else { "no" }
+}
+
+test "a function returns a string literal" {
+    assert_eq(greeting(), "hello")?
+    assert_eq(pick(true), "yes")?
+    assert_eq(pick(false), "no")?
+}

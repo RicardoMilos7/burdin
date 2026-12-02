@@ -2031,7 +2031,7 @@ type by itself (`or_else(|e| Result.Err(e.len()))`, which leaves the `Result.Ok`
 binding.
 
 Tests: `std/src/option.bd`,
-`m24_stdlib/option_wrong_default`, `m12_closures/closure_returns_generic_wrapper`.
+`m24_stdlib/option_wrong_default`, `m12_closures/unit/src/closure_returns_generic_wrapper`.
 
 ### `List` convenience methods (issue #483)
 
@@ -2591,7 +2591,7 @@ derived scalars call them too, while the derived containers are written out unti
 built-in types land (SER12, SER14). Map keys are `String` in v1. The test format is a small human-readable syntax
 (`Point { x: 1, y: 2 }`, `Shape.Circle(1.5)`, `[1, 2]`, `{ "k": 1 }`) with line-and-column errors.
 
-Tests: `std/src/serialize.bd`, `s3_serialize/derive_errors`.
+Tests: `std/src/serialize.bd`.
 
 ## Interface coverage (issue #716)
 
@@ -2657,7 +2657,7 @@ fn thread.yield_now()
 Thread<T> { fn join(own self): T; fn is_finished(self): bool }          // Drop detaches an unjoined thread
 ```
 
-Tests: `std/src/task.bd`, `s2_tasks/thread_spawn`, and the rest of the
+Tests: `std/src/task.bd`, `s2_tasks/unit/src/thread_spawn`, and the rest of the
 folder (`tasks.md` lists them by rule).
 
 ## Channels and `select` (issue #207)
@@ -2718,7 +2718,7 @@ RwLock<T> {
 }
 ```
 
-Tests: `std/src/sync.bd`, `s2_shared/send_derived`, and the rest of the folder (`shared.md`
+Tests: `std/src/sync.bd`, `s2_shared/unit/src/send_derived`, and the rest of the folder (`shared.md`
 lists them by rule).
 
 ## Tests
@@ -2731,19 +2731,19 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | --- | --- |
 | Output, numbers, parsing | `m02_basics/unit/src/arithmetic`, `casts_and_numeric_methods`, `std/src/text` |
 | Operators and `Index` | `m19_operators/*` (`operators.md`) |
-| `String`, `str`, slicing, ordering | `std/src/text`, `m09_stdlib/unit/src/slice_inclusive`, `m06_conventions/str_views`, `slice_views` |
+| `String`, `str`, slicing, ordering | `std/src/text`, `m09_stdlib/unit/src/slice_inclusive`, `m06_conventions/unit/src/str_views`, `m06_conventions/unit/src/slice_views` |
 | `List` | `std/src/list`, `m06_conventions/for_borrows_list` |
 | Slices and arrays | `std/src/slice.bd`, `m24_stdlib/slice_chunks_borrow`, `m24_stdlib/slice_split_at_mut_borrow`, `m24_stdlib/slice_as_slice_borrow`, `m24_stdlib/slice_array_view_borrow`, `m24_stdlib/slice_fill_needs_clone`, `m24_stdlib/slice_to_list_needs_clone`, `m24_stdlib/slice_copy_needs_copy`, `m24_stdlib/slice_sort_needs_ord`, `m24_stdlib/slice_reverse_immutable`, `m24_stdlib/slice_view_immutable_list`, `m24_stdlib/slice_write_exclusivity`, `m24_stdlib/slice_const_write`, `std/src/slice.bd` |
 | `List` capacity, access, and bulk edits | `std/src/list.bd`, `m24_stdlib/list_leaks`, `std/src/list.bd`, `m24_stdlib/list_get_mut_immutable`, `m24_stdlib/list_extend_from_slice_needs_clone`, `m24_stdlib/list_capacity_stored_allocator`, `m24_stdlib/list_with_capacity_in_not_allocator`, `m24_stdlib/list_drain_not_range`, `m24_stdlib/list_append_wrong_allocator`, `m24_stdlib/list_get_mut_borrow`, `std/src/list.bd` |
 | `Map` | `std/src/map`, `m09_stdlib/unit/src/word_count` |
-| Iteration | `m13_iterators/*` (`iterators.md`); `m06_conventions/return_aggregate_two_sources` and its error tests (RT3a) |
-| Tasks, scopes, and threads | `std/src/task.bd`, `s2_tasks/detach_runs`, `std/src/task.bd`, `s2_tasks/thread_spawn`, `std/src/task.bd`, `s2_tasks/stress_many_tasks` |
+| Iteration | `m13_iterators/*` (`iterators.md`); `m06_conventions/unit/src/return_aggregate_two_sources` and its error tests (RT3a) |
+| Tasks, scopes, and threads | `std/src/task.bd`, `s2_tasks/detach_runs`, `std/src/task.bd`, `s2_tasks/unit/src/thread_spawn`, `std/src/task.bd`, `s2_tasks/stress_many_tasks` |
 | Channels and `select` | `std/src/channel.bd`, `s2_channels/stress_mpmc`, `s2_channels/select_stress` |
-| Networking and asynchronous I/O | `s2_io/net_tcp_echo`, `net_tcp_messages`, `net_tcp_timeout`, `net_tcp_refused`, `net_udp`, `net_lookup_host`, `file_in_task`, `file_fifo_offload`, `blocking_parks_worker`, `timer_parks_task`, `stress_files`, `stress_connections` (`io.md` lists them by rule) |
+| Networking and asynchronous I/O | `std/src/net.bd`, `std/src/fs.bd`, `std/src/reactor.bd`, `std/src/time.bd`, `s2_io/file_fifo_offload`, `s2_io/stress_files`, `s2_io/stress_connections` (`io.md` lists them by rule) |
 | `Ordering`, `cmp`, `Reverse` | `std/src/cmp.bd`, `reverse` |
 | Hashing | `std/src/hash.bd`, `m24_stdlib/hash_float`, `m24_stdlib/hash_float_derive` |
-| `Heap` | `m05_ownership/heap_tree_eval` |
-| `Option`, `Result`, `?`, `orelse` | `std/src/option`, `m09_stdlib/unit/src/question_and_from`, `m16_errors/dynamic_result`, `orelse_closure` |
+| `Heap` | `m05_ownership/unit/src/heap_tree_eval` |
+| `Option`, `Result`, `?`, `orelse` | `std/src/option`, `m09_stdlib/unit/src/question_and_from`, `m16_errors/unit/src/dynamic_result`, `m16_errors/unit/src/orelse_closure` |
 | Characters of a text | `std/src/text.bd` |
 | Iterator consumers | `std/src/iter.bd`, `m24_stdlib/iter_min_needs_ord`, `std/src/iter.bd`, `m24_stdlib/iter_product_needs_number`, `m24_stdlib/iter_sum_overflow`, `m24_stdlib/iter_product_overflow`, `std/src/iter.bd` |
 | Iterator adapters | `std/src/iter.bd`, `m24_stdlib/iter_adapters_no_leaks`, `std/src/iter.bd`; errors `m24_stdlib/iter_zip_from_temporary`, `m24_stdlib/iter_zip_in_struct_field`, `m24_stdlib/iter_chain_in_collection`, `m24_stdlib/iter_chain_while_mutating_second`, `m24_stdlib/iter_zip_while_mutating_first`, `m24_stdlib/iter_rev_needs_double_ended`, `m24_stdlib/iter_rev_through_adapter`, `m24_stdlib/iter_cloned_needs_clone`, `m24_stdlib/iter_cloned_needs_views`, `m24_stdlib/iter_cycle_needs_clone`, `m24_stdlib/iter_chain_item_mismatch`, `m24_stdlib/iter_flatten_needs_iterators`, `m24_stdlib/iter_zip_needs_iterator` |
@@ -2778,11 +2778,11 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Roundout (containers, text, paths, time, random together) | `std/src/map.bd`, `std/src/list.bd`, `std/src/text.bd` |
 | `List` convenience methods | `std/src/list.bd` |
 | `Option` and `Result` combinators | `std/src/option.bd` |
-| Files, processes, environment | `std/src/io`, `m09_stdlib/env_args`, `m09_stdlib/exit_code`, `std/src/process`, `m16_errors/std_errors`, `std/src/io.bd` |
+| Files, processes, environment | `std/src/io`, `m09_stdlib/env_args`, `m09_stdlib/exit_code`, `std/src/process`, `m16_errors/unit/src/std_errors`, `std/src/io.bd` |
 | Environment variables and the working directory | `std/src/env.bd`, `m24_stdlib/env_bytes_unix`, `m24_stdlib/env_bytes_windows`, `std/src/env.bd`, `m24_stdlib/env_child_unix`, `m24_stdlib/env_bad_calls`, `m24_stdlib/env_test_mode`, `m24_stdlib/env_allocations` |
 | Child processes | `m24_stdlib/process_command`, `process_pipes`, `process_windows`, `process_bad_calls`, `process_test_mode`, `m20_const/purity_process` |
 | Memory helpers and assertions | `m09_stdlib/unit/src/std_helpers`, `std/src/mem.bd`, `m24_stdlib/mem_drop_moves`, `m24_stdlib/mem_take_needs_default`, `std/src/assert.bd`, `m24_stdlib/assert_needs_eq`, `m24_stdlib/assert_message_bad_args`, `std/src/assert.bd`, `m24_stdlib/debug_assert_release`, `m24_stdlib/debug_assert_aborts`, `m24_stdlib/debug_assert_eq_aborts`, `std/src/assert.bd`, `m24_stdlib/unimplemented_aborts`, `m10_test_runner/assert_messages_typed`, `m10_test_runner/*`, `m16_errors/assert_typed` |
-| Error declarations and conversions | `m16_errors/error_keyword`, `error_display`, `error_message_specs`, `error_bad_template`, `error_bad_from`, `error_duplicate_from`, `error_from_conversion`, `error_missing_conversion`, `error_not_display` |
-| Dynamic errors, `main`, assertions | `m16_errors/dynamic_error_downcast`, `error_context_chain`, `error_context_non_error`, `traces_debug`, `main_result_ok`, `main_result_err`, `main_result_typed`, `main_result_alias`, `assert_typed`, `std_errors` |
-| C bridge | `m08_modules/extern_libc`, `cstr_roundtrip`, `cptr_operations`, `cptr_null_arguments`, `c_out_parameter`, `c_abi_structs`, `cstring_clone`, `cstr_is_an_alias`, `export_c_abi`, `m11_llvm/llvm_return_42` |
+| Error declarations and conversions | `m16_errors/error_keyword`, `m16_errors/unit/src/error_display`, `m16_errors/unit/src/error_message_specs`, `m16_errors/error_bad_template`, `error_bad_from`, `error_duplicate_from`, `m16_errors/unit/src/error_from_conversion`, `m16_errors/error_missing_conversion`, `error_not_display` |
+| Dynamic errors, `main`, assertions | `m16_errors/unit/src/dynamic_error_downcast`, `m16_errors/unit/src/error_context_chain`, `m16_errors/error_context_non_error`, `traces_debug`, `main_result_ok`, `main_result_err`, `main_result_typed`, `main_result_alias`, `assert_typed`, `m16_errors/unit/src/std_errors` |
+| C bridge | `m08_modules/extern_libc`, `m08_modules/unit/src/cstr_roundtrip`, `m08_modules/unit/src/cptr_operations`, `cptr_null_arguments`, `c_out_parameter`, `c_abi_structs`, `m08_modules/unit/src/cstring_clone`, `m08_modules/unit/src/cstr_is_an_alias`, `export_c_abi`, `m11_llvm/llvm_return_42` |
 | Rejected names, arities, and C ABI types | `m09_stdlib/unknown_stdlib_names` (E0002, E0004), `m08_modules/cptr_null_arguments` (E0004), `extern_signature` (E0162), `export_c_abi_invalid` (E0162), `cstr_no_implicit_conversion` (E0003), `cstr_is_not_a_str` (E0002, E0003) |

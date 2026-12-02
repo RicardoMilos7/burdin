@@ -1600,3 +1600,39 @@ test "time duration underflow" [should_panic("Duration: the difference is negati
     let d = Duration.from_secs(1) - Duration.from_secs(2)
     println("{d}")
 }
+
+// Sleeping inside a task parks it on the reactor's timer; it does not hold its worker (spec/io.md, IO7). With one
+// worker, the other task must run while the sleeper waits.
+
+test "sleep parks the task" {
+    task.set_workers(1)
+    let sleeper = task.spawn(|| {
+        testout.line(format("start"))
+        sleep(Duration.from_millis(150))
+        testout.line(format("slept"))
+    })
+    let ticker = task.spawn(|| { testout.line(format("tick")) })
+    sleeper.join()
+    ticker.join()
+    assert_eq(testout.taken(), testout.lines(["start", "tick", "slept"]))?
+}
+
+// A sleep inside a task lasts at least the requested time, and a zero sleep returns at once (spec/io.md, IO7).
+
+test "sleep lasts at least the requested time" {
+    task.set_workers(2)
+    let zero = task.spawn(|| { sleep(Duration.zero()) })
+    zero.join()
+    let long = task.spawn(|| {
+        let start = Instant.now()
+        sleep(Duration.from_millis(50))
+        start.elapsed() >= Duration.from_millis(50)
+    })
+    assert(long.join())?
+    let again = task.spawn(|| {
+        let start = Instant.now()
+        sleep(Duration.from_millis(30))
+        start.elapsed() >= Duration.from_millis(30)
+    })
+    assert(again.join())?
+}

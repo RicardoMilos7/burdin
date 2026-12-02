@@ -1,0 +1,12 @@
+// An extension may be `unsafe fn`; calling it needs an `unsafe` block, like any other unsafe function (EX1,
+// EX6).
+
+unsafe fn String.raw_len(self): usize {
+    self.len()
+}
+
+test "an unsafe extension is called in an unsafe block" {
+    let s = String.from("abc")
+    let n = unsafe { s.raw_len() }
+    assert_eq(n, 3)?
+}

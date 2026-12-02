@@ -1,4 +1,5 @@
 //@ run
+//@ keep-run: outside `burdin test` there is no checking allocator, so the whole-program run is the point
 //> 0
 
 // Outside `burdin test` there is no checking allocator, so `__alloc_count()` has nothing to count and is 0

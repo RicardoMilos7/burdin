@@ -1,0 +1,37 @@
+// The dynamic error is `AnyError` (spec/errors.md, ERR4): a `Result<T>` holds it, `.context` returns it, and a
+// function may name it directly. `Error` stays the marker interface that `any Error` and the bounds use.
+
+error enum ConfigError {
+    Missing(String) "missing key {0}"
+}
+
+fn load(ok: bool): Result<i32, ConfigError> {
+    if ok { Result.Ok(1) } else { Result.Err(ConfigError.Missing("port".to_string())) }
+}
+
+fn direct(ok: bool): Result<i32, AnyError> {
+    let n = load(ok)?
+    Result.Ok(n)
+}
+
+fn describe(e: AnyError): String {
+    if e.is<ConfigError>() { "err-type ok".to_string() } else { "err-type bad".to_string() }
+}
+
+test "a function names AnyError directly" {
+    match direct(true) {
+        Result.Ok(n) => assert_eq("ok {n}".as_str(), "ok 1")?,
+        Result.Err(e) => assert_eq("err {e}".as_str(), "unexpected")?,
+    }
+    match direct(false) {
+        Result.Ok(n) => assert_eq("ok {n}".as_str(), "unexpected")?,
+        Result.Err(e) => assert_eq("err {e}".as_str(), "err missing key port")?,
+    }
+}
+
+test "context returns the dynamic error with the original inside" {
+    match load(false).context("reading") {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(e) => assert_eq(describe(e).as_str(), "err-type ok")?,
+    }
+}

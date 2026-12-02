@@ -1,0 +1,33 @@
+// A temporary is dropped at the end of the statement that created it.
+//
+// Events: 107 and 108 are `show(7)` and `show(8)`; 201 is `after statement`, 202 is `after let`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn show(n: i32) {
+    droplog.record(100 + n)
+}
+
+fn make(id: i32): Noisy {
+    Noisy { id }
+}
+
+test "a temporary drops at the end of its statement" {
+    show(make(7).id)
+    droplog.record(201)
+    let n = make(8).id
+    droplog.record(202)
+    show(n)
+    assert_eq(n, 8)?
+    assert_eq(droplog.text().as_str(), "107 7 201 8 202 108")?
+}

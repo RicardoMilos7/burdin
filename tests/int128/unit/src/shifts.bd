@@ -1,0 +1,18 @@
+// Shifts on 128-bit integers: the top bit, arithmetic right shift of a negative value, and a shift amount taken from
+// a variable (spec/int128.md, I128-4).
+
+test "shifts across the top bit" {
+    let one: u128 = 1
+    assert_eq((one << 127).to_string().as_str(), "170141183460469231731687303715884105728")?
+    let top: u128 = one << 127
+    assert_eq((top >> 127).to_string().as_str(), "1")?
+    let neg: i128 = -1
+    assert_eq((neg >> 127).to_string().as_str(), "-1")?
+    assert_eq((neg << 1).to_string().as_str(), "-2")?
+    assert_eq(((one << 127) >> 64).to_string().as_str(), "9223372036854775808")?
+    let s: u32 = 127
+    assert_eq((one << s).to_string().as_str(), "170141183460469231731687303715884105728")?
+    assert_eq((top >> s).to_string().as_str(), "1")?
+    let m: i128 = -170141183460469231731687303715884105728
+    assert_eq((m >> 1).to_string().as_str(), "-85070591730234615865843651857942052864")?
+}

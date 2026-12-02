@@ -1,0 +1,41 @@
+// The three parameter conventions: read-only borrows, `mut` borrows with a call-site marker, and `own` moves.
+
+struct Counter {
+    n: i32
+}
+
+Counter {
+    fn get(self): i32 { self.n }
+    fn bump(mut self) { self.n = self.n + 1 }
+    fn finish(own self): i32 { self.n * 10 }
+}
+
+fn peek(c: Counter): i32 {
+    c.n
+}
+
+fn add_to(mut c: Counter, amount: i32) {
+    c.n = c.n + amount
+}
+
+fn inc(mut x: i32) {
+    x = x + 1
+}
+
+test "conventions on a struct" {
+    let mut c = Counter { n: 1 }
+    assert_eq(peek(c), 1)?        // read-only: borrowed, not moved
+    assert_eq(peek(c), 1)?        // so c can be used again
+    add_to(mut c, 4)              // exclusive mutable access for the call
+    assert_eq(c.get(), 5)?
+    c.bump()
+    assert_eq(c.get(), 6)?
+    assert_eq(c.finish(), 60)?    // own self: c is consumed
+}
+
+test "a mut integer parameter" {
+    let mut v = 1
+    inc(mut v)
+    inc(mut v)
+    assert_eq(v, 3)?
+}

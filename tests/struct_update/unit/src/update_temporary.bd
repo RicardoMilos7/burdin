@@ -1,0 +1,41 @@
+// A base that is a call is held by the literal (SU5): the fields it takes are moved out, and the field the literal
+// names is dropped when the literal has been evaluated.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+struct Pair {
+    a: Noisy
+    b: Noisy
+}
+
+fn make(id: i32): Pair {
+    Pair { a: Noisy { id }, b: Noisy { id: id + 1 } }
+}
+
+// The log holds the drops, with a marker (1000) where the former program printed a line.
+priv fn run() {
+    let x = Pair { a: Noisy { id: 10 }, ..make(1) }
+    droplog.record(1000)
+    // end of the function: x drops its fields in declaration order
+}
+
+test "the unused field of a temporary base drops when the literal is evaluated" {
+    run()
+    let expected = [1, 1000, 10, 2]
+    assert_eq(droplog.count(), expected.len())?
+    let mut i: usize = 0
+    while i < expected.len() {
+        assert_eq(droplog.at(i), expected[i])?
+        i = i + 1
+    }
+}

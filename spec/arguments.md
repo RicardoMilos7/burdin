@@ -83,8 +83,9 @@ fix first.
 
 A call may give a generic callee its type arguments at the call: `f<i32>(x)`, `json.from_str<Data>(text)`,
 `x.m<U>(a)`, `Type.f<U>(a)`, and `it.collect<C>()`. The rules below are the meaning of that syntax, which
-[`grammar.md`](grammar.md) rule 8.2 and section 6 parse. The tests are `tests/m07_generics/explicit_type_args.bd`,
-`explicit_type_args_errors.bd`, `comparison_not_type_args.bd`, `explicit_module_call/`, and, for `collect`,
+[`grammar.md`](grammar.md) rule 8.2 and section 6 parse. The tests are `tests/m07_generics/unit/src/explicit_type_args.bd`,
+`explicit_type_args_errors.bd`, `tests/m07_generics/unit/src/comparison_not_type_args.bd`,
+`tests/m07_generics/unit/src/explicit_module_call.bd`, and, for `collect`,
 `std/src/iter.bd` and `collect_explicit_errors.bd`.
 
 **TA1. Forms.** The list follows the callee's name and comes before the call's `(`. The callee is a bare function
@@ -125,8 +126,8 @@ contains an operator, a string, or a keyword between its `<` and a later `>` sta
 
 A method, associated function, or extension method may declare type parameters of its own. The rules below are their
 declaration, inference, bounds, and monomorphization; `grammar.md` section 4 is the syntax and
-`extensions.md` EX1 the extension form. The tests are `tests/m07_generics/generic_methods.bd` and
-`generic_methods_errors.bd`, and `tests/m18_extension/method_type_params.bd`.
+`extensions.md` EX1 the extension form. The tests are `tests/m07_generics/unit/src/generic_methods.bd` and
+`generic_methods_errors.bd`, and `tests/m18_extension/unit/src/method_type_params.bd`.
 
 **GM1. Declaration.** A `<...>` list after the method's name declares its own parameters, with the inline bounds and
 `const` parameters a function's list takes. The list follows the enclosing declaration's parameters (an impl block's,

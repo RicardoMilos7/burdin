@@ -1,0 +1,10 @@
+// Destructuring an owned array moves the elements the pattern binds (AP9). Here `first` takes element 0, and the rest
+// binding takes the other two as a new array.
+
+test "destructuring an owned array moves the bound elements" {
+    let names = ["ann".to_string(), "bob".to_string(), "cy".to_string()]
+    let [first, ..rest] = names
+    assert_eq(first.as_str(), "ann")?
+    assert_eq(rest[0].as_str(), "bob")?
+    assert_eq(rest[1].as_str(), "cy")?
+}

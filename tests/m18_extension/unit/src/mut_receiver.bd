@@ -1,0 +1,18 @@
+// `mut self` takes the receiver's place, so the extension changes the caller's value (EX6).
+
+struct Counter {
+    n: i32,
+}
+
+fn Counter.step(mut self) {
+    self.n = self.n + 1
+}
+
+test "a mut self extension changes the caller's value" {
+    let mut c = Counter { n: 1 }
+    assert_eq(c.n, 1)?
+    c.step()
+    assert_eq(c.n, 2)?
+    c.step()
+    assert_eq(c.n, 3)?
+}

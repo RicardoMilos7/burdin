@@ -1,0 +1,8 @@
+struct D: Debug {
+    v: i32
+}
+
+test "any Debug formats like the boxed value" {
+    let boxed: any Debug = D { v: 3 }
+    assert_eq("{boxed:?}".as_str(), "D {{ v: 3 }}")?
+}

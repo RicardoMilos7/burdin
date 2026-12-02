@@ -1,0 +1,30 @@
+// Moving an element out of a List leaves the other elements owned by the list, which drops them.
+//
+// Events: 102 is the printed id 2; 200 is `end of main`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn run() {
+    let empty = List<Noisy>.new()
+    let mut xs = empty
+    xs.push(Noisy { id: 1 })
+    xs.push(Noisy { id: 2 })
+    let first = xs[0]
+    droplog.record(100 + xs[1].id)
+    droplog.record(200)
+}
+
+test "the other list elements drop with the list" {
+    run()
+    assert_eq(droplog.text().as_str(), "102 200 1 2")?
+}

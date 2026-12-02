@@ -1,0 +1,50 @@
+// `from` registers an ordinary `From` conversion, so `?` converts the error automatically
+// (spec/errors.md, ERR3).
+
+error enum ConfigError {
+    Io(IoError) from "cannot read config: {0}"
+    Syntax { line: i32 } "syntax error on line {line}"
+}
+
+fn read(path: str): Result<i32, IoError> {
+    Result.Err(IoError.Read { path: path.to_string(), kind: IoErrorKind.NotFound, os_code: Option.None })
+}
+
+fn parse(line: i32): Result<i32, ConfigError> {
+    if line < 0 {
+        return Result.Err(ConfigError.Syntax { line })
+    }
+    Result.Ok(line)
+}
+
+fn load(): Result<i32, ConfigError> {
+    let n = read("cfg.toml")?
+    let m = parse(3)?
+    Result.Ok(n + m)
+}
+
+fn good(): Result<i32, ConfigError> {
+    let n = parse(5)?
+    Result.Ok(n)
+}
+
+test "? converts an IoError into the enum's from variant" {
+    match load() {
+        Result.Ok(n) => assert_eq("ok {n}".as_str(), "unexpected")?,
+        Result.Err(e) => assert_eq("{e}".as_str(), "cannot read config: cannot read cfg.toml: not found")?,
+    }
+}
+
+test "a variant built directly displays without conversion" {
+    match parse(-3) {
+        Result.Ok(n) => assert_eq("ok {n}".as_str(), "unexpected")?,
+        Result.Err(e) => assert_eq("{e}".as_str(), "syntax error on line -3")?,
+    }
+}
+
+test "a success passes through ?" {
+    match good() {
+        Result.Ok(n) => assert_eq("ok {n}".as_str(), "ok 5")?,
+        Result.Err(e) => assert_eq("{e}".as_str(), "unexpected")?,
+    }
+}

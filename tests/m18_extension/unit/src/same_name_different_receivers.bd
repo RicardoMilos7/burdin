@@ -1,0 +1,19 @@
+// One module may declare several extensions with one method name when their receiver types differ; each call
+// picks the one its receiver matches (EX5).
+
+struct Gadget {
+    n: i32,
+}
+
+fn String.label(self): String {
+    String.from("string")
+}
+
+fn Gadget.label(self): String {
+    String.from("gadget")
+}
+
+test "each call picks the extension its receiver matches" {
+    assert_eq(String.from("x").label().as_str(), "string")?
+    assert_eq(Gadget { n: 1 }.label().as_str(), "gadget")?
+}

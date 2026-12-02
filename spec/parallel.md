@@ -128,7 +128,7 @@ and `FnOnce` closures never are. A closure that writes a capture is therefore E0
 captures a value that is not `Sync` is E0280 at the call. Items of `par_into_iter` must be `Send`; the items of
 `par_iter` need `T: Sync`; a result that crosses back to the caller must be `Send`.
 
-Tests: `s3_parallel/not_send` (E0280, E0141); `s2_shared/closure_fn_is_sync`, `closure_fnmut_not_sync`,
+Tests: `s3_parallel/not_send` (E0280, E0141); `s2_shared/unit/src/closure_fn_is_sync`, `closure_fnmut_not_sync`,
 `closure_capture_not_sync`.
 
 ## PR10. Compile-time evaluation (decision)
@@ -182,7 +182,7 @@ Tests: `std/src/parallel.bd` (the calls), and `tests/inspect/golden/print_instan
 | PR6 | `std/src/parallel.bd`, `s3_parallel/iter_mut_overlap` (E0111) |
 | PR7 | `std/src/parallel.bd`, `stress` |
 | PR8 | `std/src/parallel.bd` |
-| PR9 | `s3_parallel/not_send` (E0280, E0141), `s2_shared/closure_fn_is_sync`, `closure_fnmut_not_sync`, `closure_capture_not_sync` |
+| PR9 | `s3_parallel/not_send` (E0280, E0141), `s2_shared/unit/src/closure_fn_is_sync`, `closure_fnmut_not_sync`, `closure_capture_not_sync` |
 | PR10 | `s3_parallel/in_const` (E0224) |
 | PR11 | `s3_parallel/bench`, `stress`, `leak_free` |
 | PR12 | none (deferred) |
@@ -194,5 +194,5 @@ Tests: `std/src/parallel.bd` (the calls), and `tests/inspect/golden/print_instan
 * `find`, `any`, and `all` stop their own chunk early, and `any`/`all` stop the other chunks through a flag, but
   a chunk that has not started yet still starts (and returns at once).
 * An instance-naming bug that made two same-spelled closure instances share one function was found by this feature and
-  fixed with it (`m12_closures/closure_same_spelling_instances`).
+  fixed with it (`m12_closures/unit/src/closure_same_spelling_instances`).
 * Like the rest of stage 2, the scheduler is exercised mostly on Linux x86-64 (`tasks.md`, Known limits).

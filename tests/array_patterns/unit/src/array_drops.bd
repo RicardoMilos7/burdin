@@ -1,0 +1,28 @@
+// The elements a pattern does not move stay in the array and drop with it (AP10). `first` takes element 0; at the end
+// of the scope, `first` drops, and then the array drops its remaining elements in index order.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+priv fn run(): i32 {
+    let items = [Noisy { id: 1 }, Noisy { id: 2 }, Noisy { id: 3 }]
+    let [first, ..] = items
+    first.id
+}
+
+test "the elements a pattern does not move drop with the array" {
+    assert_eq(run(), 1)?
+    assert_eq(droplog.count(), 3)?
+    assert_eq(droplog.at(0), 1)?
+    assert_eq(droplog.at(1), 2)?
+    assert_eq(droplog.at(2), 3)?
+}

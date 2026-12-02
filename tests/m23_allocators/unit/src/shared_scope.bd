@@ -1,0 +1,22 @@
+// `Shared<T>` is reference-counted: a clone outlives the scope that made it, and the count goes up and down
+// (`spec/allocators.md`, AL8).
+
+// The clone, and the count while both owners are alive.
+fn make(): (Shared<i32>, usize) {
+    let s = Shared.new(1)
+    let t = s.clone()
+    let count = s.strong_count()
+    (t, count)
+}
+
+test "a Shared's count goes up and down with its owners" {
+    let (a, made_with) = make()
+    assert_eq(made_with, 2)?
+    assert_eq(a.strong_count(), 1)?
+    assert_eq(*a.get(), 1)?
+    {
+        let b = a.clone()
+        assert_eq(b.strong_count(), 2)?
+    }
+    assert_eq(a.strong_count(), 1)?
+}

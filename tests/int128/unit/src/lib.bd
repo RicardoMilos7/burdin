@@ -1,0 +1,5 @@
+//@ burdin-test passed=17 failed=0
+
+// The run-and-compare programs of int128 as `test` items (issue #1145): one module per former program, with
+// `assert_eq` in place of each expected output line. The programs that panic only in a debug build (overflow checks)
+// stay programs. `tests/README.md` ("Unit packages") describes the layout.

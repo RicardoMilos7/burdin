@@ -1,0 +1,54 @@
+struct Tag {
+    v: i32
+}
+
+Tag: Display {
+    fn fmt(self, mut f: Formatter) {
+        f.write_str("tag ")
+        self.v.fmt(mut f)
+    }
+}
+
+fn show(x: any Display): String {
+    "{x}!"
+}
+
+test "a built-in Display implementation is boxed like a user one (AN14)" {
+    let one: any Display = 3
+    assert_eq("{one}".as_str(), "3")?
+    let mut items: List<any Display> = List<any Display>.new()
+    items.push(4.5)
+    items.push(true)
+    items.push('x')
+    items.push(String.from("hello"))
+    items.push(Tag { v: 7 })
+    let expected = ["4.5", "true", "x", "hello", "tag 7"]
+    let mut i: usize = 0
+    for item in items {
+        assert_eq("{item}".as_str(), expected[i])?
+        i = i + 1
+    }
+    assert_eq(i, 5 as usize)?
+}
+
+test "boxes of different built-in types in one list" {
+    let mut all: List<any Display> = List<any Display>.new()
+    all.push(3)
+    all.push(4.5)
+    all.push(true)
+    all.push('x')
+    all.push(String.from("hello"))
+    all.push(Tag { v: 7 })
+    let mut out = String.new()
+    for item in all {
+        if out.len() > 0 {
+            out.push('|')
+        }
+        out.push_str("{item}")
+    }
+    assert_eq(out.as_str(), "3|4.5|true|x|hello|tag 7")?
+}
+
+test "a String is passed as any Display" {
+    assert_eq(show(String.from("[1, 2]")).as_str(), "[1, 2]!")?
+}

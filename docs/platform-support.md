@@ -47,7 +47,7 @@ no claim at all.
 | Linker choice (`BURDIN_LD`, `mold`/`lld`) | `tests/check_linker.py` | yes (lld installed, mold simulated; sanitizer and fuzz builds keep the platform linker) | explicit `BURDIN_LD` only (ld64 stays the platform linker) | `link.exe` only; another `BURDIN_LD` is a usage error |
 | Diagnostics formats, color, width, and limits | `tests/check_diagnostics.py` | yes | yes | yes |
 | Error-code reference and `burdin explain` | `tests/check_error_docs.py` | yes | yes | yes |
-| C bridge (`extern "C"`, `CPtr`, `CString`) | `tests/m08_modules/extern_libc.bd`, `tests/m08_modules/cstr_roundtrip.bd` | yes | yes | yes |
+| C bridge (`extern "C"`, `CPtr`, `CString`) | `tests/m08_modules/extern_libc.bd`, `tests/m08_modules/unit/src/cstr_roundtrip.bd` | yes | yes | yes |
 | `--sanitize` (SAN1-SAN6) | `tests/check_sanitizers.py` | yes; `address`, `leak`, `thread`, and `undefined` | `undefined` only; `address`, `leak`, and `thread` are a usage error | `undefined` only |
 | `burdin fuzz` (libFuzzer) | `tests/check_fuzz.py` | yes | no; a usage error | no; a usage error |
 | `burdin test --interpret` | `tests/check_interpret.py` | yes | yes | yes |

@@ -163,6 +163,47 @@ c-header = "include/greet.h" # optional: a C header of the exported functions
 A C program links the artifact like any other library. For a static library on Linux, add `-lm`. The
 [library specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/library.md) lists every rule.
 
+## Features
+
+A package can declare optional capabilities in `[features]` and mark dependencies as `optional = true`:
+
+```toml
+[dependencies]
+greet = { path = "../greet", default-features = false, features = ["loud"] }
+extra = { path = "../extra", optional = true }
+
+[features]
+default = ["fast"]
+fast = ["dep:extra"]
+slow = ["greet/polite"]
+```
+
+- `default` is enabled unless the caller or `--no-default-features` turns it off.
+- Each item in a feature list enables another feature of this package, an optional dependency (`"dep:extra"` or `"extra"`),
+  or a feature on a dependency (`"greet/polite"`, which also enables `greet` if it is optional).
+- Features unify across the dependency graph: each package is built once with the union of every feature requested for it.
+
+For any package with `[features]` or an optional dependency, the compiler generates an in-memory `features` module with
+one `bool` constant per declared feature and per optional dependency. Code imports those constants and branches on them
+with a compile-time `if` (see [compile-time evaluation](/guide/const-evaluation/#an-if-with-a-compile-time-condition)):
+
+```burdin fragment
+use features.{fast, extra}
+
+fn main() {
+    if fast {
+        println("fast mode")
+    }
+    if extra {
+        println("extra enabled")
+    }
+}
+```
+
+Because `features` is generated for those packages, a source file named `src/features.bd` is an error in them. Select
+features on the command line with `--features <list>`, `--no-default-features`, and `--all-features`. The
+[packages specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md) has the exact rules.
+
 ## Checking a package
 
 `burdin check` type-checks a package without building it, and `burdin build` builds it. Commands accept a package

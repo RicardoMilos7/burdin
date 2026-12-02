@@ -1,0 +1,36 @@
+// A match on `*h` may bind only some fields of the pointee: the bound field moves out and drops with its arm, and the
+// untouched field drops when the Heap does (issue #61).
+//
+// Events: 101 is the printed id 1; 200 is `end of main`.
+
+use droplog
+
+struct Pair {
+    a: Noisy
+    b: Noisy
+}
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn run() {
+    let h = Heap.new(Pair { a: Noisy { id: 1 }, b: Noisy { id: 2 } })
+    match *h {
+        Pair { a } => {
+            droplog.record(100 + a.id)
+        }
+    }
+    droplog.record(200)
+}
+
+test "an unbound field of the pointee drops with the heap" {
+    run()
+    assert_eq(droplog.text().as_str(), "101 1 200 2")?
+}

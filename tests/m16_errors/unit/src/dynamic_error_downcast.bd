@@ -1,0 +1,67 @@
+// A dynamic error keeps the original error boxed, so `is` and `downcast` inspect it (spec/errors.md, ERR4).
+
+error enum ConfigError {
+    Missing(String) "missing key {0}"
+}
+
+fn into_dynamic(ok: bool): Result<i32> {
+    if ok {
+        Result.Ok(7)
+    } else {
+        Result.Err(ConfigError.Missing("port".to_string()))
+    }
+}
+
+fn io_error(): AnyError {
+    IoError.Read {
+        path: "cfg.toml".to_string(),
+        kind: IoErrorKind.NotFound,
+        os_code: Option.None,
+    }
+}
+
+test "is and a failed downcast" {
+    let io = io_error()
+    assert(io.is<IoError>())?
+    match io.downcast<ConfigError>() {
+        Option.Some(_) => assert(false)?,
+        Option.None => {}
+    }
+}
+
+test "downcast to the original error type" {
+    let io2 = io_error()
+    match io2.downcast<IoError>() {
+        Option.Some(e) => assert_eq("{e}".as_str(), "cannot read cfg.toml: not found")?,
+        Option.None => assert(false)?,
+    }
+}
+
+test "a downcast of the error of a dynamic Result matches a variant" {
+    match into_dynamic(false) {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(e) => {
+            assert_eq("{e}".as_str(), "missing key port")?
+            match e.downcast<ConfigError>() {
+                Option.Some(ConfigError.Missing(key)) => assert_eq("key {key}".as_str(), "key port")?,
+                Option.Some(_) => assert(false)?,
+                Option.None => assert(false)?,
+            }
+        }
+    }
+}
+
+test "a dynamic error kept in a list keeps its type" {
+    let mut values: List<AnyError> = List<AnyError>.new()
+    values.push(ConfigError.Missing("x".to_string()))
+    let first = values.pop().unwrap()
+    assert(first.is<ConfigError>())?
+}
+
+test "a dynamic error downcasts with a variant pattern" {
+    let boxed: AnyError = ConfigError.Missing("y".to_string())
+    match boxed.downcast<ConfigError>() {
+        Option.Some(ConfigError.Missing(key)) => assert_eq("key {key}".as_str(), "key y")?,
+        _ => assert(false)?,
+    }
+}

@@ -1,0 +1,38 @@
+// `Some`, `Ok`, and `Err` take their type arguments from the expected closure type (CL11). `Some` builds its result
+// from its payload alone, so an open result in a generic call (`apply`'s `U`, `map`'s `U`) is bound by the call.
+// `Ok` and `Err` take the other argument from the expected result.
+fn apply<U>(f: Fn(i32): U): U {
+    f(4)
+}
+
+fn apply_result<U>(f: Fn(i32): Result<U, String>): Result<U, String> {
+    f(5)
+}
+
+fn wrap<T>(t: T): Option<T> {
+    let f: Fn(T): Option<T> = Option.Some
+    f(t)
+}
+
+test "Some takes its type argument from a generic call" {
+    let opt: Option<i32> = apply(Option.Some)
+    assert_eq(opt.unwrap(), 4)?
+
+    let xs = [1, 2, 3]
+    let opts: List<Option<i32>> = xs.iter().map(Option.Some).collect()
+    assert_eq(opts.len(), 3)?
+}
+
+test "Ok takes the other argument from the expected result" {
+    let r: Result<i32, String> = apply_result(Result.Ok)
+    assert_eq(r.unwrap(), 5)?
+
+    let xs = [1, 2, 3]
+    let fixed: Fn(i32): Result<i32, String> = Result.Ok
+    let rs: List<Result<i32, String>> = xs.iter().map(fixed).collect()
+    assert_eq(rs.len(), 3)?
+}
+
+test "Some inside a generic function" {
+    assert_eq(wrap(9).unwrap(), 9)?
+}

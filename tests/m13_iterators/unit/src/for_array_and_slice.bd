@@ -1,0 +1,25 @@
+// Arrays and slices implement the protocol, and the built-in `for` forms keep working.
+
+test "for over an array, its iter, and a slice's iterator" {
+    let xs = [10, 20, 30]
+    let mut a = List<i32>.new()
+    for x in xs {
+        a.push(x)
+    }
+    assert_eq("{a:?}".as_str(), "[10, 20, 30]")?
+    let mut b = List<i32>.new()
+    for x in xs.iter() {
+        b.push(x)
+    }
+    assert_eq("{b:?}".as_str(), "[10, 20, 30]")?
+    let view = xs[0..2]
+    let mut it = view.iter()
+    let mut c = List<i32>.new()
+    loop {
+        match it.next() {
+            Option.Some(x) => c.push(x),
+            Option.None => break,
+        }
+    }
+    assert_eq("{c:?}".as_str(), "[10, 20]")?
+}

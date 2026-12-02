@@ -1,0 +1,28 @@
+// `Chars` is itself an iterator: `next()` decodes one character and advances by its UTF-8 width.
+
+test "next counts the characters, not the bytes" {
+    let mut it = "héllo".chars()
+    let mut n = 0
+    loop {
+        match it.next() {
+            Option.Some(_) => n = n + 1,
+            Option.None => break,
+        }
+    }
+    assert_eq(n, 5)?
+}
+
+test "next yields each character in order" {
+    let mut chars = "héllo".chars()
+    let mut seen = String.new()
+    loop {
+        match chars.next() {
+            Option.Some(c) => {
+                seen.push_str(c.to_string())
+                seen.push_str("|")
+            }
+            Option.None => break,
+        }
+    }
+    assert_eq(seen.as_str(), "h|é|l|l|o|")?
+}

@@ -1,0 +1,10 @@
+// `Heap.new_in` allocates the pointee through the allocator value, which the heap owns
+// (`spec/allocators.md`, AL5).
+
+test "a heap allocated through an arena" {
+    let mut h = Heap.new_in(Arena.new(), 9)
+    assert_eq(*h, 9)?
+    *h = 11
+    assert_eq(*h, 11)?
+    assert(*h == 11)?
+}

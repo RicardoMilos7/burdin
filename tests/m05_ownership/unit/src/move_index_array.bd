@@ -1,0 +1,27 @@
+// Moving an element out of an array leaves the other elements owned by the array, which drops them.
+//
+// Events: 102 is the printed id 2; 200 is `end of main`.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn run() {
+    let xs = [Noisy { id: 1 }, Noisy { id: 2 }]
+    let first = xs[0]
+    droplog.record(100 + xs[1].id)
+    droplog.record(200)
+}
+
+test "the other array elements drop with the array" {
+    run()
+    assert_eq(droplog.text().as_str(), "102 200 1 2")?
+}

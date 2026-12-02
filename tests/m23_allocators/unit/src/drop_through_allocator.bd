@@ -1,0 +1,34 @@
+// Dropping a container frees its buffer and drops every element and the allocator value through the ordinary
+// drop machinery (`spec/allocators.md`, AL7). The arena-backed list drops its arena, which frees the block.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(mut self) {
+        droplog.record(self.id)
+    }
+}
+
+test "dropping an arena-backed list drops its elements and its arena" {
+    {
+        let mut xs = List<Noisy>.new_in(Arena.new())
+        xs.push(Noisy { id: 1 })
+        xs.push(Noisy { id: 2 })
+        assert_eq(xs.len(), 2)?
+        {
+            let shared = Shared.new(Noisy { id: 5 })
+            assert_eq((*shared.get()).id, 5)?
+        }
+        // The shared value went out of scope with the inner block.
+        assert_eq(droplog.count(), 1)?
+        assert_eq(droplog.at(0), 5)?
+    }
+    assert_eq(droplog.count(), 3)?
+    assert_eq(droplog.at(0), 5)?
+    assert_eq(droplog.at(1), 1)?
+    assert_eq(droplog.at(2), 2)?
+}

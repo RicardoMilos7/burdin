@@ -186,9 +186,34 @@ package holds new tests while the folder's programs have not moved yet.
 | Folder | Unit package | Programs moved |
 | --- | --- | --- |
 | `m02_basics` | `m02_basics/unit` | all |
+| `m03_typecheck` | `m03_typecheck/unit` | all |
 | `m04_data` | `m04_data/unit` | all |
+| `m05_ownership` | `m05_ownership/unit` | all |
+| `m06_conventions` | `m06_conventions/unit` | all |
+| `m07_generics` | `m07_generics/unit` | all |
+| `m08_modules` | `m08_modules/unit` | all |
 | `m09_stdlib` | `m09_stdlib/unit` | all |
+| `m12_closures` | `m12_closures/unit` | all |
+| `m13_iterators` | `m13_iterators/unit` | all |
 | `m14_format` | `m14_format/unit` | all |
+| `m15_any` | `m15_any/unit` | all |
+| `m16_errors` | `m16_errors/unit` | all |
+| `m18_extension` | `m18_extension/unit` | all |
+| `m23_allocators` | `m23_allocators/unit` | all |
+| `array_patterns` | `array_patterns/unit` | all |
+| `compound_assign` | `compound_assign/unit` | all |
+| `int128` | `int128/unit` | all |
+| `rest_patterns` | `rest_patterns/unit` | all |
+| `s2_io` | `s2_io/unit` | all |
+| `s2_shared` | `s2_shared/unit` | all |
+| `s2_tasks` | `s2_tasks/unit` | all |
+| `struct_update` | `struct_update/unit` | all |
+| `target_typing` | `target_typing/unit` | all |
+
+The `run` programs of `m01_hello`, `m10_test_runner`, `m11_llvm`, `m22_build`, and the `s3_*` tool folders test
+whole programs, the runner, the linker, or a build script, so they have no unit package. The remaining programs of
+`m24_stdlib`, `s2_channels`, and `s3_parallel` read standard input, depend on a profile or a platform, or are
+repeated stress runs; the rest of those folders moved into the std sources.
 
 ## Running the tests
 
@@ -693,7 +718,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     On a generic type each type parameter needs the interface too, as for every derive. An interface with a method
     that has no default (`Drop`, `From`, `Display`, ...) is E0234; a name that is none of these is E0002. The old
     `derives (...)` clause is gone and `derives` is an ordinary identifier, so the old form is a syntax error
-    (E0001). Issue #825; `spec/grammar.md`, `spec/derives.md`, `m07_generics/derive_default_interface`,
+    (E0001). Issue #825; `spec/grammar.md`, `spec/derives.md`, `m07_generics/unit/src/derive_default_interface`,
     `derive_default_bound`, `derive_not_derivable`, `derives_old_syntax`, `m05_ownership/drop_derive`.
 
 32. **Break values.** `break` may carry a value from a `loop` (`let x = loop { break 42 }`), and `break` with no
@@ -704,7 +729,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     before the scopes being left are dropped, and its view origin joins the loop's result (RT2/RT5: a view of a
     loop-body local is E0123 or E0122 when it escapes). Issue #276; `spec/grammar.md` rule 8.10,
     `spec/memory-rules.md` DR6, RT2, and RT5, `m02_basics/unit/src/break_value`, `m02_basics/break_value_errors`,
-    `m05_ownership/break_value_moves`, `break_value_drops`, `m06_conventions/break_value_view`.
+    `m05_ownership/break_value_moves`, `m05_ownership/unit/src/break_value_drops`, `m06_conventions/break_value_view`.
 
 33. **Method-level type parameters.** A method, associated function, or extension method declares parameters of its
     own with `<...>` after its name. The impl block's parameters stay in scope in the method's signature and body
@@ -713,8 +738,8 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     (E0141) and monomorphized per instantiation. A parameter that nothing determines is E0003, a const parameter
     E0252, and an interface with a generic method is not object-safe (E0202). A repeated name in the list is
     E0007. An explicit type-argument list seeds the inference (TA1-TA5). Issue #391; `spec/arguments.md` GM1-GM6,
-    `m07_generics/generic_methods`, `generic_methods_errors`, `duplicate_type_parameter`,
-    `m18_extension/method_type_params`.
+    `m07_generics/unit/src/generic_methods`, `generic_methods_errors`, `duplicate_type_parameter`,
+    `m18_extension/unit/src/method_type_params`.
 34. **Declaration generation (removed).** A module-scope `comptime generate { ... }` block (issue #280) was removed with
     `comptime`; E0242 and E0243 are retired and their numbers are never reused. A macro system is planned to replace it.
 35. **Compound assignment.** `place op= value` for `+= -= *= /= %= &= |= ^= <<= >>=` on the built-in integers, floats,
@@ -730,7 +755,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     `const` remains the value copied into each use. Tests: `m20_const/static_values`, `static_mut`,
     `static_view`, `static_in_block`, `static_string`, `static_drop`, `static_assign`, `static_move`,
     `static_mut_safe`, `static_mut_borrow`, `static_in_const`, `static_const_init`, `static_array_len`,
-    `const_global`, and `s2_tasks/static_in_task`. A lazily initialized process-wide cell (`Once`, `Lazy`) is not
+    `const_global`, and `s2_tasks/unit/src/static_in_task`. A lazily initialized process-wide cell (`Once`, `Lazy`) is not
     part of this decision; it is a later issue.
 37. **Rest patterns.** `..` in a tuple or tuple-variant pattern stands for the elements it does not name, anywhere in
     the list, at most once; in a struct pattern it is last and stands for the fields it does not name. The parts it
@@ -793,25 +818,25 @@ rule; the existing tests listed in that section remain the main coverage, and th
 
 | Decision | Tests added |
 | --- | --- |
-| 1. Call-site markers (#22) | `m06_conventions/call_site_markers`, `receiver_mut_marker`, `own_mut_marker` |
-| 2. One implicit conversion (#23) | `m06_conventions/string_str_conversion`, `let_string_to_str`, `mut_ref_to_shared_ref`, `ref_string_to_str`, `string_to_slice` |
-| 3. Views are copyable (#24) | `m06_conventions/views_are_copy`, `mut_ref_move_then_use` |
-| 4. Static literals (#25) | `m06_conventions/static_literals`, `const_is_not_a_place` |
-| 5. Pattern bindings and `*h` (#26) | `m05_ownership/heap_move_whole_then_field`, `match_borrowed_binding_readonly`, `match_borrowed_binding_move` |
-| 6. `for` borrows; ranges (#27) | `m06_conventions/for_borrow_forms`, `range_forms`, `for_mutate_array`, `for_mutate_map`, `for_binding_readonly` |
+| 1. Call-site markers (#22) | `m06_conventions/unit/src/call_site_markers`, `receiver_mut_marker`, `own_mut_marker` |
+| 2. One implicit conversion (#23) | `m06_conventions/unit/src/string_str_conversion`, `m06_conventions/unit/src/let_string_to_str`, `mut_ref_to_shared_ref`, `ref_string_to_str`, `string_to_slice` |
+| 3. Views are copyable (#24) | `m06_conventions/unit/src/views_are_copy`, `mut_ref_move_then_use` |
+| 4. Static literals (#25) | `m06_conventions/unit/src/static_literals`, `const_is_not_a_place` |
+| 5. Pattern bindings and `*h` (#26) | `m05_ownership/unit/src/heap_move_whole_then_field`, `m05_ownership/match_borrowed_binding_readonly`, `match_borrowed_binding_move` |
+| 6. `for` borrows; ranges (#27) | `m06_conventions/unit/src/for_borrow_forms`, `m06_conventions/unit/src/range_forms`, `for_mutate_array`, `for_mutate_map`, `for_binding_readonly` |
 | 7a. Numeric and `String` names (#28) | `std/src/text`, `unknown_stdlib_names` |
 | 7b. `List`, `Map`, `Heap` names (#29) | `m09_stdlib/unknown_stdlib_names` (and the existing `list_ops`, `map_ops`) |
 | 7c. File, process, environment names (#30) | `std/src/io`, `m09_stdlib/unit/src/std_helpers`, `unknown_stdlib_names` |
-| 7d. C bridge names (#31) | `m08_modules/cptr_null_arguments`, `cstr_roundtrip`, `extern_signature` |
+| 7d. C bridge names (#31) | `m08_modules/cptr_null_arguments`, `m08_modules/unit/src/cstr_roundtrip`, `extern_signature` |
 | 8. `main` returns unit (#32) | `m02_basics/main_returns_value`, `main_takes_parameter` |
 | 9. Panic output and flush (#33) | `m02_basics/panic_reports_location`, `panic_runs_no_drops` |
 | 10. Binary-safe file I/O (#34) | `std/src/io` |
 | 11. `Drop` declaration (#35) | `m05_ownership/drop_signature`, `drop_derive` |
 | 12. Literals and division (#36) | `m02_basics/unit/src/division`, `m02_basics/literal_suffix`, `m02_basics/unit/src/literal_inference` |
 | 13. Declaration layout (#37) | `m04_data/unit/src/declaration_layout` |
-| 14. Temporary drop timing (#38) | `m05_ownership/drop_block_tail` |
-| 15. Derive outputs (#39) | `m07_generics/derive_values` |
-| 16. Exclusivity places (#40) | the existing `m06_conventions/exclusivity_*` and `disjoint_field_borrows` |
+| 14. Temporary drop timing (#38) | `m05_ownership/unit/src/drop_block_tail` |
+| 15. Derive outputs (#39) | `m07_generics/unit/src/derive_values` |
+| 16. Exclusivity places (#40) | the existing `m06_conventions/exclusivity_*` and `m06_conventions/unit/src/disjoint_field_borrows` |
 
 Settling them also fixed four implementation gaps: `Drop` now rejects a read-only or `own` receiver (E0003),
 `CPtr.null` rejects arguments (E0004), `<`/`<=`/`>`/`>=` work on `str` and `String` (they previously crashed in
@@ -830,38 +855,38 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 
 - **Read-only parameters are borrowed; returning one by value needs `own`.** The design's
   `fn max<T: Ord>(a: T, b: T): T` sketches a signature, but a read-only parameter is a borrow in stage 0, so the test
-  writes `fn max_of<T: Ord>(own a: T, own b: T): T` (`m07_generics/generic_functions.bd`). Returning a read-only
+  writes `fn max_of<T: Ord>(own a: T, own b: T): T` (`m07_generics/unit/src/generic_functions.bd`). Returning a read-only
   parameter is E0101 (`m06_conventions/move_out_of_readonly_param.bd`; CV1, RT2).
 - **One implicit conversion (deviation).** A `String` passed where `str` is expected is borrowed as a `str`; no other
   conversion is implicit, and it applies at every position that has a `str` type. The design says "no implicit conversions".
-  Decision 2; [memory rules](../spec/memory-rules.md) IC1; `m06_conventions/str_views.bd`,
-  `m06_conventions/string_str_conversion.bd`, `std/src/text.bd`.
+  Decision 2; [memory rules](../spec/memory-rules.md) IC1; `m06_conventions/unit/src/str_views.bd`,
+  `m06_conventions/unit/src/string_str_conversion.bd`, `std/src/text.bd`.
 - **Views are copyable without deriving `Copy` (deviation).** `&T`, `str`, `[T]`, and `CPtr<T>` are Copy; `&mut T` is
   not. The design makes copying explicit except for `Copy` types and does not derive `Copy` on these. Decision 3;
-  `m06_conventions/references_basic.bd`, `views_are_copy.bd`, `str_views.bd`, `slice_views.bd`; RF4.
+  `m06_conventions/unit/src/references_basic.bd`, `m06_conventions/unit/src/views_are_copy.bd`, `m06_conventions/unit/src/str_views.bd`, `m06_conventions/unit/src/slice_views.bd`; RF4.
 - **String literals are static views (an exception).** A function may return a literal from any parameter list, the
   one exception to the single-source rule, and a `str` constant of a literal is static too. Decision 4;
-  `m06_conventions/return_literal_ok.bd`, `static_literals.bd`; RT4.
+  `m06_conventions/unit/src/return_literal_ok.bd`, `m06_conventions/unit/src/static_literals.bd`; RT4.
 - **Borrowed pattern bindings are read-only places used like values.** No `&` is written on a binding from a borrowed
   scrutinee, and `*h` on an owned `Heap<T>` moves the whole pointee out and frees it. A field of the pointee
   (`(*h).a`) is tracked as a partial move of the `Heap` (issue #58). Decision 5;
-  `m06_conventions/match_borrowed_binding.bd`, `m05_ownership/match_borrowed_binding_readonly.bd`,
-  `heap_tree_eval.bd`, `heap_move_whole_then_field.bd`, `move_heap_field.bd`; MV6, MV8.
+  `m06_conventions/unit/src/match_borrowed_binding.bd`, `m05_ownership/match_borrowed_binding_readonly.bd`,
+  `m05_ownership/unit/src/heap_tree_eval.bd`, `m05_ownership/unit/src/heap_move_whole_then_field.bd`, `m05_ownership/unit/src/move_heap_field.bd`; MV6, MV8.
 - **`for` borrows its collection for the whole loop.** The design's `for` runs through a borrowing iterator, and
   stage 0 makes the borrow last until the loop ends, so a `mut` call on the same collection in the body is E0111.
-  Decision 6; `m09_stdlib/for_borrows_list.bd`, `m06_conventions/for_borrow_forms.bd`. Appending while iterating
+  Decision 6; `m09_stdlib/for_borrows_list.bd`, `m06_conventions/unit/src/for_borrow_forms.bd`. Appending while iterating
   returns with the stage 1 iteration protocol.
 - **Owned parameters drop after locals, in reverse declaration order.** The design fixes the order of locals and
-  fields but not parameters. DR3; `m05_ownership/drop_params_and_let_underscore.bd`.
+  fields but not parameters. DR3; `m05_ownership/unit/src/drop_params_and_let_underscore.bd`.
 - **Derived `Ord` orders enum variants by declaration.** The design's `Ord` rule covers field order; it does not
-  define variant order. `m07_generics/derives.bd` pins `Low < Mid < High`.
+  define variant order. `m07_generics/unit/src/derives.bd` pins `Low < Mid < High`.
 - **`Drop` is spelled as an interface block.** `Type: Drop { fn drop(mut self) { ... } }`. `mut self` and a unit
   return are required (E0003), and `Drop` cannot be derived. Decision 11; every `m05_ownership` drop test,
   `drop_signature.bd`, `drop_derive.bd`.
 - **Derive method forms.** `Hash` provides `hash(self): u64` with the exact FNV-1a values in
   [the derives spec](../spec/derives.md), `Default` a static `default()` for structs, and `Eq`/`Ord` the comparison
   operators with fields in declaration order and variants in declaration order. Decision 15;
-  `m07_generics/derives.bd`, `derive_values.bd`.
+  `m07_generics/unit/src/derives.bd`, `m07_generics/unit/src/derive_values.bd`.
 - **No MIR (deviation).** The design's compiler architecture has a MIR; the compiler checks the typed tree
   (`burdin_tir`) and interprets that same tree for constant evaluation, with no `burdin_mir` (`spec/const-eval.md`, CE1;
   `spec/stage1-subset.md`, decision 6; issue #159 closed as not chosen). The header and RF2 of
@@ -869,24 +894,24 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 - **Borrow liveness is conservative (deviation in precision).** The rule is "until the last use", but stage 0
   computes it per top-level statement, so any use inside a loop keeps a loan live for the whole loop. This rejects
   some programs the design would allow; it never accepts a conflicting one. RF2;
-  `m06_conventions/borrow_ends_at_last_use.bd` pins the last-use rule.
+  `m06_conventions/unit/src/borrow_ends_at_last_use.bd` pins the last-use rule.
 - **`main` returns unit (deviation).** A parameter or a non-unit return type is E0003. `fn main(): Result<()>` and
   printing a returned error are stage 1 (m16 prints the error chain to stderr and exits non-zero). Decision 8;
   every `//@ run` test, `m02_basics/main_returns_value.bd`, `main_takes_parameter.bd`.
 - **`unsafe` gates C calls and every `CPtr` value.** Calling an `extern` function, an `unsafe fn`, or an `unsafe`
   interface method requires `unsafe`, and so does creating, holding, passing, moving, dereferencing, testing,
   comparing, offsetting, or casting a `CPtr`. Inside `unsafe` the memory rules still apply. US;
-  `m08_modules/cptr_requires_unsafe.bd`, `cptr_operations.bd`, `unsafe_fn.bd`,
-  `unsafe_fn_call_requires_unsafe.bd`, `m07_generics/unsafe_interface_method.bd`.
+  `m08_modules/cptr_requires_unsafe.bd`, `m08_modules/unit/src/cptr_operations.bd`, `m08_modules/unit/src/unsafe_fn.bd`,
+  `unsafe_fn_call_requires_unsafe.bd`, `m07_generics/unit/src/unsafe_interface_method.bd`.
 - **A stored view may not outlive its source.** A second-class value in a `let` or assignment may derive only from
   static data, a parameter, or a local of the same or an enclosing block; a temporary or an inner-block local is
   E0123. Match/`if let`/`for` pattern bindings are exempt because their source lives to the end of the statement.
-  RT5; `m06_conventions/view_lifetime_ok.bd`, `view_of_earlier_local_ok.bd`,
+  RT5; `m06_conventions/unit/src/view_lifetime_ok.bd`, `m06_conventions/unit/src/view_of_earlier_local_ok.bd`,
   `view_outlives_temporary.bd`, `view_outlives_inner_local.bd`, `view_outlives_string.bd`.
 - **Ranges are ordinary values.** `a..b` is `Range<T>`, `a..=b` is `RangeInclusive<T>`; the endpoints are integers
   of the same type, and the type is `Copy`, `Clone`, `Eq`, and droppable like a two-field struct. A stored range is
   evaluated once and iterated with `for i in r` without borrowing it. Issue #53; [standard library](../spec/stdlib.md),
-  `m06_conventions/range_values.bd`, `range_forms.bd`, `m09_stdlib/for_borrow_forms.bd`.
+  `m06_conventions/unit/src/range_values.bd`, `m06_conventions/unit/src/range_forms.bd`, `m06_conventions/unit/src/for_borrow_forms.bd`.
 - **Array and slice patterns are stage 1 (deviation).** The design lists arrays under destructuring; stage 0 matches
   structs, enums, tuples, literals, and ranges. No test uses array patterns (issue #486).
 - **No `pub`; a package's root re-exports, and every module is reachable (deviation).** The design allows `priv`
@@ -916,7 +941,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   keeps a chain, and debug builds record trace frames. `spec/errors.md` ERR1-ERR10; `m16_errors/*`.
 - **`?` converts through `from` or into the dynamic `AnyError`.** An `error enum` variant written `from` registers the
   conversion automatically, a hand-written `Type: From<Source>` block still works, and an error type converts into
-  `Result<T>`'s dynamic error without a block (`m16_errors/error_from_conversion.bd`, `error_missing_conversion.bd`).
+  `Result<T>`'s dynamic error without a block (`m16_errors/unit/src/error_from_conversion.bd`, `m16_errors/error_missing_conversion.bd`).
   The stage 0 hand-written example remains in `m09_stdlib/unit/src/question_and_from.bd`.
 - **`assert` has two modes.** In a normal build it panics; in a `burdin test` build the prelude binds
   `test_assert`/`test_assert_eq`/`test_assert_ne`, which build a typed `AssertError` carrying the call text,
@@ -970,7 +995,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   integers, floats, and `CPtr`; `...` passes extra C-ABI arguments; `extern "C" fn` exports a Burdin function under
   its plain symbol. Aggregates cross the ABI only through `CPtr<T>` (by value is E0162), C `_Bool` is declared `u8`,
   and C `char` is `CChar`. Issues #72-#76, #489, #490; [standard library](../spec/stdlib.md);
-  `m08_modules/cptr_operations.bd`, `c_abi_structs.bd`, `c_out_parameter.bd`, `cstring_clone.bd`,
+  `m08_modules/unit/src/cptr_operations.bd`, `m08_modules/c_abi_structs.bd`, `m08_modules/c_out_parameter.bd`, `m08_modules/unit/src/cstring_clone.bd`,
   `export_c_abi`, `extern_signature.bd`, `export_c_abi_invalid.bd`.
 - **`CStr` stays an alias and is not a view type (issue #83).** It is the same type as `CPtr<CChar>`, a
   first-class `Copy` value that may be stored in a field and returned without an origin rule. There is no implicit
@@ -978,7 +1003,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   E0003), no string method on it (`p.to_string()` and `p.len()` are E0002), and only the explicit
   `CString.from(s).as_ptr()` and the associated `CStr.to_string(p)` conversions. The `CString` must outlive the
   pointer, because a `CPtr` is not a tracked view. [Standard library](../spec/stdlib.md), SC1;
-  `m08_modules/cstr_is_an_alias.bd`, `cstr_no_implicit_conversion.bd`, `cstr_is_not_a_str.bd`.
+  `m08_modules/unit/src/cstr_is_an_alias.bd`, `m08_modules/cstr_no_implicit_conversion.bd`, `m08_modules/cstr_is_not_a_str.bd`.
 
 ### Not covered yet
 

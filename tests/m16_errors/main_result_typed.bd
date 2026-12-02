@@ -1,4 +1,5 @@
 //@ run-abort
+//@ keep-run: the typed error `main` returns is printed to standard error by the runtime, with a non-zero exit status
 //@ stderr: syntax error on line 9
 
 // A typed error returned from `main` prints through its generated `Display` (spec/errors.md, ERR8).

@@ -1,0 +1,72 @@
+// `?` unwraps its operand whatever the success type is: only the error side has to fit the enclosing function's
+// result. A `Result<usize, E>` can be unwrapped inside a function that returns `Result<(), E>`, and an
+// `Option<i32>` inside one that returns `Option<String>`.
+
+fn count(ok: bool): Result<usize, IoError> {
+    if ok {
+        Result.Ok(7)
+    } else {
+        Result.Err(IoError.Read { path: String.from("cfg.toml"), kind: IoErrorKind.NotFound, os_code: Option.None })
+    }
+}
+
+// Appends what the program printed to `log`.
+fn report(ok: bool, mut log: List<String>): Result<(), IoError> {
+    let n = count(ok)?
+    log.push("{n} 1")
+    Result.Ok(())
+}
+
+fn describe(text: str): Option<String> {
+    let n = text.find_str("=")?
+    Option.Some(String.from("found"))
+}
+
+fn lookup(opt: Option<i32>): Option<String> {
+    let v = opt?
+    Option.Some(v.to_string())
+}
+
+fn number(ok: bool): Result<String> {
+    let n = count(ok).context("no number")?
+    Result.Ok(n.to_string())
+}
+
+test "? unwraps a Result<usize, E> in a function returning Result<(), E>" {
+    let mut log = List<String>.new()
+    let _ = report(true, mut log)
+    assert_eq(log.len(), 1)?
+    assert_eq(log[0].as_str(), "7 1")?
+    // The error side still propagates, and nothing is logged.
+    assert(report(false, mut log).is_err())?
+    assert_eq(log.len(), 1)?
+}
+
+test "? unwraps an Option<i32> in a function returning Option<String>" {
+    match lookup(Option.None) {
+        Option.Some(_) => assert(false)?,
+        Option.None => {}
+    }
+    match lookup(Option.Some(4)) {
+        Option.Some(s) => assert_eq(s.as_str(), "4")?,
+        Option.None => assert(false)?,
+    }
+}
+
+test "? on an Option from a text search" {
+    match describe("abc") {
+        Option.Some(_) => assert(false)?,
+        Option.None => {}
+    }
+    match describe("a=b") {
+        Option.Some(s) => assert_eq(s.as_str(), "found")?,
+        Option.None => assert(false)?,
+    }
+}
+
+test "? with context converts the error to the dynamic error" {
+    match number(false) {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(e) => assert_eq("{e}".as_str(), "no number: cannot read cfg.toml: not found")?,
+    }
+}

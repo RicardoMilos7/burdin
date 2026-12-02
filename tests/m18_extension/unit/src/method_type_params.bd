@@ -1,0 +1,18 @@
+// The extension's own `<...>` list after the method name declares parameters the receiver does not bind; they
+// are inferred from the arguments, like a generic function's (EX1, EX6).
+
+struct Holder {
+    value: i32,
+}
+
+fn Holder.pair<U>(self, own other: U): (i32, U) {
+    (self.value, other)
+}
+
+test "type parameters of the extension are inferred from the arguments" {
+    let h = Holder { value: 2 }
+    let (n, s) = h.pair("two")
+    assert_eq("{n} {s}".as_str(), "2 two")?
+    let (n, list) = h.pair(List<i32>.new())
+    assert_eq("{n} {list.len()}".as_str(), "2 0")?
+}
