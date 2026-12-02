@@ -384,7 +384,7 @@ BigUint {
 priv fn normalized(own limbs: List<u32>): BigUint {
     let mut l = limbs
     while !l.is_empty() && l[l.len() - 1] == 0 {
-        l.pop()
+        let _ = l.pop()
     }
     BigUint { limbs: l }
 }

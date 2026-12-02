@@ -2407,7 +2407,7 @@ Reader {
 
     /// Closes the innermost container, which the value it was read from consumes.
     priv fn close(mut self) {
-        self.frames.pop()
+        let _ = self.frames.pop()
         self.advance()
     }
 
@@ -2703,7 +2703,7 @@ Reader : Deserializer {
         let n = self.enums.len() - 1
         let option = self.enums[n].option
         let object = self.enums[n].object
-        self.enums.pop()
+        let _ = self.enums.pop()
         if option || !object {
             return Result.Ok(())
         }

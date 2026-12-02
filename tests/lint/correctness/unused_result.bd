@@ -1,0 +1,37 @@
+// A `Result` or `Option` that is dropped without being looked at (spec/lint.md LN41).
+
+error enum ParseError {
+    Empty "empty input"
+}
+
+fn parse(text: str): Result<i32, ParseError> {
+    if text == "" {
+        return Result.Err(ParseError.Empty)
+    }
+    Result.Ok(1)
+}
+
+fn first(value: i32): Option<i32> {
+    if value == 0 {
+        return Option.None
+    }
+    Option.Some(value)
+}
+
+fn log(text: str) {
+    println("{}", text)
+}
+
+fn main(): Result<()> {
+    parse("1") //~ L0024
+    first(2) //~ L0024
+    // Not reported: the value is used, bound, ignored on purpose, or not a Result or Option.
+    let n = parse("2")?
+    let _ = parse("3")
+    let again = first(3)
+    log("done")
+    println("{} {}", n, again.is_some())
+    parse("4")?
+    parse("5").unwrap()
+    Result.Ok(())
+}

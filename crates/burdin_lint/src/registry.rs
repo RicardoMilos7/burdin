@@ -117,6 +117,14 @@ lints! {
         "parentheses around a whole expression that needs none";
     LetAndReturn, "let_and_return", "L0023", Warn,
         "a value is bound with `let` and returned on the next line";
+    UnusedResult, "unused_result", "L0024", Warn,
+        "a `Result` or `Option` is dropped without being used";
+    UnusedMustUse, "unused_must_use", "L0025", Warn,
+        "a lazy iterator is built and dropped without being used";
+    ConstantLoopCondition, "constant_loop_condition", "L0026", Warn,
+        "a `while` condition that nothing in the loop changes, in a loop with no way out";
+    UnreachablePattern, "unreachable_pattern", "L0027", Warn,
+        "a `match` arm that no value can reach because earlier arms match everything it does";
 }
 
 impl fmt::Display for Lint {

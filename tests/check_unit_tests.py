@@ -49,7 +49,7 @@ for relative in (
     "crates/burdin_syntax/src/lexer.rs",
     "crates/burdin_syntax/src/parser/mod.rs",
     "crates/burdin_sema/src/generics.rs",
-    "crates/burdin_sema/src/exhaust.rs",
+    "crates/burdin_tir/src/exhaust.rs",
 ):
     if not has_unit_tests(harness.ROOT / relative):
         add_problem(f"{relative}: missing unit tests")

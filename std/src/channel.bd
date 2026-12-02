@@ -746,8 +746,8 @@ __Select : Drop {
 test "close semantics" {
     let ch = Channel<String>.unbounded()
     testout.line(format("closed {}", ch.is_closed()))
-    ch.send("a".to_string())
-    ch.send("b".to_string())
+    let _ = ch.send("a".to_string())
+    let _ = ch.send("b".to_string())
     testout.line(format("sent a"))
     ch.close()
     testout.line(format("closed {}", ch.is_closed()))
@@ -814,7 +814,7 @@ test "fifo unbounded" {
     testout.line(format("capacity {:?}", ch.capacity()))
     let mut i = 1
     while i <= 5 {
-        ch.send(i * 10)
+        let _ = ch.send(i * 10)
         i = i + 1
     }
     testout.line(format("len {}", ch.len()))
@@ -835,7 +835,7 @@ test "scoped tasks" {
         s.spawn(|| {
             let mut i = 1
             while i <= 5 {
-                ch.send(i * i)
+                let _ = ch.send(i * i)
                 i = i + 1
             }
             ch.close()
@@ -878,9 +878,9 @@ test "close wakes receiver" {
         }
         n
     })
-    data.send(1)
-    data.send(2)
-    data.send(3)
+    let _ = data.send(1)
+    let _ = data.send(2)
+    let _ = data.send(3)
     data.close()
     testout.line(format("{} values, then None", counter.join()))
     assert_eq(testout.taken(), testout.lines(["the receiver saw None", "3 values, then None"]))?
@@ -891,7 +891,7 @@ test "close wakes receiver" {
 
 test "close wakes sender" {
     let ch = Channel<i32>.bounded(1)
-    ch.send(1)
+    let _ = ch.send(1)
     let tx = ch.clone()
     let sender = task.spawn(|| tx.send(2))
     task.yield()
@@ -916,14 +916,14 @@ test "many consumers" {
         let out = results.clone()
         handles.push(task.spawn(|| {
                 for v in rx {
-                    out.send(v)
+                    let _ = out.send(v)
                 }
             }))
         c = c + 1
     }
     let mut i = 1
     while i <= 100 {
-        ch.send(i)
+        let _ = ch.send(i)
         i = i + 1
     }
     ch.close()
@@ -962,7 +962,7 @@ test "many producers" {
         handles.push(task.spawn(|| {
                 let mut i = 1
                 while i <= 3 {
-                    tx.send(base + i)
+                    let _ = tx.send(base + i)
                     i = i + 1
                 }
             }))
@@ -1006,7 +1006,7 @@ test "ping pong" {
     let pong_tx = pong.clone()
     let echo = task.spawn(|| {
         loop {
-            match ping_rx.recv() {
+            let _ = match ping_rx.recv() {
                 Option.Some(n) => { pong_tx.send(n) }
                 Option.None => break,
             }
@@ -1015,7 +1015,7 @@ test "ping pong" {
     let mut last = 0
     let mut i = 1
     while i <= 1000 {
-        ping.send(i)
+        let _ = ping.send(i)
         last = pong.recv().unwrap()
         i = i + 1
     }
@@ -1038,7 +1038,7 @@ test "pipeline" {
         let mut i = 1
         while i <= 10 {
             if i % 2 == 0 {
-                n_out.send(i)
+                let _ = n_out.send(i)
             }
             i = i + 1
         }
@@ -1046,7 +1046,7 @@ test "pipeline" {
     })
     let stage = task.spawn(|| {
         for n in n_in {
-            s_out.send(n * n)
+            let _ = s_out.send(n * n)
         }
         s_out.close()
     })
@@ -1071,7 +1071,7 @@ test "producer consumer" {
     let producer = task.spawn(|| {
         let mut i = 1
         while i <= 5 {
-            tx.send(i)
+            let _ = tx.send(i)
             i = i + 1
         }
         tx.close()
@@ -1104,11 +1104,11 @@ Guard : Drop {
 priv fn run_queued_values_dropped() {
     let ch = Channel<Guard>.unbounded()
     let extra = ch.clone()
-    ch.send(Guard { id: 1 })
+    let _ = ch.send(Guard { id: 1 })
     testout.line(format("sent Guard(1)"))
-    ch.send(Guard { id: 2 })
+    let _ = ch.send(Guard { id: 2 })
     testout.line(format("sent Guard(2)"))
-    extra.send(Guard { id: 3 })
+    let _ = extra.send(Guard { id: 3 })
     testout.line(format("sent Guard(3)"))
     match ch.recv() {
         Option.Some(g) => testout.line(format("received Guard({})", g.id)),
@@ -1137,33 +1137,33 @@ test "queued values dropped" {
 test "select binding forms" {
     let a = Channel<i32>.unbounded()
     let b = Channel<i32>.unbounded()
-    a.send(1)
+    let _ = a.send(1)
     select {
         v = a.recv() => testout.line(format("value: {:?}", v)),
     }
-    a.send(2)
+    let _ = a.send(2)
     select {
         a.recv() => testout.line(format("no binding")),
     }
-    a.send(3)
+    let _ = a.send(3)
     select {
         _ = a.recv() => testout.line(format("wildcard")),
     }
-    a.send(4)
+    let _ = a.send(4)
     select {
         mut v = a.recv() => {
             v = Option.Some(5)
             testout.line(format("mutated: {:?}", v))
         }
     }
-    a.send(3)
+    let _ = a.send(3)
     let n = select {
         v = a.recv() => v.unwrap(),
         w = b.recv() => w.unwrap(),
     }
     testout.line(format("expression value {}", n))
-    a.send(7)
-    b.send(8)
+    let _ = a.send(7)
+    let _ = b.send(8)
     let text = select {
         _v = a.recv() => {
             select {
@@ -1204,7 +1204,7 @@ test "select break continue" {
     let ch = Channel<i32>.unbounded()
     let mut i = 3
     while i <= 6 {
-        ch.send(i)
+        let _ = ch.send(i)
         i = i + 1
     }
     loop {
@@ -1224,9 +1224,9 @@ test "select break continue" {
         }
     }
     let other = Channel<i32>.unbounded()
-    other.send(7)
-    other.send(9)
-    other.send(12)
+    let _ = other.send(7)
+    let _ = other.send(9)
+    let _ = other.send(12)
     match first_even(other) {
         Option.Some(n) => testout.line(format("found {} in the helper", n)),
         Option.None => testout.line(format("nothing")),
@@ -1256,7 +1256,7 @@ priv fn poll(ch: Channel<i32>): String {
 test "select default" {
     let ch = Channel<i32>.unbounded()
     testout.line(format("{}", poll(ch.clone())))
-    ch.send(4)
+    let _ = ch.send(4)
     testout.line(format("{}", poll(ch.clone())))
     testout.line(format("{}", poll(ch.clone())))
     ch.close()
@@ -1271,7 +1271,7 @@ test "select default" {
 priv fn produce(out: Channel<i32>, base: i32) {
     let mut i = 1
     while i <= 10 {
-        out.send(base + i)
+        let _ = out.send(base + i)
         i = i + 1
         if i % 3 == 0 {
             task.yield()
@@ -1327,12 +1327,12 @@ test "select fan in" {
 test "select priority" {
     let a = Channel<i32>.unbounded()
     let b = Channel<i32>.unbounded()
-    a.send(1)
-    a.send(2)
-    a.send(3)
-    b.send(10)
-    b.send(20)
-    b.send(30)
+    let _ = a.send(1)
+    let _ = a.send(2)
+    let _ = a.send(3)
+    let _ = b.send(10)
+    let _ = b.send(20)
+    let _ = b.send(30)
     a.close()
     b.close()
     let mut a_done = false
@@ -1466,7 +1466,7 @@ test "send moves value" {
     items.push(2)
     items.push(3)
     let kept = [10, 20]
-    ch.send(items)
+    let _ = ch.send(items)
     let rx = ch.clone()
     let t = task.spawn(|| {
         let got = rx.recv().unwrap()
@@ -1510,7 +1510,7 @@ test "thread and task" {
     let producer = thread.spawn(|| {
         let mut i = 1
         while i <= 5 {
-            tx.send(i)
+            let _ = tx.send(i)
             i = i + 1
         }
         tx.close()
@@ -1524,7 +1524,7 @@ test "thread and task" {
         for v in rx {
             sum = sum + v
         }
-        out.send(sum)
+        let _ = out.send(sum)
         out.send(6)
     })
     testout.line(format("thread sent {} values", producer.join()))
@@ -1547,7 +1547,7 @@ priv fn show_try_recv(r: TryRecv<i32>) {
 test "try recv" {
     let ch = Channel<i32>.unbounded()
     show_try_recv(ch.try_recv())
-    ch.send(7)
+    let _ = ch.send(7)
     show_try_recv(ch.try_recv())
     show_try_recv(ch.try_recv())
     ch.close()
