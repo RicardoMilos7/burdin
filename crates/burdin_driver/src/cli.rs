@@ -259,7 +259,7 @@ fn usage_error_text(name: &str, message: &str) -> String {
 
 const ROOT_AFTER_HELP: &str = "See `burdin help <command>` for more information on a specific command.";
 
-const ENVIRONMENT: &str = "\
+pub(crate) const ENVIRONMENT: &str = "\
 Environment:
   BURDIN_CC             The C compiler driver used to link against libc (default: cc; cl on Windows)
   BURDIN_LD             The linker: mold, lld, a path, or platform (default: mold/lld if installed on Linux;
@@ -364,6 +364,8 @@ pub(crate) fn command() -> Command {
             dap(),
             // About the tool itself.
             Command::new("commands").about("List every command, alphabetically").override_usage("burdin commands"),
+            completions(),
+            man(),
             Command::new("help").about("Print the help of a command").override_usage("burdin help [<command>]"),
         ]);
     ALIASES.iter().fold(root, |root, &(name, alias)| root.mut_subcommand(name, |c| c.visible_alias(alias)))
@@ -1446,6 +1448,28 @@ fn watch() -> Command {
              ignoring the target directory and version-control metadata. `run` restarts the program; `test` runs \
              the tests of changed modules and their dependents first. The behavior is spec/watch.md.",
         )
+}
+
+fn completions() -> Command {
+    Command::new("completions")
+        .about("Print the shell completion script for bash, zsh, fish, or PowerShell")
+        .override_usage("burdin completions <bash|zsh|fish|powershell>")
+        .arg(
+            Arg::new("shell")
+                .value_name("shell")
+                .value_parser(crate::completions::SHELLS)
+                .help("The shell to generate the script for"),
+        )
+        .after_help(crate::completions::INSTALL)
+}
+
+fn man() -> Command {
+    Command::new("man")
+        .about("Print a manual page in roff, or write them all to a directory")
+        .override_usage("burdin man [<command>] [--out <dir>]")
+        .arg(Arg::new("command").value_name("command").help("The command whose page to print (default: burdin itself)"))
+        .arg(option("out", "dir", "Write burdin.1 and burdin-<command>.1 (or just the one page) into this directory"))
+        .after_help("The behavior is spec/build-tool.md, BT9.")
 }
 
 fn lsp() -> Command {

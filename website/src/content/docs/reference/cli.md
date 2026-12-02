@@ -112,6 +112,26 @@ $ burdin test --list .
 | `lsp` | Run the language server on standard input and output. The [editor setup](/getting-started/editors/) uses it. |
 | `dap` | Run the debug adapter on standard input and output. |
 
+## Shell completions and manual pages
+
+`burdin completions <shell>` prints the completion script for `bash`, `zsh`, `fish`, or `powershell`. It completes
+commands, their short aliases, every option, and the values of options with a fixed set of choices.
+
+```console
+$ burdin completions bash > ~/.local/share/bash-completion/completions/burdin
+$ burdin completions zsh > "${fpath[1]}/_burdin"
+$ burdin completions fish > ~/.config/fish/completions/burdin.fish
+$ burdin completions powershell | Out-String | Invoke-Expression
+```
+
+`burdin man` prints the manual page of `burdin` in roff, and `burdin man build` the page of one command. `burdin man
+--out <dir>` writes `burdin.1` and a `burdin-<command>.1` for every command, ready to copy into a `man1` directory.
+
+```console
+$ burdin man --out ~/.local/share/man/man1
+$ man burdin-build
+```
+
 ## Where to read more
 
 The complete behavior of each command is in the repository's specification:

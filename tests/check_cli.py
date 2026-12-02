@@ -10,6 +10,10 @@ What it checks:
   * an unknown command exits 2, names the word, and suggests a near miss;
   * every Cargo command that is planned but not implemented is rejected as an unknown command;
   * `-V`/`--version` prints the documented metadata and takes no arguments;
+  * `burdin completions <shell>` writes a script for each shell that names every command, alias, and option of the
+    tree, parses in the shell when it is installed, and is refused for no shell or an unknown one (BT9);
+  * `burdin man` writes roff pages for `burdin` and every command (golden for one), they match the help's options,
+    and `--out` writes one file per page (BT9);
   * one fixture package goes through `build`, `run`, `check`, and `test`.
 """
 
@@ -64,6 +68,8 @@ COMMANDS = [
     "lsp",
     "dap",
     "commands",
+    "completions",
+    "man",
     "help",
 ]
 
@@ -88,38 +94,40 @@ ROOT_HELP = """The Burdin compiler and toolchain
 Usage: burdin [OPTIONS] [COMMAND]
 
 Commands:
-  build     Compile a file or package into an executable [alias: b]
-  run       Build a program and run it [alias: r]
-  test      Build and run the `test` blocks of a file or package [alias: t]
-  check     Type-check a program and run the memory checks, without generating code [alias: c]
-  new       Create a new package [alias: n]
-  init      Create a package in an existing directory [alias: i]
-  add       Add a path or git dependency to burdin.toml [alias: a]
-  fmt       Format source files [alias: f]
-  lint      Report common mistakes and style issues, and fix them [alias: l]
-  fix       Apply the machine-applicable fixes of the compiler and the linter across a package [alias: fx]
-  doc       Generate the documentation of a package [alias: d]
-  std       Serve the standard library's documentation on localhost
-  bench     Build and measure the `bench` blocks of a file or package [alias: bn]
-  watch     Rerun check, build, test, or run whenever the sources change [alias: w]
-  repl      Start an interactive session [alias: rp]
-  debug     Build a program with debug info and start a debugger on it [alias: dbg]
-  fuzz      Build a `fuzz` target with libFuzzer and AddressSanitizer, and fuzz it [alias: fz]
-  clean     Remove a package's build output, and with --cache its caches [alias: cl]
-  ssr       Structural search and replace: match a pattern written as Burdin code across a package [alias: s]
-  refactor  Refactor code: extract, inline, change a signature, or move an item [alias: rf]
-  expand    Print the source after constants, derives, default arguments, and operators [alias: xp]
-  asm       Print the assembly or LLVM IR of one function, with its source [alias: as]
-  bloat     Report the size of each function, module, package, and generic in the executable [alias: bl]
-  explain   Print the reference entry for an error code [alias: ex]
-  package   Write the package's reproducible archive to target/package [alias: pk]
-  vendor    Copy the git dependencies into vendor/ for offline builds [alias: v]
-  install   Build and install a package's binary targets into <root>/bin [alias: in]
-  bindgen   Generate bindings: a module from a C header or Rust crate, or a C header for a package [alias: bg]
-  lsp       Run the language server on standard input and output
-  dap       Run the debug adapter on standard input and output
-  commands  List every command, alphabetically
-  help      Print the help of a command [alias: h]
+  build        Compile a file or package into an executable [alias: b]
+  run          Build a program and run it [alias: r]
+  test         Build and run the `test` blocks of a file or package [alias: t]
+  check        Type-check a program and run the memory checks, without generating code [alias: c]
+  new          Create a new package [alias: n]
+  init         Create a package in an existing directory [alias: i]
+  add          Add a path or git dependency to burdin.toml [alias: a]
+  fmt          Format source files [alias: f]
+  lint         Report common mistakes and style issues, and fix them [alias: l]
+  fix          Apply the machine-applicable fixes of the compiler and the linter across a package [alias: fx]
+  doc          Generate the documentation of a package [alias: d]
+  std          Serve the standard library's documentation on localhost
+  bench        Build and measure the `bench` blocks of a file or package [alias: bn]
+  watch        Rerun check, build, test, or run whenever the sources change [alias: w]
+  repl         Start an interactive session [alias: rp]
+  debug        Build a program with debug info and start a debugger on it [alias: dbg]
+  fuzz         Build a `fuzz` target with libFuzzer and AddressSanitizer, and fuzz it [alias: fz]
+  clean        Remove a package's build output, and with --cache its caches [alias: cl]
+  ssr          Structural search and replace: match a pattern written as Burdin code across a package [alias: s]
+  refactor     Refactor code: extract, inline, change a signature, or move an item [alias: rf]
+  expand       Print the source after constants, derives, default arguments, and operators [alias: xp]
+  asm          Print the assembly or LLVM IR of one function, with its source [alias: as]
+  bloat        Report the size of each function, module, package, and generic in the executable [alias: bl]
+  explain      Print the reference entry for an error code [alias: ex]
+  package      Write the package's reproducible archive to target/package [alias: pk]
+  vendor       Copy the git dependencies into vendor/ for offline builds [alias: v]
+  install      Build and install a package's binary targets into <root>/bin [alias: in]
+  bindgen      Generate bindings: a module from a C header or Rust crate, or a C header for a package [alias: bg]
+  lsp          Run the language server on standard input and output
+  dap          Run the debug adapter on standard input and output
+  commands     List every command, alphabetically
+  completions  Print the shell completion script for bash, zsh, fish, or PowerShell
+  man          Print a manual page in roff, or write them all to a directory
+  help         Print the help of a command [alias: h]
 
 Options:
   -V, --version  Print version info and exit
@@ -141,6 +149,35 @@ Options:
   -h, --help  Print help
 
 Creates <name>/burdin.toml, <name>/src/main.bd (or <name>/src/lib.bd with --lib), and <name>/.gitignore. It refuses a path that already exists.
+"""
+
+NEW_MAN = r""".TH BURDIN\-NEW 1 "" "burdin" "Burdin Manual"
+.SH NAME
+burdin\-new \- Create a new package
+.SH SYNOPSIS
+.nf
+burdin new <name> [\-\-lib | \-\-bin]
+.fi
+.SH ALIASES
+n
+.SH ARGUMENTS
+.TP
+\fIname\fR
+The package directory to create
+.SH OPTIONS
+.TP
+\fB\-\-lib\fR
+Create a library: src/lib.bd, which `burdin test` runs and other packages `use`
+.TP
+\fB\-\-bin\fR
+Create a program: src/main.bd, which `burdin run` runs (the default)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH NOTES
+Creates <name>/burdin.toml, <name>/src/main.bd (or <name>/src/lib.bd with \-\-lib), and <name>/.gitignore. It refuses a path that already exists.
+.SH "SEE ALSO"
+\fBburdin\fR(1)
 """
 
 
@@ -239,6 +276,129 @@ for prefix in ["burdin ", "channel: ", "target: ", "llvm: ", "commit: ", "profil
     check(any(line.startswith(prefix) for line in lines), f"`burdin --version` is missing `{prefix}`:\n{stdout(version)}")
 version_argument = run("--version", "build")
 check(version_argument.returncode == 2, f"`burdin --version build` exited {version_argument.returncode}, expected 2")
+
+# BT9: shell completions. Each script names every command, alias, and long option of the tree; the shell parses it
+# when the shell is installed.
+import re
+import shutil
+
+root_text = stdout(root)
+command_aliases = {}
+for line in command_section.splitlines():
+    name = line.split()[0]
+    match = re.search(r"\[alias: ([a-z]+)\]", line)
+    command_aliases[name] = match.group(1) if match else None
+long_options = {}
+for command in COMMANDS:
+    if command == "help":
+        continue
+    long_options[command] = set(re.findall(r"^\s+(?:-\w, )?(--[a-z0-9][a-z0-9-]*)", stdout(run("help", command)), re.M))
+SCRIPTS = {}
+for shell in ["bash", "zsh", "fish", "powershell"]:
+    result = run("completions", shell)
+    check(result.returncode == 0, f"`burdin completions {shell}` failed: {stderr(result)[:300]}")
+    script = stdout(result)
+    SCRIPTS[shell] = script
+    check(stdout(run("completions", shell)) == script, f"`burdin completions {shell}` is not deterministic")
+    check(script.startswith("#"), f"`burdin completions {shell}` does not start with a comment:\n{script[:100]}")
+    for command in COMMANDS:
+        check(re.search(rf"\b{command}\b", script) is not None, f"the {shell} script does not name `{command}`")
+        alias = command_aliases[command]
+        if alias:
+            check(re.search(rf"(?<![\w-]){alias}(?![\w-])", script) is not None, f"the {shell} script has no alias `{alias}`")
+    for command, options in long_options.items():
+        for option in options:
+            spelled = f"-l {option[2:]}" if shell == "fish" else option
+            check(spelled in script, f"the {shell} script does not offer `{option}` of `{command}`")
+    check(("-l version" if shell == "fish" else "--version") in script, f"the {shell} script does not offer `--version`")
+check("complete -o filenames -F _burdin burdin" in SCRIPTS["bash"], "the bash script is not registered")
+check(SCRIPTS["zsh"].startswith("#compdef burdin"), "the zsh script has no #compdef line")
+check("complete -c burdin -n __fish_use_subcommand -a build" in SCRIPTS["fish"], "the fish script does not offer `build`")
+check("Register-ArgumentCompleter -Native -CommandName 'burdin'" in SCRIPTS["powershell"], "the PowerShell script is not registered")
+
+# The scripts parse in their shells (those installed here).
+with harness.temporary_dir("burdin-completions-") as scratch:
+    for shell, script in SCRIPTS.items():
+        file = scratch / f"burdin.{shell}"
+        harness.write_text(file, script)
+        syntax = {
+            "bash": ["bash", "-n", str(file)],
+            "zsh": ["zsh", "-n", str(file)],
+            "fish": ["fish", "--no-execute", str(file)],
+        }.get(shell)
+        if syntax is not None and shutil.which(syntax[0]):
+            parsed = harness.run(syntax)
+            check(parsed.returncode == 0, f"the {shell} script does not parse: {stderr(parsed)[:300]}")
+    powershell = shutil.which("pwsh")
+    if powershell:
+        probe = (
+            f". '{scratch / 'burdin.powershell'}'; "
+            "foreach ($line in 'burdin bu', 'burdin build --rel', 'burdin completions ') { "
+            "$r = TabExpansion2 -inputScript $line -cursorColumn $line.Length; "
+            "($r.CompletionMatches | ForEach-Object CompletionText) -join ' ' }"
+        )
+        completed = harness.run([powershell, "-NoProfile", "-NonInteractive", "-Command", probe])
+        lines = stdout(completed).splitlines()
+        check(completed.returncode == 0 and lines[:1] == ["build"], f"PowerShell completes `burdin bu` as {lines!r}")
+        check(lines[1:2] == ["--release"], f"PowerShell completes `burdin build --rel` as {lines!r}")
+        check(lines[2:3] == ["bash fish powershell zsh"], f"PowerShell completes `burdin completions ` as {lines!r}")
+
+    # bash completes through its own machinery when it is installed.
+    if shutil.which("bash") and harness.PLATFORM != "windows":
+        file = scratch / "burdin.bash"
+        probe = (
+            f"source '{file}'\n"
+            'comp() { COMP_WORDS=("$@"); COMP_CWORD=$((${#COMP_WORDS[@]}-1)); _burdin; echo "${COMPREPLY[*]}"; }\n'
+            "comp burdin bu\ncomp burdin build --rel\ncomp burdin help ex\ncomp burdin completions ''\n"
+        )
+        completed = harness.run(["bash", "-c", probe])
+        check(
+            stdout(completed).splitlines() == ["build", "--release", "expand explain", "bash zsh fish powershell"],
+            f"bash completes {stdout(completed)!r}",
+        )
+
+# BT9: no shell, a second word, and an unknown shell are usage errors.
+for arguments, fragment in [([], "needs a shell"), (["bash", "zsh"], "takes one shell"), (["tcsh"], "unknown shell `tcsh`")]:
+    result = run("completions", *arguments)
+    check(result.returncode == 2, f"`burdin completions {' '.join(arguments)}` exited {result.returncode}, expected 2")
+    check(fragment in stderr(result), f"`burdin completions {' '.join(arguments)}` says {stderr(result)[:200]!r}")
+    check(stdout(result) == "", f"`burdin completions {' '.join(arguments)}` wrote to standard output")
+
+# BT9: manual pages.
+main_page = stdout(run("man"))
+check(main_page.startswith('.TH BURDIN 1 "" "burdin"'), f"`burdin man` does not open with .TH:\n{main_page[:200]}")
+for command in COMMANDS:
+    if command == "help":
+        continue
+    check(f"\\fBburdin\\-{command}\\fR(1)" in main_page, f"`burdin man` does not list `burdin-{command}(1)`")
+check(".SH ENVIRONMENT" in main_page and "BURDIN_CC" in main_page, "`burdin man` has no ENVIRONMENT section")
+for command in COMMANDS:
+    if command == "help":
+        continue
+    page = stdout(run("man", command))
+    check(page.startswith(f'.TH BURDIN\\-{command.upper()} 1'), f"`burdin man {command}` does not open with .TH:\n{page[:120]}")
+    check(f"\\fB\\-\\-help\\fR" in page, f"`burdin man {command}` does not document --help")
+    for option in long_options[command]:
+        check(option.replace("-", "\\-") in page, f"`burdin man {command}` does not document `{option}`")
+    check(stdout(run("man", command_aliases[command] or command)) == page, f"`burdin man` of `{command}` differs by alias")
+check(stdout(run("man", "new")) == NEW_MAN, f"`burdin man new` is not the golden page:\n{stdout(run('man', 'new'))}")
+for arguments, fragment in [(["nope"], "`nope` is not a command"), (["new", "run"], "takes one command"), (["--out"], "needs a directory"), (["--bogus"], "unknown option")]:
+    result = run("man", *arguments)
+    check(result.returncode == 2 and fragment in stderr(result), f"`burdin man {' '.join(arguments)}` exited {result.returncode}: {stderr(result)[:200]!r}")
+with harness.temporary_dir("burdin-man-") as pages:
+    written = run("man", "--out", str(pages / "out"))
+    check(written.returncode == 0, f"`burdin man --out` failed: {stderr(written)[:300]}")
+    names = sorted(path.name for path in (pages / "out").iterdir())
+    expected = sorted(["burdin.1"] + [f"burdin-{c}.1" for c in COMMANDS])
+    check(names == expected, f"`burdin man --out` wrote {names}, expected {expected}")
+    check((pages / "out" / "burdin.1").read_text(encoding="utf-8").replace("\r", "") == main_page, "burdin.1 is not `burdin man`")
+    one = run("man", "run", "--out", str(pages / "one"))
+    check(one.returncode == 0 and [p.name for p in (pages / "one").iterdir()] == ["burdin-run.1"], "`burdin man run --out` did not write one page")
+    groff = shutil.which("groff")
+    if groff:
+        for path in (pages / "out").iterdir():
+            rendered = harness.run([groff, "-man", "-Tutf8", "-ww", "-z", str(path)])
+            check(rendered.returncode == 0 and stderr(rendered) == "", f"groff rejects {path.name}: {stderr(rendered)[:300]}")
 
 # BT7: one fixture package through build, run, check, and test.
 MANIFEST = '[package]\nname = "app"\nversion = "0.1.0"\n'

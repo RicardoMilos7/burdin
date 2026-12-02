@@ -14,6 +14,7 @@ mod build;
 mod check;
 mod clean;
 mod cli;
+mod completions;
 mod debug;
 mod doc;
 mod emit;
@@ -818,6 +819,8 @@ fn driver_main() -> ExitCode {
         }
         "explain" => return explain(rest),
         "commands" => return cli::commands(rest),
+        "completions" => return completions::run_completions(rest),
+        "man" => return completions::run_man(rest),
         "bindgen" => {
             set_one_shot(true);
             return bindgen::run(rest);
