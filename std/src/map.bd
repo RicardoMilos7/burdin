@@ -1198,7 +1198,7 @@ test "removing string keys and clearing" {
     }
     for i in 0..40 {
         if i % 2 == 0 {
-            m.remove(i.to_string())
+            let _ = m.remove(i.to_string())
         }
     }
     assert_eq(m.len(), 20)?
@@ -1230,7 +1230,7 @@ test "removing every third integer key, then every key" {
     }
     for i in 0..100 {
         if i % 3 == 0 {
-            n.remove(i)
+            let _ = n.remove(i)
         }
     }
     assert_eq(n.len(), 66)?
@@ -1251,7 +1251,7 @@ test "removing every third integer key, then every key" {
     }
     assert_eq(sum, 35937)?
     for i in 0..100 {
-        n.remove(i)
+        let _ = n.remove(i)
     }
     assert_eq(n.len(), 0)?
 }
@@ -1625,7 +1625,7 @@ priv fn run_map_get_or_insert_drops() {
     keys.get_or_insert(Tag { id: 20 }, 2)
     testout.line(format("{}", keys.len()))
     m.get_or_insert(8, Tag { id: 3 })
-    m.remove(8)
+    let _ = m.remove(8)
     testout.line(format("end"))
 }
 
@@ -1726,7 +1726,7 @@ test "map table in std" {
     i = 0
     while i < 1000 {
         if i % 2 == 0 {
-            m.remove(i)
+            let _ = m.remove(i)
             evens = evens + 1
         }
         i = i + 1

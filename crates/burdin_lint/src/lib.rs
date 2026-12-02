@@ -9,8 +9,10 @@
 //!
 //! The linter runs only on a program that compiles, so every name resolves and every type is known.
 
+mod correctness;
 mod dead_code;
 mod else_enum;
+mod loops;
 mod mentions;
 mod missing_docs;
 mod naming;
@@ -145,6 +147,12 @@ pub fn run(input: &Input) -> Diagnostics {
     }
     if on(&[Lint::UnreachableCode]) {
         unreachable::check(&cx, &mut findings);
+    }
+    if on(&[Lint::ConstantLoopCondition]) {
+        loops::check(&cx, &mut findings);
+    }
+    if on(&[Lint::UnusedResult, Lint::UnusedMustUse, Lint::UnreachablePattern]) {
+        correctness::check(&cx, &mut findings);
     }
     if on(&[Lint::DeadCode]) {
         dead_code::check(&cx, &mut findings);

@@ -662,7 +662,7 @@ priv fn __remove_dot_segments(path: str): String {
             }
         } else if segment == ".." {
             if out.len() > 1 {
-                out.pop()
+                let _ = out.pop()
             }
             if i == last {
                 out.push(String.new())

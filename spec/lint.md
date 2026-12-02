@@ -225,6 +225,36 @@ offered only when applying it cannot change the program, so a comment inside the
 makes the finding report-only. `unused_mut` (LN23) is the seventh style lint the issue (#779) asks for, and already exists.
 Tests: `fix/style.bd`, `fix/style.fixed.bd`.
 
+**LN41. `unused_result` (L0024).** An expression statement whose type is `Result` or `Option`. The value is dropped on the
+spot, so the failure or the answer is never looked at. A value that is bound, returned, passed as an argument, tested, ends
+in `?`, or is written `let _ = value` is used. Only statements are reported, never a block's final value. No fix: handling
+the value or ignoring it on purpose is the author's choice (`let _ =` is the note's advice).
+Tests: `correctness/unused_result.bd`, the `L0024` example in `docs/lints.md`.
+
+**LN42. `unused_must_use` (L0025).** An expression statement whose type is a lazy iterator: the standard library's iterator
+types (a list's, an array's, a map's, and a range's owning iterator) and its adapters (`MapIter`, `FilterIter`, and every
+other struct of the standard library named `...Iter`). Building such a value runs nothing, so the statement does nothing.
+A struct the package declares itself is never reported, whatever its name. There is no way to mark a user type; the
+language has no attributes on declarations. No fix.
+Tests: `correctness/unused_must_use.bd`, the `L0025` example in `docs/lints.md`.
+
+**LN43. `constant_loop_condition` (L0026).** A `while` loop whose condition cannot change and whose body cannot leave. The
+condition is made only of literals, names, fields, indexing, tuples, casts, and operators (a call may read anything, and a
+dereference may read memory another thread writes); a name that starts with a capital letter may be a `static mut`, so it
+ends the check. Every name in the condition must be left alone by the body: not the target of an assignment or compound
+assignment, not borrowed with `&mut`, not marked `mut` at a call, not the receiver of a method call, not mentioned in a
+closure, not bound again by a pattern. A body with a `break`, `return`, `?`, or a call to `panic`, `unreachable`, `todo`,
+`unimplemented`, or `exit` can leave the loop, so the loop is not reported. `while let` and `for` are not checked. No fix.
+Tests: `correctness/constant_loop.bd`, the `L0026` example in `docs/lints.md`.
+
+**LN44. `unreachable_pattern` (L0027).** A `match` arm that matches no value the arms before it leave out. The check is
+the usefulness test of the exhaustiveness algorithm (`burdin_tir::exhaust::useful`, over the typed tree): an arm with an
+`if` guard does not count as covering anything for the arms after it, though the guarded arm itself is reported when the
+earlier arms cover it. Reported at the arm's pattern (the `else` keyword for an `else` arm). A `match` on an array or a
+slice, and one that tests types of an `any` value, is not checked, and a pattern the algorithm cannot judge counts as
+reachable. `if let`, `while let`, `let ... else`, and `for` patterns are not checked. No fix.
+Tests: `correctness/unreachable_pattern.bd`, the `L0027` example in `docs/lints.md`.
+
 **LN27. Generic functions.** A generic function is checked once per instance, and the instances give the same finding
 the same span. A finding is reported once, at its place in the source; a finding that depends on the type
 (`redundant_clone`, `borrow_could_own`, `unused_mut`) is reported only when every instance agrees.
@@ -276,7 +306,7 @@ tests.
   the conformance programs that compile (665 single-file programs); the findings were reviewed by lint, and each false
   positive that turned up (generated names, `test` bodies, writes inside closures, slices) was fixed
   and now has a fixture.
-- **Lint codes are not error codes.** `L0000`-`L0023` are not in the `E` registry of `tests/README.md`, so
+- **Lint codes are not error codes.** `L0000`-`L0027` are not in the `E` registry of `tests/README.md`, so
   `tests/check_tests.py` and `docs/error-codes.md` do not know them; `docs/lints.md` is their registry.
 - **Not part of this issue.** Editor integration of the suggestions (the LSP) is stage 3 work of its own. `missing_docs`
   (L0017, LN33) came with `burdin doc` (issue #657); it shares the machinery here.

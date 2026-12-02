@@ -552,3 +552,97 @@ fn main() {
 }
 ```
 <!-- /lint-example -->
+
+## L0024: unused_result
+
+An expression statement whose value is a `Result` or an `Option`, so the value is dropped without anyone looking at it. A
+dropped `Result` is a failure nobody noticed; a dropped `Option` is an answer nobody read (a `remove` that says whether
+the key was there, a `pop` that returns the element). A value that is bound, returned, passed on, or written `let _ =
+...` is used, and so is one that ends with `?`.
+
+**How to fix:** handle the value with `?`, a `match`, or `unwrap`, or write `let _ = ...` to say that ignoring it is
+intended. There is no automatic fix.
+
+<!-- lint-example: L0024 -->
+```burdin
+fn parse(text: str): Result<i32, str> {
+    if text == "" {
+        return Result.Err("empty")
+    }
+    Result.Ok(1)
+}
+
+fn main() {
+    parse("1") //~ L0024
+    let _ = parse("2")
+}
+```
+<!-- /lint-example -->
+
+## L0025: unused_must_use
+
+An expression statement whose value is a lazy iterator, such as the result of `map` or `filter`. An iterator does nothing
+until something asks it for items, so building one and dropping it runs nothing: the closure is never called. The
+standard library's iterator types count, and so do the adapters; a type the package declares itself is never reported,
+whatever its name.
+
+**How to fix:** consume the iterator with a `for` loop or a method such as `count()`, `to_list()`, or `for_each(...)`,
+or delete the statement. There is no automatic fix.
+
+<!-- lint-example: L0025 -->
+```burdin
+fn main() {
+    let xs = [1, 2, 3]
+    xs.iter().map(|x| x * 2) //~ L0025
+    println("{}", xs.iter().map(|x| x * 2).sum())
+}
+```
+<!-- /lint-example -->
+
+## L0026: constant_loop_condition
+
+A `while` whose condition nothing in the loop can change, and whose body has no way out (no `break`, `return`, `?`, or
+call that never returns). The condition is built only from literals, names, fields, and operators, and the body does not
+assign any name in it, borrow one with `&mut`, call a method on it, or capture it in a closure. Such a loop runs forever
+or not at all. A condition with a call, or a dereference (which may read memory another thread writes), is never
+reported.
+
+**How to fix:** change something the condition reads inside the loop, add a `break`, or write `loop` when a loop that
+never ends is what you want. There is no automatic fix.
+
+<!-- lint-example: L0026 -->
+```burdin
+fn main() {
+    let limit = 3
+    let i = 0
+    while i < limit { //~ L0026
+        println("waiting")
+    }
+}
+```
+<!-- /lint-example -->
+
+## L0027: unreachable_pattern
+
+A `match` arm that can never run, because the arms before it already match every value it matches. The usual causes are
+an arm after a `_` or `else`, an `else` after every variant is named, an arm repeated by mistake, and a range that
+earlier arms cover. An arm with an `if` guard does not count as covering anything for the arms after it, since the guard
+may be false. A `match` on an array or a slice is not checked.
+
+**How to fix:** delete the arm, or fix the arm before it that covers too much. There is no automatic fix.
+
+<!-- lint-example: L0027 -->
+```burdin
+fn name(n: i32): str {
+    match n {
+        0 => "zero",
+        _ => "other",
+        1 => "one", //~ L0027
+    }
+}
+
+fn main() {
+    println("{}", name(1))
+}
+```
+<!-- /lint-example -->

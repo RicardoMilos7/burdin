@@ -1,0 +1,51 @@
+// A `while` whose condition nothing in the loop changes, and which has no way out (spec/lint.md LN43).
+
+fn spin(limit: i32) {
+    let i = 0
+    while i < limit { //~ L0026
+        println("waiting")
+    }
+}
+
+fn forever() {
+    while true { //~ L0026
+        println("tick")
+    }
+}
+
+fn main() {
+    let mut count = 0
+    let mut total = 0
+    while count < 3 {
+        total += count
+        count += 1
+    }
+    // Not reported: the body changes the condition, can leave the loop, or the condition calls something.
+    let limit = 10
+    let mut seen = 0
+    while seen < limit {
+        seen = seen + 1
+    }
+    let mut done = false
+    while !done {
+        done = true
+    }
+    while true {
+        if total > 2 {
+            break
+        }
+        total += 1
+    }
+    let values = [1, 2, 3]
+    while values.len() > 0 {
+        println("{}", values.len())
+        break
+    }
+    let mut flag = true
+    while flag {
+        println("once")
+        flag = false
+    }
+    spin(0)
+    forever()
+}

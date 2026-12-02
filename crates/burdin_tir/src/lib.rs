@@ -3,6 +3,7 @@
 //! panic locations).
 
 pub mod defs;
+pub mod exhaust;
 pub mod fx;
 pub mod ioerror;
 pub mod ops;

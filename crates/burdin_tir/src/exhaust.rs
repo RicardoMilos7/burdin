@@ -4,7 +4,7 @@
 //! Integers and characters use ranges as constructors. A column of ranges is split at every range boundary into
 //! segments that lie entirely inside or outside each range, and those segments are the constructors to try.
 
-use burdin_tir::{FieldDef, Pat, Ty, TypeDefs, VariantShape};
+use crate::{FieldDef, Pat, Ty, TypeDefs, VariantShape};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Ctor {
@@ -59,6 +59,86 @@ fn lower(p: &Pat) -> P {
 pub fn exhaustive(ty: &Ty, pats: &[&Pat], adts: &TypeDefs) -> bool {
     let rows: Vec<Vec<P>> = pats.iter().map(|p| vec![lower(p)]).collect();
     !missing(rows, std::slice::from_ref(ty), adts)
+}
+
+/// Whether `pat` can match a value of `ty` that none of `previous` matches: the usefulness half of Maranget's
+/// algorithm, for the arm check of `burdin lint` (`unreachable_pattern`). An arm that is not useful can never run.
+/// Where the answer is not simple (an array or slice pattern) it says `true`, so a lint stays quiet.
+pub fn useful(ty: &Ty, previous: &[&Pat], pat: &Pat, adts: &TypeDefs) -> bool {
+    let rows: Vec<Vec<P>> = previous.iter().map(|p| vec![lower(p)]).collect();
+    is_useful(rows, vec![lower(pat)], std::slice::from_ref(ty), adts)
+}
+
+/// Whether the vector `q` matches some vector of values of types `tys` that no row matches.
+fn is_useful(rows: Vec<Vec<P>>, q: Vec<P>, tys: &[Ty], adts: &TypeDefs) -> bool {
+    let Some((first, rest)) = tys.split_first() else { return rows.is_empty() };
+    if let P::Or(alts) = &q[0] {
+        return alts.iter().any(|alt| {
+            let mut next = q.clone();
+            next[0] = alt.clone();
+            is_useful(rows.clone(), next, tys, adts)
+        });
+    }
+    let rows = expand_or(rows);
+    if matches!(q[0], P::Seq { .. }) || seq_lengths(first, &rows).is_some() {
+        return true;
+    }
+    let heads: Vec<Ctor> =
+        rows.iter().filter_map(|r| if let P::Ctor(c, _) = &r[0] { Some(c.clone()) } else { None }).collect();
+    let specialized = |c: &Ctor, subs: Vec<P>| {
+        let mut sub = sub_tys(first, c.clone(), adts);
+        let arity = sub.len();
+        sub.extend_from_slice(rest);
+        let mut next = subs;
+        next.resize(arity, P::Wild);
+        next.extend_from_slice(&q[1..]);
+        is_useful(specialize(&rows, c.clone(), arity), next, &sub, adts)
+    };
+    if let P::Ctor(c, subs) = &q[0]
+        && !matches!(c, Ctor::Range(..) | Ctor::Str(_))
+        && sub_tys(first, c.clone(), adts).len() != subs.len()
+    {
+        // The pattern's shape does not fit the type (a pattern seen through a reference): do not guess.
+        return true;
+    }
+    match &q[0] {
+        P::Ctor(Ctor::Range(lo, hi), _) => {
+            // The value space is split where a row's range starts or ends; each piece is wholly inside or outside
+            // every row's range, so one specialization per piece decides it. Keys sort like the values.
+            let key = |v: i128| match first {
+                Ty::Int(i) => i.key(v),
+                _ => v,
+            };
+            let (lo, hi) = (key(*lo), key(*hi));
+            let mut cuts = vec![lo];
+            for c in &heads {
+                if let Ctor::Range(a, b) = c {
+                    let (a, b) = (key(*a), key(*b));
+                    if lo < a && a <= hi {
+                        cuts.push(a);
+                    }
+                    if lo <= b && b < hi {
+                        cuts.push(b + 1);
+                    }
+                }
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
+            cuts.iter().enumerate().any(|(k, &start)| {
+                let end = cuts.get(k + 1).map_or(hi, |next| next - 1);
+                specialized(&Ctor::Range(key(start), key(end)), Vec::new())
+            })
+        }
+        P::Ctor(c, subs) => specialized(c, subs.clone()),
+        _ => match complete_ctors(first, &heads, adts) {
+            Some(ctors) => ctors.iter().any(|c| specialized(c, Vec::new())),
+            None => {
+                let default: Vec<Vec<P>> =
+                    rows.iter().filter(|r| matches!(r[0], P::Wild)).map(|r| r[1..].to_vec()).collect();
+                is_useful(default, q[1..].to_vec(), rest, adts)
+            }
+        },
+    }
 }
 
 /// The values `pats` leave out, as patterns written in source form, in the order the type declares them: one for
@@ -364,8 +444,8 @@ fn complete_ctors(ty: &Ty, heads: &[Ctor], adts: &TypeDefs) -> Option<Vec<Ctor>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{AdtRef, Derives, EnumDef, FieldDef, IntTy, StructDef, VariantDef, VariantShape};
     use burdin_diag::{FileId, Span};
-    use burdin_tir::{AdtRef, Derives, EnumDef, FieldDef, IntTy, StructDef, VariantDef, VariantShape};
 
     fn span() -> Span {
         Span::new(FileId(0), 0, 0)
@@ -627,5 +707,57 @@ mod tests {
         let pair = Ty::Tuple(vec![Ty::Bool, Ty::Bool]);
         let tt = Pat::Product(vec![Pat::Bool(true), Pat::Bool(true)]);
         assert_eq!(missing_patterns(&pair, &[&tt], &defs), ["(false, _)", "(true, false)"]);
+    }
+
+    fn useful_with(ty: &Ty, previous: &[Pat], pat: &Pat, enums: &[EnumDef]) -> bool {
+        let refs: Vec<&Pat> = previous.iter().collect();
+        useful(ty, &refs, pat, &TypeDefs { structs: &[], enums })
+    }
+
+    #[test]
+    fn an_arm_after_a_wildcard_is_never_useful() {
+        let i32_ = Ty::Int(IntTy::I32);
+        assert!(useful_with(&i32_, &[Pat::Int(0)], &Pat::Wild, &[]));
+        assert!(!useful_with(&i32_, &[Pat::Int(0), Pat::Wild], &Pat::Int(1), &[]));
+        assert!(!useful_with(&i32_, &[Pat::Wild], &Pat::Wild, &[]));
+        assert!(!useful_with(&Ty::Bool, &[Pat::Bool(true), Pat::Bool(false)], &Pat::Wild, &[]));
+    }
+
+    #[test]
+    fn ranges_are_useful_only_where_earlier_ranges_leave_a_gap() {
+        let u8_ = Ty::Int(IntTy::U8);
+        let earlier = [Pat::Range(0, 9), Pat::Range(10, 255)];
+        assert!(!useful_with(&u8_, &earlier, &Pat::Int(5), &[]));
+        assert!(!useful_with(&u8_, &earlier, &Pat::Range(3, 200), &[]));
+        let gap = [Pat::Range(0, 9), Pat::Range(20, 255)];
+        assert!(useful_with(&u8_, &gap, &Pat::Range(5, 25), &[]));
+        assert!(!useful_with(&u8_, &gap, &Pat::Range(5, 8), &[]));
+        // A range of `u128` is compared by key, so one that crosses the signed midpoint still splits correctly.
+        let wide = Ty::Int(IntTy::U128);
+        assert!(!useful_with(&wide, &[Pat::Range(0, i128::MAX)], &Pat::Int(7), &[]));
+    }
+
+    #[test]
+    fn variants_and_their_payloads_are_compared_field_by_field() {
+        let msg = enum_def(
+            "Msg",
+            vec![variant("Quit", vec![]), variant("Move", vec![field("x", Ty::Bool), field("y", Ty::Bool)])],
+        );
+        let enums = [msg];
+        let ty = Ty::Enum(adt("Msg", 0));
+        let move_true = Pat::Variant(1, vec![Pat::Bool(true), Pat::Wild]);
+        // `Move(false, _)` is still new after `Move(true, _)`; `Move(true, true)` is not.
+        assert!(useful_with(
+            &ty,
+            std::slice::from_ref(&move_true),
+            &Pat::Variant(1, vec![Pat::Bool(false), Pat::Wild]),
+            &enums
+        ));
+        assert!(!useful_with(&ty, &[move_true], &Pat::Variant(1, vec![Pat::Bool(true), Pat::Bool(true)]), &enums));
+        // Or-patterns: useful when any alternative is.
+        let quit = Pat::Variant(0, vec![]);
+        let or = Pat::Or(vec![Pat::Variant(0, vec![]), Pat::Variant(1, vec![Pat::Wild, Pat::Wild])]);
+        assert!(useful_with(&ty, std::slice::from_ref(&quit), &or, &enums));
+        assert!(!useful_with(&ty, &[quit, Pat::Variant(1, vec![Pat::Wild, Pat::Wild])], &or, &enums));
     }
 }

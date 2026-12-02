@@ -1,0 +1,73 @@
+// A `match` arm that earlier arms already cover (spec/lint.md LN44).
+
+enum Shape {
+    Circle(i32),
+    Square(i32),
+    Empty,
+}
+
+fn describe(s: Shape): i32 {
+    match s {
+        Shape.Circle(r) => r,
+        Shape.Square(w) => w,
+        Shape.Empty => 0,
+        else => -1, //~ L0027
+    }
+}
+
+fn sign(n: i32): str {
+    match n {
+        0 => "zero",
+        _ => "other",
+        1 => "one", //~ L0027
+    }
+}
+
+fn flags(a: bool, b: bool): i32 {
+    match (a, b) {
+        (true, _) => 1,
+        (_, true) => 2,
+        (false, false) => 3,
+        (true, true) => 4, //~ L0027
+    }
+}
+
+fn small(n: u8): i32 {
+    match n {
+        0..=9 => 1,
+        5 => 2, //~ L0027
+        10..=255 => 3,
+    }
+}
+
+fn maybe(o: Option<i32>): i32 {
+    match o {
+        Option.Some(x) => x,
+        Option.None => 0,
+        Option.Some(_) => 9, //~ L0027
+    }
+}
+
+fn main() {
+    // Not reported: every arm matches something new, a guard keeps an earlier arm from covering, and an
+    // overlapping arm that still has values of its own is useful.
+    println("{}", describe(Shape.Empty))
+    println("{}", sign(1))
+    println("{}", flags(true, false))
+    println("{}", small(7))
+    println("{}", maybe(Option.None))
+    let n = 5
+    let text = match n {
+        1 if n > 3 => "a",
+        1 => "b",
+        0..=5 => "c",
+        _ => "d",
+    }
+    println("{}", text)
+    let pair = match (n, true) {
+        (1, _) => 1,
+        (_, true) => 2,
+        (_, false) => 3,
+    }
+    println("{}", pair)
+}

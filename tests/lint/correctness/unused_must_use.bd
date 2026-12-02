@@ -1,0 +1,25 @@
+// A lazy iterator that is built and dropped (spec/lint.md LN42).
+
+struct CountIter {
+    n: i32,
+}
+
+fn make(): CountIter {
+    CountIter { n: 0 }
+}
+
+fn main() {
+    let xs = [1, 2, 3]
+    xs.iter().map(|x| x * 2) //~ L0025
+    xs.iter().filter(|x| *x > 1) //~ L0025
+    // Not reported: consumed, bound, or iterated.
+    let doubled = xs.iter().map(|x| x * 2)
+    let total = doubled.sum()
+    let count = xs.iter().filter(|x| *x > 1).count()
+    for x in xs.iter().map(|x| x + 1) {
+        println("{}", x)
+    }
+    // A type the package declares is never an iterator adapter, whatever it is called.
+    make()
+    println("{} {}", total, count)
+}

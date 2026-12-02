@@ -1622,7 +1622,7 @@ Reader : Deserializer {
     }
 
     fn end_map(mut self): Result<(), DeError> {
-        self.frames.pop()
+        let _ = self.frames.pop()
         Result.Ok(())
     }
 
@@ -1639,7 +1639,7 @@ Reader : Deserializer {
     }
 
     fn end_struct(mut self): Result<(), DeError> {
-        self.frames.pop()
+        let _ = self.frames.pop()
         Result.Ok(())
     }
 
@@ -1732,7 +1732,7 @@ Reader : Deserializer {
         if self.enums.is_empty() {
             return Result.Err(DeError.new("a variant payload outside an enum"))
         }
-        self.enums.pop()
+        let _ = self.enums.pop()
         Result.Ok(())
     }
 }

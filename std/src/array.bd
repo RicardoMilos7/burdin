@@ -98,7 +98,7 @@ test "array eq ord" {
     m.insert([2, 1], 6)
     m.insert([1, 2], 7)
     m.insert([1, 3], 8)
-    m.remove([1, 3])
+    let _ = m.remove([1, 3])
     testout.line(format("{:?} {:?} {}", m.get([2, 1]), m.get([9, 9]), m.len()))
 
     testout.line(format("{:?} {:?} {:?}", a.cmp(a), a.cmp(b), b.cmp(a)))

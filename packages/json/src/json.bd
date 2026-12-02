@@ -392,7 +392,7 @@ Writer : Serializer {
         if !self.frames.is_empty() {
             let i = self.frames.len() - 1
             if self.frames[i].kind == 2 {
-                self.frames.pop()
+                let _ = self.frames.pop()
                 return Result.Ok(())
             }
         }
@@ -1176,7 +1176,7 @@ Parser : Deserializer {
         let option = self.enums[i].option
         let object = self.enums[i].object
         if option || !object {
-            self.enums.pop()
+            let _ = self.enums.pop()
             return Result.Ok(())
         }
         if arity > 1 {
@@ -1189,7 +1189,7 @@ Parser : Deserializer {
         }
         self.expect_byte(125, "expected '}}'")?
         self.pop_frame(1)?
-        self.enums.pop()
+        let _ = self.enums.pop()
         Result.Ok(())
     }
 }
