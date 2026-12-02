@@ -222,11 +222,14 @@ with harness.temporary_dir("burdin-args-") as work:
                 program = (
                     "source ./git.bash\n"
                     f"COMP_WORDS=({quoted})\nCOMP_CWORD={len(words) - 1}\n_git\n"
-                    "printf '%s\\n' \"${COMPREPLY[@]}\" | sort\n"
+                    "printf '%s\\n' \"${COMPREPLY[@]}\"\n"
                 )
                 (scripts / "complete.sh").write_bytes(program.encode())
                 result = harness.run([bash, "complete.sh"], cwd=scripts)
-                got = out(result).split()
+                # Sorted here, not with `sort`, whose order follows the locale (macOS puts `-h` before `-V`); bash
+                # sorts the candidates it shows, so only the set matters.
+                got = sorted(out(result).split())
+                wanted = sorted(wanted)
                 check(got == wanted, f"bash completes {' '.join(words)!r} as {got}, expected {wanted}")
         else:
             print("bash is not usable here: skipping the bash completion checks")
