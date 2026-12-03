@@ -458,6 +458,53 @@ fn an_official_package_name_completes_and_loads_itself() {
     assert_eq!(s.client.shutdown(), 0);
 }
 
+/// A standard-library name that an official package shares does not hide it: `args()` is the prelude's function and
+/// `args` is also a package, and `Command` is `process.Command` and `args.Command` (`spec/lsp.md`, LS12). Only a name
+/// the file itself provides makes the qualified item redundant.
+#[test]
+fn an_official_package_is_offered_beside_a_prelude_name_it_shares() {
+    let mut s = open(false);
+    let edited = s.text.replace(
+        "    println(",
+        "    ar
+    Comm
+    println(",
+    );
+    s.edit(&edited);
+    let items = s.complete(
+        "    ar
+", 6,
+    );
+    let package: Vec<&Json> = items
+        .iter()
+        .filter(|i| i.get("label").as_str() == Some("args") && i.get("detail").as_str() == Some("official package"))
+        .collect();
+    assert_eq!(package.len(), 1, "{:?}", labels(&items));
+    let edits = package[0].get("additionalTextEdits").as_array();
+    assert_eq!(
+        edits[0].get("newText").as_str(),
+        Some(
+            "use args
+"
+        )
+    );
+    let items = s.complete(
+        "    Comm
+",
+        8,
+    );
+    let command = item(&items, "args.Command");
+    assert_eq!(
+        command.get("additionalTextEdits").as_array()[0].get("newText").as_str(),
+        Some(
+            "use args
+"
+        )
+    );
+    assert!(has(&items, "Command"), "the prelude's own `Command` stays");
+    assert_eq!(s.client.shutdown(), 0);
+}
+
 /// A member of an official package the file does not load adds its `use` when accepted (`spec/lsp.md`, LS12): `http.Cli`
 /// offers `Client` with `use http` after the file's last `use`. Applying that edit makes the file check, and a file that
 /// already loads the package gets no edit.
