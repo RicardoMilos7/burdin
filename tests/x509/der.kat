@@ -37,6 +37,9 @@ length_leading_zero|tree|0482000100|error:length is not minimal
 length_past_end|tree|040500|error:runs past the end
 trailing_data|bool|0101ff0500|error:unexpected data after the last element
 zero_tag_without_length|tree|050000|error:element has no length
-high_tag|tree|1f2200|error:tag numbers above 30
+high_tag|tree|1f2200|ok:roundtrip
+high_tag_40|tree|bf2803020105|ok:roundtrip
+high_tag_non_minimal|tree|1f802200|error:not minimal
+high_tag_below_31|tree|1f1e00|error:below 31
 truncated_header|tree|30|error:element has no length
 five_byte_length|tree|0485010000000000|error:length is too long

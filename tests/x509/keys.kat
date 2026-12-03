@@ -36,9 +36,9 @@ p256_with_params|p256_with_params.pem|private|-|EC P-256|7b7d7c21f1f2dabeadf4876
 rsa2048_enc_aes256_sha256|rsa2048_enc_aes256_sha256.pem|private|burdin-fixture|RSA 2048|41dfddfa553a468f2613bb1bea9f4a4d001b6f3aad083ace0fb1f0d1bdafef39|-|-
 p256_enc_aes128_sha1|p256_enc_aes128_sha1.pem|private|burdin-fixture|EC P-256|448953259859ef1a0edae78822abb2f8658291a6ed3e17b89e1a4b1d676dd43d|-|-
 ed25519_enc_aes192_sha512|ed25519_enc_aes192_sha512.pem|private|burdin-fixture|Ed25519|8bde12ad132f3e4e2354b988112965baacd8b092c164b76b9dd712731f44c6af|-|-
-p384_enc_legacy|p384_enc_legacy.pem|private|burdin-fixture|error:Unsupported|-|-|-
+p384_enc_legacy|p384_enc_legacy.pem|private|burdin-fixture|EC P-384|823680860386d2c8e82bb30a127eff8644d49d8c0e019b553dff907711ca4346|-|-
 p256_enc_wrong_password|p256_enc_wrong_password.pem|private|burdin-fixture|error:BadPassword|-|-|-
 x25519|x25519.pem|private|-|error:Unsupported|-|-|-
-p521|p521.pem|private|-|error:Unsupported|-|-|-
-p521_pub|p521_pub.pem|public|-|error:Unsupported|-|-|-
+p521|p521.pem|private|-|EC P-521|4f5aca48d5207333c664b24c46998155a187d19edbf68bc92d39a4fd2ea73dc5|ecdsa-sha512|3081870242017e08d4b04443188200dbb662fa3f72a343b34abb2486542bd2478fe9a42093b965e76e25885f1efabddec66d5229f756e7736897117c5e9f26bad75f2172f711720241715e56cb159b232d01e091b5ef9f4020d2ade203679b2e2fd6ecafd00f4f1219ae31bff5ca3524bc43f043e73e5c1f5f36f5cebe60421c58945e41f54e46c79349
+p521_pub|p521_pub.pem|public|-|EC P-521|4f5aca48d5207333c664b24c46998155a187d19edbf68bc92d39a4fd2ea73dc5|ecdsa-sha512|3081870242017e08d4b04443188200dbb662fa3f72a343b34abb2486542bd2478fe9a42093b965e76e25885f1efabddec66d5229f756e7736897117c5e9f26bad75f2172f711720241715e56cb159b232d01e091b5ef9f4020d2ade203679b2e2fd6ecafd00f4f1219ae31bff5ca3524bc43f043e73e5c1f5f36f5cebe60421c58945e41f54e46c79349
 rsa512|rsa512.pem|private|-|error:InvalidKey|-|-|-

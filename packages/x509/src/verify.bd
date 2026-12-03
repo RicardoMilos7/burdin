@@ -2,9 +2,9 @@
 // of extendedKeyUsage. Paths are built depth-first from the leaf toward a trust anchor, trying every candidate
 // issuer, so a cross-signed or re-issued intermediate does not stop a valid path from being found.
 
-use cert.{Certificate, KU_CRL_SIGN, KU_KEY_CERT_SIGN, NameConstraints}
+use cert.{Certificate, KU_CRL_SIGN, KU_KEY_CERT_SIGN, NameConstraints, certificates_from_pem}
 use crl.Crl
-use der.DateTime
+use der.{DateTime, DerReader, TAG_INTEGER, context_tag}
 use errors.X509Error
 use keys.PublicKey
 use name.{GeneralName, Name, NameAttribute}
@@ -125,6 +125,19 @@ TrustStore {
     }
 }
 
+/// Fetches missing intermediate certificates (AIA `caIssuers`) or CRLs (`cRLDistributionPoints`) by URL.
+interface ChainFetcher {
+    fn fetch(self, url: str): Option<List<u8>>
+}
+
+priv struct NoFetcher {}
+
+NoFetcher : ChainFetcher {
+    fn fetch(self, url: str): Option<List<u8>> {
+        Option.None
+    }
+}
+
 /// What `verify_chain` checks besides the path itself.
 ///
 /// ```
@@ -148,6 +161,14 @@ struct VerifyOptions : Clone, Debug {
     crls: List<Crl>,
     /// the most certificates a path may have, the anchor included
     max_depth: usize,
+    /// user-initial-policy-set (RFC 5280 6.1.1(c)): dotted policy OIDs; empty means `anyPolicy` (`2.5.29.32.0`)
+    policies: List<String>,
+    /// require an acceptable policy explicitly in every path (RFC 5280 6.1.1(e))
+    initial_explicit_policy: bool,
+    /// inhibit policy mapping throughout the path (RFC 5280 6.1.1(f))
+    initial_policy_mapping_inhibit: bool,
+    /// inhibit `anyPolicy` throughout the path (RFC 5280 6.1.1(g))
+    initial_inhibit_any_policy: bool,
 }
 
 VerifyOptions {
@@ -179,6 +200,10 @@ VerifyOptions {
             purpose: Option.None,
             crls: List<Crl>.new(),
             max_depth: 10,
+            policies: List<String>.new(),
+            initial_explicit_policy: false,
+            initial_policy_mapping_inhibit: false,
+            initial_inhibit_any_policy: false,
         }
     }
 }
@@ -219,18 +244,55 @@ fn verify_chain(leaf: Certificate, intermediates: [Certificate], store: TrustSto
     List<Certificate>,
     X509Error,
 > {
+    let (path, _) = verify_chain_policies(leaf, intermediates, store, options)?
+    Result.Ok(path)
+}
+
+/// Validates a path like `verify_chain` and also returns the authorities-constrained certificate policy OIDs
+/// (RFC 5280 6.1.5(g)).
+///
+/// ```
+/// # use x509
+/// # use x509.{Certificate, CertificateBuilder, Name, PrivateKey, TrustStore, VerifyOptions, verify_chain_policies}
+/// # let key = PrivateKey.generate_ed25519()
+/// # let mut b = CertificateBuilder.new(Name.parse("CN=Example").unwrap(), key.public_key())
+/// # let cert = b.self_signed(key).unwrap()
+/// # let mut store = TrustStore.new()
+/// # store.add(cert.clone())
+/// let (path, policies) = verify_chain_policies(cert, List<Certificate>.new().as_slice(), store, VerifyOptions.new()).unwrap()
+/// assert_eq(path.len(), 1)
+/// assert(policies.is_empty())
+/// ```
+fn verify_chain_policies(
+    leaf: Certificate,
+    intermediates: [Certificate],
+    store: TrustStore,
+    options: VerifyOptions,
+): Result<(List<Certificate>, List<String>), X509Error> {
+    verify_chain_with_fetcher(leaf, intermediates, store, options, NoFetcher {})
+}
+
+/// Validates a path like `verify_chain_policies`, calling `fetcher` for missing intermediates (AIA `caIssuers`)
+/// and CRLs (`cRLDistributionPoints`).
+fn verify_chain_with_fetcher(
+    leaf: Certificate,
+    intermediates: [Certificate],
+    store: TrustStore,
+    options: VerifyOptions,
+    fetcher: any ChainFetcher,
+): Result<(List<Certificate>, List<String>), X509Error> {
     // A leaf that is itself trusted needs no path.
     if store.contains(leaf) {
         check_time(leaf, options.time)?
         check_leaf(leaf, options)?
         let mut path = List<Certificate>.new()
         path.push(leaf.clone())
-        return Result.Ok(path)
+        return Result.Ok((path, List<String>.new()))
     }
     let mut path = List<Certificate>.new()
     path.push(leaf.clone())
     let mut first_error: Option<X509Error> = Option.None
-    match build(mut path, intermediates, store, options, mut first_error) {
+    match build(mut path, intermediates, store, options, fetcher, mut first_error) {
         Option.Some(found) => Result.Ok(found),
         Option.None => match first_error {
             Option.Some(e) => Result.Err(e),
@@ -246,17 +308,18 @@ priv fn build(
     intermediates: [Certificate],
     store: TrustStore,
     options: VerifyOptions,
+    fetcher: any ChainFetcher,
     mut first_error: Option<X509Error>,
-): Option<List<Certificate>> {
+): Option<(List<Certificate>, List<String>)> {
     let current = path[path.len() - 1].clone()
     // anchors first
     for root in store.roots.as_slice() {
         if is_candidate_issuer(root, current) && !in_path(path.as_slice(), root) {
-            match validate(path.as_slice(), root, options) {
-                Result.Ok(()) => {
+            match validate(path.as_slice(), root, options, fetcher) {
+                Result.Ok(policies) => {
                     let mut full = path.clone()
                     full.push(root.clone())
-                    return Option.Some(full)
+                    return Option.Some((full, policies))
                 }
                 Result.Err(e) => {
                     if first_error.is_none() {
@@ -275,12 +338,29 @@ priv fn build(
     for c in intermediates {
         if is_candidate_issuer(c, current) && !in_path(path.as_slice(), c) && !store.contains(c) {
             path.push(c.clone())
-            match build(mut path, intermediates, store, options, mut first_error) {
+            match build(mut path, intermediates, store, options, fetcher, mut first_error) {
                 Option.Some(found) => return Option.Some(found),
                 Option.None => {}
             }
             // `let _ =`: a discarded tail value here is not dropped yet (issue #1175)
             let _ = path.pop()
+        }
+    }
+    for url in aia_ca_issuers_urls(current).as_slice() {
+        match fetcher.fetch(url.as_str()) {
+            Option.Some(bytes) => {
+                for c in parse_fetched_certs(bytes.as_slice()).as_slice() {
+                    if is_candidate_issuer(c, current) && !in_path(path.as_slice(), c) && !store.contains(c) {
+                        path.push(c.clone())
+                        match build(mut path, intermediates, store, options, fetcher, mut first_error) {
+                            Option.Some(found) => return Option.Some(found),
+                            Option.None => {}
+                        }
+                        let _ = path.pop()
+                    }
+                }
+            }
+            Option.None => {}
         }
     }
     Option.None
@@ -319,6 +399,9 @@ priv fn handled(oid: str): bool {
         || oid == oids.EXT_SUBJECT_KEY_ID
         || oid == oids.EXT_AUTHORITY_KEY_ID
         || oid == oids.EXT_CERTIFICATE_POLICIES
+        || oid == oids.EXT_POLICY_MAPPINGS
+        || oid == oids.EXT_POLICY_CONSTRAINTS
+        || oid == oids.EXT_INHIBIT_ANY_POLICY
 }
 
 priv fn check_time(cert: Certificate, t: DateTime): Result<(), X509Error> {
@@ -362,7 +445,12 @@ priv fn check_purpose(cert: Certificate, purpose: str): Result<(), X509Error> {
 }
 
 // RFC 5280 6.1: `path` is leaf first, `anchor` issued the last certificate of `path`.
-priv fn validate(path: [Certificate], anchor: Certificate, options: VerifyOptions): Result<(), X509Error> {
+priv fn validate(
+    path: [Certificate],
+    anchor: Certificate,
+    options: VerifyOptions,
+    fetcher: any ChainFetcher,
+): Result<List<String>, X509Error> {
     let t = options.time
     check_time(anchor, t)?
     let mut working_key = anchor.public_key()?
@@ -374,9 +462,15 @@ priv fn validate(path: [Certificate], anchor: Certificate, options: VerifyOption
     }
     let n = path.len()
     let mut max_path_length = n
+    let mut explicit_policy: usize = if options.initial_explicit_policy { 0 } else { n + 1 }
+    let mut inhibit_any_policy: usize = if options.initial_inhibit_any_policy { 0 } else { n + 1 }
+    let mut policy_mapping: usize = if options.initial_policy_mapping_inhibit { 0 } else { n + 1 }
+    let mut policy_tree = Option.Some(init_policy_tree())
+
     let mut k = n
     while k > 0 {
         k = k - 1
+        let depth = n - k
         let cert = path[k].clone()
         let is_leaf = k == 0
         // (a) signature, validity, revocation, and name chaining
@@ -385,12 +479,29 @@ priv fn validate(path: [Certificate], anchor: Certificate, options: VerifyOption
         }
         cert.verify_signature(working_key)?
         check_time(cert, t)?
-        check_revocation(cert, working_issuer, working_key, options)?
+        check_revocation(cert, working_issuer, working_key, options, fetcher)?
         // (b, c) name constraints, for every certificate but a self-issued intermediate
         if is_leaf || !cert.is_self_issued() {
             for nc in constraints.as_slice() {
                 check_name_constraints(cert, nc)?
             }
+        }
+        // (d, e, f) certificate policies (RFC 5280 6.1.3)
+        let cert_policies = parse_cert_policies(cert)?
+        match cert_policies {
+            Option.Some(p_oids) => {
+                match policy_tree {
+                    Option.Some(mut tree) => {
+                        let allow_any = inhibit_any_policy > 0 || (!is_leaf && cert.is_self_issued())
+                        policy_tree = process_cert_policies(mut tree, depth, p_oids.as_slice(), allow_any)
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => policy_tree = Option.None,
+        }
+        if policy_tree.is_none() && explicit_policy == 0 {
+            return Result.Err(X509Error.Policy { subject: cert.subject.to_string() })
         }
         // critical extensions
         for e in cert.extensions.as_slice() {
@@ -401,6 +512,71 @@ priv fn validate(path: [Certificate], anchor: Certificate, options: VerifyOption
             }
         }
         if !is_leaf {
+            // (a, b) policy mappings (RFC 5280 6.1.4)
+            let mappings = parse_policy_mappings(cert)?
+            match mappings {
+                Option.Some(maps) => {
+                    for pair in maps.as_slice() {
+                        if pair.0.as_str() == oids.ANY_POLICY || pair.1.as_str() == oids.ANY_POLICY {
+                            return Result.Err(X509Error.Policy { subject: cert.subject.to_string() })
+                        }
+                    }
+                    match policy_tree {
+                        Option.Some(mut tree) => {
+                            if policy_mapping > 0 {
+                                policy_tree = apply_policy_mappings(mut tree, depth, maps.as_slice())
+                            } else {
+                                policy_tree = inhibit_policy_mappings(mut tree, depth, maps.as_slice())
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+            // (h)
+            if !cert.is_self_issued() {
+                if explicit_policy > 0 {
+                    explicit_policy = explicit_policy - 1
+                }
+                if policy_mapping > 0 {
+                    policy_mapping = policy_mapping - 1
+                }
+                if inhibit_any_policy > 0 {
+                    inhibit_any_policy = inhibit_any_policy - 1
+                }
+            }
+            // (i) policyConstraints
+            match parse_policy_constraints(cert)? {
+                Option.Some((req_exp, inh_map)) => {
+                    match req_exp {
+                        Option.Some(skip) => {
+                            if skip < explicit_policy {
+                                explicit_policy = skip
+                            }
+                        }
+                        Option.None => {}
+                    }
+                    match inh_map {
+                        Option.Some(skip) => {
+                            if skip < policy_mapping {
+                                policy_mapping = skip
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                Option.None => {}
+            }
+            // (j) inhibitAnyPolicy
+            match parse_inhibit_any_policy(cert)? {
+                Option.Some(skip) => {
+                    if skip < inhibit_any_policy {
+                        inhibit_any_policy = skip
+                    }
+                }
+                Option.None => {}
+            }
             // (k) a CA certificate
             if cert.version != 3 || !cert.is_ca() {
                 return Result.Err(X509Error.NotCa { subject: cert.subject.to_string() })
@@ -450,56 +626,608 @@ priv fn validate(path: [Certificate], anchor: Certificate, options: VerifyOption
             working_issuer = cert.clone()
         }
     }
-    check_leaf(path[0], options)
+    // RFC 5280 6.1.5 Wrap-up Procedure
+    let leaf = path[0].clone()
+    if !leaf.is_self_issued() && explicit_policy > 0 {
+        explicit_policy = explicit_policy - 1
+    }
+    match parse_policy_constraints(leaf)? {
+        Option.Some((req_exp, _)) => match req_exp {
+            Option.Some(skip) => {
+                if skip < explicit_policy {
+                    explicit_policy = skip
+                }
+            }
+            Option.None => {}
+        }
+        Option.None => {}
+    }
+    let out_policies = intersect_user_policies(policy_tree, n, options.policies.as_slice())
+    if explicit_policy == 0 && out_policies.is_none() {
+        return Result.Err(X509Error.Policy { subject: leaf.subject.to_string() })
+    }
+    check_leaf(leaf, options)?
+    match out_policies {
+        Option.Some(list) => Result.Ok(list),
+        Option.None => Result.Ok(List<String>.new()),
+    }
 }
 
-priv fn check_revocation(cert: Certificate, issuer: Certificate, issuer_key: PublicKey, options: VerifyOptions): Result<
-    (),
-    X509Error,
-> {
+priv struct PolicyNode : Clone {
+    valid_policy: String,
+    expected_policy_set: List<String>,
+    parent: Option<usize>,
+}
+
+priv fn init_policy_tree(): List<List<PolicyNode>> {
+    let mut tree = List<List<PolicyNode>>.new()
+    let mut root_level = List<PolicyNode>.new()
+    let mut exp = List<String>.new()
+    exp.push(oids.ANY_POLICY.to_string())
+    root_level.push(PolicyNode {
+        valid_policy: oids.ANY_POLICY.to_string(),
+        expected_policy_set: exp,
+        parent: Option.None,
+    })
+    tree.push(root_level)
+    tree
+}
+
+priv fn list_has_str(list: [String], target: str): bool {
+    for item in list {
+        if item.as_str() == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn prune_tree(mut tree: List<List<PolicyNode>>): Option<List<List<PolicyNode>>> {
+    let mut d = tree.len() - 1
+    while d > 0 {
+        let mut keep_parent = List<bool>.new()
+        keep_parent.resize(tree[d - 1].len(), false)
+        for node in tree[d].as_slice() {
+            match node.parent {
+                Option.Some(pi) => {
+                    if pi < keep_parent.len() {
+                        keep_parent[pi] = true
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        let mut remap = List<Option<usize>>.new()
+        remap.resize(tree[d - 1].len(), Option.None)
+        let mut next_prev = List<PolicyNode>.new()
+        let mut pi: usize = 0
+        while pi < tree[d - 1].len() {
+            if keep_parent[pi] {
+                remap[pi] = Option.Some(next_prev.len())
+                next_prev.push(tree[d - 1][pi].clone())
+            }
+            pi = pi + 1
+        }
+        if next_prev.is_empty() {
+            return Option.None
+        }
+        tree[d - 1] = next_prev
+        let mut ci: usize = 0
+        while ci < tree[d].len() {
+            match tree[d][ci].parent {
+                Option.Some(old_p) => tree[d][ci].parent = remap[old_p],
+                Option.None => {}
+            }
+            ci = ci + 1
+        }
+        d = d - 1
+    }
+    if tree[0].is_empty() {
+        Option.None
+    } else {
+        Option.Some(tree.clone())
+    }
+}
+
+priv fn process_cert_policies(
+    mut tree: List<List<PolicyNode>>,
+    depth: usize,
+    cert_policies: [String],
+    allow_any: bool,
+): Option<List<List<PolicyNode>>> {
+    let prev = tree[depth - 1].clone()
+    let mut next = List<PolicyNode>.new()
+    for p in cert_policies {
+        if p.as_str() != oids.ANY_POLICY {
+            let mut matched = false
+            let mut pi: usize = 0
+            while pi < prev.len() {
+                if list_has_str(prev[pi].expected_policy_set.as_slice(), p.as_str()) {
+                    matched = true
+                    let mut exp = List<String>.new()
+                    exp.push(p.clone())
+                    next.push(PolicyNode { valid_policy: p.clone(), expected_policy_set: exp, parent: Option.Some(pi) })
+                }
+                pi = pi + 1
+            }
+            if !matched {
+                let mut pi2: usize = 0
+                while pi2 < prev.len() {
+                    if prev[pi2].valid_policy.as_str() == oids.ANY_POLICY {
+                        let mut exp = List<String>.new()
+                        exp.push(p.clone())
+                        next.push(PolicyNode {
+                            valid_policy: p.clone(),
+                            expected_policy_set: exp,
+                            parent: Option.Some(pi2),
+                        })
+                    }
+                    pi2 = pi2 + 1
+                }
+            }
+        }
+    }
+    if list_has_str(cert_policies, oids.ANY_POLICY) && allow_any {
+        let mut pi: usize = 0
+        while pi < prev.len() {
+            for ep in prev[pi].expected_policy_set.as_slice() {
+                let mut exists = false
+                for child in next.as_slice() {
+                    if child.parent == Option.Some(pi) && child.valid_policy.as_str() == ep.as_str() {
+                        exists = true
+                        break
+                    }
+                }
+                if !exists {
+                    let mut exp = List<String>.new()
+                    exp.push(ep.clone())
+                    next.push(PolicyNode {
+                        valid_policy: ep.clone(),
+                        expected_policy_set: exp,
+                        parent: Option.Some(pi),
+                    })
+                }
+            }
+            pi = pi + 1
+        }
+    }
+    if next.is_empty() {
+        return Option.None
+    }
+    tree.push(next)
+    prune_tree(mut tree)
+}
+
+priv fn apply_policy_mappings(
+    mut tree: List<List<PolicyNode>>,
+    depth: usize,
+    maps: [(String, String)],
+): Option<List<List<PolicyNode>>> {
+    let mut issuers = List<String>.new()
+    for pair in maps {
+        if !list_has_str(issuers.as_slice(), pair.0.as_str()) {
+            issuers.push(pair.0.clone())
+        }
+    }
+    for idp in issuers.as_slice() {
+        let mut sdps = List<String>.new()
+        for pair in maps {
+            if pair.0.as_str() == idp.as_str() && !list_has_str(sdps.as_slice(), pair.1.as_str()) {
+                sdps.push(pair.1.clone())
+            }
+        }
+        let mut found = false
+        let mut ni: usize = 0
+        while ni < tree[depth].len() {
+            let vp = tree[depth][ni].valid_policy.clone()
+            if vp.as_str() == idp.as_str() {
+                tree[depth][ni].expected_policy_set = sdps.clone()
+                found = true
+            }
+            ni = ni + 1
+        }
+        if !found {
+            let mut ai: usize = 0
+            let len_d = tree[depth].len()
+            while ai < len_d {
+                let is_any = tree[depth][ai].valid_policy.as_str() == oids.ANY_POLICY
+                if is_any {
+                    let parent = tree[depth][ai].parent
+                    tree[depth].push(PolicyNode {
+                        valid_policy: idp.clone(),
+                        expected_policy_set: sdps.clone(),
+                        parent,
+                    })
+                }
+                ai = ai + 1
+            }
+        }
+    }
+    Option.Some(tree.clone())
+}
+
+priv fn inhibit_policy_mappings(
+    mut tree: List<List<PolicyNode>>,
+    depth: usize,
+    maps: [(String, String)],
+): Option<List<List<PolicyNode>>> {
+    let mut kept = List<PolicyNode>.new()
+    for node in tree[depth].as_slice() {
+        let mut drop_it = false
+        for pair in maps {
+            if node.valid_policy.as_str() == pair.0.as_str() {
+                drop_it = true
+                break
+            }
+        }
+        if !drop_it {
+            kept.push(node.clone())
+        }
+    }
+    if kept.is_empty() {
+        return Option.None
+    }
+    tree[depth] = kept
+    prune_tree(mut tree)
+}
+
+priv fn intersect_user_policies(
+    tree_opt: Option<List<List<PolicyNode>>>,
+    depth: usize,
+    user_policies: [String],
+): Option<List<String>> {
+    let tree = match tree_opt {
+        Option.Some(t) => t.clone(),
+        Option.None => return Option.None,
+    }
+    if depth >= tree.len() {
+        return Option.None
+    }
+    let leaf_nodes = tree[depth].as_slice()
+    if leaf_nodes.is_empty() {
+        return Option.None
+    }
+    // RFC 5280 6.1.5(g): collect the valid_policy of the highest non-anyPolicy ancestor of each surviving leaf node
+    // (i.e. nodes in valid_policy_node_set whose parent has valid_policy == anyPolicy), or anyPolicy if all are anyPolicy.
+    let mut tree_policies = List<String>.new()
+    let mut tree_has_any = false
+    for leaf_node in leaf_nodes {
+        let mut cur_d = depth
+        let mut cur_node = leaf_node.clone()
+        let mut top_policy = cur_node.valid_policy.clone()
+        while cur_d > 1 {
+            match cur_node.parent {
+                Option.Some(pi) => {
+                    let parent_node = tree[cur_d - 1][pi].clone()
+                    if parent_node.valid_policy.as_str() != oids.ANY_POLICY {
+                        top_policy = parent_node.valid_policy.clone()
+                    }
+                    cur_node = parent_node
+                    cur_d = cur_d - 1
+                }
+                Option.None => break,
+            }
+        }
+        let is_any = top_policy.as_str() == oids.ANY_POLICY
+        if is_any {
+            tree_has_any = true
+        } else {
+            let has = list_has_str(tree_policies.as_slice(), top_policy.as_str())
+            if !has {
+                tree_policies.push(top_policy)
+            }
+        }
+    }
+    let user_any = user_policies.is_empty() || list_has_str(user_policies, oids.ANY_POLICY)
+    let mut out = List<String>.new()
+    if user_any {
+        out = tree_policies
+        if tree_has_any && !list_has_str(out.as_slice(), oids.ANY_POLICY) {
+            out.push(oids.ANY_POLICY.to_string())
+        }
+        return Option.Some(out)
+    }
+    for tp in tree_policies.as_slice() {
+        if list_has_str(user_policies, tp.as_str()) && !list_has_str(out.as_slice(), tp.as_str()) {
+            out.push(tp.clone())
+        }
+    }
+    if tree_has_any {
+        for up in user_policies {
+            if !list_has_str(out.as_slice(), up.as_str()) {
+                out.push(up.clone())
+            }
+        }
+    }
+    if out.is_empty() {
+        Option.None
+    } else {
+        Option.Some(out)
+    }
+}
+
+priv fn find_ext_bytes(cert: Certificate, oid: str): Option<List<u8>> {
+    for e in cert.extensions.as_slice() {
+        if e.oid.is(oid) {
+            return Option.Some(e.value.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn parse_cert_policies(cert: Certificate): Result<Option<List<String>>, X509Error> {
+    let bytes = match find_ext_bytes(cert, oids.EXT_CERTIFICATE_POLICIES) {
+        Option.Some(b) => b,
+        Option.None => return Result.Ok(Option.None),
+    }
+    let mut r = DerReader.new(bytes.as_slice())
+    let mut seq = r.read_sequence()?
+    let mut out = List<String>.new()
+    while !seq.is_empty() {
+        let mut info = seq.read_sequence()?
+        let oid = info.read_oid()?
+        if !info.is_empty() {
+            let _ = info.read_tlv()?
+        }
+        info.finish()?
+        out.push(oid.as_str().to_string())
+    }
+    seq.finish()?
+    r.finish()?
+    if out.is_empty() {
+        return Result.Err(X509Error.Malformed { what: "empty certificatePolicies extension".to_string() })
+    }
+    Result.Ok(Option.Some(out))
+}
+
+priv fn parse_policy_mappings(cert: Certificate): Result<Option<List<(String, String)>>, X509Error> {
+    let bytes = match find_ext_bytes(cert, oids.EXT_POLICY_MAPPINGS) {
+        Option.Some(b) => b,
+        Option.None => return Result.Ok(Option.None),
+    }
+    let mut r = DerReader.new(bytes.as_slice())
+    let mut seq = r.read_sequence()?
+    let mut out = List<(String, String)>.new()
+    while !seq.is_empty() {
+        let mut pair = seq.read_sequence()?
+        let idp = pair.read_oid()?
+        let sdp = pair.read_oid()?
+        pair.finish()?
+        out.push((idp.as_str().to_string(), sdp.as_str().to_string()))
+    }
+    seq.finish()?
+    r.finish()?
+    Result.Ok(Option.Some(out))
+}
+
+priv fn parse_non_neg_int(bytes: [u8]): Result<usize, X509Error> {
+    if bytes.is_empty() || (bytes[0] & 0x80) != 0 {
+        return Result.Err(X509Error.Malformed { what: "negative integer in policy constraint".to_string() })
+    }
+    let mut v: usize = 0
+    for b in bytes {
+        v = (v << 8) | (b as usize)
+    }
+    Result.Ok(v)
+}
+
+priv fn parse_policy_constraints(cert: Certificate): Result<Option<(Option<usize>, Option<usize>)>, X509Error> {
+    let bytes = match find_ext_bytes(cert, oids.EXT_POLICY_CONSTRAINTS) {
+        Option.Some(b) => b,
+        Option.None => return Result.Ok(Option.None),
+    }
+    let mut r = DerReader.new(bytes.as_slice())
+    let mut seq = r.read_sequence()?
+    let mut req: Option<usize> = Option.None
+    let mut inh: Option<usize> = Option.None
+    if seq.peek_tag() == Option.Some(context_tag(0, false)) {
+        let tlv = seq.read_tlv()?
+        req = Option.Some(parse_non_neg_int(tlv.content.as_slice())?)
+    }
+    if seq.peek_tag() == Option.Some(context_tag(1, false)) {
+        let tlv = seq.read_tlv()?
+        inh = Option.Some(parse_non_neg_int(tlv.content.as_slice())?)
+    }
+    seq.finish()?
+    r.finish()?
+    Result.Ok(Option.Some((req, inh)))
+}
+
+priv fn parse_inhibit_any_policy(cert: Certificate): Result<Option<usize>, X509Error> {
+    let bytes = match find_ext_bytes(cert, oids.EXT_INHIBIT_ANY_POLICY) {
+        Option.Some(b) => b,
+        Option.None => return Result.Ok(Option.None),
+    }
+    let mut r = DerReader.new(bytes.as_slice())
+    let tlv = r.read_tlv()?
+    if tlv.tag != TAG_INTEGER {
+        return Result.Err(X509Error.Malformed { what: "inhibitAnyPolicy must be an INTEGER".to_string() })
+    }
+    let v = parse_non_neg_int(tlv.content.as_slice())?
+    r.finish()?
+    Result.Ok(Option.Some(v))
+}
+
+priv fn check_revocation(
+    cert: Certificate,
+    issuer: Certificate,
+    issuer_key: PublicKey,
+    options: VerifyOptions,
+    fetcher: any ChainFetcher,
+): Result<(), X509Error> {
+    let mut checked = false
     for crl in options.crls.as_slice() {
         if crl.issuer.matches(cert.issuer) {
-            match crl.verify_signature(issuer_key) {
-                Result.Ok(()) => {}
-                Result.Err(_) => {
-                    // A CRL from another key of the same name says nothing about this certificate.
-                    continue
-                }
+            match check_one_crl(cert, issuer, issuer_key, options.time, crl)? {
+                true => checked = true,
+                false => {}
             }
-            match issuer.key_usage {
-                Option.Some(ku) => {
-                    if !ku.has(KU_CRL_SIGN) {
-                        return Result.Err(X509Error.CrlInvalid { what: format("{} may not sign CRLs", issuer.subject) })
+        }
+    }
+    if !checked {
+        for url in crl_dp_urls(cert).as_slice() {
+            match fetcher.fetch(url.as_str()) {
+                Option.Some(bytes) => {
+                    match parse_fetched_crl(bytes.as_slice()) {
+                        Option.Some(crl) => {
+                            if crl.issuer.matches(cert.issuer) {
+                                let _ = check_one_crl(cert, issuer, issuer_key, options.time, crl)?
+                                break
+                            }
+                        }
+                        Option.None => {}
                     }
                 }
                 Option.None => {}
-            }
-            if crl.has_unknown_critical() {
-                return Result.Err(
-                    X509Error.CrlInvalid {
-                        what: format("the CRL of {} has an unhandled critical extension", crl.issuer),
-                    },
-                )
-            }
-            if options.time < crl.this_update {
-                return Result.Err(X509Error.CrlInvalid { what: format("the CRL of {} is not yet valid", crl.issuer) })
-            }
-            match crl.next_update {
-                Option.Some(next) => {
-                    if options.time > next {
-                        return Result.Err(
-                            X509Error.CrlInvalid { what: format("the CRL of {} has expired", crl.issuer) },
-                        )
-                    }
-                }
-                Option.None => {}
-            }
-            if crl.find(cert.serial.as_slice()).is_some() {
-                return Result.Err(X509Error.Revoked { subject: cert.subject.to_string() })
             }
         }
     }
     Result.Ok(())
+}
+
+// Returns true if the CRL's signature matched `issuer_key` (and the CRL was valid and did not revoke `cert`).
+priv fn check_one_crl(cert: Certificate, issuer: Certificate, issuer_key: PublicKey, time: DateTime, crl: Crl): Result<
+    bool,
+    X509Error,
+> {
+    match crl.verify_signature(issuer_key) {
+        Result.Ok(()) => {}
+        Result.Err(_) => return Result.Ok(false),
+    }
+    match issuer.key_usage {
+        Option.Some(ku) => {
+            if !ku.has(KU_CRL_SIGN) {
+                return Result.Err(X509Error.CrlInvalid { what: format("{} may not sign CRLs", issuer.subject) })
+            }
+        }
+        Option.None => {}
+    }
+    if crl.has_unknown_critical() {
+        return Result.Err(
+            X509Error.CrlInvalid {
+                what: format("the CRL of {} has an unhandled critical extension", crl.issuer),
+            },
+        )
+    }
+    if time < crl.this_update {
+        return Result.Err(X509Error.CrlInvalid { what: format("the CRL of {} is not yet valid", crl.issuer) })
+    }
+    match crl.next_update {
+        Option.Some(next) => {
+            if time > next {
+                return Result.Err(
+                    X509Error.CrlInvalid { what: format("the CRL of {} has expired", crl.issuer) },
+                )
+            }
+        }
+        Option.None => {}
+    }
+    if crl.find(cert.serial.as_slice()).is_some() {
+        return Result.Err(X509Error.Revoked { subject: cert.subject.to_string() })
+    }
+    Result.Ok(true)
+}
+
+priv fn aia_ca_issuers_urls(cert: Certificate): List<String> {
+    let mut urls = List<String>.new()
+    let bytes = match find_ext_bytes(cert, oids.EXT_AUTHORITY_INFO_ACCESS) {
+        Option.Some(b) => b,
+        Option.None => return urls,
+    }
+    let mut r = DerReader.new(bytes.as_slice())
+    let mut seq = match r.read_sequence() {
+        Result.Ok(s) => s,
+        Result.Err(_) => return urls,
+    }
+    while !seq.is_empty() {
+        let mut ad = match seq.read_sequence() {
+            Result.Ok(s) => s,
+            Result.Err(_) => return urls,
+        }
+        let method = match ad.read_oid() {
+            Result.Ok(o) => o,
+            Result.Err(_) => return urls,
+        }
+        if method.is(oids.AD_CA_ISSUERS) {
+            match GeneralName.read(mut ad) {
+                Result.Ok(GeneralName.Uri(u)) => urls.push(u),
+                // lint: allow(else_on_local_enum)
+                else => {}
+            }
+        }
+    }
+    urls
+}
+
+priv fn crl_dp_urls(cert: Certificate): List<String> {
+    let mut urls = List<String>.new()
+    let bytes = match find_ext_bytes(cert, oids.EXT_CRL_DISTRIBUTION_POINTS) {
+        Option.Some(b) => b,
+        Option.None => return urls,
+    }
+    let mut r = DerReader.new(bytes.as_slice())
+    let mut seq = match r.read_sequence() {
+        Result.Ok(s) => s,
+        Result.Err(_) => return urls,
+    }
+    while !seq.is_empty() {
+        let mut dp = match seq.read_sequence() {
+            Result.Ok(s) => s,
+            Result.Err(_) => return urls,
+        }
+        if dp.peek_tag() == Option.Some(context_tag(0, true)) {
+            match dp.read_explicit(0) {
+                Result.Ok(Option.Some(mut dpn)) => {
+                    if dpn.peek_tag() == Option.Some(context_tag(0, true)) {
+                        match dpn.read_tagged(context_tag(0, true)) {
+                            Result.Ok(mut names) => {
+                                while !names.is_empty() {
+                                    match GeneralName.read(mut names) {
+                                        Result.Ok(GeneralName.Uri(u)) => urls.push(u),
+                                        // lint: allow(else_on_local_enum)
+                                        else => {}
+                                    }
+                                }
+                            }
+                            Result.Err(_) => {}
+                        }
+                    }
+                }
+                else => {}
+            }
+        }
+    }
+    urls
+}
+
+priv fn parse_fetched_certs(bytes: [u8]): List<Certificate> {
+    match Certificate.from_der(bytes) {
+        Result.Ok(c) => {
+            let mut out = List<Certificate>.new()
+            out.push(c)
+            out
+        }
+        Result.Err(_) => match str.from_utf8(bytes) {
+            Result.Ok(text) => match certificates_from_pem(text) {
+                Result.Ok(list) => list,
+                Result.Err(_) => List<Certificate>.new(),
+            }
+            Result.Err(_) => List<Certificate>.new(),
+        }
+    }
+}
+
+priv fn parse_fetched_crl(bytes: [u8]): Option<Crl> {
+    match Crl.from_der(bytes) {
+        Result.Ok(c) => Option.Some(c),
+        Result.Err(_) => match str.from_utf8(bytes) {
+            Result.Ok(text) => match Crl.from_pem(text) {
+                Result.Ok(c) => Option.Some(c),
+                Result.Err(_) => Option.None,
+            }
+            Result.Err(_) => Option.None,
+        }
+    }
 }
 
 // ----- name constraints ------------------------------------------------------------------------------------------
@@ -685,4 +1413,77 @@ priv fn directory_within(name: Name, base: Name): bool {
         i = i + 1
     }
     Name.from_rdns(prefix).matches(base)
+}
+
+priv struct StubAiaFetcher {
+    inter_der: List<u8>,
+}
+
+StubAiaFetcher : ChainFetcher {
+    fn fetch(self, url: str): Option<List<u8>> {
+        if url == "http://ca.example.test/inter.cer" {
+            Option.Some(self.inter_der.clone())
+        } else {
+            Option.None
+        }
+    }
+}
+
+test "verify_chain fetches intermediate via AIA hook" {
+    let mut seed1 = List<u8>.new()
+    seed1.resize(32, 11)
+    let root_key = keys.PrivateKey.from_ed25519_seed(seed1.as_slice()).unwrap()
+    let mut seed2 = List<u8>.new()
+    seed2.resize(32, 12)
+    let inter_key = keys.PrivateKey.from_ed25519_seed(seed2.as_slice()).unwrap()
+    let mut seed3 = List<u8>.new()
+    seed3.resize(32, 13)
+    let leaf_key = keys.PrivateKey.from_ed25519_seed(seed3.as_slice()).unwrap()
+    let start = DateTime.new(2025, 1, 1, 0, 0, 0).unwrap()
+    let end = DateTime.new(2035, 1, 1, 0, 0, 0).unwrap()
+    let mut rb = builder.CertificateBuilder.new(Name.parse("CN=AIA Root").unwrap(), root_key.public_key())
+    rb.serial_number(hex_decode("01").unwrap().as_slice())
+    rb.validity(start, end)
+    rb.ca(Option.None)
+    let root = rb.self_signed(root_key).unwrap()
+    let mut ib = builder.CertificateBuilder.new(Name.parse("CN=AIA Inter").unwrap(), inter_key.public_key())
+    ib.serial_number(hex_decode("02").unwrap().as_slice())
+    ib.validity(start, end)
+    ib.ca(Option.Some(0))
+    let inter = ib.sign(root.clone(), root_key).unwrap()
+    let inter_der = inter.to_der()
+    // Encode AIA caIssuers = http://ca.example.test/inter.cer
+    let mut ad = der.DerWriter.new()
+    ad.write_oid(der.Oid.parse(oids.AD_CA_ISSUERS).unwrap())
+    ad.write_raw(der.der_element(der.context_tag(6, false), "http://ca.example.test/inter.cer".as_bytes()).as_slice())
+    let mut aia = der.DerWriter.new()
+    aia.write_sequence(ad)
+    let mut aia_outer = der.DerWriter.new()
+    aia_outer.write_sequence(aia)
+    let mut lb = builder.CertificateBuilder.new(Name.parse("CN=aia.example.test").unwrap(), leaf_key.public_key())
+    lb.serial_number(hex_decode("03").unwrap().as_slice())
+    lb.validity(start, end)
+    lb.end_entity()
+    lb.add_extension(cert.Extension {
+        oid: der.Oid.parse(oids.EXT_AUTHORITY_INFO_ACCESS).unwrap(),
+        critical: false,
+        value: aia_outer.finish(),
+    })
+    let leaf = lb.sign(inter, inter_key).unwrap()
+
+    let mut store = TrustStore.new()
+    store.add(root)
+    let empty_ints = List<Certificate>.new()
+    let opts = VerifyOptions.at(DateTime.new(2030, 1, 1, 0, 0, 0).unwrap())
+    // Without fetch hook, fails with UnknownIssuer
+    assert(verify_chain(leaf.clone(), empty_ints.as_slice(), store.clone(), opts.clone()).is_err())?
+    // With stub fetch hook, fetches intermediate and succeeds
+    let (path, _) = verify_chain_with_fetcher(
+        leaf,
+        empty_ints.as_slice(),
+        store,
+        opts,
+        StubAiaFetcher { inter_der },
+    ).unwrap()
+    assert_eq(path.len(), 3)?
 }

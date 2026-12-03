@@ -328,9 +328,9 @@ Name {
         self.get("CN")
     }
 
-    /// Whether two names are the same for certificate path building (RFC 5280 7.1, simplified): equal encodings,
-    /// or the same attribute types in the same structure with values equal after ASCII case folding and collapsing
-    /// runs of spaces.
+    /// Whether two names are the same for certificate path building (RFC 5280 7.1, RFC 4518): equal encodings,
+    /// or the same attribute types in the same structure with values equal after RFC 4518 string preparation
+    /// (Unicode case folding, compatibility/canonical normalization, and insignificant-space folding).
     ///
     /// ```
     /// # use x509
@@ -433,18 +433,203 @@ priv fn escape_value(value: str): String {
     out
 }
 
+priv fn map_compat_and_fold(c: char, mut out: List<u32>) {
+    let cp = c as u32
+    // Ignored characters (RFC 4518 2.2.1: soft hyphen, CGJ, zero-width space/joiners, BOM)
+    if cp == 0x00ad || cp == 0x034f || cp == 0x1806 || (cp >= 0x200b && cp <= 0x200d) || cp == 0x2060 || cp == 0xfeff {
+        return
+    }
+    // Whitespace mapped to ASCII space (RFC 4518 2.2.2)
+    if cp == 0x0020
+        || (cp >= 0x0009 && cp <= 0x000d)
+        || cp == 0x0085
+        || cp == 0x00a0
+        || cp == 0x1680
+        || (cp >= 0x2000 && cp <= 0x200a)
+        || cp == 0x2028
+        || cp == 0x2029
+        || cp == 0x202f
+        || cp == 0x205f
+        || cp == 0x3000 {
+        out.push(0x20)
+        return
+    }
+    // Fullwidth ASCII (NFKC)
+    if cp >= 0xff01 && cp <= 0xff5e {
+        let ascii = ((cp - 0xfee0) as char).to_lowercase()
+        out.push(ascii as u32)
+        return
+    }
+    // Special multi-character case folds & compatibility decompositions
+    if cp == 0x00df || cp == 0x1e9e {
+        out.push(0x73)
+        out.push(0x73)
+        return
+    }
+    if cp == 0x0130 {
+        out.push(0x69)
+        out.push(0x0307)
+        return
+    }
+    if cp == 0xfb00 {
+        out.push(0x66)
+        out.push(0x66)
+        return
+    }
+    if cp == 0xfb01 {
+        out.push(0x66)
+        out.push(0x69)
+        return
+    }
+    if cp == 0xfb02 {
+        out.push(0x66)
+        out.push(0x6c)
+        return
+    }
+    if cp == 0xfb03 {
+        out.push(0x66)
+        out.push(0x66)
+        out.push(0x69)
+        return
+    }
+    if cp == 0xfb04 {
+        out.push(0x66)
+        out.push(0x66)
+        out.push(0x6c)
+        return
+    }
+    if cp == 0xfb05 || cp == 0xfb06 {
+        out.push(0x73)
+        out.push(0x74)
+        return
+    }
+    if cp == 0x00b5 {
+        out.push(0x03bc)
+        return
+    }
+    if cp == 0x00b2 {
+        out.push(0x32)
+        return
+    }
+    if cp == 0x00b3 {
+        out.push(0x33)
+        return
+    }
+    if cp == 0x00b9 {
+        out.push(0x31)
+        return
+    }
+    if cp == 0x00aa {
+        out.push(0x61)
+        return
+    }
+    if cp == 0x00ba {
+        out.push(0x6f)
+        return
+    }
+    if cp == 0x2122 {
+        out.push(0x74)
+        out.push(0x6d)
+        return
+    }
+    // Lowercase first, then canonical decomposition for Latin-1 precomposed characters
+    let lc = c.to_lowercase() as u32
+    if lc >= 0x00e0 && lc <= 0x00e5 {
+        out.push(0x61)
+        let mark: u32 = match lc {
+            0x00e0 => 0x0300,
+            0x00e1 => 0x0301,
+            0x00e2 => 0x0302,
+            0x00e3 => 0x0303,
+            0x00e4 => 0x0308,
+            _ => 0x030a,
+        }
+        out.push(mark)
+        return
+    }
+    if lc == 0x00e7 {
+        out.push(0x63)
+        out.push(0x0327)
+        return
+    }
+    if lc >= 0x00e8 && lc <= 0x00eb {
+        out.push(0x65)
+        let mark: u32 = match lc {
+            0x00e8 => 0x0300,
+            0x00e9 => 0x0301,
+            0x00ea => 0x0302,
+            _ => 0x0308,
+        }
+        out.push(mark)
+        return
+    }
+    if lc >= 0x00ec && lc <= 0x00ef {
+        out.push(0x69)
+        let mark: u32 = match lc {
+            0x00ec => 0x0300,
+            0x00ed => 0x0301,
+            0x00ee => 0x0302,
+            _ => 0x0308,
+        }
+        out.push(mark)
+        return
+    }
+    if lc == 0x00f1 {
+        out.push(0x6e)
+        out.push(0x0303)
+        return
+    }
+    if lc >= 0x00f2 && lc <= 0x00f6 {
+        out.push(0x6f)
+        let mark: u32 = match lc {
+            0x00f2 => 0x0300,
+            0x00f3 => 0x0301,
+            0x00f4 => 0x0302,
+            0x00f5 => 0x0303,
+            _ => 0x0308,
+        }
+        out.push(mark)
+        return
+    }
+    if lc >= 0x00f9 && lc <= 0x00fc {
+        out.push(0x75)
+        let mark: u32 = match lc {
+            0x00f9 => 0x0300,
+            0x00fa => 0x0301,
+            0x00fb => 0x0302,
+            _ => 0x0308,
+        }
+        out.push(mark)
+        return
+    }
+    if lc == 0x00fd || lc == 0x00ff {
+        out.push(0x79)
+        out.push(if lc == 0x00fd { 0x0301 } else { 0x0308 })
+        return
+    }
+    out.push(lc)
+}
+
 priv fn normalize(value: str): String {
+    let mut folded = List<u32>.new()
+    for c in value.chars() {
+        map_compat_and_fold(c, mut folded)
+    }
     let mut out = String.new()
     let mut space = false
-    for c in value.trim().chars() {
-        if c == ' ' {
-            space = true
+    let mut started = false
+    for cp in folded.as_slice() {
+        if cp == 0x20 {
+            if started {
+                space = true
+            }
         } else {
             if space {
                 out.push(' ')
                 space = false
             }
-            out.push(c.to_ascii_lowercase())
+            started = true
+            out.push(cp as char)
         }
     }
     out
@@ -743,6 +928,16 @@ test "name matching folds case and spaces" {
     assert(a.matches(b))?
     assert(!a.matches(c))?
     assert(!a.matches(Name.parse("O=Burdin").unwrap()))?
+    // RFC 4518: Unicode case folding, NFKC compatibility, and decomposed/precomposed equivalence
+    assert(Name.parse("CN=Café").unwrap().matches(Name.parse("CN=CAFÉ").unwrap()))?
+    assert(
+        Name
+            .parse("CN=Café")
+            .unwrap()
+            .matches(Name.parse(format("CN=Cafe{}", (0x0301 as u32) as char).as_str()).unwrap()),
+    )?
+    assert(Name.parse("CN=Straße").unwrap().matches(Name.parse("CN=STRASSE").unwrap()))?
+    assert(Name.parse("CN=ａｂｃ  ﬁ").unwrap().matches(Name.parse("CN=ABC fi").unwrap()))?
 }
 
 test "ip addresses" {

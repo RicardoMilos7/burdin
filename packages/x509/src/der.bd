@@ -526,6 +526,7 @@ priv fn parse_time(tag: u8, content: [u8], offset: usize): Result<DateTime, X509
 /// ```
 struct Tlv : Clone, Eq, Debug {
     tag: u8,
+    tag_number: u64,
     content: List<u8>,
     offset: usize,
 }
@@ -631,23 +632,52 @@ DerReader {
         }
     }
 
-    // Reads the next element's header and returns (tag, content start, content end) in `data`.
-    priv fn header(mut self): Result<(u8, usize, usize), X509Error> {
+    // Reads the next element's header and returns (first_tag_byte, tag_number, content start, content end) in `data`.
+    priv fn header_full(mut self): Result<(u8, u64, usize, usize), X509Error> {
         let start = self.pos
         let at = self.base + start
         if start >= self.data.len() {
             return Result.Err(der_error(at, "expected an element, found the end of the input"))
         }
         let tag = self.data[start]
+        let mut tag_number: u64 = (tag & 0x1f) as u64
+        let mut len_pos = start + 1
         if tag & 0x1f == 0x1f {
-            return Result.Err(der_error(at, "tag numbers above 30 are not supported"))
+            tag_number = 0
+            if len_pos >= self.data.len() {
+                return Result.Err(der_error(at, "tag runs past the end of the input"))
+            }
+            if self.data[len_pos] == 0x80 {
+                return Result.Err(der_error(at, "tag number is not minimal"))
+            }
+            let mut count: usize = 0
+            let mut done = false
+            while count < 9 {
+                if len_pos >= self.data.len() {
+                    return Result.Err(der_error(at, "tag runs past the end of the input"))
+                }
+                let b = self.data[len_pos]
+                len_pos = len_pos + 1
+                tag_number = (tag_number << 7) | ((b & 0x7f) as u64)
+                count = count + 1
+                if (b & 0x80) == 0 {
+                    done = true
+                    break
+                }
+            }
+            if !done {
+                return Result.Err(der_error(at, "tag number is too large"))
+            }
+            if tag_number < 31 {
+                return Result.Err(der_error(at, "tag number below 31 must use short form"))
+            }
         }
-        if start + 1 >= self.data.len() {
+        if len_pos >= self.data.len() {
             return Result.Err(der_error(at, "element has no length"))
         }
-        let first = self.data[start + 1]
+        let first = self.data[len_pos]
         let mut len: usize = 0
-        let mut content = start + 2
+        let mut content = len_pos + 1
         if first < 0x80 {
             len = first as usize
         } else if first == 0x80 {
@@ -657,27 +687,33 @@ DerReader {
             if count > 4 {
                 return Result.Err(der_error(at, "length is too long"))
             }
-            if start + 2 + count > self.data.len() {
+            if len_pos + 1 + count > self.data.len() {
                 return Result.Err(der_error(at, "length runs past the end of the input"))
             }
-            if self.data[start + 2] == 0 {
+            if self.data[len_pos + 1] == 0 {
                 return Result.Err(der_error(at, "length is not minimal"))
             }
             let mut i: usize = 0
             while i < count {
-                len = (len << 8) | (self.data[start + 2 + i] as usize)
+                len = (len << 8) | (self.data[len_pos + 1 + i] as usize)
                 i = i + 1
             }
             if len < 0x80 {
                 return Result.Err(der_error(at, "length is not minimal"))
             }
-            content = start + 2 + count
+            content = len_pos + 1 + count
         }
         if len > self.data.len() - content {
             return Result.Err(der_error(at, "element runs past the end of the input"))
         }
         self.pos = content + len
-        Result.Ok((tag, content, content + len))
+        Result.Ok((tag, tag_number, content, content + len))
+    }
+
+    // Reads the next element's header and returns (tag, content start, content end) in `data`.
+    priv fn header(mut self): Result<(u8, usize, usize), X509Error> {
+        let (tag, _, from, to) = self.header_full()?
+        Result.Ok((tag, from, to))
     }
 
     /// Reads the next element, whatever its tag.
@@ -692,8 +728,8 @@ DerReader {
     /// ```
     fn read_tlv(mut self): Result<Tlv, X509Error> {
         let offset = self.base + self.pos
-        let (tag, from, to) = self.header()?
-        Result.Ok(Tlv { tag, content: self.data[from..to].to_list(), offset })
+        let (tag, tag_number, from, to) = self.header_full()?
+        Result.Ok(Tlv { tag, tag_number, content: self.data[from..to].to_list(), offset })
     }
 
     /// Reads the next element whatever its tag and returns its whole encoding: tag, length, and content.
@@ -1408,6 +1444,25 @@ DerWriter {
     /// ```
     fn write_explicit(mut self, n: u8, own inner: DerWriter) {
         self.write_constructed(context_tag(n, true), inner)
+    }
+
+    /// Appends an element with `first_byte` (class/constructed bits) and `tag_number` (supporting tags >= 31).
+    fn write_tlv_full(mut self, first_byte: u8, tag_number: u64, content: [u8]) {
+        if tag_number < 31 {
+            let tag = (first_byte & 0xe0) | (tag_number as u8)
+            self.write_tlv(tag, content)
+            return
+        }
+        self.out.push((first_byte & 0xe0) | 0x1f)
+        push_base128(mut self.out, tag_number)
+        push_length(mut self.out, content.len())
+        self.out.extend_from_slice(content)
+    }
+
+    /// Appends a constructed element with `first_byte` and `tag_number` (supporting tags >= 31).
+    fn write_constructed_full(mut self, first_byte: u8, tag_number: u64, own inner: DerWriter) {
+        let bytes = inner.finish()
+        self.write_tlv_full(first_byte | 0x20, tag_number, bytes.as_slice())
     }
 
     /// Appends a BOOLEAN.

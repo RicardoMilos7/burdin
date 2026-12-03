@@ -1,6 +1,6 @@
 // Unsigned big integers for RSA and the NIST curves: 32-bit limbs, least significant first, with no trailing zero
-// limb (zero is the empty list). The arithmetic is the textbook kind (schoolbook multiplication and Knuth's division,
-// algorithm D), plain and slow, and it is not constant time: it branches on the values. See the package README.
+// limb (zero is the empty list) for variable-time `BigUint`, and fixed-width Montgomery arithmetic (`MontCtx`) for
+// constant-time private-key operations. See the package README and spec/x509.md X16.
 
 /// A non-negative integer of any size.
 priv struct BigUint : Clone, Eq, Debug, Default {
@@ -379,6 +379,502 @@ BigUint {
         }
         normalized(out)
     }
+
+    /// `self mod d` for a small non-zero `d`.
+    fn rem_u64(self, d: u64): u64 {
+        let mut rem: u64 = 0
+        let mut i = self.limbs.len()
+        while i > 0 {
+            i = i - 1
+            rem = ((rem << 32) | (self.limbs[i] as u64)) % d
+        }
+        rem
+    }
+
+    /// Number of trailing zero bits (0 for zero).
+    fn ctz(self): usize {
+        let mut i: usize = 0
+        while i < self.limbs.len() {
+            if self.limbs[i] != 0 {
+                return i * 32 + (self.limbs[i].trailing_zeros() as usize)
+            }
+            i = i + 1
+        }
+        0
+    }
+}
+
+/// Greatest common divisor of `a` and `b`.
+priv fn gcd(own a_in: BigUint, own b_in: BigUint): BigUint {
+    let mut a = a_in
+    let mut b = b_in
+    while !b.is_zero() {
+        let (_, r) = a.div_rem(b.clone())
+        a = b
+        b = r
+    }
+    a
+}
+
+/// Returns `0xffff_ffff` when `bit` is 1, `0` when `bit` is 0 (branchless).
+priv fn ct_mask(bit: u32): u32 {
+    let full: u64 = 0xffff_ffff
+    (full * ((bit & 1) as u64)) as u32
+}
+
+/// Returns `1` when `x == 0`, `0` otherwise (branchless).
+priv fn ct_is_zero_u32(x: u32): u32 {
+    (((0x1_0000_0000 - (x as u64)) >> 32) & 1) as u32
+}
+
+/// Conditionally swaps `a` and `b` when `mask == 0xffff_ffff` (branchless, same length).
+priv fn ct_cswap_limbs(mask: u32, mut a: List<u32>, mut b: List<u32>) {
+    let mut i: usize = 0
+    while i < a.len() {
+        let diff = (a[i] ^ b[i]) & mask
+        a[i] = a[i] ^ diff
+        b[i] = b[i] ^ diff
+        i = i + 1
+    }
+}
+
+/// Selects `a` when `mask == 0xffff_ffff` or `b` when `mask == 0` (branchless, same length).
+priv fn ct_select_limbs(mask: u32, a: [u32], b: [u32]): List<u32> {
+    let mut out = List<u32>.with_capacity(a.len())
+    let mut i: usize = 0
+    while i < a.len() {
+        out.push((a[i] & mask) | (b[i] & !mask))
+        i = i + 1
+    }
+    out
+}
+
+// `a += b` in place for fixed-width slices of equal length; returns carry (0 or 1).
+priv fn ct_add_assign(mut a: List<u32>, b: [u32]): u32 {
+    let mut carry: u64 = 0
+    let mut i: usize = 0
+    while i < a.len() {
+        let s = (a[i] as u64) + (b[i] as u64) + carry
+        a[i] = (s & 0xffff_ffff) as u32
+        carry = s >> 32
+        i = i + 1
+    }
+    carry as u32
+}
+
+// `a -= b` in place for fixed-width slices of equal length; returns borrow (0 or 1).
+priv fn ct_sub_assign(mut a: List<u32>, b: [u32]): u32 {
+    let mut borrow: u64 = 0
+    let mut i: usize = 0
+    while i < a.len() {
+        let d = (a[i] as u64) + 0x1_0000_0000 - (b[i] as u64) - borrow
+        a[i] = (d & 0xffff_ffff) as u32
+        borrow = 1 - (d >> 32)
+        i = i + 1
+    }
+    borrow as u32
+}
+
+// Subtracts `m` from `a` if `carry != 0 || a >= m`, branchless, using `scratch` (length >= m.len()).
+priv fn ct_cond_sub_m_scratch(mut a: List<u32>, carry: u32, m: [u32], mut scratch: List<u32>) {
+    let mut i: usize = 0
+    while i < a.len() {
+        scratch[i] = a[i]
+        i = i + 1
+    }
+    let mut borrow: u64 = 0
+    let mut j: usize = 0
+    while j < a.len() {
+        let d = (scratch[j] as u64) + 0x1_0000_0000 - (m[j] as u64) - borrow
+        scratch[j] = (d & 0xffff_ffff) as u32
+        borrow = 1 - (d >> 32)
+        j = j + 1
+    }
+    let keep_t = (carry | (1 - (borrow as u32))) & 1
+    let mask = ct_mask(keep_t)
+    let mut k: usize = 0
+    while k < a.len() {
+        a[k] = (scratch[k] & mask) | (a[k] & !mask)
+        k = k + 1
+    }
+}
+
+// Subtracts `m` from `a` if `carry != 0 || a >= m`, branchless.
+priv fn ct_cond_sub_m(mut a: List<u32>, carry: u32, m: [u32]) {
+    let mut scratch = List<u32>.new()
+    scratch.resize(a.len(), 0)
+    ct_cond_sub_m_scratch(mut a, carry, m, mut scratch)
+}
+
+/// Fixed-width `(a + b) mod m` for `a, b < m` (branchless).
+priv fn ct_mod_add_limbs(a: [u32], b: [u32], m: [u32]): List<u32> {
+    let mut res = a.to_list()
+    let carry = ct_add_assign(mut res, b)
+    ct_cond_sub_m(mut res, carry, m)
+    res
+}
+
+/// Fixed-width `(a - b) mod m` for `a, b < m` (branchless).
+priv fn ct_mod_sub_limbs(a: [u32], b: [u32], m: [u32]): List<u32> {
+    let mut res = a.to_list()
+    let borrow = ct_sub_assign(mut res, b)
+    let mut plus_m = res.clone()
+    let _ = ct_add_assign(mut plus_m, m)
+    ct_select_limbs(ct_mask(borrow), plus_m.as_slice(), res.as_slice())
+}
+
+/// Fixed-width schoolbook multiplication `a * b` without early-exit on zero.
+priv fn ct_mul_fixed(a: [u32], b: [u32]): List<u32> {
+    let n = a.len()
+    let m = b.len()
+    let mut out = List<u32>.new()
+    out.resize(n + m, 0)
+    let mut i: usize = 0
+    while i < n {
+        let ai = a[i] as u64
+        let mut carry: u64 = 0
+        let mut j: usize = 0
+        while j < m {
+            let t = ai * (b[j] as u64) + (out[i + j] as u64) + carry
+            out[i + j] = (t & 0xffff_ffff) as u32
+            carry = t >> 32
+            j = j + 1
+        }
+        out[i + m] = carry as u32
+        i = i + 1
+    }
+    out
+}
+
+/// Fixed-width addition `a + b` (pads shorter input to `max(a.len(), b.len()) + 1` or `a.len()`).
+priv fn ct_add_to_big(a: [u32], b: [u32]): BigUint {
+    let n = if a.len() > b.len() { a.len() } else { b.len() }
+    let mut out = List<u32>.with_capacity(n + 1)
+    let mut carry: u64 = 0
+    let mut i: usize = 0
+    while i < n {
+        let av = if i < a.len() { a[i] as u64 } else { 0 }
+        let bv = if i < b.len() { b[i] as u64 } else { 0 }
+        let s = av + bv + carry
+        out.push((s & 0xffff_ffff) as u32)
+        carry = s >> 32
+        i = i + 1
+    }
+    out.push(carry as u32)
+    normalized(out)
+}
+
+/// Fixed-width Montgomery context for an odd modulus `m`.
+priv struct MontCtx : Clone {
+    m: List<u32>,
+    k: usize,
+    n0inv: u32,
+    r2: List<u32>,
+    one_mont: List<u32>,
+}
+
+MontCtx {
+    /// Builds a Montgomery context for the odd non-zero modulus `m` without secret-dependent branches.
+    fn new(modulus: BigUint): MontCtx {
+        let k = modulus.limbs.len()
+        let m = modulus.limbs.clone()
+        // n0inv = -m[0]^(-1) mod 2^32 via 5 Newton steps.
+        let m0 = m[0] as u64
+        let mut inv: u64 = 1
+        let mut step: usize = 0
+        while step < 5 {
+            inv = (inv * (2 + 0x1_0000_0000 - ((m0 * inv) & 0xffff_ffff))) & 0xffff_ffff
+            step = step + 1
+        }
+        let n0inv = ((0x1_0000_0000 - inv) & 0xffff_ffff) as u32
+        // R^2 mod m = 2^(64*k) mod m, computed in constant time without secret-dependent branches:
+        // 2^(32*(k-1)) < m for any odd m > 1; double 32 times to get R mod m, once more for 2R mod m,
+        // then square-and-multiply in Montgomery form for the public exponent 32*k.
+        let mut r_mod = List<u32>.new()
+        r_mod.resize(k, 0)
+        r_mod[k - 1] = 1
+        ct_cond_sub_m(mut r_mod, 0, m.as_slice())
+        let mut d_step: usize = 0
+        while d_step < 32 {
+            r_mod = ct_mod_add_limbs(r_mod.as_slice(), r_mod.as_slice(), m.as_slice())
+            d_step = d_step + 1
+        }
+        let two_r = ct_mod_add_limbs(r_mod.as_slice(), r_mod.as_slice(), m.as_slice())
+        let mut ctx = MontCtx { m, k, n0inv, r2: r_mod.clone(), one_mont: List<u32>.new() }
+        let exp = 32 * k
+        let mut e_bits: usize = 0
+        let mut tmp_e = exp
+        while tmp_e > 0 {
+            e_bits = e_bits + 1
+            tmp_e = tmp_e >> 1
+        }
+        let mut res = r_mod
+        let mut bi = e_bits
+        while bi > 0 {
+            bi = bi - 1
+            res = ctx.mont_mul(res.as_slice(), res.as_slice())
+            if ((exp >> bi) & 1) == 1 {
+                res = ctx.mont_mul(res.as_slice(), two_r.as_slice())
+            }
+        }
+        ctx.r2 = res
+        let mut one = List<u32>.new()
+        one.resize(k, 0)
+        one[0] = 1
+        ctx.one_mont = ctx.mont_mul(one.as_slice(), ctx.r2.as_slice())
+        ctx
+    }
+
+    fn zero(self): List<u32> {
+        let mut out = List<u32>.new()
+        out.resize(self.k, 0)
+        out
+    }
+
+    fn one(self): List<u32> {
+        let mut out = List<u32>.new()
+        out.resize(self.k, 0)
+        out[0] = 1
+        out
+    }
+
+    /// Pads or truncates `a` to `k` limbs.
+    fn to_fixed(self, a: BigUint): List<u32> {
+        let mut out = List<u32>.new()
+        out.resize(self.k, 0)
+        let lim = if a.limbs.len() < self.k { a.limbs.len() } else { self.k }
+        let mut i: usize = 0
+        while i < lim {
+            out[i] = a.limbs[i]
+            i = i + 1
+        }
+        out
+    }
+
+    fn from_fixed(self, a: [u32]): BigUint {
+        normalized(a.to_list())
+    }
+
+    /// Converts `a` (< 2^(32*k)) into Montgomery form `a * R mod m`.
+    fn to_mont(self, a: [u32]): List<u32> {
+        self.mont_mul(a, self.r2.as_slice())
+    }
+
+    /// Converts `a` from Montgomery form `a * R^(-1) mod m`.
+    fn from_mont(self, a: [u32]): List<u32> {
+        let one = self.one()
+        self.mont_mul(a, one.as_slice())
+    }
+
+    /// CIOS Montgomery multiplication: `a * b * R^(-1) mod m` into `out` (zero allocations, constant time).
+    /// `t` must have length `k + 2`, `scratch` length `k`, `out` length `k`.
+    fn mont_mul_into(self, a: [u32], b: [u32], mut out: List<u32>, mut t: List<u32>, mut scratch: List<u32>) {
+        let k = self.k
+        let mut z: usize = 0
+        while z < k + 2 {
+            t[z] = 0
+            z = z + 1
+        }
+        let mut i: usize = 0
+        while i < k {
+            let ai = a[i] as u64
+            let mut carry: u64 = 0
+            let mut j: usize = 0
+            while j < k {
+                let prod = (t[j] as u64) + ai * (b[j] as u64) + carry
+                t[j] = (prod & 0xffff_ffff) as u32
+                carry = prod >> 32
+                j = j + 1
+            }
+            let sum = (t[k] as u64) + carry
+            t[k] = (sum & 0xffff_ffff) as u32
+            t[k + 1] = (sum >> 32) as u32
+            let u = ((t[0] as u64) * (self.n0inv as u64)) & 0xffff_ffff
+            let mut carry2: u64 = ((t[0] as u64) + u * (self.m[0] as u64)) >> 32
+            let mut j2: usize = 1
+            while j2 < k {
+                let prod2 = (t[j2] as u64) + u * (self.m[j2] as u64) + carry2
+                t[j2 - 1] = (prod2 & 0xffff_ffff) as u32
+                carry2 = prod2 >> 32
+                j2 = j2 + 1
+            }
+            let sum2 = (t[k] as u64) + carry2
+            t[k - 1] = (sum2 & 0xffff_ffff) as u32
+            t[k] = t[k + 1] + ((sum2 >> 32) as u32)
+            i = i + 1
+        }
+        let mut idx: usize = 0
+        while idx < k {
+            out[idx] = t[idx]
+            idx = idx + 1
+        }
+        ct_cond_sub_m_scratch(mut out, t[k], self.m.as_slice(), mut scratch)
+    }
+
+    /// CIOS Montgomery multiplication: `a * b * R^(-1) mod m` (constant time).
+    fn mont_mul(self, a: [u32], b: [u32]): List<u32> {
+        let mut out = List<u32>.new()
+        out.resize(self.k, 0)
+        let mut t = List<u32>.new()
+        t.resize(self.k + 2, 0)
+        let mut scratch = List<u32>.new()
+        scratch.resize(self.k, 0)
+        self.mont_mul_into(a, b, mut out, mut t, mut scratch)
+        out
+    }
+
+    fn mod_add(self, a: [u32], b: [u32]): List<u32> {
+        ct_mod_add_limbs(a, b, self.m.as_slice())
+    }
+
+    fn mod_sub(self, a: [u32], b: [u32]): List<u32> {
+        ct_mod_sub_limbs(a, b, self.m.as_slice())
+    }
+
+    /// Reduces `a` (of at most `2 * k` limbs) modulo `m` in constant time.
+    fn reduce_wide(self, a: BigUint): List<u32> {
+        let mut lo = List<u32>.new()
+        lo.resize(self.k, 0)
+        let mut hi = List<u32>.new()
+        hi.resize(self.k, 0)
+        let lim_lo = if a.limbs.len() < self.k { a.limbs.len() } else { self.k }
+        let mut i: usize = 0
+        while i < lim_lo {
+            lo[i] = a.limbs[i]
+            i = i + 1
+        }
+        if a.limbs.len() > self.k {
+            let rem_len = a.limbs.len() - self.k
+            let lim_hi = if rem_len < self.k { rem_len } else { self.k }
+            let mut j: usize = 0
+            while j < lim_hi {
+                hi[j] = a.limbs[self.k + j]
+                j = j + 1
+            }
+        }
+        let lo_mod = self.from_mont(self.to_mont(lo.as_slice()).as_slice())
+        let hi_r = self.to_mont(hi.as_slice())
+        self.mod_add(lo_mod.as_slice(), hi_r.as_slice())
+    }
+
+    /// Constant-time `base ^ exp mod m` using a 4-bit fixed-window Montgomery exponentiation.
+    /// `base` is in normal form (< 2^(32*k)); returns normal form.
+    fn mod_pow(self, base: [u32], exp: [u32], exp_bits: usize): List<u32> {
+        let k = self.k
+        let mut t = List<u32>.new()
+        t.resize(k + 2, 0)
+        let mut scratch = List<u32>.new()
+        scratch.resize(k, 0)
+        let mut table = List<List<u32>>.with_capacity(16)
+        table.push(self.one_mont.clone())
+        table.push(self.to_mont(base))
+        let mut ti: usize = 2
+        while ti < 16 {
+            let mut entry = List<u32>.new()
+            entry.resize(k, 0)
+            self.mont_mul_into(table[ti - 1].as_slice(), table[1].as_slice(), mut entry, mut t, mut scratch)
+            table.push(entry)
+            ti = ti + 1
+        }
+        let mut acc = self.one_mont.clone()
+        let mut tmp = List<u32>.new()
+        tmp.resize(k, 0)
+        let mut selected = List<u32>.new()
+        selected.resize(k, 0)
+        let nibbles = (exp_bits + 3) / 4
+        let mut n_idx = nibbles
+        while n_idx > 0 {
+            n_idx = n_idx - 1
+            let mut s: usize = 0
+            while s < 4 {
+                self.mont_mul_into(acc.as_slice(), acc.as_slice(), mut tmp, mut t, mut scratch)
+                let mut cp: usize = 0
+                while cp < k {
+                    acc[cp] = tmp[cp]
+                    cp = cp + 1
+                }
+                s = s + 1
+            }
+            let bit_pos = n_idx * 4
+            let word_idx = bit_pos / 32
+            let bit_idx = (bit_pos % 32) as u32
+            let word = if word_idx < exp.len() { exp[word_idx] } else { 0 }
+            let nib = (word >> bit_idx) & 0xf
+            let mut z: usize = 0
+            while z < k {
+                selected[z] = 0
+                z = z + 1
+            }
+            let mut idx: u32 = 0
+            while idx < 16 {
+                let eq_mask = ct_mask(ct_is_zero_u32(idx ^ nib))
+                let row = table[idx as usize].as_slice()
+                let mut j: usize = 0
+                while j < k {
+                    selected[j] = (row[j] & eq_mask) | (selected[j] & !eq_mask)
+                    j = j + 1
+                }
+                idx = idx + 1
+            }
+            self.mont_mul_into(acc.as_slice(), selected.as_slice(), mut tmp, mut t, mut scratch)
+            let mut cp2: usize = 0
+            while cp2 < k {
+                acc[cp2] = tmp[cp2]
+                cp2 = cp2 + 1
+            }
+        }
+        self.from_mont(acc.as_slice())
+    }
+
+    /// Constant-time modular inverse modulo prime `m`: `a^(m - 2) mod m`.
+    fn mod_inv_prime(self, a: [u32]): List<u32> {
+        let mut exp = self.m.clone()
+        let mut two = self.zero()
+        two[0] = 2
+        let _ = ct_sub_assign(mut exp, two.as_slice())
+        self.mod_pow(a, exp.as_slice(), self.k * 32)
+    }
+}
+
+/// Modular inverse `a^(-1) mod m` by extended Euclidean algorithm (variable time; used for public modulus blinding).
+priv fn mod_inv_gcd(a: BigUint, m: BigUint): Option<BigUint> {
+    if m.is_zero() || a.is_zero() {
+        return Option.None
+    }
+    let mut r0 = m.clone()
+    let mut r1 = a.rem(m)
+    let mut t0 = BigUint.zero()
+    let mut t1 = BigUint.from_u64(1)
+    let mut t0_neg = false
+    let mut t1_neg = false
+    while !r1.is_zero() {
+        let (q, r2) = r0.div_rem(r1)
+        let qt1 = q.mul(t1)
+        // t2 = t0 - q * t1 (signed)
+        let (t2, t2_neg) = if t0_neg == t1_neg {
+            if t0.less_than(qt1) {
+                (qt1.sub(t0), !t0_neg)
+            } else {
+                (t0.sub(qt1), t0_neg)
+            }
+        } else {
+            (t0.add(qt1), t0_neg)
+        }
+        r0 = r1
+        r1 = r2
+        t0 = t1
+        t0_neg = t1_neg
+        t1 = t2
+        t1_neg = t2_neg
+    }
+    if r0 != BigUint.from_u64(1) {
+        return Option.None
+    }
+    if t0_neg {
+        Option.Some(m.sub(t0.rem(m)))
+    } else {
+        Option.Some(t0.rem(m))
+    }
 }
 
 priv fn normalized(own limbs: List<u32>): BigUint {
@@ -434,4 +930,35 @@ test "bigint arithmetic" {
     let two = BigUint.from_u64(2)
     assert_eq(two.mod_pow(p.sub(BigUint.from_u64(1)), p), BigUint.from_u64(1))?
     assert_eq(two.mod_inv_prime(p).mod_mul(two, p), BigUint.from_u64(1))?
+}
+
+test "montgomery constant-time arithmetic" {
+    let p = BigUint.from_hex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff").unwrap()
+    let ctx = MontCtx.new(p)
+    let a = BigUint.from_hex("deadbeefcafebabe0123456789abcdef0123456789abcdefdeadbeefcafebabe").unwrap()
+    let b = BigUint.from_hex("112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00").unwrap()
+    let af = ctx.to_fixed(a)
+    let bf = ctx.to_fixed(b)
+    let prod = ctx.from_fixed(
+        ctx
+            .from_mont(
+                ctx.mont_mul(ctx.to_mont(af.as_slice()).as_slice(), ctx.to_mont(bf.as_slice()).as_slice()).as_slice(),
+            )
+            .as_slice(),
+    )
+    assert_eq(prod, a.mod_mul(b, p))?
+    let sum = ctx.from_fixed(ctx.mod_add(af.as_slice(), bf.as_slice()).as_slice())
+    assert_eq(sum, a.mod_add(b, p))?
+    let diff = ctx.from_fixed(ctx.mod_sub(af.as_slice(), bf.as_slice()).as_slice())
+    assert_eq(diff, a.mod_sub(b, p))?
+    let inv = ctx.from_fixed(ctx.mod_inv_prime(af.as_slice()).as_slice())
+    assert_eq(inv.mod_mul(a, p), BigUint.from_u64(1))?
+    let big = a.mul(b)
+    let red = ctx.from_fixed(ctx.reduce_wide(big).as_slice())
+    assert_eq(red, big.rem(p))?
+    // mod_inv_gcd
+    let m = BigUint.from_hex("c5f7a1b3d9e1f3a5b7c9d1e3f5a7b9c1").unwrap()
+    let r = BigUint.from_hex("123456789abcdef1").unwrap()
+    let rinv = mod_inv_gcd(r, m).unwrap()
+    assert_eq(r.mod_mul(rinv, m), BigUint.from_u64(1))?
 }

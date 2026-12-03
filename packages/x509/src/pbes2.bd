@@ -1,22 +1,36 @@
-// PBES2 (RFC 8018 6.2): PBKDF2 with HMAC and AES-CBC, the scheme of encrypted PKCS#8 keys and of the PKCS#12 files
-// OpenSSL 3 writes. The older PBES1 and PKCS#12 schemes (DES, RC2, RC4) are not supported.
+// PBES2 (RFC 8018 6.2: PBKDF2 with HMAC and AES-CBC) and legacy PKCS#12 PBE (`pbeWithSHAAnd3-KeyTripleDES-CBC`).
 
 use crypto.{HashAlg, aes_cbc_decrypt, aes_cbc_encrypt, pbkdf2, random_bytes}
 
 use der.{DerReader, DerWriter, Oid, TAG_INTEGER, TAG_SEQUENCE}
+use des3.des3_cbc_decrypt
 use errors.X509Error
 use oids
 
 /// The most PBKDF2 iterations a file may ask for (a guard against a file that would take hours to open).
 priv const MAX_ITERATIONS: u64 = 10_000_000
 
-/// Decrypts `ciphertext` under the encryption AlgorithmIdentifier read from `r` (which must be PBES2) and the
-/// password bytes. A wrong password shows as bad padding and is `BadPassword`.
-priv fn pbes2_decrypt(mut r: DerReader, password: [u8], ciphertext: [u8]): Result<List<u8>, X509Error> {
+/// Decrypts `ciphertext` under the encryption AlgorithmIdentifier read from `r` (PBES2 or
+/// `pbeWithSHAAnd3-KeyTripleDES-CBC`) and `password`. A wrong password shows as bad padding and is `BadPassword`.
+priv fn pbes2_decrypt(mut r: DerReader, password: str, ciphertext: [u8]): Result<List<u8>, X509Error> {
     let mut alg = r.read_sequence()?
     let oid = alg.read_oid()?
+    if oid.is(oids.PK12_PBE_SHA1_3DES) {
+        let mut pbe_params = alg.read_sequence()?
+        alg.finish()?
+        let salt = pbe_params.read_octet_string()?
+        let iterations = pbe_params.read_u64()?
+        pbe_params.finish()?
+        if iterations == 0 || iterations > MAX_ITERATIONS {
+            return Result.Err(X509Error.Unsupported { what: format("{} PBE iterations", iterations) })
+        }
+        let pw = bmp_password(password)
+        let key = pkcs12_kdf(HashAlg.Sha1, pw.as_slice(), salt.as_slice(), 1, iterations, 24)
+        let iv = pkcs12_kdf(HashAlg.Sha1, pw.as_slice(), salt.as_slice(), 2, iterations, 8)
+        return des3_cbc_decrypt(key.as_slice(), iv.as_slice(), ciphertext)
+    }
     if !oid.is(oids.PBES2) {
-        return Result.Err(X509Error.Unsupported { what: format("password-based encryption {} (only PBES2 is)", oid) })
+        return Result.Err(X509Error.Unsupported { what: format("password-based encryption {}", oid) })
     }
     let mut params = alg.read_sequence()?
     alg.finish()?
@@ -78,7 +92,7 @@ priv fn pbes2_decrypt(mut r: DerReader, password: [u8], ciphertext: [u8]): Resul
     if iterations == 0 || iterations > MAX_ITERATIONS {
         return Result.Err(X509Error.Unsupported { what: format("{} PBKDF2 iterations", iterations) })
     }
-    let key = match pbkdf2(prf, password, salt.as_slice(), iterations as u32, aes_len) {
+    let key = match pbkdf2(prf, password.as_bytes(), salt.as_slice(), iterations as u32, aes_len) {
         Result.Ok(k) => k,
         Result.Err(_) => return Result.Err(X509Error.Malformed { what: "PBES2 parameters".to_string() }),
     }
@@ -136,4 +150,85 @@ priv fn hmac_hash(oid: Oid): Result<HashAlg, X509Error> {
     } else {
         Result.Err(X509Error.Unsupported { what: format("PBKDF2 pseudorandom function {}", oid) })
     }
+}
+
+// The password as a BMPString with a terminating NUL (RFC 7292 B.1).
+priv fn bmp_password(password: str): List<u8> {
+    let mut out = List<u8>.new()
+    for c in password.chars() {
+        let code = c as u32
+        if code >= 0x10000 {
+            let v = code - 0x10000
+            let hi = 0xd800 + (v >> 10)
+            let lo = 0xdc00 + (v & 0x3ff)
+            out.push((hi >> 8) as u8)
+            out.push((hi & 0xff) as u8)
+            out.push((lo >> 8) as u8)
+            out.push((lo & 0xff) as u8)
+        } else {
+            out.push((code >> 8) as u8)
+            out.push((code & 0xff) as u8)
+        }
+    }
+    out.push(0)
+    out.push(0)
+    out
+}
+
+/// The PKCS#12 key derivation (RFC 7292 B.2): `n` bytes for purpose `id` (1 key, 2 IV, 3 MAC key).
+priv fn pkcs12_kdf(hash: HashAlg, password: [u8], salt: [u8], id: u8, iterations: u64, n: usize): List<u8> {
+    let u = hash.output_len()
+    let v = hash.block_len()
+    let mut d = List<u8>.new()
+    d.resize(v, id)
+    let mut i_buf = repeat_to_block(salt, v)
+    i_buf.extend_from_slice(repeat_to_block(password, v).as_slice())
+    let mut out = List<u8>.new()
+    while out.len() < n {
+        let mut input = d.clone()
+        input.extend_from_slice(i_buf.as_slice())
+        let mut a = hash.digest(input.as_slice())
+        let mut r: u64 = 1
+        while r < iterations {
+            a = hash.digest(a.as_slice())
+            r = r + 1
+        }
+        out.extend_from_slice(a.as_slice())
+        if out.len() >= n {
+            break
+        }
+        // B = A repeated to v bytes; each v-byte block of I becomes (I_j + B + 1) mod 2^(8v).
+        let mut b = List<u8>.new()
+        while b.len() < v {
+            let at = b.len() % u
+            b.push(a[at])
+        }
+        let mut j: usize = 0
+        while j < i_buf.len() {
+            let mut carry: u32 = 1
+            let mut k = v
+            while k > 0 {
+                k = k - 1
+                let sum = (i_buf[j + k] as u32) + (b[k] as u32) + carry
+                i_buf[j + k] = (sum & 0xff) as u8
+                carry = sum >> 8
+            }
+            j = j + v
+        }
+    }
+    out.truncate(n)
+    out
+}
+
+priv fn repeat_to_block(data: [u8], v: usize): List<u8> {
+    let mut out = List<u8>.new()
+    if data.is_empty() {
+        return out
+    }
+    let len = v * ((data.len() + v - 1) / v)
+    while out.len() < len {
+        let at = out.len() % data.len()
+        out.push(data[at])
+    }
+    out
 }

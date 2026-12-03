@@ -200,11 +200,16 @@ with harness.temporary_dir("burdin-x509-") as work:
                 ("ed25519.key", []),
                 ("p384.key", []),
                 ("p384_sec1.key", []),
+                ("rsa_generated.key", []),
             ):
                 key = openssl("pkey", "-in", name, *extra, "-check", "-noout")
                 check(key.returncode == 0, f"OpenSSL rejected the generated {name}: {err(key)}")
             wrong_password = openssl("pkey", "-in", "leaf_encrypted.key", "-passin", "pass:other", "-noout")
             check(wrong_password.returncode != 0, "OpenSSL opened the generated encrypted key with the wrong password")
+            p12_ok = openssl("pkcs12", "-in", "bundle.p12", "-info", "-noout", "-passin", "pass:generated")
+            check(p12_ok.returncode == 0, f"OpenSSL rejected the generated bundle.p12: {err(p12_ok)}")
+            p12_bad = openssl("pkcs12", "-in", "bundle.p12", "-info", "-noout", "-passin", "pass:other")
+            check(p12_bad.returncode != 0, "OpenSSL opened the generated bundle.p12 with the wrong password")
 
     # The lockfile pins the package's files with the official source (PKG15, PKG17).
     lock = harness.read_text(app / "burdin.lock")
