@@ -244,6 +244,39 @@ impl FileIndex {
         index
     }
 
+    /// Adds, for `std`'s `iter.bd`, the `Iterator` methods the compiler sends to a generic function `iter_<name>` of
+    /// `std` because an interface default cannot state their bounds (`min`, `sum`, `dedup`, `flatten`, ...;
+    /// `spec/iterators.md`, IT9, IT13). Each is an `Iterator` method named `<name>` whose declaration is the
+    /// function's with the iterator as `self` (`fn min<T: Ord>(own self): Option<T>`), its documentation, and its
+    /// location, so completion, hover, signature help, and go to definition treat it like `map` (`spec/lsp.md`, LS13).
+    pub fn add_iterator_methods(&mut self) {
+        let names = burdin_query::ITERATOR_ITEM_FNS
+            .iter()
+            .chain(burdin_query::ITERATOR_ADAPTER_FNS)
+            .chain(burdin_query::ITERATOR_NUMBER_FNS);
+        let mut methods = Vec::new();
+        for name in names {
+            let function = format!("iter_{name}");
+            let Some(item) = self.items.iter().find(|i| i.kind == Kind::Function && i.name == function) else {
+                continue;
+            };
+            let Some(detail) = iterator_method_detail(&item.detail, &function, name) else { continue };
+            methods.push(Item {
+                name: name.to_string(),
+                kind: Kind::InterfaceMethod,
+                owner: Some("Iterator".to_string()),
+                interface: None,
+                parent: None,
+                requires: Vec::new(),
+                detail,
+                body: None,
+                is_priv: false,
+                ..item.clone()
+            });
+        }
+        self.items.extend(methods);
+    }
+
     /// The token that contains a byte offset, or ends at it (a cursor just after a name is on the name).
     pub fn token_at(&self, offset: u32) -> Option<usize> {
         let at = self.tokens.partition_point(|t| t.hi < offset);
@@ -814,6 +847,152 @@ fn keyword_text(kind: &TokenKind) -> Option<&'static str> {
     KEYWORDS.iter().copied().find(|word| TokenKind::keyword(word).as_ref() == Some(kind))
 }
 
+/// The declaration of the `std` function `function` (`priv fn iter_min<T: Ord, I: Iterator<T>>(own it: I):
+/// Option<T>`) as the `Iterator` method `name` it stands for: the iterator's parameter as `own self` and its type as
+/// `Self`, the item type as the interface's `T`, and their bounds as a `where` clause (`fn min(own self): Option<T>
+/// where T: Ord`; `where Self: Iterator<&U>` when the item has a particular shape).
+fn iterator_method_detail(detail: &str, function: &str, name: &str) -> Option<String> {
+    let at = detail.find(&format!("fn {function}"))? + 3 + function.len();
+    let rest = &detail[at..];
+    let (generics, rest) = match rest.strip_prefix('<') {
+        Some(inner) => {
+            let end = closing(inner, '<', '>')?;
+            (split_top_level(&inner[..end]), &inner[end + 1..])
+        }
+        None => (Vec::new(), rest),
+    };
+    let inner = rest.trim_start().strip_prefix('(')?;
+    let end = closing(inner, '(', ')')?;
+    let mut params = split_top_level(&inner[..end]);
+    let tail = &inner[end + 1..];
+    if params.is_empty() {
+        return None;
+    }
+    let iterator = params.remove(0).rsplit(':').next()?.trim().to_string();
+    let split = |g: &str| match g.split_once(':') {
+        Some((n, b)) => (n.trim().to_string(), b.trim().to_string()),
+        None => (g.trim().to_string(), String::new()),
+    };
+    let generics: Vec<(String, String)> = generics.iter().map(|g| split(g)).collect();
+    let bounds = generics.iter().find(|(n, _)| *n == iterator).map(|(_, b)| b.clone())?;
+    let bounds = split_bounds(&bounds);
+    // The item type when it is one of the function's own parameters (`T` of `I: Iterator<T>`); it becomes the `T`
+    // of `Iterator<T>` unless that name is taken.
+    let item = bounds.iter().find_map(|b| b.strip_prefix("Iterator<")?.strip_suffix('>')).map(str::trim);
+    let item = item.filter(|item| generics.iter().any(|(n, _)| n == item)).map(str::to_string);
+    let item_name = match &item {
+        Some(item) if item != "T" && generics.iter().any(|(n, _)| n == "T") => item.clone(),
+        _ => "T".to_string(),
+    };
+    let rename = |text: &str| {
+        let text = replace_word(text, &iterator, "Self");
+        match &item {
+            Some(item) => replace_word(&text, item, &item_name),
+            None => text,
+        }
+    };
+    let mut kept = Vec::new();
+    let mut wheres = Vec::new();
+    for (n, b) in &generics {
+        if *n == iterator {
+            // `Iterator<T>` goes without saying; an item of a particular shape (`Iterator<&U>`) does not.
+            let others = bounds.iter().filter(|b| item.is_none() || !b.starts_with("Iterator<"));
+            wheres.extend(others.map(|b| format!("Self: {}", rename(b))));
+        } else if item.as_ref() == Some(n) {
+            if !b.is_empty() {
+                wheres.insert(0, format!("{item_name}: {}", rename(b)));
+            }
+        } else if b.is_empty() {
+            kept.push(rename(n));
+        } else {
+            kept.push(format!("{}: {}", rename(n), rename(b)));
+        }
+    }
+    let mut out = format!("fn {name}");
+    if !kept.is_empty() {
+        out.push_str(&format!("<{}>", kept.join(", ")));
+    }
+    let params: Vec<String> = std::iter::once("own self".to_string()).chain(params.iter().map(|p| rename(p))).collect();
+    out.push_str(&format!("({}){}", params.join(", "), rename(tail).trim_end()));
+    if !wheres.is_empty() {
+        out.push_str(&format!(" where {}", wheres.join(", ")));
+    }
+    Some(out)
+}
+
+/// The bounds of a `+`-separated bound list at depth zero: `Iterator<T> + Clone` gives `Iterator<T>` and `Clone`.
+fn split_bounds(bounds: &str) -> Vec<String> {
+    let (mut depth, mut start, mut out) = (0i32, 0, Vec::new());
+    for (i, c) in bounds.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            '+' if depth == 0 => {
+                out.push(bounds[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(bounds[start..].trim().to_string());
+    out.retain(|b| !b.is_empty());
+    out
+}
+
+/// The byte offset of the `close` that matches an `open` already passed, in `text`.
+fn closing(text: &str, open: char, close: char) -> Option<usize> {
+    let mut depth = 1;
+    for (i, c) in text.char_indices() {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// The comma-separated parts of `list` at depth zero, trimmed: `K, List<V>` gives `K` and `List<V>`.
+pub(crate) fn split_top_level(list: &str) -> Vec<String> {
+    let (mut depth, mut start, mut out) = (0i32, 0, Vec::new());
+    for (i, c) in list.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(list[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = list[start..].trim();
+    if !last.is_empty() {
+        out.push(last.to_string());
+    }
+    out
+}
+
+/// `text` with every whole-word `word` replaced by `with`.
+fn replace_word(text: &str, word: &str, with: &str) -> String {
+    let mut out = String::new();
+    let mut current = String::new();
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            current.push(c);
+            continue;
+        }
+        out.push_str(if current == word { with } else { &current });
+        current.clear();
+        out.push(c);
+    }
+    out.pop();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -900,5 +1079,35 @@ mod tests {
         assert_eq!(ix.declared_generic(at("x.abs"), "x"), None);
         // `n: i32` is not generic, and passing `n` to a call does not declare it again.
         assert_eq!(ix.declared_generic(at("n.abs"), "n"), None);
+    }
+
+    #[test]
+    fn std_iterator_functions_read_as_iterator_methods() {
+        let text = include_str!("../../../std/src/iter.bd");
+        let mut ix = index(text);
+        ix.add_iterator_methods();
+        let method = |name: &str| {
+            ix.items
+                .iter()
+                .find(|i| i.name == name && i.kind == Kind::InterfaceMethod && i.owner.as_deref() == Some("Iterator"))
+                .map(|i| i.detail.clone())
+                .unwrap_or_else(|| panic!("no `Iterator` method `{name}`"))
+        };
+        assert_eq!(method("min"), "fn min(own self): Option<T> where T: Ord");
+        assert_eq!(method("sum"), "fn sum(own self): T where T: Number");
+        assert_eq!(method("flatten"), "fn flatten<U>(own self): FlattenIter<Self, T, U> where T: Iterator<U>");
+        assert_eq!(method("rev"), "fn rev(own self): RevIter<Self, T> where Self: DoubleEndedIterator<T>");
+        assert_eq!(method("unzip"), "fn unzip<A, B>(own self): (List<A>, List<B>) where Self: Iterator<(A, B)>");
+        assert_eq!(method("cloned"), "fn cloned<U: Clone>(own self): ClonedIter<Self, U> where Self: Iterator<&U>");
+        assert_eq!(method("eq"), "fn eq<J: Iterator<T>>(own self, own b: J): bool where T: Eq");
+        let names = burdin_query::ITERATOR_ITEM_FNS
+            .iter()
+            .chain(burdin_query::ITERATOR_ADAPTER_FNS)
+            .chain(burdin_query::ITERATOR_NUMBER_FNS);
+        for name in names {
+            let detail = method(name);
+            assert!(detail.starts_with(&format!("fn {name}")) && detail.contains("(own self"), "{detail}");
+            assert!(!detail.contains(" I>") && !detail.contains("<I,") && !detail.contains("iter_"), "{detail}");
+        }
     }
 }

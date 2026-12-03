@@ -12,6 +12,89 @@ use burdin_tir::{
 };
 use std::cell::RefCell;
 
+/// The iterator adapters and consumers that need a particular shape of source or item, each a generic function
+/// `iter_<name>` in `std` that takes the iterator first (`spec/iterators.md`, IT13).
+pub const ITERATOR_ADAPTER_FNS: &[&str] = &[
+    "flatten",
+    "cloned",
+    "copied",
+    "cycle",
+    "rev",
+    "unzip",
+    "multiunzip",
+    "into_group_map",
+    "into_grouping_map",
+    "filter_ok",
+    "filter_map_ok",
+    "map_ok",
+    "fold_ok",
+    "process_results",
+    "try_collect",
+    "while_some",
+    "fold_options",
+    "concat",
+    "kmerge",
+    "kmerge_by",
+    "multi_cartesian_product",
+];
+
+/// The iterator adapters and consumers that need a bound on the item type or on `Self`, each a generic function
+/// `iter_<name>` in `std` the compiler hands the item type.
+pub const ITERATOR_ITEM_FNS: &[&str] = &[
+    "min",
+    "max",
+    "eq",
+    "ne",
+    "cmp",
+    "partial_cmp",
+    "lt",
+    "le",
+    "gt",
+    "ge",
+    "is_sorted",
+    "rfold",
+    "try_rfold",
+    "rfind",
+    "rposition",
+    "nth_back",
+    "advance_back_by",
+    "dropping_back",
+    "unique",
+    "duplicates",
+    "dedup",
+    "dedup_with_count",
+    "intersperse",
+    "cartesian_product",
+    "merge",
+    "combinations",
+    "combinations_with_replacement",
+    "permutations",
+    "powerset",
+    "tuple_windows",
+    "circular_tuple_windows",
+    "tuple_combinations",
+    "sorted",
+    "sorted_unstable",
+    "minmax",
+    "position_min",
+    "position_max",
+    "k_smallest",
+    "k_largest",
+    "counts",
+    "join",
+    "format",
+    "all_equal",
+    "all_equal_value",
+    "all_unique",
+    "contains",
+    "tee",
+    "batching",
+];
+
+/// `sum` and `product`: the generic functions `iter_sum` and `iter_product` in `std` (and their `_views` forms for
+/// an iterator of `&T`), on an iterator of integers or floats (`spec/iterators.md`, IT9).
+pub const ITERATOR_NUMBER_FNS: &[&str] = &["sum", "product"];
+
 pub(crate) enum Callee {
     User(FuncId),
     Builtin(Builtin),
@@ -661,30 +744,7 @@ impl Globals {
     /// (`it.flatten()`, `it.cloned()`, `it.copied()`, `it.cycle()`, `it.rev()`, `it.unzip()`, `it.filter_ok(...)`,
     /// ...), where type parameters are inferred from `I`'s `Iterator<...>` bound (`spec/iterators.md`, IT13).
     pub(crate) fn iterator_adapter_fn(&self, name: &str) -> Option<usize> {
-        if !matches!(
-            name,
-            "flatten"
-                | "cloned"
-                | "copied"
-                | "cycle"
-                | "rev"
-                | "unzip"
-                | "multiunzip"
-                | "into_group_map"
-                | "into_grouping_map"
-                | "filter_ok"
-                | "filter_map_ok"
-                | "map_ok"
-                | "fold_ok"
-                | "process_results"
-                | "try_collect"
-                | "while_some"
-                | "fold_options"
-                | "concat"
-                | "kmerge"
-                | "kmerge_by"
-                | "multi_cartesian_product"
-        ) {
+        if !ITERATOR_ADAPTER_FNS.contains(&name) {
             return None;
         }
         self.std_generic(&format!("iter_{name}"))
@@ -694,57 +754,7 @@ impl Globals {
     /// (`Ord`, `Eq`, `Clone`, `Display`) or on `Self` (`DoubleEndedIterator<T>`), which an interface default method
     /// cannot state.
     pub(crate) fn iterator_item_fn(&self, name: &str) -> Option<usize> {
-        if !matches!(
-            name,
-            "min"
-                | "max"
-                | "eq"
-                | "ne"
-                | "cmp"
-                | "partial_cmp"
-                | "lt"
-                | "le"
-                | "gt"
-                | "ge"
-                | "is_sorted"
-                | "rfold"
-                | "try_rfold"
-                | "rfind"
-                | "rposition"
-                | "nth_back"
-                | "advance_back_by"
-                | "dropping_back"
-                | "unique"
-                | "duplicates"
-                | "dedup"
-                | "dedup_with_count"
-                | "intersperse"
-                | "cartesian_product"
-                | "merge"
-                | "combinations"
-                | "combinations_with_replacement"
-                | "permutations"
-                | "powerset"
-                | "tuple_windows"
-                | "circular_tuple_windows"
-                | "tuple_combinations"
-                | "sorted"
-                | "sorted_unstable"
-                | "minmax"
-                | "position_min"
-                | "position_max"
-                | "k_smallest"
-                | "k_largest"
-                | "counts"
-                | "join"
-                | "format"
-                | "all_equal"
-                | "all_equal_value"
-                | "all_unique"
-                | "contains"
-                | "tee"
-                | "batching"
-        ) {
+        if !ITERATOR_ITEM_FNS.contains(&name) {
             return None;
         }
         let name = format!("iter_{name}");

@@ -1608,7 +1608,7 @@ fn callee_before(ix: &FileIndex, text: &str, open: usize) -> Option<(usize, Vec<
     let name_at = lt.checked_sub(1)?;
     ix.tokens[name_at].ident()?;
     let inner = text.get(ix.tokens[lt].hi as usize..ix.tokens[before].lo as usize)?;
-    Some((name_at, split_top_level(inner)))
+    Some((name_at, crate::index::split_top_level(inner)))
 }
 
 /// Whether the identifier at token `ti` names a type rather than a value: no local or parameter declares it, and a
@@ -1628,47 +1628,30 @@ fn names_type(
     !value && all.iter().any(|(_, i)| i.kind.is_type() && i.name == name)
 }
 
-/// The comma-separated parts of a type list at depth zero: `K, List<V>` gives `K` and `List<V>`.
-fn split_top_level(list: &str) -> Vec<String> {
-    let (mut depth, mut start, mut out) = (0i32, 0, Vec::new());
-    for (i, c) in list.char_indices() {
-        match c {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth -= 1,
-            ',' if depth == 0 => {
-                out.push(list[start..i].trim().to_string());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    let last = list[start..].trim();
-    if !last.is_empty() {
-        out.push(last.to_string());
-    }
-    out
-}
-
 /// The names of the generic parameters a declaration lists after `name`: `["K", "V", "A"]` for
 /// `struct Map<K, V, A: Allocator = Global>`, `["T"]` for `fn parse_into<T: Deserialize>(self): T`.
 fn generic_names(detail: &str, name: &str) -> Vec<String> {
-    let Some(at) = detail.find(&format!("{name}<")) else { return Vec::new() };
+    let Some((list, _)) = generic_list(detail, name) else { return Vec::new() };
+    list.iter()
+        .map(|p| p.split([':', '=']).next().unwrap_or("").trim().trim_start_matches("const ").trim().to_string())
+        .collect()
+}
+
+/// The generic parameters or arguments listed after `name<` in `detail` as written (`["I", "U: Clone"]`), and the
+/// text after the closing `>`.
+fn generic_list<'a>(detail: &'a str, name: &str) -> Option<(Vec<String>, &'a str)> {
+    let at = detail.find(&format!("{name}<"))?;
     let rest = &detail[at + name.len() + 1..];
     let mut depth = 1i32;
-    let Some(end) = rest.char_indices().find_map(|(i, c)| {
+    let end = rest.char_indices().find_map(|(i, c)| {
         match c {
             '<' => depth += 1,
             '>' => depth -= 1,
             _ => {}
         }
         (depth == 0).then_some(i)
-    }) else {
-        return Vec::new();
-    };
-    split_top_level(&rest[..end])
-        .iter()
-        .map(|p| p.split([':', '=']).next().unwrap_or("").trim().trim_start_matches("const ").trim().to_string())
-        .collect()
+    })?;
+    Some((crate::index::split_top_level(&rest[..end]), &rest[end + 1..]))
 }
 
 /// `ty` with each whole word that is one of `names` replaced by the type at the same position of `args`.
@@ -1698,7 +1681,7 @@ fn substitute(ty: &str, names: &[String], args: &[String]) -> String {
 fn type_args(ty: &str) -> Vec<String> {
     let ty = ty.trim().trim_start_matches('&').trim_start_matches("mut ").trim();
     match (ty.find('<'), ty.ends_with('>')) {
-        (Some(at), true) => split_top_level(&ty[at + 1..ty.len() - 1]),
+        (Some(at), true) => crate::index::split_top_level(&ty[at + 1..ty.len() - 1]),
         _ => Vec::new(),
     }
 }
@@ -1840,9 +1823,36 @@ fn instantiate(all: &[(String, Item)], ty: &str, method: &Item, explicit: &[Stri
             Some((_, decl)) if method.owner.as_deref() == Some(base.as_str()) => {
                 substitute(&ret, &generic_names(&decl.detail, &base), &type_args(ty))
             }
-            _ => ret,
+            _ => match method.owner.as_deref().and_then(|iface| interface_args(all, ty, &base, iface)) {
+                Some((names, args)) => substitute(&ret, &names, &args),
+                None => ret,
+            },
         },
     }
+}
+
+/// The parameters of the interface `iface` and the arguments the impl block of `ty`'s type gives them, read with
+/// `ty`'s own arguments: `T` is `&String` for `ClonedIter<Keys<String, i32>, &String>`, whose block is
+/// `ClonedIter<I, U> : Iterator<U>` (the item type of an iterator, which only that block says).
+fn interface_args(all: &[(String, Item)], ty: &str, base: &str, iface: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let (_, decl) = all.iter().find(|(_, i)| i.kind == Kind::Interface && i.name == iface)?;
+    let names = generic_names(&decl.detail, iface);
+    if names.is_empty() {
+        return None;
+    }
+    let (_, block) = all.iter().find(|(_, i)| {
+        i.kind == Kind::Impl && i.owner.as_deref() == Some(base) && i.interface.as_deref() == Some(iface)
+    })?;
+    let (own, implemented) = generic_list(&block.detail, base)?;
+    let own: Vec<String> = own.iter().map(|p| p.split(':').next().unwrap_or("").trim().to_string()).collect();
+    let (args, _) = generic_list(implemented, iface)?;
+    // A parameter with a default (`A` of `ListIntoIter<T, A>`) may be left out of `ty`.
+    let actual = type_args(ty);
+    if actual.len() > own.len() {
+        return None;
+    }
+    let args: Vec<String> = args.iter().map(|a| substitute(a, &own, &actual)).collect();
+    (args.len() == names.len()).then_some((names, args))
 }
 
 /// The return type of the method `name` of a value of type `ty`, read from its declaration (see [`find_method`] and
@@ -1884,7 +1894,7 @@ fn param_types(detail: &str) -> Vec<String> {
     }) else {
         return Vec::new();
     };
-    split_top_level(&rest[..close])
+    crate::index::split_top_level(&rest[..close])
         .into_iter()
         .filter(|p| {
             let p = p.trim_start_matches("own ").trim_start_matches("mut ").trim();
@@ -1907,7 +1917,7 @@ fn fn_type_params(ty: &str) -> Option<Vec<String>> {
         }
         (depth == 0).then_some(i)
     })?;
-    Some(split_top_level(&rest[..close]))
+    Some(crate::index::split_top_level(&rest[..close]))
 }
 
 /// The bound of the generic parameter `name` a declaration lists: `FnMut(T): U` for `F` in
@@ -1924,7 +1934,7 @@ fn generic_bound(detail: &str, method: &str, name: &str) -> Option<String> {
         }
         (depth == 0).then_some(i)
     })?;
-    split_top_level(&rest[..end])
+    crate::index::split_top_level(&rest[..end])
         .into_iter()
         .find_map(|p| p.strip_prefix(name)?.trim_start().strip_prefix(':').map(|b| b.trim().to_string()))
 }

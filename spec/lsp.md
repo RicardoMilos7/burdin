@@ -220,7 +220,9 @@ parameter the checker could not infer, a call it rejected) leaves the rest of th
 untyped in the analysis; the server then reads the declarations along the chain, as completion does (LS12): each
 method's return type with the receiver's type arguments and the call's explicit ones substituted (`T` of
 `Option<i32>.unwrap` is `i32`, `T` of `parse_into<Cli>` is `Cli`), a closure parameter as the called method's
-declaration gives it (`|a|` passed as `edit: Fn(Arg): Arg` is an `Arg`), and a local as its initializer's chain ends. A
+declaration gives it (`|a|` passed as `edit: Fn(Arg): Arg` is an `Arg`; an iterator adapter's `T` is the item type its
+type's `Iterator<...>` impl block names, so `|k|` in `m.keys().cloned().map(|k| ...)` is a `String`), and a local as its
+initializer's chain ends. A
 member still unknown shows nothing, and a local or parameter of unknown type shows its name alone. A call names the
 method when a type has a field of the same name (`about` of `args.Command`). The `Iterator` methods of an iterator or
 a slice (`map`, `filter`, `collect`) and the methods of every interface a type implements hover as their declarations.
@@ -260,7 +262,14 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   `ListIntoIter`, `ArrayIntoIter`, `MapIntoIter`, `Chunks`, `ChunksExact`, `Windows`) the methods of `Iterator`. An
   `Iterable` that is not an iterator (an array, a `List`, a `Map`, a range, or any type with an `Iterable` impl block,
   which `List` and `Map` have in `std`) offers every method of `Iterator` except `next` and `next_back`, because a call
-  reaches them through `iter()` (`spec/iterators.md`, IT10; issue #1129). Hover, definition, and signature help answer
+  reaches them through `iter()` (`spec/iterators.md`, IT10; issue #1129). The methods of `Iterator` include the ones the
+  compiler sends to a generic function `iter_<name>` of `std` because an interface default cannot state their bounds
+  (`min`, `sum`, `product`, `dedup`, `join`, `contains`, `flatten`, `cloned`, ...; `spec/iterators.md`, IT9, IT13): the
+  server reads each from that function, as a method with the iterator as `own self`, the item type as `T`, and the
+  bounds in a `where` clause (`fn min(own self): Option<T> where T: Ord`, `fn cloned<U: Clone>(own self): ClonedIter<Self,
+  U> where Self: Iterator<&U>`), with the function's documentation and location. They are offered whatever the item
+  type, as the interface's defaults are; the compiler reports an item that does not meet the bound (E0141). Hover,
+  definition, and signature help answer
   the same methods: `xs.len` lands in `builtins.bd`, `xs.first` in `slice.bd`, `list.map` in `iter.bd`, and
   `xs.swap(` shows `fn swap(mut self, a: usize, b: usize)`. The element of an array literal receiver is read
   from its first element when the typed tree does not hold it (`[1, 2].` is `[i32; _]`).

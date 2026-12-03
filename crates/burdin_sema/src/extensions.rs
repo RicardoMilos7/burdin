@@ -300,8 +300,7 @@ impl<'t> Sema<'t> {
             return true;
         }
         if (iterator || iterable)
-            && (name == "sum"
-                || name == "product"
+            && (crate::globals::ITERATOR_NUMBER_FNS.contains(&name)
                 || self.globals.iterator_item_fn(name).is_some()
                 || self.globals.iterator_adapter_fn(name).is_some())
         {
