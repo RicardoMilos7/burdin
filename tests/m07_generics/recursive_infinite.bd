@@ -1,0 +1,13 @@
+//@ compile-fail
+
+// Directly infinite types must report E0009, not overflow the compiler's stack (#1190).
+
+struct Direct { //~ E0009
+    next: Direct
+}
+
+struct DirectDerived: Clone, Eq, Hash, Default, Debug { //~ E0009
+    next: DirectDerived
+}
+
+fn main() {}

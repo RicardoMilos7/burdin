@@ -188,7 +188,11 @@ impl Walker<'_> {
                 let drop_method =
                     if is_enum { self.program.enums[a.id].drop_method } else { self.program.structs[a.id].drop_method };
                 self.out.extend(drop_method);
-                self.out.extend([derives.eq_method, derives.lt_method, derives.clone_method].into_iter().flatten());
+                self.out.extend(
+                    [derives.eq_method, derives.lt_method, derives.clone_method, derives.hash_method]
+                        .into_iter()
+                        .flatten(),
+                );
                 for f in fields {
                     self.note_ty(f);
                 }

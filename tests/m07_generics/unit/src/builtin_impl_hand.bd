@@ -1,0 +1,102 @@
+// Hand-written `Clone`, `Debug`, `Default`, and `Hash` on user types, including recursive types and generic bounds (#1191).
+
+struct Node {
+    name: String
+    kids: List<Heap<Node>>
+}
+
+Node: Clone {
+    fn clone(self): Node {
+        let mut out: List<Heap<Node>> = List.new()
+        let mut i: usize = 0
+        while i < self.kids.len() {
+            out.push(Heap.new((*self.kids[i]).clone()))
+            i = i + 1
+        }
+        Node { name: self.name.clone(), kids: out }
+    }
+}
+
+Node: Debug {
+    fn debug(self, mut f: Formatter) {
+        f.write_str("Node(")
+        f.write_str(self.name.as_str())
+        f.write_str(", ")
+        self.kids.len().debug(mut f)
+        f.write_str(")")
+    }
+}
+
+struct Tag: Copy {
+    id: i32
+}
+
+Tag: Clone {
+    fn clone(self): Tag {
+        Tag { id: self.id + 1 }
+    }
+}
+
+struct Port {
+    value: u16
+}
+
+Port: Default {
+    fn default(): Port {
+        Port { value: 8080 }
+    }
+}
+
+struct Config: Default {
+    port: Port
+}
+
+struct Key {
+    id: i32
+    ignored: i32
+}
+
+Key: Eq {
+    fn eq(self, other: Key): bool {
+        self.id == other.id
+    }
+}
+
+Key: Hash {
+    fn hash_from(self, state: u64): u64 {
+        self.id.hash_from(state)
+    }
+}
+
+fn dup<T: Clone>(x: T): T {
+    x.clone()
+}
+
+fn make<T: Default>(): T {
+    T.default()
+}
+
+fn hash_val<T: Hash>(x: T): u64 {
+    x.hash()
+}
+
+test "hand-written Clone, Debug, Default, and Hash" {
+    let mut root = Node { name: "root".to_string(), kids: List.new() }
+    root.kids.push(Heap.new(Node { name: "child".to_string(), kids: List.new() }))
+    let copy = dup(root)
+    assert_eq("{copy:?}".as_str(), "Node(root, 1)")?
+
+    let t = Tag { id: 10 }
+    assert_eq(t.clone().id, 11)?
+
+    let cfg: Config = make()
+    assert_eq(cfg.port.value, 8080)?
+
+    let mut m: Map<Key, i32> = Map.new()
+    m.insert(Key { id: 7, ignored: 1 }, 99)
+    assert_eq(*m.get(Key { id: 7, ignored: 2 }).unwrap(), 99)?
+
+    let a = Key { id: 7, ignored: 10 }
+    let b = Key { id: 7, ignored: 20 }
+    assert_eq(hash_val(a), hash_val(b))?
+}

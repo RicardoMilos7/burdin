@@ -151,6 +151,10 @@ Each derive checks its own requirements: `Copy` needs every field to be `Copy`, 
 `Ord` does not give you `Eq`, so a type that needs both lists both. A float field has no derived ordering, so a struct with an
 `f64` field cannot derive `Ord`. The compiler names the field when a requirement fails.
 
+`Debug`, `Clone`, `Eq`, `Ord`, `Hash`, and `Default` can also be implemented by hand (`Point: Clone { fn clone(self): Point { ... } }`)
+when you need custom behavior; deriving one and writing its impl block on the same type is an error (`E0007`). `Copy` is
+a compiler-verified marker and can only be derived.
+
 ## Structs with heap data
 
 A field can hold a `String` or a `List`. The struct then owns those values, and drops them when it is dropped:

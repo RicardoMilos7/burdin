@@ -42,13 +42,20 @@ Each built-in derive is independent: deriving `Copy` does not provide `clone()`,
 
 A `Copy` value is copied by assignment, by `let`, by passing, and by returning; the source stays usable. The derive
 requires every field to be `Copy` and the type not to implement `Drop`. Integers, floats, `bool`, `char`, `()`,
-tuples and arrays of `Copy` types, `&T`, `str`, `[T]`, and `CPtr<T>` are `Copy` without a derive.
+tuples and arrays of `Copy` types, `&T`, `str`, `[T]`, and `CPtr<T>` are `Copy` without a derive. `Copy` is a
+compiler-verified bitwise-copy marker with no methods, so it can only be derived: writing `Type: Copy { ... }` is
+rejected with `E0130` (issue #1191).
 
 ## `Clone`
 
 `x.clone()` produces an independent deep copy and leaves `x` usable. The derive requires every field to be
 `Clone`. `Copy` types clone by copying; `String` copies its buffer; `Heap<T>` allocates and clones the pointee; a
 `List` clones its elements; structs, tuples, arrays, and enums clone field by field.
+
+A type can also implement `Clone` by hand (`Type: Clone { fn clone(self): Type { ... } }`, `std.ops.Clone`, issue
+#1191). The hand-written method satisfies `T: Clone` bounds and is called by `x.clone()` and by containing types'
+derived `Clone`, `List.clone()`, `Map.clone()`, and `Heap.clone()`. Deriving `Clone` and also writing `Type: Clone`
+is rejected with `E0007`.
 
 ## `Eq`, `Ord`, and the comparison interfaces (issue #918)
 
@@ -66,14 +73,14 @@ slice `contains`, `dedup`, `sort`, `PriorityHeap`, `cmp.min`, `assert_eq`, and `
 `Option`, `Result`, or field that holds such a type then call the type's `eq` and `lt` (for sorting, `a` before `b` when
 `a.lt(b)`, equal when neither is less). Two limits:
 
-- A `Map` key or `Set` element whose `==` is hand-written must also derive `Hash` (E0141 otherwise). Keys are hashed
-  structurally and hand-writing `Hash` is E9000 (#402), so the derive is the promise that values equal by `eq` hash
-  alike; a hand-written `eq` coarser than the structure breaks lookups.
+- A `Map` key or `Set` element whose `==` is hand-written must also derive or implement `Hash` (E0141 otherwise),
+  promising that values equal by `eq` hash alike; a hand-written `eq` coarser than the structure needs a matching
+  hand-written `Hash` so lookups agree.
 - The compile-time interpreter compares structurally inside a list, tuple, or field, so a hand-written `eq` there
   is not called in a compile-time evaluation (a direct `a == b` on the type is).
 
-Hand-writing `Hash` or `Clone` is E9000 (issue #402); the `Eq` and `Ord` blocks are how the equality and order of
-a collection are customized.
+`Clone`, `Default`, `Hash`, and `Debug` can also be implemented by hand (issue #1191), with `E0007` when a type both
+derives and writes one. `Copy` is derive-only (`E0130`).
 
 ## `Eq`
 
@@ -143,6 +150,11 @@ Worked examples (these are the expected values in that test):
 
 `Pair` has two `i32` fields; `E` is `enum E { A, B(i32) }`.
 
+A type can also implement `Hash` by hand (`Type: Hash { fn hash_from(self, state: u64): u64 { ... } }`, `std.hash.Hash`,
+issue #1191; `hash(self): u64` defaults to `self.hash_from(0xcbf29ce484222325)`). `x.hash()`, `x.hash_from(state)`,
+`Hasher.write`, `Map`, `Set`, and derived `Hash` on containing types call `hash_from`. Deriving `Hash` and also
+writing `Type: Hash` is rejected with `E0007`.
+
 ## `Default`
 
 `Type.default()` is the associated function that returns the type's default value. On a struct, the derive requires
@@ -161,6 +173,10 @@ checked field to have a default:
 - arrays, `Heap`, and references do not have a default (E0130).
 
 A default value is built as an ordinary value at the use site; there is no hidden storage.
+
+A type can also implement `Default` by hand (`Type: Default { fn default(): Type { ... } }`, `std.ops.Default`, issue
+#1191). The hand-written method satisfies `T: Default` bounds and is called by `Type.default()` and by containing
+types' derived `Default`. Deriving `Default` and also writing `Type: Default` is rejected with `E0007`.
 
 ## `Debug`
 
@@ -200,6 +216,8 @@ either interface by hand instead (SER3).
 | Requirement failures | `m07_generics/derive_field_not_eq` (E0130), `m05_ownership/copy_with_drop` (E0130) |
 | Interface coverage | `std/src/text.bd`, `std/src/list.bd`, `std/src/map.bd`, `std/src/option.bd`, `std/src/array.bd`, `std/src/range.bd`, `std/src/set.bd`, `std/src/time.bd`, `std/src/iter.bd`, `m24_stdlib/interfaces_missing` |
 | `Debug` | `m14_format/unit/src/debug_derive`, `m14_format/unit/src/debug_manual` |
+| Hand-written `Clone`, `Debug`, `Default`, `Hash`, and `Copy` rejected | `m07_generics/unit/src/builtin_impl_hand`, `m07_generics/builtin_impl_hand_errors` (E0007, E0130) |
+| Recursive types with derives | `m07_generics/unit/src/recursive_types`, `m07_generics/recursive_infinite` (E0009) |
 | `Serialize`, `Deserialize` | `std/src/serialize.bd` (`derive errors`) |
 | `Drop` not derivable | `m05_ownership/drop_derive` (E0234) |
 | Interfaces with default methods | `m07_generics/unit/src/derive_default_interface`, `m07_generics/derive_default_bound` (E0141) |

@@ -1153,11 +1153,11 @@ impl Globals {
             }
             _ => match want {
                 Bound::Copy => self.is_copy(ty),
-                Bound::Clone => self.is_clone(ty),
+                Bound::Clone => self.is_clone_in(ty, env),
                 Bound::Eq => self.has_eq_in(ty, env),
                 Bound::Ord => self.has_ord_in(ty, env),
                 Bound::Hash => self.has_hash_in(ty, env),
-                Bound::Default => self.has_default(ty),
+                Bound::Default => self.has_default_in(ty, env),
                 Bound::From(source) => self.converts_into(ty, &source, env),
                 Bound::TryFrom(source) => self.try_converts_into(ty, &source, env),
                 Bound::User(i, args) => self.implements(ty, i, &args, env),
@@ -1428,11 +1428,17 @@ impl Globals {
         match ty {
             Ty::Struct(a) => {
                 let s = &self.structs[a.id];
-                s.derives.ord && s.fields.iter().all(|f| self.has_ord_in(&f.ty, env))
+                s.derives.ord
+                    && self.with_derive_guard(ty, crate::globals::DeriveQuery::Ord, || {
+                        s.fields.iter().all(|f| self.has_ord_in(&f.ty, env))
+                    })
             }
             Ty::Enum(a) => {
                 let e = &self.enums[a.id];
-                e.derives.ord && e.variants.iter().all(|v| v.fields.iter().all(|f| self.has_ord_in(&f.ty, env)))
+                e.derives.ord
+                    && self.with_derive_guard(ty, crate::globals::DeriveQuery::Ord, || {
+                        e.variants.iter().all(|v| v.fields.iter().all(|f| self.has_ord_in(&f.ty, env)))
+                    })
             }
             _ => false,
         }
@@ -1458,6 +1464,21 @@ impl Globals {
     /// its `lt` is the order, which is how `Reverse<T>` plugs into a container or a sort that asks for `T: Ord`.
     pub(crate) fn implements_ord_iface(&self, ty: &Ty, env: &Env) -> bool {
         self.op_ifaces.as_ref().is_some_and(|ops| self.implements(ty, ops.ord, &[], env))
+    }
+
+    /// Whether a user type implements the `Clone` interface by hand (`spec/derives.md`, issue #1191).
+    pub(crate) fn implements_clone_iface(&self, ty: &Ty, env: &Env) -> bool {
+        self.clone_iface.is_some_and(|iface| self.implements(ty, iface, &[], env))
+    }
+
+    /// Whether a user type implements the `Default` interface by hand (`spec/derives.md`, issue #1191).
+    pub(crate) fn implements_default_iface(&self, ty: &Ty, env: &Env) -> bool {
+        self.default_iface.is_some_and(|iface| self.implements(ty, iface, &[], env))
+    }
+
+    /// Whether a user type implements the `Hash` interface by hand (`spec/derives.md`, issue #1191).
+    pub(crate) fn implements_hash_iface(&self, ty: &Ty, env: &Env) -> bool {
+        self.hash_iface.is_some_and(|iface| self.implements(ty, iface, &[], env))
     }
 
     /// Whether values of `ty` implement `Debug`, for the derive requirement.
@@ -1493,11 +1514,19 @@ impl Globals {
             Ty::Array(t, _) => self.has_hash_in(t, env),
             Ty::Struct(a) => {
                 let s = &self.structs[a.id];
-                s.derives.hash && s.fields.iter().all(|f| self.has_hash_in(&f.ty, env))
+                self.implements_hash_iface(ty, env)
+                    || (s.derives.hash
+                        && self.with_derive_guard(ty, crate::globals::DeriveQuery::Hash, || {
+                            s.fields.iter().all(|f| self.has_hash_in(&f.ty, env))
+                        }))
             }
             Ty::Enum(a) => {
                 let e = &self.enums[a.id];
-                e.derives.hash && e.variants.iter().all(|v| v.fields.iter().all(|f| self.has_hash_in(&f.ty, env)))
+                self.implements_hash_iface(ty, env)
+                    || (e.derives.hash
+                        && self.with_derive_guard(ty, crate::globals::DeriveQuery::Hash, || {
+                            e.variants.iter().all(|v| v.fields.iter().all(|f| self.has_hash_in(&f.ty, env)))
+                        }))
             }
             _ => false,
         }
@@ -1520,6 +1549,11 @@ impl Globals {
 
     /// Whether `Type.default()` applies.
     pub(crate) fn has_default(&self, ty: &Ty) -> bool {
+        self.has_default_in(ty, &[])
+    }
+
+    /// `has_default` with the bounds of the type parameters in scope (issues #69 and #1191).
+    pub(crate) fn has_default_in(&self, ty: &Ty, env: &Env) -> bool {
         // The default list is empty and belongs to the default allocator, like the default map.
         if let Some((_, alloc)) = self.list_parts(ty) {
             return alloc.is_global();
@@ -1542,19 +1576,29 @@ impl Globals {
             | Ty::String
             | Ty::Error
             | Ty::Never => true,
-            Ty::Tuple(ts) => ts.iter().all(|t| self.has_default(t)),
+            Ty::Param(_) | Ty::Projection { .. } => self.env_provides(ty, &Bound::Default, env),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.has_default_in(t, env)),
             Ty::Struct(a) => {
                 let s = &self.structs[a.id];
-                s.derives.default && s.fields.iter().all(|f| self.has_default(&f.ty))
+                self.implements_default_iface(ty, env)
+                    || (s.derives.default
+                        && self.with_derive_guard(ty, crate::globals::DeriveQuery::Default, || {
+                            s.fields.iter().all(|f| self.has_default_in(&f.ty, env))
+                        }))
             }
             Ty::Enum(a) => {
+                if self.implements_default_iface(ty, env) {
+                    return true;
+                }
                 let e = &self.enums[a.id];
                 if !e.derives.default {
                     return false;
                 }
                 let mut defaults = e.variants.iter().filter(|v| v.default_span.is_some());
                 match (defaults.next(), defaults.next()) {
-                    (Some(v), None) => v.fields.iter().all(|f| self.has_default(&f.ty)),
+                    (Some(v), None) => self.with_derive_guard(ty, crate::globals::DeriveQuery::Default, || {
+                        v.fields.iter().all(|f| self.has_default_in(&f.ty, env))
+                    }),
                     _ => false,
                 }
             }

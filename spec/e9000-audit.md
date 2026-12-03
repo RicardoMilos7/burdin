@@ -30,7 +30,6 @@ page.
 | `bound-drop-from` | `crates/burdin_sema/src/generics.rs` | `Drop` used as a bound | Stage 1 | #399 |
 | `impl-where-concrete` | `crates/burdin_sema/src/impls.rs` | A `where` clause on a non-generic impl block | Stage 1 | #394 |
 | `impl-free-plain` | `crates/burdin_sema/src/impls.rs` | A free parameter (IM11) on an impl of a plain struct or enum | Stage 1 | #394 |
-| `impl-builtin-hand` | `crates/burdin_sema/src/impls.rs` | A built-in interface implemented by hand (`Type: Eq { ... }`) | Stage 1 | #402 |
 | `impl-interface-path-kind` | `crates/burdin_sema/src/impls.rs` | An interface path that is not a type path | Stage 1 | #400 |
 | `impl-where-non-param` | `crates/burdin_sema/src/impls.rs` | A `where` predicate on something other than a type parameter or a projection of one in an impl block | Stage 1 | #394 |
 
@@ -41,14 +40,14 @@ page.
   Stage 1 work, because it needs the callee's type arguments or the C calling convention.
 - `m19` (operators) no longer owns a built-in interface implemented by hand: milestone 19 decided that the operator
   interfaces are ordinary `std` interfaces (`spec/operators.md`, OP2), so implementing `Add`, `Index`, and the rest
-  is an ordinary interface impl. The remaining site is the built-in `Eq`/`Ord`/`Copy`/`Clone`/`Hash`/`Default`
-  family, whose rule #402 decides as part of the generic and type-system work under #389.
+  is an ordinary interface impl. `Eq`, `Ord`, `Clone`, `Default`, `Hash`, and `Debug` can all be implemented by hand
+  (`spec/derives.md`, issues #918 and #1191), and `Copy` is derive-only (E0130), so `impl-builtin-hand` is gone.
 - `m20` (constant evaluation) owned arbitrary constant expressions; #163 unified `const` evaluation with the interpreter, and the
   `const-expression` site is gone.
 - `m21` (reflection, user derives, const generics, `embed`) shipped const-generic array lengths and the `x.{name}`
   computed access, and then, with the type-system issues that had moved to `Stage 1`, generic type aliases (#392),
   impl blocks for specific instances (#395), and built-in interfaces on generic types (#401). Those sites are gone
-  (`spec/type-aliases.md`, `spec/impls.md`); the one built-in interface still unimplemented by hand is #402, below.
+  (`spec/type-aliases.md`, `spec/impls.md`).
 - `Stage 1` is the milestone for the cross-cutting work with no single feature milestone: the remaining pattern
   forms (a constant pattern and a binding shared by or-alternatives), the unsupported bound forms, the `where`
   predicates on types that are not parameters or their projections (#394), and the runtime-index move forms. Their issue links are specific where one exists, and #493 is

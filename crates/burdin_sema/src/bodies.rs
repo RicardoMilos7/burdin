@@ -589,6 +589,16 @@ impl<'a> DemandWalker<'a> {
         {
             self.enqueue(lt);
         }
+        if !derives.clone
+            && let Some(&c) = self.globals.methods.get(&(key, "clone".to_string()))
+        {
+            self.enqueue(c);
+        }
+        if !derives.hash
+            && let Some(&h) = self.globals.methods.get(&(key, "hash_from".to_string()))
+        {
+            self.enqueue(h);
+        }
         for f in fields {
             self.note_ty(f);
         }

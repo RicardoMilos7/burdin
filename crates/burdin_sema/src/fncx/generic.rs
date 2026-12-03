@@ -1014,9 +1014,15 @@ impl FnCx<'_> {
         }
     }
 
-    /// The value of `Type.default()` for a type that derives `Default`.
+    /// The value of `Type.default()` for a type that derives or implements `Default`.
     pub(super) fn default_expr(&self, ty: &Ty, span: Span) -> tir::Expr {
         use tir::ExprKind as K;
+        if let Some(key) = crate::globals::adt_key(ty)
+            && self.globals.implements_default_iface(ty, &self.bounds)
+            && let Some(&f) = self.globals.methods.get(&(key, "default".to_string()))
+        {
+            return mk(K::Call(f, Vec::new(), Vec::new()), ty.clone(), span);
+        }
         if self.globals.option_payload(ty).is_some() {
             return crate::globals::Globals::mk_none(ty.clone(), span);
         }

@@ -1,0 +1,77 @@
+// Recursive structs and enums through `List<T>`, `Option<Heap<T>>`, and `Heap<T>`, with and without derives (#1190).
+
+struct ListPlain {
+    name: String
+    kids: List<ListPlain>
+}
+
+struct ListTree: Clone, Debug, Eq, Hash {
+    name: String
+    kids: List<ListTree>
+}
+
+struct OptHeapPlain {
+    name: String
+    kid: Option<Heap<OptHeapPlain>>
+}
+
+struct OptHeapTree: Clone, Debug {
+    name: String
+    kid: Option<Heap<OptHeapTree>>
+}
+
+enum ChainPlain {
+    End
+    Link(Heap<ChainPlain>)
+}
+
+struct HeapLink: Clone, Debug {
+    val: i32
+    next: Chain
+}
+
+enum Chain: Clone, Debug {
+    End
+    Link(Heap<HeapLink>)
+}
+
+test "recursive types through List, Option<Heap>, and Heap" {
+    let mut lp = ListPlain { name: "a".to_string(), kids: List.new() }
+    lp.kids.push(ListPlain { name: "b".to_string(), kids: List.new() })
+    assert_eq(lp.kids.len(), 1)?
+
+    let mut lt = ListTree { name: "root".to_string(), kids: List.new() }
+    lt.kids.push(ListTree { name: "leaf".to_string(), kids: List.new() })
+    let lt_copy = lt.clone()
+    assert(lt == lt_copy)?
+    assert_eq(lt.hash(), lt_copy.hash())?
+    assert_eq("{lt_copy:?}".as_str(), "ListTree {{ name: \"root\", kids: [ListTree {{ name: \"leaf\", kids: [] }}] }}")?
+
+    let op = OptHeapPlain {
+        name: "top".to_string(),
+        kid: Option.Some(Heap.new(OptHeapPlain { name: "bot".to_string(), kid: Option.None })),
+    }
+    let has_kid = match op.kid {
+        Option.Some(_) => true
+        Option.None => false
+    }
+    assert(has_kid)?
+
+    let ot = OptHeapTree {
+        name: "top".to_string(),
+        kid: Option.Some(Heap.new(OptHeapTree { name: "bot".to_string(), kid: Option.None })),
+    }
+    let ot_copy = ot.clone()
+    assert_eq("{ot_copy:?}".as_str(), "OptHeapTree {{ name: \"top\", kid: Some(OptHeapTree {{ name: \"bot\", kid: None }}) }}")?
+
+    let cp = ChainPlain.Link(Heap.new(ChainPlain.End))
+    let depth = match cp {
+        ChainPlain.End => 0
+        ChainPlain.Link(_) => 1
+    }
+    assert_eq(depth, 1)?
+
+    let c = Chain.Link(Heap.new(HeapLink { val: 1, next: Chain.End }))
+    let c_copy = c.clone()
+    assert_eq("{c_copy:?}".as_str(), "Link(HeapLink {{ val: 1, next: End }})")?
+}

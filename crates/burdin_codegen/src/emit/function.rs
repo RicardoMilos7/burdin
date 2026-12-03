@@ -92,11 +92,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.dead_function(self.closure_funcs[i])?;
             }
         }
-        // Drop and clone glue may declare more glue for the types they contain; generate until there is none left.
+        // Drop, clone, and hash glue may declare more glue for the types they contain; generate until there is none left.
         while let Some((kind, ty, value)) = self.pending_glue.pop() {
             match kind {
                 Glue::Drop => self.drop_glue_body(value, &ty)?,
                 Glue::Clone => self.clone_glue_body(value, &ty)?,
+                Glue::Hash => self.hash_glue_body(value, &ty)?,
             }
         }
 

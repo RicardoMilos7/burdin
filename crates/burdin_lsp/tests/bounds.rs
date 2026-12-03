@@ -157,7 +157,7 @@ fn hover_on_a_bounded_receiver_names_the_bounds() {
     let required = s.hover("self.item.shout", 11);
     assert!(required.contains("method of `Named`") && required.contains("The name, shouted."), "{required}");
     let clone = s.hover("x.clone", 3);
-    assert!(clone.contains("fn clone(self): T") && clone.contains("provided by `Clone`"), "{clone}");
+    assert!(clone.contains("fn clone(self): Self") && clone.contains("method of `Clone`"), "{clone}");
     assert_eq!(s.client.shutdown(), 0);
 }
 
