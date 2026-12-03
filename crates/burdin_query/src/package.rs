@@ -1775,8 +1775,8 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
     let doc = parse_document(text, path)?;
     if !doc.package_seen && doc.workspace.is_some() {
         return Err(format!(
-            "{}: a workspace root without a `[package]` section is not a package; build, run, test, bench, doc, and \
-             fmt select its members with `-p` or `--workspace`, and the other commands take a member's directory",
+            "{}: a workspace root without a `[package]` section is not a package; build, run, test, bench, check, \
+             doc, and fmt select its members with `-p` or `--workspace`, and the other commands take a member's directory",
             path.display()
         ));
     }

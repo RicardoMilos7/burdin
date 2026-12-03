@@ -1,0 +1,4 @@
+note: skipped kit: it has no src/main.bd (`--tests` checks it)
+app/src/main.bd:4:18: error[E0003]: expected `i32`, found `str`
+kit/src/kit.bd:5:13: error[E0003]: `+` needs operands of the same type, found `i32` and `str`
+error: could not check app (2 errors)

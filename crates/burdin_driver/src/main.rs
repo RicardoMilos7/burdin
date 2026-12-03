@@ -1057,7 +1057,7 @@ fn build(args: &Args, options: &CompileOptions) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn package_bin_targets(dir: &Path) -> Result<Vec<package::ResolvedBin>, String> {
+pub(crate) fn package_bin_targets(dir: &Path) -> Result<Vec<package::ResolvedBin>, String> {
     let manifest_path = dir.join("burdin.toml");
     if !manifest_path.is_file() {
         return Ok(Vec::new());

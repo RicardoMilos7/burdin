@@ -3,20 +3,25 @@
 //! before code generation, so it needs no LLVM work and no linker. It prints the same diagnostics, in the same
 //! formats, and exits 0 exactly when `burdin build` would get as far as code generation.
 //!
+//! With `-p`, `--workspace`, or `--exclude` it checks the selected members of a workspace in one run and prints one
+//! report for all of them (`spec/check.md`, CK14; issue #785).
+//!
 //! It also renders the ownership facts the memory checks recorded (`spec/check.md`, CK10-CK11; issue #587): the
 //! source of each function with margin annotations (`--explain-ownership`), the same facts as JSON, and a
 //! step-by-step trace for a memory error (`--explain`).
 
+use crate::workspace::{self, Scope};
 use crate::{
     CheckStats, CompileOptions, DiagnosticOptions, EntryMode, FrontEnd, SourceOverrides, check_summary_json,
     flag_without_value, front_end, jobs_or_default, option_value, parse_diagnostic_option, parse_jobs, print_warnings,
     report_errors,
 };
-use burdin_diag::{DiagnosticFormat, Json, SourceMap, Span};
+use burdin_diag::{Diagnostic, DiagnosticFormat, Diagnostics, FileId, Json, SourceMap, Span};
+use burdin_query::workspace::Member;
 use burdin_query::{Convention, FunctionOwnership, OwnershipEventInfo, OwnershipEventKind};
 use burdin_tir::{Function, MOVED_DEREF, Program};
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -56,6 +61,19 @@ struct CheckArgs {
     format: Option<OwnershipFormat>,
     /// `-v`/`--verbose`: print each phase of the check with its time (`spec/build-tool.md`).
     verbose: bool,
+    /// `-p <name>`: check this member of the workspace (`spec/workspaces.md`, WS6).
+    packages: Vec<String>,
+    /// `--workspace`: check every member of the workspace.
+    workspace: bool,
+    /// `--exclude <name>`: with `--workspace`, leave this member out.
+    exclude: Vec<String>,
+}
+
+impl CheckArgs {
+    /// Whether the command line selects members of a workspace (CK14). Without a flag the target is one package.
+    fn selects(&self) -> bool {
+        self.workspace || !self.packages.is_empty() || !self.exclude.is_empty()
+    }
 }
 
 fn parse(argv: &[String]) -> Result<CheckArgs, String> {
@@ -82,6 +100,9 @@ fn parse(argv: &[String]) -> Result<CheckArgs, String> {
                 crate::profile::set_opt_level(&mut args.opt_level, crate::profile::parse_opt_level(&value)?)?;
             }
             "--tests" => args.tests = flag_without_value(a, inline)?,
+            "-p" | "--package" => args.packages.push(option_value(&mut it, inline, a, "a package name")?),
+            "--workspace" => args.workspace = flag_without_value(a, inline)?,
+            "--exclude" => args.exclude.push(option_value(&mut it, inline, a, "a member name")?),
             "--locked" => args.locked = flag_without_value(a, inline)?,
             "--features" => {
                 let list = option_value(&mut it, inline, a, "a list of features")?;
@@ -152,6 +173,21 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         Err(message) => return crate::cli::usage_error("check", &message),
     };
     burdin_tir::target::set(args.cross);
+    // The selection flags pick members of the workspace the target belongs to, as for `burdin build` (CK14). Without
+    // one the target is the package to check, and a virtual root is rejected when it is loaded (WS8).
+    let scope = if args.selects() {
+        let flags = workspace::Flags { packages: &args.packages, workspace: args.workspace, exclude: &args.exclude };
+        match workspace::choose(&args.target, flags, false) {
+            Ok(scope) => scope,
+            Err(workspace::Failure::Usage(message)) => return crate::cli::usage_error("check", &message),
+            Err(workspace::Failure::Error(message)) => {
+                eprintln!("error: {message}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        Scope::Standalone
+    };
     let profile = match crate::profile::resolve_for_command(
         "check",
         &args.target,
@@ -187,21 +223,29 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         fuzz_target: None,
         verbose: args.verbose,
     };
-    let front = match front_end(&args.target, &options, &SourceOverrides::new()) {
+    match scope {
+        Scope::Standalone => check_one(&args.target, &args.target, &args, &options, started),
+        Scope::Members { members, named, .. } => check_members(&members, &named, &args, &options, started),
+    }
+}
+
+/// Checks one package or file and prints its report. `label` names it in the closing line.
+fn check_one(target: &Path, label: &Path, args: &CheckArgs, options: &CompileOptions, started: Instant) -> ExitCode {
+    let front = match front_end(target, options, &SourceOverrides::new()) {
         Ok(front) => front,
         Err(code) => return code,
     };
-    let stats = CheckStats { files: source_file_count(&front), started };
+    let stats = CheckStats { files: source_files(&front).count(), started };
     // The JSON format ends with the check summary (CK12), so nothing may follow it on standard error: the trace of
     // `--explain` is text, and the JSON diagnostics already carry its rule ID, help, and related locations.
     let json = args.diagnostics.format == DiagnosticFormat::Json;
     if front.diags.has_errors() {
-        report_errors("check", &args.target, &front.diags, &front.sources, &args.diagnostics, Some(stats));
+        report_errors("check", label, &front.diags, &front.sources, &args.diagnostics, Some(stats));
         if args.explain && !json {
             explain_memory(&front);
         }
         if args.explain_ownership {
-            show_ownership(&front, &args);
+            show_ownership(&front, args);
         }
         crate::forget_on_exit(front);
         return ExitCode::from(1);
@@ -223,17 +267,149 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         print!("{text}");
     }
     if args.explain_ownership {
-        show_ownership(&front, &args);
+        show_ownership(&front, args);
     }
     crate::forget_on_exit(front);
     ExitCode::SUCCESS
 }
 
+/// Whether a member has something a plain check can check: an entry point (`src/main.bd`, `src/bin/*.bd`, `[[bin]]`)
+/// or a static or shared `[lib]`, the members `burdin build` builds (WS9). A manifest that cannot be read counts, so
+/// loading the member reports why.
+fn has_entry(dir: &Path) -> bool {
+    crate::package_bin_targets(dir).map_or(true, |bins| !bins.is_empty()) || crate::library::dir_is_library(dir)
+}
+
+/// Checks the selected members of a workspace in one run (CK14): each member's front end runs in workspace order, and
+/// their diagnostics are printed together as one report, sorted as one check's are, with a diagnostic two members
+/// share (an error in a library both check) printed once. A member that cannot be loaded prints its error and fails
+/// the run, and the other members are still checked.
+fn check_members(
+    members: &[Member],
+    named: &[String],
+    args: &CheckArgs,
+    options: &CompileOptions,
+    started: Instant,
+) -> ExitCode {
+    // Plain text between JSON lines or in front of a SARIF log would break the reader, so the notes are left out.
+    let notes =
+        !args.diagnostics.quiet && matches!(args.diagnostics.format, DiagnosticFormat::Human | DiagnosticFormat::Short);
+    let mut entries = Vec::new();
+    for member in members {
+        // `--tests` checks a library the way `burdin test` loads it, so every member has something to check (CK5).
+        if args.tests || has_entry(&member.dir) {
+            entries.push(member);
+        } else if named.contains(&member.name) {
+            eprintln!(
+                "error: `{}` has no src/main.bd to check, and `-p` names it; `--tests` checks a library",
+                member.name
+            );
+            return ExitCode::from(1);
+        } else if notes {
+            eprintln!("note: skipped {}: it has no src/main.bd (`--tests` checks it)", member.name);
+        }
+    }
+    let [first, rest @ ..] = entries.as_slice() else {
+        eprintln!("error: no selected package has a src/main.bd to check; `--tests` checks a library");
+        return ExitCode::from(1);
+    };
+    if rest.is_empty() {
+        return check_one(&first.dir, Path::new(&first.name), args, options, started);
+    }
+    if args.print_instances || args.explain_ownership || args.explain {
+        return crate::cli::usage_error(
+            "check",
+            "`--print-instances`, `--explain-ownership`, and `--explain` look at one program: select one package \
+             with `-p` (this check selects several)",
+        );
+    }
+    let mut merged = Merged::default();
+    let mut failed: Vec<&str> = Vec::new();
+    let mut unloaded = false;
+    let mut reached = false;
+    let mut files: BTreeSet<PathBuf> = BTreeSet::new();
+    for member in &entries {
+        // A member that cannot be loaded has printed its error already.
+        let Ok(front) = front_end(&member.dir, options, &SourceOverrides::new()) else {
+            unloaded = true;
+            continue;
+        };
+        reached = true;
+        files.extend(source_files(&front).map(Path::to_path_buf));
+        if front.diags.has_errors() {
+            failed.push(&member.name);
+        }
+        merged.add(&front.diags, &front.sources);
+        crate::forget_on_exit(front);
+    }
+    let Merged { diags, sources, .. } = merged;
+    // A run where no member reached the checks stops like a single check that could not load its package: its errors
+    // are printed, and there is no summary (CK12).
+    if !reached {
+        return ExitCode::from(1);
+    }
+    let stats = CheckStats { files: files.len(), started };
+    if diags.has_errors() {
+        let label = failed.join(", ");
+        report_errors("check", Path::new(&label), &diags, &sources, &args.diagnostics, Some(stats));
+        return ExitCode::from(1);
+    }
+    let shown = print_warnings(&diags, &sources, &args.diagnostics, options.report_clean);
+    if args.diagnostics.format == DiagnosticFormat::Json {
+        eprint!("{}", check_summary_json(&diags, shown, args.diagnostics.error_limit, stats));
+    }
+    if unloaded { ExitCode::from(1) } else { ExitCode::SUCCESS }
+}
+
+/// The diagnostics of several front ends in one [`SourceMap`]: a file two members read (by its path) is added once,
+/// so the same mistake has the same span and [`Diagnostics::absorb`] keeps one copy of it.
+#[derive(Default)]
+struct Merged {
+    diags: Diagnostics,
+    sources: SourceMap,
+    by_path: HashMap<String, FileId>,
+}
+
+impl Merged {
+    fn add(&mut self, diags: &Diagnostics, sources: &SourceMap) {
+        let mut list: Vec<Diagnostic> = diags.iter().cloned().collect();
+        // The files the diagnostics point into, added in the member's own order, so a member's diagnostics keep the
+        // order a check of that member alone prints them in.
+        let mut used = BTreeSet::new();
+        for diagnostic in &mut list {
+            diagnostic.for_each_span_mut(&mut |span| {
+                used.insert(span.file.0);
+            });
+        }
+        let mut ids = HashMap::new();
+        for id in used {
+            let file = sources.get(FileId(id));
+            let merged = *self
+                .by_path
+                .entry(file.path.clone())
+                .or_insert_with(|| self.sources.add(file.path.clone(), file.text.clone()));
+            ids.insert(id, merged);
+        }
+        let mut moved = Diagnostics::default();
+        for mut diagnostic in list {
+            diagnostic.for_each_span_mut(&mut |span| span.file = ids[&span.file.0]);
+            moved.push(diagnostic);
+        }
+        self.diags.absorb(moved);
+    }
+}
+
 /// The source files a check read: every module of every package on disk. The embedded standard library and a
 /// generated module (text the build script produced) are not files the package has, so they are not counted
 /// (`spec/check.md`, CK12).
-fn source_file_count(front: &FrontEnd) -> usize {
-    front.loaded.packages.iter().flat_map(|package| &package.modules).filter(|module| module.text.is_none()).count()
+fn source_files(front: &FrontEnd) -> impl Iterator<Item = &Path> {
+    front
+        .loaded
+        .packages
+        .iter()
+        .flat_map(|package| &package.modules)
+        .filter(|module| module.text.is_none())
+        .map(|module| module.file.as_path())
 }
 
 // ---- ownership events (--explain-ownership) -------------------------------------------------------------
@@ -612,6 +788,19 @@ mod tests {
         assert_eq!(args.format, Some(OwnershipFormat::Json));
         assert!(parse(&argv(&["app", "--explain"])).unwrap().explain);
         assert_eq!(parse(&argv(&["app", "--explain-ownership"])).unwrap().format, None);
+    }
+
+    #[test]
+    fn workspace_selection_flags_are_read() {
+        let args = parse(&argv(&["root", "-p", "app", "--package=lib"])).unwrap();
+        assert_eq!(args.packages, ["app", "lib"]);
+        assert!(args.selects() && !args.workspace);
+        let args = parse(&argv(&["root", "--workspace", "--exclude", "old", "--tests"])).unwrap();
+        assert!(args.workspace && args.tests && args.selects());
+        assert_eq!(args.exclude, ["old"]);
+        assert!(!parse(&argv(&["root"])).unwrap().selects());
+        assert!(parse(&argv(&["root", "--workspace=yes"])).unwrap_err().contains("takes no value"));
+        assert!(parse(&argv(&["root", "-p"])).unwrap_err().contains("package name"));
     }
 
     #[test]

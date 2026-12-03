@@ -16,6 +16,7 @@ output of every failing fixture. The Rust unit tests in `crates/burdin_driver/sr
 ```
 burdin check <file.bd | package directory> [--release | --profile <name>] [--tests] [--const-steps <n>] [diagnostics]
       [--explain-ownership [--fn <name>] [--format <text|json>]] [--explain]
+burdin check <workspace root or member> -p <member>... | --workspace [--exclude <member>]... [--tests] [options]
 ```
 
 `diagnostics` is the group of options every command shares (`--diagnostic-format`, `--color`, `--no-color`, `--width`,
@@ -194,12 +195,48 @@ with `--error-limit 2` showing two, a package reports one file per module, `--ex
 summary matches the schema in `docs/diagnostic.schema.json`, and the golden of the whole JSON output with `elapsed_ms`
 masked.
 
+**CK14. Workspaces: `-p`, `--workspace`, `--exclude`.** The selection flags of `burdin build` (`spec/workspaces.md`,
+WS6-WS7) select the members to check, with the same rules and the same usage errors: the target only locates the
+workspace, so a virtual root is a valid target with a flag, `-p` and `--workspace` do not combine, `--exclude` needs
+`--workspace`, an unknown name is a usage error (exit 2), and outside a workspace `--workspace` is the one package and
+`-p` takes only its own name. Without a flag the command checks the one package its target is, as before, and a virtual
+root is rejected (WS8).
+
+- **What is checked.** Without `--tests`, a selected member is checked when `burdin build` would build it: it has an
+  entry point (`src/main.bd`, `src/bin/*.bd`, `[[bin]]`) or a static or shared `[lib]` (WS9). Another member is skipped
+  with `note: skipped <name>: it has no src/main.bd (`--tests` checks it)` when the default or `--workspace` selected
+  it, and is an error (exit 1) when `-p` named it; if nothing selected can be checked, the command fails (exit 1) and
+  says so. The note is printed in the human and short formats only, and not with `-q`. With `--tests` every selected
+  member is loaded the way `burdin test` loads it (CK5), so libraries and their `test` blocks are checked too.
+- **One report.** Every selected member is checked, in workspace order, even after one fails: a member's errors never
+  hide another's. The diagnostics of all of them are printed together, in the one order DG1 gives (by file in the order
+  the members first report them, then by position), and a diagnostic two members both report (an error in a library
+  that a checked member reaches, CK13, and that is checked itself) is printed once. A failed run ends with one line,
+  `error: could not check <members> (N errors)`, naming the members whose checks found errors; the JSON format ends
+  with one check summary for the whole run (CK12), whose `files` counts each file once. A member that cannot be loaded
+  prints its `error:` line and makes the exit status 1, and the others are still checked.
+- **One program.** `--print-instances`, `--explain-ownership`, and `--explain` look at one checked program, so with
+  more than one member to check they are a usage error that asks for `-p`. When the selection leaves one member, the
+  command is exactly the check of that member, and its closing line names it.
+
+Tests: `tests/check_check.py` (the `workspaces` section, over `tests/check/workspace/` copied to a temporary
+directory): `--workspace` with and without `--tests` (goldens `workspace.txt`, `workspace.tests.txt`), the shared
+error printed once, `-p` of a clean member (silent), of a library (the error, and with `--tests` the golden
+`workspace_kit.tests.txt`), `--exclude`, a member's directory as the target, the JSON summary, the usage errors, and
+the parser test in `crates/burdin_driver/src/check.rs` (`workspace_selection_flags_are_read`); the virtual root without
+a flag in `tests/check_workspace.py`.
+
 ## Choices that are not obvious
 
 - **There is no separate "check" implementation.** The issue asks to reuse the query-based library. That library is a
   later stage 3 item and does not exist yet; `front_end` is the one shared entry point today, and the day the
   query-based library lands it replaces `front_end` for every command at once, `check` included. Nothing in
   `check.rs` would change but the call.
+- **A workspace check merges its members' reports.** Checking each member and printing each report in turn would
+  repeat a library's errors for every member that uses it and end with several closing lines (and several JSON
+  summaries, which breaks CK12's last line). One merged report, deduplicated by file and span, is what a CI gate or a
+  problem list wants. Unlike `burdin build`, the run does not stop at the first failing member: a check produces only
+  diagnostics, so there is nothing later members depend on.
 - **`--tests` is explicit.** Checking `test` blocks needs the test-mode front end, which changes how the entry package
   is loaded and drops the `main` lookup. Doing it silently would hide errors of `main`; doing it only for a package
   without `main.bd` would make the same command check different things in a library and a program. One flag says what

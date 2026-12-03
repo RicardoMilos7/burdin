@@ -852,8 +852,12 @@ fn check() -> Command {
     with_diagnostics(
         Command::new("check")
             .about("Type-check a program and run the memory checks, without generating code")
-            .override_usage("burdin check [file.bd | package directory] [OPTIONS]")
+            .override_usage(
+                "burdin check [file.bd | package directory] [OPTIONS]
+       \n                 burdin check <workspace root> -p <member>... | --workspace [--exclude <member>]... [OPTIONS]",
+            )
             .arg(target_or_here())
+            .args(member_selection())
             .args([
                 release("Check the way `burdin build --release` does"),
                 profile_option(),
@@ -891,7 +895,8 @@ fn check() -> Command {
             .after_help(
                 "Nothing is printed when the program has no errors and no warnings. The exit status is 0 without \
                  errors, 1 with errors, and 2 for a usage error. With --print-instances the report goes to standard \
-                 output. The behavior is spec/check.md.",
+                 output. With -p or --workspace every selected member is checked, and the run prints one report for \
+                 all of them. The behavior is spec/check.md.",
             ),
     )
 }

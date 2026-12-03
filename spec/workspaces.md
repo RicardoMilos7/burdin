@@ -66,11 +66,12 @@ build. Tests: `tests/check_workspace.py` (a standalone package), `tests/check_te
 
 ## Commands
 
-**WS8. Which commands select.** `build`, `run`, `test`, `bench`, `doc`, and `fmt` take the selection flags. A command that
-takes one package (`check`, `lint`, `fix`, `ssr`, `refactor`, `expand`, `asm`, `bloat`, `debug`, `bindgen`, `watch`) takes a
-member's directory or a package's directory, and rejects a virtual root with an error that points at its members and
-the flags that select them (exit status 1), because a virtual root has no package to check.
-Tests: `tests/check_workspace.py` (the virtual root under `check`).
+**WS8. Which commands select.** `build`, `run`, `test`, `bench`, `check`, `doc`, and `fmt` take the selection flags
+(`check`: `spec/check.md`, CK14). A command that takes one package (`lint`, `fix`, `ssr`, `refactor`, `expand`, `asm`,
+`bloat`, `debug`, `bindgen`, `watch`) takes a member's directory or a package's directory, and rejects a virtual root with
+an error that points at its members and the flags that select them (exit status 1), because a virtual root has no package
+to check. `check` without a selection flag is such a command too.
+Tests: `tests/check_workspace.py` (the virtual root under `check`), `tests/check_check.py` (CK14).
 
 **WS9. `burdin build`.** Builds one executable per selected package that has a `src/main.bd`. A selected package without
 one is skipped with `note: skipped <name>: it has no src/main.bd` when the default or `--workspace` selected it, and is an

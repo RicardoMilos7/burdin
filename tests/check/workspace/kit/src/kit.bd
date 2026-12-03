@@ -1,0 +1,11 @@
+// A library: a plain check skips it, `--tests` checks it and its `test` block. The mistake in `double` is reached
+// from `app` too, and a workspace check reports it once.
+
+fn double(n: i32): i32 {
+    n * 2 + "one" //~ E0003
+}
+
+test "double" {
+    let wrong: String = double(2) //~ E0003
+    assert_eq(wrong, String.from("4"))?
+}
