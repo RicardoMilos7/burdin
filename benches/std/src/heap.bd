@@ -1,0 +1,50 @@
+// `std/src/heap.bd` (issue #1030): a binary heap's O(log n) push and pop, and the O(n) bottom-up build from a list.
+// Before, the heap was a sorted list, so every push moved the elements above it and 1M pushes took O(n^2) moves.
+
+// 1M keys in a deterministic random order.
+priv fn shuffled(n: i32): List<i64> {
+    let mut xs = List<i64>.with_capacity(n as usize)
+    let mut r = Random.seeded(1030)
+    let mut i = 0
+    while i < n {
+        xs.push(r.below(1000000000) as i64)
+        i = i + 1
+    }
+    xs
+}
+
+bench "push 1M" {
+    let mut h = PriorityHeap<i64>.new()
+    for x in shuffled(1000000).into_iter() {
+        h.push(x)
+    }
+    black_box(h.len())
+}
+
+bench "push pop 1M" {
+    let mut h = PriorityHeap<i64>.new()
+    for x in shuffled(1000000).into_iter() {
+        h.push(x)
+    }
+    let mut total: i64 = 0
+    while !h.is_empty() {
+        total = total + h.pop().unwrap() % 1000
+    }
+    black_box(total)
+}
+
+bench "from_list 1M" {
+    let h = PriorityHeap<i64>.from_list(shuffled(1000000))
+    black_box(h.len())
+}
+
+bench "interleaved push pop 1M" {
+    // A scheduler's pattern: the heap stays 1000 long while 1M elements pass through it.
+    let mut h = PriorityHeap<i64>.from_list(shuffled(1000))
+    let mut total: i64 = 0
+    for x in shuffled(1000000).into_iter() {
+        h.push(x)
+        total = total + h.pop().unwrap() % 1000
+    }
+    black_box(total)
+}

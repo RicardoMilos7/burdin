@@ -43,7 +43,9 @@ prints the address (`burdin std --open` also opens a browser).
   compares with `==` when its elements do, and is `Iterable`, so lazy adapters (`map`, `filter`, `fold`, `rev`, ...)
   chain directly on it without `.iter()`.
 - **`Map<K, V>`** and **`Set<T>`**. Hash-based collections with entry operations and views. A map has no order.
-- **`Deque<T>`** and **`PriorityHeap<T>`**. A double-ended queue and a priority queue.
+- **`Deque<T>`** and **`PriorityHeap<T>`**. A double-ended queue and a priority queue. The priority queue is a binary
+  heap (O(log n) `push` and `pop`); equal priorities come out in push order, and `iter()` walks from the highest
+  priority to the lowest.
 - **`Once<T>`** and **`Lazy<T, F>`**. Values computed once, on first use.
 - **Collecting.** Building a `List`, `Map`, or `Set` from an iterator, and extending a collection from one.
 

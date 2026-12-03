@@ -1358,12 +1358,13 @@ Tests: `std/src/deque.bd`, `std/src/iter.bd`, `m24_stdlib/deque_balance`.
 
 ## `PriorityHeap<T>` (issue #192)
 
-`std.heap` is a priority queue ordered by `Ord`. The elements are kept in ascending order in one list, so the greatest
-element is the last one: `peek` and `pop` are O(1), `push` finds its place with a binary search (O(log n)
-comparisons) and moves the elements above it, and iterating in priority order is walking the list backwards. It is
-not a binary heap: swapping two elements of one list needs a placeholder value the language does not have, and the
-sorted list gives iteration in priority order for free. Elements that compare equal come out in the order they were
-pushed. The element type only needs an `Ord` bound, which a type with an `Ord` impl also satisfies.
+`std.heap` is a priority queue ordered by `Ord`. It is a binary max-heap in one list (issue #1030): `peek` is O(1),
+`push` and `pop` are O(log n) comparisons and swaps, and `from_list`, `from`, `from_iter`, and an `extend` or
+`extend_iter` that adds many elements rebuild the heap bottom-up in O(n) (an `extend` that adds few elements to a large
+heap sifts each one up instead, whichever does fewer comparisons). Elements that compare equal come out in the order
+they were pushed: each element carries the number of its push (eight bytes), which breaks ties, and the elements of
+one `from_list` or `extend` count as pushed in their order. The element type only needs an `Ord` bound, which a type
+with an `Ord` impl also satisfies.
 
 ```
 struct PriorityHeap<T: Ord> {
@@ -1379,22 +1380,24 @@ struct PriorityHeap<T: Ord> {
     fn peek(self): Option<&T>
     fn clear(mut self)
     fn into_sorted_list(own self): List<T>            // highest priority first
-    fn iter(self): PriorityHeapIter<&PriorityHeap<T>, T>   // yields &T, highest priority first
+    fn iter(self): PriorityHeapIter<&PriorityHeap<T>, T>   // yields &T, highest priority first; sorts once, O(n log n)
     fn clone(self): PriorityHeap<T>                   // T: Clone
 }
 ```
 
-`PriorityHeap<T>` implements `Index<T>` (`h[0]` is the element `pop` returns next; past the end it panics with
-`PriorityHeap index out of bounds`), `Debug` (`[9, 5, 1]`, highest priority first), and `Iterable<&T>`. To get a
-min-heap, wrap the elements in `Reverse<T>`.
+The storage order is not the priority order, so a heap has no `Index` (issue #1030 removed `h[i]`, which would sort
+on every access). `iter()` sorts the positions of the elements once, without cloning them, and then yields views from
+the highest priority to the lowest; `Debug` (`[9, 5, 1]`, highest priority first) and `==` walk the same order, and
+`into_sorted_list` pops every element (O(n log n)). `Iterable<&T>` is implemented through `iter()`; `HeapSlots<T>` is the
+helper interface its iterator reads the heap through. The elements still in a heap when it is dropped are dropped in
+storage order. To get a min-heap, wrap the elements in `Reverse<T>`.
 
-`PriorityHeap<T>` derives `Eq` (issue #928, `derives.md`): two heaps are equal when their sorted lists are equal
-element by element, so when their elements are equal in priority order. Elements that `Ord` ranks equal keep their push
-order, so an `Ord` that ignores a field can make two heaps with the same elements unequal. `Hash` is not implemented.
-Tests: `std/src/heap.bd`.
+`PriorityHeap<T>` implements `Eq` by hand (issue #928, `derives.md`): two heaps are equal when they hold equal elements
+in priority order, whatever their storage order. Elements that `Ord` ranks equal keep their push order, so an `Ord` that
+ignores a field can make two heaps with the same elements unequal. `Hash` is not implemented.
 
-Tests: `std/src/heap.bd`,
-`m24_stdlib/heap_needs_ord`.
+Tests: `std/src/heap.bd`, `m24_stdlib/heap_needs_ord`, `m24_stdlib/heap_binary` (100,000 elements in O(n log n)
+comparisons and an O(n) build from a list); benchmarks: `benches/std/src/heap.bd`.
 
 ## `Once<T>` and `Lazy<T, F>` (issue #420)
 
@@ -1801,7 +1804,7 @@ change to one of them is also checked against the others:
   with `DateTime` formatting, and a seeded `Random` shuffle.
 
 Every public function of `Set`, `Deque`, `PriorityHeap`, `Path`, the time types, `Random`, and the character
-predicates (apart from the `DequeLen` and `HeapLen` helper interfaces the iterators use) is called by at least one test in `tests/`. The compile-fail cases are `set_needs_eq` and `heap_needs_ord`
+predicates (apart from the `DequeLen` and `HeapSlots` helper interfaces the iterators use) is called by at least one test in `tests/`. The compile-fail cases are `set_needs_eq` and `heap_needs_ord`
 (E0141, an element type that does not meet the container's bound) and `time_const_impure` (E0224, the clocks, sleep,
 and the entropy source at compile time). There is no new diagnostic.
 
@@ -2793,7 +2796,7 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Float parsing | `std/src/float.bd` |
 | Float functions | `std/src/float.bd`, `m24_stdlib/float_unknown_names` |
 | Characters | `std/src/unicode.bd` |
-| `PriorityHeap` | `std/src/heap.bd`, `m24_stdlib/heap_needs_ord`, `std/src/heap.bd` |
+| `PriorityHeap` | `std/src/heap.bd`, `m24_stdlib/heap_needs_ord`, `m24_stdlib/heap_binary` |
 | Mutable iteration | `std/src/iter.bd`, `m24_stdlib/iter_mut_mutates_collection`, `m24_stdlib/iter_mut_nested_loops`, `m24_stdlib/iter_mut_hold_past_loop`, `m24_stdlib/iter_mut_immutable`, `m24_stdlib/iter_mut_map_key_readonly`, `m24_stdlib/iter_mut_no_iter_mut`, `m24_stdlib/iter_mut_const` |
 | `Deque` | `std/src/deque.bd` |
 | `Set` | `std/src/set.bd`, `m24_stdlib/set_needs_eq` |
