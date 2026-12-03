@@ -32,7 +32,7 @@ pub(crate) use reflect::RESERVED_MEMBERS;
 
 use crate::builtins::builtin_type;
 use crate::generics::Bound;
-use crate::globals::{Globals, TypeName};
+use crate::globals::{Global, Globals, TypeName};
 use crate::types::compatible;
 use burdin_diag::{Code, Diagnostics, SourceMap, Span};
 use burdin_syntax::ast;
@@ -369,7 +369,18 @@ impl<'a> FnCx<'a> {
         path.first().is_some_and(|first| {
             // A local of the enclosing function that the closure captures shadows a module of the same name.
             let captured = self.captures_name(&first.name);
-            self.lookup(&first.name).is_none() && !captured && self.globals.value(self.module, &first.name).is_none()
+            if self.lookup(&first.name).is_some() || captured {
+                return false;
+            }
+            match self.globals.value(self.module, &first.name) {
+                None => true,
+                // A function (such as the prelude's `args()`) has no fields or methods, so when a module of that name
+                // exists in scope (`args.Command`), the dotted path names the module rather than the function.
+                Some(Global::Func(_) | Global::Generic(_) | Global::Extern(_)) => {
+                    self.globals.resolve_module_path(self.module, std::slice::from_ref(&first.name)).is_some()
+                }
+                Some(Global::Const(_) | Global::Static(_)) => false,
+            }
         })
     }
 

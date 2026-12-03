@@ -136,8 +136,8 @@ is an error that points you to `use json`. The [packages reference](https://gith
 describes how the compiler finds official packages and how `burdin.lock` pins them.
 
 The editor helps with them. Typing the start of a package's name offers it (`htt` offers `http`). Accepting a completion
-from a package that the file does not load adds its `use` line for you: `http.Cli` accepting `Client`, or a bare
-`Client` accepting `http.Client`. Writing `http.Client` without that `use` gets a quick fix titled "import http" that
+from a package that the file does not load adds its `use` line for you: `http.Cli` accepting `Client` adds `use http`,
+and a bare `Client` accepting `http.Client` inserts `Client` and adds `use http.Client`. Writing `http.Client` without that `use` gets a quick fix titled "import http" that
 adds it, and a bare `Client` gets "import http.Client", which adds `use http.Client`.
 
 ## Libraries
