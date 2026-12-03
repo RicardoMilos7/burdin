@@ -94,6 +94,33 @@ fn iterator_adapters_hover_as_methods_and_a_module_path_names_a_type() {
     assert_eq!(s.client.shutdown(), 0);
 }
 
+/// The `Iterator` methods whose functions are in `std` (`sum`, `max`, `cloned`; `spec/iterators.md`, IT9, IT13) hover
+/// as methods with the function's documentation, and an adapter's item type is the one its impl block names.
+#[test]
+fn iterator_methods_in_std_hover_as_methods_and_type_the_closures_after_them() {
+    let mut s = open();
+    for (needle, method) in [
+        (".sum()", "fn sum(own self): T where T: Number"),
+        (".max()", "fn max(own self): Option<T> where T: Ord"),
+        (".cloned()", "fn cloned<U: Clone>(own self): ClonedIter<Self, U> where Self: Iterator<&U>"),
+    ] {
+        let markdown = s.hover(needle, 1);
+        assert!(markdown.contains(method) && markdown.contains("method of `Iterator`"), "{needle}: {markdown}");
+    }
+    assert!(s.hover(".sum()", 1).contains("starting from 0"), "the documentation of `iter_sum`");
+    let location = s.call("textDocument/definition", ".sum()", 1);
+    assert!(location.get("uri").as_str().is_some_and(|u| u.ends_with("/iter.bd")), "{}", location.to_text());
+    // `ClonedIter<I, U> : Iterator<U>` makes the item of `names.keys().cloned()` a `String`.
+    let key = s.hover("|key|", 1);
+    assert!(key.contains("key: String"), "{key}");
+    // After the rejected `sorted()` the item is the `T` of `ListIntoIter<T, A> : Iterator<T>`, with `A` left out.
+    let view = s.hover("|view|", 1);
+    assert!(view.contains("view: &String"), "{view}");
+    let total = s.hover("total =", 0);
+    assert!(total.contains("let total: i32"), "{total}");
+    assert_eq!(s.client.shutdown(), 0);
+}
+
 #[test]
 fn inlay_hints_name_only_arguments_the_user_wrote() {
     let mut s = open();

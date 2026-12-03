@@ -43,5 +43,11 @@ fn main() {
     let mut seen = Map.new<String, i32>()
     seen.insert("a".to_string(), 1)
     let color = Color.Red
+    let total = points.iter().map(|p| p.norm()).sum()
+    // `missing` is an unknown name on purpose: the chain after `cloned()` is read from the declarations.
+    let names: Map<String, i32> = Map.new()
+    let longest = names.keys().cloned().map(|key| key.len() + missing).max()
+    // A view of a `String` is not `Ord`, so `sorted` is an error and the rest of the chain is untyped.
+    let first = names.keys().sorted().map(|view| view.len()).next()
     println("{norms:?} {}", Arg.flag("x").short('x').help("x"))
 }

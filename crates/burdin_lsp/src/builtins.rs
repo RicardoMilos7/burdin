@@ -12,6 +12,9 @@ use std::sync::OnceLock;
 /// The path the databases would give the file; it is materialized beside the standard library's modules.
 pub const PATH: &str = "<std>/builtins.bd";
 
+/// The standard library's iteration module, whose `iter_<name>` functions stand for `Iterator` methods.
+pub const ITER_PATH: &str = "<std>/iter.bd";
+
 /// The declarations, from the standard library's sources.
 const SOURCE: &str = include_str!("../../../std/src/builtins.bd");
 

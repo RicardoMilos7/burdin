@@ -1840,9 +1840,10 @@ stops after the upper endpoint without computing `upper + 1`, so it does not ove
 `for_each`, `reduce`, `partition`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `try_fold`, and `try_for_each`), the
 `Iterable<T>` (`type Iter: Iterator<T>` and `fn iter(self): Self.Iter`), and `DoubleEndedIterator<T>` (`next_back`). The adapters that need a particular kind of source are
 compiler-resolved functions on any iterator: `flatten`, `cloned`, `copied`, `cycle`, and `rev` (`iterators.md`, IT13,
-IT14). The compiler implements both for arrays, slices, `List`, `Map`, and ranges, and adds `sum` and `product`
-for iterators of integers or floats; `std` also holds the functions behind `min`, `max`, `eq`, and `cmp` between
-iterators, which need a bound on the item type; `std` declares the adapter
+IT14). The compiler implements both for arrays, slices, `List`, `Map`, and ranges; `std` also holds the functions
+behind `min`, `max`, `eq`, and `cmp` between iterators, which need a bound on the item type, and behind `sum` and
+`product` on iterators of integers or floats (`iter_sum` and `iter_product`, through the private interface `Number`
+that `std` implements for every integer and float type); `std` declares the adapter
 types `MapIter`, `FilterIter`, `TakeIter`, and `SkipIter`. A program implements the interfaces to make its own type
 work with `for` and the adapters. The rules, the item types, and the second-class restrictions are in
 [`iterators.md`](iterators.md).

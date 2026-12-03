@@ -8,7 +8,7 @@ use crate::globals::adt_key;
 use burdin_diag::{Code, Span};
 use burdin_syntax::ast;
 use burdin_tir::place::{is_place_expr, place_root};
-use burdin_tir::{self as tir, BinOp, LocalId, LocalKind, Method, Pat, Ty};
+use burdin_tir::{self as tir, LocalId, LocalKind, Method, Pat, Ty};
 
 impl FnCx<'_> {
     /// The protocol's methods on a receiver that is not an ordinary method of a user type: `next` on a built-in
@@ -112,11 +112,11 @@ impl FnCx<'_> {
             }
             return self.iterator_method(iter_expr, name, explicit, args, span, expect);
         }
-        if (name.name == "sum" || name.name == "product")
+        if crate::globals::ITERATOR_NUMBER_FNS.contains(&name.name.as_str())
             && args.is_empty()
             && let Some(item) = self.globals.iterator_item(&recv.ty, &self.bounds)
         {
-            return Some(self.iterator_sum(recv, &item, name.name == "product", span));
+            return Some(self.iterator_sum(recv, &item, &name.name, args, span));
         }
         // `min`, `max`, `eq`, and `cmp` need `T: Ord` (or `Eq`) on the interface's own item type, so they are
         // functions in `std` that take the iterator; the compiler hands them the item type.
@@ -216,7 +216,7 @@ impl FnCx<'_> {
     /// Whether `name` is an `Iterator` adapter or consumer that applies directly to an `Iterable` by calling `iter()`
     /// first (`spec/iterators.md`, IT10). `next` and `next_back` are excluded so an `Iterable` is never a cursor.
     fn is_iterable_adapter_or_consumer(&self, name: &str, args: &[ast::Arg]) -> bool {
-        if (name == "sum" || name == "product") && args.is_empty() {
+        if crate::globals::ITERATOR_NUMBER_FNS.contains(&name) && args.is_empty() {
             return true;
         }
         if self.globals.iterator_item_fn(name).is_some() {
@@ -282,14 +282,13 @@ impl FnCx<'_> {
         Some(self.generic_call_checked(g, name, args, vec![arg], span, Some(ty)))
     }
 
-    /// `it.sum()` and `it.product()`: the sum or product of an iterator of integers or floats, written as an
-    /// ordinary loop by the compiler because stage 1 has no arithmetic bound to express it in `std`. The loop uses
-    /// the ordinary `+` or `*`, so an integer overflow behaves as it does there (spec/iterators.md, IT9).
-    fn iterator_sum(&mut self, recv: tir::Expr, item: &Ty, product: bool, span: Span) -> tir::Expr {
-        let method = if product { "product" } else { "sum" };
-        let int = match item {
-            Ty::Int(_) | Ty::Float(_) => item.clone(),
-            Ty::Ref { inner, .. } if matches!(**inner, Ty::Int(_) | Ty::Float(_)) => (**inner).clone(),
+    /// `it.sum()` and `it.product()`: calls to `iter_sum` and `iter_product` in `std`, or to their `_views` forms for
+    /// an iterator of `&T` (spec/iterators.md, IT9). The compiler supplies `T` and keeps the check that the items are
+    /// integers or floats, so any other item is E0141 here rather than an unmet bound on a private `std` interface.
+    fn iterator_sum(&mut self, recv: tir::Expr, item: &Ty, method: &str, args: &[ast::Arg], span: Span) -> tir::Expr {
+        let (number, views) = match item {
+            Ty::Int(_) | Ty::Float(_) => (item.clone(), false),
+            Ty::Ref { inner, .. } if matches!(**inner, Ty::Int(_) | Ty::Float(_)) => ((**inner).clone(), true),
             _ => {
                 self.diags.error(
                     Code::BOUND_NOT_SATISFIED,
@@ -299,63 +298,13 @@ impl FnCx<'_> {
                 return error_expr(span);
             }
         };
-        let iter_ty = recv.ty.clone();
-        let it = self.declare_hidden("__iter", iter_ty.clone(), true, LocalKind::Owned);
-        let sum = self.declare_hidden("__sum", int.clone(), true, LocalKind::Owned);
-        let x = self.declare_hidden("__item", item.clone(), false, LocalKind::Owned);
-        let mode = self.bind_mode(item, true);
-        let next = self.iterator_next_call(mk(tir::ExprKind::Local(it), iter_ty.clone(), span), item, span);
-        let value = if item.is_ref() {
-            mk(tir::ExprKind::DerefRef(Box::new(mk(tir::ExprKind::Local(x), item.clone(), span))), int.clone(), span)
-        } else {
-            mk(tir::ExprKind::Local(x), item.clone(), span)
+        let std_name = if views { format!("iter_{method}_views") } else { format!("iter_{method}") };
+        let Some(g) = self.globals.std_generic(&std_name) else {
+            self.diags.error(Code::UNKNOWN_NAME, span, format!("`{method}` needs the standard library"));
+            return error_expr(span);
         };
-        let added = mk(
-            tir::ExprKind::Binary(
-                if product { BinOp::Mul } else { BinOp::Add },
-                Box::new(mk(tir::ExprKind::Local(sum), int.clone(), span)),
-                Box::new(value),
-            ),
-            int.clone(),
-            span,
-        );
-        let assign = mk(
-            tir::ExprKind::Assign(Box::new(mk(tir::ExprKind::Local(sum), int.clone(), span)), Box::new(added)),
-            Ty::Unit,
-            span,
-        );
-        let body = mk(
-            tir::ExprKind::Block(tir::Block { stmts: vec![tir::Stmt::Expr(assign)], tail: None, close: span }),
-            Ty::Unit,
-            span,
-        );
-        let arms = vec![
-            tir::Arm { pat: Pat::Variant(1, vec![Pat::Binding(x, mode)]), guard: None, body },
-            tir::Arm {
-                pat: Pat::Variant(0, Vec::new()),
-                guard: None,
-                body: mk(tir::ExprKind::Break { label: None, value: None }, Ty::Never, span),
-            },
-        ];
-        let matched = mk(tir::ExprKind::Match(Box::new(next), arms), Ty::Unit, span);
-        let looped = mk(
-            tir::ExprKind::Loop(tir::Block { stmts: Vec::new(), tail: Some(Box::new(matched)), close: span }),
-            Ty::Unit,
-            span,
-        );
-        let init = tir::Stmt::Let(Pat::Binding(it, self.bind_mode(&iter_ty, true)), recv, None);
-        let zero_mode = self.bind_mode(&int, true);
-        let start = match (&int, product) {
-            (Ty::Float(_), _) => tir::ExprKind::Float(if product { 1.0 } else { 0.0 }),
-            (_, _) => tir::ExprKind::Int(i128::from(product)),
-        };
-        let zero = tir::Stmt::Let(Pat::Binding(sum, zero_mode), mk(start, int.clone(), span), None);
-        let block = tir::Block {
-            stmts: vec![init, zero, tir::Stmt::Expr(looped)],
-            tail: Some(Box::new(mk(tir::ExprKind::Local(sum), int.clone(), span))),
-            close: span,
-        };
-        mk(tir::ExprKind::Block(block), int, span)
+        let seed = [("T".to_string(), number)];
+        self.generic_call_with_receiver_seeded(g, recv, method, args, &seed, span)
     }
 
     /// A compiler-made local (no user name can collide with `__iter`).

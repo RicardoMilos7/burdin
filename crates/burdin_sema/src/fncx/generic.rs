@@ -298,7 +298,7 @@ impl FnCx<'_> {
         }
         // `sum`, `product`, and the item/shape-bound iterator helpers are compiler-known or functions in `std`,
         // not interface methods, so they apply to a type parameter bounded by `Iterator` here.
-        if (matches!(name.name.as_str(), "sum" | "product")
+        if (crate::globals::ITERATOR_NUMBER_FNS.contains(&name.name.as_str())
             || self.globals.iterator_item_fn(&name.name).is_some()
             || self.globals.iterator_adapter_fn(&name.name).is_some())
             && let Some(e) = self.iterator_method(recv.clone(), name, explicit, args, span, expect)

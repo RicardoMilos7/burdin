@@ -692,7 +692,9 @@ fn arrays_and_slices_offer_the_slice_methods_and_a_list_does_not() {
         for name in ["map", "filter", "fold", "count"] {
             assert!(items.iter().any(|l| l == name), "{what}: {name} missing: {items:?}");
         }
-        assert!(excludes(items, &["next", "next_back", "is_ascii", "join", "concat"]), "{what}: {items:?}");
+        // `is_ascii` is an extension of `[u8]` only. `join` and `concat` are `Iterator` methods in `std` (`[1, 2].join(", ")`
+        // is "1, 2"), offered whatever the item type, so they are not the `[str]` and `[[T]]` extensions here.
+        assert!(excludes(items, &["next", "next_back", "is_ascii"]), "{what}: {items:?}");
     }
     // A slice parameter is an `Iterator` (`spec/iterators.md`, IT5), so the adapters apply to it directly; it has no
     // `iter_mut`, and its element type picks the specialised extensions.
@@ -704,7 +706,8 @@ fn arrays_and_slices_offer_the_slice_methods_and_a_list_does_not() {
     for name in SLICE_METHODS.iter().chain(&["map", "filter", "fold", "len"]) {
         assert!(slice.iter().any(|l| l == name), "{name}: {slice:?}");
     }
-    assert!(excludes(&slice, &["iter_mut", "is_ascii", "join", "concat", "to_ascii_lowercase"]), "{slice:?}");
+    // `join` and `concat` are offered as `Iterator` methods (see above), not as the `[str]` and `[[T]]` extensions.
+    assert!(excludes(&slice, &["iter_mut", "is_ascii", "to_ascii_lowercase"]), "{slice:?}");
     let bytes = labels_in_function(
         "fn size_of(data: [u8]): usize {
 ",
@@ -981,7 +984,12 @@ fn ranges_tuples_and_iterators_have_members() {
     let cases: [(&str, &[&str], &[&str]); 6] = [
         // A range clones, compares, and gives its iterator; it is `Iterable`, so the adapters apply to it directly
         // (`spec/iterators.md`, IT10), but it is not an iterator itself.
-        ("r", &["clone", "cmp", "iter", "into_iter", "map", "filter"], &["next", "contains"]),
+        // `contains`, `min`, and `sum` are `Iterator` methods whose functions are in `std` (`(0..5).contains(3)`).
+        (
+            "r",
+            &["clone", "cmp", "iter", "into_iter", "map", "filter", "contains", "min", "sum"],
+            &["next", "next_back"],
+        ),
         ("t", &["clone", "cmp"], &["iter", "map"]),
         // `chars()` is a `Chars<str>` iterator (issue #1083): the adapters and `next_back`, and no list methods.
         ("ch", &["next", "next_back", "map", "count"], &["push", "len", "into_iter"]),

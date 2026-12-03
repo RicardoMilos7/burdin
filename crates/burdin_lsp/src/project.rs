@@ -283,7 +283,11 @@ impl Package {
             let text = self.db.file_text(path)?;
             let mut diags = Diagnostics::default();
             let ast = burdin_syntax::parse(FileId(0), text, &mut diags);
-            let ix = Rc::new(FileIndex::new(&ast, text));
+            let mut ix = FileIndex::new(&ast, text);
+            if path == builtins::ITER_PATH {
+                ix.add_iterator_methods();
+            }
+            let ix = Rc::new(ix);
             self.shared_indexes.borrow_mut().insert(path.to_string(), ix.clone());
             return Some(ix);
         }

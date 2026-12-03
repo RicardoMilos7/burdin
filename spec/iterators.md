@@ -250,9 +250,14 @@ non-`Copy` values) does not, and a float has neither. Both are E0141; `min_by`/`
 (`a.cmp(*b)`), or `into_iter` over an owned list, are the ways around it. Integers and other `Copy` items are yielded by
 value, so `xs.iter().min()` works on a `List<i32>`.
 
-**`sum` and `product`.** The compiler writes both as an ordinary loop over `+` or `*`, starting from 0 and 1, on an
-iterator of integers or floats or of views of them (anything else is E0141). Overflow is therefore the overflow of the
-operator: an integer `sum` or `product` that overflows panics in the checked (debug) build and wraps in the release
+**`sum` and `product`.** Both are `std` functions, like `min`: `iter_sum` and `iter_product` in `std/src/iter.bd`
+(and `iter_sum_views` and `iter_product_views` for an iterator of views, `&T`, which add or multiply `*x`). Each is an
+ordinary loop that starts from `T.zero()` or `T.one()` and combines the items with `plus` or `times` of the private
+interface `Number`, which `std` implements for every integer and float type with the operator itself (`self +
+other`, `self * other`). A primitive does not implement `Add` or `Mul` (operator overloading is for user types,
+`operators.md`), so the bound is `Number`. The compiler only picks the function and hands it the item type; it keeps
+the check that the item is an integer or a float, or a view of one, and anything else is E0141 at the call (`sum` needs
+an iterator of integers or floats). Overflow is therefore the overflow of the operator: an integer `sum` or `product` that overflows panics in the checked (debug) build and wraps in the release
 build, exactly as `a + b` does; a float never traps. An empty iterator gives 0 for `sum` and 1 for `product`.
 
 **`try_fold` and `try_for_each`** short-circuit on a `Result`. The error type `E` is inferred from the closure's
@@ -310,9 +315,10 @@ had kept the name `any_item`; issue #933 replaced it, so `any_item` is no longer
 instantiated on demand for each receiver type, whether the receiver is built in or a user type. They are ordinary `std` code: `MapIter`, `FilterIter`, `TakeIter`, and
 `SkipIter` are generic structs whose `next` calls the source's `next` and the closure.
 
-`it.sum()` and `it.product()` are compiler-known: on an iterator of integers or floats they synthesize the loop that
-adds or multiplies every item, and they are E0141 on an iterator that yields anything else. They also accept views of
-numbers (`&T` where `T` is an integer or a float).
+`it.sum()` and `it.product()` are `std` functions (`iter_sum`, `iter_product`) the compiler calls on an iterator of
+integers or floats, or of views of them (`&T` where `T` is an integer or a float), and they are E0141 on an iterator
+that yields anything else. No iterator method is synthesized by the compiler: each is an `Iterator<T>` default
+method or a generic function in `std` the compiler dispatches to.
 
 **IT10 Direct chaining on `Iterable` (issue #1082).** Every lazy adapter and consumer of `Iterator<T>` — the default
 methods of IT9 (`map`, `filter`, `take`, `skip`, `fold`, `count`, `any`, `all`, `find`, `enumerate`, `zip`, `chain`,
