@@ -1,0 +1,7 @@
+error kind: UnknownSubcommand
+error: unknown subcommand 'ad'
+  did you mean 'add'?
+
+Usage: cli --name <NAME> [OPTIONS] [COMMAND]
+
+For more information, try 'cli --help'.

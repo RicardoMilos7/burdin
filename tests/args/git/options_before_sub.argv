@@ -1,0 +1,7 @@
+-C
+/tmp
+--no-pager
+add
+-f
+a
+b

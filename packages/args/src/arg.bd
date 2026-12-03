@@ -1,0 +1,383 @@
+// `Arg`: one argument of a command (spec/args.md, ARG2, ARG3).
+
+use util.kebab
+
+/// What an argument is: a flag (present or not), a count (a flag that may repeat, `-vvv`), an option (`--name value`),
+/// or a positional value.
+///
+/// ```
+/// # use args.ArgKind
+/// assert(ArgKind.Flag != ArgKind.Count)
+/// ```
+enum ArgKind : Copy, Clone, Eq, Debug {
+    Flag,
+    Count,
+    Option,
+    Positional,
+}
+
+/// One argument of a command, built by chaining. Every method takes the argument and returns the changed one.
+///
+/// ```
+/// # use args.Arg
+/// let a = Arg.option("jobs").short('j').value_name("N").default("4").env("TOOL_JOBS").help("Parallel jobs")
+/// assert_eq(a.id.as_str(), "jobs")
+/// assert_eq(a.short, Option.Some('j'))
+/// ```
+struct Arg : Clone, Debug {
+    /// The name the value is read by (`Matches.get("jobs")`), and the long name unless `long` changes it.
+    id: String,
+    kind: ArgKind,
+    /// The `--long` spelling without the dashes; `None` for a positional argument.
+    long: Option<String>,
+    short: Option<char>,
+    /// What the value is called in help: `--jobs <N>`.
+    value_name: Option<String>,
+    help: Option<String>,
+    default: Option<String>,
+    /// The environment variable read when the argument is not on the command line.
+    env: Option<String>,
+    /// The values the argument accepts; empty for any value.
+    choices: List<String>,
+    /// The enum variant behind each choice, when `choices_of` set them (ARG14).
+    variants: List<String>,
+    /// Whether an option may be given more than once, or a positional collects every remaining value.
+    repeated: bool,
+    required: bool,
+    hidden: bool,
+    /// Whether the argument is a field of the struct `parse_into` reads (set by `derive Args`, ARG13).
+    field: bool,
+}
+
+Arg {
+    priv fn make(id: str, kind: ArgKind, own long: Option<String>): Arg {
+        Arg {
+            id: id.to_string(),
+            kind,
+            long,
+            short: Option.None,
+            value_name: Option.None,
+            help: Option.None,
+            default: Option.None,
+            env: Option.None,
+            choices: List<String>.new(),
+            variants: List<String>.new(),
+            repeated: false,
+            required: false,
+            hidden: false,
+            field: false,
+        }
+    }
+
+    /// A flag: `--verbose`, present or not. The long name is the id with `_` written as `-`.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.flag("dry_run")
+    /// assert_eq(a.long, Option.Some("dry-run".to_string()))
+    /// ```
+    fn flag(id: str): Arg {
+        Arg.make(id, ArgKind.Flag, Option.Some(kebab(id)))
+    }
+
+    /// An option that takes a value: `--jobs 4`, `--jobs=4`, `-j 4`.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.option("jobs")
+    /// assert_eq(a.long, Option.Some("jobs".to_string()))
+    /// ```
+    fn option(id: str): Arg {
+        Arg.make(id, ArgKind.Option, Option.Some(kebab(id)))
+    }
+
+    /// A positional argument, filled in order.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.positional("files")
+    /// assert(a.long.is_none())
+    /// ```
+    fn positional(id: str): Arg {
+        Arg.make(id, ArgKind.Positional, Option.None)
+    }
+
+    /// The short spelling, `-v`.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.flag("verbose").short('v')
+    /// assert_eq(a.short, Option.Some('v'))
+    /// ```
+    fn short(own self, c: char): Arg {
+        let mut a = self
+        a.short = Option.Some(c)
+        a
+    }
+
+    /// The long spelling, `--name`, instead of the id's.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.option("jobs").long("threads")
+    /// assert_eq(a.long, Option.Some("threads".to_string()))
+    /// ```
+    fn long(own self, name: str): Arg {
+        let mut a = self
+        a.long = Option.Some(name.to_string())
+        a
+    }
+
+    /// What the value is called in help and usage.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.option("jobs").value_name("N")
+    /// assert_eq(a.display_value().as_str(), "N")
+    /// ```
+    fn value_name(own self, name: str): Arg {
+        let mut a = self
+        a.value_name = Option.Some(name.to_string())
+        a
+    }
+
+    /// The help line.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.option("jobs").help("Parallel jobs")
+    /// assert_eq(a.help, Option.Some("Parallel jobs".to_string()))
+    /// ```
+    fn help(own self, text: str): Arg {
+        let mut a = self
+        a.help = Option.Some(text.to_string())
+        a
+    }
+
+    /// The value used when the argument is absent from the command line and the environment.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.option("jobs").default("4")
+    /// assert_eq(a.default, Option.Some("4".to_string()))
+    /// ```
+    fn default(own self, value: str): Arg {
+        let mut a = self
+        a.default = Option.Some(value.to_string())
+        a
+    }
+
+    /// The environment variable that gives the value when the command line does not (ARG8).
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.option("jobs").env("TOOL_JOBS")
+    /// assert_eq(a.env, Option.Some("TOOL_JOBS".to_string()))
+    /// ```
+    fn env(own self, name: str): Arg {
+        let mut a = self
+        a.env = Option.Some(name.to_string())
+        a
+    }
+
+    /// The values the argument accepts. A value that is not one is an error with a suggestion.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.option("color").choices(["auto", "always", "never"])
+    /// assert_eq(a.choices.len(), 3)
+    /// ```
+    fn choices<const N: usize>(own self, values: [str; N]): Arg {
+        let mut a = self
+        a.choices.clear()
+        a.variants.clear()
+        for v in values {
+            a.choices.push(v.to_string())
+        }
+        a
+    }
+
+    /// The choices of an enum: the kebab-case names of its unit variants (`DryRun` is `dry-run`). Reading the value
+    /// into the enum with `parse_into` then maps each choice back to its variant exactly (ARG14).
+    ///
+    /// ```
+    /// # use args.Arg
+    /// enum Mode { Fast, VerySlow }
+    /// let a = Arg.option("mode").choices_of<Mode>()
+    /// assert_eq(a.choices[1].as_str(), "very-slow")
+    /// assert_eq(a.variants[1].as_str(), "VerySlow")
+    /// ```
+    fn choices_of<E>(own self): Arg {
+        let mut a = self
+        a.choices.clear()
+        a.variants.clear()
+        for variant in E.variants {
+            if variant.arity == 0 {
+                a.choices.push(kebab(variant.name.as_str()))
+                a.variants.push(variant.name.clone())
+            }
+        }
+        a
+    }
+
+    /// A flag that counts how many times it is given: `-vvv` is 3.
+    ///
+    /// ```
+    /// # use args.{Arg, ArgKind}
+    /// let a = Arg.flag("verbose").count()
+    /// assert_eq(a.kind, ArgKind.Count)
+    /// ```
+    fn count(own self): Arg {
+        let mut a = self
+        a.kind = ArgKind.Count
+        a.repeated = false
+        a.required = false
+        a
+    }
+
+    /// An option that may be given more than once (`--tag a --tag b`), or a positional that collects every
+    /// remaining value.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.option("tag").repeated()
+    /// assert(a.repeated)
+    /// ```
+    fn repeated(own self): Arg {
+        let mut a = self
+        a.repeated = true
+        a
+    }
+
+    /// The argument must be present (on the command line, in the environment, or through a default).
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.option("name").required()
+    /// assert(a.required)
+    /// ```
+    fn required(own self): Arg {
+        let mut a = self
+        a.required = true
+        a
+    }
+
+    /// The argument may be absent.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.positional("name").required().optional()
+    /// assert(!a.required)
+    /// ```
+    fn optional(own self): Arg {
+        let mut a = self
+        a.required = false
+        a
+    }
+
+    /// The argument is left out of help, completions, and the manual page.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// let a = Arg.flag("debug").hidden()
+    /// assert(a.hidden)
+    /// ```
+    fn hidden(own self): Arg {
+        let mut a = self
+        a.hidden = true
+        a
+    }
+
+    /// The same argument as a positional one: it loses its long and short names.
+    ///
+    /// ```
+    /// # use args.{Arg, ArgKind}
+    /// let a = Arg.option("file").short('f').into_positional()
+    /// assert_eq(a.kind, ArgKind.Positional)
+    /// assert(a.short.is_none())
+    /// ```
+    fn into_positional(own self): Arg {
+        let mut a = self
+        a.kind = ArgKind.Positional
+        a.long = Option.None
+        a.short = Option.None
+        a
+    }
+
+    /// The same argument as an option that takes a value.
+    ///
+    /// ```
+    /// # use args.{Arg, ArgKind}
+    /// let a = Arg.flag("jobs").into_option()
+    /// assert_eq(a.kind, ArgKind.Option)
+    /// ```
+    fn into_option(own self): Arg {
+        let mut a = self
+        a.kind = ArgKind.Option
+        if a.long.is_none() {
+            a.long = Option.Some(kebab(a.id.as_str()))
+        }
+        a
+    }
+
+    /// The same argument as a flag.
+    ///
+    /// ```
+    /// # use args.{Arg, ArgKind}
+    /// let a = Arg.option("verbose").required().into_flag()
+    /// assert_eq(a.kind, ArgKind.Flag)
+    /// assert(!a.required)
+    /// ```
+    fn into_flag(own self): Arg {
+        let mut a = self
+        a.kind = ArgKind.Flag
+        a.repeated = false
+        a.required = false
+        if a.long.is_none() {
+            a.long = Option.Some(kebab(a.id.as_str()))
+        }
+        a
+    }
+
+    /// Whether the argument takes a value (an option or a positional).
+    ///
+    /// ```
+    /// # use args.Arg
+    /// assert(Arg.option("jobs").takes_value())
+    /// assert(!Arg.flag("verbose").takes_value())
+    /// ```
+    fn takes_value(self): bool {
+        self.kind == ArgKind.Option || self.kind == ArgKind.Positional
+    }
+
+    /// The value's name for help: the value name, or the id in capitals.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// assert_eq(Arg.option("dry_run").display_value().as_str(), "DRY-RUN")
+    /// assert_eq(Arg.option("jobs").value_name("N").display_value().as_str(), "N")
+    /// ```
+    fn display_value(self): String {
+        match self.value_name {
+            Option.Some(name) => name.clone(),
+            Option.None => self.id.to_uppercase().replace("_", "-"),
+        }
+    }
+
+    /// How the argument is named in messages: `--jobs`, or `<FILES>` for a positional.
+    ///
+    /// ```
+    /// # use args.Arg
+    /// assert_eq(Arg.option("jobs").display().as_str(), "--jobs")
+    /// assert_eq(Arg.positional("files").display().as_str(), "<FILES>")
+    /// ```
+    fn display(self): String {
+        match self.long {
+            Option.Some(long) => format("--{long}"),
+            Option.None => match self.short {
+                Option.Some(c) => format("-{c}"),
+                Option.None => format("<{}>", self.display_value()),
+            }
+        }
+    }
+}

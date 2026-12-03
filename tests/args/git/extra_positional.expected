@@ -1,0 +1,6 @@
+error kind: UnexpectedArgument
+error: unexpected argument 'c'
+
+Usage: git remote add [OPTIONS] <NAME> <URL>
+
+For more information, try 'git remote add --help'.

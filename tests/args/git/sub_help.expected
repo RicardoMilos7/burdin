@@ -1,0 +1,12 @@
+error kind: Help
+Add files to the index
+
+Usage: git add [OPTIONS] <PATH>...
+
+Arguments:
+  <PATH>...  Files to add
+
+Options:
+  -f, --force    Add ignored files too
+  -n, --dry-run  Show what would be added
+  -h, --help     Print help

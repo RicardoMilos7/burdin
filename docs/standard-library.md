@@ -74,7 +74,7 @@ test it. A folder under `tests/` named `m` or `s` followed by a number is a mile
 | `unicode` | Character classes and case conversion | [stdlib](../spec/stdlib.md) | [m24_stdlib](../tests/m24_stdlib/) |
 
 Packages that ship with the compiler but are not part of `std` have their own specs and folders: `math`
-([spec](../spec/math.md)), `crypto` ([spec](../spec/crypto.md)), `x509` ([spec](../spec/x509.md)), `toml` ([spec](../spec/toml.md)), `http`
+([spec](../spec/math.md)), `crypto` ([spec](../spec/crypto.md)), `x509` ([spec](../spec/x509.md)), `args` ([spec](../spec/args.md)), `toml` ([spec](../spec/toml.md)), `http`
 ([spec](../spec/http-client.md)), and `tls` ([spec](../spec/tls.md)). Their reference is built with the package, not
 with `--std`.
 

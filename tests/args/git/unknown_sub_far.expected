@@ -1,0 +1,7 @@
+error kind: UnknownSubcommand
+error: unknown subcommand 'frobnicate'
+  the subcommands are: add, remote, commit, log
+
+Usage: git [OPTIONS] [COMMAND]
+
+For more information, try 'git --help'.

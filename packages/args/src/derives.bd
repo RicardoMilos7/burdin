@@ -1,0 +1,36 @@
+// `derive Args` (spec/args.md, ARG13): a struct becomes a command, one argument per field.
+
+use command.Command
+
+/// A type that describes its command line. `derive Args` on a struct writes `command` from the struct's fields:
+/// `bool` is a flag, `Option<T>` an optional option, `List<T>` a repeated option, and any other type a required
+/// option with one value; the long name is the field's name with `_` written as `-`. The struct also needs
+/// `Deserialize` (reading it is `parse_into`). A derive's body resolves its names where it is applied, so the module
+/// of the struct imports `Command`.
+///
+/// ```
+/// # use args.{Args, Command, split_args}
+/// struct Cli: Deserialize, Args {
+///     verbose: bool
+///     jobs: Option<u32>
+///     files: List<String>
+/// }
+/// let cli = Cli.command().try_parse_into<Cli>(split_args("--verbose --jobs 3 --files a --files b")).unwrap()
+/// assert(cli.verbose)
+/// assert_eq(cli.jobs, Option.Some(3))
+/// assert_eq(cli.files.len(), 2)
+/// ```
+interface Args {
+    fn command(): Command
+}
+
+/// Writes `Args` for a struct: its command is built from its fields (see the interface).
+derive Args {
+    fn command(): Command {
+        let mut cmd = Command.for_type(Self.name)
+        for field in Self.fields {
+            cmd = cmd.field(field.name.as_str(), field.type_name.as_str())
+        }
+        cmd
+    }
+}

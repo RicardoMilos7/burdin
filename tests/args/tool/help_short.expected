@@ -1,0 +1,21 @@
+error kind: Help
+Does things
+
+Usage: tool [OPTIONS] <FILES>...
+
+Arguments:
+  <FILES>...  Input files
+
+Options:
+  -v, --verbose        More output
+  -q, --quiet          Less output [env: TOOL_QUIET]
+  -j, --jobs <N>       Parallel jobs [env: TOOL_JOBS] [default: 4]
+      --color <COLOR>  When to color [possible values: auto, always, never]
+  -t, --tag <TAG>      A tag; may be repeated
+      --config <FILE>  Config file
+  -h, --help           Print help
+  -V, --version        Print version
+
+Examples:
+  tool -vv a.txt b.txt
+  tool --jobs 8 -- -odd-name

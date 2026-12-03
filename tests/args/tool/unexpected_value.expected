@@ -1,0 +1,6 @@
+error kind: UnexpectedValue
+error: option '--quiet' does not take a value
+
+Usage: tool [OPTIONS] <FILES>...
+
+For more information, try 'tool --help'.

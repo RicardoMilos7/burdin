@@ -1,0 +1,11 @@
+ok
+command: git
+dir: values=[] n=0 present=false source=Default
+no_pager: values=[] n=0 present=false source=Default
+verbose: values=[] n=1 present=true source=Cli
+subcommand: remote
+  command: git remote
+  subcommand: add
+    command: git remote add
+    name: values=["origin"] n=1 present=true source=Cli
+    url: values=["https://example.test/r.git"] n=1 present=true source=Cli

@@ -1,0 +1,166 @@
+=== git.1
+.TH GIT 1 "" "git 2.0.0"
+.SH NAME
+git \- A tiny version control tool
+.SH SYNOPSIS
+.nf
+git [OPTIONS] [COMMAND]
+.fi
+.SH COMMANDS
+.TP
+\fBgit\-add\fR(1)
+Add files to the index
+.TP
+\fBgit\-remote\fR(1)
+Manage remotes
+.TP
+\fBgit\-commit\fR(1)
+Record changes
+.TP
+\fBgit\-log\fR(1)
+Show the history
+.SH OPTIONS
+.TP
+\fB\-C\fR, \fB\-\-dir\fR \fIDIR\fR
+Run as if started in DIR
+.TP
+\fB\-\-no\-pager\fR
+Do not pipe output into a pager
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+More output
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH "SEE ALSO"
+\fBgit\-add\fR(1), \fBgit\-remote\fR(1), \fBgit\-commit\fR(1), \fBgit\-log\fR(1)
+=== git-add.1
+.TH GIT\-ADD 1 "" "git 2.0.0"
+.SH NAME
+git\-add \- Add files to the index
+.SH SYNOPSIS
+.nf
+git add [OPTIONS] <PATH>...
+.fi
+.SH ARGUMENTS
+.TP
+\fIPATH\fR
+Files to add
+.SH OPTIONS
+.TP
+\fB\-f\fR, \fB\-\-force\fR
+Add ignored files too
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+Show what would be added
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+\fBgit\fR(1)
+=== git-remote.1
+.TH GIT\-REMOTE 1 "" "git 2.0.0"
+.SH NAME
+git\-remote \- Manage remotes
+.SH SYNOPSIS
+.nf
+git remote [OPTIONS] <COMMAND>
+.fi
+.SH COMMANDS
+.TP
+\fBgit\-remote\-add\fR(1)
+Add a remote
+.TP
+\fBgit\-remote\-remove\fR(1)
+Remove a remote
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+\fBgit\fR(1)
+=== git-remote-add.1
+.TH GIT\-REMOTE\-ADD 1 "" "git 2.0.0"
+.SH NAME
+git\-remote\-add \- Add a remote
+.SH SYNOPSIS
+.nf
+git remote add [OPTIONS] <NAME> <URL>
+.fi
+.SH ARGUMENTS
+.TP
+\fINAME\fR
+The remote's name
+.TP
+\fIURL\fR
+Where it lives
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+\fBgit\-remote\fR(1)
+=== git-remote-remove.1
+.TH GIT\-REMOTE\-REMOVE 1 "" "git 2.0.0"
+.SH NAME
+git\-remote\-remove \- Remove a remote
+.SH SYNOPSIS
+.nf
+git remote remove [OPTIONS] <NAME>
+.fi
+.SH ARGUMENTS
+.TP
+\fINAME\fR
+
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+\fBgit\-remote\fR(1)
+=== git-commit.1
+.TH GIT\-COMMIT 1 "" "git 2.0.0"
+.SH NAME
+git\-commit \- Record changes
+.SH SYNOPSIS
+.nf
+git commit \-\-message <MESSAGE> [OPTIONS]
+.fi
+.SH OPTIONS
+.TP
+\fB\-m\fR, \fB\-\-message\fR \fIMESSAGE\fR
+The commit message
+.TP
+\fB\-\-amend\fR
+Replace the last commit
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+\fBgit\fR(1)
+=== git-log.1
+.TH GIT\-LOG 1 "" "git 2.0.0"
+.SH NAME
+git\-log \- Show the history
+.SH SYNOPSIS
+.nf
+git log [OPTIONS]
+.fi
+.SH OPTIONS
+.TP
+\fB\-\-format\fR \fIFORMAT\fR
+Layout
+.TP
+\fB\-n\fR, \fB\-\-max\-count\fR \fIN\fR
+Limit the output
+.TP
+\fB\-\-author\fR \fIAUTHOR\fR
+Only commits by this author
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+\fBgit\fR(1)

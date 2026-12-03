@@ -1,0 +1,16 @@
+A tiny version control tool
+
+Usage: git [OPTIONS] [COMMAND]
+
+Commands:
+  add     Add files to the index
+  remote  Manage remotes
+  commit  Record changes
+  log     Show the history
+
+Options:
+  -C, --dir <DIR>  Run as if started in DIR
+      --no-pager   Do not pipe output into a pager
+  -v, --verbose    More output
+  -h, --help       Print help
+  -V, --version    Print version

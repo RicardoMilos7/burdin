@@ -1,0 +1,11 @@
+error kind: Help
+Manage remotes
+
+Usage: git remote [OPTIONS] <COMMAND>
+
+Commands:
+  add     Add a remote
+  remove  Remove a remote
+
+Options:
+  -h, --help  Print help

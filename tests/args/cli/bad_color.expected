@@ -1,0 +1,6 @@
+error kind: InvalidValue
+error: invalid value 'purple' for --color: expected one of auto, always, http-only
+
+Usage: cli --name <NAME> [OPTIONS] [COMMAND]
+
+For more information, try 'cli --help'.

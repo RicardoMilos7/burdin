@@ -1,0 +1,6 @@
+error kind: MissingRequired
+error: missing required argument <URL>
+
+Usage: git remote add [OPTIONS] <NAME> <URL>
+
+For more information, try 'git remote add --help'.

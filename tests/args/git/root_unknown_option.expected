@@ -1,0 +1,7 @@
+error kind: UnknownOption
+error: unknown option '--verbos'
+  did you mean '--verbose'?
+
+Usage: git [OPTIONS] [COMMAND]
+
+For more information, try 'git --help'.

@@ -1,0 +1,6 @@
+error kind: UnknownOption
+error: unknown option '--version'
+
+Usage: git add [OPTIONS] <PATH>...
+
+For more information, try 'git add --help'.

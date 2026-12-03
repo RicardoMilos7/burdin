@@ -1,0 +1,9 @@
+ok
+command: tool
+verbose: values=[] n=0 present=false source=Default
+quiet: values=[] n=0 present=false source=Default
+jobs: values=["4"] n=0 present=true source=Default
+color: values=[] n=0 present=false source=Default
+tag: values=[] n=0 present=false source=Default
+config: values=["--jobs"] n=1 present=true source=Cli
+files: values=["x"] n=1 present=true source=Cli

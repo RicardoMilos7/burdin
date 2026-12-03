@@ -1,0 +1,7 @@
+error kind: UnknownSubcommand
+error: unknown subcommand 'comit'
+  did you mean 'commit'?
+
+Usage: git [OPTIONS] [COMMAND]
+
+For more information, try 'git --help'.

@@ -451,6 +451,9 @@ jobs:
       - name: Check the x509 package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_x509.py
+      - name: Check the args package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_args.py
       - name: Check the link table
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_link.py
@@ -978,6 +981,9 @@ jobs:
       - name: Check the x509 package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_x509.py
+      - name: Check the args package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_args.py
       - name: Check the link table
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_link.py
@@ -1577,6 +1583,9 @@ jobs:
       - name: Check the x509 package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_x509.py
+      - name: Check the args package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_args.py
       - name: Check the link table
         if: matrix.part == 'tools-pkg'
         run: python tests/check_link.py

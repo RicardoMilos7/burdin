@@ -1,0 +1,5 @@
+-v
+remote
+add
+origin
+https://example.test/r.git

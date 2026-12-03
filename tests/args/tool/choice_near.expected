@@ -1,0 +1,7 @@
+error kind: InvalidValue
+error: invalid value 'alway' for --color: expected one of auto, always, never
+  did you mean 'always'?
+
+Usage: tool [OPTIONS] <FILES>...
+
+For more information, try 'tool --help'.

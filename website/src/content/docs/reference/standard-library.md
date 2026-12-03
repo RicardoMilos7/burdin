@@ -111,10 +111,11 @@ to a C function is `unsafe`. See [coming from C and C++](/coming-from/c-and-cpp/
 ## Official packages
 
 Some libraries ship with the compiler. A `use` line loads one, with no entry in `burdin.toml`: `use json`. The official
-packages are `json`, `toml`, `csv`, `yaml`, `xml`, `http`, `tls`, `regex`, `crypto`, `x509`, and `math`. Their specifications are in the repository:
+packages are `json`, `toml`, `csv`, `yaml`, `xml`, `http`, `tls`, `regex`, `crypto`, `x509`, `args`, and `math`. Their specifications are in the repository:
 [packages](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md),
 [http](https://github.com/RicardoMilos7/burdin/blob/main/spec/http-client.md),
 [crypto](https://github.com/RicardoMilos7/burdin/blob/main/spec/crypto.md),
 [x509](https://github.com/RicardoMilos7/burdin/blob/main/spec/x509.md),
+[args](https://github.com/RicardoMilos7/burdin/blob/main/spec/args.md),
 [math](https://github.com/RicardoMilos7/burdin/blob/main/spec/math.md), and
 [tls](https://github.com/RicardoMilos7/burdin/blob/main/spec/tls.md).

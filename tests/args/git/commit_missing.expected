@@ -1,0 +1,6 @@
+error kind: MissingRequired
+error: missing required argument --message
+
+Usage: git commit --message <MESSAGE> [OPTIONS]
+
+For more information, try 'git commit --help'.

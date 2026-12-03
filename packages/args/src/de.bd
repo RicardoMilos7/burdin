@@ -1,0 +1,392 @@
+// Reading `Matches` into a struct through the serialization framework (spec/args.md, ARG13, ARG14).
+//
+// `ArgsDeserializer` implements `Deserializer` over the matches of one command. A struct's fields are the arguments of
+// the command; a `bool` field is a flag, `Option<T>` is present when the argument has a value, `List<T>` reads the
+// values in order, a user enum reads one value as a variant name, and the enum of a subcommand field reads the chosen
+// subcommand's name and then the subcommand's own matches as the struct inside the variant.
+
+use arg.ArgKind
+use errors.{ArgsError, ErrorKind}
+use matches.{Entry, FromArg, Matches}
+use util.pascal
+
+/// Where the reader is in one struct.
+priv struct Frame {
+    m: Matches,
+    /// The index of the next field in `m.fields`.
+    next: usize,
+    /// The field being read, and how many of its values were taken.
+    current: String,
+    cursor: usize,
+}
+
+priv enum EnumKind : Copy, Clone, Eq, Debug {
+    /// `Option<T>`: `some` says which variant it is.
+    Optional,
+    /// A user enum read from one value.
+    Value,
+    /// The enum of a subcommand field.
+    Subcommand,
+}
+
+priv struct EnumFrame {
+    kind: EnumKind,
+    some: bool,
+    variant: String,
+}
+
+/// The `Deserializer` over matches.
+priv struct ArgsDeserializer {
+    root: Matches,
+    frames: List<Frame>,
+    enums: List<EnumFrame>,
+    /// The matches of the subcommand whose struct is read next.
+    pending: Option<Matches>,
+    /// The last value read as a variant name, and the argument it came from, for the error message.
+    last_display: String,
+    last_raw: String,
+}
+
+ArgsDeserializer {
+    fn new(own root: Matches): ArgsDeserializer {
+        ArgsDeserializer {
+            root,
+            frames: List<Frame>.new(),
+            enums: List<EnumFrame>.new(),
+            pending: Option.None,
+            last_display: String.new(),
+            last_raw: String.new(),
+        }
+    }
+
+    priv fn fail(self, message: str): DeError {
+        DeError.new(message)
+    }
+
+    /// The entry of the field being read.
+    priv fn current_entry(self): Result<Entry, DeError> {
+        if self.frames.is_empty() {
+            return Result.Err(DeError.new("a value outside a struct"))
+        }
+        let top = self.frames.len() - 1
+        let id = self.frames[top].current.clone()
+        match self.frames[top].m.entry(id.as_str()) {
+            Option.Some(e) => Result.Ok(e),
+            Option.None => Result.Err(DeError.new(format("the command declares no argument '{id}'"))),
+        }
+    }
+
+    /// Whether the field being read is the one that holds the subcommand.
+    priv fn on_subcommand(self): bool {
+        if self.frames.is_empty() {
+            return false
+        }
+        let top = self.frames.len() - 1
+        match self.frames[top].m.sub_field.clone() {
+            Option.Some(field) => field == self.frames[top].current,
+            Option.None => false,
+        }
+    }
+
+    /// The next value of the field being read, as text, with the argument's name.
+    priv fn next_text(mut self): Result<(String, String), DeError> {
+        let e = self.current_entry()?
+        let top = self.frames.len() - 1
+        if e.kind == ArgKind.Flag {
+            return Result.Ok(
+                (e.display.clone(), if e.occurrences > 0 { "true".to_string() } else { "false".to_string() }),
+            )
+        }
+        if e.kind == ArgKind.Count {
+            return Result.Ok((e.display.clone(), e.occurrences.to_string()))
+        }
+        let at = self.frames[top].cursor
+        if at >= e.values.len() {
+            return Result.Err(DeError.new(format("missing value for {}", e.display)))
+        }
+        self.frames[top].cursor = at + 1
+        Result.Ok((e.display.clone(), e.values[at].clone()))
+    }
+
+    /// Reads the next value as a `T`.
+    priv fn scalar<T: FromArg>(mut self): Result<T, DeError> {
+        let (display, text) = self.next_text()?
+        match T.from_arg(text.as_str()) {
+            Result.Ok(value) => Result.Ok(value),
+            Result.Err(reason) => Result.Err(DeError.new(format("invalid value '{text}' for {display}: {reason}"))),
+        }
+    }
+
+    /// The variant a value of an enum field stands for: the exact name when `choices_of` recorded it, otherwise the
+    /// value in PascalCase.
+    priv fn variant_for(e: Entry, text: str): String {
+        let mut i: usize = 0
+        while i < e.choices.len() && i < e.variants.len() {
+            let same = e.choices[i].as_str() == text
+            if same {
+                return e.variants[i].clone()
+            }
+            i = i + 1
+        }
+        pascal(text)
+    }
+}
+
+ArgsDeserializer : Deserializer {
+    fn deserialize_unit(mut self): Result<(), DeError> {
+        Result.Err(DeError.new("a command line has no unit value"))
+    }
+
+    fn deserialize_bool(mut self): Result<bool, DeError> {
+        self.scalar<bool>()
+    }
+
+    fn deserialize_i8(mut self): Result<i8, DeError> {
+        self.scalar<i8>()
+    }
+
+    fn deserialize_i16(mut self): Result<i16, DeError> {
+        self.scalar<i16>()
+    }
+
+    fn deserialize_i32(mut self): Result<i32, DeError> {
+        self.scalar<i32>()
+    }
+
+    fn deserialize_i64(mut self): Result<i64, DeError> {
+        self.scalar<i64>()
+    }
+
+    fn deserialize_isize(mut self): Result<isize, DeError> {
+        self.scalar<isize>()
+    }
+
+    fn deserialize_u8(mut self): Result<u8, DeError> {
+        self.scalar<u8>()
+    }
+
+    fn deserialize_u16(mut self): Result<u16, DeError> {
+        self.scalar<u16>()
+    }
+
+    fn deserialize_u32(mut self): Result<u32, DeError> {
+        self.scalar<u32>()
+    }
+
+    fn deserialize_u64(mut self): Result<u64, DeError> {
+        self.scalar<u64>()
+    }
+
+    fn deserialize_usize(mut self): Result<usize, DeError> {
+        self.scalar<usize>()
+    }
+
+    fn deserialize_f32(mut self): Result<f32, DeError> {
+        self.scalar<f32>()
+    }
+
+    fn deserialize_f64(mut self): Result<f64, DeError> {
+        self.scalar<f64>()
+    }
+
+    fn deserialize_char(mut self): Result<char, DeError> {
+        self.scalar<char>()
+    }
+
+    fn deserialize_str(mut self): Result<String, DeError> {
+        self.scalar<String>()
+    }
+
+    fn deserialize_bytes(mut self): Result<List<u8>, DeError> {
+        Result.Err(DeError.new("a command line argument cannot be read as bytes"))
+    }
+
+    fn begin_seq(mut self): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn has_next_seq_element(mut self): Result<bool, DeError> {
+        let e = self.current_entry()?
+        let top = self.frames.len() - 1
+        Result.Ok(self.frames[top].cursor < e.values.len())
+    }
+
+    fn end_seq(mut self): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn begin_map(mut self): Result<(), DeError> {
+        Result.Err(DeError.new("a command line argument cannot be read as a map"))
+    }
+
+    fn has_next_map_entry(mut self): Result<bool, DeError> {
+        Result.Ok(false)
+    }
+
+    fn map_key(mut self): Result<String, DeError> {
+        Result.Err(DeError.new("a command line argument cannot be read as a map"))
+    }
+
+    fn end_map(mut self): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn begin_struct(mut self, name: str): Result<(), DeError> {
+        let source = match self.pending.take() {
+            Option.Some(m) => m,
+            Option.None => {
+                if !self.frames.is_empty() {
+                    return Result.Err(
+                        DeError.new(format("a command line argument cannot be read as the struct {name}")),
+                    )
+                }
+                self.root.dup()
+            }
+        }
+        self.frames.push(Frame { m: source, next: 0, current: String.new(), cursor: 0 })
+        Result.Ok(())
+    }
+
+    fn has_next_field(mut self): Result<bool, DeError> {
+        let top = self.frames.len() - 1
+        Result.Ok(self.frames[top].next < self.frames[top].m.fields.len())
+    }
+
+    fn field_name(mut self): Result<String, DeError> {
+        let top = self.frames.len() - 1
+        let name = self.frames[top].m.fields[self.frames[top].next].clone()
+        self.frames[top].next = self.frames[top].next + 1
+        self.frames[top].current = name.clone()
+        self.frames[top].cursor = 0
+        Result.Ok(name)
+    }
+
+    fn end_struct(mut self): Result<(), DeError> {
+        let _ = self.frames.pop()
+        Result.Ok(())
+    }
+
+    fn begin_enum(mut self, name: str): Result<(), DeError> {
+        if name == "Option" {
+            let mut some = false
+            if self.on_subcommand() {
+                let top = self.frames.len() - 1
+                some = self.frames[top].m.sub.is_some()
+            } else {
+                some = self.current_entry()?.present()
+            }
+            self.enums.push(EnumFrame { kind: EnumKind.Optional, some, variant: String.new() })
+            return Result.Ok(())
+        }
+        if self.on_subcommand() {
+            let top = self.frames.len() - 1
+            let sub_name = match self.frames[top].m.sub_name.clone() {
+                Option.Some(n) => n,
+                Option.None => return Result.Err(DeError.new("a subcommand is required")),
+            }
+            let variant = match self.frames[top].m.sub_variant.clone() {
+                Option.Some(v) => v,
+                Option.None => pascal(sub_name.as_str()),
+            }
+            self.enums.push(EnumFrame { kind: EnumKind.Subcommand, some: true, variant })
+            return Result.Ok(())
+        }
+        let e = self.current_entry()?
+        let (display, text) = self.next_text()?
+        let variant = ArgsDeserializer.variant_for(e, text.as_str())
+        self.last_display = display
+        self.last_raw = text
+        self.enums.push(EnumFrame { kind: EnumKind.Value, some: true, variant })
+        Result.Ok(())
+    }
+
+    fn variant_name(mut self): Result<String, DeError> {
+        if self.enums.is_empty() {
+            return Result.Err(DeError.new("a variant outside an enum"))
+        }
+        let top = self.enums.len() - 1
+        if self.enums[top].kind == EnumKind.Optional {
+            if self.enums[top].some {
+                return Result.Ok("Some".to_string())
+            }
+            return Result.Ok("None".to_string())
+        }
+        Result.Ok(self.enums[top].variant.clone())
+    }
+
+    fn begin_variant_payload(mut self, arity: usize): Result<(), DeError> {
+        if self.enums.is_empty() {
+            return Result.Err(DeError.new("a variant payload outside an enum"))
+        }
+        let top = self.enums.len() - 1
+        if self.enums[top].kind == EnumKind.Value && arity != 0 {
+            let name = self.enums[top].variant.clone()
+            return Result.Err(
+                DeError.new(format("the variant '{name}' carries a value, so it cannot be named by one word")),
+            )
+        }
+        Result.Ok(())
+    }
+
+    fn variant_payload_field(mut self, index: usize): Result<(), DeError> {
+        if self.enums.is_empty() {
+            return Result.Err(DeError.new("a variant payload outside an enum"))
+        }
+        let top = self.enums.len() - 1
+        if self.enums[top].kind == EnumKind.Subcommand {
+            let frame = self.frames.len() - 1
+            match self.frames[frame].m.sub {
+                Option.Some(inner) => self.pending = Option.Some((*inner).dup()),
+                Option.None => return Result.Err(DeError.new("a subcommand is required")),
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn end_variant_payload(mut self, arity: usize): Result<(), DeError> {
+        let _ = self.enums.pop()
+        Result.Ok(())
+    }
+}
+
+Matches {
+    /// Reads the matches into a `T`: a struct whose fields are the command's arguments, in the way `parse_into` does
+    /// (ARG13). The command must have been parsed with `try_parse`; a field with no argument is an error.
+    ///
+    /// ```
+    /// # use args.{Arg, Command, split_args}
+    /// struct Cli: Deserialize {
+    ///     verbose: bool
+    ///     jobs: Option<u32>
+    ///     files: List<String>
+    /// }
+    /// let cmd = Command.new("tool")
+    ///     .arg(Arg.flag("verbose"))
+    ///     .arg(Arg.option("jobs"))
+    ///     .arg(Arg.positional("files").repeated())
+    /// let m = cmd.try_parse(split_args("--verbose --jobs 3 a b")).unwrap()
+    /// let cli: Cli = m.deserialize<Cli>().unwrap()
+    /// assert(cli.verbose)
+    /// assert_eq(cli.jobs, Option.Some(3))
+    /// assert_eq(cli.files.len(), 2)
+    /// ```
+    fn deserialize<T: Deserialize>(self): Result<T, ArgsError> {
+        let mut d = ArgsDeserializer.new(self.dup())
+        match T.deserialize(mut d) {
+            Result.Ok(value) => Result.Ok(value),
+            Result.Err(e) => {
+                let mut message = e.message.clone()
+                let mut kind = ErrorKind.InvalidValue
+                if message.starts_with("unknown variant") && d.last_raw.len() > 0 {
+                    message = format("invalid value '{}' for {}", d.last_raw, d.last_display)
+                } else if message.starts_with("missing field") {
+                    kind = ErrorKind.MissingRequired
+                    message = format("missing required argument: {}", message.as_str())
+                }
+                Result.Err(
+                    ArgsError.new(kind, message.as_str()).with_command(self.command.as_str(), self.usage.as_str()),
+                )
+            }
+        }
+    }
+}

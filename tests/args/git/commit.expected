@@ -1,0 +1,9 @@
+ok
+command: git
+dir: values=[] n=0 present=false source=Default
+no_pager: values=[] n=0 present=false source=Default
+verbose: values=[] n=0 present=false source=Default
+subcommand: commit
+  command: git commit
+  message: values=["fix"] n=1 present=true source=Cli
+  amend: values=[] n=1 present=true source=Cli
