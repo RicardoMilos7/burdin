@@ -1,11 +1,20 @@
 //! The token cursor the layout parser reads from, and how a token is turned into a document together with its
 //! comments (spec/fmt.md, FM3).
 
-use crate::doc::{Doc, concat, text};
-use crate::trivia::{Comment, Tok};
+use crate::doc::{Doc, INDENT, concat, text};
+use crate::trivia::{Comment, FmtDirective, Tok, fmt_directive};
 use burdin_syntax::token::{Token, TokenKind};
 
 pub type D = Doc;
+
+/// A formatted sub-slice of the original source when formatting a byte range (FM11).
+#[derive(Clone, Debug)]
+pub struct RangePatch {
+    pub start: usize,
+    pub end: usize,
+    pub doc: D,
+    pub indent: usize,
+}
 
 /// The layout parser disagreed with the compiler's parser about the source. The source parsed without error, so
 /// this is a formatter bug; it is reported and the file is left alone.
@@ -70,6 +79,7 @@ fn continues_line(kind: &TokenKind) -> bool {
             | DotDotEq
             | Orelse
             | Priv
+            | Bang
     )
 }
 
@@ -90,6 +100,10 @@ pub struct Fmt<'a> {
     pub width: usize,
     /// Whether the code blocks of doc comments are formatted (FM10).
     pub docs: bool,
+    /// When formatting a byte range, the `(lo, hi)` offsets and the sub-item patches collected.
+    pub range: Option<(usize, usize)>,
+    pub patches: Vec<RangePatch>,
+    pub subranged: bool,
 }
 
 impl<'a> Fmt<'a> {
@@ -105,7 +119,26 @@ impl<'a> Fmt<'a> {
             comments: 0,
             width,
             docs: true,
+            range: None,
+            patches: Vec::new(),
+            subranged: false,
         }
+    }
+
+    pub fn line_start_of(&self, offset: usize) -> usize {
+        self.src[..offset.min(self.src.len())].rfind('\n').map_or(0, |n| n + 1)
+    }
+
+    pub fn overlaps_range(&self, start: usize, end: usize) -> bool {
+        self.range.is_some_and(|(lo, hi)| start < hi.max(lo + 1) && end > lo)
+    }
+
+    pub fn strictly_inside_range(&self, open_end: usize, close_start: usize) -> bool {
+        self.range.is_some_and(|(lo, hi)| lo >= open_end && hi <= close_start)
+    }
+
+    pub fn current_indent(&self) -> usize {
+        self.depth * INDENT
     }
 
     // ----- reading ---------------------------------------------------------------------------------------------
@@ -195,7 +228,19 @@ impl<'a> Fmt<'a> {
 
     /// Whether a line break may go in front of the token at `index` without changing the meaning.
     fn break_allowed_before(&self, index: usize) -> bool {
-        !self.nl_top() || (index > 0 && continues_line(&self.toks[index - 1].kind))
+        if !self.nl_top() {
+            return true;
+        }
+        if index > 0 && continues_line(&self.toks[index - 1].kind) {
+            return true;
+        }
+        matches!(self.toks[index].kind, TokenKind::AndAnd | TokenKind::OrOr | TokenKind::Orelse | TokenKind::FatArrow)
+            || (self.toks[index].kind == TokenKind::Else && index > 0 && self.toks[index - 1].kind == TokenKind::RBrace)
+    }
+
+    /// Whether the current token has at least one leading comment on its own line.
+    pub fn has_own_line_lead(&self) -> bool {
+        self.tok().lead.iter().any(|c| c.line || (c.nl_before > 0 && c.nl_after > 0))
     }
 
     /// The comments that lead a token. `own_line` says the token starts a line (a statement, an item, a member):
@@ -350,5 +395,42 @@ impl<'a> Fmt<'a> {
         }
         self.comments += lead.len();
         concat(parts)
+    }
+
+    /// Whether the current token's leading comments include `// fmt: skip`.
+    pub fn lead_has_skip(&self) -> bool {
+        self.tok().lead.iter().any(|c| fmt_directive(c) == Some(FmtDirective::Skip))
+    }
+
+    /// Whether the current token's leading comments leave formatting in `off` mode (a `// fmt: off` without a later
+    /// `// fmt: on` in the same leading comment run).
+    pub fn lead_turns_off(&self) -> bool {
+        let mut off = false;
+        for c in &self.tok().lead {
+            match fmt_directive(c) {
+                Some(FmtDirective::Off) => off = true,
+                Some(FmtDirective::On) => off = false,
+                _ => {}
+            }
+        }
+        off
+    }
+
+    /// If the current token's leading comments contain `// fmt: on`, consumes the comments up through `// fmt: on` and
+    /// returns the byte offset at the end of that `// fmt: on` comment.
+    pub fn take_lead_until_on(&mut self) -> Option<usize> {
+        let idx = self.tok().lead.iter().position(|c| fmt_directive(c) == Some(FmtDirective::On))?;
+        let on_hi = self.tok().lead[idx].hi;
+        let tok = &mut self.toks[self.pos];
+        let blank_after = tok.lead.get(idx + 1).map_or(tok.nls >= 2, |next| next.nl_before >= 2);
+        tok.lead.drain(..=idx);
+        if let Some(first) = tok.lead.first_mut() {
+            first.nl_before = if blank_after { 2 } else { 1 };
+            tok.start = first.lo;
+        } else {
+            tok.nls = if blank_after { 2 } else { 1 };
+            tok.start = tok.lo;
+        }
+        Some(on_hi)
     }
 }

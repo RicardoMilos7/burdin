@@ -7,6 +7,28 @@ use burdin_diag::{Diagnostics, FileId};
 use burdin_syntax::lexer;
 use burdin_syntax::token::{Token, TokenKind};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FmtDirective {
+    Off,
+    On,
+    Skip,
+}
+
+/// Recognizes `// fmt: off`, `// fmt: on`, and `// fmt: skip` directives in line comments (not `///` doc comments).
+pub fn fmt_directive(comment: &Comment) -> Option<FmtDirective> {
+    if !comment.line || comment.text.starts_with("///") {
+        return None;
+    }
+    let body = comment.text.strip_prefix("//")?.trim();
+    let rest = body.strip_prefix("fmt:")?.trim();
+    match rest {
+        "off" => Some(FmtDirective::Off),
+        "on" => Some(FmtDirective::On),
+        "skip" => Some(FmtDirective::Skip),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Comment {
     /// The comment as written, `//` or `/* */` included. A line comment has no trailing white space.

@@ -10,7 +10,7 @@ use crate::{
 };
 use crate::{render_options, source_path_text};
 use burdin_diag::SourceMap;
-use burdin_fmt::{FormatError, Options, UseGroups};
+use burdin_fmt::{FormatError, Options, PartialFormat, UseGroups};
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -172,8 +172,8 @@ impl Grouping {
 /// What formatting one source came to.
 enum Outcome {
     Formatted(String),
-    /// The source has syntax errors; the diagnostics are already printed.
-    Rejected,
+    /// The source has syntax errors; the diagnostics are already printed, and any valid items may have been formatted.
+    Rejected(Option<String>),
     /// The formatter failed on a valid source; the message is already printed.
     Failed,
 }
@@ -191,12 +191,9 @@ fn report(name: &str, text: &str, result: Result<String, FormatError>, args: &Fm
     match result {
         Ok(out) => Outcome::Formatted(out),
         Err(FormatError::Syntax(diags)) => {
-            let mut sources = SourceMap::default();
-            sources.add(name.to_string(), text.to_string());
-            let render = render_options(&args.diagnostics, std::io::stderr().is_terminal());
-            eprint!("{}", diags.render_with(&sources, &render).text);
+            print_syntax_error(name, text, &diags, args);
             eprintln!("error: {name} was not formatted because it has syntax errors");
-            Outcome::Rejected
+            Outcome::Rejected(None)
         }
         Err(FormatError::Internal(message)) => {
             eprintln!("error: the formatter could not format {name}, which is left as it is: {message}");
@@ -206,8 +203,36 @@ fn report(name: &str, text: &str, result: Result<String, FormatError>, args: &Fm
     }
 }
 
+fn print_syntax_error(name: &str, text: &str, diags: &burdin_diag::Diagnostics, args: &FmtArgs) {
+    let mut sources = SourceMap::default();
+    sources.add(name.to_string(), text.to_string());
+    let render = render_options(&args.diagnostics, std::io::stderr().is_terminal());
+    eprint!("{}", diags.render_with(&sources, &render).text);
+}
+
+fn report_partial(name: &str, text: &str, result: Result<String, PartialFormat>, args: &FmtArgs) -> Outcome {
+    match result {
+        Ok(out) => Outcome::Formatted(out),
+        Err(PartialFormat::Syntax { diags, output }) => {
+            print_syntax_error(name, text, &diags, args);
+            let changed = output.as_ref().is_some_and(|out| out != text);
+            if changed {
+                eprintln!("error: {name} has syntax errors; only the valid items were formatted");
+            } else {
+                eprintln!("error: {name} was not formatted because it has syntax errors");
+            }
+            Outcome::Rejected(output)
+        }
+        Err(PartialFormat::Internal(message)) => {
+            eprintln!("error: the formatter could not format {name}, which is left as it is: {message}");
+            eprintln!("this is a bug in `burdin fmt`; please report it with the file");
+            Outcome::Failed
+        }
+    }
+}
+
 /// One file read and formatted by a worker, before anything about it is printed or written.
-type Formatted = Result<(String, Result<String, FormatError>), std::io::Error>;
+type Formatted = Result<(String, Result<String, PartialFormat>), std::io::Error>;
 
 /// Reads and formats `files` on up to `jobs` threads (0 is the machine's parallelism). Each worker takes the next
 /// file from a shared counter; the results come back in the order of `files`, so what is printed and written next
@@ -215,7 +240,7 @@ type Formatted = Result<(String, Result<String, FormatError>), std::io::Error>;
 fn format_all(files: &[(PathBuf, Options)], jobs: usize) -> Vec<Formatted> {
     let format = |(file, options): &(PathBuf, Options)| -> Formatted {
         let text = std::fs::read_to_string(file)?;
-        let result = burdin_fmt::format_source(&text, options);
+        let result = burdin_fmt::format_partial(&text, options);
         Ok((text, result))
     };
     let workers = burdin_codegen::resolve_jobs(jobs).min(files.len());
@@ -273,7 +298,7 @@ fn run_stdin(args: &FmtArgs) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Outcome::Rejected | Outcome::Failed => ExitCode::from(2),
+        Outcome::Rejected(_) | Outcome::Failed => ExitCode::from(2),
     }
 }
 
@@ -302,7 +327,7 @@ fn run_files(args: &FmtArgs) -> ExitCode {
             }
         };
         let name = file.display().to_string();
-        match report(&name, &text, result, args) {
+        match report_partial(&name, &text, result, args) {
             Outcome::Formatted(out) if out == text => {}
             Outcome::Formatted(out) => {
                 differing += 1;
@@ -317,7 +342,17 @@ fn run_files(args: &FmtArgs) -> ExitCode {
                     println!("{name}");
                 }
             }
-            Outcome::Rejected | Outcome::Failed => failed += 1,
+            Outcome::Rejected(partial) => {
+                if let Some(out) = partial
+                    && out != text
+                    && !dry_run
+                    && std::fs::write(file, &out).is_ok()
+                {
+                    println!("{name}");
+                }
+                failed += 1;
+            }
+            Outcome::Failed => failed += 1,
         }
     }
     if failed > 0 {
@@ -333,8 +368,62 @@ fn run_files(args: &FmtArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// An active `[fmt] exclude` scope: the manifest's canonical directory and its patterns.
+struct ExcludeScope {
+    root: PathBuf,
+    target: PathBuf,
+    patterns: Vec<String>,
+}
+
+fn scope_for(dir: &Path) -> Result<Option<ExcludeScope>, String> {
+    if !dir.join("burdin.toml").is_file() {
+        return Ok(None);
+    }
+    let patterns = package::fmt_exclude(dir)?;
+    let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let target = burdin_query::workspace::target_dir(&root);
+    let target = target.canonicalize().unwrap_or(target);
+    Ok(Some(ExcludeScope { root, target, patterns }))
+}
+
+fn initial_scopes(dir: &Path) -> Result<Vec<ExcludeScope>, String> {
+    let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mut ancestors: Vec<&Path> = canonical.ancestors().collect();
+    ancestors.reverse();
+    let mut scopes = Vec::new();
+    for ancestor in ancestors {
+        if let Some(scope) = scope_for(ancestor)? {
+            scopes.push(scope);
+        }
+    }
+    Ok(scopes)
+}
+
+fn relative_slash(base: &Path, path: &Path) -> Option<String> {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let rel = canonical.strip_prefix(base).ok()?;
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    if parts.is_empty() { None } else { Some(parts.join("/")) }
+}
+
+fn is_excluded(path: &Path, is_dir: bool, scopes: &[ExcludeScope]) -> bool {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    for scope in scopes {
+        if is_dir && canonical == scope.target {
+            return true;
+        }
+        if !scope.patterns.is_empty()
+            && let Some(rel) = relative_slash(&scope.root, &canonical)
+            && scope.patterns.iter().any(|p| burdin_pkg::archive::pattern_selects(p, &rel))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// The `.bd` files a command-line path stands for: the file itself, or every `.bd` file under a directory, skipping
-/// hidden directories and `target` (build output).
+/// hidden directories, `target` (build output), and paths excluded by `[fmt] exclude` in `burdin.toml`.
 fn collect(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     if path.is_file() {
         out.push(path.to_path_buf());
@@ -343,18 +432,44 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     if !path.is_dir() {
         return Err(format!("cannot open {}: no such file or directory", path.display()));
     }
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?
+    let scopes = initial_scopes(path)?;
+    collect_dir(path, &scopes, out)
+}
+
+fn collect_dir(dir: &Path, scopes: &[ExcludeScope], out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
     entries.sort();
     for entry in entries {
         let name = entry.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if entry.is_dir() {
-            if !name.starts_with('.') && name != "target" {
-                collect(&entry, out)?;
+        let is_dir = entry.is_dir();
+        if is_dir && (name.starts_with('.') || name == "target") {
+            continue;
+        }
+        if !is_dir && !entry.extension().is_some_and(|e| e == "bd") {
+            continue;
+        }
+        if is_excluded(&entry, is_dir, scopes) {
+            continue;
+        }
+        if is_dir {
+            if let Some(child_scope) = scope_for(&entry)? {
+                let mut child_scopes: Vec<ExcludeScope> = scopes
+                    .iter()
+                    .map(|s| ExcludeScope {
+                        root: s.root.clone(),
+                        target: s.target.clone(),
+                        patterns: s.patterns.clone(),
+                    })
+                    .collect();
+                child_scopes.push(child_scope);
+                collect_dir(&entry, &child_scopes, out)?;
+            } else {
+                collect_dir(&entry, scopes, out)?;
             }
-        } else if entry.extension().is_some_and(|e| e == "bd") {
+        } else {
             out.push(entry);
         }
     }

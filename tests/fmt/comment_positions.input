@@ -1,0 +1,31 @@
+fn main() {
+    let a = 1 +
+        // after plus
+        2
+    let b = true
+        // before and
+        && false
+    let c = !
+        // after bang
+        true
+    let d =
+        // after equals
+        42
+    let e = // trailing equals
+        99
+    if d > 0 {
+        1
+    }
+    // before else
+    else {
+        2
+    }
+    match d {
+        1
+        // before arrow
+        => 10,
+        2 // trailing pattern
+        => 20,
+        else => 0,
+    }
+}

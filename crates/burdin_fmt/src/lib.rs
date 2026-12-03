@@ -65,9 +65,76 @@ pub fn format_source(src: &str, options: &Options) -> Result<String, FormatError
     format_with(src, options, None)
 }
 
-/// Formats the items that overlap the byte range `lo..hi` and leaves the rest of the file as it is (FM11).
+/// The result of [`format_partial`]: either the file had no syntax errors, or it had syntax errors and the valid
+/// items were formatted while broken items were kept verbatim.
+pub enum PartialFormat {
+    Syntax { diags: Diagnostics, output: Option<String> },
+    Internal(String),
+}
+
+/// Formats a file even when it contains syntax errors: valid top-level items before and after a broken item are
+/// formatted, while broken items are left as written (issue #778). Returns `Ok(formatted)` when the whole file
+/// parsed, or `Err(PartialFormat::Syntax { diags, output })` when there were syntax errors.
+pub fn format_partial(src: &str, options: &Options) -> Result<String, PartialFormat> {
+    let (text, crlf) = normalize(src);
+    let mut diags = Diagnostics::default();
+    burdin_syntax::parse(FileId(0), &text, &mut diags);
+    if !diags.has_errors() {
+        return format_source(src, options).map_err(|e| match e {
+            FormatError::Syntax(d) => PartialFormat::Syntax { diags: d, output: None },
+            FormatError::Internal(m) => PartialFormat::Internal(m),
+        });
+    }
+    let error_spans: Vec<(usize, usize)> = diags
+        .iter()
+        .filter(|d| d.severity == burdin_diag::Severity::Error)
+        .map(|d| (d.span.lo as usize, d.span.hi as usize))
+        .collect();
+    let output = layout_partial(&text, options, WIDTH, &error_spans)
+        .ok()
+        .map(|out| if crlf { out.replace('\n', "\r\n") } else { out });
+    Err(PartialFormat::Syntax { diags, output })
+}
+
+/// Formats the items (or statements/members inside a function body or `impl` block) that overlap the byte range
+/// `lo..hi` and leaves the rest of the file as it is (FM11).
 pub fn format_range(src: &str, lo: usize, hi: usize, options: &Options) -> Result<String, FormatError> {
     format_with(src, options, Some((lo, hi)))
+}
+
+/// A minimal byte-range edit produced by [`format_range_edits`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RangeEdit {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+/// Formats the items, statements, or members overlapping `lo..hi` and returns the minimal byte-range edit in `src`, or
+/// `None` if nothing changed.
+pub fn format_range_edits(
+    src: &str,
+    lo: usize,
+    hi: usize,
+    options: &Options,
+) -> Result<Option<RangeEdit>, FormatError> {
+    let formatted = format_range(src, lo, hi, options)?;
+    if formatted == src {
+        return Ok(None);
+    }
+    let prefix = src.bytes().zip(formatted.bytes()).take_while(|(a, b)| a == b).count();
+    let mut prefix = prefix;
+    while !src.is_char_boundary(prefix) || !formatted.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let suffix = src[prefix..].bytes().rev().zip(formatted[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    let mut suffix = suffix;
+    while !src.is_char_boundary(src.len() - suffix) || !formatted.is_char_boundary(formatted.len() - suffix) {
+        suffix -= 1;
+    }
+    let end = src.len() - suffix;
+    let new_end = formatted.len() - suffix;
+    Ok(Some(RangeEdit { start: prefix, end, text: formatted[prefix..new_end].to_string() }))
 }
 
 /// The layout of `src` without the checks of [`format_source`], for debugging the formatter itself.
@@ -136,49 +203,67 @@ fn layout_impl(
     let lexed = trivia::lex(text)?;
     let mut fmt = Fmt::new(text, lexed.toks, lexed.raw, width);
     fmt.docs = docs;
+    fmt.range = range;
     let (units, eof) = fmt.file().map_err(|e| e.0)?;
     if units.is_empty() && eof.is_empty() {
         return Ok(if range.is_some() { text.to_string() } else { String::new() });
     }
-    let mut out = String::new();
-    match range {
-        None => {
-            let mut parts: Vec<(bool, Doc)> = arrange_units(units, &options.groups);
-            let mut last_end_comments = Vec::new();
-            for c in &eof {
-                last_end_comments.push((c.nl_before >= 2, c.text.clone()));
-            }
-            let mut doc_parts = Vec::new();
-            for (i, (blank, d)) in parts.drain(..).enumerate() {
-                if i > 0 {
-                    doc_parts.push(Doc::Hard);
-                    if blank {
-                        doc_parts.push(Doc::Hard);
-                    }
-                }
-                doc_parts.push(d);
-            }
-            let had_content = !doc_parts.is_empty();
-            for (i, (blank, comment)) in last_end_comments.into_iter().enumerate() {
-                if had_content || i > 0 {
-                    doc_parts.push(Doc::Hard);
-                    if blank {
-                        doc_parts.push(Doc::Hard);
-                    }
-                }
-                doc_parts.push(if comment.contains('\n') { Doc::Verbatim(comment) } else { doc::text(comment) });
-            }
-            let mut whole = doc::concat(doc_parts);
-            doc::prepare(&mut whole);
-            out.push_str(&doc::print(&whole, width));
-            while out.ends_with('\n') || out.ends_with(' ') {
-                out.pop();
-            }
-            out.push('\n');
-        }
-        Some((lo, hi)) => out = format_units_in_range(text, units, &eof, lo, hi, width),
-    }
+    let out = match range {
+        None => render_units(units, eof, &options.groups, width),
+        Some(_) => apply_patches(text, fmt.patches, width),
+    };
     Ok(out)
+}
+
+fn layout_partial(
+    text: &str,
+    options: &Options,
+    width: usize,
+    error_spans: &[(usize, usize)],
+) -> Result<String, String> {
+    let lexed = trivia::lex(text)?;
+    let mut fmt = Fmt::new(text, lexed.toks, lexed.raw, width);
+    let (units, eof) = fmt.file_partial(error_spans);
+    if units.is_empty() && eof.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(render_units(units, eof, &options.groups, width))
+}
+
+fn render_units(units: Vec<Unit>, eof: Vec<trivia::Comment>, groups: &UseGroups, width: usize) -> String {
+    let mut parts: Vec<(bool, Doc)> = arrange_units(units, groups);
+    let mut last_end_comments = Vec::new();
+    for c in &eof {
+        last_end_comments.push((c.nl_before >= 2, c.text.clone()));
+    }
+    let mut doc_parts = Vec::new();
+    for (i, (blank, d)) in parts.drain(..).enumerate() {
+        if i > 0 {
+            doc_parts.push(Doc::Hard);
+            if blank {
+                doc_parts.push(Doc::Hard);
+            }
+        }
+        doc_parts.push(d);
+    }
+    let had_content = !doc_parts.is_empty();
+    for (i, (blank, comment)) in last_end_comments.into_iter().enumerate() {
+        if had_content || i > 0 {
+            doc_parts.push(Doc::Hard);
+            if blank {
+                doc_parts.push(Doc::Hard);
+            }
+        }
+        doc_parts.push(if comment.contains('\n') { Doc::Verbatim(comment) } else { doc::text(comment) });
+    }
+    let mut whole = doc::concat(doc_parts);
+    doc::prepare(&mut whole);
+    let mut out = doc::print(&whole, width);
+    while out.ends_with('\n') || out.ends_with(' ') {
+        out.pop();
+    }
+    out.push('\n');
+    out
 }
 
 /// Turns the units of a file into documents in order, sorting and grouping each run of `use` declarations of one
@@ -218,33 +303,32 @@ fn arrange_units(units: Vec<Unit>, groups: &UseGroups) -> Vec<(bool, Doc)> {
     out
 }
 
-/// Range formatting: each unit that overlaps `lo..hi` is formatted on its own, the others are copied as written.
-fn format_units_in_range(
-    text: &str,
-    units: Vec<Unit>,
-    eof: &[trivia::Comment],
-    lo: usize,
-    hi: usize,
-    width: usize,
-) -> String {
-    let mut out = String::new();
+/// Range formatting: each collected patch is formatted at its context indentation, and everything outside is copied
+/// verbatim.
+fn apply_patches(text: &str, mut patches: Vec<cursor::RangePatch>, width: usize) -> String {
+    patches.sort_by_key(|p| (p.start, p.end));
+    let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    for mut unit in units {
-        let overlaps = unit.start < hi.max(lo + 1) && unit.end > lo;
-        out.push_str(&text[cursor..unit.start]);
-        if overlaps {
-            let mut doc = match unit.use_entry.take() {
-                Some(entry) => doc::concat(vec![entry.lead, entry.info.doc(), entry.suffix]),
-                None => unit.doc,
-            };
-            doc::prepare(&mut doc);
-            out.push_str(doc::print(&doc, width).trim_end());
-        } else {
-            out.push_str(&text[unit.start..unit.end]);
+    for patch in patches {
+        if patch.start < cursor {
+            continue;
         }
-        cursor = unit.end;
+        let line_start = text[..patch.start].rfind('\n').map_or(0, |n| n + 1);
+        let at_line_start =
+            line_start >= cursor && text[line_start..patch.start].bytes().all(|b| b == b' ' || b == b'\t');
+        let replace_start = if at_line_start && patch.indent > 0 { line_start } else { patch.start };
+        out.push_str(&text[cursor..replace_start]);
+        let mut doc = patch.doc;
+        for _ in 0..(patch.indent / doc::INDENT) {
+            doc = doc::indent(doc);
+        }
+        if at_line_start && patch.indent > 0 {
+            doc = doc::concat(vec![doc::text(" ".repeat(patch.indent)), doc]);
+        }
+        doc::prepare(&mut doc);
+        out.push_str(doc::print(&doc, width).trim_end());
+        cursor = patch.end;
     }
     out.push_str(&text[cursor..]);
-    let _ = eof;
     out
 }

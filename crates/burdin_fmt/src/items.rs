@@ -11,7 +11,9 @@ use burdin_syntax::token::TokenKind;
 /// One top-level item, `use` declaration, or test with the source range it came from.
 pub struct Unit {
     /// The byte range of the item and its comments in the source.
+    #[allow(dead_code)]
     pub start: usize,
+    #[allow(dead_code)]
     pub end: usize,
     pub doc: D,
     /// The source had a blank line before it.
@@ -29,6 +31,45 @@ impl Fmt<'_> {
             self.stmt_start = usize::MAX;
             let start = self.tok().start;
             let blank_before = self.blank_before();
+            let patches_before = self.patches.len();
+            let subranged_before = self.subranged;
+            if self.lead_turns_off() {
+                let mut end = self.parse_unit_tokens()?;
+                while !self.at_eof() {
+                    if let Some(on_hi) = self.take_lead_until_on() {
+                        end = on_hi;
+                        break;
+                    }
+                    end = self.parse_unit_tokens()?;
+                }
+                if self.at_eof() {
+                    if let Some(on_hi) = self.take_lead_until_on() {
+                        end = on_hi;
+                    } else if !self.tok().lead.is_empty() {
+                        let eof = std::mem::take(&mut self.toks[self.pos].lead);
+                        if let Some(last) = eof.last() {
+                            end = last.hi;
+                        }
+                    }
+                }
+                let doc = Doc::Verbatim(self.src[start..end].to_string());
+                let had_inner = self.patches.len() > patches_before || self.subranged != subranged_before;
+                if !had_inner && self.overlaps_range(start, end) {
+                    self.patches.push(crate::cursor::RangePatch { start, end, doc: doc.clone(), indent: 0 });
+                }
+                units.push(Unit { start, end, doc, blank_before, use_entry: None });
+                continue;
+            }
+            if self.lead_has_skip() {
+                let end = self.parse_unit_tokens()?;
+                let doc = Doc::Verbatim(self.src[start..end].to_string());
+                let had_inner = self.patches.len() > patches_before || self.subranged != subranged_before;
+                if !had_inner && self.overlaps_range(start, end) {
+                    self.patches.push(crate::cursor::RangePatch { start, end, doc: doc.clone(), indent: 0 });
+                }
+                units.push(Unit { start, end, doc, blank_before, use_entry: None });
+                continue;
+            }
             let (doc, use_entry) = if self.at_use() {
                 let entry = self.use_entry()?;
                 (Doc::Nil, Some(entry))
@@ -36,10 +77,113 @@ impl Fmt<'_> {
                 (self.item()?, None)
             };
             let end = self.toks[self.pos - 1].end;
+            let had_inner = self.patches.len() > patches_before || self.subranged != subranged_before;
+            if !had_inner && self.overlaps_range(start, end) {
+                let patch_doc = match &use_entry {
+                    Some(entry) => concat(vec![entry.lead.clone(), entry.info.doc(), entry.suffix.clone()]),
+                    None => doc.clone(),
+                };
+                self.patches.push(crate::cursor::RangePatch { start, end, doc: patch_doc, indent: 0 });
+            }
             units.push(Unit { start, end, doc, blank_before, use_entry });
         }
         let eof_comments = std::mem::take(&mut self.toks[self.pos].lead);
         Ok((units, eof_comments))
+    }
+
+    fn parse_unit_tokens(&mut self) -> R<usize> {
+        self.nl_stack.clear();
+        self.stmt_start = usize::MAX;
+        if self.at_use() {
+            let _ = self.use_entry()?;
+        } else {
+            let _ = self.item()?;
+        }
+        Ok(self.toks[self.pos - 1].end)
+    }
+
+    /// Reads a file that may contain syntax errors: each top-level item that parses cleanly (and whose range does not
+    /// overlap `error_spans`) is laid out normally, while broken items are kept verbatim up to the next top-level
+    /// recovery point (issue #778).
+    pub fn file_partial(&mut self, error_spans: &[(usize, usize)]) -> (Vec<Unit>, Vec<Comment>) {
+        let mut units = Vec::new();
+        while !self.at_eof() {
+            self.nl_stack.clear();
+            self.stmt_start = usize::MAX;
+            let start = self.tok().start;
+            let blank_before = self.blank_before();
+            let saved_pos = self.pos;
+            let saved_comments = self.comments;
+            let saved_toks = self.toks[saved_pos..].to_vec();
+            let saved_raw = self.raw[saved_pos..].to_vec();
+            let parsed = if self.at_use() {
+                self.use_entry().map(|entry| (Doc::Nil, Some(entry)))
+            } else {
+                self.item().map(|doc| (doc, None))
+            };
+            if let Ok((doc, use_entry)) = parsed {
+                let end = self.toks[self.pos - 1].end;
+                let has_err = error_spans.iter().any(|&(elo, ehi)| elo < end && ehi.max(elo + 1) > start);
+                if !has_err {
+                    units.push(Unit { start, end, doc, blank_before, use_entry });
+                    continue;
+                }
+            }
+            // Restore the token stream for this item and skip to the next top-level recovery point.
+            self.toks[saved_pos..].clone_from_slice(&saved_toks);
+            self.raw[saved_pos..].clone_from_slice(&saved_raw);
+            self.pos = saved_pos;
+            self.comments = saved_comments;
+            self.recover_to_next_item();
+            let end = self.toks[self.pos - 1].end;
+            let doc = Doc::Verbatim(self.src[start..end].to_string());
+            units.push(Unit { start, end, doc, blank_before, use_entry: None });
+        }
+        let eof_comments = std::mem::take(&mut self.toks[self.pos].lead);
+        (units, eof_comments)
+    }
+
+    fn recover_to_next_item(&mut self) {
+        let mut depth = 0usize;
+        if !self.at_eof() {
+            match self.kind() {
+                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                _ => {}
+            }
+            self.pos += 1;
+        }
+        while !self.at_eof() {
+            let at_col0 = self.tok().lo == 0 || self.src.as_bytes().get(self.tok().lo - 1) == Some(&b'\n');
+            if self.at_top_level_start() && (depth == 0 || (self.tok().nl_before && at_col0)) {
+                break;
+            }
+            match self.kind() {
+                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            self.pos += 1;
+        }
+    }
+
+    fn at_top_level_start(&self) -> bool {
+        if self.at_use() || self.at_test_item() || self.at_bench_item() || self.at_fuzz_item() {
+            return true;
+        }
+        matches!(
+            self.kind(),
+            TokenKind::Priv
+                | TokenKind::Fn
+                | TokenKind::Unsafe
+                | TokenKind::Struct
+                | TokenKind::Enum
+                | TokenKind::Error
+                | TokenKind::Interface
+                | TokenKind::Type
+                | TokenKind::Const
+                | TokenKind::Extern
+        ) || matches!(self.kind(), TokenKind::Ident(w) if w == "static")
+            || matches!(self.kind(), TokenKind::Reserved(w) if w == "derive")
     }
 
     fn at_test_item(&self) -> bool {
@@ -407,14 +551,19 @@ impl Fmt<'_> {
     /// `extern "C" { ... }` (`spec/io.md`, IO4). With `member_names` a method name may be a member name (issue #933);
     /// an `extern` block's names may not.
     fn method_list(&mut self, body_optional: bool, blocking_ok: bool, member_names: bool) -> R<D> {
+        let open_end = self.tok().end;
         let open = self.open(&TokenKind::LBrace, true)?;
         self.depth += 1;
         let mut members = Vec::new();
+        let mut member_spans: Vec<(usize, usize, bool)> = Vec::new();
         while !self.at(&TokenKind::RBrace) {
             if self.at_eof() {
                 return Err(self.error("expected `}`"));
             }
             let blank_before = self.blank_before();
+            let m_start = self.tok().start;
+            let patches_before = self.patches.len();
+            let subranged_before = self.subranged;
             let lead = self.start_of_line();
             let mut parts = vec![lead];
             // An associated type: `type Name` or `type Name: Bound` in an interface, `type Name = Ty` in an
@@ -434,6 +583,12 @@ impl Fmt<'_> {
                     parts.push(space());
                     parts.push(self.ty()?);
                 }
+                let m_end = self.toks[self.pos - 1].end;
+                member_spans.push((
+                    m_start,
+                    m_end,
+                    self.patches.len() > patches_before || self.subranged != subranged_before,
+                ));
                 members.push(Member { doc: concat(parts), after: Doc::Nil, blank_before });
                 continue;
             }
@@ -449,7 +604,23 @@ impl Fmt<'_> {
                 return Err(self.error("expected a method"));
             }
             parts.push(self.fn_decl(body_optional, member_names)?);
+            let m_end = self.toks[self.pos - 1].end;
+            member_spans.push((
+                m_start,
+                m_end,
+                self.patches.len() > patches_before || self.subranged != subranged_before,
+            ));
             members.push(Member { doc: concat(parts), after: Doc::Nil, blank_before });
+        }
+        let close_start = self.tok().lo;
+        if self.strictly_inside_range(open_end, close_start) {
+            self.subranged = true;
+            let indent = self.current_indent();
+            for (member, (start, end, had_inner)) in members.iter().zip(member_spans) {
+                if !had_inner && self.overlaps_range(self.line_start_of(start), end) {
+                    self.patches.push(crate::cursor::RangePatch { start, end, doc: member.doc.clone(), indent });
+                }
+            }
         }
         self.depth -= 1;
         let close = self.close(&TokenKind::RBrace)?;
