@@ -1,0 +1,109 @@
+//@ burdin-test passed=3 failed=0
+
+// `PriorityHeap` is a binary heap (issue #1030): `push` and `pop` take O(log n) comparisons and moves, and building
+// from a list rebuilds the heap bottom-up in O(n) comparisons. Before, the heap was a sorted list, so every push moved
+// the elements above its place, and building from a list pushed one element at a time. The element type counts the
+// comparisons `Ord` makes, so the bounds below fail an O(n log n) build, and the timeout fails O(n^2) pushes.
+
+priv static mut COMPARISONS: u64 = 0
+
+// `pad` makes each element 64 bytes, so moving the elements above every pushed one (O(n^2) bytes) is slow enough
+// for the timeout to catch, while a binary heap swaps O(n log n) of them.
+priv struct Item {
+    key: i64,
+    id: i64,
+    pad: [i64; 6],
+}
+
+Item : Ord {
+    fn lt(self, other: Item): bool {
+        unsafe { COMPARISONS = COMPARISONS + 1 }
+        self.key < other.key
+    }
+}
+
+priv fn comparisons(): u64 {
+    unsafe { COMPARISONS }
+}
+
+priv fn reset() {
+    unsafe { COMPARISONS = 0 }
+}
+
+// 100,000 keys in a deterministic random order, with many repeats so ties are common.
+priv fn shuffled(n: i64): List<Item> {
+    let mut items = List<Item>.with_capacity(n as usize)
+    let mut r = Random.seeded(1030)
+    let mut id: i64 = 0
+    while id < n {
+        items.push(Item { key: r.below(5000) as i64, id: id, pad: [0; 6] })
+        id = id + 1
+    }
+    items
+}
+
+// Pops must come out greatest key first, and among equal keys in push order (lowest id first).
+priv fn drain_in_order(mut h: PriorityHeap<Item>, n: i64): Result<()> {
+    let mut last_key: i64 = 1 << 40
+    let mut last_id: i64 = -1
+    let mut count: i64 = 0
+    loop {
+        match h.pop() {
+            Option.Some(item) => {
+                assert(item.key <= last_key)?
+                if item.key == last_key {
+                    assert(item.id > last_id)?
+                }
+                last_key = item.key
+                last_id = item.id
+                count = count + 1
+            }
+            Option.None => break,
+        }
+    }
+    assert_eq(count, n)?
+    Result.Ok(())
+}
+
+test "100k pushes and pops in sorted order" [timeout(10000)] {
+    let n: i64 = 100000
+    let mut h = PriorityHeap<Item>.new()
+    reset()
+    for item in shuffled(n).into_iter() {
+        h.push(item)
+    }
+    // Each `push` sifts up at most 17 levels with at most two `lt` calls per level; a random order sifts far less.
+    let pushes = comparisons()
+    assert(pushes <= 2 * 17 * n as u64)?
+    reset()
+    drain_in_order(mut h, n)?
+    // Each `pop` sifts down at most 17 levels with at most four `lt` calls per level.
+    assert(comparisons() <= 4 * 17 * n as u64)?
+}
+
+test "building from a list takes linear comparisons" [timeout(10000)] {
+    let n: i64 = 100000
+    let items = shuffled(n)
+    reset()
+    let mut h = PriorityHeap<Item>.from_list(items)
+    // The bottom-up rebuild sifts each parent down; the levels it walks add up to at most n, with at most four `lt`
+    // calls per level. Pushing one at a time needs about n log n.
+    assert(comparisons() <= 4 * n as u64)?
+    drain_in_order(mut h, n)?
+}
+
+test "extending a large heap with a large batch rebuilds it" [timeout(10000)] {
+    let n: i64 = 100000
+    let mut items = shuffled(n)
+    let mut h = PriorityHeap<Item>.new()
+    let mut i: i64 = 0
+    while i < 1000 {
+        let last = items.len() - 1
+        h.push(items.swap_remove(last))
+        i = i + 1
+    }
+    reset()
+    h.extend(items)
+    assert(comparisons() <= 4 * n as u64)?
+    assert_eq(h.len(), n as usize)?
+}
