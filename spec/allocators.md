@@ -42,9 +42,12 @@ keeps free lists. The compiler calls them on the container's stored value, so th
 allocator in place.
 
 * `size` is at least one byte: a container asks for at least one byte even for a zero-sized element. `align` is a
-  power of two from 1 to 8. That is the most the compiler asks an allocator for, which is deliberately lower than the
-  alignment some types have: `i128` and `u128` are 16-aligned (`int128.md`, I128-1), but a container's storage for
-  them is requested at 8 until #917 decides whether the cap is raised.
+  power of two from 1 to 16: the ABI alignment of the stored value on the target. Sixteen is the largest alignment a
+  Burdin type has (`i128` and `u128`, `int128.md`, I128-1, and anything that holds one), so `List<u128>`,
+  `Map<u128, V>`, and `Heap<u128>` ask for 16 (issue #917). The C heap's blocks are 16-aligned on every supported
+  target, and the checking allocator's header is a multiple of 16, so `Global` meets every request.
+  `tests/m23_allocators/unit/src/wide_alignment.bd` checks the requested alignment through a recording allocator,
+  and that `List`, `Map`, and `Heap` storage of `u128` is 16-aligned from `Global` and from an `Arena`.
 * `allocate` returns a block of at least `size` bytes, aligned to `align`, for the caller to write. The contents
   are unspecified; nothing is zeroed.
 * `reallocate` returns a block of at least `new_size` bytes, copies `min(old_size, new_size)` bytes from `ptr`
@@ -139,7 +142,8 @@ defaults, so `List<T> { ... }` written on a generic type with an `A = Global` pa
 
 `std.alloc.Arena` is a bump allocator written in Burdin. `Arena.new()` makes an empty arena; the first
 `allocate` gets a 4096-byte block (or the request, if larger). Each request is rounded up to a multiple of eight
-and carved from the current block. When the block cannot hold the request, the current block is pushed onto
+and carved from the current block at the next address that is a multiple of its `align`; the bytes skipped count
+as handed out. A new block comes from the C heap and is 16-aligned, so it never needs padding. When the block cannot hold the request, the current block is pushed onto
 `blocks` and a new block of at least the request's size is allocated. `Arena` also offers
 `bytes_allocated(): usize`, the number of rounded bytes it has handed out since it was created or last reset.
 
@@ -205,8 +209,9 @@ acquire fence before the value is freed, and a `Shared<T>` is `Send` and `Sync` 
 ## AL9. The checking allocator in `burdin test`
 
 A `burdin test` build allocates through a checking allocator; `burdin build` and `burdin run` use the plain C
-heap. The checking allocator prepends a 40-byte header to every block: the next live block, the requested size,
-the pointer and length of the source site, and a magic value. `free` validates the header, unlinks the block,
+heap. The checking allocator prepends a 48-byte header to every block: the next live block, the requested size,
+the pointer and length of the source site, a magic value, and the slot that points to this block. The header is
+a multiple of 16, so a block keeps the C heap's 16-byte alignment (AL2). `free` validates the header, unlinks the block,
 and panics with `panic: invalid free (double free or a pointer the allocator did not give out)` on a mismatch.
 The tracking applies to every allocation made through the compiler's allocation primitives, which includes
 `Global`, `Arena`, `String`, `List`, `Map`, `Heap`, `Shared`, `any` boxes, and a user allocator that calls

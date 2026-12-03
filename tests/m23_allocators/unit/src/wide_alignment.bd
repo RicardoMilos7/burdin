@@ -1,0 +1,135 @@
+// A container asks its allocator for the stored value's own alignment, up to 16: `u128` storage is requested at 16
+// and is 16-aligned, from `Global`, from a user allocator, and from an `Arena` whose bump pointer is not
+// (`spec/allocators.md`, AL2 and AL6; `spec/int128.md`, I128-1; issue #917).
+
+/// An allocator that panics unless every request has the alignment it expects, and the block it returns meets it.
+struct Expect {
+    align: usize,
+}
+
+Expect: Allocator {
+    fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
+        if align != self.align {
+            panic("allocate asked for alignment {align}, expected {self.align}")
+        }
+        unsafe { __alloc(size, align) }
+    }
+
+    fn reallocate(mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
+        if align != self.align {
+            panic("reallocate asked for alignment {align}, expected {self.align}")
+        }
+        unsafe { __realloc(ptr, old_size, new_size, align) }
+    }
+
+    fn deallocate(mut self, ptr: CPtr<u8>, size: usize, align: usize) {
+        if align != self.align {
+            panic("deallocate asked for alignment {align}, expected {self.align}")
+        }
+        unsafe { __dealloc(ptr, size, align) }
+    }
+}
+
+/// The address of `x` modulo 16.
+fn misalignment(x: &u128): usize {
+    unsafe { (x as CPtr<u128> as usize) % 16 }
+}
+
+test "a List<u128> asks for 16-byte alignment and its elements are 16-aligned" {
+    let mut xs = List<u128>.new_in(Expect { align: 16 })
+    let mut i: u128 = 0
+    while i < 20 {
+        xs.push(u128.MAX - i)
+        i = i + 1
+    }
+    assert_eq(xs.len(), 20)?
+    assert_eq(xs[19], u128.MAX - 19)?
+    let mut k: usize = 0
+    while k < xs.len() {
+        assert_eq(misalignment(&xs[k]), 0)?
+        k = k + 1
+    }
+}
+
+test "a List<i32> still asks for 4 and a List<u8> for 1" {
+    let mut xs = List<i32>.new_in(Expect { align: 4 })
+    xs.push(1)
+    xs.push(2)
+    assert_eq(xs[1], 2)?
+    let mut bs = List<u8>.new_in(Expect { align: 1 })
+    bs.push(7)
+    assert_eq(bs[0], 7)?
+}
+
+test "a Map<u128, i32> asks for 16-byte alignment and its keys are 16-aligned" {
+    let mut m = Map<u128, i32>.new_in(Expect { align: 16 })
+    let mut i = 0
+    while i < 40 {
+        m.insert((i as u128) << 100, i)
+        i = i + 1
+    }
+    assert_eq(m.len(), 40)?
+    match m.get(17 << 100) {
+        Option.Some(v) => assert_eq(*v, 17)?,
+        Option.None => assert(false)?,
+    }
+    for (k, v) in m.iter() {
+        assert_eq(misalignment(k), 0)?
+        assert_eq(*k, (*v as u128) << 100)?
+    }
+}
+
+test "a Heap<u128> asks for 16-byte alignment and its pointee is 16-aligned" {
+    let h = Heap.new_in(Expect { align: 16 }, u128.MAX)
+    assert_eq(*h, u128.MAX)?
+    assert_eq(misalignment(&*h), 0)?
+}
+
+test "an arena pads its bump pointer to the requested alignment" {
+    let mut a = Arena.new()
+    unsafe {
+        let p = a.allocate(8, 8)
+        let q = a.allocate(16, 16)
+        assert_eq((q as usize) % 16, 0)?
+        assert(q - p >= 8)?
+        let r = a.allocate(1, 1)
+        let s = a.allocate(16, 16)
+        assert_eq((s as usize) % 16, 0)?
+        assert(s - r >= 1)?
+    }
+    assert(a.bytes_allocated() >= 48)?
+}
+
+test "arena-backed List<u128> and Map<u128, i32> are 16-aligned after an 8-byte allocation" {
+    let mut a = Arena.new()
+    unsafe {
+        let _ = a.allocate(8, 8)
+    }
+    let mut xs = List<u128>.new_in(a)
+    let mut i: u128 = 0
+    while i < 50 {
+        xs.push(i << 64)
+        i = i + 1
+    }
+    assert_eq(xs[49], 49 << 64)?
+    let mut k: usize = 0
+    while k < xs.len() {
+        assert_eq(misalignment(&xs[k]), 0)?
+        k = k + 1
+    }
+
+    let mut b = Arena.new()
+    unsafe {
+        let _ = b.allocate(24, 8)
+    }
+    let mut m = Map<u128, i32>.new_in(b)
+    let mut j = 0
+    while j < 30 {
+        m.insert(j as u128, j)
+        j = j + 1
+    }
+    for (key, v) in m.iter() {
+        assert_eq(misalignment(key), 0)?
+        assert_eq(*key, *v as u128)?
+    }
+}

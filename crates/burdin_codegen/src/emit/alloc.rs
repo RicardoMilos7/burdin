@@ -235,8 +235,51 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         unsafe { self.builder.build_in_bounds_gep(self.cx.i8_type(), ptr, &[offset], "") }.map_err(llvm_err)
     }
 
-    /// The alignment of a value of `ty`, capped at 8 (every Burdin type's alignment is at most one machine word).
+    /// The alignment a container asks its allocator for when it stores values of `ty`: the type's ABI alignment,
+    /// from 1 to [`MAX_ALIGN`]. `i128` and `u128` (and anything that holds one) are 16-aligned (`spec/int128.md`,
+    /// I128-1), so the cap is 16, not one machine word (`spec/allocators.md`, AL2; issue #917).
     pub(super) fn value_align(&self, ty: &Ty) -> u64 {
-        self.llvm_ty(ty).map(|t| u64::from(self.target_data.get_abi_alignment(&t))).unwrap_or(8).clamp(1, 8)
+        let align = self.llvm_ty(ty).map(|t| u64::from(self.target_data.get_abi_alignment(&t)));
+        clamp_align(align.unwrap_or(8))
+    }
+}
+
+/// The largest alignment the compiler asks an allocator for: the alignment of `i128` and `u128`, and of the C heap's
+/// blocks on every supported target (`spec/allocators.md`, AL2).
+const MAX_ALIGN: u64 = 16;
+
+/// An ABI alignment as an allocator request: at least 1 and at most [`MAX_ALIGN`].
+fn clamp_align(align: u64) -> u64 {
+    align.clamp(1, MAX_ALIGN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_ALIGN, clamp_align};
+    use inkwell::context::Context;
+    use inkwell::targets::TargetData;
+
+    /// The data layouts of the six targets (`spec/cross-compilation.md`, XC1): x86-64 and arm64, ELF, Mach-O, and
+    /// COFF.
+    const LAYOUTS: [&str; 4] = [
+        "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+        "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+        "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+        "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32",
+    ];
+
+    #[test]
+    fn a_128_bit_integer_is_requested_at_16() {
+        let cx = Context::create();
+        for layout in LAYOUTS {
+            let td = TargetData::create(layout);
+            let i128_align = u64::from(td.get_abi_alignment(&cx.i128_type()));
+            assert_eq!(clamp_align(i128_align), 16, "{layout}");
+            assert_eq!(clamp_align(u64::from(td.get_abi_alignment(&cx.i64_type()))), 8, "{layout}");
+            assert_eq!(clamp_align(u64::from(td.get_abi_alignment(&cx.i8_type()))), 1, "{layout}");
+        }
+        assert_eq!(MAX_ALIGN, 16);
+        assert_eq!(clamp_align(0), 1);
+        assert_eq!(clamp_align(64), 16);
     }
 }

@@ -39,7 +39,7 @@ List<T, A> : Drop {
                 i = i + 1
             }
             if self.cap > 0 {
-                self.alloc.deallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), 8)
+                self.alloc.deallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), T.align())
             }
         }
     }
@@ -186,19 +186,19 @@ List<T, A> {
         }
         unsafe {
             if cap == 0 {
-                self.alloc.deallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), 8)
+                self.alloc.deallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), T.align())
                 self.ptr = CPtr<T>.null()
                 self.cap = 0
                 return Result.Ok(())
             }
             let block = if self.cap == 0 {
-                self.alloc.allocate(list_bytes(cap, T.size()), 8)
+                self.alloc.allocate(list_bytes(cap, T.size()), T.align())
             } else {
                 self.alloc.reallocate(
                     self.ptr as CPtr<u8>,
                     list_bytes(self.cap, T.size()),
                     list_bytes(cap, T.size()),
-                    8,
+                    T.align(),
                 )
             }
             if block.is_null() {
@@ -770,7 +770,7 @@ ListIntoIter<T, A> : Drop {
                 self.pos = self.pos + 1
             }
             if self.cap > 0 {
-                self.alloc.deallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), 8)
+                self.alloc.deallocate(self.ptr as CPtr<u8>, list_bytes(self.cap, T.size()), T.align())
             }
         }
     }
