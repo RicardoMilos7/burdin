@@ -267,8 +267,7 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   package (`json.`, `crypto.`) lists its public API even when no file of the package imports it: the items its root
   declares and the ones its `use` declarations re-export (every one but a `priv use`), and its modules
   (`crypto.hash`). Accepting one of those names when the file does not load the package adds its `use` as an
-  `additionalTextEdits` entry, as a bare name does (`http.Cli` accepts `Client` and inserts `use http`), when the client
-  advertises `additionalTextEditsSupport`. The package itself, a local module of that name, or a path or git dependency
+  `additionalTextEdits` entry, as a bare name does (`http.Cli` accepts `Client` and inserts `use http`). The package itself, a local module of that name, or a path or git dependency
   of it shadows the official package (`spec/packages.md`, PKG15).
 - **After a leading dot** (`.Red`, `.new(3)`, `.Circle(2)`, `.{ x: 1 }`, `.Gr`), the members of the type the position expects, as
   `T.` offers them: its variants and its associated functions (no `self`), and `Option.Some` and `Option.None` for `Option`, `Result.Ok` and
@@ -310,8 +309,8 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   a name is being typed, the items of every official package the package does not shadow, by their qualified name
   (`http.Client`). Such an item filters by its own name (`filterText`), and carries an `additionalTextEdits` entry
   inserting `use <package>` — after the file's last `use`, or at the top with a blank line after when it has none —
-  when the package is not already in the graph and the client advertises
-  `textDocument.completion.completionItem.additionalTextEditsSupport`; once the package is in the graph, the
+  when the package is not already in the graph (`additionalTextEdits` is part of every completion item, so no client
+  capability gates it); once the package is in the graph, the
   qualified name compiles as written and no edit is sent. Only official packages are indexed this way: a path or git
   dependency offers nothing until the manifest declares it (`spec/packages.md`, PKG15). The package's own name is
   offered too, as a module (`htt` offers `http`), with the same `additionalTextEdits` entry: accepting it loads the

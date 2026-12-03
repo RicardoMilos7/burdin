@@ -904,7 +904,6 @@ struct ImportPlace {
 /// The `use <package>` an accepted official-package completion inserts, and whether the client applies it.
 struct Imports {
     encoding: Encoding,
-    supported: bool,
     place: ImportPlace,
     text: String,
 }
@@ -973,11 +972,9 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
     let snippets = server.caps.snippets;
     let official = server.official();
     let encoding = server.encoding;
-    let additional_edits = server.caps.additional_edits;
     let ix = Resolver::new(&mut server.packages[i]).index(&path).unwrap_or_default();
     let prefix = &text[start..offset as usize];
-    let imports =
-        Imports { encoding, supported: additional_edits, place: import_place(&text, &ix), text: text.clone() };
+    let imports = Imports { encoding, place: import_place(&text, &ix), text: text.clone() };
     let site = Site { path: &path, ix: &ix, offset, prefix, imports: &imports };
     let plain = context(&text, &ix, start);
     // A field name in a struct literal's braces (LS12): the literal builds the struct before its `{`, or for a leading
@@ -1161,7 +1158,7 @@ fn member_completions(
             {
                 // The package is not in the graph until this file loads it: accepting one of its names adds the `use`
                 // (`spec/lsp.md`, LS12), as a completion of a bare name does.
-                let edit = (file.is_none() && imports.supported).then(|| imports.edit(name));
+                let edit = file.is_none().then(|| imports.edit(name));
                 let from = out.items.len();
                 for module in &api.modules {
                     out.add(module, 9, &format!("module {name}.{module}"), None, 0);
@@ -2021,10 +2018,7 @@ fn official_completions(
             continue;
         }
         let loaded = p.module_file(current, &[package.to_string()]).is_some();
-        if !loaded && !imports.supported {
-            continue;
-        }
-        let edit = (!loaded && imports.supported).then(|| imports.edit(package));
+        let edit = (!loaded).then(|| imports.edit(package));
         if package.starts_with(prefix) {
             out.package(package, edit.clone(), 6);
         }
