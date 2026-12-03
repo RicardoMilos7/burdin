@@ -370,6 +370,9 @@ const STATEMENT_SNIPPETS: &[(&str, &str, &str)] = &[
 struct Completions {
     items: Vec<Json>,
     seen: Vec<String>,
+    /// The names the file itself provides (locals, its items, its imports), which a qualified official item need not
+    /// repeat. The prelude's names are not here: `args.Command` is offered beside the standard library's `Command`.
+    own: Vec<String>,
     /// The client inserts snippets.
     snippets: bool,
     /// A function's completion inserts the call's parentheses (LS12): snippets work, the position is not a `use`
@@ -396,6 +399,9 @@ impl Completions {
             return;
         }
         self.seen.push(label.to_string());
+        if group <= 2 {
+            self.own.push(label.to_string());
+        }
         let mut item = Json::obj()
             .with("label", label)
             .with("kind", kind)
@@ -432,10 +438,12 @@ impl Completions {
     /// An official package's name, offered as a module that `http.Client` starts with (`htt` offers `http`), with the
     /// edit that loads the package when the file does not (`spec/lsp.md`, LS12).
     fn package(&mut self, name: &str, edit: Option<Json>, group: u8) {
-        if self.seen.iter().any(|seen| seen == name) {
+        // The key keeps a prelude function of the same name (`args`) from hiding the package.
+        let key = format!("package {name}");
+        if self.own.iter().any(|own| own == name) || self.seen.contains(&key) {
             return;
         }
-        self.seen.push(name.to_string());
+        self.seen.push(key);
         let mut json = Json::obj()
             .with("label", name)
             .with("kind", 9)
@@ -453,7 +461,7 @@ impl Completions {
     fn qualified(&mut self, package: &str, item: &Item, edit: Option<Json>, group: u8) {
         let label = format!("{package}.{}", item.name);
         // A bare name already offered (an import, a local, or the file's own item) needs no qualified duplicate.
-        if self.seen.iter().any(|seen| seen == &item.name || seen == &label) {
+        if self.own.iter().any(|own| own == &item.name) || self.seen.contains(&label) {
             return;
         }
         self.seen.push(label.clone());
@@ -1014,7 +1022,15 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
     };
     let calls = snippets && !paren_follows && !matches!(context, Context::Use);
     let lazy_docs = server.caps.completion_resolve;
-    let mut out = Completions { items: Vec::new(), seen: Vec::new(), snippets, calls, lazy_docs, docs: HashMap::new() };
+    let mut out = Completions {
+        items: Vec::new(),
+        seen: Vec::new(),
+        own: Vec::new(),
+        snippets,
+        calls,
+        lazy_docs,
+        docs: HashMap::new(),
+    };
     match context {
         Context::Use => {
             let line_start = text[..start].rfind('\n').map_or(0, |n| n + 1);
@@ -2024,9 +2040,6 @@ fn official_completions(
         }
         for item in &api.items {
             if !scope.admits(item.kind) || !item.name.starts_with(prefix) {
-                continue;
-            }
-            if out.seen.iter().any(|seen| seen == &item.name) {
                 continue;
             }
             out.qualified(package, item, edit.clone(), 6);

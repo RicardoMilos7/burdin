@@ -311,7 +311,9 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   inserting `use <package>` — after the file's last `use`, or at the top with a blank line after when it has none —
   when the package is not already in the graph (`additionalTextEdits` is part of every completion item, so no client
   capability gates it); once the package is in the graph, the
-  qualified name compiles as written and no edit is sent. Only official packages are indexed this way: a path or git
+  qualified name compiles as written and no edit is sent. A name the standard library's prelude also has does not hide the package: `args` is offered as the package
+  beside the function `args()`, and `args.Command` beside `Command`. Only a name the file itself provides (a local, one of
+  its items, an import) makes the qualified item redundant. Only official packages are indexed this way: a path or git
   dependency offers nothing until the manifest declares it (`spec/packages.md`, PKG15). The package's own name is
   offered too, as a module (`htt` offers `http`), with the same `additionalTextEdits` entry: accepting it loads the
   package the way accepting one of its items does.
