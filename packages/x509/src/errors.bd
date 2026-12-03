@@ -30,5 +30,6 @@ error enum X509Error : Clone, Eq, Debug {
     CrlInvalid { what: String } "invalid CRL: {what}",
     Hostname { name: String } "certificate is not valid for host {name}",
     Purpose { subject: String, purpose: String } "certificate is not valid for {purpose}: {subject}",
+    Policy { subject: String } "certificate policy validation failed for: {subject}",
     TooDeep "certificate path is longer than the maximum depth",
 }

@@ -36,6 +36,7 @@ use csr
 use csr.{Csr, CsrBuilder}
 use der
 use der.{BitString, DateTime, DerReader, DerWriter, Oid, Tlv, context_tag, der_element}
+use des3
 use ec
 use ec.Curve
 use errors
@@ -47,12 +48,12 @@ use name.{GeneralName, Name, NameAttribute, ip_to_string, parse_ip}
 use pem
 use pem.{PemBlock, pem_decode, pem_decode_label, pem_encode}
 use pkcs12
-use pkcs12.{Pkcs12, pkcs12_import}
+use pkcs12.{Pkcs12, pkcs12_export, pkcs12_import}
 use rsa
 use rsa.{RsaPrivateKey, RsaPublicKey}
 use testout
 use verify
-use verify.{TrustStore, VerifyOptions, verify_chain}
+use verify.{ChainFetcher, TrustStore, VerifyOptions, verify_chain, verify_chain_policies, verify_chain_with_fetcher}
 
 // One run through the package with fixed keys, serial numbers, and dates, so every line it prints is the same each
 // time: a root, an intermediate, and a server certificate; the chain's verification and its failures; a CRL; a CSR;

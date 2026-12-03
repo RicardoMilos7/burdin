@@ -142,7 +142,7 @@ def out(*args) -> bytes:
 def build_keys():
     keydir.mkdir(exist_ok=True)
     for name, sigalg in (("rsa2048", "rsa-pkcs1-sha256"), ("rsa3072", "rsa-pkcs1-sha384"), ("rsa2049", "rsa-pss-sha256"),
-                         ("p256", "ecdsa-sha256"), ("p384", "ecdsa-sha384"), ("ed25519", "ed25519")):
+                         ("p256", "ecdsa-sha256"), ("p384", "ecdsa-sha384"), ("p521", "ecdsa-sha512"), ("ed25519", "ed25519")):
         k = keys[name]
         kind = describe(k)
         spki = spki_of(k)
@@ -172,13 +172,11 @@ def build_keys():
         key_fixture(name, data, "private", PASSWORD, describe(k), spki_of(k))
     k = keys["p384"]
     legacy = out("pkcs8", "-topk8", "-in", k, "-v1", "PBE-SHA1-3DES", "-passout", f"pass:{PASSWORD}")
-    key_fixture("p384_enc_legacy", legacy, "private", PASSWORD, "error:Unsupported", b"")
+    key_fixture("p384_enc_legacy", legacy, "private", PASSWORD, describe(k), spki_of(k))
     wrong = out("pkcs8", "-topk8", "-in", keys["p256"], "-v2", "aes-256-cbc", "-iter", "2000", "-passout", "pass:other")
     key_fixture("p256_enc_wrong_password", wrong, "private", PASSWORD, "error:BadPassword", b"")
     # what the package refuses
     key_fixture("x25519", keys["x25519"].read_bytes(), "private", "-", "error:Unsupported", b"")
-    key_fixture("p521", keys["p521"].read_bytes(), "private", "-", "error:Unsupported", b"")
-    key_fixture("p521_pub", out("pkey", "-in", keys["p521"], "-pubout"), "public", "-", "error:Unsupported", b"")
     key_fixture("rsa512", keys["rsa512"].read_bytes(), "private", "-", "error:InvalidKey", b"")
 
 
@@ -437,7 +435,7 @@ def build_p12():
     make_p12("unencrypted", "leaf_p256", "leaf", ("inter",), PASSWORD, "-keypbe", "NONE", "-certpbe", "NONE")
     make_p12("nomac", "client_ed25519", "client", (), PASSWORD, "-keypbe", "NONE", "-certpbe", "NONE", "-nomac")
     make_p12("empty_password", "leaf_p256", "leaf", (), "")
-    make_p12("legacy_3des", "leaf_p256", "leaf", (), PASSWORD, "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1", expect="error:Unsupported")
+    make_p12("legacy_3des", "leaf_p256", "leaf", (), PASSWORD, "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1")
     make_p12("wrong_password", "leaf_p256", "leaf", (), "not-the-password", expect="error:BadPassword")
     # wrong_password is read with PASSWORD by the runner
     p12_rows[-1] = p12_rows[-1].replace("|not-the-password|", f"|{PASSWORD}|")

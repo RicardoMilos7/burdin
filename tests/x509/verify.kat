@@ -28,3 +28,8 @@ crl_expired|leaf|inter|root|inter_expired;root_empty|1893456000|-|-|CrlInvalid
 only_expired_copy|leaf|inter_expired_copy|root|-|1893456000|-|-|Expired
 self_signed_trusted|root_ed25519|-|root_ed25519|-|1893456000|-|-|ok:1
 v1_root_trusted|v1|-|v1|-|1893456000|-|-|ok:1
+policy_ok|pol_leaf|pol_inter|pol_root|-|1893456000|-|-|ok:3|1.2.3.4;explicit
+policy_fail|pol_leaf|pol_inter|pol_root|-|1893456000|-|-|Policy|1.2.3.9;explicit
+policy_map_ok|pol_leaf_mapped|pol_inter_map|pol_root|-|1893456000|-|-|ok:3|1.2.3.4;explicit
+policy_map_inhibited|pol_leaf_mapped|pol_inter_map|pol_root|-|1893456000|-|-|Policy|1.2.3.4;explicit;inhibit_map
+policy_inhibit_any|pol_leaf_any|pol_inter_inh|pol_root|-|1893456000|-|-|Policy|1.2.3.4

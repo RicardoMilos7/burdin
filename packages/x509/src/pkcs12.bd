@@ -1,16 +1,16 @@
-use crypto.{HashAlg, constant_time_eq, hmac}
+use crypto.{HashAlg, constant_time_eq, hmac, random_bytes, sha1}
 
-// PKCS#12 import (RFC 7292): the private key and certificates of a `.p12`/`.pfx` file. The MAC is checked (the
-// PKCS#12 key derivation over SHA-1, SHA-224, SHA-256, SHA-384, or SHA-512), and encrypted bags must use PBES2
-// (PBKDF2 and AES-CBC), the scheme OpenSSL 3 writes by default. The legacy schemes (`pbeWithSHAAnd3-KeyTripleDES-CBC`,
-// RC2) are `Unsupported`. The file must be DER; a BER file with indefinite lengths is rejected.
+// PKCS#12 import and export (RFC 7292): the private key and certificates of a `.p12`/`.pfx` file. Import checks
+// the MAC (PKCS#12 KDF over SHA-1 or SHA-2) and decrypts PBES2 (PBKDF2 + AES-CBC) and legacy
+// `pbeWithSHAAnd3-KeyTripleDES-CBC`. Export writes OpenSSL 3's default form (PBES2 with PBKDF2-HMAC-SHA256 and
+// AES-256-CBC, HMAC-SHA256 MAC, localKeyId and friendlyName attributes).
 
 use cert.Certificate
-use der.{DerReader, Oid, TAG_INTEGER, TAG_SET, context_tag}
+use der.{DerReader, DerWriter, Oid, TAG_INTEGER, TAG_SET, context_tag, der_element}
 use errors.X509Error
 use keys.PrivateKey
 use oids
-use pbes2.pbes2_decrypt
+use pbes2.{bmp_password, pbes2_decrypt, pbes2_encrypt, pkcs12_kdf}
 
 /// What a PKCS#12 file holds: its private key, the certificate of that key, and the other certificates (usually
 /// the chain).
@@ -138,7 +138,7 @@ fn pkcs12_import(der: [u8], password: str): Result<Pkcs12, X509Error> {
             let ciphertext = eci.read_element(context_tag(0, false))?
             eci.finish()?
             let mut alg_reader = DerReader.new(alg.as_slice())
-            let plain = pbes2_decrypt(mut alg_reader, password.as_bytes(), ciphertext.as_slice())?
+            let plain = pbes2_decrypt(mut alg_reader, password, ciphertext.as_slice())?
             read_safe_contents(plain.as_slice(), password, mut bags)?
         } else {
             return Result.Err(X509Error.Unsupported { what: format("PKCS#12 content type {}", kind) })
@@ -178,6 +178,174 @@ fn pkcs12_import(der: [u8], password: str): Result<Pkcs12, X509Error> {
         }
     }
     Result.Ok(Pkcs12 { private_key, certificate, ca_certificates })
+}
+
+/// Exports `key`, `certificate`, and `ca_certificates` as a PKCS#12 `.p12`/`.pfx` file encrypted with `password`
+/// using OpenSSL 3's default form (PBES2 with PBKDF2-HMAC-SHA256 and AES-256-CBC, HMAC-SHA256 MAC,
+/// `localKeyId` and `friendlyName` attributes).
+///
+/// ```no_run
+/// # use x509
+/// # use x509.{PrivateKey, CertificateBuilder, Name, pkcs12_export, pkcs12_import}
+/// # let key = PrivateKey.generate_ed25519()
+/// # let mut b = CertificateBuilder.new(Name.parse("CN=Example").unwrap(), key.public_key())
+/// # let cert = b.self_signed(key.clone()).unwrap()
+/// let der = pkcs12_export(key, cert, [], "secret", 2048).unwrap()
+/// let bundle = pkcs12_import(der.as_slice(), "secret").unwrap()
+/// assert(bundle.private_key.is_some())
+/// ```
+fn pkcs12_export(
+    key: PrivateKey,
+    certificate: Certificate,
+    ca_certificates: [Certificate],
+    password: str,
+    iterations: u32,
+): Result<List<u8>, X509Error> {
+    if iterations == 0 || (iterations as u64) > MAX_MAC_ITERATIONS {
+        return Result.Err(X509Error.Unsupported { what: format("{} PKCS#12 iterations", iterations) })
+    }
+    let local_key_id = sha1(certificate.to_der().as_slice())
+
+    // 1. Key SafeContents (unencrypted ContentInfo holding a shroudedKeyBag encrypted with PBES2).
+    let enc_key_der = key.to_encrypted_pkcs8_der(password, iterations)?
+    let mut key_bag = DerWriter.new()
+    key_bag.write_oid(Oid.parse(oids.PKCS12_SHROUDED_KEY_BAG).unwrap())
+    let mut key_val = DerWriter.new()
+    key_val.write_raw(enc_key_der.as_slice())
+    key_bag.write_explicit(0, key_val)
+    write_bag_attrs(mut key_bag, Option.Some(local_key_id.as_slice()), certificate.subject.to_string().as_str())
+    let mut key_safe = DerWriter.new()
+    key_safe.write_sequence(key_bag)
+    let mut key_safe_outer = DerWriter.new()
+    key_safe_outer.write_sequence(key_safe)
+    let key_safe_bytes = key_safe_outer.finish()
+
+    let mut key_ci = DerWriter.new()
+    key_ci.write_oid(Oid.parse(oids.PKCS7_DATA).unwrap())
+    let mut key_ci_inner = DerWriter.new()
+    key_ci_inner.write_octet_string(key_safe_bytes.as_slice())
+    key_ci.write_explicit(0, key_ci_inner)
+
+    // 2. Certificate SafeContents (EncryptedData with PBES2).
+    let mut certs_safe = DerWriter.new()
+    write_cert_bag(
+        mut certs_safe,
+        certificate,
+        Option.Some(local_key_id.as_slice()),
+        certificate.subject.to_string().as_str(),
+    )
+    for ca in ca_certificates {
+        write_cert_bag(mut certs_safe, ca.clone(), Option.None, ca.subject.to_string().as_str())
+    }
+    let mut certs_safe_outer = DerWriter.new()
+    certs_safe_outer.write_sequence(certs_safe)
+    let certs_plain = certs_safe_outer.finish()
+    let (alg_der, certs_ct) = pbes2_encrypt(password.as_bytes(), certs_plain.as_slice(), iterations)?
+
+    let mut eci = DerWriter.new()
+    eci.write_oid(Oid.parse(oids.PKCS7_DATA).unwrap())
+    eci.write_raw(alg_der.as_slice())
+    eci.write_raw(der_element(context_tag(0, false), certs_ct.as_slice()).as_slice())
+    let mut enc_data = DerWriter.new()
+    enc_data.write_u64(0)
+    enc_data.write_sequence(eci)
+    let mut enc_ci_inner = DerWriter.new()
+    enc_ci_inner.write_sequence(enc_data)
+    let mut cert_ci = DerWriter.new()
+    cert_ci.write_oid(Oid.parse(oids.PKCS7_ENCRYPTED_DATA).unwrap())
+    cert_ci.write_explicit(0, enc_ci_inner)
+
+    // AuthenticatedSafe
+    let mut auth_safe_seq = DerWriter.new()
+    auth_safe_seq.write_sequence(key_ci)
+    auth_safe_seq.write_sequence(cert_ci)
+    let mut auth_safe_outer = DerWriter.new()
+    auth_safe_outer.write_sequence(auth_safe_seq)
+    let auth_content = auth_safe_outer.finish()
+
+    let mut auth_ci = DerWriter.new()
+    auth_ci.write_oid(Oid.parse(oids.PKCS7_DATA).unwrap())
+    let mut auth_ci_inner = DerWriter.new()
+    auth_ci_inner.write_octet_string(auth_content.as_slice())
+    auth_ci.write_explicit(0, auth_ci_inner)
+
+    // MacData (HMAC-SHA256)
+    let mac_salt = random_bytes(16)
+    let mac_key = pkcs12_kdf(
+        HashAlg.Sha256,
+        bmp_password(password).as_slice(),
+        mac_salt.as_slice(),
+        3,
+        iterations as u64,
+        32,
+    )
+    let mac = hmac(HashAlg.Sha256, mac_key.as_slice(), auth_content.as_slice())
+    let mut mac_alg = DerWriter.new()
+    mac_alg.write_oid(Oid.parse(oids.SHA256).unwrap())
+    mac_alg.write_null()
+    let mut digest_info = DerWriter.new()
+    digest_info.write_sequence(mac_alg)
+    digest_info.write_octet_string(mac.as_slice())
+    let mut mac_data = DerWriter.new()
+    mac_data.write_sequence(digest_info)
+    mac_data.write_octet_string(mac_salt.as_slice())
+    mac_data.write_u64(iterations as u64)
+
+    let mut pfx = DerWriter.new()
+    pfx.write_u64(3)
+    pfx.write_sequence(auth_ci)
+    pfx.write_sequence(mac_data)
+    let mut out = DerWriter.new()
+    out.write_sequence(pfx)
+    Result.Ok(out.finish())
+}
+
+priv fn bmp_string_bytes(text: str): List<u8> {
+    let mut out = bmp_password(text)
+    // bmp_password appends a 2-byte NUL terminator; ASN.1 BMPString has no NUL terminator.
+    let _ = out.pop()
+    let _ = out.pop()
+    out
+}
+
+priv fn write_bag_attrs(mut bag: DerWriter, local_key_id: Option<[u8]>, friendly_name: str) {
+    let mut attrs = DerWriter.new()
+    match local_key_id {
+        Option.Some(id) => {
+            let mut attr = DerWriter.new()
+            attr.write_oid(Oid.parse(oids.PKCS9_LOCAL_KEY_ID).unwrap())
+            let mut vals = DerWriter.new()
+            vals.write_octet_string(id)
+            attr.write_set(vals)
+            attrs.write_sequence(attr)
+        }
+        Option.None => {}
+    }
+    let mut fn_attr = DerWriter.new()
+    fn_attr.write_oid(Oid.parse(oids.PKCS9_FRIENDLY_NAME).unwrap())
+    let mut fn_vals = DerWriter.new()
+    fn_vals.write_raw(der_element(0x1e, bmp_string_bytes(friendly_name).as_slice()).as_slice())
+    fn_attr.write_set(fn_vals)
+    attrs.write_sequence(fn_attr)
+    bag.write_set(attrs)
+}
+
+priv fn write_cert_bag(mut safe: DerWriter, cert: Certificate, local_key_id: Option<[u8]>, friendly_name: str) {
+    let mut cert_val = DerWriter.new()
+    cert_val.write_octet_string(cert.to_der().as_slice())
+    let mut cert_bag = DerWriter.new()
+    cert_bag.write_oid(Oid.parse(oids.PKCS9_X509_CERTIFICATE).unwrap())
+    cert_bag.write_explicit(0, cert_val)
+    let mut cert_bag_outer = DerWriter.new()
+    cert_bag_outer.write_sequence(cert_bag)
+
+    let mut bag = DerWriter.new()
+    bag.write_oid(Oid.parse(oids.PKCS12_CERT_BAG).unwrap())
+    let mut bag_val = DerWriter.new()
+    bag_val.write_raw(cert_bag_outer.finish().as_slice())
+    bag.write_explicit(0, bag_val)
+    write_bag_attrs(mut bag, local_key_id, friendly_name)
+    safe.write_sequence(bag)
 }
 
 priv fn belongs_to(
@@ -289,87 +457,6 @@ priv fn hash_from_oid(oid: Oid): Result<HashAlg, X509Error> {
     }
 }
 
-// The password as a BMPString with a terminating NUL (RFC 7292 B.1).
-priv fn bmp_password(password: str): List<u8> {
-    let mut out = List<u8>.new()
-    for c in password.chars() {
-        let code = c as u32
-        if code >= 0x10000 {
-            let v = code - 0x10000
-            let hi = 0xd800 + (v >> 10)
-            let lo = 0xdc00 + (v & 0x3ff)
-            out.push((hi >> 8) as u8)
-            out.push((hi & 0xff) as u8)
-            out.push((lo >> 8) as u8)
-            out.push((lo & 0xff) as u8)
-        } else {
-            out.push((code >> 8) as u8)
-            out.push((code & 0xff) as u8)
-        }
-    }
-    out.push(0)
-    out.push(0)
-    out
-}
-
-/// The PKCS#12 key derivation (RFC 7292 B.2): `n` bytes for purpose `id` (1 key, 2 IV, 3 MAC key).
-priv fn pkcs12_kdf(hash: HashAlg, password: [u8], salt: [u8], id: u8, iterations: u64, n: usize): List<u8> {
-    let u = hash.output_len()
-    let v = hash.block_len()
-    let mut d = List<u8>.new()
-    d.resize(v, id)
-    let mut i_buf = repeat_to_block(salt, v)
-    i_buf.extend_from_slice(repeat_to_block(password, v).as_slice())
-    let mut out = List<u8>.new()
-    while out.len() < n {
-        let mut input = d.clone()
-        input.extend_from_slice(i_buf.as_slice())
-        let mut a = hash.digest(input.as_slice())
-        let mut r: u64 = 1
-        while r < iterations {
-            a = hash.digest(a.as_slice())
-            r = r + 1
-        }
-        out.extend_from_slice(a.as_slice())
-        if out.len() >= n {
-            break
-        }
-        // B = A repeated to v bytes; each v-byte block of I becomes (I_j + B + 1) mod 2^(8v).
-        let mut b = List<u8>.new()
-        while b.len() < v {
-            let at = b.len() % u
-            b.push(a[at])
-        }
-        let mut j: usize = 0
-        while j < i_buf.len() {
-            let mut carry: u32 = 1
-            let mut k = v
-            while k > 0 {
-                k = k - 1
-                let sum = (i_buf[j + k] as u32) + (b[k] as u32) + carry
-                i_buf[j + k] = (sum & 0xff) as u8
-                carry = sum >> 8
-            }
-            j = j + v
-        }
-    }
-    out.truncate(n)
-    out
-}
-
-priv fn repeat_to_block(data: [u8], v: usize): List<u8> {
-    let mut out = List<u8>.new()
-    if data.is_empty() {
-        return out
-    }
-    let len = v * ((data.len() + v - 1) / v)
-    while out.len() < len {
-        let at = out.len() % data.len()
-        out.push(data[at])
-    }
-    out
-}
-
 // ----- tests -----------------------------------------------------------------------------------------------------
 
 // The `smeg` vectors of RFC 7292's key derivation (also in OpenSSL's tests), with the BMPString password, and others
@@ -402,4 +489,24 @@ test "pkcs12 garbage" {
         Result.Ok(_) => assert(false)?,
         Result.Err(e) => assert_eq(format("{}", e).as_str(), "unsupported: a PKCS#12 version other than 3")?,
     }
+}
+
+test "pkcs12 export round trip" {
+    let ca_key = PrivateKey.generate_ed25519()
+    let mut ca_b = builder.CertificateBuilder.new(name.Name.parse("CN=Test Root").unwrap(), ca_key.public_key())
+    ca_b.ca(Option.None)
+    let ca = ca_b.self_signed(ca_key).unwrap()
+
+    let key = PrivateKey.generate_ec(ec.Curve.P256)
+    let b = builder.CertificateBuilder.new(name.Name.parse("CN=Test Leaf").unwrap(), key.public_key())
+    let cert = b.sign(ca.clone(), ca_key).unwrap()
+
+    let cas = [ca.clone()]
+    let p12 = pkcs12_export(key.clone(), cert.clone(), cas[0..1], "p12-pass", 100).unwrap()
+    let back = pkcs12_import(p12.as_slice(), "p12-pass").unwrap()
+    assert_eq(back.private_key.unwrap(), key)?
+    assert_eq(back.certificate.unwrap(), cert)?
+    assert_eq(back.ca_certificates.len(), 1)?
+    assert_eq(back.ca_certificates[0], ca)?
+    assert(pkcs12_import(p12.as_slice(), "wrong").is_err())?
 }

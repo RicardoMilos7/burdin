@@ -31,8 +31,8 @@ For a quick self-signed certificate, `generate_self_signed(["localhost", "127.0.
 certificate valid for 30 days and its key.
 
 > **This is an experiment, not a security claim.** Burdin is a personal, AI-assisted language experiment. This
-> package has had no audit, and its RSA and elliptic-curve arithmetic is **not constant time**: it branches on secret
-> values, so a program that signs with it can leak its key through timing. It is checked against OpenSSL, which
+> package has had no audit. Private-key RSA and ECDSA operations are written in constant time in the source (without
+> compiler guarantees), while verification is variable time. It is checked against OpenSSL, which
 > proves it reads and writes what OpenSSL does and reaches the same verdicts on the tested paths, not that it is safe
 > to protect anything you care about. Use the `tls` package (OpenSSL) or another reviewed library for real secrets.
 
@@ -48,13 +48,13 @@ certificate valid for 30 days and its key.
 | Encrypted PKCS#8 (`ENCRYPTED PRIVATE KEY`, PBES2) | `from_pem_encrypted`, `from_encrypted_pkcs8_der` | `to_pem_encrypted`, `to_encrypted_pkcs8_der` |
 | PKCS#1 RSA keys (`RSA PRIVATE KEY`, `RSA PUBLIC KEY`) | `from_pem`, `RsaPrivateKey.from_pkcs1_der` | `to_pkcs1_der` |
 | SEC1 EC keys (`EC PRIVATE KEY`) | `from_pem`, `EcPrivateKey.from_sec1_der` | `to_sec1_der` |
-| PKCS#12 (`.p12`, `.pfx`) | `pkcs12_import` | no |
+| PKCS#12 (`.p12`, `.pfx`) | `pkcs12_import` | `pkcs12_export` |
 | X.509 certificates | `Certificate.from_pem`, `from_der`, `certificates_from_pem` | `CertificateBuilder` |
 | CRLs | `Crl.from_pem`, `from_der` | `CrlBuilder` |
 | CSRs (PKCS#10) | `Csr.from_pem`, `from_der` | `CsrBuilder` |
 
-Keys: RSA (1024 bits and up; loaded, never generated, because prime generation is out of scope), ECDSA on P-256 and
-P-384 (compressed points read too), and Ed25519. Signatures: RSASSA-PKCS1-v1_5 and RSASSA-PSS with SHA-224 to SHA-512
+Keys: RSA (1024 bits and up; 2048/3072/4096 generated via `PrivateKey.generate_rsa`), ECDSA on P-256,
+P-384, and P-521 (compressed points read too), and Ed25519. Signatures: RSASSA-PKCS1-v1_5 and RSASSA-PSS with SHA-224 to SHA-512
 (SHA-1 verified, never made), ECDSA with deterministic nonces (RFC 6979), and Ed25519.
 
 Certificate extensions read and written: basicConstraints, keyUsage, extendedKeyUsage, subjectAltName (DNS, email,
@@ -74,16 +74,11 @@ first. A failure is an `X509Error` naming the certificate: `Expired`, `UnknownIs
 
 ## Limits
 
-- Not constant time (see above, #1176), and RSA keys are never generated (#1177).
-- No P-521 (#1178), no DSA, no legacy encryption (#1180): an `ENCRYPTED PRIVATE KEY` must use PBES2 (PBKDF2 with HMAC-SHA1 or SHA-2,
-  then AES-CBC), and a PKCS#12 file must use PBES2 too (OpenSSL 3's default); the old 3DES and RC2 forms are
-  `Unsupported`, and a PEM block with `Proc-Type`/`DEK-Info` headers (OpenSSL's "traditional" encrypted key) is
-  rejected.
-- Path validation does not process certificate policies (any policy is accepted, #1179), and it does not fetch anything (#1182): no
-  AIA chasing, no OCSP, no CRL distribution points. Pass the intermediates and CRLs you have.
-- A tag number above 30 (a multi-byte tag) is not supported by the DER reader (#1182).
-- The text of a name is compared after folding ASCII case and runs of spaces, not with the full LDAP string
-  preparation of RFC 4518 (#1182).
+- No DSA, no X25519, and no RC2: an `ENCRYPTED PRIVATE KEY` or PKCS#12 file accepts PBES2 (PBKDF2 with HMAC-SHA1 or
+  SHA-2, then AES-CBC) and legacy `pbeWithSHAAnd3-KeyTripleDES-CBC`, while RC2 forms are `Unsupported`, and a PEM block
+  with `Proc-Type`/`DEK-Info` headers (OpenSSL's "traditional" encrypted key) is rejected.
+- Online chain fetching is opt-in via `verify_chain_with_fetcher` and a caller-supplied `ChainFetcher` (no built-in HTTP
+  client); OCSP is not implemented.
 
 ## Testing
 

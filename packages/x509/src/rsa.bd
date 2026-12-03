@@ -1,11 +1,11 @@
 use crypto.{HashAlg, constant_time_eq, random_bytes}
 
-// RSA (RFC 8017): the PKCS#1 key encodings, RSASSA-PKCS1-v1_5, and RSASSA-PSS. This package loads RSA keys but does
-// not generate them (prime generation is out of scope). The private operation uses the Chinese remainder theorem
-// and checks its result with the public exponent. Like the rest of the big-integer code it is not constant time.
+// RSA (RFC 8017): the PKCS#1 key encodings, RSASSA-PKCS1-v1_5, and RSASSA-PSS. Private-key operations use
+// fixed-width Montgomery multiplication, a Montgomery ladder, and base blinding (constant time in the source; see
+// spec/x509.md X16).
 
 use asn1.{Asn1, Unsigned, asn1_decode, asn1_encode}
-use bigint.BigUint
+use bigint.{BigUint, MontCtx, ct_add_to_big, ct_mul_fixed, gcd, mod_inv_gcd}
 // Used by the `Asn1` derive on the two structs below, whose methods are resolved here.
 use der.{DerReader, DerWriter}
 use errors.X509Error
@@ -293,6 +293,65 @@ RsaPublicKey {
 }
 
 RsaPrivateKey {
+    /// Generates a random two-prime RSA private key of `bits` bits (2048, 3072, or 4096) with `e = 65537`.
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{HashAlg, RsaPrivateKey}
+    /// let key = RsaPrivateKey.generate(2048).unwrap()
+    /// assert_eq(key.public_key().bits(), 2048)
+    /// let sig = key.sign_pkcs1(HashAlg.Sha256, "hello".as_bytes()).unwrap()
+    /// assert(key.public_key().verify_pkcs1(HashAlg.Sha256, "hello".as_bytes(), sig.as_slice()))
+    /// ```
+    fn generate(bits: usize): Result<RsaPrivateKey, X509Error> {
+        if bits != 2048 && bits != 3072 && bits != 4096 {
+            return Result.Err(
+                X509Error.Unsupported { what: format("RSA key size {} bits (expected 2048, 3072, or 4096)", bits) },
+            )
+        }
+        let e_u64: u64 = 65537
+        let e = BigUint.from_u64(e_u64)
+        let p_bits = bits / 2
+        // FIPS 186-5 Table B.1 Miller-Rabin rounds: 5 for 1024-bit primes, 4 for 1536/2048-bit primes.
+        let rounds: usize = if p_bits <= 1024 { 5 } else { 4 }
+        let mut p = generate_prime(p_bits, e_u64, rounds)
+        loop {
+            let mut q = generate_prime(p_bits, e_u64, rounds)
+            let diff = if p.less_than(q.clone()) { q.sub(p.clone()) } else { p.sub(q.clone()) }
+            if diff.bits() <= p_bits - 100 {
+                continue
+            }
+            if p.less_than(q.clone()) {
+                let tmp = p
+                p = q
+                q = tmp
+            }
+            let n = p.mul(q.clone())
+            if n.bits() != bits {
+                p = generate_prime(p_bits, e_u64, rounds)
+                continue
+            }
+            let pm1 = p.sub(BigUint.from_u64(1))
+            let qm1 = q.sub(BigUint.from_u64(1))
+            let g = gcd(pm1.clone(), qm1.clone())
+            let (lambda, _) = pm1.mul(qm1.clone()).div_rem(g)
+            let d = match mod_inv_gcd(e.clone(), lambda) {
+                Option.Some(d) => d,
+                Option.None => continue,
+            }
+            if d.bits() <= bits / 2 {
+                continue
+            }
+            let dp = d.rem(pm1)
+            let dq = d.rem(qm1)
+            let qinv = match mod_inv_gcd(q.clone(), p.clone()) {
+                Option.Some(v) => v,
+                Option.None => continue,
+            }
+            return Result.Ok(RsaPrivateKey { n, e, d, p, q, dp, dq, qinv })
+        }
+    }
+
     /// Reads a PKCS#1 RSAPrivateKey (two primes) and checks that its parts agree.
     ///
     /// ```no_run
@@ -384,13 +443,42 @@ RsaPrivateKey {
         RsaPublicKey { n: self.n.clone(), e: self.e.clone() }
     }
 
-    // m^d mod n by the Chinese remainder theorem.
+    // m^d mod n by the Chinese remainder theorem in constant time (fixed-width Montgomery ladder + base blinding).
     priv fn private_op(self, m: BigUint): BigUint {
-        let m1 = m.mod_pow(self.dp, self.p)
-        let m2 = m.mod_pow(self.dq, self.q)
-        let m2p = m2.rem(self.p)
-        let h = self.qinv.mod_mul(m1.mod_sub(m2p, self.p), self.p)
-        m2.add(h.mul(self.q))
+        let k_bytes = (self.n.bits() + 7) / 8
+        let mut r = BigUint.zero()
+        let mut r_inv = BigUint.zero()
+        loop {
+            let cand = BigUint.from_bytes_be(random_bytes(k_bytes).as_slice()).rem(self.n)
+            if BigUint.from_u64(1).less_than(cand) {
+                match mod_inv_gcd(cand.clone(), self.n.clone()) {
+                    Option.Some(inv) => {
+                        r = cand
+                        r_inv = inv
+                        break
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        let blind = r.mod_pow(self.e, self.n)
+        let m_blind = m.mod_mul(blind, self.n)
+
+        let ctx_p = MontCtx.new(self.p.clone())
+        let ctx_q = MontCtx.new(self.q.clone())
+        let m1_in = ctx_p.reduce_wide(m_blind.clone())
+        let m2_in = ctx_q.reduce_wide(m_blind)
+        let dp_fixed = ctx_p.to_fixed(self.dp.clone())
+        let dq_fixed = ctx_q.to_fixed(self.dq.clone())
+        let m1_blind = ctx_p.mod_pow(m1_in.as_slice(), dp_fixed.as_slice(), ctx_p.k * 32)
+        let m2_blind = ctx_q.mod_pow(m2_in.as_slice(), dq_fixed.as_slice(), ctx_q.k * 32)
+        let m2p = ctx_p.reduce_wide(ctx_q.from_fixed(m2_blind.as_slice()))
+        let diff = ctx_p.mod_sub(m1_blind.as_slice(), m2p.as_slice())
+        let qinv_mont = ctx_p.to_mont(ctx_p.to_fixed(self.qinv.clone()).as_slice())
+        let h = ctx_p.mont_mul(qinv_mont.as_slice(), diff.as_slice())
+        let hq = ct_mul_fixed(h.as_slice(), ctx_q.m.as_slice())
+        let s_blind = ct_add_to_big(m2_blind.as_slice(), hq.as_slice())
+        s_blind.mod_mul(r_inv, self.n)
     }
 
     // RSASP1 on an encoded message, checked with the public exponent.
@@ -519,4 +607,168 @@ priv fn mgf1(hash: HashAlg, seed: [u8], len: usize): List<u8> {
     }
     out.truncate(len)
     out
+}
+
+priv const SMALL_PRIMES: [u64; 64] = [
+    3,
+    5,
+    7,
+    11,
+    13,
+    17,
+    19,
+    23,
+    29,
+    31,
+    37,
+    41,
+    43,
+    47,
+    53,
+    59,
+    61,
+    67,
+    71,
+    73,
+    79,
+    83,
+    89,
+    97,
+    101,
+    103,
+    107,
+    109,
+    113,
+    127,
+    131,
+    137,
+    139,
+    149,
+    151,
+    157,
+    163,
+    167,
+    173,
+    179,
+    181,
+    191,
+    193,
+    197,
+    199,
+    211,
+    223,
+    227,
+    229,
+    233,
+    239,
+    241,
+    251,
+    257,
+    263,
+    269,
+    271,
+    277,
+    281,
+    283,
+    293,
+    307,
+    311,
+    313,
+]
+
+priv fn miller_rabin(own n: BigUint, rounds: usize): bool {
+    let ctx = MontCtx.new(n.clone())
+    let nm1 = n.sub(BigUint.from_u64(1))
+    let s = nm1.ctz()
+    let d = nm1.shr(s)
+    let d_fixed = ctx.to_fixed(d.clone())
+    let d_bits = d.bits()
+    let one_fixed = ctx.one()
+    let nm1_fixed = ctx.to_fixed(nm1)
+    let nm1_mont = ctx.to_mont(nm1_fixed.as_slice())
+    let bytes_len = (n.bits() + 7) / 8
+    let nm3 = n.sub(BigUint.from_u64(3))
+    let mut round: usize = 0
+    while round < rounds {
+        let a = BigUint.from_bytes_be(random_bytes(bytes_len).as_slice()).rem(nm3.clone()).add(BigUint.from_u64(2))
+        let x = ctx.mod_pow(ctx.to_fixed(a).as_slice(), d_fixed.as_slice(), d_bits)
+        if x != one_fixed && x != nm1_fixed {
+            let mut x_mont = ctx.to_mont(x.as_slice())
+            let mut found = false
+            let mut r: usize = 1
+            while r < s {
+                x_mont = ctx.mont_mul(x_mont.as_slice(), x_mont.as_slice())
+                if x_mont == nm1_mont {
+                    found = true
+                    break
+                }
+                r = r + 1
+            }
+            if !found {
+                return false
+            }
+        }
+        round = round + 1
+    }
+    true
+}
+
+priv fn mark_sieve(mut sieve: List<bool>, r: u64, sp: u64, target_rem: u64) {
+    let need = if r <= target_rem { target_rem - r } else { sp + target_rem - r }
+    let mut idx = if need % 2 == 0 { (need / 2) as usize } else { ((need + sp) / 2) as usize }
+    let step = sp as usize
+    while idx < sieve.len() {
+        sieve[idx] = false
+        idx = idx + step
+    }
+}
+
+priv fn generate_prime(bits: usize, e_u64: u64, rounds: usize): BigUint {
+    let bytes_len = bits / 8
+    loop {
+        let mut bytes = random_bytes(bytes_len)
+        bytes[0] = bytes[0] | 0xc0
+        bytes[bytes_len - 1] = bytes[bytes_len - 1] | 1
+        let base = BigUint.from_bytes_be(bytes.as_slice())
+        let mut sieve = List<bool>.new()
+        sieve.resize(256, true)
+        let mut pi: usize = 0
+        while pi < SMALL_PRIMES.len() {
+            let sp = SMALL_PRIMES[pi]
+            mark_sieve(mut sieve, base.rem_u64(sp), sp, 0)
+            pi = pi + 1
+        }
+        // Also exclude p == 1 mod e so gcd(p - 1, e) == 1.
+        mark_sieve(mut sieve, base.rem_u64(e_u64), e_u64, 1)
+        let mut i: usize = 0
+        while i < sieve.len() {
+            if sieve[i] {
+                let cand = base.add(BigUint.from_u64((2 * i) as u64))
+                if cand.bits() != bits {
+                    break
+                }
+                if miller_rabin(cand.clone(), rounds) {
+                    return cand
+                }
+            }
+            i = i + 1
+        }
+    }
+}
+
+// ----- tests -----------------------------------------------------------------------------------------------------
+
+test "rsa key generation 2048" {
+    let key = RsaPrivateKey.generate(2048).unwrap()
+    assert_eq(key.public_key().bits(), 2048)?
+    assert_eq(key.p.mul(key.q.clone()), key.n)?
+    let pm1 = key.p.sub(BigUint.from_u64(1))
+    let qm1 = key.q.sub(BigUint.from_u64(1))
+    let g = gcd(pm1.clone(), qm1.clone())
+    let (lambda, _) = pm1.mul(qm1).div_rem(g)
+    assert_eq(key.e.mod_mul(key.d.clone(), lambda), BigUint.from_u64(1))?
+    let msg = "rsa keygen round trip".as_bytes()
+    let sig = key.sign_pkcs1(HashAlg.Sha256, msg).unwrap()
+    assert(key.public_key().verify_pkcs1(HashAlg.Sha256, msg, sig.as_slice()))?
+    assert(RsaPrivateKey.generate(1024).is_err())?
 }

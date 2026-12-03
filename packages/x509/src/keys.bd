@@ -486,6 +486,19 @@ PrivateKey {
         PrivateKey.Ec(EcPrivateKey.generate(curve))
     }
 
+    /// A new random RSA key of `bits` bits (2048, 3072, or 4096).
+    ///
+    /// ```no_run
+    /// # use x509
+    /// # use x509.{PrivateKey}
+    /// let key = PrivateKey.generate_rsa(2048).unwrap()
+    /// assert_eq(key.public_key().describe().as_str(), "RSA 2048")
+    /// ```
+    fn generate_rsa(bits: usize): Result<PrivateKey, X509Error> {
+        let rsa = RsaPrivateKey.generate(bits)?
+        Result.Ok(PrivateKey.Rsa(rsa))
+    }
+
     /// The Ed25519 key with the 32-byte seed `seed`.
     ///
     /// ```
@@ -618,7 +631,7 @@ PrivateKey {
         info.finish()?
         outer.finish()?
         let mut alg_reader = DerReader.new(alg.as_slice())
-        let plain = pbes2_decrypt(mut alg_reader, password.as_bytes(), data.as_slice())?
+        let plain = pbes2_decrypt(mut alg_reader, password, data.as_slice())?
         match PrivateKey.from_pkcs8_der(plain.as_slice()) {
             Result.Ok(k) => Result.Ok(k),
             // Garbage that happened to have valid padding.

@@ -35,6 +35,7 @@ use x509.{
     generate_self_signed,
     pem_decode,
     pem_encode,
+    pkcs12_export,
     pkcs12_import,
     verify_chain,
 }
@@ -90,6 +91,7 @@ fn error_name(e: X509Error): str {
         X509Error.CrlInvalid { what: _ } => "CrlInvalid",
         X509Error.Hostname { name: _ } => "Hostname",
         X509Error.Purpose { subject: _, purpose: _ } => "Purpose",
+        X509Error.Policy { subject: _ } => "Policy",
         X509Error.TooDeep => "TooDeep",
     }
 }
@@ -152,6 +154,7 @@ fn signature_algorithm(name: str): SignatureAlgorithm {
         "rsa-pss-sha256" => SignatureAlgorithm.RsaPss { hash: HashAlg.Sha256, salt_len: 32 },
         "ecdsa-sha256" => SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha256 },
         "ecdsa-sha384" => SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha384 },
+        "ecdsa-sha512" => SignatureAlgorithm.Ecdsa { hash: HashAlg.Sha512 },
         "ed25519" => SignatureAlgorithm.Ed25519,
         _ => panic("unknown signature algorithm {name}"),
     }
@@ -167,9 +170,9 @@ fn reencode(mut r: DerReader, mut w: DerWriter): Result<(), X509Error> {
             let mut inner_r = DerReader.new(tlv.content.as_slice())
             let mut inner_w = DerWriter.new()
             reencode(mut inner_r, mut inner_w)?
-            w.write_constructed(tlv.tag, inner_w)
+            w.write_constructed_full(tlv.tag, tlv.tag_number, inner_w)
         } else {
-            w.write_tlv(tlv.tag, tlv.content.as_slice())
+            w.write_tlv_full(tlv.tag, tlv.tag_number, tlv.content.as_slice())
         }
     }
     Result.Ok(())
@@ -637,6 +640,19 @@ fn run_verify(mut t: Tally, dir: str, p: List<String>) {
     if p[7].as_str() != "-" {
         options.purpose = Option.Some(p[7].clone())
     }
+    if p.len() > 9 && p[9].as_str() != "-" {
+        for flag in split_list(p[9].as_str()).as_slice() {
+            if flag.as_str() == "explicit" {
+                options.initial_explicit_policy = true
+            } else if flag.as_str() == "inhibit_any" {
+                options.initial_inhibit_any_policy = true
+            } else if flag.as_str() == "inhibit_map" {
+                options.initial_policy_mapping_inhibit = true
+            } else {
+                options.policies.push(flag.clone())
+            }
+        }
+    }
     let got = match verify_chain(leaf, intermediates.as_slice(), store, options) {
         Result.Ok(path) => format("ok:{}", path.len()),
         Result.Err(e) => error_name(e).to_string(),
@@ -723,6 +739,11 @@ fn generate(dir: str, rsa_key_path: str) {
         // lint: allow(else_on_local_enum)
         else => {}
     }
+    let rsa_gen = PrivateKey.generate_rsa(2048).unwrap()
+    write_out(dir, "rsa_generated.key", rsa_gen.to_pem())
+    let cas = [inter.clone(), root.clone()]
+    let p12 = pkcs12_export(leaf_key.clone(), leaf.clone(), cas[0..2], "generated", 2048).unwrap()
+    write(format("{}/bundle.p12", dir).as_str(), p12.as_slice()).unwrap()
     // The package accepts its own chain, and sees the leaf revoked by its own CRL.
     let mut store = TrustStore.new()
     store.add(root.clone())
