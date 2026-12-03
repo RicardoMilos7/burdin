@@ -232,6 +232,36 @@ with harness.temporary_dir("burdin-fmt-dir-") as work:
     result = format_stdin("use shapes\nuse json\nuse io\n")
     check(stdout_text(result) == "use io\n\nuse json\nuse shapes\n", f"without a package every non-std name is the package's: {stdout_text(result)!r}")
 
+    # [fmt] exclude in burdin.toml skips matching directories and files in directory walks and --check.
+    excl = work / "excluded_pkg"
+    (excl / "src" / "vendor").mkdir(parents=True)
+    (excl / "src" / "gen").mkdir(parents=True)
+    (excl / "burdin.toml").write_bytes(
+        b'[package]\nname = "excluded_pkg"\n\n[fmt]\nexclude = ["src/vendor", "src/**/gen_*.bd", "src/gen/*.bd"]\n'
+    )
+    (excl / "src" / "main.bd").write_bytes(UNFORMATTED.encode())
+    (excl / "src" / "vendor" / "vendored.bd").write_bytes(UNFORMATTED.encode())
+    (excl / "src" / "gen_types.bd").write_bytes(UNFORMATTED.encode())
+    (excl / "src" / "gen" / "bindings.bd").write_bytes(UNFORMATTED.encode())
+    check_res = fmt("--check", str(excl))
+    check(check_res.returncode == 1 and stdout_text(check_res).strip() == str(excl / "src" / "main.bd"),
+          f"[fmt] exclude --check listed: {stdout_text(check_res)!r}")
+    fmt_res = fmt(str(excl))
+    check(fmt_res.returncode == 0 and stdout_text(fmt_res).strip() == str(excl / "src" / "main.bd"),
+          f"[fmt] exclude fmt listed: {stdout_text(fmt_res)!r}")
+    check((excl / "src" / "main.bd").read_bytes().decode() == FORMATTED, "[fmt] exclude formats non-excluded files")
+    check((excl / "src" / "vendor" / "vendored.bd").read_bytes().decode() == UNFORMATTED, "[fmt] exclude skips excluded dir")
+    check((excl / "src" / "gen_types.bd").read_bytes().decode() == UNFORMATTED, "[fmt] exclude skips globbed file")
+    check((excl / "src" / "gen" / "bindings.bd").read_bytes().decode() == UNFORMATTED, "[fmt] exclude skips wildcard dir file")
+    check(fmt("--check", str(excl / "src")).returncode == 0, "[fmt] exclude applies when walking a subdirectory")
+
+    # Invalid [fmt] exclude pattern exits 2.
+    bad_excl = work / "bad_excl"
+    bad_excl.mkdir()
+    (bad_excl / "burdin.toml").write_bytes(b'[package]\nname = "bad"\n[fmt]\nexclude = ["/abs"]\n')
+    (bad_excl / "a.bd").write_bytes(FORMATTED.encode())
+    check(fmt("--check", str(bad_excl)).returncode == 2, "invalid [fmt] exclude pattern exits 2")
+
 # --- Syntax errors and the other failures ------------------------------------------------------------------------
 
 with harness.temporary_dir("burdin-fmt-err-") as work:
@@ -246,6 +276,16 @@ with harness.temporary_dir("burdin-fmt-err-") as work:
     check(broken.read_bytes() == b"fn main( {\n", "a file with a syntax error is untouched")
     check(good.read_bytes().decode() == FORMATTED, "the other files are still formatted")
     check(stdout_text(result).strip() == str(good), f"only the changed file is listed: {stdout_text(result)!r}")
+
+    partial = work / "partial.bd"
+    partial.write_bytes(b"fn  before( ){1}\n\nfn  broken( {\n\nfn  after( ){2}\n")
+    partial_res = fmt(str(partial), "--no-color")
+    check(partial_res.returncode == 2, f"partial syntax error exits 2, got {partial_res.returncode}")
+    check("error[E0001]" in stderr_text(partial_res), "partial syntax error reports diagnostic")
+    check(
+        partial.read_bytes().decode() == "fn before() {\n    1\n}\n\nfn  broken( {\n\nfn after() {\n    2\n}\n",
+        f"partial syntax error formats valid items and keeps broken item: {partial.read_bytes().decode()!r}",
+    )
 
     result = format_stdin("fn main( {\n", "--no-color")
     check(result.returncode == 2 and stdout_text(result) == "", "--stdin with a syntax error exits 2 and prints no source")
@@ -284,6 +324,16 @@ result = format_stdin(RANGE_SOURCE, "--range", f"{len(RANGE_SOURCE) + 50}:{len(R
 check(stdout_text(result) == RANGE_SOURCE, "a range past the end changes nothing")
 result = format_stdin("use b\nuse a\n\nfn  f( ){1}\n", "--range", "0:3")
 check(stdout_text(result) == "use b\nuse a\n\nfn  f( ){1}\n", f"a range does not sort `use` declarations: {stdout_text(result)!r}")
+
+# Sub-item range formatting: only the selected statement inside a function body is formatted.
+SUB_RANGE_SOURCE = "fn main() {\n    let  a=1\n    let  b=2\n}\n"
+sub_lo = SUB_RANGE_SOURCE.index("let  b=2")
+sub_hi = sub_lo + len("let  b=2")
+result = format_stdin(SUB_RANGE_SOURCE, "--range", f"{sub_lo}:{sub_hi}")
+check(
+    stdout_text(result) == "fn main() {\n    let  a=1\n    let b = 2\n}\n",
+    f"--range formats only the overlapping statement inside a function: {stdout_text(result)!r}",
+)
 
 # --- Tricky sources: the result must be stable, keep every comment, and keep the program -------------------------------
 

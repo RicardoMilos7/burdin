@@ -180,6 +180,7 @@ fn empty_manifest(name: &str) -> Manifest {
         profiles: Vec::new(),
         include: None,
         exclude: Vec::new(),
+        fmt_exclude: Vec::new(),
         bins: Vec::new(),
     }
 }
@@ -474,6 +475,7 @@ fn load_impl(
             profiles: Vec::new(),
             include: None,
             exclude: Vec::new(),
+            fmt_exclude: Vec::new(),
             bins: Vec::new(),
         };
         // A script has no `src/` to scan, so its own text says which official packages it imports (PKG15).
@@ -1237,6 +1239,8 @@ pub struct Manifest {
     pub include: Option<Vec<String>>,
     /// `[package] exclude`: the file patterns `burdin package` leaves out (PKG21).
     pub exclude: Vec<String>,
+    /// `[fmt] exclude`: the file patterns `burdin fmt` skips when walking a directory (`spec/fmt.md`, FM12).
+    pub fmt_exclude: Vec<String>,
     /// The `[[bin]]` targets declared in `burdin.toml`.
     pub bins: Vec<BinTarget>,
 }
@@ -1391,6 +1395,46 @@ pub fn manifest_profiles(path: &Path) -> Result<Vec<ProfileEntry>, String> {
         }
     }
     Ok(profiles)
+}
+
+fn parse_relative_patterns(value: &str, key: &str, where_: &str) -> Result<Vec<String>, String> {
+    let patterns = parse_string_array(value).map_err(|e| format!("{where_}: `{key}`: {e}"))?;
+    if let Some(bad) = patterns.iter().find(|p| p.is_empty() || p.starts_with('/')) {
+        return Err(format!("{where_}: `{key}` pattern `{bad}` must be a path relative to the package"));
+    }
+    Ok(patterns)
+}
+
+/// The `[fmt] exclude` patterns of the `burdin.toml` in `dir`, if one exists. Works for both packages and virtual
+/// workspace roots (`spec/fmt.md`, FM12).
+pub fn fmt_exclude(dir: &Path) -> Result<Vec<String>, String> {
+    let path = dir.join(workspace::MANIFEST);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let mut section = String::new();
+    let mut exclude = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let where_ = || format!("{}:{}", path.display(), index + 1);
+        if line.starts_with('[') {
+            if !line.ends_with(']') {
+                return Err(format!("{}: a section header must end with `]`", where_()));
+            }
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        if section == "fmt" && key.trim() == "exclude" {
+            exclude = parse_relative_patterns(value.trim(), "exclude", &where_())?;
+        }
+    }
+    Ok(exclude)
 }
 
 /// The directory of a manifest, canonical when it exists.
@@ -1775,6 +1819,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
     let mut profiles: Vec<ProfileEntry> = Vec::new();
     let mut include: Option<Vec<String>> = None;
     let mut exclude: Vec<String> = Vec::new();
+    let mut fmt_exclude: Vec<String> = Vec::new();
     let mut raw_bins: Vec<(Option<String>, Option<String>, usize)> = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
@@ -1916,19 +1961,16 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
             // ones a member inherits from its workspace (WS15).
             "package" => {
                 if key == "include" || key == "exclude" {
-                    let patterns = parse_string_array(value).map_err(|e| format!("{}: `{key}`: {e}", where_()))?;
-                    if let Some(bad) = patterns.iter().find(|p| p.is_empty() || p.starts_with('/')) {
-                        return Err(format!(
-                            "{}: `{key}` pattern `{bad}` must be a path relative to the package",
-                            where_()
-                        ));
-                    }
+                    let patterns = parse_relative_patterns(value, key, &where_())?;
                     if key == "include" {
                         include = Some(patterns);
                     } else {
                         exclude = patterns;
                     }
                 }
+            }
+            "fmt" if key == "exclude" => {
+                fmt_exclude = parse_relative_patterns(value, "exclude", &where_())?;
             }
             "features" => {
                 if !features::is_feature_name(key) {
@@ -2048,6 +2090,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
         profiles,
         include,
         exclude,
+        fmt_exclude,
         bins,
     };
     check_features(&manifest, path)?;

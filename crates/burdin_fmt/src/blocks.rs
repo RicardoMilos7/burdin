@@ -34,14 +34,60 @@ impl BlockParts {
 
 impl Fmt<'_> {
     pub fn block_parts(&mut self) -> R<BlockParts> {
+        let open_end = self.tok().end;
         let open = self.open(&TokenKind::LBrace, true)?;
         self.depth += 1;
         let mut stmts = Vec::new();
+        let mut stmt_spans: Vec<(usize, usize, bool)> = Vec::new();
         while !self.at(&TokenKind::RBrace) {
             if self.at_eof() {
                 return Err(self.error("expected `}`"));
             }
             let blank_before = self.blank_before();
+            let start = self.tok().start;
+            let patches_before = self.patches.len();
+            let subranged_before = self.subranged;
+            if self.lead_turns_off() {
+                self.comments += 1;
+                let mut end = self.parse_stmt_tokens()?;
+                while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+                    if let Some(on_hi) = self.take_lead_until_on() {
+                        end = on_hi;
+                        break;
+                    }
+                    end = self.parse_stmt_tokens()?;
+                }
+                if self.at(&TokenKind::RBrace) {
+                    if let Some(on_hi) = self.take_lead_until_on() {
+                        end = on_hi;
+                    } else if !self.tok().lead.is_empty() {
+                        let rest = std::mem::take(&mut self.toks[self.pos].lead);
+                        if let Some(last) = rest.last() {
+                            end = last.hi;
+                        }
+                    }
+                }
+                let doc = Doc::Verbatim(self.src[start..end].to_string());
+                stmt_spans.push((
+                    start,
+                    end,
+                    self.patches.len() > patches_before || self.subranged != subranged_before,
+                ));
+                stmts.push(StmtDoc { doc, blank_before, expr_only: false, commented: true });
+                continue;
+            }
+            if self.lead_has_skip() {
+                self.comments += 1;
+                let end = self.parse_stmt_tokens()?;
+                let doc = Doc::Verbatim(self.src[start..end].to_string());
+                stmt_spans.push((
+                    start,
+                    end,
+                    self.patches.len() > patches_before || self.subranged != subranged_before,
+                ));
+                stmts.push(StmtDoc { doc, blank_before, expr_only: false, commented: true });
+                continue;
+            }
             let comments_before = self.comments;
             let lead = self.start_of_line();
             self.stmt_start = self.pos;
@@ -54,12 +100,33 @@ impl Fmt<'_> {
                 let semi = if keep { self.tok_doc() } else { self.dropped() };
                 doc = concat(vec![doc, semi]);
             }
+            let end = self.toks[self.pos - 1].end;
             let commented = self.comments != comments_before;
+            stmt_spans.push((start, end, self.patches.len() > patches_before || self.subranged != subranged_before));
             stmts.push(StmtDoc { doc, blank_before, expr_only: !is_let, commented });
+        }
+        let close_start = self.tok().lo;
+        if self.strictly_inside_range(open_end, close_start) {
+            self.subranged = true;
+            let indent = self.current_indent();
+            for (stmt, (start, end, had_inner)) in stmts.iter().zip(stmt_spans) {
+                if !had_inner && self.overlaps_range(self.line_start_of(start), end) {
+                    self.patches.push(crate::cursor::RangePatch { start, end, doc: stmt.doc.clone(), indent });
+                }
+            }
         }
         self.depth -= 1;
         let close = self.close(&TokenKind::RBrace)?;
         Ok(BlockParts { open, stmts, close })
+    }
+
+    fn parse_stmt_tokens(&mut self) -> R<usize> {
+        self.stmt_start = self.pos;
+        let _ = self.stmt()?;
+        if self.at(&TokenKind::Semi) {
+            self.pos += 1;
+        }
+        Ok(self.toks[self.pos - 1].end)
     }
 
     /// A block as a document. `soft` lets a short block (see [`BlockParts::is_short`]) stay on one line when its
@@ -107,10 +174,12 @@ impl Fmt<'_> {
             parts.push(self.ty()?);
         }
         let eq = self.take(&TokenKind::Eq)?;
+        let op_trail = eq.ends_with_suffix();
+        let rhs_lead = self.has_own_line_lead();
         let init = self.expr()?;
         parts.push(space());
         parts.push(eq);
-        parts.push(self.after_operator(init));
+        parts.push(self.after_operator_commented(op_trail, rhs_lead, init));
         if self.at(&TokenKind::Else) {
             let kw = self.tok_doc();
             let block = self.block_parts()?;
@@ -148,12 +217,14 @@ impl Fmt<'_> {
             if !self.at(&TokenKind::Else) {
                 break;
             }
+            let else_lead = self.has_own_line_lead();
             let else_kw = self.tok_doc();
+            let before_else = if else_lead { Doc::Hard } else { space() };
             if self.at(&TokenKind::If) {
-                prefix = concat(vec![space(), else_kw, space()]);
+                prefix = concat(vec![before_else, else_kw, space()]);
                 continue;
             }
-            closing_else = Some((concat(vec![space(), else_kw, space()]), self.block_parts()?));
+            closing_else = Some((concat(vec![before_else, else_kw, space()]), self.block_parts()?));
             break;
         }
         let soft = !at_statement
@@ -210,13 +281,25 @@ impl Fmt<'_> {
 
     /// `=> body` and the comma after it, for the arm of a `match` or a `select`. A block body needs no comma.
     fn arm_tail(&mut self, head: D) -> R<D> {
+        let arrow_lead = self.has_own_line_lead();
         let arrow = self.take(&TokenKind::FatArrow)?;
+        let arrow_trail = arrow.ends_with_suffix();
+        let rhs_lead = self.has_own_line_lead();
         let body = self.expr()?;
         let block_like = body.block_like;
-        let body_doc = if block_like { concat(vec![space(), body.doc]) } else { self.after_operator(body) };
+        let body_doc = if block_like {
+            concat(vec![space(), body.doc])
+        } else {
+            self.after_operator_commented(arrow_trail, rhs_lead, body)
+        };
         let comma = if self.at(&TokenKind::Comma) { self.dropped() } else { Doc::Nil };
         let separator = if block_like { Doc::Nil } else { text(",") };
-        Ok(concat(vec![head, space(), arrow, body_doc, separator, comma]))
+        let arrow_part = if head.ends_with_suffix() || arrow_lead {
+            indent(concat(vec![Doc::Hard, arrow, body_doc, separator, comma]))
+        } else {
+            concat(vec![space(), arrow, body_doc, separator, comma])
+        };
+        Ok(concat(vec![head, arrow_part]))
     }
 
     /// `select { name = channel.recv() => body, default => body }`.

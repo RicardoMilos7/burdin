@@ -70,21 +70,30 @@ impl Fmt<'_> {
     }
 
     /// The layout of the right side of `=`, `=>`, or a `let`: after a chain of binary operators it may move to a line
-    /// of its own, anything else stays where it is and breaks inside itself.
-    pub fn after_operator(&self, rhs: Ex) -> D {
+    /// of its own, anything else stays where it is and breaks inside itself (unless a comment sits after the operator
+    /// or on its own line before the right side).
+    pub fn after_operator_commented(&self, op_has_trail: bool, rhs_has_lead: bool, rhs: Ex) -> D {
         if rhs.binary {
             group(indent(concat(vec![Doc::Line, without_chain_indent(rhs.doc)])))
+        } else if op_has_trail || rhs_has_lead {
+            indent(concat(vec![Doc::Hard, rhs.doc]))
         } else {
             concat(vec![space(), rhs.doc])
         }
+    }
+
+    pub fn after_operator(&self, rhs: Ex) -> D {
+        self.after_operator_commented(false, false, rhs)
     }
 
     pub fn expr_r(&mut self, r: Restriction) -> R<Ex> {
         let lhs = self.orelse(r)?;
         if (self.at(&TokenKind::Eq) || is_compound_assign(self.kind())) && !self.nl() {
             let eq = self.tok_doc();
+            let op_trail = eq.ends_with_suffix();
+            let rhs_lead = self.has_own_line_lead();
             let rhs = self.expr_r(r)?;
-            let doc = concat(vec![lhs.doc, space(), eq, self.after_operator(rhs)]);
+            let doc = concat(vec![lhs.doc, space(), eq, self.after_operator_commented(op_trail, rhs_lead, rhs)]);
             return Ok(Ex::plain(doc));
         }
         Ok(lhs)
@@ -173,6 +182,7 @@ impl Fmt<'_> {
             TokenKind::Minus | TokenKind::Bang | TokenKind::Star | TokenKind::Amp => {
                 let is_amp = self.at(&TokenKind::Amp);
                 let op = self.tok_doc();
+                let op_trail = op.ends_with_suffix();
                 let mut parts = vec![op];
                 if is_amp && self.at(&TokenKind::Mut) {
                     parts.push(self.tok_doc());
@@ -181,7 +191,11 @@ impl Fmt<'_> {
                     // `& &x`: `&&` would be one token.
                     parts.push(space());
                 }
+                let rhs_lead = self.has_own_line_lead();
                 let operand = self.unary(r)?;
+                if op_trail || rhs_lead {
+                    parts.push(Doc::Hard);
+                }
                 parts.push(operand.doc);
                 Ok(Ex::plain(concat(parts)))
             }

@@ -1,0 +1,33 @@
+// fmt: skip
+use   b
+use a
+use c
+
+// fmt: off
+fn   table_a(x: i32) : i32 {
+    let m = [ 1,  0,  0,
+              0,  1,  0,
+              0,  0,  1 ]
+    x
+}
+
+fn   table_b( ) { 1 }
+// fmt: on
+
+// fmt: skip
+fn   skipped_item(  x:  i32 ) {   x }
+
+fn main() {
+    let a = 1
+    // fmt: skip
+    let   matrix = [
+        1,   0,   0,
+        0,   1,   0,
+        0,   0,   1,
+    ]
+    // fmt: off
+    let   row1 = [ 1,  2,  3 ]
+    let   row2 = [ 4,  5,  6 ]
+    // fmt: on
+    let b = 2
+}

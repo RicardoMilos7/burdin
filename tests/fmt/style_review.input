@@ -1,0 +1,26 @@
+fn process<A, B, C, D>(first_argument: Map<String, List<Result<Option<A>, B>>>, second_argument: C): Result<D, String> where A: Display + Clone, B: Error + Send, C: Clone, D: Default {
+    let chained = first_operation() orelse second_operation() orelse third_operation() orelse fourth_operation_with_long_name() orelse fifth_operation()
+    let deep_type: Map<String, List<Result<Option<Pair<String, List<Option<i32>>>>, Pair<String, List<Option<String>>>>>> = empty()
+    let interp = "hello {first_argument.len()} and {second_argument.count()} with {chained + 1}"
+    let items = [
+        // leading comment
+        1, // after one
+        // before two
+        2,
+        // before close
+    ]
+    let nested = outer_function_with_long_name(items, |x| {
+        inner_function_with_long_name(x, |y| {
+            another_inner_call(y + 1, y + 2, y + 3)
+        })
+    })
+    match nested {
+        Some(value) if value > 10 && value < 100 => compute_result_with_very_long_name(value, first_argument, second_argument, 12345),
+        Some(other) => first_fallback_with_long_name() orelse second_fallback_with_long_name() orelse third_fallback_with_a_really_long_name(),
+        None => {
+            let x = 1
+            x + 2
+        }
+        else => 0,
+    }
+}

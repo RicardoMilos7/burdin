@@ -111,3 +111,73 @@ fn format_range_preserves_trailing_newlines_and_whitespace_outside_units() {
     let out_blank = burdin_fmt::format_range(blank, 0, 1, &burdin_fmt::Options::default()).unwrap();
     assert_eq!(out_blank, blank);
 }
+
+#[test]
+fn fmt_skip_and_off_on_regions_are_preserved_and_work_with_ranges() {
+    let input = include_str!("../../../tests/fmt/fmt_skip.input");
+    let golden = include_str!("../../../tests/fmt/fmt_skip.golden");
+    let out = format(input);
+    assert_eq!(out, golden);
+    assert_eq!(format(&out), golden);
+
+    // A range overlapping a `// fmt: off` region keeps the region verbatim.
+    let off_start = input.find("// fmt: off").unwrap();
+    let range_out = burdin_fmt::format_range(input, off_start, off_start + 30, &Options::default()).unwrap();
+    assert_eq!(range_out, input);
+
+    // Unclosed `// fmt: off` at end of block and at end of file.
+    let unclosed = "fn main() {\n    // fmt: off\n    let  x = 1\n    // trailing\n}\n\n// fmt: off\nfn  g( ) { 2 }\n";
+    let unclosed_out = format(unclosed);
+    assert_eq!(unclosed_out, unclosed);
+}
+
+#[test]
+fn comment_positions_settle_on_the_first_pass() {
+    let input = include_str!("../../../tests/fmt/comment_positions.input");
+    let golden = include_str!("../../../tests/fmt/comment_positions.golden");
+    let first_pass = burdin_fmt::format_unverified(input, &Options::default()).unwrap();
+    assert_eq!(first_pass, golden);
+    assert_eq!(format(input), golden);
+}
+
+#[test]
+fn style_review_cases_format_cleanly() {
+    let input = include_str!("../../../tests/fmt/style_review.input");
+    let golden = include_str!("../../../tests/fmt/style_review.golden");
+    assert_eq!(format(input), golden);
+}
+
+#[test]
+fn format_range_formats_statements_and_impl_members_in_context() {
+    let src =
+        "fn main() {\n    let  a=1\n    let  b=2\n}\n\nPoint {\n    fn  x(self){self.x}\n    fn  y(self){self.y}\n}\n";
+    let lo = src.find("let  b=2").unwrap();
+    let hi = lo + "let  b=2".len();
+    let out = burdin_fmt::format_range(src, lo, hi, &Options::default()).unwrap();
+    assert_eq!(
+        out,
+        "fn main() {\n    let  a=1\n    let b = 2\n}\n\nPoint {\n    fn  x(self){self.x}\n    fn  y(self){self.y}\n}\n"
+    );
+    let edit = burdin_fmt::format_range_edits(src, lo, hi, &Options::default()).unwrap().unwrap();
+    assert_eq!(&src[edit.start..edit.end], " b=");
+    assert_eq!(edit.text, "b = ");
+
+    // Inside an impl block, selecting a method header formats only that method at 4-space indent.
+    let m_lo = src.find("fn  y").unwrap();
+    let m_out = burdin_fmt::format_range(src, m_lo, m_lo + 4, &Options::default()).unwrap();
+    assert_eq!(
+        m_out,
+        "fn main() {\n    let  a=1\n    let  b=2\n}\n\nPoint {\n    fn  x(self){self.x}\n    fn y(self) {\n        self.y\n    }\n}\n"
+    );
+}
+
+#[test]
+fn format_partial_formats_valid_items_around_a_syntax_error() {
+    let src = "fn  before( ){1}\n\nfn  broken( {\n\nfn  after( ){2}\n";
+    let Err(burdin_fmt::PartialFormat::Syntax { diags, output }) = burdin_fmt::format_partial(src, &Options::default())
+    else {
+        panic!("expected syntax error");
+    };
+    assert!(diags.has_errors());
+    assert_eq!(output.as_deref(), Some("fn before() {\n    1\n}\n\nfn  broken( {\n\nfn after() {\n    2\n}\n"));
+}

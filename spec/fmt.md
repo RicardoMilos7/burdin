@@ -29,8 +29,9 @@ parentheses, the order of `use` declarations, and how a `select` was written.
   white space is removed from every line. Line endings are kept: a file that uses `\r\n` throughout still does after
   formatting, and any other file uses `\n`.
 
-A file with a syntax error is not formatted: the error is reported with the compiler's own diagnostics (the same codes
-and spans as `burdin build`) and nothing is written.
+A file with a syntax error is reported with the compiler's own diagnostics (the same codes and spans as `burdin build`)
+and exits with status 2: `burdin fmt <file>` formats the top-level items that parse (before and after any broken item)
+and leaves each broken item as written, while `--stdin` prints nothing on syntax errors.
 
 ## FM2: lines and indentation
 
@@ -66,6 +67,10 @@ A comment is attached to a token: a comment on the same line as the token before
 - Where the grammar does not allow a line break (inside a statement that continues no further), an own-line comment is
   moved to the end of that line. The comment is kept and its text is not changed.
 - A line comment keeps its text and loses its trailing white space.
+- **`// fmt: off`, `// fmt: on`, and `// fmt: skip`:** a `// fmt: skip` comment on its own line keeps the next item, `use`
+  declaration, or statement verbatim; a `// fmt: off` ... `// fmt: on` pair keeps the items or statements between them
+  verbatim (an unclosed `// fmt: off` runs to the end of its block or file). A skipped `use` declaration is not merged
+  or sorted with surrounding `use` runs. All formatter checks (same program, same comments, fixed point) still apply.
 
 ## FM4: blank lines
 
@@ -178,11 +183,12 @@ becomes
 
 ## FM11: formatting a range
 
-`burdin fmt --stdin --range lo:hi` formats only the top-level items that overlap the byte range `lo..hi` (a range
-inside a method formats the whole `impl` block it is in) and copies the rest of the file exactly. It is meant for an
-editor's "format selection". `use` declarations are not sorted or merged in a range, because that would move text
-outside the range. Offsets are bytes of the original text. An item that is not touched by the range, and the white
-space between items, are unchanged, so formatting a range inside an already formatted file changes nothing.
+`burdin fmt --stdin --range lo:hi` formats only the top-level items that overlap the byte range `lo..hi` — or, when
+`lo..hi` lies strictly inside a function body or an `impl` block, only the statements or members that overlap `lo..hi`
+at their enclosing indentation — and copies the rest of the file exactly. It is meant for an editor's "format
+selection" and format-on-type. `use` declarations are not sorted or merged in a range, because that would move text
+outside the range. Offsets are bytes of the original text. An item or statement that is not touched by the range, and
+the white space between items, are unchanged, so formatting a range inside an already formatted file changes nothing.
 
 ## FM12: the command
 
@@ -196,9 +202,11 @@ burdin fmt --stdin [--stdin-filepath <path>] [--range <lo>:<hi>] [--check] [--di
   members whose directories are formatted, found from the working directory; they cannot be combined with paths or
   `--stdin`. Two members and the directories between them may hold the same file, and a file is formatted once.
 - With paths, `burdin fmt` formats each `.bd` file in place. A directory means every `.bd` file under it, in sorted
-  order, skipping directories that start with `.` and `target`; with no path it means the current directory. A file
-  that is already formatted is not written (its modification time is unchanged). The path of every file the command
-  changed is printed on standard output, one per line.
+  order, skipping directories that start with `.`, `target` (including the workspace's build directory), and paths
+  matched by `[fmt] exclude = [...]` in a package's or workspace root's `burdin.toml` (relative glob patterns using `*`,
+  `?`, and `**`, as in `[package] exclude`); with no path it means the current directory. A file that is already
+  formatted is not written (its modification time is unchanged). The path of every file the command changed is printed
+  on standard output, one per line.
 - Files are read and formatted on up to `-j` threads (default: `BURDIN_JOBS`, then the number of CPUs). Reports,
   writes, and the exit status follow the sorted file order whatever the thread count, so `-j 1` and `-j 8` print
   the same bytes and leave the same files.

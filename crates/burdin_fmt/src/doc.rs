@@ -89,6 +89,16 @@ impl Doc {
             _ => false,
         }
     }
+
+    /// Whether this document ends with a trailing line-comment [`Doc::Suffix`].
+    pub fn ends_with_suffix(&self) -> bool {
+        match self {
+            Doc::Suffix(_) => true,
+            Doc::Concat(parts) => parts.iter().rev().find(|p| !p.is_nil()).is_some_and(Doc::ends_with_suffix),
+            Doc::Group(inner, _) | Doc::Indent(inner) => inner.ends_with_suffix(),
+            _ => false,
+        }
+    }
 }
 
 // ----- preparing: which groups cannot be flat -------------------------------------------------------------------
