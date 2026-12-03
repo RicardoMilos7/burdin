@@ -41,6 +41,26 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         f
     }
 
+    pub(super) fn hash_glue(&mut self, ty: &Ty) -> FunctionValue<'ctx> {
+        let key = format!("{ty:?}");
+        if let Some(f) =
+            self.glue.iter().find(|(k, key2, _, _)| *k == Glue::Hash && *key2 == key).map(|(_, _, _, f)| *f)
+        {
+            return f;
+        }
+        let i64_ty = self.cx.i64_type();
+        let ptr = self.cx.ptr_type(AddressSpace::default());
+        let name = format!("burdin.hash.{}", self.glue.len());
+        let f = self.module.add_function(
+            &name,
+            i64_ty.fn_type(&[ptr.into(), i64_ty.into()], false),
+            Some(Linkage::Internal),
+        );
+        self.glue.push((Glue::Hash, key, ty.clone(), f));
+        self.pending_glue.push((Glue::Hash, ty.clone(), f));
+        f
+    }
+
     /// The identity of a type's drop glue: a user `Drop` method belongs to one type, and a type without one drops
     /// exactly what its (recursively keyed) fields drop, so identical shapes share their glue (issue #426).
     fn drop_key(&self, ty: &Ty) -> String {
@@ -134,6 +154,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         Ok(())
     }
 
+    pub(super) fn hash_glue_body(&mut self, value: FunctionValue<'ctx>, ty: &Ty) -> GenResult<()> {
+        self.start_glue(value)?;
+        let ptr = value.get_nth_param(0).expect("hash takes a value pointer").into_pointer_value();
+        let acc = value.get_nth_param(1).expect("hash takes a state").into_int_value();
+        let result = self.hash_at(ptr, ty, acc)?;
+        self.finish_glue_with(Some(result.into()))?;
+        Ok(())
+    }
+
     pub(super) fn start_glue(&mut self, value: FunctionValue<'ctx>) -> GenResult<()> {
         let saved_position = self.builder.get_insert_block();
         let saved_entry = self.entry_builder.get_insert_block();
@@ -182,8 +211,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     }
 
     pub(super) fn finish_glue(&mut self) -> GenResult<()> {
+        self.finish_glue_with(None)
+    }
+
+    pub(super) fn finish_glue_with(&mut self, ret: Option<inkwell::values::BasicValueEnum<'ctx>>) -> GenResult<()> {
         let value = self.current_fn();
-        self.builder.build_return(None).map_err(llvm_err)?;
+        match ret {
+            Some(v) => self.builder.build_return(Some(&v)).map_err(llvm_err)?,
+            None => self.builder.build_return(None).map_err(llvm_err)?,
+        };
         let entry = value.get_first_basic_block().expect("glue has an entry block");
         self.entry_builder
             .build_unconditional_branch(entry.get_next_basic_block().expect("glue has a body"))
@@ -444,7 +480,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             self.builder.position_at_end(body);
             // SAFETY (LLVM): i < len.
             let p = unsafe { self.builder.build_in_bounds_gep(elem_t, base, &[i], "") }.map_err(llvm_err)?;
-            self.drop_value(p, &elem)?;
+            let glue = self.drop_glue(&elem);
+            self.builder.build_call(glue, &[p.into()], "").map_err(llvm_err)?;
             let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
             self.builder.build_store(index, next).map_err(llvm_err)?;
             self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
@@ -462,9 +499,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         if self.llvm_ty(ty).is_none() {
             return Ok(());
         }
-        if self.is_copy(ty) {
-            return self.copy_bits(dst, src, ty);
-        }
         let ptr_ty = self.cx.ptr_type(AddressSpace::default());
         let by_hand = match ty {
             Ty::Struct(a) => self.program.structs[a.id].derives.clone_method,
@@ -476,6 +510,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             let copy = call.try_as_basic_value().basic().expect("a clone method returns the value");
             self.builder.build_store(dst, copy).map_err(llvm_err)?;
             return Ok(());
+        }
+        if self.is_copy(ty) {
+            return self.copy_bits(dst, src, ty);
         }
         match ty {
             Ty::String => {
@@ -503,7 +540,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let size = self.usize_ty.const_int(size, false);
                 let align = self.value_align(&inner);
                 let newp = self.alloc_in(&alloc, dst_alloc_addr, size, align, None)?;
-                self.clone_value(newp, p, &inner)?;
+                let glue = self.clone_glue(&inner);
+                self.builder.build_call(glue, &[newp.into(), p.into()], "").map_err(llvm_err)?;
                 self.builder.build_store(dst_ptr, newp).map_err(llvm_err)?;
                 Ok(())
             }
@@ -631,7 +669,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             // SAFETY (LLVM): i < len <= cap.
             let s = unsafe { self.builder.build_in_bounds_gep(elem_t, base, &[i], "") }.map_err(llvm_err)?;
             let d = unsafe { self.builder.build_in_bounds_gep(elem_t, new_base, &[i], "") }.map_err(llvm_err)?;
-            self.clone_value(d, s, elem)?;
+            let glue = self.clone_glue(elem);
+            self.builder.build_call(glue, &[d.into(), s.into()], "").map_err(llvm_err)?;
             let next = self.builder.build_int_add(i, usize_ty.const_int(1, false), "").map_err(llvm_err)?;
             self.builder.build_store(index, next).map_err(llvm_err)?;
             self.builder.build_unconditional_branch(header).map_err(llvm_err)?;

@@ -63,6 +63,7 @@ enum Mode {
 enum Glue {
     Drop,
     Clone,
+    Hash,
 }
 
 /// One statement-scoped temporary value, its live flag, and any paths already moved out of it (DR5).

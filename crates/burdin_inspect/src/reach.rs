@@ -66,8 +66,9 @@ impl<'p> Refs<'p> {
                     let s = &self.program.structs[a.id];
                     (s.drop_method, &s.derives, s.fields.iter().map(|f| f.ty.clone()).collect())
                 };
-                for id in
-                    [drop_method, derives.eq_method, derives.lt_method, derives.clone_method].into_iter().flatten()
+                for id in [drop_method, derives.eq_method, derives.lt_method, derives.clone_method, derives.hash_method]
+                    .into_iter()
+                    .flatten()
                 {
                     if id.0 < self.program.functions.len() {
                         self.calls.push((id, span));

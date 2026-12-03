@@ -342,7 +342,7 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0121 | Returned reference or view derives from more than one parameter (reported at the signature) |
 | E0122 | Returned reference or view points to a local |
 | E0123 | A view stored in a binding outlives the storage it borrows from (a temporary or a local of an inner block) |
-| E0130 | Derive requirement not met (reported at the offending field or derive clause) |
+| E0130 | Derive requirement not met (reported at the offending field or derive clause), or `Copy` written as an impl block instead of `: Copy` |
 | E0131 | A `Drop` implementation that is not exactly one method named `drop` |
 | E0140 | Interface implementation is missing a method (reported at the `impl` line) |
 | E0141 | Interface bound or `requires` not satisfied, a generic body uses an operation its bounds do not provide, or a user type has no implementation of an operator or `Index`/`IndexMut` interface |
@@ -670,7 +670,8 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     the impl covers the instances it matches. The later of two overlapping impls of one interface is E0143;
     two methods of one name on one instance are E0007. `Drop` on a generic type covers every instance, so its
     header has no concrete arguments and no `where` clause (E0131). A derive on a generic type holds for the
-    instances whose parts allow it, and a built-in interface written by hand is still E9000 (#402).
+    instances whose parts allow it; `Eq`, `Ord`, `Clone`, `Default`, `Hash`, and `Debug` can also be written by hand
+    (with E0007 if also derived), while `Copy` is derive-only (E0130, issue #1191).
     `spec/impls.md` IM1-IM9, `tests/m21_reflect/`.
 
 29. **Build scripts.** `build.bd` sits next to `burdin.toml` and is compiled and run by the driver before the

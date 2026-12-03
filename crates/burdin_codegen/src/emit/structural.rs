@@ -27,6 +27,17 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         Some(self.functions[id.0])
     }
 
+    /// The hand-written `hash_from` of a struct or enum that implements `Hash` instead of deriving it.
+    fn user_hash(&self, ty: &Ty) -> Option<inkwell::values::FunctionValue<'ctx>> {
+        let derives = match ty {
+            Ty::Struct(a) => &self.program.structs[a.id].derives,
+            Ty::Enum(a) => &self.program.enums[a.id].derives,
+            _ => return None,
+        };
+        let id = derives.hash_method?;
+        Some(self.functions[id.0])
+    }
+
     /// Whether the values at `l` and `r` (of type `ty`) are equal, field by field.
     pub(super) fn eq_at(&mut self, l: PointerValue<'ctx>, r: PointerValue<'ctx>, ty: &Ty) -> GenResult<IntValue<'ctx>> {
         let bool_ty = self.cx.bool_type();
@@ -371,6 +382,13 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         acc: IntValue<'ctx>,
     ) -> GenResult<IntValue<'ctx>> {
         let Some(t) = self.llvm_ty(ty) else { return Ok(acc) };
+        // A type with a hand-written `Hash` implementation folds through its `hash_from` (`spec/derives.md`, #1191).
+        if let Some(f) = self.user_hash(ty) {
+            let state_slot = self.alloca(self.cx.i64_type().into(), "hash.state")?;
+            self.builder.build_store(state_slot, acc).map_err(llvm_err)?;
+            let call = self.builder.build_call(f, &[ptr.into(), state_slot.into()], "hash").map_err(llvm_err)?;
+            return Ok(call.try_as_basic_value().basic().expect("hash_from returns a u64").into_int_value());
+        }
         match ty {
             // A 128-bit integer mixes its two 64-bit words, low first, as the interpreter's `hash` does.
             Ty::Int(IntTy::I128 | IntTy::U128) => {
@@ -469,9 +487,25 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.builder.position_at_end(live);
                 let start = self.cx.i64_type().const_int(0xcbf2_9ce4_8422_2325, false);
                 let key_field = self.builder.build_struct_gep(entry_t, slot, 0, "map.key").map_err(llvm_err)?;
-                let entry_hash = self.hash_at(key_field, key, start)?;
+                let key_glue = self.hash_glue(key);
+                let entry_hash = self
+                    .builder
+                    .build_call(key_glue, &[key_field.into(), start.into()], "hash")
+                    .map_err(llvm_err)?
+                    .try_as_basic_value()
+                    .basic()
+                    .expect("hash glue returns u64")
+                    .into_int_value();
                 let value_field = self.builder.build_struct_gep(entry_t, slot, 1, "map.value").map_err(llvm_err)?;
-                let entry_hash = self.hash_at(value_field, value, entry_hash)?;
+                let val_glue = self.hash_glue(value);
+                let entry_hash = self
+                    .builder
+                    .build_call(val_glue, &[value_field.into(), entry_hash.into()], "hash")
+                    .map_err(llvm_err)?
+                    .try_as_basic_value()
+                    .basic()
+                    .expect("hash glue returns u64")
+                    .into_int_value();
                 let current =
                     self.builder.build_load(self.cx.i64_type(), running, "").map_err(llvm_err)?.into_int_value();
                 let combined = self.builder.build_xor(current, entry_hash, "").map_err(llvm_err)?;
@@ -513,7 +547,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     .ok_or_else(|| "a list element has no runtime type".to_string())?;
                 let current =
                     self.builder.build_load(self.cx.i64_type(), running, "").map_err(llvm_err)?.into_int_value();
-                let mixed = self.hash_at(element, elem, current)?;
+                let elem_glue = self.hash_glue(elem);
+                let mixed = self
+                    .builder
+                    .build_call(elem_glue, &[element.into(), current.into()], "hash")
+                    .map_err(llvm_err)?
+                    .try_as_basic_value()
+                    .basic()
+                    .expect("hash glue returns u64")
+                    .into_int_value();
                 self.builder.build_store(running, mixed).map_err(llvm_err)?;
                 let next_i = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
                 self.builder.build_store(index, next_i).map_err(llvm_err)?;

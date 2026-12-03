@@ -763,11 +763,17 @@ impl Globals {
         match ty {
             Ty::Struct(a) => {
                 let s = &self.structs[a.id];
-                s.derives.eq && s.fields.iter().all(|f| self.has_eq_in(&f.ty, env))
+                s.derives.eq
+                    && self.with_derive_guard(ty, crate::globals::DeriveQuery::Eq, || {
+                        s.fields.iter().all(|f| self.has_eq_in(&f.ty, env))
+                    })
             }
             Ty::Enum(a) => {
                 let e = &self.enums[a.id];
-                e.derives.eq && e.variants.iter().all(|v| v.fields.iter().all(|f| self.has_eq_in(&f.ty, env)))
+                e.derives.eq
+                    && self.with_derive_guard(ty, crate::globals::DeriveQuery::Eq, || {
+                        e.variants.iter().all(|v| v.fields.iter().all(|f| self.has_eq_in(&f.ty, env)))
+                    })
             }
             _ => false,
         }
@@ -792,13 +798,21 @@ impl Globals {
             Ty::Tuple(ts) => ts.iter().all(|t| self.hand_written_eq_hashes(t)),
             Ty::Struct(a) => {
                 let s = &self.structs[a.id];
-                s.derives.hash || (s.derives.eq && s.fields.iter().all(|f| self.hand_written_eq_hashes(&f.ty)))
+                s.derives.hash
+                    || self.implements_hash_iface(ty, &[])
+                    || (s.derives.eq
+                        && self.with_derive_guard(ty, crate::globals::DeriveQuery::KeyHash, || {
+                            s.fields.iter().all(|f| self.hand_written_eq_hashes(&f.ty))
+                        }))
             }
             Ty::Enum(a) => {
                 let e = &self.enums[a.id];
                 e.derives.hash
+                    || self.implements_hash_iface(ty, &[])
                     || (e.derives.eq
-                        && e.variants.iter().all(|v| v.fields.iter().all(|f| self.hand_written_eq_hashes(&f.ty))))
+                        && self.with_derive_guard(ty, crate::globals::DeriveQuery::KeyHash, || {
+                            e.variants.iter().all(|v| v.fields.iter().all(|f| self.hand_written_eq_hashes(&f.ty)))
+                        }))
             }
             _ => true,
         }
@@ -833,7 +847,59 @@ impl Globals {
 
     /// Whether `x.clone()` applies to values of `ty` (the `Clone` requirement of derives, CP).
     pub(crate) fn is_clone(&self, ty: &Ty) -> bool {
-        self.defs().is_clone(ty)
+        self.is_clone_in(ty, &[])
+    }
+
+    /// `is_clone` with the bounds of the type parameters in scope (issues #69 and #1191).
+    pub(crate) fn is_clone_in(&self, ty: &Ty, env: &crate::generics::Env) -> bool {
+        if let Some((elem, alloc)) = self.list_parts(ty) {
+            return self.is_clone_in(&elem, env) && alloc.allocator_ty().is_none_or(|a| self.is_clone_in(a, env));
+        }
+        if let Some((k, v, alloc)) = self.map_parts(ty) {
+            return self.is_clone_in(&k, env)
+                && self.is_clone_in(&v, env)
+                && alloc.allocator_ty().is_none_or(|a| self.is_clone_in(a, env));
+        }
+        match ty {
+            Ty::Unit
+            | Ty::Bool
+            | Ty::Char
+            | Ty::Int(_)
+            | Ty::Float(_)
+            | Ty::Str
+            | Ty::String
+            | Ty::Never
+            | Ty::Error
+            | Ty::Ref { .. }
+            | Ty::Slice(_)
+            | Ty::CPtr(_) => true,
+            Ty::Heap(_, a) => a.allocator_ty().is_none_or(|a| self.is_clone_in(a, env)),
+            Ty::Param(_) | Ty::Projection { .. } => self.env_provides(ty, &crate::generics::Bound::Clone, env),
+            Ty::Array(t, _) => self.is_clone_in(t, env),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.is_clone_in(t, env)),
+            Ty::Struct(a) => {
+                let s = &self.structs[a.id];
+                if matches!(s.lang, Some(burdin_tir::LangItem::ListIntoIter | burdin_tir::LangItem::MapIntoIter)) {
+                    return false;
+                }
+                s.derives.clone_method.is_some()
+                    || self.implements_clone_iface(ty, env)
+                    || (s.derives.clone
+                        && self.with_derive_guard(ty, crate::globals::DeriveQuery::Clone, || {
+                            s.fields.iter().all(|f| self.is_clone_in(&f.ty, env))
+                        }))
+            }
+            Ty::Enum(a) => {
+                let e = &self.enums[a.id];
+                e.derives.clone_method.is_some()
+                    || self.implements_clone_iface(ty, env)
+                    || (e.derives.clone
+                        && self.with_derive_guard(ty, crate::globals::DeriveQuery::Clone, || {
+                            e.variants.iter().all(|v| v.fields.iter().all(|f| self.is_clone_in(&f.ty, env)))
+                        }))
+            }
+            Ty::Fn { .. } | Ty::Any(_) | Ty::Const(_) | Ty::TryFromError { .. } => false,
+        }
     }
 
     /// Whether the type itself declares `Type: Drop { ... }` (fields cannot be moved out, DR8).

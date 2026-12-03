@@ -28,9 +28,11 @@ pub struct Derives {
     /// of the type) call them (`spec/derives.md`, issue #918). Filled in when the program is finished.
     pub eq_method: Option<FuncId>,
     pub lt_method: Option<FuncId>,
-    /// The `clone(self): Self` method a `std` type writes by hand instead of deriving `Clone` (`Shared`, `CString`):
+    /// The hand-written `Clone.clone` of the type (or `std`'s inherent `clone` on `Shared`, `CString`, ...):
     /// the type is `Clone` and the clone glue calls it.
     pub clone_method: Option<FuncId>,
+    /// The hand-written `Hash.hash_from` of the type, when it implements `Hash` instead of deriving it.
+    pub hash_method: Option<FuncId>,
 }
 
 #[derive(Clone, Debug)]

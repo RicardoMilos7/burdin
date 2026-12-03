@@ -64,6 +64,9 @@ impl Sema<'_> {
         self.globals.double_ended_iface = find_iface(&self.globals, "DoubleEndedIterator");
         self.globals.display_iface = find_iface(&self.globals, "Display");
         self.globals.debug_iface = find_iface(&self.globals, "Debug");
+        self.globals.clone_iface = find_iface(&self.globals, "Clone");
+        self.globals.default_iface = find_iface(&self.globals, "Default");
+        self.globals.hash_iface = find_iface(&self.globals, "Hash");
         self.globals.serialize_iface = find_iface(&self.globals, "Serialize");
         self.globals.deserialize_iface = find_iface(&self.globals, "Deserialize");
         self.globals.send_iface = find_iface(&self.globals, "Send");

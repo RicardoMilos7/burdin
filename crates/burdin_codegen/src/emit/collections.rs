@@ -244,9 +244,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.builder.build_conditional_branch(occupied, live, next).map_err(llvm_err)?;
         self.builder.position_at_end(live);
         let key_field = self.map_field(entry_t, slot, 0, "map.key")?;
-        self.drop_value(key_field, key)?;
+        if self.needs_drop(key) {
+            let glue = self.drop_glue(key);
+            self.builder.build_call(glue, &[key_field.into()], "").map_err(llvm_err)?;
+        }
         let value_field = self.map_field(entry_t, slot, 1, "map.value")?;
-        self.drop_value(value_field, value)?;
+        if self.needs_drop(value) {
+            let glue = self.drop_glue(value);
+            self.builder.build_call(glue, &[value_field.into()], "").map_err(llvm_err)?;
+        }
         self.builder.build_unconditional_branch(next).map_err(llvm_err)?;
         self.builder.position_at_end(next);
         let next_i = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
@@ -301,7 +307,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             self.builder.position_at_end(body);
             // SAFETY (LLVM): index <= i < len.
             let p = unsafe { self.builder.build_in_bounds_gep(elem_t, data, &[i], "") }.map_err(llvm_err)?;
-            self.drop_value(p, &elem)?;
+            let glue = self.drop_glue(&elem);
+            self.builder.build_call(glue, &[p.into()], "").map_err(llvm_err)?;
             let next = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;
             self.builder.build_store(i_slot, next).map_err(llvm_err)?;
             self.builder.build_unconditional_branch(header).map_err(llvm_err)?;
@@ -438,10 +445,12 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.builder.position_at_end(live);
         let s_key = self.map_field(entry_t, s, 0, "map.key")?;
         let d_key = self.map_field(entry_t, d, 0, "map.key")?;
-        self.clone_value(d_key, s_key, key)?;
+        let key_glue = self.clone_glue(key);
+        self.builder.build_call(key_glue, &[d_key.into(), s_key.into()], "").map_err(llvm_err)?;
         let s_value = self.map_field(entry_t, s, 1, "map.value")?;
         let d_value = self.map_field(entry_t, d, 1, "map.value")?;
-        self.clone_value(d_value, s_value, value)?;
+        let value_glue = self.clone_glue(value);
+        self.builder.build_call(value_glue, &[d_value.into(), s_value.into()], "").map_err(llvm_err)?;
         self.builder.build_unconditional_branch(next).map_err(llvm_err)?;
         self.builder.position_at_end(next);
         let next_i = self.builder.build_int_add(i, self.usize_ty.const_int(1, false), "").map_err(llvm_err)?;

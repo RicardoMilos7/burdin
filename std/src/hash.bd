@@ -9,6 +9,73 @@ use fmt.{Debug, Formatter}
 use set.Set
 use unicode.{eq_ignore_ascii_case, to_ascii_lowercase}
 
+/// A type whose values can be hashed into an FNV-1a state via `x.hash_from(state)` and `x.hash()`.
+///
+/// Most types derive `Hash` (`struct T: Hash { ... }`). Implement `Hash` by hand when a type has a custom `Eq` or
+/// ignores fields during hashing (`spec/derives.md`).
+///
+/// ```
+/// struct CaseKey {
+///     id: i32,
+///     tag: i32,
+/// }
+///
+/// CaseKey : Hash {
+///     fn hash_from(self, state: u64): u64 {
+///         self.id.hash_from(state)
+///     }
+/// }
+///
+/// fn main() {
+///     let a = CaseKey { id: 7, tag: 1 }
+///     let b = CaseKey { id: 7, tag: 2 }
+///     assert_eq(a.hash(), b.hash())
+/// }
+/// ```
+interface Hash {
+    /// Folds `self` into the running hash `state` and returns the updated state.
+    ///
+    /// ```
+    /// struct Id {
+    ///     value: i32,
+    /// }
+    ///
+    /// Id : Hash {
+    ///     fn hash_from(self, state: u64): u64 {
+    ///         self.value.hash_from(state)
+    ///     }
+    /// }
+    ///
+    /// fn main() {
+    ///     let x = Id { value: 42 }
+    ///     assert_eq(x.hash(), 42.hash())
+    /// }
+    /// ```
+    fn hash_from(self, state: u64): u64
+
+    /// Hashes `self` from the FNV-1a offset basis. The default is `self.hash_from(0xcbf29ce484222325)`.
+    ///
+    /// ```
+    /// struct Id {
+    ///     value: i32,
+    /// }
+    ///
+    /// Id : Hash {
+    ///     fn hash_from(self, state: u64): u64 {
+    ///         self.value.hash_from(state)
+    ///     }
+    /// }
+    ///
+    /// fn main() {
+    ///     let x = Id { value: 42 }
+    ///     assert_eq(x.hash(), x.hash_from(0xcbf29ce484222325))
+    /// }
+    /// ```
+    fn hash(self): u64 {
+        self.hash_from(0xcbf29ce484222325)
+    }
+}
+
 /// A running hash: the FNV-1a state of the parts written so far. A hasher is a plain value; copy it to branch.
 ///
 /// ```

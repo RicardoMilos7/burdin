@@ -290,7 +290,7 @@ fn derives_and_the_derivable_interfaces() {
     // A bound in the generic parameters is not the list.
     let bound = format!("{original}\nenum Either<A: \n");
     s.edit(&bound);
-    assert!(!has(&s.complete("enum Either<A: ", 15), "Default"));
+    assert!(!has(&s.complete("enum Either<A: ", 15), "Copy"));
     let generic = format!("{original}\nenum Either<A, B>: \n");
     s.edit(&generic);
     assert!(has(&s.complete("enum Either<A, B>: ", 19), "Copy"));

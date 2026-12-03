@@ -291,6 +291,11 @@ pub(crate) struct Globals {
     /// The `std.Display` and `std.Debug` interfaces: what `{}` and `{:?}` need (spec/format.md).
     pub(crate) display_iface: Option<usize>,
     pub(crate) debug_iface: Option<usize>,
+    /// The `std.ops.Clone`, `std.ops.Default`, and `std.hash.Hash` interfaces, for hand-written implementations
+    /// (`spec/derives.md`, issue #1191).
+    pub(crate) clone_iface: Option<usize>,
+    pub(crate) default_iface: Option<usize>,
+    pub(crate) hash_iface: Option<usize>,
     /// The `std.Serialize` and `std.Deserialize` interfaces, which the built-in types implement without a block
     /// (spec/serialization.md, SER14), and the standard library's `DeError` that they return.
     pub(crate) serialize_iface: Option<usize>,
@@ -372,6 +377,9 @@ pub(crate) struct Globals {
     /// The types whose `Send`/`Sync` is being decided right now. A recursive type reached again through an impl
     /// block's `where` clause (`List<Value>: Send where Value: Send`) is assumed to hold, as in the field walk.
     pub(crate) marker_active: RefCell<Vec<(Ty, bool)>>,
+    /// The types whose derived `Eq`/`Ord`/`Hash`/`Default` property is being decided right now, so a recursive type
+    /// (`Node` holding `List<Node>`) reached again through a field or a `where` clause terminates (issue #1190).
+    pub(crate) derive_active: RefCell<Vec<(Ty, DeriveQuery)>>,
     /// Set while a body is checked when it reads a file from disk (`embed`): the body's result depends on a file
     /// the body cache cannot see change, so it is not cached (`crate::cache`).
     pub(crate) impure: std::cell::Cell<bool>,
@@ -380,8 +388,19 @@ pub(crate) struct Globals {
     pub(crate) located: std::cell::Cell<bool>,
 }
 
-/// `(type key, eq, lt)` of a type with a hand-written comparison.
-pub(crate) type ComparisonMethods = ((bool, usize), Option<FuncId>, Option<FuncId>);
+/// Which derived-property check is in flight (`Globals::derive_active`, issue #1190).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeriveQuery {
+    Clone,
+    Eq,
+    Ord,
+    Hash,
+    Default,
+    KeyHash,
+}
+
+/// `(type key, eq, lt, clone, hash_from)` of a type with hand-written built-in derive interface methods.
+pub(crate) type BuiltinDeriveMethods = ((bool, usize), Option<FuncId>, Option<FuncId>, Option<FuncId>, Option<FuncId>);
 
 pub(crate) fn adt_key(ty: &Ty) -> Option<(bool, usize)> {
     match ty {
@@ -392,6 +411,19 @@ pub(crate) fn adt_key(ty: &Ty) -> Option<(bool, usize)> {
 }
 
 impl Globals {
+    /// Runs `f` while marking `(ty, query)` active in `derive_active`. A recursive type reached again through a field
+    /// or `where` clause is assumed to hold so the walk terminates (issue #1190).
+    pub(crate) fn with_derive_guard(&self, ty: &Ty, query: DeriveQuery, f: impl FnOnce() -> bool) -> bool {
+        let key = (ty.clone(), query);
+        if self.derive_active.borrow().contains(&key) {
+            return true;
+        }
+        self.derive_active.borrow_mut().push(key);
+        let ok = f();
+        self.derive_active.borrow_mut().pop();
+        ok
+    }
+
     /// The allocator a container stores (`spec/allocators.md`, AL3). `Global` and the absence of a standard
     /// library's default allocator both mean the default: no value is stored.
     pub(crate) fn alloc_of(&self, ty: Ty) -> burdin_tir::Alloc {
@@ -424,10 +456,10 @@ impl Globals {
         out
     }
 
-    /// The hand-written `eq` and `lt` of every concrete struct and enum that implements the `Eq` or
-    /// `Ord` interface instead of deriving `Eq` or `Ord`, as `(type key, eq, lt)`. The built-in comparisons of code
-    /// generation call them (`spec/derives.md`, issue #918).
-    pub(crate) fn comparison_methods(&self) -> Vec<ComparisonMethods> {
+    /// The hand-written `eq`, `lt`, `clone`, and `hash_from` of every concrete struct and enum that implements
+    /// `Eq`, `Ord`, `Clone`, or `Hash` by hand instead of deriving it. The built-in operations of code generation
+    /// call them (`spec/derives.md`, issues #918 and #1191).
+    pub(crate) fn builtin_derive_methods(&self) -> Vec<BuiltinDeriveMethods> {
         let mut out = Vec::new();
         let types = self
             .struct_refs
@@ -448,8 +480,16 @@ impl Globals {
                 && self.methods.contains_key(&(key, "lt".to_string()))
                 && self.implements_ord_iface(&ty, &[]))
             .then(|| self.methods[&(key, "lt".to_string())]);
-            if eq.is_some() || lt.is_some() {
-                out.push((key, eq, lt));
+            let clone = (!derives.clone
+                && self.methods.contains_key(&(key, "clone".to_string()))
+                && self.implements_clone_iface(&ty, &[]))
+            .then(|| self.methods[&(key, "clone".to_string())]);
+            let hash = (!derives.hash
+                && self.methods.contains_key(&(key, "hash_from".to_string()))
+                && self.implements_hash_iface(&ty, &[]))
+            .then(|| self.methods[&(key, "hash_from".to_string())]);
+            if eq.is_some() || lt.is_some() || clone.is_some() || hash.is_some() {
+                out.push((key, eq, lt, clone, hash));
             }
         }
         out

@@ -139,7 +139,7 @@ impl<'t> Sema<'t> {
             reject_assoc_bindings(imp, diags);
         }
         match kind {
-            ImplKind::Builtin => builtin_by_hand(imp.span, diags),
+            ImplKind::Builtin => copy_by_hand(imp.span, diags),
             ImplKind::From => self.register_conversion_impl(imp, module, &self_ty, key, iface_seg, "from", diags),
             ImplKind::TryFrom => {
                 self.register_conversion_impl(imp, module, &self_ty, key, iface_seg, "try_from", diags)
@@ -411,9 +411,9 @@ impl<'t> Sema<'t> {
         }
     }
 
-    /// A derive of `Eq` or `Ord` is the type's own implementation of that interface, so a hand-written
-    /// implementation next to it would be a second one (E0007, `spec/derives.md`, issue #918). Returns whether `imp` was
-    /// rejected.
+    /// A derive of `Eq`, `Ord`, `Clone`, `Default`, or `Hash` is the type's own implementation of that interface, so
+    /// a hand-written implementation next to it would be a second one (E0007, `spec/derives.md`, issues #918, #1191).
+    /// Returns whether `imp` was rejected.
     fn reject_derived_comparison(
         &self,
         imp: &ast::ImplBlock,
@@ -422,15 +422,27 @@ impl<'t> Sema<'t> {
         ty: &dyn std::fmt::Display,
         diags: &mut Diagnostics,
     ) -> bool {
-        let Some(ops) = self.globals.op_ifaces.as_ref() else { return false };
         let derives = crate::derives::parse_derives(list);
-        let (name, derive) = if iface == ops.eq && derives.eq {
-            ("Eq", if derives.ord { "Ord" } else { "Eq" })
-        } else if iface == ops.ord && derives.ord {
-            ("Ord", "Ord")
+        let conflict = if let Some(ops) = self.globals.op_ifaces.as_ref()
+            && iface == ops.eq
+            && derives.eq
+        {
+            Some(("Eq", if derives.ord { "Ord" } else { "Eq" }))
+        } else if let Some(ops) = self.globals.op_ifaces.as_ref()
+            && iface == ops.ord
+            && derives.ord
+        {
+            Some(("Ord", "Ord"))
+        } else if Some(iface) == self.globals.clone_iface && derives.clone {
+            Some(("Clone", "Clone"))
+        } else if Some(iface) == self.globals.default_iface && derives.default {
+            Some(("Default", "Default"))
+        } else if Some(iface) == self.globals.hash_iface && derives.hash {
+            Some(("Hash", "Hash"))
         } else {
-            return false;
+            None
         };
+        let Some((name, derive)) = conflict else { return false };
         diags.error(
             Code::DUPLICATE_NAME,
             imp.span,
@@ -545,15 +557,22 @@ impl<'t> Sema<'t> {
                 let kind = if name == "From" { ImplKind::From } else { ImplKind::TryFrom };
                 return Some((kind, Some(seg)));
             }
-            // `Eq` and `Ord` are also interfaces (`std.ops`): a block of either is a hand-written comparison.
-            if (name == "Eq" || name == "Ord")
-                && let Some(ops) = &self.globals.op_ifaces
-            {
+            // `Eq`, `Ord`, `Clone`, `Default`, and `Hash` are also `std` interfaces: a block of any of them is a
+            // hand-written implementation (`spec/derives.md`, issues #918 and #1191).
+            let builtin_iface = match name.as_str() {
+                "Eq" => self.globals.op_ifaces.as_ref().map(|ops| ops.eq),
+                "Ord" => self.globals.op_ifaces.as_ref().map(|ops| ops.ord),
+                "Clone" => self.globals.clone_iface,
+                "Default" => self.globals.default_iface,
+                "Hash" => self.globals.hash_iface,
+                _ => None,
+            };
+            if let Some(iface) = builtin_iface {
                 if !seg.args.is_empty() {
                     diags.error(Code::TYPE_MISMATCH, t.span, format!("`{name}` takes no type arguments"));
                     return None;
                 }
-                return Some((ImplKind::User(if name == "Eq" { ops.eq } else { ops.ord }), None));
+                return Some((ImplKind::User(iface), None));
             }
             if BUILTIN_INTERFACES.contains(&name.as_str()) {
                 if !seg.args.is_empty() {
@@ -702,7 +721,7 @@ impl<'t> Sema<'t> {
         let plain = crate::impl_match::is_plain_pattern(&pattern);
         if matches!(kind, ImplKind::Builtin) {
             reject_assoc_bindings(imp, diags);
-            builtin_by_hand(imp.span, diags);
+            copy_by_hand(imp.span, diags);
             return;
         }
         // A `Drop` implementation covers every instance: the drop glue of one instance cannot differ from the
@@ -1301,13 +1320,16 @@ fn reject_assoc_bindings(imp: &ast::ImplBlock, diags: &mut Diagnostics) {
     }
 }
 
-/// A built-in interface other than `Drop` written by hand (`Type: Eq { ... }`), for a generic type or not.
-fn builtin_by_hand(span: Span, diags: &mut Diagnostics) {
-    diags.error(
-        Code::UNSUPPORTED, // e9000: impl-builtin-hand
+/// `Copy` is a compiler-verified bitwise-copy marker with no methods, so it can only be derived (`spec/derives.md`,
+/// issue #1191).
+fn copy_by_hand(span: Span, diags: &mut Diagnostics) {
+    let d = diags.error(
+        Code::DERIVE_REQUIREMENT,
         span,
-        "implementing a built-in interface by hand is not implemented in this compiler yet; list it after the type name (`struct T: Eq { ... }`)",
+        "`Copy` cannot be implemented by hand; derive it on the type declaration (`struct T: Copy { ... }`)",
     );
+    d.label(span, "`Copy` is a compiler-verified marker and can only be derived");
+    d.help("list `: Copy` after the type name instead of writing an impl block");
 }
 
 /// The type an impl block names, once the aliases in its head are expanded (`spec/type-aliases.md`, AL5).

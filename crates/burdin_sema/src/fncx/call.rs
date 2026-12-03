@@ -1553,7 +1553,7 @@ impl FnCx<'_> {
         }
         // `x.clone()`: the deep copy the compiler derives (CP). It applies to the receiver as written, before
         // any auto-dereference, so cloning a shared reference clones the reference.
-        if name.name == "clone" && args.is_empty() && self.globals.is_clone(&recv.ty) {
+        if name.name == "clone" && args.is_empty() && self.globals.is_clone_in(&recv.ty, &self.bounds) {
             let ty = recv.ty.clone();
             return mk(tir::ExprKind::Method(Method::Clone, vec![recv]), ty, span);
         }
@@ -2657,7 +2657,7 @@ impl FnCx<'_> {
         }
         let method = adt_key(ty).and_then(|k| self.globals.methods.get(&(k, name.name.clone())).copied());
         let Some(f) = method else {
-            if name.name == "default" && args.is_empty() && self.globals.has_default(ty) {
+            if name.name == "default" && args.is_empty() && self.globals.has_default_in(ty, &self.bounds) {
                 return self.default_expr(ty, span);
             }
             let message = format!("`{ty}` has no function or variant `{}`", name.name);

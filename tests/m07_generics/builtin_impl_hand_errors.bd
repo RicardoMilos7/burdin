@@ -1,0 +1,47 @@
+//@ compile-fail
+
+// Deriving and hand-writing the same built-in interface is E0007; hand-writing `Copy` is E0130 (#1191).
+
+struct DupClone: Clone {
+    x: i32
+}
+DupClone: Clone { //~ E0007
+    fn clone(self): DupClone {
+        DupClone { x: self.x }
+    }
+}
+
+struct DupDebug: Debug { //~ E0007
+    x: i32
+}
+DupDebug: Debug {
+    fn debug(self, mut f: Formatter) {
+        f.write_str("DupDebug")
+    }
+}
+
+struct DupDefault: Default {
+    x: i32
+}
+DupDefault: Default { //~ E0007
+    fn default(): DupDefault {
+        DupDefault { x: 0 }
+    }
+}
+
+struct DupHash: Hash {
+    x: i32
+}
+DupHash: Hash { //~ E0007
+    fn hash_from(self, state: u64): u64 {
+        self.x.hash_from(state)
+    }
+}
+
+struct HandCopy {
+    x: i32
+}
+HandCopy: Copy { //~ E0130
+}
+
+fn main() {}

@@ -572,6 +572,90 @@ interface Ord {
     }
 }
 
+/// A type that produces an independent deep copy of itself via `x.clone()`.
+///
+/// Most types derive `Clone` (`struct T: Clone { ... }`). Implement `Clone` by hand when a type needs custom
+/// cloning logic (`spec/derives.md`).
+///
+/// ```
+/// struct Counter {
+///     value: i32,
+/// }
+///
+/// Counter : Clone {
+///     fn clone(self): Counter {
+///         Counter { value: self.value }
+///     }
+/// }
+///
+/// fn main() {
+///     let c = Counter { value: 4 }
+///     assert_eq(c.clone().value, 4)
+/// }
+/// ```
+interface Clone {
+    /// Returns an independent deep copy of `self`.
+    ///
+    /// ```
+    /// struct Counter {
+    ///     value: i32,
+    /// }
+    ///
+    /// Counter : Clone {
+    ///     fn clone(self): Counter {
+    ///         Counter { value: self.value }
+    ///     }
+    /// }
+    ///
+    /// fn main() {
+    ///     let c = Counter { value: 4 }
+    ///     assert_eq(c.clone().value, 4)
+    /// }
+    /// ```
+    fn clone(self): Self
+}
+
+/// A type with a default value via `Type.default()`.
+///
+/// Most types derive `Default` (`struct T: Default { ... }`). Implement `Default` by hand when a type needs a
+/// non-zero or computed default (`spec/derives.md`).
+///
+/// ```
+/// struct Port {
+///     value: u16,
+/// }
+///
+/// Port : Default {
+///     fn default(): Port {
+///         Port { value: 8080 }
+///     }
+/// }
+///
+/// fn main() {
+///     assert_eq(Port.default().value, 8080)
+/// }
+/// ```
+interface Default {
+    /// Returns the default value of `Self`.
+    ///
+    /// ```
+    /// struct Port {
+    ///     value: u16,
+    /// }
+    ///
+    /// Port : Default {
+    ///     fn default(): Port {
+    ///         Port { value: 8080 }
+    ///     }
+    /// }
+    ///
+    /// fn main() {
+    ///     assert_eq(Port.default().value, 8080)
+    /// }
+    /// ```
+    fn default(): Self
+}
+
 /// A type whose elements `x[i]` can be read: `x[i]` calls `x.index(i)` and yields `*x.index(i)`.
 ///
 /// ```
