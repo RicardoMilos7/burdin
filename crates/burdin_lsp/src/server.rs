@@ -132,9 +132,6 @@ pub struct ClientCaps {
     pub inlay_hint_refresh: bool,
     /// `textDocument.completion.completionItem.snippetSupport`: completion may insert snippets (LS12).
     pub snippets: bool,
-    /// `textDocument.completion.completionItem.additionalTextEditsSupport`: completion may insert a `use` alongside
-    /// the item it completes (LS12).
-    pub additional_edits: bool,
     /// `textDocument.completion.completionItem.resolveSupport` lists `documentation`: an item's documentation is sent
     /// by `completionItem/resolve` (LS23).
     pub completion_resolve: bool,
@@ -593,7 +590,6 @@ impl Server {
             code_lens_refresh: flag(&["workspace", "codeLens", "refreshSupport"]),
             inlay_hint_refresh: flag(&["workspace", "inlayHint", "refreshSupport"]),
             snippets: flag(&["textDocument", "completion", "completionItem", "snippetSupport"]),
-            additional_edits: flag(&["textDocument", "completion", "completionItem", "additionalTextEditsSupport"]),
             completion_resolve: lists(
                 &["textDocument", "completion", "completionItem", "resolveSupport", "properties"],
                 "documentation",

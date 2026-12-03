@@ -73,7 +73,7 @@ pub fn default_caps() -> Json {
         "workspace": {"configuration": true, "didChangeWatchedFiles": {"dynamicRegistration": true},
                       "codeLens": {"refreshSupport": true}, "inlayHint": {"refreshSupport": true}},
         "textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
-                         "completion": {"completionItem": {"additionalTextEditsSupport": true}}}
+                         "completion": {"completionItem": {}}}
     }"#,
     )
     .unwrap()
