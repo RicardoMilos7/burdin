@@ -28,6 +28,10 @@ pub struct OfficialPackage {
     pub modules: Vec<String>,
     /// The package's root file, spelled as the databases spell it (`src/<name>.bd` or `src/lib.bd`).
     root_file: String,
+    /// The derives the package root exports (`derive Args`), each with the other exported names its body uses: a
+    /// derive's body resolves its names where it is applied (`spec/reflection.md`, RFL8), so applying `Args` needs
+    /// `Command` imported too.
+    pub derives: Vec<(Item, Vec<String>)>,
 }
 
 impl OfficialIndex {
@@ -83,10 +87,36 @@ fn index_package(name: &str, dir: &Path) -> Option<OfficialPackage> {
     // Every module is reachable by its path (`crypto.hash`); the root's module aliases are added below.
     let modules: Vec<String> =
         files.keys().filter(|path| path.len() == 1 && **path != root).map(|path| path[0].clone()).collect();
-    let mut builder = Builder { indexes: &indexes, root: &root, items: Vec::new(), modules, seen: BTreeSet::new() };
+    let mut builder = Builder {
+        indexes: &indexes,
+        root: &root,
+        items: Vec::new(),
+        modules,
+        seen: BTreeSet::new(),
+        derives: Vec::new(),
+    };
     builder.root();
-    let Builder { items, modules, .. } = builder;
-    Some(OfficialPackage { items, modules, root_file })
+    let Builder { items, modules, derives, .. } = builder;
+    // The exported names a derive's body uses.
+    let derives = derives
+        .into_iter()
+        .map(|(module, derive)| {
+            let mut needs: Vec<String> = Vec::new();
+            if let Some(ix) = indexes.get(&module) {
+                for tok in ix.tokens.iter().filter(|t| derive.span.0 <= t.lo && t.hi <= derive.span.1) {
+                    if let Some(name) = tok.ident()
+                        && name != derive.name
+                        && !needs.iter().any(|n| n == name)
+                        && items.iter().any(|i| i.name == name && i.kind.is_type())
+                    {
+                        needs.push(name.to_string());
+                    }
+                }
+            }
+            (derive, needs)
+        })
+        .collect();
+    Some(OfficialPackage { items, modules, root_file, derives })
 }
 
 /// Resolves a package's exported API from its syntax index, following the root module's re-exports: its `use`
@@ -97,6 +127,8 @@ struct Builder<'a> {
     items: Vec<Item>,
     modules: Vec<String>,
     seen: BTreeSet<String>,
+    /// The derives exported, with the module that declares each.
+    derives: Vec<(Vec<String>, Item)>,
 }
 
 impl Builder<'_> {
@@ -106,6 +138,29 @@ impl Builder<'_> {
         let (items, uses) = (ix.items.clone(), ix.uses.clone());
         for item in items.iter().filter(|item| item.parent.is_none()) {
             self.push(item);
+            if item.kind == Kind::Derive && !item.is_priv {
+                self.derives.push((self.root.to_vec(), item.clone()));
+            }
+        }
+        // A derive shares its name with its interface, which the items list once; the derives are kept apart.
+        for u in uses.iter().filter(|u| !u.is_priv) {
+            let path: Vec<String> = u.path.iter().map(|(segment, _)| segment.clone()).collect();
+            let names: Vec<(Vec<String>, String)> = if u.items.is_empty() {
+                match path.split_last() {
+                    Some((last, module)) if u.alias.is_none() => vec![(module.to_vec(), last.clone())],
+                    _ => Vec::new(),
+                }
+            } else {
+                u.items.iter().map(|(name, _)| (path.clone(), name.clone())).collect()
+            };
+            for (module, name) in names {
+                if let Some(derive) = self.indexes.get(&module).and_then(|ix| {
+                    ix.items.iter().find(|i| i.kind == Kind::Derive && !i.is_priv && i.name == name).cloned()
+                }) && !self.derives.iter().any(|(_, d)| d.name == derive.name)
+                {
+                    self.derives.push((module, derive));
+                }
+            }
         }
         for u in uses.iter().filter(|u| !u.is_priv) {
             let path: Vec<String> = u.path.iter().map(|(segment, _)| segment.clone()).collect();

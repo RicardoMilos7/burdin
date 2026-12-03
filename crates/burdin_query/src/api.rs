@@ -399,13 +399,26 @@ struct Finder<'a> {
     file: FileId,
     offset: u32,
     best: Option<Found>,
+    /// The visit number of the node `best` came from, and of the node being visited and its parent: an expression
+    /// of the same span as the best one replaces it only as its direct child (a borrow the compiler inserted around a
+    /// local), not as another node the compiler made with that span (the arms and the trace frame of a `?`).
+    best_id: usize,
+    next_id: usize,
+    parent: usize,
 }
 
 impl Visit for Finder<'_> {
     fn expr(&mut self, e: &Expr) {
         let s = e.span;
+        self.next_id += 1;
+        let id = self.next_id;
         let inside = s.file == self.file && s.lo <= self.offset && self.offset < s.hi;
-        if inside && self.best.as_ref().is_none_or(|b| s.hi - s.lo <= b.span.hi - b.span.lo) {
+        let better = self.best.as_ref().is_none_or(|b| {
+            let (size, best) = (s.hi - s.lo, b.span.hi - b.span.lo);
+            size < best || (size == best && self.parent == self.best_id)
+        });
+        if inside && better {
+            self.best_id = id;
             let what = match &e.kind {
                 ExprKind::Local(LocalId(i)) => match self.func.locals.get(*i) {
                     Some(local) => What::Local {
@@ -421,7 +434,9 @@ impl Visit for Finder<'_> {
             };
             self.best = Some(Found { span: s, ty: e.ty.clone(), what });
         }
+        let parent = std::mem::replace(&mut self.parent, id);
         visit::walk_expr(self, e);
+        self.parent = parent;
     }
 }
 
@@ -483,7 +498,7 @@ impl Analysis {
             ),
             What::Func(id) => {
                 let function = program.functions.get(id.0)?;
-                let name = source_text(function.name.split('<').next().unwrap_or(&function.name));
+                let name = called_name(&function.name);
                 let definition = (function.span.lo < function.span.hi).then(|| self.location(function.span));
                 let ty = signature_display(&function.name, program.signatures.get(id.0)?);
                 (name, DefinitionKind::Function, definition, ty)
@@ -632,7 +647,7 @@ impl Analysis {
             if function.span.file != file {
                 continue;
             }
-            let mut finder = Finder { func: function, file, offset, best: None };
+            let mut finder = Finder { func: function, file, offset, best: None, best_id: 0, next_id: 0, parent: 0 };
             finder.block(&function.body);
             if let Some(found) = finder.best
                 && best.as_ref().is_none_or(|(b, _)| found.span.hi - found.span.lo <= b.span.hi - b.span.lo)
@@ -862,6 +877,39 @@ fn merge_uses(uses: Vec<LocalUse>) -> Vec<LocalUse> {
 /// (`geometry.shapes.Rect`); a tool shows the name the source uses (`Rect`).
 pub(crate) fn type_text(ty: &Ty) -> String {
     source_text(&ty.to_string())
+}
+
+/// A function's name without the type arguments in it: `std.option.Option.unwrap_or` for
+/// `std.option.Option<T>.unwrap_or`, `main.id` for `main.id<i32>`. Cutting at the first `<` would leave the owner's name
+/// (`Option`) for a method of a generic type.
+pub(crate) fn without_type_args(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut depth = 0u32;
+    for c in name.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The name a function is called by: the last segment of its name outside type arguments and receiver types
+/// (`unwrap_or` for `std.option.Option<T>.unwrap_or`, `any` for a method named through a slice receiver `[Point].any`).
+pub(crate) fn called_name(name: &str) -> String {
+    let mut depth = 0u32;
+    let mut last = 0;
+    for (i, c) in name.char_indices() {
+        match c {
+            '<' | '[' | '(' => depth += 1,
+            '>' | ']' | ')' => depth = depth.saturating_sub(1),
+            '.' if depth == 0 => last = i + 1,
+            _ => {}
+        }
+    }
+    without_type_args(&name[last..])
 }
 
 /// Every dotted identifier in `text`, replaced by its last segment.

@@ -3,7 +3,10 @@
 
 use crate::index::{FileIndex, GenericParam, Item, KEYWORDS, Kind, Tk, Tok};
 use crate::json::Json;
-use crate::nav::{Owners, Resolver, SymKind, base_type, enclosing_brace, leading_dot, literal_owner, sequence_element};
+use crate::nav::{
+    Owners, Resolver, SymKind, base_type, enclosing_brace, is_type_parameter, leading_dot, literal_owner,
+    sequence_element,
+};
 use crate::official::OfficialIndex;
 use crate::project::{Loc, Package};
 use crate::server::{Reply, ReqError, Server};
@@ -63,9 +66,29 @@ pub fn hover(server: &mut Server, params: &Json) -> Reply {
                     Some(param) => param.name.clone(),
                     None => symbol.ty.clone().unwrap_or_default(),
                 };
+                // A local the checker could not type (its initializer has an error) has the type its initializer's
+                // chain declares; a type still unknown is left out rather than shown as an error.
+                let ty = if crate::nav::known_type(&ty) {
+                    ty
+                } else {
+                    let from_text = match symbol.kind {
+                        SymKind::Local => initializer_type_at(&mut r, &path, symbol.def.lo),
+                        _ => None,
+                    };
+                    // A closure's parameter has the type the called method's declaration gives it.
+                    let hovered = r.index(&path).and_then(|ix| Some((ix.ident_at(offset)?.lo, ix)));
+                    from_text
+                        .or_else(|| {
+                            let (lo, ix) = hovered?;
+                            let ti = ix.tokens.iter().position(|t| t.lo == lo)?;
+                            r.chain_type(&path, &ix, ti)
+                        })
+                        .unwrap_or_default()
+                };
+                let typed = |name: &str| if ty.is_empty() { name.to_string() } else { format!("{name}: {ty}") };
                 let mut code = match symbol.kind {
-                    SymKind::Local => format!("let {}: {ty}", symbol.name),
-                    SymKind::Parameter => format!("{}: {ty}", symbol.name),
+                    SymKind::Local => format!("let {}", typed(&symbol.name)),
+                    SymKind::Parameter => typed(&symbol.name),
                     SymKind::Module => format!("module {}", symbol.name),
                     SymKind::Item(_) => symbol.detail.clone().unwrap_or_default(),
                 };
@@ -97,9 +120,12 @@ pub fn hover(server: &mut Server, params: &Json) -> Reply {
                 }
                 (text, tok)
             }
+            // An expression with no name to resolve shows its type; one the checker rejected has none to show.
             Ok(None) => match r.p.current_typed().and_then(|a| a.type_at(&path, offset)) {
-                Some(typed) => (format!("```burdin\n{}\n```", typed.ty), Some(Loc::from(&typed.at))),
-                None => return Ok(Json::Null),
+                Some(typed) if crate::nav::known_type(&typed.ty) => {
+                    (format!("```burdin\n{}\n```", typed.ty), Some(Loc::from(&typed.at)))
+                }
+                _ => return Ok(Json::Null),
             },
         };
         (markdown, at)
@@ -114,6 +140,51 @@ pub fn hover(server: &mut Server, params: &Json) -> Reply {
         out.set("range", server.range_of(&at));
     }
     Ok(out)
+}
+
+/// The type of the local whose binding starts at `at`, read from the text: its annotation, or the type the chain of
+/// its initializer ends with (`let cli = Cli.command().about("x").parse_into<Cli>()` is a `Cli`).
+fn initializer_type_at(r: &mut Resolver, path: &str, at: u32) -> Option<String> {
+    let ix = r.index(path)?;
+    let name_at = ix.tokens.iter().position(|t| t.lo == at)?;
+    let next = ix.tokens.get(name_at + 1)?;
+    let text = r.p.text(path)?.to_string();
+    if next.kind == Tk::Colon {
+        let all = r.all_items();
+        let name = ix.tokens[name_at].ident()?;
+        return declared_type(&ix, &all, &text, ix.tokens[name_at].hi, name);
+    }
+    if text.get(next.lo as usize..next.hi as usize) != Some("=") {
+        return None;
+    }
+    let last = statement_end(&ix, &text, name_at + 2)?;
+    r.chain_type(path, &ix, last)
+}
+
+/// The last token of the expression that starts at token `first` and runs to the end of its statement: the line
+/// ends it at bracket depth zero, unless the next line continues a chain with a `.`.
+fn statement_end(ix: &FileIndex, text: &str, first: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut j = first;
+    while j < ix.tokens.len() {
+        match ix.tokens[j].kind {
+            Tk::LParen | Tk::LBracket | Tk::LBrace => depth += 1,
+            Tk::RParen | Tk::RBracket | Tk::RBrace => {
+                depth -= 1;
+                if depth < 0 {
+                    return j.checked_sub(1).filter(|&e| e >= first);
+                }
+            }
+            _ => {}
+        }
+        let Some(next) = ix.tokens.get(j + 1) else { return Some(j) };
+        let line_ends = text.get(ix.tokens[j].hi as usize..next.lo as usize).is_some_and(|gap| gap.contains('\n'));
+        if depth == 0 && line_ends && next.kind != Tk::Dot && !matches!(ix.tokens[j].kind, Tk::Dot | Tk::Other) {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
 }
 
 /// The hover of a name that only the generic parameters around it explain (issue #1134): a generic parameter itself
@@ -1040,7 +1111,7 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
             member_completions(&mut r, &official, &imports, &path, &ix, &text, dot, receiver, &mut out);
         }
         Context::Leading(_) => {
-            leading_completions(&mut r, expected.as_deref(), &mut out);
+            leading_completions(&mut r, &path, expected.as_deref(), &mut out);
         }
         Context::Field { owner, brace } => {
             literal_fields(&all, &owner, &ix, brace, start, &mut out);
@@ -1060,7 +1131,7 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
                 out.add(word, 14, "keyword", None, 1);
             }
         }
-        Context::Derives => derive_completions(&mut r, &path, &ix, &mut out),
+        Context::Derives => derive_completions(&mut r, &official, &imports, &path, &ix, &mut out),
         Context::NewName => {}
         Context::Type => {
             scope_completions(&mut r, &official, &site, Scope::Types, &mut out);
@@ -1165,6 +1236,12 @@ fn member_completions(
                 || a.local_before(path, name, receiver.lo).is_some()
         });
         if !is_value {
+            // `fn f(): args.` names a type, and `T: args.` an interface: the module's functions are not offered there.
+            let admits = |kind: Kind| match context(text, ix, receiver.lo as usize) {
+                Context::Type => kind.is_type() || kind == Kind::Interface,
+                Context::Bound => kind == Kind::Interface,
+                _ => kind != Kind::Method,
+            };
             let file = module_file_named(r, path, ix, name);
             // An official package's root is not in the graph until something imports it; the index holds the API
             // either way, the root's re-exports included. A local module or a path or git dependency of the same name
@@ -1180,7 +1257,7 @@ fn member_completions(
                     out.add(module, 9, &format!("module {name}.{module}"), None, 0);
                 }
                 for item in &api.items {
-                    if item.kind != Kind::Method {
+                    if admits(item.kind) {
                         out.item(item, 0);
                     }
                 }
@@ -1192,13 +1269,31 @@ fn member_completions(
             {
                 let foreign = r.p.package_of(&file) != r.p.package_of(path);
                 for item in mix.items.iter().filter(|i| i.parent.is_none() && !(foreign && i.is_priv)) {
-                    if item.kind != Kind::Method {
+                    if admits(item.kind) {
                         out.item(item, 0);
                     }
                 }
                 return;
             }
-            let all = r.all_items();
+            let all = r.scoped_items(path, name);
+            if all.iter().any(|(_, i)| i.kind.is_type() && i.name == *name) {
+                type_members(&all, name, out);
+                return;
+            }
+        }
+    }
+    // `args.Command.` or `geometry.Rect.`: a type named through its module, which has its associated functions and
+    // variants as `Command.` does.
+    if let Tk::Ident(name) = &receiver.kind
+        && member
+        && let Tk::Ident(module) = &ix.tokens[ti - 2].kind
+        && !dot_before(ix, ti - 2)
+    {
+        let file = module_file_named(r, path, ix, module);
+        let is_value = Answering::of(r.p, path).is_some_and(|a| a.local_before(path, module, receiver.lo).is_some())
+            || declaration_before(ix, receiver.lo, module).is_some();
+        if !is_value && (file.is_some() || official.get(module).is_some()) {
+            let all = r.scoped_items(path, name);
             if all.iter().any(|(_, i)| i.kind.is_type() && i.name == *name) {
                 type_members(&all, name, out);
                 return;
@@ -1208,7 +1303,7 @@ fn member_completions(
     // `self.` in a method: the members of the type the method belongs to, whether or not the body parses (issue #852).
     if receiver.kind == Tk::SelfValue {
         if let Some(owner) = ix.self_owner(receiver.lo) {
-            let all = r.all_items();
+            let all = r.scoped_items(path, &owner);
             value_members(&all, &owner, out);
         }
         return;
@@ -1231,7 +1326,7 @@ fn member_completions(
     match ix.bounds_of(receiver.lo, &param) {
         // A generic parameter (`s: S` with `S: Serializer`): the methods of its bounds.
         Some(bounds) => bound_members(&all, &param, &bounds, out),
-        None => value_members(&all, &ty, out),
+        None => value_members(&r.scoped_items(path, &ty), &ty, out),
     }
 }
 
@@ -1337,7 +1432,7 @@ fn repaired_for_completion(text: &str, ix: &FileIndex, dot: u32) -> String {
 /// After a leading dot: the members of the type its position expects, as `T.` offers them: its variants and its
 /// associated functions (`.Red`, `.new(3)`, TT6), and the variants of `Option` (`Some`, `None`) or of `Result` (`Ok`,
 /// `Err`, TT14).
-fn leading_completions(r: &mut Resolver, expected: Option<&str>, out: &mut Completions) {
+fn leading_completions(r: &mut Resolver, path: &str, expected: Option<&str>, out: &mut Completions) {
     let Some(ty) = expected else { return };
     let base = base_type(ty);
     match base.as_str() {
@@ -1351,7 +1446,7 @@ fn leading_completions(r: &mut Resolver, expected: Option<&str>, out: &mut Compl
         }
         _ => {}
     }
-    let all = r.all_items();
+    let all = r.scoped_items(path, &base);
     type_members(&all, &base, out);
 }
 
@@ -1418,7 +1513,7 @@ fn usable(ty: &str) -> bool {
 /// answers first, when it holds the expression and types it. Otherwise the chain is read from the declarations: the
 /// root's type (a local, a parameter, or `self`), then each field's declared type and each method's return type. So
 /// `resp.body.` and `client.send(req).` resolve while the member after the dot is still missing (issue #879).
-fn receiver_type(
+pub(crate) fn receiver_type(
     a: Option<&Answering<'_>>,
     ix: &FileIndex,
     all: &[(String, Item)],
@@ -1441,7 +1536,8 @@ fn receiver_type(
             .and_then(|a| a.local_before(path, name, tok.lo))
             .filter(|t| usable(t))
             .or_else(|| ix.parameter_type(tok.lo, name))
-            .or_else(|| declared_type(ix, all, text, tok.lo, name)),
+            .or_else(|| declared_type(ix, all, text, tok.lo, name))
+            .or_else(|| closure_param_type(a, ix, all, path, text, tok.lo, name)),
         // `[1, 2]`: an array literal, typed by its first element (`[_]` when that is not a literal). The typed tree
         // answers first; this holds when the line being typed has no tree yet.
         Tk::RBracket => {
@@ -1455,18 +1551,155 @@ fn receiver_type(
             }
             Some(array_literal_type(ix, text, open))
         }
-        // `client.send(req)` or `read(req)`: the return type of the method or function called.
+        // `client.send(req)` or `read(req)`: the return type of the method or function called. Explicit type
+        // arguments (`m.get<u32>("n")`, `.collect<List<i32>>()`) stand for the method's generic parameters.
         Tk::RParen => {
             let open = open_before(ix, ti, Tk::LParen, Tk::RParen)?;
-            let callee = ix.tokens.get(open.checked_sub(1)?)?.ident()?;
-            if open >= 3 && dot_before(ix, open - 1) {
-                let owner = receiver_type(a, ix, all, path, text, open - 3)?;
-                method_return(all, &owner, callee)
+            let (name_at, explicit) = callee_before(ix, text, open)?;
+            let callee = ix.tokens[name_at].ident()?;
+            if name_at >= 2 && dot_before(ix, name_at) {
+                let receiver = name_at - 2;
+                // `Point.origin()`, `args.Command.new("x")`: an associated function of a type named by the receiver.
+                if let Tk::Ident(owner) = &ix.tokens[receiver].kind
+                    && names_type(a, ix, all, path, receiver, owner)
+                {
+                    return method_return(all, owner, callee, &explicit);
+                }
+                if let Some(owner) = receiver_type(a, ix, all, path, text, receiver) {
+                    return method_return(all, &owner, callee, &explicit);
+                }
+                // `fs.read_to_string(p)`: a function of a module.
+                match &ix.tokens[receiver].kind {
+                    Tk::Ident(_) if !dot_before(ix, receiver) => function_return(all, callee),
+                    _ => None,
+                }
             } else {
                 function_return(all, callee)
             }
         }
-        _ => None,
+        // `"a,b".split(",")`: a literal's spelling says its type.
+        _ => literal_type(text, tok).map(str::to_string),
+    }
+}
+
+/// The unmatched `(` before token `ti`: the argument list `ti` is written in.
+fn enclosing_paren(ix: &FileIndex, ti: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for k in (0..ti).rev() {
+        match ix.tokens[k].kind {
+            Tk::RParen | Tk::RBracket | Tk::RBrace => depth += 1,
+            Tk::LParen if depth == 0 => return Some(k),
+            Tk::LBracket | Tk::LBrace if depth == 0 => return None,
+            Tk::LParen | Tk::LBracket | Tk::LBrace => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The callee name before the `(` at token `open` and the type arguments written between them: `get` and `["u32"]`
+/// for `get<u32>(`.
+fn callee_before(ix: &FileIndex, text: &str, open: usize) -> Option<(usize, Vec<String>)> {
+    let before = open.checked_sub(1)?;
+    if ix.tokens[before].kind != Tk::Gt {
+        return ix.tokens[before].ident().map(|_| (before, Vec::new()));
+    }
+    let lt = open_before(ix, before, Tk::Lt, Tk::Gt)?;
+    let name_at = lt.checked_sub(1)?;
+    ix.tokens[name_at].ident()?;
+    let inner = text.get(ix.tokens[lt].hi as usize..ix.tokens[before].lo as usize)?;
+    Some((name_at, split_top_level(inner)))
+}
+
+/// Whether the identifier at token `ti` names a type rather than a value: no local or parameter declares it, and a
+/// type of that name is declared somewhere.
+fn names_type(
+    a: Option<&Answering<'_>>,
+    ix: &FileIndex,
+    all: &[(String, Item)],
+    path: &str,
+    ti: usize,
+    name: &str,
+) -> bool {
+    let tok = &ix.tokens[ti];
+    let value = a.is_some_and(|a| a.local_before(path, name, tok.lo).is_some())
+        || ix.parameter_type(tok.lo, name).is_some()
+        || declaration_before(ix, tok.lo, name).is_some();
+    !value && all.iter().any(|(_, i)| i.kind.is_type() && i.name == name)
+}
+
+/// The comma-separated parts of a type list at depth zero: `K, List<V>` gives `K` and `List<V>`.
+fn split_top_level(list: &str) -> Vec<String> {
+    let (mut depth, mut start, mut out) = (0i32, 0, Vec::new());
+    for (i, c) in list.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(list[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = list[start..].trim();
+    if !last.is_empty() {
+        out.push(last.to_string());
+    }
+    out
+}
+
+/// The names of the generic parameters a declaration lists after `name`: `["K", "V", "A"]` for
+/// `struct Map<K, V, A: Allocator = Global>`, `["T"]` for `fn parse_into<T: Deserialize>(self): T`.
+fn generic_names(detail: &str, name: &str) -> Vec<String> {
+    let Some(at) = detail.find(&format!("{name}<")) else { return Vec::new() };
+    let rest = &detail[at + name.len() + 1..];
+    let mut depth = 1i32;
+    let Some(end) = rest.char_indices().find_map(|(i, c)| {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(i)
+    }) else {
+        return Vec::new();
+    };
+    split_top_level(&rest[..end])
+        .iter()
+        .map(|p| p.split([':', '=']).next().unwrap_or("").trim().trim_start_matches("const ").trim().to_string())
+        .collect()
+}
+
+/// `ty` with each whole word that is one of `names` replaced by the type at the same position of `args`.
+fn substitute(ty: &str, names: &[String], args: &[String]) -> String {
+    let mut out = String::with_capacity(ty.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        match names.iter().position(|n| n == word.as_str()).and_then(|k| args.get(k)) {
+            Some(arg) if !arg.is_empty() && arg != "_" => out.push_str(arg),
+            _ => out.push_str(word),
+        }
+        word.clear();
+    };
+    for c in ty.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// The type arguments of a type as written: `["i32"]` for `Option<i32>`, `["String", "i32"]` for `&Map<String, i32>`.
+fn type_args(ty: &str) -> Vec<String> {
+    let ty = ty.trim().trim_start_matches('&').trim_start_matches("mut ").trim();
+    match (ty.find('<'), ty.ends_with('>')) {
+        (Some(at), true) => split_top_level(&ty[at + 1..ty.len() - 1]),
+        _ => Vec::new(),
     }
 }
 
@@ -1508,7 +1741,7 @@ fn declared_type(ix: &FileIndex, all: &[(String, Item)], text: &str, at: u32, na
 }
 
 /// The token of the last `let`, parameter, or `mut` binding of `name` before `at` in the function around it.
-fn declaration_before(ix: &FileIndex, at: u32, name: &str) -> Option<usize> {
+pub(crate) fn declaration_before(ix: &FileIndex, at: u32, name: &str) -> Option<usize> {
     let function = ix.function_around(at)?;
     (1..ix.tokens.len()).rev().find(|&j| {
         let t = &ix.tokens[j];
@@ -1527,7 +1760,7 @@ fn initializer_type(ix: &FileIndex, all: &[(String, Item)], text: &str, first: u
         Tk::Ident(name) if name.starts_with(|c: char| c.is_ascii_uppercase()) => match next.map(|t| &t.kind) {
             Some(Tk::LBrace) => Some(name.clone()),
             // `Point.origin()` or `List<i32>.new()`: the type the associated function returns.
-            Some(Tk::Dot) => method_return(all, name, ix.tokens.get(first + 2)?.ident()?),
+            Some(Tk::Dot) => method_return(all, name, ix.tokens.get(first + 2)?.ident()?, &[]),
             Some(Tk::Lt) => {
                 let close = (first + 1..ix.tokens.len()).find(|&k| ix.tokens[k].kind == Tk::Gt)?;
                 let ty = text.get(head.lo as usize..ix.tokens[close].hi as usize)?.to_string();
@@ -1574,13 +1807,205 @@ fn field_type(all: &[(String, Item)], owner: &str, name: &str) -> Option<String>
     field.detail.split_once(':').map(|(_, ty)| ty.trim().to_string()).filter(|ty| usable(ty))
 }
 
-/// The return type of the method `name` of a value of type `ty`, read from its declaration.
-fn method_return(all: &[(String, Item)], ty: &str, name: &str) -> Option<String> {
+/// The method `name` of a value of type `ty`: the type's own methods first, then those of the interfaces it
+/// implements, then the `Iterator` adapters an `Iterable` takes.
+fn find_method<'a>(all: &'a [(String, Item)], ty: &str, name: &str) -> Option<&'a Item> {
     let owners = Owners::of(ty);
-    let (_, method) = all.iter().find(|(_, i)| {
+    let own = all.iter().find(|(_, i)| {
         matches!(i.kind, Kind::Method | Kind::InterfaceMethod) && owners.owns(i.owner.as_deref()) && i.name == name
+    });
+    if let Some((_, m)) = own {
+        return Some(m);
+    }
+    let interfaces = type_interfaces(all, ty);
+    let required = with_required(all, &interfaces);
+    let iterable = is_iterable(&owners, &interfaces);
+    all.iter()
+        .find(|(_, i)| {
+            i.name == name
+                && ((i.kind == Kind::InterfaceMethod && i.owner.as_ref().is_some_and(|o| required.contains(o)))
+                    || (iterable && is_iterable_adapter(i)))
+        })
+        .map(|(_, i)| i)
+}
+
+/// A type written in a method's declaration (`ret`), with the method's generic parameters read as the `explicit`
+/// arguments of the call and the owner's as the arguments `ty` gives them (`T` of `Option<i32>.unwrap` is `i32`; the
+/// element of a slice for `[T]`).
+fn instantiate(all: &[(String, Item)], ty: &str, method: &Item, explicit: &[String], ret: &str) -> String {
+    let ret = substitute(ret, &generic_names(&method.detail, &method.name), explicit);
+    match Owners::of(ty) {
+        Owners::Sequence { element, .. } => substitute(&ret, &["T".to_string()], std::slice::from_ref(&element)),
+        Owners::Named(base) => match all.iter().find(|(_, i)| i.kind.is_type() && i.name == base) {
+            Some((_, decl)) if method.owner.as_deref() == Some(base.as_str()) => {
+                substitute(&ret, &generic_names(&decl.detail, &base), &type_args(ty))
+            }
+            _ => ret,
+        },
+    }
+}
+
+/// The return type of the method `name` of a value of type `ty`, read from its declaration (see [`find_method`] and
+/// [`instantiate`]; `explicit` are the type arguments written at the call, `T` of `parse_into<Cli>` is `Cli`).
+pub(crate) fn method_return(all: &[(String, Item)], ty: &str, name: &str, explicit: &[String]) -> Option<String> {
+    let method = find_method(all, ty, name)?;
+    let bare = ty.trim().trim_start_matches('&').trim_start_matches("mut ").trim();
+    let ret = return_type_of(&method.detail, bare)?;
+    Some(instantiate(all, ty, method, explicit, &ret))
+}
+
+/// The types of the parameters a declaration lists, `self` left out: `["str", "Fn(Arg): Arg"]` for
+/// `fn configure(own self, id: str, edit: Fn(Arg): Arg): Command`.
+fn param_types(detail: &str) -> Vec<String> {
+    let Some(open) = detail.find('(') else { return Vec::new() };
+    // The parameter list's `(` is the first one after the generic parameters.
+    let mut depth = 0i32;
+    let mut open = open;
+    for (i, c) in detail.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            '(' if depth == 0 => {
+                open = i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let rest = &detail[open + 1..];
+    let mut depth = 1i32;
+    let Some(close) = rest.char_indices().find_map(|(i, c)| {
+        match c {
+            '(' | '<' | '[' => depth += 1,
+            ')' | '>' | ']' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(i)
+    }) else {
+        return Vec::new();
+    };
+    split_top_level(&rest[..close])
+        .into_iter()
+        .filter(|p| {
+            let p = p.trim_start_matches("own ").trim_start_matches("mut ").trim();
+            p != "self" && !p.starts_with("self:")
+        })
+        .filter_map(|p| p.split_once(':').map(|(_, ty)| ty.split(" = ").next().unwrap_or(ty).trim().to_string()))
+        .collect()
+}
+
+/// The parameter types of a function type: `["Arg"]` for `Fn(Arg): Arg` or `FnMut(&T): bool`.
+fn fn_type_params(ty: &str) -> Option<Vec<String>> {
+    let ty = ty.trim();
+    let rest = ["FnOnce(", "FnMut(", "Fn("].iter().find_map(|f| ty.strip_prefix(f))?;
+    let mut depth = 1i32;
+    let close = rest.char_indices().find_map(|(i, c)| {
+        match c {
+            '(' | '<' | '[' => depth += 1,
+            ')' | '>' | ']' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(i)
     })?;
-    return_type_of(&method.detail, &base_type(ty))
+    Some(split_top_level(&rest[..close]))
+}
+
+/// The bound of the generic parameter `name` a declaration lists: `FnMut(T): U` for `F` in
+/// `fn map<U, F: FnMut(T): U>(...)`.
+fn generic_bound(detail: &str, method: &str, name: &str) -> Option<String> {
+    let at = detail.find(&format!("{method}<"))?;
+    let rest = &detail[at + method.len() + 1..];
+    let mut depth = 1i32;
+    let end = rest.char_indices().find_map(|(i, c)| {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(i)
+    })?;
+    split_top_level(&rest[..end])
+        .into_iter()
+        .find_map(|p| p.strip_prefix(name)?.trim_start().strip_prefix(':').map(|b| b.trim().to_string()))
+}
+
+/// The closure parameter `name` that a use at `at` names: the token of the last `name` before `at` in a `|...|`
+/// parameter list of the function around it, and the token of the list's opening `|`.
+pub(crate) fn closure_param_decl(ix: &FileIndex, text: &str, at: u32, name: &str) -> Option<(usize, usize)> {
+    let is_pipe = |k: usize| text.get(ix.tokens[k].lo as usize..ix.tokens[k].hi as usize) == Some("|");
+    let function = ix.function_around(at)?;
+    (1..ix.tokens.len()).rev().find_map(|j| {
+        let t = &ix.tokens[j];
+        if t.lo > at || t.lo < function.span.0 || t.ident() != Some(name) {
+            return None;
+        }
+        let mut k = j - 1;
+        loop {
+            if is_pipe(k) {
+                // A `|` that closes a list is preceded by its parameters; the opening one is not.
+                let opens = k == 0 || !matches!(ix.tokens[k - 1].kind, Tk::Ident(_) | Tk::RParen | Tk::Num);
+                return opens.then_some((j, k));
+            }
+            match ix.tokens[k].kind {
+                Tk::Ident(_) | Tk::Comma | Tk::Keyword("mut" | "own") => k = k.checked_sub(1)?,
+                _ => return None,
+            }
+        }
+    })
+}
+
+/// The type of the closure parameter `name` used at `at`, from the declaration of the method the closure is passed
+/// to: `a` in `.configure("v", |a| a.short('v'))` is the `Arg` of `edit: Fn(Arg): Arg`. The checker types closure
+/// parameters from the call, and an error earlier in the chain leaves the call, and so the parameter, untyped.
+fn closure_param_type(
+    a: Option<&Answering<'_>>,
+    ix: &FileIndex,
+    all: &[(String, Item)],
+    path: &str,
+    text: &str,
+    at: u32,
+    name: &str,
+) -> Option<String> {
+    let (decl, pipe) = closure_param_decl(ix, text, at, name)?;
+    let index = ix.tokens[pipe..decl].iter().filter(|t| t.kind == Tk::Comma).count();
+    // The call the closure is an argument of, and which argument it is.
+    let mut depth = 0i32;
+    let mut commas = 0;
+    let mut open = None;
+    for k in (0..pipe).rev() {
+        match ix.tokens[k].kind {
+            Tk::RParen | Tk::RBracket | Tk::RBrace => depth += 1,
+            Tk::LBracket | Tk::LBrace if depth == 0 => return None,
+            Tk::LParen if depth == 0 => {
+                open = Some(k);
+                break;
+            }
+            Tk::LParen | Tk::LBracket | Tk::LBrace => depth -= 1,
+            Tk::Comma if depth == 0 => commas += 1,
+            _ => {}
+        }
+    }
+    let open = open?;
+    let (name_at, explicit) = callee_before(ix, text, open)?;
+    let callee = ix.tokens[name_at].ident()?;
+    if name_at < 2 || !dot_before(ix, name_at) {
+        return None;
+    }
+    let receiver = name_at - 2;
+    let owner = match &ix.tokens[receiver].kind {
+        Tk::Ident(owner) if names_type(a, ix, all, path, receiver, owner) => owner.clone(),
+        _ => receiver_type(a, ix, all, path, text, receiver)?,
+    };
+    let method = find_method(all, &owner, callee)?;
+    let param = param_types(&method.detail).into_iter().nth(commas)?;
+    let fn_ty = match fn_type_params(&param) {
+        Some(params) => params,
+        None => fn_type_params(&generic_bound(&method.detail, &method.name, param.trim())?)?,
+    };
+    let ty = fn_ty.into_iter().nth(index)?;
+    let ty = instantiate(all, &owner, method, &explicit, &ty);
+    // An `Iterator` adapter's `T` is the item type, which only the iterator's own declaration says.
+    (usable(&ty) && !is_type_parameter(ty.trim_start_matches('&'))).then_some(ty)
 }
 
 /// The return type of the function `name`, preferring the file's own over the standard library's.
@@ -1668,17 +2093,7 @@ fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
             _ => {}
         }
     }
-    let mut interfaces: Vec<String> = all
-        .iter()
-        .filter(|(_, i)| i.kind == Kind::Impl && i.owner.as_deref() == Some(owner))
-        .filter_map(|(_, i)| i.interface.clone())
-        .collect();
-    match owners {
-        Owners::Sequence { array: false, .. } => {
-            interfaces.extend(["Iterator", "DoubleEndedIterator"].map(str::to_string));
-        }
-        Owners::Sequence { array: true, .. } | Owners::Named(_) => {}
-    }
+    let interfaces = type_interfaces(all, ty);
     // The types the compiler knows without declaring them: tuples and arrays clone and compare, and a range does too
     // and gives its iterator (`spec/stdlib.md`). Every iterator is a `std` struct whose impl blocks say what it
     // implements (issue #1130).
@@ -1693,17 +2108,38 @@ fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
         out.add("iter", 2, "fn iter(self): RangeIter", Some("Iterates over the range."), 1);
         out.add("into_iter", 2, "fn into_iter(own self): RangeIter", Some("Iterates over the range."), 1);
     }
-    // `struct Point: Clone, Ord` in the type's declaration.
-    if let Some((_, decl)) = all.iter().find(|(_, i)| i.kind.is_type() && i.name == owner) {
-        interfaces.extend(declared_interfaces(&decl.detail));
-    }
-    let iterable = matches!(owners, Owners::Sequence { array: true, .. }) || interfaces.iter().any(|i| i == "Iterable");
-    if iterable && !interfaces.iter().any(|i| i == "Iterator") {
+    if is_iterable(&owners, &interfaces) {
         for (_, item) in all.iter().filter(|(_, i)| is_iterable_adapter(i)) {
             out.item(item, 1);
         }
     }
     interface_members(all, &interfaces, owner, out);
+}
+
+/// The interfaces a value of type `ty` implements, as far as the declarations say: the interfaces of its impl blocks
+/// (`MapIter<I, T, U, F> : Iterator<U>`) and the ones its declaration lists (`struct Point: Clone, Ord`). A slice is an
+/// `Iterator` and a `DoubleEndedIterator` (`spec/iterators.md`).
+pub(crate) fn type_interfaces(all: &[(String, Item)], ty: &str) -> Vec<String> {
+    let owner = base_type(ty);
+    let mut interfaces: Vec<String> = all
+        .iter()
+        .filter(|(_, i)| i.kind == Kind::Impl && i.owner.as_deref() == Some(owner.as_str()))
+        .filter_map(|(_, i)| i.interface.clone())
+        .collect();
+    if let Owners::Sequence { array: false, .. } = Owners::of(ty) {
+        interfaces.extend(["Iterator", "DoubleEndedIterator"].map(str::to_string));
+    }
+    if let Some((_, decl)) = all.iter().find(|(_, i)| i.kind.is_type() && i.name == owner) {
+        interfaces.extend(declared_interfaces(&decl.detail));
+    }
+    interfaces
+}
+
+/// Whether a value with these owners and interfaces is an `Iterable` that is not itself an `Iterator`: it takes the
+/// `Iterator` adapters directly (`spec/iterators.md`, IT10).
+pub(crate) fn is_iterable(owners: &Owners, interfaces: &[String]) -> bool {
+    let iterable = matches!(owners, Owners::Sequence { array: true, .. }) || interfaces.iter().any(|i| i == "Iterable");
+    iterable && !interfaces.iter().any(|i| i == "Iterator")
 }
 
 /// The methods with a `self` receiver that the interfaces declare, those they require included, and the ones the
@@ -1825,7 +2261,14 @@ fn declared_interfaces(head: &str) -> Vec<String> {
 }
 
 /// In the `: A, B` list after a type's name: the compiler's derives and the `derive` declarations the file can name.
-fn derive_completions(r: &mut Resolver, path: &str, ix: &FileIndex, out: &mut Completions) {
+fn derive_completions(
+    r: &mut Resolver,
+    official: &OfficialIndex,
+    imports: &Imports,
+    path: &str,
+    ix: &FileIndex,
+    out: &mut Completions,
+) {
     for (name, what) in BUILTIN_DERIVES {
         out.add(name, 8, what, None, 0);
     }
@@ -1846,6 +2289,28 @@ fn derive_completions(r: &mut Resolver, path: &str, ix: &FileIndex, out: &mut Co
             file == path || imported.contains(&item.name.as_str()) || (file.starts_with("<std>/") && !item.is_priv);
         if visible {
             out.item(item, 1);
+        }
+    }
+    // The derives of the official packages: accepting one imports it, with the names its body needs, since a derive's
+    // body resolves its names where it is applied (`spec/reflection.md`, RFL8): `use args.{Args, Command}`.
+    for (package, api) in official.packages() {
+        for (derive, needs) in &api.derives {
+            if imported.contains(&derive.name.as_str()) {
+                continue;
+            }
+            let mut names = vec![derive.name.clone()];
+            names.extend(needs.iter().filter(|n| !imported.contains(&n.as_str())).cloned());
+            let import = match names.as_slice() {
+                [one] => format!("{package}.{one}"),
+                _ => format!("{package}.{{{}}}", names.join(", ")),
+            };
+            let from = out.items.len();
+            out.item(derive, 2);
+            let edit = imports.edit(&import);
+            attach_edit(out, from, Some(&edit));
+            if let Some(added) = out.items.get_mut(from) {
+                added.set("detail", format!("derive {} (use {import})", derive.name));
+            }
         }
     }
 }
@@ -2104,12 +2569,22 @@ pub fn signature_help(server: &mut Server, params: &Json) -> Reply {
     let functions = answer.analysis.functions();
     // A method call on a value names the receiver's type; a call through a type or module names it directly.
     let is_type_name = |n: &str| n.starts_with(|c: char| c.is_ascii_uppercase()) || BUILTIN_TYPES.contains(&n);
+    let text = r.p.text(&path).unwrap_or("").to_string();
+    // The receiver's type as the analysis gives it, or, when an error left it untyped, as the declarations along its
+    // chain do (`m.insert(` with `m` from a call the checker rejected).
+    let receiver_full = receiver.as_ref().and_then(|t| match &t.kind {
+        Tk::Ident(n) if is_type_name(n) => None,
+        _ => answer
+            .type_at(&path, t.lo)
+            .filter(|ty| usable(ty))
+            .or_else(|| self::receiver_type(Some(&answer), &ix, &all, &path, &text, open - 3)),
+    });
     let receiver_type = receiver.as_ref().and_then(|t| match &t.kind {
         Tk::Ident(n) if is_type_name(n) => Some(n.clone()),
         // An array or a slice is owned by `[T]` (the declarations' name for it, `nav::Owners`).
-        _ => answer.type_at(&path, t.lo).map(|ty| match sequence_element(&ty) {
+        _ => receiver_full.as_ref().map(|ty| match sequence_element(ty) {
             Some(_) => "[T]".to_string(),
-            None => base_type(&ty),
+            None => base_type(ty),
         }),
     });
     let by_value = receiver.as_ref().is_some_and(|t| match &t.kind {
@@ -2151,14 +2626,34 @@ pub fn signature_help(server: &mut Server, params: &Json) -> Reply {
                 .map(|(_, i)| i)
                 .find(|i| i.kind == Kind::Method && i.name == callee.0 && owners.owns(i.owner.as_deref()))
         });
+    // A method the declarations give the receiver's type: one an interface it implements declares (`filter` of an
+    // iterator), or any method of a type the program's functions do not name.
+    let method = receiver_full.as_ref().and_then(|ty| find_method(&all, ty, &callee.0));
     let (label, has_self) = match (builtin, best) {
         (Some(item), _) => (item.detail.clone(), takes_self(&item.detail)),
         (None, _) if declared.is_some() => {
             let item = declared.expect("checked");
             (item.detail.clone(), takes_self(&item.detail))
         }
-        (None, Some(f)) => (f.display.clone(), f.params.first().is_some_and(|p| p.name == "self")),
-        (None, None) => return Ok(Json::Null),
+        (None, Some(f)) if owner_match(f) || !dotted => {
+            (f.display.clone(), f.params.first().is_some_and(|p| p.name == "self"))
+        }
+        // A method call whose receiver's type has no method of that name among the functions: the declarations
+        // answer, and a function of another type that shares the name is not the one called.
+        _ if method.is_some() => {
+            let item = method.expect("checked");
+            (item.detail.clone(), takes_self(&item.detail))
+        }
+        (None, Some(f)) if receiver_type.is_none() && candidates.len() == 1 => {
+            (f.display.clone(), f.params.first().is_some_and(|p| p.name == "self"))
+        }
+        // A module's function (`fs.read(`) or a type's (`Point.new(`).
+        (None, Some(f))
+            if receiver.as_ref().is_some_and(|t| matches!(&t.kind, Tk::Ident(n) if !by_value || is_type_name(n))) =>
+        {
+            (f.display.clone(), f.params.first().is_some_and(|p| p.name == "self"))
+        }
+        _ => return Ok(Json::Null),
     };
     let parameters = parameter_labels(&label);
     let skip_self = by_value && has_self;
@@ -2187,7 +2682,19 @@ pub fn signature_help(server: &mut Server, params: &Json) -> Reply {
 
 /// The `[start, end)` of each parameter in a signature label, in UTF-16 code units.
 fn parameter_labels(label: &str) -> Vec<(u32, u32)> {
-    let Some(open) = label.find('(') else { return Vec::new() };
+    // The parameter list's `(` is the first one outside the generic parameters (`fn map<U, F: FnMut(T): U>(`).
+    let mut angles = 0i32;
+    let Some(open) = label.char_indices().find_map(|(i, c)| {
+        match c {
+            '<' => angles += 1,
+            '>' => angles -= 1,
+            '(' if angles == 0 => return Some(i),
+            _ => {}
+        }
+        None
+    }) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start = open + 1;
@@ -2298,6 +2805,11 @@ pub fn inlay_hints(server: &mut Server, params: &Json) -> Reply {
                     continue;
                 }
                 let Some(ti) = ix.tokens.iter().position(|t| t.lo == arg.lo) else { continue };
+                // A derive's generated code reports its calls at the derive's name (`struct P: Clone, Debug`), which
+                // a `,` precedes too: only an argument inside a function body is written by the user.
+                if ix.function_around(arg.lo).is_none_or(|f| f.body.is_none_or(|(b0, b1)| arg.lo < b0 || arg.lo > b1)) {
+                    continue;
+                }
                 // Only an argument written in an argument list gets a hint (not one the compiler made up, such as a
                 // placeholder of an interpolated string), and a named argument already says its name. A `mut`
                 // marker comes after the hint.
@@ -2308,6 +2820,18 @@ pub fn inlay_hints(server: &mut Server, params: &Json) -> Reply {
                     before = ti.checked_sub(2).and_then(|p| ix.tokens.get(p));
                 }
                 if !before.is_some_and(|p| matches!(p.kind, Tk::LParen | Tk::Comma)) {
+                    continue;
+                }
+                // The argument list it is written in must be the call's own: a call the compiler made from other code
+                // (the writes `println("{x}")` turns into) reports its arguments at the source it came from.
+                let written_callee = enclosing_paren(&ix, ti)
+                    .and_then(|open| callee_before(&ix, &text, open))
+                    .and_then(|(name_at, _)| ix.tokens[name_at].ident().map(str::to_string));
+                // In a `test` body `assert_eq` calls the prelude's `test_assert_eq`, which returns the failure.
+                let same = written_callee.as_deref().is_some_and(|written| {
+                    call.callee == written || call.callee.strip_prefix("test_") == Some(written)
+                });
+                if !same {
                     continue;
                 }
                 let (line, character) = index.position(at);

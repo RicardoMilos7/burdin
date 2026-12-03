@@ -87,15 +87,6 @@
   },
   {
     "position": {
-      "line": 14,
-      "character": 12
-    },
-    "label": "s:",
-    "kind": 2,
-    "paddingRight": true
-  },
-  {
-    "position": {
       "line": 18,
       "character": 14
     },

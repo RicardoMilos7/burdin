@@ -1,4 +1,4 @@
-//@ burdin-test passed=5 failed=0
+//@ burdin-test passed=6 failed=0
 
 // The run-and-compare programs of m08_modules that a `test` item can observe, as `test` items (issue #1145): one
 // module per former program, with `assert_eq` in place of each expected output line. The multi-file packages,
