@@ -101,11 +101,14 @@ pub struct Resolver<'a> {
     pub p: &'a mut Package,
     locals: HashMap<String, Rc<Vec<LocalInfo>>>,
     all: Option<Rc<Vec<(String, Item)>>>,
+    /// Whether the name being resolved is called (`x.about(...)`): a type may have a field and a method of one name,
+    /// and a call names the method.
+    called: bool,
 }
 
 impl<'a> Resolver<'a> {
     pub fn new(p: &'a mut Package) -> Resolver<'a> {
-        Resolver { p, locals: HashMap::new(), all: None }
+        Resolver { p, locals: HashMap::new(), all: None, called: false }
     }
 
     pub fn index(&mut self, path: &str) -> Option<Rc<FileIndex>> {
@@ -131,6 +134,42 @@ impl<'a> Resolver<'a> {
         all
     }
 
+    /// The items as the members of type `ty` are seen from `from`: when several types share its name (`args.Command`
+    /// and `std.process.Command`, a test's private `Color`), the members declared in the packages of the other ones are
+    /// left out, and so are the private fields of another package (`priv text` of `std`'s `Split`). The type is the
+    /// declaration a name in `from` reaches: imported, of the same file or package, then public.
+    pub fn scoped_items(&mut self, from: &str, ty: &str) -> Rc<Vec<(String, Item)>> {
+        let all = self.all_items();
+        let name = base_type(ty);
+        let here = self.p.package_of(from);
+        let decls: Vec<&(String, Item)> = all.iter().filter(|(_, i)| i.kind.is_type() && i.name == name).collect();
+        let chosen = if decls.len() > 1 {
+            let imported = self.imported_files(from, &name);
+            decls
+                .iter()
+                .filter(|(path, i)| !i.is_priv || self.p.package_of(path) == here)
+                .min_by_key(|(path, _)| if imported.contains(path) { 0 } else { self.rank(from, path) })
+                .map(|(path, _)| self.p.package_of(path))
+        } else {
+            None
+        };
+        let other_packages: Vec<Option<usize>> = match chosen {
+            Some(chosen) => {
+                decls.iter().map(|(path, _)| self.p.package_of(path)).filter(|package| *package != chosen).collect()
+            }
+            None => Vec::new(),
+        };
+        let drop = |path: &str, i: &Item, p: &Package| {
+            i.owner.as_deref() == Some(name.as_str())
+                && (other_packages.contains(&p.package_of(path))
+                    || (i.kind == Kind::Field && i.is_priv && p.package_of(path) != here))
+        };
+        if !all.iter().any(|(path, i)| drop(path, i, self.p)) {
+            return all;
+        }
+        Rc::new(all.iter().filter(|(path, i)| !drop(path, i, self.p)).cloned().collect())
+    }
+
     /// How close a declaration in `candidate` is to code in `from`: the same file, the same package, a
     /// dependency, the standard library.
     fn rank(&self, from: &str, candidate: &str) -> u8 {
@@ -148,6 +187,17 @@ impl<'a> Resolver<'a> {
     /// The best item named `name` that `pred` accepts, as seen from `from`.
     fn find(&mut self, from: &str, name: &str, pred: impl Fn(&Item) -> bool) -> Option<Symbol> {
         let all = self.all_items();
+        self.find_among(&all, from, name, pred)
+    }
+
+    /// [`Resolver::find`] among `all`.
+    fn find_among(
+        &mut self,
+        all: &[(String, Item)],
+        from: &str,
+        name: &str,
+        pred: impl Fn(&Item) -> bool,
+    ) -> Option<Symbol> {
         let imported = self.imported_files(from, name);
         all.iter()
             .filter(|(_, i)| i.name == name && pred(i))
@@ -178,6 +228,19 @@ impl<'a> Resolver<'a> {
             }
         }
         out
+    }
+
+    /// The public top-level item `name` that module `file` exports: one it declares, or one its `use` declarations
+    /// re-export (`use command.Command` in the root of `args` makes `args.Command` the struct of `command.bd`).
+    fn exported(&mut self, file: &str, name: &str) -> Option<Symbol> {
+        let reexported = self.imported_files(file, name);
+        let found = self
+            .find(file, name, |i| i.parent.is_none() && i.kind != Kind::Impl)
+            .filter(|s| s.def.path == file || reexported.contains(&s.def.path));
+        found.or_else(|| {
+            let target = reexported.first()?.clone();
+            self.find(&target, name, |i| i.parent.is_none() && i.kind != Kind::Impl).filter(|s| s.def.path == target)
+        })
     }
 
     /// The module file a name stands for in `from`: an alias or an imported module, a module of the package, or a
@@ -212,14 +275,27 @@ impl<'a> Resolver<'a> {
     /// which a call reaches through `iter()` (`spec/iterators.md`, IT10).
     fn member(&mut self, from: &str, owner: &str, name: &str) -> Option<Symbol> {
         let owners = Owners::of(owner);
-        if let Some(own) = self.find(from, name, |i| owners.owns(i.owner.as_deref()) && i.kind != Kind::Impl) {
+        let called = self.called;
+        let method = |i: &Item| matches!(i.kind, Kind::Method | Kind::InterfaceMethod);
+        let scoped = self.scoped_items(from, owner);
+        let preferred =
+            self.find_among(&scoped, from, name, |i| owners.owns(i.owner.as_deref()) && method(i) == called);
+        if let Some(own) = preferred.or_else(|| {
+            self.find_among(&scoped, from, name, |i| owners.owns(i.owner.as_deref()) && i.kind != Kind::Impl)
+        }) {
             return Some(own);
         }
-        let iterable = match &owners {
-            Owners::Sequence { array, .. } => *array,
-            Owners::Named(base) => self.find(from, &format!("{base}: Iterable"), |i| i.kind == Kind::Impl).is_some(),
-        };
-        if !iterable {
+        // A method an interface the type implements declares: `map` of an iterator (`MapIter<...> : Iterator<U>`, a
+        // slice), `fmt` of a `Display` type. Interface methods are not owned by the type, so the type alone misses them.
+        let all = self.all_items();
+        let interfaces = crate::edit::type_interfaces(&all, owner);
+        let required = with_required(&all, &interfaces);
+        if let Some(m) = self.find(from, name, |i| {
+            i.kind == Kind::InterfaceMethod && i.owner.as_ref().is_some_and(|o| required.contains(o))
+        }) {
+            return Some(m);
+        }
+        if !crate::edit::is_iterable(&owners, &interfaces) {
             return None;
         }
         self.find(from, name, crate::edit::is_iterable_adapter)
@@ -267,6 +343,7 @@ impl<'a> Resolver<'a> {
         };
         let tok = ix.tokens[ti].clone();
         let name = tok.ident()?.to_string();
+        self.called = ix.tokens.get(ti + 1).is_some_and(|t| matches!(t.kind, Tk::LParen | Tk::Lt) && t.lo == tok.hi);
 
         // A declaration written here.
         if let Some(n) = ix.item_named_at(tok.lo) {
@@ -350,9 +427,7 @@ impl<'a> Resolver<'a> {
                     if let Some(file) = self.module_named(path, r)
                         && !value
                     {
-                        return self
-                            .find(&file, &name, |i| i.parent.is_none() && i.kind != Kind::Impl)
-                            .filter(|s| s.def.path == file);
+                        return self.exported(&file, &name);
                     }
                     if !value
                         && let Some(owner) = self.find(path, r, |i| i.kind.is_type())
@@ -371,24 +446,44 @@ impl<'a> Resolver<'a> {
                 }
                 _ => {}
             }
-            if !receiver_is_member && let Some(ty) = self.local_type(path, &receiver) {
-                return self.member_of(path, &ix, receiver.lo, &ty, &name);
+            if !receiver_is_member
+                && let Some(ty) = self.local_type(path, &receiver).filter(|t| known_type(t))
+                && let Some(m) = self.member_of(path, &ix, receiver.lo, &ty, &name)
+            {
+                return Some(m);
             }
-            if let Some(ty) = self.p.current_typed().and_then(|a| a.type_at(path, receiver.lo)) {
+            if let Some(ty) = self.p.current_typed().and_then(|a| a.type_at(path, receiver.lo))
+                && known_type(&ty.ty)
                 // The innermost expression at the receiver's start may be longer than the receiver (`a.b` at `a` is
                 // `a`); only one that ends at the dot is the receiver.
-                if ty.at.hi == receiver.hi || ty.at.hi == ix.tokens[ti - 1].lo {
-                    return self.member_of(path, &ix, receiver.lo, &ty.ty, &name);
-                }
+                && (ty.at.hi == receiver.hi || ty.at.hi == ix.tokens[ti - 1].lo)
+                && let Some(m) = self.member_of(path, &ix, receiver.lo, &ty.ty, &name)
+            {
+                return Some(m);
             }
             // A parameter of the function, read from its signature when no analysis answers (`s: S` in `fn f(mut s: S)`).
             if let Tk::Ident(r) = &receiver.kind
                 && !receiver_is_member
                 && let Some(ty) = ix.parameter_type(receiver.lo, r)
+                && let Some(m) = self.member_of(path, &ix, receiver.lo, &ty, &name)
             {
+                return Some(m);
+            }
+            // The analysis could not type the receiver: an error earlier in a chain (a closure whose parameter it
+            // could not infer, a misspelled method) leaves the rest of the chain untyped, and so does a syntax error
+            // in the statement. The declarations still say what each call returns.
+            if let Some(ty) = self.chain_type(path, &ix, ti - 2) {
                 return self.member_of(path, &ix, receiver.lo, &ty, &name);
             }
             return None;
+        }
+        // A module named before a `.` (`args` in `args.Command`): the module, not a prelude function of the same name
+        // (`std.env`'s `args`), which the module's `use` hides.
+        if ix.tokens.get(ti + 1).is_some_and(|t| t.kind == Tk::Dot && t.lo == tok.hi)
+            && !self.is_value(path, &tok)
+            && let Some(file) = self.module_named(path, &name)
+        {
+            return Some(Symbol::module(&file, &name));
         }
         // A field name in a struct literal or pattern (`Rect { w: 1 }`).
         if ix.tokens.get(ti + 1).is_some_and(|t| t.kind == Tk::Colon)
@@ -396,6 +491,36 @@ impl<'a> Resolver<'a> {
             && let Some(s) = self.member(path, &owner, &name)
         {
             return Some(s);
+        }
+        // A local or parameter the analysis did not type: a closure parameter whose call has an error, or a local
+        // used in a statement the checker rejected. Its declaration says what it is, and the declarations along its
+        // initializer (or the called method's, for a closure parameter) what type it has.
+        let text = self.p.text(path).map(str::to_string).unwrap_or_default();
+        let declared = match crate::edit::closure_param_decl(&ix, &text, tok.lo, &name) {
+            Some((decl, _)) => Some((decl, SymKind::Parameter)),
+            None => {
+                crate::edit::declaration_before(&ix, tok.lo, &name).filter(|&d| ix.tokens[d].lo < tok.lo).map(|d| {
+                    let local = matches!(ix.tokens[d - 1].kind, Tk::Keyword("let"))
+                        || (matches!(ix.tokens[d - 1].kind, Tk::Keyword("mut"))
+                            && d >= 2
+                            && matches!(ix.tokens[d - 2].kind, Tk::Keyword("let")));
+                    (d, if local { SymKind::Local } else { SymKind::Parameter })
+                })
+            }
+        };
+        if let Some((decl, kind)) = declared {
+            let def = Loc::new(path, ix.tokens[decl].lo, ix.tokens[decl].hi);
+            return Some(Symbol {
+                name,
+                kind,
+                span: def.clone(),
+                def,
+                ty: self.chain_type(path, &ix, ti),
+                detail: None,
+                docs: None,
+                owner: None,
+                interface: None,
+            });
         }
         // A type, function, constant, or variant visible from here.
         self.find(path, &name, |i| {
@@ -414,6 +539,15 @@ impl<'a> Resolver<'a> {
         let dot = ix.tokens.get(brace.checked_sub(1)?).filter(|t| t.kind == Tk::Dot)?;
         let ty = self.p.current_typed().and_then(|a| a.type_at(path, dot.lo)).map(|t| t.ty)?;
         Some(base_type(&ty))
+    }
+
+    /// The type of the expression that ends at token `ti`, read from the declarations along the chain it ends (see
+    /// [`crate::edit::receiver_type`]).
+    pub fn chain_type(&mut self, path: &str, ix: &FileIndex, ti: usize) -> Option<String> {
+        let all = self.all_items();
+        let text = self.p.text(path)?.to_string();
+        let answering = Answering::of(&*self.p, path);
+        crate::edit::receiver_type(answering.as_ref(), ix, &all, path, &text, ti).filter(|t| known_type(t))
     }
 
     /// Whether the identifier is a local or parameter in scope (so `x.f` is a member of a value, not of a module).
@@ -448,9 +582,7 @@ impl<'a> Resolver<'a> {
                 return Some(Symbol::module(&file, name));
             }
             let file = self.p.module_file(package, &segments[..pos])?;
-            return self
-                .find(&file, name, |i| i.parent.is_none() && i.kind != Kind::Impl)
-                .filter(|s| s.def.path == file);
+            return self.exported(&file, name);
         }
         if u.items.iter().any(|(_, span)| span.0 == tok.lo) {
             let mut full = segments.clone();
@@ -459,9 +591,7 @@ impl<'a> Resolver<'a> {
                 return Some(Symbol::module(&file, name));
             }
             let file = self.p.module_file(package, &segments)?;
-            return self
-                .find(&file, name, |i| i.parent.is_none() && i.kind != Kind::Impl)
-                .filter(|s| s.def.path == file);
+            return self.exported(&file, name);
         }
         if u.alias.as_ref().is_some_and(|(_, span)| span.0 == tok.lo) {
             let file = self.p.module_file(package, &segments)?;
@@ -469,6 +599,12 @@ impl<'a> Resolver<'a> {
         }
         None
     }
+}
+
+/// Whether a type the analysis reports says something: an error type (`{error}`, from code the checker rejected)
+/// does not.
+pub fn known_type(ty: &str) -> bool {
+    !ty.is_empty() && !ty.contains("{error}")
 }
 
 /// A module of the package or of a dependency named `name`, or else the standard-library module the prelude binds to

@@ -206,11 +206,18 @@ impl Sema<'_> {
             // The extension names the module declares or imports itself; the prelude never adds to those.
             let own_extensions: std::collections::HashSet<String> =
                 self.globals.modules[module].extensions.keys().cloned().collect();
+            // The modules the module names itself (`use args`, a module of its package): a prelude value of the same
+            // name (`std.env`'s `args`) would hide the module in expressions, and the module's own `use` wins.
+            let own_modules: std::collections::HashSet<String> =
+                self.globals.modules[module].modules.keys().cloned().collect();
             for (name, target) in &aliases {
                 self.globals.modules[module].modules.entry(name.clone()).or_insert(*target);
             }
             for (values, types, ifaces, extensions) in &exports {
                 for (name, global) in values {
+                    if own_modules.contains(name) {
+                        continue;
+                    }
                     self.globals.modules[module].values.entry(name.clone()).or_insert(*global);
                 }
                 for (name, ty) in types {

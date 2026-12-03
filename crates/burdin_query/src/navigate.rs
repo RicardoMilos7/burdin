@@ -250,9 +250,9 @@ impl Analysis {
         for (index, function) in program.functions.iter().enumerate() {
             let Some(location) = self.real(function.span) else { continue };
             let Some(sig) = program.signatures.get(index) else { continue };
-            let qualified = function.name.split('<').next().unwrap_or(&function.name).to_string();
+            let qualified = crate::api::without_type_args(&function.name);
             let info = FunctionInfo {
-                name: crate::api::source_text(&qualified),
+                name: crate::api::called_name(&function.name),
                 qualified: qualified.clone(),
                 display: crate::api::signature_display(&qualified, sig),
                 params: crate::api::param_infos(sig),
@@ -299,7 +299,7 @@ fn display_name(program: &Program, function: &Function) -> String {
             return format!("test \"{}\"", test.name);
         }
     }
-    crate::api::source_text(function.name.split('<').next().unwrap_or(&function.name))
+    crate::api::source_text(&crate::api::without_type_args(&function.name))
 }
 
 struct Occurrences<'a> {
@@ -321,7 +321,7 @@ impl Visit for Occurrences<'_> {
                 (local.name.clone(), kind, self.analysis.real(local.span))
             }),
             ExprKind::Call(id, _, _) => self.program.functions.get(id.0).map(|f| {
-                let name = crate::api::source_text(f.name.split('<').next().unwrap_or(&f.name));
+                let name = crate::api::called_name(&f.name);
                 (name, DefinitionKind::Function, self.analysis.real(f.span))
             }),
             ExprKind::Const(id) => self
@@ -364,7 +364,7 @@ impl Visit for Calls<'_> {
             self.out.push(CallSite {
                 caller: self.caller.clone(),
                 caller_location: self.caller_location.clone(),
-                callee: crate::api::source_text(f.name.split('<').next().unwrap_or(&f.name)),
+                callee: crate::api::called_name(&f.name),
                 callee_location: self.analysis.real(f.span),
                 at: self.analysis.loc(e.span),
                 args: written,

@@ -215,6 +215,19 @@ Iterator<i32>` and "generic parameter". A method of such a value shows the bound
 the interfaces a bound `requires` included), and one the compiler provides through a bound (`to_string` through
 `Display`, `clone` through `Clone`, `cmp` through `Ord`) shows its signature and "provided by" the interface (issue
 #1134).
+A hover never shows the checker's error type (`{error}`). An error in a chain (a misspelled method, a closure whose
+parameter the checker could not infer, a call it rejected) leaves the rest of the chain, and the locals it initializes,
+untyped in the analysis; the server then reads the declarations along the chain, as completion does (LS12): each
+method's return type with the receiver's type arguments and the call's explicit ones substituted (`T` of
+`Option<i32>.unwrap` is `i32`, `T` of `parse_into<Cli>` is `Cli`), a closure parameter as the called method's
+declaration gives it (`|a|` passed as `edit: Fn(Arg): Arg` is an `Arg`), and a local as its initializer's chain ends. A
+member still unknown shows nothing, and a local or parameter of unknown type shows its name alone. A call names the
+method when a type has a field of the same name (`about` of `args.Command`). The `Iterator` methods of an iterator or
+a slice (`map`, `filter`, `collect`) and the methods of every interface a type implements hover as their declarations.
+A name before a `.` that a `use` binds to a module is the module (`args` in `args.Command`, not the prelude's `args()`),
+and a type a package's root re-exports (`args.Matches`, `use args.{Matches}`) is the type's declaration. `expr?` shows the
+payload's type.
+Tests: `tests/chains.rs` (`fixtures/chains`).
 Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_incomplete_call` (`fixtures/incomplete`),
 `hover_on_a_method_of_a_nested_receiver_shows_its_signature` (`fixtures/nested`),
 `the_ownership_lens_shows_moves_and_drops_and_a_hover_lists_them`
@@ -268,7 +281,12 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   declares and the ones its `use` declarations re-export (every one but a `priv use`), and its modules
   (`crypto.hash`). Accepting one of those names when the file does not load the package adds its `use` as an
   `additionalTextEdits` entry, as a bare name does (`http.Cli` accepts `Client` and inserts `use http`). The package itself, a local module of that name, or a path or git dependency
-  of it shadows the official package (`spec/packages.md`, PKG15).
+  of it shadows the official package (`spec/packages.md`, PKG15). A type named through its module (`args.Command.`)
+  offers what `Command.` does, and after `module.` in a type position (`fn f(): args.`) only the module's types,
+  interfaces, and modules are offered. When types of different packages share a name (`args.Command` and
+  `std.process.Command`, a private `Color` in another package), the members are those of the declaration the name
+  reaches from the file (imported, then the same file or package, then public), and another package's private fields
+  are never offered.
 - **After a leading dot** (`.Red`, `.new(3)`, `.Circle(2)`, `.{ x: 1 }`, `.Gr`), the members of the type the position expects, as
   `T.` offers them: its variants and its associated functions (no `self`), and `Option.Some` and `Option.None` for `Option`, `Result.Ok` and
   `Result.Err` for `Result`. The expected type is the one the compiler gives the form (`target-typing.md`, TT2). A dot with
@@ -290,7 +308,10 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   `:` or a `,`, the nine derives the compiler knows (`Copy`, `Clone`, `Eq`, `Ord`, `Hash`, `Default`, `Debug`,
   `Serialize`, `Deserialize`, `spec/derives.md`) and
   the `derive` declarations the file can name (its own, the imported ones, and the standard library's public ones),
-  and nothing else. Directly after the type's name nothing is offered (the list's `:`, `repr(C)`, or the body comes
+  and the derives an official package's root exports (`Args` of `args`, `Asn1` of `x509`), and nothing else.
+  Accepting a derive of an official package the file does not import adds its `use` with the package's types the
+  derive's body names and the file does not import yet, since a derive's body resolves where it is applied
+  (`spec/reflection.md`, RFL8): `use args.{Args, Command}`, or `use args.Args` when `Command` is imported. Directly after the type's name nothing is offered (the list's `:`, `repr(C)`, or the body comes
   next), and a `:` inside the generic parameters starts a bound, not the list. The name a `struct`, `enum`,
   `interface`, or `fn` is introducing gets no completion.
 - **Where a type is written** (issue #849): after the `:` of a `let` or `const` annotation, of a function parameter

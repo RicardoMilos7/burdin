@@ -199,7 +199,9 @@ error: burdin.toml:4: dependency `json`: official packages are not declared in `
 reads every `.bd` file under each loaded package's `src/` and keeps the first name of every `use` declaration that is
 an official package, is not a path or git dependency the manifest already declares under that name, is not the
 package's own name, and is not one of the package's own top-level modules (a local `src/json.bd` wins). Each such name
-becomes a dependency of the package with default features. Only the packages a
+becomes a dependency of the package with default features. The module a `use` binds hides a prelude value of the same
+name in that module: after `use args`, `args.Command.new("x")` names the package's type, not a field of `std.env`'s
+`args()` function, which stays reachable as `env.args()` (test `m08_modules/unit/src/use_hides_prelude_value.bd`). Only the packages a
 source imports join the build: an official package the program never imports is not loaded, checked, linked, or
 pinned. A one-file target is scanned by its own text. A module produced by a build script is
 not on disk when the package is loaded, so a generated module cannot bring an official package in on its own; a

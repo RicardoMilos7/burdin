@@ -1,0 +1,47 @@
+use args
+use args.{Arg, Command}
+
+struct Point: Clone, Debug {
+    x: i32
+    y: i32
+}
+
+Point {
+    fn new(x: i32, y: i32): Point {
+        Point { x, y }
+    }
+
+    fn norm(self): i32 {
+        self.x * self.x + self.y * self.y
+    }
+}
+
+/// `args` and the test of `std.serialize` have private enums of this name too.
+enum Color {
+    Red,
+    Green,
+}
+
+fn count(m: args.Matches): Result<u32> {
+    let n = m.get<u32>("n")?
+    Result.Ok(n)
+}
+
+/// A command built through the module's path.
+fn command(): args.Command {
+    args.Command.new("tool")
+}
+
+fn main() {
+    let cli = Command.new("tool")
+        .about("Does a thing")
+        .configure("verbose", |a| a.short('v').count())
+        .bogus()
+        .version("1.0")
+    let points = List.from([Point.new(1, 2), Point.new(3, 4)])
+    let norms = points.iter().map(|p| p.norm()).filter(|n| *n > 3).collect<List<i32>>()
+    let mut seen = Map.new<String, i32>()
+    seen.insert("a".to_string(), 1)
+    let color = Color.Red
+    println("{norms:?} {}", Arg.flag("x").short('x').help("x"))
+}
