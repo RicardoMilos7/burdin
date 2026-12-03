@@ -9,7 +9,7 @@ use anyerror.Error
 use fmt.{Debug, Display, Formatter}
 
 /// An allocator: where a container's buffer comes from. `size` is at least one byte and `align` is a power of
-/// two no larger than eight (every Burdin type's alignment).
+/// two no larger than sixteen, the alignment of `i128` and `u128` (`spec/allocators.md`, AL2).
 ///
 /// `allocate` and `reallocate` return a null pointer when they have no block to give (`spec/allocators.md`,
 /// AL11). A container that stores its allocator treats that as out of memory and panics; the `try_` forms of the
@@ -163,8 +163,9 @@ Arena {
 }
 
 Arena : Allocator {
-    /// Bump-allocates `size` bytes rounded up to eight, growing by a block when the current one is exhausted. It
-    /// returns null, and changes nothing, when the request cannot be rounded or the C heap has no block to give.
+    /// Bump-allocates `size` bytes rounded up to eight, at the next address that is a multiple of `align`, growing
+    /// by a block when the current one is exhausted. The bytes skipped to reach the alignment count as handed out.
+    /// It returns null, and changes nothing, when the request cannot be rounded or the C heap has no block to give.
     fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
         let mut need = size
         if need == 0 {
@@ -173,9 +174,23 @@ Arena : Allocator {
         if need > usize.MAX - 7 {
             return unsafe { CPtr.null() }
         }
-        // Every Burdin type's alignment is at most eight, and `malloc` returns sixteen-aligned memory.
         need = (need + 7) / 8 * 8
         unsafe {
+            // A new block comes from `malloc`, which is sixteen-aligned, and sixteen is the most the compiler asks
+            // for (`spec/allocators.md`, AL2), so only a request in the current block can need padding.
+            if !self.current.is_null() && align > 1 {
+                let misaligned = (self.current as usize) % align
+                if misaligned != 0 {
+                    let pad = align - misaligned
+                    if self.remaining >= pad && self.remaining - pad >= need {
+                        self.current = self.current + pad
+                        self.remaining = self.remaining - pad
+                        self.used = self.used + pad
+                    } else {
+                        self.remaining = 0
+                    }
+                }
+            }
             if self.remaining < need {
                 let mut block_size = self.chunk
                 if block_size < need {

@@ -54,7 +54,7 @@ MapIntoIter<K, V, A> : Drop {
                 self.pos = self.pos + 1
             }
             if self.cap > 0 {
-                self.alloc.deallocate(self.ptr as CPtr<u8>, map_table_bytes<K, V>(self.cap), 8)
+                self.alloc.deallocate(self.ptr as CPtr<u8>, map_table_bytes<K, V>(self.cap), MapSlot<K, V>.align())
             }
         }
     }
@@ -342,7 +342,7 @@ Map<K, V, A> {
         self.drop_entries()
         unsafe {
             if self.cap > 0 {
-                self.alloc.deallocate(self.ptr as CPtr<u8>, map_table_bytes<K, V>(self.cap), 8)
+                self.alloc.deallocate(self.ptr as CPtr<u8>, map_table_bytes<K, V>(self.cap), MapSlot<K, V>.align())
             }
             self.ptr = CPtr<MapSlot<K, V>>.null()
         }
@@ -356,7 +356,7 @@ Map<K, V, A> {
             return Result.Err(AllocError.CapacityOverflow)
         }
         unsafe {
-            let block = self.alloc.allocate(map_table_bytes<K, V>(new_cap), 8)
+            let block = self.alloc.allocate(map_table_bytes<K, V>(new_cap), MapSlot<K, V>.align())
             if block.is_null() {
                 return Result.Err(AllocError.OutOfMemory)
             }
@@ -380,7 +380,7 @@ Map<K, V, A> {
                 j = j + 1
             }
             if self.cap > 0 {
-                self.alloc.deallocate(self.ptr as CPtr<u8>, map_table_bytes<K, V>(self.cap), 8)
+                self.alloc.deallocate(self.ptr as CPtr<u8>, map_table_bytes<K, V>(self.cap), MapSlot<K, V>.align())
             }
             self.ptr = base
             self.cap = new_cap
@@ -443,7 +443,7 @@ Map<K, V, A> {
         if self.len == 0 {
             if self.cap > 0 {
                 unsafe {
-                    self.alloc.deallocate(self.ptr as CPtr<u8>, map_table_bytes<K, V>(self.cap), 8)
+                    self.alloc.deallocate(self.ptr as CPtr<u8>, map_table_bytes<K, V>(self.cap), MapSlot<K, V>.align())
                     self.ptr = CPtr<MapSlot<K, V>>.null()
                 }
                 self.cap = 0

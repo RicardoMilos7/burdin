@@ -704,10 +704,11 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     is not second-class, because every safe way to get an arena-backed buffer makes the container own the
     arena. Dropping a container frees its buffer through its allocator and then drops the allocator; cloning
     requires the allocator to be `Clone` and allocates the copy through the cloned value; owning iterators
-    carry the allocator. `Shared<T>` is a non-atomic reference-counted cell `{count, value}` from `Global`:
+    carry the allocator. A container asks its allocator for the stored value's alignment, from 1 to 16 (`u128`
+    storage is requested at 16), and `Arena` pads its bump pointer to it. `Shared<T>` is a non-atomic reference-counted cell `{count, value}` from `Global`:
     `.clone()` shares it, `.get()` reads it, `.strong_count()` counts, the last owner drops the value and frees
     the cell; it is `Clone` for every `T` and never `Copy`, and stage 2 makes the count atomic and adds `Send`.
-    A `burdin test` build uses a checking allocator with a 40-byte header: a double free panics, and an
+    A `burdin test` build uses a checking allocator with a 48-byte header: a double free panics, and an
     allocation still live when an otherwise passing test returns is reported (`test leak: ...`,
     `allocated at path:line:column`) and fails that test. At compile time containers are modeled, `Shared` is a
     transient model of its value, and explicit allocation is impure (E0224).
