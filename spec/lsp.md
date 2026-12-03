@@ -337,11 +337,10 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   imported names, the built-in functions, the prelude (every public item of every standard-library module, and the
   one-segment standard modules by name, such as `env`, `fs`, and `mem`), the built-in types, the keywords, and, while
   a name is being typed, the items of every official package the package does not shadow, by their qualified name
-  (`http.Client`). Such an item filters by its own name (`filterText`), and carries an `additionalTextEdits` entry
-  inserting `use <package>` — after the file's last `use`, or at the top with a blank line after when it has none —
-  when the package is not already in the graph (`additionalTextEdits` is part of every completion item, so no client
-  capability gates it); once the package is in the graph, the
-  qualified name compiles as written and no edit is sent. A name the standard library's prelude also has does not hide the package: `args` is offered as the package
+  (`http.Client`). Such an item filters by its own name (`filterText`), inserts its own name (`Client`), and carries
+  an `additionalTextEdits` entry inserting `use <package>.<item>` (`use http.Client`) — after the file's last `use`,
+  or at the top with a blank line after when it has none (`additionalTextEdits` is part of every completion item, so no
+  client capability gates it). A name the standard library's prelude also has does not hide the package: `args` is offered as the package
   beside the function `args()`, and `args.Command` beside `Command`. Only a name the file itself provides (a local, one of
   its items, an import) makes the qualified item redundant. Only official packages are indexed this way: a path or git
   dependency offers nothing until the manifest declares it (`spec/packages.md`, PKG15). The package's own name is

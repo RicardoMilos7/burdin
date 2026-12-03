@@ -526,10 +526,9 @@ impl Completions {
         self.items.push(json);
     }
 
-    /// An item of an official package offered by its qualified name (`http.Client`), filtered by its own name, with
-    /// the edit that imports the package when the file does not (`spec/lsp.md`, LS12). `edit` is `None` when the
-    /// package's graph already holds it, so the qualified name compiles as written.
-    fn qualified(&mut self, package: &str, item: &Item, edit: Option<Json>, group: u8) {
+    /// An item of an official package offered by its qualified name (`http.Client`), filtered by its own name,
+    /// inserting the bare item name (`Client`) and adding the `use <package>.<item>` edit (`spec/lsp.md`, LS12).
+    fn qualified(&mut self, package: &str, item: &Item, edit: Json, group: u8) {
         let label = format!("{package}.{}", item.name);
         // A bare name already offered (an import, a local, or the file's own item) needs no qualified duplicate.
         if self.own.iter().any(|own| own == &item.name) || self.seen.contains(&label) {
@@ -552,18 +551,18 @@ impl Completions {
         {
             json.set("insertTextFormat", 2);
             if parameters {
-                json.set("insertText", format!("{label}($0)"));
+                json.set("insertText", format!("{}($0)", item.name));
                 json.set(
                     "command",
                     Json::obj().with("title", "Signature help").with("command", "editor.action.triggerParameterHints"),
                 );
             } else {
-                json.set("insertText", format!("{label}()$0"));
+                json.set("insertText", format!("{}()$0", item.name));
             }
+        } else {
+            json.set("insertText", item.name.as_str());
         }
-        if let Some(edit) = edit {
-            json.set("additionalTextEdits", Json::Arr(vec![edit]));
-        }
+        json.set("additionalTextEdits", Json::Arr(vec![edit]));
         self.items.push(json);
     }
 
@@ -2511,13 +2510,14 @@ fn official_completions(
         let loaded = p.module_file(current, &[package.to_string()]).is_some();
         let edit = (!loaded).then(|| imports.edit(package));
         if package.starts_with(prefix) {
-            out.package(package, edit.clone(), 6);
+            out.package(package, edit, 6);
         }
         for item in &api.items {
             if !scope.admits(item.kind) || !item.name.starts_with(prefix) {
                 continue;
             }
-            out.qualified(package, item, edit.clone(), 6);
+            let item_edit = imports.edit(&format!("{package}.{}", item.name));
+            out.qualified(package, item, item_edit, 6);
         }
     }
 }

@@ -403,8 +403,8 @@ fn a_use_offers_every_official_package() {
 }
 
 /// The official packages are indexed (`spec/lsp.md`, LS12; `spec/packages.md`, PKG15): `json.` lists its API even
-/// when nothing in the package imports json, and a bare `Client` offers `http.Client` with the `use http` that makes
-/// it compile.
+/// when nothing in the package imports json, and a bare `Client` offers `http.Client` that inserts `Client` with the
+/// `use http.Client` that makes it compile.
 #[test]
 fn official_packages_complete_before_any_file_imports_them() {
     let mut s = open(false);
@@ -416,18 +416,24 @@ fn official_packages_complete_before_any_file_imports_them() {
     }
     assert!(!has(&members, "Client"), "another package's item: {:?}", labels(&members));
 
-    let edited = s.text.replace("    println(", "    Cl\n    println(");
+    let edited = s.text.replace("    println(", "    Cl\n    from_st\n    println(");
     s.edit(&edited);
     let items = s.complete("    Cl\n", 6);
     let client = item(&items, "http.Client");
     assert_eq!(client.get("filterText").as_str(), Some("Client"));
     assert_eq!(client.get("kind").as_i64(), Some(22));
-    assert!(client.get("insertText").is_null(), "a type is not called");
+    assert_eq!(client.get("insertText").as_str(), Some("Client"), "inserts the bare item name");
     let edits = client.get("additionalTextEdits").as_array();
     assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0].get("newText").as_str(), Some("use http\n"));
+    assert_eq!(edits[0].get("newText").as_str(), Some("use http.Client\n"));
     let start = edits[0].at(&["range", "start"]);
     assert_eq!((start.get("line").as_i64(), start.get("character").as_i64()), (Some(1), Some(0)));
+
+    let items = s.complete("    from_st\n", 11);
+    let from_str = item(&items, "json.from_str");
+    assert_eq!(from_str.get("filterText").as_str(), Some("from_str"));
+    assert_eq!(from_str.get("insertText").as_str(), Some("from_str"));
+    assert_eq!(from_str.get("additionalTextEdits").as_array()[0].get("newText").as_str(), Some("use json.from_str\n"));
     assert_eq!(s.client.shutdown(), 0);
 }
 
@@ -494,14 +500,44 @@ fn an_official_package_is_offered_beside_a_prelude_name_it_shares() {
         8,
     );
     let command = item(&items, "args.Command");
+    assert_eq!(command.get("insertText").as_str(), Some("Command"));
     assert_eq!(
         command.get("additionalTextEdits").as_array()[0].get("newText").as_str(),
         Some(
-            "use args
+            "use args.Command
 "
         )
     );
     assert!(has(&items, "Command"), "the prelude's own `Command` stays");
+
+    // Even when `use args` is already in the file, `args.Command` still imports `args.Command` so `Command`
+    // resolves to `args.Command` rather than `std.process.Command`.
+    let loaded = format!("use args\n{edited}");
+    s.edit(&loaded);
+    let items = s.complete(
+        "    Comm
+",
+        8,
+    );
+    let command = item(&items, "args.Command");
+    assert_eq!(command.get("insertText").as_str(), Some("Command"));
+    assert_eq!(
+        command.get("additionalTextEdits").as_array()[0].get("newText").as_str(),
+        Some(
+            "use args.Command
+"
+        )
+    );
+
+    // `use args.Command` leaves `args()` in the prelude, yet `args.Command.new("")` resolves `args` as the package.
+    assert_eq!(s.client.shutdown(), 0);
+    let mut s = open(false);
+    let imported = format!("use args.Command\n{}", s.text)
+        .replace("    println(", "    let cmd = args.Command.new(\"\")\n    let n = args().len()\n    println(");
+    s.edit(&imported);
+    let diags = s.client.diagnostics(&s.uri, |p| p.get("version").as_i64() == Some(s.version));
+    let errors: Vec<_> = diags.iter().filter(|d| d.get("severity").as_i64() == Some(1)).collect();
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
     assert_eq!(s.client.shutdown(), 0);
 }
 
