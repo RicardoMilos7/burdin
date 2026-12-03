@@ -626,6 +626,29 @@ impl Diagnostic {
         }
     }
 
+    /// Calls `f` on every span the diagnostic holds: its own, its labels', notes', and suggested edits', and its
+    /// children's. A command that merges the diagnostics of several front ends uses it to move each span into one
+    /// [`SourceMap`] (`burdin check --workspace`, `spec/check.md` CK14).
+    pub fn for_each_span_mut(&mut self, f: &mut dyn FnMut(&mut Span)) {
+        f(&mut self.span);
+        for label in &mut self.labels {
+            f(&mut label.span);
+        }
+        for note in &mut self.notes {
+            if let Some(span) = &mut note.span {
+                f(span);
+            }
+        }
+        for suggestion in &mut self.suggestions {
+            for edit in &mut suggestion.edits {
+                f(&mut edit.span);
+            }
+        }
+        for child in &mut self.children {
+            child.for_each_span_mut(f);
+        }
+    }
+
     /// Attaches a label: `message` is the short text for `span`.
     pub fn label(&mut self, span: Span, message: impl Into<String>) -> &mut Diagnostic {
         self.labels.push(Label { span, message: message.into() });
@@ -1952,6 +1975,24 @@ mod tests {
             d.iter().map(|x| x.message.as_str()).collect::<Vec<_>>(),
             ["first", "second message", "different code"]
         );
+    }
+
+    #[test]
+    fn every_span_of_a_diagnostic_is_visited() {
+        let at = |file: u32| Span::new(FileId(file), 0, 1);
+        let mut child = Diagnostic::new(Code::SYNTAX, Severity::Error, at(1), "child");
+        child.note(at(2), "child note");
+        let mut d = Diagnostic::new(Code::SYNTAX, Severity::Error, at(1), "parent");
+        d.label(at(2), "label").note(at(3), "note").note_without_span("free").suggest(at(4), "fix", "x").child(child);
+        let mut seen = Vec::new();
+        d.for_each_span_mut(&mut |span| {
+            seen.push(span.file.0);
+            span.file = FileId(span.file.0 + 10);
+        });
+        assert_eq!(seen, [1, 2, 3, 4, 1, 2]);
+        assert_eq!(d.span.file, FileId(11));
+        assert_eq!(d.suggestions[0].edits[0].span.file, FileId(14));
+        assert_eq!(d.children[0].notes[0].span.map(|s| s.file), Some(FileId(12)));
     }
 
     #[test]

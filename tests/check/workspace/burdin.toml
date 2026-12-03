@@ -1,0 +1,4 @@
+# A virtual workspace for `burdin check -p`/`--workspace` (spec/check.md, CK14). `app` uses `kit`, a library with
+# no src/main.bd; `tool` is clean. tests/check_check.py copies it to a temporary directory before checking it.
+[workspace]
+members = ["app", "kit", "tool"]

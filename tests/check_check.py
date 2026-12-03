@@ -19,6 +19,9 @@ What it checks (spec/check.md has the rules, CK1-CK8):
     and rejects the options that only a build has (`-o`, `--emit-ir`, `--link-lib`);
   * `--release`, `--tests`, `--const-steps`, the machine-readable output (JSON and SARIF), and the command line
     (usage errors exit 2, a missing target exits 1, `--help` exits 0);
+  * workspaces (CK14): `-p`, `--workspace`, and `--exclude` over tests/check/workspace (copied to a temporary
+    directory): the members checked and skipped, one merged report with a shared error printed once, one closing line
+    and one JSON summary, the usage errors, and a standalone package;
   * the JSON result (CK12): every line validates against docs/diagnostic.schema.json, the last line is the check
     summary with its counts, `files`, and `elapsed_ms` (masked in the golden), a clean program prints the summary
     alone, `--explain` adds no text trace, and the human format is unchanged.
@@ -32,6 +35,7 @@ Fixture directives are comment lines at the top of a `.bd` file:
 import json
 import os
 import re
+import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -539,6 +543,113 @@ for bad, reason in [
     check(reason in output and "usage:" in output, f"`burdin check {' '.join(bad)}` did not say: {reason}")
 output, status = driver("check", ["--help"], CHECK)
 check(status == 0 and "burdin check [file.bd | package directory]" in output, "`burdin check --help` is wrong")
+
+# ----- workspaces: `-p`, `--workspace`, `--exclude` (spec/check.md, CK14; issue #785) ---------------------------
+
+# tests/check/workspace is a virtual root: `app` uses the library `kit`, whose `double` has a mistake `app` reaches;
+# `kit` has no src/main.bd and a `test` block with a mistake of its own; `tool` is clean. A check may write a lockfile
+# at the root, so it runs on a copy.
+WORKSPACE = CHECK / "workspace"
+with harness.temporary_dir("burdin-check-workspace-") as work:
+    root = work / "ws"
+    shutil.copytree(WORKSPACE, root)
+
+    def scrub_workspace(output: str) -> str:
+        """The output with the copy's absolute directory (as given, canonical, or verbatim on Windows) removed."""
+        output = output.replace("\\", "/")
+        for base in sorted({root.as_posix(), root.resolve().as_posix()}, key=len, reverse=True):
+            output = output.replace("//?/" + base + "/", "").replace(base + "/", "")
+        return output
+
+    def check_workspace(args, cwd=root):
+        output, status = driver("check", [*COMMON, *args], cwd)
+        return scrub_workspace(output), status
+
+    APP = ("app/src/main.bd", 4, "E0003")
+    KIT = ("kit/src/kit.bd", 5, "E0003")
+    KIT_TEST = ("kit/src/kit.bd", 9, "E0003")
+
+    # `--workspace`: `app` is checked, with the mistake it reaches in `kit`; `kit` is skipped with a note.
+    output, status = check_workspace(["--workspace", "."])
+    check(status == 1, f"`check --workspace`: exit {status}, expected 1\n{output}")
+    check(diagnostics(output) == {APP, KIT}, f"`check --workspace` reported {sorted(diagnostics(output))}")
+    check("note: skipped kit: it has no src/main.bd" in output, f"`check --workspace` did not skip kit:\n{output}")
+    check("error: could not check app (2 errors)" in output, f"`check --workspace` closing line:\n{output}")
+    compare_golden("workspace", output)
+
+    # `--workspace --tests`: every member and its `test` blocks; `kit`'s mistake, which `app` reaches too, once.
+    output, status = check_workspace(["--workspace", "--tests", "."])
+    check(status == 1, f"`check --workspace --tests`: exit {status}, expected 1\n{output}")
+    check(
+        diagnostics(output) >= {APP, KIT, KIT_TEST},
+        f"`check --workspace --tests` reported {sorted(diagnostics(output))}",
+    )
+    check(output.count("kit/src/kit.bd:5:13:") == 1, f"the shared mistake is not printed once:\n{output}")
+    check("note: skipped" not in output, "`--tests` skipped a member")
+    check(output.count("error: could not check") == 1 and "could not check app, kit (" in output,
+          f"`check --workspace --tests` closing line:\n{output}")
+    compare_golden("workspace.tests", output)
+
+    # `-p` names the members: a clean one is silent, a library needs `--tests`, and one member is that member's check.
+    output, status = check_workspace(["-p", "tool", "."])
+    check(status == 0 and output == "", f"`check -p tool`: exit {status}, output {output!r}")
+    output, status = check_workspace(["-p", "kit", "."])
+    check(status == 1 and "`kit` has no src/main.bd to check" in output, f"`check -p kit`: exit {status}\n{output}")
+    output, status = check_workspace(["-p", "kit", "--tests", "."])
+    check(status == 1 and diagnostics(output) >= {KIT, KIT_TEST} and APP not in diagnostics(output),
+          f"`check -p kit --tests`: exit {status}\n{output}")
+    check("error: could not check kit (" in output, f"`check -p kit --tests` does not name kit:\n{output}")
+    compare_golden("workspace_kit.tests", output)
+    single, _ = check_workspace(["-p", "app", "."])
+    own, _ = check_workspace(["."], cwd=root / "app")
+    # The same diagnostics, whatever spelling of the paths each run prints.
+    def found(output: str):
+        return {(Path(path).name, line, code) for path, line, code in diagnostics(output)}
+
+    check(found(single) == found(own) == {("main.bd", 4, "E0003"), ("kit.bd", 5, "E0003")},
+          f"`check -p app` and a check of app's directory differ:\n{single}\n---\n{own}")
+
+    # `--exclude` leaves a member out; `-q` leaves out the skip note.
+    output, status = check_workspace(["--workspace", "--exclude", "app", "."])
+    check(status == 0 and output.startswith("note: skipped kit"), f"`--exclude app`: exit {status}, {output!r}")
+    output, status = check_workspace(["-q", "--workspace", "--exclude", "app", "."])
+    check(status == 0 and output == "", f"`-q --exclude app`: exit {status}, {output!r}")
+
+    # A member's directory locates the workspace: `--workspace` there checks every member.
+    output, status = check_workspace(["--workspace", "--tests"], cwd=root / "tool")
+    check(status == 1 and diagnostics(output) >= {APP, KIT, KIT_TEST},
+          f"`check --workspace` from a member: exit {status}\n{output}")
+
+    # JSON: the diagnostics of every member, then one check summary for the run, which counts each file once.
+    output, status = driver("check", ["--diagnostic-format=json", "--workspace", "--tests", "."], root)
+    check(status == 1, f"json, workspace: exit {status}, expected 1")
+    objects = check_summary("json, workspace", output, {"errors": 3, "warnings": 0, "shown": 3, "files": 3})
+    if objects is not None:
+        check([obj.get("type") for obj in objects] == ["diagnostic"] * 3 + ["check-summary"],
+              "json, workspace: the lines are not three diagnostics and one summary")
+        check("note: skipped" not in output, "json, workspace: a plain note was printed")
+
+    # The selection's usage errors, as for `burdin build`; and the options that read one program need one member.
+    for bad, reason in [
+        (["-p", "nope", "."], "no member named `nope`"),
+        (["-p", "app", "--workspace", "."], "cannot be used together"),
+        (["--exclude", "app", "."], "needs `--workspace`"),
+        (["--workspace", "--explain", "."], "select one package with `-p`"),
+        (["--workspace", "--tests", "--print-instances", "."], "select one package with `-p`"),
+    ]:
+        output, status = check_workspace(bad)
+        check(status == 2 and reason in output and "usage:" in output,
+              f"`burdin check {' '.join(bad)}`: exit {status}, expected 2 with {reason!r}\n{output}")
+
+    # Without a flag a virtual root is still not a package (WS8), and the error names `check` among the selectors.
+    output, status = check_workspace(["."])
+    check(status == 1 and "not a package" in output and "check" in output, f"`check` of the root: {output!r}")
+
+    # Outside a workspace `--workspace` is the one package and `-p` takes only its own name (WS7).
+    output, status = driver("check", [*COMMON, "--workspace", "packages/two_errors"], CHECK)
+    check(status == 1 and len(diagnostics(output)) == 2, f"`--workspace` on a standalone package: exit {status}")
+    output, status = driver("check", [*COMMON, "-p", "other", "packages/two_errors"], CHECK)
+    check(status == 2 and "the only package is `two_errors`" in output, f"`-p other` outside a workspace: {output!r}")
 
 fixture_count = (
     len(sources)

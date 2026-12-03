@@ -1,0 +1,6 @@
+use kit.double
+
+fn main() {
+    let n: i32 = "text" //~ E0003
+    println(double(n).to_string())
+}
