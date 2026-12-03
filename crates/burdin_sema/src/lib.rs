@@ -50,7 +50,7 @@ mod user_derives;
 mod validate;
 
 pub use cache::{CheckCache, CheckStats, Edit};
-pub use exhaust::missing_patterns;
+pub use exhaust::{missing_patterns, missing_patterns_in};
 
 use burdin_diag::{Diagnostics, FileId, SourceMap};
 use burdin_syntax::ast;

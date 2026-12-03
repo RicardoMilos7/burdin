@@ -63,7 +63,7 @@ impl Visit for MatchFinder<'_> {
             let unguarded = |n: usize| -> Vec<&burdin_tir::Pat> {
                 arms[..n].iter().filter(|a| a.guard.is_none()).map(|a| &a.pat).collect()
             };
-            let cases = |n: usize| burdin_sema::missing_patterns(&scrutinee.ty, &unguarded(n), &self.defs);
+            let cases = |n: usize| burdin_sema::missing_patterns_in(&scrutinee.ty, &unguarded(n), &self.defs, true);
             self.found = Some(MatchCases { missing: cases(arms.len()), before: (0..arms.len()).map(cases).collect() });
             return;
         }

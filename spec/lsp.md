@@ -452,10 +452,10 @@ Tests: `quick_fixes_for_the_errors_of_a_file`, `organize_imports_and_write_a_typ
 
 *Missing match arms (issue #1040).* An E0006 gets the quick fix "add the missing match arms": one `case => todo(),`
 arm per uncovered case, after the last arm, at that arm's indentation. The cases are the witnesses the exhaustiveness
-checker computes (`burdin_sema::missing_patterns`, `crates/burdin_tir/src/exhaust.rs`), never a guess: the variants of
-an enum in declaration order (`Color.Green`), a payload as wildcards (`Shape.Circle(_)`, `Shape.Rect { w: _, h: _ }`,
-`Option.Some(_)`, `Result.Err(_)`), and for a tuple or a nested pattern the uncovered combinations (`(Color.Red, Color.Green)`,
-`(Color.Green, _)`, `Some(Color.Blue)`). An open domain (an integer, a string, a slice) has no finite list, so the
+checker computes (`burdin_sema::missing_patterns_in`, `crates/burdin_tir/src/exhaust.rs`), never a guess: the variants of
+an enum in declaration order, written in the dot shorthand since the scrutinee gives the type (`.Green`), a payload as wildcards (`.Circle(_)`, `.Rect { w: _, h: _ }`,
+`.Some(_)`, `.Err(_)`), and for a tuple or a nested pattern the uncovered combinations (`(.Red, .Green)`,
+`(.Green, _)`, `.Some(.Blue)`). An open domain (an integer, a string, a slice) has no finite list, so the
 action writes one `_ => todo(),` arm. An arm with a guard does not cover its pattern, so the case it names is still
 missing. The last arm gets a comma when it is an expression without one, and none is added after a block body; a
 `match` with no arms gets them all inside its braces. The type is named as the file would write it (`Color`, not its
