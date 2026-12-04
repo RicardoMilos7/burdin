@@ -65,6 +65,7 @@ impl Sema<'_> {
             || self.globals.exported_type(module, name).is_some()
             || self.globals.exported_iface(module, name).is_some()
             || self.globals.exported_extension(module, name).is_some()
+            || self.globals.exported_annotation(module, name).is_some()
     }
 
     fn resolve_use(&mut self, module: usize, u: &ast::UseDecl, diags: &mut Diagnostics) {

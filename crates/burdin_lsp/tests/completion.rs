@@ -529,11 +529,13 @@ fn an_official_package_is_offered_beside_a_prelude_name_it_shares() {
         )
     );
 
-    // `use args.Command` leaves `args()` in the prelude, yet `args.Command.new("")` resolves `args` as the package.
+    // `use args.{ArgsError, ErrorKind}` leaves `args()` in the prelude, yet `args.ArgsError.new(...)` resolves `args` as the package.
     assert_eq!(s.client.shutdown(), 0);
     let mut s = open(false);
-    let imported = format!("use args.Command\n{}", s.text)
-        .replace("    println(", "    let cmd = args.Command.new(\"\")\n    let n = args().len()\n    println(");
+    let imported = format!("use args.{{ArgsError, ErrorKind}}\n{}", s.text).replace(
+        "    println(",
+        "    let err = args.ArgsError.new(ErrorKind.Help, \"\")\n    let n = args().len()\n    println(",
+    );
     s.edit(&imported);
     let diags = s.client.diagnostics(&s.uri, |p| p.get("version").as_i64() == Some(s.version));
     let errors: Vec<_> = diags.iter().filter(|d| d.get("severity").as_i64() == Some(1)).collect();

@@ -2,27 +2,30 @@
 
 Command-line argument parsing for Burdin programs: options, flags, counts, positionals, subcommands, environment
 fallbacks, "did you mean" suggestions, `--help`, shell completion scripts, and manual pages, written in pure Burdin
-with no compiler support (issue #561; the behavior is `spec/args.md`, rules ARG1-ARG16). Use it with `use args`; no
-`burdin.toml` entry is needed.
+with no compiler support (issue #561, #1216; the behavior is `spec/args.md`, rules ARG1-ARG16). Use it with `use args`;
+no `burdin.toml` entry is needed.
 
 ```burdin
-use args
-use args.{Arg, Command}
+use args.{Args, Command, Arg, Count, Positional}
+
+#[Command(name: "grep", version: "0.1.0", about: "Searches files for a pattern")]
+struct Grep: Args, Deserialize {
+    #[Arg(short: 'i', help: "Ignore case")]
+    ignore_case: bool
+    #[Arg(short: 'v', help: "More output"), Count]
+    verbose: u8
+    #[Arg(short: 'C', value_name: "N", default: "0", env: "GREP_CONTEXT", help: "Lines of context")]
+    context: u32
+    #[Positional(help: "What to look for")]
+    pattern: String
+    #[Positional(help: "Where to look")]
+    files: List<String>
+}
 
 fn main() {
-    let m = Command.new("grep")
-        .version("0.1.0")
-        .about("Searches files for a pattern")
-        .arg(Arg.flag("ignore_case").short('i').help("Ignore case"))
-        .arg(Arg.flag("verbose").short('v').count().help("More output"))
-        .arg(Arg.option("context").short('C').value_name("N").default("0").env("GREP_CONTEXT").help("Lines of context"))
-        .arg(Arg.positional("pattern").required().help("What to look for"))
-        .arg(Arg.positional("files").repeated().help("Where to look"))
-        .parse_env()
-
-    let context = m.get<u32>("context").unwrap()
-    println("pattern {}, context {context}, verbosity {}", m.value("pattern").unwrap(), m.count("verbose"))
-    for file in m.values("files") {
+    let g = Grep.parse_env()
+    println("pattern {}, context {}, verbosity {}", g.pattern, g.context, g.verbose)
+    for file in g.files {
         println("file {file}")
     }
 }
@@ -41,15 +44,14 @@ Usage: grep [OPTIONS] <PATTERN> [FILES]...
 For more information, try 'grep --help'.
 ```
 
-## A struct is a command
+## Structs, enums, and annotations
 
-`derive Args` writes `command()` from the fields of a struct, and `parse_into` reads the struct. The struct also
-derives `Deserialize`, which is how the values reach it (the package reads `Matches` through the serialization
-framework).
+`derive Args` generates `command()`, `parse_env()`, `parse_args(argv)`, and `try_parse(argv)` from a struct's fields
+and annotations (or a subcommand enum's variants). The struct also derives `Deserialize`, which is how the values reach
+it (the package reads `Matches` through the serialization framework).
 
 ```burdin
-use args
-use args.{Args, Command}
+use args.{Args, Command, Arg, Count, Positional, Subcommand}
 
 enum Color: Deserialize {
     Auto,
@@ -57,69 +59,68 @@ enum Color: Deserialize {
     Never,
 }
 
-struct Cli: Deserialize, Args {
+#[Command(name: "tool", version: "1.2.0", about: "Does a thing")]
+struct Cli: Args, Deserialize {
+    #[Arg(short: 'v', help: "More output"), Count]
     verbose: u8
+    #[Arg(help: "Do not change anything")]
     dry_run: bool
+    #[Arg(short: 'j', env: "CLI_JOBS")]
     jobs: Option<u32>
+    #[Arg(short: 't', long: "tag")]
     tags: List<String>
+    #[Arg(default: "auto", help: "When to color")]
     color: Color
-    name: String
+    #[Positional(help: "Input files")]
+    files: List<String>
 }
 
 fn main() {
-    let cli = Cli.command()
-        .about("Does a thing")
-        .configure("verbose", |a| a.into_flag().short('v').count())
-        .configure("jobs", |a| a.short('j').env("CLI_JOBS"))
-        .configure("tags", |a| a.short('t').long("tag"))
-        .configure("color", |a| a.choices_of<Color>().default("auto"))
-        .parse_into<Cli>()
-    println("{} {}", cli.name, cli.dry_run)
+    let cli = Cli.parse_env()
+    println("{} {}", cli.color == Color.Auto, cli.dry_run)
 }
 ```
 
-| Field type | Becomes |
+| Field / annotation | Becomes |
 | --- | --- |
-| `bool` | a flag (`--dry-run`) |
+| `bool` or `Option<bool>` | a flag (`--dry-run`) |
+| `#[Count]` | a counter (`-vvv` is 3) |
 | `Option<X>` | an optional option |
 | `List<X>` | a repeated option (`--tags a --tags b`) |
-| `u8` and the other scalars, `String` | a required option |
-| a user enum | an option whose value is a variant name (`--color always`) |
+| `u8` and the other scalars, `String` | a required option (optional when `default` or `optional: true` is set) |
+| a unit enum (`Color`) | an option whose choices are its variants in kebab case (`--color always`) |
+| `#[Positional]` | a positional argument (repeated when the type is `List<X>`) |
+| `#[Subcommand]` | a subcommand enum (`Option<Sub>` or required `Sub`) |
 
 A missing required option is a usage error (`error: missing required argument --name`), and a bad value names the
-argument (`error: invalid value 'many' for --jobs: invalid integer`). Subcommands are enums; see "Subcommands" below.
+argument (`error: invalid value 'many' for --jobs: invalid integer`).
 
 ## What it parses
 
 - `--name value`, `--name=value`, `-j 4`, `-j=4`, `-j4`, clustered flags (`-vvx`, and `-vj4`), counts (`-vvv`), `--` to end
   the options, repeated options, and a value that starts with `-` for an option that needs one.
-- A value comes from the command line, else from the environment variable (`.env("NAME")`), else from the default.
-- `.choices(["a", "b"])` restricts the values, matches them case-insensitively, and suggests the nearest one for a typo.
+- A value comes from the command line, else from the environment variable (`env: "NAME"`), else from `default`.
+- Unit enum fields and `choices: "a,b"` restrict values, match them case-insensitively, and suggest the nearest one for
+  a typo.
 - Subcommands nest to any depth. A command has either positional arguments or subcommands, not both.
-- `-h`/`--help` and `-V`/`--version` (when a version is set) are added to every command.
+- `-h`/`--help` and `-V`/`--version` (when `version` is set) are added to every command.
 - A misspelt option, subcommand, or choice gets a "did you mean" suggestion.
 
-## Reading the result
+## Non-exiting parsing
 
-`try_parse(argv)` takes the arguments after the program name and never exits; `Matches` answers questions about the
-result:
-
-| Method | Gives |
-| --- | --- |
-| `m.get<T>(id)` | `Result<T, ArgsError>`: the value converted with `FromArg` (integers, floats, `bool`, `char`, `String`) |
-| `m.get_opt<T>(id)` | `Result<Option<T>, ArgsError>`: `Option.None` when there is no value |
-| `m.get_all<T>(id)` | `Result<List<T>, ArgsError>`: every value of a repeated argument |
-| `m.value(id)`, `m.values(id)` | the raw text |
-| `m.is_present(id)`, `m.count(id)` | whether it was given, and how many times (`-vvv` is 3) |
-| `m.source(id)` | `Source.Cli`, `Source.Env`, or `Source.Default` |
-| `m.subcommand()` | `Option<(String, Matches)>`: the subcommand's name and its own matches |
+`T.try_parse(argv)` takes the arguments after the program name and never exits:
 
 ```burdin
-use args.{Arg, Command, ErrorKind, split_args}
+use args.{Arg, Args, Command, ErrorKind, split_args}
 
-let cmd = Command.new("tool").version("1.0").arg(Arg.option("jobs").short('j').default("4"))
-match cmd.try_parse(split_args("-j8")) {
-    Result.Ok(m) => println("jobs {}", m.get<u32>("jobs").unwrap()),
+#[Command(name: "tool", version: "1.0")]
+struct Cli: Args, Deserialize {
+    #[Arg(short: 'j', default: "4")]
+    jobs: u32
+}
+
+match Cli.try_parse(split_args("-j8")) {
+    Result.Ok(cli) => println("jobs {}", cli.jobs),
     Result.Err(e) => {
         if e.kind == ErrorKind.Help || e.kind == ErrorKind.Version {
             println("{}", e.message)
@@ -135,42 +136,44 @@ text `parse_env` writes to standard error. `exit_with(e)` prints it where it bel
 
 ## Subcommands
 
-```burdin
-use args.{Arg, Command}
-
-let git = Command.new("git")
-    .subcommand(Command.new("add").arg(Arg.positional("paths").repeated().required()))
-    .subcommand(Command.new("commit").arg(Arg.option("message").short('m').required()))
-// git.try_parse(...) -> m.subcommand() is Some(("commit", sub_matches))
-```
-
-With `derive Args`, a field of an enum type holds the subcommand: register it with `subcommand_field("cmd")` and add
-one `subcommand` per variant (a variant's name is the subcommand's name in PascalCase, or `.variant("Name")`). A
-variant that carries a struct with `derive Args` uses that struct's `command()`:
+An enum deriving `Args` and `Deserialize` defines subcommands, one per variant (named in kebab case, or overridden with
+`#[Command(name: ...)]`). Unit variants take no arguments; tuple variants carry a struct deriving `Args, Deserialize`:
 
 ```burdin
-enum Action: Deserialize {
+use args.{Args, Command, Positional, Subcommand}
+
+struct AddArgs: Args, Deserialize {
+    #[Positional(required: true)]
+    paths: List<String>
+}
+
+enum Sub: Args, Deserialize {
+    #[Command(about: "Add files")]
     Add(AddArgs),
+    #[Command(name: "list-all", about: "List everything")]
     ListAll,
 }
 
-struct Cli: Deserialize, Args {
-    cmd: Option<Action>
-}
-
-fn command(): Command {
-    Cli.command()
-        .subcommand_field("cmd")
-        .subcommand(AddArgs.command().name("add"))
-        .subcommand(Command.new("list-all"))
+struct Cli: Args, Deserialize {
+    #[Subcommand]
+    cmd: Option<Sub>
 }
 ```
 
 ## Completions and manual pages
 
-```burdin
-use args.Shell
+`T.command()` returns the `Command` model for help, shell completions, and manual pages:
 
+```burdin
+use args.{Args, Command, Shell}
+
+#[Command(name: "tool", about: "Does things")]
+struct Cli: Args, Deserialize {
+    verbose: bool
+}
+
+let cmd = Cli.command()
+print("{}", cmd.help())
 print("{}", cmd.completions(Shell.Bash))   // also Zsh, Fish, PowerShell
 print("{}", cmd.man_page())                // roff, for man(1)
 let pages = cmd.man_pages()                // the command's and each subcommand's page: tool.1, tool-add.1
@@ -180,13 +183,11 @@ The scripts and pages are generated from the same `Command` as the help text, wi
 cannot drift from it. They follow the shapes of `burdin completions` and `burdin man`, which are Rust code in the
 compiler's driver and cannot be shared with a Burdin package (`spec/args.md`, ARG15).
 
-## Checking a definition
+## Compile-time checks
 
-`cmd.validate()` reports two arguments with one id, long name, or short name, a repeated positional that is not last, a
-default that is not one of the choices, positionals beside subcommands, and duplicate subcommand names. Parsing does
-not call it (a definition error would then surface at run time); call it from a `test` of your command. `configure`
-with a name the command does not declare panics with `args: command 'tool' has no argument named 'nope'`, so a
-misspelt id in a derived command cannot go unnoticed.
+Definition errors are caught while compiling: unknown annotation fields (`E0214`), conflicting annotations (`E0237`,
+such as `#[Arg, Positional]`), duplicate long or short names, a default outside the choices, positionals beside
+subcommands, a repeated positional that is not last, and duplicate subcommand names (`E0226`).
 
 ## Limits
 

@@ -8,50 +8,6 @@ use help
 use matches.{Entry, Matches, Source}
 use util.{closest, truthy}
 
-/// The type constructor and the argument of a type name as the compiler spells it: `std.option.Option<u32>` is
-/// `("Option", "u32")`, and `bool` is `("bool", "")`.
-priv fn split_type(type_name: str): (String, String) {
-    let t = type_name.trim()
-    let head = match t.find('<') {
-        Option.Some(at) => t[0..at],
-        Option.None => t,
-    }
-    let name = match head.rfind('.') {
-        Option.Some(at) => head[at + 1..head.len()],
-        Option.None => head,
-    }
-    let mut inner = String.new()
-    match t.find('<') {
-        Option.Some(at) => {
-            if t.ends_with(">") {
-                inner = t[at + 1..t.len() - 1].trim().to_string()
-            }
-        }
-        Option.None => {}
-    }
-    (name.to_string(), inner)
-}
-
-/// The argument a struct field stands for (ARG13). `type_name` is the field's type as the compiler spells it.
-priv fn arg_for_field(name: str, type_name: str): Arg {
-    let (ctor, inner) = split_type(type_name)
-    let mut arg = Arg.option(name).required()
-    if ctor.as_str() == "bool" {
-        arg = Arg.flag(name)
-    } else if ctor.as_str() == "Option" {
-        let (inner_ctor, _) = split_type(inner.as_str())
-        if inner_ctor.as_str() == "bool" {
-            arg = Arg.flag(name)
-        } else {
-            arg = Arg.option(name)
-        }
-    } else if ctor.as_str() == "List" {
-        arg = Arg.option(name).repeated()
-    }
-    arg.field = true
-    arg
-}
-
 // ----- the check of a definition ------------------------------------------------------------------------------
 
 priv fn definition_error(message: str): ArgsError {

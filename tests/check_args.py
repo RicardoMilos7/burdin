@@ -10,10 +10,9 @@ What it checks:
     `tests/args/cli`, each against its `.expected` golden. A fixture is `NAME.argv` (one argument per line, `''` for
     an empty one), an optional `NAME.env` (variables set for the run), and `NAME.expected`;
   * the snapshots under `tests/args/text`: the help, the usage line, the four completion scripts, and the manual
-    pages of the runner's commands, and `tests/args/validate` (the messages of `Command.validate`);
+    pages of the runner's commands, and compile-fail fixtures under `tests/args/invalid`;
   * the process-level behavior of `parse_env` and `parse_into` (ARG9): `--help` and `--version` print to standard
-    output and exit 0, a usage error prints to standard error and exits 2, and `configure` of an unknown argument
-    panics naming it;
+    output and exit 0, a usage error prints to standard error and exits 2;
   * the completion scripts parse in the shells that are installed (`bash -n`, `zsh -n`, `fish -n`, PowerShell's
     parser; each is skipped with a message when its shell is missing), and the bash script completes the words the
     model says it should; the manual pages are accepted by groff without warnings when groff is installed;
@@ -162,9 +161,6 @@ with harness.temporary_dir("burdin-args-") as work:
             golden = FIXTURES / "text" / f"{name}.expected"
             used.add(golden)
             expect_golden(f"text {name}", run_binary(["text", name]), golden)
-        validate_golden = FIXTURES / "validate" / "validate.expected"
-        used.add(validate_golden)
-        expect_golden("validate", run_binary(["validate"]), validate_golden)
 
         # every golden belongs to a fixture or a snapshot
         for golden in FIXTURES.rglob("*.expected"):
@@ -189,9 +185,28 @@ with harness.temporary_dir("burdin-args-") as work:
         check(into.returncode == 0 and 'cmd: Some(Add(AddArgs { name: "y", force: false }))' in out(into), f"`parse_into` printed {out(into)[:200]!r}")
         into_bad = run_binary(["-j", "nope", "--name", "x"], {"ARGSKAT_MODE": "env-into"})
         check(into_bad.returncode == 2 and "invalid value 'nope' for --jobs" in err(into_bad), f"`parse_into` of a bad value: {err(into_bad)[:120]!r}")
-        panicked = run_binary(["configure-unknown"])
-        check(panicked.returncode != 0, "`configure` of an unknown argument did not panic")
-        check("command 'tool' has no argument named 'nope'" in err(panicked), f"the panic did not name the argument: {err(panicked)[:200]!r}")
+
+        # --- compile-fail definition errors (ARG4, ARG13)
+        invalid_cases = {
+            "dup_long.bd": ("E0226", "two fields use the same long option name"),
+            "dup_short.bd": ("E0226", "two fields use the same short option name"),
+            "bad_default.bd": ("E0226", "a default value is not one of the argument's choices"),
+            "pos_with_sub.bd": ("E0226", "a command with subcommands cannot also take positional arguments"),
+            "pos_after_repeated.bd": ("E0226", "a repeated positional argument must be last"),
+            "unknown_field.bd": ("E0214", "src/main.bd:4:"),
+            "conflict_annotations.bd": ("E0237", "src/main.bd:4:"),
+        }
+        invalid_dir = FIXTURES / "invalid"
+        for filename, (code, needle) in sorted(invalid_cases.items()):
+            pkg = work / f"invalid_{filename[:-3]}"
+            (pkg / "src").mkdir(parents=True)
+            write(pkg / "burdin.toml", f'[package]\nname = "invalid_{filename[:-3]}"\nversion = "0.1.0"\n')
+            write(pkg / "src" / "main.bd", harness.read_text(invalid_dir / filename))
+            res = run_in(pkg, "check", ".")
+            check(res.returncode != 0, f"invalid/{filename} compiled unexpectedly")
+            stderr_text = err(res)
+            normalized_err = " ".join(stderr_text.replace("\\", "/").split())
+            check(code in stderr_text and needle in normalized_err, f"invalid/{filename} did not report {code} / {needle!r}: {stderr_text[:300]!r}")
 
         # --- the scripts and pages parse in the tools that are installed
         scripts = work / "scripts"

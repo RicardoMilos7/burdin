@@ -1,31 +1,159 @@
-// `derive Args` (spec/args.md, ARG13): a struct becomes a command, one argument per field.
+// Annotations and `derive Args` (spec/args.md, ARG1-ARG4, ARG13, ARG14): structs and subcommand enums become commands.
 
 use command.Command
+use errors.ArgsError
 
-/// A type that describes its command line. `derive Args` on a struct writes `command` from the struct's fields:
-/// `bool` is a flag, `Option<T>` an optional option, `List<T>` a repeated option, and any other type a required
-/// option with one value; the long name is the field's name with `_` written as `-`. The struct also needs
-/// `Deserialize` (reading it is `parse_into`). A derive's body resolves its names where it is applied, so the module
-/// of the struct imports `Command`.
+/// Command-level options on a `struct`, subcommand `enum`, or subcommand `enum` variant.
+///
+/// ```
+/// # use args.{Args, Command}
+/// #[Command(name: "tool", version: "1.0.0", about: "Does things")]
+/// struct Cli : Deserialize, Args {
+///     verbose: bool
+/// }
+/// assert_eq(Cli.command().name.as_str(), "tool")
+/// ```
+annotation Command on struct, enum, variant {
+    name: Option<str> = Option.None,
+    version: Option<str> = Option.None,
+    about: Option<str> = Option.None,
+    after_help: Option<str> = Option.None,
+    hidden: bool = false,
+    subcommand_required: bool = false,
+}
+
+/// Option or flag configuration on a struct field.
+///
+/// ```
+/// # use args.{Arg, Args, Command, split_args}
+/// struct Cli : Deserialize, Args {
+///     #[Arg(short: 'j', default: "4", help: "Parallel jobs")]
+///     jobs: u32
+/// }
+/// let cli = Cli.try_parse(split_args("")).unwrap()
+/// assert_eq(cli.jobs, 4)
+/// ```
+annotation Arg on field conflicts Positional, Subcommand {
+    short: Option<char> = Option.None,
+    long: Option<str> = Option.None,
+    value_name: Option<str> = Option.None,
+    help: Option<str> = Option.None,
+    default: Option<str> = Option.None,
+    env: Option<str> = Option.None,
+    choices: Option<str> = Option.None,
+    required: bool = false,
+    optional: bool = false,
+    hidden: bool = false,
+}
+
+/// Marks a field as a counting flag (`-vvv` is 3).
+///
+/// ```
+/// # use args.{Arg, Args, Command, Count, split_args}
+/// struct Cli : Deserialize, Args {
+///     #[Arg(short: 'v'), Count]
+///     verbose: u8
+/// }
+/// let cli = Cli.try_parse(split_args("-vvv")).unwrap()
+/// assert_eq(cli.verbose, 3)
+/// ```
+annotation Count on field conflicts Positional, Subcommand
+
+/// Marks a field as a positional argument (repeated when the type is a `List`).
+///
+/// ```
+/// # use args.{Args, Command, Positional, split_args}
+/// struct Cli : Deserialize, Args {
+///     #[Positional(help: "Input files")]
+///     files: List<String>
+/// }
+/// let cli = Cli.try_parse(split_args("a.txt b.txt")).unwrap()
+/// assert_eq(cli.files.len(), 2)
+/// ```
+annotation Positional on field conflicts Arg, Count, Subcommand {
+    value_name: Option<str> = Option.None,
+    help: Option<str> = Option.None,
+    default: Option<str> = Option.None,
+    env: Option<str> = Option.None,
+    choices: Option<str> = Option.None,
+    required: bool = false,
+    optional: bool = false,
+    hidden: bool = false,
+}
+
+/// Marks a field as holding the chosen subcommand (an enum with `derive Args`).
+///
+/// ```
+/// # use args.{Args, Command, Subcommand, split_args}
+/// enum Sub : Args, Deserialize {
+///     Add(AddArgs),
+/// }
+/// struct AddArgs : Args, Deserialize {
+///     name: String
+/// }
+/// struct Cli : Args, Deserialize {
+///     #[Subcommand]
+///     cmd: Option<Sub>
+/// }
+/// let cli = Cli.try_parse(split_args("add --name x")).unwrap()
+/// assert(cli.cmd.is_some())
+/// ```
+annotation Subcommand on field conflicts Arg, Count, Positional
+
+/// A type that describes its command line and can be parsed from it. `derive Args` writes `command`, `parse_env`,
+/// `parse_args`, and `try_parse` from the struct's fields (or enum's variants) and their annotations.
 ///
 /// ```
 /// # use args.{Args, Command, split_args}
-/// struct Cli: Deserialize, Args {
+/// struct Cli : Deserialize, Args {
 ///     verbose: bool
 ///     jobs: Option<u32>
 ///     files: List<String>
 /// }
-/// let cli = Cli.command().try_parse_into<Cli>(split_args("--verbose --jobs 3 --files a --files b")).unwrap()
+/// let cli = Cli.try_parse(split_args("--verbose --jobs 3 --files a --files b")).unwrap()
 /// assert(cli.verbose)
 /// assert_eq(cli.jobs, Option.Some(3))
 /// assert_eq(cli.files.len(), 2)
 /// ```
 interface Args {
     fn command(): Command {
-        let mut cmd = Command.for_type(Self.name)
-        for field in Self.fields {
-            cmd = cmd.field(field.name.as_str(), field.type_name.as_str())
+        if Self.kind == TypeKind.Struct {
+            const assert(Command.__no_dup_long<Self>(), "two fields use the same long option name")
+            const assert(Command.__no_dup_short<Self>(), "two fields use the same short option name")
+            const assert(Command.__valid_defaults<Self>(), "a default value is not one of the argument's choices")
+            const assert(
+                Command.__no_pos_with_sub<Self>(),
+                "a command with subcommands cannot also take positional arguments",
+            )
+            const assert(Command.__repeated_pos_last<Self>(), "a repeated positional argument must be last")
+            const assert(Command.__at_most_one_sub<Self>(), "a command can have at most one #[Subcommand] field")
+            const assert(
+                Command.__valid_subcommand_fields<Self>(),
+                "#[Subcommand] field must be an enum or Option<Enum> that derives Args",
+            )
+            Command.__build_struct<Self>()
+        } else if Self.kind == TypeKind.Enum {
+            const assert(Command.__no_dup_sub<Self>(), "two subcommands have the same name")
+            const assert(
+                Command.__valid_subcommand_variants<Self>(),
+                "subcommand enum variants must be unit or single-payload tuple variants deriving Args",
+            )
+            Command.__build_enum<Self>()
+        } else {
+            const assert(false, "Args can only be derived for a struct or an enum")
+            Command.__empty()
         }
-        cmd
+    }
+
+    fn parse_env(): Self {
+        Self.command().__parse_into<Self>()
+    }
+
+    fn parse_args(argv: List<String>): Self {
+        Self.command().__parse_args_into<Self>(argv)
+    }
+
+    fn try_parse(argv: List<String>): Result<Self, ArgsError> {
+        Self.command().__try_parse_into<Self>(argv)
     }
 }

@@ -1,0 +1,12 @@
+use args.{Args, Command, Positional}
+
+struct Bad : Args, Deserialize {
+    #[Positional]
+    a: List<String>,
+    #[Positional]
+    b: String,
+}
+
+fn main() {
+    let _ = Bad.command()
+}

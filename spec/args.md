@@ -1,10 +1,11 @@
 # Command-line arguments
 
-The `args` package (stage 3, issue #561; `packages/args`). It is an ordinary official package (`spec/packages.md`,
-PKG15-PKG18), written in pure Burdin with no compiler support: a builder (`Command`, `Arg`) that parses a command line,
-generates help, shell completions, and manual pages, and a user derive (`derive Args`, `spec/reflection.md`, RFL8/RFL9)
-that writes the command of a struct from its fields. The rule IDs are ARG1-ARG16. The package documentation,
-`packages/args/README.md`, repeats the decisions for users.
+The `args` package (stage 3, issue #561, #1216; `packages/args`). It is an ordinary official package (`spec/packages.md`,
+PKG15-PKG18), written in pure Burdin with no compiler support: annotations (`Command`, `Arg`, `Count`, `Positional`,
+`Subcommand`) and a user derive (`derive Args`, `spec/reflection.md`, RFL8/RFL9) that builds the internal `Command`
+model from a struct's fields or a subcommand enum's variants, parses a command line, and generates help, shell
+completions, and manual pages. The rule IDs are ARG1-ARG16. The package documentation, `packages/args/README.md`,
+repeats the decisions for users.
 
 Usage errors are values (`ArgsError`), not compiler diagnostics, so they have no code in the registry
 (`tests/README.md`). The exact texts are pinned by the golden fixtures under `tests/args/` and written in ARG10, ARG11,
@@ -13,86 +14,78 @@ contract.
 
 ## ARG1. The package and its entry points
 
-`use args` loads the package; an official package needs no `burdin.toml` entry. The public names are `Command`, `Arg`,
-`ArgKind`, `Matches`, `Entry`, `Source`, `FromArg`, `ArgsError`, `ErrorKind`, `Shell`, `ManPage`, `Args` (the
-interface and its derive), `split_args`, and `exit_with`.
+`use args` loads the package; an official package needs no `burdin.toml` entry. The public names are `Args` (the
+interface and its derive), the annotations `Command`, `Arg`, `Count`, `Positional`, `Subcommand`, the internal model
+`Command`, `Arg`, `ArgKind`, `Matches`, `Entry`, `Source`, `FromArg`, `ArgsError`, `ErrorKind`, `Shell`, `ManPage`,
+`split_args`, and `exit_with`.
 
-A program describes its command with the builder, then calls one of:
+A program describes its command on a `struct` (and any subcommand `enum`s) with annotations and `Args, Deserialize`,
+then calls one of:
 
 | Call | Result |
 | --- | --- |
-| `cmd.parse_env()` | `Matches` for the process arguments; exits on `--help`, `--version`, and usage errors (ARG9) |
-| `cmd.parse_args(argv)` | the same with the arguments given |
-| `cmd.try_parse(argv)` | `Result<Matches, ArgsError>`; never exits |
-| `cmd.parse_into<T>()`, `cmd.parse_args_into<T>(argv)` | a `T` (ARG13); exits as `parse_env` does |
-| `cmd.try_parse_into<T>(argv)` | `Result<T, ArgsError>`; never exits |
+| `T.parse_env()` | a `T` for the process arguments; exits on `--help`, `--version`, and usage errors (ARG9) |
+| `T.parse_args(argv)` | the same with the arguments given |
+| `T.try_parse(argv)` | `Result<T, ArgsError>`; never exits |
+| `T.command()` | the `Command` model for help, usage, completions, and manual pages |
 
 `argv` is a `List<String>` of the arguments after the program name. `split_args(text)` splits a string at white space,
-for tests and examples. Nothing in the package reads the environment except `parse_env`, `parse_into` (the process
-arguments), and the `env` fallback of an argument (ARG8); nothing prints except `parse_env`, `parse_args`,
-`parse_into`, `parse_args_into`, and `exit_with`.
+for tests and examples. Nothing in the package reads the environment except `parse_env` (the process arguments) and the
+`env` fallback of an argument (ARG8); nothing prints except `parse_env`, `parse_args`, and `exit_with`.
 
-`cmd.help()` is the text of `--help`, `cmd.usage()` is the `Usage: ...` line, `cmd.completions(shell)` is a completion
-script (ARG15), `cmd.man_page()` and `cmd.man_pages()` are manual pages (ARG16), and `cmd.validate()` checks the
-definition (ARG4).
+Let `cmd = T.command()`: `cmd.help()` is the text of `--help`, `cmd.usage()` is the `Usage: ...` line,
+`cmd.completions(shell)` is a completion script (ARG15), `cmd.man_page()` and `cmd.man_pages()` are manual pages
+(ARG16), and `cmd.validate()` checks the definition (ARG4).
 
 ## ARG2. Arguments
 
-An `Arg` is created by a constructor, then refined by chained methods that each take and return the `Arg`:
+Each field of a `struct: Args, Deserialize` becomes an argument whose kind comes from its type and its annotations:
 
-| Constructor | Kind | Takes |
-| --- | --- | --- |
-| `Arg.flag(id)` | `ArgKind.Flag` | no value; true when present |
-| `Arg.option(id)` | `ArgKind.Option` | one value after `--id`, `--id=value`, `-i value`, or `-ivalue` |
-| `Arg.positional(id)` | `ArgKind.Positional` | a bare word |
+- `#[Arg(...)]` configures an option or flag: `short`, `long`, `value_name`, `help`, `default`, `env`, `choices`,
+  `required`, `optional`, and `hidden`.
+- `#[Count]` turns a flag into a counter (`-vvv` is 3, and it may repeat). It conflicts with `Positional` and
+  `Subcommand`.
+- `#[Positional(...)]` makes the field a positional argument (repeated when the type is `List<X>`), with `value_name`,
+  `help`, `default`, `env`, `choices`, `required`, `optional`, and `hidden`. It conflicts with `Arg`, `Count`, and
+  `Subcommand`.
+- `#[Subcommand]` marks an enum (or `Option<Enum>`) field as holding the chosen subcommand. It conflicts with `Arg`,
+  `Count`, and `Positional`.
 
-`.count()` turns a flag into a counter (`ArgKind.Count`: `-vvv` is 3, and it may repeat); `.short(c)`, `.long(name)`,
-`.value_name(name)`, `.help(text)`, `.default(text)`, `.env(name)`, `.choices([...])`, `.choices_of<E>()`,
-`.repeated()`, `.required()`, `.optional()`, and `.hidden()` set the other properties. `.into_flag()`,
-`.into_option()`, and `.into_positional()` change the kind (this is how `configure` turns a derived field into a
-counter, ARG13). `count` and `into_flag` also clear `required`, because a flag that is absent is false, not missing.
-
-An option is required with `.required()`; a positional is optional unless `.required()`. A repeated argument collects
-every occurrence (`--tag a --tag b`, or every positional word from its place on); an option that is not repeated and
-is given twice is `RepeatedOption` (ARG10), and so is a flag given twice (a counter may repeat).
+An option is required unless it is `Option<X>`, `List<X>`, `bool`, `#[Count]`, or has `optional: true`; `required: true`
+forces it to be required. A positional is optional when its type is `Option<X>` or `List<X>`, or when `default` or
+`optional: true` is set, and required otherwise (or when `required: true` is set). A repeated argument (`List<X>`)
+collects every occurrence (`--tag a --tag b`, or every positional word from its place on); an option that is not
+repeated and is given twice is `RepeatedOption` (ARG10), and so is a flag given twice (a counter may repeat).
 
 ## ARG3. Names
 
-An id is the name the program asks `Matches` for. `Arg.option("dry_run")` and `Arg.flag("dry-run")` both get the long
-name `--dry-run`: an underscore in an id is written as `-` in the long name, and `.long(name)` overrides it. A
-positional has no long name; its value name is the id in upper case (`FILES`), and `.value_name(name)` overrides it.
-An option's value name defaults to the id in upper case. `.short(c)` gives a one-character name used as `-c`.
+An id is the field name. `dry_run` gets the long name `--dry-run`: an underscore in a field name is written as `-` in
+the long name, and `#[Arg(long: "name")]` overrides it. A positional has no long name; its value name is the field name
+in upper case (`FILES`), and `value_name: "NAME"` overrides it. An option's value name defaults to the field name in
+upper case. `#[Arg(short: 'c')]` gives a one-character name used as `-c`.
 
-An id, a long name, and a short name must each be unique within a command (ARG4). The names `help`/`h` and
-`version`/`V` belong to the automatic arguments (ARG9) unless the command declares them itself.
+A long name and a short name must each be unique within a command (ARG4). The names `help`/`h` and `version`/`V` belong
+to the automatic arguments (ARG9) unless the command declares them itself.
 
 ## ARG4. Commands and the check of a definition
 
-A `Command` has a name, an optional version and about text and after-help text, arguments, and subcommands. `.arg`
-adds an argument, and an `.arg` with an id the command already has replaces it. `.subcommand(cmd)` adds a subcommand;
-subcommands nest to any depth, and `.hidden()` leaves one out of help and completions without disabling it.
-`.subcommand_required()` makes a command without a subcommand a usage error (`MissingSubcommand`).
+`#[Command(name, version, about, after_help, hidden, subcommand_required)]` on a `struct`, subcommand `enum`, or
+subcommand `enum` variant sets the command-level options. Without `name`, the command is named after the struct, enum,
+or variant in kebab case. `hidden: true` leaves a subcommand out of help and completions without disabling it;
+`subcommand_required: true` makes a command without a subcommand a usage error (`MissingSubcommand`).
 
-`.configure(id, edit)` replaces the argument `id` with `edit(arg)`, the way to refine an argument a derive made.
-`.configure_subcommand(name, edit)` does the same for a subcommand. A `configure` of a name the command does not have is
-a programming error and **panics** with `args: command 'tool' has no argument named 'nope'` (and
-`args: command 'tool' has no subcommand named 'nope'`), so a misspelt id cannot go unnoticed.
+Definition errors are checked at compile time by annotations (`E0214` for an unknown annotation field, `E0237` for
+conflicting annotations) and by `const assert` in `derive Args` (`E0226`):
 
-`cmd.validate()` returns `Result<(), ArgsError>` with kind `Definition`, and checks the command and every subcommand,
-reporting the first of:
+- two fields with one long name or one short name;
+- a default that is not one of the argument's choices;
+- positional arguments beside a `#[Subcommand]` field;
+- a repeated positional (`List<X>`) that is not the last positional;
+- more than one `#[Subcommand]` field, or a `#[Subcommand]` field whose type is not an enum / `Option<Enum>` deriving `Args`;
+- two variants of a subcommand enum with one subcommand name, or a variant that is not a unit or single-payload tuple
+  variant deriving `Args`.
 
-- two arguments with one id (`command 'a': two arguments have the id 'x'`);
-- two arguments with one long name (`command 'a': arguments 'x' and 'y' both use '--go'`) or one short name
-  (`... both use '-v'`);
-- a positional after a repeated positional (`command 'a': positional 'x' collects every remaining value, so 'y' after
-  it is never filled`);
-- a default that is not one of the choices (`command 'a': the default 'd' of 'x' is not one of its choices`);
-- positional arguments beside subcommands (`command 'a': a command with subcommands cannot also take positional
-  arguments`);
-- two subcommands with one name (`command 'a': two subcommands are named 'b'`).
-
-A nested command is named by its path (`command 'git remote'`). Parsing does not call `validate`; a program calls it
-in a `test` of its command.
+`cmd.validate()` remains available on `Command` and returns `Result<(), ArgsError>` with kind `Definition`.
 
 ## ARG5. Option forms
 
@@ -238,54 +231,50 @@ in square brackets, the environment variable (`[env: TOOL_JOBS]`), the default (
 
 ## ARG13. `derive Args`
 
-`interface Args { fn command(): Command }` and `derive Args` (a user derive, `spec/reflection.md`, RFL8/RFL9) write
-`command()` for a struct from `Self.name` and `Self.fields`. The struct also derives `Deserialize`; construction goes
-through the built-in `Deserialize` derive over a `Deserializer` that reads `Matches` (`Matches.deserialize<T>()`,
-used by `parse_into`, `parse_args_into`, and `try_parse_into`). A derive's body resolves its names where the derive is
-applied, so the module that uses `derive Args` has `Command` in scope (`use args.Command`, or `use args` and its
-re-exported names).
+`interface Args` (`fn command(): Command`, plus default methods `parse_env()`, `parse_args(argv)`, and `try_parse(argv)`)
+and `derive Args` (a user derive, `spec/reflection.md`, RFL8/RFL9) build `command()` for a struct or subcommand enum from
+its reflection metadata (`Self.name`, `Self.fields`, `Self.variants`) and its annotations (`#[Command]`, `#[Arg]`,
+`#[Count]`, `#[Positional]`, `#[Subcommand]`). The struct also derives `Deserialize`; construction goes through the
+built-in `Deserialize` derive over a `Deserializer` that reads `Matches` (`Matches.deserialize<T>()`). A derive's body
+resolves its names where the derive is applied, so the module that uses `derive Args` has `Command` in scope
+(`use args.Command`, or `use args` and its re-exported names).
 
-The command is named after the struct, in kebab case, and each field becomes an argument whose id is the field name:
+The command is named after the struct in kebab case (or `#[Command(name: "...")]`), and each field becomes an argument
+whose id is the field name:
 
-| Field type | Argument |
+| Field type / annotation | Argument |
 | --- | --- |
-| `bool` | a flag |
-| `Option<bool>` | a flag |
+| `bool`, `Option<bool>` | a flag |
+| `#[Count]` | a counter (`-vvv` reads as 3, none as 0) |
 | `Option<X>` | an optional option |
 | `List<X>` | a repeated option |
-| any other type (an integer, a float, `String`, `char`, a user enum) | a required option with one value |
+| `#[Positional]` | a positional argument (repeated when `List<X>`) |
+| `#[Subcommand]` | a subcommand enum (`Option<E>` or required `E`) |
+| any other type (an integer, a float, `String`, `char`, a unit enum) | a required option with one value |
 
-`u8` (and any integer) with `.into_flag().count()` makes a counter: `-vvv` reads as 3, and none as 0. The long name is
-the field name with `_` written as `-`. Refining a field (a short name, a default, an environment variable, help text,
-choices) is `.configure(field, |a| ...)` on the derived command (ARG4); a field with a default is no longer required.
-
-Reading goes through the framework, so a type's own `Deserialize` is used for the value text: a number is read by
-`FromArg`'s rules (ARG7), a `String` is the text, an `Option` is `Some` when the argument has a value and `None`
-otherwise, a `List` is the repeated values, and a nested struct or an enum (ARG14) is read as a subcommand's
-matches. Two things are reported as usage errors with the command's usage line, not as framework errors:
+The long name is the field name with `_` written as `-` (or `#[Arg(long: "...")]`). Reading goes through the framework,
+so a type's own `Deserialize` is used for the value text: a number is read by `FromArg`'s rules (ARG7), a `String` is
+the text, an `Option` is `Some` when the argument has a value and `None` otherwise, a `List` is the repeated values,
+and a subcommand enum (ARG14) is read as a subcommand's matches. Two things are reported as usage errors with the
+command's usage line, not as framework errors:
 
 - a missing required argument: `missing required argument --name` (kind `MissingRequired`), and
 - a bad value: `invalid value 'many' for --jobs: invalid integer` (kind `InvalidValue`), which names the argument
-  rather than the field path. A value that is not a variant of the enum is `invalid value 'x' for --color` when the
-  argument has no choices; with `choices_of` (ARG14) the parser has already checked it, and the message lists the
-  choices and suggests the nearest (ARG11).
+  rather than the field path.
 
 ## ARG14. Enums and subcommands
 
-A field whose type is a user enum with only unit variants is an option whose value is a variant name. By default the
-word is matched against the variant name in PascalCase (`always` and `Always` are `Always`; `http-only` is `HttpOnly`).
-`.choices_of<E>()` reads `E.variants` (`spec/reflection.md`) and sets the argument's choices to the variants' names in
-kebab case (`auto, always, http-only`), so help lists them, a wrong word gets a suggestion (ARG11), and the match is
-exact (not guessed from the text). A choice is matched ignoring case and the word read is normalized to the choice.
+A field whose type is a user enum with only unit variants is an option whose value is a variant name. `derive Args`
+reads `E.variants` (`spec/reflection.md`) and sets the argument's choices to the variants' names in kebab case
+(`auto, always, http-only`), so help lists them, a wrong word gets a suggestion (ARG11), and the match is exact. A
+choice is matched ignoring case and the word read is normalized to the choice.
 
-A subcommand enum is registered by builder, because the variants' payload types are structs with their own commands:
-`cmd.subcommand_field("cmd")` says the field `cmd` of the struct (an `Option<E>`: `None` when no subcommand was given; add
-`.subcommand_required()` to demand one) holds the subcommand, and one `.subcommand(...)` per variant adds
-its command. Which variant is read is decided by the subcommand name that was chosen: the variant given with
-`.variant("Name")` on the subcommand's `Command`, or else the subcommand's name in PascalCase (`list-all` is `ListAll`).
-A unit variant is a subcommand with no arguments; a variant with one struct is a subcommand whose arguments are that
-struct's (`AddArgs.command().name("add")`), and a variant may itself hold a struct with its own `subcommand_field`
-(nested subcommands). `subcommand_field` removes the option the derive made for the field.
+A subcommand enum derives `Args` and `Deserialize` (`enum Sub: Args, Deserialize`). Unit variants become subcommands
+with no arguments; single-payload tuple variants (`Add(AddArgs)`) take the payload struct's `command()`. Each variant's
+subcommand name is the variant name in kebab case (`ListAll` is `list-all`) or `#[Command(name: "...")]`, and
+`#[Command(about, version, after_help, hidden, subcommand_required)]` on the variant configures that subcommand. A
+`#[Subcommand]` field on a struct (`Option<Sub>` for optional, `Sub` for required) attaches the enum's subcommands to
+the struct's command.
 
 ## ARG15. Completion scripts
 
@@ -343,7 +332,7 @@ shielded with `\&`. The pages are checked by groff when it is installed.
 | `tests/args/text/help-*`, `usage-*` | the help text and the usage line | ARG12 |
 | `tests/args/text/bash`, `zsh`, `fish`, `powershell`, `tool-bash` | the completion scripts | ARG15 |
 | `tests/args/text/man-*` | the manual pages | ARG16 |
-| `tests/args/validate` | `validate`: good and bad definitions | ARG4 |
+| `tests/args/invalid` | compile-fail fixtures for definition errors (duplicate long/short, bad default, positional with subcommand, misplaced repeated positional, unknown annotation field, conflicting annotations) | ARG4, ARG13 |
 
 The check also covers, outside the fixtures:
 

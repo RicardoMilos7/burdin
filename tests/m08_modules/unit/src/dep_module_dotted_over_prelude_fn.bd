@@ -1,13 +1,13 @@
-// When a dependency package (`args`) is in the package graph (e.g. via `use args.Command` or `use args` in another
+// When a dependency package (`args`) is in the package graph (e.g. via `use args.ArgsError` or `use args` in another
 // file) without `use args` binding the module in this file, `args()` still calls `std.env.args()`, while
-// `args.Command.new(...)` resolves `args` as the package rather than a field on `Fn(): List<String>`.
+// `args.ArgsError.new(...)` resolves `args` as the package rather than a field on `Fn(): List<String>`.
 
-use args.Command
+use args.{ArgsError, ErrorKind}
 
-test "args.Command.new resolves args as package even when prelude args() is in scope" {
-    let cmd = args.Command.new("tool").about("Does a thing")
-    assert(cmd.usage().contains("tool"))?
-    let direct = Command.new("direct")
-    assert(direct.usage().contains("direct"))?
+test "args.ArgsError.new resolves args as package even when prelude args() is in scope" {
+    let err = args.ArgsError.new(ErrorKind.UnknownOption, "tool").with_hint("Does a thing")
+    assert(err.message.contains("tool"))?
+    let direct = ArgsError.new(ErrorKind.Help, "direct")
+    assert(direct.message.contains("direct"))?
     assert(args().len() >= 1)?
 }

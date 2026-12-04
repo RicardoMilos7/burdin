@@ -1,5 +1,0 @@
-git: ok
-error: command 'a': arguments 'x' and 'y' both use '-v'
-error: command 'a': arguments 'x' and 'y' both use '--go'
-error: command 'a': positional 'x' collects every remaining value, so 'y' after it is never filled
-error: command 'a b': arguments 'x' and 'y' both use '--x'

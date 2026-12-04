@@ -48,14 +48,14 @@ fn a_chain_after_an_error_still_hovers_its_methods_and_closure_parameters() {
     // After the misspelled `bogus` the analysis types nothing, but `version` is still known by name, and nothing ever
     // shows the error type.
     assert!(
-        s.hover(".about(", 1).contains("fn about(own self, text: str): Command"),
+        s.hover(".about(", 1).contains("fn about(own self, _text: str): Builder"),
         "a method, not the field `about`"
     );
     assert!(s.hover(".configure(", 1).contains("fn configure("));
-    // The closure's parameter has the type the declaration of `configure` gives it (`edit: Fn(Arg): Arg`).
+    // The closure's parameter has the type the declaration of `configure` gives it (`edit: Fn(Opt): Opt`).
     let a = s.hover("a.short", 0);
-    assert!(a.contains("a: Arg"), "{a}");
-    assert!(s.hover(".short('v')", 1).contains("method of `Arg`"));
+    assert!(a.contains("a: Opt"), "{a}");
+    assert!(s.hover(".short('v')", 1).contains("method of `Opt`"));
     assert!(s.hover(".count()", 1).contains("fn count("));
     assert!(s.hover(".bogus()", 1).is_empty(), "an unknown method has nothing to show");
     // The local's type is the one its initializer's chain ends with.
@@ -79,8 +79,8 @@ fn iterator_adapters_hover_as_methods_and_a_module_path_names_a_type() {
         assert!(markdown.contains(method) && markdown.contains("method of `Iterator`"), "{needle}: {markdown}");
     }
     assert!(s.hover("p.norm", 0).contains("p: &Point"));
-    // `args.Command.new` in an expression: the module's type, not the prelude's `args()` function.
-    assert!(s.hover("Command.new(\"tool\")\n}", 8).contains("fn new("));
+    // `args.ArgsError.new` in an expression: the module's type, not the prelude's `args()` function.
+    assert!(s.hover("ArgsError.new(args.ErrorKind.Help, \"tool\")\n}", 10).contains("fn new("));
     let help = s.call("textDocument/signatureHelp", ".filter(|n|", 8);
     let signature = &help.get("signatures").as_array()[0];
     let label = signature.get("label").as_str().unwrap().to_string();
@@ -147,16 +147,16 @@ fn labels(items: &[Json]) -> Vec<String> {
 fn completion_after_a_module_path_and_in_a_derive_list() {
     let mut s = open();
     let edited = s.text.replace(
-        "    args.Command.new(\"tool\")\n",
-        "    args.Command.\n}\n\nstruct Cli: Deserialize, A {\n    verbose: u8\n}\n\nfn other(): args.Com {\n    command()\n",
+        "    args.ArgsError.new(args.ErrorKind.Help, \"tool\")\n",
+        "    args.ArgsError.\n}\n\nstruct Cli: Deserialize, A {\n    verbose: u8\n}\n\nfn other(): args.Com {\n    make_error()\n",
     );
     s.client.change(&s.uri, 2, &edited);
     s.text = edited;
-    // `args.Command.`: the type's associated functions, as after `Command.`.
-    let params = s.client.at(&s.uri, &s.text, "args.Command.\n", 0, 13);
+    // `args.ArgsError.`: the type's associated functions.
+    let params = s.client.at(&s.uri, &s.text, "args.ArgsError.\n", 0, 15);
     let items = s.client.call("textDocument/completion", params).get("items").as_array().to_vec();
     assert!(labels(&items).contains(&"new".to_string()), "{:?}", labels(&items));
-    assert!(!labels(&items).contains(&"about".to_string()), "a method is not an associated function");
+    assert!(!labels(&items).contains(&"with_hint".to_string()), "a method is not an associated function");
     // A return type after `args.`: the package's types and modules, not its functions.
     let params = s.client.at(&s.uri, &s.text, "args.Com {", 0, 5);
     let items = s.client.call("textDocument/completion", params).get("items").as_array().to_vec();
@@ -183,7 +183,7 @@ fn module_paths_reexports_and_the_value_of_a_question_mark() {
     // `Matches` is declared in a module of `args` and re-exported by its root.
     assert!(s.hover("args.Matches", 6).contains("struct Matches"));
     // `?` has the type of the payload, not of a node the compiler made for it (the trace frame's line number).
-    let value = s.call("textDocument/hover", "(\"n\")?", 5);
+    let value = s.call("textDocument/hover", "helper()?", 8);
     let markdown = value.at(&["contents", "value"]).as_str().unwrap().to_string();
     assert!(markdown.contains("u32"), "{markdown}");
     // `Color.` lists this package's enum, not the private ones of the same name elsewhere.
