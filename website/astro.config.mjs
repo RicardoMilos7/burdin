@@ -101,6 +101,7 @@ export default defineConfig({
 						'guide/errors',
 						'guide/generics-and-interfaces',
 						'guide/const-evaluation',
+						'guide/reflection-and-derives',
 						'guide/globals',
 						'guide/closures-and-iterators',
 						'guide/collections',

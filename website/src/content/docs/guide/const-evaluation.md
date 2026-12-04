@@ -71,6 +71,31 @@ There is no special syntax: any other `if`, including one on a local or a call o
 run-time `if`. An `if let` is never a compile-time condition. Because both branches are checked, the code for every
 platform must compile on every platform.
 
+## Compile-time assertions (`const assert`)
+
+`const assert` checks a condition while compiling and fails the build (`E0226`) if it is false:
+
+```burdin
+const HEADER_BYTES: usize = 16
+const assert(HEADER_BYTES % 8 == 0)
+
+struct Packet {
+    header: u64
+    payload: u64
+}
+
+fn check_size<T>() {
+    const assert(T.size <= 64)
+}
+
+fn main() {
+    check_size<Packet>()
+}
+```
+
+A top-level `const assert` is checked once for the module; a `const assert` inside a function or generic body is checked
+for every concrete instance.
+
 ## Looping over fields and variants
 
 A `for` over `Type.fields` or `Type.variants` is unrolled while compiling: the body is repeated once per item, and
@@ -109,6 +134,8 @@ fn main() {
 ```
 
 Annotations generate no code on their own; derives and ordinary functions read them at compile time or at run time.
+See [reflection, derives, and annotations](/guide/reflection-and-derives/) for `f.Type`, `implements<T, I>()`, user
+`derive` declarations, `str` const parameters, and annotation rules.
 
 ## What can be a compile-time value
 
