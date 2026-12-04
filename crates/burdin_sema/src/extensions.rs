@@ -110,6 +110,7 @@ impl<'t> Sema<'t> {
                 identity,
                 recv: Some(recv.clone()),
                 hidden: f.generics.iter().any(|g| g.hidden),
+                preds: Vec::new(),
             });
             self.tpl.fns.push(f);
             (Some(identity), Some(index))

@@ -76,6 +76,8 @@ pub fn children(e: &Expr) -> Vec<Child<'_>> {
         | K::Continue(_)
         | K::Name { .. }
         | K::Return(None) => {}
+        K::ConstAssert(a) => out.push(Child::Expr(Role::Plain, &a.cond)),
+        K::AnnotationValue(a) => a.args.iter().for_each(|arg| out.push(Child::Expr(Role::Plain, &arg.expr))),
         K::Break { value, .. } => {
             if let Some(value) = value {
                 out.push(Child::Expr(Role::Plain, value));
@@ -169,6 +171,10 @@ pub fn children(e: &Expr) -> Vec<Child<'_>> {
         K::StructLit(_, _, fields, base) | K::TargetStruct(fields, base) => {
             out.extend(fields.iter().filter_map(|f| f.value.as_ref()).map(|x| Child::Expr(Role::Plain, x)));
             out.extend(base.as_deref().map(|b| Child::Expr(Role::Plain, b)));
+        }
+        K::ReflectLit { name, fields, .. } => {
+            out.push(Child::Expr(Role::FieldName, name));
+            out.extend(fields.iter().filter_map(|f| f.value.as_ref()).map(|x| Child::Expr(Role::Plain, x)));
         }
     }
     out
@@ -536,8 +542,9 @@ pub fn item_name(item: &Item) -> Option<&Ident> {
         Item::TypeAlias(t) => Some(&t.name),
         Item::Interface(i) => Some(&i.name),
         Item::Derive(d) => Some(&d.name),
+        Item::Annotation(a) => Some(&a.name),
         Item::ExternFn(x) => Some(&x.decl.name),
-        Item::Extension(_) | Item::Impl(_) | Item::Extern(_) => None,
+        Item::Extension(_) | Item::Impl(_) | Item::Extern(_) | Item::ConstAssert(_) => None,
     }
 }
 

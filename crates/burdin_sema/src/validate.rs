@@ -85,10 +85,11 @@ pub(crate) fn check_impl_methods(
         let iface = &globals.interfaces[info.iface];
         for m in iface.methods.iter().filter(|m| !m.has_default) {
             if !methods.iter().any(|(n, ..)| *n == m.name) {
+                let what = if m.is_const { "associated constant" } else { "method" };
                 let d = diags.error(
                     Code::MISSING_INTERFACE_METHOD,
                     info.span,
-                    format!("this implementation of `{}` is missing the method `{}`", iface.name, m.name),
+                    format!("this implementation of `{}` is missing the {what} `{}`", iface.name, m.name),
                 );
                 d.label(info.span, format!("missing `{}`", m.name));
             }

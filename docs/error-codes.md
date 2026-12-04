@@ -1595,9 +1595,9 @@ collection at run time.
 
 ## E0222: Compile-time evaluation panicked
 
-Evaluating a constant (or a compile-time condition) panicked: an explicit
-`panic`, `unreachable`, a failed `assert`, `unwrap` on an empty value, an index out of bounds, a division by zero,
-or an integer overflow in a debug build. The message is the panic message, with a note at the operation that
+Evaluating a constant (or a compile-time condition, a `const assert`, or a `where` predicate of a call) panicked: an
+explicit `panic`, `unreachable`, a failed `assert`, `unwrap` on an empty value, an index out of bounds, a division by
+zero, or an integer overflow in a debug build. The message is the panic message, with a note at the operation that
 panicked. `spec/const-eval.md` CE7.
 
 <!-- error-example: E0222 -->
@@ -1661,11 +1661,34 @@ fn main() {}
 **How to fix:** make the computation end. If it is meant to be long, raise the budget with
 `burdin build --const-steps <n>`.
 
+## E0226: Compile-time assertion failed
+
+A `const assert(cond)` or `const assert(cond, "message")` found its condition false while compiling. A module-level
+assertion is evaluated with the constants; one in a generic body is evaluated once for each instance, and the message
+names the instance. `spec/const-eval.md` CE13.
+
+<!-- error-example: E0226 -->
+```burdin
+struct Header {
+    magic: u32
+    length: u64
+}
+
+const assert(Header.size == 12, "a header is twelve bytes") //~ E0226
+
+fn main() {}
+```
+<!-- /error-example -->
+
+**How to fix:** change the code so the condition holds (here, the layout of `Header`), or correct the assertion if
+the assumption it states is out of date.
+
 ## E0230: Invalid reflection
 
-`Type.fields` lists the fields of a struct and `Type.variants` the variants of an enum, and any other type (a
-number, `bool`, `str`, a tuple, an array) has neither. A struct has no variants and an enum no fields, so a derive
-written for both kinds can ask for either one and get an empty array. `spec/reflection.md` RFL2.
+`Type.fields` lists the fields of a struct or the elements of a tuple, and `Type.variants` the variants of an enum;
+any other type (a number, `bool`, `str`, an array) has neither. A struct has no variants and an enum no fields, so a
+derive written for both kinds can ask for either one and get an empty array. An array has `Type.len` and
+`Type.Element` instead, and `len` on a type that is not an array is this error too. `spec/reflection.md` RFL2.
 
 <!-- error-example: E0230 -->
 ```burdin
@@ -1679,7 +1702,8 @@ fn main() {
 
 ## E0231: Name reserved for reflection
 
-Every type has the compile-time members `name`, `size`, `align`, `fields`, and `variants`. A function with no
+Every type has the compile-time members `name`, `size`, `align`, `fields`, `variants`, `kind`, `path`, `params`, and
+`len`. A function with no
 `self` called one of those names, or an enum variant called one of them, would be ambiguous with the member, so it
 is an error. A method with `self` is called on a value and is not affected. `spec/reflection.md` RFL3.
 
@@ -1698,9 +1722,13 @@ fn main() {}
 
 ## E0232: Invalid computed field access
 
-`x.{name}` reads the field whose name is the compile-time string in the braces: a string literal, or the `name` of
-the loop variable of a `for` over `Type.fields`. A name that is only known while the program runs cannot
-choose a field, and the type must have a field of that name. `spec/reflection.md` RFL5.
+`x.{name}` reads the field whose name is the compile-time string in the braces: a string literal, the `name` of
+the loop variable of a `for` over `Type.fields`, or a `str` const parameter. A name that is only known while the
+program runs cannot choose a field, and the type must have a field of that name. The same holds for the variant
+named in a pattern `Type.{name}(p)` or a literal `Type.{name} { ... }`, and for the field named by a struct literal's
+`for f in Type.fields { .{f.name}: value }`, whose list must be `Type.fields` or a variant's `fields`. In the same
+way, `f.Type` names a type only for the variable of an unrolled loop, which stands for one known field while
+compiling; a `FieldInfo` of the running program has no type to name. `spec/reflection.md` RFL4, RFL5, RFL13, RFL14.
 
 <!-- error-example: E0232 -->
 ```burdin
@@ -1757,6 +1785,68 @@ fn main() {}
 **How to fix:** remove the interface from the list and write an impl block with the method,
 `Handle: Drop { fn drop(mut self) { ... } }`.
 
+## E0235: Invalid annotation declaration
+
+An `annotation` declaration has an invalid target in its `on` list (the valid targets are `struct`, `enum`, `field`,
+`variant`, `fn`, and `interface`), names something that is not an annotation in scope (or itself) in `requires` or
+`conflicts`, forms a cycle of `requires`, or declares a field whose type is not an integer, float, `bool`, `char`, `str`,
+an enum without payloads, or an array or `Option` of those. `spec/reflection.md`.
+
+<!-- error-example: E0235 -->
+```burdin
+annotation Bad on field {
+    data: String //~ E0235
+}
+
+fn main() {}
+```
+<!-- /error-example -->
+
+**How to fix:** use only allowed annotation targets, non-cyclic annotation names in `requires`/`conflicts`, and plain
+compile-time field types such as `str`, integers, `bool`, `char`, floats, payloadless enums, arrays, or `Option`.
+
+## E0236: Invalid annotation
+
+An annotation written as `#[Name(...)]` is not an annotation in scope (or names an ordinary struct or enum), is written
+on a declaration kind excluded by its `on` list, or is repeated on the same declaration; or a reflection query
+`has<A>()` / `get<A>()` names something that is not an annotation. `spec/reflection.md`.
+
+<!-- error-example: E0236 -->
+```burdin
+annotation FieldOnly on field
+
+#[FieldOnly] //~ E0236
+struct Item {
+    x: i32
+}
+
+fn main() {}
+```
+<!-- /error-example -->
+
+**How to fix:** import or declare the annotation, write it only on a target its `on` list allows, and write each
+annotation at most once per declaration.
+
+## E0237: Annotation rule violated
+
+An annotation's `requires` or `conflicts` rule is not satisfied on a declaration: either a required annotation is missing,
+or two annotations that conflict are written together. `spec/reflection.md`.
+
+<!-- error-example: E0237 -->
+```burdin
+annotation Base on field
+annotation Extra on field requires Base
+
+struct Item {
+    #[Extra] x: i32 //~ E0237
+}
+
+fn main() {}
+```
+<!-- /error-example -->
+
+**How to fix:** add the annotations listed in `requires`, or remove one of the conflicting annotations.
+
 ## E0240: `embed` could not read its file
 
 `embed("path")` reads a file while compiling. The file is missing or cannot be read, or, for `str`, it is not valid
@@ -1794,10 +1884,11 @@ length, or use `[u8]` to take the bytes without writing a length.
 
 ## E0250: Invalid const generic parameter or argument
 
-A const parameter (`const N: usize`) takes a value of its own type, which is an integer type, `bool`, or `char`; a
-type parameter takes a type. Giving a type where a value is expected, a value where a type is expected, a value that
-does not fit the parameter's type, or declaring a const parameter of another type are all errors.
-`spec/const-generics.md` CG2, CG3.
+A const parameter (`const N: usize`) takes a value of its own type, which is an integer type, `bool`, `char`, or
+`str`; a type parameter takes a type. Giving a type where a value is expected, a value where a type is expected, a
+value that does not fit the parameter's type, a local variable as the value, or declaring a const parameter of another
+type are all errors. So is a `where` predicate on a function with no const parameters or on a method.
+`spec/const-generics.md` CG2, CG3, CG10, CG11.
 
 <!-- error-example: E0250 -->
 ```burdin
@@ -1848,6 +1939,29 @@ fn main() {
 
 **How to fix:** pass an argument or write a type annotation that fixes the value, for example an array of the
 wanted length.
+
+## E0253: `where` predicate is false
+
+A generic function's `where` clause can test its const parameters with a `bool` expression, such as
+`where valid_route(PATH)`. Each call that makes an instance evaluates the predicate at compile time for that call's
+arguments, and this call's arguments make it `false`. The error is at the call, with a note at the predicate. A
+predicate that panics is E0222 instead, with the panic's message. `spec/const-generics.md` CG11.
+
+<!-- error-example: E0253 -->
+```burdin
+fn valid_route(path: str): bool { path.starts_with("/") }
+
+fn route<const PATH: str>(): str where valid_route(PATH) { PATH }
+
+fn main() {
+    let r = route<"users">() //~ E0253
+    println("{}", r)
+}
+```
+<!-- /error-example -->
+
+**How to fix:** pass arguments the predicate accepts (here a path that starts with `/`), or read the predicate's
+function to see what it checks.
 
 ## E0260: Invalid build configuration
 

@@ -1,0 +1,46 @@
+//@ compile-fail
+
+// `f.Type` names a type only for the variable of an unrolled reflection loop (E0232), and a branch that
+// `implements<T, I>()` does not guard is checked without `T: I` (spec/reflection.md, RFL4, RFL12).
+
+struct Point {
+    x: i32
+    y: i32
+}
+
+struct Opaque {
+    secret: i32
+}
+
+struct Holder {
+    inner: Opaque
+}
+
+fn show<T>(x: T): String {
+    if implements<T, Display>() {
+        format("{}", x)
+    } else {
+        format("{}", x) //~ E0193
+    }
+}
+
+fn show_fields<T>(value: T): String {
+    let mut out = String.from("")
+    for f in T.fields {
+        if !implements<f.Type, Display>() {
+            out.push_str(format("{}", value.{f.name})) //~ E0193
+        }
+    }
+    out
+}
+
+fn main() {
+    let fields = Point.fields
+    for f in fields {
+        let size = f.Type.size //~ E0232
+        let x: f.Type = 1 //~ E0232
+    }
+    println(show(1))
+    println(show_fields(Point { x: 1, y: 2 }))
+    println(show_fields(Holder { inner: Opaque { secret: 3 } }))
+}

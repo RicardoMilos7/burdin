@@ -1,0 +1,66 @@
+//@ compile-fail
+
+// The rules of a reflective struct literal and a reflective variant pattern (spec/reflection.md, RFL13, RFL14): the
+// fields an unrolled `for` gives are checked like written ones, so a field set twice or left out is an error; the
+// name in `.{...}` must be known while compiling; the variant must exist; and the pattern needs an enum.
+
+struct Point {
+    x: i32
+    y: i32
+}
+
+struct Small {
+    x: i32
+}
+
+enum Shape {
+    Circle { radius: f64 }
+    Empty
+}
+
+fn twice(): Point {
+    Point {
+        for f in Point.fields { .{f.name}: 0 },
+        x: 1, //~ E0003
+    }
+}
+
+fn missing(): Point {
+    Point { for f in Small.fields { .{f.name}: 0 } } //~ E0003
+}
+
+fn wrong_type(): Point {
+    Point { for f in Point.fields { .{f.name}: "zero" } } //~ E0003
+}
+
+fn runtime_name(name: String): Point {
+    Point { for f in Point.fields { .{name}: 0 } } //~ E0232
+}
+
+fn not_a_list(): Point {
+    Point { for f in Point.name { .{f.name}: 0 } } //~ E0232
+}
+
+fn unknown_variant(): Shape {
+    Shape.{"Square"} {} //~ E0002
+}
+
+fn runtime_variant(name: String): Shape {
+    Shape.{name} {} //~ E0232
+}
+
+fn not_an_enum(p: Point): bool {
+    if let Point.{"x"}(v) = p { //~ E0003
+        return true
+    }
+    false
+}
+
+fn unknown_pattern(s: Shape): bool {
+    if let Shape.{"Square"}(v) = s { //~ E0002
+        return true
+    }
+    false
+}
+
+fn main() {}

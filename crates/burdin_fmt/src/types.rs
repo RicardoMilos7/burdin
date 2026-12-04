@@ -2,7 +2,9 @@
 
 use crate::cursor::{D, Fmt, R};
 use crate::doc::{Doc, broken_group, concat, group, if_break, indent, space, text};
+use crate::exprs::Restriction;
 use crate::layout::Elem;
+use burdin_syntax::lookahead;
 use burdin_syntax::token::TokenKind;
 
 impl Fmt<'_> {
@@ -195,11 +197,13 @@ impl Fmt<'_> {
         concat(vec![open.lead, if keep_broken { broken_group(body) } else { group(body) }, close.trail])
     }
 
-    /// One generic argument: a type, or a const argument (an integer, `-` integer, `true`, `false`, a character, or
-    /// `{ expr }`).
+    /// One generic argument: a type, or a const argument (an integer, `-` integer, `true`, `false`, a character, a
+    /// string, or `{ expr }`).
     pub fn generic_arg(&mut self) -> R<D> {
         match self.kind() {
-            TokenKind::Int(_) | TokenKind::True | TokenKind::False | TokenKind::Char(_) => Ok(self.tok_doc()),
+            TokenKind::Int(_) | TokenKind::True | TokenKind::False | TokenKind::Char(_) | TokenKind::Str(_) => {
+                Ok(self.tok_doc())
+            }
             TokenKind::Minus if matches!(self.nth(1), TokenKind::Int(_)) => {
                 let minus = self.tok_doc();
                 let int = self.tok_doc();
@@ -277,15 +281,20 @@ impl Fmt<'_> {
 
     /// `where T: A, U: B`, as the document of the whole clause. One predicate stays on the line of the signature
     /// when it fits; two or more always break: `where` on a line of its own, one predicate per line with a trailing
-    /// comma, and the `{` of the body on its own line (spec/fmt.md, issue #1135).
+    /// comma, and the `{` of the body on its own line (spec/fmt.md, issue #1135). An entry is a bound or a `bool`
+    /// expression over const parameters (`where valid_route(PATH)`, spec/const-generics.md, CG11).
     pub fn where_clause(&mut self) -> R<D> {
         let kw = self.tok_doc();
         let mut preds = Vec::new();
         loop {
-            let ty = self.ty()?;
-            let colon = self.take(&TokenKind::Colon)?;
-            let bounds = self.bounds()?;
-            let mut pred = concat(vec![ty, colon, space(), bounds]);
+            let mut pred = if lookahead::where_predicate_ahead(&self.raw, self.pos) {
+                self.expr_r(Restriction::NoStructLiteral)?.doc
+            } else {
+                let ty = self.ty()?;
+                let colon = self.take(&TokenKind::Colon)?;
+                let bounds = self.bounds()?;
+                concat(vec![ty, colon, space(), bounds])
+            };
             if self.at(&TokenKind::Comma) {
                 let after = self.dropped();
                 pred = concat(vec![pred, after]);
@@ -360,14 +369,31 @@ impl Fmt<'_> {
                 // `.Variant` is a leading dot, attached to the name, and no more segments (TT13).
                 let inferred = self.at(&TokenKind::Dot);
                 let mut parts = vec![self.tok_doc()];
+                let mut computed = false;
                 if inferred {
-                    parts.push(self.ident()?);
+                    if self.at(&TokenKind::LBrace) {
+                        parts.push(self.computed_name()?);
+                        computed = true;
+                    } else {
+                        parts.push(self.ident()?);
+                    }
                 }
-                while !inferred && self.at(&TokenKind::Dot) {
+                while !inferred && !computed && self.at(&TokenKind::Dot) {
                     parts.push(self.tok_doc());
-                    parts.push(self.ident()?);
+                    if self.at(&TokenKind::LBrace) {
+                        parts.push(self.computed_name()?);
+                        computed = true;
+                    } else {
+                        parts.push(self.ident()?);
+                    }
                 }
                 let path = concat(parts);
+                if computed {
+                    // `Shape.{v.name}(p)`: a variant chosen while compiling, with its payload bound to one name.
+                    let list = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| f.element_pattern())?;
+                    let list = self.list_doc(list, false);
+                    return Ok(concat(vec![path, list]));
+                }
                 if self.at(&TokenKind::LParen) {
                     let list = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| f.element_pattern())?;
                     let list = self.list_doc(list, false);

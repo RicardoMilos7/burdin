@@ -56,6 +56,7 @@ pub enum Kind {
     TypeAlias,
     Constant,
     Derive,
+    Annotation,
     ExternFunction,
 }
 
@@ -71,6 +72,7 @@ impl Kind {
             Kind::TypeAlias => "type alias",
             Kind::Constant => "constant",
             Kind::Derive => "derive",
+            Kind::Annotation => "annotation",
             Kind::ExternFunction => "extern function",
         }
     }
@@ -86,6 +88,7 @@ impl Kind {
             Kind::TypeAlias => "type",
             Kind::Constant => "const",
             Kind::Derive => "derive",
+            Kind::Annotation => "annotation",
             Kind::ExternFunction => "extern",
         }
     }
@@ -101,6 +104,7 @@ impl Kind {
             Kind::TypeAlias => "Type aliases",
             Kind::Constant => "Constants",
             Kind::Derive => "Derives",
+            Kind::Annotation => "Annotations",
             Kind::ExternFunction => "Extern functions",
         }
     }
@@ -114,9 +118,10 @@ impl Kind {
             Kind::Interface => 3,
             Kind::TypeAlias => 4,
             Kind::Derive => 5,
-            Kind::Function => 6,
-            Kind::ExternFunction => 7,
-            Kind::Constant => 8,
+            Kind::Annotation => 6,
+            Kind::Function => 7,
+            Kind::ExternFunction => 8,
+            Kind::Constant => 9,
         }
     }
 

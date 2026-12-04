@@ -167,7 +167,13 @@ impl Fmt<'_> {
     }
 
     fn at_top_level_start(&self) -> bool {
-        if self.at_use() || self.at_test_item() || self.at_bench_item() || self.at_fuzz_item() {
+        if self.at_use()
+            || self.at_test_item()
+            || self.at_bench_item()
+            || self.at_fuzz_item()
+            || self.at(&TokenKind::Hash)
+            || self.at_annotation_decl()
+        {
             return true;
         }
         matches!(
@@ -201,6 +207,10 @@ impl Fmt<'_> {
             && matches!(self.nth(2), TokenKind::LParen | TokenKind::Lt)
     }
 
+    fn at_annotation_decl(&self) -> bool {
+        self.at_word("annotation") && matches!(self.nth(1), TokenKind::Ident(_))
+    }
+
     fn item(&mut self) -> R<D> {
         let lead = self.start_of_line();
         if self.at_test_item() {
@@ -216,6 +226,10 @@ impl Fmt<'_> {
             return Ok(concat(vec![lead, body]));
         }
         let mut parts = vec![lead];
+        if self.at(&TokenKind::Hash) {
+            parts.push(self.annotation_lists()?);
+            parts.push(Doc::Hard);
+        }
         let is_priv = self.at(&TokenKind::Priv);
         if is_priv {
             parts.push(self.tok_doc());
@@ -241,6 +255,9 @@ impl Fmt<'_> {
             }
             TokenKind::Extern => self.extern_item()?,
             TokenKind::Reserved(word) if word == "derive" => self.derive_decl()?,
+            TokenKind::Ident(word) if word == "annotation" && matches!(self.nth(1), TokenKind::Ident(_)) => {
+                self.annotation_decl()?
+            }
             TokenKind::Ident(_) | TokenKind::SelfType if !is_priv => self.impl_block()?,
             // `[T]: Interface { ... }` and `(A, B): Interface { ... }` (`spec/impls.md`, IM10).
             TokenKind::LBracket | TokenKind::LParen if !is_priv => self.impl_block()?,
@@ -368,6 +385,10 @@ impl Fmt<'_> {
         let (members, close) = self.brace_entries(|f| {
             let lead = f.start_of_line();
             let mut parts = vec![lead];
+            if f.at(&TokenKind::Hash) {
+                parts.push(f.annotation_lists()?);
+                parts.push(space());
+            }
             if f.at(&TokenKind::Priv) {
                 parts.push(f.tok_doc());
                 parts.push(space());
@@ -433,6 +454,10 @@ impl Fmt<'_> {
         let (members, close) = self.brace_entries(|f| {
             let lead = f.start_of_line();
             let mut parts = vec![lead];
+            if !is_error && f.at(&TokenKind::Hash) {
+                parts.push(f.annotation_lists()?);
+                parts.push(space());
+            }
             if !is_error
                 && f.at_word("default")
                 && f.toks.get(f.pos + 1).is_some_and(|t| matches!(t.kind, TokenKind::Ident(_)) && !t.nl_before)
@@ -476,6 +501,10 @@ impl Fmt<'_> {
                 return Err(self.error("expected `}`"));
             }
             let mut parts = Vec::new();
+            if self.at(&TokenKind::Hash) {
+                parts.push(self.annotation_lists()?);
+                parts.push(space());
+            }
             if self.at(&TokenKind::Priv) {
                 parts.push(self.tok_doc());
                 parts.push(space());
@@ -515,8 +544,25 @@ impl Fmt<'_> {
     }
 
     fn const_decl(&mut self) -> R<D> {
+        if self.at_const_assert() {
+            return self.const_assert();
+        }
         let parts = vec![self.tok_doc(), space()];
         self.named_const(parts)
+    }
+
+    /// `const assert(`: a compile-time assertion (`spec/const-eval.md`, CE13), not a constant named `assert`.
+    pub fn at_const_assert(&self) -> bool {
+        self.at(&TokenKind::Const)
+            && matches!(self.nth(1), TokenKind::Ident(w) if w == "assert")
+            && matches!(self.nth(2), TokenKind::LParen)
+    }
+
+    /// `const assert(cond, "message")`: the keyword, then the rest laid out as a call.
+    pub fn const_assert(&mut self) -> R<D> {
+        let kw = self.tok_doc();
+        let call = self.expr()?;
+        Ok(concat(vec![kw, space(), call.doc]))
     }
 
     /// `static [mut] name: Type = value` (`spec/globals.md`, GL1): the constant's layout after the keyword and an
@@ -600,10 +646,25 @@ impl Fmt<'_> {
                 parts.push(self.tok_doc());
                 parts.push(space());
             }
-            if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
+            if self.at(&TokenKind::Const) {
+                // An associated constant: `const NAME: Ty = value`, or `const NAME: Ty` in an interface (AT8).
+                parts.push(self.tok_doc());
+                parts.push(space());
+                parts.push(self.ident()?);
+                parts.push(self.take(&TokenKind::Colon)?);
+                parts.push(space());
+                parts.push(self.ty()?);
+                if self.at(&TokenKind::Eq) {
+                    parts.push(space());
+                    parts.push(self.tok_doc());
+                    parts.push(space());
+                    parts.push(self.expr()?.doc);
+                }
+            } else if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
                 return Err(self.error("expected a method"));
+            } else {
+                parts.push(self.fn_decl(body_optional, member_names)?);
             }
-            parts.push(self.fn_decl(body_optional, member_names)?);
             let m_end = self.toks[self.pos - 1].end;
             member_spans.push((
                 m_start,
@@ -721,6 +782,85 @@ impl Fmt<'_> {
         let name = self.ident()?;
         let rest = self.fn_rest(false)?;
         Ok(concat(vec![kw, space(), name, rest]))
+    }
+
+    /// `#[A, B] #[C]` merged into one `#[A, B, C]` list.
+    fn annotation_lists(&mut self) -> R<D> {
+        let hash = self.take(&TokenKind::Hash)?;
+        let mut merged = self.delimited(&TokenKind::LBracket, &TokenKind::RBracket, |f| f.annotation_entry())?;
+        while self.at(&TokenKind::Hash) {
+            self.expect_kind(&TokenKind::Hash)?;
+            let next_hash = self.dropped();
+            let next = self.delimited(&TokenKind::LBracket, &TokenKind::RBracket, |f| f.annotation_entry())?;
+            if !next_hash.is_nil() {
+                merged.close.trail = concat(vec![merged.close.trail, next_hash]);
+            }
+            if !next.open.lead.is_nil() {
+                merged.open.lead = concat(vec![merged.open.lead, next.open.lead]);
+            }
+            if !next.open.trail.is_nil() {
+                merged.open.trail = concat(vec![merged.open.trail, next.open.trail]);
+            }
+            merged.elems.extend(next.elems);
+            merged.close.lead.extend(next.close.lead);
+            if !next.close.trail.is_nil() {
+                merged.close.trail = concat(vec![merged.close.trail, next.close.trail]);
+            }
+            merged.keep_broken |= next.keep_broken;
+        }
+        Ok(concat(vec![hash, self.list_doc(merged, false)]))
+    }
+
+    fn annotation_entry(&mut self) -> R<D> {
+        let mut parts = vec![self.ident()?];
+        if self.at(&TokenKind::LParen) {
+            parts.push(self.call_args()?);
+        }
+        Ok(concat(parts))
+    }
+
+    fn annotation_decl(&mut self) -> R<D> {
+        let mut parts = vec![self.tok_doc(), space(), self.ident()?];
+        while self.at_word("on") || self.at_word("requires") || self.at_word("conflicts") {
+            parts.push(space());
+            parts.push(self.tok_doc());
+            parts.push(space());
+            parts.push(self.annotation_clause_name()?);
+            while self.at(&TokenKind::Comma) {
+                parts.push(self.tok_doc());
+                parts.push(space());
+                parts.push(self.annotation_clause_name()?);
+            }
+        }
+        if self.at(&TokenKind::LBrace) && !self.tok().nl_before {
+            parts.push(space());
+            let open = self.open(&TokenKind::LBrace, true)?;
+            self.depth += 1;
+            let (members, close) = self.brace_entries(|f| {
+                let lead = f.start_of_line();
+                let mut parts = vec![lead, f.ident()?, f.take(&TokenKind::Colon)?, space(), f.ty()?];
+                if f.at(&TokenKind::Eq) {
+                    let eq = f.tok_doc();
+                    let default = f.expr()?;
+                    parts.push(space());
+                    parts.push(eq);
+                    parts.push(f.after_operator(default));
+                }
+                Ok(concat(parts))
+            })?;
+            self.depth -= 1;
+            parts.push(self.members_doc(open, members, close, ","));
+        }
+        Ok(concat(parts))
+    }
+
+    fn annotation_clause_name(&mut self) -> R<D> {
+        match self.kind() {
+            TokenKind::Struct | TokenKind::Enum | TokenKind::Fn | TokenKind::Interface | TokenKind::Ident(_) => {
+                Ok(self.tok_doc())
+            }
+            _ => Err(self.error("expected a name")),
+        }
     }
 
     fn bench_item(&mut self) -> R<D> {

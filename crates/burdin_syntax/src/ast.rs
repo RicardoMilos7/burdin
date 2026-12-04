@@ -121,6 +121,39 @@ pub enum Item {
     /// `derive Name { fn ... }`: a derive written in Burdin (`spec/reflection.md`, RFL8). Applying it to a type
     /// generates `Type: Name { ... }` with these methods.
     Derive(DeriveDecl),
+    /// `const assert(cond, "message")` at module level (`spec/const-eval.md`, CE13).
+    ConstAssert(ConstAssert),
+    /// `annotation Name on field { ... }`: a declared annotation (`spec/reflection.md`, RFL16).
+    Annotation(AnnotationDecl),
+}
+
+/// `annotation Name on t1, t2 requires A conflicts B { field: Ty = default }`: an annotation, the data a
+/// declaration can carry and reflection reads (`spec/reflection.md`, RFL16-RFL18). `annotation`, `on`, `requires`,
+/// and `conflicts` are contextual words, not keywords.
+#[derive(Debug, Clone)]
+pub struct AnnotationDecl {
+    pub is_priv: bool,
+    pub name: Ident,
+    /// The positions it may be written on (`struct`, `enum`, `field`, `variant`, `fn`, `interface`); empty means all.
+    pub targets: Vec<Ident>,
+    /// The annotations a declaration that carries this one must also carry.
+    pub requires: Vec<Ident>,
+    /// The annotations a declaration that carries this one must not carry.
+    pub conflicts: Vec<Ident>,
+    /// The value type: a struct with the annotation's name and fields, which `get` returns.
+    pub value: StructDecl,
+    /// The default of each field, parallel to `value.fields`; a field without one must be given.
+    pub defaults: Vec<Option<Expr>>,
+    pub span: Span,
+}
+
+/// `#[Name]` or `#[Name(args)]`: one annotation written on a declaration (`spec/reflection.md`, RFL17). The
+/// arguments are written like a call's (`spec/arguments.md`).
+#[derive(Debug, Clone)]
+pub struct Annotation {
+    pub name: Ident,
+    pub args: Vec<Arg>,
+    pub span: Span,
 }
 
 /// `derive Name { fn method(self, ...) { ... } }`: the template of the impl block that `derives (Name)` generates.
@@ -129,6 +162,9 @@ pub enum Item {
 pub struct DeriveDecl {
     pub is_priv: bool,
     pub name: Ident,
+    /// `type Name = Ty`: the associated types the generated impl block binds (`spec/reflection.md`, RFL8).
+    pub assoc: Vec<AssocBinding>,
+    /// The methods, and the associated constants as functions with `is_const` (RFL8).
     pub methods: Vec<FnDecl>,
     pub span: Span,
 }
@@ -178,11 +214,15 @@ pub struct FieldDecl {
     pub is_priv: bool,
     pub name: Ident,
     pub ty: Type,
+    /// The `#[...]` annotations written before the field (RFL17).
+    pub annotations: Vec<Annotation>,
 }
 
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub is_priv: bool,
+    /// The `#[...]` annotations written before the declaration (RFL17).
+    pub annotations: Vec<Annotation>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     /// `repr(C)`: the struct has the C layout and crosses the C ABI by value.
@@ -201,6 +241,8 @@ pub enum VariantKind {
 
 #[derive(Debug, Clone)]
 pub struct Variant {
+    /// The `#[...]` annotations written before the variant (RFL17).
+    pub annotations: Vec<Annotation>,
     pub default_span: Option<Span>,
     pub name: Ident,
     pub kind: VariantKind,
@@ -209,6 +251,8 @@ pub struct Variant {
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub is_priv: bool,
+    /// The `#[...]` annotations written before the declaration (RFL17).
+    pub annotations: Vec<Annotation>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub derives: Vec<Type>,
@@ -253,6 +297,8 @@ pub struct TypeAliasDecl {
 #[derive(Debug, Clone)]
 pub struct InterfaceDecl {
     pub is_priv: bool,
+    /// The `#[...]` annotations written before the declaration (RFL17).
+    pub annotations: Vec<Annotation>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub requires: Vec<Type>,
@@ -357,6 +403,15 @@ pub struct FnDecl {
     /// in `std/src/builtins.bd`, the signature of a compiler-provided method (`spec/stdlib.md`). In a program, the
     /// last two are an error.
     pub has_body: bool,
+    /// `const NAME: Ty = expr` in an interface, an impl block, or a derive: an associated constant
+    /// (`spec/associated-types.md`, AT8). It is held as a function with no parameters whose body is the initializer,
+    /// and is read as `Type.NAME`, without a call.
+    pub is_const: bool,
+    /// `where valid_route(PATH)`: the `bool` const expressions a call's const arguments must make true, checked at
+    /// each call (`spec/const-generics.md`, CG11).
+    pub preds: Vec<Expr>,
+    /// The `#[...]` annotations written before a free function (RFL17).
+    pub annotations: Vec<Annotation>,
     pub span: Span,
 }
 
@@ -498,6 +553,13 @@ pub enum PatternKind {
     Struct(Vec<Ident>, Vec<FieldPat>, Option<Span>),
     Or(Vec<Pattern>),
     At(Ident, Box<Pattern>),
+    /// `Type.{name}(p)` or `.{name}(p)`: the variant whose name is the compile-time string `name`, with its payload
+    /// bound as `p`, whose fields are read with `p.{field}` (`spec/reflection.md`, RFL13). `None` for `_`.
+    ReflectVariant {
+        path: Vec<Ident>,
+        name: Box<Expr>,
+        binding: Option<Ident>,
+    },
     /// A `..` rest element: an element of a tuple, tuple-variant, or array or slice pattern, which stands for the
     /// elements the pattern does not name (`spec/rest-patterns.md`). The type checker turns it into wildcards. A
     /// `..name` binds the elements it stands for, which only an array or slice pattern may do (`spec/array-patterns.md`,
@@ -684,9 +746,32 @@ pub enum ExprKind {
         then_block: Block,
         else_expr: Option<Box<Expr>>,
     },
+    /// `Type.{name} { ... }`: a literal of the variant of `Type` whose name is the compile-time string `name`
+    /// (`spec/reflection.md`, RFL13). Its fields are written like a struct literal's, usually with a reflective
+    /// `for` entry, and a tuple variant's fields are named `0`, `1`, ...
+    ReflectLit {
+        ty: Box<Expr>,
+        name: Box<Expr>,
+        fields: Vec<FieldInit>,
+    },
     /// `@"text"` or `@r#"text"#`: the inline snapshot of an `assert_snapshot` call, a string literal without
     /// placeholders that `burdin test --bless` rewrites in place (`spec/test-runner.md`, "Snapshot tests").
     InlineSnapshot(String),
+    /// `const assert(cond)` or `const assert(cond, "message")` written as a statement of a body: a compile-time
+    /// assertion, evaluated per instance (`spec/const-eval.md`, CE13).
+    ConstAssert(Box<ConstAssert>),
+    /// The value of one written annotation: the initializer of the hidden constant the checker makes for it
+    /// (`spec/reflection.md`, RFL17). The parser never produces it.
+    AnnotationValue(Box<Annotation>),
+}
+
+/// A compile-time assertion (`spec/const-eval.md`, CE13): at module level an item, in a body a statement.
+#[derive(Debug, Clone)]
+pub struct ConstAssert {
+    pub cond: Expr,
+    /// The message, a string literal.
+    pub message: Option<(String, Span)>,
+    pub span: Span,
 }
 
 /// One piece of an interpolated string literal.
@@ -789,6 +874,20 @@ pub struct FieldInit {
     pub name: Ident,
     /// `None` for the shorthand `name` (meaning `name: name`).
     pub value: Option<Expr>,
+    /// `for f in Type.fields { .{f.name}: value }`: one field per item of an unrolled reflection loop
+    /// (`spec/reflection.md`, RFL14). `name` is then the loop variable and `value` the value written for each item.
+    pub each: Option<Box<EachField>>,
+}
+
+/// The loop of a reflective field initializer: `for <var> in <iter> { .{<name>}: <value> }` (RFL14).
+#[derive(Debug, Clone)]
+pub struct EachField {
+    /// The reflection list: `Type.fields`, or the `fields` of a variant loop variable.
+    pub iter: Expr,
+    /// The compile-time field name in `.{...}`.
+    pub name: Expr,
+    /// The whole `for ...` entry.
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

@@ -1,0 +1,32 @@
+//@ compile-fail
+
+// A `where` predicate is evaluated at compile time for each instance (spec/const-generics.md, CG11): when it is
+// false the call that made the instance is E0253, and when it panics the call is E0222 with the panic's message.
+
+fn valid_route(path: str): bool {
+    if path.contains("//") {
+        panic("an empty segment in the route")
+    }
+    path.starts_with("/")
+}
+
+fn route<const PATH: str>(): str where valid_route(PATH) {
+    PATH
+}
+
+fn wrap<const P: str>(): str {
+    route<P>() //~ E0253
+}
+
+fn positive<const N: i32>(): i32 where { N > 0 } {
+    N
+}
+
+fn main() {
+    let a = route<"users">() //~ E0253
+    let b = route<"/a//b">() //~ E0222
+    let c = route<"/ok">()
+    let d = route<"/ok">()
+    let e = wrap<"bad">()
+    let f = positive<-1>() //~ E0253
+}

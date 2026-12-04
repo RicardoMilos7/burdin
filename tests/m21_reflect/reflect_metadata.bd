@@ -1,0 +1,61 @@
+//@ run
+
+// The rest of the reflection metadata (spec/reflection.md, RFL2): a field's offset, visibility, and doc comment, a
+// type's full `path` and the `params` of a generic instance, the elements of a tuple as its fields, and an array's
+// `len` and `Element` type.
+
+struct Inner {
+    a: u8
+    b: u32
+}
+
+struct Record {
+    /// The record's identifier.
+    id: u64
+    inner: Inner
+    priv flags: (i32, bool)
+    samples: [i16; 3]
+}
+
+struct Pair<A, B> {
+    first: A
+    second: B
+}
+
+type Point3 = (f64, f64, f64)
+type Row = [u16; 5]
+
+fn main() {
+    for f in Record.fields {
+        println("{f.index} {f.name}: {f.type_name} at {f.offset}, pub {f.is_pub}, doc {f.doc:?}")
+    }
+    let fields = Record.fields
+    println("{fields[0].offset} {fields[2].is_pub}")
+    println(Record.path)
+    println(Pair<i32, Inner>.name)
+    for p in Pair<i32, Inner>.params {
+        println("{p.index} {p.name} = {p.type_name}, {p.Type.size} bytes")
+    }
+    let point: Point3 = (1.5, 2.5, 3.5)
+    for f in Point3.fields {
+        println("{f.name}: {f.type_name} at {f.offset} = {point.{f.name}}")
+    }
+    println("{Row.len} of {Row.Element.name}, {Row.Element.size} bytes each")
+    let first: Row.Element = 7
+    println("{first}")
+}
+
+//> 0 id: u64 at 0, pub true, doc Some("The record's identifier.")
+//> 1 inner: Inner at 8, pub true, doc None
+//> 2 flags: (i32, bool) at 16, pub false, doc None
+//> 3 samples: [i16; 3] at 24, pub true, doc None
+//> 0 false
+//> reflect_metadata.Record
+//> Pair<i32, Inner>
+//> 0 A = i32, 4 bytes
+//> 1 B = Inner, 8 bytes
+//> 0: f64 at 0 = 1.5
+//> 1: f64 at 8 = 2.5
+//> 2: f64 at 16 = 3.5
+//> 5 of u16, 2 bytes each
+//> 7

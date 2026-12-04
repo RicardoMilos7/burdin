@@ -150,9 +150,11 @@ def check_expand_reparse() -> None:
                 return [f"expand {label}: the expansion does not check: {chk_err.strip()[:400]}"]
             found = []
             if compare:
-                original = Path(tmp) / f"original_{path.stem}.bd"
+                orig_dir = Path(tmp) / "orig"
+                orig_dir.mkdir()
+                original = orig_dir / path.name
                 harness.write_text(original, harness.read_text(path))
-                a, _, a_code = driver(["run", original.name], cwd=tmp)
+                a, _, a_code = driver(["run", original.name], cwd=orig_dir)
                 b, _, b_code = driver(["run", expanded.name], cwd=tmp)
                 if (a, a_code) != (b, b_code):
                     found.append(f"expand {label}: the expansion prints something else (exit {a_code} vs {b_code})")

@@ -315,6 +315,8 @@ impl Code {
     pub const CONST_IMPURE: Code = Code("E0224");
     /// Constant evaluation exceeded its step budget or call depth (CE8).
     pub const CONST_BUDGET: Code = Code("E0225");
+    /// A `const assert` whose condition is false (`spec/const-eval.md`, CE13).
+    pub const CONST_ASSERT: Code = Code("E0226");
     /// A reflection member used where it does not apply: `fields` or `variants` on a type that is neither a struct
     /// nor an enum (`spec/reflection.md`, RFL2).
     pub const INVALID_REFLECTION: Code = Code("E0230");
@@ -330,6 +332,16 @@ impl Code {
     /// has a method with no default body and no `derive` declaration supplies one (`Drop`, `From`, `Display`, ...).
     /// `spec/derives.md`.
     pub const NOT_DERIVABLE: Code = Code("E0234");
+    /// An invalid `annotation` declaration: a field type an annotation cannot store, an unknown target, or a
+    /// `requires`/`conflicts` name that is no annotation, names the annotation itself, or closes a cycle
+    /// (`spec/reflection.md`, RFL16).
+    pub const INVALID_ANNOTATION_DECL: Code = Code("E0235");
+    /// An invalid annotation use: `#[Name]` where `Name` is no annotation in scope, an annotation on a position its
+    /// `on` list does not allow or on a declaration that takes none, or one written twice on a declaration (RFL17).
+    pub const INVALID_ANNOTATION: Code = Code("E0236");
+    /// An annotation whose `requires` or `conflicts` the declaration breaks: one it requires is missing, or one it
+    /// conflicts with is there too (RFL17).
+    pub const ANNOTATION_RULE: Code = Code("E0237");
     /// `embed` could not read its file: the file is missing, unreadable, or not UTF-8 text (`spec/const-eval.md`,
     /// CE12).
     pub const EMBED_FAILED: Code = Code("E0240");
@@ -345,6 +357,8 @@ impl Code {
     pub const CONST_EVAL: Code = Code("E0251");
     /// A const argument that cannot be inferred from the call (CG6).
     pub const CONST_INFER: Code = Code("E0252");
+    /// A `where` predicate of a generic function that the call's const arguments make false (CG11).
+    pub const CONST_PREDICATE: Code = Code("E0253");
     /// The build configuration is invalid: a dependency has a `build.bd` that the entry package's
     /// `[build] allow` list does not name, or the list names a package that is not a dependency
     /// (`spec/build-scripts.md`, BS2).

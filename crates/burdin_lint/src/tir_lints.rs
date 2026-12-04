@@ -508,7 +508,8 @@ impl An<'_> {
             | K::Field(inner, _)
             | K::Return(Some(inner))
             | K::ArrayRepeat(inner, _)
-            | K::ConstCond(inner) => self.expr(inner, false),
+            | K::ConstCond(inner)
+            | K::ConstAssert { cond: inner, .. } => self.expr(inner, false),
             K::Ref { place, mutable } => {
                 self.expr(place, false);
                 if *mutable {

@@ -1,0 +1,9 @@
+struct Gadget {
+    id: i32
+    priv secret: i32
+}
+
+struct Open {
+    id: i32
+    size: i32
+}

@@ -1,0 +1,43 @@
+//@ compile-fail
+
+// A `str` const argument is a string literal or a `str` constant, a `where` predicate is a `bool` expression, and
+// only a generic free function takes one (spec/const-generics.md, CG10, CG11).
+
+fn valid(path: str): bool { path.starts_with("/") }
+
+fn route<const PATH: str>(): str where valid(PATH) {
+    PATH
+}
+
+fn count<const S: str>(): usize where S.len() { //~ E0003
+    S.len()
+}
+
+fn plain(): i32 where valid("/") { //~ E0250
+    1
+}
+
+struct Router {
+    id: i32
+}
+
+Router {
+    fn add<const P: str>(self): str where valid(P) { //~ E0250
+        P
+    }
+}
+
+struct Name<const N: str> {
+    id: i32
+}
+
+fn named(n: Name<'c'>): i32 { //~ E0250
+    n.id
+}
+
+fn main() {
+    let name = "/x"
+    let a = route<name>() //~ E0250
+    let b = route<3>() //~ E0250
+    let d = count<"abc">()
+}

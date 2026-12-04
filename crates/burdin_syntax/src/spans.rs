@@ -63,6 +63,7 @@ impl Mapper<'_> {
                 (self.f)(&mut c.span);
             }
             Item::Struct(s) => {
+                self.annotations(&mut s.annotations);
                 self.ident(&mut s.name);
                 self.generics(&mut s.generics);
                 s.derives.iter_mut().for_each(|t| self.ty(t));
@@ -70,6 +71,7 @@ impl Mapper<'_> {
                 (self.f)(&mut s.span);
             }
             Item::Enum(e) => {
+                self.annotations(&mut e.annotations);
                 self.ident(&mut e.name);
                 self.generics(&mut e.generics);
                 e.derives.iter_mut().for_each(|t| self.ty(t));
@@ -112,6 +114,7 @@ impl Mapper<'_> {
                 (self.f)(&mut b.span);
             }
             Item::Interface(i) => {
+                self.annotations(&mut i.annotations);
                 self.ident(&mut i.name);
                 self.generics(&mut i.generics);
                 i.requires.iter_mut().for_each(|t| self.ty(t));
@@ -134,10 +137,53 @@ impl Mapper<'_> {
             }
             Item::Derive(d) => {
                 self.ident(&mut d.name);
+                for a in &mut d.assoc {
+                    self.ident(&mut a.name);
+                    self.ty(&mut a.ty);
+                    (self.f)(&mut a.span);
+                }
                 d.methods.iter_mut().for_each(|m| self.fn_decl(m));
                 (self.f)(&mut d.span);
             }
+            Item::ConstAssert(a) => self.const_assert(a),
+            Item::Annotation(a) => {
+                self.ident(&mut a.name);
+                self.idents(&mut a.targets);
+                self.idents(&mut a.requires);
+                self.idents(&mut a.conflicts);
+                // The value struct shares the declaration's name and span, which are mapped once.
+                a.value.name = a.name.clone();
+                a.value.fields.iter_mut().for_each(|fd| self.field_decl(fd));
+                a.defaults.iter_mut().flatten().for_each(|e| self.expr(e));
+                (self.f)(&mut a.span);
+                a.value.span = a.span;
+            }
         }
+    }
+
+    fn annotations(&mut self, list: &mut [Annotation]) {
+        for a in list {
+            self.annotation(a);
+        }
+    }
+
+    fn annotation(&mut self, a: &mut Annotation) {
+        self.ident(&mut a.name);
+        for arg in &mut a.args {
+            if let Some(n) = &mut arg.name {
+                self.ident(n);
+            }
+            self.expr(&mut arg.expr);
+        }
+        (self.f)(&mut a.span);
+    }
+
+    fn const_assert(&mut self, a: &mut ConstAssert) {
+        self.expr(&mut a.cond);
+        if let Some((_, span)) = &mut a.message {
+            (self.f)(span);
+        }
+        (self.f)(&mut a.span);
     }
 
     fn use_decl(&mut self, u: &mut UseDecl) {
@@ -150,11 +196,13 @@ impl Mapper<'_> {
     }
 
     fn field_decl(&mut self, fd: &mut FieldDecl) {
+        self.annotations(&mut fd.annotations);
         self.ident(&mut fd.name);
         self.ty(&mut fd.ty);
     }
 
     fn variant(&mut self, v: &mut Variant) {
+        self.annotations(&mut v.annotations);
         if let Some(s) = &mut v.default_span {
             (self.f)(s);
         }
@@ -191,6 +239,7 @@ impl Mapper<'_> {
     }
 
     fn fn_decl(&mut self, d: &mut FnDecl) {
+        self.annotations(&mut d.annotations);
         self.ident(&mut d.name);
         self.generics(&mut d.generics);
         for p in &mut d.params {
@@ -210,6 +259,9 @@ impl Mapper<'_> {
             self.ty(t);
         }
         self.wheres(&mut d.where_clause);
+        for p in &mut d.preds {
+            self.expr(p);
+        }
         self.block(&mut d.body);
         (self.f)(&mut d.span);
     }
@@ -268,8 +320,29 @@ impl Mapper<'_> {
         (self.f)(&mut b.span);
     }
 
+    fn field_inits(&mut self, fields: &mut [FieldInit]) {
+        for fi in fields {
+            self.ident(&mut fi.name);
+            if let Some(each) = &mut fi.each {
+                self.expr(&mut each.iter);
+                self.expr(&mut each.name);
+                (self.f)(&mut each.span);
+            }
+            if let Some(v) = &mut fi.value {
+                self.expr(v);
+            }
+        }
+    }
+
     fn pat(&mut self, p: &mut Pattern) {
         match &mut p.kind {
+            PatternKind::ReflectVariant { path, name, binding } => {
+                self.idents(path);
+                self.expr(name);
+                if let Some(b) = binding {
+                    self.ident(b);
+                }
+            }
             PatternKind::Wild | PatternKind::Lit(_) | PatternKind::Range(..) => {}
             PatternKind::Rest(name) => {
                 if let Some(name) = name {
@@ -351,6 +424,8 @@ impl Mapper<'_> {
                 self.expr(body);
             }
             ExprKind::Interp(parts) => self.parts(parts),
+            ExprKind::ConstAssert(a) => self.const_assert(a),
+            ExprKind::AnnotationValue(a) => self.annotation(a),
             ExprKind::Name { name, args } => {
                 self.ident(name);
                 args.iter_mut().for_each(|a| self.ty(a));
@@ -456,24 +531,19 @@ impl Mapper<'_> {
                 if let Some((_, args)) = type_args {
                     args.iter_mut().for_each(|a| self.ty(a));
                 }
-                for fi in fields {
-                    self.ident(&mut fi.name);
-                    if let Some(v) = &mut fi.value {
-                        self.expr(v);
-                    }
-                }
+                self.field_inits(fields);
                 if let Some(b) = base {
                     self.expr(b);
                 }
             }
             ExprKind::Target(name) => self.ident(name),
+            ExprKind::ReflectLit { ty, name, fields } => {
+                self.expr(ty);
+                self.expr(name);
+                self.field_inits(fields);
+            }
             ExprKind::TargetStruct(fields, base) => {
-                for fi in fields {
-                    self.ident(&mut fi.name);
-                    if let Some(v) = &mut fi.value {
-                        self.expr(v);
-                    }
-                }
+                self.field_inits(fields);
                 if let Some(b) = base {
                     self.expr(b);
                 }

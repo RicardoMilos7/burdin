@@ -193,7 +193,30 @@ impl FnCx<'_> {
         if !ok {
             return error_expr(span);
         }
-        let (params, ret, callee) = if self.symbolic || targs.iter().any(|t| globals.ty_has_param(t)) {
+        let concrete = !(self.symbolic || targs.iter().any(|t| globals.ty_has_param(t)));
+        // Each `where` predicate of the callee, as a check of its instance for these arguments (CG11). The checks
+        // are made first: a missing instance is requested, and the body is checked again once it exists.
+        let mut checks = Vec::new();
+        if concrete {
+            for &(pg, pred_span) in &info.preds {
+                match globals.fn_instances.get(&(pg, targs.clone())) {
+                    Some(&pf) => {
+                        let cond = mk(tir::ExprKind::Call(pf, Vec::new(), Vec::new()), Ty::Bool, span);
+                        let check = tir::ExprKind::ConstAssert {
+                            cond: Box::new(cond),
+                            message: Some(crate::globals::Globals::instance_name(&id.name, &targs)),
+                            predicate: Some(pred_span),
+                        };
+                        checks.push(tir::Stmt::Expr(mk(check, Ty::Unit, span)));
+                    }
+                    None => {
+                        self.globals.requests.borrow_mut().push(Request::Func(pg, targs.clone()));
+                        return error_expr(span);
+                    }
+                }
+            }
+        }
+        let (params, ret, callee) = if !concrete {
             // Inside symbolic code there is no instance to call; the types are all that matters.
             let env: Vec<(String, Ty)> = info.params.iter().cloned().zip(targs).collect();
             let params = pattern.params.iter().map(|p| globals.subst_param(p, &env)).collect();
@@ -208,6 +231,7 @@ impl FnCx<'_> {
                     let decl_span = globals.fn_spans[info.identity.0];
                     let fn_name = info.name.clone();
                     if self.check_instantiation_depth(&targs, None, span, "function", &fn_name, Some(decl_span)) {
+                        self.globals.call_origins.borrow_mut().entry((false, g, targs.clone())).or_insert(span);
                         self.globals.requests.borrow_mut().push(Request::Func(g, targs));
                     }
                     return error_expr(span);
@@ -219,7 +243,12 @@ impl FnCx<'_> {
         let Some(checked) = self.args_pre_ordered(&id.name, &params, args, None, span, Some(written)) else {
             return error_expr(span);
         };
-        mk(tir::ExprKind::Call(callee, checked.args, checked.order), ret, span)
+        let call = mk(tir::ExprKind::Call(callee, checked.args, checked.order), ret.clone(), span);
+        if checks.is_empty() {
+            return call;
+        }
+        // The checks are replaced by `()` while compiling, so the call is all that remains.
+        mk(tir::ExprKind::Block(tir::Block { stmts: checks, tail: Some(Box::new(call)), close: span }), ret, span)
     }
 
     /// The bindings an explicit type-argument list gives a call (`f<T>(...)`, `spec/arguments.md`, TA1-TA4): one per
@@ -1190,6 +1219,7 @@ impl FnCx<'_> {
         let Some(&f) = globals.method_instances.get(&(info.template, targs.clone())) else {
             let decl_span = globals.fn_spans[info.identity.0];
             if self.check_instantiation_depth(&targs, Some(&recv.ty), span, "method", name, Some(decl_span)) {
+                self.globals.call_origins.borrow_mut().entry((true, info.template, targs.clone())).or_insert(span);
                 self.globals.requests.borrow_mut().push(Request::Method(info.template, targs));
             }
             return error_expr(span);
@@ -1293,6 +1323,7 @@ impl FnCx<'_> {
         let Some(&f) = globals.method_instances.get(&(info.template, targs.clone())) else {
             let decl_span = globals.fn_spans[info.identity.0];
             if self.check_instantiation_depth(&targs, None, span, "method", name, Some(decl_span)) {
+                self.globals.call_origins.borrow_mut().entry((true, info.template, targs.clone())).or_insert(span);
                 self.globals.requests.borrow_mut().push(Request::Method(info.template, targs));
             }
             return error_expr(span);
@@ -1429,6 +1460,7 @@ impl FnCx<'_> {
             let decl_span = globals.fn_spans[info.identity.0];
             let fn_name = info.name.clone();
             if self.check_instantiation_depth(&targs, Some(&recv.ty), span, "function", &fn_name, Some(decl_span)) {
+                self.globals.call_origins.borrow_mut().entry((false, g, targs.clone())).or_insert(span);
                 self.globals.requests.borrow_mut().push(Request::Func(g, targs));
             }
             return error_expr(span);

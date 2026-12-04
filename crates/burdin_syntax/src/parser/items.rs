@@ -124,6 +124,142 @@ impl Parser<'_> {
 
     pub(super) fn item(&mut self) -> PResult<Option<Item>> {
         let start = self.span();
+        let annotations = self.annotation_lists()?;
+        let mut item = self.item_after_annotations(start)?;
+        if annotations.is_empty() {
+            return Ok(item);
+        }
+        match &mut item {
+            Some(Item::Struct(s)) => s.annotations = annotations,
+            Some(Item::Enum(e)) => e.annotations = annotations,
+            Some(Item::Fn(f)) => f.annotations = annotations,
+            Some(Item::Interface(i)) => i.annotations = annotations,
+            _ => {
+                self.diags.error(
+                    Code::INVALID_ANNOTATION,
+                    annotations[0].span,
+                    "annotations are written on a struct, an enum, a field, a variant, a function, or an \
+                     interface (spec/reflection.md, RFL17)",
+                );
+            }
+        }
+        Ok(item)
+    }
+
+    /// `#[A, B(x: 1)]`, any number of times: the annotations written before a declaration (`spec/reflection.md`,
+    /// RFL17). `#[A] #[B]` is the same as `#[A, B]`. Empty when the next token is not `#`.
+    pub(super) fn annotation_lists(&mut self) -> PResult<Vec<Annotation>> {
+        let mut out = Vec::new();
+        while self.at(&TokenKind::Hash) {
+            self.bump();
+            self.open(&TokenKind::LBracket, false)?;
+            while !self.at(&TokenKind::RBracket) {
+                let name = self.ident("an annotation name")?;
+                let mut args = Vec::new();
+                if self.at(&TokenKind::LParen) {
+                    self.open(&TokenKind::LParen, false)?;
+                    while !self.at(&TokenKind::RParen) {
+                        let arg_name = match self.kind().clone() {
+                            TokenKind::Ident(text) if self.nth_kind(1) == &TokenKind::Colon => {
+                                let t = self.bump();
+                                self.bump();
+                                Some(Ident { name: text, span: t.span })
+                            }
+                            _ => None,
+                        };
+                        let expr = self.expr()?;
+                        args.push(Arg { name: arg_name, mut_marker: false, mut_span: None, expr });
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.close(&TokenKind::RParen)?;
+                }
+                out.push(Annotation { span: name.span.to(self.prev_span()), name, args });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.close(&TokenKind::RBracket)?;
+        }
+        Ok(out)
+    }
+
+    /// `annotation Name on t1, t2 requires A conflicts B { field: Ty = default }` (`spec/reflection.md`, RFL16).
+    /// `annotation` is contextual: it starts an item only when a name follows it.
+    fn at_annotation_decl(&self) -> bool {
+        matches!(self.kind(), TokenKind::Ident(word) if word == "annotation")
+            && matches!(self.nth_kind(1), TokenKind::Ident(_))
+    }
+
+    fn annotation_decl(&mut self, is_priv: bool, start: Span) -> PResult<AnnotationDecl> {
+        self.bump();
+        let name = self.ident("an annotation name")?;
+        let mut targets = Vec::new();
+        let mut requires = Vec::new();
+        let mut conflicts = Vec::new();
+        loop {
+            let word = match self.kind() {
+                TokenKind::Ident(w) if matches!(w.as_str(), "on" | "requires" | "conflicts") => w.clone(),
+                _ => break,
+            };
+            self.bump();
+            loop {
+                let span = self.span();
+                let entry = match self.kind().clone() {
+                    TokenKind::Struct => "struct".to_string(),
+                    TokenKind::Enum => "enum".to_string(),
+                    TokenKind::Fn => "fn".to_string(),
+                    TokenKind::Interface => "interface".to_string(),
+                    TokenKind::Ident(text) => text,
+                    _ => return Err(self.unexpected("a name")),
+                };
+                self.bump();
+                let ident = Ident { name: entry, span };
+                match word.as_str() {
+                    "on" => targets.push(ident),
+                    "requires" => requires.push(ident),
+                    _ => conflicts.push(ident),
+                }
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        let mut fields = Vec::new();
+        let mut defaults = Vec::new();
+        if self.at(&TokenKind::LBrace) && !self.tok().nl_before {
+            self.open(&TokenKind::LBrace, true)?;
+            if !self.at(&TokenKind::RBrace) {
+                loop {
+                    let field = self.ident("a field name")?;
+                    self.expect(&TokenKind::Colon)?;
+                    let ty = self.ty()?;
+                    let default = if self.eat(&TokenKind::Eq) { Some(self.expr()?) } else { None };
+                    fields.push(FieldDecl { is_priv: false, name: field, ty, annotations: Vec::new() });
+                    defaults.push(default);
+                    if !self.brace_list_sep("field")? {
+                        break;
+                    }
+                }
+            }
+            self.close(&TokenKind::RBrace)?;
+        }
+        let span = start.to(self.prev_span());
+        let value = StructDecl {
+            is_priv,
+            annotations: Vec::new(),
+            name: name.clone(),
+            generics: Vec::new(),
+            repr_c: false,
+            derives: Vec::new(),
+            fields,
+            span,
+        };
+        Ok(AnnotationDecl { is_priv, name, targets, requires, conflicts, value, defaults, span })
+    }
+
+    fn item_after_annotations(&mut self, start: Span) -> PResult<Option<Item>> {
         let is_priv = self.eat(&TokenKind::Priv);
         // `blocking fn` is contextual: it is only a marker inside an `extern "C" { ... }` block, so at item level
         // it is reported and then read as the function it precedes (`spec/io.md`, IO4).
@@ -158,9 +294,13 @@ impl Parser<'_> {
             TokenKind::Error => Ok(Some(Item::ErrorEnum(self.error_enum_decl(is_priv, start)?))),
             TokenKind::Interface => Ok(Some(Item::Interface(self.interface_decl(is_priv, start)?))),
             TokenKind::Type => Ok(Some(Item::TypeAlias(self.type_alias(is_priv, start)?))),
+            TokenKind::Const if !is_priv && self.at_const_assert() => Ok(Some(Item::ConstAssert(self.const_assert()?))),
             TokenKind::Const => Ok(Some(Item::Const(self.const_decl(is_priv, start)?))),
             TokenKind::Extern => Ok(Some(self.extern_item(is_priv, start)?)),
             TokenKind::Reserved(word) if word == "derive" => Ok(Some(Item::Derive(self.derive_decl(is_priv, start)?))),
+            TokenKind::Ident(_) if self.at_annotation_decl() => {
+                Ok(Some(Item::Annotation(self.annotation_decl(is_priv, start)?)))
+            }
             TokenKind::Ident(_) | TokenKind::SelfType if !is_priv => Ok(Some(Item::Impl(self.impl_block(start)?))),
             // `[T]: Interface { ... }` and `(A, B): Interface { ... }`: an impl block on a built-in slice, array, or
             // tuple type (`spec/impls.md`, IM10).
@@ -319,11 +459,12 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         if !self.at(&TokenKind::RBrace) {
             loop {
+                let annotations = self.annotation_lists()?;
                 let is_priv = self.eat(&TokenKind::Priv);
                 let name = self.ident("a field name")?;
                 self.expect(&TokenKind::Colon)?;
                 let ty = self.ty()?;
-                fields.push(FieldDecl { is_priv, name, ty });
+                fields.push(FieldDecl { is_priv, name, ty, annotations });
                 if !self.brace_list_sep("field")? {
                     break;
                 }
@@ -340,7 +481,16 @@ impl Parser<'_> {
         let derives = self.derives()?;
         let repr_c = self.repr_c()?;
         let fields = self.field_list()?;
-        Ok(StructDecl { is_priv, name, generics, repr_c, derives, fields, span: start.to(self.prev_span()) })
+        Ok(StructDecl {
+            is_priv,
+            annotations: Vec::new(),
+            name,
+            generics,
+            repr_c,
+            derives,
+            fields,
+            span: start.to(self.prev_span()),
+        })
     }
 
     /// The contextual marker `repr(C)` after a struct name (issue #490).
@@ -372,6 +522,7 @@ impl Parser<'_> {
         let mut variants = Vec::new();
         if !self.at(&TokenKind::RBrace) {
             loop {
+                let annotations = self.annotation_lists()?;
                 let default_span = if matches!(self.kind(), TokenKind::Ident(w) if w == "default")
                     && self
                         .toks
@@ -386,14 +537,22 @@ impl Parser<'_> {
                 };
                 let vname = self.ident("a variant name")?;
                 let kind = self.variant_kind()?;
-                variants.push(Variant { default_span, name: vname, kind });
+                variants.push(Variant { annotations, default_span, name: vname, kind });
                 if !self.brace_list_sep("variant")? {
                     break;
                 }
             }
         }
         self.close(&TokenKind::RBrace)?;
-        Ok(EnumDecl { is_priv, name, generics, derives, variants, span: start.to(self.prev_span()) })
+        Ok(EnumDecl {
+            is_priv,
+            annotations: Vec::new(),
+            name,
+            generics,
+            derives,
+            variants,
+            span: start.to(self.prev_span()),
+        })
     }
 
     /// The optional payload of a variant: `(Type, ...)` or `{ field: Type, ... }`. A `{` on a new line starts the
@@ -478,20 +637,75 @@ impl Parser<'_> {
         self.bump(); // `derive`
         let name = self.ident("a derive name")?;
         self.open(&TokenKind::LBrace, true)?;
+        let mut assoc = Vec::new();
         let mut methods = Vec::new();
         while !self.at(&TokenKind::RBrace) {
             if self.at_eof() {
                 return Err(self.unexpected("`}`"));
             }
+            if self.at(&TokenKind::Type) {
+                assoc.push(self.assoc_binding()?);
+                continue;
+            }
             let fn_start = self.span();
             let method_priv = self.eat(&TokenKind::Priv);
+            if self.at(&TokenKind::Const) {
+                methods.push(self.assoc_const(method_priv, fn_start, false)?.0);
+                continue;
+            }
             if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
-                return Err(self.unexpected("a method"));
+                return Err(self.unexpected("a method, an associated constant, or an associated type binding"));
             }
             methods.push(self.member_fn_decl(method_priv, fn_start)?);
         }
         self.close(&TokenKind::RBrace)?;
-        Ok(DeriveDecl { is_priv, name, methods, span: start.to(self.prev_span()) })
+        Ok(DeriveDecl { is_priv, name, assoc, methods, span: start.to(self.prev_span()) })
+    }
+
+    /// `type Name = Type`: the binding of an interface's associated type (`spec/associated-types.md`, AT2).
+    fn assoc_binding(&mut self) -> PResult<AssocBinding> {
+        let at = self.span();
+        self.bump(); // `type`
+        let name = self.ident("an associated type name")?;
+        self.expect(&TokenKind::Eq)?;
+        let ty = self.ty()?;
+        Ok(AssocBinding { name, ty, span: at.to(self.prev_span()) })
+    }
+
+    /// `const NAME: Type = expr`, or `const NAME: Type` in an interface (`body_optional`): an associated constant
+    /// (`spec/associated-types.md`, AT8), held as a function with no parameters whose body is the initializer.
+    fn assoc_const(&mut self, is_priv: bool, start: Span, body_optional: bool) -> PResult<(FnDecl, bool)> {
+        self.expect(&TokenKind::Const)?;
+        let name = self.member_name("a constant name")?;
+        self.expect(&TokenKind::Colon)?;
+        let ret = Some(self.ty()?);
+        let (body, has_body) = if self.eat(&TokenKind::Eq) {
+            let value = self.expr()?;
+            let span = value.span;
+            (Block { stmts: vec![Stmt::Expr(value)], span }, true)
+        } else if body_optional {
+            (Block { stmts: Vec::new(), span: start.to(self.prev_span()) }, false)
+        } else {
+            return Err(self.unexpected("`=` and the constant's value"));
+        };
+        let decl = FnDecl {
+            is_priv,
+            is_unsafe: false,
+            is_blocking: false,
+            name,
+            generics: Vec::new(),
+            params: Vec::new(),
+            is_vararg: false,
+            ret,
+            where_clause: Vec::new(),
+            body,
+            has_body,
+            is_const: true,
+            preds: Vec::new(),
+            annotations: Vec::new(),
+            span: start.to(self.prev_span()),
+        };
+        Ok((decl, has_body))
     }
 
     pub(super) fn impl_block(&mut self, start: Span) -> PResult<ImplBlock> {
@@ -508,18 +722,17 @@ impl Parser<'_> {
             // `type Name = Type`: the binding of an interface's associated type
             // (`spec/associated-types.md`, AT2).
             if self.at(&TokenKind::Type) {
-                let at = self.span();
-                self.bump();
-                let name = self.ident("an associated type name")?;
-                self.expect(&TokenKind::Eq)?;
-                let ty = self.ty()?;
-                assoc.push(AssocBinding { name, ty, span: at.to(self.prev_span()) });
+                assoc.push(self.assoc_binding()?);
                 continue;
             }
             let fn_start = self.span();
             let is_priv = self.eat(&TokenKind::Priv);
+            if self.at(&TokenKind::Const) {
+                methods.push(self.assoc_const(is_priv, fn_start, false)?.0);
+                continue;
+            }
             if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
-                return Err(self.unexpected("a method or an associated type binding"));
+                return Err(self.unexpected("a method, an associated constant, or an associated type binding"));
             }
             methods.push(self.member_fn_decl(is_priv, fn_start)?);
         }
@@ -585,6 +798,9 @@ impl Parser<'_> {
             where_clause: Vec::new(),
             body: Block { stmts, span: body_span },
             has_body: true,
+            is_const: false,
+            preds: Vec::new(),
+            annotations: Vec::new(),
             span,
         };
         // `crate::error_item::wrap_test_failures` splits the function above into the body
@@ -602,6 +818,9 @@ impl Parser<'_> {
             where_clause: Vec::new(),
             body: Block { stmts: Vec::new(), span: body_span },
             has_body: true,
+            is_const: false,
+            preds: Vec::new(),
+            annotations: Vec::new(),
             span,
         };
         Ok(TestDecl { name, name_span, attrs, func, body_func, span })
@@ -681,6 +900,9 @@ impl Parser<'_> {
             where_clause: Vec::new(),
             body: Block { stmts, span: body_span },
             has_body: true,
+            is_const: false,
+            preds: Vec::new(),
+            annotations: Vec::new(),
             span,
         };
         Ok(BenchDecl { name, name_span, func, span })
@@ -742,14 +964,28 @@ impl Parser<'_> {
             }
             let fn_start = self.span();
             let is_priv = self.eat(&TokenKind::Priv);
+            if self.at(&TokenKind::Const) {
+                let (decl, has_body) = self.assoc_const(is_priv, fn_start, true)?;
+                methods.push(InterfaceFn { decl, has_body });
+                continue;
+            }
             if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
-                return Err(self.unexpected("a method or an associated type"));
+                return Err(self.unexpected("a method, an associated constant, or an associated type"));
             }
             let (decl, has_body) = self.fn_decl_opt(is_priv, fn_start, true, false, true)?;
             methods.push(InterfaceFn { decl, has_body });
         }
         self.close(&TokenKind::RBrace)?;
-        Ok(InterfaceDecl { is_priv, name, generics, requires, associated, methods, span: start.to(self.prev_span()) })
+        Ok(InterfaceDecl {
+            is_priv,
+            annotations: Vec::new(),
+            name,
+            generics,
+            requires,
+            associated,
+            methods,
+            span: start.to(self.prev_span()),
+        })
     }
 
     /// Whether the `fn` (or `unsafe fn`) at the current position is an extension method (`crate::lookahead`).
@@ -865,7 +1101,8 @@ impl Parser<'_> {
         self.close(&TokenKind::RParen)?;
         generics = self.desugar_impl_params(generics, &mut params);
         let ret = if self.eat(&TokenKind::Colon) { Some(self.ty()?) } else { None };
-        let where_clause = if self.at(&TokenKind::Where) { self.where_clause()? } else { Vec::new() };
+        let (where_clause, preds) =
+            if self.at(&TokenKind::Where) { self.where_clause_with_preds(true)? } else { (Vec::new(), Vec::new()) };
         if body_optional && !self.at(&TokenKind::LBrace) {
             let span = start.to(self.prev_span());
             let body = Block { stmts: Vec::new(), span };
@@ -882,6 +1119,9 @@ impl Parser<'_> {
                     where_clause,
                     body,
                     has_body: false,
+                    is_const: false,
+                    preds,
+                    annotations: Vec::new(),
                     span,
                 },
                 false,
@@ -903,6 +1143,9 @@ impl Parser<'_> {
                 where_clause,
                 body,
                 has_body: true,
+                is_const: false,
+                preds,
+                annotations: Vec::new(),
                 span,
             },
             true,
@@ -933,6 +1176,42 @@ impl Parser<'_> {
     pub(super) fn static_keyword(&mut self) -> ConstKind {
         self.bump();
         if self.eat(&TokenKind::Mut) { ConstKind::StaticMut } else { ConstKind::Static }
+    }
+
+    /// `const assert(`: a compile-time assertion, not a constant named `assert` (`spec/const-eval.md`, CE13).
+    pub(super) fn at_const_assert(&self) -> bool {
+        self.at(&TokenKind::Const)
+            && matches!(self.nth_kind(1), TokenKind::Ident(name) if name == "assert")
+            && matches!(self.nth_kind(2), TokenKind::LParen)
+    }
+
+    /// `const assert(cond)` or `const assert(cond, "message")`, as an item or a statement.
+    pub(super) fn const_assert(&mut self) -> PResult<ConstAssert> {
+        let start = self.expect(&TokenKind::Const)?.span;
+        self.bump();
+        self.open(&TokenKind::LParen, false)?;
+        let cond = self.expr()?;
+        let mut message = None;
+        if self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RParen) {
+            let span = self.span();
+            match self.kind().clone() {
+                TokenKind::Str(text) => {
+                    self.bump();
+                    message = Some((text, span));
+                }
+                _ => {
+                    self.diags.error(
+                        Code::SYNTAX,
+                        span,
+                        "the message of `const assert` is a string literal (`spec/const-eval.md`, CE13)",
+                    );
+                    self.expr()?;
+                }
+            }
+            self.eat(&TokenKind::Comma);
+        }
+        let close = self.close(&TokenKind::RParen)?;
+        Ok(ConstAssert { cond, message, span: start.to(close.span) })
     }
 
     pub(super) fn const_decl(&mut self, is_priv: bool, start: Span) -> PResult<ConstDecl> {
@@ -1049,17 +1328,38 @@ impl Parser<'_> {
     }
 
     pub(super) fn where_clause(&mut self) -> PResult<Vec<WherePred>> {
+        Ok(self.where_clause_with_preds(false)?.0)
+    }
+
+    /// A `where` clause: bounds (`T: Bound`), and, on a function (`allow_preds`), `bool` const predicates such as
+    /// `valid_route(PATH)`, `!empty(S)`, or `{ N > 0 }` (`spec/const-generics.md`, CG11). A predicate starts with
+    /// `{`, `!`, or a path followed by `(`, none of which can start a bound.
+    fn where_clause_with_preds(&mut self, allow_preds: bool) -> PResult<(Vec<WherePred>, Vec<Expr>)> {
         self.expect(&TokenKind::Where)?;
+        let mut bounds_list = Vec::new();
         let mut preds = Vec::new();
         loop {
-            let ty = self.ty()?;
-            self.expect(&TokenKind::Colon)?;
-            let bounds = self.bounds()?;
-            preds.push(WherePred { ty, bounds });
+            if crate::lookahead::where_predicate_ahead(&self.toks, self.pos) {
+                let pred = self.expr_r(super::Restriction::NoStructLiteral)?;
+                if allow_preds {
+                    preds.push(pred);
+                } else {
+                    self.diags.error(
+                        Code::SYNTAX,
+                        pred.span,
+                        "a `where` predicate is allowed only on a function: it is checked at each call",
+                    );
+                }
+            } else {
+                let ty = self.ty()?;
+                self.expect(&TokenKind::Colon)?;
+                let bounds = self.bounds()?;
+                bounds_list.push(WherePred { ty, bounds });
+            }
             if !self.eat(&TokenKind::Comma) || self.at(&TokenKind::LBrace) {
                 break;
             }
         }
-        Ok(preds)
+        Ok((bounds_list, preds))
     }
 }

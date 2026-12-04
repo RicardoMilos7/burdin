@@ -1,0 +1,35 @@
+// `str` const arguments, `where` predicates (spec/const-generics.md, CG10, CG11), and fields named by a `str` const
+// parameter (spec/reflection.md, RFL15).
+
+fn route<const PATH: str>(handler: String): String where valid_route(PATH) {
+    format("{} -> {}", PATH, handler)
+}
+
+fn checked<const P: str>(): str
+where
+    valid_route(P),
+    P.len() < 10,
+{
+    P
+}
+
+fn bounded<T, const P: str>(x: T): str
+where
+    T: Display,
+    !P.is_empty(),
+{
+    P
+}
+
+fn get<T, const F: str>(own x: T): T.field<F> {
+    x.{F}
+}
+
+fn index<T, const F: str>(): usize {
+    1 << T.field_index<F>
+}
+
+fn main() {
+    let r = route<"/users">(String.from("u"))
+    let t: Tag<"b"> = tag<"b">(3)
+}

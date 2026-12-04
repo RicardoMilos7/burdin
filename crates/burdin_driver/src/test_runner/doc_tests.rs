@@ -230,6 +230,7 @@ fn doc_targets(text: &str, item: &ast::Item) -> Vec<(String, u32)> {
             push(&mut out, format!("{recv}.{}", x.func.name.name), x.func.span)
         }
         ast::Item::Const(c) => push(&mut out, name_of(&c.name), c.span),
+        ast::Item::ConstAssert(_) => {}
         ast::Item::Struct(s) => {
             push(&mut out, name_of(&s.name), s.span);
             for field in &s.fields {
@@ -251,6 +252,12 @@ fn doc_targets(text: &str, item: &ast::Item) -> Vec<(String, u32)> {
             }
         }
         ast::Item::TypeAlias(a) => push(&mut out, name_of(&a.name), a.span),
+        ast::Item::Annotation(a) => {
+            push(&mut out, name_of(&a.name), a.span);
+            for field in &a.value.fields {
+                push(&mut out, format!("{}.{}", a.name.name, field.name.name), field.name.span);
+            }
+        }
         ast::Item::Impl(b) => {
             // The parser adds the impl blocks a `derives (...)` clause and an `error enum` generate; their methods
             // carry no doc comment of their own.

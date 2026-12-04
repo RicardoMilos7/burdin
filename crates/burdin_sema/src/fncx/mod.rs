@@ -2,6 +2,7 @@
 //! scopes, loops, module, and `unsafe` depth); its methods are split by what they check, one file per theme.
 
 mod aggregate;
+mod annotations;
 mod any;
 mod builtin_impls;
 mod call;
@@ -21,7 +22,7 @@ mod literals;
 mod opaque;
 mod operators;
 mod pattern;
-mod reflect;
+pub(crate) mod reflect;
 mod serial;
 mod stmt;
 pub(crate) mod suggest;
@@ -101,6 +102,9 @@ struct FnCx<'a> {
     self_ty: Option<Ty>,
     /// The `self` parameter of the method being checked.
     self_local: Option<LocalId>,
+    /// For a generic instance, the call that first asked for it: where an error its `str` const arguments cause is
+    /// reported (RFL15).
+    pub(super) origin: Option<Span>,
     /// What the type parameters in scope stand for.
     subst: Vec<(String, Ty)>,
     /// The bounds of the type parameters in scope (symbolic checks only).
@@ -184,6 +188,7 @@ impl<'a> FnCx<'a> {
             loops: Vec::new(),
             self_ty,
             self_local: None,
+            origin: None,
             subst: Vec::new(),
             bounds: Vec::new(),
             module,
@@ -216,6 +221,24 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn resolve(&mut self, ty: &ast::Type) -> Ty {
+        // `f.Type` where `f` is a local but not the variable of an unrolled reflection loop (RFL4).
+        if let ast::TypeKind::Path(segments) = &ty.kind
+            && segments.len() >= 2
+            && segments[1].name.name == "Type"
+            && !self.subst.iter().any(|(n, _)| *n == format!("{}.Type", segments[0].name.name))
+            && self.lookup(&segments[0].name.name).is_some()
+        {
+            self.diags.error(
+                Code::INVALID_COMPUTED_FIELD,
+                ty.span,
+                format!(
+                    "`{}.Type` names a type only for the variable of a `for` over `Type.fields` or `Type.params`, \
+                     which stands for one item while compiling (spec/reflection.md, RFL4)",
+                    segments[0].name.name
+                ),
+            );
+            return Ty::Error;
+        }
         self.globals.resolve_type_bounded(ty, self.self_ty.as_ref(), &self.subst, &self.bounds, self.module, self.diags)
     }
 
@@ -308,6 +331,9 @@ impl<'a> FnCx<'a> {
 
     /// If `e` names a type (and no value hides it), that type: the left side of `Point.new` or `Shape.Circle`.
     pub(super) fn type_path(&mut self, e: &ast::Expr) -> Option<PathTy> {
+        if let Some(ty) = self.reflect_type_path(e) {
+            return Some(PathTy::Ty(ty));
+        }
         let ast::ExprKind::Name { name, args } = &e.kind else { return None };
         if name.name == "Self" {
             if !args.is_empty() {
@@ -327,6 +353,14 @@ impl<'a> FnCx<'a> {
         }
         if args.is_empty() {
             if let Some((_, t)) = self.subst.iter().find(|(n, _)| *n == name.name) {
+                // A const parameter is a value (CG5): `S.len()` calls a method of the value `S`.
+                let is_const = self
+                    .bounds
+                    .iter()
+                    .any(|(n, bs)| *n == name.name && crate::globals::Globals::const_param_ty(bs).is_some());
+                if is_const {
+                    return None;
+                }
                 return Some(PathTy::Ty(t.clone()));
             }
             if let Some(TypeName::GenericAdt(g)) = self.globals.type_name(self.module, &name.name) {

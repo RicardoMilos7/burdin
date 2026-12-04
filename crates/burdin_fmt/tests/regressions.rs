@@ -181,3 +181,45 @@ fn format_partial_formats_valid_items_around_a_syntax_error() {
     assert!(diags.has_errors());
     assert_eq!(output.as_deref(), Some("fn before() {\n    1\n}\n\nfn  broken( {\n\nfn after() {\n    2\n}\n"));
 }
+
+#[test]
+fn annotations_format_and_merge() {
+    let src = "\
+annotation Rename on struct,field{name:str}
+annotation Skip on field
+
+#[Table(\"users\")]
+#[Rename(\"user\")]
+struct User {
+    #[Rename( \"id\" )] id: u64
+    #[Skip] #[Count] cache: i64
+}
+
+enum Color {
+    Red
+    #[Rename(\"verde\")]
+    Green
+}
+";
+    let expected = "\
+annotation Rename on struct, field {
+    name: str,
+}
+annotation Skip on field
+
+#[Table(\"users\"), Rename(\"user\")]
+struct User {
+    #[Rename(\"id\")] id: u64,
+    #[Skip, Count] cache: i64,
+}
+
+enum Color {
+    Red,
+    #[Rename(\"verde\")] Green,
+}
+";
+    let once = format(src);
+    assert_eq!(once, expected);
+    let twice = format(&once);
+    assert_eq!(twice, expected);
+}

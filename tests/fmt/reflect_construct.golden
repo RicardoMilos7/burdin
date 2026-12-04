@@ -1,0 +1,20 @@
+// Reflective struct literals and variant patterns (spec/reflection.md, RFL13, RFL14).
+
+fn zero(): Point {
+    Point { for f in Point.fields { .{f.name}: f.Type.default() } }
+}
+
+fn dup(s: Shape): Shape {
+    for v in Shape.variants {
+        if let Shape.{v.name}(p) = s {
+            return Shape.{v.name} { for f in v.fields { .{f.name}: p.{f.name}.clone() } }
+        }
+        if let .{v.name}(_) = s {
+            return Shape.{"Empty"} {}
+        }
+    }
+    Point {
+        for f in Point.fields { .{f.name}: a_rather_long_function_name_for_the_value(f.index, f.name, f.Type.size) },
+        extra: 1,
+    }
+}

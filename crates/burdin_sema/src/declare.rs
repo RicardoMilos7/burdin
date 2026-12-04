@@ -54,6 +54,10 @@ impl<'t> Sema<'t> {
             self.declare_derive(module, d, diags);
             return;
         }
+        if let ast::Item::Annotation(a) = item {
+            self.declare_annotation(module, a, diags);
+            return;
+        }
         if let ast::Item::Interface(i) = item {
             let name = &i.name.name;
             let module_info = &self.globals.modules[module];
@@ -297,6 +301,7 @@ impl<'t> Sema<'t> {
                     name: m.decl.name.name.clone(),
                     sig: Signature::placeholder(),
                     has_default: m.has_body,
+                    is_const: m.decl.is_const,
                     is_unsafe: m.decl.is_unsafe,
                     generic: !m.decl.generics.is_empty(),
                     params: m.decl.generics.iter().map(|g| g.name.name.clone()).collect(),
@@ -364,10 +369,95 @@ impl<'t> Sema<'t> {
         }
     }
 
+    /// `fn f<...>(): bool { <pred> }` for the `index`th `where` predicate of the generic function `f`: the same
+    /// parameters and bounds, no value parameters, and the predicate as the body (CG11). Its name has a `#`, so no
+    /// program can name it.
+    fn predicate_fn(&self, f: &ast::FnDecl, pred: &ast::Expr, index: usize) -> &'t ast::FnDecl {
+        let bool_ty = ast::Type {
+            kind: ast::TypeKind::Path(vec![ast::PathSegment {
+                name: ast::Ident { name: "bool".to_string(), span: pred.span },
+                args: Vec::new(),
+            }]),
+            span: pred.span,
+        };
+        Box::leak(Box::new(ast::FnDecl {
+            is_priv: true,
+            is_unsafe: false,
+            is_blocking: false,
+            name: ast::Ident { name: format!("{}#where{index}", f.name.name), span: pred.span },
+            generics: f.generics.clone(),
+            params: Vec::new(),
+            is_vararg: false,
+            ret: Some(bool_ty),
+            where_clause: f.where_clause.clone(),
+            body: ast::Block { stmts: vec![ast::Stmt::Expr(pred.clone())], span: pred.span },
+            has_body: true,
+            is_const: false,
+            preds: Vec::new(),
+            annotations: Vec::new(),
+            span: pred.span,
+        }))
+    }
+
+    /// Registers a generic function the compiler made, which no name in the program reaches, and returns its index.
+    fn declare_hidden_generic(&mut self, f: &'t ast::FnDecl, module: usize) -> usize {
+        let params: Vec<String> = f.generics.iter().map(|g| g.name.name.clone()).collect();
+        let bounds: Vec<Vec<Bound>> = vec![Vec::new(); params.len()];
+        let env = params.iter().cloned().zip(bounds.iter().cloned()).collect();
+        let subst = params.iter().map(|p| (p.clone(), param_ty(p))).collect();
+        let full = self.globals.qualified(module, &f.name.name);
+        let identity = self.push_fn(FnItem {
+            decl: f,
+            name: full.clone(),
+            module,
+            self_ty: None,
+            subst,
+            bounds: env,
+            symbolic: true,
+            check_body: true,
+            is_unsafe: false,
+            is_exported: false,
+        });
+        let index = self.globals.generic_fns.len();
+        self.globals.generic_fns.push(GenericFn {
+            name: full,
+            module,
+            is_unsafe: false,
+            params,
+            bounds,
+            decl: self.tpl.fns.len(),
+            identity,
+            recv: None,
+            hidden: false,
+            preds: Vec::new(),
+        });
+        self.generic_fn_bounds.push((index, f, module));
+        self.tpl.fns.push(f);
+        index
+    }
+
+    /// E0250 for a `where` predicate anywhere but on a generic free function, the one place a call gives it const
+    /// arguments to test (CG11).
+    fn check_predicate_places(&self, module: usize, diags: &mut Diagnostics) {
+        let file = self.module_asts[module];
+        burdin_syntax::walk::for_each_fn(file, &|_| false, &mut |origin, f| {
+            let Some(first) = f.preds.first() else { return };
+            let what = match origin {
+                burdin_syntax::walk::FnOrigin::Free if f.generics.is_empty() => {
+                    "a `where` predicate tests the const parameters of its function, and this one has none"
+                }
+                burdin_syntax::walk::FnOrigin::Free => return,
+                _ => "a `where` predicate is allowed only on a generic free function, not on a method",
+            };
+            diags.error(Code::INVALID_CONST_GENERIC, first.span, what);
+        });
+    }
+
     /// Functions, constants, extern functions, and the names of generic functions. Impl blocks are registered
     /// after imports resolve, by [`Sema::register_impls`].
     pub(crate) fn declare_values(&mut self, diags: &mut Diagnostics) {
         for module in 0..self.module_asts.len() {
+            self.check_predicate_places(module, diags);
             for item in &self.module_asts[module].items {
                 match item {
                     ast::Item::Fn(f) => {
@@ -427,9 +517,17 @@ impl<'t> Sema<'t> {
                                 identity,
                                 recv: None,
                                 hidden: f.generics.iter().any(|g| g.hidden),
+                                preds: Vec::new(),
                             });
                             self.generic_fn_bounds.push((index, f, module));
                             self.tpl.fns.push(f);
+                            // Each `where` predicate is a hidden generic function of the same parameters that
+                            // returns the predicate, instantiated and evaluated at each call (CG11).
+                            for (i, pred) in f.preds.iter().enumerate() {
+                                let pred_fn = self.predicate_fn(f, pred, i);
+                                let p = self.declare_hidden_generic(pred_fn, module);
+                                self.globals.generic_fns[index].preds.push((p, pred.span));
+                            }
                         }
                         self.globals.modules[module].value_priv.insert(name.clone(), f.is_priv);
                     }
@@ -463,6 +561,25 @@ impl<'t> Sema<'t> {
                         self.globals.const_inits.push((module, init));
                         self.const_decls.push(NamedSrc { decl: c, module });
                     }
+                    // A module-level `const assert` is a hidden constant of type `()` whose initializer is the
+                    // assertion, so it is evaluated with the other constants (`spec/const-eval.md`, CE13). Its name
+                    // is no identifier, so nothing can name it.
+                    ast::Item::ConstAssert(a) => {
+                        let name = format!("const assert@{}", a.span.lo);
+                        let decl: &'static ast::ConstDecl = Box::leak(Box::new(ast::ConstDecl {
+                            is_priv: true,
+                            kind: ast::ConstKind::Const,
+                            name: ast::Ident { name: name.clone(), span: a.span },
+                            ty: ast::Type { kind: ast::TypeKind::Unit, span: a.span },
+                            value: ast::Expr { kind: ast::ExprKind::ConstAssert(Box::new(a.clone())), span: a.span },
+                            span: a.span,
+                        }));
+                        self.globals.const_tys.push(Ty::Error);
+                        self.globals.const_kinds.push(tir::ConstKind::Const);
+                        self.globals.const_names.push(name);
+                        self.globals.const_inits.push((module, &decl.value));
+                        self.const_decls.push(NamedSrc { decl, module });
+                    }
                     ast::Item::Extension(e) => self.declare_extension_name(module, e, diags),
                     ast::Item::Extern(block) => self.declare_extern(module, block, diags),
                     ast::Item::ExternFn(e) => {
@@ -482,6 +599,7 @@ impl<'t> Sema<'t> {
                         self.globals.modules[module].value_priv.insert(name.clone(), e.decl.is_priv);
                         self.export_srcs.push((id, e));
                     }
+                    ast::Item::Annotation(a) => self.declare_annotation_defaults(module, a),
                     ast::Item::Struct(_)
                     | ast::Item::Enum(_)
                     | ast::Item::ErrorEnum(_)

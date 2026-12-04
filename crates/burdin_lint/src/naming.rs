@@ -93,6 +93,9 @@ fn item_names(item: &Item, out: &mut Vec<Finding>) {
             let mut names = Bindings { out };
             names.expr(&c.value);
         }
+        Item::ConstAssert(a) => Bindings { out }.expr(&a.cond),
+        // An annotation may be lowercase (`ignore`) or PascalCase (`Rename`): neither is linted (RFL16).
+        Item::Annotation(_) => {}
         Item::Struct(s) => {
             pascal(&s.name, "struct", out);
             generics(&s.generics, out);

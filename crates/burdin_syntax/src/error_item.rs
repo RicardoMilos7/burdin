@@ -58,10 +58,15 @@ fn lower_error_enum(e: ErrorEnumDecl, id: FileId, diags: &mut Diagnostics) -> Ve
     let mut items = Vec::with_capacity(1 + sources.len());
     items.push(Item::Enum(EnumDecl {
         is_priv: e.is_priv,
+        annotations: Vec::new(),
         name: e.name,
         generics: e.generics,
         derives: e.derives,
-        variants: e.variants.into_iter().map(|v| Variant { default_span: None, name: v.name, kind: v.kind }).collect(),
+        variants: e
+            .variants
+            .into_iter()
+            .map(|v| Variant { annotations: Vec::new(), default_span: None, name: v.name, kind: v.kind })
+            .collect(),
         span: e.span,
     }));
     for text in sources {
@@ -708,8 +713,12 @@ mod tests {
 
     #[test]
     fn a_struct_template_names_fields_by_position() {
-        let fields =
-            vec![FieldDecl { is_priv: false, name: Ident { name: "line".into(), span: span() }, ty: dummy_type() }];
+        let fields = vec![FieldDecl {
+            annotations: Vec::new(),
+            is_priv: false,
+            name: Ident { name: "line".into(), span: span() },
+            ty: dummy_type(),
+        }];
         let name = Expr {
             kind: ExprKind::Name { name: Ident { name: "line".into(), span: span() }, args: Vec::new() },
             span: span(),

@@ -1,0 +1,8 @@
+struct Account {
+    id: i32
+    priv balance: i64
+}
+
+fn account(id: i32): Account {
+    Account { id, balance: 100 }
+}

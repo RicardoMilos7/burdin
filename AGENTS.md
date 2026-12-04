@@ -137,14 +137,16 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
   and nothing before codegen touching LLVM. Update this file's map when a crate is added, removed, or renamed.
 - **Update the docs with the code.** The relevant `spec/*.md` changes in the same
   milestone as the behavior, and so does the website (next rule).
-- **Update the website with the language.** The website in `website/` (Astro and Starlight, published to GitHub Pages)
-  is the user-facing documentation: the guides, the reference, and the examples in `website/src/content/docs/`. A change
-  that a Burdin programmer can see (syntax, a standard-library name, a command or flag, a diagnostic a user meets, what a
-  package does) updates the page that describes it in the same change, and the reference pages (`reference/cli.md`,
-  `reference/standard-library.md`, `reference/status.md`) when they list it. A feature that is not finished yet is
-  recorded in `reference/status.md` as a limitation. A Burdin example is a code block with the info string `burdin`,
-  which `bun run check:examples` compiles, so write examples that compile; `burdin fragment` is only for an
-  illustration that cannot stand alone. Internal changes with no user-visible effect need no page.
+- **Every change needs website documentation.** The website in `website/` (Astro and Starlight, published to GitHub
+  Pages) is the user-facing documentation: the guides, the reference, and the examples in `website/src/content/docs/`.
+  Every user-visible change (new syntax, semantics, standard-library APIs, CLI commands/flags, diagnostics, package
+  behavior, or editor features) **must** include documentation in `website/src/content/docs/` in the same PR—creating
+  a new guide page or section when introducing a feature and updating any affected reference pages (`reference/cli.md`,
+  `reference/standard-library.md`, `reference/status.md`, `reference/language-spec.md`). A feature that is not finished
+  yet is recorded in `reference/status.md` as a limitation. Every Burdin example uses a `burdin` code block checked by
+  `bun run check:examples` (only use `burdin fragment` for an illustration that cannot stand alone), and internal changes
+  with no user-visible effect need no page. Run `bun run check:examples` and `bun run check:links` in `website/` before
+  finishing.
 
 ## Definition of done
 
@@ -153,7 +155,8 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
 - The behavior is implemented (or the decision is written down).
 - A test proves it: conformance, unit, CLI, integration, or a benchmark, depending on the area.
 - New diagnostic codes are registered in `tests/README.md` first.
-- A user-visible change updates the website pages that describe it (see "Update the website with the language").
+- Every user-visible change includes website documentation in `website/src/content/docs/` (see "Every change needs
+  website documentation"), and `bun run check:examples` passes.
 - The suite passes in debug and release.
 - The closing comment names the test paths and the exact command(s) that pass, plus any manual verification.
 

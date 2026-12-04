@@ -1,0 +1,74 @@
+//@ run
+//> /users/:id -> user
+//> /home -> home
+//> <b>3</b>
+//> 6 5
+//> true
+//> /ok
+//> 3
+
+// A const parameter may have the type `str` (spec/const-generics.md, CG10): its argument is a string literal or a
+// `str` constant, it is a value in the body, two instances with equal strings are the same instance, and a `where`
+// predicate over it is evaluated at compile time for each instance (CG11).
+
+const HOME: str = "/home"
+
+fn valid_route(path: str): bool {
+    if path.len() == 0 || !path.starts_with("/") {
+        return false
+    }
+    let mut depth = 0
+    for c in path.chars() {
+        if c == '[' {
+            depth += 1
+        } else if c == ']' {
+            depth -= 1
+        }
+        if depth < 0 || depth > 1 {
+            panic("unbalanced brackets")
+        }
+    }
+    depth == 0
+}
+
+fn route<const PATH: str>(handler: String): String where valid_route(PATH) {
+    format("{} -> {}", PATH, handler)
+}
+
+struct Tag<const NAME: str> {
+    value: i32
+}
+
+Tag<NAME> {
+    fn show(self): String { format("<{}>{}</{}>", NAME, self.value, NAME) }
+}
+
+fn tag<const NAME: str>(value: i32): Tag<NAME> {
+    Tag { value }
+}
+
+fn lengths<const A: str, const B: str>(): (usize, usize) where A.len() > B.len() {
+    (A.len(), B.len())
+}
+
+fn checked<const P: str>(): str where valid_route(P), P.len() < 10 {
+    P
+}
+
+fn positive<const N: i32>(): i32 where { N > 0 } {
+    N
+}
+
+fn main() {
+    println("{}", route<"/users/:id">(String.from("user")))
+    println("{}", route<HOME>(String.from("home")))
+    let t: Tag<"b"> = tag<"b">(3)
+    println("{}", t.show())
+    let (a, b) = lengths<"/a/[b]", "short">()
+    println("{} {}", a, b)
+    let same: Tag<"b"> = Tag<"b"> { value: 1 }
+    let other: Tag<"b"> = tag<"b">(1)
+    println("{}", same.value == other.value)
+    println("{}", checked<"/ok">())
+    println("{}", positive<3>())
+}

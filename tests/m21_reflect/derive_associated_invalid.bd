@@ -1,0 +1,50 @@
+//@ compile-fail
+
+// The associated items of a derive are checked like a hand-written impl's (spec/reflection.md, RFL8;
+// spec/associated-types.md, AT8): a constant or an associated type the interface requires and the derive leaves out
+// is reported at the type that applies it, a bad initializer at the derive's own line, and an associated constant is
+// read without `()`.
+
+interface Sized2 {
+    const COUNT: usize
+    type Unit
+}
+
+derive Sized2 {
+    const COUNT: usize = Self.name //~ E0003
+    type Unit = i32
+}
+
+interface Tagged {
+    const TAG: String
+    type Id
+}
+
+derive Tagged {
+    type Id = i32
+}
+
+struct Point: Sized2 {
+    x: i32
+}
+
+struct Label: Tagged { //~ E0140
+    text: String
+}
+
+struct Shape {
+    sides: usize
+}
+
+Shape: Tagged { //~ E0140
+    type Id = i64
+}
+
+Shape {
+    const CORNERS: usize = 4
+}
+
+fn main() {
+    let a = Shape.CORNERS() //~ E0003
+    let b = Shape.CORNERS
+}

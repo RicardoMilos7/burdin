@@ -109,7 +109,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         use tir::ExprKind as K;
         self.debug_at(e.span);
         let v: Option<BasicValueEnum<'ctx>> = match &e.kind {
-            K::ConstCond(_) => {
+            K::ConstCond(_) | K::ConstAssert { .. } => {
                 return Err("a compile-time condition reached code generation; the interpreter must replace it".into());
             }
             K::Unit => None,
@@ -371,7 +371,11 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             K::Index(..) | K::Field(..) | K::Deref(..) | K::PtrDeref(..) | K::DerefRef(..) => {
                 self.expr_place(e, mode)?
             }
-            K::LayoutOf { ty, alignment } => {
+            K::LayoutOf { ty, offset: Some(member), .. } => {
+                let at = self.member_offset(ty, *member);
+                Some(self.usize_ty.const_int(at, false).into())
+            }
+            K::LayoutOf { ty, alignment, offset: None } => {
                 let size = self.layout_size(ty, *alignment);
                 Some(self.usize_ty.const_int(size, false).into())
             }

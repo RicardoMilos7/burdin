@@ -270,7 +270,7 @@ impl Walker<'_> {
             | K::AnyUpcast { value, .. } => self.expr(value),
             // The interpreter replaces this before code generation (spec/const-eval.md, CE10); what it calls is
             // not reachable from the generated program.
-            K::ConstCond(_) => {}
+            K::ConstCond(_) | K::ConstAssert { .. } => {}
             K::StringAsStr(inner)
             | K::Unary(_, inner)
             | K::Cast(inner)

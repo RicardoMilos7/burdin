@@ -1,0 +1,20 @@
+//@ compile-fail
+
+// The condition of a `const assert` is a `bool` (E0003), and it is a const expression: the locals and parameters of
+// the body it is written in are not visible in it (E0002), as in a `const` initializer (spec/const-eval.md, CE13).
+
+struct Header {
+    magic: u32
+}
+
+const assert(Header.size) //~ E0003
+
+fn check(limit: usize) {
+    let n = 3
+    const assert(n == 3) //~ E0002
+    const assert(Header.size <= limit) //~ E0002
+}
+
+fn main() {
+    check(4)
+}

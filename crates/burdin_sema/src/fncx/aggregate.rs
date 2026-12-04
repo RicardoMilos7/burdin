@@ -29,11 +29,17 @@ impl FnCx<'_> {
             if let Some(member) = self.reflect_member(&ty, name, span) {
                 return member;
             }
+            if self.is_assoc_const(&ty, &name.name) {
+                return self.assoc_const_read(&ty, name, span, expect);
+            }
             return self.unit_variant(ty, name, span);
         }
         if let Some(ty) = self.qualified_type(base) {
             if let Some(member) = self.reflect_member(&ty, name, span) {
                 return member;
+            }
+            if self.is_assoc_const(&ty, &name.name) {
+                return self.assoc_const_read(&ty, name, span, expect);
             }
             return self.unit_variant(ty, name, span);
         }
@@ -91,7 +97,23 @@ impl FnCx<'_> {
                     Code::UNKNOWN_NAME,
                     name.span,
                     format!(
-                        "`{}` is a method of `{}`, and a method value needs its receiver in a local name; bind the                          receiver to a name first, or write a closure",
+                        "`{}` is a method of `{}`, and a method value needs its receiver in a local name; bind the \
+                         receiver to a name first, or write a closure",
+                        name.name, base.ty
+                    ),
+                );
+                return error_expr(span);
+            }
+            // `f.Type` (and a variant's `fields`) exist only on the variable of an unrolled reflection loop, which
+            // stands for one known item (spec/reflection.md, RFL4).
+            if self.is_reflection_info(&base.ty) && matches!(name.name.as_str(), "Type" | "fields") {
+                self.diags.error(
+                    Code::INVALID_COMPUTED_FIELD,
+                    name.span,
+                    format!(
+                        "`{}` is known only for the variable of a `for` over `Type.fields`, `Type.variants`, or \
+                         `Type.params`, which stands for one item while compiling; this `{}` is a value of the \
+                         running program (spec/reflection.md, RFL4)",
                         name.name, base.ty
                     ),
                 );
@@ -274,6 +296,10 @@ impl FnCx<'_> {
         let mut given = vec![false; defs.len()];
         let mut checked = Vec::new();
         for f in fields {
+            if let Some(each) = &f.each {
+                self.each_field(&target, &defs, &mut given, &mut checked, text, f, each);
+                continue;
+            }
             let shorthand;
             let value = match &f.value {
                 Some(v) => v,
@@ -285,37 +311,7 @@ impl FnCx<'_> {
                     &shorthand
                 }
             };
-            let index = defs.iter().position(|d| d.name == f.name.name);
-            let Some(index) = index.filter(|_| target.is_some()) else {
-                if target.is_some() {
-                    let available: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
-                    self.report_no_field(
-                        format!("`{text}` has no field `{}`", f.name.name),
-                        &f.name.name,
-                        f.name.span,
-                        &available,
-                    );
-                }
-                self.expr(value, None);
-                continue;
-            };
-            if std::mem::replace(&mut given[index], true) {
-                self.diags.error(Code::TYPE_MISMATCH, f.name.span, format!("field `{}` is given twice", f.name.name));
-            }
-            if let Some((_, _, owner)) = &target
-                && defs[index].is_priv
-                && *owner != self.package()
-            {
-                self.diags.error(
-                    Code::PRIVATE_ITEM,
-                    f.name.span,
-                    format!("field `{}` of `{text}` is `priv` in another package", f.name.name),
-                );
-            }
-            let fty = defs[index].ty.clone();
-            let v = self.expr(value, Some(&fty));
-            let v = self.coerce_arg(v, &fty);
-            checked.push((index, v));
+            self.field_init(&target, &defs, &mut given, &mut checked, text, &f.name, value);
         }
         let Some((ty, variant, owner)) = target else {
             if let Some(base) = base {
@@ -350,6 +346,153 @@ impl FnCx<'_> {
             None => tir::ExprKind::Struct(checked),
         };
         mk(kind, ty, span)
+    }
+
+    /// One `name: value` of a struct literal against the fields `defs` of `target`: the value is checked against
+    /// the field's type, and `given` records the field so a second value or a missing one is reported.
+    #[allow(clippy::too_many_arguments)]
+    fn field_init(
+        &mut self,
+        target: &Option<(Ty, Option<usize>, usize)>,
+        defs: &[tir::FieldDef],
+        given: &mut [bool],
+        checked: &mut Vec<(usize, tir::Expr)>,
+        text: &str,
+        name: &ast::Ident,
+        value: &ast::Expr,
+    ) {
+        let index = defs.iter().position(|d| d.name == name.name);
+        let Some(index) = index.filter(|_| target.is_some()) else {
+            if target.is_some() {
+                let available: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+                self.report_no_field(
+                    format!("`{text}` has no field `{}`", name.name),
+                    &name.name,
+                    name.span,
+                    &available,
+                );
+            }
+            self.expr(value, None);
+            return;
+        };
+        if std::mem::replace(&mut given[index], true) {
+            self.diags.error(Code::TYPE_MISMATCH, name.span, format!("field `{}` is given twice", name.name));
+        }
+        if let Some((_, _, owner)) = &target
+            && defs[index].is_priv
+            && *owner != self.package()
+        {
+            self.diags.error(
+                Code::PRIVATE_ITEM,
+                name.span,
+                format!("field `{}` of `{text}` is `priv` in another package", name.name),
+            );
+        }
+        let fty = defs[index].ty.clone();
+        let v = self.expr(value, Some(&fty));
+        let v = self.coerce_arg(v, &fty);
+        checked.push((index, v));
+    }
+
+    /// `for f in Type.fields { .{f.name}: value }` in a struct literal: one field per item, with `f` standing for
+    /// the item while its name and value are checked (RFL14).
+    #[allow(clippy::too_many_arguments)]
+    fn each_field(
+        &mut self,
+        target: &Option<(Ty, Option<usize>, usize)>,
+        defs: &[tir::FieldDef],
+        given: &mut [bool],
+        checked: &mut Vec<(usize, tir::Expr)>,
+        text: &str,
+        f: &ast::FieldInit,
+        each: &ast::EachField,
+    ) {
+        let value = f.value.as_ref().expect("a reflective field entry has a value");
+        // After an error in the entry, the fields it would have set are not reported missing as well.
+        let give_all = |given: &mut [bool]| given.iter_mut().for_each(|g| *g = true);
+        let items = match self.reflect_list(&each.iter) {
+            Some(Some(items)) => items,
+            Some(None) => return give_all(given),
+            None => {
+                give_all(given);
+                self.diags.error(
+                    Code::INVALID_COMPUTED_FIELD,
+                    each.iter.span,
+                    "a `for` in a struct literal goes over `Type.fields` or the `fields` of a variant loop \
+                     variable (spec/reflection.md, RFL14)",
+                );
+                return;
+            }
+        };
+        for item in items {
+            self.with_reflect_item(Some(&f.name), item, |cx| {
+                let Some(field) = cx.computed_name(&each.name) else {
+                    cx.diags.error(
+                        Code::INVALID_COMPUTED_FIELD,
+                        each.name.span,
+                        "the name in `.{...}` must be known while compiling: a string literal or the `name` of \
+                         the loop variable (spec/reflection.md, RFL14)",
+                    );
+                    cx.expr(value, None);
+                    return give_all(given);
+                };
+                let name = ast::Ident { name: field, span: each.name.span };
+                cx.field_init(target, defs, given, checked, text, &name, value);
+            });
+        }
+    }
+
+    /// `Type.{v.name} { ... }`: the variant whose name is known while compiling, built from its fields (RFL14). A
+    /// tuple variant's fields are named by position, `"0"`, `"1"`, and so on, and a unit variant takes `{}`.
+    pub(super) fn reflect_variant_literal(
+        &mut self,
+        ty: &ast::Expr,
+        name: &ast::Expr,
+        fields: &[ast::FieldInit],
+        span: Span,
+    ) -> tir::Expr {
+        let enum_ty = match self.type_path(ty) {
+            Some(PathTy::Ty(t)) => Some(t),
+            _ => self.qualified_type(ty),
+        };
+        let target = match (enum_ty, self.computed_name(name)) {
+            (None, _) => {
+                self.diags.error(Code::UNKNOWN_NAME, ty.span, "expected an enum type before `.{...}`");
+                None
+            }
+            (Some(_), None) => {
+                self.diags.error(
+                    Code::INVALID_COMPUTED_FIELD,
+                    name.span,
+                    "the variant in `Type.{...} { ... }` must be a string literal or the `name` of a `for` \
+                     variable over `Type.variants`, so that it is known while compiling (spec/reflection.md, RFL14)",
+                );
+                None
+            }
+            (Some(Ty::Error), _) => None,
+            (Some(Ty::Enum(a)), Some(text)) => {
+                match self.globals.enums[a.id].variants.iter().position(|v| v.name == text) {
+                    Some(i) => Some((Ty::Enum(a.clone()), Some(i), self.globals.enum_pkg[a.id])),
+                    None => {
+                        self.diags.error(
+                            Code::UNKNOWN_NAME,
+                            name.span,
+                            format!("`{}` has no variant `{text}`", a.name),
+                        );
+                        None
+                    }
+                }
+            }
+            (Some(other), Some(_)) => {
+                self.diags.error(Code::TYPE_MISMATCH, ty.span, format!("`{other}` is not an enum"));
+                None
+            }
+        };
+        let text = match &target {
+            Some((Ty::Enum(a), Some(i), _)) => format!("{}.{}", a.name, self.globals.enums[a.id].variants[*i].name),
+            _ => "variant".to_string(),
+        };
+        self.struct_fields(target, &text, fields, None, span)
     }
 
     /// `Type { field: value, ..base }` (`spec/struct-update.md`): the literal's fields in `checked`, and every other

@@ -1,0 +1,37 @@
+//@ compile-fail
+//@ stderr: compile-time assertion failed: a header is sixteen bytes
+//@ stderr: compile-time assertion failed: small takes values of at most eight bytes (in the instance `small<Big>`)
+//@ stderr: printing is not allowed at compile time
+
+// A false `const assert` is E0226 at its condition, with its message when it has one (spec/const-eval.md, CE13). The
+// condition is pure like any compile-time evaluation (E0224), and in a generic body it is
+// checked per instance, with the instance in the message.
+
+struct Header {
+    magic: u32
+    length: u64
+}
+
+struct Big {
+    a: u64
+    b: u64
+}
+
+fn loud(): bool {
+    println("hello")
+    true
+}
+
+const assert(Header.size == 12, "a header is sixteen bytes") //~ E0226
+const assert(Header.align == 4) //~ E0226
+const assert(loud()) //~ E0224
+
+fn small<T>(x: T): usize {
+    const assert(T.size <= 8, "small takes values of at most eight bytes") //~ E0226
+    T.size
+}
+
+fn main() {
+    const assert(1 + 1 == 3) //~ E0226
+    println("{small(1 as u8)} {small(Big { a: 1, b: 2 })}")
+}

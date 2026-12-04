@@ -22,6 +22,11 @@ impl FnCx<'_> {
         if let ast::ExprKind::Field(recv, name) = &callee.kind {
             return self.method_call(recv, name, &[], args, span, expect);
         }
+        // `f.has<A>()` and `f.get<A>()`: the annotations of a field, a variant, or a type (`spec/reflection.md`,
+        // RFL18).
+        if let Some(query) = self.annotation_query(callee, args, span) {
+            return query;
+        }
         // `x.m<T>(...)`, `module.f<T>(...)`, `Type.f<T>(...)`, and `x.downcast<T>()`: type arguments on a member name
         // (`spec/arguments.md`, TA1; AN6 for `is` and `downcast`).
         if let ast::ExprKind::TypeArgs(base, type_args) = &callee.kind {
@@ -30,6 +35,12 @@ impl FnCx<'_> {
             }
             self.diags.error(Code::UNKNOWN_NAME, span, "type arguments on a call are only allowed on a named member");
             return self.args_then_error(args, span);
+        }
+        // `implements<T, I>()`: whether a type implements an interface, known while checking (RFL12).
+        if args.is_empty()
+            && let Some(answer) = self.implements_call(callee, span)
+        {
+            return answer;
         }
         // A local is a closure value, not a generic function, so type arguments on its name are refused.
         if let ast::ExprKind::Name { name: id, args: type_args } = &callee.kind
@@ -2431,6 +2442,53 @@ impl FnCx<'_> {
         span: Span,
         expect: Option<&Ty>,
     ) -> tir::Expr {
+        if self.is_assoc_const(ty, &name.name) {
+            let d = self.diags.error(
+                Code::TYPE_MISMATCH,
+                name.span,
+                format!("`{}` is an associated constant of `{ty}`, not a function; read it without `()`", name.name),
+            );
+            d.label(name.span, "a constant");
+            for a in args {
+                self.expr(&a.expr, None);
+            }
+            return error_expr(span);
+        }
+        self.assoc_fn_call(ty, name, explicit, args, span, expect)
+    }
+
+    /// `Type.NAME`: the associated constant `NAME` of `ty`, read (`spec/associated-types.md`, AT8). It is a call of
+    /// the function with no parameters that holds the initializer.
+    pub(super) fn assoc_const_read(
+        &mut self,
+        ty: &Ty,
+        name: &ast::Ident,
+        span: Span,
+        expect: Option<&Ty>,
+    ) -> tir::Expr {
+        self.assoc_fn_call(ty, name, &[], &[], span, expect)
+    }
+
+    /// Whether `name` is an associated constant of `ty`: declared with `const` in an impl block or a derive of the
+    /// type, or, for a type parameter, in an interface its bounds name (AT8).
+    pub(super) fn is_assoc_const(&self, ty: &Ty, name: &str) -> bool {
+        match ty {
+            Ty::Param(_) => self.globals.bound_const(ty, name, &self.bounds),
+            _ => {
+                crate::globals::adt_key(ty).is_some_and(|k| self.globals.const_methods.contains(&(k, name.to_string())))
+            }
+        }
+    }
+
+    fn assoc_fn_call(
+        &mut self,
+        ty: &Ty,
+        name: &ast::Ident,
+        explicit: &[ast::Type],
+        args: &[ast::Arg],
+        span: Span,
+        expect: Option<&Ty>,
+    ) -> tir::Expr {
         // The type already failed to resolve; do not report a second error for its associated items.
         if *ty == Ty::Error {
             for a in args {
@@ -2455,7 +2513,7 @@ impl FnCx<'_> {
             if matches!(name.name.as_str(), "size" | "align") && args.is_empty() && !self.param_provides(ty, &name.name)
             {
                 return mk(
-                    tir::ExprKind::LayoutOf { ty: ty.clone(), alignment: name.name == "align" },
+                    tir::ExprKind::LayoutOf { ty: ty.clone(), alignment: name.name == "align", offset: None },
                     Ty::Int(IntTy::Usize),
                     span,
                 );
@@ -2484,7 +2542,11 @@ impl FnCx<'_> {
                 .is_some_and(|key| self.globals.methods.contains_key(&(key, name.name.clone())));
             if !user_method {
                 let alignment = name.name == "align";
-                return mk(tir::ExprKind::LayoutOf { ty: ty.clone(), alignment }, Ty::Int(IntTy::Usize), span);
+                return mk(
+                    tir::ExprKind::LayoutOf { ty: ty.clone(), alignment, offset: None },
+                    Ty::Int(IntTy::Usize),
+                    span,
+                );
             }
         }
         // A raw pointer has `null`; a pointer to `CChar` is how `CStr` is written, so it also reads the

@@ -1,0 +1,68 @@
+//@ run
+//> 3
+//> Config { host: "example.com", port: 8080, verbose: false }
+//> 8080
+//> example.com
+//> 0 1 2
+//> Config { host: "a", port: 1, verbose: true }
+//> 7 true
+
+// A `str` const parameter names a field (spec/reflection.md, RFL15): `x.{F}` is that field, `T.field<F>` is its
+// type, and `T.field_index<F>` its position, all checked where the generic is called.
+
+struct Config: Default, Debug {
+    host: String
+    port: u16
+    verbose: bool
+}
+
+struct Builder<T: Default> {
+    value: T
+    set: u64
+}
+
+Builder<T> {
+    fn new(): Builder<T> { Builder { value: T.default(), set: 0 } }
+
+    fn set<const F: str>(own self, own v: T.field<F>): Builder<T> {
+        let mut b = self
+        b.value.{F} = v
+        b.set |= 1 << T.field_index<F>
+        b
+    }
+
+    fn build(own self): T { self.value }
+}
+
+fn get<T, const F: str>(own x: T): T.field<F> {
+    x.{F}
+}
+
+fn read<T, const F: str>(x: T): &T.field<F> {
+    &x.{F}
+}
+
+fn assign<T, const F: str>(mut x: T, own v: T.field<F>) {
+    x.{F} = v
+}
+
+fn index<T, const F: str>(): usize {
+    T.field_index<F>
+}
+
+fn main() {
+    let b = Builder<Config>.new().set<"port">(8080).set<"host">(String.from("example.com"))
+    println("{}", b.set)
+    let cfg = b.build()
+    println("{:?}", cfg)
+    println("{}", get<Config, "port">(cfg))
+    let other = Config { host: String.from("example.com"), port: 1, verbose: false }
+    println("{}", read<Config, "host">(other))
+    println("{} {} {}", index<Config, "host">(), index<Config, "port">(), index<Config, "verbose">())
+    let mut c = Config { host: String.from("a"), port: 0, verbose: false }
+    assign<Config, "port">(mut c, 1)
+    assign<Config, "verbose">(mut c, true)
+    println("{:?}", c)
+    let pair = (7, true)
+    println("{} {}", get<(i32, bool), "0">(pair), get<(i32, bool), "1">(pair))
+}

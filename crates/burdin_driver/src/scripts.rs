@@ -119,6 +119,9 @@ fn content_key(target: &Path, text: &str, options: &CompileOptions) -> Result<St
     env!("BURDIN_GIT_COMMIT").hash(&mut hasher);
     burdin_codegen::llvm_version().hash(&mut hasher);
     text.hash(&mut hasher);
+    // The file stem is the module name in `Type.path` (`spec/reflection.md`, RFL2), so two files with the same
+    // text under different names compile to different binaries.
+    target.file_stem().and_then(|s| s.to_str()).unwrap_or_default().hash(&mut hasher);
     options.profile.key().hash(&mut hasher);
     options.debug.hash(&mut hasher);
     options.strip.hash(&mut hasher);

@@ -44,6 +44,19 @@ pub fn walk_stmt<V: Visit + ?Sized>(v: &mut V, s: &Stmt) {
     }
 }
 
+/// The values of a struct literal's fields, and the list and name of a reflective `for` entry (RFL14).
+fn walk_field_inits<V: Visit + ?Sized>(v: &mut V, fields: &[FieldInit]) {
+    for f in fields {
+        if let Some(each) = &f.each {
+            v.expr(&each.iter);
+            v.expr(&each.name);
+        }
+        if let Some(x) = &f.value {
+            v.expr(x);
+        }
+    }
+}
+
 pub fn walk_pattern<V: Visit + ?Sized>(v: &mut V, p: &Pattern) {
     match &p.kind {
         PatternKind::Wild
@@ -64,6 +77,7 @@ pub fn walk_pattern<V: Visit + ?Sized>(v: &mut V, p: &Pattern) {
         }
         PatternKind::At(_, p) => v.pattern(p),
         PatternKind::Typed { ty, .. } => v.ty(ty),
+        PatternKind::ReflectVariant { name, .. } => v.expr(name),
     }
 }
 
@@ -172,6 +186,8 @@ pub fn walk_expr<V: Visit + ?Sized>(v: &mut V, e: &Expr) {
             v.expr(a);
             v.expr(b);
         }
+        K::ConstAssert(a) => v.expr(&a.cond),
+        K::AnnotationValue(a) => a.args.iter().for_each(|x| v.expr(&x.expr)),
         K::TypeArgs(x, ts) => {
             v.expr(x);
             ts.iter().for_each(|t| v.ty(t));
@@ -207,26 +223,23 @@ pub fn walk_expr<V: Visit + ?Sized>(v: &mut V, e: &Expr) {
             if let Some((_, args)) = type_args {
                 args.iter().for_each(|a| v.ty(a));
             }
-            for f in fields {
-                if let Some(x) = &f.value {
-                    v.expr(x);
-                }
-            }
+            walk_field_inits(v, fields);
             if let Some(b) = base {
                 v.expr(b);
             }
         }
         K::TargetStruct(fields, base) => {
-            for f in fields {
-                if let Some(x) = &f.value {
-                    v.expr(x);
-                }
-            }
+            walk_field_inits(v, fields);
             if let Some(b) = base {
                 v.expr(b);
             }
         }
         K::Target(_) => {}
+        K::ReflectLit { ty, name, fields } => {
+            v.expr(ty);
+            v.expr(name);
+            walk_field_inits(v, fields);
+        }
         K::IfLet { pattern, scrutinee, then_block, else_expr } => {
             v.expr(scrutinee);
             v.pattern(pattern);
@@ -276,6 +289,8 @@ pub fn for_each_fn<'a>(file: &'a File, generated: &dyn Fn(Span) -> bool, f: &mut
             Item::Interface(i) => i.methods.iter().for_each(|m| f(FnOrigin::InterfaceDecl, &m.decl)),
             Item::Derive(d) => d.methods.iter().for_each(|m| f(FnOrigin::DeriveMethod, m)),
             Item::Const(_)
+            | Item::ConstAssert(_)
+            | Item::Annotation(_)
             | Item::Struct(_)
             | Item::Enum(_)
             | Item::ErrorEnum(_)
@@ -303,5 +318,7 @@ pub fn item_span(item: &Item) -> Span {
         Item::Extern(b) => b.span,
         Item::ExternFn(x) => x.decl.span,
         Item::Derive(d) => d.span,
+        Item::ConstAssert(a) => a.span,
+        Item::Annotation(a) => a.span,
     }
 }

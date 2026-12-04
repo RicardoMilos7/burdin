@@ -1061,3 +1061,56 @@ fn ranges_tuples_and_iterators_have_members() {
         assert_eq!(s.client.shutdown(), 0);
     }
 }
+
+#[test]
+fn annotations_complete_names_arguments_and_definitions() {
+    let mut s = open_fixture("partial");
+    let header = "\
+annotation Rename on struct, field {
+    name: str
+}
+
+annotation Arg on field {
+    short: Option<char> = Option.None
+    help: str
+}
+
+#[Rename(\"u\")]
+struct User {
+    #[Arg(help: \"jobs\", short: 'j')]
+    jobs: u8
+    #[
+    #[Arg(
+    other: i32
+}
+
+fn check_ann(): bool {
+    User.has<Rename>()
+}
+
+";
+    let edited = format!("{header}{}", s.text);
+    s.edit(&edited);
+
+    // Inside `#[`: annotation names only.
+    let ann_items = s.complete("    #[\n", 6);
+    let ann_labels = labels(&ann_items);
+    assert!(contains(&ann_labels, &["Rename", "Arg"]), "{ann_labels:?}");
+    assert!(excludes(&ann_labels, &["Point", "main", "println"]), "{ann_labels:?}");
+
+    // Inside `#[Arg(`: named arguments, marking required ones.
+    let arg_items = s.complete("    #[Arg(\n", 10);
+    let help = arg_items.iter().find(|i| i.get("label").as_str() == Some("help")).unwrap();
+    let short = arg_items.iter().find(|i| i.get("label").as_str() == Some("short")).unwrap();
+    assert!(help.get("detail").as_str().unwrap_or("").contains("(required)"), "{}", help.to_text());
+    assert!(short.get("detail").as_str().unwrap_or("").contains("Option.None"), "{}", short.to_text());
+
+    // Go-to-definition on annotation name, named argument, and `has<Rename>()`.
+    let def_ann = s.call("textDocument/definition", "#[Arg(help:", 2);
+    assert_eq!(def_ann.at(&["range", "start", "line"]).as_i64(), Some(4), "{}", def_ann.to_text());
+    let def_arg = s.call("textDocument/definition", "#[Arg(help:", 6);
+    assert_eq!(def_arg.at(&["range", "start", "line"]).as_i64(), Some(6), "{}", def_arg.to_text());
+    let def_has = s.call("textDocument/definition", "User.has<Rename>()", 9);
+    assert_eq!(def_has.at(&["range", "start", "line"]).as_i64(), Some(0), "{}", def_has.to_text());
+    assert_eq!(s.client.shutdown(), 0);
+}

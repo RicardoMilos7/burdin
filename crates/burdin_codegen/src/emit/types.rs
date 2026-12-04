@@ -38,7 +38,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             | Ty::Param(_)
             | Ty::Const(_)
             | Ty::Projection { .. }
-            | Ty::TryFromError { .. } => return None,
+            | Ty::TryFromError { .. }
+            | Ty::FieldOf { .. } => return None,
             Ty::Bool => self.cx.bool_type().into(),
             Ty::Char => self.cx.i32_type().into(),
             Ty::Int(i) => self.int_ty(*i).into(),
@@ -224,6 +225,14 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             Some(t) if alignment => u64::from(self.target_data.get_abi_alignment(&t)),
             Some(t) => self.target_data.get_abi_size(&t),
             None => u64::from(alignment),
+        }
+    }
+
+    /// The byte offset of member `index` of a struct or tuple type (`FieldInfo.offset`, `spec/reflection.md`).
+    pub(super) fn member_offset(&self, ty: &Ty, index: usize) -> u64 {
+        match self.llvm_ty(ty) {
+            Some(BasicTypeEnum::StructType(st)) => self.target_data.offset_of_element(&st, index as u32).unwrap_or(0),
+            _ => 0,
         }
     }
 

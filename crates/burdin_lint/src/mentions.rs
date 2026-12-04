@@ -22,6 +22,7 @@ impl Mentions {
     }
 
     pub fn function(&mut self, f: &FnDecl) {
+        self.annotations(&f.annotations);
         self.generics(&f.generics);
         for p in &f.params {
             if let ParamKind::Named { ty, .. } = &p.kind {
@@ -58,7 +59,18 @@ impl Mentions {
     }
 
     fn fields(&mut self, fields: &[FieldDecl]) {
-        fields.iter().for_each(|f| self.ty(&f.ty));
+        for f in fields {
+            self.annotations(&f.annotations);
+            self.ty(&f.ty);
+        }
+    }
+
+    /// `#[Name(args)]`: the annotation's name and what its arguments mention.
+    fn annotations(&mut self, list: &[Annotation]) {
+        for a in list {
+            self.add(&a.name.name);
+            a.args.iter().for_each(|arg| self.expr(&arg.expr));
+        }
     }
 
     /// Everything an item mentions: its signature types, derives, and bodies.
@@ -74,15 +86,19 @@ impl Mentions {
                 self.ty(&c.ty);
                 self.expr(&c.value);
             }
+            Item::ConstAssert(a) => self.expr(&a.cond),
             Item::Struct(s) => {
+                self.annotations(&s.annotations);
                 self.generics(&s.generics);
                 s.derives.iter().for_each(|d| self.ty(d));
                 self.fields(&s.fields);
             }
             Item::Enum(e) => {
+                self.annotations(&e.annotations);
                 self.generics(&e.generics);
                 e.derives.iter().for_each(|d| self.ty(d));
                 for v in &e.variants {
+                    self.annotations(&v.annotations);
                     match &v.kind {
                         VariantKind::Unit => {}
                         VariantKind::Tuple(ts) => ts.iter().for_each(|t| self.ty(t)),
@@ -106,12 +122,18 @@ impl Mentions {
                 b.methods.iter().for_each(|m| self.function(m));
             }
             Item::Interface(i) => {
+                self.annotations(&i.annotations);
                 self.generics(&i.generics);
                 i.requires.iter().for_each(|r| self.ty(r));
                 i.methods.iter().for_each(|m| self.function(&m.decl));
             }
             Item::Extern(b) => b.decls.iter().for_each(|d| self.function(d)),
             Item::Derive(d) => d.methods.iter().for_each(|m| self.function(m)),
+            Item::Annotation(a) => {
+                a.requires.iter().chain(&a.conflicts).for_each(|n| self.add(&n.name));
+                self.fields(&a.value.fields);
+                a.defaults.iter().flatten().for_each(|e| self.expr(e));
+            }
         }
     }
 }

@@ -977,6 +977,7 @@ impl<'a> Checker<'a> {
             }
             // A compile-time condition reads only constants, checked like any code.
             K::ConstCond(inner) => self.expr(inner, mode),
+            K::ConstAssert { cond, .. } => self.expr(cond, mode),
             K::If(cond, then, other) => self.if_expr(cond, then, other.as_deref()),
             K::While(..)
             | K::Loop(_)

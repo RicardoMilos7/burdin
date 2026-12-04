@@ -1,5 +1,5 @@
-//! Const generics (`spec/const-generics.md`): the integer values that stand where a type argument does, and the
-//! array lengths written with them.
+//! Const generics (`spec/const-generics.md`): the integer, `bool`, `char`, and `str` values that stand where a type
+//! argument does, and the array lengths written with them. A `str` value is interned (`burdin_tir::str_const`).
 //!
 //! A const argument is a [`Ty::Const`], so the instance keys, the substitution, and the unification that already
 //! work for types work for values too. Inside a generic body a const parameter is `Ty::Param(name)`, as a type
@@ -17,6 +17,9 @@ use burdin_tir::Ty;
 pub(crate) const SYM_LEN: u64 = 1 << 62;
 /// Const arguments from here up are interned expressions, not values.
 pub(crate) const SYM_CONST: i128 = 1 << 100;
+/// Why a const expression cannot compute with a `str` argument.
+const NO_STR_ARITHMETIC: &str = "a string is not a number: a `str` const argument is a string literal, a `str` \
+                                 constant, or a `str` const parameter, with no operators";
 /// The longest array a program can have.
 const MAX_LEN: i128 = u32::MAX as i128;
 /// How deep a constant may refer to other constants before the evaluator gives up.
@@ -97,6 +100,8 @@ impl Globals {
                 Err(_) => fail("this number is too large for a const expression".to_string()),
             },
             K::Bool(b) => Some(ConstExpr::Lit(i128::from(*b))),
+            // A `str` argument is interned: its value is the string's identity, not a number (CG10).
+            K::Str(text) => Some(ConstExpr::Lit(burdin_tir::str_const(text))),
             K::Char(c) => Some(ConstExpr::Lit(*c as i128)),
             K::Name { name, args } if args.is_empty() => {
                 if let Some((_, ty)) = subst.iter().find(|(n, _)| *n == name.name) {
@@ -163,10 +168,16 @@ impl Globals {
                 None => e.clone(),
             },
             ConstExpr::Neg(a) => match self.fold_const(a, env)? {
+                ConstExpr::Lit(v) if burdin_tir::const_str(v).is_some() => return Err(NO_STR_ARITHMETIC.to_string()),
                 ConstExpr::Lit(v) => ConstExpr::Lit(v.checked_neg().ok_or("the value overflows")?),
                 other => ConstExpr::Neg(Box::new(other)),
             },
             ConstExpr::Bin(op, a, b) => match (self.fold_const(a, env)?, self.fold_const(b, env)?) {
+                (ConstExpr::Lit(x), ConstExpr::Lit(y))
+                    if burdin_tir::const_str(x).is_some() || burdin_tir::const_str(y).is_some() =>
+                {
+                    return Err(NO_STR_ARITHMETIC.to_string());
+                }
                 (ConstExpr::Lit(x), ConstExpr::Lit(y)) => ConstExpr::Lit(apply(*op, x, y)?),
                 (a, b) => ConstExpr::Bin(*op, Box::new(a), Box::new(b)),
             },
@@ -191,6 +202,10 @@ impl Globals {
             }
         };
         let value = match &folded {
+            ConstExpr::Lit(v) if burdin_tir::const_str(*v).is_some() => {
+                diags.error(Code::CONST_EVAL, len.span, "an array length is a number, not a string");
+                return None;
+            }
             ConstExpr::Lit(v) => Some(*v),
             _ => None,
         };
@@ -254,6 +269,27 @@ impl Globals {
             }
         };
         if let ConstExpr::Lit(v) = folded {
+            let text = burdin_tir::const_str(v);
+            match (declared, text) {
+                (Ty::Str, None) => {
+                    diags.error(
+                        Code::INVALID_CONST_GENERIC,
+                        arg.span,
+                        "the const parameter has the type `str`: give it a string literal or a `str` constant",
+                    );
+                    return Ty::Error;
+                }
+                (Ty::Str | Ty::Error, Some(_)) => return self.const_ty(folded),
+                (_, Some(text)) => {
+                    diags.error(
+                        Code::INVALID_CONST_GENERIC,
+                        arg.span,
+                        format!("the string {text:?} does not fit the const parameter's type `{declared}`"),
+                    );
+                    return Ty::Error;
+                }
+                _ => {}
+            }
             let fits = match declared {
                 // Compared in the type's order, where a `u128` bit pattern above `i128::MAX` is in range (I128-1).
                 Ty::Int(int) => (int.key(int.min())..=int.key(int.max())).contains(&int.key(v)),
@@ -319,12 +355,12 @@ impl Globals {
         match &param.const_ty {
             Some(ty) => {
                 let resolved = self.resolve_type_in(ty, None, subst, module, diags);
-                let valid = matches!(resolved, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Error);
+                let valid = matches!(resolved, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::Error);
                 if !valid {
                     diags.error(
                         Code::INVALID_CONST_GENERIC,
                         ty.span,
-                        format!("a const parameter has an integer, `bool`, or `char` type, not `{resolved}`"),
+                        format!("a const parameter has an integer, `bool`, `char`, or `str` type, not `{resolved}`"),
                     );
                 }
                 vec![Bound::ConstOf(if valid { resolved } else { Ty::Error })]

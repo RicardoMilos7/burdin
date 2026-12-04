@@ -171,7 +171,7 @@ impl TypeDefs<'_> {
             // its allocator value can.
             // A projection is opaque until the implementation's binding is substituted; it is never copied or
             // cloned on its own (`spec/associated-types.md`, AT3).
-            Ty::Param(_) | Ty::Const(_) | Ty::Projection { .. } | Ty::TryFromError { .. } => false,
+            Ty::Param(_) | Ty::Const(_) | Ty::Projection { .. } | Ty::TryFromError { .. } | Ty::FieldOf { .. } => false,
             // An `any` box owns a heap allocation and cannot be copied or cloned (AN1).
             Ty::Any(_) => false,
             Ty::Array(t, _) => self.holds(t, prop, seen),
@@ -233,6 +233,7 @@ impl TypeDefs<'_> {
             | Ty::Const(_)
             | Ty::Projection { .. }
             | Ty::TryFromError { .. }
+            | Ty::FieldOf { .. }
             | Ty::CPtr(_) => false,
             // A closure's capture record is heap-allocated and may own its captures.
             Ty::Fn { .. } => true,

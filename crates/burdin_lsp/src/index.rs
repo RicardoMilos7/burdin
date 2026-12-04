@@ -26,6 +26,7 @@ pub enum Kind {
     /// `Type { ... }` or `Type: Interface { ... }`.
     Impl,
     Derive,
+    Annotation,
     /// A C function declared in an `extern` block.
     ExternFn,
 }
@@ -114,6 +115,7 @@ pub enum Tk {
     RBracket,
     Lt,
     Gt,
+    Hash,
     Other,
 }
 
@@ -713,6 +715,8 @@ impl Builder<'_> {
             AstItem::Const(c) => {
                 self.simple(&c.name, Kind::Const, c.span, c.is_priv);
             }
+            // A `const assert` declares nothing.
+            AstItem::ConstAssert(_) => {}
             AstItem::TypeAlias(a) => {
                 self.simple(&a.name, Kind::Alias, a.span, a.is_priv);
             }
@@ -720,6 +724,29 @@ impl Builder<'_> {
                 if let Some(parent) = self.simple(&d.name, Kind::Derive, d.span, d.is_priv) {
                     for m in &d.methods {
                         self.function(m, Kind::Method, Some(parent), None, None);
+                    }
+                }
+            }
+            // An annotation is indexed as the struct its value is, so the outline and symbol search list it and its
+            // fields.
+            AstItem::Annotation(a) => {
+                if let Some(parent) = self.simple(&a.name, Kind::Annotation, a.span, a.is_priv) {
+                    for (idx, f) in a.value.fields.iter().enumerate() {
+                        self.field(f, parent, &a.name.name);
+                        let suffix = match a.defaults.get(idx).and_then(|d| d.as_ref()) {
+                            Some(def) => {
+                                let val = self
+                                    .slice(def.span.lo, def.span.hi)
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                                format!(" = {val}")
+                            }
+                            None => " (required)".to_string(),
+                        };
+                        if let Some(last) = self.index.items.last_mut() {
+                            last.detail.push_str(&suffix);
+                        }
                     }
                 }
             }
@@ -826,6 +853,7 @@ fn flatten(tokens: &[Token], out: &mut Vec<Tok>) {
             TokenKind::RBracket => Tk::RBracket,
             TokenKind::Lt => Tk::Lt,
             TokenKind::Gt => Tk::Gt,
+            TokenKind::Hash => Tk::Hash,
             // `>>` closes two generic argument lists (`Iterator<List<i32>>`) as often as it shifts, and the generic
             // parameters are read by counting brackets one at a time.
             TokenKind::Shr => {
@@ -845,6 +873,69 @@ fn flatten(tokens: &[Token], out: &mut Vec<Tok>) {
 
 fn keyword_text(kind: &TokenKind) -> Option<&'static str> {
     KEYWORDS.iter().copied().find(|word| TokenKind::keyword(word).as_ref() == Some(kind))
+}
+
+/// Where token index `end` sits inside a `#[...]` annotation list, if anywhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnnotationPos {
+    Name,
+    Arg { owner: String, paren: usize },
+}
+
+pub fn annotation_pos(tokens: &[Tok], end: usize) -> Option<AnnotationPos> {
+    if end == 0 {
+        return None;
+    }
+    let at_entry = matches!(tokens[end - 1].kind, Tk::LBracket | Tk::LParen | Tk::Comma);
+    if !at_entry {
+        return None;
+    }
+    let mut paren_depth = 0i32;
+    let mut bracket_depth = 0i32;
+    let mut brace_depth = 0i32;
+    let mut open_paren: Option<(usize, String)> = None;
+    let mut i = end;
+    while i > 0 {
+        i -= 1;
+        match tokens[i].kind {
+            Tk::RParen => paren_depth += 1,
+            Tk::RBracket => bracket_depth += 1,
+            Tk::RBrace => brace_depth += 1,
+            Tk::LBrace => {
+                if brace_depth == 0 {
+                    return None;
+                }
+                brace_depth -= 1;
+            }
+            Tk::LParen => {
+                if paren_depth > 0 {
+                    paren_depth -= 1;
+                } else if bracket_depth == 0 && brace_depth == 0 && open_paren.is_none() {
+                    let owner = i.checked_sub(1).and_then(|j| tokens[j].ident()).map(str::to_string)?;
+                    open_paren = Some((i, owner));
+                } else {
+                    return None;
+                }
+            }
+            Tk::LBracket => {
+                if bracket_depth > 0 {
+                    bracket_depth -= 1;
+                } else if brace_depth == 0 && paren_depth == 0 {
+                    if i > 0 && tokens[i - 1].kind == Tk::Hash {
+                        return Some(match open_paren {
+                            Some((paren, owner)) => AnnotationPos::Arg { owner, paren },
+                            None => AnnotationPos::Name,
+                        });
+                    }
+                    return None;
+                } else {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The declaration of the `std` function `function` (`priv fn iter_min<T: Ord, I: Iterator<T>>(own it: I):

@@ -4,7 +4,7 @@ Milestone 20 added compile-time execution. The `comptime` language surface (expr
 if`, `comptime for`, `comptime assert`, and `comptime generate`) was removed afterwards: a macro system is planned to
 replace it, and none exists yet. What stays is the engine, the evaluation of `const` items, a compile-time condition on
 a plain `if`, the unrolled reflection loop, and `embed`. This page is the exact behavior; the tests are
-`tests/m20_const/`. Rule IDs are CE1-CE12.
+`tests/m20_const/`. Rule IDs are CE1-CE13.
 
 ## CE1. The engine: the typed tree, interpreted (decision, issue #158)
 
@@ -243,6 +243,44 @@ fn payload(): [u8] {
 }
 ```
 
+## CE13. `const assert` (issue #1206)
+
+`const assert(cond)` and `const assert(cond, "message")` are compile-time assertions. Neither generates code.
+
+```
+const assert(Header.size == 16)
+const assert(TABLE.len() == 256, "the table covers every byte")
+
+fn pack<T>(x: T): [u8; 8] {
+    const assert(T.size <= 8, "pack takes values of at most eight bytes")
+    ...
+}
+```
+
+- **Where:** at module level, as an item (it declares no name, so it is never `priv`), and in a function body, as a
+  statement. Its value is `()`.
+- **The condition** is a `bool` (E0003 otherwise) and a const expression: it is checked and evaluated like a `const`
+  initializer (CE2). The locals, parameters, and `self` of the body it is written in are not visible in it (E0002, as
+  for a name that is not declared); the variable of an unrolled reflection loop (RFL4) is, because it stands for a
+  compile-time value. Constants, types and their reflection members (`T.size`, `Self.fields`), and calls of
+  functions are. Evaluation is pure (CE6, E0224), a panic is E0222 (CE7), and the step budget applies (CE8, E0225).
+- **The message** is a string literal. A false condition is **E0226** at the condition, with the message when there
+  is one: `compile-time assertion failed: <message>`.
+- **When:** a module-level assertion is evaluated with the constants (CE2), whether or not anything uses it. In a
+  generic body it is evaluated **once per instance**, after the symbolic check, because that is where `T` has a
+  size; the symbolic check only type-checks it. A failure in an instance names the instance, as a derive error
+  names the type (RFL9): `compile-time assertion failed: ... (in the instance `pack<Big>`)`. An instance that is never
+  created is never asserted.
+- It is not a run-time assertion: `assert` and `debug_assert` do not change, and nothing of a `const assert` reaches
+  code generation (CE10).
+- A `where` predicate of a generic function (`const-generics.md`, CG11) is the same check placed on a signature: it is
+  evaluated once per instance, like an assertion in a generic body, but a false one is E0253 at the **call** that
+  made the instance, and a panic is E0222 there.
+
+Tests: `m20_const/const_assert.bd` (passing assertions at module level, in a body, and per instance),
+`const_assert_invalid.bd` (E0226 with and without a message, in a body and in a failing instance, and E0224), and
+`const_assert_types.bd` (E0003, and E0002 for a local).
+
 ## Diagnostics
 
 | Code | Meaning |
@@ -252,12 +290,13 @@ fn payload(): [u8] {
 | E0222 | Compile-time evaluation panicked (CE7) |
 | E0224 | An impure operation (I/O, environment, process, C) during compile-time evaluation (CE6) |
 | E0225 | Compile-time evaluation exceeded its step budget or its call depth (CE8) |
+| E0226 | A `const assert` whose condition is false (CE13) |
 | E0240 | `embed` could not read its file, or a `str` file is not valid UTF-8 text (`[u8]` and `[u8; N]` take any bytes) |
 | E0241 | An invalid `embed`: a path that is not a literal, is absolute, or has `..`; a `[u8; N]` with the wrong length |
 | E0009 | A constant that depends on itself through calls (existing code) |
 
 E0223 (a failed `comptime assert`), E0242, and E0243 (`comptime generate`) are retired with the features they
-reported; their numbers are never reused.
+reported; their numbers are never reused. `const assert` (CE13) has its own code, E0226.
 
 ## Rule mapping from the removed pages
 
@@ -270,7 +309,7 @@ reported; their numbers are never reused.
 | CT5 `comptime if` | CE4 (a plain `if` with a compile-time condition) |
 | CT6 `comptime for` | CE5 (only the reflection loop, RFL4); other uses removed |
 | CT7 `const` values | CE2 |
-| CT8 `comptime assert` | removed |
+| CT8 `comptime assert` | CE13 (`const assert`) |
 | CT9 purity | CE6 |
 | CT10 panics | CE7 |
 | CT11 the step budget | CE8 (`--comptime-steps` became `--const-steps`) |

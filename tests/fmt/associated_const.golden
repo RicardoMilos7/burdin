@@ -1,0 +1,16 @@
+// Associated constants in an interface, an impl block, and a derive (spec/associated-types.md, AT8).
+interface Schema {
+    const FIELD_COUNT: usize
+    const TABLE: String = String.from("rows")
+    type Key
+}
+
+derive Schema {
+    priv const FIELD_COUNT: usize = Self.fields.len()
+    type Key = (String, usize)
+}
+
+Order : Schema {
+    const FIELD_COUNT: usize = 1
+    type Key = i64
+}

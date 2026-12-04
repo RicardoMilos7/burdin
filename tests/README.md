@@ -384,16 +384,21 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0222 | Compile-time evaluation panicked |
 | E0224 | An impure operation (output, files, the environment, processes, or C) during compile-time evaluation |
 | E0225 | Compile-time evaluation exceeded its step budget or its call depth |
-| E0230 | Invalid reflection: `Type.fields` or `Type.variants` on a type that is neither a struct nor an enum (a number, `bool`, `str`, a tuple, ...) |
-| E0231 | A name the reflection members reserve (`name`, `size`, `align`, `fields`, `variants`) used for an associated function or an enum variant |
-| E0232 | Invalid computed field access `x.{name}`: the name is not a string literal or the `name` of a `for` variable over `Type.fields` |
+| E0226 | A `const assert` whose condition is false (spec/const-eval.md, CE13) |
+| E0230 | Invalid reflection: `Type.fields` or `Type.variants` on a type that is not a struct, an enum, or a tuple (a number, `bool`, `str`, an array, ...), or `Type.len` on a type that is not an array |
+| E0231 | A name the reflection members reserve (`name`, `size`, `align`, `fields`, `variants`, `kind`, `path`, `params`, `len`) used for an associated function or an enum variant |
+| E0232 | Invalid computed name: in `x.{name}`, `Type.{name}(p)`, or `Type.{name} { ... }` the name is not a string literal, the `name` of a reflection loop variable, or a `str` const parameter; a `for` entry of a struct literal is not over a reflection list; or `item.Type` (or a variant's `fields`) is on something that is not the variable of an unrolled reflection loop |
 | E0233 | Invalid derive declaration or use: a user derive named like a built-in derive, or `struct T: Name` with a user derive and no interface `Name` in scope |
 | E0234 | An interface after a struct's or enum's name that the declaration cannot implement: it has a method with no default body and no `derive` declaration supplies one (`Drop`, `From`, `Display`, ...) |
+| E0235 | Invalid annotation declaration: an unknown target in `on`, a non-annotation or self-reference in `requires`/`conflicts`, a `requires` cycle, or a field type that is not a scalar, `str`, enum without payloads, or array/`Option` of those |
+| E0236 | Invalid annotation use or query: an unknown annotation (or ordinary type) in `#[Name]`, an annotation on a position its `on` list excludes, an annotation written twice on one declaration, or `has<A>`/`get<A>` where `A` is not an annotation |
+| E0237 | Annotation rule violated: an annotation written without one it `requires`, or two annotations written together that `conflicts` forbids |
 | E0240 | `embed` could not read its file: it is missing, unreadable, or (for `str`) not valid UTF-8 text |
 | E0241 | Invalid `embed` use: the path is not a string literal, is absolute, or has `..`, or the expected `[u8; N]` is not the file's length |
-| E0250 | Invalid const generic declaration or argument: a type where a value is expected or the other way round, a const parameter of a type that is not an integer, `bool`, or `char`, or a value that does not fit |
-| E0251 | A const expression (an array length or const argument) that cannot be computed: an unknown name, overflow, a division by zero, or a length out of range |
+| E0250 | Invalid const generic declaration or argument: a type where a value is expected or the other way round, a const parameter of a type that is not an integer, `bool`, `char`, or `str`, a value that does not fit, a local variable as an argument, or a `where` predicate on a function with no const parameters or on a method |
+| E0251 | A const expression (an array length or const argument) that cannot be computed: an unknown name, overflow, a division by zero, a length out of range, or an operator on a string |
 | E0252 | A const generic argument that cannot be inferred from the call |
+| E0253 | A `where` predicate of a generic function is false for the arguments of a call |
 | E0260 | Invalid build configuration: a dependency has a `build.bd` that the entry package's `[build] allow` list does not name, or the list names a package that is not a dependency |
 | E0261 | A build script failed: it did not compile, could not be run, or ended with a non-zero status |
 | E0262 | Invalid generated modules: a generated path is not a module name, a generated module repeats a source module's name, or the output directory cannot be read |
@@ -640,27 +645,39 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     (issue #398): `target.os`, `target.arch`, and the other `target` facts name the compilation target, `build.profile`
     (a `Profile` enum) and `build.profile_name` the profile, `build.debug` its `debug-assertions`, and `features.<name>` an enabled feature (CE4a). The `comptime`
     expressions, parameters, `comptime if`/`for`, and `comptime assert` this decision first listed were removed (E0223
-    is retired); a macro system is planned. `spec/const-eval.md` CE1-CE12, `tests/m20_const/`.
+    is retired); a macro system is planned. `const assert(cond, "message")`, at module level or in a body, is a
+    compile-time assertion on the same engine (issue #1206): a false condition is E0226, and in a generic body it is
+    evaluated per instance. `spec/const-eval.md` CE1-CE13, `tests/m20_const/`.
 
-26. **Reflection and user derives.** Reflection is five compile-time members of every type: `Type.name` (`str`),
-    `.size` and `.align` (`usize`), `.fields` (an array of the standard library's `FieldInfo`), and `.variants` (an
-    array of `VariantInfo`). A struct has no variants and an enum no fields (both empty arrays), any other type has
-    neither (E0230), and a function without `self` or a variant with one of the five names is E0231.
+26. **Reflection and user derives.** Reflection is compile-time members of every type: `Type.name` and `.path`
+    (`str`), `.size`, `.align`, and `.len` (`usize`), `.kind` (`TypeKind`), `.fields` (an array of the standard
+    library's `FieldInfo`, with offsets, visibility, and doc comments), `.variants` (an array of `VariantInfo`),
+    `.params` (`ParamInfo`), and the type-valued `T.Element` and `item.Type` (issues #1209, #1213). A struct has no
+    variants and an enum no fields (both empty arrays), a tuple's elements are its fields, any other type has
+    neither (E0230), and a function without `self` or a variant with a member's name is E0231. A condition on facts
+    the checker knows (`kind`, `implements<T, I>()`, loop-variable members) keeps only the branch it selects, which
+    alone is checked (RFL11-RFL12).
     `for item in Type.fields` (or `.variants`) is unrolled while the body is checked (the iterable is literally
     `Type.fields` or `Type.variants`), with `item.name`,
     `item.type_name`, `item.index`, `item.arity` as literals. `x.{name}` is a field access whose name is a string
-    literal or `item.name` (E0232 otherwise). `derive Name { fn ... }` declares the methods of a user derive, and
+    literal or `item.name` (E0232 otherwise). A struct literal's entry `for f in Type.fields { .{f.name}: value }`
+    stands for one field per item, `Type.{v.name} { ... }` builds a variant named while compiling, and the pattern
+    `Type.{v.name}(p)` binds its payload for `p.{f.name}` (RFL13-RFL14, issues #1210, #1211). `derive Name { ... }`
+    holds methods, associated constants (`const N: usize = Self.fields.len()`, read as `Type.N`,
+    `spec/associated-types.md` AT8), and associated type bindings (issue #1208). `derive Name { fn ... }` declares the methods of a user derive, and
     `struct T: Name` applies it as the impl block `Type: Name`, with `where P: Name` on each type parameter. A derive
-    cannot take a built-in derive's name (E0233). `spec/reflection.md` RFL1-RFL10, `tests/m21_reflect/`.
+    cannot take a built-in derive's name (E0233). `spec/reflection.md`, `tests/m21_reflect/`.
 
-27. **Const generics and `embed`.** `const N: usize` (an integer, `bool`, or `char` type) is a generic parameter of
-    a struct, enum, or function; its argument is a literal, a name, or `{ expr }`. A const argument is a value in
+27. **Const generics and `embed`.** `const N: usize` (an integer, `bool`, `char`, or `str` type) is a generic
+    parameter of a struct, enum, or function; its argument is a literal, a name, or `{ expr }`. A generic function's
+    `where` clause may test its const parameters with `bool` predicates, evaluated at compile time for each call's
+    instance (E0253 when false, E0222 when they panic). A const argument is a value in
     `Ty::Const`, so instances, inference, and keys work as for types. Array lengths (`[T; R * C]`, `[0; N]`) are
     const expressions over numbers, const parameters, and constants (E0250 for a type/value mix-up, E0251 when the
     expression cannot be computed, E0252 for an argument nothing determines). `embed("path")` is the contents of a
     file read at compile time, as `str`, with the expected type `[u8; N]` as bytes of that length, or with the
     expected type `[u8]` as a static byte view with no length written (`embed_slice`; RT4). The file is a build input
-    (`--emit-deps`), a missing one is E0240 and a bad path or length E0241. `spec/const-generics.md` CG1-CG9,
+    (`--emit-deps`), a missing one is E0240 and a bad path or length E0241. `spec/const-generics.md` CG1-CG11,
     `spec/const-eval.md` CE12, `tests/m21_reflect/`.
 
 28. **Generic aliases, impls for specific instances, and built-in interfaces on generic types.** `type Pair<T> =

@@ -119,7 +119,7 @@ foo()
 ```
 File          = { Item } ;
 
-Item          = TestItem | BenchItem | FuzzItem | UseItem | ImplBlock
+Item          = TestItem | BenchItem | FuzzItem | UseItem | ImplBlock | ConstAssert
               | [ "priv" ] ( FnItem | ExtensionItem | StructItem | EnumItem | ErrorItem | InterfaceItem | DeriveItem | TypeAlias | ConstItem | ExternItem ) ;
 
 FnSig         = [ "unsafe" ] "fn" IDENT [ GenericParams ] "(" [ ParamList ] ")" [ ":" Type ] [ WhereClause ] ;
@@ -145,22 +145,36 @@ GenericParam  = IDENT [ ":" Bounds ] [ "=" Type ]   (* a default: only on a stru
               | "const" IDENT ":" Type ;                (* a const parameter: `spec/const-generics.md`, CG1 *)
 Bounds        = TypePath { "+" TypePath } ;
 WhereClause   = "where" WherePred { "," WherePred } [ "," ] ;   (* the trailing comma only before a body's `{` *)
-WherePred     = Type ":" Bounds ;
+WherePred     = Type ":" Bounds
+              | Expr ;                                  (* a predicate: only on a generic free function, and only an
+                                                           entry that starts with `{` or `!`, or is a path followed
+                                                           by `(` (spec/const-generics.md, CG11); elsewhere E0001.
+                                                           The expression takes no struct literal, so `{` after it
+                                                           opens the body *)
 
-StructItem    = "struct" IDENT [ GenericParams ] [ Derives ] [ "repr(C)" ] "{" [ FieldList ] "}" ;
+StructItem    = { AnnotationList } [ "priv" ] "struct" IDENT [ GenericParams ] [ Derives ] [ "repr(C)" ] "{" [ FieldList ] "}" ;
 FieldList     = Field { Sep Field } [ Sep ] ;
-Field         = [ "priv" ] IDENT ":" Type ;
+Field         = { AnnotationList } [ "priv" ] IDENT ":" Type ;
 (* `: A, B` after the name: the interfaces the declaration implements by itself, each a built-in derive, a `derive`
    declaration, or an interface whose methods all have defaults. No trailing comma. `derives.md`, issue #825. *)
 Derives       = ":" TypePath { "," TypePath } ;
 
 (* `derive Name { fn ... }`: the methods a user derive generates; `struct T: Name` applies it. The body of a method
    is ordinary code that can use the reflection members. `spec/reflection.md`, RFL8-RFL9. *)
-DeriveItem    = "derive" IDENT "{" { ImplFn } "}" ;
+DeriveItem    = "derive" IDENT "{" { ImplItem } "}" ;  (* methods, associated constants and type bindings, RFL8 *)
 
-EnumItem      = "enum" IDENT [ GenericParams ] [ Derives ] "{" [ VariantList ] "}" ;
+(* `annotation Name ...`: metadata declaration (`spec/reflection.md`, RFL16-RFL17). `annotation` is contextual. *)
+AnnotationItem = [ "priv" ] "annotation" IDENT { AnnotationClause } [ "{" [ AnnotationFieldList ] "}" ] ;
+AnnotationClause = ( "on" | "requires" | "conflicts" ) AnnotationClauseName { "," AnnotationClauseName } ;
+AnnotationClauseName = "struct" | "enum" | "fn" | "interface" | IDENT ;
+AnnotationFieldList = AnnotationField { Sep AnnotationField } [ Sep ] ;
+AnnotationField = IDENT ":" Type [ "=" Expr ] ;
+AnnotationList = "#" "[" AnnotationEntry { "," AnnotationEntry } [ "," ] "]" ;
+AnnotationEntry = IDENT [ "(" [ ArgList ] ")" ] ;
+
+EnumItem      = { AnnotationList } [ "priv" ] "enum" IDENT [ GenericParams ] [ Derives ] "{" [ VariantList ] "}" ;
 VariantList   = Variant { Sep Variant } [ Sep ] ;
-Variant       = [ "default" ] IDENT [ "(" Type { "," Type } [ "," ] ")" | "{" [ FieldList ] "}" ] ;
+Variant       = { AnnotationList } [ "default" ] IDENT [ "(" Type { "," Type } [ "," ] ")" | "{" [ FieldList ] "}" ] ;
 
 (* An error enum is an ordinary enum whose variants also carry a required message template, and optionally a
    `from` (the variant must then be a tuple variant with exactly one field). `spec/errors.md`, ERR1-ERR3. *)
@@ -169,14 +183,18 @@ ErrorVariantList = ErrorVariant { Sep ErrorVariant } [ Sep ] ;
 ErrorVariant  = Variant [ "from" ] STRING ;
 
 InterfaceItem = "interface" IDENT [ GenericParams ] [ "requires" Bounds ] "{" { InterfaceMember } "}" ;
-InterfaceMember = InterfaceFn | AssociatedType ;
+InterfaceMember = InterfaceFn | AssociatedType | InterfaceConst ;
+(* `const NAME: Ty` is an associated constant each implementation gives; `= value` gives it a default
+   (`associated-types.md`, AT8). *)
+InterfaceConst = [ "priv" ] "const" IDENT ":" Type [ "=" Expr ] ;
 InterfaceFn   = MemberFnSig [ Block ] ;                 (* a body makes it a default method *)
 (* `type Name` declares an associated type; it may have bounds but no default (`associated-types.md`, AT1). *)
 AssociatedType = "type" IDENT [ ":" Bounds ] ;
 
 ImplBlock     = [ "unsafe" ] Type [ ":" TypePath ] [ WhereClause ] "{" { ImplItem } "}" ;
                 (* `unsafe` is required for `Send` and `Sync` and allowed for nothing else (E0281); spec/shared.md SH5 *)
-ImplItem      = ImplFn | AssociatedTypeBinding ;
+ImplItem      = ImplFn | AssociatedTypeBinding | AssociatedConst ;
+AssociatedConst = [ "priv" ] "const" IDENT ":" Type "=" Expr ;   (* read as `Type.NAME`, `associated-types.md` AT8 *)
 ImplFn        = [ "priv" ] MemberFnSig Block ;
 (* In a `Type: Interface` block, every associated type of the interface is bound exactly once
    (`associated-types.md`, AT2). An impl block with no interface cannot bind one (E0144). *)
@@ -184,6 +202,10 @@ AssociatedTypeBinding = "type" IDENT "=" Type ;
 
 TypeAlias     = "type" IDENT [ GenericParams ] "=" Type ;
 ConstItem     = "const" IDENT ":" Type "=" Expr ;
+ConstAssert   = "const" "assert" "(" Expr [ "," STRING ] [ "," ] ")" ;
+                (* a compile-time assertion, at module level or as a statement: const-eval.md, CE13. `assert` is
+                   not a keyword: `const assert(` starts one, `const assert: T = e` is a constant named `assert`.
+                   It is never `priv`: it declares no name. *)
 StaticItem    = "static" [ "mut" ] IDENT ":" Type "=" Expr ;   (* module scope only: a `static` in a body is E0302; `spec/globals.md`, GL1-GL2 *)
 
 UseItem       = [ "priv" ] "use" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] ;   (* see "Re-exports" *)
@@ -298,6 +320,7 @@ Projection    = "Self" "." IDENT
 GenericArgs   = "<" GenericArg { "," GenericArg } [ "," ] ">" ;
 GenericArg    = Type
               | [ "-" ] INT | "true" | "false" | CHAR   (* a const argument: spec/const-generics.md, CG2 *)
+              | STRING                                  (* a `str` const argument, CG10; not an interpolation *)
               | "{" Expr "}" ;
 ClosureType   = ( "Fn" | "FnMut" | "FnOnce" ) "(" [ Type { "," Type } [ "," ] ] ")" [ ":" Type ] ;
 ```
@@ -339,7 +362,7 @@ patterns (`Self.new()`, `Self { ... }`, `Self.Variant`). Type arguments need a t
 
 ```
 Block         = "{" { Stmt } "}" ;
-Stmt          = LetStmt | ExprStmt ;
+Stmt          = LetStmt | ConstAssert | ExprStmt ;
 
 LetStmt       = "let" Pattern [ ":" Type ] "=" Expr [ "else" Block ] ;    (* else only with a refutable pattern *)
 ExprStmt      = Expr ;
@@ -388,7 +411,7 @@ ArgList       = Arg { "," Arg } [ "," ] ;
 Arg           = [ "mut" ] [ IDENT ":" ] Expr ;          (* `IDENT ":"` names the parameter; "mut" marks an argument passed to a mut parameter; `own` and read-only parameters take no marker *)
 
 Primary       = Literal | PathExpr | "self" | "Self" | "(" ")" | "(" Expr ")" | TupleExpr
-              | ArrayExpr | StructLiteral | Block | ClosureExpr | IfExpr | MatchExpr | LoopExpr | WhileExpr
+              | ArrayExpr | StructLiteral | ReflectLiteral | Block | ClosureExpr | IfExpr | MatchExpr | LoopExpr | WhileExpr
               | ForExpr | SelectExpr | "unsafe" Block | "return" [ Expr ] | "break" [ LABEL ] [ Expr ]
               | "continue" [ LABEL ] | LabeledExpr | InlineSnapshot | TargetExpr ;
 
@@ -404,7 +427,11 @@ ArrayExpr     = "[" [ Expr { "," Expr } [ "," ] ] "]" | "[" Expr ";" Expr "]" ;
 StructLiteral = PathExpr { "." IDENT } "{" [ FieldInit { Sep FieldInit } [ Sep ] ] "}"
               | PathExpr { "." IDENT } "{" [ FieldInit { Sep FieldInit } Sep ] ".." Expr "}" ;   (* with a base: last, rule 8.12 *)
                                                          (* `Shape<i32>.Rect { ... }`: the arguments are the head's (`arguments.md`, SL1) *)
-FieldInit     = IDENT [ ":" Expr ] ;                    (* `x` alone is shorthand for `x: x` *)
+FieldInit     = IDENT [ ":" Expr ]                      (* `x` alone is shorthand for `x: x` *)
+              | "for" IDENT "in" Expr "{" "." "{" Expr "}" ":" Expr [ "," ] "}" ;
+                                                        (* one field per reflection item, `spec/reflection.md` RFL14 *)
+ReflectLiteral = PathExpr { "." IDENT } "." "{" Expr "}" "{" [ FieldInit { Sep FieldInit } [ Sep ] ] "}" ;
+                                                        (* a variant named while compiling, RFL14 *)
 TargetExpr    = "." IDENT | "." IDENT "{" [ FieldInit { Sep FieldInit } [ Sep ] ] "}"
               | "." "{" [ FieldInit { Sep FieldInit } [ Sep ] ] "}" ;
                                                        (* `.name`, `.name(args)`, `.Variant { ... }`, `.{ ... }`: the type is the expected type of the position, spec/target-typing.md TT1, TT13 *)
@@ -453,7 +480,9 @@ Type arguments may follow a member name: `x.is<Circle>()` and `x.downcast<Circle
 function with type parameters of its own (`arguments.md`, TA1), and the `collect` of an iterator, `it.collect<Set<i32>>()`
 (`iterators.md`, IT17). The `<` starts a type list when one parses and its
 closing `>` is followed by `(`, `.`, or `{` — the same look-ahead as rule 8.2, without the uppercase-name requirement;
-otherwise it is a comparison. A list on a callee that takes no type arguments is E0003 (`arguments.md`, TA5).
+otherwise it is a comparison. After the member `field_index` the list is an argument list whatever follows it
+(`1 << T.field_index<F>`, `reflection.md` RFL15): that member is a value, never something to compare. A list on a
+callee that takes no type arguments is E0003 (`arguments.md`, TA5).
 
 ## 7. Patterns
 
@@ -469,7 +498,9 @@ PrimaryPat    = "_"
               | PatPath "{" [ FieldPat { Sep FieldPat } [ Sep ] ] "}"
               | PatPath "{" [ FieldPat { Sep FieldPat } Sep ] ".." [ Sep ] "}"   (* rest: `..` last, rule 7.1 *)
               | "(" [ ElemPat { "," ElemPat } [ "," ] ] ")"    (* tuple; `(p)` is just p *)
-              | "[" [ ElemPat { "," ElemPat } [ "," ] ] "]" ;  (* array or slice pattern, rule 7.2 *)
+              | "[" [ ElemPat { "," ElemPat } [ "," ] ] "]"    (* array or slice pattern, rule 7.2 *)
+              | [ ( IDENT | "Self" ) { "." IDENT } ] "." "{" Expr "}" "(" ( IDENT | "_" ) ")" ;
+                                                                 (* a variant named while compiling, reflection.md RFL13 *)
 ElemPat       = Pattern | ".." | ".." IDENT ;                   (* `..` or `..name` is a rest element, rules 7.1, 7.2 *)
 PatPath       = ( IDENT | "Self" ) { "." IDENT }
               | "." IDENT ;                                      (* Shape.Circle, Option.Some, Self.Variant, and the inferred .Circle, .Some (TT13) *)

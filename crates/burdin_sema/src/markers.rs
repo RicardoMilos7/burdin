@@ -69,6 +69,7 @@ impl Globals {
             // A projection is opaque; the concrete binding is checked when it is substituted.
             | Ty::Projection { .. }
             | Ty::TryFromError { .. }
+            | Ty::FieldOf { .. }
             | Ty::Error => None,
             Ty::Param(p) => {
                 if self.bound_in_env(p, &Bound::User(iface, Vec::new()), env) {

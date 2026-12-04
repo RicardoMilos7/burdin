@@ -56,6 +56,8 @@ impl FnCx<'_> {
                 error_expr(span)
             }
             K::Interp(parts) => self.interp_expr(parts, span),
+            K::ConstAssert(a) => self.const_assert(a),
+            K::AnnotationValue(a) => self.annotation_value(a),
             K::Bool(b) => mk(tir::ExprKind::Bool(*b), Ty::Bool, span),
             K::Unit => mk(tir::ExprKind::Unit, Ty::Unit, span),
             K::Name { name, args } if args.is_empty() => self.name(name),
@@ -65,6 +67,7 @@ impl FnCx<'_> {
                 error_expr(span)
             }
             // `x.downcast<T>` is only meaningful when called; `call` handles the callee before reaching here.
+            K::TypeArgs(..) if let Some(index) = self.field_index_expr(e) => index,
             K::TypeArgs(base, _) => {
                 self.expr(base, None);
                 self.diags.error(
@@ -191,6 +194,7 @@ impl FnCx<'_> {
             K::StructLit(path, type_args, fields, base) => {
                 self.struct_literal(path, type_args.as_ref(), fields, base.as_deref(), expect, span)
             }
+            K::ReflectLit { ty, name, fields } => self.reflect_variant_literal(ty, name, fields, span),
             K::Target(name) => self.target_value(name, span, expect),
             K::TargetStruct(fields, base) => self.target_struct(fields, base.as_deref(), span, expect),
             K::IfLet { pattern, scrutinee, then_block, else_expr } => {

@@ -358,6 +358,18 @@ impl<'a> Resolver<'a> {
         if let Some(u) = ix.uses.iter().find(|u| u.span.0 <= tok.lo && tok.hi <= u.span.1).cloned() {
             return self.use_name(path, &u, &tok, &name);
         }
+        // An annotation name or named argument inside `#[...]`.
+        match crate::index::annotation_pos(&ix.tokens, ti) {
+            Some(crate::index::AnnotationPos::Name) => {
+                return self.find(path, &name, |i| i.kind == Kind::Annotation);
+            }
+            Some(crate::index::AnnotationPos::Arg { owner, .. })
+                if ix.tokens.get(ti + 1).is_some_and(|t| t.kind == Tk::Colon) =>
+            {
+                return self.member(path, &owner, &name);
+            }
+            _ => {}
+        }
         let prev_dot = ti >= 2 && ix.tokens[ti - 1].kind == Tk::Dot;
         // A name after a leading dot (`.Green`, `.new(1, 2)`) is a member of the type its position expects, the same
         // member `Color.Green` names (`spec/lsp.md`, LS8).
@@ -524,7 +536,8 @@ impl<'a> Resolver<'a> {
         }
         // A type, function, constant, or variant visible from here.
         self.find(path, &name, |i| {
-            i.kind.is_type() || matches!(i.kind, Kind::Function | Kind::Const | Kind::ExternFn | Kind::Derive)
+            i.kind.is_type()
+                || matches!(i.kind, Kind::Function | Kind::Const | Kind::ExternFn | Kind::Derive | Kind::Annotation)
         })
         .or_else(|| self.find(path, &name, |i| i.kind == Kind::Variant))
     }
@@ -1033,6 +1046,7 @@ fn symbol_kind_number(kind: Kind) -> u32 {
         Kind::Alias => 26,
         Kind::Impl => 19,
         Kind::Derive => 11,
+        Kind::Annotation => 23,
     }
 }
 

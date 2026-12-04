@@ -1,0 +1,8 @@
+// `const assert` at module level and in a body (spec/const-eval.md, CE13).
+const   assert( Header.size==16 )
+const assert(TABLE.len() == 4,"four entries")
+
+fn small<T>(x: T): usize {
+    const assert(T.size <= 8 , "small")
+    T.size
+}

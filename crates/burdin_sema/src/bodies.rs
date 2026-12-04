@@ -664,7 +664,7 @@ impl<'a> DemandWalker<'a> {
             | K::AnyIs { value, .. }
             | K::AnyDowncast { value, .. }
             | K::AnyUpcast { value, .. } => self.expr(value),
-            K::ConstCond(inner) => self.expr(inner),
+            K::ConstCond(inner) | K::ConstAssert { cond: inner, .. } => self.expr(inner),
             K::StringAsStr(inner)
             | K::Unary(_, inner)
             | K::Cast(inner)

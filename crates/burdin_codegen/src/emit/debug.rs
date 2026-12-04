@@ -329,7 +329,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             | Ty::Const(_)
             | Ty::Projection { .. }
             | Ty::Error
-            | Ty::TryFromError { .. } => self.debug_unspecified(&Self::debug_name(ty)),
+            | Ty::TryFromError { .. }
+            | Ty::FieldOf { .. } => self.debug_unspecified(&Self::debug_name(ty)),
             Ty::Bool => self.debug_basic("bool", 8, DW_ATE_BOOLEAN),
             Ty::Char => self.debug_basic("char", 32, DW_ATE_UTF),
             Ty::Int(i) => {

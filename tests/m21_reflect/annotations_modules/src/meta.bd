@@ -1,0 +1,5 @@
+annotation Rename on struct, field {
+    name: str
+}
+
+annotation Skip on field

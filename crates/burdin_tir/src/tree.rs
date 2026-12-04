@@ -375,10 +375,12 @@ pub enum ExprKind {
     Unary(UnOp, Box<Expr>),
     /// Converts the operand to this expression's type.
     Cast(Box<Expr>),
-    /// `Type.size()` or `Type.align()`: the C layout size or alignment of the type in bytes.
+    /// `Type.size()` or `Type.align()`: the C layout size or alignment of the type in bytes. With `offset`, the
+    /// byte offset of that member of a struct or tuple type instead (`FieldInfo.offset`, `spec/reflection.md`).
     LayoutOf {
         ty: Ty,
         alignment: bool,
+        offset: Option<usize>,
     },
     /// `lo..hi` or `lo..=hi`: a `Range<T>` or `RangeInclusive<T>` value.
     Range {
@@ -418,6 +420,17 @@ pub enum ExprKind {
     /// compiling and replaced by its value, which keeps one branch of the `if`. No such node reaches code
     /// generation.
     ConstCond(Box<Expr>),
+    /// `const assert(cond, "message")` (`spec/const-eval.md`, CE13): the `bool` condition is evaluated while
+    /// compiling, per instance in a generic body, and the node is replaced by `()`. No such node reaches code
+    /// generation.
+    ConstAssert {
+        cond: Box<Expr>,
+        message: Option<String>,
+        /// For the check of a generic function's `where` predicate at a call (`spec/const-generics.md`, CG11): the
+        /// predicate's span. The node's own span is the call, where a false predicate is reported (E0253), and
+        /// `message` names the function.
+        predicate: Option<burdin_diag::Span>,
+    },
 }
 
 #[derive(Clone, Debug)]

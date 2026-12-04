@@ -182,6 +182,14 @@ impl<'t> Sema<'t> {
         // takes the receiver type with the arguments substituted (`spec/extensions.md`, EX7).
         let self_ty = g.recv.as_ref().map(|recv| self.globals.subst_ty(recv, &subst));
         let (decl, module, is_unsafe) = (g.decl, g.module, g.is_unsafe);
+        // A const parameter keeps its declared type, which its value in the body has (CG5): `const P: u8` reads
+        // as a `u8` and `const S: str` as a `str`. The interface bounds are met by the arguments and are not kept.
+        let const_types: Vec<(String, Vec<Bound>)> = g
+            .params
+            .iter()
+            .zip(&g.bounds)
+            .filter_map(|(p, bs)| Globals::const_param_ty(bs).map(|t| (p.clone(), vec![Bound::ConstOf(t.clone())])))
+            .collect();
         let name = Globals::instance_name(&g.name, &args);
         let name = self.globals.unique_instance_name(name);
         let item = FnItem {
@@ -190,12 +198,15 @@ impl<'t> Sema<'t> {
             module,
             self_ty,
             subst,
-            bounds: Vec::new(),
+            bounds: const_types,
             symbolic: false,
             check_body: true,
             is_unsafe,
             is_exported: false,
         };
+        if let Some(&origin) = self.globals.call_origins.borrow().get(&(false, template, args.clone())) {
+            self.globals.instance_origins.insert(item.name.clone(), origin);
+        }
         let id = self.push_fn(item);
         self.globals.fn_instances.insert((template, args), id);
     }
@@ -228,6 +239,9 @@ impl<'t> Sema<'t> {
             is_unsafe,
             is_exported: false,
         };
+        if let Some(&origin) = self.globals.call_origins.borrow().get(&(true, template, args.clone())) {
+            self.globals.instance_origins.insert(item.name.clone(), origin);
+        }
         let id = self.push_fn(item);
         self.globals.method_instances.insert((template, args), id);
     }
