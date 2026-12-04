@@ -1,5 +1,5 @@
 use args
-use args.{Arg, Command}
+use args.Command
 
 struct Point: Clone, Debug {
     x: i32
@@ -22,18 +22,68 @@ enum Color {
     Green,
 }
 
+struct Opt {
+    name: String
+}
+
+Opt {
+    fn flag(name: str): Opt {
+        Opt { name: name.to_string() }
+    }
+
+    fn short(own self, _c: char): Opt {
+        self
+    }
+
+    fn count(own self): Opt {
+        self
+    }
+
+    fn help(own self, _text: str): Opt {
+        self
+    }
+}
+
+struct Builder {
+    name: String
+}
+
+Builder {
+    fn new(name: str): Builder {
+        Builder { name: name.to_string() }
+    }
+
+    fn about(own self, _text: str): Builder {
+        self
+    }
+
+    fn configure(own self, _id: str, edit: Fn(Opt): Opt): Builder {
+        let _ = edit(Opt.flag("x"))
+        self
+    }
+
+    fn version(own self, _v: str): Builder {
+        self
+    }
+}
+
+fn helper(): Result<u32> {
+    Result.Ok(1)
+}
+
 fn count(m: args.Matches): Result<u32> {
-    let n = m.get<u32>("n")?
+    let _ = m
+    let n = helper()?
     Result.Ok(n)
 }
 
-/// A command built through the module's path.
-fn command(): args.Command {
-    args.Command.new("tool")
+/// An error built through the module's path.
+fn make_error(): args.ArgsError {
+    args.ArgsError.new(args.ErrorKind.Help, "tool")
 }
 
 fn main() {
-    let cli = Command.new("tool")
+    let cli = Builder.new("tool")
         .about("Does a thing")
         .configure("verbose", |a| a.short('v').count())
         .bogus()
@@ -49,5 +99,5 @@ fn main() {
     let longest = names.keys().cloned().map(|key| key.len() + missing).max()
     // A view of a `String` is not `Ord`, so `sorted` is an error and the rest of the chain is untyped.
     let first = names.keys().sorted().map(|view| view.len()).next()
-    println("{norms:?} {}", Arg.flag("x").short('x').help("x"))
+    println("{norms:?} {}", Opt.flag("x").short('x').help("x"))
 }

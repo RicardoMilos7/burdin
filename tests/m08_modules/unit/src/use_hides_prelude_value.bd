@@ -1,12 +1,12 @@
 // A module's own `use` hides a prelude name it collides with (`spec/stdlib.md`: "a module's own declaration or `use`
 // of that name still hides the prelude's"). `args` is both the official package and `std.env`'s function, and after
-// `use args` the name is the package in an expression too, so `args.Command.new` names its type.
+// `use args` the name is the package in an expression too, so `args.ArgsError.new` names its type.
 
 use args
 
 test "use args names the package in an expression, not std.env's args function" {
-    let cmd = args.Command.new("tool").about("Does a thing")
-    assert(cmd.usage().contains("tool"))?
+    let err = args.ArgsError.new(args.ErrorKind.UnknownOption, "tool").with_hint("Does a thing")
+    assert(err.message.contains("tool"))?
     // The prelude's module still reaches the function.
     assert(env.args().len() >= 1)?
 }
