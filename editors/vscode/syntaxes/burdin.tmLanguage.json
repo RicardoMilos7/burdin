@@ -80,8 +80,7 @@
         },
         { "name": "keyword.operator.cast.burdin", "match": "\\b(as)\\b" },
         { "name": "constant.language.boolean.burdin", "match": "\\b(false|true)\\b" },
-        { "name": "variable.language.self.burdin", "match": "\\b(self|Self)\\b" },
-        { "name": "invalid.illegal.reserved.burdin", "match": "\\b(derive)\\b" }
+        { "name": "variable.language.self.burdin", "match": "\\b(self|Self)\\b" }
       ]
     },
     "declarations": {
