@@ -12,9 +12,9 @@
 
 /* eslint-disable no-undef */
 
-// The keywords of crates/burdin_syntax/src/token.rs, `derive` (reserved) included.
+// The keywords of crates/burdin_syntax/src/token.rs.
 const KEYWORDS = [
-  'any', 'as', 'break', 'const', 'continue', 'derive', 'else', 'enum', 'error', 'extern', 'false', 'fn',
+  'any', 'as', 'break', 'const', 'continue', 'else', 'enum', 'error', 'extern', 'false', 'fn',
   'for', 'if', 'impl', 'in', 'interface', 'let', 'loop', 'match', 'mut', 'orelse', 'own', 'priv', 'return', 'self',
   'Self', 'struct', 'true', 'type', 'unsafe', 'use', 'where', 'while',
 ];
