@@ -479,20 +479,73 @@ impl Parser<'_> {
         self.bump(); // `derive`
         let name = self.ident("a derive name")?;
         self.open(&TokenKind::LBrace, true)?;
+        let mut assoc = Vec::new();
         let mut methods = Vec::new();
         while !self.at(&TokenKind::RBrace) {
             if self.at_eof() {
                 return Err(self.unexpected("`}`"));
             }
+            if self.at(&TokenKind::Type) {
+                assoc.push(self.assoc_binding()?);
+                continue;
+            }
             let fn_start = self.span();
             let method_priv = self.eat(&TokenKind::Priv);
+            if self.at(&TokenKind::Const) {
+                methods.push(self.assoc_const(method_priv, fn_start, false)?.0);
+                continue;
+            }
             if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
-                return Err(self.unexpected("a method"));
+                return Err(self.unexpected("a method, an associated constant, or an associated type binding"));
             }
             methods.push(self.member_fn_decl(method_priv, fn_start)?);
         }
         self.close(&TokenKind::RBrace)?;
-        Ok(DeriveDecl { is_priv, name, methods, span: start.to(self.prev_span()) })
+        Ok(DeriveDecl { is_priv, name, assoc, methods, span: start.to(self.prev_span()) })
+    }
+
+    /// `type Name = Type`: the binding of an interface's associated type (`spec/associated-types.md`, AT2).
+    fn assoc_binding(&mut self) -> PResult<AssocBinding> {
+        let at = self.span();
+        self.bump(); // `type`
+        let name = self.ident("an associated type name")?;
+        self.expect(&TokenKind::Eq)?;
+        let ty = self.ty()?;
+        Ok(AssocBinding { name, ty, span: at.to(self.prev_span()) })
+    }
+
+    /// `const NAME: Type = expr`, or `const NAME: Type` in an interface (`body_optional`): an associated constant
+    /// (`spec/associated-types.md`, AT8), held as a function with no parameters whose body is the initializer.
+    fn assoc_const(&mut self, is_priv: bool, start: Span, body_optional: bool) -> PResult<(FnDecl, bool)> {
+        self.expect(&TokenKind::Const)?;
+        let name = self.member_name("a constant name")?;
+        self.expect(&TokenKind::Colon)?;
+        let ret = Some(self.ty()?);
+        let (body, has_body) = if self.eat(&TokenKind::Eq) {
+            let value = self.expr()?;
+            let span = value.span;
+            (Block { stmts: vec![Stmt::Expr(value)], span }, true)
+        } else if body_optional {
+            (Block { stmts: Vec::new(), span: start.to(self.prev_span()) }, false)
+        } else {
+            return Err(self.unexpected("`=` and the constant's value"));
+        };
+        let decl = FnDecl {
+            is_priv,
+            is_unsafe: false,
+            is_blocking: false,
+            name,
+            generics: Vec::new(),
+            params: Vec::new(),
+            is_vararg: false,
+            ret,
+            where_clause: Vec::new(),
+            body,
+            has_body,
+            is_const: true,
+            span: start.to(self.prev_span()),
+        };
+        Ok((decl, has_body))
     }
 
     pub(super) fn impl_block(&mut self, start: Span) -> PResult<ImplBlock> {
@@ -509,18 +562,17 @@ impl Parser<'_> {
             // `type Name = Type`: the binding of an interface's associated type
             // (`spec/associated-types.md`, AT2).
             if self.at(&TokenKind::Type) {
-                let at = self.span();
-                self.bump();
-                let name = self.ident("an associated type name")?;
-                self.expect(&TokenKind::Eq)?;
-                let ty = self.ty()?;
-                assoc.push(AssocBinding { name, ty, span: at.to(self.prev_span()) });
+                assoc.push(self.assoc_binding()?);
                 continue;
             }
             let fn_start = self.span();
             let is_priv = self.eat(&TokenKind::Priv);
+            if self.at(&TokenKind::Const) {
+                methods.push(self.assoc_const(is_priv, fn_start, false)?.0);
+                continue;
+            }
             if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
-                return Err(self.unexpected("a method or an associated type binding"));
+                return Err(self.unexpected("a method, an associated constant, or an associated type binding"));
             }
             methods.push(self.member_fn_decl(is_priv, fn_start)?);
         }
@@ -586,6 +638,7 @@ impl Parser<'_> {
             where_clause: Vec::new(),
             body: Block { stmts, span: body_span },
             has_body: true,
+            is_const: false,
             span,
         };
         // `crate::error_item::wrap_test_failures` splits the function above into the body
@@ -603,6 +656,7 @@ impl Parser<'_> {
             where_clause: Vec::new(),
             body: Block { stmts: Vec::new(), span: body_span },
             has_body: true,
+            is_const: false,
             span,
         };
         Ok(TestDecl { name, name_span, attrs, func, body_func, span })
@@ -682,6 +736,7 @@ impl Parser<'_> {
             where_clause: Vec::new(),
             body: Block { stmts, span: body_span },
             has_body: true,
+            is_const: false,
             span,
         };
         Ok(BenchDecl { name, name_span, func, span })
@@ -743,8 +798,13 @@ impl Parser<'_> {
             }
             let fn_start = self.span();
             let is_priv = self.eat(&TokenKind::Priv);
+            if self.at(&TokenKind::Const) {
+                let (decl, has_body) = self.assoc_const(is_priv, fn_start, true)?;
+                methods.push(InterfaceFn { decl, has_body });
+                continue;
+            }
             if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
-                return Err(self.unexpected("a method or an associated type"));
+                return Err(self.unexpected("a method, an associated constant, or an associated type"));
             }
             let (decl, has_body) = self.fn_decl_opt(is_priv, fn_start, true, false, true)?;
             methods.push(InterfaceFn { decl, has_body });
@@ -883,6 +943,7 @@ impl Parser<'_> {
                     where_clause,
                     body,
                     has_body: false,
+                    is_const: false,
                     span,
                 },
                 false,
@@ -904,6 +965,7 @@ impl Parser<'_> {
                 where_clause,
                 body,
                 has_body: true,
+                is_const: false,
                 span,
             },
             true,

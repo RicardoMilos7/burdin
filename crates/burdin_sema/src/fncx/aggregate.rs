@@ -29,11 +29,17 @@ impl FnCx<'_> {
             if let Some(member) = self.reflect_member(&ty, name, span) {
                 return member;
             }
+            if self.is_assoc_const(&ty, &name.name) {
+                return self.assoc_const_read(&ty, name, span, expect);
+            }
             return self.unit_variant(ty, name, span);
         }
         if let Some(ty) = self.qualified_type(base) {
             if let Some(member) = self.reflect_member(&ty, name, span) {
                 return member;
+            }
+            if self.is_assoc_const(&ty, &name.name) {
+                return self.assoc_const_read(&ty, name, span, expect);
             }
             return self.unit_variant(ty, name, span);
         }

@@ -30,6 +30,10 @@ pub(crate) fn type_text(text: &str, ty: &Type) -> String {
 
 /// A function's head: everything before its body.
 pub(crate) fn fn_head(text: &str, f: &FnDecl) -> String {
+    // An associated constant (`const NAME: Ty = value`) is shown whole: its value is the body.
+    if f.is_const {
+        return between(text, f.span.lo, f.span.hi);
+    }
     let end = if f.body.span.lo == f.span.lo { f.span.hi } else { f.body.span.lo };
     between(text, f.span.lo, end)
 }

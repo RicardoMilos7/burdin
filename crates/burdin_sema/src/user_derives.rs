@@ -26,21 +26,21 @@ impl<'t> Sema<'t> {
                     if builtin_derive(clause).is_some() {
                         continue;
                     }
-                    let Some(methods) = self.declared_impl_methods(module, &name.name, clause, diags) else {
+                    let Some((assoc, methods)) = self.declared_impl_methods(module, &name.name, clause, diags) else {
                         continue;
                     };
                     // The generated syntax lives as long as the compilation does: sema holds references into it
                     // for every method it checks, and the compiler exits when the compilation ends.
                     let imp: &'t ast::ImplBlock =
-                        Box::leak(Box::new(generated_impl(name, generics, clause, methods, clause.span)));
+                        Box::leak(Box::new(generated_impl(name, generics, clause, assoc, methods, clause.span)));
                     self.register_impl(imp, module, diags);
                 }
             }
         }
     }
 
-    /// The methods of the impl block `type_name: <clause>` that a declaration's list generates: a user derive's
-    /// methods, or none for an interface whose methods all have defaults. `None` after reporting why the name
+    /// The associated type bindings and the methods of the impl block `type_name: <clause>` that a declaration's
+    /// list generates: a user derive's, or none for an interface whose methods all have defaults. `None` after reporting why the name
     /// cannot be listed there.
     fn declared_impl_methods(
         &self,
@@ -48,7 +48,7 @@ impl<'t> Sema<'t> {
         type_name: &str,
         clause: &ast::Type,
         diags: &mut Diagnostics,
-    ) -> Option<Vec<ast::FnDecl>> {
+    ) -> Option<(Vec<ast::AssocBinding>, Vec<ast::FnDecl>)> {
         let ast::TypeKind::Path(segments) = &clause.kind else {
             diags.error(Code::UNKNOWN_NAME, clause.span, "only an interface or a derive can follow `:` here");
             return None;
@@ -70,7 +70,8 @@ impl<'t> Sema<'t> {
                 );
                 return None;
             }
-            return Some(self.derive_srcs[index].decl.methods.clone());
+            let decl = &self.derive_srcs[index].decl;
+            return Some((decl.assoc.clone(), decl.methods.clone()));
         }
         let iface = if segments.len() == 1 {
             if let Some(method) = required_builtin_method(iface_name) {
@@ -98,7 +99,7 @@ impl<'t> Sema<'t> {
             not_derivable(type_name, iface_name, &m.name, clause.span, diags);
             return None;
         }
-        Some(Vec::new())
+        Some((Vec::new(), Vec::new()))
     }
 }
 
@@ -124,12 +125,13 @@ fn required_builtin_method(name: &str) -> Option<&'static str> {
     }
 }
 
-/// `Name<A, B>: Iface where A: Iface, B: Iface { <methods> }`. A generic type needs the same bound on its type
+/// `Name<A, B>: Iface where A: Iface, B: Iface { <associated types> <methods> }`. A generic type needs the same bound on its type
 /// parameters, like the built-in derives (RFL9); a const parameter takes none.
 fn generated_impl(
     type_name: &ast::Ident,
     generics: &[ast::GenericParam],
     iface: &ast::Type,
+    assoc: Vec<ast::AssocBinding>,
     methods: Vec<ast::FnDecl>,
     at: Span,
 ) -> ast::ImplBlock {
@@ -151,7 +153,7 @@ fn generated_impl(
         ty: path(&type_name.name, args),
         interface: Some(iface.clone()),
         where_clause,
-        assoc: Vec::new(),
+        assoc,
         methods,
         span: at,
     }

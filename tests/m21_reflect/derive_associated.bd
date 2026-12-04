@@ -1,0 +1,76 @@
+//@ run
+
+// A derive body may hold associated constants and associated type bindings next to its methods (spec/reflection.md,
+// RFL8; spec/associated-types.md, AT8). They are checked per type like the methods, and reflection works in their
+// initializers, so `FIELD_COUNT` is computed from `Self.fields`. A generic body reads a constant through its bound
+// (`T.FIELD_COUNT`), and an interface may give a constant a default.
+
+interface Schema {
+    const FIELD_COUNT: usize
+    const TABLE: String = String.from("rows")
+    type Key
+    fn columns(self): String
+}
+
+derive Schema {
+    const FIELD_COUNT: usize = Self.fields.len()
+    type Key = (String, usize)
+    fn columns(self): String {
+        let mut out = String.from("")
+        for f in Self.fields {
+            if f.index > 0 {
+                out.push_str(", ")
+            }
+            out.push_str(f.name)
+        }
+        out
+    }
+}
+
+struct User: Schema {
+    id: i64
+    name: String
+    email: String
+}
+
+struct Pair<T>: Schema {
+    left: T
+    right: T
+}
+
+struct Order {
+    total: i64
+}
+
+Order: Schema {
+    const FIELD_COUNT: usize = 1
+    const TABLE: String = String.from("orders")
+    type Key = i64
+    fn columns(self): String { String.from("total") }
+}
+
+Order {
+    /// An associated constant of an inherent impl block.
+    const LIMIT: i64 = 100
+}
+
+fn describe<T: Schema>(value: T): String {
+    format("{} ({} columns in {}): {}", T.name, T.FIELD_COUNT, T.TABLE, value.columns())
+}
+
+fn main() {
+    let u = User { id: 1, name: String.from("ana"), email: String.from("a@b") }
+    println("{}", describe(u))
+    println("{}", describe(Pair { left: Order { total: 3 }, right: Order { total: 4 } }))
+    println("{}", describe(Order { total: 5 }))
+    let key: User.Key = (String.from("users"), 7)
+    let order_key: Order.Key = 42
+    println("{} {} {}", key.0, key.1, order_key)
+    println("{} {}", User.FIELD_COUNT + Order.FIELD_COUNT, Order.LIMIT)
+}
+
+//> User (3 columns in rows): id, name, email
+//> Pair<Order> (2 columns in rows): left, right
+//> Order (1 columns in orders): total
+//> users 7 42
+//> 4 100

@@ -297,6 +297,7 @@ impl<'t> Sema<'t> {
                     name: m.decl.name.name.clone(),
                     sig: Signature::placeholder(),
                     has_default: m.has_body,
+                    is_const: m.decl.is_const,
                     is_unsafe: m.decl.is_unsafe,
                     generic: !m.decl.generics.is_empty(),
                     params: m.decl.generics.iter().map(|g| g.name.name.clone()).collect(),

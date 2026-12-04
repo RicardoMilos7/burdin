@@ -321,7 +321,11 @@ fn check_function_with(
         };
         // The same closure-aware codes as an annotated position: returning a borrowing closure is E0171, not a
         // bare type mismatch.
-        let origin_msg = format!("expected `{ret}` because of return type");
+        let origin_msg = if f.is_const {
+            format!("expected `{ret}` because of the constant's type")
+        } else {
+            format!("expected `{ret}` because of return type")
+        };
         let origin = cx.ret_span.map(|s| (s, origin_msg.as_str()));
         cx.report_mismatch_with(span, &ret, &body_ty, origin);
     }

@@ -61,6 +61,8 @@ pub(crate) struct IfaceMethod {
     /// Written with `Self` as `Ty::Param("Self")`.
     pub sig: Signature,
     pub has_default: bool,
+    /// `const NAME: Ty`: an associated constant, read as `T.NAME` (`spec/associated-types.md`, AT8).
+    pub is_const: bool,
     /// An `unsafe fn` of the interface: calling it requires an `unsafe` context.
     pub is_unsafe: bool,
     /// A method with its own type parameters; its signature is compared only structurally.
@@ -1628,6 +1630,19 @@ impl Globals {
         None
     }
 
+    /// Whether the bounds of the type parameter `recv` provide `name` as an associated constant (AT8).
+    pub(crate) fn bound_const(&self, recv: &Ty, name: &str, env: &Env) -> bool {
+        for bound in self.env_bounds_of(recv, env) {
+            for b in self.bound_closure(&bound) {
+                let Bound::User(i, _) = b else { continue };
+                if let Some(m) = self.interfaces[i].methods.iter().find(|m| m.name == name) {
+                    return m.is_const;
+                }
+            }
+        }
+        false
+    }
+
     /// The own type parameters of the method `name` that the bounds of a type parameter provide, when it has any
     /// (`fn from_iter<I: Iterator<T>>(own it: I): Self`, or the default `fn map<U, F: FnMut(T): U>` of `Iterator<T>`).
     /// The result is the names, their bounds with the interface's parameters replaced by the bound's arguments, and
@@ -2002,6 +2017,7 @@ mod tests {
             name: name.into(),
             sig: Signature::placeholder(),
             has_default: true,
+            is_const: false,
             is_unsafe: false,
             generic,
             params,

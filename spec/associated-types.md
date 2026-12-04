@@ -2,7 +2,7 @@
 
 An interface may name a type that each implementation chooses. The interface writes `type Name` and a projection
 (`Self.Name`, `T.Name`, or `<T as Interface>.Name`) reads the implementation's choice back. Issue #393 settles the
-feature; milestone 21 (`tests/m21_reflect/`) carries its tests. Rule IDs are AT1-AT7.
+feature; milestone 21 (`tests/m21_reflect/`) carries its tests. Rule IDs are AT1-AT8.
 
 The stage 1 iteration decision (`spec/stage1-subset.md`, item 2) keeps `Iterator<T>` generic. `Iterable<T>` uses an
 associated type for the iterator `iter()` returns (`type Iter: Iterator<T>`, `spec/iterators.md`, IT4), which is
@@ -159,13 +159,49 @@ uses) and `associated_where_errors.bd` (E0141 at a call, in a body, and in a met
 and E0002 for an impl whose predicate fails); the unit test `satisfies_reads_the_projected_bounds_of_a_projection` in
 `crates/burdin_sema/src/generics.rs`.
 
+## AT8. Associated constants
+
+An interface may also name a constant each implementation gives, and an impl block (with or without an interface) or a
+derive (`reflection.md`, RFL8) may declare one:
+
+```
+interface Shape {
+    const SIDES: usize                           // each implementation gives it
+    const NAME: String = String.from("shape")    // a default, used when an implementation leaves it out
+}
+
+Square: Shape {
+    const SIDES: usize = 4
+}
+
+Square {
+    const LIMIT: i64 = 100                       // an inherent associated constant
+}
+
+fn sides<S: Shape>(): usize { S.SIDES }
+```
+
+- **Reading.** `Type.NAME`, `Self.NAME`, and `T.NAME` for a type parameter whose bounds declare it read the
+  constant, with no `()`. Writing `Type.NAME()` is E0003: a constant is not a function.
+- **Meaning.** The initializer is checked as the body of a function with no parameters whose return type is the
+  constant's type, with `Self` the implementing type, so it may use `Self`, the reflection members (`Self.fields.len()`),
+  and anything else a method body may. A read evaluates the initializer for that type, as a call would; it is not a
+  `const` expression (`const-eval.md`), so it does not size an array or give a const argument.
+- **Implementations.** A `Type: Interface` block gives every constant of the interface that has no default; a missing
+  one is E0140, named as an associated constant. A constant in an implementation must have the interface's type, as
+  a method must have its signature. Its name is a member name, so it may not repeat a method's (E0007).
+- **Generic code.** In a symbolic check, `T.NAME` has the type the interface declares; each instance reads the
+  implementation's constant (AT4).
+
 ## Errors
 
 | Code | Meaning |
 | --- | --- |
 | E0001 | A default written on an associated type declaration |
 | E0007 | A member name declared twice in one interface; an associated type bound twice in one impl |
+| E0003 | An associated constant written with `()`, or an initializer of the wrong type (AT8) |
 | E0141 | A qualified projection on a type that does not implement the named interface; a binding that does not meet the declared bounds |
+| E0140 | A missing associated constant that has no default (AT8) |
 | E0144 | A missing binding, a binding of a name the interface does not declare, or a binding in a block with no interface |
 | E0145 | A projection no interface can answer, or one more than one interface answers |
 | E0202 | `any` on an interface that declares an associated type |
@@ -184,5 +220,9 @@ and E0002 for an impl whose predicate fails); the unit test `satisfies_reads_the
   (missing, unknown, and inherent binding).
 - `tests/m21_reflect/associated_type_projection_errors.bd` — E0145 (unknown and ambiguous), E0141 (a qualified
   projection with no impl), and E0202 (`any` on an interface with an associated type).
+- `tests/m21_reflect/derive_associated.bd` — associated constants (AT8): computed by reflection in a derive, a
+  default in the interface, an inherent one, and `T.NAME` in a generic function; `derive_associated_invalid.bd` —
+  E0140 for a missing constant (from a derive and from a hand-written block), E0003 for a bad initializer and for
+  `Type.NAME()`.
 - Rust unit tests: the `Ty::Projection` display cases in `crates/burdin_tir/src/ty.rs`, and the symbolic test in
   `crates/burdin_sema/src/generics.rs`.

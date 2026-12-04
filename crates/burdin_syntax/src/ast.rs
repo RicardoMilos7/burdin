@@ -131,6 +131,9 @@ pub enum Item {
 pub struct DeriveDecl {
     pub is_priv: bool,
     pub name: Ident,
+    /// `type Name = Ty`: the associated types the generated impl block binds (`spec/reflection.md`, RFL8).
+    pub assoc: Vec<AssocBinding>,
+    /// The methods, and the associated constants as functions with `is_const` (RFL8).
     pub methods: Vec<FnDecl>,
     pub span: Span,
 }
@@ -359,6 +362,10 @@ pub struct FnDecl {
     /// in `std/src/builtins.bd`, the signature of a compiler-provided method (`spec/stdlib.md`). In a program, the
     /// last two are an error.
     pub has_body: bool,
+    /// `const NAME: Ty = expr` in an interface, an impl block, or a derive: an associated constant
+    /// (`spec/associated-types.md`, AT8). It is held as a function with no parameters whose body is the initializer,
+    /// and is read as `Type.NAME`, without a call.
+    pub is_const: bool,
     pub span: Span,
 }
 

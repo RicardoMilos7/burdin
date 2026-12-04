@@ -141,9 +141,12 @@ derive Describe {
 }
 ```
 
-A `derive Name { fn ... }` item declares the methods a derive generates. It is syntax for the methods of an impl
-block: applying the derive to `Type` (RFL9) registers the impl block `Type: Name { <the methods> }` and checks the
-methods as for a hand-written one, so every error in them is an ordinary error. Rules:
+A `derive Name { ... }` item declares the members a derive generates: methods, associated constants
+(`const NAME: Ty = value`), and associated type bindings (`type Name = Ty`, `associated-types.md` AT2 and AT8). It is
+syntax for the body of an impl block: applying the derive to `Type` (RFL9) registers the impl block
+`Type: Name { <the members> }` and checks the members as for a hand-written one, so every error in them is an ordinary
+error. Reflection works in all of them, so `const FIELD_COUNT: usize = Self.fields.len()` counts the fields of each
+type the derive is applied to. Rules:
 
 - `Name` must name an interface in scope where the derive is applied, and the methods must match it (the usual impl
   rules). A derive with no interface is E0233 at the use.
@@ -160,7 +163,24 @@ methods as for a hand-written one, so every error in them is an ordinary error. 
 `struct T: Name` (or `enum T: Name`) applies a user derive, alongside the built-in ones (`derives.md`). For a
 generic type the generated impl is `Type<A, B>: Name where A: Name, B: Name` (one bound per type parameter; a const parameter takes
 none), the rule of the built-in derives: `Pair<Leaf>` works when `Leaf` has the derive too. A derive whose generated
-impl does not check is reported at the derive's own lines, once, with the type's name in the message.
+impl does not check is reported at the derive's own lines, once, with the type's name in the message. A member the
+interface requires and the derive does not give (a method or an associated constant without a default, or an
+associated type) is reported at the name in the type's `:` list (E0140, E0144).
+
+The bound stays one per type parameter (issue #1208 decided it). The other choice, a bound on each field's type
+(`where List<A>: Name`, `where i32: Name`), was set aside for three reasons:
+
+- It is the rule of every built-in derive (`derives.md`): `Eq`, `Clone`, `Debug`, and the rest put `A: Eq` on the
+  parameters, and a user derive that behaved differently would surprise the reader of `struct T: Eq, Name`.
+- A bound on a type that is not a parameter (`where List<A>: Name`) is not part of the language yet (`spec/e9000-audit.md`,
+  issue #394), so the generated impl could not be written by hand either.
+- A field whose type mentions no parameter needs no bound: the body is checked for each concrete type, so a field
+  whose type does not implement what the body uses is reported then. A field such as `List<A>` meets the derive's
+  requirements through `A: Name` whenever `List<T>` implements `Name` for `T: Name`, which is how the built-in
+  interfaces are implemented for the standard library's containers.
+
+The cost is the one the built-in derives have: a parameter used only in a field that does not need the bound
+(`marker: Phantom<A>`) still requires `A: Name` at each use.
 
 ## RFL10. Errors
 
@@ -288,5 +308,5 @@ recurses through `f.Type.fields`, branches on `kind`, and formats only `Display`
 (E0232 for `f.Type` outside a loop, and a `Display` use in the branch `implements` does not guard),
 `reflect_members` (the members on a struct and an enum),
 `reflect_invalid` (E0230), `reserved_members` (E0231), `computed_field_invalid` (E0232), `derive_describe` (a derive
-that formats any struct), `derive_generic` (a derive on a generic struct and an enum), `derive_modules` (a derive
+that formats any struct), `derive_generic` (a derive on a generic struct and an enum), `derive_associated` (associated constants and types in a derive, read through a bound), `derive_associated_invalid` (missing members, a bad initializer, `Type.NAME()`), `derive_modules` (a derive
 imported with its interface), and `derive_invalid` (E0233).

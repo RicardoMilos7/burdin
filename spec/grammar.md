@@ -156,7 +156,7 @@ Derives       = ":" TypePath { "," TypePath } ;
 
 (* `derive Name { fn ... }`: the methods a user derive generates; `struct T: Name` applies it. The body of a method
    is ordinary code that can use the reflection members. `spec/reflection.md`, RFL8-RFL9. *)
-DeriveItem    = "derive" IDENT "{" { ImplFn } "}" ;
+DeriveItem    = "derive" IDENT "{" { ImplItem } "}" ;  (* methods, associated constants and type bindings, RFL8 *)
 
 EnumItem      = "enum" IDENT [ GenericParams ] [ Derives ] "{" [ VariantList ] "}" ;
 VariantList   = Variant { Sep Variant } [ Sep ] ;
@@ -169,14 +169,18 @@ ErrorVariantList = ErrorVariant { Sep ErrorVariant } [ Sep ] ;
 ErrorVariant  = Variant [ "from" ] STRING ;
 
 InterfaceItem = "interface" IDENT [ GenericParams ] [ "requires" Bounds ] "{" { InterfaceMember } "}" ;
-InterfaceMember = InterfaceFn | AssociatedType ;
+InterfaceMember = InterfaceFn | AssociatedType | InterfaceConst ;
+(* `const NAME: Ty` is an associated constant each implementation gives; `= value` gives it a default
+   (`associated-types.md`, AT8). *)
+InterfaceConst = [ "priv" ] "const" IDENT ":" Type [ "=" Expr ] ;
 InterfaceFn   = MemberFnSig [ Block ] ;                 (* a body makes it a default method *)
 (* `type Name` declares an associated type; it may have bounds but no default (`associated-types.md`, AT1). *)
 AssociatedType = "type" IDENT [ ":" Bounds ] ;
 
 ImplBlock     = [ "unsafe" ] Type [ ":" TypePath ] [ WhereClause ] "{" { ImplItem } "}" ;
                 (* `unsafe` is required for `Send` and `Sync` and allowed for nothing else (E0281); spec/shared.md SH5 *)
-ImplItem      = ImplFn | AssociatedTypeBinding ;
+ImplItem      = ImplFn | AssociatedTypeBinding | AssociatedConst ;
+AssociatedConst = [ "priv" ] "const" IDENT ":" Type "=" Expr ;   (* read as `Type.NAME`, `associated-types.md` AT8 *)
 ImplFn        = [ "priv" ] MemberFnSig Block ;
 (* In a `Type: Interface` block, every associated type of the interface is bound exactly once
    (`associated-types.md`, AT2). An impl block with no interface cannot bind one (E0144). *)

@@ -658,7 +658,9 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     `item.type_name`, `item.index`, `item.arity` as literals. `x.{name}` is a field access whose name is a string
     literal or `item.name` (E0232 otherwise). A struct literal's entry `for f in Type.fields { .{f.name}: value }`
     stands for one field per item, `Type.{v.name} { ... }` builds a variant named while compiling, and the pattern
-    `Type.{v.name}(p)` binds its payload for `p.{f.name}` (RFL13-RFL14, issues #1210, #1211). `derive Name { fn ... }` declares the methods of a user derive, and
+    `Type.{v.name}(p)` binds its payload for `p.{f.name}` (RFL13-RFL14, issues #1210, #1211). `derive Name { ... }`
+    holds methods, associated constants (`const N: usize = Self.fields.len()`, read as `Type.N`,
+    `spec/associated-types.md` AT8), and associated type bindings (issue #1208). `derive Name { fn ... }` declares the methods of a user derive, and
     `struct T: Name` applies it as the impl block `Type: Name`, with `where P: Name` on each type parameter. A derive
     cannot take a built-in derive's name (E0233). `spec/reflection.md`, `tests/m21_reflect/`.
 

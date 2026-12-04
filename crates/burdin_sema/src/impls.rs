@@ -1392,10 +1392,11 @@ pub(crate) fn check_missing_methods(globals: &Globals, imp: &ast::ImplBlock, ifa
     let info = &globals.interfaces[iface];
     for m in info.methods.iter().filter(|m| !m.has_default) {
         if !imp.methods.iter().any(|d| d.name.name == m.name) {
+            let what = if m.is_const { "associated constant" } else { "method" };
             let d = diags.error(
                 Code::MISSING_INTERFACE_METHOD,
                 imp.span,
-                format!("this implementation of `{}` is missing the method `{}`", info.name, m.name),
+                format!("this implementation of `{}` is missing the {what} `{}`", info.name, m.name),
             );
             d.label(imp.span, format!("missing `{}`", m.name));
         }
@@ -1545,6 +1546,9 @@ impl<'t> Sema<'t> {
             }
         }
         self.globals.methods.insert(method_key.clone(), id);
+        if decl.is_const {
+            self.globals.const_methods.insert(method_key.clone());
+        }
         self.globals.method_priv.insert(method_key.clone(), decl.is_priv);
         self.globals.method_spans.insert(method_key.clone(), decl.name.span);
         self.globals.method_pkg.insert(method_key, self.globals.package_of(module));

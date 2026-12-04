@@ -617,10 +617,25 @@ impl Fmt<'_> {
                 parts.push(self.tok_doc());
                 parts.push(space());
             }
-            if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
+            if self.at(&TokenKind::Const) {
+                // An associated constant: `const NAME: Ty = value`, or `const NAME: Ty` in an interface (AT8).
+                parts.push(self.tok_doc());
+                parts.push(space());
+                parts.push(self.ident()?);
+                parts.push(self.take(&TokenKind::Colon)?);
+                parts.push(space());
+                parts.push(self.ty()?);
+                if self.at(&TokenKind::Eq) {
+                    parts.push(space());
+                    parts.push(self.tok_doc());
+                    parts.push(space());
+                    parts.push(self.expr()?.doc);
+                }
+            } else if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
                 return Err(self.error("expected a method"));
+            } else {
+                parts.push(self.fn_decl(body_optional, member_names)?);
             }
-            parts.push(self.fn_decl(body_optional, member_names)?);
             let m_end = self.toks[self.pos - 1].end;
             member_spans.push((
                 m_start,

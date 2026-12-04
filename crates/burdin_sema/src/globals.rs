@@ -297,6 +297,8 @@ pub(crate) struct Globals {
     pub(crate) methods: HashMap<((bool, usize), String), FuncId>,
     /// Whether each method is package-private.
     pub(crate) method_priv: HashMap<((bool, usize), String), bool>,
+    /// The methods that are associated constants, `const NAME: Ty = expr` (`spec/associated-types.md`, AT8).
+    pub(crate) const_methods: std::collections::HashSet<((bool, usize), String)>,
     /// Where each method was declared, for signature diagnostics.
     pub(crate) method_spans: HashMap<((bool, usize), String), burdin_diag::Span>,
     /// The package of the impl block or interface that defines each method, for visibility.
