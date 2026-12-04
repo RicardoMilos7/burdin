@@ -1,18 +1,22 @@
 # Reflection and user derives
 
 Milestone 21 adds reflection over types and derives written in Burdin. This page is the exact behavior; the tests are
-`tests/m21_reflect/`. Rule IDs are RFL1-RFL10. The decisions it records (issue #167) are: the reflection API is a set of
-compile-time members of every type, the access to a field by a compile-time name is `x.{name}`, and a derive is
-declared with the `derive` keyword.
+`tests/m21_reflect/`. Rule IDs are RFL1-RFL12 and the later rules listed in the table of contents of each section.
+The decisions it records (issue #167) are: the reflection API is a set of compile-time members of every type, the
+access to a field by a compile-time name is `x.{name}`, and a derive is declared with the `derive` keyword. Issues
+#1209 and #1213 added field types as types, `kind`, `implements`, and the rest of the metadata.
 
 ## RFL1. What reflection is
 
-Reflection is not a library and not a macro system. It is five members that every type has, evaluated by the
-compiler while it checks a function body, and two loop and access forms that make them useful:
+Reflection is not a library and not a macro system. It is a set of members that every type has, evaluated by the
+compiler while it checks a function body, and the loop, access, and condition forms that make them useful:
 
-- the members `Type.name`, `Type.size`, `Type.align`, `Type.fields`, `Type.variants` (RFL2),
-- `for item in Type.fields { ... }` and the same over `Type.variants`, which is unrolled (RFL4),
-- `x.{name}`, a field access whose name is known while compiling (RFL5).
+- the members `Type.name`, `.path`, `.size`, `.align`, `.kind`, `.fields`, `.variants`, `.params`, and `.len`, and the
+  type-valued `Type.Element` and `item.Type` (RFL2),
+- `for item in Type.fields { ... }` and the same over `Type.variants` and `Type.params`, which is unrolled (RFL4),
+- `x.{name}`, a field access whose name is known while compiling (RFL5),
+- conditions on what the checker knows, which keep only the branch they select (RFL11), among them
+  `implements<T, I>()` (RFL12).
 
 Reflection runs when a function body is checked for a concrete type, so a derive body sees the type it is applied to
 (RFL8). A generic body is checked symbolically too, where a type parameter has no members yet (RFL7).
@@ -22,53 +26,87 @@ Reflection runs when a function body is checked for a concrete type, so a derive
 | Member | Type | Meaning |
 | --- | --- | --- |
 | `Type.name` | `str` | the type as written, without the module it lives in; a generic instance includes its arguments: `Point`, `Pair<Leaf>`, `[i32; 4]` |
+| `Type.path` | `str` | the full name: the package's name, the module path, the name, and the arguments as the checker prints them (`app.geometry.Square`, `std.list.List<i32>`); a built-in type is its name (`i32`) |
 | `Type.size` | `usize` | the size in bytes (the existing `size`) |
 | `Type.align` | `usize` | the alignment in bytes (the existing `align`) |
-| `Type.fields` | `[FieldInfo; N]` | the fields of a struct, in declaration order |
+| `Type.kind` | `TypeKind` | what kind of type it is (below) |
+| `Type.fields` | `[FieldInfo; N]` | the fields of a struct, or the elements of a tuple, in declaration order |
 | `Type.variants` | `[VariantInfo; M]` | the variants of an enum, in declaration order |
+| `Type.params` | `[ParamInfo; K]` | the type arguments of a generic instance, in declaration order; a const argument is not a type and is not listed; empty for a type that is no instance |
+| `Type.len` | `usize` | the length of an array type |
+| `Type.Element` | a type | the element type of an array or slice type |
+| `item.Type` | a type | the type of the field or the type argument an unrolled loop variable stands for (RFL4) |
 
-`Type` is any type path: a name, a generic instance, `Self`, or a type parameter. `FieldInfo` and `VariantInfo` are
-structs of the standard library (`spec/stdlib.md`):
+`Type` is any type path: a name, a generic instance, `Self`, a type parameter, an alias, `item.Type`, or
+`T.Element`. A tuple or array type is reached through an alias, a type parameter, or `item.Type`, because a type
+written in brackets or parentheses is not a path. `FieldInfo`, `VariantInfo`, `ParamInfo`, and `TypeKind` are
+declared in the standard library (`spec/stdlib.md`):
 
 ```
 struct FieldInfo: Clone, Eq, Debug {
-    name: String        // the field's name
-    type_name: String   // its type, as `Type.name` spells it
-    index: usize        // its position, from 0
+    name: String          // the field's name; a tuple's elements are "0", "1", ...
+    type_name: String     // its type, as the checker prints it
+    index: usize          // its position, from 0
+    offset: usize         // its byte offset in the laid-out struct or tuple
+    is_pub: bool          // false for a `priv` field
+    doc: Option<String>   // its doc comment, as `burdin doc` reads it
+    decl: u64             // the declaration's identity, which annotations are found by (RFL17)
 }
 
 struct VariantInfo: Clone, Eq, Debug {
-    name: String        // the variant's name
-    index: usize        // its position, from 0
-    arity: usize        // how many fields it carries
+    name: String          // the variant's name
+    index: usize          // its position, from 0
+    arity: usize          // how many fields it carries
+    is_tuple: bool        // its fields are positional (`Line(i32)`); false for named fields and a unit variant
+    decl: u64             // the declaration's identity (RFL17)
+}
+
+struct ParamInfo: Clone, Eq, Debug {
+    name: String          // the parameter's name as the type declares it (`T`)
+    type_name: String     // the argument, as the checker prints it
+    index: usize          // its position among the type arguments, from 0
+}
+
+enum TypeKind: Copy, Clone, Eq, Debug {
+    Struct  Enum  Int  Float  Bool  Char  Str  String  Unit  Tuple  Array  Slice  Ref  Fn  Other
 }
 ```
 
-The names are `String`, not `str`, because a struct field cannot be `str` (E0120).
+The names are `String`, not `str`, because a struct field cannot be `str` (E0120). `Other` is every built-in type the
+other variants do not name (`any`, `Heap`, `CPtr`, the never type). A type of the standard library is the kind it is
+declared as: `List<i32>` is a `Struct` and `Option<i32>` an `Enum`. `offset` is the layout the code generator gives
+the value, so it agrees with `size` and `align`.
 
 A struct has no variants and an enum has no fields: `Enum.fields` and `Struct.variants` are empty arrays, so a derive
-written for both kinds can loop over both. Any other type (a number, `bool`, `char`, `str`, a tuple, an array, and
-the other built-in types) has neither, and asking is E0230.
+written for both kinds can loop over both. A tuple has fields (its elements, named by position) and no variants, and
+`()` has neither. An array has a `len` and an `Element` type instead of fields. Any other type (a number, `bool`,
+`char`, `str`, an array's `fields`, and the other built-in types) has no fields or variants, and asking is E0230;
+`len` on a type that is not an array is E0230 too.
 
 The members are ordinary values: `let fields = Point.fields` binds an array that can be indexed, measured, and
 looped over at run time too.
 
 ## RFL3. Reserved names
 
-`name`, `size`, `align`, `fields`, and `variants` are reserved on every type. An associated function without `self`
-named one of them, or an enum variant named one of them, would be ambiguous with the member and is E0231. A method
-with `self` (`fn name(self): String`) is called on a value and does not conflict.
+`name`, `size`, `align`, `fields`, `variants`, `kind`, `path`, `params`, and `len` are reserved on every type. An
+associated function without `self` named one of them, or an enum variant named one of them, would be ambiguous with the
+member and is E0231. A method with `self` (`fn name(self): String`) is called on a value and does not conflict.
+`Element` and `Type` are not reserved: they are capitalized like types, and they only mean the reflection member on an
+array or slice type and on a loop variable.
 
 ## RFL4. `for` over fields and variants
 
-`for item in Type.fields { body }` and `for item in Type.variants { body }` are unrolled while
-the body is checked. The rule is syntactic: the loop is unrolled when its iterable is literally `Type.fields` or
-`Type.variants`, that is, a type path, `Self`, or a type parameter followed by `.fields` or `.variants`. Any other `for`
-is the ordinary run-time loop, so `Type.fields` bound first (`let fs = Point.fields; for f in fs { ... }`) loops over
-the array at run time. Unrolling works like this: the body is checked once per item, in order, with `item` standing for that item's value. The
-loop variable is a plain name or `_`. In each copy `item.name`, `item.type_name`, `item.index` (a field) and
-`item.name`, `item.index`, `item.arity` (a variant) are literals, so they fold into the code, and `item` alone is
-the item's `FieldInfo` or `VariantInfo` value. An empty array unrolls to nothing. `break` and `continue` cannot leave
+`for item in Type.fields { body }`, and the same over `Type.variants` and `Type.params`, are unrolled while the body is
+checked. The rule is syntactic: the loop is unrolled when its iterable is literally a type path (RFL2) followed by
+`.fields`, `.variants`, or `.params`, or the `fields` of the variable of an unrolled loop over variants (RFL13). Any
+other `for` is the ordinary run-time loop, so `Type.fields` bound first (`let fs = Point.fields; for f in fs { ... }`)
+loops over the array at run time. Unrolling works like this: the body is checked once per item, in order, with `item`
+standing for that item's value. The loop variable is a plain name or `_`. In each copy the members of the item's
+`FieldInfo`, `VariantInfo`, or `ParamInfo` are literals, so they fold into the code, and `item` alone is the item's
+value. Two more members exist only on the loop variable, because they are not values of the running program:
+`item.Type`, the field's type or the type argument, usable wherever a type is (`let v: f.Type`, `walk<f.Type>()`,
+`f.Type.size`, `for g in f.Type.fields`), and a variant's `fields` (RFL13). Writing `f.Type` for anything else (a
+`FieldInfo` of the running program, or a local) is E0232. An empty array unrolls to nothing. `break` and `continue` cannot leave
 an unrolled loop (E0220, because the unrolled body is no loop); a loop written inside the body may use them for itself.
 The body is checked like a loop body, so moving an outer value in it is E0104, as in any loop.
 
@@ -78,7 +116,8 @@ The unrolled loop is the only `for` evaluated at compile time (`spec/const-eval.
 
 `x.{name}` reads the field whose name is the compile-time string in the braces. The name is a string literal or the
 `name` of the loop variable of a `for` over `Type.fields`; the access then means exactly `x.that_name`, with
-the same rules (a missing field is E0002, a private field E0150, the borrow and move rules of a field). It can be
+the same rules (a missing field is E0002, a private field E0150, the borrow and move rules of a field). A name that is
+a number names a tuple element: `t.{"0"}` is `t.0`, so a loop over a tuple's `fields` reads each element. It can be
 assigned (`x.{field.name} = v`) and borrowed like any field. A name that is not a compile-time string is E0232.
 
 ## RFL6. Where the members are legal
@@ -90,8 +129,9 @@ costs nothing at run time beyond building the array it is bound to.
 ## RFL7. Reflection in generic code
 
 A generic function or impl is checked once symbolically, against its bounds, and once per instance. In the symbolic
-check a type parameter has no members yet: `T.fields` is an empty array and `T.name` is the parameter's name. In an
-instance the members are the concrete type's, so `Self.fields` of `Pair<Leaf>` lists `first` and `second`.
+check a type parameter has no members yet: `T.fields`, `T.variants`, and `T.params` are empty arrays, `T.name` is the
+parameter's name, `T.len` is 0, and `T.Element` is an opaque type of its own, only equal to itself. In an instance the
+members are the concrete type's, so `Self.fields` of `Pair<Leaf>` lists `first` and `second`.
 
 ## RFL8. Derive declarations
 
@@ -126,17 +166,67 @@ impl does not check is reported at the derive's own lines, once, with the type's
 
 | Code | Meaning |
 | --- | --- |
-| E0230 | `Type.fields` or `Type.variants` on a type that is neither a struct nor an enum |
-| E0231 | An associated function or enum variant named `name`, `size`, `align`, `fields`, or `variants` |
-| E0232 | A computed field access whose name is not a compile-time string |
+| E0230 | `Type.fields` or `Type.variants` on a type that is not a struct, an enum, or a tuple, or `Type.len` on a type that is not an array |
+| E0231 | An associated function or enum variant named `name`, `size`, `align`, `fields`, `variants`, `kind`, `path`, `params`, or `len` |
+| E0232 | A computed field access whose name is not a compile-time string, or `item.Type` (or a variant's `fields`) on something other than the variable of an unrolled loop |
 | E0233 | A derive named like a built-in derive, or `struct T: Name` with a user derive and no interface `Name` in scope |
 
 An unknown name after `:` is E0002 (as before), a missing field in `x.{"z"}` is E0002, and E0220 and E0003 apply as
 everywhere.
 
+## RFL11. Conditions the checker decides
+
+An `if` whose condition is built only from facts the checker knows while it checks the body is decided then, and only
+the branch it selects is checked; the other one is not checked at all and generates nothing. The facts are:
+
+- `bool`, integer, and string literals;
+- the members of the variable of an unrolled loop (`f.name`, `f.index`, `f.type_name`, `f.is_pub`, `v.arity`,
+  `v.is_tuple`);
+- `Type.kind`, `Type.name`, `Type.path`, and `Type.len` of a type path (RFL2), and the variants of `TypeKind`;
+- `implements<T, I>()` (RFL12) and `has<A>()` (RFL19);
+- `!`, `&&`, `||`, `==`, `!=`, and the integer comparisons over these.
+
+A condition that mentions anything else, or asks about a type parameter of a symbolic check (whose facts are not known
+until the instance), is an ordinary condition: both branches are checked, and a compile-time condition (`spec/const-
+eval.md`, CE4) still keeps only one branch in the generated code. This is what lets a derive branch on what a field is:
+
+```
+for f in Self.fields {
+    if f.Type.kind == TypeKind.Struct {
+        out.push_str(walk<f.Type>())          // checked only for a field whose type is a struct
+    } else if implements<f.Type, Display>() {
+        out.push_str(format("{}", self.{f.name}))  // checked only for a field whose type is Display
+    }
+}
+```
+
+It is the one place where code that is not checked can be written, and the reason is that the code is not wrong, only
+meant for other types: the same body is checked again for each type the derive is applied to, and every branch some
+type selects is checked for that type.
+
+## RFL12. `implements<T, I>()`
+
+`implements<T, I>()` is a compile-time `bool`: whether the type `T` implements the interface `I` (an interface in
+scope, possibly with arguments, or a built-in one such as `Clone` or `Eq`). It is an expression like any other,
+written as a call with two type arguments and no value arguments, and it means this query unless a local or a function
+named `implements` is in scope.
+
+- With a concrete `T` the answer is known, so a condition made of it is decided (RFL11).
+- In the symbolic check of a generic body, a type parameter implements `I` when its bounds say so. When they do not, the
+  answer is not known yet: the condition is checked as an ordinary one, and the branch it selects is checked with
+  `T: I` known, as if the bound were written. The other branch is checked without it, so calling a method of `I` there
+  is the error it would be anywhere. A conjunction `implements<T, I>() && implements<U, J>()` gives both facts to its
+  branch. The answer in each instance is a literal.
+- The check stays local: it reads the signature's bounds and the interface implementations, never another body.
+
 ## Tests
 
-`tests/m21_reflect/` covers RFL2-RFL5 and RFL8-RFL9: `reflect_members` (the members on a struct and an enum),
+`tests/m21_reflect/` covers RFL2-RFL5, RFL8-RFL9, RFL11, and RFL12: `reflect_metadata` (offsets, visibility, doc
+comments, `path`, `params`, tuple fields, an array's `len` and `Element`), `reflect_metadata_invalid` (E0230 for an
+array's fields and a non-array's `len`, E0231 for the new reserved names), `reflect_type_queries` (a derive that
+recurses through `f.Type.fields`, branches on `kind`, and formats only `Display` fields), `reflect_type_queries_invalid`
+(E0232 for `f.Type` outside a loop, and a `Display` use in the branch `implements` does not guard),
+`reflect_members` (the members on a struct and an enum),
 `reflect_invalid` (E0230), `reserved_members` (E0231), `computed_field_invalid` (E0232), `derive_describe` (a derive
 that formats any struct), `derive_generic` (a derive on a generic struct and an enum), `derive_modules` (a derive
 imported with its interface), and `derive_invalid` (E0233).

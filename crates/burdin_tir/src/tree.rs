@@ -375,10 +375,12 @@ pub enum ExprKind {
     Unary(UnOp, Box<Expr>),
     /// Converts the operand to this expression's type.
     Cast(Box<Expr>),
-    /// `Type.size()` or `Type.align()`: the C layout size or alignment of the type in bytes.
+    /// `Type.size()` or `Type.align()`: the C layout size or alignment of the type in bytes. With `offset`, the
+    /// byte offset of that member of a struct or tuple type instead (`FieldInfo.offset`, `spec/reflection.md`).
     LayoutOf {
         ty: Ty,
         alignment: bool,
+        offset: Option<usize>,
     },
     /// `lo..hi` or `lo..=hi`: a `Range<T>` or `RangeInclusive<T>` value.
     Range {

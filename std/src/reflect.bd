@@ -1,9 +1,12 @@
-// What `Type.fields` and `Type.variants` describe (spec/reflection.md, RFL2).
+// What `Type.fields`, `Type.variants`, `Type.params`, and `Type.kind` describe (spec/reflection.md, RFL2).
 
 use fmt.{Debug, Formatter}
 
-/// One field of a struct, as `Type.fields` describes it (`spec/reflection.md`, RFL2). `type_name` is the field's
-/// type as the checker prints it. The names are `String`s because a struct cannot hold a view.
+/// One field of a struct, or one element of a tuple, as `Type.fields` describes it (`spec/reflection.md`, RFL2).
+/// `type_name` is the field's type as `Type.name` spells it, `offset` its byte offset in the laid-out value,
+/// `is_pub` whether code outside the package may read it (not `priv`), and `doc` its doc comment. A tuple's
+/// elements are named `"0"`, `"1"`, and so on. `decl` identifies the declaration; `has` and `get` read its
+/// annotations through it (RFL13). The names are `String`s because a struct cannot hold a view.
 ///
 /// ```
 /// struct Point {
@@ -20,10 +23,16 @@ struct FieldInfo : Clone, Eq, Debug {
     name: String,
     type_name: String,
     index: usize,
+    offset: usize,
+    is_pub: bool,
+    doc: Option<String>,
+    decl: u64,
 }
 
 /// One variant of an enum, as `Type.variants` describes it (`spec/reflection.md`, RFL2). `arity` is the number
-/// of fields the variant carries.
+/// of fields the variant carries, and `is_tuple` says whether they are positional (`Line(i32)`) rather than named
+/// (`Rect { w: i32 }`); a unit variant is neither. Inside a `for` over `Type.variants`, the loop variable also has
+/// `fields`, the payload's `FieldInfo`s (RFL10).
 ///
 /// ```
 /// enum Shape {
@@ -40,4 +49,48 @@ struct VariantInfo : Clone, Eq, Debug {
     name: String,
     index: usize,
     arity: usize,
+    is_tuple: bool,
+    decl: u64,
+}
+
+/// One type argument of a generic instance, as `Type.params` describes it (`spec/reflection.md`, RFL2): the
+/// parameter's name as the type declares it, and the argument as `Type.name` spells it.
+///
+/// ```
+/// struct Pair<A, B> {
+///     a: A
+///     b: B
+/// }
+/// let params = Pair<i32, bool>.params
+/// assert_eq(params[1].type_name, String.from("bool"))
+/// ```
+struct ParamInfo : Clone, Eq, Debug {
+    name: String,
+    type_name: String,
+    index: usize,
+}
+
+/// What kind of type a type is, as `Type.kind` reports it (`spec/reflection.md`, RFL2). `Other` is every built-in
+/// type the other variants do not name (`any`, `Heap`, `CPtr`, and the never type).
+///
+/// ```
+/// assert(i32.kind == TypeKind.Int)
+/// assert(String.kind == TypeKind.String)
+/// ```
+enum TypeKind : Copy, Clone, Eq, Debug {
+    Struct
+    Enum
+    Int
+    Float
+    Bool
+    Char
+    Str
+    String
+    Unit
+    Tuple
+    Array
+    Slice
+    Ref
+    Fn
+    Other
 }

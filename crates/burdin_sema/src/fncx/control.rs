@@ -26,14 +26,46 @@ impl FnCx<'_> {
         expect: Option<&Ty>,
         span: Span,
     ) -> tir::Expr {
+        // A condition on facts the checker knows (the members of reflection items, `Type.kind`, `implements`, and
+        // `has`) is decided now, and only the taken branch is checked (spec/reflection.md, RFL11).
+        if let Some(taken) = self.known_condition(cond) {
+            return match (taken, else_expr) {
+                (true, None) => {
+                    let then = self.discard_block(then_block);
+                    mk(tir::ExprKind::Block(then), Ty::Unit, span)
+                }
+                (true, Some(_)) => {
+                    let (then, ty) = self.block(then_block, expect);
+                    mk(tir::ExprKind::Block(then), ty, span)
+                }
+                (false, Some(other)) => self.expr(other, expect),
+                (false, None) => mk(tir::ExprKind::Unit, Ty::Unit, span),
+            };
+        }
+        // `implements<P, I>()` on a type parameter of a symbolic check: the branch it guards is checked with
+        // `P: I` known (RFL12).
+        let implied = self.implied_bounds(cond);
         let cond = self.expr(cond, Some(&Ty::Bool));
         let cond = self.expect_ty(cond, &Ty::Bool);
         let cond = self.mark_const_condition(cond);
+        let saved_bounds = (!implied.is_empty()).then(|| self.bounds.clone());
+        for (param, bound) in implied {
+            match self.bounds.iter_mut().find(|(n, _)| *n == param) {
+                Some((_, list)) => list.push(bound),
+                None => self.bounds.push((param, vec![bound])),
+            }
+        }
         let Some(else_expr) = else_expr else {
             let then = self.discard_block(then_block);
+            if let Some(saved) = saved_bounds {
+                self.bounds = saved;
+            }
             return mk(tir::ExprKind::If(Box::new(cond), then, None), Ty::Unit, span);
         };
         let (then, then_ty) = self.block(then_block, expect);
+        if let Some(saved) = saved_bounds {
+            self.bounds = saved;
+        }
         let else_expect = if then_ty == Ty::Never { expect.cloned() } else { Some(then_ty.clone()) };
         let other = self.expr(else_expr, else_expect.as_ref());
         let ty = self.unify(then_ty, &other.ty, other.span, "`if` and `else` have different types");

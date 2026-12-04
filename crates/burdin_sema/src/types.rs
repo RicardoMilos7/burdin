@@ -146,6 +146,12 @@ impl Globals {
             // module, `T.Name` may be the shorthand for an associated type projection (`spec/associated-types.md`,
             // AT3).
             ast::TypeKind::Path(segments) => {
+                // `f.Type` (the variable of an unrolled reflection loop) and `T.Element` (an array or slice type):
+                // the type-valued reflection members (`spec/reflection.md`, RFL2).
+                let named = |name: &str| self.named_type(module, name).or_else(|| crate::builtins::builtin_type(name));
+                if let Some(ty) = reflect_type_path(segments, subst, named) {
+                    return ty;
+                }
                 let names: Vec<String> = segments[..segments.len() - 1].iter().map(|s| s.name.name.clone()).collect();
                 let Some(target) = self.resolve_module_path(module, &names) else {
                     if let Some(ty) = self.resolve_shorthand_projection(segments, self_ty, subst, bounds, module, diags)
@@ -966,4 +972,39 @@ mod tests {
         check_storable(&Ty::String, span, "a field", &mut diags);
         assert_eq!(diags.len(), 1, "an owned type is storable");
     }
+}
+
+/// A type path that names a type-valued reflection member: `f.Type` for the variable of an unrolled loop over fields
+/// or type arguments (an entry of `subst` named `f.Type`), and `.Element` of an array or slice type, after either or
+/// after a type parameter (`spec/reflection.md`, RFL2). For a type parameter of a symbolic check, `T.Element` is an
+/// opaque type of its own, only equal to itself (RFL7).
+fn reflect_type_path(
+    segments: &[ast::PathSegment],
+    subst: &[(String, Ty)],
+    named: impl Fn(&str) -> Option<Ty>,
+) -> Option<Ty> {
+    if segments.iter().any(|s| !s.args.is_empty()) {
+        return None;
+    }
+    let lookup = |name: &str| subst.iter().rev().find(|(n, _)| n == name).map(|(_, t)| t.clone());
+    let (mut ty, rest) = match segments {
+        [first, second, rest @ ..] if second.name.name == "Type" => {
+            (lookup(&format!("{}.Type", first.name.name))?, rest)
+        }
+        [first, rest @ ..] if rest.first().is_some_and(|s| s.name.name == "Element") => {
+            (lookup(&first.name.name).or_else(|| named(&first.name.name))?, rest)
+        }
+        _ => return None,
+    };
+    for segment in rest {
+        if segment.name.name != "Element" {
+            return None;
+        }
+        ty = match ty {
+            Ty::Array(elem, _) | Ty::Slice(elem) => *elem,
+            Ty::Param(name) => Ty::Param(format!("{name}.Element").into()),
+            _ => return None,
+        };
+    }
+    Some(ty)
 }

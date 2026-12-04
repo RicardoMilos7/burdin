@@ -1685,9 +1685,10 @@ the assumption it states is out of date.
 
 ## E0230: Invalid reflection
 
-`Type.fields` lists the fields of a struct and `Type.variants` the variants of an enum, and any other type (a
-number, `bool`, `str`, a tuple, an array) has neither. A struct has no variants and an enum no fields, so a derive
-written for both kinds can ask for either one and get an empty array. `spec/reflection.md` RFL2.
+`Type.fields` lists the fields of a struct or the elements of a tuple, and `Type.variants` the variants of an enum;
+any other type (a number, `bool`, `str`, an array) has neither. A struct has no variants and an enum no fields, so a
+derive written for both kinds can ask for either one and get an empty array. An array has `Type.len` and
+`Type.Element` instead, and `len` on a type that is not an array is this error too. `spec/reflection.md` RFL2.
 
 <!-- error-example: E0230 -->
 ```burdin
@@ -1701,7 +1702,8 @@ fn main() {
 
 ## E0231: Name reserved for reflection
 
-Every type has the compile-time members `name`, `size`, `align`, `fields`, and `variants`. A function with no
+Every type has the compile-time members `name`, `size`, `align`, `fields`, `variants`, `kind`, `path`, `params`, and
+`len`. A function with no
 `self` called one of those names, or an enum variant called one of them, would be ambiguous with the member, so it
 is an error. A method with `self` is called on a value and is not affected. `spec/reflection.md` RFL3.
 
@@ -1720,9 +1722,11 @@ fn main() {}
 
 ## E0232: Invalid computed field access
 
-`x.{name}` reads the field whose name is the compile-time string in the braces: a string literal, or the `name` of
-the loop variable of a `for` over `Type.fields`. A name that is only known while the program runs cannot
-choose a field, and the type must have a field of that name. `spec/reflection.md` RFL5.
+`x.{name}` reads the field whose name is the compile-time string in the braces: a string literal, the `name` of
+the loop variable of a `for` over `Type.fields`, or a `str` const parameter. A name that is only known while the
+program runs cannot choose a field, and the type must have a field of that name. In the same way, `f.Type` names a
+type only for the variable of an unrolled loop, which stands for one known field while compiling; a `FieldInfo` of the
+running program has no type to name. `spec/reflection.md` RFL4, RFL5.
 
 <!-- error-example: E0232 -->
 ```burdin

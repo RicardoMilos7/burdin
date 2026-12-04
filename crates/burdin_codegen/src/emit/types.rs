@@ -227,6 +227,16 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         }
     }
 
+    /// The byte offset of member `index` of a struct or tuple type (`FieldInfo.offset`, `spec/reflection.md`).
+    pub(super) fn member_offset(&self, ty: &Ty, index: usize) -> u64 {
+        match self.llvm_ty(ty) {
+            Some(BasicTypeEnum::StructType(st)) => {
+                self.target_data.offset_of_element(&st, index as u32).unwrap_or(0)
+            }
+            _ => 0,
+        }
+    }
+
     /// Whether values of `ty` are copied instead of moved.
     pub(super) fn is_copy(&self, ty: &Ty) -> bool {
         self.defs().is_copy(ty)

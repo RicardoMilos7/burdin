@@ -324,6 +324,24 @@ pub(crate) fn layout(p: &Program, ty: &Ty) -> (u64, u64) {
     storage(p, ty).unwrap_or((0, 1))
 }
 
+/// The byte offset of member `index` of a struct or tuple type, in the layout `layout` gives it.
+pub(crate) fn offset(p: &Program, ty: &Ty, index: usize) -> u64 {
+    let members: Vec<(u64, u64)> = match ty {
+        Ty::Tuple(ts) => ts.iter().map(|t| member(p, t)).collect(),
+        Ty::Struct(a) => p.structs[a.id].fields.iter().map(|f| member(p, &f.ty)).collect(),
+        _ => return 0,
+    };
+    let mut at: u64 = 0;
+    for (i, &(size, al)) in members.iter().enumerate() {
+        at = at.div_ceil(al) * al;
+        if i == index {
+            return at;
+        }
+        at += size;
+    }
+    at
+}
+
 /// A container's layout with its allocator value appended, when it stores one.
 fn container(p: &Program, base: (u64, u64), alloc: &Alloc) -> (u64, u64) {
     match alloc.allocator_ty() {

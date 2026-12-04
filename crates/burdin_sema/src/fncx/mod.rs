@@ -216,6 +216,24 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn resolve(&mut self, ty: &ast::Type) -> Ty {
+        // `f.Type` where `f` is a local but not the variable of an unrolled reflection loop (RFL4).
+        if let ast::TypeKind::Path(segments) = &ty.kind
+            && segments.len() >= 2
+            && segments[1].name.name == "Type"
+            && !self.subst.iter().any(|(n, _)| *n == format!("{}.Type", segments[0].name.name))
+            && self.lookup(&segments[0].name.name).is_some()
+        {
+            self.diags.error(
+                Code::INVALID_COMPUTED_FIELD,
+                ty.span,
+                format!(
+                    "`{}.Type` names a type only for the variable of a `for` over `Type.fields` or `Type.params`, \
+                     which stands for one item while compiling (spec/reflection.md, RFL4)",
+                    segments[0].name.name
+                ),
+            );
+            return Ty::Error;
+        }
         self.globals.resolve_type_bounded(ty, self.self_ty.as_ref(), &self.subst, &self.bounds, self.module, self.diags)
     }
 
@@ -308,6 +326,9 @@ impl<'a> FnCx<'a> {
 
     /// If `e` names a type (and no value hides it), that type: the left side of `Point.new` or `Shape.Circle`.
     pub(super) fn type_path(&mut self, e: &ast::Expr) -> Option<PathTy> {
+        if let Some(ty) = self.reflect_type_path(e) {
+            return Some(PathTy::Ty(ty));
+        }
         let ast::ExprKind::Name { name, args } = &e.kind else { return None };
         if name.name == "Self" {
             if !args.is_empty() {

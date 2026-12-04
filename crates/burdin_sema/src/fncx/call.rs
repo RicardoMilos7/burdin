@@ -31,6 +31,12 @@ impl FnCx<'_> {
             self.diags.error(Code::UNKNOWN_NAME, span, "type arguments on a call are only allowed on a named member");
             return self.args_then_error(args, span);
         }
+        // `implements<T, I>()`: whether a type implements an interface, known while checking (RFL12).
+        if args.is_empty()
+            && let Some(answer) = self.implements_call(callee, span)
+        {
+            return answer;
+        }
         // A local is a closure value, not a generic function, so type arguments on its name are refused.
         if let ast::ExprKind::Name { name: id, args: type_args } = &callee.kind
             && !type_args.is_empty()
@@ -2455,7 +2461,7 @@ impl FnCx<'_> {
             if matches!(name.name.as_str(), "size" | "align") && args.is_empty() && !self.param_provides(ty, &name.name)
             {
                 return mk(
-                    tir::ExprKind::LayoutOf { ty: ty.clone(), alignment: name.name == "align" },
+                    tir::ExprKind::LayoutOf { ty: ty.clone(), alignment: name.name == "align", offset: None },
                     Ty::Int(IntTy::Usize),
                     span,
                 );
@@ -2484,7 +2490,7 @@ impl FnCx<'_> {
                 .is_some_and(|key| self.globals.methods.contains_key(&(key, name.name.clone())));
             if !user_method {
                 let alignment = name.name == "align";
-                return mk(tir::ExprKind::LayoutOf { ty: ty.clone(), alignment }, Ty::Int(IntTy::Usize), span);
+                return mk(tir::ExprKind::LayoutOf { ty: ty.clone(), alignment, offset: None }, Ty::Int(IntTy::Usize), span);
             }
         }
         // A raw pointer has `null`; a pointer to `CChar` is how `CStr` is written, so it also reads the

@@ -385,9 +385,9 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0224 | An impure operation (output, files, the environment, processes, or C) during compile-time evaluation |
 | E0225 | Compile-time evaluation exceeded its step budget or its call depth |
 | E0226 | A `const assert` whose condition is false (spec/const-eval.md, CE13) |
-| E0230 | Invalid reflection: `Type.fields` or `Type.variants` on a type that is neither a struct nor an enum (a number, `bool`, `str`, a tuple, ...) |
-| E0231 | A name the reflection members reserve (`name`, `size`, `align`, `fields`, `variants`) used for an associated function or an enum variant |
-| E0232 | Invalid computed field access `x.{name}`: the name is not a string literal or the `name` of a `for` variable over `Type.fields` |
+| E0230 | Invalid reflection: `Type.fields` or `Type.variants` on a type that is not a struct, an enum, or a tuple (a number, `bool`, `str`, an array, ...), or `Type.len` on a type that is not an array |
+| E0231 | A name the reflection members reserve (`name`, `size`, `align`, `fields`, `variants`, `kind`, `path`, `params`, `len`) used for an associated function or an enum variant |
+| E0232 | Invalid computed field access `x.{name}`: the name is not a string literal, the `name` of a `for` variable over `Type.fields`, or a `str` const parameter; or `item.Type` (or a variant's `fields`) on something that is not the variable of an unrolled reflection loop |
 | E0233 | Invalid derive declaration or use: a user derive named like a built-in derive, or `struct T: Name` with a user derive and no interface `Name` in scope |
 | E0234 | An interface after a struct's or enum's name that the declaration cannot implement: it has a method with no default body and no `derive` declaration supplies one (`Drop`, `From`, `Display`, ...) |
 | E0240 | `embed` could not read its file: it is missing, unreadable, or (for `str`) not valid UTF-8 text |
@@ -645,16 +645,20 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     compile-time assertion on the same engine (issue #1206): a false condition is E0226, and in a generic body it is
     evaluated per instance. `spec/const-eval.md` CE1-CE13, `tests/m20_const/`.
 
-26. **Reflection and user derives.** Reflection is five compile-time members of every type: `Type.name` (`str`),
-    `.size` and `.align` (`usize`), `.fields` (an array of the standard library's `FieldInfo`), and `.variants` (an
-    array of `VariantInfo`). A struct has no variants and an enum no fields (both empty arrays), any other type has
-    neither (E0230), and a function without `self` or a variant with one of the five names is E0231.
+26. **Reflection and user derives.** Reflection is compile-time members of every type: `Type.name` and `.path`
+    (`str`), `.size`, `.align`, and `.len` (`usize`), `.kind` (`TypeKind`), `.fields` (an array of the standard
+    library's `FieldInfo`, with offsets, visibility, and doc comments), `.variants` (an array of `VariantInfo`),
+    `.params` (`ParamInfo`), and the type-valued `T.Element` and `item.Type` (issues #1209, #1213). A struct has no
+    variants and an enum no fields (both empty arrays), a tuple's elements are its fields, any other type has
+    neither (E0230), and a function without `self` or a variant with a member's name is E0231. A condition on facts
+    the checker knows (`kind`, `implements<T, I>()`, loop-variable members) keeps only the branch it selects, which
+    alone is checked (RFL11-RFL12).
     `for item in Type.fields` (or `.variants`) is unrolled while the body is checked (the iterable is literally
     `Type.fields` or `Type.variants`), with `item.name`,
     `item.type_name`, `item.index`, `item.arity` as literals. `x.{name}` is a field access whose name is a string
     literal or `item.name` (E0232 otherwise). `derive Name { fn ... }` declares the methods of a user derive, and
     `struct T: Name` applies it as the impl block `Type: Name`, with `where P: Name` on each type parameter. A derive
-    cannot take a built-in derive's name (E0233). `spec/reflection.md` RFL1-RFL10, `tests/m21_reflect/`.
+    cannot take a built-in derive's name (E0233). `spec/reflection.md`, `tests/m21_reflect/`.
 
 27. **Const generics and `embed`.** `const N: usize` (an integer, `bool`, or `char` type) is a generic parameter of
     a struct, enum, or function; its argument is a literal, a name, or `{ expr }`. A const argument is a value in
