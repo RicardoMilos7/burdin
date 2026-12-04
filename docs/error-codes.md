@@ -1724,9 +1724,11 @@ fn main() {}
 
 `x.{name}` reads the field whose name is the compile-time string in the braces: a string literal, the `name` of
 the loop variable of a `for` over `Type.fields`, or a `str` const parameter. A name that is only known while the
-program runs cannot choose a field, and the type must have a field of that name. In the same way, `f.Type` names a
-type only for the variable of an unrolled loop, which stands for one known field while compiling; a `FieldInfo` of the
-running program has no type to name. `spec/reflection.md` RFL4, RFL5.
+program runs cannot choose a field, and the type must have a field of that name. The same holds for the variant
+named in a pattern `Type.{name}(p)` or a literal `Type.{name} { ... }`, and for the field named by a struct literal's
+`for f in Type.fields { .{f.name}: value }`, whose list must be `Type.fields` or a variant's `fields`. In the same
+way, `f.Type` names a type only for the variable of an unrolled loop, which stands for one known field while
+compiling; a `FieldInfo` of the running program has no type to name. `spec/reflection.md` RFL4, RFL5, RFL13, RFL14.
 
 <!-- error-example: E0232 -->
 ```burdin

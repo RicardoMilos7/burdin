@@ -1085,6 +1085,7 @@ fn pattern_names(p: &ast::Pattern, out: &mut Vec<String>) {
     use ast::PatternKind as P;
     match &p.kind {
         P::Binding { name, .. } => out.push(name.name.clone()),
+        P::ReflectVariant { binding, .. } => out.extend(binding.iter().map(|b| b.name.clone())),
         P::Tuple(ps) | P::Or(ps) | P::TupleStruct(_, ps) | P::Slice(ps) => {
             ps.iter().for_each(|p| pattern_names(p, out))
         }
@@ -1226,6 +1227,11 @@ fn children<'e>(e: &'e ast::Expr, out: &mut Vec<&'e ast::Expr>) {
         K::StructLit(_, _, inits, base) | K::TargetStruct(inits, base) => {
             out.extend(inits.iter().filter_map(|i| i.value.as_ref()));
             out.extend(base.as_deref());
+        }
+        K::ReflectLit { ty, name, fields } => {
+            out.push(ty);
+            out.push(name);
+            out.extend(fields.iter().filter_map(|i| i.value.as_ref()));
         }
     }
 }

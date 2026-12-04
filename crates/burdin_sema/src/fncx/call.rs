@@ -2490,7 +2490,11 @@ impl FnCx<'_> {
                 .is_some_and(|key| self.globals.methods.contains_key(&(key, name.name.clone())));
             if !user_method {
                 let alignment = name.name == "align";
-                return mk(tir::ExprKind::LayoutOf { ty: ty.clone(), alignment, offset: None }, Ty::Int(IntTy::Usize), span);
+                return mk(
+                    tir::ExprKind::LayoutOf { ty: ty.clone(), alignment, offset: None },
+                    Ty::Int(IntTy::Usize),
+                    span,
+                );
             }
         }
         // A raw pointer has `null`; a pointer to `CChar` is how `CStr` is written, so it also reads the

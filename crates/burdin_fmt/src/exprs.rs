@@ -256,20 +256,16 @@ impl Fmt<'_> {
                             path = false;
                         }
                         TokenKind::LBrace => {
-                            let open = self.open(&TokenKind::LBrace, false)?;
-                            let name = self.expr()?;
-                            let close = self.close(&TokenKind::RBrace)?;
-                            let dangling = self.dangling(&close.lead, true);
-                            let doc = concat(vec![
-                                dot,
-                                open.lead,
-                                open.text,
-                                open.trail,
-                                name.doc,
-                                dangling,
-                                close.text,
-                                close.trail,
-                            ]);
+                            let doc = concat(vec![dot, self.computed_name()?]);
+                            if path && self.at_struct_literal(r) {
+                                // `Shape.{v.name} { ... }`: a variant chosen while compiling (RFL14).
+                                let path_doc = concat(vec![head, concat(segs.drain(..).map(|s| s.doc).collect()), doc]);
+                                let lit = self.struct_literal_body()?;
+                                head = concat(vec![path_doc, space(), lit]);
+                                path = false;
+                                hug = true;
+                                continue;
+                            }
                             segs.push(Seg { doc, dot: true, call: false });
                             path = false;
                         }
@@ -389,6 +385,34 @@ impl Fmt<'_> {
             && !self.raw[(self.pos + 1).min(self.raw.len() - 1)].nl_before
     }
 
+    /// `{ name }` after a dot: a name computed while compiling (`spec/reflection.md`, RFL5).
+    pub(crate) fn computed_name(&mut self) -> R<D> {
+        let open = self.open(&TokenKind::LBrace, false)?;
+        let name = self.expr()?;
+        let close = self.close(&TokenKind::RBrace)?;
+        let dangling = self.dangling(&close.lead, true);
+        Ok(concat(vec![open.lead, open.text, open.trail, name.doc, dangling, close.text, close.trail]))
+    }
+
+    /// `for f in Type.fields { .{f.name}: value }`: one entry of a struct literal that stands for a field per
+    /// item of a reflection list (RFL14).
+    fn each_field(&mut self) -> R<D> {
+        let kw = self.tok_doc();
+        let var = self.ident()?;
+        let in_kw = self.take(&TokenKind::In)?;
+        let iter = self.expr_r(Restriction::NoStructLiteral)?;
+        let open = self.open(&TokenKind::LBrace, true)?;
+        let dot = self.take(&TokenKind::Dot)?;
+        let name = self.computed_name()?;
+        let colon = self.take(&TokenKind::Colon)?;
+        let value = self.expr()?;
+        let after = if self.at(&TokenKind::Comma) { self.dropped() } else { Doc::Nil };
+        let entry = Elem { doc: concat(vec![dot, name, colon, space(), value.doc]), after };
+        let close = self.close(&TokenKind::RBrace)?;
+        let body = self.inline_braces_doc(open, vec![entry], false, close);
+        Ok(concat(vec![kw, space(), var, space(), in_kw, space(), iter.doc, space(), body]))
+    }
+
     /// `{ name: value, name, ..base }`: the fields of a struct literal, separated by `,` or a line break. The base,
     /// when there is one, is last and has no separator after it (`spec/struct-update.md`, SU1).
     fn struct_literal_body(&mut self) -> R<D> {
@@ -406,7 +430,7 @@ impl Fmt<'_> {
                 trailing_comma = false;
                 continue;
             }
-            let mut doc = self.ident()?;
+            let mut doc = if self.at(&TokenKind::For) { self.each_field()? } else { self.ident()? };
             if self.at(&TokenKind::Colon) {
                 let colon = self.tok_doc();
                 let value = self.expr()?;

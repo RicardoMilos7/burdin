@@ -78,19 +78,19 @@ struct ParamInfo : Clone, Eq, Debug {
 /// assert(String.kind == TypeKind.String)
 /// ```
 enum TypeKind : Copy, Clone, Eq, Debug {
-    Struct
-    Enum
-    Int
-    Float
-    Bool
-    Char
-    Str
-    String
-    Unit
-    Tuple
-    Array
-    Slice
-    Ref
-    Fn
-    Other
+    Struct,
+    Enum,
+    Int,
+    Float,
+    Bool,
+    Char,
+    Str,
+    String,
+    Unit,
+    Tuple,
+    Array,
+    Slice,
+    Ref,
+    Fn,
+    Other,
 }

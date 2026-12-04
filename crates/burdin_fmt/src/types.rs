@@ -360,14 +360,31 @@ impl Fmt<'_> {
                 // `.Variant` is a leading dot, attached to the name, and no more segments (TT13).
                 let inferred = self.at(&TokenKind::Dot);
                 let mut parts = vec![self.tok_doc()];
+                let mut computed = false;
                 if inferred {
-                    parts.push(self.ident()?);
+                    if self.at(&TokenKind::LBrace) {
+                        parts.push(self.computed_name()?);
+                        computed = true;
+                    } else {
+                        parts.push(self.ident()?);
+                    }
                 }
-                while !inferred && self.at(&TokenKind::Dot) {
+                while !inferred && !computed && self.at(&TokenKind::Dot) {
                     parts.push(self.tok_doc());
-                    parts.push(self.ident()?);
+                    if self.at(&TokenKind::LBrace) {
+                        parts.push(self.computed_name()?);
+                        computed = true;
+                    } else {
+                        parts.push(self.ident()?);
+                    }
                 }
                 let path = concat(parts);
+                if computed {
+                    // `Shape.{v.name}(p)`: a variant chosen while compiling, with its payload bound to one name.
+                    let list = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| f.element_pattern())?;
+                    let list = self.list_doc(list, false);
+                    return Ok(concat(vec![path, list]));
+                }
                 if self.at(&TokenKind::LParen) {
                     let list = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| f.element_pattern())?;
                     let list = self.list_doc(list, false);

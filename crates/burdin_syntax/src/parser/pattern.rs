@@ -91,6 +91,19 @@ impl Parser<'_> {
         Ok(Pattern { kind: PatternKind::Rest(name), span })
     }
 
+    /// The rest of `Type.{name}(p)` after the dot: the compile-time name in braces and the payload binding in
+    /// parentheses (`spec/reflection.md`, RFL13).
+    fn reflect_variant_pattern(&mut self, path: Vec<Ident>, start: Span) -> PResult<Pattern> {
+        self.open(&TokenKind::LBrace, false)?;
+        let name = self.expr()?;
+        self.close(&TokenKind::RBrace)?;
+        self.open(&TokenKind::LParen, false)?;
+        let binding = if self.eat(&TokenKind::Underscore) { None } else { Some(self.ident("a name for the payload")?) };
+        self.close(&TokenKind::RParen)?;
+        let span = start.to(self.prev_span());
+        Ok(Pattern { kind: PatternKind::ReflectVariant { path, name: Box::new(name), binding }, span })
+    }
+
     pub(super) fn primary_pattern(&mut self) -> PResult<Pattern> {
         let start = self.span();
         match self.kind().clone() {
@@ -108,6 +121,10 @@ impl Parser<'_> {
                 let mut path = if matches!(self.kind(), TokenKind::SelfType) {
                     self.bump();
                     vec![Ident { name: "Self".to_string(), span: start }]
+                } else if self.at(&TokenKind::Dot) && matches!(self.nth_kind(1), TokenKind::LBrace) {
+                    // `.{v.name}(p)`: the variant chosen at compile time, of the scrutinee's type (RFL13).
+                    self.bump();
+                    return self.reflect_variant_pattern(vec![Ident::inferred(start)], start);
                 } else if self.at(&TokenKind::Dot) {
                     // `.Variant`: the enum is the scrutinee's type (spec/target-typing.md, TT13). The path's first
                     // segment is empty and stands for the dot, so the formatter and the tools read `.Variant` back.
@@ -118,6 +135,9 @@ impl Parser<'_> {
                 };
                 while !path[0].name.is_empty() && self.at(&TokenKind::Dot) {
                     self.bump();
+                    if self.at(&TokenKind::LBrace) {
+                        return self.reflect_variant_pattern(path, start);
+                    }
                     path.push(self.ident("a name")?);
                 }
                 if self.at(&TokenKind::LParen) {

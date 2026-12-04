@@ -277,8 +277,29 @@ impl Mapper<'_> {
         (self.f)(&mut b.span);
     }
 
+    fn field_inits(&mut self, fields: &mut [FieldInit]) {
+        for fi in fields {
+            self.ident(&mut fi.name);
+            if let Some(each) = &mut fi.each {
+                self.expr(&mut each.iter);
+                self.expr(&mut each.name);
+                (self.f)(&mut each.span);
+            }
+            if let Some(v) = &mut fi.value {
+                self.expr(v);
+            }
+        }
+    }
+
     fn pat(&mut self, p: &mut Pattern) {
         match &mut p.kind {
+            PatternKind::ReflectVariant { path, name, binding } => {
+                self.idents(path);
+                self.expr(name);
+                if let Some(b) = binding {
+                    self.ident(b);
+                }
+            }
             PatternKind::Wild | PatternKind::Lit(_) | PatternKind::Range(..) => {}
             PatternKind::Rest(name) => {
                 if let Some(name) = name {
@@ -466,24 +487,19 @@ impl Mapper<'_> {
                 if let Some((_, args)) = type_args {
                     args.iter_mut().for_each(|a| self.ty(a));
                 }
-                for fi in fields {
-                    self.ident(&mut fi.name);
-                    if let Some(v) = &mut fi.value {
-                        self.expr(v);
-                    }
-                }
+                self.field_inits(fields);
                 if let Some(b) = base {
                     self.expr(b);
                 }
             }
             ExprKind::Target(name) => self.ident(name),
+            ExprKind::ReflectLit { ty, name, fields } => {
+                self.expr(ty);
+                self.expr(name);
+                self.field_inits(fields);
+            }
             ExprKind::TargetStruct(fields, base) => {
-                for fi in fields {
-                    self.ident(&mut fi.name);
-                    if let Some(v) = &mut fi.value {
-                        self.expr(v);
-                    }
-                }
+                self.field_inits(fields);
                 if let Some(b) = base {
                     self.expr(b);
                 }

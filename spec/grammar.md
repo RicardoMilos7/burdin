@@ -392,7 +392,7 @@ ArgList       = Arg { "," Arg } [ "," ] ;
 Arg           = [ "mut" ] [ IDENT ":" ] Expr ;          (* `IDENT ":"` names the parameter; "mut" marks an argument passed to a mut parameter; `own` and read-only parameters take no marker *)
 
 Primary       = Literal | PathExpr | "self" | "Self" | "(" ")" | "(" Expr ")" | TupleExpr
-              | ArrayExpr | StructLiteral | Block | ClosureExpr | IfExpr | MatchExpr | LoopExpr | WhileExpr
+              | ArrayExpr | StructLiteral | ReflectLiteral | Block | ClosureExpr | IfExpr | MatchExpr | LoopExpr | WhileExpr
               | ForExpr | SelectExpr | "unsafe" Block | "return" [ Expr ] | "break" [ LABEL ] [ Expr ]
               | "continue" [ LABEL ] | LabeledExpr | InlineSnapshot | TargetExpr ;
 
@@ -408,7 +408,11 @@ ArrayExpr     = "[" [ Expr { "," Expr } [ "," ] ] "]" | "[" Expr ";" Expr "]" ;
 StructLiteral = PathExpr { "." IDENT } "{" [ FieldInit { Sep FieldInit } [ Sep ] ] "}"
               | PathExpr { "." IDENT } "{" [ FieldInit { Sep FieldInit } Sep ] ".." Expr "}" ;   (* with a base: last, rule 8.12 *)
                                                          (* `Shape<i32>.Rect { ... }`: the arguments are the head's (`arguments.md`, SL1) *)
-FieldInit     = IDENT [ ":" Expr ] ;                    (* `x` alone is shorthand for `x: x` *)
+FieldInit     = IDENT [ ":" Expr ]                      (* `x` alone is shorthand for `x: x` *)
+              | "for" IDENT "in" Expr "{" "." "{" Expr "}" ":" Expr [ "," ] "}" ;
+                                                        (* one field per reflection item, `spec/reflection.md` RFL14 *)
+ReflectLiteral = PathExpr { "." IDENT } "." "{" Expr "}" "{" [ FieldInit { Sep FieldInit } [ Sep ] ] "}" ;
+                                                        (* a variant named while compiling, RFL14 *)
 TargetExpr    = "." IDENT | "." IDENT "{" [ FieldInit { Sep FieldInit } [ Sep ] ] "}"
               | "." "{" [ FieldInit { Sep FieldInit } [ Sep ] ] "}" ;
                                                        (* `.name`, `.name(args)`, `.Variant { ... }`, `.{ ... }`: the type is the expected type of the position, spec/target-typing.md TT1, TT13 *)
@@ -473,7 +477,9 @@ PrimaryPat    = "_"
               | PatPath "{" [ FieldPat { Sep FieldPat } [ Sep ] ] "}"
               | PatPath "{" [ FieldPat { Sep FieldPat } Sep ] ".." [ Sep ] "}"   (* rest: `..` last, rule 7.1 *)
               | "(" [ ElemPat { "," ElemPat } [ "," ] ] ")"    (* tuple; `(p)` is just p *)
-              | "[" [ ElemPat { "," ElemPat } [ "," ] ] "]" ;  (* array or slice pattern, rule 7.2 *)
+              | "[" [ ElemPat { "," ElemPat } [ "," ] ] "]"    (* array or slice pattern, rule 7.2 *)
+              | [ ( IDENT | "Self" ) { "." IDENT } ] "." "{" Expr "}" "(" ( IDENT | "_" ) ")" ;
+                                                                 (* a variant named while compiling, reflection.md RFL13 *)
 ElemPat       = Pattern | ".." | ".." IDENT ;                   (* `..` or `..name` is a rest element, rules 7.1, 7.2 *)
 PatPath       = ( IDENT | "Self" ) { "." IDENT }
               | "." IDENT ;                                      (* Shape.Circle, Option.Some, Self.Variant, and the inferred .Circle, .Some (TT13) *)

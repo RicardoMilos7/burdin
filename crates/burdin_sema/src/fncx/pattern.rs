@@ -227,6 +227,9 @@ impl FnCx<'_> {
                     positions.into_iter().zip(&field_tys).map(|(e, t)| self.sub_pattern(e, t, owned)).collect(),
                 )
             }
+            P::ReflectVariant { path, name, binding } => {
+                self.reflect_variant_pattern(path, name, binding.as_ref(), ty, owned)
+            }
             P::Struct(path, fields, rest) => {
                 // A struct, or a variant with named fields.
                 let owner;
@@ -498,6 +501,61 @@ impl FnCx<'_> {
 
     /// Checks the sub-patterns of a pattern that cannot be matched, against the error type, so their own errors
     /// and bindings are still reported.
+    /// `Type.{v.name}(p)` or `.{v.name}(p)`: the variant whose name the checker knows while compiling, with each
+    /// payload field bound to a hidden local that `p.{f.name}` reads (RFL13). `_` binds nothing.
+    fn reflect_variant_pattern(
+        &mut self,
+        path: &[ast::Ident],
+        name: &ast::Expr,
+        binding: Option<&ast::Ident>,
+        ty: &Ty,
+        owned: bool,
+    ) -> Pat {
+        let span = name.span;
+        let Some(text) = self.computed_name(name) else {
+            self.diags.error(
+                Code::INVALID_COMPUTED_FIELD,
+                span,
+                "the variant in `Type.{...}(p)` must be a string literal or the `name` of a `for` variable over \
+                 `Type.variants`, so that it is known while compiling (spec/reflection.md, RFL13)",
+            );
+            return Pat::Wild;
+        };
+        if *ty == Ty::Error {
+            return Pat::Wild;
+        }
+        let Ty::Enum(a) = ty else {
+            self.diags.error(Code::TYPE_MISMATCH, span, format!("expected `{ty}`, found a variant pattern"));
+            return Pat::Wild;
+        };
+        let a = a.clone();
+        if !path[0].is_inferred() {
+            let mut full = path.to_vec();
+            full.push(ast::Ident { name: text.clone(), span });
+            if self.variant_pattern(&full, ty, span).is_none() {
+                return Pat::Wild;
+            }
+        }
+        let def = &self.globals.enums[a.id];
+        let Some(index) = def.variants.iter().position(|v| v.name == text) else {
+            self.diags.error(Code::UNKNOWN_NAME, span, format!("`{}` has no variant `{text}`", a.name));
+            return Pat::Wild;
+        };
+        let fields = def.variants[index].fields.clone();
+        let subs = fields
+            .iter()
+            .map(|f| match binding {
+                None => Pat::Wild,
+                Some(b) => {
+                    let hidden = ast::Ident { name: payload_local(&b.name, &f.name), span: b.span };
+                    let (id, mode) = self.declare_binding(&hidden, &f.ty, false, owned);
+                    Pat::Binding(id, mode)
+                }
+            })
+            .collect();
+        Pat::Variant(index, subs)
+    }
+
     fn pattern_children_as_errors(&mut self, kind: &ast::PatternKind, owned: bool) {
         match kind {
             ast::PatternKind::TupleStruct(_, elems) => {
@@ -550,6 +608,12 @@ pub(super) fn is_removed_prelude_name(name: &str) -> bool {
 }
 
 /// The path of an inferred variant pattern, `.Variant`, `.Variant(..)`, or `.Variant { .. }`.
+/// The hidden local that holds the payload field `field` of a reflective variant pattern bound to `binding`
+/// (RFL13). The name cannot be written in source, so only `binding.{...}` reaches it.
+pub(super) fn payload_local(binding: &str, field: &str) -> String {
+    format!("{binding}.{{{field}}}")
+}
+
 fn inferred_path(kind: &ast::PatternKind) -> Option<&[ast::Ident]> {
     use ast::PatternKind as P;
     match kind {

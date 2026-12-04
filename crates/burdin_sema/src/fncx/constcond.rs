@@ -4,8 +4,8 @@
 
 use super::{FnCx, mk};
 use burdin_syntax::ast;
-use burdin_tir::{self as tir, ExprKind as K, Ty};
 use burdin_tir::FxHashMap as HashMap;
+use burdin_tir::{self as tir, ExprKind as K, Ty};
 
 impl FnCx<'_> {
     /// Wraps `cond` in [`tir::ExprKind::ConstCond`] when it is a compile-time condition. Any other condition is

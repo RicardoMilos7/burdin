@@ -158,9 +158,7 @@ impl Parser<'_> {
             TokenKind::Error => Ok(Some(Item::ErrorEnum(self.error_enum_decl(is_priv, start)?))),
             TokenKind::Interface => Ok(Some(Item::Interface(self.interface_decl(is_priv, start)?))),
             TokenKind::Type => Ok(Some(Item::TypeAlias(self.type_alias(is_priv, start)?))),
-            TokenKind::Const if !is_priv && self.at_const_assert() => {
-                Ok(Some(Item::ConstAssert(self.const_assert()?)))
-            }
+            TokenKind::Const if !is_priv && self.at_const_assert() => Ok(Some(Item::ConstAssert(self.const_assert()?))),
             TokenKind::Const => Ok(Some(Item::Const(self.const_decl(is_priv, start)?))),
             TokenKind::Extern => Ok(Some(self.extern_item(is_priv, start)?)),
             TokenKind::Reserved(word) if word == "derive" => Ok(Some(Item::Derive(self.derive_decl(is_priv, start)?))),

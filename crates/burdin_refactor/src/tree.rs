@@ -171,6 +171,10 @@ pub fn children(e: &Expr) -> Vec<Child<'_>> {
             out.extend(fields.iter().filter_map(|f| f.value.as_ref()).map(|x| Child::Expr(Role::Plain, x)));
             out.extend(base.as_deref().map(|b| Child::Expr(Role::Plain, b)));
         }
+        K::ReflectLit { name, fields, .. } => {
+            out.push(Child::Expr(Role::FieldName, name));
+            out.extend(fields.iter().filter_map(|f| f.value.as_ref()).map(|x| Child::Expr(Role::Plain, x)));
+        }
     }
     out
 }

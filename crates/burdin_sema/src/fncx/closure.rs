@@ -836,6 +836,24 @@ impl FreeNames {
         self.scopes.pop();
     }
 
+    /// The fields of a struct literal. A reflective `for` entry binds its loop variable over the name and the
+    /// value (`spec/reflection.md`, RFL14).
+    fn field_inits(&mut self, fields: &[ast::FieldInit]) {
+        for f in fields {
+            match (&f.each, &f.value) {
+                (Some(each), Some(v)) => {
+                    self.expr(&each.iter);
+                    self.scopes.push(vec![f.name.name.clone()]);
+                    self.expr(&each.name);
+                    self.expr(v);
+                    self.scopes.pop();
+                }
+                (_, Some(v)) => self.expr(v),
+                (_, None) => self.use_name(&f.name.name, f.name.span),
+            }
+        }
+    }
+
     fn expr(&mut self, e: &ast::Expr) {
         use ast::ExprKind as K;
         match &e.kind {
@@ -943,16 +961,15 @@ impl FreeNames {
                 self.scopes.pop();
             }
             K::StructLit(_, _, fields, base) | K::TargetStruct(fields, base) => {
-                for f in fields {
-                    if let Some(v) = &f.value {
-                        self.expr(v);
-                    } else {
-                        self.use_name(&f.name.name, f.name.span);
-                    }
-                }
+                self.field_inits(fields);
                 if let Some(b) = base {
                     self.expr(b);
                 }
+            }
+            K::ReflectLit { ty, name, fields } => {
+                self.expr(ty);
+                self.expr(name);
+                self.field_inits(fields);
             }
             K::IfLet { pattern, scrutinee, then_block, else_expr } => {
                 self.expr(scrutinee);
@@ -991,6 +1008,8 @@ fn pattern_names(pat: &ast::Pattern, out: &mut Vec<String>) {
         }
         ast::PatternKind::Rest(name) => out.extend(name.iter().map(|n| n.name.clone())),
         ast::PatternKind::Binding { name, .. } => out.push(name.name.clone()),
+        // The payload binding's fields are hidden locals named after it, read only through `p.{field}` (RFL13).
+        ast::PatternKind::ReflectVariant { binding, .. } => out.extend(binding.iter().map(|b| b.name.clone())),
         ast::PatternKind::Tuple(subs) | ast::PatternKind::TupleStruct(_, subs) | ast::PatternKind::Slice(subs) => {
             subs.iter().for_each(|p| pattern_names(p, out))
         }
@@ -1060,6 +1079,7 @@ fn contains_return(e: &ast::Expr) -> bool {
             fields.iter().any(|f| f.value.as_ref().is_some_and(contains_return))
                 || base.as_deref().is_some_and(contains_return)
         }
+        K::ReflectLit { fields, .. } => fields.iter().any(|f| f.value.as_ref().is_some_and(contains_return)),
         K::Target(_) => false,
         K::IfLet { scrutinee, then_block, else_expr, .. } => {
             contains_return(scrutinee)

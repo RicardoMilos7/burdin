@@ -206,6 +206,16 @@ impl Parser<'_> {
                             let name = self.expr()?;
                             let close = self.close(&TokenKind::RBrace)?;
                             let span = e.span.to(close.span);
+                            // `Type.{v.name} { ... }`: a literal of the variant chosen at compile time (RFL13).
+                            if self.at_struct_literal(r) && struct_head(&e).is_some() {
+                                let (fields, _, end) = self.struct_body()?;
+                                let span = e.span.to(end);
+                                e = Expr {
+                                    kind: ExprKind::ReflectLit { ty: Box::new(e), name: Box::new(name), fields },
+                                    span,
+                                };
+                                continue;
+                            }
                             e = Expr { kind: ExprKind::DynField(Box::new(e), Box::new(name)), span };
                         }
                         _ => {
@@ -541,6 +551,25 @@ impl Parser<'_> {
         Some(Ident { name, span })
     }
 
+    /// `for f in Type.fields { .{f.name}: value }` inside a struct literal (`spec/reflection.md`, RFL14).
+    fn each_field(&mut self) -> PResult<FieldInit> {
+        let start = self.expect(&TokenKind::For)?.span;
+        let var = self.ident("a loop variable")?;
+        self.expect(&TokenKind::In)?;
+        let iter = self.expr_r(Restriction::NoStructLiteral)?;
+        self.open(&TokenKind::LBrace, true)?;
+        self.expect(&TokenKind::Dot)?;
+        self.open(&TokenKind::LBrace, false)?;
+        let name = self.expr()?;
+        self.close(&TokenKind::RBrace)?;
+        self.expect(&TokenKind::Colon)?;
+        let value = self.expr()?;
+        self.eat(&TokenKind::Comma);
+        let close = self.close(&TokenKind::RBrace)?;
+        let span = start.to(close.span);
+        Ok(FieldInit { name: var, value: Some(value), each: Some(Box::new(EachField { iter, name, span })) })
+    }
+
     pub(super) fn at_struct_literal(&self, r: Restriction) -> bool {
         self.at(&TokenKind::LBrace) && !self.nl() && r == Restriction::None && looks_like_struct_literal(self)
     }
@@ -581,6 +610,8 @@ impl Parser<'_> {
                         base_span = Some(dots);
                         base = Some(Box::new(value));
                     }
+                } else if self.at(&TokenKind::For) {
+                    fields.push(self.each_field()?);
                 } else {
                     let name = self.ident("a field name")?;
                     let value = if self.eat(&TokenKind::Colon) { Some(self.expr()?) } else { None };
@@ -593,7 +624,7 @@ impl Parser<'_> {
                         d.label(name.span, "field after `..base`");
                         d.label(first, "`..base` appears here");
                     }
-                    fields.push(FieldInit { name, value });
+                    fields.push(FieldInit { name, value, each: None });
                 }
                 if let Some(first) = base_span
                     && self.at(&TokenKind::Comma)

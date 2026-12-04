@@ -1,7 +1,7 @@
 # Reflection and user derives
 
 Milestone 21 adds reflection over types and derives written in Burdin. This page is the exact behavior; the tests are
-`tests/m21_reflect/`. Rule IDs are RFL1-RFL12 and the later rules listed in the table of contents of each section.
+`tests/m21_reflect/`. Rule IDs are RFL1-RFL14 and the later rules listed in the table of contents of each section.
 The decisions it records (issue #167) are: the reflection API is a set of compile-time members of every type, the
 access to a field by a compile-time name is `x.{name}`, and a derive is declared with the `derive` keyword. Issues
 #1209 and #1213 added field types as types, `kind`, `implements`, and the rest of the metadata.
@@ -168,7 +168,7 @@ impl does not check is reported at the derive's own lines, once, with the type's
 | --- | --- |
 | E0230 | `Type.fields` or `Type.variants` on a type that is not a struct, an enum, or a tuple, or `Type.len` on a type that is not an array |
 | E0231 | An associated function or enum variant named `name`, `size`, `align`, `fields`, `variants`, `kind`, `path`, `params`, or `len` |
-| E0232 | A computed field access whose name is not a compile-time string, or `item.Type` (or a variant's `fields`) on something other than the variable of an unrolled loop |
+| E0232 | A computed field access, variant pattern, or variant literal whose name is not a compile-time string, a `for` entry of a struct literal over something other than a reflection list, or `item.Type` (or a variant's `fields`) on something other than the variable of an unrolled loop |
 | E0233 | A derive named like a built-in derive, or `struct T: Name` with a user derive and no interface `Name` in scope |
 
 An unknown name after `:` is E0002 (as before), a missing field in `x.{"z"}` is E0002, and E0220 and E0003 apply as
@@ -219,9 +219,69 @@ named `implements` is in scope.
   branch. The answer in each instance is a literal.
 - The check stays local: it reads the signature's bounds and the interface implementations, never another body.
 
+## RFL13. Variant payloads
+
+A variant loop variable `v` (from `for v in Type.variants`) has `fields`: the payload's fields, as `FieldInfo` items,
+in declaration order. A tuple variant's fields are named by position, `"0"`, `"1"`, and so on, and a unit variant has
+none. `for f in v.fields` is unrolled like a loop over a struct's fields (RFL4), and `f.Type` is the field's type.
+`v.fields` exists only on the loop variable: a `VariantInfo` value read at run time has no list of fields (E0232).
+
+A pattern can name the variant by a compile-time string and bind the whole payload to one name:
+
+```
+if let Self.{v.name}(p) = self {
+    for f in v.fields {
+        out.push_str(format(" {}: {:?}", f.name, p.{f.name}))
+    }
+}
+```
+
+- `Type.{name}(p)` matches the variant of `Type` named `name`; `.{name}(p)` takes the enum from the scrutinee, as
+  `.Variant` does (`target-typing.md`, TT13). `name` is what RFL5 accepts: a string literal, the `name` of a loop
+  variable, or a `str` const parameter.
+- The pattern matches every shape: a struct variant, a tuple variant, and a unit variant (whose payload has no
+  fields). `_` in place of `p` binds nothing.
+- `p` is not a value: it is the name through which the payload's fields are read, `p.{f.name}` or `p.{"radius"}`.
+  Each field is bound as an ordinary pattern binds it: a view when the scrutinee is borrowed, a move or a copy when it
+  is owned (`memory-rules.md`).
+- A scrutinee that is not an enum is E0003, a name that is not a variant of the enum is E0002, and a name that is not
+  known while compiling is E0232.
+
+## RFL14. Building values from reflection
+
+A struct literal may set fields from an unrolled loop. The entry `for f in LIST { .{NAME}: VALUE }` stands for one
+`NAME: VALUE` per item of `LIST`, with `f` standing for the item while `NAME` and `VALUE` are checked:
+
+```
+derive Zero {
+    fn zero(): Self {
+        Self { for f in Self.fields { .{f.name}: f.Type.default() } }
+    }
+}
+```
+
+- `LIST` is `Type.fields` or the `fields` of a variant loop variable (RFL13); anything else is E0232. `NAME` must be
+  known while compiling (RFL5).
+- The entry may be mixed with written fields. The fields it gives are checked as written ones would be: a field set
+  twice or left out is E0003, a value of the wrong type is E0003, and a `priv` field of a type declared in another
+  package is E0150.
+- `Type.{name} { ... }` builds the variant of the enum `Type` named `name`, with the same entries. A tuple variant's
+  fields are written by position (`.{"0"}: x`, or from its `v.fields`), and a unit variant takes `{}`. An unknown
+  variant is E0002.
+
+Together with RFL13 this writes a derive that rebuilds any enum:
+
+```
+for v in Self.variants {
+    if let Self.{v.name}(p) = self {
+        return Self.{v.name} { for f in v.fields { .{f.name}: p.{f.name}.clone() } }
+    }
+}
+```
+
 ## Tests
 
-`tests/m21_reflect/` covers RFL2-RFL5, RFL8-RFL9, RFL11, and RFL12: `reflect_metadata` (offsets, visibility, doc
+`tests/m21_reflect/` covers RFL2-RFL5, RFL8-RFL9, and RFL11-RFL14: `reflect_construct` (derives that build a struct from its fields, rebuild and compare any enum through `Self.{v.name}(p)` and `Self.{v.name} { ... }`, and describe tuple and unit variants), `reflect_construct_invalid` (a field set twice or left out, a value of the wrong type, names not known while compiling, an unknown variant, a pattern on a struct), `reflect_construct_moves` (moving a field out of a borrowed payload), `reflect_construct_packages` (a `priv` field of another package, E0150), `reflect_metadata` (offsets, visibility, doc
 comments, `path`, `params`, tuple fields, an array's `len` and `Element`), `reflect_metadata_invalid` (E0230 for an
 array's fields and a non-array's `len`, E0231 for the new reserved names), `reflect_type_queries` (a derive that
 recurses through `f.Type.fields`, branches on `kind`, and formats only `Display` fields), `reflect_type_queries_invalid`

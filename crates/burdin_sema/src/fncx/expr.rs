@@ -192,6 +192,7 @@ impl FnCx<'_> {
             K::StructLit(path, type_args, fields, base) => {
                 self.struct_literal(path, type_args.as_ref(), fields, base.as_deref(), expect, span)
             }
+            K::ReflectLit { ty, name, fields } => self.reflect_variant_literal(ty, name, fields, span),
             K::Target(name) => self.target_value(name, span, expect),
             K::TargetStruct(fields, base) => self.target_struct(fields, base.as_deref(), span, expect),
             K::IfLet { pattern, scrutinee, then_block, else_expr } => {

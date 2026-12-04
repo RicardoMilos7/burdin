@@ -1,0 +1,29 @@
+//@ compile-fail
+
+// The payload fields a reflective variant pattern binds take their value as an ordinary pattern's would
+// (spec/reflection.md, RFL13): matching a borrowed `self` gives views, so a field cannot be moved out of one.
+
+interface Take {
+    fn take(self): Self
+}
+
+derive Take {
+    fn take(self): Self {
+        for v in Self.variants {
+            if let Self.{v.name}(p) = self {
+                return Self.{v.name} { for f in v.fields { .{f.name}: p.{f.name} } } //~ E0101
+            }
+        }
+        panic("no variant matched")
+    }
+}
+
+enum Label: Take {
+    Named { text: String }
+    Blank
+}
+
+fn main() {
+    let l = Label.Named { text: String.from("a") }
+    let m = l.take()
+}

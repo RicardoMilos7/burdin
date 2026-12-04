@@ -1,0 +1,143 @@
+//@ run
+
+// Building values from reflection (spec/reflection.md, RFL13, RFL14): a struct literal whose fields come from an
+// unrolled `for` over `Self.fields`, a variant chosen by a compile-time name in a pattern (`Self.{v.name}(p)`) and in
+// a literal (`Self.{v.name} { ... }`), and the payload fields read back by name with `p.{f.name}`. Each derive works
+// for any struct or enum, tuple and unit variants included, and private fields are reachable inside the type's own
+// package.
+
+interface Zero {
+    fn zero(): Self
+}
+
+derive Zero {
+    fn zero(): Self {
+        Self { for f in Self.fields { .{f.name}: f.Type.default() } }
+    }
+}
+
+interface Dup {
+    fn dup(self): Self
+}
+
+derive Dup {
+    fn dup(self): Self {
+        for v in Self.variants {
+            if let Self.{v.name}(p) = self {
+                return Self.{v.name} { for f in v.fields { .{f.name}: p.{f.name}.clone() } }
+            }
+        }
+        panic("no variant matched")
+    }
+}
+
+interface Copy2 {
+    fn copy2(self): Self
+}
+
+derive Copy2 {
+    fn copy2(self): Self {
+        Self { for f in Self.fields { .{f.name}: self.{f.name}.clone() } }
+    }
+}
+
+interface Describe {
+    fn describe(self): String
+}
+
+derive Describe {
+    fn describe(self): String {
+        let mut out = String.from(Self.name)
+        for v in Self.variants {
+            if let Self.{v.name}(p) = self {
+                out.push_str(".")
+                out.push_str(v.name)
+                if v.arity > 0 {
+                    out.push_str(" {{")
+                    for f in v.fields {
+                        if f.index > 0 {
+                            out.push_str(",")
+                        }
+                        out.push_str(format(" {}: {:?}", f.name, p.{f.name}))
+                    }
+                    out.push_str(" }}")
+                }
+            }
+        }
+        out
+    }
+}
+
+interface Same {
+    fn same(self, other: Self): bool
+}
+
+derive Same {
+    fn same(self, other: Self): bool {
+        for v in Self.variants {
+            if let Self.{v.name}(a) = self {
+                if let Self.{v.name}(b) = other {
+                    for f in v.fields {
+                        if a.{f.name} != b.{f.name} {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                return false
+            }
+        }
+        false
+    }
+}
+
+struct Settings: Zero, Copy2, Debug {
+    width: i32
+    name: String
+    priv scale: f64
+    on: bool
+}
+
+enum Shape: Dup, Describe, Same, Debug {
+    Circle { radius: f64 }
+    Rect { w: i32, h: i32 }
+    Pair(i32, String)
+    Empty
+}
+
+fn main() {
+    let s = Settings.zero()
+    println("{:?}", s)
+    let t = Settings { width: 3, name: String.from("big"), scale: 2.5, on: true }
+    println("{:?}", t.copy2())
+
+    let shapes = [
+        Shape.Circle { radius: 1.0 },
+        Shape.Rect { w: 2, h: 3 },
+        Shape.Pair(7, String.from("seven")),
+        Shape.Empty,
+    ]
+    for sh in shapes.iter() {
+        println("{}", sh.describe())
+        println("{:?}", sh.dup())
+    }
+    println("{}", shapes[1].same(Shape.Rect { w: 2, h: 3 }))
+    println("{}", shapes[1].same(Shape.Rect { w: 2, h: 4 }))
+    println("{}", shapes[2].same(Shape.Empty))
+    println("{}", shapes[3].same(Shape.Empty))
+}
+
+//> Settings { width: 0, name: "", scale: 0.0, on: false }
+//> Settings { width: 3, name: "big", scale: 2.5, on: true }
+//> Shape.Circle { radius: 1.0 }
+//> Circle { radius: 1.0 }
+//> Shape.Rect { w: 2, h: 3 }
+//> Rect { w: 2, h: 3 }
+//> Shape.Pair { 0: 7, 1: "seven" }
+//> Pair(7, "seven")
+//> Shape.Empty
+//> Empty
+//> true
+//> false
+//> false
+//> true

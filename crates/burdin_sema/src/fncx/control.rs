@@ -841,6 +841,7 @@ fn pattern_has_binding(pattern: &ast::Pattern) -> bool {
         }
         ast::PatternKind::Rest(name) => name.is_some(),
         ast::PatternKind::Binding { .. } | ast::PatternKind::At(..) | ast::PatternKind::Typed { .. } => true,
+        ast::PatternKind::ReflectVariant { binding, .. } => binding.is_some(),
         ast::PatternKind::Tuple(subs) | ast::PatternKind::Slice(subs) => subs.iter().any(pattern_has_binding),
         ast::PatternKind::TupleStruct(_, subs) => subs.iter().any(pattern_has_binding),
         ast::PatternKind::Struct(_, fields, _) => {

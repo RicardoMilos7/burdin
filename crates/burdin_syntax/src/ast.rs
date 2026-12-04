@@ -500,6 +500,13 @@ pub enum PatternKind {
     Struct(Vec<Ident>, Vec<FieldPat>, Option<Span>),
     Or(Vec<Pattern>),
     At(Ident, Box<Pattern>),
+    /// `Type.{name}(p)` or `.{name}(p)`: the variant whose name is the compile-time string `name`, with its payload
+    /// bound as `p`, whose fields are read with `p.{field}` (`spec/reflection.md`, RFL13). `None` for `_`.
+    ReflectVariant {
+        path: Vec<Ident>,
+        name: Box<Expr>,
+        binding: Option<Ident>,
+    },
     /// A `..` rest element: an element of a tuple, tuple-variant, or array or slice pattern, which stands for the
     /// elements the pattern does not name (`spec/rest-patterns.md`). The type checker turns it into wildcards. A
     /// `..name` binds the elements it stands for, which only an array or slice pattern may do (`spec/array-patterns.md`,
@@ -686,6 +693,14 @@ pub enum ExprKind {
         then_block: Block,
         else_expr: Option<Box<Expr>>,
     },
+    /// `Type.{name} { ... }`: a literal of the variant of `Type` whose name is the compile-time string `name`
+    /// (`spec/reflection.md`, RFL13). Its fields are written like a struct literal's, usually with a reflective
+    /// `for` entry, and a tuple variant's fields are named `0`, `1`, ...
+    ReflectLit {
+        ty: Box<Expr>,
+        name: Box<Expr>,
+        fields: Vec<FieldInit>,
+    },
     /// `@"text"` or `@r#"text"#`: the inline snapshot of an `assert_snapshot` call, a string literal without
     /// placeholders that `burdin test --bless` rewrites in place (`spec/test-runner.md`, "Snapshot tests").
     InlineSnapshot(String),
@@ -803,6 +818,20 @@ pub struct FieldInit {
     pub name: Ident,
     /// `None` for the shorthand `name` (meaning `name: name`).
     pub value: Option<Expr>,
+    /// `for f in Type.fields { .{f.name}: value }`: one field per item of an unrolled reflection loop
+    /// (`spec/reflection.md`, RFL14). `name` is then the loop variable and `value` the value written for each item.
+    pub each: Option<Box<EachField>>,
+}
+
+/// The loop of a reflective field initializer: `for <var> in <iter> { .{<name>}: <value> }` (RFL14).
+#[derive(Debug, Clone)]
+pub struct EachField {
+    /// The reflection list: `Type.fields`, or the `fields` of a variant loop variable.
+    pub iter: Expr,
+    /// The compile-time field name in `.{...}`.
+    pub name: Expr,
+    /// The whole `for ...` entry.
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

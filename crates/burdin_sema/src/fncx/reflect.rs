@@ -61,20 +61,7 @@ impl ReflectItem {
         }
     }
 
-    /// The identity of the declaration the item describes, which annotations are keyed by (RFL13). 0 for a type
-    /// argument and a tuple element.
-    pub(super) fn decl(&self) -> u64 {
-        match &self.detail {
-            Detail::Field { decl, .. } | Detail::Variant { decl, .. } => *decl,
-            Detail::Param { .. } => 0,
-        }
-    }
-
-    pub(super) fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// A variant's payload fields, for an unrolled `for` over `v.fields` (RFL10).
+    /// A variant's payload fields, for an unrolled `for` over `v.fields` (RFL13).
     pub(super) fn variant_fields(&self) -> Option<&[ReflectItem]> {
         match &self.detail {
             Detail::Variant { fields, .. } => Some(fields),
@@ -484,58 +471,76 @@ impl FnCx<'_> {
         body: &ast::Block,
         span: Span,
     ) -> Option<tir::Expr> {
-        let ast::ExprKind::Field(base, member) = &iter.kind else { return None };
-        if !matches!(member.name.as_str(), "fields" | "variants" | "params") {
-            return None;
-        }
         let binding = match &pattern.kind {
             ast::PatternKind::Binding { name, mutable: false } => Some(name),
             ast::PatternKind::Wild => None,
             _ => return None,
         };
-        let items = if let Some(fields) = self.reflect_var(base).and_then(ReflectItem::variant_fields) {
-            if member.name != "fields" {
-                return None;
-            }
-            fields.to_vec()
-        } else {
-            let ty = match self.type_path(base) {
-                Some(PathTy::Ty(ty)) => ty,
-                Some(PathTy::Template(_)) => return None,
-                None => self.qualified_type(base)?,
-            };
-            let items = self.reflect_items(&ty, &member.name, member.span);
-            let Some(items) = items else { return Some(error_expr(span)) };
-            items
-        };
+        let Some(items) = self.reflect_list(iter)? else { return Some(error_expr(span)) };
         let mut copies = Vec::with_capacity(items.len());
         for item in items {
-            self.scopes.push(Default::default());
-            // `item.Type` in a type position (`let v: f.Type`, `describe<f.Type>()`) resolves through this entry.
-            let type_entry = match (binding, item.item_ty()) {
-                (Some(name), Some(ty)) => Some((format!("{}.Type", name.name), ty.clone())),
-                _ => None,
-            };
-            if let Some(entry) = &type_entry {
-                self.subst.push(entry.clone());
-            }
-            if let Some(name) = binding {
-                let local = self.declare(&name.name, item.info.clone(), false, LocalKind::Owned, name.span);
-                self.reflect.insert(local, item);
-            }
             // `break` and `continue` cannot leave the unrolled body: it is not a loop in the generated code.
-            let saved_barrier = self.reflect_loop_barrier.replace(self.loops.len());
-            self.loops.push(LoopScope::for_body(None));
-            let block = self.discard_block(body);
-            self.loops.pop();
-            self.reflect_loop_barrier = saved_barrier;
-            if type_entry.is_some() {
-                self.subst.pop();
-            }
-            self.scopes.pop();
+            let block = self.with_reflect_item(binding, item, |cx| {
+                let saved_barrier = cx.reflect_loop_barrier.replace(cx.loops.len());
+                cx.loops.push(LoopScope::for_body(None));
+                let block = cx.discard_block(body);
+                cx.loops.pop();
+                cx.reflect_loop_barrier = saved_barrier;
+                block
+            });
             copies.push(tir::Stmt::Expr(mk(tir::ExprKind::Block(block), Ty::Unit, span)));
         }
         Some(mk(tir::ExprKind::Block(tir::Block { stmts: copies, tail: None, close: span }), Ty::Unit, span))
+    }
+
+    /// The items of a reflection list: `Type.fields`, `Type.variants`, `Type.params`, or the `fields` of a variant
+    /// loop variable (RFL4, RFL13). `None` when `iter` is not one; `Some(None)` when it is one and an error about it
+    /// was reported.
+    pub(super) fn reflect_list(&mut self, iter: &ast::Expr) -> Option<Option<Vec<ReflectItem>>> {
+        let ast::ExprKind::Field(base, member) = &iter.kind else { return None };
+        if !matches!(member.name.as_str(), "fields" | "variants" | "params") {
+            return None;
+        }
+        if let Some(fields) = self.reflect_var(base).and_then(ReflectItem::variant_fields) {
+            if member.name != "fields" {
+                return None;
+            }
+            return Some(Some(fields.to_vec()));
+        }
+        let ty = match self.type_path(base) {
+            Some(PathTy::Ty(ty)) => ty,
+            Some(PathTy::Template(_)) => return None,
+            None => self.qualified_type(base)?,
+        };
+        Some(self.reflect_items(&ty, &member.name, member.span))
+    }
+
+    /// Runs `f` with `var` standing for the reflection item `item`, as in one copy of an unrolled loop body: the
+    /// variable is a reflection binding and `var.Type` names the item's type.
+    pub(super) fn with_reflect_item<R>(
+        &mut self,
+        var: Option<&ast::Ident>,
+        item: ReflectItem,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.scopes.push(Default::default());
+        let type_entry = match (var, item.item_ty()) {
+            (Some(name), Some(ty)) => Some((format!("{}.Type", name.name), ty.clone())),
+            _ => None,
+        };
+        if let Some(entry) = &type_entry {
+            self.subst.push(entry.clone());
+        }
+        if let Some(name) = var {
+            let local = self.declare(&name.name, item.info.clone(), false, LocalKind::Owned, name.span);
+            self.reflect.insert(local, item);
+        }
+        let result = f(self);
+        if type_entry.is_some() {
+            self.subst.pop();
+        }
+        self.scopes.pop();
+        result
     }
 
     /// Whether a `break` or `continue` that names the loop scope at `target` would leave the body of an unrolled
@@ -601,11 +606,22 @@ impl FnCx<'_> {
             self.expr(base, None);
             return error_expr(span);
         };
+        if let ast::ExprKind::Name { name: payload, args } = &base.kind
+            && args.is_empty()
+            && self.lookup(&payload.name).is_none()
+        {
+            let hidden = super::pattern::payload_local(&payload.name, &text);
+            if self.lookup(&hidden).is_some() {
+                let read = ast::Expr {
+                    kind: ast::ExprKind::Name { name: ast::Ident { name: hidden, span }, args: Vec::new() },
+                    span,
+                };
+                return self.expr(&read, expect);
+            }
+        }
         if let Ok(position) = text.parse::<u32>() {
-            let access = ast::Expr {
-                kind: ast::ExprKind::TupleField(Box::new(base.clone()), position, name.span),
-                span,
-            };
+            let access =
+                ast::Expr { kind: ast::ExprKind::TupleField(Box::new(base.clone()), position, name.span), span };
             return self.expr(&access, expect);
         }
         let ident = ast::Ident { name: text, span: name.span };

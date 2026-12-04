@@ -664,7 +664,9 @@ impl<'p, 'c> Interp<'p, 'c> {
                 let v = self.eval(inner, Mode::Use)?;
                 self.cast(v, &inner.ty, &e.ty, span)?
             }
-            K::LayoutOf { ty, offset: Some(member), .. } => Value::Int(i128::from(crate::prims::offset(self.p, ty, *member))),
+            K::LayoutOf { ty, offset: Some(member), .. } => {
+                Value::Int(i128::from(crate::prims::offset(self.p, ty, *member)))
+            }
             K::LayoutOf { ty, alignment, offset: None } => {
                 let (size, align) = crate::prims::layout(self.p, ty);
                 Value::Int(i128::from(if *alignment { align } else { size }))

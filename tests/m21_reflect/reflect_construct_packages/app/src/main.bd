@@ -1,0 +1,19 @@
+//@ compile-fail
+
+// A reflective struct literal follows the ordinary visibility rule (spec/reflection.md, RFL14): a `priv` field of a
+// type declared in another package cannot be set, even when its name comes from `Type.fields`.
+
+use lib.{Gadget, Open}
+
+fn zeroed(): Gadget {
+    Gadget { for f in Gadget.fields { .{f.name}: 0 } } //~ E0150
+}
+
+fn open(): Open {
+    Open { for f in Open.fields { .{f.name}: 0 } }
+}
+
+fn main() {
+    let g = zeroed()
+    let o = open()
+}
