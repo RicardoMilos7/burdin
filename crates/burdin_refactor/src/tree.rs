@@ -541,7 +541,6 @@ pub fn item_name(item: &Item) -> Option<&Ident> {
         Item::ErrorEnum(e) => Some(&e.name),
         Item::TypeAlias(t) => Some(&t.name),
         Item::Interface(i) => Some(&i.name),
-        Item::Derive(d) => Some(&d.name),
         Item::Annotation(a) => Some(&a.name),
         Item::ExternFn(x) => Some(&x.decl.name),
         Item::Extension(_) | Item::Impl(_) | Item::Extern(_) | Item::ConstAssert(_) => None,

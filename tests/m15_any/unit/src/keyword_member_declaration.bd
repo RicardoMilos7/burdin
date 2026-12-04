@@ -42,10 +42,6 @@ Cell: Probe {
 }
 
 interface Marker {
-    fn any(self): bool
-}
-
-derive Marker {
     fn any(self): bool {
         true
     }

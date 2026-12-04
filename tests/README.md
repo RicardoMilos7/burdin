@@ -388,8 +388,7 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0230 | Invalid reflection: `Type.fields` or `Type.variants` on a type that is not a struct, an enum, or a tuple (a number, `bool`, `str`, an array, ...), or `Type.len` on a type that is not an array |
 | E0231 | A name the reflection members reserve (`name`, `size`, `align`, `fields`, `variants`, `kind`, `path`, `params`, `len`) used for an associated function or an enum variant |
 | E0232 | Invalid computed name: in `x.{name}`, `Type.{name}(p)`, or `Type.{name} { ... }` the name is not a string literal, the `name` of a reflection loop variable, or a `str` const parameter; a `for` entry of a struct literal is not over a reflection list; or `item.Type` (or a variant's `fields`) is on something that is not the variable of an unrolled reflection loop |
-| E0233 | Invalid derive declaration or use: a user derive named like a built-in derive, or `struct T: Name` with a user derive and no interface `Name` in scope |
-| E0234 | An interface after a struct's or enum's name that the declaration cannot implement: it has a method with no default body and no `derive` declaration supplies one (`Drop`, `From`, `Display`, ...) |
+| E0234 | An interface after a struct's or enum's name that the declaration cannot implement: it has a method with no default body (`Drop`, `From`, `Display`, ...) |
 | E0235 | Invalid annotation declaration: an unknown target in `on`, a non-annotation or self-reference in `requires`/`conflicts`, a `requires` cycle, or a field type that is not a scalar, `str`, enum without payloads, or array/`Option` of those |
 | E0236 | Invalid annotation use or query: an unknown annotation (or ordinary type) in `#[Name]`, an annotation on a position its `on` list excludes, an annotation written twice on one declaration, or `has<A>`/`get<A>` where `A` is not an annotation |
 | E0237 | Annotation rule violated: an annotation written without one it `requires`, or two annotations written together that `conflicts` forbids |
@@ -662,11 +661,11 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     `item.type_name`, `item.index`, `item.arity` as literals. `x.{name}` is a field access whose name is a string
     literal or `item.name` (E0232 otherwise). A struct literal's entry `for f in Type.fields { .{f.name}: value }`
     stands for one field per item, `Type.{v.name} { ... }` builds a variant named while compiling, and the pattern
-    `Type.{v.name}(p)` binds its payload for `p.{f.name}` (RFL13-RFL14, issues #1210, #1211). `derive Name { ... }`
-    holds methods, associated constants (`const N: usize = Self.fields.len()`, read as `Type.N`,
-    `spec/associated-types.md` AT8), and associated type bindings (issue #1208). `derive Name { fn ... }` declares the methods of a user derive, and
-    `struct T: Name` applies it as the impl block `Type: Name`, with `where P: Name` on each type parameter. A derive
-    cannot take a built-in derive's name (E0233). `spec/reflection.md`, `tests/m21_reflect/`.
+    `Type.{v.name}(p)` binds its payload for `p.{f.name}` (RFL13-RFL14, issues #1210, #1211). Interfaces whose
+    methods all have default bodies (and default associated constants, `const N: usize = Self.fields.len()`, read as
+    `Type.N`, `spec/associated-types.md` AT8) can be derived directly via `struct T: Name` (with `where P: Name` on
+    each type parameter), and reflection in those default bodies sees each implementing type. `E0233` is retired.
+    `spec/reflection.md`, `tests/m21_reflect/`.
 
 27. **Const generics and `embed`.** `const N: usize` (an integer, `bool`, `char`, or `str` type) is a generic
     parameter of a struct, enum, or function; its argument is a literal, a name, or `{ expr }`. A generic function's

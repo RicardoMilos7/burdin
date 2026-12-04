@@ -205,9 +205,9 @@ impl Parser<'_> {
         }
     }
 
-    /// The name of a method declared in an `impl` block, an `interface`, or a `derive` body. Besides an identifier, it
+    /// The name of a method declared in an `impl` block or an `interface`. Besides an identifier, it
     /// may be a word a `.` lets stand as a member name (`spec/grammar.md`, "Keywords"; issue #933): `any`, `impl`,
-    /// `error`, or the reserved `derive`.
+    /// or `error`.
     fn member_name(&mut self, what: &str) -> PResult<Ident> {
         let name = match self.kind().clone() {
             TokenKind::Reserved(word) => word,
@@ -953,23 +953,6 @@ struct Point { x: i32 }
     }
 
     #[test]
-    fn a_derive_item_holds_methods() {
-        let (file, out) = render(
-            "derive Describe {
-    fn describe(self): String { x }
-    priv fn helper(self) {}
-}
-",
-        );
-        assert_eq!(out, "");
-        let Item::Derive(d) = &file.items[0] else { panic!("expected a derive item") };
-        assert_eq!(d.name.name, "Describe");
-        assert_eq!(d.methods.len(), 2);
-        assert!(!d.is_priv);
-        assert!(d.methods[1].is_priv);
-    }
-
-    #[test]
     fn const_parameters_have_a_type() {
         let (file, out) = render(
             "struct M<T, const R: usize, const OK: bool> { a: i32 }
@@ -1090,8 +1073,8 @@ struct Point { x: i32 }
 
     #[test]
     fn a_member_name_may_be_a_keyword_a_dot_accepts() {
-        // A method of an impl block, an interface, or a derive body takes `any`, `impl`, `error`, and
-        // `derive` as its name, the words a `.` lets stand as names (spec/grammar.md, "Keywords"; issue #933).
+        // A method of an impl block or an interface takes `any`, `impl`, and `error` as its name, the words a `.`
+        // lets stand as names (spec/grammar.md, "Keywords"; issue #933).
         let (file, diags) = parse_str(
             "struct S { x: i32 }
              S {
@@ -1100,9 +1083,6 @@ struct Point { x: i32 }
 }
              interface I {
     fn error(self): bool
-    fn derive(self) {}
-}
-             derive D {
     fn any(self): bool { false }
 }
 ",
@@ -1113,9 +1093,7 @@ struct Point { x: i32 }
         assert_eq!(names, ["any", "impl"]);
         let Item::Interface(iface) = &file.items[2] else { panic!("expected an interface") };
         let names: Vec<&str> = iface.methods.iter().map(|m| m.decl.name.name.as_str()).collect();
-        assert_eq!(names, ["error", "derive"]);
-        let Item::Derive(derive) = &file.items[3] else { panic!("expected a derive") };
-        assert_eq!(derive.methods[0].name.name, "any");
+        assert_eq!(names, ["error", "any"]);
     }
 
     #[test]

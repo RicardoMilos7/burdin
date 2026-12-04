@@ -31,14 +31,14 @@ and `/* ... */` (block comments do not nest).
 **Keywords** (reserved):
 
 ```
-any  as  break  const  continue  derive  else  enum  error  extern  false  fn  for  if  impl  in  interface
+any  as  break  const  continue  else  enum  error  extern  false  fn  for  if  impl  in  interface
 let  loop  match  mut  orelse  own  priv  return  self  Self  struct  true  type  unsafe  use  where  while
 ```
 
-`derive` starts a user derive declaration (`DeriveItem`, `reflection.md`, RFL8). No keyword is an identifier, except
+No keyword is an identifier, except
 in a member position, where it is a member name (issue #933). The member positions are a word immediately after a `.`
-and the name of a method declared in an `impl` block, an `interface`, or a `derive` body (`MemberFnSig`, below). The
-member names are `any`, `impl`, `error`, and `derive`: the words a `.` already lets stand as names. So
+and the name of a method declared in an `impl` block or an `interface` (`MemberFnSig`, below). The
+member names are `any`, `impl`, and `error`: the words a `.` already lets stand as names. So
 `.any(...)` reaches the `Iterator` default method `any` (`iterators.md`, IT9), and `fn any(self)` declares it. The
 name of an extension method follows a `.` in its declaration (`fn Type.name`), so it may be a member name too. A
 keyword is still rejected as the name of a free function or an `extern` function, since no `.` reaches those names.
@@ -120,13 +120,13 @@ foo()
 File          = { Item } ;
 
 Item          = TestItem | BenchItem | FuzzItem | UseItem | ImplBlock | ConstAssert
-              | [ "priv" ] ( FnItem | ExtensionItem | StructItem | EnumItem | ErrorItem | InterfaceItem | DeriveItem | TypeAlias | ConstItem | ExternItem ) ;
+              | [ "priv" ] ( FnItem | ExtensionItem | StructItem | EnumItem | ErrorItem | InterfaceItem | TypeAlias | ConstItem | ExternItem ) ;
 
 FnSig         = [ "unsafe" ] "fn" IDENT [ GenericParams ] "(" [ ParamList ] ")" [ ":" Type ] [ WhereClause ] ;
 FnItem        = FnSig Block ;
-(* A method in an `impl` block, an `interface`, or a `derive` body: its name may also be a member name (issue #933). *)
+(* A method in an `impl` block or an `interface`: its name may also be a member name (issue #933). *)
 MemberFnSig   = [ "unsafe" ] "fn" MemberName [ GenericParams ] "(" [ ParamList ] ")" [ ":" Type ] [ WhereClause ] ;
-MemberName    = IDENT | "any" | "impl" | "error" | "derive" ;
+MemberName    = IDENT | "any" | "impl" | "error" ;
                                                         (* the words a `.` lets stand as names (Keywords) *)
 
 (* `fn Type.name(self, ...)`: an extension method. The receiver is the type path before the last dot, including
@@ -155,13 +155,9 @@ WherePred     = Type ":" Bounds
 StructItem    = { AnnotationList } [ "priv" ] "struct" IDENT [ GenericParams ] [ Derives ] [ "repr(C)" ] "{" [ FieldList ] "}" ;
 FieldList     = Field { Sep Field } [ Sep ] ;
 Field         = { AnnotationList } [ "priv" ] IDENT ":" Type ;
-(* `: A, B` after the name: the interfaces the declaration implements by itself, each a built-in derive, a `derive`
-   declaration, or an interface whose methods all have defaults. No trailing comma. `derives.md`, issue #825. *)
+(* `: A, B` after the name: the interfaces the declaration implements by itself, each a built-in derive or an
+   interface whose methods all have defaults. No trailing comma. `derives.md`, issue #825. *)
 Derives       = ":" TypePath { "," TypePath } ;
-
-(* `derive Name { fn ... }`: the methods a user derive generates; `struct T: Name` applies it. The body of a method
-   is ordinary code that can use the reflection members. `spec/reflection.md`, RFL8-RFL9. *)
-DeriveItem    = "derive" IDENT "{" { ImplItem } "}" ;  (* methods, associated constants and type bindings, RFL8 *)
 
 (* `annotation Name ...`: metadata declaration (`spec/reflection.md`, RFL16-RFL17). `annotation` is contextual. *)
 AnnotationItem = [ "priv" ] "annotation" IDENT { AnnotationClause } [ "{" [ AnnotationFieldList ] "}" ] ;

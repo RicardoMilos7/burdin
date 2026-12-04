@@ -264,8 +264,8 @@ struct Expander<'a> {
     /// The typed functions by the position of their declaration: a generic function has one per instance and a
     /// symbolic one.
     functions: HashMap<(u32, u32), Vec<usize>>,
-    /// The `derive` declarations of the program, by name.
-    derives: HashMap<String, (&'a ast::DeriveDecl, FileId)>,
+    /// The `interface` declarations of the program, by name.
+    interfaces: HashMap<String, (&'a ast::InterfaceDecl, FileId)>,
     /// Nesting depth of interpolation holes being rendered: a string literal cannot be printed inside one.
     in_hole: Cell<u32>,
     /// Active unrolled reflection loops whose pattern has no `let` binding in the expansion: `(pattern names, leaked)`.
@@ -280,11 +280,11 @@ impl<'a> Expander<'a> {
         for (i, f) in program.functions.iter().enumerate() {
             functions.entry((f.span.file.0, f.span.lo)).or_default().push(i);
         }
-        let mut derives = HashMap::new();
+        let mut interfaces = HashMap::new();
         for file in files {
             for item in &file.ast.items {
-                if let ast::Item::Derive(d) = item {
-                    derives.insert(d.name.name.clone(), (d, file.id));
+                if let ast::Item::Interface(i) = item {
+                    interfaces.insert(i.name.name.clone(), (i, file.id));
                 }
             }
         }
@@ -292,7 +292,7 @@ impl<'a> Expander<'a> {
             program,
             files: files.iter().map(|f| (f.id.0, f)).collect(),
             functions,
-            derives,
+            interfaces,
             in_hole: Cell::new(0),
             unrolled_vars: RefCell::new(Vec::new()),
         }
@@ -337,9 +337,6 @@ impl<'a> Expander<'a> {
                     }
                 }
                 ast::Item::Interface(i) => {
-                    for m in i.methods.iter().filter(|m| m.has_body) {
-                        self.function_item(file, &m.decl, format!("{}.{}", i.name.name, m.decl.name.name), &mut plan);
-                    }
                     plan.units.push(unit(&i.name.name, i.span));
                 }
                 ast::Item::Const(c) => self.const_item(file, c, &mut plan),
@@ -370,22 +367,6 @@ impl<'a> Expander<'a> {
                 _ => {}
             }
         }
-        // A `derive` declaration is consumed when every type that names it got its impl block.
-        for item in &file.ast.items {
-            if let ast::Item::Derive(d) = item
-                && !unexpanded_derives.contains(&d.name.name)
-                && self.derive_used(&d.name.name)
-            {
-                plan.patches.push(Patch {
-                    lo: d.span.lo as usize,
-                    hi: d.span.hi as usize,
-                    text: format!(
-                        "// derive {}: expanded into the impl block of each type that derives it",
-                        d.name.name
-                    ),
-                });
-            }
-        }
         plan.patches.sort_by_key(|p| (p.lo, p.hi));
         // Drop a patch that overlaps the one before it; the earlier (outer) one wins.
         let mut kept: Vec<Patch> = Vec::new();
@@ -397,17 +378,6 @@ impl<'a> Expander<'a> {
         }
         plan.patches = kept;
         plan
-    }
-
-    /// Whether any type in the program names the derive.
-    fn derive_used(&self, name: &str) -> bool {
-        self.files.values().any(|f| {
-            f.ast.items.iter().any(|item| match item {
-                ast::Item::Struct(s) => s.derives.iter().any(|t| type_head(t) == name),
-                ast::Item::Enum(e) => e.derives.iter().any(|t| type_head(t) == name),
-                _ => false,
-            })
-        })
     }
 
     fn function_item(&self, file: &SourceFile<'a>, f: &ast::FnDecl, name: String, plan: &mut Plan) {
@@ -463,9 +433,9 @@ impl<'a> Expander<'a> {
         let mut removed_any = false;
         for d in derives {
             let name = type_head(d);
-            let user = self.derives.get(name.as_str());
+            let iface = self.interfaces.get(name.as_str()).filter(|(i, _)| i.methods.iter().all(|m| m.has_body));
             let text = self.slice(d.span).unwrap_or(&name).to_string();
-            let Some((decl, decl_file)) = user else {
+            let Some((decl, decl_file)) = iface else {
                 if BUILTIN_DERIVES.contains(&name.as_str()) {
                     builtin.push(text.clone());
                 }
@@ -510,19 +480,22 @@ impl<'a> Expander<'a> {
         }
     }
 
-    /// `Type: Name { ... }`, with every associated type and method of the derive expanded for this type, or `None`
+    /// `Type: Name { ... }`, with every default method of the interface expanded for this type, or `None`
     /// when a method has no typed counterpart for the type.
-    fn derive_impl(&self, type_name: &str, decl: &ast::DeriveDecl, _file: FileId, plan: &mut Plan) -> Option<String> {
+    fn derive_impl(
+        &self,
+        type_name: &str,
+        decl: &ast::InterfaceDecl,
+        _file: FileId,
+        plan: &mut Plan,
+    ) -> Option<String> {
         let mut methods = String::new();
-        for a in &decl.assoc {
-            let text = self.slice(a.span)?;
-            if !methods.is_empty() {
-                methods.push('\n');
-            }
-            methods.push_str(&indent_block(text, "    "));
-        }
         let mut units: Vec<Unit> = Vec::new();
-        for m in &decl.methods {
+        for im in &decl.methods {
+            if !im.has_body {
+                continue;
+            }
+            let m = &im.decl;
             let candidates = self.functions.get(&(m.span.file.0, m.span.lo))?;
             let func = candidates.iter().map(|i| &self.program.functions[*i]).find(|f| {
                 !f.symbolic

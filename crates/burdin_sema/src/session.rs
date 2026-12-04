@@ -145,11 +145,6 @@ pub(crate) struct ExtensionSrc<'t> {
     pub(crate) from_impl: Option<usize>,
 }
 
-/// One `derive` declaration (`spec/reflection.md`, RFL8).
-pub(crate) struct DeriveSrc<'t> {
-    pub(crate) decl: &'t ast::DeriveDecl,
-}
-
 /// One default-argument expression lowered to a compile-time constant (`spec/arguments.md`, AG2).
 pub(crate) struct DefaultConst<'t> {
     pub(crate) func_id: usize,
@@ -193,8 +188,6 @@ pub(crate) struct Sema<'t> {
     pub(crate) extern_srcs: Vec<crate::declare::ExternSrc<'t>>,
     /// The extension method declarations, parallel to [`Globals::extensions`].
     pub(crate) extension_srcs: Vec<ExtensionSrc<'t>>,
-    /// The `derive` declarations, by the index [`crate::globals::ModuleInfo::derives`] stores.
-    pub(crate) derive_srcs: Vec<DeriveSrc<'t>>,
     /// The `annotation` declarations, parallel to [`Globals::annotations`].
     pub(crate) annotation_srcs: Vec<&'t ast::AnnotationDecl>,
     /// The `extern "C" fn` definitions, for their C-ABI signature checks.
@@ -300,9 +293,6 @@ impl<'t> Sema<'t> {
                     ifaces: Default::default(),
                     modules: Default::default(),
                     extensions: Default::default(),
-                    derives: Default::default(),
-                    derive_priv: Default::default(),
-                    reexported_derives: Default::default(),
                     annotations: Default::default(),
                     annotation_priv: Default::default(),
                     reexported_annotations: Default::default(),
@@ -338,7 +328,6 @@ impl<'t> Sema<'t> {
             alias_decls: Vec::new(),
             extern_srcs: Vec::new(),
             extension_srcs: Vec::new(),
-            derive_srcs: Vec::new(),
             annotation_srcs: Vec::new(),
             export_srcs: Vec::new(),
             generic_fn_bounds: Vec::new(),

@@ -189,7 +189,6 @@ impl Fmt<'_> {
                 | TokenKind::Const
                 | TokenKind::Extern
         ) || matches!(self.kind(), TokenKind::Ident(w) if w == "static")
-            || matches!(self.kind(), TokenKind::Reserved(w) if w == "derive")
     }
 
     fn at_test_item(&self) -> bool {
@@ -254,7 +253,6 @@ impl Fmt<'_> {
                 self.static_decl()?
             }
             TokenKind::Extern => self.extern_item()?,
-            TokenKind::Reserved(word) if word == "derive" => self.derive_decl()?,
             TokenKind::Ident(word) if word == "annotation" && matches!(self.nth(1), TokenKind::Ident(_)) => {
                 self.annotation_decl()?
             }
@@ -720,14 +718,6 @@ impl Fmt<'_> {
         }
         parts.push(self.method_list(false, false, true)?);
         Ok(concat(parts))
-    }
-
-    /// `derive Name { fn ... }`.
-    fn derive_decl(&mut self) -> R<D> {
-        let kw = self.tok_doc();
-        let name = self.ident()?;
-        let methods = self.method_list(false, false, true)?;
-        Ok(concat(vec![kw, space(), name, space(), methods]))
     }
 
     /// `extern "C" { fn ... }` and `extern "C" fn ... { }`.

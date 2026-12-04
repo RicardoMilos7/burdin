@@ -128,7 +128,6 @@ impl Mentions {
                 i.methods.iter().for_each(|m| self.function(&m.decl));
             }
             Item::Extern(b) => b.decls.iter().for_each(|d| self.function(d)),
-            Item::Derive(d) => d.methods.iter().for_each(|m| self.function(m)),
             Item::Annotation(a) => {
                 a.requires.iter().chain(&a.conflicts).for_each(|n| self.add(&n.name));
                 self.fields(&a.value.fields);

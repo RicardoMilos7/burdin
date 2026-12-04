@@ -21,11 +21,6 @@ use command.Command
 /// assert_eq(cli.files.len(), 2)
 /// ```
 interface Args {
-    fn command(): Command
-}
-
-/// Writes `Args` for a struct: its command is built from its fields (see the interface).
-derive Args {
     fn command(): Command {
         let mut cmd = Command.for_type(Self.name)
         for field in Self.fields {

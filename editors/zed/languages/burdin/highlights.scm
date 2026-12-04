@@ -94,9 +94,6 @@
 
 "as" @keyword
 
-; Reserved for a later version: the compiler rejects it.
-"derive" @keyword
-
 ; Literals.
 (boolean) @boolean
 

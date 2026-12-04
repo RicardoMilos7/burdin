@@ -281,12 +281,6 @@ fn doc_targets(text: &str, item: &ast::Item) -> Vec<(String, u32)> {
             }
         }
         ast::Item::ExternFn(x) => push(&mut out, name_of(&x.decl.name), x.decl.span),
-        ast::Item::Derive(d) => {
-            push(&mut out, name_of(&d.name), d.span);
-            for method in &d.methods {
-                push(&mut out, format!("{}.{}", d.name.name, method.name.name), method.span);
-            }
-        }
     }
     out
 }

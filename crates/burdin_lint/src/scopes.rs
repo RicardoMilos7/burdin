@@ -37,7 +37,6 @@ fn imports(cx: &Ctx, source: &Source, out: &mut Vec<Finding>) {
     for t in &file.tests {
         mentions.function(&t.body_func);
     }
-    applied_derives(cx, file, &mut mentions);
     let text = cx.text(source.file);
     for decl in &file.uses {
         // A library root's `use` re-exports the name: it is part of the package's interface even when nothing here
@@ -83,27 +82,6 @@ fn imports(cx: &Ctx, source: &Source, out: &mut Vec<Finding>) {
                 finding = finding.fix(*span, *message, replacement.clone());
             }
             out.push(finding);
-        }
-    }
-}
-
-/// The names in the body of every derive this file applies. A derive is not hygienic: its body resolves where it is
-/// applied (`spec/reflection.md`, RFL8), so an import it needs is used by the module of the type. A derive is found
-/// by its name, so another derive spelled the same only makes the lint quieter.
-fn applied_derives(cx: &Ctx, file: &File, mentions: &mut Mentions) {
-    for item in &file.items {
-        let derives = match item {
-            Item::Struct(s) => &s.derives,
-            Item::Enum(e) => &e.derives,
-            Item::ErrorEnum(e) => &e.derives,
-            _ => continue,
-        };
-        for d in derives {
-            let TypeKind::Path(segments) = &d.kind else { continue };
-            let Some(name) = segments.last() else { continue };
-            for decl in cx.input.derives.iter().filter(|decl| decl.name.name == name.name.name) {
-                decl.methods.iter().for_each(|m| mentions.function(m));
-            }
         }
     }
 }

@@ -42,7 +42,6 @@ pub fn check(cx: &Ctx, out: &mut Vec<Finding>) {
                     finder.self_enum = None;
                 }
                 Item::Interface(i) => i.methods.iter().for_each(|m| finder.function(&m.decl)),
-                Item::Derive(d) => d.methods.iter().for_each(|m| finder.function(m)),
                 Item::Const(c) => finder.expr(&c.value),
                 _ => {}
             }

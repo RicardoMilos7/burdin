@@ -18,10 +18,12 @@ struct Triple {
 }
 
 interface Bump {
-    fn bump(mut self)
+    fn bump(mut self) {
+        for field in Self.fields {
+            self.{field.name} = self.{field.name} + 1
+        }
+    }
 }
-
-// derive Bump: expanded into the impl block of each type that derives it
 
 struct Counter {
     low: i32,

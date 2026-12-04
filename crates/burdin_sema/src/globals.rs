@@ -145,11 +145,6 @@ pub(crate) struct ModuleInfo {
     /// The extension names this module declares, with the `priv` flag. An imported extension is in
     /// `extensions` but not here: like every other item, an import is not re-exported.
     pub(crate) extension_priv: HashMap<String, bool>,
-    /// The derives visible in this module, by name: its own `derive` declarations and the ones it imported
-    /// (`spec/reflection.md`, RFL8). A value indexes [`crate::session::Sema::derive_srcs`].
-    pub(crate) derives: HashMap<String, usize>,
-    /// The derive names this module declares, with the `priv` flag.
-    pub(crate) derive_priv: HashMap<String, bool>,
     /// The annotations visible in this module, by name: its own `annotation` declarations and the ones it imported
     /// (`spec/reflection.md`, RFL16). A value indexes [`Globals::annotations`]. Annotations are a namespace of their
     /// own, so an annotation never collides with a type, a function, or a local of the same name.
@@ -163,7 +158,6 @@ pub(crate) struct ModuleInfo {
     pub(crate) reexported_ifaces: HashSet<String>,
     pub(crate) reexported_modules: HashSet<String>,
     pub(crate) reexported_extensions: HashSet<String>,
-    pub(crate) reexported_derives: HashSet<String>,
     pub(crate) reexported_annotations: HashSet<String>,
     /// The modules this module imports whole (`use text`, `use text as t`), with the span of the `use`. Their
     /// extensions are brought in by `Sema::import_module_extensions`, after every `use` is resolved (EX2).
@@ -712,15 +706,6 @@ impl Globals {
             return None;
         }
         info.annotations.get(name).copied()
-    }
-
-    /// The derive `name` if the module declares or re-exports it.
-    pub(crate) fn exported_derive(&self, module: usize, name: &str) -> Option<usize> {
-        let info = &self.modules[module];
-        if !info.derive_priv.contains_key(name) && !info.reexported_derives.contains(name) {
-            return None;
-        }
-        info.derives.get(name).copied()
     }
 
     /// The struct `name` of the standard library, as a type.

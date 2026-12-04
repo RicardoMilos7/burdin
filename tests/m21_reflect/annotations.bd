@@ -51,10 +51,6 @@ annotation tag on field {
 }
 
 interface Encode {
-    fn encode(self): String
-}
-
-derive Encode {
     fn encode(self): String {
         let mut out = String.new()
         if Self.has<Table>() {

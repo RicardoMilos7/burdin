@@ -184,7 +184,6 @@ pub fn public_items(ast: &File, file: FileId, text: &str) -> Vec<PublicItem> {
             }
             Item::TypeAlias(a) if !a.is_priv => push("type alias", &a.name, a.span, a.name.name.clone()),
             Item::Const(c) if !c.is_priv => push("constant", &c.name, c.span, c.name.name.clone()),
-            Item::Derive(d) if !d.is_priv => push("derive", &d.name, d.span, d.name.name.clone()),
             Item::Extern(b) if !b.is_priv => {
                 for d in b.decls.iter().filter(|d| !d.is_priv) {
                     push("extern function", &d.name, d.span, d.name.name.clone());

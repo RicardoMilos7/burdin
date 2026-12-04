@@ -139,7 +139,6 @@ fn declared(item: &Item) -> Option<(&Ident, &'static str, bool, bool)> {
         Item::Enum(e) => Some((&e.name, "enum", e.is_priv, true)),
         Item::TypeAlias(t) => Some((&t.name, "type alias", t.is_priv, true)),
         Item::Interface(i) => Some((&i.name, "interface", i.is_priv, false)),
-        Item::Derive(d) => Some((&d.name, "derive", d.is_priv, false)),
         _ => None,
     }
 }

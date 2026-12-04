@@ -711,7 +711,6 @@ mod tests {
             ("use", Use),
             ("where", Where),
             ("while", While),
-            ("derive", Reserved("derive".into())),
         ];
         for (word, want) in cases {
             let mut d = Diagnostics::default();

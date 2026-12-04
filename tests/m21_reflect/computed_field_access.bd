@@ -18,10 +18,6 @@ struct Triple {
 }
 
 interface Bump {
-    fn bump(mut self)
-}
-
-derive Bump {
     fn bump(mut self) {
         for field in Self.fields {
             self.{field.name} = self.{field.name} + 1

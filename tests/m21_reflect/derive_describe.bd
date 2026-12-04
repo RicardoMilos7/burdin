@@ -3,15 +3,11 @@
 //> Pair(a=1, b=hello)
 //> Empty()
 
-// A derive written in Burdin: `derive Describe` generates `Type: Describe { ... }` for every type that lists it after
-// its name, and its body reads the type through `Self.fields` and `self.{field.name}` (spec/reflection.md,
-// RFL4, RFL5, RFL8).
+// An interface with a default implementation using reflection: `struct Point: Describe` generates `Point: Describe { }`
+// and uses the default `describe` body, which reads the type through `Self.fields` and `self.{field.name}`
+// (spec/reflection.md, RFL4, RFL5).
 
 interface Describe {
-    fn describe(self): String
-}
-
-derive Describe {
     fn describe(self): String {
         let mut out = String.from(Self.name)
         out.push_str("(")
