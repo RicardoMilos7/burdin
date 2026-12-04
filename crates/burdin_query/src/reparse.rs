@@ -67,7 +67,6 @@ fn fns_with_body(file: &mut ast::File, body: Span) -> Vec<&mut FnDecl> {
             Item::Extension(e) => found.push(&mut e.func),
             Item::Impl(b) => found.extend(b.methods.iter_mut()),
             Item::Interface(i) => found.extend(i.methods.iter_mut().map(|m| &mut m.decl)),
-            Item::Derive(d) => found.extend(d.methods.iter_mut()),
             Item::ExternFn(e) => found.push(&mut e.decl),
             _ => {}
         }

@@ -135,16 +135,6 @@ impl Mapper<'_> {
                 (self.f)(&mut e.abi_span);
                 self.fn_decl(&mut e.decl);
             }
-            Item::Derive(d) => {
-                self.ident(&mut d.name);
-                for a in &mut d.assoc {
-                    self.ident(&mut a.name);
-                    self.ty(&mut a.ty);
-                    (self.f)(&mut a.span);
-                }
-                d.methods.iter_mut().for_each(|m| self.fn_decl(m));
-                (self.f)(&mut d.span);
-            }
             Item::ConstAssert(a) => self.const_assert(a),
             Item::Annotation(a) => {
                 self.ident(&mut a.name);

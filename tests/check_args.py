@@ -205,7 +205,7 @@ with harness.temporary_dir("burdin-args-") as work:
             res = run_in(pkg, "check", ".")
             check(res.returncode != 0, f"invalid/{filename} compiled unexpectedly")
             stderr_text = err(res)
-            normalized_err = " ".join(stderr_text.split())
+            normalized_err = " ".join(stderr_text.replace("\\", "/").split())
             check(code in stderr_text and needle in normalized_err, f"invalid/{filename} did not report {code} / {needle!r}: {stderr_text[:300]!r}")
 
         # --- the scripts and pages parse in the tools that are installed

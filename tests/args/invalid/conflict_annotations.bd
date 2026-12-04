@@ -1,4 +1,4 @@
-use args.{Arg, Args, Positional}
+use args.{Arg, Args, Command, Positional}
 
 struct Bad : Args, Deserialize {
     #[Arg(short: 'a'), Positional]

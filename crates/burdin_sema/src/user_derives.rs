@@ -1,8 +1,7 @@
-//! The names after `:` on a struct or enum declaration that are not built-in derives (`spec/derives.md`,
-//! `spec/reflection.md` RFL8-RFL10). A user derive (`derive Name { fn ... }`) supplies the methods of an impl block;
-//! an interface whose methods all have default bodies gets an impl block with no methods. Either way the impl block
-//! is generated as syntax, so it is checked like a hand-written `Type: Name { ... }`; reflection in a derive's
-//! bodies (`Self.fields`) sees the type the block is for.
+//! The names after `:` on a struct or enum declaration that are not built-in derives (`spec/derives.md`).
+//! An interface whose methods all have default bodies gets an impl block with no methods, so `impls.rs` fills in
+//! its default methods and associated constants; reflection in a default body (`Self.fields`) sees the type the
+//! block is for.
 
 use crate::derives::builtin_derive;
 use crate::session::Sema;
@@ -40,7 +39,7 @@ impl<'t> Sema<'t> {
     }
 
     /// The associated type bindings and the methods of the impl block `type_name: <clause>` that a declaration's
-    /// list generates: a user derive's, or none for an interface whose methods all have defaults. `None` after reporting why the name
+    /// list generates (empty for an interface whose methods all have defaults). `None` after reporting why the name
     /// cannot be listed there.
     fn declared_impl_methods(
         &self,
@@ -50,29 +49,11 @@ impl<'t> Sema<'t> {
         diags: &mut Diagnostics,
     ) -> Option<(Vec<ast::AssocBinding>, Vec<ast::FnDecl>)> {
         let ast::TypeKind::Path(segments) = &clause.kind else {
-            diags.error(Code::UNKNOWN_NAME, clause.span, "only an interface or a derive can follow `:` here");
+            diags.error(Code::UNKNOWN_NAME, clause.span, "only an interface or a built-in derive can follow `:` here");
             return None;
         };
         let last = segments.last().expect("a path has a segment");
         let iface_name = &last.name.name;
-        if segments.len() == 1
-            && last.args.is_empty()
-            && let Some(&index) = self.globals.modules[module].derives.get(iface_name)
-        {
-            if self.globals.iface_name(module, iface_name).is_none() {
-                diags.error(
-                    Code::INVALID_DERIVE,
-                    clause.span,
-                    format!(
-                        "`{type_name}: {iface_name}` applies the derive `{iface_name}`, but no interface named \
-                         `{iface_name}` is in scope here; import it together with the derive"
-                    ),
-                );
-                return None;
-            }
-            let decl = &self.derive_srcs[index].decl;
-            return Some((decl.assoc.clone(), decl.methods.clone()));
-        }
         let iface = if segments.len() == 1 {
             if let Some(method) = required_builtin_method(iface_name) {
                 not_derivable(type_name, iface_name, method, clause.span, diags);
@@ -88,8 +69,8 @@ impl<'t> Sema<'t> {
                 Code::UNKNOWN_NAME,
                 clause.span,
                 format!(
-                    "`{iface_name}` is not a derive or an interface in scope; only `Copy`, `Clone`, `Eq`, `Ord`, \
-                     `Hash`, `Default`, `Debug`, the `derive` declarations, and the interfaces in scope can follow `:`"
+                    "`{iface_name}` is not an interface in scope; only `Copy`, `Clone`, `Eq`, `Ord`, \
+                     `Hash`, `Default`, `Debug`, and the interfaces in scope can follow `:`"
                 ),
             );
             return None;

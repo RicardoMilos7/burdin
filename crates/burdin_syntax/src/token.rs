@@ -150,7 +150,6 @@ impl TokenKind {
             "use" => Use,
             "where" => Where,
             "while" => While,
-            "derive" => Reserved(word.to_string()),
             _ => return None,
         })
     }

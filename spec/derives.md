@@ -17,13 +17,12 @@ is one of:
 
 - a built-in derive: the compiler knows exactly nine, `Copy`, `Clone`, `Eq`, `Ord`, `Hash`, `Default`, `Debug`,
   `Serialize`, and `Deserialize`, described below;
-- a `derive` declaration in scope, which generates the impl block (`reflection.md`, RFL8-RFL9);
-- an interface in scope (by name or by a module path) whose methods all have default bodies. The declaration
+- an interface in scope (by name or by a module path) whose methods all have default bodies (`reflection.md`, RFL8-RFL9). The declaration
   implements it exactly as the empty impl block `Type: Iface {}` would, so the usual impl rules apply (`Send` and
   `Sync` still need an `unsafe` block, E0281). To override a default, write the impl block by hand instead.
 
 An interface with a method that has no default (`Drop`, `From`, `TryFrom`, `Display`, or a user interface) cannot be listed:
-that is E0234 at the name, because the method has to be written in an impl block. A name that is none of the three
+that is E0234 at the name, because the method has to be written in an impl block. A name that is neither a built-in derive nor an interface in scope
 is E0002. The names are separated by `,`, with no trailing comma, and `repr(C)` comes after the list. On a generic
 type, each type parameter needs the interface as well (`Pair<T>: Describe` holds for `Pair<A>` when `A: Describe`),
 the rule of every derive; a const parameter needs nothing.

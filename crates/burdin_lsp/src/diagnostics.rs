@@ -45,9 +45,6 @@ pub fn lint(package: &mut Package) -> Vec<Diagnostic> {
     let files = package.own_files();
     let parsed: Vec<(String, Rc<burdin_query::Parsed>)> =
         files.iter().filter_map(|p| package.parsed(p).map(|t| (p.clone(), t))).collect();
-    // Every module of every package, for its `derive` declarations: the analysis parsed them all already.
-    let all: Vec<String> = package.modules.iter().map(|m| m.path.clone()).collect();
-    let trees: Vec<Rc<burdin_query::Parsed>> = all.iter().filter_map(|p| package.parsed(p)).collect();
     let mut config = burdin_lint::Config::default();
     for (name, level, _) in &package.lint {
         // A manifest error is the command line's to report; the editor uses the levels it can read.
@@ -69,16 +66,7 @@ pub fn lint(package: &mut Package) -> Vec<Diagnostic> {
                     Some(burdin_lint::Source { file: package.db.file_id(p)?, module, ast: &tree.ast, is_root })
                 })
                 .collect();
-            let derives = trees
-                .iter()
-                .flat_map(|t| &t.ast.items)
-                .filter_map(|item| match item {
-                    burdin_syntax::ast::Item::Derive(d) => Some(d),
-                    _ => None,
-                })
-                .collect();
-            let input =
-                burdin_lint::Input { sources: package.db.sources(), files: sources, program, derives, config: &config };
+            let input = burdin_lint::Input { sources: package.db.sources(), files: sources, program, config: &config };
             burdin_lint::run(&input).into_vec()
         }
         None => Vec::new(),

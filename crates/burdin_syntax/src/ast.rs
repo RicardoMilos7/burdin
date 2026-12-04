@@ -118,9 +118,6 @@ pub enum Item {
     Extern(ExternBlock),
     /// `extern "C" fn ... { ... }`: a Burdin function exported with the C ABI (issue #489).
     ExternFn(ExternFnDecl),
-    /// `derive Name { fn ... }`: a derive written in Burdin (`spec/reflection.md`, RFL8). Applying it to a type
-    /// generates `Type: Name { ... }` with these methods.
-    Derive(DeriveDecl),
     /// `const assert(cond, "message")` at module level (`spec/const-eval.md`, CE13).
     ConstAssert(ConstAssert),
     /// `annotation Name on field { ... }`: a declared annotation (`spec/reflection.md`, RFL16).
@@ -153,19 +150,6 @@ pub struct AnnotationDecl {
 pub struct Annotation {
     pub name: Ident,
     pub args: Vec<Arg>,
-    pub span: Span,
-}
-
-/// `derive Name { fn method(self, ...) { ... } }`: the template of the impl block that `derives (Name)` generates.
-/// Its bodies may read the reflection members of `Self` (`spec/reflection.md`).
-#[derive(Debug, Clone)]
-pub struct DeriveDecl {
-    pub is_priv: bool,
-    pub name: Ident,
-    /// `type Name = Ty`: the associated types the generated impl block binds (`spec/reflection.md`, RFL8).
-    pub assoc: Vec<AssocBinding>,
-    /// The methods, and the associated constants as functions with `is_const` (RFL8).
-    pub methods: Vec<FnDecl>,
     pub span: Span,
 }
 

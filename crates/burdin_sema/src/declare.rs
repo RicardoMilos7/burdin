@@ -50,10 +50,6 @@ impl<'t> Sema<'t> {
     }
 
     fn declare_type_item(&mut self, module: usize, item: &'t ast::Item, diags: &mut Diagnostics) {
-        if let ast::Item::Derive(d) = item {
-            self.declare_derive(module, d, diags);
-            return;
-        }
         if let ast::Item::Annotation(a) = item {
             self.declare_annotation(module, a, diags);
             return;
@@ -250,28 +246,6 @@ impl<'t> Sema<'t> {
             }
             _ => unreachable!(),
         }
-    }
-
-    /// `derive Name { ... }`: its name must not be a built-in derive's, and is unique among the module's derives
-    /// (`spec/reflection.md`, RFL8).
-    fn declare_derive(&mut self, module: usize, d: &'t ast::DeriveDecl, diags: &mut Diagnostics) {
-        let name = &d.name.name;
-        if crate::derives::BUILTIN_DERIVES.contains(&name.as_str()) {
-            diags.error(
-                Code::INVALID_DERIVE,
-                d.name.span,
-                format!("`{name}` is a built-in derive, so a `derive {name}` declaration cannot replace it"),
-            );
-            return;
-        }
-        if self.globals.modules[module].derives.contains_key(name) {
-            diags.error(Code::DUPLICATE_NAME, d.name.span, format!("derive `{name}` is defined more than once"));
-            return;
-        }
-        let index = self.derive_srcs.len();
-        self.derive_srcs.push(crate::session::DeriveSrc { decl: d });
-        self.globals.modules[module].derives.insert(name.clone(), index);
-        self.globals.modules[module].derive_priv.insert(name.clone(), d.is_priv);
     }
 
     /// What interfaces require, and the bounds of generic types.
@@ -605,7 +579,6 @@ impl<'t> Sema<'t> {
                     | ast::Item::ErrorEnum(_)
                     | ast::Item::TypeAlias(_)
                     | ast::Item::Interface(_)
-                    | ast::Item::Derive(_)
                     | ast::Item::Impl(_) => {}
                 }
             }
@@ -870,7 +843,7 @@ impl<'t> Sema<'t> {
             let mut base_bounds: Vec<(String, Vec<Bound>)> =
                 vec![("Self".to_string(), vec![Bound::User(i, self_args)])];
             base_bounds.extend(params.iter().cloned().zip(iface_bounds));
-            for m in decl.methods.iter().filter(|m| m.has_body) {
+            for m in decl.methods.iter().filter(|m| m.has_body && !uses_self_reflection(&m.decl)) {
                 let mut item_subst: Vec<(String, Ty)> = Vec::new();
                 let mut item_bounds: Vec<(String, Vec<Bound>)> = Vec::new();
                 for g in &m.decl.generics {
@@ -1085,4 +1058,50 @@ fn check_test_attrs(test: &ast::TestDecl, diags: &mut Diagnostics) -> tir::TestA
 /// The bounds of each type parameter of a function: from the parameter list and from `where` clauses.
 pub(crate) fn fn_bounds(f: &ast::FnDecl, globals: &Globals, module: usize, diags: &mut Diagnostics) -> Vec<Vec<Bound>> {
     method_bounds(f, &[], globals, module, diags)
+}
+
+/// Whether an interface default method body uses compile-time reflection on `Self` (`Self.fields`, `Self.variants`,
+/// `Self { ... }`, `Self.{...}`, `recv.{...}`), which can only be checked against a concrete implementing type.
+fn uses_self_reflection(f: &ast::FnDecl) -> bool {
+    struct Finder(bool);
+    impl burdin_syntax::walk::Visit for Finder {
+        fn expr(&mut self, e: &ast::Expr) {
+            if self.0 {
+                return;
+            }
+            match &e.kind {
+                ast::ExprKind::StructLit(path, _, _, _) if path.first().is_some_and(|id| id.name == "Self") => {
+                    self.0 = true;
+                    return;
+                }
+                ast::ExprKind::ReflectLit { .. } | ast::ExprKind::DynField(_, _) => {
+                    self.0 = true;
+                    return;
+                }
+                ast::ExprKind::Field(base, member)
+                    if matches!(member.name.as_str(), "fields" | "variants")
+                        && matches!(&base.kind, ast::ExprKind::Name { name, args } if name.name == "Self" && args.is_empty()) =>
+                {
+                    self.0 = true;
+                    return;
+                }
+                _ => {}
+            }
+            burdin_syntax::walk::walk_expr(self, e);
+        }
+
+        fn pattern(&mut self, p: &ast::Pattern) {
+            if self.0 {
+                return;
+            }
+            if matches!(p.kind, ast::PatternKind::ReflectVariant { .. }) {
+                self.0 = true;
+                return;
+            }
+            burdin_syntax::walk::walk_pattern(self, p);
+        }
+    }
+    let mut finder = Finder(false);
+    burdin_syntax::walk::walk_block(&mut finder, &f.body);
+    finder.0
 }

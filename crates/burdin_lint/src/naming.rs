@@ -119,7 +119,6 @@ fn item_names(item: &Item, out: &mut Vec<Finding>) {
             pascal(&i.name, "interface", out);
             generics(&i.generics, out);
         }
-        Item::Derive(d) => pascal(&d.name, "derive", out),
         Item::Fn(f) => generics(&f.generics, out),
         Item::Extension(x) => generics(&x.func.generics, out),
         Item::Impl(b) => b.methods.iter().for_each(|m| generics(&m.generics, out)),

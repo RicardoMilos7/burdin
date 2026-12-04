@@ -74,7 +74,6 @@ impl Parser<'_> {
                 | TokenKind::Type
                 | TokenKind::Const
                 | TokenKind::Extern => true,
-                TokenKind::Reserved(word) => word == "derive",
                 TokenKind::Ident(word) => word == "static",
                 _ => false,
             }
@@ -297,7 +296,6 @@ impl Parser<'_> {
             TokenKind::Const if !is_priv && self.at_const_assert() => Ok(Some(Item::ConstAssert(self.const_assert()?))),
             TokenKind::Const => Ok(Some(Item::Const(self.const_decl(is_priv, start)?))),
             TokenKind::Extern => Ok(Some(self.extern_item(is_priv, start)?)),
-            TokenKind::Reserved(word) if word == "derive" => Ok(Some(Item::Derive(self.derive_decl(is_priv, start)?))),
             TokenKind::Ident(_) if self.at_annotation_decl() => {
                 Ok(Some(Item::Annotation(self.annotation_decl(is_priv, start)?)))
             }
@@ -629,37 +627,6 @@ impl Parser<'_> {
         self.expect(&TokenKind::Eq)?;
         let ty = self.ty()?;
         Ok(TypeAliasDecl { is_priv, name, generics, ty, span: start.to(self.prev_span()) })
-    }
-
-    /// `[priv] derive Name { fn ... }`: a derive written in Burdin (`spec/reflection.md`, RFL8). The body is a list
-    /// of methods, like an impl block's.
-    pub(super) fn derive_decl(&mut self, is_priv: bool, start: Span) -> PResult<DeriveDecl> {
-        self.bump(); // `derive`
-        let name = self.ident("a derive name")?;
-        self.open(&TokenKind::LBrace, true)?;
-        let mut assoc = Vec::new();
-        let mut methods = Vec::new();
-        while !self.at(&TokenKind::RBrace) {
-            if self.at_eof() {
-                return Err(self.unexpected("`}`"));
-            }
-            if self.at(&TokenKind::Type) {
-                assoc.push(self.assoc_binding()?);
-                continue;
-            }
-            let fn_start = self.span();
-            let method_priv = self.eat(&TokenKind::Priv);
-            if self.at(&TokenKind::Const) {
-                methods.push(self.assoc_const(method_priv, fn_start, false)?.0);
-                continue;
-            }
-            if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
-                return Err(self.unexpected("a method, an associated constant, or an associated type binding"));
-            }
-            methods.push(self.member_fn_decl(method_priv, fn_start)?);
-        }
-        self.close(&TokenKind::RBrace)?;
-        Ok(DeriveDecl { is_priv, name, assoc, methods, span: start.to(self.prev_span()) })
     }
 
     /// `type Name = Type`: the binding of an interface's associated type (`spec/associated-types.md`, AT2).

@@ -6,15 +6,8 @@
 // (`T.FIELD_COUNT`), and an interface may give a constant a default.
 
 interface Schema {
-    const FIELD_COUNT: usize
-    const TABLE: String = String.from("rows")
-    type Key
-    fn columns(self): String
-}
-
-derive Schema {
     const FIELD_COUNT: usize = Self.fields.len()
-    type Key = (String, usize)
+    const TABLE: String = String.from("rows")
     fn columns(self): String {
         let mut out = String.from("")
         for f in Self.fields {
@@ -25,6 +18,10 @@ derive Schema {
         }
         out
     }
+}
+
+interface Keyed {
+    type Key
 }
 
 struct User: Schema {
@@ -45,8 +42,11 @@ struct Order {
 Order: Schema {
     const FIELD_COUNT: usize = 1
     const TABLE: String = String.from("orders")
-    type Key = i64
     fn columns(self): String { String.from("total") }
+}
+
+Order: Keyed {
+    type Key = i64
 }
 
 Order {
@@ -63,14 +63,13 @@ fn main() {
     println("{}", describe(u))
     println("{}", describe(Pair { left: Order { total: 3 }, right: Order { total: 4 } }))
     println("{}", describe(Order { total: 5 }))
-    let key: User.Key = (String.from("users"), 7)
     let order_key: Order.Key = 42
-    println("{} {} {}", key.0, key.1, order_key)
+    println("{}", order_key)
     println("{} {}", User.FIELD_COUNT + Order.FIELD_COUNT, Order.LIMIT)
 }
 
 //> User (3 columns in rows): id, name, email
 //> Pair<Order> (2 columns in rows): left, right
 //> Order (1 columns in orders): total
-//> users 7 42
+//> 42
 //> 4 100

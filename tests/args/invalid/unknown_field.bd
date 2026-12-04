@@ -1,4 +1,4 @@
-use args.{Arg, Args}
+use args.{Arg, Args, Command}
 
 struct Bad : Args, Deserialize {
     #[Arg(shrot: 'j')]

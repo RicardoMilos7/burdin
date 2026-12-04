@@ -6,7 +6,12 @@
 // checked: `self.{f.name}.to_string()` is never checked for a field whose type has no `Display`.
 
 interface Layout {
-    fn layout(self): String
+    fn layout(self): String {
+        let mut out = String.from(Self.name)
+        out.push_str("\n")
+        out.push_str(walk<Self>(1))
+        out
+    }
 }
 
 /// The type's fields, and the fields of every struct field inside it, by kind.
@@ -31,20 +36,7 @@ fn walk<T>(depth: usize): String {
     out
 }
 
-derive Layout {
-    fn layout(self): String {
-        let mut out = String.from(Self.name)
-        out.push_str("\n")
-        out.push_str(walk<Self>(1))
-        out
-    }
-}
-
 interface Show {
-    fn show(self): String
-}
-
-derive Show {
     fn show(self): String {
         let mut out = String.from("")
         for f in Self.fields {

@@ -25,7 +25,6 @@ pub enum Kind {
     Test,
     /// `Type { ... }` or `Type: Interface { ... }`.
     Impl,
-    Derive,
     Annotation,
     /// A C function declared in an `extern` block.
     ExternFn,
@@ -190,7 +189,6 @@ pub fn is_identifier(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         && name != "_"
         && !KEYWORDS.contains(&name)
-        && name != "derive"
 }
 
 impl FileIndex {
@@ -720,13 +718,6 @@ impl Builder<'_> {
             AstItem::TypeAlias(a) => {
                 self.simple(&a.name, Kind::Alias, a.span, a.is_priv);
             }
-            AstItem::Derive(d) => {
-                if let Some(parent) = self.simple(&d.name, Kind::Derive, d.span, d.is_priv) {
-                    for m in &d.methods {
-                        self.function(m, Kind::Method, Some(parent), None, None);
-                    }
-                }
-            }
             // An annotation is indexed as the struct its value is, so the outline and symbol search list it and its
             // fields.
             AstItem::Annotation(a) => {
@@ -861,7 +852,7 @@ fn flatten(tokens: &[Token], out: &mut Vec<Tok>) {
                 out.push(Tok { kind: Tk::Gt, lo: t.span.lo + 1, hi: t.span.hi });
                 continue;
             }
-            TokenKind::Reserved(_) => Tk::Keyword("derive"),
+            TokenKind::Reserved(_) => Tk::Other,
             other => match keyword_text(other) {
                 Some(word) => Tk::Keyword(word),
                 None => Tk::Other,
