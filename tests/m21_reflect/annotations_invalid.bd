@@ -1,0 +1,43 @@
+//@ compile-fail
+
+// Errors on annotation uses and queries (spec/reflection.md, RFL17-RFL18).
+
+annotation FieldOnly on field
+
+annotation Rename on field {
+    name: str
+}
+
+annotation Arg on field {
+    short: Option<char> = Option.None
+    help: str = ""
+}
+
+annotation Count on field requires Arg
+annotation Positional on field conflicts Arg
+
+annotation Nested on field {
+    v: Option<Option<i32>> = Option.None
+}
+
+struct Plain {
+    x: i32
+}
+
+#[Unknown] //~ E0236
+#[Plain] //~ E0236
+#[FieldOnly] //~ E0236
+struct Bad {
+    #[Rename] a: i32 //~ E0004
+    #[Rename(123)] b: i32 //~ E0003
+    #[Arg(unknown: 1)] c: i32 //~ E0214
+    #[FieldOnly] #[FieldOnly] d: i32 //~ E0236
+    #[Count] e: i32 //~ E0237
+    #[Arg, Positional] f: i32 //~ E0237
+    #[Nested(v: 1)] g: i32 //~ E0003
+}
+
+fn main() {
+    let _ = Bad.has<Plain>() //~ E0236
+    let _ = Bad.get<Plain>() //~ E0236
+}

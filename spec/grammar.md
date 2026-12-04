@@ -152,9 +152,9 @@ WherePred     = Type ":" Bounds
                                                            The expression takes no struct literal, so `{` after it
                                                            opens the body *)
 
-StructItem    = "struct" IDENT [ GenericParams ] [ Derives ] [ "repr(C)" ] "{" [ FieldList ] "}" ;
+StructItem    = { AnnotationList } [ "priv" ] "struct" IDENT [ GenericParams ] [ Derives ] [ "repr(C)" ] "{" [ FieldList ] "}" ;
 FieldList     = Field { Sep Field } [ Sep ] ;
-Field         = [ "priv" ] IDENT ":" Type ;
+Field         = { AnnotationList } [ "priv" ] IDENT ":" Type ;
 (* `: A, B` after the name: the interfaces the declaration implements by itself, each a built-in derive, a `derive`
    declaration, or an interface whose methods all have defaults. No trailing comma. `derives.md`, issue #825. *)
 Derives       = ":" TypePath { "," TypePath } ;
@@ -163,9 +163,18 @@ Derives       = ":" TypePath { "," TypePath } ;
    is ordinary code that can use the reflection members. `spec/reflection.md`, RFL8-RFL9. *)
 DeriveItem    = "derive" IDENT "{" { ImplItem } "}" ;  (* methods, associated constants and type bindings, RFL8 *)
 
-EnumItem      = "enum" IDENT [ GenericParams ] [ Derives ] "{" [ VariantList ] "}" ;
+(* `annotation Name ...`: metadata declaration (`spec/reflection.md`, RFL16-RFL17). `annotation` is contextual. *)
+AnnotationItem = [ "priv" ] "annotation" IDENT { AnnotationClause } [ "{" [ AnnotationFieldList ] "}" ] ;
+AnnotationClause = ( "on" | "requires" | "conflicts" ) AnnotationClauseName { "," AnnotationClauseName } ;
+AnnotationClauseName = "struct" | "enum" | "fn" | "interface" | IDENT ;
+AnnotationFieldList = AnnotationField { Sep AnnotationField } [ Sep ] ;
+AnnotationField = IDENT ":" Type [ "=" Expr ] ;
+AnnotationList = "#" "[" AnnotationEntry { "," AnnotationEntry } [ "," ] "]" ;
+AnnotationEntry = IDENT [ "(" [ ArgList ] ")" ] ;
+
+EnumItem      = { AnnotationList } [ "priv" ] "enum" IDENT [ GenericParams ] [ Derives ] "{" [ VariantList ] "}" ;
 VariantList   = Variant { Sep Variant } [ Sep ] ;
-Variant       = [ "default" ] IDENT [ "(" Type { "," Type } [ "," ] ")" | "{" [ FieldList ] "}" ] ;
+Variant       = { AnnotationList } [ "default" ] IDENT [ "(" Type { "," Type } [ "," ] ")" | "{" [ FieldList ] "}" ] ;
 
 (* An error enum is an ordinary enum whose variants also carry a required message template, and optionally a
    `from` (the variant must then be a tuple variant with exactly one field). `spec/errors.md`, ERR1-ERR3. *)

@@ -332,6 +332,16 @@ impl Code {
     /// has a method with no default body and no `derive` declaration supplies one (`Drop`, `From`, `Display`, ...).
     /// `spec/derives.md`.
     pub const NOT_DERIVABLE: Code = Code("E0234");
+    /// An invalid `annotation` declaration: a field type an annotation cannot store, an unknown target, or a
+    /// `requires`/`conflicts` name that is no annotation, names the annotation itself, or closes a cycle
+    /// (`spec/reflection.md`, RFL16).
+    pub const INVALID_ANNOTATION_DECL: Code = Code("E0235");
+    /// An invalid annotation use: `#[Name]` where `Name` is no annotation in scope, an annotation on a position its
+    /// `on` list does not allow or on a declaration that takes none, or one written twice on a declaration (RFL17).
+    pub const INVALID_ANNOTATION: Code = Code("E0236");
+    /// An annotation whose `requires` or `conflicts` the declaration breaks: one it requires is missing, or one it
+    /// conflicts with is there too (RFL17).
+    pub const ANNOTATION_RULE: Code = Code("E0237");
     /// `embed` could not read its file: the file is missing, unreadable, or not UTF-8 text (`spec/const-eval.md`,
     /// CE12).
     pub const EMBED_FAILED: Code = Code("E0240");

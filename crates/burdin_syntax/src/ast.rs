@@ -123,6 +123,37 @@ pub enum Item {
     Derive(DeriveDecl),
     /// `const assert(cond, "message")` at module level (`spec/const-eval.md`, CE13).
     ConstAssert(ConstAssert),
+    /// `annotation Name on field { ... }`: a declared annotation (`spec/reflection.md`, RFL16).
+    Annotation(AnnotationDecl),
+}
+
+/// `annotation Name on t1, t2 requires A conflicts B { field: Ty = default }`: an annotation, the data a
+/// declaration can carry and reflection reads (`spec/reflection.md`, RFL16-RFL18). `annotation`, `on`, `requires`,
+/// and `conflicts` are contextual words, not keywords.
+#[derive(Debug, Clone)]
+pub struct AnnotationDecl {
+    pub is_priv: bool,
+    pub name: Ident,
+    /// The positions it may be written on (`struct`, `enum`, `field`, `variant`, `fn`, `interface`); empty means all.
+    pub targets: Vec<Ident>,
+    /// The annotations a declaration that carries this one must also carry.
+    pub requires: Vec<Ident>,
+    /// The annotations a declaration that carries this one must not carry.
+    pub conflicts: Vec<Ident>,
+    /// The value type: a struct with the annotation's name and fields, which `get` returns.
+    pub value: StructDecl,
+    /// The default of each field, parallel to `value.fields`; a field without one must be given.
+    pub defaults: Vec<Option<Expr>>,
+    pub span: Span,
+}
+
+/// `#[Name]` or `#[Name(args)]`: one annotation written on a declaration (`spec/reflection.md`, RFL17). The
+/// arguments are written like a call's (`spec/arguments.md`).
+#[derive(Debug, Clone)]
+pub struct Annotation {
+    pub name: Ident,
+    pub args: Vec<Arg>,
+    pub span: Span,
 }
 
 /// `derive Name { fn method(self, ...) { ... } }`: the template of the impl block that `derives (Name)` generates.
@@ -183,11 +214,15 @@ pub struct FieldDecl {
     pub is_priv: bool,
     pub name: Ident,
     pub ty: Type,
+    /// The `#[...]` annotations written before the field (RFL17).
+    pub annotations: Vec<Annotation>,
 }
 
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub is_priv: bool,
+    /// The `#[...]` annotations written before the declaration (RFL17).
+    pub annotations: Vec<Annotation>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     /// `repr(C)`: the struct has the C layout and crosses the C ABI by value.
@@ -206,6 +241,8 @@ pub enum VariantKind {
 
 #[derive(Debug, Clone)]
 pub struct Variant {
+    /// The `#[...]` annotations written before the variant (RFL17).
+    pub annotations: Vec<Annotation>,
     pub default_span: Option<Span>,
     pub name: Ident,
     pub kind: VariantKind,
@@ -214,6 +251,8 @@ pub struct Variant {
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub is_priv: bool,
+    /// The `#[...]` annotations written before the declaration (RFL17).
+    pub annotations: Vec<Annotation>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub derives: Vec<Type>,
@@ -258,6 +297,8 @@ pub struct TypeAliasDecl {
 #[derive(Debug, Clone)]
 pub struct InterfaceDecl {
     pub is_priv: bool,
+    /// The `#[...]` annotations written before the declaration (RFL17).
+    pub annotations: Vec<Annotation>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub requires: Vec<Type>,
@@ -369,6 +410,8 @@ pub struct FnDecl {
     /// `where valid_route(PATH)`: the `bool` const expressions a call's const arguments must make true, checked at
     /// each call (`spec/const-generics.md`, CG11).
     pub preds: Vec<Expr>,
+    /// The `#[...]` annotations written before a free function (RFL17).
+    pub annotations: Vec<Annotation>,
     pub span: Span,
 }
 
@@ -717,6 +760,9 @@ pub enum ExprKind {
     /// `const assert(cond)` or `const assert(cond, "message")` written as a statement of a body: a compile-time
     /// assertion, evaluated per instance (`spec/const-eval.md`, CE13).
     ConstAssert(Box<ConstAssert>),
+    /// The value of one written annotation: the initializer of the hidden constant the checker makes for it
+    /// (`spec/reflection.md`, RFL17). The parser never produces it.
+    AnnotationValue(Box<Annotation>),
 }
 
 /// A compile-time assertion (`spec/const-eval.md`, CE13): at module level an item, in a body a statement.

@@ -1155,6 +1155,7 @@ fn children<'e>(e: &'e ast::Expr, out: &mut Vec<&'e ast::Expr>) {
         | K::SelfValue
         | K::Continue(_) => {}
         K::ConstAssert(a) => out.push(&a.cond),
+        K::AnnotationValue(a) => a.args.iter().for_each(|arg| out.push(&arg.expr)),
         K::Break { value, .. } => {
             if let Some(value) = value {
                 out.push(value);

@@ -1,7 +1,7 @@
 # Reflection and user derives
 
 Milestone 21 adds reflection over types and derives written in Burdin. This page is the exact behavior; the tests are
-`tests/m21_reflect/`. Rule IDs are RFL1-RFL15 and the later rules listed in the table of contents of each section.
+`tests/m21_reflect/`. Rule IDs are RFL1-RFL18 and the later rules listed in the table of contents of each section.
 The decisions it records (issue #167) are: the reflection API is a set of compile-time members of every type, the
 access to a field by a compile-time name is `x.{name}`, and a derive is declared with the `derive` keyword. Issues
 #1209 and #1213 added field types as types, `kind`, `implements`, and the rest of the metadata.
@@ -357,3 +357,60 @@ imported with its interface), and `derive_invalid` (E0233). RFL15 is `field_para
 accessor, assignment through `x.{F}`, `field_index`, tuple elements), `field_param_invalid` (missing fields at the
 caller's line, a value of the wrong type, the opaque type used as `u16` and in arithmetic), and `field_param_packages`
 (a `priv` field of another package, E0150 at the call).
+
+## RFL16. Annotation declarations (issue #1214)
+
+An `annotation` item declares metadata that can be attached to declarations and read through reflection:
+
+```burdin
+annotation Rename on struct, enum, field, variant { name: str }
+annotation Skip on field
+annotation Arg on field {
+    short: Option<char> = Option.None
+    long: Option<str> = Option.None
+    help: str = ""
+}
+annotation Count on field requires Arg
+annotation Positional on field conflicts Arg, Count
+```
+
+- **Namespace and visibility.** Annotations live in their own namespace, so an annotation never collides with a type,
+  function, or local of the same name. Both `PascalCase` and `lowercase` names are allowed. `priv annotation` keeps it
+  package-private; `use m.Name` imports it like any other item.
+- **Targets (`on`).** `on struct, enum, field, variant, fn, interface` lists the declaration kinds the annotation may be
+  written on. An annotation without `on` is allowed in every position. An unknown target name is E0235.
+- **Rules (`requires` and `conflicts`).** `requires A, B` means every declaration carrying this annotation must also
+  carry `A` and `B`. `conflicts A, B` means it cannot appear together with `A` or `B`. Every name in `requires` and
+  `conflicts` must be an annotation in scope, may not be the annotation itself, and `requires` may not form a cycle;
+  violations are E0235.
+- **Fields and defaults.** An annotation without `{ ... }` is a marker (empty struct). Each field must have a plain
+  compile-time type: an integer, float, `bool`, `char`, `str`, an enum without payloads, or an array or `Option` of
+  those (E0235 otherwise). A field with `= expr` takes that const expression as its default; a field without `=` is
+  required.
+
+## RFL17. Annotating declarations (issue #1214)
+
+Annotations are written before a declaration in `#[...]` lists (`#[A, B]` and `#[A] #[B]` are equivalent):
+
+- Allowed positions are structs, enums, fields, variants, functions, and interfaces; writing `#[...]` on any other item
+  is E0236.
+- Every name must resolve to an annotation in scope (not an ordinary struct or enum, E0236), allow the declaration's
+  kind in its `on` list (E0236), and appear at most once on one declaration (E0236).
+- All `requires` and `conflicts` rules of the annotations on a declaration must be satisfied; otherwise E0237.
+- **Arguments.** Arguments are const expressions checked like a call's: by position for a single-field annotation, by
+  name otherwise, and omitted for a marker or when every field has a default. Missing a required field, giving an
+  unknown name, or giving the wrong type reports the ordinary argument errors (E0003, E0004, E0214).
+- **Bare `Option<T>` values.** For a field of type `Option<T>`, an argument of type `T` is accepted and wrapped as
+  `Option.Some(value)`, alongside `Option.Some(...)` and `Option.None`. This wrapping is one level deep: for
+  `Option<Option<T>>`, a bare `T` is a type mismatch (E0003).
+
+## RFL18. Reading annotations: `has<A>()` and `get<A>()` (issue #1214)
+
+- `item.has<A>(): bool` and `item.get<A>(): Option<A>` work on `FieldInfo` and `VariantInfo` values, as well as on
+  `Type.has<A>()` and `Type.get<A>()` for a struct or enum type `Type`. `A` must name an annotation in scope (E0236
+  otherwise).
+- Inside an unrolled reflection loop (`for f in Type.fields`) or on a concrete `Type`, `has<A>()` and `get<A>()` evaluate
+  at compile time, so `if f.has<A>()` is a compile-time condition (RFL11).
+- On a `FieldInfo` or `VariantInfo` value read at run time (for example `let fields = User.fields`), `has<A>()` and
+  `get<A>()` look up the annotation by the item's `decl` identity. Annotation values are stored as constant data only for
+  declarations whose annotations are queried.

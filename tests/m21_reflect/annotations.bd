@@ -1,0 +1,178 @@
+//@ run
+//> users: user_name="ana", age=30
+//> Color.Green -> verde
+//> valid=true, out_of_range=false
+//> arg1: Some('j'), None, "jobs", Some(Low)
+//> arg2: None, Some("verbose"), "", None
+//> arg3: Some(Some(1)), None
+//> table=users shards=1 has_skip=false
+//> runtime: name skip=false
+//> runtime: age skip=false range=0..150 Some("years")
+//> runtime: cache skip=true
+//> runtime: jobs skip=true count=true
+
+// Annotations declared with `annotation`, attached with `#[...]`, and read at compile time (in a derive) and at
+// run time (`Type.fields`) (spec/reflection.md, RFL16-RFL18).
+
+enum Level: Debug {
+    Low
+    High
+}
+
+annotation Table on struct {
+    name: str
+    shards: u32 = 1
+}
+
+annotation Rename on struct, enum, field, variant {
+    name: str
+}
+
+annotation Skip on field
+
+annotation Range on field {
+    min: i64 = 0
+    max: i64
+    note: Option<str> = Option.None
+}
+
+annotation Arg on field {
+    short: Option<char> = Option.None
+    long: Option<str> = Option.None
+    help: str = ""
+    level: Option<Level> = Option.None
+}
+
+annotation Count on field requires Arg
+annotation Positional on field conflicts Arg, Count
+
+annotation tag on field {
+    nested: Option<Option<i32>> = Option.None
+}
+
+interface Encode {
+    fn encode(self): String
+}
+
+derive Encode {
+    fn encode(self): String {
+        let mut out = String.new()
+        if Self.has<Table>() {
+            out.push_str(Self.get<Table>().unwrap().name)
+            out.push_str(": ")
+        }
+        let mut first = true
+        for f in Self.fields {
+            if !f.has<Skip>() {
+                if !first {
+                    out.push_str(", ")
+                }
+                first = false
+                let key = match f.get<Rename>() {
+                    Option.Some(r) => String.from(r.name)
+                    Option.None => String.from(f.name)
+                }
+                out.push_str("{key}={self.{f.name}:?}")
+            }
+        }
+        out
+    }
+}
+
+#[Table("users")]
+struct User: Encode {
+    #[Rename("user_name")]
+    name: String
+    #[Range(max: 150, note: "years")]
+    age: i64
+    #[Skip]
+    cache: i64
+    #[Skip] #[Arg(short: 'j', help: "jobs", level: Level.Low), Count]
+    jobs: u8
+}
+
+struct Flags {
+    #[Arg(long: Option.Some("verbose"), level: Option.None)]
+    verbose: bool
+    #[Positional]
+    input: String
+    #[tag(nested: Option.Some(Option.Some(1)))]
+    a: i32
+    #[tag]
+    b: i32
+}
+
+enum Color {
+    Red
+    #[Rename("verde")]
+    Green
+}
+
+fn validate<T>(x: T): bool {
+    let mut ok = true
+    for f in T.fields {
+        if f.has<Range>() {
+            let r = f.get<Range>().unwrap()
+            let v: i64 = x.{f.name}
+            if v < r.min || v > r.max {
+                ok = false
+            }
+        }
+    }
+    ok
+}
+
+fn main() {
+    let u = User { name: String.from("ana"), age: 30, cache: 9, jobs: 4 }
+    println(u.encode())
+
+    for v in Color.variants {
+        if v.has<Rename>() {
+            println("Color.{} -> {}", v.name, v.get<Rename>().unwrap().name)
+        }
+    }
+
+    let bad = User { name: String.from("bob"), age: 200, cache: 0, jobs: 1 }
+    println("valid={}, out_of_range={}", validate(u), validate(bad))
+
+    for f in User.fields {
+        if f.name == "jobs" {
+            let a = f.get<Arg>().unwrap()
+            println("arg1: {:?}, {:?}, {:?}, {:?}", a.short, a.long, a.help, a.level)
+        }
+    }
+    for f in Flags.fields {
+        if f.name == "verbose" {
+            let a = f.get<Arg>().unwrap()
+            println("arg2: {:?}, {:?}, {:?}, {:?}", a.short, a.long, a.help, a.level)
+        }
+        if f.name == "a" {
+            let t1 = f.get<tag>().unwrap()
+            let t2_fields = Flags.fields
+            for f2 in t2_fields {
+                if f2.name == "b" {
+                    let t2 = f2.get<tag>().unwrap()
+                    println("arg3: {:?}, {:?}", t1.nested, t2.nested)
+                }
+            }
+        }
+    }
+
+    let t = User.get<Table>().unwrap()
+    println("table={} shards={} has_skip={}", t.name, t.shards, User.has<Skip>())
+
+    // Run-time reflection through `User.fields` bound to a local.
+    let fields = User.fields
+    for f in fields {
+        let mut line = String.from("runtime: ")
+        line.push_str(f.name)
+        line.push_str(" skip={f.has<Skip>()}")
+        if let Option.Some(r) = f.get<Range>() {
+            line.push_str(" range={r.min}..{r.max} {r.note:?}")
+        }
+        if f.has<Count>() {
+            line.push_str(" count=true")
+        }
+        println(line)
+    }
+}

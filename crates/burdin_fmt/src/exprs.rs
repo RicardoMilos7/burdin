@@ -313,7 +313,7 @@ impl Fmt<'_> {
 
     /// `(args)`: the arguments of a call. The last one may stay on the line of the call when it is a closure or a
     /// literal that breaks inside itself.
-    fn call_args(&mut self) -> R<D> {
+    pub(crate) fn call_args(&mut self) -> R<D> {
         let mut hugs: Vec<bool> = Vec::new();
         let list = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| {
             let mut parts = Vec::new();

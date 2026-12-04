@@ -637,6 +637,7 @@ impl Lexer<'_> {
             b';' => Semi,
             b'.' => Dot,
             b'@' => At,
+            b'#' => Hash,
             b'?' => Question,
             b'=' => Eq,
             b'+' => Plus,
@@ -955,10 +956,10 @@ mod tests {
 
     #[test]
     fn unknown_characters_are_skipped_whole() {
-        let (tokens, d) = lex_all("# é @");
+        let (tokens, d) = lex_all("$ é @");
         assert_eq!(tokens.iter().map(|t| t.kind.clone()).collect::<Vec<_>>(), vec![At, Eof]);
         let messages: Vec<&str> = d.iter().map(|x| x.message.as_str()).collect();
-        assert_eq!(messages, ["unexpected character `#`", "unexpected character `é`"]);
+        assert_eq!(messages, ["unexpected character `$`", "unexpected character `é`"]);
     }
 
     #[test]

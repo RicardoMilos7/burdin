@@ -314,3 +314,38 @@ fn coverage_counts_public_items() {
     assert!(text.contains("total"), "{text}");
     assert!(text.contains("undocumented public items:"), "{text}");
 }
+
+#[test]
+fn annotations_are_documented_on_declarations_and_items() {
+    let src = "\
+/// Renames a field.
+annotation Rename on struct, field, variant {
+    name: str
+}
+
+/// Marks a field as skipped.
+annotation Skip on field requires Rename
+
+/// A user record.
+#[Rename(\"users\")]
+struct User {
+    #[Rename(\"id\")] id: u64
+    #[Skip] cache: i64
+}
+";
+    let f = Fixture::new(&[("", src)]);
+    let (api, _) = f.api(false);
+    let m = &api.modules[0];
+    let rename = m.items.iter().find(|i| i.kind == Kind::Annotation && i.name == "Rename").unwrap();
+    assert_eq!(rename.signature, "annotation Rename on struct, field, variant");
+    assert_eq!(rename.members.len(), 1);
+    assert_eq!(rename.members[0].signature, "name: str");
+
+    let skip = m.items.iter().find(|i| i.kind == Kind::Annotation && i.name == "Skip").unwrap();
+    assert_eq!(skip.signature, "annotation Skip on field requires Rename");
+
+    let user = m.items.iter().find(|i| i.kind == Kind::Struct && i.name == "User").unwrap();
+    assert!(user.signature.starts_with("#[Rename(\"users\")] struct User"), "{}", user.signature);
+    assert_eq!(user.members[0].signature, "#[Rename(\"id\")] id: u64");
+    assert_eq!(user.members[1].signature, "#[Skip] cache: i64");
+}

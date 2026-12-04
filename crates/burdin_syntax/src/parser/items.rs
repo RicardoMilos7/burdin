@@ -124,6 +124,142 @@ impl Parser<'_> {
 
     pub(super) fn item(&mut self) -> PResult<Option<Item>> {
         let start = self.span();
+        let annotations = self.annotation_lists()?;
+        let mut item = self.item_after_annotations(start)?;
+        if annotations.is_empty() {
+            return Ok(item);
+        }
+        match &mut item {
+            Some(Item::Struct(s)) => s.annotations = annotations,
+            Some(Item::Enum(e)) => e.annotations = annotations,
+            Some(Item::Fn(f)) => f.annotations = annotations,
+            Some(Item::Interface(i)) => i.annotations = annotations,
+            _ => {
+                self.diags.error(
+                    Code::INVALID_ANNOTATION,
+                    annotations[0].span,
+                    "annotations are written on a struct, an enum, a field, a variant, a function, or an \
+                     interface (spec/reflection.md, RFL17)",
+                );
+            }
+        }
+        Ok(item)
+    }
+
+    /// `#[A, B(x: 1)]`, any number of times: the annotations written before a declaration (`spec/reflection.md`,
+    /// RFL17). `#[A] #[B]` is the same as `#[A, B]`. Empty when the next token is not `#`.
+    pub(super) fn annotation_lists(&mut self) -> PResult<Vec<Annotation>> {
+        let mut out = Vec::new();
+        while self.at(&TokenKind::Hash) {
+            self.bump();
+            self.open(&TokenKind::LBracket, false)?;
+            while !self.at(&TokenKind::RBracket) {
+                let name = self.ident("an annotation name")?;
+                let mut args = Vec::new();
+                if self.at(&TokenKind::LParen) {
+                    self.open(&TokenKind::LParen, false)?;
+                    while !self.at(&TokenKind::RParen) {
+                        let arg_name = match self.kind().clone() {
+                            TokenKind::Ident(text) if self.nth_kind(1) == &TokenKind::Colon => {
+                                let t = self.bump();
+                                self.bump();
+                                Some(Ident { name: text, span: t.span })
+                            }
+                            _ => None,
+                        };
+                        let expr = self.expr()?;
+                        args.push(Arg { name: arg_name, mut_marker: false, mut_span: None, expr });
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.close(&TokenKind::RParen)?;
+                }
+                out.push(Annotation { span: name.span.to(self.prev_span()), name, args });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.close(&TokenKind::RBracket)?;
+        }
+        Ok(out)
+    }
+
+    /// `annotation Name on t1, t2 requires A conflicts B { field: Ty = default }` (`spec/reflection.md`, RFL16).
+    /// `annotation` is contextual: it starts an item only when a name follows it.
+    fn at_annotation_decl(&self) -> bool {
+        matches!(self.kind(), TokenKind::Ident(word) if word == "annotation")
+            && matches!(self.nth_kind(1), TokenKind::Ident(_))
+    }
+
+    fn annotation_decl(&mut self, is_priv: bool, start: Span) -> PResult<AnnotationDecl> {
+        self.bump();
+        let name = self.ident("an annotation name")?;
+        let mut targets = Vec::new();
+        let mut requires = Vec::new();
+        let mut conflicts = Vec::new();
+        loop {
+            let word = match self.kind() {
+                TokenKind::Ident(w) if matches!(w.as_str(), "on" | "requires" | "conflicts") => w.clone(),
+                _ => break,
+            };
+            self.bump();
+            loop {
+                let span = self.span();
+                let entry = match self.kind().clone() {
+                    TokenKind::Struct => "struct".to_string(),
+                    TokenKind::Enum => "enum".to_string(),
+                    TokenKind::Fn => "fn".to_string(),
+                    TokenKind::Interface => "interface".to_string(),
+                    TokenKind::Ident(text) => text,
+                    _ => return Err(self.unexpected("a name")),
+                };
+                self.bump();
+                let ident = Ident { name: entry, span };
+                match word.as_str() {
+                    "on" => targets.push(ident),
+                    "requires" => requires.push(ident),
+                    _ => conflicts.push(ident),
+                }
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        let mut fields = Vec::new();
+        let mut defaults = Vec::new();
+        if self.at(&TokenKind::LBrace) && !self.tok().nl_before {
+            self.open(&TokenKind::LBrace, true)?;
+            if !self.at(&TokenKind::RBrace) {
+                loop {
+                    let field = self.ident("a field name")?;
+                    self.expect(&TokenKind::Colon)?;
+                    let ty = self.ty()?;
+                    let default = if self.eat(&TokenKind::Eq) { Some(self.expr()?) } else { None };
+                    fields.push(FieldDecl { is_priv: false, name: field, ty, annotations: Vec::new() });
+                    defaults.push(default);
+                    if !self.brace_list_sep("field")? {
+                        break;
+                    }
+                }
+            }
+            self.close(&TokenKind::RBrace)?;
+        }
+        let span = start.to(self.prev_span());
+        let value = StructDecl {
+            is_priv,
+            annotations: Vec::new(),
+            name: name.clone(),
+            generics: Vec::new(),
+            repr_c: false,
+            derives: Vec::new(),
+            fields,
+            span,
+        };
+        Ok(AnnotationDecl { is_priv, name, targets, requires, conflicts, value, defaults, span })
+    }
+
+    fn item_after_annotations(&mut self, start: Span) -> PResult<Option<Item>> {
         let is_priv = self.eat(&TokenKind::Priv);
         // `blocking fn` is contextual: it is only a marker inside an `extern "C" { ... }` block, so at item level
         // it is reported and then read as the function it precedes (`spec/io.md`, IO4).
@@ -162,6 +298,9 @@ impl Parser<'_> {
             TokenKind::Const => Ok(Some(Item::Const(self.const_decl(is_priv, start)?))),
             TokenKind::Extern => Ok(Some(self.extern_item(is_priv, start)?)),
             TokenKind::Reserved(word) if word == "derive" => Ok(Some(Item::Derive(self.derive_decl(is_priv, start)?))),
+            TokenKind::Ident(_) if self.at_annotation_decl() => {
+                Ok(Some(Item::Annotation(self.annotation_decl(is_priv, start)?)))
+            }
             TokenKind::Ident(_) | TokenKind::SelfType if !is_priv => Ok(Some(Item::Impl(self.impl_block(start)?))),
             // `[T]: Interface { ... }` and `(A, B): Interface { ... }`: an impl block on a built-in slice, array, or
             // tuple type (`spec/impls.md`, IM10).
@@ -320,11 +459,12 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         if !self.at(&TokenKind::RBrace) {
             loop {
+                let annotations = self.annotation_lists()?;
                 let is_priv = self.eat(&TokenKind::Priv);
                 let name = self.ident("a field name")?;
                 self.expect(&TokenKind::Colon)?;
                 let ty = self.ty()?;
-                fields.push(FieldDecl { is_priv, name, ty });
+                fields.push(FieldDecl { is_priv, name, ty, annotations });
                 if !self.brace_list_sep("field")? {
                     break;
                 }
@@ -341,7 +481,16 @@ impl Parser<'_> {
         let derives = self.derives()?;
         let repr_c = self.repr_c()?;
         let fields = self.field_list()?;
-        Ok(StructDecl { is_priv, name, generics, repr_c, derives, fields, span: start.to(self.prev_span()) })
+        Ok(StructDecl {
+            is_priv,
+            annotations: Vec::new(),
+            name,
+            generics,
+            repr_c,
+            derives,
+            fields,
+            span: start.to(self.prev_span()),
+        })
     }
 
     /// The contextual marker `repr(C)` after a struct name (issue #490).
@@ -373,6 +522,7 @@ impl Parser<'_> {
         let mut variants = Vec::new();
         if !self.at(&TokenKind::RBrace) {
             loop {
+                let annotations = self.annotation_lists()?;
                 let default_span = if matches!(self.kind(), TokenKind::Ident(w) if w == "default")
                     && self
                         .toks
@@ -387,14 +537,22 @@ impl Parser<'_> {
                 };
                 let vname = self.ident("a variant name")?;
                 let kind = self.variant_kind()?;
-                variants.push(Variant { default_span, name: vname, kind });
+                variants.push(Variant { annotations, default_span, name: vname, kind });
                 if !self.brace_list_sep("variant")? {
                     break;
                 }
             }
         }
         self.close(&TokenKind::RBrace)?;
-        Ok(EnumDecl { is_priv, name, generics, derives, variants, span: start.to(self.prev_span()) })
+        Ok(EnumDecl {
+            is_priv,
+            annotations: Vec::new(),
+            name,
+            generics,
+            derives,
+            variants,
+            span: start.to(self.prev_span()),
+        })
     }
 
     /// The optional payload of a variant: `(Type, ...)` or `{ field: Type, ... }`. A `{` on a new line starts the
@@ -544,6 +702,7 @@ impl Parser<'_> {
             has_body,
             is_const: true,
             preds: Vec::new(),
+            annotations: Vec::new(),
             span: start.to(self.prev_span()),
         };
         Ok((decl, has_body))
@@ -641,6 +800,7 @@ impl Parser<'_> {
             has_body: true,
             is_const: false,
             preds: Vec::new(),
+            annotations: Vec::new(),
             span,
         };
         // `crate::error_item::wrap_test_failures` splits the function above into the body
@@ -660,6 +820,7 @@ impl Parser<'_> {
             has_body: true,
             is_const: false,
             preds: Vec::new(),
+            annotations: Vec::new(),
             span,
         };
         Ok(TestDecl { name, name_span, attrs, func, body_func, span })
@@ -741,6 +902,7 @@ impl Parser<'_> {
             has_body: true,
             is_const: false,
             preds: Vec::new(),
+            annotations: Vec::new(),
             span,
         };
         Ok(BenchDecl { name, name_span, func, span })
@@ -814,7 +976,16 @@ impl Parser<'_> {
             methods.push(InterfaceFn { decl, has_body });
         }
         self.close(&TokenKind::RBrace)?;
-        Ok(InterfaceDecl { is_priv, name, generics, requires, associated, methods, span: start.to(self.prev_span()) })
+        Ok(InterfaceDecl {
+            is_priv,
+            annotations: Vec::new(),
+            name,
+            generics,
+            requires,
+            associated,
+            methods,
+            span: start.to(self.prev_span()),
+        })
     }
 
     /// Whether the `fn` (or `unsafe fn`) at the current position is an extension method (`crate::lookahead`).
@@ -950,6 +1121,7 @@ impl Parser<'_> {
                     has_body: false,
                     is_const: false,
                     preds,
+                    annotations: Vec::new(),
                     span,
                 },
                 false,
@@ -973,6 +1145,7 @@ impl Parser<'_> {
                 has_body: true,
                 is_const: false,
                 preds,
+                annotations: Vec::new(),
                 span,
             },
             true,

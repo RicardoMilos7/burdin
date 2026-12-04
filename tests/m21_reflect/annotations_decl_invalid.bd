@@ -1,0 +1,29 @@
+//@ compile-fail
+
+// Errors in annotation declarations (spec/reflection.md, RFL16).
+
+enum Payload {
+    One(i32)
+}
+
+struct Point {
+    x: i32
+}
+
+annotation BadTarget on nowhere //~ E0235
+
+annotation BadFields on field {
+    text: String //~ E0235
+    borrowed: &i32 //~ E0235
+    point: Point //~ E0235
+    payload: Payload //~ E0235
+    bad_default: i32 = "hello" //~ E0003
+}
+
+annotation SelfReq on field requires SelfReq //~ E0235
+annotation UnknownReq on field requires Missing //~ E0235
+
+annotation CycleA on field requires CycleB //~ E0235
+annotation CycleB on field requires CycleA //~ E0235
+
+fn main() {}

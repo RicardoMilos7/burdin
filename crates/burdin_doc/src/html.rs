@@ -312,7 +312,10 @@ impl Site<'_> {
     /// that name in the package. Only types and interfaces are linked, which keeps `a`, `x`, and `new` plain.
     fn find_type<'a>(&'a self, module: Option<&Module>, name: &str) -> Option<(&'a Module, &'a Item)> {
         let linkable = |i: &Item| {
-            matches!(i.kind, Kind::Struct | Kind::Enum | Kind::ErrorEnum | Kind::Interface | Kind::TypeAlias)
+            matches!(
+                i.kind,
+                Kind::Struct | Kind::Enum | Kind::ErrorEnum | Kind::Interface | Kind::TypeAlias | Kind::Annotation
+            )
         };
         if let Some(cur) = module.and_then(|c| self.api.module(&c.path))
             && let Some(i) = cur.items.iter().find(|i| i.name == name && linkable(i))

@@ -252,6 +252,12 @@ fn doc_targets(text: &str, item: &ast::Item) -> Vec<(String, u32)> {
             }
         }
         ast::Item::TypeAlias(a) => push(&mut out, name_of(&a.name), a.span),
+        ast::Item::Annotation(a) => {
+            push(&mut out, name_of(&a.name), a.span);
+            for field in &a.value.fields {
+                push(&mut out, format!("{}.{}", a.name.name, field.name.name), field.name.span);
+            }
+        }
         ast::Item::Impl(b) => {
             // The parser adds the impl blocks a `derives (...)` clause and an `error enum` generate; their methods
             // carry no doc comment of their own.

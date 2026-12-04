@@ -150,6 +150,12 @@ pub(crate) struct ModuleInfo {
     pub(crate) derives: HashMap<String, usize>,
     /// The derive names this module declares, with the `priv` flag.
     pub(crate) derive_priv: HashMap<String, bool>,
+    /// The annotations visible in this module, by name: its own `annotation` declarations and the ones it imported
+    /// (`spec/reflection.md`, RFL16). A value indexes [`Globals::annotations`]. Annotations are a namespace of their
+    /// own, so an annotation never collides with a type, a function, or a local of the same name.
+    pub(crate) annotations: HashMap<String, usize>,
+    /// The annotation names this module declares, with the `priv` flag.
+    pub(crate) annotation_priv: HashMap<String, bool>,
     /// Names a package's root module re-exports with its `use` declarations (not `priv use`), in each namespace, and
     /// the module aliases it re-exports. Every other module's imports are private to it.
     pub(crate) reexported_values: HashSet<String>,
@@ -158,6 +164,7 @@ pub(crate) struct ModuleInfo {
     pub(crate) reexported_modules: HashSet<String>,
     pub(crate) reexported_extensions: HashSet<String>,
     pub(crate) reexported_derives: HashSet<String>,
+    pub(crate) reexported_annotations: HashSet<String>,
     /// The modules this module imports whole (`use text`, `use text as t`), with the span of the `use`. Their
     /// extensions are brought in by `Sema::import_module_extensions`, after every `use` is resolved (EX2).
     pub(crate) module_imports: Vec<(usize, Span)>,
@@ -366,6 +373,10 @@ pub(crate) struct Globals {
     pub(crate) call_origins: RefCell<HashMap<InstanceKey, burdin_diag::Span>>,
     /// The same calls by the name of the instance they made.
     pub(crate) instance_origins: HashMap<String, burdin_diag::Span>,
+    /// Every `annotation` declaration of the program (`spec/reflection.md`, RFL16).
+    pub(crate) annotations: Vec<crate::annotations::AnnotationInfo>,
+    /// Every annotation written on a declaration, with the hidden constant that holds its value (RFL17).
+    pub(crate) annotation_uses: Vec<crate::annotations::AnnotationUse>,
     /// Every module of the embedded `std` package, where the compiler finds the iterator protocol's names.
     pub(crate) std_modules: Vec<usize>,
     /// The `std.Iterator<T>` and `std.Iterable<T>` interfaces, when the standard library declares them.
@@ -618,7 +629,12 @@ impl Globals {
 
     /// The type name `name` as seen from `module`, after imports.
     pub(crate) fn type_name(&self, module: usize, name: &str) -> Option<TypeName> {
-        self.modules[module].types.get(name).copied().or_else(|| self.lang_type_name(name))
+        self.modules[module].types.get(name).copied().or_else(|| self.lang_type_name(name)).or_else(|| {
+            // `#Name` is the value type of the annotation `Name` in scope: the type of the hidden constant an
+            // annotation's value is held in. No source can spell it (RFL17).
+            let annotation = self.modules[module].annotations.get(name.strip_prefix('#')?)?;
+            Some(TypeName::Struct(self.annotations[*annotation].value))
+        })
     }
 
     /// `Option` and `Result` mean `std`'s enums wherever nothing else is declared or imported under the name, which
@@ -687,6 +703,15 @@ impl Globals {
             return None;
         }
         info.extensions.get(name).cloned()
+    }
+
+    /// The annotation `name` if the module declares or re-exports it.
+    pub(crate) fn exported_annotation(&self, module: usize, name: &str) -> Option<usize> {
+        let info = &self.modules[module];
+        if !info.annotation_priv.contains_key(name) && !info.reexported_annotations.contains(name) {
+            return None;
+        }
+        info.annotations.get(name).copied()
     }
 
     /// The derive `name` if the module declares or re-exports it.

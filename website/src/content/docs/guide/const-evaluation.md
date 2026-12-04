@@ -80,6 +80,36 @@ time, bind it first (`let fields = Point.fields`). A `break` or `continue` that 
 because the copies are not a loop. The [reflection rules](https://github.com/RicardoMilos7/burdin/blob/main/spec/reflection.md)
 have the details.
 
+## Annotations
+
+An `annotation` declares typed metadata that can be attached to structs, enums, fields, variants, functions, and
+interfaces with `#[Name(...)]`, and read through `item.has<A>()` and `item.get<A>()` (or `Type.has<A>()` and
+`Type.get<A>()`):
+
+```burdin
+annotation Rename on field { name: str }
+annotation Skip on field
+
+struct User {
+    #[Rename("user_id")] id: u64
+    #[Skip] cache: i64
+}
+
+fn main() {
+    for f in User.fields {
+        if !f.has<Skip>() {
+            let key = match f.get<Rename>() {
+                Option.Some(r) => String.from(r.name)
+                Option.None => String.from(f.name)
+            }
+            println("{key}")
+        }
+    }
+}
+```
+
+Annotations generate no code on their own; derives and ordinary functions read them at compile time or at run time.
+
 ## What can be a compile-time value
 
 The value of a constant is copied into the program, so its type must be one that can be written there:

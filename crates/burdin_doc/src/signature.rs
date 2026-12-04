@@ -60,9 +60,26 @@ pub(crate) fn const_head(text: &str, c: &ConstDecl) -> String {
     }
 }
 
-/// `x: i32` for a field.
+/// `#[A, B] ` before an annotated field or variant, empty when it has none.
+pub(crate) fn annotations_prefix(text: &str, anns: &[Annotation]) -> String {
+    if anns.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = anns.iter().map(|a| collapse(slice(text, a.span))).collect();
+    format!("#[{}] ", parts.join(", "))
+}
+
+/// `x: i32` for a field, with any annotations written on it.
 pub(crate) fn field_text(text: &str, f: &FieldDecl) -> String {
-    format!("{}: {}", f.name.name, type_text(text, &f.ty))
+    format!("{}{}: {}", annotations_prefix(text, &f.annotations), f.name.name, type_text(text, &f.ty))
+}
+
+/// `x: i32 = 0` for an annotation field, with its default when it has one.
+pub(crate) fn annotation_field_text(text: &str, f: &FieldDecl, default: Option<&Expr>) -> String {
+    match default {
+        Some(d) => format!("{}: {} = {}", f.name.name, type_text(text, &f.ty), collapse(slice(text, d.span))),
+        None => format!("{}: {}", f.name.name, type_text(text, &f.ty)),
+    }
 }
 
 /// `Name`, `Name(A, B)`, or `Name { a: A, b: B }`; for an `error enum`, the source of the variant to the end of its
@@ -74,15 +91,16 @@ pub(crate) fn variant_text(text: &str, v: &Variant, error: bool) -> String {
         let line = rest.lines().next().unwrap_or("");
         return collapse(line).trim_end_matches(',').to_string();
     }
+    let prefix = annotations_prefix(text, &v.annotations);
     match &v.kind {
-        VariantKind::Unit => v.name.name.clone(),
+        VariantKind::Unit => format!("{prefix}{}", v.name.name),
         VariantKind::Tuple(types) => {
             let inner: Vec<String> = types.iter().map(|t| type_text(text, t)).collect();
-            format!("{}({})", v.name.name, inner.join(", "))
+            format!("{prefix}{}({})", v.name.name, inner.join(", "))
         }
         VariantKind::Struct(fields) => {
             let inner: Vec<String> = fields.iter().map(|f| field_text(text, f)).collect();
-            format!("{} {{ {} }}", v.name.name, inner.join(", "))
+            format!("{prefix}{} {{ {} }}", v.name.name, inner.join(", "))
         }
     }
 }

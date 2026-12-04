@@ -255,7 +255,16 @@ impl Sema<'_> {
         let extensions = self.globals.exported_extension(target, &item.name);
         // A derive is imported by its name, together with the interface of that name (`spec/reflection.md`, RFL8).
         let derive = self.globals.exported_derive(target, &item.name);
-        if value.is_none() && type_name.is_none() && iface.is_none() && extensions.is_none() && derive.is_none() {
+        // An annotation is imported by its name, together with anything else of that name (`spec/reflection.md`,
+        // RFL16).
+        let annotation = self.globals.exported_annotation(target, &item.name);
+        if value.is_none()
+            && type_name.is_none()
+            && iface.is_none()
+            && extensions.is_none()
+            && derive.is_none()
+            && annotation.is_none()
+        {
             let module_name = self.globals.module_display(target);
             let exported = info
                 .values
@@ -265,6 +274,7 @@ impl Sema<'_> {
                 .chain(info.ifaces.keys().filter(|k| self.globals.exported_iface(target, k).is_some()))
                 .chain(info.extensions.keys().filter(|k| self.globals.exported_extension(target, k).is_some()))
                 .chain(info.derives.keys().filter(|k| self.globals.exported_derive(target, k).is_some()))
+                .chain(info.annotations.keys().filter(|k| self.globals.exported_annotation(target, k).is_some()))
                 .map(String::as_str);
             let candidates = crate::fncx::suggest::closest_names(&item.name, exported);
             let d = diags.error(
@@ -292,7 +302,8 @@ impl Sema<'_> {
                 || info.type_priv.get(&item.name).copied().unwrap_or(false)
                 || info.iface_priv.get(&item.name).copied().unwrap_or(false)
                 || info.extension_priv.get(&item.name).copied().unwrap_or(false)
-                || info.derive_priv.get(&item.name).copied().unwrap_or(false);
+                || info.derive_priv.get(&item.name).copied().unwrap_or(false)
+                || info.annotation_priv.get(&item.name).copied().unwrap_or(false);
             if private {
                 diags.error(
                     Code::PRIVATE_ITEM,
@@ -310,7 +321,8 @@ impl Sema<'_> {
             || info.type_priv.get(&item.name).copied().unwrap_or(false)
             || info.iface_priv.get(&item.name).copied().unwrap_or(false)
             || info.extension_priv.get(&item.name).copied().unwrap_or(false)
-            || info.derive_priv.get(&item.name).copied().unwrap_or(false);
+            || info.derive_priv.get(&item.name).copied().unwrap_or(false)
+            || info.annotation_priv.get(&item.name).copied().unwrap_or(false);
         let reexport = reexport && !declared_private;
         let has_value = value.is_some();
         let has_type = type_name.is_some();
@@ -358,6 +370,16 @@ impl Sema<'_> {
                 }
             }
         }
+        let mut has_annotation = false;
+        if let Some(annotation) = annotation {
+            has_annotation = true;
+            match self.globals.modules[module].annotations.entry(name_text.clone()) {
+                Entry::Occupied(_) => duplicate = true,
+                Entry::Vacant(slot) => {
+                    slot.insert(annotation);
+                }
+            }
+        }
         if duplicate {
             diags.error(Code::DUPLICATE_NAME, name.span, format!("`{name_text}` is defined more than once"));
         }
@@ -377,6 +399,9 @@ impl Sema<'_> {
             }
             if has_derive {
                 module_info.reexported_derives.insert(name_text.clone());
+            }
+            if has_annotation {
+                module_info.reexported_annotations.insert(name_text.clone());
             }
         }
     }

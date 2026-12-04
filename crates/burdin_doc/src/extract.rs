@@ -165,7 +165,7 @@ fn item_of(cx: &Ctx, text: &str, item: &ast::Item) -> Option<Item> {
                     text,
                     MemberKind::Field,
                     &f.name,
-                    f.name.span.lo,
+                    f.annotations.first().map_or(f.name.span.lo, |a| a.span.lo),
                     signature::field_text(text, f),
                     f.is_priv,
                 ));
@@ -182,7 +182,7 @@ fn item_of(cx: &Ctx, text: &str, item: &ast::Item) -> Option<Item> {
                     text,
                     MemberKind::Variant,
                     &v.name,
-                    v.name.span.lo,
+                    v.annotations.first().map_or(v.name.span.lo, |a| a.span.lo),
                     signature::variant_text(text, v, error),
                     false,
                 ));
@@ -213,6 +213,21 @@ fn item_of(cx: &Ctx, text: &str, item: &ast::Item) -> Option<Item> {
         ast::Item::Const(c) => simple_item(cx, text, kind, &c.name, c.span, signature::const_head(text, c), private),
         ast::Item::Derive(d) => {
             simple_item(cx, text, kind, &d.name, d.span, format!("derive {}", d.name.name), private)
+        }
+        ast::Item::Annotation(a) => {
+            let mut i = simple_item(cx, text, kind, &a.name, a.span, signature::brace_head(text, a.span), private);
+            for (f, default) in a.value.fields.iter().zip(&a.defaults) {
+                i.members.push(member(
+                    cx,
+                    text,
+                    MemberKind::Field,
+                    &f.name,
+                    f.name.span.lo,
+                    signature::annotation_field_text(text, f, default.as_ref()),
+                    false,
+                ));
+            }
+            i
         }
         _ => {
             let _ = name;

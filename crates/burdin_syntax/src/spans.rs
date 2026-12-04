@@ -63,6 +63,7 @@ impl Mapper<'_> {
                 (self.f)(&mut c.span);
             }
             Item::Struct(s) => {
+                self.annotations(&mut s.annotations);
                 self.ident(&mut s.name);
                 self.generics(&mut s.generics);
                 s.derives.iter_mut().for_each(|t| self.ty(t));
@@ -70,6 +71,7 @@ impl Mapper<'_> {
                 (self.f)(&mut s.span);
             }
             Item::Enum(e) => {
+                self.annotations(&mut e.annotations);
                 self.ident(&mut e.name);
                 self.generics(&mut e.generics);
                 e.derives.iter_mut().for_each(|t| self.ty(t));
@@ -112,6 +114,7 @@ impl Mapper<'_> {
                 (self.f)(&mut b.span);
             }
             Item::Interface(i) => {
+                self.annotations(&mut i.annotations);
                 self.ident(&mut i.name);
                 self.generics(&mut i.generics);
                 i.requires.iter_mut().for_each(|t| self.ty(t));
@@ -143,7 +146,36 @@ impl Mapper<'_> {
                 (self.f)(&mut d.span);
             }
             Item::ConstAssert(a) => self.const_assert(a),
+            Item::Annotation(a) => {
+                self.ident(&mut a.name);
+                self.idents(&mut a.targets);
+                self.idents(&mut a.requires);
+                self.idents(&mut a.conflicts);
+                // The value struct shares the declaration's name and span, which are mapped once.
+                a.value.name = a.name.clone();
+                a.value.fields.iter_mut().for_each(|fd| self.field_decl(fd));
+                a.defaults.iter_mut().flatten().for_each(|e| self.expr(e));
+                (self.f)(&mut a.span);
+                a.value.span = a.span;
+            }
         }
+    }
+
+    fn annotations(&mut self, list: &mut [Annotation]) {
+        for a in list {
+            self.annotation(a);
+        }
+    }
+
+    fn annotation(&mut self, a: &mut Annotation) {
+        self.ident(&mut a.name);
+        for arg in &mut a.args {
+            if let Some(n) = &mut arg.name {
+                self.ident(n);
+            }
+            self.expr(&mut arg.expr);
+        }
+        (self.f)(&mut a.span);
     }
 
     fn const_assert(&mut self, a: &mut ConstAssert) {
@@ -164,11 +196,13 @@ impl Mapper<'_> {
     }
 
     fn field_decl(&mut self, fd: &mut FieldDecl) {
+        self.annotations(&mut fd.annotations);
         self.ident(&mut fd.name);
         self.ty(&mut fd.ty);
     }
 
     fn variant(&mut self, v: &mut Variant) {
+        self.annotations(&mut v.annotations);
         if let Some(s) = &mut v.default_span {
             (self.f)(s);
         }
@@ -205,6 +239,7 @@ impl Mapper<'_> {
     }
 
     fn fn_decl(&mut self, d: &mut FnDecl) {
+        self.annotations(&mut d.annotations);
         self.ident(&mut d.name);
         self.generics(&mut d.generics);
         for p in &mut d.params {
@@ -390,6 +425,7 @@ impl Mapper<'_> {
             }
             ExprKind::Interp(parts) => self.parts(parts),
             ExprKind::ConstAssert(a) => self.const_assert(a),
+            ExprKind::AnnotationValue(a) => self.annotation(a),
             ExprKind::Name { name, args } => {
                 self.ident(name);
                 args.iter_mut().for_each(|a| self.ty(a));

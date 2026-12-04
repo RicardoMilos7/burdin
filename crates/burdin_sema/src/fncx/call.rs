@@ -22,6 +22,11 @@ impl FnCx<'_> {
         if let ast::ExprKind::Field(recv, name) = &callee.kind {
             return self.method_call(recv, name, &[], args, span, expect);
         }
+        // `f.has<A>()` and `f.get<A>()`: the annotations of a field, a variant, or a type (`spec/reflection.md`,
+        // RFL18).
+        if let Some(query) = self.annotation_query(callee, args, span) {
+            return query;
+        }
         // `x.m<T>(...)`, `module.f<T>(...)`, `Type.f<T>(...)`, and `x.downcast<T>()`: type arguments on a member name
         // (`spec/arguments.md`, TA1; AN6 for `is` and `downcast`).
         if let ast::ExprKind::TypeArgs(base, type_args) = &callee.kind {

@@ -71,6 +71,9 @@ pub enum TokenKind {
     DotDotEq,
     FatArrow,
     At,
+    /// `#`, which opens an annotation list `#[...]` (`spec/reflection.md`, RFL16). `#!` on a script's first line is
+    /// a shebang, skipped as trivia.
+    Hash,
     Question,
     Eq,
     Plus,
@@ -221,6 +224,7 @@ impl TokenKind {
             DotDotEq => "..=",
             FatArrow => "=>",
             At => "@",
+            Hash => "#",
             Question => "?",
             Eq => "=",
             Plus => "+",

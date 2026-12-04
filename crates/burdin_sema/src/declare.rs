@@ -54,6 +54,10 @@ impl<'t> Sema<'t> {
             self.declare_derive(module, d, diags);
             return;
         }
+        if let ast::Item::Annotation(a) = item {
+            self.declare_annotation(module, a, diags);
+            return;
+        }
         if let ast::Item::Interface(i) = item {
             let name = &i.name.name;
             let module_info = &self.globals.modules[module];
@@ -390,6 +394,7 @@ impl<'t> Sema<'t> {
             has_body: true,
             is_const: false,
             preds: Vec::new(),
+            annotations: Vec::new(),
             span: pred.span,
         }))
     }
@@ -594,6 +599,7 @@ impl<'t> Sema<'t> {
                         self.globals.modules[module].value_priv.insert(name.clone(), e.decl.is_priv);
                         self.export_srcs.push((id, e));
                     }
+                    ast::Item::Annotation(a) => self.declare_annotation_defaults(module, a),
                     ast::Item::Struct(_)
                     | ast::Item::Enum(_)
                     | ast::Item::ErrorEnum(_)

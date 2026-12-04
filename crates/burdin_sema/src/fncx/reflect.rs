@@ -733,11 +733,6 @@ impl FnCx<'_> {
         }
     }
 
-    /// `item.has<A>()` or `Type.has<A>()` on an annotation (RFL13), when the checker knows the answer.
-    fn annotation_has_known(&mut self, _callee: &ast::Expr) -> Option<bool> {
-        None
-    }
-
     /// The value of a condition built only from facts the checker knows while it checks this body (RFL11):
     /// literals, the members of a reflection loop variable, `Type.kind` and the `TypeKind` variants,
     /// `implements<T, I>()`, `has<A>()`, and `!`, `&&`, `||`, and the comparisons over them. `None` when the

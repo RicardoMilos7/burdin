@@ -15,6 +15,7 @@
 //! 4. `validate` and `derives`: checks that need the whole program.
 
 mod aliases;
+mod annotations;
 mod any;
 mod bodies;
 mod builtins;
@@ -190,6 +191,7 @@ pub fn check_cached<'a>(
     sema.resolve_imports(diags);
     sema.import_module_extensions(diags);
     sema.install_prelude();
+    sema.declare_annotation_uses(diags);
     sema.declare_bounds(diags);
     sema.register_impls(diags);
     sema.register_user_derives(diags);

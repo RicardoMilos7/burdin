@@ -195,6 +195,8 @@ pub(crate) struct Sema<'t> {
     pub(crate) extension_srcs: Vec<ExtensionSrc<'t>>,
     /// The `derive` declarations, by the index [`crate::globals::ModuleInfo::derives`] stores.
     pub(crate) derive_srcs: Vec<DeriveSrc<'t>>,
+    /// The `annotation` declarations, parallel to [`Globals::annotations`].
+    pub(crate) annotation_srcs: Vec<&'t ast::AnnotationDecl>,
     /// The `extern "C" fn` definitions, for their C-ABI signature checks.
     pub(crate) export_srcs: Vec<(FuncId, &'t ast::ExternFnDecl)>,
     /// Generic functions whose bounds are resolved once imports are known.
@@ -301,6 +303,9 @@ impl<'t> Sema<'t> {
                     derives: Default::default(),
                     derive_priv: Default::default(),
                     reexported_derives: Default::default(),
+                    annotations: Default::default(),
+                    annotation_priv: Default::default(),
+                    reexported_annotations: Default::default(),
                     value_priv: Default::default(),
                     type_priv: Default::default(),
                     iface_priv: Default::default(),
@@ -334,6 +339,7 @@ impl<'t> Sema<'t> {
             extern_srcs: Vec::new(),
             extension_srcs: Vec::new(),
             derive_srcs: Vec::new(),
+            annotation_srcs: Vec::new(),
             export_srcs: Vec::new(),
             generic_fn_bounds: Vec::new(),
             pending_assoc: Vec::new(),

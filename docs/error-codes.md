@@ -1785,6 +1785,68 @@ fn main() {}
 **How to fix:** remove the interface from the list and write an impl block with the method,
 `Handle: Drop { fn drop(mut self) { ... } }`.
 
+## E0235: Invalid annotation declaration
+
+An `annotation` declaration has an invalid target in its `on` list (the valid targets are `struct`, `enum`, `field`,
+`variant`, `fn`, and `interface`), names something that is not an annotation in scope (or itself) in `requires` or
+`conflicts`, forms a cycle of `requires`, or declares a field whose type is not an integer, float, `bool`, `char`, `str`,
+an enum without payloads, or an array or `Option` of those. `spec/reflection.md`.
+
+<!-- error-example: E0235 -->
+```burdin
+annotation Bad on field {
+    data: String //~ E0235
+}
+
+fn main() {}
+```
+<!-- /error-example -->
+
+**How to fix:** use only allowed annotation targets, non-cyclic annotation names in `requires`/`conflicts`, and plain
+compile-time field types such as `str`, integers, `bool`, `char`, floats, payloadless enums, arrays, or `Option`.
+
+## E0236: Invalid annotation
+
+An annotation written as `#[Name(...)]` is not an annotation in scope (or names an ordinary struct or enum), is written
+on a declaration kind excluded by its `on` list, or is repeated on the same declaration; or a reflection query
+`has<A>()` / `get<A>()` names something that is not an annotation. `spec/reflection.md`.
+
+<!-- error-example: E0236 -->
+```burdin
+annotation FieldOnly on field
+
+#[FieldOnly] //~ E0236
+struct Item {
+    x: i32
+}
+
+fn main() {}
+```
+<!-- /error-example -->
+
+**How to fix:** import or declare the annotation, write it only on a target its `on` list allows, and write each
+annotation at most once per declaration.
+
+## E0237: Annotation rule violated
+
+An annotation's `requires` or `conflicts` rule is not satisfied on a declaration: either a required annotation is missing,
+or two annotations that conflict are written together. `spec/reflection.md`.
+
+<!-- error-example: E0237 -->
+```burdin
+annotation Base on field
+annotation Extra on field requires Base
+
+struct Item {
+    #[Extra] x: i32 //~ E0237
+}
+
+fn main() {}
+```
+<!-- /error-example -->
+
+**How to fix:** add the annotations listed in `requires`, or remove one of the conflicting annotations.
+
 ## E0240: `embed` could not read its file
 
 `embed("path")` reads a file while compiling. The file is missing or cannot be read, or, for `str`, it is not valid

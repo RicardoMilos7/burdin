@@ -1,0 +1,23 @@
+//@ run
+//> doc.id=1
+
+// Annotations imported from another module (spec/reflection.md, RFL16).
+
+use meta.{Rename, Skip}
+
+#[Rename("doc")]
+struct Item {
+    id: i32
+    #[Skip]
+    secret: i32
+}
+
+fn main() {
+    let item = Item { id: 1, secret: 99 }
+    let prefix = Item.get<Rename>().unwrap().name
+    for f in Item.fields {
+        if !f.has<Skip>() {
+            println("{}.{}={}", prefix, f.name, item.{f.name})
+        }
+    }
+}

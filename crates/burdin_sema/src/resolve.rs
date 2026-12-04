@@ -160,6 +160,7 @@ impl Sema<'_> {
             let diags_before = diags.len();
             let reqs_before = self.globals.requests.borrow().len();
             let module = entry.module;
+            let is_annotation = self.globals.annotations.iter().any(|a| a.value == id);
             let fields: Vec<tir::FieldDef> = entry
                 .decl
                 .fields
@@ -167,8 +168,9 @@ impl Sema<'_> {
                 .map(|f| {
                     let ty = self.globals.resolve_type_bounded(&f.ty, None, &entry.subst, &entry.bounds, module, diags);
                     // An instance of a generic type is second-class when an argument is (SC3), so its own field
-                    // may hold the view; the check applies where the instance is stored instead.
-                    if entry.subst.is_empty() {
+                    // may hold the view; the check applies where the instance is stored instead. An annotation's
+                    // value struct may hold `str` (its values are compile-time constants, RFL16).
+                    if entry.subst.is_empty() && !is_annotation {
                         check_storable(&ty, f.ty.span, "a struct field", diags);
                     }
                     tir::FieldDef { name: f.name.name.clone(), ty, span: f.name.span, is_priv: f.is_priv }
@@ -263,6 +265,39 @@ impl Sema<'_> {
             e.derives = derives;
             e.derives.clone_method = clone_method;
             self.enum_clean[id] = clean;
+        }
+        for ann in 0..self.globals.annotations.len() {
+            if self.globals.annotations[ann].fields_checked {
+                continue;
+            }
+            let value_id = self.globals.annotations[ann].value;
+            if !self.struct_clean.get(value_id).copied().unwrap_or(false) {
+                continue;
+            }
+            let ready = self.globals.structs[value_id]
+                .fields
+                .iter()
+                .all(|f| all_enums_clean(&self.globals, &self.enum_clean, &f.ty));
+            if !ready {
+                continue;
+            }
+            let mut ok = true;
+            if let Some(entry) = &self.src.structs[value_id] {
+                for (i, f) in self.globals.structs[value_id].fields.iter().enumerate() {
+                    if !self.globals.is_annotation_field_ty(&f.ty) {
+                        ok = false;
+                        diags.error(
+                            Code::INVALID_ANNOTATION_DECL,
+                            entry.decl.fields[i].ty.span,
+                            format!(
+                                "`{}` cannot be an annotation field: use an integer, float, `bool`, `char`, `str`, an enum without payloads, or an array or `Option` of those",
+                                f.ty
+                            ),
+                        );
+                    }
+                }
+            }
+            self.globals.annotations[ann].fields_checked = ok;
         }
         if any_adt_resolved || self.struct_cycle_free.iter().any(|c| !*c) || self.enum_cycle_free.iter().any(|c| !*c) {
             check_infinite_size(
@@ -906,6 +941,17 @@ pub(crate) fn bounds_have_error(bounds: &[Vec<Bound>]) -> bool {
             _ => false,
         })
     })
+}
+
+fn all_enums_clean(globals: &Globals, enum_clean: &[bool], ty: &Ty) -> bool {
+    match ty {
+        Ty::Enum(a) => {
+            enum_clean.get(a.id).copied().unwrap_or(false)
+                && globals.option_payload(ty).is_none_or(|inner| all_enums_clean(globals, enum_clean, &inner))
+        }
+        Ty::Array(elem, _) => all_enums_clean(globals, enum_clean, elem),
+        _ => true,
+    }
 }
 
 pub(crate) fn ty_has_error(ty: &Ty) -> bool {

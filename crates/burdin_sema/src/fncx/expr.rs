@@ -57,6 +57,7 @@ impl FnCx<'_> {
             }
             K::Interp(parts) => self.interp_expr(parts, span),
             K::ConstAssert(a) => self.const_assert(a),
+            K::AnnotationValue(a) => self.annotation_value(a),
             K::Bool(b) => mk(tir::ExprKind::Bool(*b), Ty::Bool, span),
             K::Unit => mk(tir::ExprKind::Unit, Ty::Unit, span),
             K::Name { name, args } if args.is_empty() => self.name(name),

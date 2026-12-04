@@ -2,6 +2,7 @@
 //! scopes, loops, module, and `unsafe` depth); its methods are split by what they check, one file per theme.
 
 mod aggregate;
+mod annotations;
 mod any;
 mod builtin_impls;
 mod call;
@@ -21,7 +22,7 @@ mod literals;
 mod opaque;
 mod operators;
 mod pattern;
-mod reflect;
+pub(crate) mod reflect;
 mod serial;
 mod stmt;
 pub(crate) mod suggest;

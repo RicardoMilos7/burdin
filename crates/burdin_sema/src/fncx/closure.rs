@@ -863,8 +863,9 @@ impl FreeNames {
                 self.expr(base);
                 self.expr(name);
             }
-            // A `const assert` sees no local of the body, so it captures nothing (CE13).
-            K::ConstAssert(_) => {}
+            // A `const assert` sees no local of the body, so it captures nothing (CE13); nor does an annotation's
+            // value, which is only a constant's initializer.
+            K::ConstAssert(_) | K::AnnotationValue(_) => {}
             K::SelfValue => self.use_name("self", e.span),
             K::Unit
             | K::Int(_)
@@ -1047,6 +1048,7 @@ fn contains_return(e: &ast::Expr) -> bool {
         | K::Name { .. }
         | K::SelfValue
         | K::ConstAssert(_)
+        | K::AnnotationValue(_)
         | K::Continue(_) => false,
         K::Break { value, .. } => value.as_deref().is_some_and(contains_return),
         K::Interp(parts) => parts.iter().any(|part| {

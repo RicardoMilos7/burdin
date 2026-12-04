@@ -187,6 +187,7 @@ pub fn walk_expr<V: Visit + ?Sized>(v: &mut V, e: &Expr) {
             v.expr(b);
         }
         K::ConstAssert(a) => v.expr(&a.cond),
+        K::AnnotationValue(a) => a.args.iter().for_each(|x| v.expr(&x.expr)),
         K::TypeArgs(x, ts) => {
             v.expr(x);
             ts.iter().for_each(|t| v.ty(t));
@@ -289,6 +290,7 @@ pub fn for_each_fn<'a>(file: &'a File, generated: &dyn Fn(Span) -> bool, f: &mut
             Item::Derive(d) => d.methods.iter().for_each(|m| f(FnOrigin::DeriveMethod, m)),
             Item::Const(_)
             | Item::ConstAssert(_)
+            | Item::Annotation(_)
             | Item::Struct(_)
             | Item::Enum(_)
             | Item::ErrorEnum(_)
@@ -317,5 +319,6 @@ pub fn item_span(item: &Item) -> Span {
         Item::ExternFn(x) => x.decl.span,
         Item::Derive(d) => d.span,
         Item::ConstAssert(a) => a.span,
+        Item::Annotation(a) => a.span,
     }
 }

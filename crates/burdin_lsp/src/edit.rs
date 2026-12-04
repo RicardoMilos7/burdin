@@ -393,7 +393,7 @@ fn completion_kind(kind: Kind) -> u32 {
         Kind::Struct | Kind::Alias => 22,
         Kind::Enum => 13,
         Kind::Variant => 20,
-        Kind::Interface | Kind::Derive => 8,
+        Kind::Interface | Kind::Derive | Kind::Annotation => 8,
         Kind::Const => 21,
         Kind::Impl => 7,
     }
@@ -666,6 +666,10 @@ enum Context {
     Parameter { first: bool, method: bool },
     /// In the `: A, B` list after `struct Name` or `enum Name`, at the start of a name.
     Derives,
+    /// Inside `#[...]`, at an annotation name.
+    Annotation,
+    /// Inside `#[Name(...)]`, at a named argument.
+    AnnotationArg { owner: String, paren: usize },
     /// Where a type is written: a `let` annotation, a parameter's or a return type, a field's type (LS12).
     Type,
     /// Where an interface is named: a generic bound, a `where` clause, an interface's `requires` list, an impl block's
@@ -924,6 +928,13 @@ fn context(text: &str, ix: &FileIndex, start: usize) -> Context {
     let end = ix.tokens.partition_point(|t| (t.hi as usize) <= start && (t.lo as usize) < start);
     let prev = end.checked_sub(1).map(|i| &ix.tokens[i].kind);
     let before = end.checked_sub(2).map(|i| &ix.tokens[i].kind);
+    match crate::index::annotation_pos(&ix.tokens, end) {
+        Some(crate::index::AnnotationPos::Name) => return Context::Annotation,
+        Some(crate::index::AnnotationPos::Arg { owner, paren }) => {
+            return Context::AnnotationArg { owner, paren };
+        }
+        None => {}
+    }
     if let Some((open, commas)) = open_paren(ix, end) {
         let at_start = matches!(prev, Some(Tk::LParen | Tk::Comma));
         if let Some(extension) = declares_function(ix, open) {
@@ -1131,6 +1142,10 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
             }
         }
         Context::Derives => derive_completions(&mut r, &official, &imports, &path, &ix, &mut out),
+        Context::Annotation => annotation_completions(&all, &mut out),
+        Context::AnnotationArg { owner, paren } => {
+            annotation_arg_completions(&all, &owner, &ix, paren, start, &mut out)
+        }
         Context::NewName => {}
         Context::Type => {
             scope_completions(&mut r, &official, &site, Scope::Types, &mut out);
@@ -1499,6 +1514,49 @@ fn literal_fields(
     for (_, item) in all.iter().filter(|(_, i)| i.kind == Kind::Field && i.owner.as_deref() == Some(owner)) {
         if !written.contains(&item.name) {
             out.item(item, 0);
+        }
+    }
+}
+
+fn annotation_completions(all: &[(String, Item)], out: &mut Completions) {
+    for (_, item) in all.iter().filter(|(_, i)| i.kind == Kind::Annotation) {
+        out.item(item, 0);
+    }
+}
+
+fn annotation_arg_completions(
+    all: &[(String, Item)],
+    owner: &str,
+    ix: &FileIndex,
+    paren: usize,
+    start: usize,
+    out: &mut Completions,
+) {
+    let mut written: Vec<String> = Vec::new();
+    let mut depth = 0i32;
+    for (i, t) in ix.tokens.iter().enumerate().skip(paren + 1) {
+        match t.kind {
+            Tk::LParen | Tk::LBracket | Tk::LBrace => depth += 1,
+            Tk::RBracket | Tk::RBrace => depth -= 1,
+            Tk::RParen if depth == 0 => break,
+            Tk::RParen => depth -= 1,
+            _ => {
+                let entry = matches!(ix.tokens[i - 1].kind, Tk::LParen | Tk::Comma);
+                if let Some(name) = t.ident()
+                    && depth == 0
+                    && entry
+                    && t.lo as usize != start
+                    && ix.tokens.get(i + 1).is_some_and(|next| next.kind == Tk::Colon)
+                {
+                    written.push(name.to_string());
+                }
+            }
+        }
+    }
+    for (_, item) in all.iter().filter(|(_, i)| i.kind == Kind::Field && i.owner.as_deref() == Some(owner)) {
+        if !written.contains(&item.name) {
+            let required = item.detail.ends_with(" (required)");
+            out.item(item, if required { 0 } else { 1 });
         }
     }
 }
@@ -2879,7 +2937,7 @@ fn item_token(kind: Kind) -> Option<(&'static str, u32)> {
         Kind::Enum => ("enum", 0),
         Kind::Variant => ("enumMember", 0),
         Kind::Field => ("property", 0),
-        Kind::Interface | Kind::Derive => ("interface", 0),
+        Kind::Interface | Kind::Derive | Kind::Annotation => ("interface", 0),
         Kind::Const => ("variable", READONLY),
         Kind::Alias => ("type", 0),
         Kind::Test | Kind::Impl => return None,
