@@ -1,0 +1,48 @@
+//@ compile-fail
+
+// A field named by a `str` const parameter is checked in each instance, and a missing field is reported at the
+// call that made the instance; in the generic body the field's type is opaque (spec/reflection.md, RFL15).
+
+struct Config: Default {
+    host: String
+    port: u16
+}
+
+struct Builder<T: Default> {
+    value: T
+}
+
+Builder<T> {
+    fn new(): Builder<T> { Builder { value: T.default() } }
+
+    fn set<const F: str>(own self, own v: T.field<F>): Builder<T> {
+        let mut b = self
+        b.value.{F} = v
+        b
+    }
+}
+
+fn get<T, const F: str>(own x: T): T.field<F> {
+    x.{F}
+}
+
+fn index<T, const F: str>(): usize {
+    T.field_index<F>
+}
+
+fn concrete<T, const F: str>(own x: T): u16 {
+    let v: T.field<F> = x.{F}
+    v //~ E0003
+}
+
+fn add<T, const F: str>(own x: T): T.field<F> {
+    x.{F} + 1 //~ E0003
+}
+
+fn main() {
+    let a = Builder<Config>.new().set<"prot">(8080) //~ E0002
+    let b = Builder<Config>.new().set<"port">("x") //~ E0003
+    let c = get<Config, "nope">(Config.default()) //~ E0002
+    let d = index<Config, "missing">() //~ E0002
+    let e = get<i32, "x">(3) //~ E0002
+}

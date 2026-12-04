@@ -8,13 +8,15 @@ fn kind_at(toks: &[Token], i: usize) -> Option<&TokenKind> {
 }
 
 /// Whether `kind` can appear inside a type argument list: the type grammar (`spec/grammar.md`, section 4), a const
-/// argument, or the punctuation around them. Any other token (an operator, a string, a keyword) means the `<` before
-/// it is a comparison, so `a < b && c > (d)` is never read as type arguments.
+/// argument (a string literal among them, `spec/const-generics.md` CG10), or the punctuation around them. Any other
+/// token (an operator, a keyword) means the `<` before it is a comparison, so `a < b && c > (d)` is never read as type
+/// arguments.
 fn is_type_token(kind: &TokenKind) -> bool {
     matches!(
         kind,
         TokenKind::Ident(_)
             | TokenKind::Int(_)
+            | TokenKind::Str(_)
             | TokenKind::Char(_)
             | TokenKind::True
             | TokenKind::False
@@ -119,12 +121,18 @@ pub fn generic_args_ahead(toks: &[Token], pos: usize) -> bool {
 /// Whether the `<` at `pos` (right after a member name) starts a type-argument list rather than a comparison: a
 /// type list parses and its `>` is followed by `(`, `.`, or `{`. Comparison operators do not chain
 /// (spec/grammar.md), so `a.b < c > (d)` is already invalid and cannot be made ambiguous by this rule.
-pub fn member_type_args_ahead(toks: &[Token], pos: usize) -> bool {
+///
+/// After `field_index` (`T.field_index<F>`, `spec/reflection.md` RFL15) a type list is always an argument list: the
+/// member is a value, so its `>` may be followed by anything that ends an expression.
+/// `member` is the member name just before the `<` (the parser has already consumed its token).
+pub fn member_type_args_ahead(toks: &[Token], pos: usize, member: &str) -> bool {
     if !matches!(kind_at(toks, pos), Some(TokenKind::Lt)) {
         return false;
     }
-    type_list_end(toks, pos)
-        .is_some_and(|end| matches!(kind_at(toks, end), Some(TokenKind::Dot | TokenKind::LParen | TokenKind::LBrace)))
+    let reflective = member == "field_index";
+    type_list_end(toks, pos).is_some_and(|end| {
+        reflective || matches!(kind_at(toks, end), Some(TokenKind::Dot | TokenKind::LParen | TokenKind::LBrace))
+    })
 }
 
 /// The token index just past the `]` that closes the bracket opening at `start`. `None` when it does not close
@@ -270,4 +278,20 @@ pub fn can_start_expr(kind: &TokenKind) -> bool {
             | OrOr
             | Dot
     )
+}
+
+/// Whether the entry of a `where` clause at `i` is a predicate (`spec/const-generics.md`, CG11) rather than a bound:
+/// it starts with `{` or `!`, or is a path followed by `(`. A bound starts with a type and has `:` after it.
+pub fn where_predicate_ahead(toks: &[Token], mut i: usize) -> bool {
+    match kind_at(toks, i) {
+        Some(TokenKind::LBrace | TokenKind::Bang) => return true,
+        Some(TokenKind::Ident(_)) => {}
+        _ => return false,
+    }
+    i += 1;
+    while matches!(kind_at(toks, i), Some(TokenKind::Dot)) && matches!(kind_at(toks, i + 1), Some(TokenKind::Ident(_)))
+    {
+        i += 2;
+    }
+    matches!(kind_at(toks, i), Some(TokenKind::LParen))
 }

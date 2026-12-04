@@ -150,7 +150,8 @@ impl Parser<'_> {
         crate::lookahead::generic_args_ahead(&self.toks, self.pos)
     }
 
-    /// One generic argument: a type, or a const argument (an integer literal or a `{ expr }`;
+    /// One generic argument: a type, or a const argument (an integer, `bool`, character, or string literal, or a
+    /// `{ expr }`;
     /// `spec/const-generics.md`, CG3).
     pub(super) fn generic_arg(&mut self) -> PResult<Type> {
         let start = self.span();
@@ -176,6 +177,12 @@ impl Parser<'_> {
             TokenKind::Char(c) => {
                 self.bump();
                 let e = Expr { kind: ExprKind::Char(c), span: start };
+                Ok(Type { kind: TypeKind::Const(Box::new(e)), span: start })
+            }
+            // A `str` const argument (`spec/const-generics.md`, CG10).
+            TokenKind::Str(text) => {
+                self.bump();
+                let e = Expr { kind: ExprKind::Str(text), span: start };
                 Ok(Type { kind: TypeKind::Const(Box::new(e)), span: start })
             }
             TokenKind::LBrace => {

@@ -51,6 +51,6 @@ impl FnCx<'_> {
         let cond = self.expect_ty(cond, &Ty::Bool);
         self.scopes = saved;
         let message = a.message.as_ref().map(|(text, _)| text.clone());
-        mk(K::ConstAssert { cond: Box::new(cond), message }, Ty::Unit, a.span)
+        mk(K::ConstAssert { cond: Box::new(cond), message, predicate: None }, Ty::Unit, a.span)
     }
 }

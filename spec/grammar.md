@@ -145,7 +145,12 @@ GenericParam  = IDENT [ ":" Bounds ] [ "=" Type ]   (* a default: only on a stru
               | "const" IDENT ":" Type ;                (* a const parameter: `spec/const-generics.md`, CG1 *)
 Bounds        = TypePath { "+" TypePath } ;
 WhereClause   = "where" WherePred { "," WherePred } [ "," ] ;   (* the trailing comma only before a body's `{` *)
-WherePred     = Type ":" Bounds ;
+WherePred     = Type ":" Bounds
+              | Expr ;                                  (* a predicate: only on a generic free function, and only an
+                                                           entry that starts with `{` or `!`, or is a path followed
+                                                           by `(` (spec/const-generics.md, CG11); elsewhere E0001.
+                                                           The expression takes no struct literal, so `{` after it
+                                                           opens the body *)
 
 StructItem    = "struct" IDENT [ GenericParams ] [ Derives ] [ "repr(C)" ] "{" [ FieldList ] "}" ;
 FieldList     = Field { Sep Field } [ Sep ] ;
@@ -306,6 +311,7 @@ Projection    = "Self" "." IDENT
 GenericArgs   = "<" GenericArg { "," GenericArg } [ "," ] ">" ;
 GenericArg    = Type
               | [ "-" ] INT | "true" | "false" | CHAR   (* a const argument: spec/const-generics.md, CG2 *)
+              | STRING                                  (* a `str` const argument, CG10; not an interpolation *)
               | "{" Expr "}" ;
 ClosureType   = ( "Fn" | "FnMut" | "FnOnce" ) "(" [ Type { "," Type } [ "," ] ] ")" [ ":" Type ] ;
 ```
@@ -465,7 +471,9 @@ Type arguments may follow a member name: `x.is<Circle>()` and `x.downcast<Circle
 function with type parameters of its own (`arguments.md`, TA1), and the `collect` of an iterator, `it.collect<Set<i32>>()`
 (`iterators.md`, IT17). The `<` starts a type list when one parses and its
 closing `>` is followed by `(`, `.`, or `{` — the same look-ahead as rule 8.2, without the uppercase-name requirement;
-otherwise it is a comparison. A list on a callee that takes no type arguments is E0003 (`arguments.md`, TA5).
+otherwise it is a comparison. After the member `field_index` the list is an argument list whatever follows it
+(`1 << T.field_index<F>`, `reflection.md` RFL15): that member is a value, never something to compare. A list on a
+callee that takes no type arguments is E0003 (`arguments.md`, TA5).
 
 ## 7. Patterns
 

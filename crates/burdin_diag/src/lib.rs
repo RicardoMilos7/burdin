@@ -347,6 +347,8 @@ impl Code {
     pub const CONST_EVAL: Code = Code("E0251");
     /// A const argument that cannot be inferred from the call (CG6).
     pub const CONST_INFER: Code = Code("E0252");
+    /// A `where` predicate of a generic function that the call's const arguments make false (CG11).
+    pub const CONST_PREDICATE: Code = Code("E0253");
     /// The build configuration is invalid: a dependency has a `build.bd` that the entry package's
     /// `[build] allow` list does not name, or the list names a package that is not a dependency
     /// (`spec/build-scripts.md`, BS2).

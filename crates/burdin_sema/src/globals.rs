@@ -266,6 +266,9 @@ pub(crate) struct OpIfaces {
 /// module.
 pub(crate) type FnBoundSrc = (usize, burdin_syntax::ast::Type, Vec<(String, Ty)>, usize);
 
+/// A function (`false`) or method (`true`) instance: the template's index and its arguments.
+pub(crate) type InstanceKey = (bool, usize, Vec<Ty>);
+
 #[derive(Default)]
 pub(crate) struct Globals {
     /// How many instances of each spelled name were made. Two instances can spell alike and still differ (a borrowing
@@ -357,6 +360,12 @@ pub(crate) struct Globals {
     pub(crate) from_methods: Vec<FuncId>,
     /// Instances asked for while resolving types and checking calls, to be allocated before the next pass.
     pub(crate) requests: RefCell<Vec<Request>>,
+    /// The call that first asked for each function (`false`) or method (`true`) instance, by template and
+    /// arguments. An error a `str` const argument causes in the instance is reported there (`spec/reflection.md`,
+    /// RFL15).
+    pub(crate) call_origins: RefCell<HashMap<InstanceKey, burdin_diag::Span>>,
+    /// The same calls by the name of the instance they made.
+    pub(crate) instance_origins: HashMap<String, burdin_diag::Span>,
     /// Every module of the embedded `std` package, where the compiler finds the iterator protocol's names.
     pub(crate) std_modules: Vec<usize>,
     /// The `std.Iterator<T>` and `std.Iterable<T>` interfaces, when the standard library declares them.

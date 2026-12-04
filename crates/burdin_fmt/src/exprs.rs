@@ -228,10 +228,12 @@ impl Fmt<'_> {
                     hug = false;
                     block_like = false;
                     match self.kind().clone() {
-                        TokenKind::Ident(_) => {
+                        TokenKind::Ident(member) => {
                             let name = self.tok_doc();
                             let mut doc = concat(vec![dot, name]);
-                            if self.at(&TokenKind::Lt) && lookahead::member_type_args_ahead(&self.raw, self.pos) {
+                            if self.at(&TokenKind::Lt)
+                                && lookahead::member_type_args_ahead(&self.raw, self.pos, &member)
+                            {
                                 // `sh.Shape<i32>.Rect { ... }` and `sh.Wrapper<i32> { ... }` keep the path: the
                                 // arguments are a segment of it, and a `{` after them is a struct literal.
                                 let args = self.angle_args()?;

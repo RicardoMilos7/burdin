@@ -38,7 +38,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             | Ty::Param(_)
             | Ty::Const(_)
             | Ty::Projection { .. }
-            | Ty::TryFromError { .. } => return None,
+            | Ty::TryFromError { .. }
+            | Ty::FieldOf { .. } => return None,
             Ty::Bool => self.cx.bool_type().into(),
             Ty::Char => self.cx.i32_type().into(),
             Ty::Int(i) => self.int_ty(*i).into(),

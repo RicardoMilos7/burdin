@@ -134,6 +134,11 @@ impl Mapper<'_> {
             }
             Item::Derive(d) => {
                 self.ident(&mut d.name);
+                for a in &mut d.assoc {
+                    self.ident(&mut a.name);
+                    self.ty(&mut a.ty);
+                    (self.f)(&mut a.span);
+                }
                 d.methods.iter_mut().for_each(|m| self.fn_decl(m));
                 (self.f)(&mut d.span);
             }
@@ -219,6 +224,9 @@ impl Mapper<'_> {
             self.ty(t);
         }
         self.wheres(&mut d.where_clause);
+        for p in &mut d.preds {
+            self.expr(p);
+        }
         self.block(&mut d.body);
         (self.f)(&mut d.span);
     }

@@ -273,6 +273,9 @@ fn pack<T>(x: T): [u8; 8] {
   created is never asserted.
 - It is not a run-time assertion: `assert` and `debug_assert` do not change, and nothing of a `const assert` reaches
   code generation (CE10).
+- A `where` predicate of a generic function (`const-generics.md`, CG11) is the same check placed on a signature: it is
+  evaluated once per instance, like an assertion in a generic body, but a false one is E0253 at the **call** that
+  made the instance, and a panic is E0222 there.
 
 Tests: `m20_const/const_assert.bd` (passing assertions at module level, in a body, and per instance),
 `const_assert_invalid.bd` (E0226 with and without a message, in a body and in a failing instance, and E0224), and

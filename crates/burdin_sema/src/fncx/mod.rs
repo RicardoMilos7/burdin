@@ -101,6 +101,9 @@ struct FnCx<'a> {
     self_ty: Option<Ty>,
     /// The `self` parameter of the method being checked.
     self_local: Option<LocalId>,
+    /// For a generic instance, the call that first asked for it: where an error its `str` const arguments cause is
+    /// reported (RFL15).
+    pub(super) origin: Option<Span>,
     /// What the type parameters in scope stand for.
     subst: Vec<(String, Ty)>,
     /// The bounds of the type parameters in scope (symbolic checks only).
@@ -184,6 +187,7 @@ impl<'a> FnCx<'a> {
             loops: Vec::new(),
             self_ty,
             self_local: None,
+            origin: None,
             subst: Vec::new(),
             bounds: Vec::new(),
             module,
@@ -348,6 +352,14 @@ impl<'a> FnCx<'a> {
         }
         if args.is_empty() {
             if let Some((_, t)) = self.subst.iter().find(|(n, _)| *n == name.name) {
+                // A const parameter is a value (CG5): `S.len()` calls a method of the value `S`.
+                let is_const = self
+                    .bounds
+                    .iter()
+                    .any(|(n, bs)| *n == name.name && crate::globals::Globals::const_param_ty(bs).is_some());
+                if is_const {
+                    return None;
+                }
                 return Some(PathTy::Ty(t.clone()));
             }
             if let Some(TypeName::GenericAdt(g)) = self.globals.type_name(self.module, &name.name) {

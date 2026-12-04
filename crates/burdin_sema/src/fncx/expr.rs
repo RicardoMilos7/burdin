@@ -66,6 +66,7 @@ impl FnCx<'_> {
                 error_expr(span)
             }
             // `x.downcast<T>` is only meaningful when called; `call` handles the callee before reaching here.
+            K::TypeArgs(..) if let Some(index) = self.field_index_expr(e) => index,
             K::TypeArgs(base, _) => {
                 self.expr(base, None);
                 self.diags.error(

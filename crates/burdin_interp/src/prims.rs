@@ -360,7 +360,8 @@ fn storage(p: &Program, ty: &Ty) -> Option<(u64, u64)> {
         | Ty::Param(_)
         | Ty::Const(_)
         | Ty::Projection { .. }
-        | Ty::TryFromError { .. } => return None,
+        | Ty::TryFromError { .. }
+        | Ty::FieldOf { .. } => return None,
         Ty::Bool => (1, 1),
         Ty::Char => (4, 4),
         Ty::Int(i) => {

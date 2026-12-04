@@ -384,7 +384,9 @@ fn ty_mentions_self(ty: &Ty) -> bool {
         }
         Ty::Any(a) => a.args.iter().any(ty_mentions_self),
         Ty::Projection { self_ty, args, .. } => ty_mentions_self(self_ty) || args.iter().any(ty_mentions_self),
-        Ty::TryFromError { self_ty, source } => ty_mentions_self(self_ty) || ty_mentions_self(source),
+        Ty::TryFromError { self_ty: a, source: b } | Ty::FieldOf { base: a, name: b } => {
+            ty_mentions_self(a) || ty_mentions_self(b)
+        }
         Ty::Fn { sig, .. } => sig.params.iter().any(ty_mentions_self) || ty_mentions_self(&sig.ret),
         Ty::Tuple(ts) => ts.iter().any(ty_mentions_self),
         _ => false,

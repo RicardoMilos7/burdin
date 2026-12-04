@@ -366,6 +366,9 @@ pub struct FnDecl {
     /// (`spec/associated-types.md`, AT8). It is held as a function with no parameters whose body is the initializer,
     /// and is read as `Type.NAME`, without a call.
     pub is_const: bool,
+    /// `where valid_route(PATH)`: the `bool` const expressions a call's const arguments must make true, checked at
+    /// each call (`spec/const-generics.md`, CG11).
+    pub preds: Vec<Expr>,
     pub span: Span,
 }
 

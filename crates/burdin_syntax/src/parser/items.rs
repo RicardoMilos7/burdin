@@ -543,6 +543,7 @@ impl Parser<'_> {
             body,
             has_body,
             is_const: true,
+            preds: Vec::new(),
             span: start.to(self.prev_span()),
         };
         Ok((decl, has_body))
@@ -639,6 +640,7 @@ impl Parser<'_> {
             body: Block { stmts, span: body_span },
             has_body: true,
             is_const: false,
+            preds: Vec::new(),
             span,
         };
         // `crate::error_item::wrap_test_failures` splits the function above into the body
@@ -657,6 +659,7 @@ impl Parser<'_> {
             body: Block { stmts: Vec::new(), span: body_span },
             has_body: true,
             is_const: false,
+            preds: Vec::new(),
             span,
         };
         Ok(TestDecl { name, name_span, attrs, func, body_func, span })
@@ -737,6 +740,7 @@ impl Parser<'_> {
             body: Block { stmts, span: body_span },
             has_body: true,
             is_const: false,
+            preds: Vec::new(),
             span,
         };
         Ok(BenchDecl { name, name_span, func, span })
@@ -926,7 +930,8 @@ impl Parser<'_> {
         self.close(&TokenKind::RParen)?;
         generics = self.desugar_impl_params(generics, &mut params);
         let ret = if self.eat(&TokenKind::Colon) { Some(self.ty()?) } else { None };
-        let where_clause = if self.at(&TokenKind::Where) { self.where_clause()? } else { Vec::new() };
+        let (where_clause, preds) =
+            if self.at(&TokenKind::Where) { self.where_clause_with_preds(true)? } else { (Vec::new(), Vec::new()) };
         if body_optional && !self.at(&TokenKind::LBrace) {
             let span = start.to(self.prev_span());
             let body = Block { stmts: Vec::new(), span };
@@ -944,6 +949,7 @@ impl Parser<'_> {
                     body,
                     has_body: false,
                     is_const: false,
+                    preds,
                     span,
                 },
                 false,
@@ -966,6 +972,7 @@ impl Parser<'_> {
                 body,
                 has_body: true,
                 is_const: false,
+                preds,
                 span,
             },
             true,
@@ -1148,17 +1155,38 @@ impl Parser<'_> {
     }
 
     pub(super) fn where_clause(&mut self) -> PResult<Vec<WherePred>> {
+        Ok(self.where_clause_with_preds(false)?.0)
+    }
+
+    /// A `where` clause: bounds (`T: Bound`), and, on a function (`allow_preds`), `bool` const predicates such as
+    /// `valid_route(PATH)`, `!empty(S)`, or `{ N > 0 }` (`spec/const-generics.md`, CG11). A predicate starts with
+    /// `{`, `!`, or a path followed by `(`, none of which can start a bound.
+    fn where_clause_with_preds(&mut self, allow_preds: bool) -> PResult<(Vec<WherePred>, Vec<Expr>)> {
         self.expect(&TokenKind::Where)?;
+        let mut bounds_list = Vec::new();
         let mut preds = Vec::new();
         loop {
-            let ty = self.ty()?;
-            self.expect(&TokenKind::Colon)?;
-            let bounds = self.bounds()?;
-            preds.push(WherePred { ty, bounds });
+            if crate::lookahead::where_predicate_ahead(&self.toks, self.pos) {
+                let pred = self.expr_r(super::Restriction::NoStructLiteral)?;
+                if allow_preds {
+                    preds.push(pred);
+                } else {
+                    self.diags.error(
+                        Code::SYNTAX,
+                        pred.span,
+                        "a `where` predicate is allowed only on a function: it is checked at each call",
+                    );
+                }
+            } else {
+                let ty = self.ty()?;
+                self.expect(&TokenKind::Colon)?;
+                let bounds = self.bounds()?;
+                bounds_list.push(WherePred { ty, bounds });
+            }
             if !self.eat(&TokenKind::Comma) || self.at(&TokenKind::LBrace) {
                 break;
             }
         }
-        Ok(preds)
+        Ok((bounds_list, preds))
     }
 }

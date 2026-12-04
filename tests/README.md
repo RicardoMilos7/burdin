@@ -392,9 +392,10 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0234 | An interface after a struct's or enum's name that the declaration cannot implement: it has a method with no default body and no `derive` declaration supplies one (`Drop`, `From`, `Display`, ...) |
 | E0240 | `embed` could not read its file: it is missing, unreadable, or (for `str`) not valid UTF-8 text |
 | E0241 | Invalid `embed` use: the path is not a string literal, is absolute, or has `..`, or the expected `[u8; N]` is not the file's length |
-| E0250 | Invalid const generic declaration or argument: a type where a value is expected or the other way round, a const parameter of a type that is not an integer, `bool`, or `char`, or a value that does not fit |
-| E0251 | A const expression (an array length or const argument) that cannot be computed: an unknown name, overflow, a division by zero, or a length out of range |
+| E0250 | Invalid const generic declaration or argument: a type where a value is expected or the other way round, a const parameter of a type that is not an integer, `bool`, `char`, or `str`, a value that does not fit, a local variable as an argument, or a `where` predicate on a function with no const parameters or on a method |
+| E0251 | A const expression (an array length or const argument) that cannot be computed: an unknown name, overflow, a division by zero, a length out of range, or an operator on a string |
 | E0252 | A const generic argument that cannot be inferred from the call |
+| E0253 | A `where` predicate of a generic function is false for the arguments of a call |
 | E0260 | Invalid build configuration: a dependency has a `build.bd` that the entry package's `[build] allow` list does not name, or the list names a package that is not a dependency |
 | E0261 | A build script failed: it did not compile, could not be run, or ended with a non-zero status |
 | E0262 | Invalid generated modules: a generated path is not a module name, a generated module repeats a source module's name, or the output directory cannot be read |
@@ -664,14 +665,16 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     `struct T: Name` applies it as the impl block `Type: Name`, with `where P: Name` on each type parameter. A derive
     cannot take a built-in derive's name (E0233). `spec/reflection.md`, `tests/m21_reflect/`.
 
-27. **Const generics and `embed`.** `const N: usize` (an integer, `bool`, or `char` type) is a generic parameter of
-    a struct, enum, or function; its argument is a literal, a name, or `{ expr }`. A const argument is a value in
+27. **Const generics and `embed`.** `const N: usize` (an integer, `bool`, `char`, or `str` type) is a generic
+    parameter of a struct, enum, or function; its argument is a literal, a name, or `{ expr }`. A generic function's
+    `where` clause may test its const parameters with `bool` predicates, evaluated at compile time for each call's
+    instance (E0253 when false, E0222 when they panic). A const argument is a value in
     `Ty::Const`, so instances, inference, and keys work as for types. Array lengths (`[T; R * C]`, `[0; N]`) are
     const expressions over numbers, const parameters, and constants (E0250 for a type/value mix-up, E0251 when the
     expression cannot be computed, E0252 for an argument nothing determines). `embed("path")` is the contents of a
     file read at compile time, as `str`, with the expected type `[u8; N]` as bytes of that length, or with the
     expected type `[u8]` as a static byte view with no length written (`embed_slice`; RT4). The file is a build input
-    (`--emit-deps`), a missing one is E0240 and a bad path or length E0241. `spec/const-generics.md` CG1-CG9,
+    (`--emit-deps`), a missing one is E0240 and a bad path or length E0241. `spec/const-generics.md` CG1-CG11,
     `spec/const-eval.md` CE12, `tests/m21_reflect/`.
 
 28. **Generic aliases, impls for specific instances, and built-in interfaces on generic types.** `type Pair<T> =

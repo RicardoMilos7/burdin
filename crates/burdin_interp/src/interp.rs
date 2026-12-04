@@ -28,6 +28,9 @@ pub(crate) enum Fault {
     Internal(String, Span),
     /// A `const assert` whose condition is false (CE13): its message, if it has one, and the condition.
     Assert(Option<String>, Span),
+    /// A `where` predicate of a generic function made false by a call (CG11): the function, the call, and the
+    /// predicate.
+    Predicate(String, Span, Span),
 }
 
 pub(crate) enum Unwind {
@@ -53,6 +56,7 @@ impl Fault {
             Fault::Panic(m, _) | Fault::Impure(m, _) | Fault::Budget(m, _) => m,
             Fault::Internal(m, _) => m,
             Fault::Assert(m, _) => m.as_deref().unwrap_or("compile-time assertion failed"),
+            Fault::Predicate(..) => "a `where` predicate is false for this call",
             Fault::Cycle(..) | Fault::Reported => "compile-time evaluation reached itself",
         }
     }
@@ -64,6 +68,7 @@ impl Fault {
             | Fault::Budget(_, s)
             | Fault::Internal(_, s)
             | Fault::Assert(_, s)
+            | Fault::Predicate(_, s, _)
             | Fault::Cycle(_, s) => Some(*s),
             Fault::Reported => None,
         }
@@ -732,9 +737,13 @@ impl<'p, 'c> Interp<'p, 'c> {
                 Value::Variant(*v, out)
             }
             K::ConstCond(x) => self.eval(x, mode)?,
-            K::ConstAssert { cond, message } => {
+            K::ConstAssert { cond, message, predicate } => {
                 if !self.eval(cond, Mode::Use)?.bool() {
-                    return Err(Fault::Assert(message.clone(), cond.span).into());
+                    return Err(match predicate {
+                        Some(at) => Fault::Predicate(message.clone().unwrap_or_default(), e.span, *at),
+                        None => Fault::Assert(message.clone(), cond.span),
+                    }
+                    .into());
                 }
                 Value::Unit
             }

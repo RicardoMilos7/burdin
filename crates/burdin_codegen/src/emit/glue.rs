@@ -274,7 +274,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Never | Ty::Error => Ok(()),
             // A projection is resolved before code generation and owns nothing on its own.
-            Ty::Param(_) | Ty::Const(_) | Ty::Projection { .. } | Ty::TryFromError { .. } => Ok(()),
+            Ty::Param(_) | Ty::Const(_) | Ty::Projection { .. } | Ty::TryFromError { .. } | Ty::FieldOf { .. } => {
+                Ok(())
+            }
             // A reference, a slice, or a raw pointer is a view of someone else's storage: dropping it does
             // nothing.
             Ty::Ref { .. } | Ty::Slice(_) | Ty::CPtr(_) => Ok(()),

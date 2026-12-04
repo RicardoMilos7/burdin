@@ -365,10 +365,94 @@ impl<'t> Sema<'t> {
         }
     }
 
+    /// `fn f<...>(): bool { <pred> }` for the `index`th `where` predicate of the generic function `f`: the same
+    /// parameters and bounds, no value parameters, and the predicate as the body (CG11). Its name has a `#`, so no
+    /// program can name it.
+    fn predicate_fn(&self, f: &ast::FnDecl, pred: &ast::Expr, index: usize) -> &'t ast::FnDecl {
+        let bool_ty = ast::Type {
+            kind: ast::TypeKind::Path(vec![ast::PathSegment {
+                name: ast::Ident { name: "bool".to_string(), span: pred.span },
+                args: Vec::new(),
+            }]),
+            span: pred.span,
+        };
+        Box::leak(Box::new(ast::FnDecl {
+            is_priv: true,
+            is_unsafe: false,
+            is_blocking: false,
+            name: ast::Ident { name: format!("{}#where{index}", f.name.name), span: pred.span },
+            generics: f.generics.clone(),
+            params: Vec::new(),
+            is_vararg: false,
+            ret: Some(bool_ty),
+            where_clause: f.where_clause.clone(),
+            body: ast::Block { stmts: vec![ast::Stmt::Expr(pred.clone())], span: pred.span },
+            has_body: true,
+            is_const: false,
+            preds: Vec::new(),
+            span: pred.span,
+        }))
+    }
+
+    /// Registers a generic function the compiler made, which no name in the program reaches, and returns its index.
+    fn declare_hidden_generic(&mut self, f: &'t ast::FnDecl, module: usize) -> usize {
+        let params: Vec<String> = f.generics.iter().map(|g| g.name.name.clone()).collect();
+        let bounds: Vec<Vec<Bound>> = vec![Vec::new(); params.len()];
+        let env = params.iter().cloned().zip(bounds.iter().cloned()).collect();
+        let subst = params.iter().map(|p| (p.clone(), param_ty(p))).collect();
+        let full = self.globals.qualified(module, &f.name.name);
+        let identity = self.push_fn(FnItem {
+            decl: f,
+            name: full.clone(),
+            module,
+            self_ty: None,
+            subst,
+            bounds: env,
+            symbolic: true,
+            check_body: true,
+            is_unsafe: false,
+            is_exported: false,
+        });
+        let index = self.globals.generic_fns.len();
+        self.globals.generic_fns.push(GenericFn {
+            name: full,
+            module,
+            is_unsafe: false,
+            params,
+            bounds,
+            decl: self.tpl.fns.len(),
+            identity,
+            recv: None,
+            hidden: false,
+            preds: Vec::new(),
+        });
+        self.generic_fn_bounds.push((index, f, module));
+        self.tpl.fns.push(f);
+        index
+    }
+
+    /// E0250 for a `where` predicate anywhere but on a generic free function, the one place a call gives it const
+    /// arguments to test (CG11).
+    fn check_predicate_places(&self, module: usize, diags: &mut Diagnostics) {
+        let file = self.module_asts[module];
+        burdin_syntax::walk::for_each_fn(file, &|_| false, &mut |origin, f| {
+            let Some(first) = f.preds.first() else { return };
+            let what = match origin {
+                burdin_syntax::walk::FnOrigin::Free if f.generics.is_empty() => {
+                    "a `where` predicate tests the const parameters of its function, and this one has none"
+                }
+                burdin_syntax::walk::FnOrigin::Free => return,
+                _ => "a `where` predicate is allowed only on a generic free function, not on a method",
+            };
+            diags.error(Code::INVALID_CONST_GENERIC, first.span, what);
+        });
+    }
+
     /// Functions, constants, extern functions, and the names of generic functions. Impl blocks are registered
     /// after imports resolve, by [`Sema::register_impls`].
     pub(crate) fn declare_values(&mut self, diags: &mut Diagnostics) {
         for module in 0..self.module_asts.len() {
+            self.check_predicate_places(module, diags);
             for item in &self.module_asts[module].items {
                 match item {
                     ast::Item::Fn(f) => {
@@ -428,9 +512,17 @@ impl<'t> Sema<'t> {
                                 identity,
                                 recv: None,
                                 hidden: f.generics.iter().any(|g| g.hidden),
+                                preds: Vec::new(),
                             });
                             self.generic_fn_bounds.push((index, f, module));
                             self.tpl.fns.push(f);
+                            // Each `where` predicate is a hidden generic function of the same parameters that
+                            // returns the predicate, instantiated and evaluated at each call (CG11).
+                            for (i, pred) in f.preds.iter().enumerate() {
+                                let pred_fn = self.predicate_fn(f, pred, i);
+                                let p = self.declare_hidden_generic(pred_fn, module);
+                                self.globals.generic_fns[index].preds.push((p, pred.span));
+                            }
                         }
                         self.globals.modules[module].value_priv.insert(name.clone(), f.is_priv);
                     }

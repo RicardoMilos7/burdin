@@ -369,6 +369,10 @@ impl Sema<'_> {
                     diags,
                 );
             }
+            // An instance's signature may name a field through a `str` const argument (`T.field<F>`, RFL15).
+            if let Some(&call) = self.globals.instance_origins.get(&self.fn_items[i].name) {
+                crate::types::move_to_calls(diags, diags_before, call);
+            }
             if self.globals.from_methods.contains(&tir::FuncId(i))
                 && let Some(p) = sig.params.first_mut()
             {
@@ -913,7 +917,9 @@ pub(crate) fn ty_has_error(ty: &Ty) -> bool {
         Ty::Fn { sig, .. } => ty_has_error(&sig.ret) || sig.params.iter().any(ty_has_error),
         Ty::Any(a) => a.args.iter().any(ty_has_error),
         Ty::Projection { self_ty, args, .. } => ty_has_error(self_ty) || args.iter().any(ty_has_error),
-        Ty::TryFromError { self_ty, source } => ty_has_error(self_ty) || ty_has_error(source),
+        Ty::TryFromError { self_ty: a, source: b } | Ty::FieldOf { base: a, name: b } => {
+            ty_has_error(a) || ty_has_error(b)
+        }
         _ => false,
     }
 }

@@ -426,6 +426,10 @@ pub enum ExprKind {
     ConstAssert {
         cond: Box<Expr>,
         message: Option<String>,
+        /// For the check of a generic function's `where` predicate at a call (`spec/const-generics.md`, CG11): the
+        /// predicate's span. The node's own span is the call, where a false predicate is reported (E0253), and
+        /// `message` names the function.
+        predicate: Option<burdin_diag::Span>,
     },
 }
 

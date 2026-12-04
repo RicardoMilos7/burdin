@@ -52,7 +52,8 @@ impl Globals {
             | Ty::Param(_)
             | Ty::Const(_)
             | Ty::Projection { .. }
-            | Ty::TryFromError { .. } => false,
+            | Ty::TryFromError { .. }
+            | Ty::FieldOf { .. } => false,
         }
     }
 }

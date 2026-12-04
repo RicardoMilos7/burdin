@@ -1,0 +1,15 @@
+//@ compile-fail
+
+// `x.{F}` with a `str` const parameter follows the ordinary visibility rule (spec/reflection.md, RFL15): a `priv`
+// field of a type declared in another package cannot be read, and the error is reported at the call that names it.
+
+use lib.{Account, account}
+
+fn get<T, const F: str>(own x: T): T.field<F> {
+    x.{F}
+}
+
+fn main() {
+    let id = get<Account, "id">(account(1))
+    let balance = get<Account, "balance">(account(2)) //~ E0150
+}

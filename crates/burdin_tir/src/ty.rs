@@ -304,9 +304,18 @@ pub enum Ty {
         /// The source type the conversion takes.
         source: Box<Ty>,
     },
+    /// `T.field<F>`, the type of a field named by a `str` const parameter (`spec/reflection.md`, RFL15), while a
+    /// generic signature or body is checked symbolically. `name` is the parameter (`Ty::Param`) or, when only the
+    /// base is still a parameter, the name itself (a string `Ty::Const`). It is opaque, equal only to itself, and
+    /// resolves to the field's type once the base is concrete and the name known.
+    FieldOf {
+        base: Box<Ty>,
+        name: Box<Ty>,
+    },
     /// A const generic argument: the value `Matrix<f64, 2, 3>` gives `R` and `C`. Values from `1 << 100` up are
     /// expressions over const parameters that sema has not folded yet, only seen while a generic body is checked
-    /// (`spec/const-generics.md`). It has no run-time representation.
+    /// (`spec/const-generics.md`). Values from [`STR_CONST`] up to `STR_CONST + 2^32` are the strings of `str`
+    /// arguments ([`str_const`], CG10). It has no run-time representation.
     Const(i128),
     /// The type of an expression that already produced an error; it matches everything to avoid cascades.
     Error,
@@ -455,11 +464,48 @@ impl fmt::Display for Ty {
                 write!(f, ">.{name}")
             }
             Ty::TryFromError { self_ty, source } => write!(f, "<{self_ty} as TryFrom<{source}>>.Error"),
+            Ty::FieldOf { base, name } => write!(f, "{base}.field<{name}>"),
+            Ty::Const(v) if let Some(text) = const_str(*v) => write!(f, "{text:?}"),
             Ty::Const(v) if *v >= 1 << 100 => f.write_str("_"),
             Ty::Const(v) => write!(f, "{v}"),
             Ty::Error => f.write_str("{error}"),
         }
     }
+}
+
+/// The first [`Ty::Const`] value that stands for a `str` const argument (`spec/const-generics.md`, CG10). The
+/// strings are interned for the whole compilation, so two arguments with equal text are the same value, and so the
+/// same instance.
+pub const STR_CONST: i128 = -(1 << 120);
+
+/// The interned strings, by index, and the index of each.
+type StrTable = (Vec<&'static str>, std::collections::HashMap<&'static str, usize>);
+
+fn const_strs() -> &'static std::sync::Mutex<StrTable> {
+    static STRS: std::sync::OnceLock<std::sync::Mutex<StrTable>> = std::sync::OnceLock::new();
+    STRS.get_or_init(Default::default)
+}
+
+/// The [`Ty::Const`] value of the `str` const argument `text`.
+pub fn str_const(text: &str) -> i128 {
+    let mut table = const_strs().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&i) = table.1.get(text) {
+        return STR_CONST + i as i128;
+    }
+    let leaked: &'static str = Box::leak(text.to_string().into_boxed_str());
+    let i = table.0.len();
+    table.0.push(leaked);
+    table.1.insert(leaked, i);
+    STR_CONST + i as i128
+}
+
+/// The text of a [`Ty::Const`] value made by [`str_const`]; `None` for any other value.
+pub fn const_str(value: i128) -> Option<&'static str> {
+    if !(STR_CONST..STR_CONST + (1 << 32)).contains(&value) {
+        return None;
+    }
+    let table = const_strs().lock().unwrap_or_else(|e| e.into_inner());
+    table.0.get((value - STR_CONST) as usize).copied()
 }
 
 #[cfg(test)]
@@ -621,5 +667,15 @@ mod tests {
         assert!(!stored.is_global());
         assert_eq!(stored.allocator_ty(), Some(&pool));
         assert_eq!(stored.to_string(), "Pool");
+    }
+
+    #[test]
+    fn str_consts_are_interned() {
+        let a = str_const("/users");
+        assert_eq!(str_const("/users"), a);
+        assert_ne!(str_const("/home"), a);
+        assert_eq!(const_str(a), Some("/users"));
+        assert_eq!(const_str(3), None);
+        assert_eq!(Ty::Const(a).to_string(), "\"/users\"");
     }
 }

@@ -1595,9 +1595,9 @@ collection at run time.
 
 ## E0222: Compile-time evaluation panicked
 
-Evaluating a constant (or a compile-time condition) panicked: an explicit
-`panic`, `unreachable`, a failed `assert`, `unwrap` on an empty value, an index out of bounds, a division by zero,
-or an integer overflow in a debug build. The message is the panic message, with a note at the operation that
+Evaluating a constant (or a compile-time condition, a `const assert`, or a `where` predicate of a call) panicked: an
+explicit `panic`, `unreachable`, a failed `assert`, `unwrap` on an empty value, an index out of bounds, a division by
+zero, or an integer overflow in a debug build. The message is the panic message, with a note at the operation that
 panicked. `spec/const-eval.md` CE7.
 
 <!-- error-example: E0222 -->
@@ -1822,10 +1822,11 @@ length, or use `[u8]` to take the bytes without writing a length.
 
 ## E0250: Invalid const generic parameter or argument
 
-A const parameter (`const N: usize`) takes a value of its own type, which is an integer type, `bool`, or `char`; a
-type parameter takes a type. Giving a type where a value is expected, a value where a type is expected, a value that
-does not fit the parameter's type, or declaring a const parameter of another type are all errors.
-`spec/const-generics.md` CG2, CG3.
+A const parameter (`const N: usize`) takes a value of its own type, which is an integer type, `bool`, `char`, or
+`str`; a type parameter takes a type. Giving a type where a value is expected, a value where a type is expected, a
+value that does not fit the parameter's type, a local variable as the value, or declaring a const parameter of another
+type are all errors. So is a `where` predicate on a function with no const parameters or on a method.
+`spec/const-generics.md` CG2, CG3, CG10, CG11.
 
 <!-- error-example: E0250 -->
 ```burdin
@@ -1876,6 +1877,29 @@ fn main() {
 
 **How to fix:** pass an argument or write a type annotation that fixes the value, for example an array of the
 wanted length.
+
+## E0253: `where` predicate is false
+
+A generic function's `where` clause can test its const parameters with a `bool` expression, such as
+`where valid_route(PATH)`. Each call that makes an instance evaluates the predicate at compile time for that call's
+arguments, and this call's arguments make it `false`. The error is at the call, with a note at the predicate. A
+predicate that panics is E0222 instead, with the panic's message. `spec/const-generics.md` CG11.
+
+<!-- error-example: E0253 -->
+```burdin
+fn valid_route(path: str): bool { path.starts_with("/") }
+
+fn route<const PATH: str>(): str where valid_route(PATH) { PATH }
+
+fn main() {
+    let r = route<"users">() //~ E0253
+    println("{}", r)
+}
+```
+<!-- /error-example -->
+
+**How to fix:** pass arguments the predicate accepts (here a path that starts with `/`), or read the predicate's
+function to see what it checks.
 
 ## E0260: Invalid build configuration
 

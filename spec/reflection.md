@@ -1,7 +1,7 @@
 # Reflection and user derives
 
 Milestone 21 adds reflection over types and derives written in Burdin. This page is the exact behavior; the tests are
-`tests/m21_reflect/`. Rule IDs are RFL1-RFL14 and the later rules listed in the table of contents of each section.
+`tests/m21_reflect/`. Rule IDs are RFL1-RFL15 and the later rules listed in the table of contents of each section.
 The decisions it records (issue #167) are: the reflection API is a set of compile-time members of every type, the
 access to a field by a compile-time name is `x.{name}`, and a derive is declared with the `derive` keyword. Issues
 #1209 and #1213 added field types as types, `kind`, `implements`, and the rest of the metadata.
@@ -114,8 +114,9 @@ The unrolled loop is the only `for` evaluated at compile time (`spec/const-eval.
 
 ## RFL5. Computed field access
 
-`x.{name}` reads the field whose name is the compile-time string in the braces. The name is a string literal or the
-`name` of the loop variable of a `for` over `Type.fields`; the access then means exactly `x.that_name`, with
+`x.{name}` reads the field whose name is the compile-time string in the braces. The name is a string literal, the
+`name` of the loop variable of a `for` over `Type.fields`, or a `str` const parameter (RFL15); the access then means
+exactly `x.that_name`, with
 the same rules (a missing field is E0002, a private field E0150, the borrow and move rules of a field). A name that is
 a number names a tuple element: `t.{"0"}` is `t.0`, so a loop over a tuple's `fields` reads each element. It can be
 assigned (`x.{field.name} = v`) and borrowed like any field. A name that is not a compile-time string is E0232.
@@ -131,7 +132,9 @@ costs nothing at run time beyond building the array it is bound to.
 A generic function or impl is checked once symbolically, against its bounds, and once per instance. In the symbolic
 check a type parameter has no members yet: `T.fields`, `T.variants`, and `T.params` are empty arrays, `T.name` is the
 parameter's name, `T.len` is 0, and `T.Element` is an opaque type of its own, only equal to itself. In an instance the
-members are the concrete type's, so `Self.fields` of `Pair<Leaf>` lists `first` and `second`.
+members are the concrete type's, so `Self.fields` of `Pair<Leaf>` lists `first` and `second`. A field named by a `str`
+const parameter (`x.{F}`, `T.field<F>`) is opaque in the same way in the symbolic check, and is the real field in each
+instance (RFL15).
 
 ## RFL8. Derive declarations
 
@@ -299,9 +302,50 @@ for v in Self.variants {
 }
 ```
 
+## RFL15. Fields named by a `str` const parameter (issue #1215)
+
+A generic method can take a field's name as a `str` const parameter (`const-generics.md`, CG10) and be checked where
+it is called, which gives checked setters, getters, and builders without generated code:
+
+```
+struct Builder<T: Default> {
+    value: T
+    set: u64
+}
+
+Builder<T> {
+    fn set<const F: str>(own self, own v: T.field<F>): Builder<T> {
+        let mut b = self
+        b.value.{F} = v
+        b.set |= 1 << T.field_index<F>
+        b
+    }
+}
+
+let b = Builder<Config>.new().set<"port">(8080)
+```
+
+- **`x.{F}`** is the field named by the parameter's string, with every rule of RFL5: a private field is E0150, and it
+  can be read, assigned, borrowed, and moved like a written field.
+- **`T.field<F>`** is the type of that field, usable wherever a type is: a parameter, a return type, an annotation.
+  `T` is any type path and `F` a `str` const parameter or a string literal; any other argument is E0232. A tuple's
+  elements are named by position: with `T = (i32, bool)`, `T.field<"1">` is `bool`.
+- **`T.field_index<F>`** is the field's position in declaration order, a `usize` known while compiling. After
+  `field_index` a `<` always opens the argument, so `1 << T.field_index<F>` reads as written.
+- **Symbolic check.** In the symbolic check of the generic body the name is unknown, so `x.{F}` and `T.field<F>` have
+  an opaque type, `T.field<F>`, equal only to itself: the body can store the value into the field, return it, borrow
+  it, and pass it on, but using it as any other type (`let n: u16 = v`, `v + 1`) is E0003. `T.field_index<F>` is
+  some `usize` there.
+- **Each instance** resolves the field. At a call the parameter types are the instance's, so in
+  `set<"port">(8080)` the literal is checked against `u16`, and a value of another type is E0003 at the argument.
+- **A missing field** (`set<"prot">(8080)`) is E0002 **at the call** that made the instance, with a note at the
+  `x.{F}`, `T.field<F>`, or `T.field_index<F>` that asked for it; so is a private field (E0150). When the signature
+  and the body ask for the same missing field, the call gets one error. A call inside another generic body is
+  reported at that call, for each instance of the body.
+
 ## Tests
 
-`tests/m21_reflect/` covers RFL2-RFL5, RFL8-RFL9, and RFL11-RFL14: `reflect_construct` (derives that build a struct from its fields, rebuild and compare any enum through `Self.{v.name}(p)` and `Self.{v.name} { ... }`, and describe tuple and unit variants), `reflect_construct_invalid` (a field set twice or left out, a value of the wrong type, names not known while compiling, an unknown variant, a pattern on a struct), `reflect_construct_moves` (moving a field out of a borrowed payload), `reflect_construct_packages` (a `priv` field of another package, E0150), `reflect_metadata` (offsets, visibility, doc
+`tests/m21_reflect/` covers RFL2-RFL5, RFL8-RFL9, and RFL11-RFL15: `reflect_construct` (derives that build a struct from its fields, rebuild and compare any enum through `Self.{v.name}(p)` and `Self.{v.name} { ... }`, and describe tuple and unit variants), `reflect_construct_invalid` (a field set twice or left out, a value of the wrong type, names not known while compiling, an unknown variant, a pattern on a struct), `reflect_construct_moves` (moving a field out of a borrowed payload), `reflect_construct_packages` (a `priv` field of another package, E0150), `reflect_metadata` (offsets, visibility, doc
 comments, `path`, `params`, tuple fields, an array's `len` and `Element`), `reflect_metadata_invalid` (E0230 for an
 array's fields and a non-array's `len`, E0231 for the new reserved names), `reflect_type_queries` (a derive that
 recurses through `f.Type.fields`, branches on `kind`, and formats only `Display` fields), `reflect_type_queries_invalid`
@@ -309,4 +353,7 @@ recurses through `f.Type.fields`, branches on `kind`, and formats only `Display`
 `reflect_members` (the members on a struct and an enum),
 `reflect_invalid` (E0230), `reserved_members` (E0231), `computed_field_invalid` (E0232), `derive_describe` (a derive
 that formats any struct), `derive_generic` (a derive on a generic struct and an enum), `derive_associated` (associated constants and types in a derive, read through a bound), `derive_associated_invalid` (missing members, a bad initializer, `Type.NAME()`), `derive_modules` (a derive
-imported with its interface), and `derive_invalid` (E0233).
+imported with its interface), and `derive_invalid` (E0233). RFL15 is `field_param` (a builder, a getter, a borrowing
+accessor, assignment through `x.{F}`, `field_index`, tuple elements), `field_param_invalid` (missing fields at the
+caller's line, a value of the wrong type, the opaque type used as `u16` and in arithmetic), and `field_param_packages`
+(a `priv` field of another package, E0150 at the call).

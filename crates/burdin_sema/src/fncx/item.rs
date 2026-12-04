@@ -294,6 +294,7 @@ fn check_function_with(
         traces,
     );
     cx.ret_span = f.ret.as_ref().map(|r| r.span);
+    cx.origin = globals.instance_origins.get(&item.name).copied();
     cx.infer_returns = infer;
     cx.subst = item.subst.clone();
     cx.bounds = item.bounds.clone();
@@ -334,9 +335,13 @@ fn check_function_with(
         candidates.push(body_ty);
     }
     let locals = std::mem::take(&mut cx.locals);
+    let origin = cx.origin;
     drop(cx);
     if derived {
         diags.truncate(before);
+    }
+    if let Some(call) = origin {
+        crate::types::move_to_calls(diags, before, call);
     }
     if item.symbolic {
         return (stub(item), candidates);

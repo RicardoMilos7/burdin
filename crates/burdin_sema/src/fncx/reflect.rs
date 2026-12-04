@@ -596,6 +596,17 @@ impl FnCx<'_> {
         span: Span,
     ) -> tir::Expr {
         let Some(text) = self.computed_name(name) else {
+            // `x.{F}` in the symbolic check of a body with the `str` const parameter `F`: the field is not known
+            // yet, so the access has the opaque type `T.field<F>` (RFL15), and the instance checks the field.
+            if let Some(param) = self.str_param_name(name) {
+                let base = self.expr(base, None);
+                let base = self.auto_deref(base);
+                if base.ty == Ty::Error {
+                    return error_expr(span);
+                }
+                let ty = Ty::FieldOf { base: Box::new(base.ty.clone()), name: Box::new(Ty::Param(param.into())) };
+                return mk(tir::ExprKind::Field(Box::new(base), 0), ty, span);
+            }
             self.diags.error(
                 Code::INVALID_COMPUTED_FIELD,
                 name.span,
@@ -624,8 +635,23 @@ impl FnCx<'_> {
                 ast::Expr { kind: ast::ExprKind::TupleField(Box::new(base.clone()), position, name.span), span };
             return self.expr(&access, expect);
         }
+        let from_param = self.str_param_name(name).is_some();
+        let before = self.diags.len();
         let ident = ast::Ident { name: text, span: name.span };
-        self.field(base, &ident, expect, span)
+        let access = self.field(base, &ident, expect, span);
+        if from_param {
+            // A missing or private field is the call's error: it is reported where the instance was asked for
+            // (RFL15).
+            let tail: Vec<burdin_diag::Diagnostic> = self.diags.iter().skip(before).cloned().collect();
+            self.diags.truncate(before);
+            for mut d in tail {
+                if (d.code == Code::UNKNOWN_NAME && d.message.starts_with("no field")) || d.code == Code::PRIVATE_ITEM {
+                    d.message.push_str(crate::types::FROM_STR_ARGUMENT);
+                }
+                self.diags.push(d);
+            }
+        }
+        access
     }
 
     /// The compile-time string of a computed field name.
@@ -647,8 +673,64 @@ impl FnCx<'_> {
         if self.lookup(name).is_some() {
             return None;
         }
-        let _ = name;
-        None
+        match self.subst.iter().rev().find(|(n, _)| n == name)? {
+            (_, Ty::Const(v)) => burdin_tir::const_str(*v).map(str::to_string),
+            _ => None,
+        }
+    }
+
+    /// Whether `e` names a `str` const parameter: known in an instance, unknown in a symbolic check (RFL15).
+    fn str_param_name(&self, e: &ast::Expr) -> Option<String> {
+        let ast::ExprKind::Name { name, args } = &e.kind else { return None };
+        if !args.is_empty() || self.lookup(&name.name).is_some() {
+            return None;
+        }
+        let is_str = self.bounds.iter().any(|(n, bs)| {
+            *n == name.name && crate::globals::Globals::const_param_ty(bs).is_some_and(|t| *t == Ty::Str)
+        });
+        let in_subst = self.subst.iter().any(|(n, t)| *n == name.name && matches!(t, Ty::Const(_) | Ty::Param(_)));
+        (is_str && in_subst).then(|| name.name.clone())
+    }
+
+    /// `T.field_index<F>` (RFL15): the position of the field of `T` named by `F`, as a `usize`. In a symbolic
+    /// check, where `F` or `T` is not known, its value is a placeholder that is never run.
+    pub(super) fn field_index_expr(&mut self, e: &ast::Expr) -> Option<tir::Expr> {
+        let ast::ExprKind::TypeArgs(head, args) = &e.kind else { return None };
+        let ast::ExprKind::Field(base, member) = &head.kind else { return None };
+        if member.name != "field_index" || args.len() != 1 {
+            return None;
+        }
+        let ty = match self.type_path(base) {
+            Some(PathTy::Ty(ty)) => ty,
+            _ => self.qualified_type(base)?,
+        };
+        let usize_ty = Ty::Int(tir::IntTy::Usize);
+        let Some((name, from_param)) = crate::globals::Globals::field_name_arg(&args[0], &self.subst) else {
+            self.diags.error(
+                Code::INVALID_COMPUTED_FIELD,
+                args[0].span,
+                "the name in `T.field_index<...>` is a string literal or a `str` const parameter",
+            );
+            return Some(error_expr(e.span));
+        };
+        let crate::types::FieldName::Known(text) = name else {
+            return Some(mk(tir::ExprKind::Int(0), usize_ty, e.span));
+        };
+        let index = match &ty {
+            Ty::Struct(a) => self.globals.structs[a.id].fields.iter().position(|f| f.name == text),
+            Ty::Tuple(ts) => text.parse::<usize>().ok().filter(|i| *i < ts.len()),
+            Ty::Param(_) => return Some(mk(tir::ExprKind::Int(0), usize_ty, e.span)),
+            Ty::Error => return Some(error_expr(e.span)),
+            _ => None,
+        };
+        match index {
+            Some(i) => Some(mk(tir::ExprKind::Int(i as i128), usize_ty, e.span)),
+            None => {
+                let why = if from_param { crate::types::FROM_STR_ARGUMENT } else { "" };
+                self.diags.error(Code::UNKNOWN_NAME, e.span, format!("no field `{text}` on type `{ty}`{why}"));
+                Some(error_expr(e.span))
+            }
+        }
     }
 
     /// `item.has<A>()` or `Type.has<A>()` on an annotation (RFL13), when the checker knows the answer.

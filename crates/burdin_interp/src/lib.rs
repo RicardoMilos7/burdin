@@ -228,6 +228,10 @@ fn report(p: &Program, diags: &mut Diagnostics, fault: Fault, trace: &[(String, 
             report_assert(diags, msg.as_deref(), cond, None);
             return;
         }
+        Fault::Predicate(func, call, pred) => {
+            report_predicate(diags, &func, call, pred);
+            return;
+        }
         Fault::Cycle(id, used) => {
             let name = &p.consts[id].name;
             diags
@@ -272,6 +276,15 @@ fn report_assert(diags: &mut Diagnostics, message: Option<&str>, cond: Span, ins
     if instance.is_some() {
         d.help("a `const assert` in a generic body is evaluated once for each instance");
     }
+}
+
+/// E0253: the const arguments of a call make a `where` predicate of the generic function `func` false (CG11),
+/// reported at the call with a note at the predicate.
+fn report_predicate(diags: &mut Diagnostics, func: &str, call: Span, pred: Span) {
+    let d =
+        diags.error(Code::CONST_PREDICATE, call, format!("the `where` predicate of `{func}` is false for this call"));
+    d.label(call, "the predicate is false for these arguments");
+    d.note(pred, "the predicate, evaluated for this call");
 }
 
 fn internal_message(msg: &str) -> String {
@@ -336,8 +349,18 @@ impl BodyCx<'_, '_, '_> {
                 report_assert(self.rw.diags, message.as_deref(), cond, self.instance);
                 None
             }
+            Err((Fault::Predicate(func, call, pred), _)) => {
+                report_predicate(self.rw.diags, &func, call, pred);
+                None
+            }
             Err((fault, trace)) => {
-                report(self.rw.p, self.rw.diags, fault, &trace, e.span, "this condition");
+                let what = match &e.kind {
+                    K::ConstAssert { predicate: Some(_), message: Some(func), .. } => {
+                        format!("the `where` predicate of `{func}`")
+                    }
+                    _ => "this condition".to_string(),
+                };
+                report(self.rw.p, self.rw.diags, fault, &trace, e.span, &what);
                 None
             }
         }

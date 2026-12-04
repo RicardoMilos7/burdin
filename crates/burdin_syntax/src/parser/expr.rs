@@ -174,9 +174,10 @@ impl Parser<'_> {
                         TokenKind::Ident(name) => {
                             let t = self.bump();
                             let span = e.span.to(t.span);
+                            let member = name.clone();
                             e = Expr { kind: ExprKind::Field(Box::new(e), Ident { name, span: t.span }), span };
                             // `x.downcast<Circle>()`: type arguments on a member name (spec/existentials.md, AN6).
-                            if self.at(&TokenKind::Lt) && self.member_type_args_ahead() {
+                            if self.at(&TokenKind::Lt) && self.member_type_args_ahead(&member) {
                                 let args = self.expr_generic_args()?;
                                 let span = e.span.to(self.prev_span());
                                 e = Expr { kind: ExprKind::TypeArgs(Box::new(e), args), span };
@@ -297,8 +298,8 @@ impl Parser<'_> {
 
     /// Whether the current `<` (right after a member name) starts a type-argument list rather than a comparison
     /// (`crate::lookahead::member_type_args_ahead`).
-    fn member_type_args_ahead(&self) -> bool {
-        crate::lookahead::member_type_args_ahead(&self.toks, self.pos)
+    fn member_type_args_ahead(&self, member: &str) -> bool {
+        crate::lookahead::member_type_args_ahead(&self.toks, self.pos, member)
     }
 
     pub(super) fn can_start_expr(kind: &TokenKind) -> bool {

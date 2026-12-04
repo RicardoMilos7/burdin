@@ -152,6 +152,10 @@ impl Globals {
                 if let Some(ty) = reflect_type_path(segments, subst, named) {
                     return ty;
                 }
+                // `T.field<F>`: the type of a field named while compiling (`spec/reflection.md`, RFL15).
+                if let Some(ty) = self.field_type_path(segments, ty.span, self_ty, subst, bounds, module, diags) {
+                    return ty;
+                }
                 let names: Vec<String> = segments[..segments.len() - 1].iter().map(|s| s.name.name.clone()).collect();
                 let Some(target) = self.resolve_module_path(module, &names) else {
                     if let Some(ty) = self.resolve_shorthand_projection(segments, self_ty, subst, bounds, module, diags)
@@ -841,7 +845,12 @@ impl Globals {
             Ty::Struct(_) | Ty::Enum(_) => {
                 self.has_derived_eq_in(ty, env) || self.implements_eq_iface(ty, env) || self.eq_from_order(ty, env)
             }
-            Ty::Heap(_, _) | Ty::CPtr(_) | Ty::Fn { .. } | Ty::TryFromError { .. } | Ty::Any(_) => false,
+            Ty::Heap(_, _)
+            | Ty::CPtr(_)
+            | Ty::Fn { .. }
+            | Ty::TryFromError { .. }
+            | Ty::FieldOf { .. }
+            | Ty::Any(_) => false,
             Ty::Ref { .. } | Ty::Slice(_) => false,
         }
     }
@@ -904,7 +913,7 @@ impl Globals {
                             e.variants.iter().all(|v| v.fields.iter().all(|f| self.is_clone_in(&f.ty, env)))
                         }))
             }
-            Ty::Fn { .. } | Ty::Any(_) | Ty::Const(_) | Ty::TryFromError { .. } => false,
+            Ty::Fn { .. } | Ty::Any(_) | Ty::Const(_) | Ty::TryFromError { .. } | Ty::FieldOf { .. } => false,
         }
     }
 
@@ -942,6 +951,122 @@ pub(crate) fn check_storable(ty: &Ty, span: Span, what: &str, diags: &mut Diagno
             format!("`{ty}` is a view of other storage, so it cannot be used as {what}"),
         );
     }
+}
+
+/// Marks the message of an error that a `str` const argument causes in a generic instance, which is reported at the
+/// call that made the instance (`spec/reflection.md`, RFL15; [`move_to_calls`]).
+pub(crate) const FROM_STR_ARGUMENT: &str = ", which a `str` const argument names";
+
+/// Moves the errors from `before` on that a `str` const argument caused ([`FROM_STR_ARGUMENT`]) to `call`, the call
+/// that made the instance, with a note where the field was asked for. The signature and the body of an instance often
+/// ask for the same missing field; the two errors then have the same text at the same call, so only one is kept.
+pub(crate) fn move_to_calls(diags: &mut Diagnostics, before: usize, call: Span) {
+    if !diags.iter().skip(before).any(|d| d.message.contains(FROM_STR_ARGUMENT)) {
+        return;
+    }
+    let tail: Vec<burdin_diag::Diagnostic> = diags.iter().skip(before).cloned().collect();
+    diags.truncate(before);
+    for mut d in tail {
+        if d.message.contains(FROM_STR_ARGUMENT) {
+            let asked = d.span;
+            d.span = call;
+            d.labels.clear();
+            d.label(call, "in the instance this call makes");
+            d.note(asked, "the field is asked for here");
+        }
+        diags.push(d);
+    }
+}
+
+impl Globals {
+    /// `X.field<F>` (`spec/reflection.md`, RFL15): the type of the field of `X` named by `F`, a string literal or a
+    /// `str` const parameter. When either is not known yet (the symbolic check of a generic body), the type is
+    /// opaque: `T.field<F>`, equal only to itself. `None` when the path is not of this form.
+    #[allow(clippy::too_many_arguments)]
+    fn field_type_path(
+        &self,
+        segments: &[ast::PathSegment],
+        span: Span,
+        self_ty: Option<&Ty>,
+        subst: &[(String, Ty)],
+        bounds: &[(String, Vec<crate::generics::Bound>)],
+        module: usize,
+        diags: &mut Diagnostics,
+    ) -> Option<Ty> {
+        let (last, prefix) = segments.split_last()?;
+        if last.name.name != "field" || last.args.len() != 1 || prefix.is_empty() {
+            return None;
+        }
+        let base = ast::Type { kind: ast::TypeKind::Path(prefix.to_vec()), span };
+        let base = self.resolve_type_bounded(&base, self_ty, subst, bounds, module, diags);
+        let (name, from_param) = match Self::field_name_arg(&last.args[0], subst) {
+            Some(found) => found,
+            None => {
+                diags.error(
+                    Code::INVALID_COMPUTED_FIELD,
+                    last.args[0].span,
+                    "the name in `T.field<...>` is a string literal or a `str` const parameter",
+                );
+                return Some(Ty::Error);
+            }
+        };
+        let text = match name {
+            _ if base == Ty::Error => return Some(Ty::Error),
+            FieldName::Param(p) => {
+                return Some(Ty::FieldOf { base: Box::new(base), name: Box::new(Ty::Param(p.into())) });
+            }
+            FieldName::Known(text) if self.ty_has_param(&base) => {
+                let name = Box::new(Ty::Const(burdin_tir::str_const(&text)));
+                return Some(Ty::FieldOf { base: Box::new(base), name });
+            }
+            FieldName::Known(text) => text,
+        };
+        match self.field_ty_of(&base, &text) {
+            Some(ty) => Some(ty),
+            None => {
+                let why = if from_param { FROM_STR_ARGUMENT } else { "" };
+                diags.error(Code::UNKNOWN_NAME, span, format!("no field `{text}` on type `{base}`{why}"));
+                Some(Ty::Error)
+            }
+        }
+    }
+
+    /// The type of the field named `text` of a concrete struct or tuple, or `None` when it has no such field.
+    pub(crate) fn field_ty_of(&self, base: &Ty, text: &str) -> Option<Ty> {
+        match base {
+            Ty::Struct(a) => self.structs[a.id].fields.iter().find(|f| f.name == text).map(|f| f.ty.clone()),
+            Ty::Tuple(ts) => text.parse::<usize>().ok().and_then(|i| ts.get(i).cloned()),
+            _ => None,
+        }
+    }
+
+    /// The field name a `field<...>` or `field_index<...>` argument gives: a string literal, or a `str` const
+    /// parameter, known in an instance and not in a symbolic check. The flag is whether it came from a parameter.
+    pub(crate) fn field_name_arg(arg: &ast::Type, subst: &[(String, Ty)]) -> Option<(FieldName, bool)> {
+        match &arg.kind {
+            ast::TypeKind::Const(e) => match &e.kind {
+                ast::ExprKind::Str(text) => Some((FieldName::Known(text.clone()), false)),
+                _ => None,
+            },
+            ast::TypeKind::Path(segs) if segs.len() == 1 && segs[0].args.is_empty() => {
+                let name = &segs[0].name.name;
+                match subst.iter().rev().find(|(n, _)| n == name).map(|(_, t)| t) {
+                    Some(Ty::Const(v)) => {
+                        burdin_tir::const_str(*v).map(|text| (FieldName::Known(text.to_string()), true))
+                    }
+                    Some(Ty::Param(_)) => Some((FieldName::Param(name.clone()), true)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A field name of `field<...>`: known, or a `str` const parameter of a symbolic check.
+pub(crate) enum FieldName {
+    Known(String),
+    Param(String),
 }
 
 /// A type path that names a type-valued reflection member: `f.Type` for the variable of an unrolled loop over fields

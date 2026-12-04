@@ -129,6 +129,9 @@ pub(crate) struct GenericFn {
     /// Whether a parameter is written `impl I`, which adds a hidden type parameter the call infers: such a
     /// function takes no explicit type arguments (`spec/arguments.md`, TA4).
     pub hidden: bool,
+    /// The function's `where` predicates (`spec/const-generics.md`, CG11): for each, the hidden generic function
+    /// that computes it and the predicate's span. Each call with known arguments evaluates them while compiling.
+    pub preds: Vec<(usize, burdin_diag::Span)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -426,7 +429,7 @@ impl Globals {
         match ty {
             Ty::Param(_) => true,
             // An unresolved projection belongs to symbolic code; it is resolved once the self type is concrete.
-            Ty::Projection { .. } | Ty::TryFromError { .. } => true,
+            Ty::Projection { .. } | Ty::TryFromError { .. } | Ty::FieldOf { .. } => true,
             Ty::Const(v) => *v >= crate::consteval::SYM_CONST,
             Ty::Array(inner, n) => *n >= crate::consteval::SYM_LEN || self.ty_has_param(inner),
             Ty::Ref { inner, .. } | Ty::Slice(inner) | Ty::CPtr(inner) => self.ty_has_param(inner),
@@ -491,9 +494,9 @@ impl Globals {
                 let a = args.iter().map(|t| self.ty_depth_with(t, adt_memo, sig_memo)).max().unwrap_or(0);
                 1 + s.max(a)
             }
-            Ty::TryFromError { self_ty, source } => {
-                let s = self.ty_depth_with(self_ty, adt_memo, sig_memo);
-                let src = self.ty_depth_with(source, adt_memo, sig_memo);
+            Ty::TryFromError { self_ty: a, source: b } | Ty::FieldOf { base: a, name: b } => {
+                let s = self.ty_depth_with(a, adt_memo, sig_memo);
+                let src = self.ty_depth_with(b, adt_memo, sig_memo);
                 1 + s.max(src)
             }
             Ty::Struct(_) | Ty::Enum(_) => {
@@ -645,6 +648,21 @@ impl Globals {
                     return Ty::TryFromError { self_ty: Box::new(new_self), source: Box::new(new_source) };
                 }
                 self.try_from_error_of(&new_self, &new_source).unwrap_or(Ty::Error)
+            }
+            // A field type resolves once the base is concrete and the name known (`spec/reflection.md`, RFL15). A
+            // missing field is reported where the instance's signature or body names it, so it stays silent here.
+            Ty::FieldOf { base, name } => {
+                let base = self.subst_ty(base, env);
+                let name = self.subst_ty(name, env);
+                let text = match name {
+                    Ty::Const(v) => burdin_tir::const_str(v),
+                    _ => None,
+                };
+                match text {
+                    _ if base == Ty::Error || name == Ty::Error => Ty::Error,
+                    Some(text) if !self.ty_has_param(&base) => self.field_ty_of(&base, text).unwrap_or(Ty::Error),
+                    _ => Ty::FieldOf { base: Box::new(base), name: Box::new(name) },
+                }
             }
             // A projection normalizes to the implementation's binding once the self type is concrete
             // (`spec/associated-types.md`, AT3, AT4). With a bare parameter (or an error) it stays opaque.
