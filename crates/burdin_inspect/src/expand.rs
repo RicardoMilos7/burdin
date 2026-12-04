@@ -24,7 +24,7 @@ use burdin_diag::{FileId, Span};
 use burdin_syntax::ast;
 use burdin_tir::visit::{Visit, walk_expr};
 use burdin_tir::{ExprKind as T, Program, Ty};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 /// One source file the program was built from, outside the standard library.
@@ -223,10 +223,11 @@ impl<'p> Cx<'p> {
         cx
     }
 
-    /// This context with the expressions of `e` added over it: what one item of an unrolled `for` holds.
-    fn with(&self, program: &'p Program, e: &'p burdin_tir::Expr) -> Cx<'p> {
-        let mut cx = self.clone();
-        let mut c = Collect { program, map: &mut cx.map, replace: true, seen_closures: HashSet::new() };
+    /// A context with only the expressions of `e`: what one item of an unrolled `for` holds, with no spans left over
+    /// from sibling iterations.
+    fn of_expr(program: &'p Program, e: &'p burdin_tir::Expr) -> Cx<'p> {
+        let mut cx = Cx::default();
+        let mut c = Collect { program, map: &mut cx.map, replace: false, seen_closures: HashSet::new() };
         c.expr(e);
         cx
     }
@@ -267,6 +268,10 @@ struct Expander<'a> {
     derives: HashMap<String, (&'a ast::DeriveDecl, FileId)>,
     /// Nesting depth of interpolation holes being rendered: a string literal cannot be printed inside one.
     in_hole: Cell<u32>,
+    /// Active unrolled reflection loops whose pattern has no `let` binding in the expansion: `(pattern names, leaked)`.
+    /// If an unexpanded expression inside the body still names one of them, `leaked` becomes `true` and the loop is
+    /// left as written (INS6).
+    unrolled_vars: RefCell<Vec<(HashSet<String>, bool)>>,
 }
 
 impl<'a> Expander<'a> {
@@ -289,6 +294,7 @@ impl<'a> Expander<'a> {
             functions,
             derives,
             in_hole: Cell::new(0),
+            unrolled_vars: RefCell::new(Vec::new()),
         }
     }
 
@@ -504,10 +510,17 @@ impl<'a> Expander<'a> {
         }
     }
 
-    /// `Type: Name { ... }`, with every method of the derive expanded for this type, or `None` when a method has no
-    /// typed counterpart for the type.
+    /// `Type: Name { ... }`, with every associated type and method of the derive expanded for this type, or `None`
+    /// when a method has no typed counterpart for the type.
     fn derive_impl(&self, type_name: &str, decl: &ast::DeriveDecl, _file: FileId, plan: &mut Plan) -> Option<String> {
         let mut methods = String::new();
+        for a in &decl.assoc {
+            let text = self.slice(a.span)?;
+            if !methods.is_empty() {
+                methods.push('\n');
+            }
+            methods.push_str(&indent_block(text, "    "));
+        }
         let mut units: Vec<Unit> = Vec::new();
         for m in &decl.methods {
             let candidates = self.functions.get(&(m.span.file.0, m.span.lo))?;
@@ -565,6 +578,32 @@ impl<'a> Expander<'a> {
     }
 
     fn default_text(&self, e: &ast::Expr, cx: &Cx<'a>) -> String {
+        use ast::ExprKind as K;
+        if !self.unrolled_vars.borrow().is_empty() {
+            match &e.kind {
+                K::Name { name, .. } => self.note_unexpanded_name(&name.name),
+                K::IfLet { pattern, .. } | K::WhileLet { pattern, .. } => self.check_pattern_leaks(pattern),
+                K::Match(_, arms) => {
+                    for arm in arms {
+                        if let Some(p) = &arm.pattern {
+                            self.check_pattern_leaks(p);
+                        }
+                    }
+                }
+                K::StructLit(_, _, inits, _) | K::TargetStruct(inits, _) | K::ReflectLit { fields: inits, .. } => {
+                    for init in inits {
+                        if let Some(each) = &init.each {
+                            self.check_expr_leaks(&each.iter);
+                            self.check_expr_leaks(&each.name);
+                            if let Some(v) = &init.value {
+                                self.check_expr_leaks(v);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut kids = Vec::new();
         children(e, &mut kids);
         if matches!(e.kind, ast::ExprKind::Interp(_)) {
@@ -576,13 +615,83 @@ impl<'a> Expander<'a> {
         self.with_children(e.span, kids, cx)
     }
 
+    fn note_unexpanded_name(&self, name: &str) {
+        for (vars, leaked) in self.unrolled_vars.borrow_mut().iter_mut() {
+            if vars.contains(name) {
+                *leaked = true;
+            }
+        }
+    }
+
+    fn check_pattern_leaks(&self, p: &ast::Pattern) {
+        use ast::PatternKind as P;
+        match &p.kind {
+            P::ReflectVariant { name, .. } => self.check_expr_leaks(name),
+            P::Tuple(ps) | P::Or(ps) | P::TupleStruct(_, ps) | P::Slice(ps) => {
+                ps.iter().for_each(|p| self.check_pattern_leaks(p));
+            }
+            P::Struct(_, fields, _) => {
+                for f in fields {
+                    if let Some(p) = &f.pattern {
+                        self.check_pattern_leaks(p);
+                    }
+                }
+            }
+            P::At(_, p) => self.check_pattern_leaks(p),
+            P::Wild | P::Binding { .. } | P::Lit(_) | P::Range(..) | P::Path(_) | P::Rest(_) | P::Typed { .. } => {}
+        }
+    }
+
+    fn check_expr_leaks(&self, e: &ast::Expr) {
+        use ast::ExprKind as K;
+        match &e.kind {
+            K::Name { name, .. } => self.note_unexpanded_name(&name.name),
+            K::IfLet { pattern, .. } | K::WhileLet { pattern, .. } => self.check_pattern_leaks(pattern),
+            K::Match(_, arms) => {
+                for arm in arms {
+                    if let Some(p) = &arm.pattern {
+                        self.check_pattern_leaks(p);
+                    }
+                }
+            }
+            K::StructLit(_, _, inits, _) | K::TargetStruct(inits, _) | K::ReflectLit { fields: inits, .. } => {
+                for init in inits {
+                    if let Some(each) = &init.each {
+                        self.check_expr_leaks(&each.iter);
+                        self.check_expr_leaks(&each.name);
+                        if let Some(v) = &init.value {
+                            self.check_expr_leaks(v);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut kids = Vec::new();
+        children(e, &mut kids);
+        for kid in kids {
+            self.check_expr_leaks(kid);
+        }
+    }
+
     fn expr_text(&self, e: &ast::Expr, cx: &Cx<'a>) -> String {
         use ast::ExprKind as K;
         let typed = cx.at(e.span);
         let replaced = match &e.kind {
             K::If { then_block, else_expr, .. } => self.const_if_text(then_block, else_expr.as_deref(), typed, cx),
             K::For { pattern, iter, body, .. } if is_reflection_iterable(iter) => {
-                typed.and_then(|t| self.reflection_for_text(e, pattern, body, t, cx))
+                if let Some(t) = typed
+                    && let Some(unrolled) = self.reflection_for_text(e, pattern, body, t)
+                {
+                    return unrolled;
+                }
+                if typed.is_some_and(is_unrolled_block) {
+                    if !self.unrolled_vars.borrow().is_empty() {
+                        self.check_expr_leaks(e);
+                    }
+                    return self.slice(e.span).unwrap_or_default().to_string();
+                }
+                None
             }
             K::Binary(..) | K::Unary(..) | K::Index(..) => self.operator_text(e, typed, cx),
             K::Call(callee, args) => self.call_text(e, callee, args, typed, cx),
@@ -664,7 +773,6 @@ impl<'a> Expander<'a> {
         pattern: &ast::Pattern,
         body: &ast::Block,
         typed: &'a burdin_tir::Expr,
-        cx: &Cx<'a>,
     ) -> Option<String> {
         let mut items: Vec<&'a burdin_tir::Expr> = Vec::new();
         match &typed.kind {
@@ -682,21 +790,36 @@ impl<'a> Expander<'a> {
             }
             _ => return None,
         }
+        let mut names = Vec::new();
+        pattern_names(pattern, &mut names);
         let indent = self.line_indent(e.span);
         let mut out = String::new();
         for (n, item) in items.iter().enumerate() {
-            let icx = cx.with(self.program, item);
+            let icx = Cx::of_expr(self.program, item);
             let binding = self.iteration_binding(pattern, item);
             if n > 0 {
                 out.push('\n');
                 out.push_str(&indent);
             }
-            let body_text = self.block_text(body, &icx);
             match binding {
                 Some(Some(let_text)) => {
+                    let body_text = self.block_text(body, &icx);
                     out.push_str(&format!("{{\n{indent}    {let_text}\n{indent}    {body_text}\n{indent}}}"));
                 }
-                Some(None) => out.push_str(&body_text),
+                Some(None) => {
+                    let body_text = if names.is_empty() {
+                        self.block_text(body, &icx)
+                    } else {
+                        self.unrolled_vars.borrow_mut().push((names.iter().cloned().collect(), false));
+                        let text = self.block_text(body, &icx);
+                        let (_, leaked) = self.unrolled_vars.borrow_mut().pop().unwrap();
+                        if leaked {
+                            return None;
+                        }
+                        text
+                    };
+                    out.push_str(&body_text);
+                }
                 None => return None,
             }
         }
@@ -838,20 +961,26 @@ impl<'a> Expander<'a> {
         while let Ty::Ref { inner, .. } = ty {
             ty = inner;
         }
-        let Ty::Struct(adt) = ty else { return None };
-        let field = self.program.structs.get(adt.id)?.fields.get(*index)?;
-        Some(format!("{}.{}", self.receiver_text(recv, cx), field.name))
+        match ty {
+            Ty::Struct(adt) => {
+                let field = self.program.structs.get(adt.id)?.fields.get(*index)?;
+                Some(format!("{}.{}", self.receiver_text(recv, cx), field.name))
+            }
+            Ty::Tuple(_) => Some(format!("{}.{index}", self.receiver_text(recv, cx))),
+            _ => None,
+        }
     }
 
     /// A reflection member (`field.name`, `Self.name`, `variant.arity`) that evaluated to a literal.
     fn reflected_text(&self, typed: &burdin_tir::Expr) -> Option<String> {
-        let typed = peel_wrappers(typed);
-        let literal = matches!(typed.kind, T::Int(_) | T::Bool(_) | T::Str(_) | T::Char(_))
-            || matches!(&typed.kind, T::Builtin(burdin_tir::Builtin::StringFrom, a) if matches!(a[..], [burdin_tir::Expr { kind: T::Str(_), .. }]));
+        let inner = peel_wrappers(typed);
+        let literal = matches!(inner.kind, T::Int(_) | T::Bool(_) | T::Str(_) | T::Char(_))
+            || matches!(&inner.kind, T::Builtin(burdin_tir::Builtin::StringFrom, a) if matches!(a[..], [burdin_tir::Expr { kind: T::Str(_), .. }]));
         if !literal {
             return None;
         }
-        self.hole_safe(self.value_text(typed)?)
+        let text = self.value_text(typed).or_else(|| self.value_text(inner))?;
+        self.hole_safe(text)
     }
 
     // ----- values --------------------------------------------------------------------------------------------
@@ -1226,21 +1355,30 @@ fn children<'e>(e: &'e ast::Expr, out: &mut Vec<&'e ast::Expr>) {
         }
         K::Closure { body, .. } => out.push(body),
         K::StructLit(_, _, inits, base) | K::TargetStruct(inits, base) => {
-            out.extend(inits.iter().filter_map(|i| i.value.as_ref()));
+            out.extend(inits.iter().filter(|i| i.each.is_none()).filter_map(|i| i.value.as_ref()));
             out.extend(base.as_deref());
         }
         K::ReflectLit { ty, name, fields } => {
             out.push(ty);
             out.push(name);
-            out.extend(fields.iter().filter_map(|i| i.value.as_ref()));
+            out.extend(fields.iter().filter(|i| i.each.is_none()).filter_map(|i| i.value.as_ref()));
         }
     }
 }
 
-/// Whether a `for` iterable is `Type.fields` or `Type.variants`: the loop `burdin expand` shows unrolled
-/// (`spec/reflection.md`, RFL4).
+/// Whether a `for` iterable is `Type.fields`, `Type.variants`, or `Type.params`: the loop `burdin expand` shows
+/// unrolled (`spec/reflection.md`, RFL4).
 fn is_reflection_iterable(iter: &ast::Expr) -> bool {
-    matches!(&iter.kind, ast::ExprKind::Field(_, member) if member.name == "fields" || member.name == "variants")
+    matches!(
+        &iter.kind,
+        ast::ExprKind::Field(_, member) if matches!(member.name.as_str(), "fields" | "variants" | "params")
+    )
+}
+
+/// Whether `typed` is an unrolled compile-time `for` block (every statement is an iteration expression, with no
+/// iterator `let`).
+fn is_unrolled_block(typed: &burdin_tir::Expr) -> bool {
+    matches!(&typed.kind, T::Block(b) if b.stmts.iter().all(|s| matches!(s, burdin_tir::Stmt::Expr(_))))
 }
 
 #[cfg(test)]
