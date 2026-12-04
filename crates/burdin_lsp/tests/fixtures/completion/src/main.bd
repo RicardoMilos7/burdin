@@ -2,10 +2,6 @@ use util.twice
 
 /// Something that describes itself.
 interface Describe {
-    fn describe(self): String
-}
-
-derive Describe {
     fn describe(self): String {
         String.from(Self.name)
     }

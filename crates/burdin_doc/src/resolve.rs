@@ -103,7 +103,6 @@ pub(crate) fn declaration(item: &Item, text: &str) -> Option<(String, Kind, bool
         Item::Interface(i) => (&i.name.name, Kind::Interface, i.is_priv),
         Item::TypeAlias(a) => (&a.name.name, Kind::TypeAlias, a.is_priv),
         Item::Const(c) => (&c.name.name, Kind::Constant, c.is_priv),
-        Item::Derive(d) => (&d.name.name, Kind::Derive, d.is_priv),
         Item::Annotation(a) => (&a.name.name, Kind::Annotation, a.is_priv),
         Item::ExternFn(x) => (&x.decl.name.name, Kind::ExternFunction, x.decl.is_priv),
         _ => return None,

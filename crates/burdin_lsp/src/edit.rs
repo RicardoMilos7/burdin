@@ -393,7 +393,7 @@ fn completion_kind(kind: Kind) -> u32 {
         Kind::Struct | Kind::Alias => 22,
         Kind::Enum => 13,
         Kind::Variant => 20,
-        Kind::Interface | Kind::Derive | Kind::Annotation => 8,
+        Kind::Interface | Kind::Annotation => 8,
         Kind::Const => 21,
         Kind::Impl => 7,
     }
@@ -744,7 +744,7 @@ fn top_level_block(text: &str, ix: &FileIndex, brace: usize) -> Block {
         first = head.next();
     }
     match first {
-        Some(Tk::Keyword("interface" | "derive")) => Block::Methods,
+        Some(Tk::Keyword("interface")) => Block::Methods,
         Some(Tk::Keyword("fn" | "extern" | "const")) => Block::Code,
         Some(Tk::Ident(word)) if word == "test" || word == "bench" => Block::Code,
         Some(Tk::Ident(_) | Tk::SelfType) => Block::Methods,
@@ -2327,7 +2327,7 @@ fn declared_interfaces(head: &str) -> Vec<String> {
     list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
-/// In the `: A, B` list after a type's name: the compiler's derives and the `derive` declarations the file can name.
+/// In the `: A, B` list after a type's name: the compiler's derives and the interfaces the file can name.
 fn derive_completions(
     r: &mut Resolver,
     official: &OfficialIndex,
@@ -2351,32 +2351,25 @@ fn derive_completions(
         })
         .collect();
     let all = r.all_items();
-    for (file, item) in all.iter().filter(|(_, i)| i.kind == Kind::Derive) {
+    for (file, item) in all.iter().filter(|(_, i)| i.kind == Kind::Interface) {
         let visible =
             file == path || imported.contains(&item.name.as_str()) || (file.starts_with("<std>/") && !item.is_priv);
         if visible {
             out.item(item, 1);
         }
     }
-    // The derives of the official packages: accepting one imports it, with the names its body needs, since a derive's
-    // body resolves its names where it is applied (`spec/reflection.md`, RFL8): `use args.{Args, Command}`.
     for (package, api) in official.packages() {
-        for (derive, needs) in &api.derives {
-            if imported.contains(&derive.name.as_str()) {
+        for iface in api.items.iter().filter(|i| i.kind == Kind::Interface && !i.is_priv) {
+            if imported.contains(&iface.name.as_str()) {
                 continue;
             }
-            let mut names = vec![derive.name.clone()];
-            names.extend(needs.iter().filter(|n| !imported.contains(&n.as_str())).cloned());
-            let import = match names.as_slice() {
-                [one] => format!("{package}.{one}"),
-                _ => format!("{package}.{{{}}}", names.join(", ")),
-            };
+            let import = format!("{package}.{}", iface.name);
             let from = out.items.len();
-            out.item(derive, 2);
+            out.item(iface, 2);
             let edit = imports.edit(&import);
             attach_edit(out, from, Some(&edit));
             if let Some(added) = out.items.get_mut(from) {
-                added.set("detail", format!("derive {} (use {import})", derive.name));
+                added.set("detail", format!("interface {} (use {import})", iface.name));
             }
         }
     }
@@ -2937,7 +2930,7 @@ fn item_token(kind: Kind) -> Option<(&'static str, u32)> {
         Kind::Enum => ("enum", 0),
         Kind::Variant => ("enumMember", 0),
         Kind::Field => ("property", 0),
-        Kind::Interface | Kind::Derive | Kind::Annotation => ("interface", 0),
+        Kind::Interface | Kind::Annotation => ("interface", 0),
         Kind::Const => ("variable", READONLY),
         Kind::Alias => ("type", 0),
         Kind::Test | Kind::Impl => return None,

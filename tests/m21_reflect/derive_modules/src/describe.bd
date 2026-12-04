@@ -1,8 +1,4 @@
 interface Describe {
-    fn describe(self): String
-}
-
-derive Describe {
     fn describe(self): String {
         let mut out = String.from(Self.name)
         out.push_str(":")

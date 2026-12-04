@@ -72,10 +72,6 @@ You can construct a struct or enum from reflected fields and variants:
 
 ```burdin
 interface Zero {
-    fn zero(): Self
-}
-
-derive Zero {
     fn zero(): Self {
         Self {
             for f in Self.fields {
@@ -96,19 +92,14 @@ fn main() {
 }
 ```
 
-## User `derive` declarations
+## Deriving interfaces with reflection
 
-A `derive Name { ... }` block implements an interface for any `struct` or `enum` that lists `: Name`. Inside the
-derive's methods, `Self` is the concrete type being derived, and the body can use reflection, associated constants, and
-associated types:
+An `interface Name { ... }` whose methods all have default bodies (and whose associated constants have defaults) can be
+derived directly by any `struct` or `enum` that lists `: Name`. Inside the default methods, `Self` is the concrete type
+implementing the interface, and the body can use reflection and associated constants:
 
 ```burdin
 interface FieldCount {
-    const COUNT: usize
-    fn count(): usize
-}
-
-derive FieldCount {
     const COUNT: usize = Self.fields.len()
     fn count(): usize { Self.COUNT }
 }

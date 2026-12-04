@@ -1,18 +1,11 @@
 //@ compile-fail
 
-// The associated items of a derive are checked like a hand-written impl's (spec/reflection.md, RFL8;
-// spec/associated-types.md, AT8): a constant or an associated type the interface requires and the derive leaves out
-// is reported at the type that applies it, a bad initializer at the derive's own line, and an associated constant is
-// read without `()`.
+// The associated items of an interface are checked like a hand-written impl's (spec/associated-types.md, AT8):
+// a constant or an associated type the interface requires and an impl leaves out is reported at the impl, a bad
+// default initializer at the interface's own line, and an associated constant is read without `()`.
 
 interface Sized2 {
-    const COUNT: usize
-    type Unit
-}
-
-derive Sized2 {
     const COUNT: usize = Self.name //~ E0003
-    type Unit = i32
 }
 
 interface Tagged {
@@ -20,15 +13,11 @@ interface Tagged {
     type Id
 }
 
-derive Tagged {
-    type Id = i32
-}
-
 struct Point: Sized2 {
     x: i32
 }
 
-struct Label: Tagged { //~ E0140
+struct Label: Tagged { //~ E0234
     text: String
 }
 

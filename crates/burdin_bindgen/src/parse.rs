@@ -19,7 +19,6 @@ const KEYWORDS: &[&str] = &[
     "break",
     "const",
     "continue",
-    "derive",
     "else",
     "enum",
     "error",

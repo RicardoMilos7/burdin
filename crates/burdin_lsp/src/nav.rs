@@ -536,8 +536,7 @@ impl<'a> Resolver<'a> {
         }
         // A type, function, constant, or variant visible from here.
         self.find(path, &name, |i| {
-            i.kind.is_type()
-                || matches!(i.kind, Kind::Function | Kind::Const | Kind::ExternFn | Kind::Derive | Kind::Annotation)
+            i.kind.is_type() || matches!(i.kind, Kind::Function | Kind::Const | Kind::ExternFn | Kind::Annotation)
         })
         .or_else(|| self.find(path, &name, |i| i.kind == Kind::Variant))
     }
@@ -1045,7 +1044,6 @@ fn symbol_kind_number(kind: Kind) -> u32 {
         Kind::Const => 14,
         Kind::Alias => 26,
         Kind::Impl => 19,
-        Kind::Derive => 11,
         Kind::Annotation => 23,
     }
 }

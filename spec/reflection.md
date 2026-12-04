@@ -3,7 +3,7 @@
 Milestone 21 adds reflection over types and derives written in Burdin. This page is the exact behavior; the tests are
 `tests/m21_reflect/`. Rule IDs are RFL1-RFL18 and the later rules listed in the table of contents of each section.
 The decisions it records (issue #167) are: the reflection API is a set of compile-time members of every type, the
-access to a field by a compile-time name is `x.{name}`, and a derive is declared with the `derive` keyword. Issues
+access to a field by a compile-time name is `x.{name}`, and interfaces with default implementations can use reflection directly. Issues
 #1209 and #1213 added field types as types, `kind`, `implements`, and the rest of the metadata.
 
 ## RFL1. What reflection is
@@ -136,39 +136,27 @@ members are the concrete type's, so `Self.fields` of `Pair<Leaf>` lists `first` 
 const parameter (`x.{F}`, `T.field<F>`) is opaque in the same way in the symbolic check, and is the real field in each
 instance (RFL15).
 
-## RFL8. Derive declarations
+## RFL8. Interface default implementations with reflection
 
 ```
-derive Describe {
+interface Describe {
     fn describe(self): String { ... }
 }
 ```
 
-A `derive Name { ... }` item declares the members a derive generates: methods, associated constants
-(`const NAME: Ty = value`), and associated type bindings (`type Name = Ty`, `associated-types.md` AT2 and AT8). It is
-syntax for the body of an impl block: applying the derive to `Type` (RFL9) registers the impl block
-`Type: Name { <the members> }` and checks the members as for a hand-written one, so every error in them is an ordinary
-error. Reflection works in all of them, so `const FIELD_COUNT: usize = Self.fields.len()` counts the fields of each
-type the derive is applied to. Rules:
+An `interface Name { ... }` whose required methods all have default bodies (and whose associated constants have default
+values) can be derived directly by writing `struct T: Name` (or `enum T: Name`). When a default method or associated
+constant uses compile-time reflection on `Self` (`Self.fields`, `Self.variants`, `Self { ... }`, `Self.{...}`,
+`self.{...}`), it is checked against each concrete implementing type rather than once against an abstract `Self`, so
+every error in it is reported against the offending type/method.
 
-- `Name` must name an interface in scope where the derive is applied, and the methods must match it (the usual impl
-  rules). A derive with no interface is E0233 at the use.
-- The name of a derive cannot be the name of a built-in derive (`Copy`, `Clone`, `Eq`, `Ord`, `Hash`, `Default`,
-  `Debug`); declaring one is E0233. The built-in derives keep working as before.
-- Derives and interfaces are separate namespaces, so a derive and its interface have the same name. `use m.Name`
-  imports the interface and the derive that have that name; `priv derive` is package-private like any item.
-- The names in the body resolve where the derive is applied, not where it is declared, so a derive that calls a
-  helper needs the helper imported in the module of the type (derives are not hygienic).
-- Methods may be `priv`.
+## RFL9. Applying a derivable interface
 
-## RFL9. Applying a derive
-
-`struct T: Name` (or `enum T: Name`) applies a user derive, alongside the built-in ones (`derives.md`). For a
-generic type the generated impl is `Type<A, B>: Name where A: Name, B: Name` (one bound per type parameter; a const parameter takes
-none), the rule of the built-in derives: `Pair<Leaf>` works when `Leaf` has the derive too. A derive whose generated
-impl does not check is reported at the derive's own lines, once, with the type's name in the message. A member the
-interface requires and the derive does not give (a method or an associated constant without a default, or an
-associated type) is reported at the name in the type's `:` list (E0140, E0144).
+`struct T: Name` (or `enum T: Name`) implements `Name` with its default bodies alongside the built-in derives
+(`derives.md`). For a generic type the generated impl is `Type<A, B>: Name where A: Name, B: Name` (one bound per
+type parameter; a const parameter takes none), the rule of the built-in derives: `Pair<Leaf>` works when `Leaf`
+implements `Name` too. A member the interface requires and does not give a default for is reported at the name in the
+type's `:` list (E0234 for methods, E0140/E0144 for associated constants/types).
 
 The bound stays one per type parameter (issue #1208 decided it). The other choice, a bound on each field's type
 (`where List<A>: Name`, `where i32: Name`), was set aside for three reasons:
@@ -192,7 +180,7 @@ The cost is the one the built-in derives have: a parameter used only in a field 
 | E0230 | `Type.fields` or `Type.variants` on a type that is not a struct, an enum, or a tuple, or `Type.len` on a type that is not an array |
 | E0231 | An associated function or enum variant named `name`, `size`, `align`, `fields`, `variants`, `kind`, `path`, `params`, or `len` |
 | E0232 | A computed field access, variant pattern, or variant literal whose name is not a compile-time string, a `for` entry of a struct literal over something other than a reflection list, or `item.Type` (or a variant's `fields`) on something other than the variable of an unrolled loop |
-| E0233 | A derive named like a built-in derive, or `struct T: Name` with a user derive and no interface `Name` in scope |
+`E0233` is retired.
 
 An unknown name after `:` is E0002 (as before), a missing field in `x.{"z"}` is E0002, and E0220 and E0003 apply as
 everywhere.

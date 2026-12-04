@@ -7,20 +7,12 @@
 // package.
 
 interface Zero {
-    fn zero(): Self
-}
-
-derive Zero {
     fn zero(): Self {
         Self { for f in Self.fields { .{f.name}: f.Type.default() } }
     }
 }
 
 interface Dup {
-    fn dup(self): Self
-}
-
-derive Dup {
     fn dup(self): Self {
         for v in Self.variants {
             if let Self.{v.name}(p) = self {
@@ -32,20 +24,12 @@ derive Dup {
 }
 
 interface Copy2 {
-    fn copy2(self): Self
-}
-
-derive Copy2 {
     fn copy2(self): Self {
         Self { for f in Self.fields { .{f.name}: self.{f.name}.clone() } }
     }
 }
 
 interface Describe {
-    fn describe(self): String
-}
-
-derive Describe {
     fn describe(self): String {
         let mut out = String.from(Self.name)
         for v in Self.variants {
@@ -69,10 +53,6 @@ derive Describe {
 }
 
 interface Same {
-    fn same(self, other: Self): bool
-}
-
-derive Same {
     fn same(self, other: Self): bool {
         for v in Self.variants {
             if let Self.{v.name}(a) = self {

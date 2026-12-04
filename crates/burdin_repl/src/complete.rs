@@ -179,7 +179,6 @@ fn item_is_priv(item: &burdin_syntax::ast::Item) -> bool {
         Item::TypeAlias(a) => a.is_priv,
         Item::Interface(i) => i.is_priv,
         Item::ExternFn(f) => f.decl.is_priv,
-        Item::Derive(d) => d.is_priv,
         Item::Annotation(a) => a.is_priv,
         Item::Impl(_) | Item::Extern(_) | Item::ConstAssert(_) => false,
     }
@@ -197,7 +196,6 @@ fn item_name(item: &burdin_syntax::ast::Item) -> Option<String> {
         Item::TypeAlias(a) => Some(a.name.name.clone()),
         Item::Interface(i) => Some(i.name.name.clone()),
         Item::ExternFn(f) => Some(f.decl.name.name.clone()),
-        Item::Derive(d) => Some(d.name.name.clone()),
         Item::Annotation(a) => Some(a.name.name.clone()),
         Item::Impl(_) | Item::Extern(_) | Item::ConstAssert(_) => None,
     }

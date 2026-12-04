@@ -211,9 +211,6 @@ fn item_of(cx: &Ctx, text: &str, item: &ast::Item) -> Option<Item> {
             simple_item(cx, text, kind, &a.name, a.span, signature::whole(text, a.span), private)
         }
         ast::Item::Const(c) => simple_item(cx, text, kind, &c.name, c.span, signature::const_head(text, c), private),
-        ast::Item::Derive(d) => {
-            simple_item(cx, text, kind, &d.name, d.span, format!("derive {}", d.name.name), private)
-        }
         ast::Item::Annotation(a) => {
             let mut i = simple_item(cx, text, kind, &a.name, a.span, signature::brace_head(text, a.span), private);
             for (f, default) in a.value.fields.iter().zip(&a.defaults) {

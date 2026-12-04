@@ -1,13 +1,8 @@
-// Associated constants in an interface, an impl block, and a derive (spec/associated-types.md, AT8).
+// Associated constants in an interface and an impl block (spec/associated-types.md, AT8).
 interface Schema {
-    const   FIELD_COUNT :usize
+    const   FIELD_COUNT :usize = Self.fields.len( )
     const TABLE: String =String.from("rows")
     type Key
-}
-
-derive Schema {
-    priv const FIELD_COUNT: usize = Self.fields.len( )
-    type Key = (String,usize)
 }
 
 Order: Schema {

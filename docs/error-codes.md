@@ -1747,28 +1747,10 @@ fn main() {
 **How to fix:** write the name as a string literal, or loop over `Type.fields` with `for` and use
 `field.name`.
 
-## E0233: Invalid derive
-
-A `derive Name { ... }` declaration cannot take the name of a built-in derive (`Copy`, `Clone`, `Eq`, `Ord`,
-`Hash`, `Default`, `Debug`), and `struct Type: Name` with a user derive needs the interface `Name` in scope, because
-the derive generates `Type: Name`. `spec/reflection.md` RFL8, RFL9.
-
-<!-- error-example: E0233 -->
-```burdin
-derive Clone { //~ E0233
-    fn clone(self): Self { self }
-}
-
-fn main() {}
-```
-<!-- /error-example -->
-
-**How to fix:** pick a name no built-in derive uses, and import the interface together with the derive.
-
 ## E0234: Interface cannot be derived
 
 The interfaces after a struct's or enum's name (`struct Point: Copy, Eq { ... }`) are implemented by the declaration
-itself: a built-in derive, a `derive` declaration, or an interface whose methods all have default bodies. An interface
+itself: a built-in derive, or an interface whose methods all have default bodies. An interface
 with a method that has no default, such as `Drop`, `From`, or `Display`, needs that method written, so the
 declaration cannot implement it. `spec/derives.md`.
 

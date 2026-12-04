@@ -43,14 +43,6 @@ use errors.X509Error
 /// assert_eq(asn1_decode<Entry>(der.as_slice()).unwrap(), e)
 /// ```
 interface Asn1 {
-    fn asn1_tag(): u8
-    fn asn1_matches(tag: u8): bool
-    fn encode_der(self, mut w: DerWriter)
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error>
-}
-
-/// Writes `Asn1` for a struct: a SEQUENCE of its fields in declaration order (see the interface).
-derive Asn1 {
     fn asn1_tag(): u8 {
         0x30
     }

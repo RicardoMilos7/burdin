@@ -251,16 +251,7 @@ pub(crate) fn lint_once(
                 is_root: root == Some(*file),
             })
             .collect();
-        let derives = front
-            .parsed
-            .iter()
-            .flat_map(|(_, ast)| &ast.items)
-            .filter_map(|item| match item {
-                burdin_syntax::ast::Item::Derive(d) => Some(d),
-                _ => None,
-            })
-            .collect();
-        lints = burdin_lint::run(&Input { sources: &front.sources, files, program, derives, config: &config });
+        lints = burdin_lint::run(&Input { sources: &front.sources, files, program, config: &config });
     }
     Ok(Outcome { front, entry, lints })
 }

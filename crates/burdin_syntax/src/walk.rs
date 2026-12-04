@@ -262,8 +262,6 @@ pub enum FnOrigin {
     InterfaceImpl,
     /// A method declared in an `interface` (with or without a default body).
     InterfaceDecl,
-    /// A method of a `derive` declaration: the derive's interface dictates the signature.
-    DeriveMethod,
     /// A function exported with the C ABI.
     Exported,
     /// A `test` block's body.
@@ -271,7 +269,7 @@ pub enum FnOrigin {
 }
 
 /// Calls `f` for every function-like item of a file with its origin: free functions, methods, extension methods,
-/// interface methods, derive methods, exported functions, and test bodies. An impl the parser generated (a derived
+/// interface methods, exported functions, and test bodies. An impl the parser generated (a derived
 /// `Debug`, a lowered `error enum`) is skipped: `generated` says whether a span belongs to one.
 pub fn for_each_fn<'a>(file: &'a File, generated: &dyn Fn(Span) -> bool, f: &mut dyn FnMut(FnOrigin, &'a FnDecl)) {
     for item in &file.items {
@@ -287,7 +285,6 @@ pub fn for_each_fn<'a>(file: &'a File, generated: &dyn Fn(Span) -> bool, f: &mut
                 b.methods.iter().for_each(|m| f(origin, m));
             }
             Item::Interface(i) => i.methods.iter().for_each(|m| f(FnOrigin::InterfaceDecl, &m.decl)),
-            Item::Derive(d) => d.methods.iter().for_each(|m| f(FnOrigin::DeriveMethod, m)),
             Item::Const(_)
             | Item::ConstAssert(_)
             | Item::Annotation(_)
@@ -317,7 +314,6 @@ pub fn item_span(item: &Item) -> Span {
         Item::Interface(i) => i.span,
         Item::Extern(b) => b.span,
         Item::ExternFn(x) => x.decl.span,
-        Item::Derive(d) => d.span,
         Item::ConstAssert(a) => a.span,
         Item::Annotation(a) => a.span,
     }
