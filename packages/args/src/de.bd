@@ -351,20 +351,17 @@ ArgsDeserializer : Deserializer {
 
 Matches {
     /// Reads the matches into a `T`: a struct whose fields are the command's arguments, in the way `parse_into` does
-    /// (ARG13). The command must have been parsed with `try_parse`; a field with no argument is an error.
+    /// (ARG13).
     ///
     /// ```
-    /// # use args.{Arg, Command, split_args}
-    /// struct Cli: Deserialize {
+    /// # use args.{Args, Command, Positional, split_args}
+    /// struct Cli: Args, Deserialize {
     ///     verbose: bool
     ///     jobs: Option<u32>
+    ///     #[Positional]
     ///     files: List<String>
     /// }
-    /// let cmd = Command.new("tool")
-    ///     .arg(Arg.flag("verbose"))
-    ///     .arg(Arg.option("jobs"))
-    ///     .arg(Arg.positional("files").repeated())
-    /// let m = cmd.try_parse(split_args("--verbose --jobs 3 a b")).unwrap()
+    /// let m = Cli.command().try_parse(split_args("--verbose --jobs 3 a b")).unwrap()
     /// let cli: Cli = m.deserialize<Cli>().unwrap()
     /// assert(cli.verbose)
     /// assert_eq(cli.jobs, Option.Some(3))

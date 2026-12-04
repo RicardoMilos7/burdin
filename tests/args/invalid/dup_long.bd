@@ -1,0 +1,12 @@
+use args.{Arg, Args, Command}
+
+struct Bad : Args, Deserialize {
+    #[Arg(long: "go")]
+    a: bool,
+    #[Arg(long: "go")]
+    b: bool,
+}
+
+fn main() {
+    let _ = Bad.command()
+}

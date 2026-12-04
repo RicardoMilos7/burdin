@@ -1,8 +1,10 @@
-// `Command`: a command with its arguments and subcommands, and the entry points that parse (spec/args.md, ARG1-ARG4).
+// `Command`: the internal command model built by `derive Args`, and the rendering and parsing entry points
+// (spec/args.md, ARG1-ARG4, ARG12-ARG16).
 
 use arg.Arg
 use complete
 use complete.Shell
+use derives.{Arg, Args, Command, Count, Positional, Subcommand}
 use errors.ArgsError
 use help
 use man
@@ -11,21 +13,18 @@ use parse
 use util
 use util.kebab
 
-/// A command: its name, what it does, its arguments, and its subcommands. It is built by chaining; every method
-/// takes the command and returns the changed one.
+/// A command: its name, what it does, its arguments, and its subcommands. Built by `derive Args` (`T.command()`).
 ///
 /// ```
-/// # use args.{Arg, Command, split_args}
-/// let cmd = Command.new("tool")
-///     .version("1.2.0")
-///     .about("Does things")
-///     .arg(Arg.flag("verbose").short('v').count().help("More output"))
-///     .arg(Arg.option("jobs").short('j').value_name("N").default("4"))
-///     .arg(Arg.positional("files").repeated().required())
-/// let m = cmd.try_parse(split_args("-vv -j 8 a b")).unwrap()
-/// assert_eq(m.count("verbose"), 2)
-/// assert_eq(m.get<u32>("jobs").unwrap(), 8)
-/// assert_eq(m.get_all<String>("files").unwrap().len(), 2)
+/// # use args.{Arg, Args, Command, Positional, split_args}
+/// #[Command(name: "tool", version: "1.2.0", about: "Does things")]
+/// struct Cli : Deserialize, Args {
+///     #[Arg(short: 'j', value_name: "N", default: "4")]
+///     jobs: u32
+///     #[Positional(required: true)]
+///     files: List<String>
+/// }
+/// assert(Cli.command().help().contains("Does things"))
 /// ```
 struct Command {
     name: String,
@@ -37,22 +36,15 @@ struct Command {
     subs: List<Heap<Command>>,
     /// Whether a subcommand must be given.
     sub_required: bool,
-    /// The struct field that holds the chosen subcommand (`subcommands_into`).
+    /// The struct field that holds the chosen subcommand.
     sub_field: Option<String>,
-    /// The enum variant this command is when it is a subcommand of an enum field (`variant`).
+    /// The enum variant this command is when it is a subcommand of an enum field (ARG14).
     variant: Option<String>,
     hidden: bool,
 }
 
 Command {
-    /// A command with no arguments.
-    ///
-    /// ```
-    /// # use args.Command
-    /// let cmd = Command.new("tool")
-    /// assert_eq(cmd.usage().as_str(), "Usage: tool [OPTIONS]")
-    /// ```
-    fn new(name: str): Command {
+    priv fn new(name: str): Command {
         Command {
             name: name.to_string(),
             version: Option.None,
@@ -67,78 +59,15 @@ Command {
         }
     }
 
-    /// The command for the type `derive Args` was applied to: its name is the type's name in kebab-case.
-    ///
-    /// ```
-    /// # use args.Command
-    /// let c = Command.for_type("ListAll")
-    /// assert_eq(c.name.as_str(), "list-all")
-    /// ```
-    fn for_type(type_name: str): Command {
+    fn __empty(): Command {
+        Command.new("")
+    }
+
+    priv fn for_type(type_name: str): Command {
         Command.new(kebab(type_name).as_str())
     }
 
-    /// Changes the command's name (the program name, or the subcommand's word).
-    ///
-    /// ```
-    /// # use args.Command
-    /// let c = Command.new("tool").name("other")
-    /// assert_eq(c.name.as_str(), "other")
-    /// ```
-    fn name(own self, name: str): Command {
-        let mut c = self
-        c.name = name.to_string()
-        c
-    }
-
-    /// The version `--version` prints. A command with no version has no `-V`.
-    ///
-    /// ```
-    /// # use args.Command
-    /// let c = Command.new("tool").version("1.2.0")
-    /// assert_eq(c.version, Option.Some("1.2.0".to_string()))
-    /// ```
-    fn version(own self, version: str): Command {
-        let mut c = self
-        c.version = Option.Some(version.to_string())
-        c
-    }
-
-    /// The description at the top of help.
-    ///
-    /// ```
-    /// # use args.Command
-    /// let c = Command.new("tool").about("Does things")
-    /// assert_eq(c.about, Option.Some("Does things".to_string()))
-    /// ```
-    fn about(own self, text: str): Command {
-        let mut c = self
-        c.about = Option.Some(text.to_string())
-        c
-    }
-
-    /// Text printed after the options in help.
-    ///
-    /// ```
-    /// # use args.Command
-    /// let c = Command.new("tool").after_help("Examples:\n  tool a.txt")
-    /// assert(c.help().contains("Examples:"))
-    /// ```
-    fn after_help(own self, text: str): Command {
-        let mut c = self
-        c.after_help = Option.Some(text.to_string())
-        c
-    }
-
-    /// Adds an argument. An argument with the id of an existing one replaces it.
-    ///
-    /// ```
-    /// # use args.{Arg, Command}
-    /// let c = Command.new("tool").arg(Arg.flag("quiet")).arg(Arg.flag("quiet").short('q'))
-    /// assert_eq(c.args.len(), 1)
-    /// assert_eq(c.args[0].short, Option.Some('q'))
-    /// ```
-    fn arg(own self, own arg: Arg): Command {
+    priv fn arg(own self, own arg: Arg): Command {
         let mut c = self
         let mut at: Option<usize> = Option.None
         let mut i: usize = 0
@@ -156,168 +85,21 @@ Command {
         c
     }
 
-    /// Adds a subcommand.
-    ///
-    /// ```
-    /// # use args.Command
-    /// let c = Command.new("git").subcommand(Command.new("add")).subcommand(Command.new("log"))
-    /// assert_eq(c.subs.len(), 2)
-    /// ```
-    fn subcommand(own self, own sub: Command): Command {
+    priv fn subcommand(own self, own sub: Command): Command {
         let mut c = self
         c.subs.push(Heap.new(sub))
         c
     }
 
-    /// A subcommand must be given.
-    ///
-    /// ```
-    /// # use args.{Command, ErrorKind, split_args}
-    /// let c = Command.new("git").subcommand(Command.new("add")).subcommand_required()
-    /// let e = c.try_parse(split_args("")).unwrap_err()
-    /// assert_eq(e.kind, ErrorKind.MissingSubcommand)
-    /// ```
-    fn subcommand_required(own self): Command {
-        let mut c = self
-        c.sub_required = true
-        c
-    }
-
-    /// The name of the enum variant this command stands for when it is read into an enum field. The default is the
-    /// command's name in PascalCase (`list-all` is `ListAll`) (ARG14).
-    ///
-    /// ```
-    /// # use args.Command
-    /// let c = Command.new("ls").variant("List")
-    /// assert_eq(c.variant, Option.Some("List".to_string()))
-    /// ```
-    fn variant(own self, name: str): Command {
-        let mut c = self
-        c.variant = Option.Some(name.to_string())
-        c
-    }
-
-    /// The command is left out of help, completions, and the manual page.
-    ///
-    /// ```
-    /// # use args.Command
-    /// let c = Command.new("git").subcommand(Command.new("internal").hidden())
-    /// assert(!c.help().contains("internal"))
-    /// ```
-    fn hidden(own self): Command {
-        let mut c = self
-        c.hidden = true
-        c
-    }
-
-    /// Changes the argument `id` with `edit`. It panics when the command has no argument of that name, naming it, so
-    /// a misspelt id cannot go unnoticed (ARG4).
-    ///
-    /// ```
-    /// # use args.{Arg, Command}
-    /// let cmd = Command.new("tool")
-    ///     .arg(Arg.flag("verbose"))
-    ///     .configure("verbose", |a| a.short('v').help("More output"))
-    /// assert_eq(cmd.args[0].short, Option.Some('v'))
-    /// ```
-    fn configure(own self, id: str, edit: Fn(Arg): Arg): Command {
-        let mut c = self
-        let old = c.args
-        let mut found = false
-        let mut args = List<Arg>.new()
-        for a in old.into_iter() {
-            let hit = a.id.as_str() == id
-            if hit {
-                found = true
-                args.push(edit(a))
-            } else {
-                args.push(a)
-            }
-        }
-        if !found {
-            panic(format("args: command '{}' has no argument named '{}'", c.name, id))
-        }
-        c.args = args
-        c
-    }
-
-    /// Changes the subcommand named `name` with `edit`. It panics when there is none.
-    ///
-    /// ```
-    /// # use args.Command
-    /// let c = Command.new("git")
-    ///     .subcommand(Command.new("add"))
-    ///     .configure_subcommand("add", |s| s.about("Add files"))
-    /// assert(c.help().contains("Add files"))
-    /// ```
-    fn configure_subcommand(own self, name: str, edit: Fn(Command): Command): Command {
-        let mut c = self
-        let old = c.subs
-        let mut found = false
-        let mut subs = List<Heap<Command>>.new()
-        for h in old.into_iter() {
-            let s = *h
-            let hit = s.name.as_str() == name
-            if hit {
-                found = true
-                subs.push(Heap.new(edit(s)))
-            } else {
-                subs.push(Heap.new(s))
-            }
-        }
-        if !found {
-            panic(format("args: command '{}' has no subcommand named '{}'", c.name, name))
-        }
-        c.subs = subs
-        c
-    }
-
-    /// Declares that the enum field `field` of the struct `parse_into` reads holds the subcommand: the subcommand that
-    /// is chosen decides the variant (ARG14). The subcommands themselves are added with `subcommand`. It removes the
-    /// option `derive Args` made for the field.
-    ///
-    /// ```
-    /// # use args.{Arg, Command}
-    /// let c = Command.new("cli").arg(Arg.option("cmd")).subcommand_field("cmd")
-    /// assert_eq(c.sub_field, Option.Some("cmd".to_string()))
-    /// assert_eq(c.args.len(), 0)
-    /// ```
-    fn subcommand_field(own self, field: str): Command {
-        let mut c = self
-        let mut args = List<Arg>.new()
-        let old = c.args
-        for a in old.into_iter() {
-            let hit = a.id.as_str() == field
-            if !hit {
-                args.push(a)
-            }
-        }
-        c.args = args
-        c.sub_field = Option.Some(field.to_string())
-        c
-    }
-
-    /// Adds the argument a struct field stands for (`derive Args`, ARG13): `bool` is a flag, `Option<T>` an optional
-    /// option, `List<T>` a repeated option, and any other type a required option with one value.
-    ///
-    /// ```
-    /// # use args.{ArgKind, Command}
-    /// let c = Command.new("cli").field("verbose", "bool").field("jobs", "Option<u32>").field("name", "String")
-    /// assert_eq(c.args[0].kind, ArgKind.Flag)
-    /// assert(!c.args[1].required)
-    /// assert(c.args[2].required)
-    /// ```
-    fn field(own self, name: str, type_name: str): Command {
-        self.arg(parse.arg_for_field(name, type_name))
-    }
-
     /// Checks the definition: no two arguments with one id, long name, or short name, no value after a repeated
-    /// positional, and subcommands with distinct names. Parsing does not call it; call it in a test of your command.
+    /// positional, and subcommands with distinct names.
     ///
     /// ```
-    /// # use args.{Arg, Command}
-    /// let bad = Command.new("tool").arg(Arg.flag("a").short('x')).arg(Arg.flag("b").short('x'))
-    /// assert(bad.validate().is_err())
+    /// # use args.{Args, Command}
+    /// struct Cli : Deserialize, Args {
+    ///     verbose: bool
+    /// }
+    /// assert(Cli.command().validate().is_ok())
     /// ```
     fn validate(self): Result<(), ArgsError> {
         parse.validate(self, self.name.as_str())
@@ -325,44 +107,16 @@ Command {
 
     // ----- parsing -----
 
-    /// Parses the arguments of this process. `--help` and `--version` print to standard output and exit with status 0;
-    /// a usage error prints to standard error and exits with status 2 (ARG9).
-    ///
-    /// ```
-    /// # use args.{Arg, Command}
-    /// let cmd = Command.new("tool").arg(Arg.option("jobs").default("4"))
-    /// // A program calls `parse_env` where it starts; this guard only keeps a test from reading its own arguments.
-    /// if env.args().len() > 1000 {
-    ///     let m = cmd.parse_env()
-    ///     println("{}", m.get<u32>("jobs").unwrap())
-    /// }
-    /// ```
-    fn parse_env(self): Matches {
-        self.parse_args(util.env_args())
-    }
-
-    /// Like `parse_env` with the arguments given (the program name is not part of them).
-    ///
-    /// ```
-    /// # use args.{Arg, Command, split_args}
-    /// let cmd = Command.new("tool").arg(Arg.option("jobs").short('j').default("4"))
-    /// let m = cmd.parse_args(split_args("-j 8"))
-    /// assert_eq(m.get<u32>("jobs").unwrap(), 8)
-    /// ```
-    fn parse_args(self, argv: List<String>): Matches {
-        match self.try_parse(argv) {
-            Result.Ok(m) => m,
-            Result.Err(e) => exit_with(e),
-        }
-    }
-
     /// Parses `argv` (the arguments after the program name). It never exits: `--help` and `--version` come back as
     /// an error of kind `Help` or `Version` whose message is the text.
     ///
     /// ```
-    /// # use args.{Command, ErrorKind, split_args}
-    /// let cmd = Command.new("tool").version("1.0")
-    /// let e = cmd.try_parse(split_args("--version")).unwrap_err()
+    /// # use args.{Args, Command, ErrorKind, split_args}
+    /// #[Command(name: "tool", version: "1.0")]
+    /// struct Cli : Deserialize, Args {
+    ///     verbose: bool
+    /// }
+    /// let e = Cli.command().try_parse(split_args("--version")).unwrap_err()
     /// assert_eq(e.kind, ErrorKind.Version)
     /// assert_eq(e.message.as_str(), "tool 1.0")
     /// ```
@@ -370,52 +124,21 @@ Command {
         parse.parse_command(self, argv, 0, self.name.as_str())
     }
 
-    /// Parses `argv` and reads the result into a `T` (a struct with `derive Args` and `Deserialize`, ARG13).
-    ///
-    /// ```
-    /// # use args.{Args, Command, split_args}
-    /// struct Cli: Deserialize, Args {
-    ///     jobs: Option<u32>
-    ///     quiet: bool
-    /// }
-    /// let cli = Cli.command().try_parse_into<Cli>(split_args("--jobs 3 --quiet")).unwrap()
-    /// assert_eq(cli.jobs, Option.Some(3))
-    /// assert(cli.quiet)
-    /// ```
-    fn try_parse_into<T: Deserialize>(self, argv: List<String>): Result<T, ArgsError> {
-        let m = self.try_parse(argv)?
-        m.deserialize<T>()
+    fn __try_parse_into<T>(self, argv: List<String>): Result<T, ArgsError> {
+        if implements<T, Deserialize>() {
+            let m = self.try_parse(argv)?
+            m.deserialize<T>()
+        } else {
+            panic("args: type must derive Deserialize to be parsed")
+        }
     }
 
-    /// Parses the arguments of this process into a `T`, exiting as `parse_env` does.
-    ///
-    /// ```
-    /// # use args.{Args, Command}
-    /// struct Cli: Deserialize, Args {
-    ///     jobs: Option<u32>
-    /// }
-    /// // A program calls `parse_into` where it starts; this guard only keeps a test from reading its own arguments.
-    /// if env.args().len() > 1000 {
-    ///     let cli = Cli.command().parse_into<Cli>()
-    ///     println("{:?}", cli.jobs)
-    /// }
-    /// ```
-    fn parse_into<T: Deserialize>(self): T {
-        self.parse_args_into<T>(util.env_args())
+    fn __parse_into<T>(self): T {
+        self.__parse_args_into<T>(util.env_args())
     }
 
-    /// Like `parse_into` with the arguments given.
-    ///
-    /// ```
-    /// # use args.{Args, Command, split_args}
-    /// struct Cli: Deserialize, Args {
-    ///     name: String
-    /// }
-    /// let cli = Cli.command().parse_args_into<Cli>(split_args("--name Ada"))
-    /// assert_eq(cli.name.as_str(), "Ada")
-    /// ```
-    fn parse_args_into<T: Deserialize>(self, argv: List<String>): T {
-        match self.try_parse_into<T>(argv) {
+    fn __parse_args_into<T>(self, argv: List<String>): T {
+        match self.__try_parse_into<T>(argv) {
             Result.Ok(value) => value,
             Result.Err(e) => exit_with(e),
         }
@@ -426,9 +149,12 @@ Command {
     /// The help text `--help` prints.
     ///
     /// ```
-    /// # use args.Command
-    /// let c = Command.new("tool").about("Does things")
-    /// assert(c.help().starts_with("Does things\n\nUsage: tool [OPTIONS]"))
+    /// # use args.{Args, Command}
+    /// #[Command(name: "tool", about: "Does things")]
+    /// struct Cli : Deserialize, Args {
+    ///     verbose: bool
+    /// }
+    /// assert(Cli.command().help().starts_with("Does things\n\nUsage: tool [OPTIONS]"))
     /// ```
     fn help(self): String {
         help.help_text(self, self.name.as_str())
@@ -437,9 +163,13 @@ Command {
     /// The usage line: `Usage: tool [OPTIONS] <FILES>...`.
     ///
     /// ```
-    /// # use args.{Arg, Command}
-    /// let c = Command.new("tool").arg(Arg.positional("files").repeated())
-    /// assert_eq(c.usage().as_str(), "Usage: tool [OPTIONS] [FILES]...")
+    /// # use args.{Args, Command, Positional}
+    /// #[Command(name: "tool")]
+    /// struct Cli : Deserialize, Args {
+    ///     #[Positional]
+    ///     files: List<String>
+    /// }
+    /// assert_eq(Cli.command().usage().as_str(), "Usage: tool [OPTIONS] [FILES]...")
     /// ```
     fn usage(self): String {
         format("Usage: {}", help.usage_text(self, self.name.as_str()))
@@ -448,8 +178,12 @@ Command {
     /// The completion script for `shell`.
     ///
     /// ```
-    /// # use args.{Command, Shell}
-    /// let script = Command.new("tool").completions(Shell.Bash)
+    /// # use args.{Args, Command, Shell}
+    /// #[Command(name: "tool")]
+    /// struct Cli : Deserialize, Args {
+    ///     verbose: bool
+    /// }
+    /// let script = Cli.command().completions(Shell.Bash)
     /// assert(script.contains("_tool"))
     /// ```
     fn completions(self, shell: Shell): String {
@@ -459,8 +193,12 @@ Command {
     /// The manual page of the command, in roff.
     ///
     /// ```
-    /// # use args.Command
-    /// let page = Command.new("tool").about("Does things").man_page()
+    /// # use args.{Args, Command}
+    /// #[Command(name: "tool", about: "Does things")]
+    /// struct Cli : Deserialize, Args {
+    ///     verbose: bool
+    /// }
+    /// let page = Cli.command().man_page()
     /// assert(page.starts_with(".TH TOOL 1"))
     /// ```
     fn man_page(self): String {
@@ -470,12 +208,527 @@ Command {
     /// The manual pages of the command and of each of its subcommands.
     ///
     /// ```
-    /// # use args.Command
-    /// let pages = Command.new("tool").subcommand(Command.new("add")).man_pages()
+    /// # use args.{Args, Command, Subcommand}
+    /// enum Sub : Args, Deserialize { Add }
+    /// #[Command(name: "tool")]
+    /// struct Cli : Deserialize, Args {
+    ///     #[Subcommand]
+    ///     cmd: Option<Sub>
+    /// }
+    /// let pages = Cli.command().man_pages()
     /// assert_eq(pages.len(), 2)
     /// ```
     fn man_pages(self): List<man.ManPage> {
         man.man_pages(self)
+    }
+
+    // ----- compile-time checks and reflection builders for `derive Args` -----
+
+    fn __no_dup_long<T>(): bool {
+        let mut seen = List<String>.new()
+        for f in T.fields {
+            if !f.has<Positional>() && !f.has<Subcommand>() {
+                let long_name = match f.get<Arg>() {
+                    Option.Some(a) => match a.long {
+                        Option.Some(l) => l.to_string(),
+                        Option.None => kebab(f.name.as_str()),
+                    }
+                    Option.None => kebab(f.name.as_str()),
+                }
+                for s in seen {
+                    if s == long_name {
+                        return false
+                    }
+                }
+                seen.push(long_name)
+            }
+        }
+        true
+    }
+
+    fn __no_dup_short<T>(): bool {
+        let mut seen = List<char>.new()
+        for f in T.fields {
+            if !f.has<Positional>() && !f.has<Subcommand>() {
+                match f.get<Arg>() {
+                    Option.Some(a) => match a.short {
+                        Option.Some(c) => {
+                            for s in seen {
+                                if s == c {
+                                    return false
+                                }
+                            }
+                            seen.push(c)
+                        }
+                        Option.None => {}
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        true
+    }
+
+    fn __valid_defaults<T>(): bool {
+        for f in T.fields {
+            if !f.has<Subcommand>() {
+                let mut d_opt: Option<String> = Option.None
+                let mut choices_str: Option<String> = Option.None
+                if f.has<Positional>() {
+                    let p = f.get<Positional>().unwrap()
+                    match p.default {
+                        Option.Some(d) => d_opt = Option.Some(d.to_string()),
+                        Option.None => {}
+                    }
+                    match p.choices {
+                        Option.Some(c) => choices_str = Option.Some(c.to_string()),
+                        Option.None => {}
+                    }
+                } else {
+                    match f.get<Arg>() {
+                        Option.Some(a) => {
+                            match a.default {
+                                Option.Some(d) => d_opt = Option.Some(d.to_string()),
+                                Option.None => {}
+                            }
+                            match a.choices {
+                                Option.Some(c) => choices_str = Option.Some(c.to_string()),
+                                Option.None => {}
+                            }
+                        }
+                        Option.None => {}
+                    }
+                }
+                match d_opt {
+                    Option.Some(d) => {
+                        let mut choices = List<String>.new()
+                        match choices_str {
+                            Option.Some(cs) => { choices = parse_choices_str(cs.as_str()) }
+                            Option.None => { choices = enum_choices_of_field<f.Type>() }
+                        }
+                        if choices.len() > 0 && parse.find_choice(choices, d.as_str()).is_none() {
+                            return false
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        true
+    }
+
+    fn __no_pos_with_sub<T>(): bool {
+        let mut has_pos = false
+        let mut has_sub = false
+        for f in T.fields {
+            if f.has<Positional>() {
+                has_pos = true
+            }
+            if f.has<Subcommand>() {
+                has_sub = true
+            }
+        }
+        !(has_pos && has_sub)
+    }
+
+    fn __repeated_pos_last<T>(): bool {
+        let mut saw_repeated = false
+        for f in T.fields {
+            if f.has<Positional>() {
+                if saw_repeated {
+                    return false
+                }
+                if f.Type.path.starts_with("std.list.List<") {
+                    saw_repeated = true
+                }
+            }
+        }
+        true
+    }
+
+    fn __at_most_one_sub<T>(): bool {
+        let mut count: usize = 0
+        for f in T.fields {
+            if f.has<Subcommand>() {
+                count = count + 1
+            }
+        }
+        count <= 1
+    }
+
+    fn __valid_subcommand_fields<T>(): bool {
+        for f in T.fields {
+            if f.has<Subcommand>() {
+                if f.Type.kind != TypeKind.Enum {
+                    return false
+                }
+                if f.Type.path.starts_with("std.option.Option<") {
+                    for p in f.Type.params {
+                        if p.Type.kind != TypeKind.Enum || !implements<p.Type, Args>() {
+                            return false
+                        }
+                    }
+                } else {
+                    if !implements<f.Type, Args>() {
+                        return false
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn __no_dup_sub<E>(): bool {
+        let mut seen = List<String>.new()
+        for v in E.variants {
+            let mut sub_name = kebab(v.name.as_str())
+            match v.get<Command>() {
+                Option.Some(vc) => match vc.name {
+                    Option.Some(n) => sub_name = n.to_string(),
+                    Option.None => {}
+                }
+                Option.None => {}
+            }
+            for s in seen {
+                if s == sub_name {
+                    return false
+                }
+            }
+            seen.push(sub_name)
+        }
+        true
+    }
+
+    fn __valid_subcommand_variants<E>(): bool {
+        for v in E.variants {
+            if v.arity > 1 || (v.arity == 1 && !v.is_tuple) {
+                return false
+            }
+            if v.arity == 1 {
+                for _f in v.fields {
+                    if !implements<_f.Type, Args>() {
+                        return false
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn __build_struct<T>(): Command {
+        let mut cmd = Command.for_type(T.name.as_str())
+        match T.get<Command>() {
+            Option.Some(c) => {
+                match c.name {
+                    Option.Some(n) => cmd.name = n.to_string(),
+                    Option.None => {}
+                }
+                match c.version {
+                    Option.Some(v) => cmd.version = Option.Some(v.to_string()),
+                    Option.None => {}
+                }
+                match c.about {
+                    Option.Some(a) => cmd.about = Option.Some(a.to_string()),
+                    Option.None => {}
+                }
+                match c.after_help {
+                    Option.Some(ah) => cmd.after_help = Option.Some(ah.to_string()),
+                    Option.None => {}
+                }
+                if c.hidden {
+                    cmd.hidden = true
+                }
+                if c.subcommand_required {
+                    cmd.sub_required = true
+                }
+            }
+            Option.None => {}
+        }
+
+        for f in T.fields {
+            if f.has<Subcommand>() {
+                cmd.sub_field = Option.Some(f.name.clone())
+                if f.Type.path.starts_with("std.option.Option<") {
+                    for _p in f.Type.params {
+                        if implements<_p.Type, Args>() {
+                            cmd.subs = _p.Type.command().subs
+                        }
+                    }
+                } else {
+                    if implements<f.Type, Args>() {
+                        cmd.subs = f.Type.command().subs
+                        cmd.sub_required = true
+                    }
+                }
+            } else if f.has<Positional>() {
+                let mut arg = Arg.positional(f.name.as_str())
+                arg.field = true
+                if f.Type.path.starts_with("std.option.Option<") {
+                    arg.required = false
+                    for _p in f.Type.params {
+                        populate_enum_choices<_p.Type>(mut arg)
+                    }
+                } else if f.Type.path.starts_with("std.list.List<") {
+                    arg.repeated = true
+                    arg.required = false
+                    for _p in f.Type.params {
+                        populate_enum_choices<_p.Type>(mut arg)
+                    }
+                } else {
+                    arg.required = true
+                    populate_enum_choices<f.Type>(mut arg)
+                }
+                let p_ann = f.get<Positional>().unwrap()
+                match p_ann.value_name {
+                    Option.Some(v) => arg.value_name = Option.Some(v.to_string()),
+                    Option.None => {}
+                }
+                match p_ann.help {
+                    Option.Some(h) => arg.help = Option.Some(h.to_string()),
+                    Option.None => {}
+                }
+                match p_ann.default {
+                    Option.Some(d) => {
+                        arg.default = Option.Some(d.to_string())
+                        arg.required = false
+                    }
+                    Option.None => {}
+                }
+                match p_ann.env {
+                    Option.Some(e) => arg.env = Option.Some(e.to_string()),
+                    Option.None => {}
+                }
+                match p_ann.choices {
+                    Option.Some(cs) => {
+                        arg.variants.clear()
+                        arg.choices = parse_choices_str(cs)
+                    }
+                    Option.None => {}
+                }
+                if p_ann.required {
+                    arg.required = true
+                }
+                if p_ann.optional {
+                    arg.required = false
+                }
+                if p_ann.hidden {
+                    arg.hidden = true
+                }
+                cmd = cmd.arg(arg)
+            } else {
+                let mut arg = Arg.option(f.name.as_str()).required()
+                arg.field = true
+                if f.has<Count>() {
+                    arg = Arg.flag(f.name.as_str()).count()
+                    arg.field = true
+                } else if f.Type.kind == TypeKind.Bool {
+                    arg = Arg.flag(f.name.as_str())
+                    arg.field = true
+                } else if f.Type.path.starts_with("std.option.Option<") {
+                    arg = Arg.option(f.name.as_str())
+                    arg.field = true
+                    for _p in f.Type.params {
+                        if _p.Type.kind == TypeKind.Bool {
+                            arg = Arg.flag(f.name.as_str())
+                            arg.field = true
+                        } else {
+                            populate_enum_choices<_p.Type>(mut arg)
+                        }
+                    }
+                } else if f.Type.path.starts_with("std.list.List<") {
+                    arg = Arg.option(f.name.as_str()).repeated()
+                    arg.field = true
+                    for _p in f.Type.params {
+                        populate_enum_choices<_p.Type>(mut arg)
+                    }
+                } else {
+                    populate_enum_choices<f.Type>(mut arg)
+                }
+
+                match f.get<Arg>() {
+                    Option.Some(a_ann) => {
+                        match a_ann.short {
+                            Option.Some(c) => arg.short = Option.Some(c),
+                            Option.None => {}
+                        }
+                        match a_ann.long {
+                            Option.Some(l) => arg.long = Option.Some(l.to_string()),
+                            Option.None => {}
+                        }
+                        match a_ann.value_name {
+                            Option.Some(v) => arg.value_name = Option.Some(v.to_string()),
+                            Option.None => {}
+                        }
+                        match a_ann.help {
+                            Option.Some(h) => arg.help = Option.Some(h.to_string()),
+                            Option.None => {}
+                        }
+                        match a_ann.default {
+                            Option.Some(d) => { arg.default = Option.Some(d.to_string()) }
+                            Option.None => {}
+                        }
+                        match a_ann.env {
+                            Option.Some(e) => arg.env = Option.Some(e.to_string()),
+                            Option.None => {}
+                        }
+                        match a_ann.choices {
+                            Option.Some(cs) => {
+                                arg.variants.clear()
+                                arg.choices = parse_choices_str(cs)
+                            }
+                            Option.None => {}
+                        }
+                        if a_ann.required {
+                            arg.required = true
+                        }
+                        if a_ann.optional {
+                            arg.required = false
+                        }
+                        if a_ann.hidden {
+                            arg.hidden = true
+                        }
+                    }
+                    Option.None => {}
+                }
+                cmd = cmd.arg(arg)
+            }
+        }
+        cmd
+    }
+
+    fn __build_enum<E>(): Command {
+        let mut cmd = Command.for_type(E.name.as_str())
+        match E.get<Command>() {
+            Option.Some(c) => {
+                match c.name {
+                    Option.Some(n) => cmd.name = n.to_string(),
+                    Option.None => {}
+                }
+                match c.version {
+                    Option.Some(v) => cmd.version = Option.Some(v.to_string()),
+                    Option.None => {}
+                }
+                match c.about {
+                    Option.Some(a) => cmd.about = Option.Some(a.to_string()),
+                    Option.None => {}
+                }
+                match c.after_help {
+                    Option.Some(ah) => cmd.after_help = Option.Some(ah.to_string()),
+                    Option.None => {}
+                }
+                if c.hidden {
+                    cmd.hidden = true
+                }
+                if c.subcommand_required {
+                    cmd.sub_required = true
+                }
+            }
+            Option.None => {}
+        }
+
+        for v in E.variants {
+            let mut sub_name = kebab(v.name.as_str())
+            match v.get<Command>() {
+                Option.Some(vc) => match vc.name {
+                    Option.Some(n) => sub_name = n.to_string(),
+                    Option.None => {}
+                }
+                Option.None => {}
+            }
+            let mut sub = Command.new(sub_name.as_str())
+            if v.arity == 1 {
+                for _f in v.fields {
+                    if implements<_f.Type, Args>() {
+                        sub = _f.Type.command()
+                        sub.name = sub_name
+                    }
+                }
+            }
+            match v.get<Command>() {
+                Option.Some(vc) => {
+                    match vc.version {
+                        Option.Some(ver) => sub.version = Option.Some(ver.to_string()),
+                        Option.None => {}
+                    }
+                    match vc.about {
+                        Option.Some(ab) => sub.about = Option.Some(ab.to_string()),
+                        Option.None => {}
+                    }
+                    match vc.after_help {
+                        Option.Some(ah) => sub.after_help = Option.Some(ah.to_string()),
+                        Option.None => {}
+                    }
+                    if vc.hidden {
+                        sub.hidden = true
+                    }
+                    if vc.subcommand_required {
+                        sub.sub_required = true
+                    }
+                }
+                Option.None => {}
+            }
+            sub.variant = Option.Some(v.name.clone())
+            cmd = cmd.subcommand(sub)
+        }
+        cmd
+    }
+}
+
+priv fn parse_choices_str(cs: str): List<String> {
+    let mut out = List<String>.new()
+    let parts = cs.split(",")
+    for part in parts {
+        let trimmed = part.trim()
+        if trimmed.len() > 0 {
+            out.push(trimmed.to_string())
+        }
+    }
+    out
+}
+
+priv fn enum_choices_of<U>(): List<String> {
+    let mut out = List<String>.new()
+    if U.kind == TypeKind.Enum {
+        let mut is_unit = true
+        for v in U.variants {
+            if v.arity != 0 {
+                is_unit = false
+            }
+        }
+        if is_unit && U.variants.len() > 0 {
+            for v in U.variants {
+                out.push(kebab(v.name.as_str()))
+            }
+        }
+    }
+    out
+}
+
+priv fn enum_choices_of_field<F>(): List<String> {
+    if F.path.starts_with("std.option.Option<") || F.path.starts_with("std.list.List<") {
+        for _p in F.params {
+            return enum_choices_of<_p.Type>()
+        }
+    }
+    enum_choices_of<F>()
+}
+
+priv fn populate_enum_choices<U>(mut arg: Arg) {
+    if U.kind == TypeKind.Enum {
+        let mut is_unit = true
+        for v in U.variants {
+            if v.arity != 0 {
+                is_unit = false
+            }
+        }
+        if is_unit && U.variants.len() > 0 {
+            arg.choices.clear()
+            arg.variants.clear()
+            for v in U.variants {
+                arg.choices.push(kebab(v.name.as_str()))
+                arg.variants.push(v.name.clone())
+            }
+        }
     }
 }
 

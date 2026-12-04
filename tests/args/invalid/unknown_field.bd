@@ -1,0 +1,10 @@
+use args.{Arg, Args}
+
+struct Bad : Args, Deserialize {
+    #[Arg(shrot: 'j')]
+    jobs: u32,
+}
+
+fn main() {
+    let _ = Bad.command()
+}

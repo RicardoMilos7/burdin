@@ -1,0 +1,16 @@
+use args.{Args, Command, Positional, Subcommand}
+
+enum Sub : Args, Deserialize {
+    Add,
+}
+
+struct Bad : Args, Deserialize {
+    #[Positional]
+    a: String,
+    #[Subcommand]
+    cmd: Option<Sub>,
+}
+
+fn main() {
+    let _ = Bad.command()
+}

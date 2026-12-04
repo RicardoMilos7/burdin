@@ -1,7 +1,6 @@
 // `Matches`: what a parse found, and `FromArg`: how a value's text becomes a typed value (spec/args.md, ARG7).
 
 use arg.ArgKind
-use errors.{ArgsError, ErrorKind}
 
 /// A type a value's text converts to. The integer types, `f32`, `f64`, `bool`, `char`, and `String` implement it;
 /// a type of your own does with an impl block. The error is the reason, which `Matches.get` reports with the
@@ -164,9 +163,12 @@ String : FromArg {
 /// Where an argument's value came from, the highest first (ARG8).
 ///
 /// ```
-/// # use args.{Arg, Command, Source, split_args}
-/// let cmd = Command.new("tool").arg(Arg.option("jobs").default("4"))
-/// let m = cmd.try_parse(split_args("")).unwrap()
+/// # use args.{Arg, Args, Command, Source, split_args}
+/// struct Cli : Args, Deserialize {
+///     #[Arg(default: "4")]
+///     jobs: u32
+/// }
+/// let m = Cli.command().try_parse(split_args("")).unwrap()
 /// assert_eq(m.source("jobs"), Option.Some(Source.Default))
 /// ```
 enum Source : Copy, Clone, Eq, Debug {
@@ -181,9 +183,11 @@ enum Source : Copy, Clone, Eq, Debug {
 /// What a parse found for one argument.
 ///
 /// ```
-/// # use args.{Arg, Command, split_args}
-/// let cmd = Command.new("tool").arg(Arg.option("tag").repeated())
-/// let m = cmd.try_parse(split_args("--tag a --tag b")).unwrap()
+/// # use args.{Args, Command, split_args}
+/// struct Cli : Args, Deserialize {
+///     tag: List<String>
+/// }
+/// let m = Cli.command().try_parse(split_args("--tag a --tag b")).unwrap()
 /// let e = m.entry("tag").unwrap()
 /// assert_eq(e.occurrences, 2)
 /// assert_eq(e.values.len(), 2)
@@ -206,10 +210,12 @@ Entry {
     /// Whether the argument has a value, or is on.
     ///
     /// ```
-    /// # use args.{Arg, Command, split_args}
-    /// let cmd = Command.new("tool").arg(Arg.flag("quiet"))
-    /// let on = cmd.try_parse(split_args("--quiet")).unwrap().entry("quiet").unwrap()
-    /// let off = cmd.try_parse(split_args("")).unwrap().entry("quiet").unwrap()
+    /// # use args.{Args, Command, split_args}
+    /// struct Cli : Deserialize, Args {
+    ///     quiet: bool
+    /// }
+    /// let on = Cli.command().try_parse(split_args("--quiet")).unwrap().entry("quiet").unwrap()
+    /// let off = Cli.command().try_parse(split_args("")).unwrap().entry("quiet").unwrap()
     /// assert(on.present())
     /// assert(!off.present())
     /// ```
@@ -223,13 +229,16 @@ Entry {
 }
 
 /// The result of a parse: one entry for every argument the command declares, and the subcommand that was chosen
-/// with its own matches. Read it with `get`, `get_all`, `is_present`, `count`, and `subcommand`.
+/// with its own matches.
 ///
 /// ```
-/// # use args.{Arg, Command}
-/// let cmd = Command.new("tool").arg(Arg.option("jobs").default("4"))
-/// let m = cmd.try_parse(List<String>.new()).unwrap()
-/// assert_eq(m.get<u32>("jobs").unwrap(), 4)
+/// # use args.{Arg, Args, Command, split_args}
+/// struct Cli : Deserialize, Args {
+///     #[Arg(default: "4")]
+///     jobs: u32
+/// }
+/// let m = Cli.command().try_parse(split_args("")).unwrap()
+/// assert_eq(m.value("jobs"), Option.Some("4".to_string()))
 /// ```
 struct Matches {
     /// The path of the command these matches are of (`tool add`).
@@ -269,9 +278,11 @@ Matches {
     /// The entry of `id`.
     ///
     /// ```
-    /// # use args.{Arg, Command, split_args}
-    /// let cmd = Command.new("tool").arg(Arg.option("jobs"))
-    /// let m = cmd.try_parse(split_args("--jobs 2")).unwrap()
+    /// # use args.{Args, Command, split_args}
+    /// struct Cli : Deserialize, Args {
+    ///     jobs: Option<u32>
+    /// }
+    /// let m = Cli.command().try_parse(split_args("--jobs 2")).unwrap()
     /// assert(m.entry("jobs").is_some())
     /// assert(m.entry("nope").is_none())
     /// ```
@@ -289,9 +300,12 @@ Matches {
     /// was given. A name the command does not declare is not present.
     ///
     /// ```
-    /// # use args.{Arg, Command}
-    /// let cmd = Command.new("tool").arg(Arg.flag("verbose")).arg(Arg.flag("quiet"))
-    /// let m = cmd.try_parse(["--verbose".to_string()].to_list()).unwrap()
+    /// # use args.{Args, Command, split_args}
+    /// struct Cli : Deserialize, Args {
+    ///     verbose: bool
+    ///     quiet: bool
+    /// }
+    /// let m = Cli.command().try_parse(split_args("--verbose")).unwrap()
     /// assert(m.is_present("verbose"))
     /// assert(!m.is_present("quiet"))
     /// ```
@@ -305,9 +319,12 @@ Matches {
     /// How many times a flag or count was given (`-vvv` is 3); for an option, how many times it was given.
     ///
     /// ```
-    /// # use args.{Arg, Command}
-    /// let cmd = Command.new("tool").arg(Arg.flag("verbose").short('v').count())
-    /// let m = cmd.try_parse(["-vvv".to_string()].to_list()).unwrap()
+    /// # use args.{Arg, Args, Command, Count, split_args}
+    /// struct Cli : Deserialize, Args {
+    ///     #[Arg(short: 'v'), Count]
+    ///     verbose: u8
+    /// }
+    /// let m = Cli.command().try_parse(split_args("-vvv")).unwrap()
     /// assert_eq(m.count("verbose"), 3)
     /// ```
     fn count(self, id: str): u32 {
@@ -320,9 +337,11 @@ Matches {
     /// The first value of the argument as text, if it has one.
     ///
     /// ```
-    /// # use args.{Arg, Command, split_args}
-    /// let cmd = Command.new("tool").arg(Arg.option("jobs"))
-    /// let m = cmd.try_parse(split_args("--jobs 2")).unwrap()
+    /// # use args.{Args, Command, split_args}
+    /// struct Cli : Deserialize, Args {
+    ///     jobs: Option<u32>
+    /// }
+    /// let m = Cli.command().try_parse(split_args("--jobs 2")).unwrap()
     /// assert_eq(m.value("jobs"), Option.Some("2".to_string()))
     /// ```
     fn value(self, id: str): Option<String> {
@@ -341,9 +360,11 @@ Matches {
     /// Every value of the argument as text.
     ///
     /// ```
-    /// # use args.{Arg, Command, split_args}
-    /// let cmd = Command.new("tool").arg(Arg.option("tag").repeated())
-    /// let m = cmd.try_parse(split_args("--tag a --tag b")).unwrap()
+    /// # use args.{Args, Command, split_args}
+    /// struct Cli : Deserialize, Args {
+    ///     tag: List<String>
+    /// }
+    /// let m = Cli.command().try_parse(split_args("--tag a --tag b")).unwrap()
     /// assert_eq(m.values("tag").len(), 2)
     /// ```
     fn values(self, id: str): List<String> {
@@ -356,9 +377,11 @@ Matches {
     /// Where the argument's value came from, or `None` when it has none.
     ///
     /// ```
-    /// # use args.{Arg, Command, Source, split_args}
-    /// let cmd = Command.new("tool").arg(Arg.option("jobs"))
-    /// let m = cmd.try_parse(split_args("--jobs 2")).unwrap()
+    /// # use args.{Args, Command, Source, split_args}
+    /// struct Cli : Deserialize, Args {
+    ///     jobs: Option<u32>
+    /// }
+    /// let m = Cli.command().try_parse(split_args("--jobs 2")).unwrap()
     /// assert_eq(m.source("jobs"), Option.Some(Source.Cli))
     /// ```
     fn source(self, id: str): Option<Source> {
@@ -374,81 +397,16 @@ Matches {
         }
     }
 
-    /// The value of the argument as a `T`. It is an error when the name is not declared, when the argument has no
-    /// value, or when the text does not convert.
-    ///
-    /// ```
-    /// # use args.{Arg, Command}
-    /// let cmd = Command.new("tool").arg(Arg.option("jobs").default("4"))
-    /// let m = cmd.try_parse(["--jobs=8".to_string()].to_list()).unwrap()
-    /// assert_eq(m.get<u32>("jobs").unwrap(), 8)
-    /// assert(m.get<bool>("jobs").is_err())
-    /// ```
-    fn get<T: FromArg>(self, id: str): Result<T, ArgsError> {
-        let e = match self.entry(id) {
-            Option.Some(e) => e,
-            Option.None => return Result.Err(unknown_argument(id)),
-        }
-        if e.kind == ArgKind.Flag {
-            return convert<T>(e.display.as_str(), if e.occurrences > 0 { "true" } else { "false" })
-        }
-        if e.kind == ArgKind.Count {
-            return convert<T>(e.display.as_str(), e.occurrences.to_string().as_str())
-        }
-        if e.values.len() == 0 {
-            let message = format("{} has no value", e.display)
-            return Result.Err(ArgsError.new(ErrorKind.NoValue, message.as_str()))
-        }
-        convert<T>(e.display.as_str(), e.values[0].as_str())
-    }
-
-    /// Like `get`, but an argument with no value is `None`, not an error.
-    ///
-    /// ```
-    /// # use args.{Arg, Command}
-    /// let cmd = Command.new("tool").arg(Arg.option("jobs"))
-    /// let m = cmd.try_parse(List<String>.new()).unwrap()
-    /// assert_eq(m.get_opt<u32>("jobs").unwrap(), Option.None)
-    /// ```
-    fn get_opt<T: FromArg>(self, id: str): Result<Option<T>, ArgsError> {
-        let e = match self.entry(id) {
-            Option.Some(e) => e,
-            Option.None => return Result.Err(unknown_argument(id)),
-        }
-        if !e.present() {
-            return Result.Ok(Option.None)
-        }
-        let value: T = self.get<T>(id)?
-        Result.Ok(Option.Some(value))
-    }
-
-    /// Every value of the argument as a `T`.
-    ///
-    /// ```
-    /// # use args.{Arg, Command}
-    /// let cmd = Command.new("tool").arg(Arg.positional("files").repeated())
-    /// let m = cmd.try_parse(["a".to_string(), "b".to_string()].to_list()).unwrap()
-    /// assert_eq(m.get_all<String>("files").unwrap().len(), 2)
-    /// ```
-    fn get_all<T: FromArg>(self, id: str): Result<List<T>, ArgsError> {
-        let e = match self.entry(id) {
-            Option.Some(e) => e,
-            Option.None => return Result.Err(unknown_argument(id)),
-        }
-        let mut out = List<T>.new()
-        for text in e.values {
-            let value: T = convert<T>(e.display.as_str(), text.as_str())?
-            out.push(value)
-        }
-        Result.Ok(out)
-    }
-
     /// The chosen subcommand's name and its matches, or `None` when the command line named none.
     ///
     /// ```
-    /// # use args.Command
-    /// let cmd = Command.new("tool").subcommand(Command.new("add"))
-    /// let m = cmd.try_parse(["add".to_string()].to_list()).unwrap()
+    /// # use args.{Args, Command, Subcommand, split_args}
+    /// enum Sub : Args, Deserialize { Add }
+    /// struct Cli : Args, Deserialize {
+    ///     #[Subcommand]
+    ///     cmd: Option<Sub>
+    /// }
+    /// let m = Cli.command().try_parse(split_args("add")).unwrap()
     /// let (name, _) = m.subcommand().unwrap()
     /// assert_eq(name.as_str(), "add")
     /// ```
@@ -462,21 +420,6 @@ Matches {
                 Option.Some((name, (*inner).dup()))
             }
             Option.None => Option.None,
-        }
-    }
-}
-
-priv fn unknown_argument(id: str): ArgsError {
-    let message = format("the command declares no argument '{id}'")
-    ArgsError.new(ErrorKind.UnknownArgument, message.as_str())
-}
-
-priv fn convert<T: FromArg>(display: str, text: str): Result<T, ArgsError> {
-    match T.from_arg(text) {
-        Result.Ok(value) => Result.Ok(value),
-        Result.Err(reason) => {
-            let message = format("invalid value '{text}' for {display}: {reason}")
-            Result.Err(ArgsError.new(ErrorKind.InvalidValue, message.as_str()))
         }
     }
 }

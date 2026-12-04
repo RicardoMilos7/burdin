@@ -8,8 +8,14 @@ use model.{Node, Value, model}
 /// One manual page: the file it is written to (`tool.1`, `tool-add.1`) and its roff text.
 ///
 /// ```
-/// # use args.Command
-/// let pages = Command.new("tool").subcommand(Command.new("add")).man_pages()
+/// # use args.{Args, Command, Subcommand}
+/// enum Sub : Args, Deserialize { Add }
+/// #[Command(name: "tool")]
+/// struct Cli : Args, Deserialize {
+///     #[Subcommand]
+///     cmd: Option<Sub>
+/// }
+/// let pages = Cli.command().man_pages()
 /// assert_eq(pages.len(), 2)
 /// assert_eq(pages[1].file.as_str(), "tool-add.1")
 /// ```

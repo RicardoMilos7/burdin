@@ -1,4 +1,4 @@
-// The program tests/check_args.py drives (issue #561; spec/args.md). Its first argument is the mode:
+// The program tests/check_args.py drives (issue #561, #1216; spec/args.md). Its first argument is the mode:
 //   parse <tool|git> <argfile>   parse the arguments in the file (one per line; a line `''` is an empty argument) and
 //                                print every argument's entry, or the error
 //   into <argfile>               parse them into the `derive Args` struct `Cli` and print it, or the error
@@ -7,78 +7,85 @@
 // line to parse:
 //   env                          `parse_env` of the tool command
 //   env-into                     `parse_into` of `Cli`
-//   validate                     validate good and bad definitions
-//   configure-unknown            `configure` of an argument that does not exist (panics)
 
 use args
-use args.{Arg, Args, ArgsError, Command, Matches, Shell, split_args}
+use args.{Arg, Args, ArgsError, Command, Count, Matches, Positional, Shell, Subcommand, split_args}
+
+#[
+    Command(
+        name: "tool",
+        version: "1.2.0",
+        about: "Does things",
+        after_help: "Examples:\n  tool -vv a.txt b.txt\n  tool --jobs 8 -- -odd-name",
+    ),
+]
+struct Tool : Args, Deserialize {
+    #[Arg(short: 'v', help: "More output"), Count] verbose: u8,
+    #[Arg(short: 'q', env: "TOOL_QUIET", help: "Less output")] quiet: bool,
+    #[Arg(short: 'j', value_name: "N", default: "4", env: "TOOL_JOBS", help: "Parallel jobs")] jobs: u32,
+    #[Arg(choices: "auto,always,never", help: "When to color")] color: Option<String>,
+    #[Arg(short: 't', help: "A tag; may be repeated")] tag: List<String>,
+    #[Arg(value_name: "FILE", help: "Config file")] config: Option<String>,
+    #[Positional(required: true, help: "Input files")] files: List<String>,
+}
+
+struct GitAddArgs : Args, Deserialize {
+    #[Arg(short: 'f', help: "Add ignored files too")] force: bool,
+    #[Arg(short: 'n', help: "Show what would be added")] dry_run: bool,
+    #[Positional(required: true, value_name: "PATH", help: "Files to add")] files: List<String>,
+}
+
+struct GitRemoteAddArgs : Args, Deserialize {
+    #[Positional(help: "The remote's name")] name: String,
+    #[Positional(help: "Where it lives")] url: String,
+}
+
+struct GitRemoteRemoveArgs : Args, Deserialize {
+    #[Positional(choices: "origin,backup")] name: String,
+}
+
+enum GitRemoteCmd : Args, Deserialize {
+    #[Command(about: "Add a remote")] Add(GitRemoteAddArgs),
+    #[Command(about: "Remove a remote")] Remove(GitRemoteRemoveArgs),
+}
+
+struct GitRemoteArgs : Args, Deserialize {
+    #[Subcommand] cmd: GitRemoteCmd,
+}
+
+struct GitCommitArgs : Args, Deserialize {
+    #[Arg(short: 'm', help: "The commit message")] message: String,
+    #[Arg(help: "Replace the last commit")] amend: bool,
+}
+
+struct GitLogArgs : Args, Deserialize {
+    #[Arg(choices: "oneline,short,full", default: "short", help: "Layout")] format: String,
+    #[Arg(short: 'n', value_name: "N", env: "GIT_LOG_N", help: "Limit the output")] max_count: Option<String>,
+    #[Arg(help: "Only commits by this author")] author: Option<String>,
+}
+
+enum GitCmd : Args, Deserialize {
+    #[Command(about: "Add files to the index")] Add(GitAddArgs),
+    #[Command(about: "Manage remotes")] Remote(GitRemoteArgs),
+    #[Command(about: "Record changes")] Commit(GitCommitArgs),
+    #[Command(about: "Show the history")] Log(GitLogArgs),
+    #[Command(about: "Not for people", hidden: true)] Internal,
+}
+
+#[Command(name: "git", version: "2.0.0", about: "A tiny version control tool")]
+struct Git : Args, Deserialize {
+    #[Arg(short: 'C', value_name: "DIR", help: "Run as if started in DIR")] dir: Option<String>,
+    #[Arg(help: "Do not pipe output into a pager")] no_pager: bool,
+    #[Arg(short: 'v', help: "More output"), Count] verbose: u8,
+    #[Subcommand] cmd: Option<GitCmd>,
+}
 
 fn tool(): Command {
-    Command
-        .new("tool")
-        .version("1.2.0")
-        .about("Does things")
-        .after_help("Examples:\n  tool -vv a.txt b.txt\n  tool --jobs 8 -- -odd-name")
-        .arg(Arg.flag("verbose").short('v').count().help("More output"))
-        .arg(Arg.flag("quiet").short('q').env("TOOL_QUIET").help("Less output"))
-        .arg(Arg.option("jobs").short('j').value_name("N").default("4").env("TOOL_JOBS").help("Parallel jobs"))
-        .arg(Arg.option("color").choices(["auto", "always", "never"]).help("When to color"))
-        .arg(Arg.option("tag").short('t').repeated().help("A tag; may be repeated"))
-        .arg(Arg.option("config").value_name("FILE").help("Config file"))
-        .arg(Arg.positional("files").repeated().required().help("Input files"))
+    Tool.command()
 }
 
 fn git(): Command {
-    Command
-        .new("git")
-        .version("2.0.0")
-        .about("A tiny version control tool")
-        .arg(Arg.option("dir").short('C').value_name("DIR").help("Run as if started in DIR"))
-        .arg(Arg.flag("no_pager").help("Do not pipe output into a pager"))
-        .arg(Arg.flag("verbose").short('v').count().help("More output"))
-        .subcommand(
-            Command
-                .new("add")
-                .about("Add files to the index")
-                .arg(Arg.flag("force").short('f').help("Add ignored files too"))
-                .arg(Arg.flag("dry_run").short('n').help("Show what would be added"))
-                .arg(Arg.positional("files").repeated().required().value_name("PATH").help("Files to add")),
-        )
-        .subcommand(
-            Command
-                .new("remote")
-                .about("Manage remotes")
-                .subcommand_required()
-                .subcommand(
-                    Command
-                        .new("add")
-                        .about("Add a remote")
-                        .arg(Arg.positional("name").required().help("The remote's name"))
-                        .arg(Arg.positional("url").required().help("Where it lives")),
-                )
-                .subcommand(
-                    Command
-                        .new("remove")
-                        .about("Remove a remote")
-                        .arg(Arg.positional("name").required().choices(["origin", "backup"])),
-                ),
-        )
-        .subcommand(
-            Command
-                .new("commit")
-                .about("Record changes")
-                .arg(Arg.option("message").short('m').required().help("The commit message"))
-                .arg(Arg.flag("amend").help("Replace the last commit")),
-        )
-        .subcommand(
-            Command
-                .new("log")
-                .about("Show the history")
-                .arg(Arg.option("format").choices(["oneline", "short", "full"]).default("short").help("Layout"))
-                .arg(Arg.option("max_count").short('n').value_name("N").env("GIT_LOG_N").help("Limit the output"))
-                .arg(Arg.option("author").help("Only commits by this author")),
-        )
-        .subcommand(Command.new("internal").about("Not for people").hidden())
+    Git.command()
 }
 
 fn command_named(name: str): Command {
@@ -134,9 +141,9 @@ enum Color : Deserialize, Debug {
     HttpOnly,
 }
 
-enum Cmd : Deserialize, Debug {
-    Add(AddArgs),
-    ListAll,
+enum Cmd : Args, Deserialize, Debug {
+    #[Command(about: "Add one")] Add(AddArgs),
+    #[Command(about: "List everything")] ListAll,
     Sync(SyncArgs),
 }
 
@@ -145,7 +152,7 @@ struct AddArgs : Deserialize, Args, Debug {
     force: bool,
 }
 
-enum SyncAction : Deserialize, Debug {
+enum SyncAction : Args, Deserialize, Debug {
     Pull,
     Push(PushArgs),
 }
@@ -156,43 +163,19 @@ struct PushArgs : Deserialize, Args, Debug {
 
 struct SyncArgs : Deserialize, Args, Debug {
     remote: Option<String>,
-    action: Option<SyncAction>,
+    #[Subcommand] action: Option<SyncAction>,
 }
 
+#[Command(about: "Reads a struct from the command line", version: "0.1.0")]
 struct Cli : Deserialize, Args, Debug {
-    verbose: u8,
-    dry_run: bool,
-    jobs: Option<u32>,
-    tags: List<String>,
-    color: Color,
-    ratio: f64,
+    #[Arg(short: 'v', help: "More output"), Count] verbose: u8,
+    #[Arg(help: "Do not change anything")] dry_run: bool,
+    #[Arg(short: 'j', env: "CLI_JOBS")] jobs: Option<u32>,
+    #[Arg(short: 't', long: "tag")] tags: List<String>,
+    #[Arg(default: "auto", help: "When to color")] color: Color,
+    #[Arg(default: "0.5")] ratio: f64,
     name: String,
-    cmd: Option<Cmd>,
-}
-
-fn cli_command(): Command {
-    Cli
-        .command()
-        .about("Reads a struct from the command line")
-        .version("0.1.0")
-        .configure("verbose", |a| a.into_flag().short('v').count().help("More output"))
-        .configure("dry_run", |a| a.help("Do not change anything"))
-        .configure("jobs", |a| a.short('j').env("CLI_JOBS"))
-        .configure("tags", |a| a.short('t').long("tag"))
-        .configure("color", |a| a.choices_of<Color>().default("auto").help("When to color"))
-        .configure("ratio", |a| a.default("0.5"))
-        .subcommand_field("cmd")
-        .subcommand(AddArgs.command().name("add").about("Add one"))
-        .subcommand(Command.new("list-all").about("List everything"))
-        .subcommand(
-            SyncArgs
-                .command()
-                .name("sync")
-                .variant("Sync")
-                .subcommand_field("action")
-                .subcommand(Command.new("pull"))
-                .subcommand(PushArgs.command().name("push")),
-        )
+    #[Subcommand] cmd: Option<Cmd>,
 }
 
 fn show_cli(r: Result<Cli, ArgsError>) {
@@ -215,7 +198,7 @@ fn text(name: str) {
             Result.Err(e) => println("{}", e.message),
         }
     } else if name == "help-cli" {
-        println("{}", cli_command().help())
+        println("{}", Cli.command().help())
     } else if name == "bash" {
         print("{}", git().completions(Shell.Bash))
     } else if name == "zsh" {
@@ -238,40 +221,20 @@ fn text(name: str) {
     }
 }
 
-fn validate() {
-    let good = git().validate()
-    println("git: {}", if good.is_ok() { "ok" } else { "bad" })
-    let same_short = Command.new("a").arg(Arg.flag("x").short('v')).arg(Arg.flag("y").short('v'))
-    match same_short.validate() {
-        Result.Ok(_) => println("same short: ok"),
-        Result.Err(e) => println("{}", e),
-    }
-    let same_long = Command.new("a").arg(Arg.flag("x").long("go")).arg(Arg.flag("y").long("go"))
-    match same_long.validate() {
-        Result.Ok(_) => println("same long: ok"),
-        Result.Err(e) => println("{}", e),
-    }
-    let after_rest = Command.new("a").arg(Arg.positional("x").repeated()).arg(Arg.positional("y"))
-    match after_rest.validate() {
-        Result.Ok(_) => println("after rest: ok"),
-        Result.Err(e) => println("{}", e),
-    }
-    let nested = Command.new("a").subcommand(Command.new("b").arg(Arg.flag("x")).arg(Arg.flag("y").long("x")))
-    match nested.validate() {
-        Result.Ok(_) => println("nested: ok"),
-        Result.Err(e) => println("{}", e),
-    }
-}
-
 fn main() {
     match env.get("ARGSKAT_MODE") {
         Option.Some(mode) => {
             if mode == "env" {
-                let m = tool().parse_env()
-                println("parsed")
-                dump(m, "")
+                let m = tool().try_parse(env_tail())
+                match m {
+                    Result.Ok(matched) => {
+                        println("parsed")
+                        dump(matched, "")
+                    }
+                    Result.Err(e) => args.exit_with(e),
+                }
             } else {
-                let cli: Cli = cli_command().parse_into<Cli>()
+                let cli = Cli.parse_env()
                 println("{:?}", cli)
             }
             return
@@ -290,12 +253,19 @@ fn main() {
             Result.Err(e) => show_error(e),
         }
     } else if mode == "into" {
-        show_cli(cli_command().try_parse_into<Cli>(lines_of(all[2].as_str())))
+        show_cli(Cli.try_parse(lines_of(all[2].as_str())))
     } else if mode == "text" {
         text(all[2].as_str())
-    } else if mode == "validate" {
-        validate()
-    } else {
-        let _ = tool().configure("nope", |a| a.short('x'))
     }
+}
+
+fn env_tail(): List<String> {
+    let all = env.args()
+    let mut out = List<String>.new()
+    let mut i: usize = 1
+    while i < all.len() {
+        out.push(all[i].clone())
+        i = i + 1
+    }
+    out
 }
