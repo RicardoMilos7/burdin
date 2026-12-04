@@ -547,7 +547,7 @@ impl<'a> Analyzer<'a> {
                 }
             }
             // A compile-time condition is a `bool`: it carries no view.
-            K::ConstCond(inner) => {
+            K::ConstCond(inner) | K::ConstAssert { cond: inner, .. } => {
                 self.expr(inner);
                 Origin::default()
             }

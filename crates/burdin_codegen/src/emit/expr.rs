@@ -109,7 +109,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         use tir::ExprKind as K;
         self.debug_at(e.span);
         let v: Option<BasicValueEnum<'ctx>> = match &e.kind {
-            K::ConstCond(_) => {
+            K::ConstCond(_) | K::ConstAssert { .. } => {
                 return Err("a compile-time condition reached code generation; the interpreter must replace it".into());
             }
             K::Unit => None,

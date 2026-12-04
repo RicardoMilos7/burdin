@@ -93,6 +93,7 @@ fn item_names(item: &Item, out: &mut Vec<Finding>) {
             let mut names = Bindings { out };
             names.expr(&c.value);
         }
+        Item::ConstAssert(a) => Bindings { out }.expr(&a.cond),
         Item::Struct(s) => {
             pascal(&s.name, "struct", out);
             generics(&s.generics, out);

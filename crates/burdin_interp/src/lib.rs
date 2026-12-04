@@ -107,7 +107,8 @@ pub fn evaluate(program: &mut Program, opts: Options, diags: &mut Diagnostics) {
             continue;
         }
         let mut body = f.body.clone();
-        rw.rewrite_block(&f.locals, &mut body);
+        let instance = f.name.contains('<').then(|| instance_name(&f.name));
+        rw.rewrite_block(&f.locals, instance.as_deref(), &mut body);
         bodies.push((i, body));
     }
     let mut closure_bodies: Vec<(usize, Block)> = Vec::new();
@@ -116,7 +117,7 @@ pub fn evaluate(program: &mut Program, opts: Options, diags: &mut Diagnostics) {
             continue;
         }
         let mut body = c.func.body.clone();
-        rw.rewrite_block(&c.func.locals, &mut body);
+        rw.rewrite_block(&c.func.locals, None, &mut body);
         closure_bodies.push((i, body));
     }
     let Rewriter { consts, .. } = rw;
@@ -201,7 +202,13 @@ fn evaluate_consts(program: &Program, consts: &mut Vec<ConstState>, opts: Option
             Ok(v) => consts[id] = ConstState::Done(v),
             Err(fault) => {
                 consts[id] = ConstState::Failed;
-                report(program, diags, fault, &trace, c.span, &format!("the constant `{}`", c.name));
+                // A module-level `const assert` is a hidden constant with no name of its own (CE13).
+                let what = if c.name.starts_with("const assert@") {
+                    "this `const assert`".to_string()
+                } else {
+                    format!("the constant `{}`", c.name)
+                };
+                report(program, diags, fault, &trace, c.span, &what);
             }
         }
     }
@@ -217,6 +224,10 @@ fn report(p: &Program, diags: &mut Diagnostics, fault: Fault, trace: &[(String, 
         Fault::Impure(msg, op) => (Code::CONST_IMPURE, msg, Some(op)),
         Fault::Budget(msg, op) => (Code::CONST_BUDGET, msg, Some(op)),
         Fault::Internal(msg, op) => (Code::CONST_IMPURE, internal_message(&msg), Some(op)),
+        Fault::Assert(msg, cond) => {
+            report_assert(diags, msg.as_deref(), cond, None);
+            return;
+        }
         Fault::Cycle(id, used) => {
             let name = &p.consts[id].name;
             diags
@@ -245,6 +256,24 @@ fn report(p: &Program, diags: &mut Diagnostics, fault: Fault, trace: &[(String, 
     }
 }
 
+/// E0226: a `const assert` whose condition is false (CE13), at the condition. `instance` names the generic
+/// instance whose body holds it, when it is one.
+fn report_assert(diags: &mut Diagnostics, message: Option<&str>, cond: Span, instance: Option<&str>) {
+    let text = match message {
+        Some(m) => format!("compile-time assertion failed: {m}"),
+        None => "compile-time assertion failed".to_string(),
+    };
+    let text = match instance {
+        Some(name) => format!("{text} (in the instance `{name}`)"),
+        None => text,
+    };
+    let d = diags.error(Code::CONST_ASSERT, cond, text);
+    d.label(cond, "this condition is false");
+    if instance.is_some() {
+        d.help("a `const assert` in a generic body is evaluated once for each instance");
+    }
+}
+
 fn internal_message(msg: &str) -> String {
     format!("internal error in the constant interpreter: {msg}; please report it")
 }
@@ -254,7 +283,7 @@ fn contains_const_cond(b: &Block) -> bool {
     struct Find(bool);
     impl Visit for Find {
         fn expr(&mut self, e: &Expr) {
-            if matches!(e.kind, K::ConstCond(_)) {
+            if matches!(e.kind, K::ConstCond(_) | K::ConstAssert { .. }) {
                 self.0 = true;
             } else if !self.0 {
                 walk_expr(self, e);
@@ -285,8 +314,8 @@ impl Rewriter<'_> {
         it.eval_root(locals, e).map_err(|f| (f, it.fault_trace))
     }
 
-    fn rewrite_block(&mut self, locals: &[Local], b: &mut Block) {
-        let mut cx = BodyCx { rw: self, locals };
+    fn rewrite_block(&mut self, locals: &[Local], instance: Option<&str>, b: &mut Block) {
+        let mut cx = BodyCx { rw: self, locals, instance };
         cx.block(b);
     }
 }
@@ -295,12 +324,18 @@ impl Rewriter<'_> {
 struct BodyCx<'r, 'a, 'l> {
     rw: &'r mut Rewriter<'a>,
     locals: &'l [Local],
+    /// The generic instance the body belongs to, for the message of a failed `const assert` (CE13).
+    instance: Option<&'l str>,
 }
 
 impl BodyCx<'_, '_, '_> {
     fn eval(&mut self, e: &Expr) -> Option<Value> {
         match self.rw.eval(self.locals, e) {
             Ok(v) => Some(v),
+            Err((Fault::Assert(message, cond), _)) => {
+                report_assert(self.rw.diags, message.as_deref(), cond, self.instance);
+                None
+            }
             Err((fault, trace)) => {
                 report(self.rw.p, self.rw.diags, fault, &trace, e.span, "this condition");
                 None
@@ -336,7 +371,32 @@ impl VisitMut for BodyCx<'_, '_, '_> {
                 }
                 self.expr(e);
             }
+            // A compile-time assertion is checked and leaves `()` behind (CE13).
+            K::ConstAssert { .. } => {
+                self.eval(e);
+                e.kind = K::Unit;
+            }
             _ => walk_expr_mut(self, e),
         }
     }
+}
+
+/// A function's name as a message shows an instance: without the module qualifiers (`main.check<main.Big>` is
+/// `check<Big>`).
+fn instance_name(full: &str) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    for c in full.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+        } else if c == '.' {
+            word.clear();
+        } else {
+            out.push_str(&word);
+            word.clear();
+            out.push(c);
+        }
+    }
+    out.push_str(&word);
+    out
 }

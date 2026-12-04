@@ -119,7 +119,7 @@ foo()
 ```
 File          = { Item } ;
 
-Item          = TestItem | BenchItem | FuzzItem | UseItem | ImplBlock
+Item          = TestItem | BenchItem | FuzzItem | UseItem | ImplBlock | ConstAssert
               | [ "priv" ] ( FnItem | ExtensionItem | StructItem | EnumItem | ErrorItem | InterfaceItem | DeriveItem | TypeAlias | ConstItem | ExternItem ) ;
 
 FnSig         = [ "unsafe" ] "fn" IDENT [ GenericParams ] "(" [ ParamList ] ")" [ ":" Type ] [ WhereClause ] ;
@@ -184,6 +184,10 @@ AssociatedTypeBinding = "type" IDENT "=" Type ;
 
 TypeAlias     = "type" IDENT [ GenericParams ] "=" Type ;
 ConstItem     = "const" IDENT ":" Type "=" Expr ;
+ConstAssert   = "const" "assert" "(" Expr [ "," STRING ] [ "," ] ")" ;
+                (* a compile-time assertion, at module level or as a statement: const-eval.md, CE13. `assert` is
+                   not a keyword: `const assert(` starts one, `const assert: T = e` is a constant named `assert`.
+                   It is never `priv`: it declares no name. *)
 StaticItem    = "static" [ "mut" ] IDENT ":" Type "=" Expr ;   (* module scope only: a `static` in a body is E0302; `spec/globals.md`, GL1-GL2 *)
 
 UseItem       = [ "priv" ] "use" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] ;   (* see "Re-exports" *)
@@ -339,7 +343,7 @@ patterns (`Self.new()`, `Self { ... }`, `Self.Variant`). Type arguments need a t
 
 ```
 Block         = "{" { Stmt } "}" ;
-Stmt          = LetStmt | ExprStmt ;
+Stmt          = LetStmt | ConstAssert | ExprStmt ;
 
 LetStmt       = "let" Pattern [ ":" Type ] "=" Expr [ "else" Block ] ;    (* else only with a refutable pattern *)
 ExprStmt      = Expr ;

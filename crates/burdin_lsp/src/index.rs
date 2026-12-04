@@ -713,6 +713,8 @@ impl Builder<'_> {
             AstItem::Const(c) => {
                 self.simple(&c.name, Kind::Const, c.span, c.is_priv);
             }
+            // A `const assert` declares nothing.
+            AstItem::ConstAssert(_) => {}
             AstItem::TypeAlias(a) => {
                 self.simple(&a.name, Kind::Alias, a.span, a.is_priv);
             }

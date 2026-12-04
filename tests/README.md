@@ -384,6 +384,7 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0222 | Compile-time evaluation panicked |
 | E0224 | An impure operation (output, files, the environment, processes, or C) during compile-time evaluation |
 | E0225 | Compile-time evaluation exceeded its step budget or its call depth |
+| E0226 | A `const assert` whose condition is false (spec/const-eval.md, CE13) |
 | E0230 | Invalid reflection: `Type.fields` or `Type.variants` on a type that is neither a struct nor an enum (a number, `bool`, `str`, a tuple, ...) |
 | E0231 | A name the reflection members reserve (`name`, `size`, `align`, `fields`, `variants`) used for an associated function or an enum variant |
 | E0232 | Invalid computed field access `x.{name}`: the name is not a string literal or the `name` of a `for` variable over `Type.fields` |
@@ -640,7 +641,9 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     (issue #398): `target.os`, `target.arch`, and the other `target` facts name the compilation target, `build.profile`
     (a `Profile` enum) and `build.profile_name` the profile, `build.debug` its `debug-assertions`, and `features.<name>` an enabled feature (CE4a). The `comptime`
     expressions, parameters, `comptime if`/`for`, and `comptime assert` this decision first listed were removed (E0223
-    is retired); a macro system is planned. `spec/const-eval.md` CE1-CE12, `tests/m20_const/`.
+    is retired); a macro system is planned. `const assert(cond, "message")`, at module level or in a body, is a
+    compile-time assertion on the same engine (issue #1206): a false condition is E0226, and in a generic body it is
+    evaluated per instance. `spec/const-eval.md` CE1-CE13, `tests/m20_const/`.
 
 26. **Reflection and user derives.** Reflection is five compile-time members of every type: `Type.name` (`str`),
     `.size` and `.align` (`usize`), `.fields` (an array of the standard library's `FieldInfo`), and `.variants` (an

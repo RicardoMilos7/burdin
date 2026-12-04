@@ -463,6 +463,25 @@ impl<'t> Sema<'t> {
                         self.globals.const_inits.push((module, init));
                         self.const_decls.push(NamedSrc { decl: c, module });
                     }
+                    // A module-level `const assert` is a hidden constant of type `()` whose initializer is the
+                    // assertion, so it is evaluated with the other constants (`spec/const-eval.md`, CE13). Its name
+                    // is no identifier, so nothing can name it.
+                    ast::Item::ConstAssert(a) => {
+                        let name = format!("const assert@{}", a.span.lo);
+                        let decl: &'static ast::ConstDecl = Box::leak(Box::new(ast::ConstDecl {
+                            is_priv: true,
+                            kind: ast::ConstKind::Const,
+                            name: ast::Ident { name: name.clone(), span: a.span },
+                            ty: ast::Type { kind: ast::TypeKind::Unit, span: a.span },
+                            value: ast::Expr { kind: ast::ExprKind::ConstAssert(Box::new(a.clone())), span: a.span },
+                            span: a.span,
+                        }));
+                        self.globals.const_tys.push(Ty::Error);
+                        self.globals.const_kinds.push(tir::ConstKind::Const);
+                        self.globals.const_names.push(name);
+                        self.globals.const_inits.push((module, &decl.value));
+                        self.const_decls.push(NamedSrc { decl, module });
+                    }
                     ast::Item::Extension(e) => self.declare_extension_name(module, e, diags),
                     ast::Item::Extern(block) => self.declare_extern(module, block, diags),
                     ast::Item::ExternFn(e) => {

@@ -1661,6 +1661,28 @@ fn main() {}
 **How to fix:** make the computation end. If it is meant to be long, raise the budget with
 `burdin build --const-steps <n>`.
 
+## E0226: Compile-time assertion failed
+
+A `const assert(cond)` or `const assert(cond, "message")` found its condition false while compiling. A module-level
+assertion is evaluated with the constants; one in a generic body is evaluated once for each instance, and the message
+names the instance. `spec/const-eval.md` CE13.
+
+<!-- error-example: E0226 -->
+```burdin
+struct Header {
+    magic: u32
+    length: u64
+}
+
+const assert(Header.size == 12, "a header is twelve bytes") //~ E0226
+
+fn main() {}
+```
+<!-- /error-example -->
+
+**How to fix:** change the code so the condition holds (here, the layout of `Header`), or correct the assertion if
+the assumption it states is out of date.
+
 ## E0230: Invalid reflection
 
 `Type.fields` lists the fields of a struct and `Type.variants` the variants of an enum, and any other type (a

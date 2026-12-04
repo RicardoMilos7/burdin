@@ -74,6 +74,7 @@ impl Mentions {
                 self.ty(&c.ty);
                 self.expr(&c.value);
             }
+            Item::ConstAssert(a) => self.expr(&a.cond),
             Item::Struct(s) => {
                 self.generics(&s.generics);
                 s.derives.iter().for_each(|d| self.ty(d));

@@ -158,6 +158,9 @@ impl Parser<'_> {
             TokenKind::Error => Ok(Some(Item::ErrorEnum(self.error_enum_decl(is_priv, start)?))),
             TokenKind::Interface => Ok(Some(Item::Interface(self.interface_decl(is_priv, start)?))),
             TokenKind::Type => Ok(Some(Item::TypeAlias(self.type_alias(is_priv, start)?))),
+            TokenKind::Const if !is_priv && self.at_const_assert() => {
+                Ok(Some(Item::ConstAssert(self.const_assert()?)))
+            }
             TokenKind::Const => Ok(Some(Item::Const(self.const_decl(is_priv, start)?))),
             TokenKind::Extern => Ok(Some(self.extern_item(is_priv, start)?)),
             TokenKind::Reserved(word) if word == "derive" => Ok(Some(Item::Derive(self.derive_decl(is_priv, start)?))),
@@ -933,6 +936,42 @@ impl Parser<'_> {
     pub(super) fn static_keyword(&mut self) -> ConstKind {
         self.bump();
         if self.eat(&TokenKind::Mut) { ConstKind::StaticMut } else { ConstKind::Static }
+    }
+
+    /// `const assert(`: a compile-time assertion, not a constant named `assert` (`spec/const-eval.md`, CE13).
+    pub(super) fn at_const_assert(&self) -> bool {
+        self.at(&TokenKind::Const)
+            && matches!(self.nth_kind(1), TokenKind::Ident(name) if name == "assert")
+            && matches!(self.nth_kind(2), TokenKind::LParen)
+    }
+
+    /// `const assert(cond)` or `const assert(cond, "message")`, as an item or a statement.
+    pub(super) fn const_assert(&mut self) -> PResult<ConstAssert> {
+        let start = self.expect(&TokenKind::Const)?.span;
+        self.bump();
+        self.open(&TokenKind::LParen, false)?;
+        let cond = self.expr()?;
+        let mut message = None;
+        if self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RParen) {
+            let span = self.span();
+            match self.kind().clone() {
+                TokenKind::Str(text) => {
+                    self.bump();
+                    message = Some((text, span));
+                }
+                _ => {
+                    self.diags.error(
+                        Code::SYNTAX,
+                        span,
+                        "the message of `const assert` is a string literal (`spec/const-eval.md`, CE13)",
+                    );
+                    self.expr()?;
+                }
+            }
+            self.eat(&TokenKind::Comma);
+        }
+        let close = self.close(&TokenKind::RParen)?;
+        Ok(ConstAssert { cond, message, span: start.to(close.span) })
     }
 
     pub(super) fn const_decl(&mut self, is_priv: bool, start: Span) -> PResult<ConstDecl> {

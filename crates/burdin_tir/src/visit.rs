@@ -80,7 +80,8 @@ pub fn walk_expr<V: Visit + ?Sized>(v: &mut V, e: &Expr) {
         | K::Field(inner, _)
         | K::Return(Some(inner))
         | K::ArrayRepeat(inner, _)
-        | K::ConstCond(inner) => v.expr(inner),
+        | K::ConstCond(inner)
+        | K::ConstAssert { cond: inner, .. } => v.expr(inner),
         K::Ref { place, .. } => v.expr(place),
         K::Assign(a, b) | K::CompoundAssign(_, a, b) | K::Binary(_, a, b) | K::Index(a, b) => {
             v.expr(a);
@@ -217,7 +218,8 @@ pub fn walk_expr_mut<V: VisitMut + ?Sized>(v: &mut V, e: &mut Expr) {
         | K::Field(inner, _)
         | K::Return(Some(inner))
         | K::ArrayRepeat(inner, _)
-        | K::ConstCond(inner) => v.expr(inner),
+        | K::ConstCond(inner)
+        | K::ConstAssert { cond: inner, .. } => v.expr(inner),
         K::Ref { place, .. } => v.expr(place),
         K::Assign(a, b) | K::CompoundAssign(_, a, b) | K::Binary(_, a, b) | K::Index(a, b) => {
             v.expr(a);

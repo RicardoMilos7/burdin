@@ -162,6 +162,9 @@ impl Fmt<'_> {
     }
 
     fn stmt(&mut self) -> R<(D, bool)> {
+        if self.at_const_assert() {
+            return Ok((self.const_assert()?, false));
+        }
         if !self.at(&TokenKind::Let) {
             return Ok((self.expr()?.doc, false));
         }

@@ -3,7 +3,9 @@
 //! only the taken branch in the generated code. Checking only marks the condition; the interpreter evaluates it after the memory checks.
 
 use super::{FnCx, mk};
-use burdin_tir::{self as tir, ExprKind as K};
+use burdin_syntax::ast;
+use burdin_tir::{self as tir, ExprKind as K, Ty};
+use burdin_tir::FxHashMap as HashMap;
 
 impl FnCx<'_> {
     /// Wraps `cond` in [`tir::ExprKind::ConstCond`] when it is a compile-time condition. Any other condition is
@@ -25,5 +27,30 @@ impl FnCx<'_> {
             K::Variant(_, fields) => fields.iter().all(|(_, f)| self.is_const_condition(f)),
             _ => false,
         }
+    }
+}
+
+impl FnCx<'_> {
+    /// `const assert(cond, "message")` (`spec/const-eval.md`, CE13). The condition is a `bool` const expression:
+    /// the locals of the body are not visible in it, as in a `const` initializer, except the variables of an
+    /// unrolled reflection loop, which stand for compile-time values. The interpreter evaluates it, per instance in
+    /// a generic body, and reports E0226 when it is false.
+    pub(super) fn const_assert(&mut self, a: &ast::ConstAssert) -> tir::Expr {
+        let mut visible: HashMap<String, tir::LocalId> = HashMap::default();
+        for scope in &self.scopes {
+            for (name, id) in scope {
+                if self.reflect.contains_key(id) {
+                    visible.insert(name.clone(), *id);
+                } else {
+                    visible.remove(name);
+                }
+            }
+        }
+        let saved = std::mem::replace(&mut self.scopes, vec![visible]);
+        let cond = self.expr(&a.cond, Some(&Ty::Bool));
+        let cond = self.expect_ty(cond, &Ty::Bool);
+        self.scopes = saved;
+        let message = a.message.as_ref().map(|(text, _)| text.clone());
+        mk(K::ConstAssert { cond: Box::new(cond), message }, Ty::Unit, a.span)
     }
 }

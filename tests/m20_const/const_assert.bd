@@ -1,0 +1,44 @@
+//@ run
+
+// `const assert` checks a condition while compiling and generates no code (spec/const-eval.md, CE13): at module level,
+// in a function body, and in a generic body, where it is evaluated once per instance.
+
+struct Header {
+    magic: u32
+    flags: u32
+    length: u64
+}
+
+const TABLE: [u8; 4] = [1, 2, 4, 8]
+
+fn total(xs: [u8; 4]): u32 {
+    let mut sum: u32 = 0
+    for x in xs {
+        sum += x as u32
+    }
+    sum
+}
+
+const assert(Header.size == 16)
+const assert(Header.align == 8, "a header is aligned for its length")
+const assert(total(TABLE) == 15, "the table sums to 15")
+
+fn small<T>(x: T): usize {
+    const assert(T.size <= 8, "small takes values of at most eight bytes")
+    T.size
+}
+
+fn main() {
+    const assert(TABLE.len() == 4)
+    println("{Header.size} bytes")
+    if TABLE[3] == 8 {
+        println("table ok")
+    }
+    println("small {small(7 as i64)}")
+    println("small {small(7 as i32)}")
+}
+
+//> 16 bytes
+//> table ok
+//> small 8
+//> small 4

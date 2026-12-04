@@ -61,6 +61,11 @@ impl Parser<'_> {
             let span = start.to(self.prev_span());
             return Ok(Stmt::Let { pattern, ty, init, else_block, span });
         }
+        if self.at_const_assert() {
+            let assertion = self.const_assert()?;
+            let span = assertion.span;
+            return Ok(Stmt::Expr(Expr { kind: ExprKind::ConstAssert(Box::new(assertion)), span }));
+        }
         Ok(Stmt::Expr(self.expr()?))
     }
 }

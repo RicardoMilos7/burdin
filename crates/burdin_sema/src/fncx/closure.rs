@@ -734,6 +734,7 @@ fn walk(e: &tir::Expr, captures: &[tir::Capture], globals: &Globals, usage: &mut
             walk_block(body, captures, globals, usage);
         }
         K::ConstCond(inner) => walk(inner, captures, globals, usage, mode),
+        K::ConstAssert { cond, .. } => walk(cond, captures, globals, usage, Mode::Use),
         K::ForSlice { slice, body, .. } => {
             walk(slice, captures, globals, usage, Mode::Use);
             walk_block(body, captures, globals, usage);
@@ -844,6 +845,8 @@ impl FreeNames {
                 self.expr(base);
                 self.expr(name);
             }
+            // A `const assert` sees no local of the body, so it captures nothing (CE13).
+            K::ConstAssert(_) => {}
             K::SelfValue => self.use_name("self", e.span),
             K::Unit
             | K::Int(_)
@@ -1024,6 +1027,7 @@ fn contains_return(e: &ast::Expr) -> bool {
         | K::Bool(_)
         | K::Name { .. }
         | K::SelfValue
+        | K::ConstAssert(_)
         | K::Continue(_) => false,
         K::Break { value, .. } => value.as_deref().is_some_and(contains_return),
         K::Interp(parts) => parts.iter().any(|part| {

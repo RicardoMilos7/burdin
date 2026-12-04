@@ -116,7 +116,8 @@ pub fn place_mentions(e: &Expr, out: &mut Vec<Place>) {
         | K::AnyIs { value: inner, .. }
         | K::AnyDowncast { value: inner, .. }
         | K::AnyUpcast { value: inner, .. }
-        | K::ConstCond(inner) => {
+        | K::ConstCond(inner)
+        | K::ConstAssert { cond: inner, .. } => {
             place_mentions(inner, out);
         }
         K::AnyCall { recv, args, .. } => {

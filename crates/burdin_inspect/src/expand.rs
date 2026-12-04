@@ -1153,6 +1153,7 @@ fn children<'e>(e: &'e ast::Expr, out: &mut Vec<&'e ast::Expr>) {
         | K::Target(_)
         | K::SelfValue
         | K::Continue(_) => {}
+        K::ConstAssert(a) => out.push(&a.cond),
         K::Break { value, .. } => {
             if let Some(value) = value {
                 out.push(value);

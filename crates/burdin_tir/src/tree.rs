@@ -418,6 +418,13 @@ pub enum ExprKind {
     /// compiling and replaced by its value, which keeps one branch of the `if`. No such node reaches code
     /// generation.
     ConstCond(Box<Expr>),
+    /// `const assert(cond, "message")` (`spec/const-eval.md`, CE13): the `bool` condition is evaluated while
+    /// compiling, per instance in a generic body, and the node is replaced by `()`. No such node reaches code
+    /// generation.
+    ConstAssert {
+        cond: Box<Expr>,
+        message: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug)]

@@ -83,6 +83,9 @@ impl From<Inner> for Fault {
             Inner::Impure(msg, at) => Fault::Impure(msg, at),
             Inner::Budget(msg, at) => Fault::Budget(msg, at),
             Inner::Internal(msg, at) => Fault::Internal(msg, at),
+            Inner::Assert(msg, at) => {
+                Fault::Panic(msg.unwrap_or_else(|| "compile-time assertion failed".to_string()), at)
+            }
             // A constant this evaluation read already failed, or a cycle: the
             // session's constants are re-evaluated from their materialized literals and its asserts were checked
             // by the analysis, so this cannot happen, but a silent success would be worse than reporting it.

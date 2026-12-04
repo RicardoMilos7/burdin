@@ -26,6 +26,8 @@ pub(crate) enum Fault {
     Reported,
     /// Something the checks should have ruled out; reported rather than crashing the compiler.
     Internal(String, Span),
+    /// A `const assert` whose condition is false (CE13): its message, if it has one, and the condition.
+    Assert(Option<String>, Span),
 }
 
 pub(crate) enum Unwind {
@@ -50,6 +52,7 @@ impl Fault {
         match self {
             Fault::Panic(m, _) | Fault::Impure(m, _) | Fault::Budget(m, _) => m,
             Fault::Internal(m, _) => m,
+            Fault::Assert(m, _) => m.as_deref().unwrap_or("compile-time assertion failed"),
             Fault::Cycle(..) | Fault::Reported => "compile-time evaluation reached itself",
         }
     }
@@ -60,6 +63,7 @@ impl Fault {
             | Fault::Impure(_, s)
             | Fault::Budget(_, s)
             | Fault::Internal(_, s)
+            | Fault::Assert(_, s)
             | Fault::Cycle(_, s) => Some(*s),
             Fault::Reported => None,
         }
@@ -725,6 +729,12 @@ impl<'p, 'c> Interp<'p, 'c> {
                 Value::Variant(*v, out)
             }
             K::ConstCond(x) => self.eval(x, mode)?,
+            K::ConstAssert { cond, message } => {
+                if !self.eval(cond, Mode::Use)?.bool() {
+                    return Err(Fault::Assert(message.clone(), cond.span).into());
+                }
+                Value::Unit
+            }
         })
     }
 

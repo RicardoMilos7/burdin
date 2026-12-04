@@ -315,6 +315,8 @@ impl Code {
     pub const CONST_IMPURE: Code = Code("E0224");
     /// Constant evaluation exceeded its step budget or call depth (CE8).
     pub const CONST_BUDGET: Code = Code("E0225");
+    /// A `const assert` whose condition is false (`spec/const-eval.md`, CE13).
+    pub const CONST_ASSERT: Code = Code("E0226");
     /// A reflection member used where it does not apply: `fields` or `variants` on a type that is neither a struct
     /// nor an enum (`spec/reflection.md`, RFL2).
     pub const INVALID_REFLECTION: Code = Code("E0230");

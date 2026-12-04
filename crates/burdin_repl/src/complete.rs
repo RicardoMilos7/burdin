@@ -180,7 +180,7 @@ fn item_is_priv(item: &burdin_syntax::ast::Item) -> bool {
         Item::Interface(i) => i.is_priv,
         Item::ExternFn(f) => f.decl.is_priv,
         Item::Derive(d) => d.is_priv,
-        Item::Impl(_) | Item::Extern(_) => false,
+        Item::Impl(_) | Item::Extern(_) | Item::ConstAssert(_) => false,
     }
 }
 
@@ -197,7 +197,7 @@ fn item_name(item: &burdin_syntax::ast::Item) -> Option<String> {
         Item::Interface(i) => Some(i.name.name.clone()),
         Item::ExternFn(f) => Some(f.decl.name.name.clone()),
         Item::Derive(d) => Some(d.name.name.clone()),
-        Item::Impl(_) | Item::Extern(_) => None,
+        Item::Impl(_) | Item::Extern(_) | Item::ConstAssert(_) => None,
     }
 }
 

@@ -121,6 +121,8 @@ pub enum Item {
     /// `derive Name { fn ... }`: a derive written in Burdin (`spec/reflection.md`, RFL8). Applying it to a type
     /// generates `Type: Name { ... }` with these methods.
     Derive(DeriveDecl),
+    /// `const assert(cond, "message")` at module level (`spec/const-eval.md`, CE13).
+    ConstAssert(ConstAssert),
 }
 
 /// `derive Name { fn method(self, ...) { ... } }`: the template of the impl block that `derives (Name)` generates.
@@ -687,6 +689,18 @@ pub enum ExprKind {
     /// `@"text"` or `@r#"text"#`: the inline snapshot of an `assert_snapshot` call, a string literal without
     /// placeholders that `burdin test --bless` rewrites in place (`spec/test-runner.md`, "Snapshot tests").
     InlineSnapshot(String),
+    /// `const assert(cond)` or `const assert(cond, "message")` written as a statement of a body: a compile-time
+    /// assertion, evaluated per instance (`spec/const-eval.md`, CE13).
+    ConstAssert(Box<ConstAssert>),
+}
+
+/// A compile-time assertion (`spec/const-eval.md`, CE13): at module level an item, in a body a statement.
+#[derive(Debug, Clone)]
+pub struct ConstAssert {
+    pub cond: Expr,
+    /// The message, a string literal.
+    pub message: Option<(String, Span)>,
+    pub span: Span,
 }
 
 /// One piece of an interpolated string literal.

@@ -76,6 +76,7 @@ pub fn children(e: &Expr) -> Vec<Child<'_>> {
         | K::Continue(_)
         | K::Name { .. }
         | K::Return(None) => {}
+        K::ConstAssert(a) => out.push(Child::Expr(Role::Plain, &a.cond)),
         K::Break { value, .. } => {
             if let Some(value) = value {
                 out.push(Child::Expr(Role::Plain, value));
@@ -537,7 +538,7 @@ pub fn item_name(item: &Item) -> Option<&Ident> {
         Item::Interface(i) => Some(&i.name),
         Item::Derive(d) => Some(&d.name),
         Item::ExternFn(x) => Some(&x.decl.name),
-        Item::Extension(_) | Item::Impl(_) | Item::Extern(_) => None,
+        Item::Extension(_) | Item::Impl(_) | Item::Extern(_) | Item::ConstAssert(_) => None,
     }
 }
 

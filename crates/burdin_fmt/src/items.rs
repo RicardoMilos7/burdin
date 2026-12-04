@@ -515,8 +515,25 @@ impl Fmt<'_> {
     }
 
     fn const_decl(&mut self) -> R<D> {
+        if self.at_const_assert() {
+            return self.const_assert();
+        }
         let parts = vec![self.tok_doc(), space()];
         self.named_const(parts)
+    }
+
+    /// `const assert(`: a compile-time assertion (`spec/const-eval.md`, CE13), not a constant named `assert`.
+    pub fn at_const_assert(&self) -> bool {
+        self.at(&TokenKind::Const)
+            && matches!(self.nth(1), TokenKind::Ident(w) if w == "assert")
+            && matches!(self.nth(2), TokenKind::LParen)
+    }
+
+    /// `const assert(cond, "message")`: the keyword, then the rest laid out as a call.
+    pub fn const_assert(&mut self) -> R<D> {
+        let kw = self.tok_doc();
+        let call = self.expr()?;
+        Ok(concat(vec![kw, space(), call.doc]))
     }
 
     /// `static [mut] name: Type = value` (`spec/globals.md`, GL1): the constant's layout after the keyword and an

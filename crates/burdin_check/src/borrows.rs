@@ -556,6 +556,8 @@ impl<'a> Checker<'a> {
             K::Block(b) => self.block(b),
             // A compile-time condition only reads constants; its value is a new one.
             K::ConstCond(inner) => self.expr(inner, mode),
+            // A compile-time assertion reads only constants, and its value is `()`.
+            K::ConstAssert { cond, .. } => self.expr(cond, Mode::Use),
             K::If(cond, then, other) => {
                 self.expr(cond, Mode::Use);
                 self.block(then);
@@ -901,7 +903,8 @@ fn locals_used(e: &tir::Expr, out: &mut Vec<LocalId>) {
         | K::AnyIs { value: inner, .. }
         | K::AnyDowncast { value: inner, .. }
         | K::AnyUpcast { value: inner, .. }
-        | K::ConstCond(inner) => locals_used(inner, out),
+        | K::ConstCond(inner)
+        | K::ConstAssert { cond: inner, .. } => locals_used(inner, out),
         K::Array(elems) | K::Tuple(elems) => elems.iter().for_each(|x| locals_used(x, out)),
         K::Struct(fields) | K::Variant(_, fields) => fields.iter().for_each(|(_, x)| locals_used(x, out)),
         K::Call(_, args, _) | K::ExternCall(_, args) | K::Builtin(_, args) | K::Method(_, args) => {
@@ -1028,7 +1031,8 @@ fn uses_expr(e: &tir::Expr, stmt: usize, last: &mut [Option<usize>]) {
         | K::AnyIs { value: inner, .. }
         | K::AnyDowncast { value: inner, .. }
         | K::AnyUpcast { value: inner, .. }
-        | K::ConstCond(inner) => uses_expr(inner, stmt, last),
+        | K::ConstCond(inner)
+        | K::ConstAssert { cond: inner, .. } => uses_expr(inner, stmt, last),
         K::Array(elems) | K::Tuple(elems) => elems.iter().for_each(|x| uses_expr(x, stmt, last)),
         K::Struct(fields) | K::Variant(_, fields) => fields.iter().for_each(|(_, x)| uses_expr(x, stmt, last)),
         K::Call(_, args, _) | K::ExternCall(_, args) | K::Builtin(_, args) | K::Method(_, args) => {

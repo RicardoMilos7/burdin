@@ -230,6 +230,7 @@ fn doc_targets(text: &str, item: &ast::Item) -> Vec<(String, u32)> {
             push(&mut out, format!("{recv}.{}", x.func.name.name), x.func.span)
         }
         ast::Item::Const(c) => push(&mut out, name_of(&c.name), c.span),
+        ast::Item::ConstAssert(_) => {}
         ast::Item::Struct(s) => {
             push(&mut out, name_of(&s.name), s.span);
             for field in &s.fields {

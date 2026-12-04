@@ -137,7 +137,16 @@ impl Mapper<'_> {
                 d.methods.iter_mut().for_each(|m| self.fn_decl(m));
                 (self.f)(&mut d.span);
             }
+            Item::ConstAssert(a) => self.const_assert(a),
         }
+    }
+
+    fn const_assert(&mut self, a: &mut ConstAssert) {
+        self.expr(&mut a.cond);
+        if let Some((_, span)) = &mut a.message {
+            (self.f)(span);
+        }
+        (self.f)(&mut a.span);
     }
 
     fn use_decl(&mut self, u: &mut UseDecl) {
@@ -351,6 +360,7 @@ impl Mapper<'_> {
                 self.expr(body);
             }
             ExprKind::Interp(parts) => self.parts(parts),
+            ExprKind::ConstAssert(a) => self.const_assert(a),
             ExprKind::Name { name, args } => {
                 self.ident(name);
                 args.iter_mut().for_each(|a| self.ty(a));
