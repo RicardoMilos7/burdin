@@ -156,7 +156,14 @@ body {
     margin: 0;
     display: flex;
     min-height: 100vh;
-    background: var(--bg);
+    background: linear-gradient(
+        to right,
+        var(--side-bg) 0,
+        var(--side-bg) calc(14.5rem - 1px),
+        var(--border) calc(14.5rem - 1px),
+        var(--border) 14.5rem,
+        var(--bg) 14.5rem
+    );
     color: var(--fg);
     font: 16px/1.55 var(--font-sans);
 }
@@ -1034,6 +1041,7 @@ div.impl > div.signature {
 @media (max-width: 820px) {
     body {
         display: block;
+        background: var(--bg);
     }
 
     .mobile-topbar {
