@@ -105,6 +105,7 @@ fn extract_module(cx: &Ctx, m: &ModuleInput) -> Module {
         path: m.path.to_vec(),
         file: m.file,
         file_path: m.file_path.clone(),
+        source: text.to_string(),
         docs: cx.doc(docs::module_docs(m.file, text)),
         items,
         extensions,

@@ -249,6 +249,8 @@ pub struct Module {
     pub file: FileId,
     /// The file's path relative to the package, with `/` separators.
     pub file_path: String,
+    /// The source text of the module's file, for the generated `Source` pages.
+    pub source: String,
     pub docs: Option<Doc>,
     pub items: Vec<Item>,
     /// Every extension method the module declares, whatever its receiver (`spec/doc.md`, DC14).

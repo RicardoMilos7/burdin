@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>src/shapes.bd - geometry</title>
+<link rel="stylesheet" href="../static/doc.css">
+<script>(function(){try{var t=localStorage.getItem("burdin-doc-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body class="src-page">
+<header class="mobile-topbar">
+<button id="sidebar-toggle" type="button" class="icon-btn" aria-label="Toggle navigation" aria-expanded="false">&#9776;</button>
+<a class="package" href="../index.html">geometry</a>
+</header>
+<nav class="sidebar" id="sidebar" aria-label="Documentation navigation">
+<div class="sidebar-header">
+<a class="package" href="../index.html">geometry</a>
+<span class="package-label">package</span>
+</div>
+<div class="sidebar-section">
+<h2>Docs</h2>
+<ul class="sections">
+<li><a href="../shapes/index.html">Module shapes</a></li>
+</ul>
+</div>
+<div class="sidebar-section">
+<h2>Files</h2>
+<ul class="modules">
+<li><a class="item-kind-module" href="../src/collections.html">src/collections.bd</a></li>
+<li><a class="item-kind-module" href="../src/extras.html">src/extras.bd</a></li>
+<li><a class="item-kind-module" href="../src/lib.html">src/lib.bd</a></li>
+<li class="current"><a class="item-kind-module" href="../src/shapes.html">src/shapes.bd</a></li>
+</ul>
+</div>
+</nav>
+<div class="main-wrap">
+<div class="search-drawer" id="search-drawer" hidden>
+<div class="search-wrap">
+<input id="search" type="search" placeholder="Search items, modules, methods... (Esc to close)" autocomplete="off" aria-label="Search the documentation">
+<kbd class="search-hint" aria-hidden="true">S</kbd>
+</div>
+</div>
+<div class="popover" id="settings-popover" hidden>
+<h3>Settings</h3>
+<div class="setting-row">
+<span>Theme</span>
+<div class="theme-choices">
+<button type="button" class="theme-choice" data-set-theme="dark">Dark</button>
+<button type="button" class="theme-choice" data-set-theme="light">Light</button>
+<button type="button" class="theme-choice" data-set-theme="system">System</button>
+</div>
+</div>
+</div>
+<div class="popover" id="help-popover" hidden>
+<h3>Keyboard Shortcuts</h3>
+<dl class="shortcuts">
+<dt><kbd>S</kbd> / <kbd>/</kbd></dt><dd>Focus search</dd>
+<dt><kbd>?</kbd></dt><dd>Toggle this help</dd>
+<dt><kbd>Esc</kbd></dt><dd>Close search or popovers</dd>
+</dl>
+</div>
+<main>
+<div id="search-results" hidden></div>
+<div id="content">
+<div class="main-heading">
+<div class="heading-title">
+<div class="breadcrumb"><a href="../index.html">geometry</a><span class="sep">.</span><a href="../shapes/index.html">shapes</a></div>
+<div class="title-row"><h1><span class="kind">Source</span> <span class="name">src/shapes.bd</span></h1></div>
+</div>
+<div class="heading-toolbar">
+<button id="search-toggle" type="button" class="toolbar-btn" title="Search documentation (S or /)"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M11.5 7a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0m-.82 4.74a6 6 0 1 1 1.06-1.06l3.04 3.04a.75.75 0 1 1-1.06 1.06z"/></svg><span>Search</span></button>
+<button id="settings-toggle" type="button" class="toolbar-btn" title="Theme and display settings" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9.1 1.2a1 1 0 0 0-2.2 0l-.2 1.3a5.5 5.5 0 0 0-1.3.7l-1.2-.5a1 1 0 0 0-1.1 1.9l.9.9a5.5 5.5 0 0 0 0 1.4l-.9.9a1 1 0 0 0 1.1 1.9l1.2-.5c.4.3.8.5 1.3.7l.2 1.3a1 1 0 0 0 2.2 0l.2-1.3c.5-.2.9-.4 1.3-.7l1.2.5a1 1 0 0 0 1.1-1.9l-.9-.9a5.5 5.5 0 0 0 0-1.4l.9-.9a1 1 0 0 0-1.1-1.9l-1.2.5a5.5 5.5 0 0 0-1.3-.7zM8 10.2a2.2 2.2 0 1 1 0-4.4 2.2 2.2 0 0 1 0 4.4"/></svg><span>Settings</span></button>
+<button id="help-toggle" type="button" class="toolbar-btn" title="Keyboard shortcuts (?)" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8m5.4-1.6c.1-1.2 1.2-2.1 2.7-2.1 1.5 0 2.6.9 2.6 2.1 0 .9-.5 1.5-1.4 2-.6.3-.8.6-.8 1.1v.3H7.1v-.4c0-.9.4-1.5 1.2-1.9.7-.3 1-.6 1-1.1 0-.6-.5-1-1.2-1-.8 0-1.3.4-1.4 1.1zm1.7 5.2a.9.9 0 1 1 1.8 0 .9.9 0 0 1-1.8 0"/></svg><span>Help</span></button>
+</div>
+</div>
+<div class="src-wrap">
+<div class="src-lines">
+<div class="src-line" id="L1"><a class="src-num" href="#L1">1</a><span class="src-code"><span class="hl-doc">//! Shapes and what they can do.</span></span></div>
+<div class="src-line" id="L2"><a class="src-num" href="#L2">2</a><span class="src-code"></span></div>
+<div class="src-line" id="L3"><a class="src-num" href="#L3">3</a><span class="src-code"><span class="hl-doc">/// A point in the plane.</span></span></div>
+<div class="src-line" id="L4"><a class="src-num" href="#L4">4</a><span class="src-code"><span class="hl-doc">///</span></span></div>
+<div class="src-line" id="L5"><a class="src-num" href="#L5">5</a><span class="src-code"><span class="hl-doc">/// Points add component by component: `a + b`.</span></span></div>
+<div class="src-line" id="L6"><a class="src-num" href="#L6">6</a><span class="src-code"><span class="hl-kw">struct</span> <span class="hl-type">Point</span>: <span class="hl-type">Copy</span>, <span class="hl-type">Eq</span>, <span class="hl-type">Debug</span> {</span></div>
+<div class="src-line" id="L7"><a class="src-num" href="#L7">7</a><span class="src-code">    <span class="hl-doc">/// The horizontal position.</span></span></div>
+<div class="src-line" id="L8"><a class="src-num" href="#L8">8</a><span class="src-code">    x: <span class="hl-type">i32</span></span></div>
+<div class="src-line" id="L9"><a class="src-num" href="#L9">9</a><span class="src-code">    <span class="hl-doc">/// The vertical position.</span></span></div>
+<div class="src-line" id="L10"><a class="src-num" href="#L10">10</a><span class="src-code">    y: <span class="hl-type">i32</span></span></div>
+<div class="src-line" id="L11"><a class="src-num" href="#L11">11</a><span class="src-code">    <span class="hl-kw">priv</span> tag: <span class="hl-type">i32</span></span></div>
+<div class="src-line" id="L12"><a class="src-num" href="#L12">12</a><span class="src-code">}</span></div>
+<div class="src-line" id="L13"><a class="src-num" href="#L13">13</a><span class="src-code"></span></div>
+<div class="src-line" id="L14"><a class="src-num" href="#L14">14</a><span class="src-code"><span class="hl-doc">/// Why a shape could not be made.</span></span></div>
+<div class="src-line" id="L15"><a class="src-num" href="#L15">15</a><span class="src-code"><span class="hl-kw">error</span> <span class="hl-kw">enum</span> <span class="hl-type">GeometryError</span> {</span></div>
+<div class="src-line" id="L16"><a class="src-num" href="#L16">16</a><span class="src-code">    <span class="hl-doc">/// The radius was below zero.</span></span></div>
+<div class="src-line" id="L17"><a class="src-num" href="#L17">17</a><span class="src-code">    <span class="hl-type">NegativeRadius</span>(<span class="hl-type">f64</span>) <span class="hl-str">&quot;radius {0} must not be negative&quot;</span></span></div>
+<div class="src-line" id="L18"><a class="src-num" href="#L18">18</a><span class="src-code">    <span class="hl-doc">/// The radius was not a number.</span></span></div>
+<div class="src-line" id="L19"><a class="src-num" href="#L19">19</a><span class="src-code">    <span class="hl-type">NotANumber</span> <span class="hl-str">&quot;radius is not a number&quot;</span></span></div>
+<div class="src-line" id="L20"><a class="src-num" href="#L20">20</a><span class="src-code">}</span></div>
+<div class="src-line" id="L21"><a class="src-num" href="#L21">21</a><span class="src-code"></span></div>
+<div class="src-line" id="L22"><a class="src-num" href="#L22">22</a><span class="src-code"><span class="hl-doc">/// Something with an area.</span></span></div>
+<div class="src-line" id="L23"><a class="src-num" href="#L23">23</a><span class="src-code"><span class="hl-kw">interface</span> <span class="hl-type">Shape</span> {</span></div>
+<div class="src-line" id="L24"><a class="src-num" href="#L24">24</a><span class="src-code">    <span class="hl-doc">/// The area of the shape.</span></span></div>
+<div class="src-line" id="L25"><a class="src-num" href="#L25">25</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">area</span>(<span class="hl-kw">self</span>): <span class="hl-type">f64</span></span></div>
+<div class="src-line" id="L26"><a class="src-num" href="#L26">26</a><span class="src-code"></span></div>
+<div class="src-line" id="L27"><a class="src-num" href="#L27">27</a><span class="src-code">    <span class="hl-doc">/// A short description, `shape` unless overridden.</span></span></div>
+<div class="src-line" id="L28"><a class="src-num" href="#L28">28</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">describe</span>(<span class="hl-kw">self</span>): <span class="hl-type">String</span> {</span></div>
+<div class="src-line" id="L29"><a class="src-num" href="#L29">29</a><span class="src-code">        <span class="hl-type">String</span>.<span class="hl-kw">from</span>(<span class="hl-str">&quot;shape&quot;</span>)</span></div>
+<div class="src-line" id="L30"><a class="src-num" href="#L30">30</a><span class="src-code">    }</span></div>
+<div class="src-line" id="L31"><a class="src-num" href="#L31">31</a><span class="src-code">}</span></div>
+<div class="src-line" id="L32"><a class="src-num" href="#L32">32</a><span class="src-code"></span></div>
+<div class="src-line" id="L33"><a class="src-num" href="#L33">33</a><span class="src-code"><span class="hl-doc">/// A circle.</span></span></div>
+<div class="src-line" id="L34"><a class="src-num" href="#L34">34</a><span class="src-code"><span class="hl-kw">struct</span> <span class="hl-type">Circle</span> {</span></div>
+<div class="src-line" id="L35"><a class="src-num" href="#L35">35</a><span class="src-code">    <span class="hl-doc">/// The radius, never negative.</span></span></div>
+<div class="src-line" id="L36"><a class="src-num" href="#L36">36</a><span class="src-code">    radius: <span class="hl-type">f64</span></span></div>
+<div class="src-line" id="L37"><a class="src-num" href="#L37">37</a><span class="src-code">}</span></div>
+<div class="src-line" id="L38"><a class="src-num" href="#L38">38</a><span class="src-code"></span></div>
+<div class="src-line" id="L39"><a class="src-num" href="#L39">39</a><span class="src-code"><span class="hl-type">Point</span> {</span></div>
+<div class="src-line" id="L40"><a class="src-num" href="#L40">40</a><span class="src-code">    <span class="hl-doc">/// Makes a point, the `priv` tag left at zero.</span></span></div>
+<div class="src-line" id="L41"><a class="src-num" href="#L41">41</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">new</span>(x: <span class="hl-type">i32</span>, y: <span class="hl-type">i32</span>): <span class="hl-type">Point</span> {</span></div>
+<div class="src-line" id="L42"><a class="src-num" href="#L42">42</a><span class="src-code">        <span class="hl-type">Point</span> { x, y, tag: <span class="hl-num">0</span> }</span></div>
+<div class="src-line" id="L43"><a class="src-num" href="#L43">43</a><span class="src-code">    }</span></div>
+<div class="src-line" id="L44"><a class="src-num" href="#L44">44</a><span class="src-code">}</span></div>
+<div class="src-line" id="L45"><a class="src-num" href="#L45">45</a><span class="src-code"></span></div>
+<div class="src-line" id="L46"><a class="src-num" href="#L46">46</a><span class="src-code"><span class="hl-type">Circle</span> {</span></div>
+<div class="src-line" id="L47"><a class="src-num" href="#L47">47</a><span class="src-code">    <span class="hl-doc">/// Makes a circle, or says why it cannot.</span></span></div>
+<div class="src-line" id="L48"><a class="src-num" href="#L48">48</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">new</span>(radius: <span class="hl-type">f64</span>): <span class="hl-type">Result</span>&lt;<span class="hl-type">Circle</span>&gt; {</span></div>
+<div class="src-line" id="L49"><a class="src-num" href="#L49">49</a><span class="src-code">        <span class="hl-kw">if</span> radius &lt; <span class="hl-num">0.0</span> {</span></div>
+<div class="src-line" id="L50"><a class="src-num" href="#L50">50</a><span class="src-code">            <span class="hl-kw">return</span> <span class="hl-type">Result</span>.<span class="hl-type">Err</span>(<span class="hl-type">GeometryError</span>.<span class="hl-type">NegativeRadius</span>(radius))</span></div>
+<div class="src-line" id="L51"><a class="src-num" href="#L51">51</a><span class="src-code">        }</span></div>
+<div class="src-line" id="L52"><a class="src-num" href="#L52">52</a><span class="src-code">        <span class="hl-type">Result</span>.<span class="hl-type">Ok</span>(<span class="hl-type">Circle</span> { radius })</span></div>
+<div class="src-line" id="L53"><a class="src-num" href="#L53">53</a><span class="src-code">    }</span></div>
+<div class="src-line" id="L54"><a class="src-num" href="#L54">54</a><span class="src-code"></span></div>
+<div class="src-line" id="L55"><a class="src-num" href="#L55">55</a><span class="src-code">    <span class="hl-kw">priv</span> <span class="hl-kw">fn</span> <span class="hl-fn">secret</span>(<span class="hl-kw">self</span>): <span class="hl-type">f64</span> {</span></div>
+<div class="src-line" id="L56"><a class="src-num" href="#L56">56</a><span class="src-code">        <span class="hl-kw">self</span>.radius</span></div>
+<div class="src-line" id="L57"><a class="src-num" href="#L57">57</a><span class="src-code">    }</span></div>
+<div class="src-line" id="L58"><a class="src-num" href="#L58">58</a><span class="src-code">}</span></div>
+<div class="src-line" id="L59"><a class="src-num" href="#L59">59</a><span class="src-code"></span></div>
+<div class="src-line" id="L60"><a class="src-num" href="#L60">60</a><span class="src-code"><span class="hl-type">Circle</span>: <span class="hl-type">Shape</span> {</span></div>
+<div class="src-line" id="L61"><a class="src-num" href="#L61">61</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">area</span>(<span class="hl-kw">self</span>): <span class="hl-type">f64</span> {</span></div>
+<div class="src-line" id="L62"><a class="src-num" href="#L62">62</a><span class="src-code">        <span class="hl-num">3.14159</span> * <span class="hl-kw">self</span>.radius * <span class="hl-kw">self</span>.radius</span></div>
+<div class="src-line" id="L63"><a class="src-num" href="#L63">63</a><span class="src-code">    }</span></div>
+<div class="src-line" id="L64"><a class="src-num" href="#L64">64</a><span class="src-code">}</span></div>
+<div class="src-line" id="L65"><a class="src-num" href="#L65">65</a><span class="src-code"></span></div>
+<div class="src-line" id="L66"><a class="src-num" href="#L66">66</a><span class="src-code"><span class="hl-type">Point</span>: <span class="hl-type">Add</span> {</span></div>
+<div class="src-line" id="L67"><a class="src-num" href="#L67">67</a><span class="src-code">    <span class="hl-doc">/// Adds the coordinates.</span></span></div>
+<div class="src-line" id="L68"><a class="src-num" href="#L68">68</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">add</span>(<span class="hl-kw">self</span>, other: <span class="hl-type">Point</span>): <span class="hl-type">Point</span> {</span></div>
+<div class="src-line" id="L69"><a class="src-num" href="#L69">69</a><span class="src-code">        <span class="hl-type">Point</span> { x: <span class="hl-kw">self</span>.x + other.x, y: <span class="hl-kw">self</span>.y + other.y, tag: <span class="hl-num">0</span> }</span></div>
+<div class="src-line" id="L70"><a class="src-num" href="#L70">70</a><span class="src-code">    }</span></div>
+<div class="src-line" id="L71"><a class="src-num" href="#L71">71</a><span class="src-code">}</span></div>
+<div class="src-line" id="L72"><a class="src-num" href="#L72">72</a><span class="src-code"></span></div>
+<div class="src-line" id="L73"><a class="src-num" href="#L73">73</a><span class="src-code"><span class="hl-type">Point</span>: <span class="hl-type">Neg</span> {</span></div>
+<div class="src-line" id="L74"><a class="src-num" href="#L74">74</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">neg</span>(<span class="hl-kw">self</span>): <span class="hl-type">Point</span> {</span></div>
+<div class="src-line" id="L75"><a class="src-num" href="#L75">75</a><span class="src-code">        <span class="hl-type">Point</span> { x: -<span class="hl-kw">self</span>.x, y: -<span class="hl-kw">self</span>.y, tag: <span class="hl-num">0</span> }</span></div>
+<div class="src-line" id="L76"><a class="src-num" href="#L76">76</a><span class="src-code">    }</span></div>
+<div class="src-line" id="L77"><a class="src-num" href="#L77">77</a><span class="src-code">}</span></div>
+<div class="src-line" id="L78"><a class="src-num" href="#L78">78</a><span class="src-code"></span></div>
+<div class="src-line" id="L79"><a class="src-num" href="#L79">79</a><span class="src-code"><span class="hl-doc">/// Doubles both coordinates.</span></span></div>
+<div class="src-line" id="L80"><a class="src-num" href="#L80">80</a><span class="src-code"><span class="hl-kw">fn</span> <span class="hl-fn">Point</span>.<span class="hl-fn">doubled</span>(<span class="hl-kw">self</span>): <span class="hl-type">Point</span> {</span></div>
+<div class="src-line" id="L81"><a class="src-num" href="#L81">81</a><span class="src-code">    <span class="hl-type">Point</span> { x: <span class="hl-kw">self</span>.x * <span class="hl-num">2</span>, y: <span class="hl-kw">self</span>.y * <span class="hl-num">2</span>, tag: <span class="hl-num">0</span> }</span></div>
+<div class="src-line" id="L82"><a class="src-num" href="#L82">82</a><span class="src-code">}</span></div>
+<div class="src-line" id="L83"><a class="src-num" href="#L83">83</a><span class="src-code"></span></div>
+</div>
+</div>
+</div>
+</main>
+</div>
+<script>window.BURDIN_DOC_ROOT = "../";</script>
+<script src="../search-index.js"></script>
+<script src="../static/search.js"></script>
+</body>
+</html>

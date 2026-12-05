@@ -5,57 +5,122 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>shapes - geometry</title>
 <link rel="stylesheet" href="../static/doc.css">
+<script>(function(){try{var t=localStorage.getItem("burdin-doc-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
 </head>
 <body>
-<nav class="sidebar">
+<header class="mobile-topbar">
+<button id="sidebar-toggle" type="button" class="icon-btn" aria-label="Toggle navigation" aria-expanded="false">&#9776;</button>
 <a class="package" href="../index.html">geometry</a>
-<input id="search" type="search" placeholder="Search" autocomplete="off" aria-label="Search the documentation">
-<h2>Modules</h2>
+</header>
+<nav class="sidebar" id="sidebar" aria-label="Documentation navigation">
+<div class="sidebar-header">
+<a class="package" href="../index.html">geometry</a>
+<span class="package-label">package</span>
+</div>
+<div class="sidebar-section">
+<h2 class="sidebar-group">Module shapes</h2>
+</div>
+<div class="sidebar-section">
+<h3>Module Items</h3>
+<ul class="sections">
+<li><a href="#struct">Structs</a></li>
+<li><a href="#error">Error enums</a></li>
+<li><a href="#interface">Interfaces</a></li>
+<li><a href="#extensions">Extension methods</a></li>
+</ul>
+</div>
+<div class="sidebar-section">
+<h2 class="sidebar-group">In package geometry</h2>
+<h3>Modules</h3>
 <ul class="modules">
-<li><a href="../collections/index.html">collections</a></li>
-<li><a href="../extras/index.html">extras</a></li>
-<li><a href="../lib/index.html">geometry</a></li>
-<li class="current"><a href="../shapes/index.html">shapes</a></li>
+<li><a class="item-kind-module" href="../collections/index.html">collections</a></li>
+<li><a class="item-kind-module" href="../extras/index.html">extras</a></li>
+<li><a class="item-kind-module" href="../lib/index.html">geometry</a></li>
+<li class="current"><a class="item-kind-module" href="../shapes/index.html">shapes</a></li>
 </ul>
-<h2>In this module</h2>
+</div>
+<div class="sidebar-section">
+<h3>In shapes</h3>
 <ul class="items">
-<li><a href="../shapes/struct.Circle.html">Circle</a></li>
-<li><a href="../shapes/struct.Point.html">Point</a></li>
-<li><a href="../shapes/error.GeometryError.html">GeometryError</a></li>
-<li><a href="../shapes/interface.Shape.html">Shape</a></li>
+<li><a class="item-kind-struct" href="../shapes/struct.Circle.html">Circle</a></li>
+<li><a class="item-kind-struct" href="../shapes/struct.Point.html">Point</a></li>
+<li><a class="item-kind-error" href="../shapes/error.GeometryError.html">GeometryError</a></li>
+<li><a class="item-kind-interface" href="../shapes/interface.Shape.html">Shape</a></li>
 </ul>
+</div>
 </nav>
+<div class="main-wrap">
+<div class="search-drawer" id="search-drawer" hidden>
+<div class="search-wrap">
+<input id="search" type="search" placeholder="Search items, modules, methods... (Esc to close)" autocomplete="off" aria-label="Search the documentation">
+<kbd class="search-hint" aria-hidden="true">S</kbd>
+</div>
+</div>
+<div class="popover" id="settings-popover" hidden>
+<h3>Settings</h3>
+<div class="setting-row">
+<span>Theme</span>
+<div class="theme-choices">
+<button type="button" class="theme-choice" data-set-theme="dark">Dark</button>
+<button type="button" class="theme-choice" data-set-theme="light">Light</button>
+<button type="button" class="theme-choice" data-set-theme="system">System</button>
+</div>
+</div>
+</div>
+<div class="popover" id="help-popover" hidden>
+<h3>Keyboard Shortcuts</h3>
+<dl class="shortcuts">
+<dt><kbd>S</kbd> / <kbd>/</kbd></dt><dd>Focus search</dd>
+<dt><kbd>?</kbd></dt><dd>Toggle this help</dd>
+<dt><kbd>Esc</kbd></dt><dd>Close search or popovers</dd>
+</dl>
+</div>
 <main>
 <div id="search-results" hidden></div>
 <div id="content">
-<h1><span class="kind">module</span> <span class="name">shapes</span></h1>
-<p class="source">src/shapes.bd</p>
+<div class="main-heading">
+<div class="heading-title">
+<div class="breadcrumb"><a href="../index.html">geometry</a></div>
+<div class="title-row"><h1><span class="kind">module</span> <span class="name">shapes</span></h1><button type="button" class="copy-path" data-path="geometry.shapes" title="Copy item path to clipboard" aria-label="Copy path"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/><path fill="currentColor" d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg></button></div>
+<div class="heading-meta"><a class="src-link" href="../src/shapes.html">Source</a> <span class="source">&middot; src/shapes.bd</span></div>
+</div>
+<div class="heading-toolbar">
+<button id="search-toggle" type="button" class="toolbar-btn" title="Search documentation (S or /)"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M11.5 7a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0m-.82 4.74a6 6 0 1 1 1.06-1.06l3.04 3.04a.75.75 0 1 1-1.06 1.06z"/></svg><span>Search</span></button>
+<button id="settings-toggle" type="button" class="toolbar-btn" title="Theme and display settings" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9.1 1.2a1 1 0 0 0-2.2 0l-.2 1.3a5.5 5.5 0 0 0-1.3.7l-1.2-.5a1 1 0 0 0-1.1 1.9l.9.9a5.5 5.5 0 0 0 0 1.4l-.9.9a1 1 0 0 0 1.1 1.9l1.2-.5c.4.3.8.5 1.3.7l.2 1.3a1 1 0 0 0 2.2 0l.2-1.3c.5-.2.9-.4 1.3-.7l1.2.5a1 1 0 0 0 1.1-1.9l-.9-.9a5.5 5.5 0 0 0 0-1.4l.9-.9a1 1 0 0 0-1.1-1.9l-1.2.5a5.5 5.5 0 0 0-1.3-.7zM8 10.2a2.2 2.2 0 1 1 0-4.4 2.2 2.2 0 0 1 0 4.4"/></svg><span>Settings</span></button>
+<button id="help-toggle" type="button" class="toolbar-btn" title="Keyboard shortcuts (?)" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8m5.4-1.6c.1-1.2 1.2-2.1 2.7-2.1 1.5 0 2.6.9 2.6 2.1 0 .9-.5 1.5-1.4 2-.6.3-.8.6-.8 1.1v.3H7.1v-.4c0-.9.4-1.5 1.2-1.9.7-.3 1-.6 1-1.1 0-.6-.5-1-1.2-1-.8 0-1.3.4-1.4 1.1zm1.7 5.2a.9.9 0 1 1 1.8 0 .9.9 0 0 1-1.8 0"/></svg><span>Help</span></button>
+<button id="toggle-all" type="button" class="toolbar-btn" title="Collapse or expand all sections"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M3.2 4.5 8 9.3l4.8-4.8 1.2 1.2L8 11.7 2 5.7zm0 4.5L8 13.8l4.8-4.8 1.2 1.2L8 16.2 2 10.2z"/></svg><span>Summary</span></button>
+</div>
+</div>
+<details open class="toggle top-doc">
+<summary class="hideme"><span>Expand description</span></summary>
 <div class="docs">
 <p>Shapes and what they can do.</p>
 </div>
+</details>
 <h2 id="struct">Structs</h2>
 <table class="items">
-<tr><td><a href="struct.Circle.html">Circle</a></td><td>A circle.</td></tr>
-<tr><td><a href="struct.Point.html">Point</a></td><td>A point in the plane.</td></tr>
+<tr><td><a class="item-kind-struct" href="struct.Circle.html">Circle</a></td><td>A circle.</td></tr>
+<tr><td><a class="item-kind-struct" href="struct.Point.html">Point</a></td><td>A point in the plane.</td></tr>
 </table>
 <h2 id="error">Error enums</h2>
 <table class="items">
-<tr><td><a href="error.GeometryError.html">GeometryError</a></td><td>Why a shape could not be made.</td></tr>
+<tr><td><a class="item-kind-error" href="error.GeometryError.html">GeometryError</a></td><td>Why a shape could not be made.</td></tr>
 </table>
 <h2 id="interface">Interfaces</h2>
 <table class="items">
-<tr><td><a href="interface.Shape.html">Shape</a></td><td>Something with an area.</td></tr>
+<tr><td><a class="item-kind-interface" href="interface.Shape.html">Shape</a></td><td>Something with an area.</td></tr>
 </table>
 <h2 id="extensions">Extension methods</h2>
-<div class="member" id="extension.doubled">
-<div class="signature"><code>fn <a href="../shapes/struct.Point.html">Point</a>.doubled(self): <a href="../shapes/struct.Point.html">Point</a></code> <span class="badge">extension</span></div>
+<details open class="member" id="extension.doubled">
+<summary class="signature"><a class="anchor" href="#extension.doubled" aria-label="Link to doubled">&#167;</a> <code>fn <a class="item-kind-struct" href="../shapes/struct.Point.html">Point</a>.doubled(self): <a class="item-kind-struct" href="../shapes/struct.Point.html">Point</a></code> <span class="badge">extension</span></summary>
 <p class="origin">declared in module <code>shapes</code>; import it with <code>use shapes.doubled</code></p>
 <div class="docs">
 <p>Doubles both coordinates.</p>
 </div>
-</div>
+</details>
 </div>
 </main>
+</div>
 <script>window.BURDIN_DOC_ROOT = "../";</script>
 <script src="../search-index.js"></script>
 <script src="../static/search.js"></script>
