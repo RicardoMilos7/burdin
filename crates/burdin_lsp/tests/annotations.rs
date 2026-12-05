@@ -253,3 +253,34 @@ fn quick_fixes_import_an_annotation_and_add_a_requirement() {
         s.done();
     }
 }
+
+/// `Type.` offers the associated functions of the interfaces the type declares, defaults included, whatever annotations
+/// stand above the declaration; a value offers only the methods that take `self`.
+#[test]
+fn a_type_completes_the_associated_functions_of_its_interfaces() {
+    let main = "use args.{Args, Command, Positional}
+
+#[Command(name: \"candelario\")]
+struct Cli: Args, Deserialize {
+    #[
+        Positional(default: \"one\", required: true, help: \"Number of the program, e.g: one\"),
+    ] day: String,
+}
+
+fn main() {
+    let args = Cli.
+}
+";
+    let mut s = open(main);
+    let items = s.complete("= Cli.");
+    let names = labels(&items);
+    assert!(
+        ["command", "parse_env", "parse_args", "try_parse", "deserialize"].iter().all(|n| names.contains(n)),
+        "{names:?}"
+    );
+    s.edit(&main.replace("let args = Cli.", "let args = Cli.parse_env()\n    args."));
+    let items = s.complete("    args.");
+    let names = labels(&items);
+    assert!(names.contains(&"day") && !names.contains(&"parse_env"), "{names:?}");
+    s.done();
+}
