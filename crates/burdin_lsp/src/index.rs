@@ -601,16 +601,43 @@ impl Builder<'_> {
         docs::doc_before(FileId(0), self.text, lo).map(|d| d.text)
     }
 
+    /// Where the declaration itself starts in a span that begins at `lo`: after the `#[...]` lists written before it,
+    /// whose arguments hold `:`, `{`, and words that are not the declaration's.
+    fn after_annotations(&self, lo: u32) -> u32 {
+        let tokens = &self.index.tokens;
+        let mut i = tokens.partition_point(|t| t.lo < lo);
+        let mut start = lo;
+        while tokens.get(i).is_some_and(|t| t.kind == Tk::Hash)
+            && tokens.get(i + 1).is_some_and(|t| t.kind == Tk::LBracket)
+        {
+            let mut depth = 0;
+            i += 1;
+            while let Some(t) = tokens.get(i) {
+                match t.kind {
+                    Tk::LBracket => depth += 1,
+                    Tk::RBracket => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            start = tokens.get(i).map_or(start, |t| t.lo);
+        }
+        start
+    }
+
     /// The header of a declaration: its text up to the first `{`, on one line.
     fn header(&self, span: Span) -> String {
-        let text = self.slice(span.lo, span.hi);
+        let text = self.slice(self.after_annotations(span.lo), span.hi);
         let head = text.split('{').next().unwrap_or(text);
         head.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     fn fn_detail(&self, f: &ast::FnDecl) -> String {
         let end = if f.body.span.lo > f.span.lo && f.body.span.lo <= f.span.hi { f.body.span.lo } else { f.span.hi };
-        self.slice(f.span.lo, end).split_whitespace().collect::<Vec<_>>().join(" ")
+        self.slice(self.after_annotations(f.span.lo), end).split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     fn function(

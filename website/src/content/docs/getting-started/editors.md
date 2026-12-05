@@ -5,7 +5,8 @@ description: Set up VS Code, Zed, Neovim, or Helix with the Burdin language serv
 
 Every editor talks to the same language server, `burdin lsp`. It reports errors as you type, shows the type of a
 `let` without an annotation, finds definitions and references, formats code, and runs tests from a code lens. Any editor
-with a Language Server Protocol client can use it. Make sure `burdin` is on your `PATH`, or point the editor at the
+with a Language Server Protocol client can use it. Completion after a type's name (`Cli.`) offers its variants and
+associated functions, including those it gets from its interfaces, such as `Cli.parse_env` from `Args`. Make sure `burdin` is on your `PATH`, or point the editor at the
 binary by its full path.
 
 ## Visual Studio Code

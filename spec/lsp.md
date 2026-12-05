@@ -240,8 +240,9 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
 - **After `x.`**, the members of `x`. A module (an alias, an imported module, a dependency, or a standard-library
   module the prelude binds, such as `mem` or `fs`): its items. A type written by name (`String.`, `i32.`, `Rect.`): its
   variants and its associated functions (no `self`): the built-ins' (`String.new`, `String.with_capacity`), the
-  standard library's hidden `__type_name` ones by their name (`f64.parse`, `i32.from_le_bytes`), and the user's. A
-  value: its fields, then its methods, by the receiver's type: the type's own methods and the extension methods on it
+  standard library's hidden `__type_name` ones by their name (`f64.parse`, `i32.from_le_bytes`), and the user's,
+  those of the interfaces the type implements included, defaults too (`Cli.parse_env` for `struct Cli: Args`), whatever
+  annotations stand above its declaration. A value: its fields, then its methods, by the receiver's type: the type's own methods and the extension methods on it
   (the prelude's included, such as `str.trim` and `i32.pow`), the built-in methods of a built-in type
   (`i32.to_string`, `String.push_str`), the methods of every interface it implements or derives, and the ones an
   implementation or derive provides (`to_string` through `Display`, `clone` through `Clone`, `cmp` through `Ord`). A
