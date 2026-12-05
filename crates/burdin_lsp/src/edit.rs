@@ -2130,7 +2130,7 @@ fn return_type_of(detail: &str, owner: &str) -> Option<String> {
 }
 
 /// The associated functions of a type written by name (`String.new`, `Rect.new`) and its variants: what follows
-/// `Type.`. A built-in type's associated functions that the standard library declares as `__type_name` are listed
+/// `Type.`, those of the interfaces it implements included (`Cli.parse_env` through `struct Cli: Args`). A built-in type's associated functions that the standard library declares as `__type_name` are listed
 /// by their name (`f64.parse`, `i32.from_le_bytes`).
 fn type_members(all: &[(String, Item)], name: &str, out: &mut Completions) {
     for (_, item) in all.iter().filter(|(_, i)| i.owner.as_deref() == Some(name)) {
@@ -2138,6 +2138,16 @@ fn type_members(all: &[(String, Item)], name: &str, out: &mut Completions) {
             Kind::Variant => out.item(item, 0),
             Kind::Method | Kind::InterfaceMethod if !takes_self(&item.detail) => out.item(item, 1),
             _ => {}
+        }
+    }
+    // An interface's associated functions, defaults included; the type's own, listed above, come first.
+    for iface in &with_required(all, &type_interfaces(all, name)) {
+        for (_, item) in
+            all.iter().filter(|(_, i)| i.kind == Kind::InterfaceMethod && i.owner.as_deref() == Some(iface))
+        {
+            if !takes_self(&item.detail) {
+                out.item(item, 1);
+            }
         }
     }
     // The standard library's package-private `<type>_<name>` functions and constants are the members the compiler
