@@ -1,8 +1,8 @@
 //! Items: functions, structs, enums, interfaces, impl blocks, and the rest of a file (spec/grammar.md, section 3).
 
 use crate::cursor::{D, Fmt, R};
-use crate::doc::{Doc, concat, space};
-use crate::layout::{Elem, Member};
+use crate::doc::{Doc, concat, group, space};
+use crate::layout::{Delimited, Elem, Member};
 use crate::trivia::Comment;
 use crate::uses::UseEntry;
 use burdin_syntax::lookahead;
@@ -382,11 +382,8 @@ impl Fmt<'_> {
         self.depth += 1;
         let (members, close) = self.brace_entries(|f| {
             let lead = f.start_of_line();
-            let mut parts = vec![lead];
-            if f.at(&TokenKind::Hash) {
-                parts.push(f.annotation_lists()?);
-                parts.push(space());
-            }
+            let annotations = f.member_annotations()?;
+            let mut parts = Vec::new();
             if f.at(&TokenKind::Priv) {
                 parts.push(f.tok_doc());
                 parts.push(space());
@@ -395,7 +392,7 @@ impl Fmt<'_> {
             parts.push(f.take(&TokenKind::Colon)?);
             parts.push(space());
             parts.push(f.ty()?);
-            Ok(concat(parts))
+            Ok(concat(vec![lead, annotated(annotations, parts)]))
         })?;
         self.depth -= 1;
         Ok(self.members_doc(open, members, close, ","))
@@ -451,11 +448,8 @@ impl Fmt<'_> {
         self.depth += 1;
         let (members, close) = self.brace_entries(|f| {
             let lead = f.start_of_line();
-            let mut parts = vec![lead];
-            if !is_error && f.at(&TokenKind::Hash) {
-                parts.push(f.annotation_lists()?);
-                parts.push(space());
-            }
+            let annotations = if is_error { None } else { f.member_annotations()? };
+            let mut parts = Vec::new();
             if !is_error
                 && f.at_word("default")
                 && f.toks.get(f.pos + 1).is_some_and(|t| matches!(t.kind, TokenKind::Ident(_)) && !t.nl_before)
@@ -482,7 +476,7 @@ impl Fmt<'_> {
                 }
                 parts.push(f.tok_doc());
             }
-            Ok(concat(parts))
+            Ok(concat(vec![lead, annotated(annotations, parts)]))
         })?;
         self.depth -= 1;
         parts.push(self.members_doc(open, members, close, ","));
@@ -498,11 +492,8 @@ impl Fmt<'_> {
             if self.at_eof() {
                 return Err(self.error("expected `}`"));
             }
+            let annotations = self.member_annotations()?;
             let mut parts = Vec::new();
-            if self.at(&TokenKind::Hash) {
-                parts.push(self.annotation_lists()?);
-                parts.push(space());
-            }
             if self.at(&TokenKind::Priv) {
                 parts.push(self.tok_doc());
                 parts.push(space());
@@ -511,7 +502,7 @@ impl Fmt<'_> {
             parts.push(self.take(&TokenKind::Colon)?);
             parts.push(space());
             parts.push(self.ty()?);
-            let doc = concat(parts);
+            let doc = annotated(annotations, parts);
             if self.at(&TokenKind::Comma) {
                 let after = self.dropped();
                 elems.push(Elem { doc, after });
@@ -774,7 +765,13 @@ impl Fmt<'_> {
         Ok(concat(vec![kw, space(), name, rest]))
     }
 
-    /// `#[A, B] #[C]` merged into one `#[A, B, C]` list.
+    /// The annotations before a field or a variant, when it has any.
+    fn member_annotations(&mut self) -> R<Option<D>> {
+        if self.at(&TokenKind::Hash) { self.annotation_lists().map(Some) } else { Ok(None) }
+    }
+
+    /// `#[A, B] #[C]` merged into one `#[A, B, C]` list. A list of one annotation keeps its brackets against it, so
+    /// only the annotation's arguments break: `#[A(` ... `)]` (FM5).
     fn annotation_lists(&mut self) -> R<D> {
         let hash = self.take(&TokenKind::Hash)?;
         let mut merged = self.delimited(&TokenKind::LBracket, &TokenKind::RBracket, |f| f.annotation_entry())?;
@@ -797,6 +794,15 @@ impl Fmt<'_> {
                 merged.close.trail = concat(vec![merged.close.trail, next.close.trail]);
             }
             merged.keep_broken |= next.keep_broken;
+        }
+        let lone = merged.elems.len() == 1
+            && merged.elems[0].after.is_nil()
+            && merged.open.trail.is_nil()
+            && merged.close.lead.is_empty();
+        if lone {
+            let Delimited { open, elems, close, .. } = merged;
+            let entry = concat(elems.into_iter().map(|e| e.doc).collect());
+            return Ok(concat(vec![hash, open.lead, open.text, entry, close.text, close.trail]));
         }
         Ok(concat(vec![hash, self.list_doc(merged, false)]))
     }
@@ -858,5 +864,14 @@ impl Fmt<'_> {
         let name = self.tok_doc();
         let block = self.block_parts()?;
         Ok(concat(vec![kw, space(), name, space(), self.block_doc(block, false)]))
+    }
+}
+
+/// A field or variant with its annotations: on one line when they fit, otherwise the annotations on a line of their own
+/// above it (FM5).
+fn annotated(annotations: Option<D>, member: Vec<D>) -> D {
+    match annotations {
+        Some(annotations) => group(concat(vec![annotations, Doc::Line, concat(member)])),
+        None => concat(member),
     }
 }
