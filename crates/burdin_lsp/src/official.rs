@@ -96,7 +96,8 @@ struct Builder<'a> {
     root: &'a [String],
     items: Vec<Item>,
     modules: Vec<String>,
-    seen: BTreeSet<String>,
+    /// The names listed, an annotation's apart: it has a namespace of its own (`args.Command` is both).
+    seen: BTreeSet<(String, bool)>,
 }
 
 impl Builder<'_> {
@@ -111,7 +112,7 @@ impl Builder<'_> {
             let path: Vec<String> = u.path.iter().map(|(segment, _)| segment.clone()).collect();
             if !u.items.is_empty() {
                 for (name, _) in &u.items {
-                    if let Some(item) = self.resolve(&path, name, &mut BTreeSet::new()) {
+                    for item in self.resolve(&path, name, &mut BTreeSet::new()) {
                         self.push(&item);
                     }
                 }
@@ -125,10 +126,10 @@ impl Builder<'_> {
                 {
                     self.modules.push(last.clone());
                 }
-            } else if let Some((name, module)) = path.split_last()
-                && let Some(item) = self.resolve(module, name, &mut BTreeSet::new())
-            {
-                self.push(&item);
+            } else if let Some((name, module)) = path.split_last() {
+                for item in self.resolve(module, name, &mut BTreeSet::new()) {
+                    self.push(&item);
+                }
             }
         }
     }
@@ -140,41 +141,47 @@ impl Builder<'_> {
         {
             return;
         }
-        if self.seen.insert(item.name.clone()) {
+        if self.seen.insert((item.name.clone(), item.kind == Kind::Annotation)) {
             self.items.push(item.clone());
         }
     }
 
-    /// The public item `name` a module exports, directly or, for the root module, through its re-exports. `visiting`
-    /// stops a cycle of re-exports from recursing forever.
-    fn resolve(&self, module: &[String], name: &str, visiting: &mut BTreeSet<Vec<String>>) -> Option<Item> {
+    /// The public items `name` a module exports, directly or, for the root module, through its re-exports: one, or a
+    /// declaration and the annotation of the same name. `visiting` stops a cycle of re-exports from recursing forever.
+    fn resolve(&self, module: &[String], name: &str, visiting: &mut BTreeSet<Vec<String>>) -> Vec<Item> {
         if !visiting.insert(module.to_vec()) {
-            return None;
+            return Vec::new();
         }
-        let ix = self.indexes.get(module)?;
-        if let Some(item) = ix.items.iter().find(|item| item.parent.is_none() && !item.is_priv && item.name == name) {
-            return Some(item.clone());
-        }
-        if module != self.root {
-            return None;
+        let Some(ix) = self.indexes.get(module) else { return Vec::new() };
+        let own: Vec<Item> = ix
+            .items
+            .iter()
+            .filter(|item| item.parent.is_none() && !item.is_priv && item.name == name && item.kind != Kind::Impl)
+            .cloned()
+            .collect();
+        if !own.is_empty() || module != self.root {
+            return own;
         }
         for u in ix.uses.iter().filter(|u| !u.is_priv) {
             let path: Vec<String> = u.path.iter().map(|(segment, _)| segment.clone()).collect();
-            if u.items.iter().any(|(imported, _)| imported == name)
-                && let Some(item) = self.resolve(&path, name, visiting)
-            {
-                return Some(item);
+            if u.items.iter().any(|(imported, _)| imported == name) {
+                let found = self.resolve(&path, name, visiting);
+                if !found.is_empty() {
+                    return found;
+                }
             }
             if u.items.is_empty()
                 && u.alias.is_none()
                 && let Some((last, parent)) = path.split_last()
                 && last == name
-                && let Some(item) = self.resolve(parent, name, visiting)
             {
-                return Some(item);
+                let found = self.resolve(parent, name, visiting);
+                if !found.is_empty() {
+                    return found;
+                }
             }
         }
-        None
+        Vec::new()
     }
 }
 

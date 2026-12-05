@@ -88,7 +88,7 @@ the grammar's directory. After changing the grammar or its `src/`, commit it and
 `tree-sitter-burdin/` is the grammar Zed highlights with. Like the TextMate grammar, it is lexical: comments, strings
 with their `{...}` holes and format specifiers, numbers, keywords, and operators, nested by their brackets, plus the
 shapes highlighting needs (the name after `fn`, `struct`, `enum`, `interface`, `type`, and `error`; calls; members after
-`.`; `test "..."`). It does not parse statements, so a new expression form needs no change; the language server's
+`.`; `test "..."`; an `annotation` declaration's head; `#[...]` annotation lists). It does not parse statements, so a new expression form needs no change; the language server's
 semantic tokens color names by what they resolve to. `queries/highlights.scm` is the highlighting, and
 `zed/languages/burdin/highlights.scm` is a copy of it.
 

@@ -432,6 +432,11 @@ fn fixes_for(server: &mut Server, i: usize, path: &str, text: &str, d: &Diagnost
         let edit = if only_space { (line_start, line_start, stub) } else { (close, close, format!("\n{stub}")) };
         out.push((format!("add the missing method `{method}`"), vec![edit]));
     }
+    if matches!(d.code.0, "E0235" | "E0236" | "E0237") {
+        let official = server.official();
+        let mut r = Resolver::new(&mut server.packages[i]);
+        out.extend(crate::edit::annotations::fixes(&mut r, &official, path, text, d.code.0, &d.message, d.span.lo));
+    }
     if d.code.0 == "E0002" {
         // An unknown name that an official package provides (`spec/lsp.md`, LS18). `http.Client` in a file that does
         // not load `http` imports the package; a bare `Client` (not after a dot) imports the item `http.Client` from
@@ -452,6 +457,7 @@ fn fixes_for(server: &mut Server, i: usize, path: &str, text: &str, d: &Diagnost
                     paths.push(format!("{package}.{name}"));
                 }
             }
+            paths.dedup();
             if !paths.is_empty() {
                 let Some(ix) = Resolver::new(&mut server.packages[i]).index(path) else { return out };
                 for import in paths {

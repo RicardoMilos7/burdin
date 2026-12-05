@@ -28,6 +28,7 @@ pub const TOKEN_TYPES: &[&str] = &[
     "parameter",
     "variable",
     "property",
+    "decorator",
 ];
 
 /// The semantic token modifiers, in legend order (bit `i` is modifier `i`).
@@ -38,6 +39,8 @@ const BUILTIN_TYPES: &[&str] = &[
     "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "bool",
     "char", "str", "String", "List", "Map", "Option", "Result", "Heap",
 ];
+
+pub(crate) mod annotations;
 
 // ---- hover ------------------------------------------------------------------------------------------------------
 
@@ -414,6 +417,7 @@ const BUILTIN_DERIVES: &[(&str, &str)] = &[
 
 /// The snippets at item position: label, body, and what it declares (`spec/lsp.md`, LS12).
 const ITEM_SNIPPETS: &[(&str, &str, &str)] = &[
+    ("annotation", "annotation ${1:Name} on ${2:field} {\n    $0\n}", "an annotation"),
     ("main", "fn main() {\n    $0\n}", "the program's entry point"),
     ("fn", "fn ${1:name}(${2}): ${3:Type} {\n    $0\n}", "a function"),
     ("struct", "struct ${1:Name} {\n    $0\n}", "a struct"),
@@ -670,6 +674,12 @@ enum Context {
     Annotation,
     /// Inside `#[Name(...)]`, at a named argument.
     AnnotationArg { owner: String, paren: usize },
+    /// After `#[Name(field: `: the field's value.
+    AnnotationValue { owner: String, field: String },
+    /// In an `annotation` declaration's head.
+    AnnotationHead(annotations::Head),
+    /// After `x.has<` or `x.get<`: an annotation (RFL18).
+    Query { get: bool },
     /// Where a type is written: a `let` annotation, a parameter's or a return type, a field's type (LS12).
     Type,
     /// Where an interface is named: a generic bound, a `where` clause, an interface's `requires` list, an impl block's
@@ -747,6 +757,7 @@ fn top_level_block(text: &str, ix: &FileIndex, brace: usize) -> Block {
         Some(Tk::Keyword("interface")) => Block::Methods,
         Some(Tk::Keyword("fn" | "extern" | "const")) => Block::Code,
         Some(Tk::Ident(word)) if word == "test" || word == "bench" => Block::Code,
+        Some(Tk::Ident(word)) if word == "annotation" => Block::Declaration,
         Some(Tk::Ident(_) | Tk::SelfType) => Block::Methods,
         _ => Block::Declaration,
     }
@@ -935,6 +946,18 @@ fn context(text: &str, ix: &FileIndex, start: usize) -> Context {
         }
         None => {}
     }
+    if let Some((owner, field)) = annotations::value_position(ix, end) {
+        return Context::AnnotationValue { owner, field };
+    }
+    if let Some(head) = annotations::head_position(text, ix, end, start) {
+        return match head {
+            annotations::Head::Name => Context::NewName,
+            head => Context::AnnotationHead(head),
+        };
+    }
+    if let Some(get) = annotations::query_position(ix, end) {
+        return Context::Query { get };
+    }
     if let Some((open, commas)) = open_paren(ix, end) {
         let at_start = matches!(prev, Some(Tk::LParen | Tk::Comma));
         if let Some(extension) = declares_function(ix, open) {
@@ -1080,8 +1103,18 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
     // A leading dot's members are those of the type its position expects, which the analysis gives at the dot.
     let expected = match plain {
         Context::Leading(dot) => {
-            let repaired = repaired_for_completion(&text, &ix, dot);
-            expected_type_at(server, i, &path, &text, &repaired, dot)?
+            let before = ix.tokens.partition_point(|t| t.lo < dot);
+            match annotations::value_position(&ix, before) {
+                // A leading dot in an annotation's argument expects the field's type.
+                Some((owner, field)) => {
+                    let mut r = Resolver::new(&mut server.packages[i]);
+                    annotations::field_type(&mut r, &official, &path, &ix, &owner, &field).map(|(ty, _)| ty)
+                }
+                None => {
+                    let repaired = repaired_for_completion(&text, &ix, dot);
+                    expected_type_at(server, i, &path, &text, &repaired, dot)?
+                }
+            }
         }
         _ => None,
     };
@@ -1089,6 +1122,17 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
     let receiver = match plain {
         Context::Member(dot) => member_receiver_type(server, i, &path, &text, &ix, dot)?,
         _ => None,
+    };
+    let colon_follows = text[end..].trim_start_matches([' ', '\t']).starts_with(':');
+    let place = annotations::Place {
+        path: &path,
+        text: &text,
+        ix: &ix,
+        start,
+        end: ix.tokens.partition_point(|t| (t.hi as usize) <= start && (t.lo as usize) < start),
+        paren_follows,
+        colon_follows,
+        imports: &imports,
     };
     let mut r = Resolver::new(&mut server.packages[i]);
     let all = r.all_items();
@@ -1142,9 +1186,19 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
             }
         }
         Context::Derives => derive_completions(&mut r, &official, &imports, &path, &ix, &mut out),
-        Context::Annotation => annotation_completions(&all, &mut out),
+        Context::Annotation => annotations::names(&mut r, &official, &place, &mut out),
         Context::AnnotationArg { owner, paren } => {
-            annotation_arg_completions(&all, &owner, &ix, paren, start, &mut out)
+            annotations::arguments(&mut r, &official, &place, &owner, paren, &mut out)
+        }
+        Context::AnnotationValue { owner, field } => {
+            annotations::values(&mut r, &official, &place, &owner, &field, &mut out)
+        }
+        Context::AnnotationHead(head) => annotations::head(&mut r, &official, &place, &head, &mut out),
+        Context::Query { get } => {
+            annotations::references(&mut r, &official, &place, &[], &mut out);
+            if get {
+                scope_completions(&mut r, &official, &site, Scope::Types, &mut out);
+            }
         }
         Context::NewName => {}
         Context::Type => {
@@ -1254,7 +1308,7 @@ fn member_completions(
             let admits = |kind: Kind| match context(text, ix, receiver.lo as usize) {
                 Context::Type => kind.is_type() || kind == Kind::Interface,
                 Context::Bound => kind == Kind::Interface,
-                _ => kind != Kind::Method,
+                _ => !matches!(kind, Kind::Method | Kind::Annotation),
             };
             let file = module_file_named(r, path, ix, name);
             // An official package's root is not in the graph until something imports it; the index holds the API
@@ -1514,49 +1568,6 @@ fn literal_fields(
     for (_, item) in all.iter().filter(|(_, i)| i.kind == Kind::Field && i.owner.as_deref() == Some(owner)) {
         if !written.contains(&item.name) {
             out.item(item, 0);
-        }
-    }
-}
-
-fn annotation_completions(all: &[(String, Item)], out: &mut Completions) {
-    for (_, item) in all.iter().filter(|(_, i)| i.kind == Kind::Annotation) {
-        out.item(item, 0);
-    }
-}
-
-fn annotation_arg_completions(
-    all: &[(String, Item)],
-    owner: &str,
-    ix: &FileIndex,
-    paren: usize,
-    start: usize,
-    out: &mut Completions,
-) {
-    let mut written: Vec<String> = Vec::new();
-    let mut depth = 0i32;
-    for (i, t) in ix.tokens.iter().enumerate().skip(paren + 1) {
-        match t.kind {
-            Tk::LParen | Tk::LBracket | Tk::LBrace => depth += 1,
-            Tk::RBracket | Tk::RBrace => depth -= 1,
-            Tk::RParen if depth == 0 => break,
-            Tk::RParen => depth -= 1,
-            _ => {
-                let entry = matches!(ix.tokens[i - 1].kind, Tk::LParen | Tk::Comma);
-                if let Some(name) = t.ident()
-                    && depth == 0
-                    && entry
-                    && t.lo as usize != start
-                    && ix.tokens.get(i + 1).is_some_and(|next| next.kind == Tk::Colon)
-                {
-                    written.push(name.to_string());
-                }
-            }
-        }
-    }
-    for (_, item) in all.iter().filter(|(_, i)| i.kind == Kind::Field && i.owner.as_deref() == Some(owner)) {
-        if !written.contains(&item.name) {
-            let required = item.detail.ends_with(" (required)");
-            out.item(item, if required { 0 } else { 1 });
         }
     }
 }
@@ -2409,11 +2420,17 @@ impl Scope {
     /// Whether a declaration of kind `kind` may be named here. Modules stay admitted: they are path prefixes.
     fn admits(self, kind: Kind) -> bool {
         match self {
-            Scope::Values => true,
+            // An annotation has a namespace of its own, named only inside `#[...]`.
+            Scope::Values => kind != Kind::Annotation,
             Scope::Types => matches!(kind, Kind::Struct | Kind::Enum | Kind::Alias),
             Scope::Interfaces => kind == Kind::Interface,
         }
     }
+}
+
+/// The top-level item `name` of a file: the declaration, when an annotation shares the name.
+fn declared(ix: &FileIndex, name: &str) -> Option<Item> {
+    ix.items.iter().filter(|i| i.name == name && i.parent.is_none()).min_by_key(|i| i.kind == Kind::Annotation).cloned()
 }
 
 /// One completion request's place: the file, the cursor, the word being typed, and the `use` an official-package
@@ -2463,10 +2480,7 @@ fn scope_completions(r: &mut Resolver, official: &OfficialIndex, site: &Site<'_>
             if !u.items.is_empty() {
                 let file = r.p.module_file(package, &segments);
                 for (name, _) in &u.items {
-                    let found = file.as_ref().and_then(|f| {
-                        r.index(f)
-                            .and_then(|mix| mix.items.iter().find(|i| i.name == *name && i.parent.is_none()).cloned())
-                    });
+                    let found = file.as_ref().and_then(|f| r.index(f).and_then(|mix| declared(&mix, name)));
                     match found {
                         Some(item) if scope.admits(item.kind) => out.item(&item, 2),
                         Some(_) => {}
@@ -2484,11 +2498,7 @@ fn scope_completions(r: &mut Resolver, official: &OfficialIndex, site: &Site<'_>
                     Some(_) => out.add(last, 9, &format!("module {}", segments.join(".")), None, 2),
                     None => {
                         let module = r.p.module_file(package, &segments[..segments.len() - 1]);
-                        let found = module.as_ref().and_then(|f| {
-                            r.index(f).and_then(|mix| {
-                                mix.items.iter().find(|i| i.name == *last && i.parent.is_none()).cloned()
-                            })
-                        });
+                        let found = module.as_ref().and_then(|f| r.index(f).and_then(|mix| declared(&mix, last)));
                         if let Some(item) = found.filter(|item| scope.admits(item.kind)) {
                             out.item(&item, 2);
                         }
@@ -2594,6 +2604,7 @@ pub fn signature_help(server: &mut Server, params: &Json) -> Reply {
     let (i, path) = server.document(params, false)?;
     server.analyzed(i)?;
     let offset = server.offset(i, &path, params.get("position"))?;
+    let official = server.official();
     let mut r = Resolver::new(&mut server.packages[i]);
     let Some(ix) = r.index(&path) else { return Ok(Json::Null) };
     // The innermost unclosed `(` before the cursor, and how many commas at its depth come after it.
@@ -2618,6 +2629,9 @@ pub fn signature_help(server: &mut Server, params: &Json) -> Reply {
         }
     }
     let Some(open) = open else { return Ok(Json::Null) };
+    if let Some((label, active)) = annotations::signature(&mut r, &official, &path, &ix, open, offset, commas) {
+        return Ok(signature_json(&label, active));
+    }
     let Some(callee) =
         open.checked_sub(1).and_then(|c| ix.tokens.get(c)).and_then(|t| t.ident().map(|n| (n.to_string(), t.lo)))
     else {
@@ -2723,8 +2737,14 @@ pub fn signature_help(server: &mut Server, params: &Json) -> Reply {
     if label.contains("...)") && !parameters.is_empty() {
         active = active.min(parameters.len() as u32 - 1);
     }
+    Ok(signature_json(&label, active))
+}
+
+/// The answer for one signature, its parameter `active` highlighted.
+fn signature_json(label: &str, active: u32) -> Json {
+    let parameters = parameter_labels(label);
     let signature = Json::obj()
-        .with("label", label.as_str())
+        .with("label", label)
         .with(
             "parameters",
             Json::Arr(
@@ -2735,10 +2755,10 @@ pub fn signature_help(server: &mut Server, params: &Json) -> Reply {
             ),
         )
         .with("activeParameter", active);
-    Ok(Json::obj()
+    Json::obj()
         .with("signatures", Json::Arr(vec![signature]))
         .with("activeSignature", 0)
-        .with("activeParameter", active))
+        .with("activeParameter", active)
 }
 
 /// The `[start, end)` of each parameter in a signature label, in UTF-16 code units.
@@ -2930,7 +2950,8 @@ fn item_token(kind: Kind) -> Option<(&'static str, u32)> {
         Kind::Enum => ("enum", 0),
         Kind::Variant => ("enumMember", 0),
         Kind::Field => ("property", 0),
-        Kind::Interface | Kind::Annotation => ("interface", 0),
+        Kind::Interface => ("interface", 0),
+        Kind::Annotation => ("decorator", 0),
         Kind::Const => ("variable", READONLY),
         Kind::Alias => ("type", 0),
         Kind::Test | Kind::Impl => return None,
@@ -3061,7 +3082,20 @@ fn classify(p: &mut Package, path: &str) -> Vec<(u32, u32, u32, u32)> {
             continue;
         }
         let after_dot = ti > 0 && ix.tokens[ti - 1].kind == Tk::Dot;
-        let class = if after_dot {
+        let annotation = match crate::index::annotation_pos(&ix.tokens, ti) {
+            Some(crate::index::AnnotationPos::Name) => Some(("decorator", 0)),
+            Some(crate::index::AnnotationPos::Arg { .. })
+                if ix.tokens.get(ti + 1).is_some_and(|n| n.kind == Tk::Colon) =>
+            {
+                Some(("property", 0))
+            }
+            _ => annotations::query_position(&ix, ti)
+                .filter(|_| all.iter().any(|(_, i)| i.kind == Kind::Annotation && i.name == name))
+                .map(|_| ("decorator", 0)),
+        };
+        let class = if annotation.is_some() {
+            annotation
+        } else if after_dot {
             let receiver = ti.checked_sub(2).and_then(|x| ix.tokens[x].ident()).unwrap_or("");
             if types.get(receiver) == Some(&Kind::Enum) && name.starts_with(|c: char| c.is_ascii_uppercase()) {
                 Some(("enumMember", 0))

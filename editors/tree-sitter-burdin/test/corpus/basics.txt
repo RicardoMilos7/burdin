@@ -177,3 +177,62 @@ test "adds two numbers" {
         (integer_literal)
         (integer_literal)
         (integer_literal)))))
+
+========================================
+Annotations
+========================================
+
+annotation Key on field, fn requires Column
+
+struct Row {
+    #[Key, Shown(label: "id")]
+    id: u32
+}
+
+----------------------------------------
+
+(source_file
+  (annotation_declaration
+    (identifier)
+    (identifier)
+    (target_clause
+      (identifier)
+      (identifier)
+      (identifier))
+    (rule_clause
+      (identifier)
+      (identifier)))
+  (type_declaration
+    (identifier))
+  (block
+    (annotation_list
+      (annotation
+        (identifier))
+      (annotation
+        (identifier)
+        (annotation_arguments
+          (argument_name
+            (identifier))
+          (string
+            (string_content)))))
+    (identifier)
+    (identifier)))
+
+========================================
+Contextual words stay names
+========================================
+
+fn main() {
+    let annotation = on + requires
+}
+
+----------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier))
+  (parenthesized)
+  (block
+    (identifier)
+    (identifier)
+    (identifier)))

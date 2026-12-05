@@ -161,7 +161,8 @@ impl<'a> Resolver<'a> {
         };
         let drop = |path: &str, i: &Item, p: &Package| {
             i.owner.as_deref() == Some(name.as_str())
-                && (other_packages.contains(&p.package_of(path))
+                && ((i.of_annotation && !decls.is_empty())
+                    || other_packages.contains(&p.package_of(path))
                     || (i.kind == Kind::Field && i.is_priv && p.package_of(path) != here))
         };
         if !all.iter().any(|(path, i)| drop(path, i, self.p)) {
@@ -203,7 +204,8 @@ impl<'a> Resolver<'a> {
             .filter(|(_, i)| i.name == name && pred(i))
             .min_by_key(|(path, i)| {
                 let rank = if imported.contains(path) { 0 } else { self.rank(from, path) };
-                (rank, i.parent.is_some(), path.clone(), i.span.0)
+                // An annotation has a namespace of its own: where both match, the name is the other declaration's.
+                (i.kind == Kind::Annotation, rank, i.parent.is_some(), path.clone(), i.span.0)
             })
             .map(|(path, i)| Symbol::of_item(path, i))
     }
@@ -269,6 +271,17 @@ impl<'a> Resolver<'a> {
             }
         }
         std_module(self.p, package, name)
+    }
+
+    /// The field `name` of the annotation `owner`, as seen from `from`.
+    fn annotation_field(&mut self, from: &str, owner: &str, name: &str) -> Option<Symbol> {
+        let annotation = self.find(from, owner, |i| i.kind == Kind::Annotation)?;
+        let all = self.all_items();
+        all.iter()
+            .find(|(path, i)| {
+                *path == annotation.def.path && i.of_annotation && i.name == name && i.owner.as_deref() == Some(owner)
+            })
+            .map(|(path, i)| Symbol::of_item(path, i))
     }
 
     /// A member (field, variant, or method) of a type. An `Iterable` also has the `Iterator` adapters and consumers,
@@ -366,7 +379,7 @@ impl<'a> Resolver<'a> {
             Some(crate::index::AnnotationPos::Arg { owner, .. })
                 if ix.tokens.get(ti + 1).is_some_and(|t| t.kind == Tk::Colon) =>
             {
-                return self.member(path, &owner, &name);
+                return self.annotation_field(path, &owner, &name);
             }
             _ => {}
         }

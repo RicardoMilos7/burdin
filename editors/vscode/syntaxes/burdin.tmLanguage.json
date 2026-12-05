@@ -9,6 +9,7 @@
     { "include": "#strings" },
     { "include": "#chars" },
     { "include": "#numbers" },
+    { "include": "#annotations" },
     { "include": "#keywords" },
     { "include": "#declarations" },
     { "include": "#types" },
@@ -62,6 +63,45 @@
         { "name": "constant.numeric.float.burdin", "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9_]+)\\b" },
         { "name": "constant.numeric.float.burdin", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b" },
         { "name": "constant.numeric.integer.burdin", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "annotations": {
+      "patterns": [
+        {
+          "name": "meta.annotation.burdin",
+          "begin": "#\\[",
+          "end": "\\]",
+          "beginCaptures": { "0": { "name": "punctuation.definition.annotation.begin.burdin" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.annotation.end.burdin" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#annotationArguments" },
+            { "name": "entity.name.function.decorator.burdin", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+          ]
+        },
+        {
+          "begin": "^\\s*(?:(priv)\\s+)?(annotation)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "end": "(?=\\{|//)|(?<!,)$",
+          "beginCaptures": {
+            "1": { "name": "storage.modifier.burdin" },
+            "2": { "name": "keyword.declaration.annotation.burdin" },
+            "3": { "name": "entity.name.function.decorator.burdin" }
+          },
+          "patterns": [
+            { "name": "keyword.declaration.annotation.burdin", "match": "\\b(on|requires|conflicts)\\b" },
+            { "name": "storage.type.target.burdin", "match": "\\b(struct|enum|field|variant|fn|interface)\\b" },
+            { "name": "entity.name.function.decorator.burdin", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+          ]
+        }
+      ]
+    },
+    "annotationArguments": {
+      "begin": "\\(",
+      "end": "\\)",
+      "patterns": [
+        { "name": "variable.other.property.burdin", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*:)" },
+        { "include": "#annotationArguments" },
+        { "include": "$self" }
       ]
     },
     "keywords": {
