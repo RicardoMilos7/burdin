@@ -68,6 +68,21 @@ pub struct Item {
     pub body: Option<(u32, u32)>,
     /// An item marked `priv`, which other packages cannot name.
     pub is_priv: bool,
+    /// For an annotation: what its declaration says about where it goes, with what, and its fields.
+    pub annotation: Option<Box<AnnotationMeta>>,
+    /// A field of an annotation's value, which a struct of the same name does not have.
+    pub of_annotation: bool,
+}
+
+/// What an `annotation` declaration says (`spec/reflection.md`, RFL16).
+#[derive(Clone, Debug, Default)]
+pub struct AnnotationMeta {
+    /// The `on` list; empty allows every position.
+    pub targets: Vec<String>,
+    pub requires: Vec<String>,
+    pub conflicts: Vec<String>,
+    /// The fields in declaration order; a required one's detail ends with ` (required)`.
+    pub fields: Vec<Item>,
 }
 
 /// A generic parameter in scope, with the bounds written for it.
@@ -213,6 +228,8 @@ impl FileIndex {
                 docs: docs::doc_before(FileId(0), text, test.span.lo).map(|d| d.text),
                 body: Some((test.body_func.body.span.lo, test.body_func.body.span.hi)),
                 is_priv: true,
+                annotation: None,
+                of_annotation: false,
             });
         }
         for u in &ast.uses {
@@ -621,6 +638,8 @@ impl Builder<'_> {
             docs: self.docs(f.span.lo),
             body: has_body.then_some((f.body.span.lo, f.body.span.hi)),
             is_priv: f.is_priv,
+            annotation: None,
+            of_annotation: false,
         });
     }
 
@@ -641,6 +660,8 @@ impl Builder<'_> {
             docs: self.docs(span.lo),
             body: None,
             is_priv,
+            annotation: None,
+            of_annotation: false,
         }))
     }
 
@@ -659,6 +680,8 @@ impl Builder<'_> {
             docs: self.docs(span.lo),
             body: None,
             is_priv: f.is_priv,
+            annotation: None,
+            of_annotation: false,
         });
     }
 
@@ -686,6 +709,8 @@ impl Builder<'_> {
                 docs: self.docs(name.span.lo),
                 body: None,
                 is_priv: false,
+                annotation: None,
+                of_annotation: false,
             });
             if let ast::VariantKind::Struct(fields) = kind {
                 for f in fields {
@@ -737,8 +762,17 @@ impl Builder<'_> {
                         };
                         if let Some(last) = self.index.items.last_mut() {
                             last.detail.push_str(&suffix);
+                            last.of_annotation = true;
                         }
                     }
+                    let names = |list: &[ast::Ident]| list.iter().map(|i| i.name.clone()).collect();
+                    let meta = AnnotationMeta {
+                        targets: names(&a.targets),
+                        requires: names(&a.requires),
+                        conflicts: names(&a.conflicts),
+                        fields: self.index.items[parent + 1..].to_vec(),
+                    };
+                    self.index.items[parent].annotation = Some(Box::new(meta));
                 }
             }
             AstItem::Struct(s) => {
@@ -792,6 +826,8 @@ impl Builder<'_> {
                     docs: None,
                     body: None,
                     is_priv: false,
+                    annotation: None,
+                    of_annotation: false,
                 });
                 for m in &b.methods {
                     self.function(m, Kind::Method, Some(parent), Some(owner.clone()), iface.clone());

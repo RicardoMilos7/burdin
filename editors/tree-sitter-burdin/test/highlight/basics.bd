@@ -43,3 +43,20 @@ test "adds" {
 // <- keyword
 //   ^ string
 }
+
+annotation Key on field requires Column
+// <- keyword
+//         ^ attribute
+//             ^ keyword
+//                ^ keyword
+//                      ^ keyword
+//                               ^ attribute
+
+struct Row {
+    #[Shown(label: "id")]
+//  ^ punctuation.special
+//    ^ attribute
+//          ^ property
+//                 ^ string
+    id: u32,
+}

@@ -80,7 +80,8 @@
           "method",
           "parameter",
           "variable",
-          "property"
+          "property",
+          "decorator"
         ],
         "tokenModifiers": [
           "declaration",

@@ -54,6 +54,34 @@
 (test_declaration
   keyword: (identifier) @keyword)
 
+; Annotations: `#[Name(field: value)]`, and the head of an `annotation` declaration.
+(annotation_list
+  "#" @punctuation.special)
+
+(annotation
+  name: (identifier) @attribute)
+
+(argument_name
+  name: (identifier) @property)
+
+(annotation_declaration
+  keyword: (identifier) @keyword)
+
+(annotation_declaration
+  name: (identifier) @attribute)
+
+(target_clause
+  keyword: (identifier) @keyword)
+
+(target_clause
+  target: (identifier) @keyword)
+
+(rule_clause
+  keyword: (identifier) @keyword)
+
+(rule_clause
+  annotation: (identifier) @attribute)
+
 ; Keywords.
 [
   "break"

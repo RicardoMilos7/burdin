@@ -370,12 +370,41 @@ cursor's line), `completion_works_in_a_file_that_never_parsed` (`fixtures/partia
 `types_work_beside_a_syntax_error_elsewhere` (a name typed beside a syntax error, completed and hovered from the partial
 program alone).
 
+**Annotations** (`spec/reflection.md`, RFL16-RFL18). Annotations have a namespace of their own: they are not offered
+as values, types, or members of a module.
+
+- **Inside `#[`**, the annotations the declaration can take: the file's, the imported ones, and those of the package's
+  other modules, the standard library, the dependencies, and every official package the package does not shadow, each
+  of the latter with the `use` that brings it in as an `additionalTextEdits` entry. The declaration is the struct or
+  enum member around the list, or the declaration after it. An annotation whose `on` list excludes that position, one
+  written already on the declaration (in this list or one beside it), and one that conflicts with those (in either
+  direction) are left out. One that a written annotation `requires` comes first. One that requires annotations not yet
+  written comes last and is inserted with them (`Key, Column`), with their `use`s; when one of them cannot be added,
+  it is left out. With `snippetSupport`, each required field of an inserted annotation gets a tab stop
+  (`Shown(label: "${1}")`; a single-field annotation takes it by position).
+- **Inside `#[Name(`**, the fields not written yet, the required ones first, each inserted as `field: `, with the
+  annotation's `use` when the file lacks it. After `field: `, the values of the field's type (`true` and `false`, the
+  variants of an enum without payloads, `Option.None` and `Option.Some` with the inner type's values, a string or an
+  array literal), the default, and the file's constants; a leading dot offers the field type's variants. Signature
+  help shows `Name(field: Ty = default, ...)` with the field being written active.
+- **In an `annotation` declaration's head**, the clauses `on`, `requires`, and `conflicts` not yet written, the
+  positions not yet in the `on` list, and in `requires` and `conflicts` the annotations, with their `use`s. After
+  `x.has<` and `x.get<`, the annotations.
+- Hover, definition, references, and rename read a name in `#[...]` and a named argument from the annotation's
+  declaration, not from a type of the same name.
+
+Tests: `names_follow_the_on_requires_and_conflicts_rules`,
+`annotations_of_other_modules_and_official_packages_bring_their_use`, `arguments_and_their_values_complete`,
+`a_declaration_head_and_a_query_complete`, `quick_fixes_import_an_annotation_and_add_a_requirement`
+(`crates/burdin_lsp/tests/annotations.rs`), `annotations_complete_names_arguments_and_definitions` (`completion.rs`).
+
 **Snippets.** When the client advertises `textDocument.completion.completionItem.snippetSupport`, the server adds
 snippet items (kind `Snippet`, `insertTextFormat` 2, tab stops `${n:...}` and the final `$0`). A snippet replaces the
 plain keyword of the same label. At the start of a line at the top level (item position):
 
 | Label | Inserts |
 | --- | --- |
+| `annotation` | `annotation ${1:Name} on ${2:field} {` / `$0` / `}` |
 | `main` | `fn main() {` / `$0` / `}` |
 | `fn` | `fn ${1:name}(${2}): ${3:Type} {` / `$0` / `}` |
 | `struct`, `enum`, `interface` | `struct ${1:Name} {` / `$0` / `}` (and the same for the others) |
@@ -437,7 +466,8 @@ Tests: `signature_help_marks_the_active_parameter`,
 
 **LS14. Semantic tokens.** `semanticTokens/full` and `/range` classify every identifier by what it resolves to, with
 the legend in the capabilities: `namespace` (modules), `type`, `struct`, `enum`, `interface`, `enumMember`, `function`,
-`method`, `parameter`, `variable`, and `property` (fields), with the modifiers `declaration`, `readonly` (a
+`method`, `parameter`, `variable`, `property` (fields and an annotation's named arguments), and `decorator`
+(annotations, where declared, written in `#[...]`, and queried with `has<A>` and `get<A>`), with the modifiers `declaration`, `readonly` (a
 constant), `mutable` (a `mut` binding), and `defaultLibrary` (the standard library and the built-ins). A range request answers the
 tokens that start inside the range. Keywords, strings, numbers, and comments are left to the editor's grammar.
 Tests: `semantic_tokens_cover_the_file_and_a_range` (`semantic-tokens.json`).
@@ -512,6 +542,11 @@ Tests: `a_wildcard_arm_of_a_plain_enum_becomes_the_remaining_variants`, `the_bod
 `an_arm_with_a_guard_is_not_expanded`, `an_integer_or_string_wildcard_is_not_expanded`,
 `a_wildcard_with_nothing_before_it_is_not_expanded_beyond_the_variants`,
 `the_cursor_inside_the_body_offers_the_arm_it_is_in_not_the_wildcard_around_it` (same file).
+
+*Annotations.* An E0236 for an annotation that is not in scope (or whose name is only a type here) and an E0235 for a
+`requires` or `conflicts` name get "import `args.Arg`" for each module or official package that declares it. An E0237
+for an unmet requirement gets "add `Column`", which writes it before the annotation that requires it, with its `use`.
+Test: `quick_fixes_import_an_annotation_and_add_a_requirement` (`crates/burdin_lsp/tests/annotations.rs`).
 
 *Missing derives (issue #1043).* An E0141 whose message says `` `Point` does not implement `Clone` `` and an E0130
 whose message names the field's type (`` `Clone` requires every field to be `Clone`, but this one is `Inner` ``) get
