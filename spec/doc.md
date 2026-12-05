@@ -119,11 +119,13 @@ Tests: `check_doc.py` (site link integrity: every `href` and `src` leads to a fi
 
 ## The site
 
-**DC13. What a page shows.** The overview page has the package name, the root module's documentation (DC3), and a table
-of modules. A module page has its documentation, then one table per kind of item, then its extension methods and its
-re-exports. An item page has its signature, its documentation, then its members: fields, variants, methods
-(required and provided for an interface), operators, extension methods, and the interfaces it implements. Every page has
-a sidebar with the package, every module, and the current module's items, and a search box.
+**DC13. What a page shows.** The overview page has the package name, the root module's documentation (DC3), its
+re-exports, and a table of modules. A module page has its documentation, then one table per kind of item, then its
+extension methods and its re-exports. An item page has its signature, its documentation, then its members: fields,
+variants, methods (required and provided for an interface), operators, extension methods, and the interfaces it
+implements. Each module also has a syntax-highlighted source page (`src/<module>.html`) with line anchors (`#L<n>`),
+linked by the `Source` button on module and item pages. Every page has a sidebar with the package, current-page
+sections, every module, and the current module's items, plus Search, Settings, Help, and Summary controls.
 Tests: `tests/doc/expect/geometry`, `check_doc.py` (the type page checks).
 
 **DC14. The type page.** For a type, an implemented interface is listed with the methods it gives the type; an

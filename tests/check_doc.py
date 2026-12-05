@@ -162,6 +162,10 @@ EXPECTED_FILES = [
     "shapes/interface.Shape.html",
     "shapes/struct.Circle.html",
     "shapes/struct.Point.html",
+    "src/collections.html",
+    "src/extras.html",
+    "src/lib.html",
+    "src/shapes.html",
     "static/doc.css",
     "static/search.js",
 ]

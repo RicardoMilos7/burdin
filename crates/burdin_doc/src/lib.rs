@@ -9,6 +9,7 @@
 //! It depends only on `burdin_diag` and `burdin_syntax`; the driver supplies the loaded packages and prints the
 //! diagnostics.
 
+pub mod highlight;
 pub mod html;
 pub mod json;
 pub mod markdown;
