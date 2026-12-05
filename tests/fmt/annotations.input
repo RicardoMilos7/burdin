@@ -1,0 +1,20 @@
+#[Command(name: "candelario")]
+struct Cli: Args, Deserialize {
+    #[
+        Positional(default: "one", required: true, help: "Number of the program to run in lowercase e.g: one"),
+    ] day: String,
+    #[Arg(short: 'v')]
+    verbose: bool,
+    #[Arg(short: 't'), Count] tags: u8,
+    #[Arg(short: 'o', long: "output-directory", value_name: "DIR", env: "TOOL_OUTPUT", help: "Where the results are written")] output: Option<String>,
+    #[Arg(short: 'c', long: "color-choice", value_name: "WHEN", choices: "auto,always,never", help: "When to color"), Count] color: u8,
+    #[Skip] // not parsed
+    cache: i64,
+}
+
+#[Command(name: "a-rather-long-command-name", version: "1.0.0", about: "Does many things to many files at once")]
+enum Sub: Args, Deserialize {
+    #[Command(name: "add")] Add(AddArgs),
+    #[Command(name: "remove", about: "Removes the files from the index, keeping them on disk unless asked otherwise")] Remove(RemoveArgs),
+    Move { #[Rename("source")] from: String, to: String },
+}
