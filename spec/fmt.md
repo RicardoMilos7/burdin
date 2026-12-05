@@ -84,6 +84,10 @@ line is never added between two statements, except FM9 puts one between the grou
   the return type stays on the line of the closing parenthesis. A `where` clause with one bound stays on the signature's
   line when it fits; with two or more bounds, or when it does not fit, `where` starts a new line, the bounds go one per
   line indented one level with a trailing comma, and the `{` of the body goes on a line of its own (issue #1135).
+- Annotations (`#[...]`): several lists in a row are merged into one. Before an item they take their own line. Before
+  a field or a variant they share its line when everything fits, and otherwise take a line of their own above it. A list
+  of one annotation keeps `#[` and `]` against it, so only its arguments break (`#[Name(` ... `)]`), and a trailing
+  comma after it does not hold the brackets open (FM8). Tests: `fmt/annotations`.
 - `struct`, `enum`, `error enum`, `interface` and an `impl` block put every field, variant, or member on its own
   line, even when the declaration would fit on one line, except an empty body, which is `{}`. A `struct` or `enum`
   member always ends with a comma, and a blank line between two members is kept.

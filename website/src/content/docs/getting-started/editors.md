@@ -93,6 +93,9 @@ Helix does not highlight Burdin code yet, but errors, completion, and navigation
 The server formats code with the same rules as `burdin fmt`. Ask your editor to format on save, or run `burdin fmt .` before
 you commit. Either way the result is the same, because there is only one style.
 
+An annotation shares its field's or variant's line when both fit (`#[Skip] cache: i64`). Otherwise it goes on a line
+of its own above it, and a long one breaks only its arguments, between `#[Name(` and `)]`.
+
 ## AI agent skill
 
 The repository includes an official [Agent Skills](https://agentskills.io) package in `skills/burdin/` (`SKILL.md` and `references/`) covering Burdin's syntax, ownership and borrowing rules, CLI workflow, standard library, official packages, and C FFI.
