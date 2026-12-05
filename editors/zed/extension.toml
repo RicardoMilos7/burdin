@@ -16,5 +16,5 @@ languages = ["Burdin"]
 # changing the grammar, commit it and set `rev` to that commit (editors/README.md).
 [grammars.burdin]
 repository = "https://github.com/RicardoMilos7/burdin"
-rev = "da83300fcd46906e351fe55f6137412fc0a74953"
+rev = "1930744f3db8d25020d49f404b65cde145aad0ed"
 path = "editors/tree-sitter-burdin"
