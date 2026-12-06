@@ -1,0 +1,40 @@
+fn apply_pair(f: Fn((i32, i32)): i32, p: (i32, i32)): i32 {
+    f(p)
+}
+
+test "closure parameters destructure tuples, nested tuples, wildcards, and mut bindings" {
+    let add = |(a, b): (i32, i32)| a + b
+    assert_eq(add((10, 20)), 30)?
+
+    assert_eq(apply_pair(|(a, b)| a + b, (10, 20)), 30)?
+
+    let nested: Fn(((i32, i32), i32)): i32 = |((a, b), c)| a + b + c
+    assert_eq(nested(((10, 20), 30)), 60)?
+
+    let first: Fn((i32, i32)): i32 = |(a, _)| a
+    assert_eq(first((10, 99)), 10)?
+
+    let rest_first: Fn((i32, i32, i32)): i32 = |(a, ..)| a
+    assert_eq(rest_first((7, 8, 9)), 7)?
+
+    let bump: Fn((i32, i32)): i32 = |(mut a, b)| {
+        a += b
+        a
+    }
+    assert_eq(bump((10, 5)), 15)?
+}
+
+test "closure tuple destructuring shadows outer names and works with iterator map" {
+    let a = 100
+    let offset = 3
+    let with_capture: Fn((i32, i32)): i32 = |(a, b)| a + b + offset
+    assert_eq(with_capture((4, 6)), 13)?
+    assert_eq(a, 100)?
+
+    let pairs = [(1, 2), (3, 4), (5, 6)]
+    let sums: List<i32> = pairs.iter().map(|(x, y)| x + y).collect()
+    assert_eq(sums.len(), 3)?
+    assert_eq(sums[0], 3)?
+    assert_eq(sums[1], 7)?
+    assert_eq(sums[2], 11)?
+}

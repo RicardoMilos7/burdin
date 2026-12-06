@@ -710,7 +710,7 @@ impl Fmt<'_> {
                     parts.push(space());
                 }
                 first = false;
-                parts.push(self.ident()?);
+                parts.push(self.primary_pattern()?);
                 if self.at(&TokenKind::Colon) {
                     parts.push(self.tok_doc());
                     parts.push(space());

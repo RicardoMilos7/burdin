@@ -319,8 +319,8 @@ impl Parser<'_> {
         crate::lookahead::can_start_expr(kind)
     }
 
-    /// `|a, b| body`, `|| body`, or `|a: i32|: bool body`. The body is one expression, so a block after the
-    /// closing `|` is the body.
+    /// `|a, b| body`, `|(a, b)| body`, `|| body`, or `|a: i32|: bool body`. The body is one expression, so a block
+    /// after the closing `|` is the body.
     pub(super) fn closure_expr(&mut self) -> PResult<Expr> {
         let start = self.span();
         let mut params = Vec::new();
@@ -330,9 +330,9 @@ impl Parser<'_> {
                 if self.at_eof() {
                     return Err(self.unexpected("`|`"));
                 }
-                let name = self.ident("a closure parameter")?;
+                let pattern = self.closure_param_pattern()?;
                 let ty = if self.eat(&TokenKind::Colon) { Some(self.ty()?) } else { None };
-                params.push(ClosureParam { name, ty });
+                params.push(ClosureParam { pattern, ty });
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -343,6 +343,60 @@ impl Parser<'_> {
         let body = self.expr()?;
         let span = start.to(body.span);
         Ok(Expr { kind: ExprKind::Closure { params, ret, body: Box::new(body) }, span })
+    }
+
+    /// A closure parameter pattern: an identifier, `_`, `mut ident`, or a (possibly nested) tuple pattern.
+    fn closure_param_pattern(&mut self) -> PResult<Pattern> {
+        let start = self.span();
+        match self.kind() {
+            TokenKind::Underscore => {
+                self.bump();
+                Ok(Pattern { kind: PatternKind::Wild, span: start })
+            }
+            TokenKind::Mut => {
+                self.bump();
+                let name = self.ident("a closure parameter")?;
+                let span = start.to(name.span);
+                Ok(Pattern { kind: PatternKind::Binding { name, mutable: true }, span })
+            }
+            TokenKind::LParen => {
+                self.open(&TokenKind::LParen, false)?;
+                let mut elems = Vec::new();
+                let mut trailing_comma = false;
+                let mut rest_seen: Option<Span> = None;
+                while !self.at(&TokenKind::RParen) {
+                    if self.at(&TokenKind::DotDot) {
+                        let rest_span = self.span();
+                        self.bump();
+                        if let Some(prev) = rest_seen {
+                            self.diags
+                                .error(Code::REST_REPEATED, rest_span, "a pattern may have only one `..`")
+                                .note(prev, "first `..` was here");
+                        } else {
+                            rest_seen = Some(rest_span);
+                        }
+                        elems.push(Pattern { kind: PatternKind::Rest(None), span: rest_span });
+                    } else {
+                        elems.push(self.closure_param_pattern()?);
+                    }
+                    trailing_comma = self.eat(&TokenKind::Comma);
+                    if !trailing_comma {
+                        break;
+                    }
+                }
+                self.close(&TokenKind::RParen)?;
+                let span = start.to(self.prev_span());
+                if elems.len() == 1 && !trailing_comma && !matches!(elems[0].kind, PatternKind::Rest(_)) {
+                    return Ok(elems.pop().expect("one element"));
+                }
+                Ok(Pattern { kind: PatternKind::Tuple(elems), span })
+            }
+            _ => {
+                let name = self.ident("a closure parameter")?;
+                let span = name.span;
+                Ok(Pattern { kind: PatternKind::Binding { name, mutable: false }, span })
+            }
+        }
     }
 
     pub(super) fn primary(&mut self, r: Restriction) -> PResult<Expr> {

@@ -415,7 +415,10 @@ Literal       = INT | FLOAT | CHAR | STRING | "true" | "false" ;
 InlineSnapshot = "@" STRING ;                           (* no placeholders; only `assert_snapshot`'s second argument, E0172 (test-runner.md, SN4) *)
 ClosureExpr   = "|" [ ClosureParam { "," ClosureParam } [ "," ] ] "|" [ ":" Type ] Expr
               | "||" [ ":" Type ] Expr ;                 (* zero parameters *)
-ClosureParam  = IDENT [ ":" Type ] ;                     (* no convention; the callee owns each argument *)
+ClosureParam  = ClosurePat [ ":" Type ] ;                (* no convention; the callee owns each argument *)
+ClosurePat    = IDENT | "_" | "mut" IDENT
+              | "(" [ ClosurePatElem { "," ClosurePatElem } [ "," ] ] ")" ;
+ClosurePatElem = ClosurePat | ".." ;
 PathExpr      = IDENT [ GenericArgs ] ;                 (* later segments are parsed as field accesses, see below *)
                                                          (* `Self` is a path for `Self.new()`, `Self.Variant`, and `Self { ... }` *)
 TupleExpr     = "(" Expr "," [ Expr { "," Expr } [ "," ] ] ")" ;

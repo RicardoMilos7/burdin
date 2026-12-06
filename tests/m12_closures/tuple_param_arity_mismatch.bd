@@ -1,0 +1,6 @@
+//@ compile-fail
+
+fn main() {
+    let f: Fn((i32, i32)): i32 = |(a, b, c)| 0 //~ E0003
+    let _ = f((1, 2))
+}

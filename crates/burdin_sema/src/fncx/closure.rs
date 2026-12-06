@@ -155,14 +155,15 @@ impl FnCx<'_> {
                     Some(t) => param_tys.push(t.clone()),
                     None => {
                         if arity_ok {
-                            self.diags.error(
-                                Code::TYPE_MISMATCH,
-                                p.name.span,
-                                format!(
+                            let msg = match &p.pattern.kind {
+                                ast::PatternKind::Binding { name, .. } => format!(
                                     "cannot tell the type of the closure parameter `{}`; annotate it, as in `|{}: i32|`",
-                                    p.name.name, p.name.name
+                                    name.name, name.name
                                 ),
-                            );
+                                _ => "cannot tell the type of this closure parameter; annotate it, as in `|(a, b): (i32, i32)|`"
+                                    .to_string(),
+                            };
+                            self.diags.error(Code::TYPE_MISMATCH, p.pattern.span, msg);
                         }
                         param_tys.push(Ty::Error);
                     }
@@ -239,8 +240,18 @@ impl FnCx<'_> {
         child.capture =
             Some(CaptureCx { outer, captures: Vec::new(), parents: Vec::new(), move_captures, illegal_move: false });
         let mut param_ids = Vec::new();
-        for (p, ty) in params.iter().zip(&param_tys) {
-            param_ids.push(child.declare(&p.name.name, ty.clone(), false, LocalKind::OwnParam, p.name.span));
+        let mut param_stmts = Vec::new();
+        for (i, (p, ty)) in params.iter().zip(&param_tys).enumerate() {
+            if let ast::PatternKind::Binding { name, mutable: false } = &p.pattern.kind {
+                param_ids.push(child.declare(&name.name, ty.clone(), false, LocalKind::OwnParam, name.span));
+            } else {
+                let param_id =
+                    child.declare(&format!("__param_{i}"), ty.clone(), false, LocalKind::OwnParam, p.pattern.span);
+                param_ids.push(param_id);
+                let pat = child.pattern(&p.pattern, ty, true);
+                let init = mk(tir::ExprKind::Local(param_id), ty.clone(), p.pattern.span);
+                param_stmts.push(tir::Stmt::Let(pat, init, None));
+            }
         }
 
         // An expected return type that still mentions a type parameter (`Option<U>` in `F: Fn(T): Option<U>`) is
@@ -248,7 +259,7 @@ impl FnCx<'_> {
         // stands for.
         let open_return = annotated.is_none() && declared_ret.as_ref().is_some_and(|t| self.globals.ty_has_param(t));
         let body_expect = if open_return { None } else { declared_ret.clone() };
-        let (block, body_ty) = match &body.kind {
+        let (mut block, body_ty) = match &body.kind {
             ast::ExprKind::Block(b) => child.block(b, body_expect.as_ref()),
             _ => {
                 let e = child.expr(body, body_expect.as_ref());
@@ -256,6 +267,10 @@ impl FnCx<'_> {
                 (tir::Block { stmts: Vec::new(), tail: Some(Box::new(e)), close: span }, ty)
             }
         };
+        if !param_stmts.is_empty() {
+            param_stmts.append(&mut block.stmts);
+            block.stmts = param_stmts;
+        }
         // An expected return type that is still a type parameter (`F: Fn(T): U` in a generic method) is an
         // inference hole: the body's value is what `U` stands for. A written annotation is always enforced.
         let ret_ty = match declared_ret.clone() {
@@ -791,7 +806,11 @@ fn walk(e: &tir::Expr, captures: &[tir::Capture], globals: &Globals, usage: &mut
 /// bindings for their own bodies; their free names are free in this body too. Used to capture eagerly, so a
 /// nested closure captures through the enclosing closure's record (CL1).
 pub(super) fn free_names(body: &ast::Expr, params: &[ast::ClosureParam]) -> Vec<(String, Span)> {
-    let mut walker = FreeNames { scopes: vec![params.iter().map(|p| p.name.name.clone()).collect()], out: Vec::new() };
+    let mut bound = Vec::new();
+    for p in params {
+        pattern_names(&p.pattern, &mut bound);
+    }
+    let mut walker = FreeNames { scopes: vec![bound], out: Vec::new() };
     walker.expr(body);
     walker.out
 }
@@ -957,7 +976,11 @@ impl FreeNames {
                 }
             }
             K::Closure { params, body, .. } => {
-                self.scopes.push(params.iter().map(|p| p.name.name.clone()).collect());
+                let mut bound = Vec::new();
+                for p in params {
+                    pattern_names(&p.pattern, &mut bound);
+                }
+                self.scopes.push(bound);
                 self.expr(body);
                 self.scopes.pop();
             }

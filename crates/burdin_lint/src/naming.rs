@@ -175,11 +175,6 @@ impl Visit for Bindings<'_> {
     }
 
     fn expr(&mut self, e: &Expr) {
-        if let ExprKind::Closure { params, .. } = &e.kind {
-            for p in params {
-                self.binding(&p.name);
-            }
-        }
         walk_expr(self, e);
     }
 }
