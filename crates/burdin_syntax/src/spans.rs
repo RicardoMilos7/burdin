@@ -542,6 +542,13 @@ impl Mapper<'_> {
                     (self.f)(&mut arm.span);
                 }
             }
+            ExprKind::AssertMatches { value, pattern, guard } => {
+                self.expr(value);
+                self.pat(pattern);
+                if let Some(g) = guard {
+                    self.expr(g);
+                }
+            }
             ExprKind::Closure { params, ret, body } => {
                 for p in params {
                     self.ident(&mut p.name);

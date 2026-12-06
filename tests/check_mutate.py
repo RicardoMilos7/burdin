@@ -91,9 +91,34 @@ test "non-boundary and boundary check" {
 """,
             encoding="utf-8",
         )
-        res_killed = run_burdin("test", str(pkg), "--mutate")
+        res_killed = run_burdin("test", str(pkg), "--mutate", "-j", "2")
         assert res_killed.returncode == 0, f"expected all mutants killed, got {res_killed.returncode}\n{res_killed.stdout}\n{res_killed.stderr}"
         assert "mutation score: 1/1 killed (100%)" in res_killed.stdout, f"unexpected stdout:\n{res_killed.stdout}"
+
+        # 5. Extended operators: Option.Some -> Option.None, statement removal, and loop-bound mutation.
+        (pkg / "src" / "main.bd").write_text(
+            """fn maybe_double(x: i32): Option<i32> {
+    let mut sum: i32 = 0
+    let mut i: i32 = 0
+    while i < 2 {
+        sum = sum + x
+        i = i + 1
+    }
+    Option.Some(sum)
+}
+
+test "checks option and loop" {
+    assert_eq(maybe_double(5), Option.Some(10))?
+}
+""",
+            encoding="utf-8",
+        )
+        res_ext = run_burdin("test", str(pkg), "--mutate", "-j", "2", "--format", "json")
+        ext_lines = [json.loads(l) for l in res_ext.stdout.strip().splitlines() if l.strip()]
+        froms = {l.get("from") for l in ext_lines if "from" in l}
+        assert "Option.Some(...)" in froms, f"expected Option.Some mutation in {ext_lines}"
+        assert "<statement>" in froms, f"expected statement removal mutation in {ext_lines}"
+        assert "2" in froms, f"expected loop-bound int mutation in {ext_lines}"
 
     print("Checked mutation testing (--mutate, #[no_mutate], JSON, --mutate-baseline)")
     print("No problems.")

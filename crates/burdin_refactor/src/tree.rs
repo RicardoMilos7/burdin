@@ -176,6 +176,12 @@ pub fn children(e: &Expr) -> Vec<Child<'_>> {
             out.push(Child::Expr(Role::FieldName, name));
             out.extend(fields.iter().filter_map(|f| f.value.as_ref()).map(|x| Child::Expr(Role::Plain, x)));
         }
+        K::AssertMatches { value, guard, .. } => {
+            out.push(Child::Expr(Role::Plain, value));
+            if let Some(g) = guard {
+                out.push(Child::Expr(Role::Branch, g));
+            }
+        }
     }
     out
 }

@@ -1555,13 +1555,15 @@ test "rw write all" {
         ]))?
 }
 
-test "rw bufreader capacity zero" [should_panic("BufReader capacity is 0")] {
+#[should_panic("BufReader capacity is 0")]
+test "rw bufreader capacity zero" {
     println("before")
     let _r = BufReader.with_capacity(0, Cursor.empty())
     println("not reached")
 }
 
-test "rw bufwriter capacity zero" [should_panic("BufWriter capacity is 0")] {
+#[should_panic("BufWriter capacity is 0")]
+test "rw bufwriter capacity zero" {
     println("before")
     let _w = BufWriter.with_capacity(0, Cursor.empty())
     println("not reached")

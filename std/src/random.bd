@@ -453,7 +453,8 @@ test "random seeded" {
 
 // There is no integer in `0..0`, so `below(0)` panics (spec/stdlib.md, "Random numbers").
 
-test "random below zero" [should_panic("Random.below: the bound is zero")] {
+#[should_panic("Random.below: the bound is zero")]
+test "random below zero" {
     println("before")
     let mut r = Random.seeded(1)
     println("{r.below(0)}")
@@ -461,7 +462,8 @@ test "random below zero" [should_panic("Random.below: the bound is zero")] {
 
 // `range(low, high)` needs `low < high` (spec/stdlib.md, "Random numbers").
 
-test "random range empty" [should_panic("Random.range: the range is empty")] {
+#[should_panic("Random.range: the range is empty")]
+test "random range empty" {
     println("before")
     let mut r = Random.seeded(1)
     println("{r.range(5, 5)}")

@@ -1336,6 +1336,12 @@ fn children<'e>(e: &'e ast::Expr, out: &mut Vec<&'e ast::Expr>) {
             out.push(name);
             out.extend(fields.iter().filter(|i| i.each.is_none()).filter_map(|i| i.value.as_ref()));
         }
+        K::AssertMatches { value, guard, .. } => {
+            out.push(value);
+            if let Some(g) = guard {
+                out.push(g);
+            }
+        }
     }
 }
 

@@ -216,16 +216,20 @@ impl FnCx<'_> {
                 }
             }
         }
-        let (params, ret, callee) = if !concrete {
+        let (params, ret, callee, track_caller) = if !concrete {
             // Inside symbolic code there is no instance to call; the types are all that matters.
             let env: Vec<(String, Ty)> = info.params.iter().cloned().zip(targs).collect();
-            let params = pattern.params.iter().map(|p| globals.subst_param(p, &env)).collect();
-            (params, globals.subst_ty(&pattern.ret, &env), SYMBOLIC_CALL)
+            let tc = pattern.track_caller;
+            let end = if tc { pattern.params.len().saturating_sub(1) } else { pattern.params.len() };
+            let params = pattern.params[..end].iter().map(|p| globals.subst_param(p, &env)).collect();
+            (params, globals.subst_ty(&pattern.ret, &env), SYMBOLIC_CALL, tc)
         } else {
             match globals.fn_instances.get(&(g, targs.clone())) {
                 Some(&f) => {
                     let sig = &globals.sigs[f.0];
-                    (sig.params.clone(), sig.ret.clone(), f)
+                    let tc = sig.track_caller;
+                    let end = if tc { sig.params.len().saturating_sub(1) } else { sig.params.len() };
+                    (sig.params[..end].to_vec(), sig.ret.clone(), f, tc)
                 }
                 None => {
                     let decl_span = globals.fn_spans[info.identity.0];
@@ -240,9 +244,15 @@ impl FnCx<'_> {
         };
         // The checked expressions, in written order, one per written argument; `args_pre` fills the defaults.
         let written: Vec<tir::Expr> = checked.into_iter().flatten().collect();
-        let Some(checked) = self.args_pre_ordered(&id.name, &params, args, None, span, Some(written)) else {
+        let Some(mut checked) = self.args_pre_ordered(&id.name, &params, args, None, span, Some(written)) else {
             return error_expr(span);
         };
+        if track_caller && concrete {
+            checked.args.push(self.caller_loc_expr(span));
+            if !checked.order.is_empty() {
+                checked.order.push(checked.args.len() - 1);
+            }
+        }
         let call = mk(tir::ExprKind::Call(callee, checked.args, checked.order), ret.clone(), span);
         if checks.is_empty() {
             return call;
@@ -350,7 +360,8 @@ impl FnCx<'_> {
                 format!("calling the unsafe method `{}` requires an `unsafe` block", name.name),
             );
         }
-        let (receiver, rest, ret) = (sig.params[0].clone(), sig.params[1..].to_vec(), sig.ret.clone());
+        let rest_end = if sig.track_caller { sig.params.len() - 1 } else { sig.params.len() };
+        let (receiver, rest, ret) = (sig.params[0].clone(), sig.params[1..rest_end].to_vec(), sig.ret.clone());
         let generic = self.globals.bound_method_generics(&recv.ty, &name.name, &self.bounds);
         let receiver_place = Some((&recv, receiver.exclusive));
         let checked = match generic {
@@ -1126,7 +1137,8 @@ impl FnCx<'_> {
         let pattern = globals.sigs[info.identity.0].clone();
         let params = info.params.clone();
         let bounds = info.bounds.clone();
-        let Some(slots) = self.arg_slots(name, &pattern.params[1..], args, span) else {
+        let pat_rest_end = if pattern.track_caller { pattern.params.len() - 1 } else { pattern.params.len() };
+        let Some(slots) = self.arg_slots(name, &pattern.params[1..pat_rest_end], args, span) else {
             for a in args {
                 self.expr(&a.expr, None);
             }
@@ -1159,7 +1171,7 @@ impl FnCx<'_> {
         };
         globals.unify(&receiver.ty, &recv.ty, &mut bindings);
         let mut checked: Vec<Option<tir::Expr>> = (0..args.len()).map(|_| None).collect();
-        for (i, p) in pattern.params[1..].iter().enumerate() {
+        for (i, p) in pattern.params[1..pat_rest_end].iter().enumerate() {
             let Some(ai) = slots[i] else { continue };
             let hint = generic_hint(globals, &p.ty, &params, &bounds, &bindings);
             let e = self.expr_arg(&args[ai].expr, hint.as_ref(), p.mut_param);
@@ -1169,7 +1181,7 @@ impl FnCx<'_> {
         }
         let per_param: Vec<Option<tir::Expr>> =
             slots.iter().map(|slot| slot.and_then(|ai| checked[ai].clone())).collect();
-        bound_fn_inference(globals, &params, &bounds, &pattern.params[1..], &per_param, &mut bindings);
+        bound_fn_inference(globals, &params, &bounds, &pattern.params[1..pat_rest_end], &per_param, &mut bindings);
         if let Some(expected) = expect {
             globals.unify(&pattern.ret, expected, &mut bindings);
         }
@@ -1207,7 +1219,9 @@ impl FnCx<'_> {
             || globals.ty_has_param(&recv.ty)
             || globals.ty_has_param(&globals.subst_ty(&pattern.ret, &subst));
         if symbolic {
-            let rest: Vec<ParamSig> = pattern.params[1..].iter().map(|p| globals.subst_param(p, &subst)).collect();
+            let rest_end = if pattern.track_caller { pattern.params.len() - 1 } else { pattern.params.len() };
+            let rest: Vec<ParamSig> =
+                pattern.params[1..rest_end].iter().map(|p| globals.subst_param(p, &subst)).collect();
             let ret = globals.subst_ty(&pattern.ret, &subst);
             let receiver_place = Some((&recv, receiver.exclusive));
             let Some(checked) = self.args_pre_ordered(name, &rest, args, receiver_place, span, Some(written)) else {
@@ -1225,12 +1239,20 @@ impl FnCx<'_> {
             return error_expr(span);
         };
         let sig = globals.sigs[f.0].clone();
-        let rest = sig.params[1..].to_vec();
+        let track_caller = sig.track_caller;
+        let rest_end = if track_caller { sig.params.len() - 1 } else { sig.params.len() };
+        let rest = sig.params[1..rest_end].to_vec();
         let receiver_place = Some((&recv, receiver.exclusive));
         let Some(checked) = self.args_pre_ordered(name, &rest, args, receiver_place, span, Some(written)) else {
             return error_expr(span);
         };
-        let checked = checked.with_receiver(recv);
+        let mut checked = checked.with_receiver(recv);
+        if track_caller {
+            checked.args.push(self.caller_loc_expr(span));
+            if !checked.order.is_empty() {
+                checked.order.push(checked.args.len() - 1);
+            }
+        }
         mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret, span)
     }
 
@@ -1372,7 +1394,8 @@ impl FnCx<'_> {
                 format!("calling the unsafe function `{name}` requires an `unsafe` block"),
             );
         }
-        let Some(slots) = self.arg_slots(name, &pattern.params[1..], args, span) else {
+        let pat_rest_end = if pattern.track_caller { pattern.params.len() - 1 } else { pattern.params.len() };
+        let Some(slots) = self.arg_slots(name, &pattern.params[1..pat_rest_end], args, span) else {
             for a in args {
                 self.expr(&a.expr, None);
             }
@@ -1402,7 +1425,7 @@ impl FnCx<'_> {
         globals.unify(&receiver.ty, &recv.ty, &mut bindings);
         bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
         let mut checked: Vec<Option<tir::Expr>> = (0..args.len()).map(|_| None).collect();
-        for (i, p) in pattern.params[1..].iter().enumerate() {
+        for (i, p) in pattern.params[1..pat_rest_end].iter().enumerate() {
             let Some(ai) = slots[i] else { continue };
             let hint = generic_hint(globals, &p.ty, &params, &bounds, &bindings);
             let e = self.expr_arg(&args[ai].expr, hint.as_ref(), p.mut_param);
@@ -1412,7 +1435,7 @@ impl FnCx<'_> {
         }
         let per_param: Vec<Option<tir::Expr>> =
             slots.iter().map(|slot| slot.and_then(|ai| checked[ai].clone())).collect();
-        bound_fn_inference(globals, &params, &bounds, &pattern.params[1..], &per_param, &mut bindings);
+        bound_fn_inference(globals, &params, &bounds, &pattern.params[1..pat_rest_end], &per_param, &mut bindings);
         bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
         let written: Vec<tir::Expr> = checked.into_iter().flatten().collect();
         let mut targs = Vec::new();
@@ -1448,7 +1471,8 @@ impl FnCx<'_> {
             || globals.ty_has_param(&globals.subst_ty(&pattern.ret, &subst));
         let receiver_place = Some((&recv, receiver.exclusive && !receiver.own));
         if symbolic {
-            let rest: Vec<ParamSig> = pattern.params[1..].iter().map(|p| globals.subst_param(p, &subst)).collect();
+            let rest: Vec<ParamSig> =
+                pattern.params[1..pat_rest_end].iter().map(|p| globals.subst_param(p, &subst)).collect();
             let ret = globals.subst_ty(&pattern.ret, &subst);
             let Some(checked) = self.args_pre_ordered(name, &rest, args, receiver_place, span, Some(written)) else {
                 return error_expr(span);
@@ -1466,11 +1490,19 @@ impl FnCx<'_> {
             return error_expr(span);
         };
         let sig = globals.sigs[f.0].clone();
-        let rest = sig.params[1..].to_vec();
+        let track_caller = sig.track_caller;
+        let rest_end = if track_caller { sig.params.len() - 1 } else { sig.params.len() };
+        let rest = sig.params[1..rest_end].to_vec();
         let Some(checked) = self.args_pre_ordered(name, &rest, args, receiver_place, span, Some(written)) else {
             return error_expr(span);
         };
-        let checked = checked.with_receiver(recv);
+        let mut checked = checked.with_receiver(recv);
+        if track_caller {
+            checked.args.push(self.caller_loc_expr(span));
+            if !checked.order.is_empty() {
+                checked.order.push(checked.args.len() - 1);
+            }
+        }
         mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret, span)
     }
 }

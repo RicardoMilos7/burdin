@@ -1419,7 +1419,8 @@ test "slice write" {
 
 // A chunk size of zero has no meaning; making the iterator panics.
 
-test "slice chunks zero" [should_panic("chunks: chunk size must be non-zero")] {
+#[should_panic("chunks: chunk size must be non-zero")]
+test "slice chunks zero" {
     let arr = [1, 2, 3]
     println("before")
     for chunk in arr[0..3].chunks(0) {
@@ -1429,7 +1430,8 @@ test "slice chunks zero" [should_panic("chunks: chunk size must be non-zero")] {
 
 // `clone_from_slice` needs two slices of the same length.
 
-test "slice clone length" [should_panic("clone_from_slice: source and destination lengths differ")] {
+#[should_panic("clone_from_slice: source and destination lengths differ")]
+test "slice clone length" {
     let mut arr = [1, 2, 3]
     let mut xs = arr[0..3]
     let source = [7, 8]
@@ -1439,7 +1441,8 @@ test "slice clone length" [should_panic("clone_from_slice: source and destinatio
 
 // `copy_from_slice` needs two slices of the same length.
 
-test "slice copy length" [should_panic("copy_from_slice: source and destination lengths differ")] {
+#[should_panic("copy_from_slice: source and destination lengths differ")]
+test "slice copy length" {
     let mut arr = [1, 2, 3]
     let mut xs = arr[0..3]
     let source = [7, 8]
@@ -1449,7 +1452,8 @@ test "slice copy length" [should_panic("copy_from_slice: source and destination 
 
 // `rotate_left` panics when the rotation is past the end.
 
-test "slice rotate bounds" [should_panic("rotate_left: index out of bounds")] {
+#[should_panic("rotate_left: index out of bounds")]
+test "slice rotate bounds" {
     let mut arr = [1, 2, 3]
     let mut xs = arr[0..3]
     println("before")
@@ -1458,7 +1462,8 @@ test "slice rotate bounds" [should_panic("rotate_left: index out of bounds")] {
 
 // `split_at` panics when the split point is past the end.
 
-test "slice split at bounds" [should_panic("split_at: index out of bounds")] {
+#[should_panic("split_at: index out of bounds")]
+test "slice split at bounds" {
     let arr = [1, 2, 3]
     println("before")
     let (head, tail) = arr[0..3].split_at(4)
@@ -1467,7 +1472,8 @@ test "slice split at bounds" [should_panic("split_at: index out of bounds")] {
 
 // `swap` panics when either index is past the end.
 
-test "slice swap bounds" [should_panic("swap: index out of bounds")] {
+#[should_panic("swap: index out of bounds")]
+test "slice swap bounds" {
     let mut arr = [1, 2, 3]
     let mut xs = arr[0..3]
     println("before")
@@ -1476,7 +1482,8 @@ test "slice swap bounds" [should_panic("swap: index out of bounds")] {
 
 // A window size of zero has no meaning; making the iterator panics.
 
-test "slice windows zero" [should_panic("windows: window size must be non-zero")] {
+#[should_panic("windows: window size must be non-zero")]
+test "slice windows zero" {
     let arr = [1, 2, 3]
     println("before")
     for window in arr[0..3].windows(0) {

@@ -234,6 +234,25 @@ impl FnCx<'_> {
         Some((mk(tir::ExprKind::Local(bound), ty, span), stmt))
     }
 
+    /// Formats a compiler-generated sequence of literal fragments and already-checked values (`debug = true` uses
+    /// `Debug`, `false` uses `Display`), without re-parsing source spans.
+    pub(super) fn format_generated(&mut self, parts: Vec<(&str, Option<(tir::Expr, bool)>)>, span: Span) -> tir::Expr {
+        let mut pieces = Vec::new();
+        for (lit, val) in parts {
+            if !lit.is_empty() {
+                pieces.push(Piece::Lit(lit));
+            }
+            if let Some((expr, debug)) = val {
+                let mut spec = ast::FormatSpec::plain(span);
+                if debug {
+                    spec.kind = SpecKind::Debug;
+                }
+                pieces.push(Piece::value(Value::Typed(Box::new(expr)), spec, span));
+            }
+        }
+        self.format_pieces(pieces, Vec::new(), span)
+    }
+
     fn format_pieces(&mut self, pieces: Vec<Piece>, prelude: Vec<tir::Stmt>, span: Span) -> tir::Expr {
         let Some(formatter_ty) = self.globals.std_struct_ty("Formatter") else {
             self.diags.error(Code::UNKNOWN_NAME, span, "the standard library does not declare `Formatter`");

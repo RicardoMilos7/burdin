@@ -350,6 +350,17 @@ impl Stream {
 
     pub(super) fn test_finished(&self, planned: &Planned, outcome: &Outcome) {
         let identity = identity_json(&planned.case);
+        for sub in &outcome.subtests {
+            if sub.passed {
+                println!("{{\"event\":\"subtest_passed\",{identity},\"subtest\":{}}}", quoted(&sub.name));
+            } else {
+                println!(
+                    "{{\"event\":\"subtest_failed\",{identity},\"subtest\":{},\"message\":{}}}",
+                    quoted(&sub.name),
+                    quoted(&sub.message)
+                );
+            }
+        }
         let duration = outcome.duration.as_millis();
         let stdout = quoted(&String::from_utf8_lossy(&outcome.stdout));
         let stderr = quoted(&String::from_utf8_lossy(&outcome.stderr));
@@ -507,7 +518,27 @@ fn testcase_xml(planned: &Planned, outcome: Option<&Outcome>, verbose: bool) -> 
             ));
         }
     }
-    if body.is_empty() { format!("{open}/>\n") } else { format!("{open}>\n{body}    </testcase>\n") }
+    let mut out = if body.is_empty() { format!("{open}/>\n") } else { format!("{open}>\n{body}    </testcase>\n") };
+    for sub in &outcome.subtests {
+        let sub_name = format!("{}/{}", case.name, sub.name);
+        let sub_open = format!(
+            "    <testcase classname=\"{}\" name=\"{}\" file=\"{}\" line=\"{}\" time=\"0.000\"",
+            xml_escape(&classname),
+            xml_escape(&sub_name),
+            xml_escape(&case.file),
+            case.line
+        );
+        if sub.passed {
+            out.push_str(&format!("{sub_open}/>\n"));
+        } else {
+            out.push_str(&format!(
+                "{sub_open}>\n      <failure message=\"{}\" type=\"SubtestFailure\">{}</failure>\n    </testcase>\n",
+                xml_escape(if sub.message.is_empty() { "subtest failed" } else { &sub.message }),
+                xml_escape(&sub.message)
+            ));
+        }
+    }
+    out
 }
 
 /// Writes the JUnit report to `path`.

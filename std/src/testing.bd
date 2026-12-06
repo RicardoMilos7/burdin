@@ -1,13 +1,14 @@
 // The Burdin testing library (`spec/test-runner.md`): built-in test annotations, caller location tracking,
 // test context, soft assertions, fixtures, matchers, test doubles, property testing, and virtual time.
 
-use assert.{AssertError, skip}
+use assert.{AssertError, assert_unordered_eq, skip}
 use env.{get, remove, set}
 use fmt.{Debug, Display, Formatter}
-use fs.{append, create_dir_all, remove_dir_all}
+use fs.{append, create_dir_all, exists, read, remove_dir_all}
 use io.IoError
 use net.{SocketAddr, TcpListener}
 use path.Path
+use reflect.TypeKind
 use text.{contains, ends_with, lines, replace, split, trim}
 use time.{Duration, Instant, advance_virtual_time, sleep}
 
@@ -146,13 +147,13 @@ annotation no_mutate on fn, module
 // --- Caller location (#1233) ----------------------------------------------------------------------------------
 
 /// A source location (`file:line:col`) returned by `testing.caller()`.
-struct Location: Clone, Eq, Debug {
+struct Location : Clone, Eq, Debug {
     file: String,
     line: u32,
     col: u32,
 }
 
-Location: Display {
+Location : Display {
     fn fmt(self, mut f: Formatter) {
         f.write_str(format("{}:{}:{}", self.file, self.line, self.col))
     }
@@ -259,9 +260,7 @@ fn directives(input: str): List<(String, String)> {
                     let val = rest[idx + 1..rest.len()].trim().to_string()
                     out.push((key, val))
                 }
-                Option.None => {
-                    out.push((rest.to_string(), String.new()))
-                }
+                Option.None => { out.push((rest.to_string(), String.new())) }
             }
         }
     }
@@ -279,7 +278,7 @@ priv struct CleanupFn<F: Fn()> {
     f: F,
 }
 
-CleanupFn<F>: Cleanup where F: Fn() {
+CleanupFn<F> : Cleanup where F: Fn() {
     fn run(self) {
         (self.f)()
     }
@@ -307,11 +306,7 @@ TestContext {
     /// Runs a named dynamic subtest, recording its verdict and continuing after a child failure (#1229).
     fn run<F: FnMut(): Result<()>>(mut self, name: str, own body: F) {
         let mut f = body
-        let full = if self.prefix.len() == 0 {
-            name.to_string()
-        } else {
-            format("{}/{name}", self.prefix)
-        }
+        let full = if self.prefix.len() == 0 { name.to_string() } else { format("{}/{name}", self.prefix) }
         // Check optional subtest filter (`burdin test "parent/child"`).
         match get("BURDIN_SUBTEST_FILTER") {
             Option.Some(filter) => {
@@ -323,9 +318,7 @@ TestContext {
         }
         record_subtest("start", full.as_str(), "")
         match f() {
-            Result.Ok(()) => {
-                record_subtest("pass", full.as_str(), "")
-            }
+            Result.Ok(()) => { record_subtest("pass", full.as_str(), "") }
             Result.Err(e) => {
                 self.failed = true
                 let msg = format("{e}")
@@ -338,17 +331,11 @@ TestContext {
     /// Runs a nested dynamic subtest with its own child `TestContext` (#1229).
     fn run_nested<F: FnMut(TestContext): Result<()>>(mut self, name: str, own body: F) {
         let mut f = body
-        let full = if self.prefix.len() == 0 {
-            name.to_string()
-        } else {
-            format("{}/{name}", self.prefix)
-        }
+        let full = if self.prefix.len() == 0 { name.to_string() } else { format("{}/{name}", self.prefix) }
         record_subtest("start", full.as_str(), "")
         let child = TestContext.new(full.as_str())
         match f(child) {
-            Result.Ok(()) => {
-                record_subtest("pass", full.as_str(), "")
-            }
+            Result.Ok(()) => { record_subtest("pass", full.as_str(), "") }
             Result.Err(e) => {
                 self.failed = true
                 let msg = format("{e}")
@@ -437,7 +424,7 @@ TempDir {
     }
 }
 
-TempDir: Drop {
+TempDir : Drop {
     fn drop(mut self) {
         match remove_dir_all(self.path.as_str()) {
             Result.Ok(()) => {}
@@ -499,7 +486,7 @@ EnvVar {
     }
 }
 
-EnvVar: Drop {
+EnvVar : Drop {
     fn drop(mut self) {
         match &self.previous {
             Option.Some(prev) => {
@@ -515,6 +502,159 @@ EnvVar: Drop {
                 }
             }
         }
+    }
+}
+
+// --- Deterministic test fakes: FakeEnv, FakeRng, FakeNet (#1224) ----------------------------------------------
+
+/// In-memory environment variable table for deterministic tests (#1224).
+struct FakeEnv {
+    entries: List<(String, String)>,
+}
+
+FakeEnv {
+    fn new(): FakeEnv {
+        FakeEnv { entries: List.new() }
+    }
+
+    fn set(mut self, key: str, value: str) {
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            let matched = self.entries[i].0.as_str() == key
+            if matched {
+                self.entries[i] = (key.to_string(), value.to_string())
+                return
+            }
+            i = i + 1
+        }
+        self.entries.push((key.to_string(), value.to_string()))
+    }
+
+    fn get(self, key: str): Option<String> {
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            if self.entries[i].0.as_str() == key {
+                return Option.Some(self.entries[i].1.clone())
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    fn remove(mut self, key: str): Option<String> {
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            let matched = self.entries[i].0.as_str() == key
+            if matched {
+                let prev = self.entries[i].1.clone()
+                self.entries.remove(i)
+                return Option.Some(prev)
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    fn contains(self, key: str): bool {
+        self.get(key).is_some()
+    }
+}
+
+/// Deterministic seeded PRNG for tests (#1224).
+struct FakeRng {
+    state: u64,
+}
+
+FakeRng {
+    fn from_seed(seed: u64): FakeRng {
+        let fallback: u64 = 0x9e3779b97f4a7c15
+        FakeRng { state: if seed == 0 { fallback } else { seed } }
+    }
+
+    fn next_u64(mut self): u64 {
+        self.state = self.state.wrapping_add(0x9e3779b97f4a7c15)
+        let mut z = self.state
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+        z ^ (z >> 31)
+    }
+
+    fn next_bool(mut self): bool {
+        (self.next_u64() & 1) == 1
+    }
+
+    fn range_i64(mut self, lo: i64, hi: i64): i64 {
+        if hi <= lo {
+            return lo
+        }
+        let span = (hi - lo) as u64
+        lo + (self.next_u64() % span) as i64
+    }
+
+    fn range_usize(mut self, lo: usize, hi: usize): usize {
+        if hi <= lo {
+            return lo
+        }
+        let span = (hi - lo) as u64
+        lo + (self.next_u64() % span) as usize
+    }
+}
+
+/// In-process deterministic packet network for tests, with optional seeded packet loss (#1224).
+struct FakeNet {
+    rng: FakeRng,
+    drop_percent: u64,
+    packets: List<(String, String, String)>,
+}
+
+FakeNet {
+    fn new(seed: u64 = 1): FakeNet {
+        FakeNet { rng: FakeRng.from_seed(seed), drop_percent: 0, packets: List.new() }
+    }
+
+    fn set_drop_rate(mut self, percent: u64) {
+        self.drop_percent = if percent > 100 { 100 } else { percent }
+    }
+
+    /// Sends `payload` from `from` to `to`. Returns `false` if dropped by `drop_rate`.
+    fn send(mut self, from: str, to: str, payload: str): bool {
+        if self.drop_percent > 0 && (self.rng.next_u64() % 100) < self.drop_percent {
+            return false
+        }
+        self.packets.push((from.to_string(), to.to_string(), payload.to_string()))
+        true
+    }
+
+    /// Receives the oldest queued packet addressed to `to` as `(from, payload)`.
+    fn recv(mut self, to: str): Option<(String, String)> {
+        let mut i: usize = 0
+        while i < self.packets.len() {
+            let matched = self.packets[i].1.as_str() == to
+            if matched {
+                let from = self.packets[i].0.clone()
+                let payload = self.packets[i].2.clone()
+                self.packets.remove(i)
+                return Option.Some((from, payload))
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    fn pending(self, to: str): usize {
+        let mut count: usize = 0
+        let mut i: usize = 0
+        while i < self.packets.len() {
+            if self.packets[i].1.as_str() == to {
+                count = count + 1
+            }
+            i = i + 1
+        }
+        count
+    }
+
+    fn clear(mut self) {
+        self.packets = List.new()
     }
 }
 
@@ -593,7 +733,11 @@ Answers<Args, Ret> {
     }
 }
 
-Answers<Args, Ret> where Args: Eq, Ret: Clone {
+Answers<Args, Ret>
+where
+    Args: Eq,
+    Ret: Clone,
+{
     fn answer(mut self, args: Args): Option<Ret> {
         let mut i: usize = 0
         while i < self.by_arg.len() {
@@ -618,6 +762,89 @@ interface Matcher<T> {
     fn matches(self, v: T): bool
     fn describe(self): String
     fn describe_mismatch(self, v: T): String
+}
+
+/// Negates an inner matcher (#1232).
+struct NotMatcher<M> {
+    inner: M,
+}
+
+NotMatcher<M> : Matcher<T>
+where
+    M: Matcher<T>,
+    T: Debug + Clone,
+{
+    fn matches(self, v: T): bool {
+        !self.inner.matches(v)
+    }
+    fn describe(self): String {
+        format("not ({})", self.inner.describe())
+    }
+    fn describe_mismatch(self, v: T): String {
+        format("{v:?} matched {}", self.inner.describe())
+    }
+}
+
+fn not<M>(own inner: M): NotMatcher<M> {
+    NotMatcher { inner }
+}
+
+/// Matches when both `first` and `second` match (#1232).
+struct AllOf<A, B> {
+    first: A,
+    second: B,
+}
+
+AllOf<A, B> : Matcher<T>
+where
+    A: Matcher<T>,
+    B: Matcher<T>,
+    T: Clone,
+{
+    fn matches(self, v: T): bool {
+        self.first.matches(v.clone()) && self.second.matches(v)
+    }
+    fn describe(self): String {
+        format("({}) and ({})", self.first.describe(), self.second.describe())
+    }
+    fn describe_mismatch(self, v: T): String {
+        if !self.first.matches(v.clone()) {
+            self.first.describe_mismatch(v)
+        } else {
+            self.second.describe_mismatch(v)
+        }
+    }
+}
+
+fn all_of<A, B>(own first: A, own second: B): AllOf<A, B> {
+    AllOf { first, second }
+}
+
+/// Matches when either `first` or `second` matches (#1232).
+struct AnyOf<A, B> {
+    first: A,
+    second: B,
+}
+
+AnyOf<A, B> : Matcher<T>
+where
+    A: Matcher<T>,
+    B: Matcher<T>,
+    T: Clone,
+{
+    fn matches(self, v: T): bool {
+        self.first.matches(v.clone()) || self.second.matches(v)
+    }
+    fn describe(self): String {
+        format("({}) or ({})", self.first.describe(), self.second.describe())
+    }
+    fn describe_mismatch(self, v: T): String {
+        format("neither matched: {} and {}", self.first.describe_mismatch(v.clone()), self.second.describe_mismatch(v))
+    }
+}
+
+fn any_of<A, B>(own first: A, own second: B): AnyOf<A, B> {
+    AnyOf { first, second }
 }
 
 /// Fluent assertion helpers (`should_be`, `should_not_be`, `should_satisfy`, `should`, #1232).
@@ -678,19 +905,33 @@ fn should<T: Clone, M: Matcher<T>>(actual: T, matcher: M): Result<(), AssertErro
     } else {
         Result.Err(AssertError.FailedMsg {
             condition: String.from("should"),
-            message: format("expected {}, but {}", matcher.describe(), matcher.describe_mismatch(actual)),
+            message: matcher.describe_mismatch(actual),
             location: String.from("<matcher>"),
         })
     }
 }
 
-fn i32.should_be(self, expected: i32): Result<(), AssertError> { should_be(self, expected) }
-fn i32.should_not_be(self, unexpected: i32): Result<(), AssertError> { should_not_be(self, unexpected) }
-fn i64.should_be(self, expected: i64): Result<(), AssertError> { should_be(self, expected) }
-fn i64.should_not_be(self, unexpected: i64): Result<(), AssertError> { should_not_be(self, unexpected) }
-fn bool.should_be(self, expected: bool): Result<(), AssertError> { should_be(self, expected) }
-fn str.should_be(self, expected: str): Result<(), AssertError> { should_be(self, expected) }
-fn String.should_be(self, expected: String): Result<(), AssertError> { should_be(self, expected) }
+fn i32.should_be(self, expected: i32): Result<(), AssertError> {
+    should_be(self, expected)
+}
+fn i32.should_not_be(self, unexpected: i32): Result<(), AssertError> {
+    should_not_be(self, unexpected)
+}
+fn i64.should_be(self, expected: i64): Result<(), AssertError> {
+    should_be(self, expected)
+}
+fn i64.should_not_be(self, unexpected: i64): Result<(), AssertError> {
+    should_not_be(self, unexpected)
+}
+fn bool.should_be(self, expected: bool): Result<(), AssertError> {
+    should_be(self, expected)
+}
+fn str.should_be(self, expected: str): Result<(), AssertError> {
+    should_be(self, expected)
+}
+fn String.should_be(self, expected: String): Result<(), AssertError> {
+    should_be(self, expected)
+}
 
 fn i64.should_be_between(self, lo: i64, hi: i64): Result<(), AssertError> {
     if self >= lo && self <= hi {
@@ -765,6 +1006,49 @@ fn str.should_contain(self, needle: str): Result<(), AssertError> {
     }
 }
 
+/// Matches `self` against a glob-style pattern (`*` any chars, `?` single char) (#1232).
+fn str.should_match(self, pattern: str): Result<(), AssertError> {
+    if glob_match_bytes(self.as_bytes(), pattern.as_bytes()) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_match"),
+            message: format("expected {self:?} to match pattern {pattern:?}"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+priv fn glob_match_bytes(text: [u8], pat: [u8]): bool {
+    let mut ti: usize = 0
+    let mut pi: usize = 0
+    let mut star_pi: Option<usize> = Option.None
+    let mut star_ti: usize = 0
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == 63 || pat[pi] == text[ti]) {
+            ti = ti + 1
+            pi = pi + 1
+        } else if pi < pat.len() && pat[pi] == 42 {
+            star_pi = Option.Some(pi)
+            star_ti = ti
+            pi = pi + 1
+        } else {
+            match star_pi {
+                Option.Some(sp) => {
+                    pi = sp + 1
+                    star_ti = star_ti + 1
+                    ti = star_ti
+                }
+                Option.None => return false,
+            }
+        }
+    }
+    while pi < pat.len() && pat[pi] == 42 {
+        pi = pi + 1
+    }
+    pi == pat.len()
+}
+
 fn List<T>.should_contain(self, item: T): Result<(), AssertError> where T: Eq + Debug {
     let mut i: usize = 0
     while i < self.len() {
@@ -778,6 +1062,71 @@ fn List<T>.should_contain(self, item: T): Result<(), AssertError> where T: Eq + 
         message: format("expected {:?} to contain {:?}", self, item),
         location: String.from("<matcher>"),
     })
+}
+
+fn List<T>.should_contain_all(self, items: [T]): Result<(), AssertError> where T: Eq + Debug {
+    let mut k: usize = 0
+    while k < items.len() {
+        let mut found = false
+        let mut i: usize = 0
+        while i < self.len() {
+            if self[i] == items[k] {
+                found = true
+                break
+            }
+            i = i + 1
+        }
+        if !found {
+            return Result.Err(AssertError.FailedMsg {
+                condition: String.from("should_contain_all"),
+                message: format("expected {:?} to contain {:?}", self, items[k]),
+                location: String.from("<matcher>"),
+            })
+        }
+        k = k + 1
+    }
+    Result.Ok(())
+}
+
+fn List<T>.should_contain_exactly(self, items: [T]): Result<(), AssertError> where T: Eq + Debug {
+    if self.len() != items.len() {
+        return Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_contain_exactly"),
+            message: format("expected {} element(s), got {} ({:?})", items.len(), self.len(), self),
+            location: String.from("<matcher>"),
+        })
+    }
+    let mut i: usize = 0
+    while i < self.len() {
+        if self[i] != items[i] {
+            return Result.Err(AssertError.FailedMsg {
+                condition: String.from("should_contain_exactly"),
+                message: format("mismatch at index {i}: expected {:?}, got {:?}", items[i], self[i]),
+                location: String.from("<matcher>"),
+            })
+        }
+        i = i + 1
+    }
+    Result.Ok(())
+}
+
+fn List<T>.should_contain_exactly_in_any_order(self, items: [T]): Result<(), AssertError> where T: Eq + Debug {
+    assert_unordered_eq(self.as_slice(), items)
+}
+
+fn List<T>.should_all<F: Fn(T): bool>(self, pred: F): Result<(), AssertError> where T: Clone + Debug {
+    let mut i: usize = 0
+    while i < self.len() {
+        if !pred(self[i].clone()) {
+            return Result.Err(AssertError.FailedMsg {
+                condition: String.from("should_all"),
+                message: format("element at index {i} ({:?}) did not satisfy predicate", self[i]),
+                location: String.from("<matcher>"),
+            })
+        }
+        i = i + 1
+    }
+    Result.Ok(())
 }
 
 fn List<T>.should_have_len(self, expected: usize): Result<(), AssertError> {
@@ -863,6 +1212,11 @@ fn Result<T, E>.should_be_err(own self): Result<E, AssertError> where T: Debug {
     }
 }
 
+/// Alias for `should_be_err` (#1232).
+fn Result<T, E>.should_fail(own self): Result<E, AssertError> where T: Debug {
+    self.should_be_err()
+}
+
 /// Retries `check` until it returns `Ok(())` or `timeout` elapses, returning the last failure (#1232).
 fn eventually<F: FnMut(): Result<()>>(timeout: Duration, own check: F): Result<(), AssertError> {
     let mut f = check
@@ -871,9 +1225,7 @@ fn eventually<F: FnMut(): Result<()>>(timeout: Duration, own check: F): Result<(
     loop {
         match f() {
             Result.Ok(()) => return Result.Ok(()),
-            Result.Err(e) => {
-                last_err = format("{e}")
-            }
+            Result.Err(e) => { last_err = format("{e}") }
         }
         if start.elapsed() >= timeout {
             return Result.Err(AssertError.FailedMsg {
@@ -893,13 +1245,11 @@ fn continually<F: FnMut(): Result<()>>(duration: Duration, own check: F): Result
     loop {
         match f() {
             Result.Ok(()) => {}
-            Result.Err(e) => {
-                return Result.Err(AssertError.FailedMsg {
+            Result.Err(e) => { return Result.Err(AssertError.FailedMsg {
                     condition: String.from("continually"),
                     message: format("condition failed during continually: {e}"),
                     location: String.from("<continually>"),
-                })
-            }
+                }) }
         }
         if start.elapsed() >= duration {
             return Result.Ok(())
@@ -973,15 +1323,310 @@ Gen {
     }
 }
 
+/// Loads saved failing property-test seeds from `<dir>/<name>.txt` (#1223).
+fn load_regression_seeds(dir: str, name: str): List<u64> {
+    let mut out: List<u64> = List.new()
+    let path = format("{dir}/{name}.txt")
+    if !exists(path.as_str()) {
+        return out
+    }
+    match read(path.as_str()) {
+        Result.Ok(bytes) => {
+            let text = String.from_utf8_lossy(bytes.as_slice())
+            for line in text.as_str().lines() {
+                let t = line.trim()
+                if t.len() > 0 {
+                    let s = parse_u64_simple(t)
+                    if s > 0 {
+                        out.push(s)
+                    }
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out
+}
+
+/// Saves a failing property-test seed into `<dir>/<name>.txt` unless `BURDIN_NO_SAVE_REGRESSION=1` (#1223).
+fn save_regression_seed(dir: str, name: str, seed: u64) {
+    match get("BURDIN_NO_SAVE_REGRESSION") {
+        Option.Some(v) => {
+            if v.as_str() == "1" || v.as_str() == "true" {
+                return
+            }
+        }
+        Option.None => {}
+    }
+    let existing = load_regression_seeds(dir, name)
+    let mut i: usize = 0
+    while i < existing.len() {
+        if existing[i] == seed {
+            return
+        }
+        i = i + 1
+    }
+    match create_dir_all(dir) {
+        Result.Ok(()) => {}
+        Result.Err(_) => return,
+    }
+    let path = format("{dir}/{name}.txt")
+    let line = format("{seed}\n")
+    match append(path.as_str(), line.as_bytes()) {
+        Result.Ok(()) => {}
+        Result.Err(_) => {}
+    }
+}
+
 /// Property-based generator & shrinker interface (#1223).
+/// Structs and enums implementing `Arbitrary` without a custom `arbitrary` body automatically use reflection
+/// over `Self.fields` / `Self.variants`.
 interface Arbitrary {
-    fn arbitrary(mut g: Gen): Self
+    fn arbitrary(mut g: Gen): Self {
+        if Self.kind == TypeKind.Enum {
+            let mut count: usize = 0
+            for _v in Self.variants {
+                count = count + 1
+            }
+            let pick = g.range_usize(0, count)
+            for v in Self.variants {
+                if v.index == pick {
+                    return Self.{v.name} { for f in v.fields { .{f.name}: f.Type.arbitrary(mut g) } }
+                }
+            }
+            panic("no variant matched")
+        } else {
+            Self { for f in Self.fields { .{f.name}: f.Type.arbitrary(mut g) } }
+        }
+    }
     fn shrink(self): List<Self> {
         List.new()
     }
 }
 
-bool: Arbitrary {
+u8 : Arbitrary {
+    fn arbitrary(mut g: Gen): u8 {
+        (g.next_u64() & 0xff) as u8
+    }
+    fn shrink(self): List<u8> {
+        let mut out: List<u8> = List.new()
+        if self > 0 {
+            out.push(0)
+            if self > 1 {
+                out.push(self / 2)
+            }
+            out.push(self - 1)
+        }
+        out
+    }
+}
+
+u16 : Arbitrary {
+    fn arbitrary(mut g: Gen): u16 {
+        (g.next_u64() & 0xffff) as u16
+    }
+    fn shrink(self): List<u16> {
+        let mut out: List<u16> = List.new()
+        if self > 0 {
+            out.push(0)
+            if self > 1 {
+                out.push(self / 2)
+            }
+            out.push(self - 1)
+        }
+        out
+    }
+}
+
+u32 : Arbitrary {
+    fn arbitrary(mut g: Gen): u32 {
+        let bound = (g.size as u64) * 4 + 1
+        (g.next_u64() % bound) as u32
+    }
+    fn shrink(self): List<u32> {
+        let mut out: List<u32> = List.new()
+        if self > 0 {
+            out.push(0)
+            if self > 1 {
+                out.push(self / 2)
+            }
+            out.push(self - 1)
+        }
+        out
+    }
+}
+
+usize : Arbitrary {
+    fn arbitrary(mut g: Gen): usize {
+        let bound = (g.size as u64) * 4 + 1
+        (g.next_u64() % bound) as usize
+    }
+    fn shrink(self): List<usize> {
+        let mut out: List<usize> = List.new()
+        if self > 0 {
+            out.push(0)
+            if self > 1 {
+                out.push(self / 2)
+            }
+            out.push(self - 1)
+        }
+        out
+    }
+}
+
+i8 : Arbitrary {
+    fn arbitrary(mut g: Gen): i8 {
+        g.range_i64(-128, 128) as i8
+    }
+    fn shrink(self): List<i8> {
+        let mut out: List<i8> = List.new()
+        if self != 0 {
+            out.push(0)
+            out.push(self / 2)
+        }
+        out
+    }
+}
+
+i16 : Arbitrary {
+    fn arbitrary(mut g: Gen): i16 {
+        let bound = (g.size as i64) * 4 + 1
+        g.range_i64(-bound, bound) as i16
+    }
+    fn shrink(self): List<i16> {
+        let mut out: List<i16> = List.new()
+        if self != 0 {
+            out.push(0)
+            out.push(self / 2)
+        }
+        out
+    }
+}
+
+f64 : Arbitrary {
+    fn arbitrary(mut g: Gen): f64 {
+        let n = g.range_i64(-1000, 1001)
+        (n as f64) / 10.0
+    }
+    fn shrink(self): List<f64> {
+        let mut out: List<f64> = List.new()
+        if self != 0.0 {
+            out.push(0.0)
+            out.push(self / 2.0)
+        }
+        out
+    }
+}
+
+char : Arbitrary {
+    fn arbitrary(mut g: Gen): char {
+        ((97 + (g.next_u64() % 26)) as u8) as char
+    }
+    fn shrink(self): List<char> {
+        let mut out: List<char> = List.new()
+        if self != 'a' {
+            out.push('a')
+        }
+        out
+    }
+}
+
+Option<i32> : Arbitrary {
+    fn arbitrary(mut g: Gen): Option<i32> {
+        if g.next_bool() {
+            Option.Some(i32.arbitrary(mut g))
+        } else {
+            Option.None
+        }
+    }
+    fn shrink(self): List<Option<i32>> {
+        let mut out: List<Option<i32>> = List.new()
+        match self {
+            Option.None => {}
+            Option.Some(v) => {
+                out.push(Option.None)
+                for s in v.shrink() {
+                    out.push(Option.Some(s))
+                }
+            }
+        }
+        out
+    }
+}
+
+Option<i64> : Arbitrary {
+    fn arbitrary(mut g: Gen): Option<i64> {
+        if g.next_bool() {
+            Option.Some(i64.arbitrary(mut g))
+        } else {
+            Option.None
+        }
+    }
+    fn shrink(self): List<Option<i64>> {
+        let mut out: List<Option<i64>> = List.new()
+        match self {
+            Option.None => {}
+            Option.Some(v) => {
+                out.push(Option.None)
+                for s in v.shrink() {
+                    out.push(Option.Some(s))
+                }
+            }
+        }
+        out
+    }
+}
+
+Option<String> : Arbitrary {
+    fn arbitrary(mut g: Gen): Option<String> {
+        if g.next_bool() {
+            Option.Some(String.arbitrary(mut g))
+        } else {
+            Option.None
+        }
+    }
+    fn shrink(self): List<Option<String>> {
+        let mut out: List<Option<String>> = List.new()
+        match self {
+            Option.None => {}
+            Option.Some(v) => {
+                out.push(Option.None)
+                for s in v.shrink() {
+                    out.push(Option.Some(s))
+                }
+            }
+        }
+        out
+    }
+}
+
+Result<i32, String> : Arbitrary {
+    fn arbitrary(mut g: Gen): Result<i32, String> {
+        if g.next_bool() {
+            Result.Ok(i32.arbitrary(mut g))
+        } else {
+            Result.Err(String.arbitrary(mut g))
+        }
+    }
+    fn shrink(self): List<Result<i32, String>> {
+        let mut out: List<Result<i32, String>> = List.new()
+        match self {
+            Result.Ok(v) => {
+                for s in v.shrink() {
+                    out.push(Result.Ok(s))
+                }
+            }
+            Result.Err(e) => {
+                for s in e.shrink() {
+                    out.push(Result.Err(s))
+                }
+            }
+        }
+        out
+    }
+}
+
+bool : Arbitrary {
     fn arbitrary(mut g: Gen): bool {
         g.next_bool()
     }
@@ -994,7 +1639,7 @@ bool: Arbitrary {
     }
 }
 
-i32: Arbitrary {
+i32 : Arbitrary {
     fn arbitrary(mut g: Gen): i32 {
         let bound = (g.size as i64) * 4 + 1
         g.range_i64(-bound, bound) as i32
@@ -1021,7 +1666,7 @@ i32: Arbitrary {
     }
 }
 
-i64: Arbitrary {
+i64 : Arbitrary {
     fn arbitrary(mut g: Gen): i64 {
         let bound = (g.size as i64) * 4 + 1
         g.range_i64(-bound, bound)
@@ -1048,7 +1693,7 @@ i64: Arbitrary {
     }
 }
 
-u64: Arbitrary {
+u64 : Arbitrary {
     fn arbitrary(mut g: Gen): u64 {
         let bound = (g.size as u64) * 4 + 1
         g.next_u64() % bound
@@ -1068,7 +1713,7 @@ u64: Arbitrary {
     }
 }
 
-String: Arbitrary {
+String : Arbitrary {
     fn arbitrary(mut g: Gen): String {
         let max_len = if g.size < 16 { g.size } else { 16 }
         let len = g.range_usize(0, max_len + 1)
@@ -1095,7 +1740,7 @@ String: Arbitrary {
     }
 }
 
-List<i32>: Arbitrary {
+List<i32> : Arbitrary {
     fn arbitrary(mut g: Gen): List<i32> {
         let max_len = if g.size < 12 { g.size } else { 12 }
         let len = g.range_usize(0, max_len + 1)
@@ -1148,4 +1793,3 @@ List<i32>: Arbitrary {
         out
     }
 }
-

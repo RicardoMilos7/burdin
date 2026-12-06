@@ -223,6 +223,31 @@ priv fn test_assert_eq<T: Eq + Debug>(
     }
 }
 
+priv fn use_ansi_color(): bool {
+    match get("BURDIN_COLOR") {
+        Option.Some(v) => v.as_str() == "1" || v.as_str() == "always",
+        Option.None => false,
+    }
+}
+
+priv fn fmt_minus(text: str): String {
+    if use_ansi_color() {
+        let esc: char = (27 as u8) as char
+        format("{esc}[31m- {text}{esc}[0m")
+    } else {
+        format("- {text}")
+    }
+}
+
+priv fn fmt_plus(text: str): String {
+    if use_ansi_color() {
+        let esc: char = (27 as u8) as char
+        format("{esc}[32m+ {text}{esc}[0m")
+    } else {
+        format("+ {text}")
+    }
+}
+
 /// Computes a structural or line diff between two `Debug` representations when they are multi-line or structured
 /// (`{...}` structs/maps or `[...]` lists) (#1218).
 priv fn structural_diff(left: str, right: str): String {
@@ -245,13 +270,13 @@ priv fn structural_diff(left: str, right: str): String {
                 if llines[i] == rlines[i] {
                     out.push_str(format("  {}\n", llines[i]).as_str())
                 } else {
-                    out.push_str(format("- {}\n", llines[i]).as_str())
-                    out.push_str(format("+ {}\n", rlines[i]).as_str())
+                    out.push_str(format("{}\n", fmt_minus(llines[i].as_str())).as_str())
+                    out.push_str(format("{}\n", fmt_plus(rlines[i].as_str())).as_str())
                 }
             } else if i < llines.len() {
-                out.push_str(format("- {}\n", llines[i]).as_str())
+                out.push_str(format("{}\n", fmt_minus(llines[i].as_str())).as_str())
             } else {
-                out.push_str(format("+ {}\n", rlines[i]).as_str())
+                out.push_str(format("{}\n", fmt_plus(rlines[i].as_str())).as_str())
             }
             i = i + 1
         }
@@ -278,14 +303,70 @@ priv fn structural_diff(left: str, right: str): String {
         while i < max_len {
             if i < lelems.len() && i < relems.len() {
                 if lelems[i] != relems[i] {
-                    out.push_str(format("  [{i}]: - {} / + {}\n", lelems[i], relems[i]).as_str())
+                    out.push_str(
+                        format(
+                            "  [{i}]: {} / {}\n",
+                            fmt_minus(lelems[i].as_str()),
+                            fmt_plus(relems[i].as_str()),
+                        ).as_str(),
+                    )
                 }
             } else if i < lelems.len() {
-                out.push_str(format("  [{i}]: - {} (extra)\n", lelems[i]).as_str())
+                out.push_str(format("  [{i}]: {} (extra)\n", fmt_minus(lelems[i].as_str())).as_str())
             } else {
-                out.push_str(format("  [{i}]: + {} (missing)\n", relems[i]).as_str())
+                out.push_str(format("  [{i}]: {} (missing)\n", fmt_plus(relems[i].as_str())).as_str())
             }
             i = i + 1
+        }
+        return out
+    }
+    if left.starts_with("{{") && left.ends_with("}}") && right.starts_with("{{") && right.ends_with("}}") {
+        let linner = left[1..left.len() - 1]
+        let rinner = right[1..right.len() - 1]
+        let mut lentries: List<String> = List.new()
+        if linner.len() > 0 {
+            for e in linner.split(", ") {
+                lentries.push(e.to_string())
+            }
+        }
+        let mut rentries: List<String> = List.new()
+        if rinner.len() > 0 {
+            for e in rinner.split(", ") {
+                rentries.push(e.to_string())
+            }
+        }
+        let mut out = String.from("map diff:\n")
+        let mut i: usize = 0
+        while i < lentries.len() {
+            let mut found = false
+            let mut j: usize = 0
+            while j < rentries.len() {
+                if lentries[i] == rentries[j] {
+                    found = true
+                    break
+                }
+                j = j + 1
+            }
+            if !found {
+                out.push_str(format("  {}\n", fmt_minus(lentries[i].as_str())).as_str())
+            }
+            i = i + 1
+        }
+        let mut k: usize = 0
+        while k < rentries.len() {
+            let mut found = false
+            let mut j: usize = 0
+            while j < lentries.len() {
+                if rentries[k] == lentries[j] {
+                    found = true
+                    break
+                }
+                j = j + 1
+            }
+            if !found {
+                out.push_str(format("  {}\n", fmt_plus(rentries[k].as_str())).as_str())
+            }
+            k = k + 1
         }
         return out
     }
@@ -314,12 +395,14 @@ priv fn structural_diff(left: str, right: str): String {
         while i < max_len {
             if i < lfields.len() && i < rfields.len() {
                 if lfields[i] != rfields[i] {
-                    out.push_str(format("  - {}\n  + {}\n", lfields[i], rfields[i]).as_str())
+                    out.push_str(
+                        format("  {}\n  {}\n", fmt_minus(lfields[i].as_str()), fmt_plus(rfields[i].as_str())).as_str(),
+                    )
                 }
             } else if i < lfields.len() {
-                out.push_str(format("  - {}\n", lfields[i]).as_str())
+                out.push_str(format("  {}\n", fmt_minus(lfields[i].as_str())).as_str())
             } else {
-                out.push_str(format("  + {}\n", rfields[i]).as_str())
+                out.push_str(format("  {}\n", fmt_plus(rfields[i].as_str())).as_str())
             }
             i = i + 1
         }
@@ -364,9 +447,7 @@ priv fn record_soft_failure(text: str) {
                 Result.Err(_) => {}
             }
         }
-        Option.None => {
-            eprintln("{text}")
-        }
+        Option.None => { eprintln("{text}") }
     }
 }
 
@@ -452,19 +533,19 @@ fn assert_golden(path: str, actual: str): Result<(), AssertError> {
     if update {
         match write(path, actual.as_bytes()) {
             Result.Ok(()) => return Result.Ok(()),
-            Result.Err(e) => {
-                return Result.Err(AssertError.FailedMsg {
+            Result.Err(e) => { return Result.Err(AssertError.FailedMsg {
                     condition: String.from("assert_golden"),
                     message: format("failed to update golden file `{path}`: {e}"),
                     location: String.from("<assert_golden>"),
-                })
-            }
+                }) }
         }
     }
     if !exists(path) {
         return Result.Err(AssertError.FailedMsg {
             condition: String.from("assert_golden"),
-            message: format("golden file `{path}` is missing (run with `--update-golden` to create it)\nactual:\n{actual}"),
+            message: format(
+                "golden file `{path}` is missing (run with `--update-golden` to create it)\nactual:\n{actual}",
+            ),
             location: String.from("<assert_golden>"),
         })
     }
@@ -479,7 +560,9 @@ fn assert_golden(path: str, actual: str): Result<(), AssertError> {
                 let diff = structural_diff(norm_exp.as_str(), norm_act.as_str())
                 Result.Err(AssertError.FailedMsg {
                     condition: String.from("assert_golden"),
-                    message: format("golden file `{path}` does not match (run with `--update-golden` to update)\n{diff}"),
+                    message: format(
+                        "golden file `{path}` does not match (run with `--update-golden` to update)\n{diff}",
+                    ),
                     location: String.from("<assert_golden>"),
                 })
             }
@@ -501,9 +584,7 @@ fn skip(reason: str): ! {
                 Result.Err(_) => {}
             }
         }
-        Option.None => {
-            eprintln("SKIP: {reason}")
-        }
+        Option.None => { eprintln("SKIP: {reason}") }
     }
     exit(10)
 }
@@ -641,21 +722,24 @@ test "assert ne passes" {
 
 // A failing `assert_eq`/`assert_ne` with a message panics with the formatted message.
 
-test "assert eq message aborts" [should_panic("the answer should be 42, not 41")] {
+#[should_panic("the answer should be 42, not 41")]
+test "assert eq message aborts" {
     let answer = 41
     assert_eq(answer, 42, "the answer should be 42, not {answer}")
 }
 
 // A failing `assert` with a message panics with the formatted message.
 
-test "assert message aborts" [should_panic("x is only 3")] {
+#[should_panic("x is only 3")]
+test "assert message aborts" {
     let x = 3
     assert(x > 10, "x is only {x}")
 }
 
 // Without a message, `assert_ne` reports the fixed message.
 
-test "assert ne aborts" [should_panic("assertion failed: the two values are equal")] {
+#[should_panic("assertion failed: the two values are equal")]
+test "assert ne aborts" {
     assert_ne(3, 3)
 }
 
@@ -665,6 +749,7 @@ priv fn answer(): i32 {
     todo()
 }
 
-test "todo aborts" [should_panic("not yet implemented")] {
+#[should_panic("not yet implemented")]
+test "todo aborts" {
     println("{}", answer())
 }

@@ -1557,7 +1557,8 @@ test "try recv" {
 
 // A bounded channel needs room for at least one value; there are no rendezvous channels (CH2).
 
-test "bounded zero panics" [should_panic("Channel.bounded: the capacity must be at least 1")] {
+#[should_panic("Channel.bounded: the capacity must be at least 1")]
+test "bounded zero panics" {
     let ch = Channel<i32>.bounded(0)
     let _ = ch.send(1)
 }
@@ -1565,9 +1566,8 @@ test "bounded zero panics" [should_panic("Channel.bounded: the capacity must be 
 // A `select` that would have to wait, but whose every arm is switched off by its guard, could wait forever; it panics
 // instead (spec/channels.md, CH8).
 
-test "select all off panics" [
-    should_panic("select: every arm is switched off by its guard and there is no `default`"),
-] {
+#[should_panic("select: every arm is switched off by its guard and there is no `default`")]
+test "select all off panics" {
     let ch = Channel<i32>.unbounded()
     let open = false
     println("before")

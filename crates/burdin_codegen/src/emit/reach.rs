@@ -42,6 +42,9 @@ impl Codegen<'_, '_> {
             for test in &program.tests {
                 mark(test.func, &mut reachable, &mut pending);
             }
+            for hook in &program.test_hooks {
+                mark(hook.func, &mut reachable, &mut pending);
+            }
             // The bench dispatcher calls each bench the same way (`spec/bench.md`, BN4).
             for bench in &program.benches {
                 mark(bench.func, &mut reachable, &mut pending);

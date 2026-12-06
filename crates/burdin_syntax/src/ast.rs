@@ -733,6 +733,12 @@ pub enum ExprKind {
     Call(Box<Expr>, Vec<Arg>),
     Index(Box<Expr>, Box<Expr>),
     Match(Box<Expr>, Vec<MatchArm>),
+    /// `assert_matches(value, pattern [if guard])` (#1218).
+    AssertMatches {
+        value: Box<Expr>,
+        pattern: Pattern,
+        guard: Option<Box<Expr>>,
+    },
     /// `|a, b| body`, `|a: i32|: bool body`, or `|| body`.
     Closure {
         params: Vec<ClosureParam>,

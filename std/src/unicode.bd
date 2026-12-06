@@ -766,7 +766,8 @@ test "char unicode classes" {
         ]))?
 }
 
-test "char bad radix" [should_panic("to_digit: radix must be 2 to 36")] {
+#[should_panic("to_digit: radix must be 2 to 36")]
+test "char bad radix" {
     println("before")
     println("{'1'.to_digit(37):?}")
 }

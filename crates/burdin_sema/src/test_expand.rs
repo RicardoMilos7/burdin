@@ -190,6 +190,121 @@ fn resolve_fixture_chain(
     Some(var)
 }
 
+/// Builds the generator expression for one `#[property]` parameter, honoring `#[gen(range: ..., len: ..., with: ...)]`
+/// (#1223).
+fn property_gen_expr(param: &ast::Param, ttxt: &str) -> String {
+    if let Some(gen_ann) = param.annotations.iter().find(|a| a.name.name == "gen") {
+        let mut range_spec: Option<String> = None;
+        let mut len_spec: Option<String> = None;
+        let mut with_fn: Option<String> = None;
+        for arg in &gen_ann.args {
+            let key = arg.name.as_ref().map(|n| n.name.as_str()).unwrap_or("");
+            if let ast::ExprKind::Str(s) = &arg.expr.kind {
+                match key {
+                    "range" => range_spec = Some(s.clone()),
+                    "len" => len_spec = Some(s.clone()),
+                    "with" => with_fn = Some(s.clone()),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(f) = with_fn {
+            return format!("{f}(mut __g)");
+        }
+        if let Some(r) = range_spec
+            && let Some((lo, hi)) = parse_int_range(&r)
+        {
+            return format!("(__g.range_i64({lo}, {hi}) as {ttxt})");
+        }
+        if let Some(l) = len_spec
+            && let Some((lo, hi)) = parse_int_range(&l)
+        {
+            if ttxt == "String" {
+                return format!(
+                    "{{ let __n = __g.range_usize({lo} as usize, {hi} as usize); let mut __s = String.new(); let mut __j: usize = 0; while __j < __n {{ __s.push(((97 + (__g.next_u64() % 26)) as u8) as char); __j = __j + 1 }}; __s }}"
+                );
+            }
+            if ttxt == "List<i32>" {
+                return format!(
+                    "{{ let __n = __g.range_usize({lo} as usize, {hi} as usize); let mut __v: List<i32> = List.new(); let mut __j: usize = 0; while __j < __n {{ __v.push(i32.arbitrary(mut __g)); __j = __j + 1 }}; __v }}"
+                );
+            }
+        }
+    }
+    format!("{ttxt}.arbitrary(mut __g)")
+}
+
+fn parse_int_range(spec: &str) -> Option<(i64, i64)> {
+    if let Some((a, b)) = spec.split_once("..=") {
+        let lo = a.trim().parse::<i64>().ok()?;
+        let hi = b.trim().parse::<i64>().ok()?;
+        Some((lo, hi.saturating_add(1)))
+    } else if let Some((a, b)) = spec.split_once("..") {
+        let lo = a.trim().parse::<i64>().ok()?;
+        let hi = b.trim().parse::<i64>().ok()?;
+        Some((lo, hi))
+    } else {
+        None
+    }
+}
+
+/// Simple TOML `[[cases]]` parser for `#[cases_from("*.toml")]` (#1219).
+fn parse_toml_cases(content: &str) -> Vec<Vec<(String, String)>> {
+    let mut rows: Vec<Vec<(String, String)>> = Vec::new();
+    let mut current: Option<Vec<(String, String)>> = None;
+    for raw in content.lines() {
+        let line = strip_toml_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[[cases]]" {
+            if let Some(row) = current.take() {
+                rows.push(row);
+            }
+            current = Some(Vec::new());
+            continue;
+        }
+        if line.starts_with('[') {
+            if let Some(row) = current.take() {
+                rows.push(row);
+            }
+            continue;
+        }
+        if let Some(row) = current.as_mut()
+            && let Some((k, v)) = line.split_once('=')
+        {
+            let key = k.trim().to_string();
+            let val = v.trim().to_string();
+            row.push((key, val));
+        }
+    }
+    if let Some(row) = current {
+        rows.push(row);
+    }
+    rows
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+        } else if ch == '"' {
+            in_str = true;
+        } else if ch == '#' {
+            return &line[..i];
+        }
+    }
+    line
+}
+
 /// Simple glob matcher supporting `*` and `?` for `#[files("testdata/*.in")]` (#1234).
 fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
@@ -292,7 +407,8 @@ impl<'t> Sema<'t> {
             || has_values
             || !hooks.before_each.is_empty()
             || !hooks.after_each.is_empty()
-            || base_attrs.virtual_time;
+            || base_attrs.virtual_time
+            || base_attrs.deterministic_seed.is_some();
         if !needs_wrapper {
             return false;
         }
@@ -360,8 +476,22 @@ impl<'t> Sema<'t> {
         // 1. `#[property(cases: N)]` (#1223)
         if let Some(prop_cases) = base_attrs.property_cases {
             let wrapper_name = test.func.name.name.clone();
+            let src_file = Path::new(&self.sources.get(test.name_span.file).path);
+            let reg_dir = src_file
+                .parent()
+                .map(|p| p.join("regressions"))
+                .unwrap_or_else(|| PathBuf::from("tests/regressions"))
+                .to_string_lossy()
+                .replace('\\', "/");
+            let reg_name: String = test
+                .name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                .collect();
+
             let mut gen_lines = Vec::new();
             let mut call_args = Vec::new();
+            let mut data_vars: Vec<(String, String)> = Vec::new(); // (var_name, param_name)
             for (idx, role) in roles.iter().enumerate() {
                 match role {
                     ParamRole::Context => {
@@ -389,27 +519,86 @@ impl<'t> Sema<'t> {
                         }
                     }
                     ParamRole::Data(pname, ttxt, _) => {
-                        gen_lines.push(format!("        let __p_{pname} = {ttxt}.arbitrary(mut __g)"));
-                        call_args.push(format!("__p_{pname}.clone()"));
+                        let var = format!("__p_{pname}");
+                        let gen_expr = property_gen_expr(&test.params[idx], ttxt);
+                        gen_lines.push(format!("        let mut {var} = {gen_expr}"));
+                        call_args.push(format!("{var}.clone()"));
+                        data_vars.push((var, pname.clone()));
                     }
                 }
             }
+            // Build greedy shrinking block for all data parameters (#1223).
+            let mut shrink_blocks = String::new();
+            for (var, _) in &data_vars {
+                let mut cand_args = Vec::new();
+                for arg in &call_args {
+                    if *arg == format!("{var}.clone()") {
+                        cand_args.push("__cand.clone()".to_string());
+                    } else {
+                        cand_args.push(arg.clone());
+                    }
+                }
+                shrink_blocks.push_str(&format!(
+                    "\
+                    if !__improved {{
+                        for __cand in {var}.shrink() {{
+                            match {body_name}({}) {{
+                                Result.Ok(_) => {{}}
+                                Result.Err(__se) => {{
+                                    {var} = __cand.clone()
+                                    __last_err = __se
+                                    __shrinks = __shrinks + 1
+                                    __improved = true
+                                    break
+                                }}
+                            }}
+                        }}
+                    }}
+",
+                    cand_args.join(", ")
+                ));
+            }
+            let counterexample_fmt = if data_vars.is_empty() {
+                String::new()
+            } else {
+                let parts: Vec<String> = data_vars.iter().map(|(v, p)| format!("{p}={{{v}:?}}")).collect();
+                format!(" counterexample: ({})", parts.join(", "))
+            };
             let src = format!(
                 "\
 priv fn {wrapper_name}(): Result<()> {{
     let __base_seed = testing.seed()
-    let mut __i: u64 = 0
-    while __i < {prop_cases} {{
-        let mut __g = testing.Gen.from_seed(__base_seed + __i + 1)
+    let mut __seeds: List<u64> = testing.load_regression_seeds({reg_dir:?}, {reg_name:?})
+    let mut __k: u64 = 0
+    while __k < {prop_cases} {{
+        __seeds.push(__base_seed + __k + 1)
+        __k = __k + 1
+    }}
+    let mut __idx: usize = 0
+    while __idx < __seeds.len() {{
+        let __seed = __seeds[__idx]
+        let mut __g = testing.Gen.from_seed(__seed)
 {}
         match {body_name}({}) {{
             Result.Ok(_) => {{}}
             Result.Err(__e) => {{
-                eprintln(\"property failed on case {{__i}} (seed={{__base_seed}}): {{__e}}\")
-                return Result.Err(__e)
+                let mut __last_err = __e
+                let mut __shrinks: u64 = 0
+                let mut __steps: u64 = 0
+                while __steps < 64 {{
+                    let mut __improved = false
+{shrink_blocks}
+                    if !__improved {{
+                        break
+                    }}
+                    __steps = __steps + 1
+                }}
+                testing.save_regression_seed({reg_dir:?}, {reg_name:?}, __seed)
+                eprintln(\"property failed (seed={{__seed}}, shrinks={{__shrinks}}){counterexample_fmt}: {{__last_err}}\")
+                return Result.Err(__last_err)
             }}
         }}
-        __i = __i + 1
+        __idx = __idx + 1
     }}
     Result.Ok(())
 }}
@@ -421,7 +610,7 @@ priv fn {wrapper_name}(): Result<()> {{
                 let full = self.globals.qualified(module, &wrapper_name);
                 let fid = self.push_fn(FnItem::plain(wrapper_ast, full, module, None));
                 self.globals.modules[module].values.insert(wrapper_name.clone(), Global::Func(fid));
-                self.globals.modules[module].value_priv.insert(wrapper_name, true);
+                self.globals.modules[module].value_priv.insert(wrapper_name.clone(), true);
                 self.tests.push(tir::TestEntry {
                     name: test.name.clone(),
                     module: module_path.to_string(),
@@ -430,6 +619,35 @@ priv fn {wrapper_name}(): Result<()> {{
                     func: fid,
                     body: body_id,
                     attrs: base_attrs.clone(),
+                });
+            }
+            // Register a fuzz target backed by `Gen.from_bytes(data)` so `burdin fuzz` and `--fuzz-replay`
+            // work directly on `#[property]` tests (#1223).
+            let fuzz_fn_name = format!("__burdin_prop_fuzz_{}", self.fuzzes.len());
+            let fuzz_src = format!(
+                "\
+priv fn {fuzz_fn_name}(data: [u8]) {{
+    let mut __g = testing.Gen.from_bytes(data)
+{}
+    match {body_name}({}) {{
+        Result.Ok(_) => {{}}
+        Result.Err(__e) => panic(format(\"property fuzz failure: {{__e}}\").as_str()),
+    }}
+}}
+",
+                gen_lines.join("\n"),
+                call_args.join(", "),
+            );
+            if let Some(fuzz_ast) = parse_wrapper(&fuzz_src, test.name_span.file) {
+                let full = self.globals.qualified(module, &fuzz_fn_name);
+                let fz_id = self.push_fn(FnItem::plain(fuzz_ast, full, module, None));
+                self.globals.modules[module].values.insert(fuzz_fn_name.clone(), Global::Func(fz_id));
+                self.globals.modules[module].value_priv.insert(fuzz_fn_name, true);
+                self.fuzzes.push(tir::FuzzEntry {
+                    name: test.name.clone(),
+                    module: module_path.to_string(),
+                    span: test.name_span,
+                    func: fz_id,
                 });
             }
             return true;
@@ -509,40 +727,93 @@ priv fn {wrapper_name}(): Result<()> {{
                 match std::fs::read_to_string(&full_path) {
                     Ok(content) => {
                         self.globals.embedded.borrow_mut().push(full_path.to_string_lossy().into_owned());
-                        match burdin_json::json::Json::parse(&content) {
-                            Ok(burdin_json::json::Json::Arr(rows)) => {
-                                for (idx, row) in rows.iter().enumerate() {
-                                    let mut exprs = Vec::new();
-                                    match row {
-                                        burdin_json::json::Json::Arr(items) => {
-                                            for item in items {
-                                                exprs.push(json_to_burdin_expr(item));
-                                            }
-                                        }
-                                        burdin_json::json::Json::Obj(fields) => {
-                                            for (_, pname, _, _) in &data_params {
-                                                if let Some((_, v)) = fields.iter().find(|(k, _)| k == pname) {
-                                                    exprs.push(json_to_burdin_expr(v));
-                                                }
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                    if exprs.len() == data_params.len() {
-                                        cases.push(ExpandedCase {
-                                            suffix: Some(idx.to_string()),
-                                            param_exprs: exprs,
-                                            attrs: base_attrs.clone(),
-                                        });
-                                    }
-                                }
-                            }
-                            _ => {
+                        if rel_path.ends_with(".toml") {
+                            let rows = parse_toml_cases(&content);
+                            if rows.is_empty() {
                                 diags.error(
                                     Code::TEST_ATTRIBUTE,
                                     cf_ann.span,
-                                    format!("`{rel_path}` in `#[cases_from]` is not a valid JSON array"),
+                                    format!("`{rel_path}` in `#[cases_from]` has no `[[cases]]` entries"),
                                 );
+                            }
+                            for (idx, row) in rows.iter().enumerate() {
+                                let mut exprs = Vec::new();
+                                for (_, pname, _, _) in &data_params {
+                                    if let Some(v) = row.iter().find(|(k, _)| k == pname).map(|(_, v)| v) {
+                                        exprs.push(v.clone());
+                                    }
+                                }
+                                let suffix = row
+                                    .iter()
+                                    .find(|(k, _)| k == "name")
+                                    .map(|(_, v)| v.trim_matches('"').to_string())
+                                    .unwrap_or_else(|| idx.to_string());
+                                let mut case_attrs = base_attrs.clone();
+                                if let Some((_, v)) = row.iter().find(|(k, _)| k == "ignore") {
+                                    if v == "true" {
+                                        case_attrs.ignore = true;
+                                    } else if v.starts_with('"') {
+                                        case_attrs.ignore = true;
+                                        case_attrs.ignore_reason = Some(v.trim_matches('"').to_string());
+                                    }
+                                }
+                                if let Some((_, v)) = row.iter().find(|(k, _)| k == "should_panic") {
+                                    if v == "true" {
+                                        case_attrs.should_panic = true;
+                                    } else if v.starts_with('"') {
+                                        case_attrs.should_panic = true;
+                                        case_attrs.should_panic_message = Some(v.trim_matches('"').to_string());
+                                    }
+                                }
+                                if let Some((_, v)) = row.iter().find(|(k, _)| k == "timeout")
+                                    && let Ok(ms) = v.parse::<u64>()
+                                {
+                                    case_attrs.timeout_ms = Some(ms);
+                                }
+                                if exprs.len() == data_params.len() {
+                                    cases.push(ExpandedCase {
+                                        suffix: Some(suffix),
+                                        param_exprs: exprs,
+                                        attrs: case_attrs,
+                                    });
+                                }
+                            }
+                        } else {
+                            match burdin_json::json::Json::parse(&content) {
+                                Ok(burdin_json::json::Json::Arr(rows)) => {
+                                    for (idx, row) in rows.iter().enumerate() {
+                                        let mut exprs = Vec::new();
+                                        match row {
+                                            burdin_json::json::Json::Arr(items) => {
+                                                for item in items {
+                                                    exprs.push(json_to_burdin_expr(item));
+                                                }
+                                            }
+                                            burdin_json::json::Json::Obj(fields) => {
+                                                for (_, pname, _, _) in &data_params {
+                                                    if let Some((_, v)) = fields.iter().find(|(k, _)| k == pname) {
+                                                        exprs.push(json_to_burdin_expr(v));
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        if exprs.len() == data_params.len() {
+                                            cases.push(ExpandedCase {
+                                                suffix: Some(idx.to_string()),
+                                                param_exprs: exprs,
+                                                attrs: base_attrs.clone(),
+                                            });
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    diags.error(
+                                        Code::TEST_ATTRIBUTE,
+                                        cf_ann.span,
+                                        format!("`{rel_path}` in `#[cases_from]` is not a valid JSON array"),
+                                    );
+                                }
                             }
                         }
                     }
@@ -594,12 +865,21 @@ priv fn {wrapper_name}(): Result<()> {{
                     let fname = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                     let abs_str = path.to_string_lossy().replace('\\', "/");
                     let content = std::fs::read_to_string(&path).unwrap_or_default();
+                    let raw_bytes = std::fs::read(&path).unwrap_or_default();
                     let mut exprs = Vec::new();
                     for (_, _, ttxt, _) in &data_params {
                         match *ttxt {
                             "Path" | "path.Path" => exprs.push(format!("Path.new({abs_str:?})")),
                             "String" => exprs.push(format!("String.from({content:?})")),
                             "str" => exprs.push(format!("{content:?}")),
+                            "List<u8>" => {
+                                let mut build = String::from("{ let mut __b: List<u8> = List.new(); ");
+                                for b in &raw_bytes {
+                                    build.push_str(&format!("__b.push({b} as u8); "));
+                                }
+                                build.push_str("__b }");
+                                exprs.push(build);
+                            }
                             _ => exprs.push(format!("String.from({content:?})")),
                         }
                     }
@@ -666,6 +946,13 @@ priv fn {wrapper_name}(): Result<()> {{
             if expanded.attrs.virtual_time {
                 setup_lines.push("    time.enable_virtual_time()".to_string());
             }
+            if let Some(det_seed) = expanded.attrs.deterministic_seed {
+                if det_seed == 0 {
+                    setup_lines.push("    task.enable_deterministic(testing.seed())".to_string());
+                } else {
+                    setup_lines.push(format!("    task.enable_deterministic({det_seed})"));
+                }
+            }
             for hook in &hooks.before_each {
                 setup_lines.push(format!("    {hook}()"));
             }
@@ -718,6 +1005,11 @@ priv fn {wrapper_name}(): Result<()> {{
             } else {
                 "        Result.Ok(_) => Result.Ok(()),"
             };
+            let det_trace_line = if expanded.attrs.deterministic_seed.is_some() {
+                "            eprintln(\"{}\", task.deterministic_trace())\n"
+            } else {
+                ""
+            };
             let src = format!(
                 "\
 priv fn {wrapper_name}(): Result<()> {{
@@ -728,7 +1020,7 @@ priv fn {wrapper_name}(): Result<()> {{
 {ctx_return}
         Result.Err(__e) => {{
             eprintln(\"{{__e}}\")
-            __e.print_trace()
+{det_trace_line}            __e.print_trace()
             Result.Err(__e)
         }}
     }}

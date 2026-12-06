@@ -1059,7 +1059,8 @@ test "sources adapters" {
 // A panic inside an adapter aborts the process like any task panic: there is no unwinding and no error channel
 // (spec/tasks.md, TK8; spec/parallel.md, PR8).
 
-test "panic aborts" [should_panic("boom")] {
+#[should_panic("boom")]
+test "panic aborts" {
     println("before")
     let n = par_range(0, 5000)
         .map(|x| {

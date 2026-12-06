@@ -171,6 +171,14 @@ struct Plan {
     pub(super) filtered_out: usize,
 }
 
+/// Outcome of a single dynamic subtest recorded via `BURDIN_SUBTESTS` (#1229).
+#[derive(Clone, Debug)]
+pub(super) struct SubtestOutcome {
+    pub(super) name: String,
+    pub(super) passed: bool,
+    pub(super) message: String,
+}
+
 /// What one test process did. `note` explains a failure the output alone does not (a timeout, or an unmet
 /// `should_panic`/`should_fail`).
 #[derive(Default)]
@@ -188,6 +196,8 @@ struct Outcome {
     pub(super) not_run: bool,
     /// Summary of failures under `--repeat N` (e.g. `"3/10 failed"`, #1222).
     pub(super) repeat_summary: Option<String>,
+    /// Dynamic subtests recorded during this test (#1229).
+    pub(super) subtests: Vec<SubtestOutcome>,
 }
 
 /// One compiled package: its test binary and the tests inside it.
@@ -196,6 +206,8 @@ struct CompiledPackage {
     exe: PathBuf,
     tests: Vec<TestEntry>,
     sites: Vec<Site>,
+    /// `#[before_all]` / `#[after_all]` hooks in dispatcher order (`-(idx + 1)`, #1231).
+    hooks: Vec<burdin_tir::TestHookEntry>,
     /// With `--fuzz-replay`, each fuzz target, where it is declared, and its saved inputs in name order; empty
     /// otherwise.
     replays: Vec<(burdin_tir::FuzzEntry, Site, Vec<PathBuf>)>,
@@ -317,6 +329,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
                         exe,
                         tests: built.tests,
                         sites: built.test_sites,
+                        hooks: built.test_hooks,
                         replays,
                     })
                 }
@@ -351,7 +364,58 @@ pub(crate) fn run(args: &Args) -> ExitCode {
             Some(_) => {}
         }
     }
-    let mut plan = select::plan_tests(args, cases, narrowing, default_timeout(args));
+    // Apply `[test]` defaults from `burdin.toml` (#1221, #1227): default `exclude-tags`, `parallel`/`jobs`,
+    // and warn on unknown tags when `[test] tags = [...]` is declared.
+    let mut effective_args = args.clone();
+    let mut declared_tags: Vec<String> = Vec::new();
+    for &index in &selected {
+        if let Some(dir) = workspace.packages[index].dir.as_deref()
+            && let Ok(cfg) = package::test_config(dir)
+        {
+            for t in cfg.tags {
+                if !declared_tags.contains(&t) {
+                    declared_tags.push(t);
+                }
+            }
+            for t in cfg.exclude_tags {
+                if !effective_args.exclude_tags.contains(&t) {
+                    effective_args.exclude_tags.push(t);
+                }
+            }
+            if effective_args.jobs.is_none() && !effective_args.sequential {
+                if cfg.parallel == Some(false) {
+                    effective_args.sequential = true;
+                    effective_args.jobs = Some(1);
+                } else if let Some(j) = cfg.jobs {
+                    effective_args.jobs = Some(j);
+                }
+            }
+        }
+    }
+    if !declared_tags.is_empty() {
+        let mut warned: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut check_tag = |tag: &str| {
+            if !declared_tags.iter().any(|d| d == tag) && warned.insert(tag.to_string()) {
+                if let Some(suggestion) = closest_tag(tag, &declared_tags) {
+                    eprintln!("warning: unknown test tag `{tag}` (did you mean `{suggestion}`?)");
+                } else {
+                    eprintln!("warning: unknown test tag `{tag}` (not listed in `[test] tags`)");
+                }
+            }
+        };
+        for c in &cases {
+            for t in &c.attrs.tags {
+                check_tag(t);
+            }
+        }
+        for t in &args.tags {
+            check_tag(t);
+        }
+        for t in &args.exclude_tags {
+            check_tag(t);
+        }
+    }
+    let mut plan = select::plan_tests(&effective_args, cases, narrowing, default_timeout(&effective_args));
     if plan.tests.is_empty() && (!args.filters.is_empty() || !args.skip.is_empty() || !args.tags.is_empty()) {
         eprintln!("note: no test matches the filters");
     }
@@ -442,12 +506,53 @@ pub(crate) fn run(args: &Args) -> ExitCode {
     }
     let shared_dir = binaries.path.join("shared");
     let _ = std::fs::create_dir_all(&shared_dir);
+    // Run `#[before_all]` hooks once per (package, module) scope that has runnable tests (#1231).
+    let active_scopes: std::collections::HashSet<(String, String)> =
+        runnable.iter().map(|&i| (plan.tests[i].case.package.clone(), plan.tests[i].case.module.clone())).collect();
+    let mut failed_scopes: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let mut ran_before_all_scopes: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    for pkg in &compiled {
+        for (h_idx, hook) in pkg.hooks.iter().enumerate() {
+            if hook.kind != burdin_tir::TestHookKind::BeforeAll {
+                continue;
+            }
+            let scope = (pkg.name.clone(), hook.module.clone());
+            if !active_scopes.contains(&scope) || failed_scopes.contains(&scope) {
+                continue;
+            }
+            ran_before_all_scopes.insert(scope.clone());
+            if let Err(err) = run_hook_process(&pkg.exe, h_idx, &hook.name, &shared_dir) {
+                eprintln!("error: #[before_all] `{}` failed:\n{err}", hook.name);
+                failed_scopes.insert(scope);
+            }
+        }
+    }
+    if !failed_scopes.is_empty() {
+        runnable.retain(|&i| {
+            let scope = (plan.tests[i].case.package.clone(), plan.tests[i].case.module.clone());
+            if failed_scopes.contains(&scope) {
+                let outcome = Outcome {
+                    passed: false,
+                    not_run: true,
+                    note: Some("#[before_all] hook failed".to_string()),
+                    ..Outcome::default()
+                };
+                if let Some(stream) = &stream {
+                    stream.test_finished(&plan.tests[i], &outcome);
+                }
+                prefilled[i] = Some(outcome);
+                false
+            } else {
+                true
+            }
+        });
+    }
     let started = Instant::now();
     let outcomes = match execute(
-        args,
+        &effective_args,
         &plan,
         &runnable,
-        args.jobs,
+        effective_args.jobs,
         &binaries.path,
         &shared_dir,
         run_seed,
@@ -460,6 +565,23 @@ pub(crate) fn run(args: &Args) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Always run `#[after_all]` hooks for scopes that had active tests or ran `#[before_all]` (#1231).
+    let mut after_all_failed = false;
+    for pkg in &compiled {
+        for (h_idx, hook) in pkg.hooks.iter().enumerate() {
+            if hook.kind != burdin_tir::TestHookKind::AfterAll {
+                continue;
+            }
+            let scope = (pkg.name.clone(), hook.module.clone());
+            if !active_scopes.contains(&scope) && !ran_before_all_scopes.contains(&scope) {
+                continue;
+            }
+            if let Err(err) = run_hook_process(&pkg.exe, h_idx, &hook.name, &shared_dir) {
+                eprintln!("error: #[after_all] `{}` failed:\n{err}", hook.name);
+                after_all_failed = true;
+            }
+        }
+    }
     // Snapshots are compared after every test has finished, so `--review` asks its questions in declaration order
     // and an accepted snapshot counts before the report is printed.
     let mut outcomes = outcomes;
@@ -502,7 +624,11 @@ pub(crate) fn run(args: &Args) -> ExitCode {
 
     let fail_flaky = args.fail_on_flaky && summary.flaky > 0;
     let fail_skip = args.fail_on_skip && summary.skipped > 0;
-    let mut exit = if summary.failed == 0 && !fail_flaky && !fail_skip { ExitCode::SUCCESS } else { ExitCode::from(1) };
+    let mut exit = if summary.failed == 0 && !fail_flaky && !fail_skip && !after_all_failed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    };
     if let Some(path) = &args.junit
         && let Err(error) = report::write_junit(path, &plan, &outcomes, &summary, args.verbose)
     {
@@ -1222,11 +1348,25 @@ fn run_one(
         Some(ms) => Some(format!("timed out after {ms} ms")),
         None => match run {
             Run::Block { .. } => verdict(ending(&status), attrs, &String::from_utf8_lossy(&stderr)).err(),
-            Run::DocExe(_) => doc_verdict(ending(&status), attrs, &stdout, &mut stderr).err(),
+            Run::DocExe(_) => doc_verdict(
+                ending(&status),
+                attrs,
+                &stdout,
+                &mut stderr,
+                args.update_golden,
+                &planned.case.file,
+                planned.case.line,
+            )
+            .err(),
             Run::Replay { input, .. } => replay_verdict(&status, input).err(),
             Run::Doc(_) => unreachable!("the doc build decided every planned doc test"),
         },
     };
+    // Parse dynamic subtests from `BURDIN_SUBTESTS` (#1229); detect any subtest that started without finishing (panic).
+    let subtests = parse_subtests_file(&subtests_path);
+    if subtests.iter().any(|s| !s.passed && s.message.contains("panicked")) && note.is_none() {
+        note = Some("a subtest panicked".to_string());
+    }
     // Soft assertions (#1218): if any `check` / `check_eq` recorded failures, append them and fail the test.
     if let Ok(soft) = std::fs::read_to_string(&soft_path)
         && !soft.trim().is_empty()
@@ -1240,7 +1380,7 @@ fn run_one(
             note = Some(format!("{count} soft assertion(s) failed"));
         }
     }
-    Ok(Outcome { passed: note.is_none(), stdout, stderr, note, duration, ..Outcome::default() })
+    Ok(Outcome { passed: note.is_none(), stdout, stderr, note, duration, subtests, ..Outcome::default() })
 }
 
 /// Whether a fuzz replay passed: the target must finish on the input (FZ6). A panic or a sanitizer report is the
@@ -1255,7 +1395,16 @@ fn replay_verdict(status: &std::process::ExitStatus, input: &Path) -> Result<(),
 
 /// Whether a doc test's ending satisfies its attributes: the example must exit 0, or abort when it is
 /// `should_panic`, and match any `// Output:` or `// Unordered output:` comment (#1235).
-fn doc_verdict(ending: Ending, attrs: &Attrs, stdout: &[u8], stderr: &mut Vec<u8>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn doc_verdict(
+    ending: Ending,
+    attrs: &Attrs,
+    stdout: &[u8],
+    stderr: &mut Vec<u8>,
+    update_golden: bool,
+    source_file: &str,
+    source_line: u32,
+) -> Result<(), String> {
     if attrs.should_panic {
         return match ending {
             Ending::Abnormal => Ok(()),
@@ -1285,6 +1434,10 @@ fn doc_verdict(ending: Ending, attrs: &Attrs, stdout: &[u8], stderr: &mut Vec<u8
                     actual_lines == expected_lines
                 };
                 if !matches {
+                    if update_golden && update_doc_output_in_file(source_file, source_line, *unordered, &actual_lines) {
+                        eprintln!("note: updated doc output in {source_file}:{source_line}");
+                        return Ok(());
+                    }
                     let diff = format!(
                         "expected output:\n{}\nactual output:\n{}\n",
                         expected_lines.join("\n"),
@@ -1299,6 +1452,133 @@ fn doc_verdict(ending: Ending, attrs: &Attrs, stdout: &[u8], stderr: &mut Vec<u8
         // The output (a panic message) is the explanation.
         Ending::ReturnedError | Ending::Abnormal => Err(String::new()),
     }
+}
+
+/// Rewrites the `/// // Output:` (or `/// // Unordered output:`) lines inside a doc comment near `source_line`
+/// when `burdin test --update-golden` is passed (#1235).
+fn update_doc_output_in_file(path: &str, start_line: u32, unordered: bool, actual_lines: &[&str]) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let lines: Vec<&str> = text.lines().collect();
+    let header = if unordered { "// Unordered output:" } else { "// Output:" };
+    let search_from = (start_line as usize).saturating_sub(1).min(lines.len());
+    let mut header_idx = None;
+    for (idx, line) in lines.iter().enumerate().skip(search_from) {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("///") && !trimmed.starts_with("//!") {
+            break;
+        }
+        let body = trimmed.trim_start_matches("///").trim_start_matches("//!").trim();
+        if body.eq_ignore_ascii_case(header) {
+            header_idx = Some(idx);
+            break;
+        }
+    }
+    let Some(h_idx) = header_idx else {
+        return false;
+    };
+    // Detect the comment prefix (indentation + `/// ` or `//! `).
+    let raw_header = lines[h_idx];
+    let prefix = if let Some(pos) = raw_header.find("///") {
+        format!("{}/// ", &raw_header[..pos])
+    } else if let Some(pos) = raw_header.find("//!") {
+        format!("{}//! ", &raw_header[..pos])
+    } else {
+        return false;
+    };
+    // Find where the old output lines end (at the closing ``` or end of doc comment).
+    let mut end_idx = h_idx + 1;
+    while end_idx < lines.len() {
+        let trimmed = lines[end_idx].trim_start();
+        if !trimmed.starts_with("///") && !trimmed.starts_with("//!") {
+            break;
+        }
+        let body = trimmed.trim_start_matches("///").trim_start_matches("//!").trim();
+        if body.starts_with("```") {
+            break;
+        }
+        end_idx += 1;
+    }
+    let mut rebuilt: Vec<String> = Vec::with_capacity(lines.len() + actual_lines.len());
+    for line in &lines[..=h_idx] {
+        rebuilt.push((*line).to_string());
+    }
+    for out_line in actual_lines {
+        if out_line.is_empty() {
+            rebuilt.push(format!("{prefix}//"));
+        } else {
+            rebuilt.push(format!("{prefix}// {out_line}"));
+        }
+    }
+    for line in &lines[end_idx..] {
+        rebuilt.push((*line).to_string());
+    }
+    let mut out = rebuilt.join(eol);
+    if text.ends_with('\n') {
+        out.push_str(eol);
+    }
+    std::fs::write(path, out).is_ok()
+}
+
+/// Runs a `#[before_all]` or `#[after_all]` hook in its own process via negative dispatcher index `-(idx + 1)` (#1231).
+fn run_hook_process(exe: &Path, hook_idx: usize, name: &str, shared_dir: &Path) -> Result<(), String> {
+    let mut cmd = Command::new(exe);
+    cmd.arg((-(hook_idx as i32 + 1)).to_string());
+    cmd.env("BURDIN_TEST_SHARED", shared_dir);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = cmd.output().map_err(|e| format!("cannot run hook `{name}`: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let msg = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else if !stdout.trim().is_empty() {
+            stdout.trim().to_string()
+        } else {
+            format!("exited with status {}", output.status)
+        };
+        Err(msg)
+    }
+}
+
+/// Parses `BURDIN_SUBTESTS` (`event\tname\tmessage` lines) and detects any subtest that panicked (#1229).
+fn parse_subtests_file(path: &Path) -> Vec<SubtestOutcome> {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut started: Vec<String> = Vec::new();
+    let mut finished: HashMap<String, (bool, String)> = HashMap::new();
+    for line in content.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let Some(event) = parts.next() else { continue };
+        let Some(name) = parts.next() else { continue };
+        let msg = parts.next().unwrap_or("").replace("\\n", "\n");
+        match event {
+            "start" => {
+                if !started.iter().any(|s| s == name) {
+                    started.push(name.to_string());
+                }
+            }
+            "pass" => {
+                finished.insert(name.to_string(), (true, msg));
+            }
+            "fail" => {
+                finished.insert(name.to_string(), (false, msg));
+            }
+            _ => {}
+        }
+    }
+    started
+        .into_iter()
+        .map(|name| match finished.remove(&name) {
+            Some((passed, message)) => SubtestOutcome { name, passed, message },
+            None => SubtestOutcome { name, passed: false, message: "panicked during subtest".to_string() },
+        })
+        .collect()
 }
 
 /// Checks a `#[should_not_compile]` test independently using the compiler front end so its errors never break
@@ -1464,6 +1744,34 @@ fn verdict(ending: Ending, attrs: &Attrs, stderr: &str) -> Result<(), String> {
     }
 }
 
+/// Returns the closest declared tag (edit distance <= 2) for typo warnings (#1221).
+fn closest_tag<'a>(tag: &str, declared: &'a [String]) -> Option<&'a str> {
+    let mut best: Option<(&str, usize)> = None;
+    for cand in declared {
+        let d = edit_distance(tag, cand);
+        if d <= 2 && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((cand.as_str(), d));
+        }
+    }
+    best.map(|(s, _)| s)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1570,19 +1878,19 @@ mod tests {
     fn a_doc_test_passes_on_a_clean_exit_and_panics_only_when_asked() {
         // A doc test is an ordinary program: exit 0 is the only success, and a returned error is a failure.
         let mut err = Vec::new();
-        assert!(doc_verdict(Ending::Success, &attrs(), b"", &mut err).is_ok());
-        assert_eq!(doc_verdict(Ending::ReturnedError, &attrs(), b"", &mut err), Err(String::new()));
-        assert_eq!(doc_verdict(Ending::Abnormal, &attrs(), b"", &mut err), Err(String::new()));
+        assert!(doc_verdict(Ending::Success, &attrs(), b"", &mut err, false, "", 0).is_ok());
+        assert_eq!(doc_verdict(Ending::ReturnedError, &attrs(), b"", &mut err, false, "", 0), Err(String::new()));
+        assert_eq!(doc_verdict(Ending::Abnormal, &attrs(), b"", &mut err, false, "", 0), Err(String::new()));
         // `should_panic` needs the abort; the exit status a dispatcher would give means nothing here.
         let mut panics = attrs();
         panics.should_panic = true;
-        assert!(doc_verdict(Ending::Abnormal, &panics, b"", &mut err).is_ok());
+        assert!(doc_verdict(Ending::Abnormal, &panics, b"", &mut err, false, "", 0).is_ok());
         assert_eq!(
-            doc_verdict(Ending::Success, &panics, b"", &mut err),
+            doc_verdict(Ending::Success, &panics, b"", &mut err, false, "", 0),
             Err("expected the example to panic, but it passed".to_string())
         );
         assert_eq!(
-            doc_verdict(Ending::ReturnedError, &panics, b"", &mut err),
+            doc_verdict(Ending::ReturnedError, &panics, b"", &mut err, false, "", 0),
             Err("expected a panic abort, but the example exited with status 1".to_string())
         );
     }
@@ -1646,6 +1954,7 @@ mod tests {
             exe: PathBuf::from(format!("{name}-bin")),
             tests,
             sites,
+            hooks: Vec::new(),
             replays: Vec::new(),
         }
     }

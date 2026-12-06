@@ -248,6 +248,13 @@ pub fn walk_expr<V: Visit + ?Sized>(v: &mut V, e: &Expr) {
                 v.expr(o);
             }
         }
+        K::AssertMatches { value, pattern, guard } => {
+            v.expr(value);
+            v.pattern(pattern);
+            if let Some(g) = guard {
+                v.expr(g);
+            }
+        }
     }
 }
 

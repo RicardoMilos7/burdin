@@ -683,6 +683,7 @@ impl<'t> Sema<'t> {
     /// reported even if the body is fine.
     fn declare_tests(&mut self, diags: &mut Diagnostics) {
         let root = self.globals.modules[self.entry].package;
+        let enabled_features = self.collect_enabled_features(root);
         for module in 0..self.module_asts.len() {
             if self.globals.modules[module].package != root {
                 continue;
@@ -690,7 +691,7 @@ impl<'t> Sema<'t> {
             let ast = self.module_asts[module];
             let module_path = test_module_path(&self.globals.modules[module].path);
             let mut module_attrs = tir::TestAttrs::default();
-            apply_test_annotations(&ast.annotations, "module", &mut module_attrs, diags);
+            apply_test_annotations(&ast.annotations, "module", &enabled_features, &mut module_attrs, diags);
             let mut module_hooks = crate::test_expand::HookScope::default();
             crate::test_expand::collect_scope_hooks(&ast.items, &mut module_hooks);
             // Record module-level `#[before_all]` / `#[after_all]` hooks and `#[no_mutate]` functions.
@@ -723,12 +724,50 @@ impl<'t> Sema<'t> {
                 }
             }
             for test in &ast.tests {
-                self.declare_one_test(module, &module_path, &[], &module_hooks, &module_attrs, test, diags);
+                self.declare_one_test(
+                    module,
+                    &module_path,
+                    &[],
+                    &module_hooks,
+                    &module_attrs,
+                    &enabled_features,
+                    test,
+                    diags,
+                );
             }
             for group in &ast.groups {
-                self.declare_test_group(module, &module_path, &[], &module_hooks, &module_attrs, group, diags);
+                self.declare_test_group(
+                    module,
+                    &module_path,
+                    &[],
+                    &module_hooks,
+                    &module_attrs,
+                    &enabled_features,
+                    group,
+                    diags,
+                );
             }
         }
+    }
+
+    /// Collects the enabled feature names from the generated `features` module of `package` (#1230).
+    fn collect_enabled_features(&self, package: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        for (m, ast) in self.module_asts.iter().enumerate() {
+            if self.globals.modules[m].package == package
+                && self.globals.modules[m].path.len() == 1
+                && self.globals.modules[m].path[0] == "features"
+            {
+                for item in &ast.items {
+                    if let ast::Item::Const(c) = item
+                        && matches!(c.value.kind, ast::ExprKind::Bool(true))
+                    {
+                        out.push(c.name.name.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -739,6 +778,7 @@ impl<'t> Sema<'t> {
         parent_groups: &[String],
         parent_hooks: &crate::test_expand::HookScope,
         inherited: &tir::TestAttrs,
+        enabled_features: &[String],
         group: &'t ast::TestGroupDecl,
         diags: &mut Diagnostics,
     ) {
@@ -751,7 +791,7 @@ impl<'t> Sema<'t> {
             );
         }
         let mut group_attrs = inherited.clone();
-        apply_test_annotations(&group.annotations, "group", &mut group_attrs, diags);
+        apply_test_annotations(&group.annotations, "group", enabled_features, &mut group_attrs, diags);
         let mut group_hooks = parent_hooks.clone();
         crate::test_expand::collect_scope_hooks(&group.items, &mut group_hooks);
         let mut groups = parent_groups.to_vec();
@@ -778,10 +818,28 @@ impl<'t> Sema<'t> {
                     format!("duplicate test `{}` in group `{}`", test.name, group.name),
                 );
             }
-            self.declare_one_test(module, module_path, &groups, &group_hooks, &group_attrs, test, diags);
+            self.declare_one_test(
+                module,
+                module_path,
+                &groups,
+                &group_hooks,
+                &group_attrs,
+                enabled_features,
+                test,
+                diags,
+            );
         }
         for child in &group.groups {
-            self.declare_test_group(module, module_path, &groups, &group_hooks, &group_attrs, child, diags);
+            self.declare_test_group(
+                module,
+                module_path,
+                &groups,
+                &group_hooks,
+                &group_attrs,
+                enabled_features,
+                child,
+                diags,
+            );
         }
     }
 
@@ -793,6 +851,7 @@ impl<'t> Sema<'t> {
         groups: &[String],
         hooks: &crate::test_expand::HookScope,
         inherited: &tir::TestAttrs,
+        enabled_features: &[String],
         test: &'t ast::TestDecl,
         diags: &mut Diagnostics,
     ) {
@@ -835,7 +894,7 @@ impl<'t> Sema<'t> {
                 );
             }
         }
-        apply_test_annotations(&test.annotations, "test", &mut attrs, diags);
+        apply_test_annotations(&test.annotations, "test", enabled_features, &mut attrs, diags);
         if attrs.should_panic && attrs.should_fail && test.attrs.is_empty() {
             // Also handled by `conflicts should_panic` in `annotations.rs`, no duplicate error needed.
         }
@@ -1274,6 +1333,7 @@ fn arg_bool(expr: &ast::Expr) -> Option<bool> {
 fn apply_test_annotations(
     annotations: &[ast::Annotation],
     scope_kind: &str,
+    enabled_features: &[String],
     attrs: &mut tir::TestAttrs,
     _diags: &mut Diagnostics,
 ) {
@@ -1381,6 +1441,11 @@ fn apply_test_annotations(
                                 attrs.compile_skip_reason = Some(format!("only_if(arch: \"{val}\")"));
                             }
                         }
+                        "feature" => {
+                            if !enabled_features.iter().any(|f| f == &val) {
+                                attrs.compile_skip_reason = Some(format!("only_if(feature: \"{val}\")"));
+                            }
+                        }
                         "env" => attrs.only_if_env.push(val),
                         "command" => attrs.only_if_command.push(val),
                         _ => {}
@@ -1400,6 +1465,11 @@ fn apply_test_annotations(
                         "arch" => {
                             if val.eq_ignore_ascii_case(tir::target_arch()) {
                                 attrs.compile_skip_reason = Some(format!("skip_if(arch: \"{val}\")"));
+                            }
+                        }
+                        "feature" => {
+                            if enabled_features.iter().any(|f| f == &val) {
+                                attrs.compile_skip_reason = Some(format!("skip_if(feature: \"{val}\")"));
                             }
                         }
                         "env" => attrs.skip_if_env.push(val),

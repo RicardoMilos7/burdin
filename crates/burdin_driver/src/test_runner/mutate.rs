@@ -16,6 +16,16 @@ use std::time::{Duration, Instant};
 enum MutationKind {
     BinOp { from: tir::BinOp, to: tir::BinOp },
     BoolLit { from: bool, to: bool },
+    OptionSomeToNone,
+    RemoveStmt,
+    IntBoundary { from: i128, to: i128 },
+}
+
+/// Saved original state for reversible structural mutations (Option.Some payload or removed statement).
+enum SavedMutation {
+    None,
+    VariantFields(Vec<(usize, tir::Expr)>),
+    ExprKind(tir::ExprKind),
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +45,10 @@ struct MutantResult {
     desc_to: String,
     killed: bool,
     timed_out: bool,
+}
+
+fn is_option_enum_name(name: &str) -> bool {
+    name == "Option" || name.starts_with("Option<") || name.ends_with(".Option") || name.contains(".Option<")
 }
 
 fn binop_symbol(op: tir::BinOp) -> &'static str {
@@ -73,7 +87,14 @@ fn binop_swap(op: tir::BinOp) -> Option<tir::BinOp> {
     }
 }
 
-fn collect_mutants_in_expr(func_idx: usize, expr: &tir::Expr, ordinal: &mut usize, out: &mut Vec<Mutant>) {
+fn collect_mutants_in_expr(
+    program: &tir::Program,
+    func_idx: usize,
+    expr: &tir::Expr,
+    in_loop_cond: bool,
+    ordinal: &mut usize,
+    out: &mut Vec<Mutant>,
+) {
     match &expr.kind {
         tir::ExprKind::Binary(op, l, r) => {
             if let Some(swapped) = binop_swap(*op) {
@@ -88,8 +109,8 @@ fn collect_mutants_in_expr(func_idx: usize, expr: &tir::Expr, ordinal: &mut usiz
                     desc_to: binop_symbol(swapped).to_string(),
                 });
             }
-            collect_mutants_in_expr(func_idx, l, ordinal, out);
-            collect_mutants_in_expr(func_idx, r, ordinal, out);
+            collect_mutants_in_expr(program, func_idx, l, in_loop_cond, ordinal, out);
+            collect_mutants_in_expr(program, func_idx, r, in_loop_cond, ordinal, out);
         }
         tir::ExprKind::Bool(b) => {
             let ord = *ordinal;
@@ -103,68 +124,139 @@ fn collect_mutants_in_expr(func_idx: usize, expr: &tir::Expr, ordinal: &mut usiz
                 desc_to: (!*b).to_string(),
             });
         }
+        tir::ExprKind::Int(v) if in_loop_cond => {
+            let to = if *v == 0 {
+                1
+            } else if *v == 1 {
+                0
+            } else {
+                *v - 1
+            };
+            let ord = *ordinal;
+            *ordinal += 1;
+            out.push(Mutant {
+                func_idx,
+                site_ordinal: ord,
+                span: expr.span,
+                kind: MutationKind::IntBoundary { from: *v, to },
+                desc_from: v.to_string(),
+                desc_to: to.to_string(),
+            });
+        }
+        tir::ExprKind::Variant(variant, fields) => {
+            if *variant == 1
+                && let tir::Ty::Enum(adt) = &expr.ty
+                && program.enums.get(adt.id).is_some_and(|e| is_option_enum_name(&e.name))
+            {
+                let ord = *ordinal;
+                *ordinal += 1;
+                out.push(Mutant {
+                    func_idx,
+                    site_ordinal: ord,
+                    span: expr.span,
+                    kind: MutationKind::OptionSomeToNone,
+                    desc_from: "Option.Some(...)".to_string(),
+                    desc_to: "Option.None".to_string(),
+                });
+            }
+            for (_, f) in fields {
+                collect_mutants_in_expr(program, func_idx, f, false, ordinal, out);
+            }
+        }
         tir::ExprKind::Unary(_, inner)
         | tir::ExprKind::Cast(inner)
         | tir::ExprKind::Field(inner, _)
         | tir::ExprKind::Return(Some(inner))
         | tir::ExprKind::Break { value: Some(inner), .. }
         | tir::ExprKind::BoxAny { value: inner, .. } => {
-            collect_mutants_in_expr(func_idx, inner, ordinal, out);
+            collect_mutants_in_expr(program, func_idx, inner, in_loop_cond, ordinal, out);
         }
         tir::ExprKind::If(c, t, e) => {
-            collect_mutants_in_expr(func_idx, c, ordinal, out);
-            collect_mutants_in_block(func_idx, t, ordinal, out);
+            collect_mutants_in_expr(program, func_idx, c, false, ordinal, out);
+            collect_mutants_in_block(program, func_idx, t, ordinal, out);
             if let Some(eb) = e {
-                collect_mutants_in_expr(func_idx, eb, ordinal, out);
+                collect_mutants_in_expr(program, func_idx, eb, false, ordinal, out);
             }
         }
         tir::ExprKind::While(cond, body) => {
-            collect_mutants_in_expr(func_idx, cond, ordinal, out);
-            collect_mutants_in_block(func_idx, body, ordinal, out);
+            collect_mutants_in_expr(program, func_idx, cond, true, ordinal, out);
+            collect_mutants_in_block(program, func_idx, body, ordinal, out);
         }
         tir::ExprKind::Loop(body) | tir::ExprKind::Block(body) => {
-            collect_mutants_in_block(func_idx, body, ordinal, out);
+            collect_mutants_in_block(program, func_idx, body, ordinal, out);
         }
         tir::ExprKind::Call(_, args, _) | tir::ExprKind::Builtin(_, args) | tir::ExprKind::Method(_, args) => {
             for a in args {
-                collect_mutants_in_expr(func_idx, a, ordinal, out);
+                collect_mutants_in_expr(program, func_idx, a, false, ordinal, out);
             }
         }
         tir::ExprKind::Assign(l, r) => {
-            collect_mutants_in_expr(func_idx, l, ordinal, out);
-            collect_mutants_in_expr(func_idx, r, ordinal, out);
+            collect_mutants_in_expr(program, func_idx, l, false, ordinal, out);
+            collect_mutants_in_expr(program, func_idx, r, false, ordinal, out);
         }
         tir::ExprKind::Match(scrut, arms) => {
-            collect_mutants_in_expr(func_idx, scrut, ordinal, out);
+            collect_mutants_in_expr(program, func_idx, scrut, false, ordinal, out);
             for arm in arms {
                 if let Some(g) = &arm.guard {
-                    collect_mutants_in_expr(func_idx, g, ordinal, out);
+                    collect_mutants_in_expr(program, func_idx, g, false, ordinal, out);
                 }
-                collect_mutants_in_expr(func_idx, &arm.body, ordinal, out);
+                collect_mutants_in_expr(program, func_idx, &arm.body, false, ordinal, out);
             }
         }
         _ => {}
     }
 }
 
-fn collect_mutants_in_block(func_idx: usize, block: &tir::Block, ordinal: &mut usize, out: &mut Vec<Mutant>) {
+fn collect_mutants_in_block(
+    program: &tir::Program,
+    func_idx: usize,
+    block: &tir::Block,
+    ordinal: &mut usize,
+    out: &mut Vec<Mutant>,
+) {
     for stmt in &block.stmts {
         match stmt {
             tir::Stmt::Let(_, init, else_blk) => {
-                collect_mutants_in_expr(func_idx, init, ordinal, out);
+                collect_mutants_in_expr(program, func_idx, init, false, ordinal, out);
                 if let Some(eb) = else_blk {
-                    collect_mutants_in_block(func_idx, eb, ordinal, out);
+                    collect_mutants_in_block(program, func_idx, eb, ordinal, out);
                 }
             }
-            tir::Stmt::Expr(e) => collect_mutants_in_expr(func_idx, e, ordinal, out),
+            tir::Stmt::Expr(e) => {
+                if e.ty == tir::Ty::Unit
+                    && matches!(e.kind, tir::ExprKind::Call(..) | tir::ExprKind::Method(..) | tir::ExprKind::Assign(..))
+                {
+                    let ord = *ordinal;
+                    *ordinal += 1;
+                    out.push(Mutant {
+                        func_idx,
+                        site_ordinal: ord,
+                        span: e.span,
+                        kind: MutationKind::RemoveStmt,
+                        desc_from: "<statement>".to_string(),
+                        desc_to: "()".to_string(),
+                    });
+                }
+                collect_mutants_in_expr(program, func_idx, e, false, ordinal, out);
+            }
         }
     }
     if let Some(tail) = &block.tail {
-        collect_mutants_in_expr(func_idx, tail, ordinal, out);
+        collect_mutants_in_expr(program, func_idx, tail, false, ordinal, out);
     }
 }
 
-fn mutate_expr(expr: &mut tir::Expr, target: usize, ordinal: &mut usize, apply: bool, kind: &MutationKind) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn mutate_expr(
+    option_ids: &HashSet<usize>,
+    expr: &mut tir::Expr,
+    in_loop_cond: bool,
+    target: usize,
+    ordinal: &mut usize,
+    apply: bool,
+    kind: &MutationKind,
+    saved: &mut SavedMutation,
+) -> bool {
     match &mut expr.kind {
         tir::ExprKind::Binary(op, l, r) => {
             if binop_swap(*op).is_some() {
@@ -177,7 +269,8 @@ fn mutate_expr(expr: &mut tir::Expr, target: usize, ordinal: &mut usize, apply: 
                     return true;
                 }
             }
-            mutate_expr(l, target, ordinal, apply, kind) || mutate_expr(r, target, ordinal, apply, kind)
+            mutate_expr(option_ids, l, in_loop_cond, target, ordinal, apply, kind, saved)
+                || mutate_expr(option_ids, r, in_loop_cond, target, ordinal, apply, kind, saved)
         }
         tir::ExprKind::Bool(b) => {
             let ord = *ordinal;
@@ -190,52 +283,123 @@ fn mutate_expr(expr: &mut tir::Expr, target: usize, ordinal: &mut usize, apply: 
             }
             false
         }
+        tir::ExprKind::Int(v) if in_loop_cond => {
+            let ord = *ordinal;
+            *ordinal += 1;
+            if ord == target {
+                if let MutationKind::IntBoundary { from, to } = kind {
+                    *v = if apply { *to } else { *from };
+                }
+                return true;
+            }
+            false
+        }
+        tir::ExprKind::Variant(variant, fields) => {
+            let is_option = matches!(&expr.ty, tir::Ty::Enum(adt) if option_ids.contains(&adt.id));
+            let is_option_some = *variant == 1 && is_option;
+            let is_restoring_option =
+                !apply && *variant == 0 && matches!(kind, MutationKind::OptionSomeToNone) && is_option;
+            if is_option_some || is_restoring_option {
+                let ord = *ordinal;
+                *ordinal += 1;
+                if ord == target {
+                    if apply {
+                        *variant = 0;
+                        *saved = SavedMutation::VariantFields(std::mem::take(fields));
+                    } else if let SavedMutation::VariantFields(orig) = std::mem::replace(saved, SavedMutation::None) {
+                        *variant = 1;
+                        *fields = orig;
+                    }
+                    return true;
+                }
+            }
+            fields.iter_mut().any(|(_, f)| mutate_expr(option_ids, f, false, target, ordinal, apply, kind, saved))
+        }
         tir::ExprKind::Unary(_, inner)
         | tir::ExprKind::Cast(inner)
         | tir::ExprKind::Field(inner, _)
         | tir::ExprKind::Return(Some(inner))
         | tir::ExprKind::Break { value: Some(inner), .. }
-        | tir::ExprKind::BoxAny { value: inner, .. } => mutate_expr(inner, target, ordinal, apply, kind),
+        | tir::ExprKind::BoxAny { value: inner, .. } => {
+            mutate_expr(option_ids, inner, in_loop_cond, target, ordinal, apply, kind, saved)
+        }
         tir::ExprKind::If(c, t, e) => {
-            mutate_expr(c, target, ordinal, apply, kind)
-                || mutate_block(t, target, ordinal, apply, kind)
-                || e.as_mut().is_some_and(|eb| mutate_expr(eb, target, ordinal, apply, kind))
+            mutate_expr(option_ids, c, false, target, ordinal, apply, kind, saved)
+                || mutate_block(option_ids, t, target, ordinal, apply, kind, saved)
+                || e.as_mut().is_some_and(|eb| mutate_expr(option_ids, eb, false, target, ordinal, apply, kind, saved))
         }
         tir::ExprKind::While(cond, body) => {
-            mutate_expr(cond, target, ordinal, apply, kind) || mutate_block(body, target, ordinal, apply, kind)
+            mutate_expr(option_ids, cond, true, target, ordinal, apply, kind, saved)
+                || mutate_block(option_ids, body, target, ordinal, apply, kind, saved)
         }
-        tir::ExprKind::Loop(body) | tir::ExprKind::Block(body) => mutate_block(body, target, ordinal, apply, kind),
+        tir::ExprKind::Loop(body) | tir::ExprKind::Block(body) => {
+            mutate_block(option_ids, body, target, ordinal, apply, kind, saved)
+        }
         tir::ExprKind::Call(_, args, _) | tir::ExprKind::Builtin(_, args) | tir::ExprKind::Method(_, args) => {
-            args.iter_mut().any(|a| mutate_expr(a, target, ordinal, apply, kind))
+            args.iter_mut().any(|a| mutate_expr(option_ids, a, false, target, ordinal, apply, kind, saved))
         }
         tir::ExprKind::Assign(l, r) => {
-            mutate_expr(l, target, ordinal, apply, kind) || mutate_expr(r, target, ordinal, apply, kind)
+            mutate_expr(option_ids, l, false, target, ordinal, apply, kind, saved)
+                || mutate_expr(option_ids, r, false, target, ordinal, apply, kind, saved)
         }
         tir::ExprKind::Match(scrut, arms) => {
-            mutate_expr(scrut, target, ordinal, apply, kind)
+            mutate_expr(option_ids, scrut, false, target, ordinal, apply, kind, saved)
                 || arms.iter_mut().any(|arm| {
-                    arm.guard.as_mut().is_some_and(|g| mutate_expr(g, target, ordinal, apply, kind))
-                        || mutate_expr(&mut arm.body, target, ordinal, apply, kind)
+                    arm.guard
+                        .as_mut()
+                        .is_some_and(|g| mutate_expr(option_ids, g, false, target, ordinal, apply, kind, saved))
+                        || mutate_expr(option_ids, &mut arm.body, false, target, ordinal, apply, kind, saved)
                 })
         }
         _ => false,
     }
 }
 
-fn mutate_block(block: &mut tir::Block, target: usize, ordinal: &mut usize, apply: bool, kind: &MutationKind) -> bool {
+fn mutate_block(
+    option_ids: &HashSet<usize>,
+    block: &mut tir::Block,
+    target: usize,
+    ordinal: &mut usize,
+    apply: bool,
+    kind: &MutationKind,
+    saved: &mut SavedMutation,
+) -> bool {
     for stmt in &mut block.stmts {
         let hit = match stmt {
             tir::Stmt::Let(_, init, else_blk) => {
-                mutate_expr(init, target, ordinal, apply, kind)
-                    || else_blk.as_mut().is_some_and(|eb| mutate_block(eb, target, ordinal, apply, kind))
+                mutate_expr(option_ids, init, false, target, ordinal, apply, kind, saved)
+                    || else_blk
+                        .as_mut()
+                        .is_some_and(|eb| mutate_block(option_ids, eb, target, ordinal, apply, kind, saved))
             }
-            tir::Stmt::Expr(e) => mutate_expr(e, target, ordinal, apply, kind),
+            tir::Stmt::Expr(e) => {
+                let removable = e.ty == tir::Ty::Unit
+                    && (matches!(
+                        e.kind,
+                        tir::ExprKind::Call(..) | tir::ExprKind::Method(..) | tir::ExprKind::Assign(..)
+                    ) || (!apply
+                        && matches!(kind, MutationKind::RemoveStmt)
+                        && matches!(e.kind, tir::ExprKind::Unit)));
+                if removable {
+                    let ord = *ordinal;
+                    *ordinal += 1;
+                    if ord == target {
+                        if apply {
+                            *saved = SavedMutation::ExprKind(std::mem::replace(&mut e.kind, tir::ExprKind::Unit));
+                        } else if let SavedMutation::ExprKind(orig) = std::mem::replace(saved, SavedMutation::None) {
+                            e.kind = orig;
+                        }
+                        return true;
+                    }
+                }
+                mutate_expr(option_ids, e, false, target, ordinal, apply, kind, saved)
+            }
         };
         if hit {
             return true;
         }
     }
-    block.tail.as_mut().is_some_and(|t| mutate_expr(t, target, ordinal, apply, kind))
+    block.tail.as_mut().is_some_and(|t| mutate_expr(option_ids, t, false, target, ordinal, apply, kind, saved))
 }
 
 fn format_span(sources: &SourceMap, span: Span) -> String {
@@ -355,7 +519,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
             continue;
         }
         let mut ord = 0usize;
-        collect_mutants_in_block(idx, &func.body, &mut ord, &mut mutants);
+        collect_mutants_in_block(&program, idx, &func.body, &mut ord, &mut mutants);
     }
 
     // Optional baseline file of known survivors (`--mutate-baseline`).
@@ -366,27 +530,71 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
         .unwrap_or_default();
 
-    let mut results = Vec::with_capacity(mutants.len());
+    // Emit all mutant binaries sequentially (in-place reversible TIR edit), then execute tests in parallel (`-j`).
+    let mut built_mutants: Vec<(usize, std::path::PathBuf)> = Vec::with_capacity(mutants.len());
+    let option_ids: HashSet<usize> =
+        program.enums.iter().enumerate().filter(|(_, e)| is_option_enum_name(&e.name)).map(|(i, _)| i).collect();
     for (mi, m) in mutants.iter().enumerate() {
         let mut ord = 0usize;
-        mutate_block(&mut program.functions[m.func_idx].body, m.site_ordinal, &mut ord, true, &m.kind);
+        let mut saved = SavedMutation::None;
+        mutate_block(
+            &option_ids,
+            &mut program.functions[m.func_idx].body,
+            m.site_ordinal,
+            &mut ord,
+            true,
+            &m.kind,
+            &mut saved,
+        );
         let exe = tmp.path.join(format!("mutant_{mi}")).with_extension(std::env::consts::EXE_EXTENSION);
         let built = emit_program(&program, &sources, &format!("mutant_{mi}"), &exe, &options, &[], &[]).is_ok();
         let mut ord_rev = 0usize;
-        mutate_block(&mut program.functions[m.func_idx].body, m.site_ordinal, &mut ord_rev, false, &m.kind);
-        if !built {
-            continue;
+        mutate_block(
+            &option_ids,
+            &mut program.functions[m.func_idx].body,
+            m.site_ordinal,
+            &mut ord_rev,
+            false,
+            &m.kind,
+            &mut saved,
+        );
+        if built {
+            built_mutants.push((mi, exe));
         }
-        let (all_passed, timed_out) = run_test_binary(&exe, test_count, mutant_timeout);
-        let _ = std::fs::remove_file(&exe);
-        results.push(MutantResult {
-            location: format_span(&sources, m.span),
-            desc_from: m.desc_from.clone(),
-            desc_to: m.desc_to.clone(),
-            killed: !all_passed,
-            timed_out,
-        });
     }
+
+    let workers = match crate::jobs_or_default(args.jobs) {
+        0 => std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+        n => n,
+    }
+    .min(built_mutants.len().max(1));
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<MutantResult>>> =
+        (0..built_mutants.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let pos = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if pos >= built_mutants.len() {
+                        break;
+                    }
+                    let (mi, ref exe) = built_mutants[pos];
+                    let m = &mutants[mi];
+                    let (all_passed, timed_out) = run_test_binary(exe, test_count, mutant_timeout);
+                    let _ = std::fs::remove_file(exe);
+                    *slots[pos].lock().unwrap() = Some(MutantResult {
+                        location: format_span(&sources, m.span),
+                        desc_from: m.desc_from.clone(),
+                        desc_to: m.desc_to.clone(),
+                        killed: !all_passed,
+                        timed_out,
+                    });
+                }
+            });
+        }
+    });
+    let results: Vec<MutantResult> = slots.into_iter().filter_map(|m| m.into_inner().ok().flatten()).collect();
 
     let total = results.len();
     let killed = results.iter().filter(|r| r.killed).count();

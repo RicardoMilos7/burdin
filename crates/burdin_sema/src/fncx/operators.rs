@@ -182,7 +182,14 @@ impl FnCx<'_> {
     }
 
     /// The type checks of a binary operator whose two operands are already checked.
-    fn binary_checked(&mut self, op: ast::BinOp, l: tir::Expr, r: tir::Expr, span: Span, op_name: &str) -> tir::Expr {
+    pub(super) fn binary_checked(
+        &mut self,
+        op: ast::BinOp,
+        l: tir::Expr,
+        r: tir::Expr,
+        span: Span,
+        op_name: &str,
+    ) -> tir::Expr {
         use ast::BinOp as B;
         // The one mixed-type pair: a `String` and a `str` (`spec/operators.md`, OP14).
         let string_str = matches!((&l.ty, &r.ty), (Ty::String, Ty::Str));

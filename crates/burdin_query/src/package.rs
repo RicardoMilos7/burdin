@@ -181,6 +181,7 @@ fn empty_manifest(name: &str) -> Manifest {
         include: None,
         exclude: Vec::new(),
         fmt_exclude: Vec::new(),
+        test: TestConfig::default(),
         bins: Vec::new(),
     }
 }
@@ -476,6 +477,7 @@ fn load_impl(
             include: None,
             exclude: Vec::new(),
             fmt_exclude: Vec::new(),
+            test: TestConfig::default(),
             bins: Vec::new(),
         };
         // A script has no `src/` to scan, so its own text says which official packages it imports (PKG15).
@@ -1202,6 +1204,15 @@ pub struct ResolvedBin {
     pub path: PathBuf,
 }
 
+/// Test runner configuration from `[test]` in `burdin.toml` (#1221, #1227).
+#[derive(Debug, Clone, Default)]
+pub struct TestConfig {
+    pub tags: Vec<String>,
+    pub exclude_tags: Vec<String>,
+    pub parallel: Option<bool>,
+    pub jobs: Option<usize>,
+}
+
 #[derive(Debug)]
 pub struct Manifest {
     pub name: String,
@@ -1242,6 +1253,8 @@ pub struct Manifest {
     pub exclude: Vec<String>,
     /// `[fmt] exclude`: the file patterns `burdin fmt` skips when walking a directory (`spec/fmt.md`, FM12).
     pub fmt_exclude: Vec<String>,
+    /// `[test]` runner configuration (#1221, #1227).
+    pub test: TestConfig,
     /// The `[[bin]]` targets declared in `burdin.toml`.
     pub bins: Vec<BinTarget>,
 }
@@ -1436,6 +1449,54 @@ pub fn fmt_exclude(dir: &Path) -> Result<Vec<String>, String> {
         }
     }
     Ok(exclude)
+}
+
+/// Reads the `[test]` table of `burdin.toml` in `dir`, if one exists (#1221, #1227).
+pub fn test_config(dir: &Path) -> Result<TestConfig, String> {
+    let path = dir.join(workspace::MANIFEST);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(TestConfig::default()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let mut section = String::new();
+    let mut cfg = TestConfig::default();
+    for (index, raw) in text.lines().enumerate() {
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let where_ = || format!("{}:{}", path.display(), index + 1);
+        if line.starts_with('[') {
+            if !line.ends_with(']') {
+                return Err(format!("{}: a section header must end with `]`", where_()));
+            }
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        if section == "test" {
+            let (k, v) = (key.trim(), value.trim());
+            match k {
+                "tags" => cfg.tags = parse_string_array(v).map_err(|e| format!("{}: {e}", where_()))?,
+                "exclude-tags" | "exclude_tags" => {
+                    cfg.exclude_tags = parse_string_array(v).map_err(|e| format!("{}: {e}", where_()))?;
+                }
+                "parallel" => match v {
+                    "true" => cfg.parallel = Some(true),
+                    "false" => cfg.parallel = Some(false),
+                    _ => return Err(format!("{}: `parallel` must be `true` or `false`", where_())),
+                },
+                "jobs" => {
+                    let n =
+                        v.parse::<usize>().map_err(|_| format!("{}: `jobs` must be a positive integer", where_()))?;
+                    cfg.jobs = Some(n.max(1));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(cfg)
 }
 
 /// The directory of a manifest, canonical when it exists.
@@ -1821,6 +1882,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
     let mut include: Option<Vec<String>> = None;
     let mut exclude: Vec<String> = Vec::new();
     let mut fmt_exclude: Vec<String> = Vec::new();
+    let mut test_cfg = TestConfig::default();
     let mut raw_bins: Vec<(Option<String>, Option<String>, usize)> = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
@@ -1973,6 +2035,24 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
             "fmt" if key == "exclude" => {
                 fmt_exclude = parse_relative_patterns(value, "exclude", &where_())?;
             }
+            "test" => match key {
+                "tags" => test_cfg.tags = parse_string_array(value).map_err(|e| format!("{}: {e}", where_()))?,
+                "exclude-tags" | "exclude_tags" => {
+                    test_cfg.exclude_tags = parse_string_array(value).map_err(|e| format!("{}: {e}", where_()))?;
+                }
+                "parallel" => match value {
+                    "true" => test_cfg.parallel = Some(true),
+                    "false" => test_cfg.parallel = Some(false),
+                    _ => return Err(format!("{}: `parallel` must be `true` or `false`", where_())),
+                },
+                "jobs" => {
+                    let n = value
+                        .parse::<usize>()
+                        .map_err(|_| format!("{}: `jobs` must be a positive integer", where_()))?;
+                    test_cfg.jobs = Some(n.max(1));
+                }
+                _ => {}
+            },
             "features" => {
                 if !features::is_feature_name(key) {
                     return Err(format!(
@@ -2092,6 +2172,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
         include,
         exclude,
         fmt_exclude,
+        test: test_cfg,
         bins,
     };
     check_features(&manifest, path)?;

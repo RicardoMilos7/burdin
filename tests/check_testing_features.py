@@ -177,6 +177,163 @@ fn unordered() {}
         r = run_burdin("fmt", "--check", str(fmt_file))
         assert r.returncode == 0, f"burdin fmt --check failed:\n{r.stdout}\n{r.stderr}"
 
+        # 7. TOML `#[cases_from("cases.toml")]` (#1219) and `List<u8>` in `#[files]` (#1234)
+        (base / "cases.toml").write_text(
+            '[[cases]]\nname = "small"\na = 2\nb = 3\nwant = 5\n\n[[cases]]\nname = "zero"\na = 0\nb = 9\nwant = 9\n',
+            encoding="utf-8",
+        )
+        (base / "raw.bin").write_bytes(b"\x01\x02\xff\x00")
+        toml_bin = base / "toml_and_bytes.bd"
+        toml_bin.write_text(
+            """#[cases_from("cases.toml")]
+test "toml add" (a: i32, b: i32, want: i32) {
+    assert_eq(a + b, want)?
+}
+
+#[files("*.bin")]
+test "binary fixture" (data: List<u8>) {
+    assert_eq(data.len(), 4)?
+    assert_eq(data[0], 1 as u8)?
+    assert_eq(data[2], 255 as u8)?
+}
+""",
+            encoding="utf-8",
+        )
+        r = run_burdin("test", str(toml_bin))
+        assert r.returncode == 0 and "3 passed, 0 failed" in r.stdout, r.stdout + r.stderr
+
+        # 8. `[test]` in `burdin.toml` + `#[only_if(feature: ...)]` (#1221, #1227, #1230)
+        cfg_pkg = base / "cfg_pkg"
+        (cfg_pkg / "src").mkdir(parents=True)
+        (cfg_pkg / "burdin.toml").write_text(
+            """[package]
+name = "cfg_pkg"
+version = "0.1.0"
+
+[features]
+extra = []
+
+[test]
+tags = ["unit", "slow"]
+exclude-tags = ["slow"]
+parallel = false
+""",
+            encoding="utf-8",
+        )
+        (cfg_pkg / "src" / "main.bd").write_text(
+            """#[tag("unit")]
+test "fast one" {
+    assert(true)?
+}
+
+#[tag("slow")]
+test "slow one" {
+    assert(true)?
+}
+
+#[tag("unt")]
+test "typo tag" {
+    assert(true)?
+}
+
+#[only_if(feature: "extra")]
+test "feature gated" {
+    assert(true)?
+}
+""",
+            encoding="utf-8",
+        )
+        r = run_burdin("test", str(cfg_pkg))
+        assert r.returncode == 0 and "2 passed, 0 failed" in r.stdout, r.stdout + r.stderr
+        assert "1 skipped" in r.stdout, f"expected feature-gated test to be skipped:\n{r.stdout}"
+        assert "did you mean `unit`" in r.stderr, f"expected tag typo warning:\n{r.stderr}"
+        r = run_burdin("test", str(cfg_pkg), "--features", "extra", "--tag", "slow")
+        assert r.returncode == 0 and "1 passed, 0 failed" in r.stdout, r.stdout + r.stderr
+
+        # 9. `#[before_all]` / `#[after_all]` process hooks (#1231)
+        hooks_file = base / "suite_hooks.bd"
+        hooks_file.write_text(
+            """#[before_all]
+fn setup_suite() {
+    let p = std.testing.shared_file("setup.txt")
+    match std.fs.write(p.as_str(), "ready".as_bytes()) {
+        Result.Ok(()) => {}
+        Result.Err(e) => panic(format("{e}").as_str()),
+    }
+}
+
+#[after_all]
+fn teardown_suite() {
+    let p = std.testing.shared_file("setup.txt")
+    assert(std.fs.exists(p.as_str()))
+}
+
+test "reads before_all file" {
+    let p = std.testing.shared_file("setup.txt")
+    let bytes = std.fs.read(p.as_str())?
+    assert_eq(String.from_utf8_lossy(bytes.as_slice()), String.from("ready"))?
+}
+""",
+            encoding="utf-8",
+        )
+        r = run_burdin("test", str(hooks_file))
+        assert r.returncode == 0 and "1 passed, 0 failed" in r.stdout, r.stdout + r.stderr
+
+        # 10. Subtest JSON events & JUnit XML nested testcases (#1229)
+        sub_file = base / "subtests_report.bd"
+        sub_file.write_text(
+            """use std.testing.TestContext
+
+test "parent" (mut t: TestContext) {
+    t.run("ok_child", || { assert_eq(1 + 1, 2)?; Result.Ok(()) })
+    t.run("bad_child", || { assert_eq(1, 2)?; Result.Ok(()) })
+}
+""",
+            encoding="utf-8",
+        )
+        junit_out = base / "subtests.xml"
+        r = run_burdin("test", str(sub_file), "--format", "json", "--junit", str(junit_out))
+        assert r.returncode == 1
+        assert '"event":"subtest_passed"' in r.stdout and '"subtest":"ok_child"' in r.stdout, r.stdout
+        assert '"event":"subtest_failed"' in r.stdout and '"subtest":"bad_child"' in r.stdout, r.stdout
+        xml_text = junit_out.read_text(encoding="utf-8")
+        assert 'name="parent/ok_child"' in xml_text and 'name="parent/bad_child"' in xml_text, xml_text
+
+        # 11. Doc-test `--update-golden` rewrites `/// // Output:` in place (#1235)
+        upd_doc = base / "update_doc.bd"
+        upd_doc.write_text(
+            """/// Demo.
+/// ```
+/// println("fresh")
+/// // Output:
+/// // stale
+/// ```
+fn demo() {}
+""",
+            encoding="utf-8",
+        )
+        r = run_burdin("test", str(upd_doc), "--doc", "--update-golden")
+        assert r.returncode == 0 and "1 passed, 0 failed" in r.stdout, r.stdout + r.stderr
+        assert "// fresh" in upd_doc.read_text(encoding="utf-8")
+        r = run_burdin("test", str(upd_doc), "--doc")
+        assert r.returncode == 0 and "1 passed, 0 failed" in r.stdout, r.stdout + r.stderr
+
+        # 12. Property shrinking + regression file (#1223)
+        prop_shrink = base / "prop_shrink.bd"
+        prop_shrink.write_text(
+            """#[property(cases: 50)]
+test "shrinks to 10" (n: u64) {
+    assert(n < 10)?
+}
+""",
+            encoding="utf-8",
+        )
+        r = run_burdin("test", str(prop_shrink), "--seed", "42")
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "n=10" in r.stdout + r.stderr, f"expected counterexample shrunk to n=10:\n{r.stdout}\n{r.stderr}"
+        reg_file = base / "regressions" / "shrinks_to_10.txt"
+        assert reg_file.exists() and reg_file.read_text(encoding="utf-8").strip(), "expected regression seed saved"
+
     print("Checked all testing enhancements (#1217-#1236)")
     print("No problems.")
     return 0

@@ -648,7 +648,8 @@ test "deque strings and drops" {
     assert_eq(testout.taken(), testout.lines(["[\"b\", \"a\", \"c\"]", "drop 1", "drop 2", "kept 3", "drop 3"]))?
 }
 
-test "deque index out of bounds" [should_panic("Deque index out of bounds")] {
+#[should_panic("Deque index out of bounds")]
+test "deque index out of bounds" {
     let mut d = Deque<i32>.new()
     d.push_back(1)
     println("before")

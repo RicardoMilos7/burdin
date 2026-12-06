@@ -1299,6 +1299,8 @@ pub(crate) struct Compiled {
     pub(crate) tests: Vec<burdin_tir::TestEntry>,
     /// Where each test is declared, in the order of `tests`.
     pub(crate) test_sites: Vec<Site>,
+    /// `#[before_all]` / `#[after_all]` hooks in dispatcher order (#1231).
+    pub(crate) test_hooks: Vec<burdin_tir::TestHookEntry>,
     /// The `bench` blocks of a bench build, empty for every other build.
     pub(crate) benches: Vec<burdin_tir::BenchEntry>,
     /// Where each bench is declared, in the order of `benches`.
@@ -1594,6 +1596,7 @@ pub(crate) fn compile_bin(
             exe: out_path,
             tests: Vec::new(),
             test_sites: Vec::new(),
+            test_hooks: Vec::new(),
             benches: Vec::new(),
             bench_sites: Vec::new(),
             fuzzes: Vec::new(),
@@ -1717,6 +1720,7 @@ pub(crate) fn compile_bin(
         exe: output,
         tests: std::mem::take(&mut program.tests),
         test_sites,
+        test_hooks: std::mem::take(&mut program.test_hooks),
         benches: std::mem::take(&mut program.benches),
         bench_sites,
         fuzzes: std::mem::take(&mut program.fuzzes),
