@@ -29,7 +29,7 @@ SUGGESTIONS_HEADING = "### Codes with suggestions"
 SUGGEST_REGEX = re.compile(r"^suggest: (E[0-9]{4}) (machine-applicable|maybe-incorrect|has-placeholders|unspecified): .+$")
 FIXED_ERROR_REGEX = re.compile(r"^fixed-error: E[0-9]{4}$")
 BURDIN_TEST_COUNTS_REGEX = re.compile(r"^burdin-test passed=([0-9]+) failed=([0-9]+)(?: ignored=([0-9]+))?$")
-TEST_ITEM_REGEX = re.compile(rb"^test \"")
+TEST_ITEM_REGEX = re.compile(rb"^\s*test \"")
 # A converted folder holds a unit package, `<folder>/unit`, with its run-and-compare programs as `test` items
 # (issue #1145), and README.md's "Unit packages" table lists it with `all`. A `run` or `run-abort` program left in it
 # must say why it stays a program: `keep-run: reason`, or a directive a `test` item cannot express (standard input,
@@ -231,6 +231,8 @@ def main() -> int:
                 problems.append(f"{rel}: burdin-test needs passed=N failed=M [ignored=N]")
             elif package is not None and (package / "build.bd").is_file():
                 pass  # a build script may generate test items (spec/build-scripts.md, BS4)
+            elif any(tok in path.read_bytes() for tok in (b"#[case(", b"#[values(", b"#[cases_from(", b"#[files(")):
+                pass  # parameterized/file-driven tests expand into multiple cases at compile time (#1219, #1234)
             else:
                 # A burdin-test case states its exact test count, so a test that is dropped or not discovered fails
                 # here as well as in the run (issue #1145).

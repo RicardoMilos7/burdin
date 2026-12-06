@@ -1,0 +1,14 @@
+//@ burdin-test passed=2 failed=0
+
+fn known(x: i32): i32 {
+    x + 1
+}
+
+#[should_not_compile(code: "E0002")]
+test "unknown identifier is rejected" {
+    let _ = unknown_name_that_does_not_exist()
+}
+
+test "other tests still compile and pass" {
+    assert_eq(known(41), 42)?
+}

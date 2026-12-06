@@ -8,6 +8,7 @@
 //! `select`; what is printed or written is in `report`; the doc tests are in `doc_tests`.
 
 mod doc_tests;
+mod mutate;
 mod report;
 pub(crate) mod select;
 pub(crate) mod snapshots;
@@ -18,11 +19,12 @@ use crate::{Args, CompileOptions, EntryMode, Site, TempDir, TestFormat, compile}
 use burdin_tir::{TestAttrs, TestEntry};
 use doc_tests::{DocAttrs, DocExample};
 use select::FailedRecord;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The per-test timeout when neither `--timeout` nor `timeout(ms)` says otherwise. A test that hangs would
 /// otherwise block the runner forever.
@@ -37,6 +39,8 @@ struct TestCase {
     pub(super) package: String,
     /// The dotted module path inside the package; empty for the package's entry file.
     pub(super) module: String,
+    /// The enclosing `group "name"` chain (issue #1228); empty for top-level tests.
+    pub(super) groups: Vec<String>,
     /// The name written in `test "name"`, or `<owner> (line N)` for a doc test.
     pub(super) name: String,
     /// The test's identity inside its package: `<module>.<name>`, or `<name>` for an empty module.
@@ -73,15 +77,33 @@ enum Run {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Attrs {
     pub(super) ignore: bool,
+    pub(super) ignore_reason: Option<String>,
     pub(super) timeout_ms: Option<u64>,
     pub(super) should_panic: bool,
     pub(super) should_panic_message: Option<String>,
     pub(super) should_fail: bool,
+    pub(super) tags: Vec<String>,
+    pub(super) resources: Vec<burdin_tir::ResourceLock>,
+    pub(super) serial: Option<burdin_tir::SerialMode>,
+    pub(super) only: bool,
+    pub(super) retries: u64,
+    pub(super) long: bool,
+    pub(super) pass_env: Vec<String>,
+    pub(super) only_if_env: Vec<String>,
+    pub(super) only_if_command: Vec<String>,
+    pub(super) skip_if_env: Vec<String>,
+    pub(super) skip_if_command: Vec<String>,
+    pub(super) compile_skip_reason: Option<String>,
+    pub(super) should_not_compile: Option<burdin_tir::ShouldNotCompile>,
+    pub(super) virtual_time: bool,
+    pub(super) deterministic_seed: Option<u64>,
+    pub(super) property_cases: Option<u64>,
     /// A doc test: the attributes below are its, and `should_fail` and `timeout_ms` never apply.
     pub(super) doc: bool,
     pub(super) no_run: bool,
     pub(super) compile_fail: bool,
     pub(super) compile_fail_code: Option<String>,
+    pub(super) expected_output: Option<(String, bool)>,
 }
 
 impl Attrs {
@@ -89,14 +111,32 @@ impl Attrs {
     fn of_block(attrs: &TestAttrs) -> Attrs {
         Attrs {
             ignore: attrs.ignore,
+            ignore_reason: attrs.ignore_reason.clone(),
             timeout_ms: attrs.timeout_ms,
             should_panic: attrs.should_panic,
             should_panic_message: attrs.should_panic_message.clone(),
             should_fail: attrs.should_fail,
+            tags: attrs.tags.clone(),
+            resources: attrs.resources.clone(),
+            serial: attrs.serial.clone(),
+            only: attrs.only,
+            retries: attrs.retries,
+            long: attrs.long,
+            pass_env: attrs.pass_env.clone(),
+            only_if_env: attrs.only_if_env.clone(),
+            only_if_command: attrs.only_if_command.clone(),
+            skip_if_env: attrs.skip_if_env.clone(),
+            skip_if_command: attrs.skip_if_command.clone(),
+            compile_skip_reason: attrs.compile_skip_reason.clone(),
+            should_not_compile: attrs.should_not_compile.clone(),
+            virtual_time: attrs.virtual_time,
+            deterministic_seed: attrs.deterministic_seed,
+            property_cases: attrs.property_cases,
             doc: false,
             no_run: false,
             compile_fail: false,
             compile_fail_code: None,
+            expected_output: None,
         }
     }
 
@@ -109,6 +149,7 @@ impl Attrs {
             no_run: attrs.no_run,
             compile_fail: attrs.compile_fail,
             compile_fail_code: attrs.compile_fail_code.clone(),
+            expected_output: attrs.expected_output.clone(),
             ..Attrs::default()
         }
     }
@@ -132,12 +173,21 @@ struct Plan {
 
 /// What one test process did. `note` explains a failure the output alone does not (a timeout, or an unmet
 /// `should_panic`/`should_fail`).
+#[derive(Default)]
 struct Outcome {
     pub(super) passed: bool,
     pub(super) stdout: Vec<u8>,
     pub(super) stderr: Vec<u8>,
     pub(super) note: Option<String>,
     pub(super) duration: Duration,
+    /// When the test was skipped at compile time or runtime (`skip()`, `assume()`, `#[only_if]`, `--short`, #1230).
+    pub(super) skipped: Option<String>,
+    /// When the test passed only after retrying via `#[retries(n)]` (#1222).
+    pub(super) flaky: bool,
+    /// When `--fail-fast` or a failing `#[before_all]` prevented the test from starting (#1227, #1231).
+    pub(super) not_run: bool,
+    /// Summary of failures under `--repeat N` (e.g. `"3/10 failed"`, #1222).
+    pub(super) repeat_summary: Option<String>,
 }
 
 /// One compiled package: its test binary and the tests inside it.
@@ -173,6 +223,9 @@ fn ending(status: &ExitStatus) -> Ending {
 }
 
 pub(crate) fn run(args: &Args) -> ExitCode {
+    if args.mutate {
+        return mutate::run(args);
+    }
     if args.interpret {
         return run_interpreted(args);
     }
@@ -281,6 +334,12 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         doc_tests::cases(&examples, selected.len() > 1),
         &package_names,
     );
+    // Reject leftover `#[only]` focus annotations under `--ci` or `CI=true` (#1221).
+    let in_ci = args.ci || std::env::var("CI").is_ok_and(|v| v == "true" || v == "1");
+    if in_ci && cases.iter().any(|c| c.attrs.only) {
+        eprintln!("error: `#[only]` focus annotation is not allowed under `--ci` / `CI=true`");
+        return ExitCode::from(1);
+    }
     let discovered: Vec<(String, String)> =
         cases.iter().map(|case| (case.package.clone(), case.local.clone())).collect();
     // `--failed` with no record at all has nothing to narrow by, so every test is selected.
@@ -293,7 +352,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         }
     }
     let mut plan = select::plan_tests(args, cases, narrowing, default_timeout(args));
-    if plan.tests.is_empty() && (!args.filters.is_empty() || !args.skip.is_empty()) {
+    if plan.tests.is_empty() && (!args.filters.is_empty() || !args.skip.is_empty() || !args.tags.is_empty()) {
         eprintln!("note: no test matches the filters");
     }
 
@@ -305,6 +364,13 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let run_seed = args
+        .seed
+        .unwrap_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
+    if args.seed.is_some() {
+        eprintln!("note: test seed = {run_seed}");
+    }
+
     let stream = (args.format == TestFormat::Json).then_some(report::Stream { verbose: args.verbose });
     if let Some(stream) = &stream {
         stream.suite_started(&plan, &package_names);
@@ -312,14 +378,37 @@ pub(crate) fn run(args: &Args) -> ExitCode {
             stream.test_ignored(planned);
         }
     }
-    // The outcomes a test has before any process runs: a doc test that failed to build, or one whose attributes
-    // decide it without a run.
+    // The outcomes a test has before any process runs: a doc test that failed to build, compile-time or runtime
+    // `#[only_if]`/`#[skip_if]`/`--short` skips, or `#[should_not_compile]` tests.
     let mut prefilled: Vec<Option<Outcome>> = (0..plan.tests.len()).map(|_| None).collect();
+    for (index, planned) in plan.tests.iter().enumerate() {
+        if planned.ignored {
+            continue;
+        }
+        if let Some(reason) = pre_skip_reason(args, &planned.case.attrs) {
+            let outcome = Outcome { passed: true, skipped: Some(reason), ..Outcome::default() };
+            if let Some(stream) = &stream {
+                stream.test_finished(planned, &outcome);
+            }
+            prefilled[index] = Some(outcome);
+            continue;
+        }
+        if let Some(snc) = &planned.case.attrs.should_not_compile {
+            if let Some(stream) = &stream {
+                stream.test_started(planned);
+            }
+            let outcome = check_should_not_compile(snc, &options);
+            if let Some(stream) = &stream {
+                stream.test_finished(planned, &outcome);
+            }
+            prefilled[index] = Some(outcome);
+        }
+    }
     let doc_indices: Vec<usize> = plan
         .tests
         .iter()
         .enumerate()
-        .filter(|(_, planned)| !planned.ignored && matches!(planned.case.run, Run::Doc(_)))
+        .filter(|(i, planned)| !planned.ignored && prefilled[*i].is_none() && matches!(planned.case.run, Run::Doc(_)))
         .map(|(index, _)| index)
         .collect();
     if !doc_indices.is_empty() {
@@ -335,17 +424,36 @@ pub(crate) fn run(args: &Args) -> ExitCode {
             }
         }
     }
-    let runnable: Vec<usize> = plan
+    let mut runnable: Vec<usize> = plan
         .tests
         .iter()
         .enumerate()
-        .filter(|(_, planned)| {
-            !planned.ignored && matches!(planned.case.run, Run::Block { .. } | Run::DocExe(_) | Run::Replay { .. })
+        .filter(|(i, planned)| {
+            !planned.ignored
+                && prefilled[*i].is_none()
+                && matches!(planned.case.run, Run::Block { .. } | Run::DocExe(_) | Run::Replay { .. })
         })
         .map(|(index, _)| index)
         .collect();
+    if let Some(opt_seed) = args.shuffle {
+        let shuffle_seed = opt_seed.unwrap_or(run_seed);
+        eprintln!("note: shuffling tests with seed {shuffle_seed}");
+        shuffle_indices(&mut runnable, shuffle_seed);
+    }
+    let shared_dir = binaries.path.join("shared");
+    let _ = std::fs::create_dir_all(&shared_dir);
     let started = Instant::now();
-    let outcomes = match execute(&plan, &runnable, args.jobs, &binaries.path, stream.as_ref(), prefilled) {
+    let outcomes = match execute(
+        args,
+        &plan,
+        &runnable,
+        args.jobs,
+        &binaries.path,
+        &shared_dir,
+        run_seed,
+        stream.as_ref(),
+        prefilled,
+    ) {
         Ok(outcomes) => outcomes,
         Err(error) => {
             eprintln!("error: {error}");
@@ -392,7 +500,9 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         None => report::print_human(&plan, &outcomes, &summary, args.verbose),
     }
 
-    let mut exit = if summary.failed == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) };
+    let fail_flaky = args.fail_on_flaky && summary.flaky > 0;
+    let fail_skip = args.fail_on_skip && summary.skipped > 0;
+    let mut exit = if summary.failed == 0 && !fail_flaky && !fail_skip { ExitCode::SUCCESS } else { ExitCode::from(1) };
     if let Some(path) = &args.junit
         && let Err(error) = report::write_junit(path, &plan, &outcomes, &summary, args.verbose)
     {
@@ -404,7 +514,11 @@ pub(crate) fn run(args: &Args) -> ExitCode {
             plan.tests
                 .iter()
                 .zip(&outcomes)
-                .filter(|(_, outcome)| outcome.as_ref().is_some_and(|outcome| outcome.passed == wanted))
+                .filter(|(_, outcome)| {
+                    outcome
+                        .as_ref()
+                        .is_some_and(|o| !o.flaky && !o.not_run && o.skipped.is_none() && o.passed == wanted)
+                })
                 .map(|(planned, _)| (planned.case.package.clone(), planned.case.local.clone()))
                 .collect()
         };
@@ -575,17 +689,28 @@ fn discover(compiled: &[CompiledPackage], qualify: bool) -> Vec<TestCase> {
     let mut cases = Vec::new();
     for package in compiled {
         for (index, test) in package.tests.iter().enumerate() {
-            let local =
-                if test.module.is_empty() { test.name.clone() } else { format!("{}.{}", test.module, test.name) };
-            let (display, path) = if qualify {
-                (format!("{}::{}", package.name, test.name), format!("{}::{local}", package.name))
+            let grouped_name = if test.groups.is_empty() {
+                test.name.clone()
             } else {
-                (test.name.clone(), local.clone())
+                format!("{}::{}", test.groups.join("::"), test.name)
+            };
+            let local = if test.module.is_empty() {
+                grouped_name.clone()
+            } else if test.groups.is_empty() {
+                format!("{}.{}", test.module, test.name)
+            } else {
+                format!("{}::{grouped_name}", test.module)
+            };
+            let (display, path) = if qualify {
+                (format!("{}::{grouped_name}", package.name), format!("{}::{local}", package.name))
+            } else {
+                (grouped_name, local.clone())
             };
             let (file, line) = package.sites.get(index).map(|site| (site.file.clone(), site.line)).unwrap_or_default();
             cases.push(TestCase {
                 package: package.name.clone(),
                 module: test.module.clone(),
+                groups: test.groups.clone(),
                 name: test.name.clone(),
                 local,
                 display,
@@ -611,6 +736,7 @@ fn discover(compiled: &[CompiledPackage], qualify: bool) -> Vec<TestCase> {
                 cases.push(TestCase {
                     package: package.name.clone(),
                     module: fuzz.module.clone(),
+                    groups: Vec::new(),
                     name,
                     local,
                     display,
@@ -715,11 +841,142 @@ pub(crate) fn package_target(workspace: &Workspace, args: &Args, index: usize) -
 /// already has an outcome (a doc test decided without a process) keeps it, and ignored entries stay `None`. With a
 /// JSON `stream`, each test's start and end are reported as it happens. An error means the runner itself failed (a
 /// test binary could not be started).
+/// Reader-writer resource & serial lock scheduler for concurrent test workers (#1221, #1227).
+struct ResourceScheduler {
+    state: Mutex<HashMap<String, i32>>, // > 0 = reader count, -1 = exclusive writer
+    cv: Condvar,
+}
+
+impl ResourceScheduler {
+    fn new() -> Self {
+        Self { state: Mutex::new(HashMap::new()), cv: Condvar::new() }
+    }
+
+    fn locks_for(case: &TestCase) -> Vec<(String, bool)> {
+        // `(resource_key, is_write)`
+        let mut locks = Vec::new();
+        match &case.attrs.serial {
+            Some(s) if !s.within_module => locks.push(("__global_serial__".to_string(), true)),
+            Some(_) => {
+                locks.push(("__global_serial__".to_string(), false));
+                locks.push((format!("__module::{}::{}", case.package, case.module), true));
+            }
+            None => locks.push(("__global_serial__".to_string(), false)),
+        }
+        for r in &case.attrs.resources {
+            locks.push((format!("res::{}", r.name), !r.read));
+        }
+        locks
+    }
+
+    fn acquire(&self, locks: &[(String, bool)]) {
+        let mut map = self.state.lock().unwrap();
+        loop {
+            let ok = locks.iter().all(|(k, write)| {
+                let cur = map.get(k).copied().unwrap_or(0);
+                if *write { cur == 0 } else { cur >= 0 }
+            });
+            if ok {
+                for (k, write) in locks {
+                    let entry = map.entry(k.clone()).or_insert(0);
+                    if *write {
+                        *entry = -1;
+                    } else {
+                        *entry += 1;
+                    }
+                }
+                return;
+            }
+            map = self.cv.wait(map).unwrap();
+        }
+    }
+
+    fn release(&self, locks: &[(String, bool)]) {
+        let mut map = self.state.lock().unwrap();
+        for (k, write) in locks {
+            if let Some(entry) = map.get_mut(k) {
+                if *write {
+                    *entry = 0;
+                } else {
+                    *entry = (*entry - 1).max(0);
+                }
+            }
+        }
+        self.cv.notify_all();
+    }
+}
+
+/// Checks pre-execution skip conditions (`compile_skip_reason`, `--short` + `#[long]`, `#[only_if]`, `#[skip_if]`, #1230).
+fn pre_skip_reason(args: &Args, attrs: &Attrs) -> Option<String> {
+    if let Some(reason) = &attrs.compile_skip_reason {
+        return Some(reason.clone());
+    }
+    if args.short && attrs.long {
+        return Some("skipped in --short mode".to_string());
+    }
+    for var in &attrs.only_if_env {
+        if std::env::var_os(var).is_none() {
+            return Some(format!("only_if(env: \"{var}\")"));
+        }
+    }
+    for var in &attrs.skip_if_env {
+        if std::env::var_os(var).is_some() {
+            return Some(format!("skip_if(env: \"{var}\")"));
+        }
+    }
+    for cmd in &attrs.only_if_command {
+        if !command_on_path(cmd) {
+            return Some(format!("only_if(command: \"{cmd}\")"));
+        }
+    }
+    for cmd in &attrs.skip_if_command {
+        if command_on_path(cmd) {
+            return Some(format!("skip_if(command: \"{cmd}\")"));
+        }
+    }
+    None
+}
+
+fn command_on_path(cmd: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else { return false };
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(cmd);
+        if candidate.is_file() {
+            return true;
+        }
+        #[cfg(windows)]
+        if dir.join(format!("{cmd}.exe")).is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Deterministic Fisher-Yates shuffle with SplitMix64 (#1227).
+fn shuffle_indices(indices: &mut [usize], seed: u64) {
+    let mut state = if seed == 0 { 0x9e3779b97f4a7c15 } else { seed };
+    let mut next_u64 = || {
+        state = state.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    };
+    for i in (1..indices.len()).rev() {
+        let j = (next_u64() as usize) % (i + 1);
+        indices.swap(i, j);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn execute(
+    args: &Args,
     plan: &Plan,
     runnable: &[usize],
     jobs: Option<usize>,
     capture_dir: &Path,
+    shared_dir: &Path,
+    run_seed: u64,
     stream: Option<&report::Stream>,
     prefilled: Vec<Option<Outcome>>,
 ) -> Result<Vec<Option<Outcome>>, String> {
@@ -729,6 +986,8 @@ fn execute(
     }
     let jobs = jobs.unwrap_or_else(default_jobs).min(runnable.len()).max(1);
     let next = AtomicUsize::new(0);
+    let failures_seen = AtomicUsize::new(0);
+    let scheduler = ResourceScheduler::new();
     let outcomes = Mutex::new(outcomes);
     let failure = Mutex::new(None::<String>);
     std::thread::scope(|scope| {
@@ -738,11 +997,28 @@ fn execute(
                     let slot = next.fetch_add(1, Ordering::Relaxed);
                     let Some(&plan_index) = runnable.get(slot) else { break };
                     let planned = &plan.tests[plan_index];
+                    if let Some(limit) = args.fail_fast
+                        && failures_seen.load(Ordering::Relaxed) >= limit
+                    {
+                        let outcome = Outcome { not_run: true, ..Outcome::default() };
+                        if let Some(stream) = stream {
+                            stream.test_finished(planned, &outcome);
+                        }
+                        outcomes.lock().unwrap()[plan_index] = Some(outcome);
+                        continue;
+                    }
+                    let locks = ResourceScheduler::locks_for(&planned.case);
+                    scheduler.acquire(&locks);
                     if let Some(stream) = stream {
                         stream.test_started(planned);
                     }
-                    match run_one(planned, capture_dir, plan_index) {
+                    let res = run_with_policy(args, planned, capture_dir, shared_dir, run_seed, plan_index);
+                    scheduler.release(&locks);
+                    match res {
                         Ok(outcome) => {
+                            if !outcome.passed && outcome.skipped.is_none() && !outcome.not_run {
+                                failures_seen.fetch_add(1, Ordering::Relaxed);
+                            }
                             if let Some(stream) = stream {
                                 stream.test_finished(planned, &outcome);
                             }
@@ -763,15 +1039,104 @@ fn execute(
     Ok(outcomes.into_inner().unwrap())
 }
 
+/// Applies `--repeat`, `--repeat-until-fail`, and `#[retries(n)]` around `run_one` (#1222).
+fn run_with_policy(
+    args: &Args,
+    planned: &Planned,
+    capture_dir: &Path,
+    shared_dir: &Path,
+    run_seed: u64,
+    slot: usize,
+) -> Result<Outcome, String> {
+    if let Some(repeat) = args.repeat {
+        let mut fails = 0usize;
+        let mut last_fail: Option<Outcome> = None;
+        let mut last_ok: Option<Outcome> = None;
+        let mut total_dur = Duration::ZERO;
+        let mut ran = 0usize;
+        for attempt in 0..repeat {
+            ran += 1;
+            let out = run_one(args, planned, capture_dir, shared_dir, run_seed.wrapping_add(attempt as u64), slot)?;
+            total_dur += out.duration;
+            if !out.passed && out.skipped.is_none() {
+                fails += 1;
+                last_fail = Some(out);
+                if args.repeat_until_fail {
+                    break;
+                }
+            } else {
+                last_ok = Some(out);
+            }
+        }
+        if let Some(mut fail) = last_fail {
+            fail.duration = total_dur;
+            fail.repeat_summary = Some(format!("{fails}/{ran} failed"));
+            return Ok(fail);
+        }
+        let mut ok = last_ok.unwrap_or_default();
+        ok.duration = total_dur;
+        return Ok(ok);
+    }
+    // `--explore N` on `#[deterministic]` tests runs N seeds to search for a failing interleaving (#1224).
+    if let Some(explore_n) = args.explore
+        && planned.case.attrs.deterministic_seed.is_some()
+    {
+        let mut total_dur = Duration::ZERO;
+        let mut last_ok = Outcome { passed: true, ..Outcome::default() };
+        for s in 0..explore_n {
+            let seed = run_seed.wrapping_add(s as u64);
+            let out = run_one(args, planned, capture_dir, shared_dir, seed, slot)?;
+            total_dur += out.duration;
+            if !out.passed && out.skipped.is_none() {
+                let mut fail = out;
+                fail.duration = total_dur;
+                let note = format!(
+                    "failed under --explore on seed {seed}{}",
+                    fail.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default()
+                );
+                fail.note = Some(note);
+                return Ok(fail);
+            }
+            last_ok = out;
+        }
+        last_ok.duration = total_dur;
+        return Ok(last_ok);
+    }
+    let max_retries = if args.no_retries { 0 } else { planned.case.attrs.retries };
+    let first = run_one(args, planned, capture_dir, shared_dir, run_seed, slot)?;
+    if first.passed || first.skipped.is_some() || max_retries == 0 {
+        return Ok(first);
+    }
+    let mut total_dur = first.duration;
+    let mut last = first;
+    for attempt in 1..=max_retries {
+        let next = run_one(args, planned, capture_dir, shared_dir, run_seed.wrapping_add(attempt), slot)?;
+        total_dur += next.duration;
+        if next.passed && next.skipped.is_none() {
+            let mut flaky = next;
+            flaky.flaky = true;
+            flaky.duration = total_dur;
+            return Ok(flaky);
+        }
+        last = next;
+    }
+    last.duration = total_dur;
+    Ok(last)
+}
+
 fn default_jobs() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
 
-/// Runs one test process in a fresh directory with a clean environment and captures its output. The output goes to
-/// files outside the test's working directory: a pipe would deadlock when a test writes more than the pipe buffer
-/// holds (unless a reader thread drains it), and a grandchild that inherits a pipe can keep the reader blocked after
-/// a timeout kills the test.
-fn run_one(planned: &Planned, capture_dir: &Path, slot: usize) -> Result<Outcome, String> {
+/// Runs one test process in a fresh directory with a clean environment and captures its output.
+fn run_one(
+    args: &Args,
+    planned: &Planned,
+    capture_dir: &Path,
+    shared_dir: &Path,
+    run_seed: u64,
+    slot: usize,
+) -> Result<Outcome, String> {
     let Planned { case, timeout, .. } = planned;
     let TestCase { display, attrs, run, .. } = case;
     // A doc test's process takes no dispatcher index: the program is the test.
@@ -784,6 +1149,12 @@ fn run_one(planned: &Planned, capture_dir: &Path, slot: usize) -> Result<Outcome
     let work = TempDir::new().map_err(|e| format!("cannot create a temporary directory: {e}"))?;
     let stdout_path = capture_dir.join(format!("capture-{slot}.out"));
     let stderr_path = capture_dir.join(format!("capture-{slot}.err"));
+    let soft_path = capture_dir.join(format!("soft-{slot}.txt"));
+    let skip_path = capture_dir.join(format!("skip-{slot}.txt"));
+    let subtests_path = capture_dir.join(format!("subtests-{slot}.txt"));
+    let _ = std::fs::remove_file(&soft_path);
+    let _ = std::fs::remove_file(&skip_path);
+    let _ = std::fs::remove_file(&subtests_path);
     let stdout_file =
         std::fs::File::create(&stdout_path).map_err(|e| format!("cannot create {}: {e}", stdout_path.display()))?;
     let stderr_file =
@@ -803,6 +1174,22 @@ fn run_one(planned: &Planned, capture_dir: &Path, slot: usize) -> Result<Outcome
     isolate(&mut command, &work.path, display);
     if matches!(run, Run::Block { .. }) {
         command.env("BURDIN_SNAPSHOTS", snapshots::record_path(capture_dir, slot));
+        command.env("BURDIN_SOFT_FAILURES", &soft_path);
+        command.env("BURDIN_TEST_SKIP", &skip_path);
+        command.env("BURDIN_SUBTESTS", &subtests_path);
+        command.env("BURDIN_TEST_SEED", run_seed.to_string());
+        command.env("BURDIN_TEST_SHARED", shared_dir);
+        if args.short {
+            command.env("BURDIN_TEST_SHORT", "1");
+        }
+        if args.update_golden || std::env::var_os("BURDIN_UPDATE").is_some() {
+            command.env("BURDIN_UPDATE", "1");
+        }
+        for var in &attrs.pass_env {
+            if let Some(val) = std::env::var_os(var) {
+                command.env(var, val);
+            }
+        }
     }
     let start = Instant::now();
     let mut child = command.spawn().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
@@ -825,17 +1212,35 @@ fn run_one(planned: &Planned, capture_dir: &Path, slot: usize) -> Result<Outcome
     };
     let duration = start.elapsed();
     let stdout = std::fs::read(&stdout_path).unwrap_or_default();
-    let stderr = std::fs::read(&stderr_path).unwrap_or_default();
-    let note = match timed_out_after {
+    let mut stderr = std::fs::read(&stderr_path).unwrap_or_default();
+    // Runtime skip via `skip(...)` / `t.skip(...)` / `assume(...)` exits with code 10 (#1230).
+    if timed_out_after.is_none() && status.code() == Some(10) && skip_path.exists() {
+        let reason = std::fs::read_to_string(&skip_path).unwrap_or_else(|_| "skipped".to_string());
+        return Ok(Outcome { passed: true, stdout, stderr, duration, skipped: Some(reason), ..Outcome::default() });
+    }
+    let mut note = match timed_out_after {
         Some(ms) => Some(format!("timed out after {ms} ms")),
         None => match run {
             Run::Block { .. } => verdict(ending(&status), attrs, &String::from_utf8_lossy(&stderr)).err(),
-            Run::DocExe(_) => doc_verdict(ending(&status), attrs).err(),
+            Run::DocExe(_) => doc_verdict(ending(&status), attrs, &stdout, &mut stderr).err(),
             Run::Replay { input, .. } => replay_verdict(&status, input).err(),
             Run::Doc(_) => unreachable!("the doc build decided every planned doc test"),
         },
     };
-    Ok(Outcome { passed: note.is_none(), stdout, stderr, note, duration })
+    // Soft assertions (#1218): if any `check` / `check_eq` recorded failures, append them and fail the test.
+    if let Ok(soft) = std::fs::read_to_string(&soft_path)
+        && !soft.trim().is_empty()
+    {
+        if !stderr.is_empty() && !stderr.ends_with(b"\n") {
+            stderr.push(b'\n');
+        }
+        stderr.extend_from_slice(soft.as_bytes());
+        if note.is_none() {
+            let count = soft.lines().count();
+            note = Some(format!("{count} soft assertion(s) failed"));
+        }
+    }
+    Ok(Outcome { passed: note.is_none(), stdout, stderr, note, duration, ..Outcome::default() })
 }
 
 /// Whether a fuzz replay passed: the target must finish on the input (FZ6). A panic or a sanitizer report is the
@@ -849,8 +1254,8 @@ fn replay_verdict(status: &std::process::ExitStatus, input: &Path) -> Result<(),
 }
 
 /// Whether a doc test's ending satisfies its attributes: the example must exit 0, or abort when it is
-/// `should_panic`. A doc test is an ordinary program, so there is no returned error to expect.
-fn doc_verdict(ending: Ending, attrs: &Attrs) -> Result<(), String> {
+/// `should_panic`, and match any `// Output:` or `// Unordered output:` comment (#1235).
+fn doc_verdict(ending: Ending, attrs: &Attrs, stdout: &[u8], stderr: &mut Vec<u8>) -> Result<(), String> {
     if attrs.should_panic {
         return match ending {
             Ending::Abnormal => Ok(()),
@@ -859,9 +1264,130 @@ fn doc_verdict(ending: Ending, attrs: &Attrs) -> Result<(), String> {
         };
     }
     match ending {
-        Ending::Success => Ok(()),
+        Ending::Success => {
+            if let Some((expected, unordered)) = &attrs.expected_output {
+                let actual_raw = String::from_utf8_lossy(stdout).replace("\r\n", "\n");
+                let mut actual_lines: Vec<&str> = actual_raw.split('\n').map(|l| l.trim_end()).collect();
+                while actual_lines.last().is_some_and(|l| l.is_empty()) {
+                    actual_lines.pop();
+                }
+                let mut expected_lines: Vec<&str> = expected.split('\n').map(|l| l.trim_end()).collect();
+                while expected_lines.last().is_some_and(|l| l.is_empty()) {
+                    expected_lines.pop();
+                }
+                let matches = if *unordered {
+                    let mut a = actual_lines.clone();
+                    let mut e = expected_lines.clone();
+                    a.sort_unstable();
+                    e.sort_unstable();
+                    a == e
+                } else {
+                    actual_lines == expected_lines
+                };
+                if !matches {
+                    let diff = format!(
+                        "expected output:\n{}\nactual output:\n{}\n",
+                        expected_lines.join("\n"),
+                        actual_lines.join("\n")
+                    );
+                    stderr.extend_from_slice(diff.as_bytes());
+                    return Err("doc test output did not match".to_string());
+                }
+            }
+            Ok(())
+        }
         // The output (a panic message) is the explanation.
         Ending::ReturnedError | Ending::Abnormal => Err(String::new()),
+    }
+}
+
+/// Checks a `#[should_not_compile]` test independently using the compiler front end so its errors never break
+/// the rest of the package (#1225).
+fn check_should_not_compile(snc: &burdin_tir::ShouldNotCompile, options: &CompileOptions) -> Outcome {
+    let start = Instant::now();
+    let Ok(tmp) = TempDir::new() else {
+        return Outcome {
+            passed: false,
+            note: Some("cannot create temp dir for should_not_compile check".to_string()),
+            duration: start.elapsed(),
+            ..Outcome::default()
+        };
+    };
+    let check_file = tmp.path.join("snc_check.bd");
+    // Build a standalone source containing non-test declarations from the module plus the body under test.
+    let mut preamble = String::new();
+    if let Ok(orig) = std::fs::read_to_string(&snc.module_file) {
+        // Keep `use`, `struct`, `enum`, `fn`, `interface`, `const`, `type`, `annotation` lines outside `test` blocks.
+        let mut in_test = false;
+        let mut depth = 0i32;
+        for line in orig.lines() {
+            let trimmed = line.trim();
+            if !in_test && (trimmed.starts_with("test \"") || trimmed.starts_with("group \"")) {
+                in_test = true;
+                depth = 0;
+            }
+            if in_test {
+                for ch in line.chars() {
+                    if ch == '{' {
+                        depth += 1;
+                    } else if ch == '}' {
+                        depth -= 1;
+                        if depth <= 0 {
+                            in_test = false;
+                        }
+                    }
+                }
+                continue;
+            }
+            if trimmed.starts_with("#[should_not_compile") {
+                continue;
+            }
+            preamble.push_str(line);
+            preamble.push('\n');
+        }
+    }
+    let body = if snc.body_source.trim().is_empty() { "{}".to_string() } else { snc.body_source.clone() };
+    let source = format!("{preamble}\nfn main() {body}\n");
+    if std::fs::write(&check_file, &source).is_err() {
+        return Outcome {
+            passed: false,
+            note: Some("cannot write temp file for should_not_compile check".to_string()),
+            duration: start.elapsed(),
+            ..Outcome::default()
+        };
+    }
+    match crate::front_end_diagnostics(&check_file, EntryMode::Build, options) {
+        Ok(()) => Outcome {
+            passed: false,
+            note: Some("expected the test not to compile, but it compiled".to_string()),
+            duration: start.elapsed(),
+            ..Outcome::default()
+        },
+        Err((codes, rendered)) => {
+            let code_ok = snc.code.as_ref().is_none_or(|c| codes.iter().any(|got| got == c));
+            let msg_ok = snc.message.as_ref().is_none_or(|m| rendered.contains(m));
+            if code_ok && msg_ok {
+                Outcome { passed: true, stderr: rendered.into_bytes(), duration: start.elapsed(), ..Outcome::default() }
+            } else {
+                let mut reason = String::new();
+                if let Some(expected) = &snc.code
+                    && !code_ok
+                {
+                    reason = format!("expected error `{expected}`, but got {:?}", codes);
+                } else if let Some(msg) = &snc.message
+                    && !msg_ok
+                {
+                    reason = format!("expected diagnostic containing `{msg}`");
+                }
+                Outcome {
+                    passed: false,
+                    stderr: rendered.into_bytes(),
+                    note: Some(reason),
+                    duration: start.elapsed(),
+                    ..Outcome::default()
+                }
+            }
+        }
     }
 }
 
@@ -1043,19 +1569,20 @@ mod tests {
     #[test]
     fn a_doc_test_passes_on_a_clean_exit_and_panics_only_when_asked() {
         // A doc test is an ordinary program: exit 0 is the only success, and a returned error is a failure.
-        assert!(doc_verdict(Ending::Success, &attrs()).is_ok());
-        assert_eq!(doc_verdict(Ending::ReturnedError, &attrs()), Err(String::new()));
-        assert_eq!(doc_verdict(Ending::Abnormal, &attrs()), Err(String::new()));
+        let mut err = Vec::new();
+        assert!(doc_verdict(Ending::Success, &attrs(), b"", &mut err).is_ok());
+        assert_eq!(doc_verdict(Ending::ReturnedError, &attrs(), b"", &mut err), Err(String::new()));
+        assert_eq!(doc_verdict(Ending::Abnormal, &attrs(), b"", &mut err), Err(String::new()));
         // `should_panic` needs the abort; the exit status a dispatcher would give means nothing here.
         let mut panics = attrs();
         panics.should_panic = true;
-        assert!(doc_verdict(Ending::Abnormal, &panics).is_ok());
+        assert!(doc_verdict(Ending::Abnormal, &panics, b"", &mut err).is_ok());
         assert_eq!(
-            doc_verdict(Ending::Success, &panics),
+            doc_verdict(Ending::Success, &panics, b"", &mut err),
             Err("expected the example to panic, but it passed".to_string())
         );
         assert_eq!(
-            doc_verdict(Ending::ReturnedError, &panics),
+            doc_verdict(Ending::ReturnedError, &panics, b"", &mut err),
             Err("expected a panic abort, but the example exited with status 1".to_string())
         );
     }
@@ -1104,6 +1631,7 @@ mod tests {
         TestEntry {
             name: name.to_string(),
             module: module.to_string(),
+            groups: Vec::new(),
             span: burdin_diag::Span::new(burdin_diag::FileId(0), 0, 0),
             func: burdin_tir::FuncId(0),
             body: burdin_tir::FuncId(0),
@@ -1149,6 +1677,7 @@ mod tests {
         TestCase {
             package: package.to_string(),
             module: module.to_string(),
+            groups: Vec::new(),
             name: name.to_string(),
             local: local.clone(),
             display: name.to_string(),

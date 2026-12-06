@@ -50,6 +50,8 @@ python3 tests/check_parallel.py          check parallel parsing and deterministi
 python3 tests/check_diagnostics.py       check color, width, formats, error limits, and ordering (needs a built driver)
 python3 tests/check_error_docs.py        check the error-code reference and `burdin explain` (needs a built driver)
 python3 tests/check_test_runner.py       check `burdin test` attributes, parallelism, output, isolation, and discovery
+python3 tests/check_mutate.py            check `burdin test --mutate`: survivors, killed mutants, `#[no_mutate]`, JSON, and `--mutate-baseline`
+python3 tests/check_testing_features.py  check testing enhancements (#1217-#1236): tags, focus, scheduling, skips, cases_from, files, doc outputs, fmt
 python3 tests/check_source_tests.py      run the `test` items in std/src and packages/*/src (--release too), in copies
 python3 tests/check_lint.py              check `burdin lint`: the documented lints, the fixtures in tests/lint, `--fix`, levels, the manifest, and
                                          that std and every official package lint clean

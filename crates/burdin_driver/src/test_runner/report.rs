@@ -15,6 +15,9 @@ pub(super) struct Summary {
     pub(super) passed: usize,
     pub(super) failed: usize,
     pub(super) ignored: usize,
+    pub(super) skipped: usize,
+    pub(super) flaky: usize,
+    pub(super) not_run: usize,
     pub(super) filtered_out: usize,
     pub(super) duration: Duration,
     /// The tests that ran for at least the slow threshold: the index into the plan and the milliseconds they took.
@@ -27,13 +30,26 @@ pub(super) fn summarize(plan: &Plan, outcomes: &[Option<Outcome>], slow_ms: u64,
         passed: 0,
         failed: 0,
         ignored: plan.ignored,
+        skipped: 0,
+        flaky: 0,
+        not_run: 0,
         filtered_out: plan.filtered_out,
         duration,
         slow: vec![],
     };
     for (index, outcome) in outcomes.iter().enumerate() {
         let Some(outcome) = outcome else { continue };
-        if outcome.passed {
+        if outcome.not_run {
+            summary.not_run += 1;
+            continue;
+        }
+        if outcome.skipped.is_some() {
+            summary.skipped += 1;
+            continue;
+        }
+        if outcome.flaky {
+            summary.flaky += 1;
+        } else if outcome.passed {
             summary.passed += 1;
         } else {
             summary.failed += 1;
@@ -59,11 +75,31 @@ pub(super) fn print_human(plan: &Plan, outcomes: &[Option<Outcome>], summary: &S
         let at = case.attrs.doc.then(|| format!("{}:{}", case.file, case.line));
         if planned.ignored {
             if verbose {
-                println!("IGNORED {display}");
+                match &case.attrs.ignore_reason {
+                    Some(reason) => println!("IGNORED {display} ({reason})"),
+                    None => println!("IGNORED {display}"),
+                }
             }
             continue;
         }
         let outcome = outcomes[index].as_ref().expect("every runnable test has an outcome");
+        if outcome.not_run {
+            if verbose {
+                println!("NOT RUN {display}");
+            }
+            continue;
+        }
+        if let Some(reason) = &outcome.skipped {
+            if verbose {
+                println!("SKIPPED {display} ({reason})");
+            }
+            continue;
+        }
+        if outcome.flaky {
+            print_output(label, display, outcome, at.as_deref());
+            println!("FLAKY {display}");
+            continue;
+        }
         if outcome.passed {
             if verbose {
                 print_output(label, display, outcome, at.as_deref());
@@ -71,7 +107,11 @@ pub(super) fn print_human(plan: &Plan, outcomes: &[Option<Outcome>], summary: &S
             }
         } else {
             print_failure(label, display, outcome, at.as_deref());
-            println!("FAIL {display}");
+            if let Some(rep) = &outcome.repeat_summary {
+                println!("FAIL {display} ({rep})");
+            } else {
+                println!("FAIL {display}");
+            }
         }
     }
     for &(index, ms) in &summary.slow {
@@ -82,8 +122,17 @@ pub(super) fn print_human(plan: &Plan, outcomes: &[Option<Outcome>], summary: &S
 
 fn summary_line(summary: &Summary) -> String {
     let mut line = format!("test result: {} passed, {} failed", summary.passed, summary.failed);
+    if summary.flaky > 0 {
+        line.push_str(&format!(", {} flaky", summary.flaky));
+    }
+    if summary.skipped > 0 {
+        line.push_str(&format!(", {} skipped", summary.skipped));
+    }
     if summary.ignored > 0 {
         line.push_str(&format!(", {} ignored", summary.ignored));
+    }
+    if summary.not_run > 0 {
+        line.push_str(&format!(", {} not run", summary.not_run));
     }
     if summary.filtered_out > 0 {
         line.push_str(&format!(", {} filtered out", summary.filtered_out));
@@ -149,7 +198,10 @@ pub(super) fn attribute_text(attrs: &Attrs) -> String {
     } else {
         let mut parts = Vec::new();
         if attrs.ignore {
-            parts.push("ignore".to_string());
+            match &attrs.ignore_reason {
+                Some(reason) => parts.push(format!("ignore(\"{}\")", json_escape(reason))),
+                None => parts.push("ignore".to_string()),
+            }
         }
         if let Some(ms) = attrs.timeout_ms {
             parts.push(format!("timeout({ms})"));
@@ -162,6 +214,20 @@ pub(super) fn attribute_text(attrs: &Attrs) -> String {
         }
         if attrs.should_fail {
             parts.push("should_fail".to_string());
+        }
+        if !attrs.tags.is_empty() {
+            let ts: Vec<String> = attrs.tags.iter().map(|t| format!("\"{}\"", json_escape(t))).collect();
+            parts.push(format!("tag({})", ts.join(", ")));
+        }
+        if let Some(serial) = &attrs.serial {
+            if serial.within_module {
+                parts.push(format!("serial(within_module, {})", serial.reason));
+            } else {
+                parts.push(format!("serial({})", serial.reason));
+            }
+        }
+        if attrs.should_not_compile.is_some() {
+            parts.push("should_not_compile".to_string());
         }
         if parts.is_empty() { String::new() } else { format!("[{}]", parts.join(", ")) }
     }
@@ -199,7 +265,7 @@ fn quoted(text: &str) -> String {
 
 /// The fields that name a test in every JSON line: its package, module, name, full path, file, and line.
 fn identity_json(case: &TestCase) -> String {
-    format!(
+    let mut s = format!(
         "\"package\":{},\"module\":{},\"name\":{},\"path\":{},\"file\":{},\"line\":{}",
         quoted(&case.package),
         quoted(&case.module),
@@ -207,7 +273,12 @@ fn identity_json(case: &TestCase) -> String {
         quoted(&case.path),
         quoted(&case.file),
         case.line
-    )
+    );
+    if !case.groups.is_empty() {
+        let gs: Vec<String> = case.groups.iter().map(|g| quoted(g)).collect();
+        s.push_str(&format!(",\"groups\":[{}]", gs.join(",")));
+    }
+    s
 }
 
 fn attributes_json(attrs: &Attrs) -> String {
@@ -221,11 +292,30 @@ fn attributes_json(attrs: &Attrs) -> String {
     }
     let timeout = attrs.timeout_ms.map_or("null".to_string(), |ms| ms.to_string());
     let message = attrs.should_panic_message.as_deref().map_or("null".to_string(), quoted);
-    format!(
+    let mut s = format!(
         "{{\"ignore\":{},\"timeout_ms\":{timeout},\"should_panic\":{},\"should_panic_message\":{message},\
-         \"should_fail\":{}}}",
+         \"should_fail\":{}",
         attrs.ignore, attrs.should_panic, attrs.should_fail
-    )
+    );
+    if let Some(reason) = &attrs.ignore_reason {
+        s.push_str(&format!(",\"ignore_reason\":{}", quoted(reason)));
+    }
+    if !attrs.tags.is_empty() {
+        let ts: Vec<String> = attrs.tags.iter().map(|t| quoted(t)).collect();
+        s.push_str(&format!(",\"tags\":[{}]", ts.join(",")));
+    }
+    if let Some(serial) = &attrs.serial {
+        s.push_str(&format!(
+            ",\"serial\":{{\"within_module\":{},\"reason\":{}}}",
+            serial.within_module,
+            quoted(&serial.reason)
+        ));
+    }
+    if attrs.should_not_compile.is_some() {
+        s.push_str(",\"kind\":\"should_not_compile\"");
+    }
+    s.push('}');
+    s
 }
 
 // --- the JSON event stream ----------------------------------------------------------------------------------------
@@ -263,7 +353,15 @@ impl Stream {
         let duration = outcome.duration.as_millis();
         let stdout = quoted(&String::from_utf8_lossy(&outcome.stdout));
         let stderr = quoted(&String::from_utf8_lossy(&outcome.stderr));
-        if outcome.passed {
+        if outcome.not_run {
+            println!("{{\"event\":\"test_not_run\",{identity}}}");
+        } else if let Some(reason) = &outcome.skipped {
+            println!("{{\"event\":\"test_skipped\",{identity},\"reason\":{}}}", quoted(reason));
+        } else if outcome.flaky {
+            println!(
+                "{{\"event\":\"test_flaky\",{identity},\"duration_ms\":{duration},\"stdout\":{stdout},\"stderr\":{stderr}}}"
+            );
+        } else if outcome.passed {
             let output = if self.verbose { format!(",\"stdout\":{stdout},\"stderr\":{stderr}") } else { String::new() };
             println!("{{\"event\":\"test_passed\",{identity},\"duration_ms\":{duration}{output}}}");
         } else {
@@ -362,8 +460,12 @@ pub(super) fn junit_xml(plan: &Plan, outcomes: &[Option<Outcome>], summary: &Sum
 
 fn testcase_xml(planned: &Planned, outcome: Option<&Outcome>, verbose: bool) -> String {
     let case = &planned.case;
-    let classname =
+    let mut classname =
         if case.module.is_empty() { case.package.clone() } else { format!("{}.{}", case.package, case.module) };
+    for g in &case.groups {
+        classname.push('.');
+        classname.push_str(g);
+    }
     let time = outcome.map_or_else(|| "0.000".to_string(), |o| seconds(o.duration));
     let open = format!(
         "    <testcase classname=\"{}\" name=\"{}\" file=\"{}\" line=\"{}\" time=\"{time}\"",
@@ -373,8 +475,12 @@ fn testcase_xml(planned: &Planned, outcome: Option<&Outcome>, verbose: bool) -> 
         case.line
     );
     let Some(outcome) = outcome else {
-        return format!("{open}>\n      <skipped message=\"ignored\"/>\n    </testcase>\n");
+        let msg = case.attrs.ignore_reason.as_deref().unwrap_or("ignored");
+        return format!("{open}>\n      <skipped message=\"{}\"/>\n    </testcase>\n", xml_escape(msg));
     };
+    if let Some(reason) = &outcome.skipped {
+        return format!("{open}>\n      <skipped message=\"{}\"/>\n    </testcase>\n", xml_escape(reason));
+    }
     let mut body = String::new();
     if !outcome.passed {
         let message = match outcome.note.as_deref() {
@@ -428,6 +534,7 @@ mod tests {
             case: TestCase {
                 package: package.to_string(),
                 module: module.to_string(),
+                groups: Vec::new(),
                 name: name.to_string(),
                 local: local.clone(),
                 display: name.to_string(),
@@ -449,6 +556,7 @@ mod tests {
             stderr: b"err & more\n".to_vec(),
             note: note.map(str::to_string),
             duration: Duration::from_millis(ms),
+            ..Outcome::default()
         }
     }
 
@@ -501,8 +609,17 @@ mod tests {
 
     #[test]
     fn the_summary_line_keeps_the_established_format() {
-        let mut summary =
-            Summary { passed: 2, failed: 1, ignored: 0, filtered_out: 0, duration: Duration::ZERO, slow: vec![] };
+        let mut summary = Summary {
+            passed: 2,
+            failed: 1,
+            ignored: 0,
+            skipped: 0,
+            flaky: 0,
+            not_run: 0,
+            filtered_out: 0,
+            duration: Duration::ZERO,
+            slow: vec![],
+        };
         assert_eq!(summary_line(&summary), "test result: 2 passed, 1 failed");
         summary.ignored = 3;
         assert_eq!(summary_line(&summary), "test result: 2 passed, 1 failed, 3 ignored");

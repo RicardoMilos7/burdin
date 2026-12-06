@@ -217,6 +217,7 @@ name = "burdin_sema"
 version = "0.5.1"
 dependencies = [
  "burdin_diag",
+ "burdin_json",
  "burdin_sha256",
  "burdin_syntax",
  "burdin_tir",

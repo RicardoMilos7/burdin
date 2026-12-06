@@ -793,6 +793,10 @@ pub(crate) fn fn_signature(
     // `next` and `next_back` of an `unsafe` impl of `Iterator` or `DoubleEndedIterator` promise distinct items
     // (`spec/memory-rules.md`, RT6).
     sig.distinct_items = globals.distinct_item_fns.contains(&(f.name.span.file.0, f.name.span.lo));
+    if f.annotations.iter().any(|a| a.name.name == "track_caller") {
+        sig.params.push(ParamSig::plain(Ty::Str));
+        sig.track_caller = true;
+    }
     sig
 }
 

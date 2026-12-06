@@ -128,3 +128,53 @@ there is no checking allocator, so `__alloc_count()` is always 0.
 
 A test that starts tasks should wait for them before it ends, with `join()`, as the [concurrency](/guide/concurrency/)
 chapter shows. A test that leaves tasks running may see them finish or not, depending on timing.
+
+## Test annotations, groups, and parameterized tests
+
+Test attributes are written as `#[...]` annotations before `test` or `group` items:
+
+```burdin fragment
+#[tag("math"), timeout(500)]
+group "arithmetic" {
+    #[case(1, 2, 3)]
+    #[case(name: "zero", 0, 0, 0)]
+    test "add" (a: i32, b: i32, want: i32) {
+        assert_eq(a + b, want)?
+    }
+
+    #[ignore("waiting on backend")]
+    test "pending" {
+        assert(false)?
+    }
+}
+```
+
+Use `#[values(...)]` on parameters for Cartesian matrices, `#[cases_from("cases.json")]` for JSON-driven tables,
+`#[files("testdata/*.in")]` with `assert_golden` and `--update-golden` for file-driven golden tests, and
+`#[fixture]` / `#[use_fixture("...")]` for dependency-injected fixtures with automatic `Drop` teardown.
+
+## Assertions, matchers, subtests, and test doubles
+
+- **Structural diffs & helpers:** `assert_eq` formats structural diffs for structs, lists, and multi-line strings;
+  `check` / `check_eq` record soft failures and continue; `assert_approx`, `assert_contains`, and
+  `assert_unordered_eq` cover floats and collections.
+- **Helper locations (`#[track_caller]`):** annotate assertion helpers with `#[track_caller]` so failures report
+  the caller's line, and read it with `testing.caller()`.
+- **Dynamic subtests & hooks:** take `mut t: TestContext` for `t.run(...)`, `t.skip(...)`, `t.cleanup(...)`, and
+  `t.log(...)`; use `#[before_each]` / `#[after_each]` for per-test lifecycle hooks.
+- **Matchers & test doubles:** `std.testing` provides fluent matcher methods (`should_be`, `should_contain`,
+  `should_be_some`, `Matcher<T>`, `eventually`, `continually`) and `Calls<Args>` / `Answers<Args, Ret>` for
+  hand-written fakes.
+
+## Scheduling, skips, flaky tests, property tests, virtual time, and mutation testing
+
+- **Selection & scheduling:** `--tag`, `--exclude-tag`, `#[only]` (rejected under `--ci`), `#[resource("name")]`,
+  `#[serial]`, `--sequential`, `--fail-fast[=N]`, and `--shuffle[=seed]`.
+- **Skips & conditions:** `skip("reason")`, `assume(cond)?`, `#[only_if(os/arch/env/command)]`, `#[skip_if(...)]`,
+  `#[pass_env("VAR")]`, `--short` + `#[long]`, and `--fail-on-skip`.
+- **Flaky & property tests:** `--repeat N`, `--repeat-until-fail`, `#[retries(n)]`, `--no-retries`,
+  `--fail-on-flaky`, `--seed <n>`, and `#[property(cases: N)]` with `Arbitrary` / `Gen`.
+- **Virtual time, compile-fail, doc outputs, and mutation testing:** `#[virtual_time]` + `testing.advance(...)`,
+  `#[deterministic]` + `--explore N`, `#[should_not_compile(code: "...")]`, `// Output:` / `// Unordered output:`
+  in doc tests, and `burdin test --mutate` (with `#[no_mutate]` and `--mutate-baseline`).
+

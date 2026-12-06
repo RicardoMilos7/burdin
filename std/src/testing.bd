@@ -1,0 +1,1151 @@
+// The Burdin testing library (`spec/test-runner.md`): built-in test annotations, caller location tracking,
+// test context, soft assertions, fixtures, matchers, test doubles, property testing, and virtual time.
+
+use assert.{AssertError, skip}
+use env.{get, remove, set}
+use fmt.{Debug, Display, Formatter}
+use fs.{append, create_dir_all, remove_dir_all}
+use io.IoError
+use net.{SocketAddr, TcpListener}
+use path.Path
+use text.{contains, ends_with, lines, replace, split, trim}
+use time.{Duration, Instant, advance_virtual_time, sleep}
+
+// --- Built-in test annotations (#1217, #1219-#1234) -----------------------------------------------------------
+
+/// Marks a test or group as ignored; an optional reason is shown in the summary and `--list`.
+annotation ignore on test, group {
+    reason: Option<str> = Option.None,
+}
+
+/// Overrides the per-test timeout in milliseconds (`0` disables the timeout).
+annotation timeout on test, group {
+    ms: u64,
+}
+
+/// Expects the test to end in a panic abort, optionally containing `message` on stderr.
+annotation should_panic on test {
+    message: Option<str> = Option.None,
+}
+
+/// Expects the test to return `Result.Err`. Conflicts with `should_panic`.
+annotation should_fail on test conflicts should_panic
+
+/// Propagates the caller's source location into assertions, `panic`, `unwrap`, and `expect` inside this function (#1233).
+annotation track_caller on fn
+
+/// Attaches one or more tags to a test, group, or module (#1221).
+annotation tag repeatable on test, group, module {
+    name: str,
+}
+
+/// Declares a shared resource lock; `read: true` allows concurrent readers (#1221).
+annotation resource repeatable on test, group {
+    name: str,
+    read: bool = false,
+}
+
+/// Serializes execution globally or `within_module` (#1221, #1227).
+annotation serial on test, group, module {
+    mode: Option<str> = Option.None,
+}
+
+/// Focuses local runs on only the marked tests; rejected under `--ci` / `CI=true` (#1221).
+annotation only on test, group
+
+/// Retries a failing test up to `count` times; a test passing after retry is reported as flaky (#1222).
+annotation retries on test, group {
+    count: u64,
+}
+
+/// Runs the test only when the compile-time or runtime condition holds (#1230).
+annotation only_if repeatable on test, group {
+    os: Option<str> = Option.None,
+    arch: Option<str> = Option.None,
+    feature: Option<str> = Option.None,
+    env: Option<str> = Option.None,
+    command: Option<str> = Option.None,
+}
+
+/// Skips the test when the compile-time or runtime condition holds (#1230).
+annotation skip_if repeatable on test, group {
+    os: Option<str> = Option.None,
+    arch: Option<str> = Option.None,
+    feature: Option<str> = Option.None,
+    env: Option<str> = Option.None,
+    command: Option<str> = Option.None,
+}
+
+/// Passes an environment variable from the runner into the isolated test process (#1230).
+annotation pass_env repeatable on test, group {
+    name: str,
+}
+
+/// Skips the test when `burdin test --short` is active (#1230).
+annotation long on test, group
+
+/// Lifecycle hooks (#1231).
+annotation before_each on fn
+annotation after_each on fn
+annotation before_all on fn
+annotation after_all on fn
+
+/// Dependency-injected test fixtures (#1220).
+annotation fixture on fn {
+    name: Option<str> = Option.None,
+}
+
+annotation use_fixture on param {
+    name: str,
+}
+
+/// Parameterized and table-driven tests (#1219).
+annotation case repeatable on test
+annotation values on param
+
+annotation cases_from on test {
+    path: str,
+}
+
+/// File-driven tests with golden outputs (#1234).
+annotation files on test {
+    glob: str,
+    exclude: Option<str> = Option.None,
+}
+
+/// Compile-fail test checked independently by the runner (#1225).
+annotation should_not_compile on test {
+    code: Option<str> = Option.None,
+    message: Option<str> = Option.None,
+}
+
+/// Property-based test (#1223).
+annotation property on test {
+    cases: u64 = 100,
+}
+
+/// Generator steering for `Arbitrary` fields and property parameters (#1223).
+annotation gen on field, param {
+    range: Option<str> = Option.None,
+    len: Option<str> = Option.None,
+    regex: Option<str> = Option.None,
+    with: Option<str> = Option.None,
+}
+
+/// Virtual clock and timers for deterministic time tests (#1224).
+annotation virtual_time on test, group
+
+/// Single-threaded seed-controlled task scheduler (#1224).
+annotation deterministic on test, group {
+    seed: u64 = 0,
+}
+
+/// Excludes a function or module from `burdin test --mutate` (#1226).
+annotation no_mutate on fn, module
+
+// --- Caller location (#1233) ----------------------------------------------------------------------------------
+
+/// A source location (`file:line:col`) returned by `testing.caller()`.
+struct Location: Clone, Eq, Debug {
+    file: String,
+    line: u32,
+    col: u32,
+}
+
+Location: Display {
+    fn fmt(self, mut f: Formatter) {
+        f.write_str(format("{}:{}:{}", self.file, self.line, self.col))
+    }
+}
+
+/// Parses a `file:line:col` location string into a `Location`.
+priv fn location_from_str(s: str): Location {
+    let mut parts: List<String> = List.new()
+    for part in s.split(":") {
+        parts.push(part.to_string())
+    }
+    let n = parts.len()
+    if n >= 3 {
+        let col = parse_u32_simple(parts[n - 1].as_str())
+        let line = parse_u32_simple(parts[n - 2].as_str())
+        // Rejoin everything before the last two colons (handles Windows drive letters like C:\...).
+        let mut file = String.new()
+        let mut i: usize = 0
+        while i < n - 2 {
+            if i > 0 {
+                file.push_str(":")
+            }
+            file.push_str(parts[i].as_str())
+            i = i + 1
+        }
+        Location { file, line, col }
+    } else {
+        Location { file: s.to_string(), line: 0, col: 0 }
+    }
+}
+
+priv fn parse_u32_simple(s: str): u32 {
+    let mut acc: u32 = 0
+    for b in s.as_bytes() {
+        if b >= 48 && b <= 57 {
+            acc = acc * 10 + (b - 48) as u32
+        }
+    }
+    acc
+}
+
+/// Returns the source location of the caller. Inside a `#[track_caller]` function this returns the
+/// outermost non-`#[track_caller]` call site; the compiler rewrites calls to `caller()` with the
+/// location string.
+fn caller(): Location {
+    location_from_str("<unknown>:0:0")
+}
+
+// --- Runner environment helpers (#1222, #1230, #1231, #1234) --------------------------------------------------
+
+/// The seed for the current `burdin test` run (`--seed` / `BURDIN_TEST_SEED`), or `0` outside a test run.
+fn seed(): u64 {
+    match get("BURDIN_TEST_SEED") {
+        Option.Some(text) => parse_u64_simple(text.as_str()),
+        Option.None => 0,
+    }
+}
+
+priv fn parse_u64_simple(s: str): u64 {
+    let mut acc: u64 = 0
+    for b in s.as_bytes() {
+        if b >= 48 && b <= 57 {
+            acc = acc * 10 + (b - 48) as u64
+        }
+    }
+    acc
+}
+
+/// Advances virtual time by `d` in a `#[virtual_time]` test (#1224).
+fn advance(d: Duration) {
+    advance_virtual_time(d)
+}
+
+/// `true` when `burdin test --short` is active (`BURDIN_TEST_SHORT=1`).
+fn short(): bool {
+    match get("BURDIN_TEST_SHORT") {
+        Option.Some(text) => text.as_str() == "1" || text.as_str() == "true",
+        Option.None => false,
+    }
+}
+
+/// Path to a named file inside the shared directory created for `#[before_all]` / `#[after_all]` hooks
+/// (`BURDIN_TEST_SHARED`, #1231).
+fn shared_file(name: str): Path {
+    match get("BURDIN_TEST_SHARED") {
+        Option.Some(dir) => Path.new(dir.as_str()).join(name),
+        Option.None => Path.new(name),
+    }
+}
+
+/// Parses `//@ key value` directives from a test input file (#1234).
+fn directives(input: str): List<(String, String)> {
+    let mut out: List<(String, String)> = List.new()
+    for line in input.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("//@") {
+            let rest = trimmed[3..trimmed.len()].trim()
+            if rest.len() == 0 {
+                continue
+            }
+            match rest.find(' ') {
+                Option.Some(idx) => {
+                    let key = rest[0..idx].trim().to_string()
+                    let val = rest[idx + 1..rest.len()].trim().to_string()
+                    out.push((key, val))
+                }
+                Option.None => {
+                    out.push((rest.to_string(), String.new()))
+                }
+            }
+        }
+    }
+    out
+}
+
+// --- Dynamic subtests & TestContext (#1229, #1230, #1231) -----------------------------------------------------
+
+/// Teardown action registered via `t.cleanup(...)` (#1231).
+interface Cleanup {
+    fn run(self)
+}
+
+priv struct CleanupFn<F: Fn()> {
+    f: F,
+}
+
+CleanupFn<F>: Cleanup where F: Fn() {
+    fn run(self) {
+        (self.f)()
+    }
+}
+
+/// Per-test context passed to `test "name" (mut t: TestContext) { ... }`.
+/// Carries dynamic subtests (`t.run`), runtime skips (`t.skip`), LIFO teardown (`t.cleanup`), and logs (`t.log`).
+struct TestContext {
+    prefix: String,
+    failed: bool,
+    cleanups: List<any Cleanup>,
+    logs: List<String>,
+}
+
+TestContext {
+    fn new(prefix: str = ""): TestContext {
+        TestContext {
+            prefix: prefix.to_string(),
+            failed: false,
+            cleanups: List.new(),
+            logs: List.new(),
+        }
+    }
+
+    /// Runs a named dynamic subtest, recording its verdict and continuing after a child failure (#1229).
+    fn run<F: FnMut(): Result<()>>(mut self, name: str, own body: F) {
+        let mut f = body
+        let full = if self.prefix.len() == 0 {
+            name.to_string()
+        } else {
+            format("{}/{name}", self.prefix)
+        }
+        // Check optional subtest filter (`burdin test "parent/child"`).
+        match get("BURDIN_SUBTEST_FILTER") {
+            Option.Some(filter) => {
+                if filter.len() > 0 && !full.contains(filter.as_str()) {
+                    return
+                }
+            }
+            Option.None => {}
+        }
+        record_subtest("start", full.as_str(), "")
+        match f() {
+            Result.Ok(()) => {
+                record_subtest("pass", full.as_str(), "")
+            }
+            Result.Err(e) => {
+                self.failed = true
+                let msg = format("{e}")
+                eprintln("FAIL subtest {full}: {msg}")
+                record_subtest("fail", full.as_str(), msg.as_str())
+            }
+        }
+    }
+
+    /// Runs a nested dynamic subtest with its own child `TestContext` (#1229).
+    fn run_nested<F: FnMut(TestContext): Result<()>>(mut self, name: str, own body: F) {
+        let mut f = body
+        let full = if self.prefix.len() == 0 {
+            name.to_string()
+        } else {
+            format("{}/{name}", self.prefix)
+        }
+        record_subtest("start", full.as_str(), "")
+        let child = TestContext.new(full.as_str())
+        match f(child) {
+            Result.Ok(()) => {
+                record_subtest("pass", full.as_str(), "")
+            }
+            Result.Err(e) => {
+                self.failed = true
+                let msg = format("{e}")
+                eprintln("FAIL subtest {full}: {msg}")
+                record_subtest("fail", full.as_str(), msg.as_str())
+            }
+        }
+    }
+
+    /// Skips the current test with `reason` (#1230).
+    fn skip(mut self, reason: str): ! {
+        self.run_cleanups()
+        skip(reason)
+    }
+
+    /// Registers a teardown callback run in LIFO order when the test ends (#1231).
+    fn cleanup<F: Fn()>(mut self, own f: F) {
+        let c: any Cleanup = CleanupFn { f }
+        self.cleanups.push(c)
+    }
+
+    /// Logs a message associated with this test (#1229).
+    fn log(mut self, msg: str) {
+        self.logs.push(msg.to_string())
+        eprintln("[log] {msg}")
+    }
+
+    /// Executes all registered cleanups in reverse (LIFO) order.
+    fn run_cleanups(mut self) {
+        while self.cleanups.len() > 0 {
+            match self.cleanups.pop() {
+                Option.Some(c) => c.run(),
+                Option.None => break,
+            }
+        }
+    }
+
+    /// Finalizes the context: runs cleanups and returns `Err` if any subtest failed.
+    fn finish(mut self): Result<(), AssertError> {
+        self.run_cleanups()
+        if self.failed {
+            Result.Err(AssertError.FailedMsg {
+                condition: String.from("subtests"),
+                message: String.from("one or more subtests failed"),
+                location: String.from("<subtest>"),
+            })
+        } else {
+            Result.Ok(())
+        }
+    }
+}
+
+priv fn record_subtest(event: str, name: str, msg: str) {
+    match get("BURDIN_SUBTESTS") {
+        Option.Some(path) => {
+            let safe_msg = msg.replace("\n", "\\n")
+            let line = format("{event}\t{name}\t{safe_msg}\n")
+            match append(path.as_str(), line.as_bytes()) {
+                Result.Ok(()) => {}
+                Result.Err(_) => {}
+            }
+        }
+        Option.None => {}
+    }
+}
+
+// --- Built-in test fixtures (#1220) ---------------------------------------------------------------------------
+
+/// A temporary directory created for a test and removed on `Drop` (#1220).
+struct TempDir {
+    path: String,
+}
+
+TempDir {
+    fn new(name: str = "burdin_tmp"): TempDir {
+        let p = format("./{name}")
+        match create_dir_all(p.as_str()) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {}
+        }
+        TempDir { path: p }
+    }
+
+    fn path(self): Path {
+        Path.new(self.path.as_str())
+    }
+}
+
+TempDir: Drop {
+    fn drop(mut self) {
+        match remove_dir_all(self.path.as_str()) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {}
+        }
+    }
+}
+
+/// An OS-assigned free local TCP port on 127.0.0.1 (#1220).
+struct FreePort {
+    port: u16,
+}
+
+FreePort {
+    fn acquire(): FreePort {
+        let addr = SocketAddr.v4(127, 0, 0, 1, 0)
+        match TcpListener.bind(addr) {
+            Result.Ok(listener) => {
+                let p = match listener.local_addr() {
+                    Result.Ok(a) => a.port,
+                    Result.Err(_) => 0,
+                }
+                FreePort { port: p }
+            }
+            Result.Err(_) => FreePort { port: 0 },
+        }
+    }
+}
+
+/// A local TCP listener bound to 127.0.0.1 on an ephemeral port (#1220).
+struct TestServer {
+    listener: TcpListener,
+    port: u16,
+}
+
+TestServer {
+    fn start(): Result<TestServer, IoError> {
+        let addr = SocketAddr.v4(127, 0, 0, 1, 0)
+        let listener = TcpListener.bind(addr)?
+        let local = listener.local_addr()?
+        Result.Ok(TestServer { listener, port: local.port })
+    }
+}
+
+/// Sets an environment variable for the duration of a test and restores its previous value on `Drop` (#1220).
+struct EnvVar {
+    name: String,
+    previous: Option<String>,
+}
+
+EnvVar {
+    fn set(name: str, value: str): EnvVar {
+        let previous = get(name)
+        match set(name, value) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {}
+        }
+        EnvVar { name: name.to_string(), previous }
+    }
+}
+
+EnvVar: Drop {
+    fn drop(mut self) {
+        match &self.previous {
+            Option.Some(prev) => {
+                match set(self.name.as_str(), prev.as_str()) {
+                    Result.Ok(()) => {}
+                    Result.Err(_) => {}
+                }
+            }
+            Option.None => {
+                match remove(self.name.as_str()) {
+                    Result.Ok(()) => {}
+                    Result.Err(_) => {}
+                }
+            }
+        }
+    }
+}
+
+// --- Test doubles: Calls & Answers (#1236 Option 1) -----------------------------------------------------------
+
+/// Records calls made to a hand-written fake or spy (#1236).
+struct Calls<Args> {
+    entries: List<Args>,
+}
+
+Calls<Args> {
+    fn new(): Calls<Args> {
+        Calls { entries: List<Args>.new() }
+    }
+
+    fn record(mut self, own args: Args) {
+        self.entries.push(args)
+    }
+
+    fn len(self): usize {
+        self.entries.len()
+    }
+
+    fn is_empty(self): bool {
+        self.entries.len() == 0
+    }
+
+    fn assert_called_times(self, expected: usize): Result<(), AssertError> {
+        if self.entries.len() == expected {
+            Result.Ok(())
+        } else {
+            Result.Err(AssertError.FailedMsg {
+                condition: String.from("Calls.assert_called_times"),
+                message: format("expected {} call(s), got {}", expected, self.entries.len()),
+                location: String.from("<Calls>"),
+            })
+        }
+    }
+}
+
+Calls<Args> where Args: Eq + Debug {
+    fn assert_called_with(self, expected: Args): Result<(), AssertError> {
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            if self.entries[i] == expected {
+                return Result.Ok(())
+            }
+            i = i + 1
+        }
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("Calls.assert_called_with"),
+            message: format("expected a call with {:?}, recorded calls: {:?}", expected, self.entries),
+            location: String.from("<Calls>"),
+        })
+    }
+}
+
+/// Canned answers for a hand-written fake, keyed by argument or returned in sequence (#1236).
+struct Answers<Args, Ret> {
+    by_arg: List<(Args, Ret)>,
+    sequence: List<Ret>,
+    seq_index: usize,
+}
+
+Answers<Args, Ret> {
+    fn new(): Answers<Args, Ret> {
+        Answers { by_arg: List<(Args, Ret)>.new(), sequence: List<Ret>.new(), seq_index: 0 }
+    }
+
+    fn on(mut self, own args: Args, own ret: Ret) {
+        self.by_arg.push((args, ret))
+    }
+
+    fn push_sequence(mut self, own ret: Ret) {
+        self.sequence.push(ret)
+    }
+}
+
+Answers<Args, Ret> where Args: Eq, Ret: Clone {
+    fn answer(mut self, args: Args): Option<Ret> {
+        let mut i: usize = 0
+        while i < self.by_arg.len() {
+            if self.by_arg[i].0 == args {
+                return Option.Some(self.by_arg[i].1.clone())
+            }
+            i = i + 1
+        }
+        if self.seq_index < self.sequence.len() {
+            let v = self.sequence[self.seq_index].clone()
+            self.seq_index = self.seq_index + 1
+            return Option.Some(v)
+        }
+        Option.None
+    }
+}
+
+// --- Composable Matchers & eventually/continually (#1232) -----------------------------------------------------
+
+/// Composable matcher interface (#1232).
+interface Matcher<T> {
+    fn matches(self, v: T): bool
+    fn describe(self): String
+    fn describe_mismatch(self, v: T): String
+}
+
+/// Fluent assertion helpers (`should_be`, `should_not_be`, `should_satisfy`, `should`, #1232).
+fn should_be<T: Eq + Debug>(actual: T, expected: T): Result<(), AssertError> {
+    if actual == expected {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be"),
+            message: format("expected {:?}, got {:?}", expected, actual),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn should_not_be<T: Eq + Debug>(actual: T, unexpected: T): Result<(), AssertError> {
+    if actual != unexpected {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_not_be"),
+            message: format("expected value not to be {:?}", unexpected),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn should_be_in<T: Eq + Debug>(actual: T, list: [T]): Result<(), AssertError> {
+    let mut i: usize = 0
+    while i < list.len() {
+        if actual == list[i] {
+            return Result.Ok(())
+        }
+        i = i + 1
+    }
+    Result.Err(AssertError.FailedMsg {
+        condition: String.from("should_be_in"),
+        message: format("{:?} was not found in {:?}", actual, list),
+        location: String.from("<matcher>"),
+    })
+}
+
+fn should_satisfy<T: Debug + Clone, F: Fn(T): bool>(actual: T, pred: F): Result<(), AssertError> {
+    if pred(actual.clone()) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_satisfy"),
+            message: format("{:?} did not satisfy predicate", actual),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn should<T: Clone, M: Matcher<T>>(actual: T, matcher: M): Result<(), AssertError> {
+    if matcher.matches(actual.clone()) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should"),
+            message: format("expected {}, but {}", matcher.describe(), matcher.describe_mismatch(actual)),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn i32.should_be(self, expected: i32): Result<(), AssertError> { should_be(self, expected) }
+fn i32.should_not_be(self, unexpected: i32): Result<(), AssertError> { should_not_be(self, unexpected) }
+fn i64.should_be(self, expected: i64): Result<(), AssertError> { should_be(self, expected) }
+fn i64.should_not_be(self, unexpected: i64): Result<(), AssertError> { should_not_be(self, unexpected) }
+fn bool.should_be(self, expected: bool): Result<(), AssertError> { should_be(self, expected) }
+fn str.should_be(self, expected: str): Result<(), AssertError> { should_be(self, expected) }
+fn String.should_be(self, expected: String): Result<(), AssertError> { should_be(self, expected) }
+
+fn i64.should_be_between(self, lo: i64, hi: i64): Result<(), AssertError> {
+    if self >= lo && self <= hi {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_between"),
+            message: format("expected {self} to be between {lo} and {hi}"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn i64.should_be_positive(self): Result<(), AssertError> {
+    if self > 0 {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_positive"),
+            message: format("expected {self} to be positive"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn f64.should_be_close_to(self, expected: f64, tolerance: f64): Result<(), AssertError> {
+    let diff = if self >= expected { self - expected } else { expected - self }
+    if diff <= tolerance {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_close_to"),
+            message: format("expected {self} to be within {tolerance} of {expected} (diff = {diff})"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn str.should_start_with(self, prefix: str): Result<(), AssertError> {
+    if self.starts_with(prefix) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_start_with"),
+            message: format("expected {self:?} to start with {prefix:?}"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn str.should_end_with(self, suffix: str): Result<(), AssertError> {
+    if self.ends_with(suffix) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_end_with"),
+            message: format("expected {self:?} to end with {suffix:?}"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn str.should_contain(self, needle: str): Result<(), AssertError> {
+    if self.contains(needle) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_contain"),
+            message: format("expected {self:?} to contain {needle:?}"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn List<T>.should_contain(self, item: T): Result<(), AssertError> where T: Eq + Debug {
+    let mut i: usize = 0
+    while i < self.len() {
+        if self[i] == item {
+            return Result.Ok(())
+        }
+        i = i + 1
+    }
+    Result.Err(AssertError.FailedMsg {
+        condition: String.from("should_contain"),
+        message: format("expected {:?} to contain {:?}", self, item),
+        location: String.from("<matcher>"),
+    })
+}
+
+fn List<T>.should_have_len(self, expected: usize): Result<(), AssertError> {
+    if self.len() == expected {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_have_len"),
+            message: format("expected length {expected}, got {}", self.len()),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn List<T>.should_be_empty(self): Result<(), AssertError> where T: Debug {
+    if self.len() == 0 {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_empty"),
+            message: format("expected empty list, got {:?}", self),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+fn List<T>.should_be_sorted(self): Result<(), AssertError> where T: Ord + Debug {
+    let mut i: usize = 1
+    while i < self.len() {
+        if self[i] < self[i - 1] {
+            return Result.Err(AssertError.FailedMsg {
+                condition: String.from("should_be_sorted"),
+                message: format("list is not sorted at index {i}: {:?} < {:?}", self[i], self[i - 1]),
+                location: String.from("<matcher>"),
+            })
+        }
+        i = i + 1
+    }
+    Result.Ok(())
+}
+
+fn Option<T>.should_be_some(own self): Result<T, AssertError> {
+    match self {
+        Option.Some(v) => Result.Ok(v),
+        Option.None => Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_some"),
+            message: String.from("expected Option.Some(_), got Option.None"),
+            location: String.from("<matcher>"),
+        }),
+    }
+}
+
+fn Option<T>.should_be_none(self): Result<(), AssertError> where T: Debug {
+    match self {
+        Option.None => Result.Ok(()),
+        Option.Some(v) => Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_none"),
+            message: format("expected Option.None, got Option.Some({v:?})"),
+            location: String.from("<matcher>"),
+        }),
+    }
+}
+
+fn Result<T, E>.should_be_ok(own self): Result<T, AssertError> where E: Debug {
+    match self {
+        Result.Ok(v) => Result.Ok(v),
+        Result.Err(e) => Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_ok"),
+            message: format("expected Result.Ok(_), got Result.Err({e:?})"),
+            location: String.from("<matcher>"),
+        }),
+    }
+}
+
+fn Result<T, E>.should_be_err(own self): Result<E, AssertError> where T: Debug {
+    match self {
+        Result.Err(e) => Result.Ok(e),
+        Result.Ok(v) => Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_err"),
+            message: format("expected Result.Err(_), got Result.Ok({v:?})"),
+            location: String.from("<matcher>"),
+        }),
+    }
+}
+
+/// Retries `check` until it returns `Ok(())` or `timeout` elapses, returning the last failure (#1232).
+fn eventually<F: FnMut(): Result<()>>(timeout: Duration, own check: F): Result<(), AssertError> {
+    let mut f = check
+    let start = Instant.now()
+    let mut last_err = String.from("timed out before condition became true")
+    loop {
+        match f() {
+            Result.Ok(()) => return Result.Ok(()),
+            Result.Err(e) => {
+                last_err = format("{e}")
+            }
+        }
+        if start.elapsed() >= timeout {
+            return Result.Err(AssertError.FailedMsg {
+                condition: String.from("eventually"),
+                message: format("condition did not pass within {:?}; last failure: {last_err}", timeout),
+                location: String.from("<eventually>"),
+            })
+        }
+        sleep(Duration.from_millis(5))
+    }
+}
+
+/// Checks that `check` keeps returning `Ok(())` for the entire `duration` (#1232).
+fn continually<F: FnMut(): Result<()>>(duration: Duration, own check: F): Result<(), AssertError> {
+    let mut f = check
+    let start = Instant.now()
+    loop {
+        match f() {
+            Result.Ok(()) => {}
+            Result.Err(e) => {
+                return Result.Err(AssertError.FailedMsg {
+                    condition: String.from("continually"),
+                    message: format("condition failed during continually: {e}"),
+                    location: String.from("<continually>"),
+                })
+            }
+        }
+        if start.elapsed() >= duration {
+            return Result.Ok(())
+        }
+        sleep(Duration.from_millis(5))
+    }
+}
+
+// --- Property testing: Gen & Arbitrary (#1223) ----------------------------------------------------------------
+
+/// Deterministic generator for property tests and shared fuzz-corpus replay (#1223).
+struct Gen {
+    state: u64,
+    size: usize,
+    bytes: List<u8>,
+    cursor: usize,
+}
+
+Gen {
+    fn from_seed(seed: u64, size: usize = 32): Gen {
+        let fallback: u64 = 0x9e3779b97f4a7c15
+        let s = if seed == 0 { fallback } else { seed }
+        Gen { state: s, size, bytes: List.new(), cursor: 0 }
+    }
+
+    fn from_bytes(data: [u8], size: usize = 32): Gen {
+        let mut buf: List<u8> = List.new()
+        for b in data {
+            buf.push(b)
+        }
+        Gen { state: 0x9e3779b97f4a7c15, size, bytes: buf, cursor: 0 }
+    }
+
+    fn next_u64(mut self): u64 {
+        if self.bytes.len() > 0 {
+            let mut acc: u64 = 0
+            let mut i: usize = 0
+            while i < 8 && self.cursor < self.bytes.len() {
+                acc = acc | ((self.bytes[self.cursor] as u64) << (i * 8) as u64)
+                self.cursor = self.cursor + 1
+                i = i + 1
+            }
+            return acc
+        }
+        // SplitMix64
+        self.state = self.state.wrapping_add(0x9e3779b97f4a7c15)
+        let mut z = self.state
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+        z ^ (z >> 31)
+    }
+
+    fn next_bool(mut self): bool {
+        (self.next_u64() & 1) == 1
+    }
+
+    fn range_i64(mut self, lo: i64, hi: i64): i64 {
+        if hi <= lo {
+            return lo
+        }
+        let span = (hi - lo) as u64
+        lo + (self.next_u64() % span) as i64
+    }
+
+    fn range_usize(mut self, lo: usize, hi: usize): usize {
+        if hi <= lo {
+            return lo
+        }
+        let span = (hi - lo) as u64
+        lo + (self.next_u64() % span) as usize
+    }
+}
+
+/// Property-based generator & shrinker interface (#1223).
+interface Arbitrary {
+    fn arbitrary(mut g: Gen): Self
+    fn shrink(self): List<Self> {
+        List.new()
+    }
+}
+
+bool: Arbitrary {
+    fn arbitrary(mut g: Gen): bool {
+        g.next_bool()
+    }
+    fn shrink(self): List<bool> {
+        let mut out: List<bool> = List.new()
+        if self {
+            out.push(false)
+        }
+        out
+    }
+}
+
+i32: Arbitrary {
+    fn arbitrary(mut g: Gen): i32 {
+        let bound = (g.size as i64) * 4 + 1
+        g.range_i64(-bound, bound) as i32
+    }
+    fn shrink(self): List<i32> {
+        let mut out: List<i32> = List.new()
+        if self == 0 {
+            return out
+        }
+        out.push(0)
+        if self < 0 {
+            out.push(-self)
+        }
+        let half = self / 2
+        if half != 0 && half != self {
+            out.push(half)
+        }
+        if self > 0 {
+            out.push(self - 1)
+        } else {
+            out.push(self + 1)
+        }
+        out
+    }
+}
+
+i64: Arbitrary {
+    fn arbitrary(mut g: Gen): i64 {
+        let bound = (g.size as i64) * 4 + 1
+        g.range_i64(-bound, bound)
+    }
+    fn shrink(self): List<i64> {
+        let mut out: List<i64> = List.new()
+        if self == 0 {
+            return out
+        }
+        out.push(0)
+        if self < 0 {
+            out.push(-self)
+        }
+        let half = self / 2
+        if half != 0 && half != self {
+            out.push(half)
+        }
+        if self > 0 {
+            out.push(self - 1)
+        } else {
+            out.push(self + 1)
+        }
+        out
+    }
+}
+
+u64: Arbitrary {
+    fn arbitrary(mut g: Gen): u64 {
+        let bound = (g.size as u64) * 4 + 1
+        g.next_u64() % bound
+    }
+    fn shrink(self): List<u64> {
+        let mut out: List<u64> = List.new()
+        if self == 0 {
+            return out
+        }
+        out.push(0)
+        let half = self / 2
+        if half != 0 && half != self {
+            out.push(half)
+        }
+        out.push(self - 1)
+        out
+    }
+}
+
+String: Arbitrary {
+    fn arbitrary(mut g: Gen): String {
+        let max_len = if g.size < 16 { g.size } else { 16 }
+        let len = g.range_usize(0, max_len + 1)
+        let mut s = String.new()
+        let mut i: usize = 0
+        while i < len {
+            let c = (97 + (g.next_u64() % 26)) as u8
+            s.push(c as char)
+            i = i + 1
+        }
+        s
+    }
+    fn shrink(self): List<String> {
+        let mut out: List<String> = List.new()
+        if self.len() == 0 {
+            return out
+        }
+        out.push(String.new())
+        if self.len() > 1 {
+            out.push(self[0..self.len() / 2].to_string())
+            out.push(self[0..self.len() - 1].to_string())
+        }
+        out
+    }
+}
+
+List<i32>: Arbitrary {
+    fn arbitrary(mut g: Gen): List<i32> {
+        let max_len = if g.size < 12 { g.size } else { 12 }
+        let len = g.range_usize(0, max_len + 1)
+        let mut out: List<i32> = List.new()
+        let mut i: usize = 0
+        while i < len {
+            out.push(i32.arbitrary(mut g))
+            i = i + 1
+        }
+        out
+    }
+    fn shrink(self): List<List<i32>> {
+        let mut out: List<List<i32>> = List.new()
+        if self.len() == 0 {
+            return out
+        }
+        out.push(List.new())
+        if self.len() > 1 {
+            let mut drop_idx: usize = 0
+            while drop_idx < self.len() {
+                let mut smaller: List<i32> = List.new()
+                let mut j: usize = 0
+                while j < self.len() {
+                    if j != drop_idx {
+                        smaller.push(self[j])
+                    }
+                    j = j + 1
+                }
+                out.push(smaller)
+                drop_idx = drop_idx + 1
+            }
+        }
+        let mut i: usize = 0
+        while i < self.len() {
+            for shrunk in self[i].shrink() {
+                let mut copy: List<i32> = List.new()
+                let mut j: usize = 0
+                while j < self.len() {
+                    if j == i {
+                        copy.push(shrunk)
+                    } else {
+                        copy.push(self[j])
+                    }
+                    j = j + 1
+                }
+                out.push(copy)
+            }
+            i = i + 1
+        }
+        out
+    }
+}
+

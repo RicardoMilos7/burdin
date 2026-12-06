@@ -166,6 +166,42 @@ pub(crate) struct Args {
     /// `burdin test --interpret`: run the tests in the interpreter instead of compiling them
     /// (`spec/test-runner.md`, IN1).
     pub(crate) interpret: bool,
+    /// `--tag <name>`: run only tests carrying any of these tags (#1221).
+    pub(crate) tags: Vec<String>,
+    /// `--exclude-tag <name>`: skip tests carrying any of these tags (#1221).
+    pub(crate) exclude_tags: Vec<String>,
+    /// `--ci`: reject leftover `#[only]` focus annotations (#1221).
+    pub(crate) ci: bool,
+    /// `--sequential`: readable alias for `-j 1` (#1227).
+    pub(crate) sequential: bool,
+    /// `--fail-fast[=N]`: stop starting new tests after N failures (#1227).
+    pub(crate) fail_fast: Option<usize>,
+    /// `--shuffle[=SEED]`: randomize test start order while keeping deterministic report order (#1227).
+    pub(crate) shuffle: Option<Option<u64>>,
+    /// `--repeat N`: run every selected test N times (#1222).
+    pub(crate) repeat: Option<usize>,
+    /// `--repeat-until-fail`: repeat until the first failure (#1222).
+    pub(crate) repeat_until_fail: bool,
+    /// `--no-retries`: disable `#[retries(n)]` (#1222).
+    pub(crate) no_retries: bool,
+    /// `--fail-on-flaky`: fail the run when any test is flaky (#1222).
+    pub(crate) fail_on_flaky: bool,
+    /// `--seed <n>`: seed passed to tests via `BURDIN_TEST_SEED` (#1222).
+    pub(crate) seed: Option<u64>,
+    /// `--short`: skip `#[long]` tests and set `std.testing.short()` (#1230).
+    pub(crate) short: bool,
+    /// `--fail-on-skip`: fail the run if any test is skipped (#1230).
+    pub(crate) fail_on_skip: bool,
+    /// `--update-golden`: update golden files and doc-test `// Output:` blocks (#1234, #1235).
+    pub(crate) update_golden: bool,
+    /// `--explore N`: run N seeds on `#[deterministic]` tests (#1224).
+    pub(crate) explore: Option<usize>,
+    /// `--mutate`: run mutation testing (#1226).
+    pub(crate) mutate: bool,
+    /// `--mutate-timeout <ms>`: timeout for mutated test runs (#1226).
+    pub(crate) mutate_timeout_ms: Option<u64>,
+    /// `--mutate-baseline <path>`: baseline JSON file of known surviving mutants (#1226).
+    pub(crate) mutate_baseline: Option<PathBuf>,
     // `burdin fuzz` only.
     /// The fuzz target to run: the positional argument after the target.
     pub(crate) fuzz_name: Option<String>,
@@ -343,6 +379,72 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             }
             "--fuzz-replay" => args.fuzz_replay = flag_without_value(a, inline)?,
             "--interpret" => args.interpret = flag_without_value(a, inline)?,
+            "--tag" => args.tags.push(option_value(&mut it, inline, a, "a tag name")?),
+            "--exclude-tag" => args.exclude_tags.push(option_value(&mut it, inline, a, "a tag name")?),
+            "--ci" => args.ci = flag_without_value(a, inline)?,
+            "--sequential" => {
+                flag_without_value(a, inline)?;
+                args.sequential = true;
+                args.jobs = Some(1);
+            }
+            "--fail-fast" => {
+                let n = match inline {
+                    Some(v) => v
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| format!("`--fail-fast` needs a positive count, got `{v}`"))?,
+                    None => 1,
+                };
+                args.fail_fast = Some(n);
+            }
+            "--shuffle" => {
+                let seed = match inline {
+                    Some(v) => {
+                        Some(v.parse::<u64>().map_err(|_| format!("`--shuffle` needs an integer seed, got `{v}`"))?)
+                    }
+                    None => None,
+                };
+                args.shuffle = Some(seed);
+            }
+            "--repeat" => {
+                let value = option_value(&mut it, inline, a, "a positive repeat count")?;
+                let n: usize = value
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("`--repeat` needs a positive count, got `{value}`"))?;
+                args.repeat = Some(n);
+            }
+            "--repeat-until-fail" => args.repeat_until_fail = flag_without_value(a, inline)?,
+            "--no-retries" => args.no_retries = flag_without_value(a, inline)?,
+            "--fail-on-flaky" => args.fail_on_flaky = flag_without_value(a, inline)?,
+            "--seed" => {
+                let value = option_value(&mut it, inline, a, "an integer seed")?;
+                let s: u64 = value.parse().map_err(|_| format!("`--seed` needs an integer seed, got `{value}`"))?;
+                args.seed = Some(s);
+            }
+            "--short" => args.short = flag_without_value(a, inline)?,
+            "--fail-on-skip" => args.fail_on_skip = flag_without_value(a, inline)?,
+            "--update-golden" => args.update_golden = flag_without_value(a, inline)?,
+            "--explore" => {
+                let value = option_value(&mut it, inline, a, "a positive seed count")?;
+                let n: usize = value
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("`--explore` needs a positive count, got `{value}`"))?;
+                args.explore = Some(n);
+            }
+            "--mutate" => args.mutate = flag_without_value(a, inline)?,
+            "--mutate-timeout" => {
+                let value = option_value(&mut it, inline, a, "a number of milliseconds")?;
+                let ms: u64 = value
+                    .parse()
+                    .map_err(|_| format!("`--mutate-timeout` needs a number of milliseconds, got `{value}`"))?;
+                args.mutate_timeout_ms = Some(ms);
+            }
+            "--mutate-baseline" => args.mutate_baseline = Some(option_value(&mut it, inline, a, "a path")?.into()),
             "--max-time" => {
                 let value = option_value(&mut it, inline, a, "a number of seconds")?;
                 let seconds: u64 = value
@@ -1139,6 +1241,7 @@ pub(crate) fn exit_code_of(status: std::process::ExitStatus) -> u8 {
 }
 
 /// The options of one compilation.
+#[derive(Clone)]
 pub(crate) struct CompileOptions<'a> {
     /// The resolved build profile: optimization level, debug info, assertions, overflow checks, and panic
     /// strategy (`spec/profiles.md`).
@@ -1287,6 +1390,38 @@ pub(crate) fn front_end(
     overrides: &SourceOverrides,
 ) -> Result<FrontEnd, ExitCode> {
     front_end_bin(target, options, overrides, None)
+}
+
+/// Checks `target` through the compiler front end without printing to stderr, returning `Ok(())` when it compiles
+/// cleanly or `Err((error_codes, rendered_text))` when it fails. Used by `#[should_not_compile]` tests (#1225).
+pub(crate) fn front_end_diagnostics(
+    target: &Path,
+    mode: EntryMode,
+    options: &CompileOptions,
+) -> Result<(), (Vec<String>, String)> {
+    let mut diag_opts = options.diagnostics.clone();
+    diag_opts.color = ColorChoice::Never;
+    let mut opts = options.clone();
+    opts.mode = mode;
+    opts.diagnostics = &diag_opts;
+    match front_end(target, &opts, &SourceOverrides::default()) {
+        Ok(fe) => {
+            if fe.diags.has_errors() {
+                let mut codes = Vec::new();
+                for d in fe.diags.iter().filter(|d| d.severity == burdin_diag::Severity::Error) {
+                    let c = d.code.0.to_string();
+                    if !codes.contains(&c) {
+                        codes.push(c);
+                    }
+                }
+                let rendered = fe.diags.render_with(&fe.sources, &render_options(opts.diagnostics, false)).text;
+                Err((codes, rendered))
+            } else {
+                Ok(())
+            }
+        }
+        Err(_) => Err((Vec::new(), "front end failed to load target".to_string())),
+    }
 }
 
 pub(crate) fn front_end_bin(

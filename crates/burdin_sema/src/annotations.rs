@@ -17,7 +17,8 @@ use burdin_tir::{self as tir, AdtRef, ConstId, Ty};
 use std::rc::Rc;
 
 /// The positions an annotation can be written on, as an `on` list names them.
-pub(crate) const TARGETS: [&str; 6] = ["struct", "enum", "field", "variant", "fn", "interface"];
+pub(crate) const TARGETS: [&str; 10] =
+    ["struct", "enum", "field", "variant", "fn", "interface", "test", "group", "module", "param"];
 
 /// One `annotation` declaration.
 pub(crate) struct AnnotationInfo {
@@ -25,6 +26,8 @@ pub(crate) struct AnnotationInfo {
     pub(crate) module: usize,
     /// The declaration's name, where its own errors point.
     pub(crate) span: Span,
+    /// Whether the annotation may be written more than once on the same declaration (`annotation Name repeatable`).
+    pub(crate) is_repeatable: bool,
     /// The value type: an index into `Globals::structs`.
     pub(crate) value: usize,
     /// The positions of its `on` list; empty when it has none, which allows every position.
@@ -109,6 +112,7 @@ impl<'t> Sema<'t> {
             name: name.clone(),
             module,
             span: a.name.span,
+            is_repeatable: a.is_repeatable,
             value: id,
             targets,
             requires: Vec::new(),
@@ -160,9 +164,50 @@ impl<'t> Sema<'t> {
     pub(crate) fn declare_annotation_uses(&mut self, diags: &mut Diagnostics) {
         self.resolve_annotation_rules(diags);
         for module in 0..self.module_asts.len() {
-            for item in &self.module_asts[module].items {
+            let mod_ast = self.module_asts[module];
+            if !mod_ast.annotations.is_empty() {
+                let mod_key = decl_key(&["module", &self.globals.modules[module].path.join(".")]);
+                self.annotate(module, &mod_ast.annotations, "module", mod_key, diags);
+            }
+            for item in &mod_ast.items {
                 self.annotate_item(module, item, diags);
             }
+            if self.mode == crate::EntryMode::Test {
+                let root = self.globals.modules[self.entry].package;
+                if self.globals.modules[module].package == root {
+                    for test in &mod_ast.tests {
+                        self.annotate_test(module, test, diags);
+                    }
+                    for group in &mod_ast.groups {
+                        self.annotate_group(module, group, diags);
+                    }
+                }
+            }
+        }
+    }
+
+    fn annotate_test(&mut self, module: usize, test: &'t ast::TestDecl, diags: &mut Diagnostics) {
+        let key = decl_key(&["test", &self.globals.qualified(module, &test.name)]);
+        self.annotate(module, &test.annotations, "test", key, diags);
+        for param in &test.params {
+            if !param.annotations.is_empty() {
+                let pkey = decl_key(&["param", &test.name, &param.span.lo.to_string()]);
+                self.annotate(module, &param.annotations, "param", pkey, diags);
+            }
+        }
+    }
+
+    fn annotate_group(&mut self, module: usize, group: &'t ast::TestGroupDecl, diags: &mut Diagnostics) {
+        let key = decl_key(&["group", &self.globals.qualified(module, &group.name)]);
+        self.annotate(module, &group.annotations, "group", key, diags);
+        for item in &group.items {
+            self.annotate_item(module, item, diags);
+        }
+        for test in &group.tests {
+            self.annotate_test(module, test, diags);
+        }
+        for child in &group.groups {
+            self.annotate_group(module, child, diags);
         }
     }
 
@@ -254,6 +299,21 @@ impl<'t> Sema<'t> {
                 let key = decl_key(&["fn", &owner(&f.name.name)]);
                 self.annotate(module, &f.annotations, "fn", key, diags);
             }
+            ast::Item::Extension(e) => {
+                if !e.func.annotations.is_empty() {
+                    let key = decl_key(&["fn", &owner(&e.func.name.name)]);
+                    self.annotate(module, &e.func.annotations, "fn", key, diags);
+                }
+            }
+            ast::Item::Impl(imp) => {
+                for m in &imp.methods {
+                    if !m.annotations.is_empty() {
+                        let q = self.globals.qualified(module, &m.name.name);
+                        let key = decl_key(&["fn", &q]);
+                        self.annotate(module, &m.annotations, "fn", key, diags);
+                    }
+                }
+            }
             ast::Item::Interface(i) => {
                 let key = decl_key(&["interface", &owner(&i.name.name)]);
                 self.annotate(module, &i.annotations, "interface", key, diags);
@@ -299,7 +359,9 @@ impl<'t> Sema<'t> {
                     .label(info.span, format!("allowed on {}", allowed.join(", ")));
                 continue;
             }
-            if let Some((_, first)) = seen.iter().find(|(i, _)| *i == index) {
+            if !info.is_repeatable
+                && let Some((_, first)) = seen.iter().find(|(i, _)| *i == index)
+            {
                 diags
                     .error(
                         Code::INVALID_ANNOTATION,
@@ -310,6 +372,15 @@ impl<'t> Sema<'t> {
                 continue;
             }
             seen.push((index, a.name.span));
+            // Special built-in test annotations with variadic/untyped arguments (`case`, `values`, `tag` with
+            // multiple strings, `serial(within_module)`, `gen(range: 0..10)`) are validated by the test/property
+            // lowering pass rather than as fixed-field annotation structs.
+            let skip_value_const = matches!(name.as_str(), "case" | "values" | "gen")
+                || (name == "tag" && a.args.len() > 1)
+                || (name == "serial" && !a.args.is_empty());
+            if skip_value_const {
+                continue;
+            }
             let const_name = format!("#{name}@{}", a.span.lo);
             let decl_ast: &'static ast::ConstDecl = Box::leak(Box::new(ast::ConstDecl {
                 is_priv: true,

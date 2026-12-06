@@ -24,6 +24,7 @@ mod consteval;
 mod consts;
 mod declare;
 mod derives;
+mod test_expand;
 use burdin_tir::exhaust;
 mod extensions;
 mod fncx;

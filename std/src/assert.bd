@@ -5,7 +5,9 @@
 use anyerror.Error
 use env.get
 use fmt.{Debug, Display, Formatter}
-use fs.append
+use fs.{append, exists, read, write}
+use process.exit
+use text.{contains, ends_with, lines, replace, split}
 
 /// The error type of `assert`, `assert_eq`, and `assert_ne` in a `burdin test` build.
 ///
@@ -192,7 +194,17 @@ priv fn test_assert_eq<T: Eq + Debug>(
     } else {
         let left = format("{a:?}")
         let right = format("{b:?}")
-        if message.len() == 0 {
+        let diff = structural_diff(left.as_str(), right.as_str())
+        let msg = if diff.len() > 0 {
+            if message.len() == 0 {
+                diff
+            } else {
+                format("{message}\n{diff}")
+            }
+        } else {
+            message.to_string()
+        }
+        if msg.len() == 0 {
             Result.Err(AssertError.FailedEq {
                 condition: condition.to_string(),
                 left,
@@ -204,11 +216,313 @@ priv fn test_assert_eq<T: Eq + Debug>(
                 condition: condition.to_string(),
                 left,
                 right,
-                message: message.to_string(),
+                message: msg,
                 location: location.to_string(),
             })
         }
     }
+}
+
+/// Computes a structural or line diff between two `Debug` representations when they are multi-line or structured
+/// (`{...}` structs/maps or `[...]` lists) (#1218).
+priv fn structural_diff(left: str, right: str): String {
+    if left.contains("\n") || right.contains("\n") || left.contains("\\n") || right.contains("\\n") {
+        let lnorm = left.replace("\\n", "\n")
+        let rnorm = right.replace("\\n", "\n")
+        let mut out = String.from("diff (- left, + right):\n")
+        let mut llines: List<String> = List.new()
+        for l in lnorm.as_str().lines() {
+            llines.push(l.to_string())
+        }
+        let mut rlines: List<String> = List.new()
+        for r in rnorm.as_str().lines() {
+            rlines.push(r.to_string())
+        }
+        let max_len = if llines.len() > rlines.len() { llines.len() } else { rlines.len() }
+        let mut i: usize = 0
+        while i < max_len {
+            if i < llines.len() && i < rlines.len() {
+                if llines[i] == rlines[i] {
+                    out.push_str(format("  {}\n", llines[i]).as_str())
+                } else {
+                    out.push_str(format("- {}\n", llines[i]).as_str())
+                    out.push_str(format("+ {}\n", rlines[i]).as_str())
+                }
+            } else if i < llines.len() {
+                out.push_str(format("- {}\n", llines[i]).as_str())
+            } else {
+                out.push_str(format("+ {}\n", rlines[i]).as_str())
+            }
+            i = i + 1
+        }
+        return out
+    }
+    if left.starts_with("[") && left.ends_with("]") && right.starts_with("[") && right.ends_with("]") {
+        let linner = left[1..left.len() - 1]
+        let rinner = right[1..right.len() - 1]
+        let mut lelems: List<String> = List.new()
+        if linner.len() > 0 {
+            for e in linner.split(", ") {
+                lelems.push(e.to_string())
+            }
+        }
+        let mut relems: List<String> = List.new()
+        if rinner.len() > 0 {
+            for e in rinner.split(", ") {
+                relems.push(e.to_string())
+            }
+        }
+        let mut out = String.from("list diff:\n")
+        let max_len = if lelems.len() > relems.len() { lelems.len() } else { relems.len() }
+        let mut i: usize = 0
+        while i < max_len {
+            if i < lelems.len() && i < relems.len() {
+                if lelems[i] != relems[i] {
+                    out.push_str(format("  [{i}]: - {} / + {}\n", lelems[i], relems[i]).as_str())
+                }
+            } else if i < lelems.len() {
+                out.push_str(format("  [{i}]: - {} (extra)\n", lelems[i]).as_str())
+            } else {
+                out.push_str(format("  [{i}]: + {} (missing)\n", relems[i]).as_str())
+            }
+            i = i + 1
+        }
+        return out
+    }
+    if left.contains(" {{ ") && left.ends_with(" }}") && right.contains(" {{ ") && right.ends_with(" }}") {
+        let mut out = String.from("struct diff:\n")
+        let lstart = match left.find_str(" {{ ") {
+            Option.Some(idx) => idx + 3,
+            Option.None => 0,
+        }
+        let rstart = match right.find_str(" {{ ") {
+            Option.Some(idx) => idx + 3,
+            Option.None => 0,
+        }
+        let lbody = left[lstart..left.len() - 2]
+        let rbody = right[rstart..right.len() - 2]
+        let mut lfields: List<String> = List.new()
+        for f in lbody.split(", ") {
+            lfields.push(f.to_string())
+        }
+        let mut rfields: List<String> = List.new()
+        for f in rbody.split(", ") {
+            rfields.push(f.to_string())
+        }
+        let max_len = if lfields.len() > rfields.len() { lfields.len() } else { rfields.len() }
+        let mut i: usize = 0
+        while i < max_len {
+            if i < lfields.len() && i < rfields.len() {
+                if lfields[i] != rfields[i] {
+                    out.push_str(format("  - {}\n  + {}\n", lfields[i], rfields[i]).as_str())
+                }
+            } else if i < lfields.len() {
+                out.push_str(format("  - {}\n", lfields[i]).as_str())
+            } else {
+                out.push_str(format("  + {}\n", rfields[i]).as_str())
+            }
+            i = i + 1
+        }
+        return out
+    }
+    String.new()
+}
+
+/// Soft assertion (#1218): records a failure when `cond` is false and keeps running. The test runner fails the
+/// test at the end with every recorded failure listed in order.
+fn check(cond: bool, message: str = "") {
+    if !cond {
+        let text = if message.len() == 0 {
+            String.from("soft check failed")
+        } else {
+            format("soft check failed: {message}")
+        }
+        record_soft_failure(text.as_str())
+    }
+}
+
+/// Soft equality assertion (#1218): records a failure when `a != b` and keeps running.
+fn check_eq<T: Eq + Debug>(a: T, b: T, message: str = "") {
+    if a != b {
+        let left = format("{a:?}")
+        let right = format("{b:?}")
+        let text = if message.len() == 0 {
+            format("soft check_eq failed: {left} != {right}")
+        } else {
+            format("soft check_eq failed: {left} != {right}: {message}")
+        }
+        record_soft_failure(text.as_str())
+    }
+}
+
+priv fn record_soft_failure(text: str) {
+    match get("BURDIN_SOFT_FAILURES") {
+        Option.Some(path) => {
+            let line = format("{text}\n")
+            match append(path.as_str(), line.as_bytes()) {
+                Result.Ok(()) => {}
+                Result.Err(_) => {}
+            }
+        }
+        Option.None => {
+            eprintln("{text}")
+        }
+    }
+}
+
+/// Asserts that `|a - b| <= tolerance` (#1218).
+fn assert_approx(a: f64, b: f64, tolerance: f64): Result<(), AssertError> {
+    let diff = if a >= b { a - b } else { b - a }
+    if diff <= tolerance {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("assert_approx"),
+            message: format("|{a} - {b}| = {diff} exceeds tolerance {tolerance}"),
+            location: String.from("<assert_approx>"),
+        })
+    }
+}
+
+/// Asserts that `haystack` contains `needle` (#1218).
+fn assert_contains(haystack: str, needle: str): Result<(), AssertError> {
+    if haystack.contains(needle) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("assert_contains"),
+            message: format("{haystack:?} does not contain {needle:?}"),
+            location: String.from("<assert_contains>"),
+        })
+    }
+}
+
+/// Asserts that two slices contain the same elements in any order, reporting missing and extra items (#1218).
+fn assert_unordered_eq<T: Eq + Debug>(a: [T], b: [T]): Result<(), AssertError> {
+    let mut matched: List<bool> = List.new()
+    let mut j: usize = 0
+    while j < b.len() {
+        matched.push(false)
+        j = j + 1
+    }
+    let mut extra: List<String> = List.new()
+    let mut i: usize = 0
+    while i < a.len() {
+        let mut found = false
+        let mut k: usize = 0
+        while k < b.len() {
+            if !matched[k] && a[i] == b[k] {
+                matched[k] = true
+                found = true
+                break
+            }
+            k = k + 1
+        }
+        if !found {
+            extra.push(format("{:?}", a[i]))
+        }
+        i = i + 1
+    }
+    let mut missing: List<String> = List.new()
+    let mut m: usize = 0
+    while m < b.len() {
+        if !matched[m] {
+            missing.push(format("{:?}", b[m]))
+        }
+        m = m + 1
+    }
+    if extra.len() == 0 && missing.len() == 0 {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("assert_unordered_eq"),
+            message: format("unordered collections differ: missing {:?}, extra {:?}", missing, extra),
+            location: String.from("<assert_unordered_eq>"),
+        })
+    }
+}
+
+/// Compares `actual` against the golden file at `path` (#1234). When `BURDIN_UPDATE=1` or `--update-golden` is
+/// active, writes `actual` to `path` instead.
+fn assert_golden(path: str, actual: str): Result<(), AssertError> {
+    let update = match get("BURDIN_UPDATE") {
+        Option.Some(v) => v.as_str() == "1" || v.as_str() == "true",
+        Option.None => false,
+    }
+    if update {
+        match write(path, actual.as_bytes()) {
+            Result.Ok(()) => return Result.Ok(()),
+            Result.Err(e) => {
+                return Result.Err(AssertError.FailedMsg {
+                    condition: String.from("assert_golden"),
+                    message: format("failed to update golden file `{path}`: {e}"),
+                    location: String.from("<assert_golden>"),
+                })
+            }
+        }
+    }
+    if !exists(path) {
+        return Result.Err(AssertError.FailedMsg {
+            condition: String.from("assert_golden"),
+            message: format("golden file `{path}` is missing (run with `--update-golden` to create it)\nactual:\n{actual}"),
+            location: String.from("<assert_golden>"),
+        })
+    }
+    match read(path) {
+        Result.Ok(bytes) => {
+            let expected = String.from_utf8_lossy(bytes.as_slice())
+            let norm_exp = expected.replace("\r\n", "\n")
+            let norm_act = actual.replace("\r\n", "\n")
+            if norm_exp == norm_act {
+                Result.Ok(())
+            } else {
+                let diff = structural_diff(norm_exp.as_str(), norm_act.as_str())
+                Result.Err(AssertError.FailedMsg {
+                    condition: String.from("assert_golden"),
+                    message: format("golden file `{path}` does not match (run with `--update-golden` to update)\n{diff}"),
+                    location: String.from("<assert_golden>"),
+                })
+            }
+        }
+        Result.Err(e) => Result.Err(AssertError.FailedMsg {
+            condition: String.from("assert_golden"),
+            message: format("failed to read golden file `{path}`: {e}"),
+            location: String.from("<assert_golden>"),
+        }),
+    }
+}
+
+/// Ends the current test as **skipped** with `reason` (#1230).
+fn skip(reason: str): ! {
+    match get("BURDIN_TEST_SKIP") {
+        Option.Some(path) => {
+            match write(path.as_str(), reason.as_bytes()) {
+                Result.Ok(()) => {}
+                Result.Err(_) => {}
+            }
+        }
+        Option.None => {
+            eprintln("SKIP: {reason}")
+        }
+    }
+    exit(10)
+}
+
+/// Skips the current test when `cond` is false (#1230).
+fn assume(cond: bool, reason: str = "assumption failed"): Result<(), AssertError> {
+    if !cond {
+        skip(reason)
+    }
+    Result.Ok(())
+}
+
+/// Skips the current test when `a != b` (#1230).
+fn assume_eq<T: Eq + Debug>(a: T, b: T): Result<(), AssertError> {
+    if a != b {
+        let msg = format("assumption failed: {a:?} != {b:?}")
+        skip(msg.as_str())
+    }
+    Result.Ok(())
 }
 
 // lint: allow(dead_code)
