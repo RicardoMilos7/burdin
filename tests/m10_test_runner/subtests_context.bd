@@ -1,0 +1,28 @@
+//@ burdin-test passed=1 failed=1
+
+use std.testing.TestContext
+
+test "dynamic subtests pass" (mut t: TestContext) {
+    t.cleanup(|| {
+        eprintln("cleanup-1")
+    })
+    t.run("first", || {
+        assert_eq(1 + 1, 2)?
+        Result.Ok(())
+    })
+    t.run("second", || {
+        assert_eq(2 * 3, 6)?
+        Result.Ok(())
+    })
+}
+
+test "dynamic subtest failure keeps going" (mut t: TestContext) {
+    t.run("fails", || {
+        assert_eq(1, 2)?
+        Result.Ok(())
+    })
+    t.run("still runs", || {
+        assert_eq(3, 3)?
+        Result.Ok(())
+    })
+}

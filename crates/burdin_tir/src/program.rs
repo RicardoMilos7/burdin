@@ -24,6 +24,10 @@ pub struct Program {
     /// The program's `test` blocks, in declaration order. Only `burdin test` fills this in; a normal build has
     /// none, because test items are stripped before checking.
     pub tests: Vec<TestEntry>,
+    /// Process-level `#[before_all]` and `#[after_all]` lifecycle hooks (issue #1231).
+    pub test_hooks: Vec<TestHookEntry>,
+    /// Functions marked `#[no_mutate]` (or inside a `#![no_mutate]` module) for `burdin test --mutate` (#1226).
+    pub no_mutate_funcs: Vec<FuncId>,
     /// The program's `bench` blocks, in declaration order. Only `burdin bench` fills this in; every other build
     /// has none, because bench items are stripped before checking (`spec/bench.md`, BN1).
     pub benches: Vec<BenchEntry>,
@@ -98,7 +102,7 @@ pub struct AnyVTable {
     pub supers: Vec<usize>,
 }
 
-/// One `test "name" [attrs] { ... }` block, compiled as the function `func`.
+/// One `test "name" { ... }` block, compiled as the function `func`.
 #[derive(Debug)]
 pub struct TestEntry {
     pub name: String,
@@ -106,6 +110,8 @@ pub struct TestEntry {
     /// empty for the package's entry file (`src/main.bd`, `src/lib.bd`) and for a single-file target, so the full
     /// path of a test is `<module>.<name>`, or just `<name>` when the module is empty (spec/test-runner.md).
     pub module: String,
+    /// The enclosing `group "name"` chain from outermost to innermost (issue #1228); empty for top-level tests.
+    pub groups: Vec<String>,
     /// Where the test is declared: the span of its name, for `burdin test --list` and the reports.
     pub span: Span,
     /// The function the runner calls: the test body plus the wrapper that prints an `Err` before returning it.
@@ -115,6 +121,49 @@ pub struct TestEntry {
     pub body: FuncId,
     /// The validated attributes of the test item (spec/test-runner.md).
     pub attrs: TestAttrs,
+}
+
+/// Process-level `#[before_all]` or `#[after_all]` hook (issue #1231).
+#[derive(Clone, Debug)]
+pub struct TestHookEntry {
+    pub kind: TestHookKind,
+    /// Dotted module path of the scope (empty for package root).
+    pub module: String,
+    pub name: String,
+    pub span: Span,
+    pub func: FuncId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestHookKind {
+    BeforeAll,
+    AfterAll,
+}
+
+/// A shared resource lock declared with `#[resource("name")]` or `#[resource("name", read: true)]` (#1221).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceLock {
+    pub name: String,
+    pub read: bool,
+}
+
+/// Serialization mode declared with `#[serial]` or `#[serial(within_module)]` (#1221, #1227).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SerialMode {
+    pub within_module: bool,
+    /// Where the serial requirement came from: `"test"`, `"group"`, `"module"`, or `"manifest"`.
+    pub reason: String,
+}
+
+/// `#[should_not_compile(code: "...", message: "...")]` metadata (#1225).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShouldNotCompile {
+    pub code: Option<String>,
+    pub message: Option<String>,
+    /// The source text of the test body to check independently.
+    pub body_source: String,
+    /// The enclosing module's source text (imports & declarations) needed to check the body.
+    pub module_file: String,
 }
 
 /// One `bench "name" { ... }` block, compiled as the function `func` (`spec/bench.md`, BN1). One call of `func`
@@ -148,6 +197,8 @@ pub struct FuzzEntry {
 pub struct TestAttrs {
     /// `ignore`: do not run the test unless `--ignored` or `--include-ignored` is passed.
     pub ignore: bool,
+    /// Optional reason from `#[ignore("reason")]` (issue #1217).
+    pub ignore_reason: Option<String>,
     /// `timeout(ms)`: override the runner's per-test timeout; `0` means no limit.
     pub timeout_ms: Option<u64>,
     /// `should_panic[(message)]`: the test must abort with a panic, and `message` must appear on stderr.
@@ -155,6 +206,36 @@ pub struct TestAttrs {
     pub should_panic_message: Option<String>,
     /// `should_fail`: the test must return an error instead of passing.
     pub should_fail: bool,
+    /// `#[tag("...")]` tags accumulated from module, enclosing groups, and the test itself (#1221).
+    pub tags: Vec<String>,
+    /// `#[resource("...")]` shared resource locks (#1221).
+    pub resources: Vec<ResourceLock>,
+    /// `#[serial]` or `#[serial(within_module)]` (#1221, #1227).
+    pub serial: Option<SerialMode>,
+    /// `#[only]` focus marker (#1221).
+    pub only: bool,
+    /// `#[retries(n)]` retry budget (#1222).
+    pub retries: u64,
+    /// `#[long]` skipped under `--short` (#1230).
+    pub long: bool,
+    /// `#[pass_env("VAR")]` variables forwarded into the test process (#1230).
+    pub pass_env: Vec<String>,
+    /// Runtime `#[only_if(env: ...)]` / `#[only_if(command: ...)]` (#1230).
+    pub only_if_env: Vec<String>,
+    pub only_if_command: Vec<String>,
+    /// Runtime `#[skip_if(env: ...)]` / `#[skip_if(command: ...)]` (#1230).
+    pub skip_if_env: Vec<String>,
+    pub skip_if_command: Vec<String>,
+    /// Compile-time `#[only_if(os/arch/feature)]` / `#[skip_if(...)]` skip reason (#1230).
+    pub compile_skip_reason: Option<String>,
+    /// `#[should_not_compile(...)]` (#1225).
+    pub should_not_compile: Option<ShouldNotCompile>,
+    /// `#[virtual_time]` (#1224).
+    pub virtual_time: bool,
+    /// `#[deterministic(seed: n)]` (#1224).
+    pub deterministic_seed: Option<u64>,
+    /// `#[property(cases: n)]` (#1223).
+    pub property_cases: Option<u64>,
 }
 
 /// One `extern "C"` declaration. Its parameters are passed by value, as the C ABI expects.
@@ -218,6 +299,9 @@ pub struct Signature {
     /// `next` or `next_back` of an `unsafe` impl of `Iterator` or `DoubleEndedIterator`: the impl promises distinct
     /// items, so a mutable item returned through the iterator's view borrows the collection (RT6).
     pub distinct_items: bool,
+    /// `#[track_caller]` (issue #1233): the caller passes a hidden caller-location string as an extra argument so
+    /// assertions, `panic`, `unwrap`, and `expect` inside this function report the caller's source location.
+    pub track_caller: bool,
 }
 
 impl Signature {
@@ -228,6 +312,14 @@ impl Signature {
 
     /// A signature whose return origins are still to be inferred.
     pub fn new(params: Vec<ParamSig>, ret: Ty, has_self: bool) -> Signature {
-        Signature { params, ret, has_self, ret_origins: Vec::new(), ret_through: false, distinct_items: false }
+        Signature {
+            params,
+            ret,
+            has_self,
+            ret_origins: Vec::new(),
+            ret_through: false,
+            distinct_items: false,
+            track_caller: false,
+        }
     }
 }

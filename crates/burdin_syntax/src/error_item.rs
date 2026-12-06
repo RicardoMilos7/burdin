@@ -489,12 +489,36 @@ fn names_result(ty: &Type, aliases: &HashMap<&str, &Type>) -> bool {
 /// wrapper named `__burdin_test_N` prints the error before returning it to the test runner.
 pub fn wrap_test_failures(file: &mut File, id: FileId, diags: &mut Diagnostics) {
     let _ = &diags;
-    for index in 0..file.tests.len() {
-        let name_span = file.tests[index].name_span;
+    wrap_test_list(&mut file.tests, id);
+    for group in &mut file.groups {
+        wrap_group_tests(group, id);
+    }
+}
+
+fn wrap_group_tests(group: &mut TestGroupDecl, id: FileId) {
+    wrap_test_list(&mut group.tests, id);
+    for child in &mut group.groups {
+        wrap_group_tests(child, id);
+    }
+}
+
+fn wrap_test_list(tests: &mut [TestDecl], id: FileId) {
+    for test in tests {
+        let name_span = test.name_span;
+        let wrapper_name = test.func.name.name.clone();
+        let body_name = format!("{wrapper_name}_body");
+        if !test.params.is_empty() {
+            // Parameterized / fixture / TestContext tests have their 0-arg wrapper(s) generated in sema once
+            // cases, fixtures, and TestContext are resolved. Keep the body function renamed to `*_body`.
+            let mut body = test.func.clone();
+            body.name.name = body_name;
+            test.body_func = body;
+            continue;
+        }
         let text = format!(
             "\
-priv fn __burdin_test_{index}(): Result<()> {{
-    match __burdin_test_{index}_body() {{
+priv fn {wrapper_name}(): Result<()> {{
+    match {body_name}() {{
         Result.Ok(_) => Result.Ok(()),
         Result.Err(__e) => {{
             eprintln(\"{{__e}}\")
@@ -514,9 +538,9 @@ priv fn __burdin_test_{index}(): Result<()> {{
             debug_assert!(false, "the generated test wrapper is not a function");
             continue;
         };
-        let mut body = std::mem::replace(&mut file.tests[index].func, wrapper);
-        body.name.name = format!("__burdin_test_{index}_body");
-        file.tests[index].body_func = body;
+        let mut body = std::mem::replace(&mut test.func, wrapper);
+        body.name.name = body_name;
+        test.body_func = body;
     }
 }
 

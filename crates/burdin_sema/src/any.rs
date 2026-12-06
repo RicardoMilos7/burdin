@@ -154,6 +154,7 @@ impl Globals {
                 ret_origins: Vec::new(),
                 ret_through: false,
                 distinct_items: false,
+                track_caller: false,
             };
             out.push(AnyMethod { name: m.name.clone(), sig, is_unsafe: m.is_unsafe });
         }

@@ -1,0 +1,17 @@
+//@ burdin-test passed=2 failed=0
+
+use std.testing.Arbitrary
+use std.time.{Duration, Instant, sleep}
+
+#[property(cases: 25)]
+test "addition is commutative" (a: i32, b: i32) {
+    assert_eq(a + b, b + a)?
+}
+
+#[virtual_time]
+test "one hour sleep finishes instantly under virtual_time" {
+    let start = Instant.now()
+    sleep(Duration.from_secs(3600))
+    testing.advance(Duration.from_secs(60))
+    assert_eq(start.elapsed().as_secs(), 3660)?
+}

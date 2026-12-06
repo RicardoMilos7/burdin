@@ -399,6 +399,11 @@ Instant {
     /// assert(start.elapsed().as_secs() < 60)
     /// ```
     fn now(): Instant {
+        unsafe {
+            if VIRTUAL_TIME_ACTIVE {
+                return Instant { nanos: VIRTUAL_CLOCK_NANOS }
+            }
+        }
         Instant { nanos: __clock(1) as u64 }
     }
 
@@ -1088,6 +1093,26 @@ ManualClock : Clock {
     }
 }
 
+static mut VIRTUAL_TIME_ACTIVE: bool = false
+static mut VIRTUAL_CLOCK_NANOS: u64 = 0
+
+/// Enables process-local virtual time for `#[virtual_time]` tests (#1224).
+fn enable_virtual_time() {
+    unsafe {
+        VIRTUAL_TIME_ACTIVE = true
+        VIRTUAL_CLOCK_NANOS = 0
+    }
+}
+
+/// Advances the virtual clock by `d` when virtual time is active (#1224).
+fn advance_virtual_time(d: Duration) {
+    unsafe {
+        if VIRTUAL_TIME_ACTIVE {
+            VIRTUAL_CLOCK_NANOS = VIRTUAL_CLOCK_NANOS + d.nanos
+        }
+    }
+}
+
 /// Suspends the current thread for about `d`: the system may round it up to its timer resolution, and a signal can
 /// end a Unix sleep early. A constant evaluation that reaches it fails with E0224.
 ///
@@ -1096,6 +1121,12 @@ ManualClock : Clock {
 /// assert(true)
 /// ```
 fn sleep(d: Duration) {
+    unsafe {
+        if VIRTUAL_TIME_ACTIVE {
+            VIRTUAL_CLOCK_NANOS = VIRTUAL_CLOCK_NANOS + d.nanos
+            return
+        }
+    }
     if in_task() {
         // A task parks on the reactor's timer instead of holding its worker (`spec/io.md`, IO7).
         sleep_async(d.nanos)

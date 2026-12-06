@@ -389,6 +389,12 @@ impl FnCx<'_> {
             }
             params.push(id);
         }
+        if sig.track_caller {
+            let id = self.declare("__burdin_caller_loc", Ty::Str, false, LocalKind::BorrowedParam, f.name.span);
+            self.locals[id.0].by_ref = false;
+            self.caller_loc = Some(id);
+            params.push(id);
+        }
         params
     }
 }

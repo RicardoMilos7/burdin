@@ -102,6 +102,8 @@ struct FnCx<'a> {
     self_ty: Option<Ty>,
     /// The `self` parameter of the method being checked.
     self_local: Option<LocalId>,
+    /// The hidden caller location parameter of a `#[track_caller]` function (#1233).
+    caller_loc: Option<LocalId>,
     /// For a generic instance, the call that first asked for it: where an error its `str` const arguments cause is
     /// reported (RFL15).
     pub(super) origin: Option<Span>,
@@ -188,6 +190,7 @@ impl<'a> FnCx<'a> {
             loops: Vec::new(),
             self_ty,
             self_local: None,
+            caller_loc: None,
             origin: None,
             subst: Vec::new(),
             bounds: Vec::new(),
@@ -214,6 +217,16 @@ impl<'a> FnCx<'a> {
         let file = self.sources.get(span.file);
         let (line, col) = file.line_col(span.lo);
         (file.path.clone(), line as i32, col as i32)
+    }
+
+    /// Expression yielding the caller's `file:line:col` string for `#[track_caller]` (#1233): inside a
+    /// `#[track_caller]` function, forwards the hidden parameter; otherwise emits the literal location of `span`.
+    pub(super) fn caller_loc_expr(&self, span: Span) -> tir::Expr {
+        if let Some(loc_id) = self.caller_loc {
+            return mk(tir::ExprKind::Local(loc_id), Ty::Str, span);
+        }
+        let (path, line, col) = self.location(span);
+        mk(tir::ExprKind::Str(format!("{path}:{line}:{col}")), Ty::Str, span)
     }
 
     fn package(&self) -> usize {

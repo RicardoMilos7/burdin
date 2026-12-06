@@ -23,11 +23,15 @@ impl Ident {
 
 #[derive(Debug, Default, Clone)]
 pub struct File {
+    /// Module-level `#![...]` annotations written at the top of the file (e.g. `#![tag("slow")]`, `#![serial]`).
+    pub annotations: Vec<Annotation>,
     pub items: Vec<Item>,
     pub uses: Vec<UseDecl>,
     /// `test` items. They are kept apart from the other items: only `burdin test` declares and checks them, so a
     /// normal build strips them from the program.
     pub tests: Vec<TestDecl>,
+    /// `group "name" { ... }` nested test groups (issue #1228). Stripped from non-test builds like `tests`.
+    pub groups: Vec<TestGroupDecl>,
     /// `bench` items, kept apart for the same reason: only `burdin bench` declares and checks them
     /// (`spec/bench.md`, BN1).
     pub benches: Vec<BenchDecl>,
@@ -43,20 +47,39 @@ pub struct File {
     pub bodies: Vec<Span>,
 }
 
-/// `test "name" [attrs] { ... }`: a test block. The checker compiles it as an ordinary function with no parameters
-/// that returns `Result<(), AssertError>`, whose body is the block's statements followed by `Ok(())`.
+/// `#[...] test "name" [(params)] { ... }` (and deprecated `test "name" [attrs] { ... }`): a test block.
 #[derive(Debug, Clone)]
 pub struct TestDecl {
     /// The text of the string after `test`.
     pub name: String,
     pub name_span: Span,
-    /// The attributes in `[...]`, as written. The checker validates the names, values, and combinations.
+    /// The `#[...]` annotations written before `test` (issue #1217).
+    pub annotations: Vec<Annotation>,
+    /// The legacy attributes in `[...]` after the name, as written. Deprecated in favor of `#[...]`.
     pub attrs: Vec<TestAttr>,
+    /// Span of the legacy `[...]` attribute list (including brackets), for deprecation warning & `burdin fix`.
+    pub legacy_attrs_span: Option<Span>,
+    /// Optional parameters on `test "name" (a: i32, mut t: TestContext) { ... }` (#1219, #1220, #1223, #1229, #1234).
+    pub params: Vec<Param>,
     /// The function the test is compiled as.
     pub func: FnDecl,
     /// The test block itself, renamed `__burdin_test_N_body`. The wrapper in `func` calls it and prints the error
     /// before returning it (spec/errors.md, ERR9). `burdin test` declares both functions.
     pub body_func: FnDecl,
+    pub span: Span,
+}
+
+/// `#[...] group "name" { ... }`: a nested test group holding tests, sub-groups, hooks, fixtures, and helpers
+/// (issue #1228). `use` is disallowed inside a group and recorded in `uses` so sema reports it.
+#[derive(Debug, Clone)]
+pub struct TestGroupDecl {
+    pub name: String,
+    pub name_span: Span,
+    pub annotations: Vec<Annotation>,
+    pub tests: Vec<TestDecl>,
+    pub groups: Vec<TestGroupDecl>,
+    pub items: Vec<Item>,
+    pub uses: Vec<UseDecl>,
     pub span: Span,
 }
 
@@ -130,8 +153,9 @@ pub enum Item {
 #[derive(Debug, Clone)]
 pub struct AnnotationDecl {
     pub is_priv: bool,
+    pub is_repeatable: bool,
     pub name: Ident,
-    /// The positions it may be written on (`struct`, `enum`, `field`, `variant`, `fn`, `interface`); empty means all.
+    /// The positions it may be written on (`struct`, `enum`, `field`, `variant`, `fn`, `interface`, `test`, `group`, `module`, `param`); empty means all.
     pub targets: Vec<Ident>,
     /// The annotations a declaration that carries this one must also carry.
     pub requires: Vec<Ident>,
@@ -428,6 +452,8 @@ pub enum ParamKind {
 
 #[derive(Debug, Clone)]
 pub struct Param {
+    /// The `#[...]` annotations written before a parameter (e.g. `#[values(1, 2)]`, `#[use_fixture("db")]`, `#[gen(...)]`).
+    pub annotations: Vec<Annotation>,
     pub convention: Convention,
     pub kind: ParamKind,
     /// `= expr` after the type: the value a call may omit (`spec/arguments.md`, AG1). The checker validates it;

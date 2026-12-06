@@ -202,6 +202,10 @@ pub(crate) struct Sema<'t> {
     pub(crate) mode: crate::EntryMode,
     /// The `test` blocks that were declared, in declaration order.
     pub(crate) tests: Vec<tir::TestEntry>,
+    /// Process-level `#[before_all]` and `#[after_all]` lifecycle hooks (#1231).
+    pub(crate) test_hooks: Vec<tir::TestHookEntry>,
+    /// Functions marked `#[no_mutate]` (or inside a `#![no_mutate]` module) (#1226).
+    pub(crate) no_mutate_funcs: Vec<FuncId>,
     /// The `bench` blocks that were declared, in declaration order (`spec/bench.md`).
     pub(crate) benches: Vec<tir::BenchEntry>,
     /// The `fuzz` targets that were declared, in declaration order (`spec/fuzz.md`).
@@ -335,6 +339,8 @@ impl<'t> Sema<'t> {
             drop_checks: Vec::new(),
             mode,
             tests: Vec::new(),
+            test_hooks: Vec::new(),
+            no_mutate_funcs: Vec::new(),
             benches: Vec::new(),
             fuzzes: Vec::new(),
             traces,
@@ -535,6 +541,8 @@ impl<'t> Sema<'t> {
             externs,
             main,
             tests: self.tests,
+            test_hooks: self.test_hooks,
+            no_mutate_funcs: self.no_mutate_funcs,
             benches: self.benches,
             fuzzes: self.fuzzes,
             fuzz_target: None,
