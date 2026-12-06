@@ -22,7 +22,8 @@ fn main() {
 ```
 
 A closure with one expression can be written on one line, as `double` is. A closure with a block body can state its return
-type after the parameters, as `describe` does.
+type after the parameters, as `describe` does. A parameter can also destructure a tuple directly, as in `|(a, b)| a + b`
+or `|(a, b): (i32, i32)| a + b`.
 
 ## Function types
 

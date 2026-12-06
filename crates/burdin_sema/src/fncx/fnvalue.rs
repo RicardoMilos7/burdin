@@ -266,15 +266,29 @@ impl FnCx<'_> {
         // value: a cursor on the value then finds the method call, not one of these names.
         let empty = Span::new(span.file, span.lo, span.lo);
         let params: Vec<ast::ClosureParam> = (0..rest.len())
-            .map(|i| ast::ClosureParam { name: ast::Ident { name: format!("arg{i}"), span: empty }, ty: None })
+            .map(|i| ast::ClosureParam {
+                pattern: ast::Pattern {
+                    kind: ast::PatternKind::Binding {
+                        name: ast::Ident { name: format!("arg{i}"), span: empty },
+                        mutable: false,
+                    },
+                    span: empty,
+                },
+                ty: None,
+            })
             .collect();
-        let args: Vec<ast::Arg> = params
-            .iter()
-            .map(|p| ast::Arg {
+        let args: Vec<ast::Arg> = (0..rest.len())
+            .map(|i| ast::Arg {
                 name: None,
                 mut_marker: false,
                 mut_span: None,
-                expr: ast::Expr { kind: ast::ExprKind::Name { name: p.name.clone(), args: Vec::new() }, span: empty },
+                expr: ast::Expr {
+                    kind: ast::ExprKind::Name {
+                        name: ast::Ident { name: format!("arg{i}"), span: empty },
+                        args: Vec::new(),
+                    },
+                    span: empty,
+                },
             })
             .collect();
         let callee = ast::Expr { kind: ast::ExprKind::Field(Box::new(recv.clone()), name.clone()), span };

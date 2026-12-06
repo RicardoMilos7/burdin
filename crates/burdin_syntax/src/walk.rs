@@ -210,6 +210,7 @@ pub fn walk_expr<V: Visit + ?Sized>(v: &mut V, e: &Expr) {
         }
         K::Closure { params, ret, body } => {
             for p in params {
+                v.pattern(&p.pattern);
                 if let Some(t) = &p.ty {
                     v.ty(t);
                 }

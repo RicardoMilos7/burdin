@@ -357,7 +357,7 @@ impl Fmt<'_> {
         Ok(concat(parts))
     }
 
-    fn primary_pattern(&mut self) -> R<D> {
+    pub(crate) fn primary_pattern(&mut self) -> R<D> {
         match self.kind() {
             TokenKind::Underscore => Ok(self.tok_doc()),
             TokenKind::Mut => {

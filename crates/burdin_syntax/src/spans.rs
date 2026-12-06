@@ -551,7 +551,7 @@ impl Mapper<'_> {
             }
             ExprKind::Closure { params, ret, body } => {
                 for p in params {
-                    self.ident(&mut p.name);
+                    self.pat(&mut p.pattern);
                     if let Some(t) = &mut p.ty {
                         self.ty(t);
                     }

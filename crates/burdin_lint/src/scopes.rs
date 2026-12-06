@@ -312,7 +312,7 @@ impl Visit for Resolver {
                     if let Some(t) = &p.ty {
                         self.ty(t);
                     }
-                    self.declare(&p.name, Kind::Variable, false, false, false);
+                    self.bind_pattern(&p.pattern);
                 }
                 if let Some(r) = ret {
                     self.ty(r);

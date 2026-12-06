@@ -878,10 +878,11 @@ impl FormatSpec {
     }
 }
 
-/// One parameter of a closure: a name and an optional type (`|x: i32, y|`).
+/// One parameter of a closure: a pattern (an identifier, `_`, or a tuple pattern) and an optional type
+/// (`|x: i32, (a, b)|`).
 #[derive(Debug, Clone)]
 pub struct ClosureParam {
-    pub name: Ident,
+    pub pattern: Pattern,
     pub ty: Option<Type>,
 }
 
