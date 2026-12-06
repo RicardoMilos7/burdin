@@ -194,3 +194,50 @@ fn module_paths_reexports_and_the_value_of_a_question_mark() {
     assert_eq!(names, ["Green", "Red"]);
     assert_eq!(s.client.shutdown(), 0);
 }
+
+/// Issue #1246: completing after `.` on a tuple suggests its positional fields (`0`, `1`, ...) with their element
+/// types, including chained tuple accesses like `nested.1.`.
+#[test]
+fn tuple_field_completion_suggests_positional_fields_and_nested_tuples() {
+    let mut s = open();
+    let extra = "\nfn tuple_demo(pair: (i32, String), nested: (usize, (bool, f64))) {\n    let a = pair.\n    let b = nested.1.\n}\n";
+    let edited = format!("{}{extra}", s.text);
+    s.client.change(&s.uri, 2, &edited);
+    s.text = edited;
+
+    let params = s.client.at(&s.uri, &s.text, "pair.\n", 0, 5);
+    let items = s.client.call("textDocument/completion", params).get("items").as_array().to_vec();
+    let f0 = items.iter().find(|i| i.get("label").as_str() == Some("0")).expect("`0` field");
+    let f1 = items.iter().find(|i| i.get("label").as_str() == Some("1")).expect("`1` field");
+    assert_eq!(f0.get("kind").as_i64(), Some(5));
+    assert_eq!(f0.get("detail").as_str(), Some("i32"));
+    assert_eq!(f1.get("kind").as_i64(), Some(5));
+    assert_eq!(f1.get("detail").as_str(), Some("String"));
+
+    let params = s.client.at(&s.uri, &s.text, "nested.1.\n", 0, 9);
+    let items = s.client.call("textDocument/completion", params).get("items").as_array().to_vec();
+    let n0 = items.iter().find(|i| i.get("label").as_str() == Some("0")).expect("nested `0` field");
+    let n1 = items.iter().find(|i| i.get("label").as_str() == Some("1")).expect("nested `1` field");
+    assert_eq!(n0.get("detail").as_str(), Some("bool"));
+    assert_eq!(n1.get("detail").as_str(), Some("f64"));
+
+    assert_eq!(s.client.shutdown(), 0);
+}
+
+/// Issue #1247: hovering over parameters of an incomplete brace-less lambda (such as `.fold(0, |acc, x| )`) still
+/// displays their inferred types.
+#[test]
+fn hover_on_incomplete_braceless_lambda_parameters_shows_inferred_types() {
+    let mut s = open();
+    let extra = "\nfn fold_demo(xs: [i32; 3]) {\n    let sum = xs.fold(0, |acc, x| )\n}\n";
+    let edited = format!("{}{extra}", s.text);
+    s.client.change(&s.uri, 2, &edited);
+    s.text = edited;
+
+    let acc = s.hover("|acc, x|", 1);
+    assert!(acc.contains("acc: i32"), "expected inferred type for `acc`, got:\n{acc}");
+    let x = s.hover("|acc, x|", 6);
+    assert!(x.contains("x: i32"), "expected inferred type for `x`, got:\n{x}");
+
+    assert_eq!(s.client.shutdown(), 0);
+}
