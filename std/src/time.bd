@@ -1093,10 +1093,15 @@ ManualClock : Clock {
     }
 }
 
-static mut VIRTUAL_TIME_ACTIVE: bool = false
-static mut VIRTUAL_CLOCK_NANOS: u64 = 0
+priv static mut VIRTUAL_TIME_ACTIVE: bool = false
+priv static mut VIRTUAL_CLOCK_NANOS: u64 = 0
 
 /// Enables process-local virtual time for `#[virtual_time]` tests (#1224).
+///
+/// ```burdin,no_run
+/// use std.time.enable_virtual_time
+/// enable_virtual_time()
+/// ```
 fn enable_virtual_time() {
     unsafe {
         VIRTUAL_TIME_ACTIVE = true
@@ -1105,6 +1110,11 @@ fn enable_virtual_time() {
 }
 
 /// Advances the virtual clock by `d` when virtual time is active (#1224).
+///
+/// ```burdin,no_run
+/// use std.time.{Duration, advance_virtual_time}
+/// advance_virtual_time(Duration.from_millis(10))
+/// ```
 fn advance_virtual_time(d: Duration) {
     unsafe {
         if VIRTUAL_TIME_ACTIVE {

@@ -1,6 +1,4 @@
-// Assertions and the panicking placeholders (spec/stdlib.md): `assert`, `assert_eq`, `assert_ne`, their debug-only
-// forms, snapshots, the test-mode forms `burdin test` binds instead (spec/errors.md, ERR9), and `unreachable`,
-// `todo`, and `unimplemented`.
+// Assertions and panicking placeholders (spec/stdlib.md, spec/errors.md ERR9).
 
 use anyerror.Error
 use env.get
@@ -413,6 +411,10 @@ priv fn structural_diff(left: str, right: str): String {
 
 /// Soft assertion (#1218): records a failure when `cond` is false and keeps running. The test runner fails the
 /// test at the end with every recorded failure listed in order.
+///
+/// ```
+/// check(1 + 1 == 2)
+/// ```
 fn check(cond: bool, message: str = "") {
     if !cond {
         let text = if message.len() == 0 {
@@ -425,6 +427,10 @@ fn check(cond: bool, message: str = "") {
 }
 
 /// Soft equality assertion (#1218): records a failure when `a != b` and keeps running.
+///
+/// ```
+/// check_eq(2 + 2, 4)
+/// ```
 fn check_eq<T: Eq + Debug>(a: T, b: T, message: str = "") {
     if a != b {
         let left = format("{a:?}")
@@ -452,6 +458,10 @@ priv fn record_soft_failure(text: str) {
 }
 
 /// Asserts that `|a - b| <= tolerance` (#1218).
+///
+/// ```
+/// assert(assert_approx(1.0, 1.001, 0.01).is_ok())
+/// ```
 fn assert_approx(a: f64, b: f64, tolerance: f64): Result<(), AssertError> {
     let diff = if a >= b { a - b } else { b - a }
     if diff <= tolerance {
@@ -466,6 +476,10 @@ fn assert_approx(a: f64, b: f64, tolerance: f64): Result<(), AssertError> {
 }
 
 /// Asserts that `haystack` contains `needle` (#1218).
+///
+/// ```
+/// assert(assert_contains("hello world", "world").is_ok())
+/// ```
 fn assert_contains(haystack: str, needle: str): Result<(), AssertError> {
     if haystack.contains(needle) {
         Result.Ok(())
@@ -479,6 +493,12 @@ fn assert_contains(haystack: str, needle: str): Result<(), AssertError> {
 }
 
 /// Asserts that two slices contain the same elements in any order, reporting missing and extra items (#1218).
+///
+/// ```
+/// let a = List.from([1, 2, 3])
+/// let b = List.from([3, 1, 2])
+/// assert(assert_unordered_eq(a.as_slice(), b.as_slice()).is_ok())
+/// ```
 fn assert_unordered_eq<T: Eq + Debug>(a: [T], b: [T]): Result<(), AssertError> {
     let mut matched: List<bool> = List.new()
     let mut j: usize = 0
@@ -525,6 +545,10 @@ fn assert_unordered_eq<T: Eq + Debug>(a: [T], b: [T]): Result<(), AssertError> {
 
 /// Compares `actual` against the golden file at `path` (#1234). When `BURDIN_UPDATE=1` or `--update-golden` is
 /// active, writes `actual` to `path` instead.
+///
+/// ```burdin,no_run
+/// let _ = assert_golden("expected.txt", "hello")
+/// ```
 fn assert_golden(path: str, actual: str): Result<(), AssertError> {
     let update = match get("BURDIN_UPDATE") {
         Option.Some(v) => v.as_str() == "1" || v.as_str() == "true",
@@ -576,6 +600,10 @@ fn assert_golden(path: str, actual: str): Result<(), AssertError> {
 }
 
 /// Ends the current test as **skipped** with `reason` (#1230).
+///
+/// ```burdin,no_run
+/// skip("not supported on this host")
+/// ```
 fn skip(reason: str): ! {
     match get("BURDIN_TEST_SKIP") {
         Option.Some(path) => {
@@ -590,6 +618,10 @@ fn skip(reason: str): ! {
 }
 
 /// Skips the current test when `cond` is false (#1230).
+///
+/// ```
+/// assert(assume(true).is_ok())
+/// ```
 fn assume(cond: bool, reason: str = "assumption failed"): Result<(), AssertError> {
     if !cond {
         skip(reason)
@@ -598,6 +630,10 @@ fn assume(cond: bool, reason: str = "assumption failed"): Result<(), AssertError
 }
 
 /// Skips the current test when `a != b` (#1230).
+///
+/// ```
+/// assert(assume_eq(2, 2).is_ok())
+/// ```
 fn assume_eq<T: Eq + Debug>(a: T, b: T): Result<(), AssertError> {
     if a != b {
         let msg = format("assumption failed: {a:?} != {b:?}")

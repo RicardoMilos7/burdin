@@ -530,6 +530,12 @@ impl FnCx<'_> {
         if lhs.ty == Ty::Error || rhs.ty == Ty::Error {
             return None;
         }
+        // Only activate power-assertion bindings for Copy primitive values so we never move a non-Copy place,
+        // extend a view borrow past a temporary, or trigger operator checks on raw pointers (`CPtr`).
+        let is_power_ty = |ty: &Ty| matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char);
+        if !is_power_ty(&lhs.ty) || !is_power_ty(&rhs.ty) {
+            return None;
+        }
         let lhs_debug = self.globals.has_debug(&lhs.ty);
         let rhs_debug = self.globals.has_debug(&rhs.ty);
         let lhs_local = self.declare_hidden("__pa_lhs", lhs.ty.clone(), false, tir::LocalKind::Owned);
