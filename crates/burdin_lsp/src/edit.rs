@@ -1600,6 +1600,12 @@ pub(crate) fn receiver_type(
             let owner = base_type(&receiver_type(a, ix, all, path, text, ti.checked_sub(2)?)?);
             field_type(all, &owner, name)
         }
+        // `pair.0`: the tuple element's type, read from the tuple before the dot.
+        Tk::Num if dot_before(ix, ti) => {
+            let idx: usize = text.get(tok.lo as usize..tok.hi as usize)?.parse().ok()?;
+            let owner = receiver_type(a, ix, all, path, text, ti.checked_sub(2)?)?;
+            tuple_elements(&owner).into_iter().nth(idx)
+        }
         Tk::Ident(name) => a
             .and_then(|a| a.local_before(path, name, tok.lo))
             .filter(|t| usable(t))
@@ -2011,10 +2017,10 @@ fn generic_bound(detail: &str, method: &str, name: &str) -> Option<String> {
 /// parameter list of the function around it, and the token of the list's opening `|`.
 pub(crate) fn closure_param_decl(ix: &FileIndex, text: &str, at: u32, name: &str) -> Option<(usize, usize)> {
     let is_pipe = |k: usize| text.get(ix.tokens[k].lo as usize..ix.tokens[k].hi as usize) == Some("|");
-    let function = ix.function_around(at)?;
+    let min_lo = ix.function_around(at).map_or(0, |f| f.span.0);
     (1..ix.tokens.len()).rev().find_map(|j| {
         let t = &ix.tokens[j];
-        if t.lo > at || t.lo < function.span.0 || t.ident() != Some(name) {
+        if t.lo > at || t.lo < min_lo || t.ident() != Some(name) {
             return None;
         }
         let mut k = j - 1;
@@ -2075,15 +2081,61 @@ fn closure_param_type(
         _ => receiver_type(a, ix, all, path, text, receiver)?,
     };
     let method = find_method(all, &owner, callee)?;
-    let param = param_types(&method.detail).into_iter().nth(commas)?;
-    let fn_ty = match fn_type_params(&param) {
+    let params = param_types(&method.detail);
+    let param = params.get(commas)?;
+    let fn_ty = match fn_type_params(param) {
         Some(params) => params,
         None => fn_type_params(&generic_bound(&method.detail, &method.name, param.trim())?)?,
     };
     let ty = fn_ty.into_iter().nth(index)?;
-    let ty = instantiate(all, &owner, method, &explicit, &ty);
+    let mut ty = instantiate(all, &owner, method, &explicit, &ty);
+    // A method type parameter not named in the receiver or explicit type arguments (such as `B` in
+    // `fold(init: B, f: Fn(B, T): B)`) is inferred from an earlier argument whose parameter has that type.
+    if is_type_parameter(ty.trim_start_matches('&')) {
+        let param_name = ty.trim_start_matches('&');
+        if let Some(inferred) = arg_type_for_param(a, ix, all, path, text, open, pipe, &params, param_name) {
+            ty = if ty.starts_with('&') { format!("&{inferred}") } else { inferred };
+        }
+    }
     // An `Iterator` adapter's `T` is the item type, which only the iterator's own declaration says.
     (usable(&ty) && !is_type_parameter(ty.trim_start_matches('&'))).then_some(ty)
+}
+
+/// The type of an argument before `pipe` in the call starting at `open` whose parameter type in `params` is
+/// `param_name` (for example, `0` gives `i32` for `B` in `.fold(0, |acc, x| ...)`).
+#[allow(clippy::too_many_arguments)]
+fn arg_type_for_param(
+    a: Option<&Answering<'_>>,
+    ix: &FileIndex,
+    all: &[(String, Item)],
+    path: &str,
+    text: &str,
+    open: usize,
+    pipe: usize,
+    params: &[String],
+    param_name: &str,
+) -> Option<String> {
+    let mut depth = 0i32;
+    let mut arg_idx = 0usize;
+    let mut arg_start = open + 1;
+    for k in (open + 1)..pipe {
+        match ix.tokens[k].kind {
+            Tk::LParen | Tk::LBracket | Tk::LBrace => depth += 1,
+            Tk::RParen | Tk::RBracket | Tk::RBrace => depth -= 1,
+            Tk::Comma if depth == 0 => {
+                if params.get(arg_idx).is_some_and(|p| p.trim() == param_name)
+                    && k > arg_start
+                    && let Some(t) = receiver_type(a, ix, all, path, text, k - 1).filter(|t| usable(t))
+                {
+                    return Some(t);
+                }
+                arg_idx += 1;
+                arg_start = k + 1;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The return type of the function `name`, preferring the file's own over the standard library's.
@@ -2170,6 +2222,16 @@ fn type_members(all: &[(String, Item)], name: &str, out: &mut Completions) {
 /// a `List` needs `as_slice()` for the slice extensions (`spec/stdlib.md`, "Slices"). An `Iterable` (an array, a
 /// `List`, a `Map`, a range, or any type with an `Iterable` block) has the `Iterator` adapters and consumers directly,
 /// but not `next` or `next_back` (`spec/iterators.md`, IT10).
+/// The element types of a tuple type `(T, U, ...)`, or empty when `ty` is not a non-unit tuple.
+fn tuple_elements(ty: &str) -> Vec<String> {
+    let shown = ty.trim().trim_start_matches('&').trim();
+    if shown.starts_with('(') && shown.ends_with(')') && shown != "()" {
+        crate::index::split_top_level(&shown[1..shown.len() - 1])
+    } else {
+        Vec::new()
+    }
+}
+
 fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
     let owners = Owners::of(ty);
     let owner = base_type(ty);
@@ -2187,7 +2249,11 @@ fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
     // implements (issue #1130).
     let shown = ty.trim().trim_start_matches('&').trim();
     let range = matches!(owner, "Range" | "RangeInclusive");
-    let tuple = shown.starts_with('(') && shown != "()";
+    let elems = tuple_elements(shown);
+    let tuple = !elems.is_empty();
+    for (i, elem) in elems.iter().enumerate() {
+        out.add(&i.to_string(), 5, elem, None, 0);
+    }
     if tuple || range || matches!(owners, Owners::Sequence { array: true, .. }) {
         out.add("clone", 2, &format!("fn clone(self): {shown}"), Some("A copy, field by field."), 1);
         out.add("cmp", 2, &format!("fn cmp(self, other: {shown}): Ordering"), Some("The order, through `Ord`."), 1);

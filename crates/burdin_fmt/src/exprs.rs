@@ -220,7 +220,10 @@ impl Fmt<'_> {
                 }
                 TokenKind::Dot if self.nl() && self.dot_starts_arm() => break,
                 TokenKind::Dot => {
-                    let after_int = self.pos > 0 && matches!(self.toks[self.pos - 1].kind, TokenKind::Int(_));
+                    // Only an integer literal head (`1.\n2`) needs a line break before `.0`; a tuple field index
+                    // (`x.1.0`) stays on one line.
+                    let after_int =
+                        segs.is_empty() && self.pos > 0 && matches!(self.toks[self.pos - 1].kind, TokenKind::Int(_));
                     // After `break 'a` a dot on the same line would start a target-typed value, so the field stays on its own line.
                     let after_label = self.pos > 0 && matches!(self.toks[self.pos - 1].kind, TokenKind::Label(_));
                     let dot = self.tok_doc();

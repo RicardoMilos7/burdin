@@ -26,6 +26,16 @@ fn a_tuple_field_of_an_integer_is_not_read_as_a_float() {
 }
 
 #[test]
+fn chained_tuple_field_access_stays_on_one_line() {
+    // Issue #1248: `x.1.0` is a chained tuple field access, not an integer literal followed by `.0`.
+    let out = format(
+        "fn main() {\n    let p = xs.iter().enumerate().fold(1, |acc: i32, x: (usize, (i32, i32))| acc * x.1.0)\n}\n",
+    );
+    assert!(out.contains("x.1.0"), "{out}");
+    assert!(!out.contains("x.1.\n"), "{out}");
+}
+
+#[test]
 fn comments_after_a_priv_keyword_stay_separate_comments() {
     let out = format("priv// a\n// b\n// c\nfn f() {}\n");
     for c in ["// a", "// b", "// c"] {
