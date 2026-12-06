@@ -125,6 +125,8 @@ impl Sema<'_> {
             self.globals.snapshot_gen = generic(&self.globals, "assert_snapshot");
             self.globals.snapshot_debug_gen = generic(&self.globals, "snapshot_debug");
             self.globals.snapshot_display_gen = generic(&self.globals, "snapshot_display");
+            self.globals.testing_caller_fn = func(&self.globals, "caller");
+            self.globals.location_from_str_fn = func(&self.globals, "location_from_str");
             if self.mode == crate::EntryMode::Test {
                 self.globals.test_assert = func(&self.globals, "test_assert");
                 self.globals.test_assert_eq = generic(&self.globals, "test_assert_eq");
@@ -146,15 +148,20 @@ impl Sema<'_> {
             })
             .collect();
         // The public names each standard module exports.
-        type Exports =
-            (Vec<(String, Global)>, Vec<(String, TypeName)>, Vec<(String, usize)>, Vec<(String, Vec<usize>)>);
+        type Exports = (
+            Vec<(String, Global)>,
+            Vec<(String, TypeName)>,
+            Vec<(String, usize)>,
+            Vec<(String, Vec<usize>)>,
+            Vec<(String, usize)>,
+        );
         let mut exports: Vec<Exports> = Vec::new();
         for &src in &std_modules {
             // The facts of the `target` and `build` modules are lowercase constants (`target.os`, `build.debug`;
-            // issue #398). Copied everywhere they would shadow the `env` module and turn a `let arch = ...` into a
-            // constant pattern, so they are reached through their module (or a `use`) instead.
-            let qualified_only =
-                matches!(self.globals.modules[src].path.as_slice(), [m] if m == "target" || m == "build");
+            // issue #398), and `testing` holds test helpers (`testing.seed()`, `testing.caller()`). Copied
+            // everywhere they could shadow user names, so their values are reached through their module (or a
+            // `use`) instead — while `testing`'s annotations are always exported into the prelude.
+            let qualified_only = matches!(self.globals.modules[src].path.as_slice(), [m] if m == "target" || m == "build" || m == "testing");
             let values = self.globals.modules[src]
                 .values
                 .keys()
@@ -180,7 +187,28 @@ impl Sema<'_> {
                 .filter(|name| !self.globals.modules[src].extension_priv.get(*name).copied().unwrap_or(false))
                 .filter_map(|name| self.globals.exported_extension(src, name).map(|e| (name.clone(), e)))
                 .collect();
-            exports.push((values, types, ifaces, extensions));
+            let annotations = self.globals.modules[src]
+                .annotations
+                .iter()
+                .filter(|(name, _)| !self.globals.modules[src].annotation_priv.get(*name).copied().unwrap_or(false))
+                .map(|(name, &id)| (name.clone(), id))
+                .collect();
+            exports.push((values, types, ifaces, extensions, annotations));
+        }
+        // Standard library modules also see the built-in annotations (e.g. `#[ignore]`, `#[track_caller]`) so
+        // `std/src/*.bd` tests and helpers can use them without importing `testing`.
+        for (i, &src) in std_modules.iter().enumerate() {
+            if exports[i].4.is_empty() {
+                continue;
+            }
+            for module in 0..self.globals.modules.len() {
+                if module == src || self.globals.modules[module].package != std_id {
+                    continue;
+                }
+                for (name, id) in &exports[i].4 {
+                    self.globals.modules[module].annotations.entry(name.clone()).or_insert(*id);
+                }
+            }
         }
         // The methods of `Option` and `Result` (`option.bd`) are extensions, and the standard library's own modules
         // call them without a `use`, so every std module sees that module's extensions.
@@ -213,7 +241,7 @@ impl Sema<'_> {
             for (name, target) in &aliases {
                 self.globals.modules[module].modules.entry(name.clone()).or_insert(*target);
             }
-            for (values, types, ifaces, extensions) in &exports {
+            for (values, types, ifaces, extensions, annotations) in &exports {
                 for (name, global) in values {
                     if own_modules.contains(name) {
                         continue;
@@ -225,6 +253,9 @@ impl Sema<'_> {
                 }
                 for (name, iface) in ifaces {
                     self.globals.modules[module].ifaces.entry(name.clone()).or_insert(*iface);
+                }
+                for (name, id) in annotations {
+                    self.globals.modules[module].annotations.entry(name.clone()).or_insert(*id);
                 }
                 // Two standard modules may extend different receivers under one name (`Option.replace` and
                 // `str.replace`), so the prelude collects the extensions of all of them.

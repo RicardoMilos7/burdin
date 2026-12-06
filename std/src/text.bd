@@ -1511,7 +1511,8 @@ test "find_str finds the first occurrence" {
     assert_eq("".find_str("a"), Option.None)?
 }
 
-test "slicing inside a character aborts" [should_panic] {
+#[should_panic]
+test "slicing inside a character aborts" {
     let _ = "héllo"[0..2]
 }
 
@@ -2189,7 +2190,8 @@ test "text characters" {
 
 // `insert_str` panics when its byte index splits a character.
 
-test "string edit boundary aborts" [should_panic("insert_str: the index is not a character boundary")] {
+#[should_panic("insert_str: the index is not a character boundary")]
+test "string edit boundary aborts" {
     let mut s = String.from("é")
     s.insert_str(1, "x")
     println("{s}")
@@ -2197,18 +2199,21 @@ test "string edit boundary aborts" [should_panic("insert_str: the index is not a
 
 // `replace_range` panics when its range is reversed or past the end.
 
-test "string edit bounds aborts" [should_panic("replace_range: the range is out of bounds")] {
+#[should_panic("replace_range: the range is out of bounds")]
+test "string edit bounds aborts" {
     let mut s = String.from("abc")
     s.replace_range(2, 1, "x")
     println("{s}")
 }
 
-test "string empty pattern" [should_panic("replace: the pattern is empty")] {
+#[should_panic("replace: the pattern is empty")]
+test "string empty pattern" {
     println("before")
     println("{"abc".replace("", "x")}")
 }
 
-test "string empty separator" [should_panic("split: the separator is empty")] {
+#[should_panic("split: the separator is empty")]
+test "string empty separator" {
     println("before")
     println("{"abc".split("").count()}")
 }
@@ -2216,7 +2221,8 @@ test "string empty separator" [should_panic("split: the separator is empty")] {
 // The end of a slice that splits a multi-byte character panics instead of making a half-character `str` (issue
 // #916). `s[1..2]` ends inside `ñ`, so `chars()` never sees a non-UTF-8 text.
 
-test "string slice end aborts" [should_panic("slice: the index is not a character boundary")] {
+#[should_panic("slice: the index is not a character boundary")]
+test "string slice end aborts" {
     let s = "añb"
     println("before")
     let bad = s[1..2]
@@ -2228,7 +2234,8 @@ test "string slice end aborts" [should_panic("slice: the index is not a characte
 // A slice of a `String` whose start splits a multi-byte character panics (issue #916). Byte 2 of "añb" is the second
 // byte of `ñ`, so the slice is refused before any text is made from it.
 
-test "string slice start aborts" [should_panic("slice: the index is not a character boundary")] {
+#[should_panic("slice: the index is not a character boundary")]
+test "string slice start aborts" {
     let owned = String.from("añb")
     println("before")
     let bad = owned[2..3]
@@ -2237,7 +2244,8 @@ test "string slice start aborts" [should_panic("slice: the index is not a charac
 
 // `truncate` panics when the new length is past the end (`truncate` is `replace_range` to the end).
 
-test "string truncate bounds aborts" [should_panic("replace_range: the range is out of bounds")] {
+#[should_panic("replace_range: the range is out of bounds")]
+test "string truncate bounds aborts" {
     let mut s = String.from("abc")
     s.truncate(9)
     println("{s}")

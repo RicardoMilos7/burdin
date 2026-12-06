@@ -32,6 +32,8 @@ pub(super) struct DocAttrs {
     pub(super) should_panic: bool,
     pub(super) compile_fail: bool,
     pub(super) compile_fail_code: Option<String>,
+    /// Expected stdout from a trailing `// Output:` or `// Unordered output:` comment (#1235).
+    pub(super) expected_output: Option<(String, bool)>,
 }
 
 /// One doc test: a Burdin code block of one doc comment, with everything building and reporting it need.
@@ -106,6 +108,7 @@ pub(super) fn cases(examples: &[DocExample], qualify: bool) -> Vec<super::TestCa
             super::TestCase {
                 package: example.package.clone(),
                 module: example.module.clone(),
+                groups: Vec::new(),
                 name,
                 local,
                 display,
@@ -305,10 +308,20 @@ impl FileContext<'_> {
                 // An empty block has nothing to test.
                 continue;
             }
-            let (attrs, warnings) = parse_attrs(info);
+            let (mut attrs, warnings) = parse_attrs(info);
             let fence_span = comment.lines[*line];
+            let fence_line = line_of(self.line_starts, fence_span.lo);
             for warning in warnings {
-                eprintln!("warning: {}:{}: {warning}", self.file, line_of(self.line_starts, fence_span.lo));
+                eprintln!("warning: {}:{}: {warning}", self.file, fence_line);
+            }
+            let (_, expected_output) = markdown::split_doc_output(block_text);
+            if expected_output.is_some() && (attrs.no_run || attrs.compile_fail || attrs.should_panic) {
+                eprintln!(
+                    "warning: {}:{}: `// Output:` comment is ignored on a block with `no_run`, `compile_fail`, or `should_panic`",
+                    self.file, fence_line
+                );
+            } else {
+                attrs.expected_output = expected_output;
             }
             let mut doc_lines = Vec::with_capacity(lines.len());
             for (j, content) in lines.iter().enumerate() {
@@ -621,6 +634,7 @@ fn build_one(
             stderr: Vec::new(),
             note: Some(note),
             duration: started.elapsed(),
+            ..Outcome::default()
         }));
     }
     if example.attrs.no_run {
@@ -630,6 +644,7 @@ fn build_one(
             stderr: Vec::new(),
             note: None,
             duration: started.elapsed(),
+            ..Outcome::default()
         }));
     }
     let checked = checked.expect("no errors means checking produced a program");
@@ -675,6 +690,7 @@ fn failed_build(
         stderr: stderr.text.into_bytes(),
         note,
         duration,
+        ..Outcome::default()
     })
 }
 

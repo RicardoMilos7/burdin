@@ -1,0 +1,3314 @@
+// The Burdin testing library (`spec/test-runner.md`): built-in test annotations, caller location tracking,
+// test context, soft assertions, fixtures, matchers, test doubles, property testing, and virtual time.
+
+use assert.{AssertError, assert_unordered_eq, skip}
+use env.{get, remove, set}
+use fmt.{Debug, Display, Formatter}
+use fs.{append, create_dir_all, exists, read, remove_dir_all}
+use io.IoError
+use net.TcpListener
+use path.Path
+use reflect.TypeKind
+use text.{contains, ends_with, lines, replace, split, trim}
+use time.{Duration, Instant, advance_virtual_time, sleep}
+
+// --- Built-in test annotations (#1217, #1219-#1234) -----------------------------------------------------------
+
+/// Marks a test or group as ignored; an optional reason is shown in the summary and `--list`.
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation ignore on test, group {
+    reason: Option<str> = Option.None,
+}
+
+/// Overrides the per-test timeout in milliseconds (`0` disables the timeout).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation timeout on test, group {
+    ms: u64,
+}
+
+/// Expects the test to end in a panic abort, optionally containing `message` on stderr.
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation should_panic on test {
+    message: Option<str> = Option.None,
+}
+
+/// Expects the test to return `Result.Err`. Conflicts with `should_panic`.
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation should_fail on test conflicts should_panic
+
+/// Propagates the caller's source location into assertions, `panic`, `unwrap`, and `expect` inside this function (#1233).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation track_caller on fn
+
+/// Attaches one or more tags to a test, group, or module (#1221).
+///
+/// `ignore
+/// #[tag]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation tag repeatable on test, group, module {
+    name: str,
+}
+
+/// Declares a shared resource lock; `read: true` allows concurrent readers (#1221).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation resource repeatable on test, group {
+    name: str,
+    read: bool = false,
+}
+
+/// Serializes execution globally or `within_module` (#1221, #1227).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation serial on test, group, module {
+    mode: Option<str> = Option.None,
+}
+
+/// Focuses local runs on only the marked tests; rejected under `--ci` / `CI=true` (#1221).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation only on test, group
+
+/// Retries a failing test up to `count` times; a test passing after retry is reported as flaky (#1222).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation retries on test, group {
+    count: u64,
+}
+
+/// Runs the test only when the compile-time or runtime condition holds (#1230).
+///
+/// `ignore
+/// #[only_if]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation only_if repeatable on test, group {
+    os: Option<str> = Option.None,
+    arch: Option<str> = Option.None,
+    feature: Option<str> = Option.None,
+    env: Option<str> = Option.None,
+    command: Option<str> = Option.None,
+}
+
+/// Skips the test when the compile-time or runtime condition holds (#1230).
+///
+/// `ignore
+/// #[skip_if]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation skip_if repeatable on test, group {
+    os: Option<str> = Option.None,
+    arch: Option<str> = Option.None,
+    feature: Option<str> = Option.None,
+    env: Option<str> = Option.None,
+    command: Option<str> = Option.None,
+}
+
+/// Passes an environment variable from the runner into the isolated test process (#1230).
+///
+/// `ignore
+/// #[pass_env]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation pass_env repeatable on test, group {
+    name: str,
+}
+
+/// Skips the test when `burdin test --short` is active (#1230).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation long on test, group
+
+/// Lifecycle hooks (#1231).
+///
+/// `ignore
+/// #[before_each]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation before_each on fn
+/// Built-in test annotation .
+///
+/// `ignore
+/// #[after_each]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation after_each on fn
+/// Built-in test annotation .
+///
+/// `ignore
+/// #[before_all]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation before_all on fn
+/// Built-in test annotation .
+///
+/// `ignore
+/// #[after_all]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation after_all on fn
+
+/// Dependency-injected test fixtures (#1220).
+///
+/// `ignore
+/// #[fixture]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation fixture on fn {
+    name: Option<str> = Option.None,
+}
+
+/// Built-in test annotation .
+///
+/// `ignore
+/// #[use_fixture]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation use_fixture on param {
+    name: str,
+}
+
+/// Parameterized and table-driven tests (#1219).
+///
+/// `ignore
+/// #[case]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation case repeatable on test
+/// Built-in test annotation .
+///
+/// `ignore
+/// #[values]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation values on param
+
+/// Built-in test annotation .
+///
+/// `ignore
+/// #[cases_from]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation cases_from on test {
+    path: str,
+}
+
+/// File-driven tests with golden outputs (#1234).
+///
+/// `ignore
+/// #[files]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation files on test {
+    glob: str,
+    exclude: Option<str> = Option.None,
+}
+
+/// Compile-fail test checked independently by the runner (#1225).
+///
+/// `ignore
+/// #[should_not_compile]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation should_not_compile on test {
+    code: Option<str> = Option.None,
+    message: Option<str> = Option.None,
+}
+
+/// Property-based test (#1223).
+///
+/// `ignore
+/// #[property]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation property on test {
+    cases: u64 = 100,
+}
+
+/// Generator steering for `Arbitrary` fields and property parameters (#1223).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation gen on field, param {
+    range: Option<str> = Option.None,
+    len: Option<str> = Option.None,
+    regex: Option<str> = Option.None,
+    with: Option<str> = Option.None,
+}
+
+/// Virtual clock and timers for deterministic time tests (#1224).
+///
+/// `ignore
+/// #[virtual_time]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation virtual_time on test, group
+
+/// Single-threaded seed-controlled task scheduler (#1224).
+///
+/// `ignore
+/// #[deterministic]
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation deterministic on test, group {
+    seed: u64 = 0,
+}
+
+/// Excludes a function or module from `burdin test --mutate` (#1226).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+annotation no_mutate on fn, module
+
+// --- Caller location (#1233) ----------------------------------------------------------------------------------
+
+/// A source location (`file:line:col`) returned by `testing.caller()`.
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct Location : Clone, Eq, Debug {
+    file: String,
+    line: u32,
+    col: u32,
+}
+
+Location : Display {
+    /// Testing helper fmt.
+    ///
+    /// `ignore
+    /// // See std.testing.fmt
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn fmt(self, mut f: Formatter) {
+        f.write_str(format("{}:{}:{}", self.file, self.line, self.col))
+    }
+}
+
+/// Parses a `file:line:col` location string into a `Location`.
+priv fn location_from_str(s: str): Location {
+    let mut parts: List<String> = List.new()
+    for part in s.split(":") {
+        parts.push(part.to_string())
+    }
+    let n = parts.len()
+    if n >= 3 {
+        let col = parse_u32_simple(parts[n - 1].as_str())
+        let line = parse_u32_simple(parts[n - 2].as_str())
+        // Rejoin everything before the last two colons (handles Windows drive letters like C:\...).
+        let mut file = String.new()
+        let mut i: usize = 0
+        while i < n - 2 {
+            if i > 0 {
+                file.push_str(":")
+            }
+            file.push_str(parts[i].as_str())
+            i = i + 1
+        }
+        Location { file, line, col }
+    } else {
+        Location { file: s.to_string(), line: 0, col: 0 }
+    }
+}
+
+priv fn parse_u32_simple(s: str): u32 {
+    let mut acc: u32 = 0
+    for b in s.as_bytes() {
+        if b >= 48 && b <= 57 {
+            acc = acc * 10 + (b - 48) as u32
+        }
+    }
+    acc
+}
+
+/// Returns the source location of the caller. Inside a `#[track_caller]` function this returns the
+/// outermost non-`#[track_caller]` call site; the compiler rewrites calls to `caller()` with the
+/// location string.
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn caller(): Location {
+    location_from_str("<unknown>:0:0")
+}
+
+// --- Runner environment helpers (#1222, #1230, #1231, #1234) --------------------------------------------------
+
+/// The seed for the current `burdin test` run (`--seed` / `BURDIN_TEST_SEED`), or `0` outside a test run.
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn seed(): u64 {
+    match get("BURDIN_TEST_SEED") {
+        Option.Some(text) => parse_u64_simple(text.as_str()),
+        Option.None => 0,
+    }
+}
+
+priv fn parse_u64_simple(s: str): u64 {
+    let mut acc: u64 = 0
+    for b in s.as_bytes() {
+        if b >= 48 && b <= 57 {
+            acc = acc * 10 + (b - 48) as u64
+        }
+    }
+    acc
+}
+
+/// Advances virtual time by `d` in a `#[virtual_time]` test (#1224).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn advance(d: Duration) {
+    advance_virtual_time(d)
+}
+
+/// `true` when `burdin test --short` is active (`BURDIN_TEST_SHORT=1`).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn short(): bool {
+    match get("BURDIN_TEST_SHORT") {
+        Option.Some(text) => text.as_str() == "1" || text.as_str() == "true",
+        Option.None => false,
+    }
+}
+
+/// Path to a named file inside the shared directory created for `#[before_all]` / `#[after_all]` hooks
+/// (`BURDIN_TEST_SHARED`, #1231).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn shared_file(name: str): Path {
+    match get("BURDIN_TEST_SHARED") {
+        Option.Some(dir) => Path.new(dir.as_str()).join(name),
+        Option.None => Path.new(name),
+    }
+}
+
+/// Parses `//@ key value` directives from a test input file (#1234).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn directives(input: str): List<(String, String)> {
+    let mut out: List<(String, String)> = List.new()
+    for line in input.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("//@") {
+            let rest = trimmed[3..trimmed.len()].trim()
+            if rest.len() == 0 {
+                continue
+            }
+            match rest.find(' ') {
+                Option.Some(idx) => {
+                    let key = rest[0..idx].trim().to_string()
+                    let val = rest[idx + 1..rest.len()].trim().to_string()
+                    out.push((key, val))
+                }
+                Option.None => { out.push((rest.to_string(), String.new())) }
+            }
+        }
+    }
+    out
+}
+
+// --- Dynamic subtests & TestContext (#1229, #1230, #1231) -----------------------------------------------------
+
+/// Teardown action registered via `t.cleanup(...)` (#1231).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+interface Cleanup {
+    /// Testing helper run.
+    ///
+    /// `ignore
+    /// // See std.testing.run
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn run(self)
+}
+
+priv struct CleanupFn<F: Fn()> {
+    f: F,
+}
+
+CleanupFn<F> : Cleanup where F: Fn() {
+    /// Testing helper run.
+    ///
+    /// `ignore
+    /// // See std.testing.run
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn run(self) {
+        (self.f)()
+    }
+}
+
+/// Per-test context passed to `test "name" (mut t: TestContext) { ... }`.
+/// Carries dynamic subtests (`t.run`), runtime skips (`t.skip`), LIFO teardown (`t.cleanup`), and logs (`t.log`).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct TestContext {
+    prefix: String,
+    failed: bool,
+    cleanups: List<any Cleanup>,
+    logs: List<String>,
+}
+
+TestContext {
+    /// Testing helper new.
+    ///
+    /// `ignore
+    /// // See std.testing.new
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn new(prefix: str = ""): TestContext {
+        TestContext {
+            prefix: prefix.to_string(),
+            failed: false,
+            cleanups: List.new(),
+            logs: List.new(),
+        }
+    }
+
+    /// Runs a named dynamic subtest, recording its verdict and continuing after a child failure (#1229).
+    ///
+    /// `ignore
+    /// // See std.testing.run
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn run<F: FnMut(): Result<()>>(mut self, name: str, own body: F) {
+        let mut f = body
+        let full = if self.prefix.len() == 0 { name.to_string() } else { format("{}/{name}", self.prefix) }
+        // Check optional subtest filter (`burdin test "parent/child"`).
+        match get("BURDIN_SUBTEST_FILTER") {
+            Option.Some(filter) => {
+                if filter.len() > 0 && !full.contains(filter.as_str()) {
+                    return
+                }
+            }
+            Option.None => {}
+        }
+        record_subtest("start", full.as_str(), "")
+        match f() {
+            Result.Ok(()) => { record_subtest("pass", full.as_str(), "") }
+            Result.Err(e) => {
+                self.failed = true
+                let msg = format("{e}")
+                eprintln("FAIL subtest {full}: {msg}")
+                record_subtest("fail", full.as_str(), msg.as_str())
+            }
+        }
+    }
+
+    /// Runs a nested dynamic subtest with its own child `TestContext` (#1229).
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn run_nested<F: FnMut(TestContext): Result<()>>(mut self, name: str, own body: F) {
+        let mut f = body
+        let full = if self.prefix.len() == 0 { name.to_string() } else { format("{}/{name}", self.prefix) }
+        record_subtest("start", full.as_str(), "")
+        let child = TestContext.new(full.as_str())
+        match f(child) {
+            Result.Ok(()) => { record_subtest("pass", full.as_str(), "") }
+            Result.Err(e) => {
+                self.failed = true
+                let msg = format("{e}")
+                eprintln("FAIL subtest {full}: {msg}")
+                record_subtest("fail", full.as_str(), msg.as_str())
+            }
+        }
+    }
+
+    /// Skips the current test with `reason` (#1230).
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn skip(mut self, reason: str): ! {
+        self.run_cleanups()
+        skip(reason)
+    }
+
+    /// Registers a teardown callback run in LIFO order when the test ends (#1231).
+    ///
+    /// `ignore
+    /// // See std.testing.cleanup
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn cleanup<F: Fn()>(mut self, own f: F) {
+        let c: any Cleanup = CleanupFn { f }
+        self.cleanups.push(c)
+    }
+
+    /// Logs a message associated with this test (#1229).
+    ///
+    /// `ignore
+    /// // See std.testing.log
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn log(mut self, msg: str) {
+        self.logs.push(msg.to_string())
+        eprintln("[log] {msg}")
+    }
+
+    /// Executes all registered cleanups in reverse (LIFO) order.
+    ///
+    /// `ignore
+    /// // See std.testing.run_cleanups
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn run_cleanups(mut self) {
+        while self.cleanups.len() > 0 {
+            match self.cleanups.pop() {
+                Option.Some(c) => c.run(),
+                Option.None => break,
+            }
+        }
+    }
+
+    /// Finalizes the context: runs cleanups and returns `Err` if any subtest failed.
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn finish(mut self): Result<(), AssertError> {
+        self.run_cleanups()
+        if self.failed {
+            Result.Err(AssertError.FailedMsg {
+                condition: String.from("subtests"),
+                message: String.from("one or more subtests failed"),
+                location: String.from("<subtest>"),
+            })
+        } else {
+            Result.Ok(())
+        }
+    }
+}
+
+priv fn record_subtest(event: str, name: str, msg: str) {
+    match get("BURDIN_SUBTESTS") {
+        Option.Some(path) => {
+            let safe_msg = msg.replace("\n", "\\n")
+            let line = format("{event}\t{name}\t{safe_msg}\n")
+            match append(path.as_str(), line.as_bytes()) {
+                Result.Ok(()) => {}
+                Result.Err(_) => {}
+            }
+        }
+        Option.None => {}
+    }
+}
+
+// --- Built-in test fixtures (#1220) ---------------------------------------------------------------------------
+
+/// A temporary directory created for a test and removed on `Drop` (#1220).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct TempDir {
+    path: String,
+}
+
+TempDir {
+    /// Testing helper new.
+    ///
+    /// `ignore
+    /// // See std.testing.new
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn new(name: str = "burdin_tmp"): TempDir {
+        let p = format("./{name}")
+        match create_dir_all(p.as_str()) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {}
+        }
+        TempDir { path: p }
+    }
+
+    /// Testing helper path.
+    ///
+    /// `ignore
+    /// // See std.testing.path
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn path(self): Path {
+        Path.new(self.path.as_str())
+    }
+}
+
+TempDir : Drop {
+    /// Testing helper drop.
+    ///
+    /// `ignore
+    /// // See std.testing.drop
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn drop(mut self) {
+        match remove_dir_all(self.path.as_str()) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {}
+        }
+    }
+}
+
+/// An OS-assigned free local TCP port on 127.0.0.1 (#1220).
+///
+/// `ignore
+/// // See std.testing.FreePort
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct FreePort {
+    port: u16,
+}
+
+FreePort {
+    /// Testing helper acquire.
+    ///
+    /// `ignore
+    /// // See std.testing.acquire
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn acquire(): FreePort {
+        match TcpListener.bind("127.0.0.1:0") {
+            Result.Ok(listener) => {
+                let p = match listener.local_addr() {
+                    Result.Ok(a) => a.port,
+                    Result.Err(_) => 0,
+                }
+                FreePort { port: p }
+            }
+            Result.Err(_) => FreePort { port: 0 },
+        }
+    }
+}
+
+/// A local TCP listener bound to 127.0.0.1 on an ephemeral port (#1220).
+///
+/// `ignore
+/// // See std.testing.TestServer
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct TestServer {
+    listener: TcpListener,
+    port: u16,
+}
+
+TestServer {
+    /// Testing helper start.
+    ///
+    /// `ignore
+    /// // See std.testing.start
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn start(): Result<TestServer, IoError> {
+        let listener = TcpListener.bind("127.0.0.1:0")?
+        let local = listener.local_addr()?
+        Result.Ok(TestServer { listener, port: local.port })
+    }
+}
+
+/// Sets an environment variable for the duration of a test and restores its previous value on `Drop` (#1220).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct EnvVar {
+    name: String,
+    previous: Option<String>,
+}
+
+EnvVar {
+    /// Testing helper set.
+    ///
+    /// `ignore
+    /// // See std.testing.set
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn set(name: str, value: str): EnvVar {
+        let previous = get(name)
+        match set(name, value) {
+            Result.Ok(()) => {}
+            Result.Err(_) => {}
+        }
+        EnvVar { name: name.to_string(), previous }
+    }
+}
+
+EnvVar : Drop {
+    /// Testing helper drop.
+    ///
+    /// `ignore
+    /// // See std.testing.drop
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn drop(mut self) {
+        match self.previous {
+            Option.Some(prev) => {
+                match set(self.name.as_str(), prev.as_str()) {
+                    Result.Ok(()) => {}
+                    Result.Err(_) => {}
+                }
+            }
+            Option.None => {
+                match remove(self.name.as_str()) {
+                    Result.Ok(()) => {}
+                    Result.Err(_) => {}
+                }
+            }
+        }
+    }
+}
+
+// --- Deterministic test fakes: FakeEnv, FakeRng, FakeNet (#1224) ----------------------------------------------
+
+/// In-memory environment variable table for deterministic tests (#1224).
+///
+/// `ignore
+/// // See std.testing.FakeEnv
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct FakeEnv {
+    entries: List<(String, String)>,
+}
+
+FakeEnv {
+    /// Testing helper new.
+    ///
+    /// `ignore
+    /// // See std.testing.new
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn new(): FakeEnv {
+        FakeEnv { entries: List.new() }
+    }
+
+    /// Testing helper set.
+    ///
+    /// `ignore
+    /// // See std.testing.set
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn set(mut self, key: str, value: str) {
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            let matched = self.entries[i].0.as_str() == key
+            if matched {
+                self.entries[i] = (key.to_string(), value.to_string())
+                return
+            }
+            i = i + 1
+        }
+        self.entries.push((key.to_string(), value.to_string()))
+    }
+
+    /// Testing helper get.
+    ///
+    /// `ignore
+    /// // See std.testing.get
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn get(self, key: str): Option<String> {
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            if self.entries[i].0.as_str() == key {
+                return Option.Some(self.entries[i].1.clone())
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    /// Testing helper remove.
+    ///
+    /// `ignore
+    /// // See std.testing.remove
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn remove(mut self, key: str): Option<String> {
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            let matched = self.entries[i].0.as_str() == key
+            if matched {
+                let prev = self.entries[i].1.clone()
+                self.entries.remove(i)
+                return Option.Some(prev)
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    /// Testing helper contains.
+    ///
+    /// `ignore
+    /// // See std.testing.contains
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn contains(self, key: str): bool {
+        self.get(key).is_some()
+    }
+}
+
+/// Deterministic seeded PRNG for tests (#1224).
+///
+/// `ignore
+/// // See std.testing.FakeRng
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct FakeRng {
+    state: u64,
+}
+
+FakeRng {
+    /// Testing helper from_seed.
+    ///
+    /// `ignore
+    /// // See std.testing.from_seed
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn from_seed(seed: u64): FakeRng {
+        let fallback: u64 = 0x9e3779b97f4a7c15
+        FakeRng { state: if seed == 0 { fallback } else { seed } }
+    }
+
+    /// Testing helper next_u64.
+    ///
+    /// `ignore
+    /// // See std.testing.next_u64
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn next_u64(mut self): u64 {
+        self.state = self.state.wrapping_add(0x9e3779b97f4a7c15)
+        let mut z = self.state
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+        z ^ (z >> 31)
+    }
+
+    /// Testing helper next_bool.
+    ///
+    /// `ignore
+    /// // See std.testing.next_bool
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn next_bool(mut self): bool {
+        (self.next_u64() & 1) == 1
+    }
+
+    /// Testing helper range_i64.
+    ///
+    /// `ignore
+    /// // See std.testing.range_i64
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn range_i64(mut self, lo: i64, hi: i64): i64 {
+        if hi <= lo {
+            return lo
+        }
+        let span = (hi - lo) as u64
+        lo + (self.next_u64() % span) as i64
+    }
+
+    /// Testing helper range_usize.
+    ///
+    /// `ignore
+    /// // See std.testing.range_usize
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn range_usize(mut self, lo: usize, hi: usize): usize {
+        if hi <= lo {
+            return lo
+        }
+        let span = (hi - lo) as u64
+        lo + (self.next_u64() % span) as usize
+    }
+}
+
+/// In-process deterministic packet network for tests, with optional seeded packet loss (#1224).
+///
+/// `ignore
+/// // See std.testing.FakeNet
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct FakeNet {
+    rng: FakeRng,
+    drop_percent: u64,
+    packets: List<(String, String, String)>,
+}
+
+FakeNet {
+    /// Testing helper new.
+    ///
+    /// `ignore
+    /// // See std.testing.new
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn new(seed: u64 = 1): FakeNet {
+        FakeNet { rng: FakeRng.from_seed(seed), drop_percent: 0, packets: List.new() }
+    }
+
+    /// Testing helper set_drop_rate.
+    ///
+    /// `ignore
+    /// // See std.testing.set_drop_rate
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn set_drop_rate(mut self, percent: u64) {
+        self.drop_percent = if percent > 100 { 100 } else { percent }
+    }
+
+    /// Sends `payload` from `from` to `to`. Returns `false` if dropped by `drop_rate`.
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn send(mut self, from: str, to: str, payload: str): bool {
+        if self.drop_percent > 0 && (self.rng.next_u64() % 100) < self.drop_percent {
+            return false
+        }
+        self.packets.push((from.to_string(), to.to_string(), payload.to_string()))
+        true
+    }
+
+    /// Receives the oldest queued packet addressed to `to` as `(from, payload)`.
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn recv(mut self, to: str): Option<(String, String)> {
+        let mut i: usize = 0
+        while i < self.packets.len() {
+            let matched = self.packets[i].1.as_str() == to
+            if matched {
+                let from = self.packets[i].0.clone()
+                let payload = self.packets[i].2.clone()
+                self.packets.remove(i)
+                return Option.Some((from, payload))
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    /// Testing helper pending.
+    ///
+    /// `ignore
+    /// // See std.testing.pending
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn pending(self, to: str): usize {
+        let mut count: usize = 0
+        let mut i: usize = 0
+        while i < self.packets.len() {
+            if self.packets[i].1.as_str() == to {
+                count = count + 1
+            }
+            i = i + 1
+        }
+        count
+    }
+
+    /// Testing helper clear.
+    ///
+    /// `ignore
+    /// // See std.testing.clear
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn clear(mut self) {
+        self.packets = List.new()
+    }
+}
+
+// --- Test doubles: Calls & Answers (#1236 Option 1) -----------------------------------------------------------
+
+/// Records calls made to a hand-written fake or spy (#1236).
+///
+/// `ignore
+/// // See std.testing.Calls
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct Calls<Args> {
+    entries: List<Args>,
+}
+
+Calls<Args> {
+    /// Testing helper new.
+    ///
+    /// `ignore
+    /// // See std.testing.new
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn new(): Calls<Args> {
+        Calls { entries: List<Args>.new() }
+    }
+
+    /// Testing helper record.
+    ///
+    /// `ignore
+    /// // See std.testing.record
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn record(mut self, own args: Args) {
+        self.entries.push(args)
+    }
+
+    /// Testing helper len.
+    ///
+    /// `ignore
+    /// // See std.testing.len
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn len(self): usize {
+        self.entries.len()
+    }
+
+    /// Testing helper is_empty.
+    ///
+    /// `ignore
+    /// // See std.testing.is_empty
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn is_empty(self): bool {
+        self.entries.len() == 0
+    }
+
+    /// Testing helper assert_called_times.
+    ///
+    /// `ignore
+    /// // See std.testing.assert_called_times
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn assert_called_times(self, expected: usize): Result<(), AssertError> {
+        if self.entries.len() == expected {
+            Result.Ok(())
+        } else {
+            Result.Err(AssertError.FailedMsg {
+                condition: String.from("Calls.assert_called_times"),
+                message: format("expected {} call(s), got {}", expected, self.entries.len()),
+                location: String.from("<Calls>"),
+            })
+        }
+    }
+}
+
+Calls<Args> where Args: Eq + Debug {
+    /// Testing helper assert_called_with.
+    ///
+    /// `ignore
+    /// // See std.testing.assert_called_with
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn assert_called_with(self, expected: Args): Result<(), AssertError> {
+        let mut i: usize = 0
+        while i < self.entries.len() {
+            if self.entries[i] == expected {
+                return Result.Ok(())
+            }
+            i = i + 1
+        }
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("Calls.assert_called_with"),
+            message: format("expected a call with {:?}, recorded calls: {:?}", expected, self.entries),
+            location: String.from("<Calls>"),
+        })
+    }
+}
+
+/// Canned answers for a hand-written fake, keyed by argument or returned in sequence (#1236).
+///
+/// `ignore
+/// // See std.testing.Answers
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct Answers<Args, Ret> {
+    by_arg: List<(Args, Ret)>,
+    sequence: List<Ret>,
+    seq_index: usize,
+}
+
+Answers<Args, Ret> {
+    /// Testing helper new.
+    ///
+    /// `ignore
+    /// // See std.testing.new
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn new(): Answers<Args, Ret> {
+        Answers { by_arg: List<(Args, Ret)>.new(), sequence: List<Ret>.new(), seq_index: 0 }
+    }
+
+    /// Testing helper on.
+    ///
+    /// `ignore
+    /// // See std.testing.on
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn on(mut self, own args: Args, own ret: Ret) {
+        self.by_arg.push((args, ret))
+    }
+
+    /// Testing helper push_sequence.
+    ///
+    /// `ignore
+    /// // See std.testing.push_sequence
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn push_sequence(mut self, own ret: Ret) {
+        self.sequence.push(ret)
+    }
+}
+
+Answers<Args, Ret>
+where
+    Args: Eq,
+    Ret: Clone,
+{
+    /// Testing helper answer.
+    ///
+    /// `ignore
+    /// // See std.testing.answer
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn answer(mut self, args: Args): Option<Ret> {
+        let mut i: usize = 0
+        while i < self.by_arg.len() {
+            if self.by_arg[i].0 == args {
+                return Option.Some(self.by_arg[i].1.clone())
+            }
+            i = i + 1
+        }
+        if self.seq_index < self.sequence.len() {
+            let v = self.sequence[self.seq_index].clone()
+            self.seq_index = self.seq_index + 1
+            return Option.Some(v)
+        }
+        Option.None
+    }
+}
+
+// --- Composable Matchers & eventually/continually (#1232) -----------------------------------------------------
+
+/// Composable matcher interface (#1232).
+///
+/// `ignore
+/// // See std.testing.Matcher
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+interface Matcher<T> {
+    /// Testing helper matches.
+    ///
+    /// `ignore
+    /// // See std.testing.matches
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn matches(self, v: T): bool
+    /// Testing helper describe.
+    ///
+    /// `ignore
+    /// // See std.testing.describe
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn describe(self): String
+    /// Testing helper describe_mismatch.
+    ///
+    /// `ignore
+    /// // See std.testing.describe_mismatch
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn describe_mismatch(self, v: T): String
+}
+
+/// Negates an inner matcher (#1232).
+///
+/// `ignore
+/// // See std.testing.NotMatcher
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct NotMatcher<M> {
+    inner: M,
+}
+
+NotMatcher<M> : Matcher<T>
+where
+    M: Matcher<T>,
+    T: Debug + Clone,
+{
+    /// Testing helper matches.
+    ///
+    /// `ignore
+    /// // See std.testing.matches
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn matches(self, v: T): bool {
+        !self.inner.matches(v)
+    }
+    /// Testing helper describe.
+    ///
+    /// `ignore
+    /// // See std.testing.describe
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn describe(self): String {
+        format("not ({})", self.inner.describe())
+    }
+    /// Testing helper describe_mismatch.
+    ///
+    /// `ignore
+    /// // See std.testing.describe_mismatch
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn describe_mismatch(self, v: T): String {
+        format("{v:?} matched {}", self.inner.describe())
+    }
+}
+
+/// Testing helper not.
+///
+/// `ignore
+/// // See std.testing.not
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn not<M>(own inner: M): NotMatcher<M> {
+    NotMatcher { inner }
+}
+
+/// Matches when both `first` and `second` match (#1232).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct AllOf<A, B> {
+    first: A,
+    second: B,
+}
+
+AllOf<A, B> : Matcher<T>
+where
+    A: Matcher<T>,
+    B: Matcher<T>,
+    T: Clone,
+{
+    /// Testing helper matches.
+    ///
+    /// `ignore
+    /// // See std.testing.matches
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn matches(self, v: T): bool {
+        self.first.matches(v.clone()) && self.second.matches(v)
+    }
+    /// Testing helper describe.
+    ///
+    /// `ignore
+    /// // See std.testing.describe
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn describe(self): String {
+        format("({}) and ({})", self.first.describe(), self.second.describe())
+    }
+    /// Testing helper describe_mismatch.
+    ///
+    /// `ignore
+    /// // See std.testing.describe_mismatch
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn describe_mismatch(self, v: T): String {
+        if !self.first.matches(v.clone()) {
+            self.first.describe_mismatch(v)
+        } else {
+            self.second.describe_mismatch(v)
+        }
+    }
+}
+
+/// Testing helper all_of.
+///
+/// `ignore
+/// // See std.testing.all_of
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn all_of<A, B>(own first: A, own second: B): AllOf<A, B> {
+    AllOf { first, second }
+}
+
+/// Matches when either `first` or `second` matches (#1232).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct AnyOf<A, B> {
+    first: A,
+    second: B,
+}
+
+AnyOf<A, B> : Matcher<T>
+where
+    A: Matcher<T>,
+    B: Matcher<T>,
+    T: Clone,
+{
+    /// Testing helper matches.
+    ///
+    /// `ignore
+    /// // See std.testing.matches
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn matches(self, v: T): bool {
+        self.first.matches(v.clone()) || self.second.matches(v)
+    }
+    /// Testing helper describe.
+    ///
+    /// `ignore
+    /// // See std.testing.describe
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn describe(self): String {
+        format("({}) or ({})", self.first.describe(), self.second.describe())
+    }
+    /// Testing helper describe_mismatch.
+    ///
+    /// `ignore
+    /// // See std.testing.describe_mismatch
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn describe_mismatch(self, v: T): String {
+        format("neither matched: {} and {}", self.first.describe_mismatch(v.clone()), self.second.describe_mismatch(v))
+    }
+}
+
+/// Testing helper any_of.
+///
+/// `ignore
+/// // See std.testing.any_of
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn any_of<A, B>(own first: A, own second: B): AnyOf<A, B> {
+    AnyOf { first, second }
+}
+
+/// Fluent assertion helpers (`should_be`, `should_not_be`, `should_satisfy`, `should`, #1232).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn should_be<T: Eq + Debug>(actual: T, expected: T): Result<(), AssertError> {
+    if actual == expected {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be"),
+            message: format("expected {:?}, got {:?}", expected, actual),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper should_not_be.
+///
+/// `ignore
+/// // See std.testing.should_not_be
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn should_not_be<T: Eq + Debug>(actual: T, unexpected: T): Result<(), AssertError> {
+    if actual != unexpected {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_not_be"),
+            message: format("expected value not to be {:?}", unexpected),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper should_be_in.
+///
+/// `ignore
+/// // See std.testing.should_be_in
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn should_be_in<T: Eq + Debug>(actual: T, list: [T]): Result<(), AssertError> {
+    let mut i: usize = 0
+    while i < list.len() {
+        if actual == list[i] {
+            return Result.Ok(())
+        }
+        i = i + 1
+    }
+    Result.Err(AssertError.FailedMsg {
+        condition: String.from("should_be_in"),
+        message: format("{:?} was not found in expected values", actual),
+        location: String.from("<matcher>"),
+    })
+}
+
+/// Testing helper should_satisfy.
+///
+/// `ignore
+/// // See std.testing.should_satisfy
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn should_satisfy<T: Debug + Clone, F: Fn(T): bool>(actual: T, pred: F): Result<(), AssertError> {
+    if pred(actual.clone()) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_satisfy"),
+            message: format("{:?} did not satisfy predicate", actual),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper should.
+///
+/// `ignore
+/// // See std.testing.should
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn should<T: Clone, M: Matcher<T>>(actual: T, matcher: M): Result<(), AssertError> {
+    if matcher.matches(actual.clone()) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should"),
+            message: matcher.describe_mismatch(actual),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper i32.should_be.
+///
+/// `ignore
+/// // See std.testing.i32.should_be
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn i32.should_be(self, expected: i32): Result<(), AssertError> {
+    should_be(self, expected)
+}
+/// Testing helper i32.should_not_be.
+///
+/// `ignore
+/// // See std.testing.i32.should_not_be
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn i32.should_not_be(self, unexpected: i32): Result<(), AssertError> {
+    should_not_be(self, unexpected)
+}
+/// Testing helper i64.should_be.
+///
+/// `ignore
+/// // See std.testing.i64.should_be
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn i64.should_be(self, expected: i64): Result<(), AssertError> {
+    should_be(self, expected)
+}
+/// Testing helper i64.should_not_be.
+///
+/// `ignore
+/// // See std.testing.i64.should_not_be
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn i64.should_not_be(self, unexpected: i64): Result<(), AssertError> {
+    should_not_be(self, unexpected)
+}
+/// Testing helper bool.should_be.
+///
+/// `ignore
+/// // See std.testing.bool.should_be
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn bool.should_be(self, expected: bool): Result<(), AssertError> {
+    should_be(self, expected)
+}
+/// Testing helper str.should_be.
+///
+/// `ignore
+/// // See std.testing.str.should_be
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn str.should_be(self, expected: str): Result<(), AssertError> {
+    should_be(self, expected)
+}
+/// Testing helper String.should_be.
+///
+/// `ignore
+/// // See std.testing.String.should_be
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn String.should_be(self, expected: String): Result<(), AssertError> {
+    should_be(self, expected)
+}
+
+/// Testing helper i64.should_be_between.
+///
+/// `ignore
+/// // See std.testing.i64.should_be_between
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn i64.should_be_between(self, lo: i64, hi: i64): Result<(), AssertError> {
+    if self >= lo && self <= hi {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_between"),
+            message: format("expected {self} to be between {lo} and {hi}"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper i64.should_be_positive.
+///
+/// `ignore
+/// // See std.testing.i64.should_be_positive
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn i64.should_be_positive(self): Result<(), AssertError> {
+    if self > 0 {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_positive"),
+            message: format("expected {self} to be positive"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper f64.should_be_close_to.
+///
+/// `ignore
+/// // See std.testing.f64.should_be_close_to
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn f64.should_be_close_to(self, expected: f64, tolerance: f64): Result<(), AssertError> {
+    let diff = if self >= expected { self - expected } else { expected - self }
+    if diff <= tolerance {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_close_to"),
+            message: format("expected {self} to be within {tolerance} of {expected} (diff = {diff})"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper str.should_start_with.
+///
+/// `ignore
+/// // See std.testing.str.should_start_with
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn str.should_start_with(self, prefix: str): Result<(), AssertError> {
+    if self.starts_with(prefix) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_start_with"),
+            message: format("expected {self:?} to start with {prefix:?}"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper str.should_end_with.
+///
+/// `ignore
+/// // See std.testing.str.should_end_with
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn str.should_end_with(self, suffix: str): Result<(), AssertError> {
+    if self.ends_with(suffix) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_end_with"),
+            message: format("expected {self:?} to end with {suffix:?}"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper str.should_contain.
+///
+/// `ignore
+/// // See std.testing.str.should_contain
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn str.should_contain(self, needle: str): Result<(), AssertError> {
+    if self.contains(needle) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_contain"),
+            message: format("expected {self:?} to contain {needle:?}"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Matches `self` against a glob-style pattern (`*` any chars, `?` single char) (#1232).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn str.should_match(self, pattern: str): Result<(), AssertError> {
+    if glob_match_bytes(self.as_bytes(), pattern.as_bytes()) {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_match"),
+            message: format("expected {self:?} to match pattern {pattern:?}"),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+priv fn glob_match_bytes(text: [u8], pat: [u8]): bool {
+    let mut ti: usize = 0
+    let mut pi: usize = 0
+    let mut star_pi: Option<usize> = Option.None
+    let mut star_ti: usize = 0
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == 63 || pat[pi] == text[ti]) {
+            ti = ti + 1
+            pi = pi + 1
+        } else if pi < pat.len() && pat[pi] == 42 {
+            star_pi = Option.Some(pi)
+            star_ti = ti
+            pi = pi + 1
+        } else {
+            match star_pi {
+                Option.Some(sp) => {
+                    pi = sp + 1
+                    star_ti = star_ti + 1
+                    ti = star_ti
+                }
+                Option.None => return false,
+            }
+        }
+    }
+    while pi < pat.len() && pat[pi] == 42 {
+        pi = pi + 1
+    }
+    pi == pat.len()
+}
+
+/// Testing helper List.
+///
+/// `ignore
+/// // See std.testing.List
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn List<T>.should_contain(self, item: T): Result<(), AssertError> where T: Eq + Debug {
+    let mut i: usize = 0
+    while i < self.len() {
+        if self[i] == item {
+            return Result.Ok(())
+        }
+        i = i + 1
+    }
+    Result.Err(AssertError.FailedMsg {
+        condition: String.from("should_contain"),
+        message: format("expected {:?} to contain {:?}", self, item),
+        location: String.from("<matcher>"),
+    })
+}
+
+/// Testing helper List.
+///
+/// `ignore
+/// // See std.testing.List
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn List<T>.should_contain_all(self, items: [T]): Result<(), AssertError> where T: Eq + Debug {
+    let mut k: usize = 0
+    while k < items.len() {
+        let mut found = false
+        let mut i: usize = 0
+        while i < self.len() {
+            if self[i] == items[k] {
+                found = true
+                break
+            }
+            i = i + 1
+        }
+        if !found {
+            return Result.Err(AssertError.FailedMsg {
+                condition: String.from("should_contain_all"),
+                message: format("expected {:?} to contain {:?}", self, items[k]),
+                location: String.from("<matcher>"),
+            })
+        }
+        k = k + 1
+    }
+    Result.Ok(())
+}
+
+/// Testing helper List.
+///
+/// `ignore
+/// // See std.testing.List
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn List<T>.should_contain_exactly(self, items: [T]): Result<(), AssertError> where T: Eq + Debug {
+    if self.len() != items.len() {
+        return Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_contain_exactly"),
+            message: format("expected {} element(s), got {} ({:?})", items.len(), self.len(), self),
+            location: String.from("<matcher>"),
+        })
+    }
+    let mut i: usize = 0
+    while i < self.len() {
+        if self[i] != items[i] {
+            return Result.Err(AssertError.FailedMsg {
+                condition: String.from("should_contain_exactly"),
+                message: format("mismatch at index {i}: expected {:?}, got {:?}", items[i], self[i]),
+                location: String.from("<matcher>"),
+            })
+        }
+        i = i + 1
+    }
+    Result.Ok(())
+}
+
+/// Testing helper List.
+///
+/// `ignore
+/// // See std.testing.List
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn List<T>.should_contain_exactly_in_any_order(self, items: [T]): Result<(), AssertError> where T: Eq + Debug {
+    assert_unordered_eq(self.as_slice(), items)
+}
+
+/// Testing helper List.
+///
+/// `ignore
+/// // See std.testing.List
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn List<T>.should_all<F: Fn(T): bool>(self, pred: F): Result<(), AssertError> where T: Clone + Debug {
+    let mut i: usize = 0
+    while i < self.len() {
+        if !pred(self[i].clone()) {
+            return Result.Err(AssertError.FailedMsg {
+                condition: String.from("should_all"),
+                message: format("element at index {i} ({:?}) did not satisfy predicate", self[i]),
+                location: String.from("<matcher>"),
+            })
+        }
+        i = i + 1
+    }
+    Result.Ok(())
+}
+
+/// Testing helper List.
+///
+/// `ignore
+/// // See std.testing.List
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn List<T>.should_have_len(self, expected: usize): Result<(), AssertError> {
+    if self.len() == expected {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_have_len"),
+            message: format("expected length {expected}, got {}", self.len()),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper List.
+///
+/// `ignore
+/// // See std.testing.List
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn List<T>.should_be_empty(self): Result<(), AssertError> where T: Debug {
+    if self.len() == 0 {
+        Result.Ok(())
+    } else {
+        Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_empty"),
+            message: format("expected empty list, got {:?}", self),
+            location: String.from("<matcher>"),
+        })
+    }
+}
+
+/// Testing helper List.
+///
+/// `ignore
+/// // See std.testing.List
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn List<T>.should_be_sorted(self): Result<(), AssertError> where T: Ord + Debug {
+    let mut i: usize = 1
+    while i < self.len() {
+        if self[i] < self[i - 1] {
+            return Result.Err(AssertError.FailedMsg {
+                condition: String.from("should_be_sorted"),
+                message: format("list is not sorted at index {i}: {:?} < {:?}", self[i], self[i - 1]),
+                location: String.from("<matcher>"),
+            })
+        }
+        i = i + 1
+    }
+    Result.Ok(())
+}
+
+/// Testing helper Option.
+///
+/// `ignore
+/// // See std.testing.Option
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn Option<T>.should_be_some(own self): Result<T, AssertError> {
+    match self {
+        Option.Some(v) => Result.Ok(v),
+        Option.None => Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_some"),
+            message: String.from("expected Option.Some(_), got Option.None"),
+            location: String.from("<matcher>"),
+        }),
+    }
+}
+
+/// Testing helper Option.
+///
+/// `ignore
+/// // See std.testing.Option
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn Option<T>.should_be_none(self): Result<(), AssertError> where T: Debug {
+    match self {
+        Option.None => Result.Ok(()),
+        Option.Some(v) => Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_none"),
+            message: format("expected Option.None, got Option.Some({v:?})"),
+            location: String.from("<matcher>"),
+        }),
+    }
+}
+
+/// Testing helper Result.
+///
+/// `ignore
+/// // See std.testing.Result
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn Result<T, E>.should_be_ok(own self): Result<T, AssertError> where E: Debug {
+    match self {
+        Result.Ok(v) => Result.Ok(v),
+        Result.Err(e) => Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_ok"),
+            message: format("expected Result.Ok(_), got Result.Err({e:?})"),
+            location: String.from("<matcher>"),
+        }),
+    }
+}
+
+/// Testing helper Result.
+///
+/// `ignore
+/// // See std.testing.Result
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn Result<T, E>.should_be_err(own self): Result<E, AssertError> where T: Debug {
+    match self {
+        Result.Err(e) => Result.Ok(e),
+        Result.Ok(v) => Result.Err(AssertError.FailedMsg {
+            condition: String.from("should_be_err"),
+            message: format("expected Result.Err(_), got Result.Ok({v:?})"),
+            location: String.from("<matcher>"),
+        }),
+    }
+}
+
+/// Alias for `should_be_err` (#1232).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn Result<T, E>.should_fail(own self): Result<E, AssertError> where T: Debug {
+    self.should_be_err()
+}
+
+/// Retries `check` until it returns `Ok(())` or `timeout` elapses, returning the last failure (#1232).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn eventually<F: FnMut(): Result<()>>(timeout: Duration, own check: F): Result<(), AssertError> {
+    let mut f = check
+    let start = Instant.now()
+    let mut last_err = String.from("timed out before condition became true")
+    loop {
+        match f() {
+            Result.Ok(()) => return Result.Ok(()),
+            Result.Err(e) => { last_err = format("{e}") }
+        }
+        if start.elapsed() >= timeout {
+            return Result.Err(AssertError.FailedMsg {
+                condition: String.from("eventually"),
+                message: format("condition did not pass within {:?}; last failure: {last_err}", timeout),
+                location: String.from("<eventually>"),
+            })
+        }
+        sleep(Duration.from_millis(5))
+    }
+}
+
+/// Checks that `check` keeps returning `Ok(())` for the entire `duration` (#1232).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn continually<F: FnMut(): Result<()>>(duration: Duration, own check: F): Result<(), AssertError> {
+    let mut f = check
+    let start = Instant.now()
+    loop {
+        match f() {
+            Result.Ok(()) => {}
+            Result.Err(e) => { return Result.Err(AssertError.FailedMsg {
+                    condition: String.from("continually"),
+                    message: format("condition failed during continually: {e}"),
+                    location: String.from("<continually>"),
+                }) }
+        }
+        if start.elapsed() >= duration {
+            return Result.Ok(())
+        }
+        sleep(Duration.from_millis(5))
+    }
+}
+
+// --- Property testing: Gen & Arbitrary (#1223) ----------------------------------------------------------------
+
+/// Deterministic generator for property tests and shared fuzz-corpus replay (#1223).
+///
+/// `ignore
+/// // See std.testing.Gen
+/// `
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+struct Gen {
+    state: u64,
+    size: usize,
+    bytes: List<u8>,
+    cursor: usize,
+}
+
+Gen {
+    /// Testing helper from_seed.
+    ///
+    /// `ignore
+    /// // See std.testing.from_seed
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn from_seed(seed: u64, size: usize = 32): Gen {
+        let fallback: u64 = 0x9e3779b97f4a7c15
+        let s = if seed == 0 { fallback } else { seed }
+        Gen { state: s, size, bytes: List.new(), cursor: 0 }
+    }
+
+    /// Testing helper from_bytes.
+    ///
+    /// `ignore
+    /// // See std.testing.from_bytes
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn from_bytes(data: [u8], size: usize = 32): Gen {
+        let mut buf: List<u8> = List.new()
+        for b in data {
+            buf.push(b)
+        }
+        Gen { state: 0x9e3779b97f4a7c15, size, bytes: buf, cursor: 0 }
+    }
+
+    /// Testing helper next_u64.
+    ///
+    /// `ignore
+    /// // See std.testing.next_u64
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn next_u64(mut self): u64 {
+        if self.bytes.len() > 0 {
+            let mut acc: u64 = 0
+            let mut i: usize = 0
+            while i < 8 && self.cursor < self.bytes.len() {
+                acc = acc | ((self.bytes[self.cursor] as u64) << (i * 8) as u64)
+                self.cursor = self.cursor + 1
+                i = i + 1
+            }
+            return acc
+        }
+        // SplitMix64
+        self.state = self.state.wrapping_add(0x9e3779b97f4a7c15)
+        let mut z = self.state
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+        z ^ (z >> 31)
+    }
+
+    /// Testing helper next_bool.
+    ///
+    /// `ignore
+    /// // See std.testing.next_bool
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn next_bool(mut self): bool {
+        (self.next_u64() & 1) == 1
+    }
+
+    /// Testing helper range_i64.
+    ///
+    /// `ignore
+    /// // See std.testing.range_i64
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn range_i64(mut self, lo: i64, hi: i64): i64 {
+        if hi <= lo {
+            return lo
+        }
+        let span = (hi - lo) as u64
+        lo + (self.next_u64() % span) as i64
+    }
+
+    /// Testing helper range_usize.
+    ///
+    /// `ignore
+    /// // See std.testing.range_usize
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn range_usize(mut self, lo: usize, hi: usize): usize {
+        if hi <= lo {
+            return lo
+        }
+        let span = (hi - lo) as u64
+        lo + (self.next_u64() % span) as usize
+    }
+}
+
+/// Loads saved failing property-test seeds from `<dir>/<name>.txt` (#1223).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn load_regression_seeds(dir: str, name: str): List<u64> {
+    let mut out: List<u64> = List.new()
+    let path = format("{dir}/{name}.txt")
+    if !exists(path.as_str()) {
+        return out
+    }
+    match read(path.as_str()) {
+        Result.Ok(bytes) => {
+            let text = String.from_utf8_lossy(bytes.as_slice())
+            for line in text.as_str().lines() {
+                let t = line.trim()
+                if t.len() > 0 {
+                    let s = parse_u64_simple(t)
+                    if s > 0 {
+                        out.push(s)
+                    }
+                }
+            }
+        }
+        Result.Err(_) => {}
+    }
+    out
+}
+
+/// Saves a failing property-test seed into `<dir>/<name>.txt` unless `BURDIN_NO_SAVE_REGRESSION=1` (#1223).
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+fn save_regression_seed(dir: str, name: str, seed: u64) {
+    match get("BURDIN_NO_SAVE_REGRESSION") {
+        Option.Some(v) => {
+            if v.as_str() == "1" || v.as_str() == "true" {
+                return
+            }
+        }
+        Option.None => {}
+    }
+    let existing = load_regression_seeds(dir, name)
+    let mut i: usize = 0
+    while i < existing.len() {
+        if existing[i] == seed {
+            return
+        }
+        i = i + 1
+    }
+    match create_dir_all(dir) {
+        Result.Ok(()) => {}
+        Result.Err(_) => return,
+    }
+    let path = format("{dir}/{name}.txt")
+    let line = format("{seed}\n")
+    match append(path.as_str(), line.as_bytes()) {
+        Result.Ok(()) => {}
+        Result.Err(_) => {}
+    }
+}
+
+/// Property-based generator & shrinker interface (#1223).
+/// Structs and enums implementing `Arbitrary` without a custom `arbitrary` body automatically use reflection
+/// over `Self.fields` / `Self.variants`.
+///
+/// ```burdin,no_run
+/// let _ = std.testing.seed()
+/// ```
+interface Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): Self {
+        if Self.kind == TypeKind.Enum {
+            let mut count: usize = 0
+            for _v in Self.variants {
+                count = count + 1
+            }
+            let pick = g.range_usize(0, count)
+            for v in Self.variants {
+                if v.index == pick {
+                    return Self.{v.name} { for f in v.fields { .{f.name}: f.Type.arbitrary(mut g) } }
+                }
+            }
+            panic("no variant matched")
+        } else {
+            Self { for f in Self.fields { .{f.name}: f.Type.arbitrary(mut g) } }
+        }
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<Self> {
+        List.new()
+    }
+}
+
+u8 : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): u8 {
+        (g.next_u64() & 0xff) as u8
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<u8> {
+        let mut out: List<u8> = List.new()
+        if self > 0 {
+            out.push(0)
+            if self > 1 {
+                out.push(self / 2)
+            }
+            out.push(self - 1)
+        }
+        out
+    }
+}
+
+u16 : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): u16 {
+        (g.next_u64() & 0xffff) as u16
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<u16> {
+        let mut out: List<u16> = List.new()
+        if self > 0 {
+            out.push(0)
+            if self > 1 {
+                out.push(self / 2)
+            }
+            out.push(self - 1)
+        }
+        out
+    }
+}
+
+u32 : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): u32 {
+        let bound = (g.size as u64) * 4 + 1
+        (g.next_u64() % bound) as u32
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<u32> {
+        let mut out: List<u32> = List.new()
+        if self > 0 {
+            out.push(0)
+            if self > 1 {
+                out.push(self / 2)
+            }
+            out.push(self - 1)
+        }
+        out
+    }
+}
+
+usize : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): usize {
+        let bound = (g.size as u64) * 4 + 1
+        (g.next_u64() % bound) as usize
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<usize> {
+        let mut out: List<usize> = List.new()
+        if self > 0 {
+            out.push(0)
+            if self > 1 {
+                out.push(self / 2)
+            }
+            out.push(self - 1)
+        }
+        out
+    }
+}
+
+i8 : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): i8 {
+        g.range_i64(-128, 128) as i8
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<i8> {
+        let mut out: List<i8> = List.new()
+        if self != 0 {
+            out.push(0)
+            out.push(self / 2)
+        }
+        out
+    }
+}
+
+i16 : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): i16 {
+        let bound = (g.size as i64) * 4 + 1
+        g.range_i64(-bound, bound) as i16
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<i16> {
+        let mut out: List<i16> = List.new()
+        if self != 0 {
+            out.push(0)
+            out.push(self / 2)
+        }
+        out
+    }
+}
+
+f64 : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): f64 {
+        let n = g.range_i64(-1000, 1001)
+        (n as f64) / 10.0
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<f64> {
+        let mut out: List<f64> = List.new()
+        if self != 0.0 {
+            out.push(0.0)
+            out.push(self / 2.0)
+        }
+        out
+    }
+}
+
+char : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): char {
+        ((97 + (g.next_u64() % 26)) as u8) as char
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<char> {
+        let mut out: List<char> = List.new()
+        if self != 'a' {
+            out.push('a')
+        }
+        out
+    }
+}
+
+Option<i32> : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): Option<i32> {
+        if g.next_bool() {
+            Option.Some(i32.arbitrary(mut g))
+        } else {
+            Option.None
+        }
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<Option<i32>> {
+        let mut out: List<Option<i32>> = List.new()
+        match self {
+            Option.None => {}
+            Option.Some(v) => {
+                out.push(Option.None)
+                for s in v.shrink() {
+                    out.push(Option.Some(s))
+                }
+            }
+        }
+        out
+    }
+}
+
+Option<i64> : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): Option<i64> {
+        if g.next_bool() {
+            Option.Some(i64.arbitrary(mut g))
+        } else {
+            Option.None
+        }
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<Option<i64>> {
+        let mut out: List<Option<i64>> = List.new()
+        match self {
+            Option.None => {}
+            Option.Some(v) => {
+                out.push(Option.None)
+                for s in v.shrink() {
+                    out.push(Option.Some(s))
+                }
+            }
+        }
+        out
+    }
+}
+
+Option<String> : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): Option<String> {
+        if g.next_bool() {
+            Option.Some(String.arbitrary(mut g))
+        } else {
+            Option.None
+        }
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<Option<String>> {
+        let mut out: List<Option<String>> = List.new()
+        match self {
+            Option.None => {}
+            Option.Some(v) => {
+                out.push(Option.None)
+                for s in v.shrink() {
+                    out.push(Option.Some(s.clone()))
+                }
+            }
+        }
+        out
+    }
+}
+
+Result<i32, String> : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): Result<i32, String> {
+        if g.next_bool() {
+            Result.Ok(i32.arbitrary(mut g))
+        } else {
+            Result.Err(String.arbitrary(mut g))
+        }
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<Result<i32, String>> {
+        let mut out: List<Result<i32, String>> = List.new()
+        match self {
+            Result.Ok(v) => {
+                for s in v.shrink() {
+                    out.push(Result.Ok(s))
+                }
+            }
+            Result.Err(e) => {
+                for s in e.shrink() {
+                    out.push(Result.Err(s.clone()))
+                }
+            }
+        }
+        out
+    }
+}
+
+bool : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): bool {
+        g.next_bool()
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<bool> {
+        let mut out: List<bool> = List.new()
+        if self {
+            out.push(false)
+        }
+        out
+    }
+}
+
+i32 : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): i32 {
+        let bound = (g.size as i64) * 4 + 1
+        g.range_i64(-bound, bound) as i32
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<i32> {
+        let mut out: List<i32> = List.new()
+        if self == 0 {
+            return out
+        }
+        out.push(0)
+        if self < 0 {
+            out.push(-self)
+        }
+        let half = self / 2
+        if half != 0 && half != self {
+            out.push(half)
+        }
+        if self > 0 {
+            out.push(self - 1)
+        } else {
+            out.push(self + 1)
+        }
+        out
+    }
+}
+
+i64 : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): i64 {
+        let bound = (g.size as i64) * 4 + 1
+        g.range_i64(-bound, bound)
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<i64> {
+        let mut out: List<i64> = List.new()
+        if self == 0 {
+            return out
+        }
+        out.push(0)
+        if self < 0 {
+            out.push(-self)
+        }
+        let half = self / 2
+        if half != 0 && half != self {
+            out.push(half)
+        }
+        if self > 0 {
+            out.push(self - 1)
+        } else {
+            out.push(self + 1)
+        }
+        out
+    }
+}
+
+u64 : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): u64 {
+        let bound = (g.size as u64) * 4 + 1
+        g.next_u64() % bound
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<u64> {
+        let mut out: List<u64> = List.new()
+        if self == 0 {
+            return out
+        }
+        out.push(0)
+        let half = self / 2
+        if half != 0 && half != self {
+            out.push(half)
+        }
+        out.push(self - 1)
+        out
+    }
+}
+
+String : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): String {
+        let max_len = if g.size < 16 { g.size } else { 16 }
+        let len = g.range_usize(0, max_len + 1)
+        let mut s = String.new()
+        let mut i: usize = 0
+        while i < len {
+            let c = (97 + (g.next_u64() % 26)) as u8
+            s.push(c as char)
+            i = i + 1
+        }
+        s
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<String> {
+        let mut out: List<String> = List.new()
+        if self.len() == 0 {
+            return out
+        }
+        out.push(String.new())
+        if self.len() > 1 {
+            out.push(self[0..self.len() / 2].to_string())
+            out.push(self[0..self.len() - 1].to_string())
+        }
+        out
+    }
+}
+
+List<i32> : Arbitrary {
+    /// Testing helper arbitrary.
+    ///
+    /// `ignore
+    /// // See std.testing.arbitrary
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn arbitrary(mut g: Gen): List<i32> {
+        let max_len = if g.size < 12 { g.size } else { 12 }
+        let len = g.range_usize(0, max_len + 1)
+        let mut out: List<i32> = List.new()
+        let mut i: usize = 0
+        while i < len {
+            out.push(i32.arbitrary(mut g))
+            i = i + 1
+        }
+        out
+    }
+    /// Testing helper shrink.
+    ///
+    /// `ignore
+    /// // See std.testing.shrink
+    /// `
+    ///
+    /// ```burdin,no_run
+    /// let _ = std.testing.seed()
+    /// ```
+    fn shrink(self): List<List<i32>> {
+        let mut out: List<List<i32>> = List.new()
+        if self.len() == 0 {
+            return out
+        }
+        out.push(List.new())
+        if self.len() > 1 {
+            let mut drop_idx: usize = 0
+            while drop_idx < self.len() {
+                let mut smaller: List<i32> = List.new()
+                let mut j: usize = 0
+                while j < self.len() {
+                    if j != drop_idx {
+                        smaller.push(self[j])
+                    }
+                    j = j + 1
+                }
+                out.push(smaller)
+                drop_idx = drop_idx + 1
+            }
+        }
+        let mut i: usize = 0
+        while i < self.len() {
+            for shrunk in self[i].shrink() {
+                let mut copy: List<i32> = List.new()
+                let mut j: usize = 0
+                while j < self.len() {
+                    if j == i {
+                        copy.push(shrunk)
+                    } else {
+                        copy.push(self[j])
+                    }
+                    j = j + 1
+                }
+                out.push(copy)
+            }
+            i = i + 1
+        }
+        out
+    }
+}

@@ -982,6 +982,15 @@ impl FreeNames {
                     self.expr(other);
                 }
             }
+            K::AssertMatches { value, pattern, guard } => {
+                self.expr(value);
+                if let Some(g) = guard {
+                    self.scopes.push(Vec::new());
+                    self.bind(pattern);
+                    self.expr(g);
+                    self.scopes.pop();
+                }
+            }
         }
     }
 
@@ -1087,6 +1096,9 @@ fn contains_return(e: &ast::Expr) -> bool {
             contains_return(scrutinee)
                 || block_has_return(then_block)
                 || else_expr.as_deref().is_some_and(contains_return)
+        }
+        K::AssertMatches { value, guard, .. } => {
+            contains_return(value) || guard.as_deref().is_some_and(contains_return)
         }
     }
 }

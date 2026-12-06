@@ -1,0 +1,21 @@
+//@ burdin-test passed=3 failed=0 ignored=1
+
+#[ignore("needs a network")]
+test "download" {
+    assert(false)?
+}
+
+#[timeout(500)]
+test "fast check" {
+    assert_eq(2 + 2, 4)?
+}
+
+#[should_panic("index out of bounds")]
+test "panics with message" {
+    panic("index out of bounds")
+}
+
+#[should_fail]
+test "fails cleanly" {
+    assert_eq(1, 2)?
+}

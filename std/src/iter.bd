@@ -8962,14 +8962,16 @@ test "iter zip" {
         ]))?
 }
 
-test "iter step by zero" [should_panic("step_by: the step is 0")] {
+#[should_panic("step_by: the step is 0")]
+test "iter step by zero" {
     println("before")
     println("{(0..4).iter().step_by(0).count()}")
 }
 
 // `zip_eq` panics when the two iterators have different lengths.
 
-test "iter zip eq mismatch" [should_panic("zip_eq: iterators had different lengths")] {
+#[should_panic("zip_eq: iterators had different lengths")]
+test "iter zip eq mismatch" {
     let _ = [1, 2, 3].into_iter().zip_eq([10, 20].into_iter()).to_list()
 }
 

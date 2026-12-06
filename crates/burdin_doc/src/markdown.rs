@@ -98,6 +98,69 @@ pub fn visible_code(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// Splits a trailing `// Output:` or `// Unordered output:` comment block from a Burdin doc example (#1235).
+/// Returns `(code_without_output, Some((expected_output, is_unordered)))`, or `(text, None)` when absent.
+pub fn split_doc_output(text: &str) -> (&str, Option<(String, bool)>) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    // Walk backwards over trailing blank lines and `//` comment lines to find the `// Output:` marker.
+    let mut end = lines.len();
+    while end > 0 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    let mut marker_idx = None;
+    let mut unordered = false;
+    let mut idx = end;
+    while idx > 0 {
+        idx -= 1;
+        let trimmed = lines[idx].trim();
+        if let Some(rest) = trimmed.strip_prefix("//") {
+            let body = rest.trim_start();
+            if body.starts_with("Output:") {
+                marker_idx = Some(idx);
+                unordered = false;
+                break;
+            }
+            if body.starts_with("Unordered output:") {
+                marker_idx = Some(idx);
+                unordered = true;
+                break;
+            }
+            continue;
+        }
+        break;
+    }
+    let Some(start_idx) = marker_idx else {
+        return (text, None);
+    };
+    let mut out_lines: Vec<String> = Vec::new();
+    let first_trimmed = lines[start_idx].trim().strip_prefix("//").unwrap_or("").trim_start();
+    let after_label = if unordered {
+        first_trimmed.strip_prefix("Unordered output:").unwrap_or("")
+    } else {
+        first_trimmed.strip_prefix("Output:").unwrap_or("")
+    };
+    let inline = after_label.trim();
+    if !inline.is_empty() {
+        out_lines.push(inline.to_string());
+    }
+    for line in &lines[start_idx + 1..end] {
+        let rest = line.trim().strip_prefix("//").unwrap_or("");
+        let stripped = rest.strip_prefix(' ').unwrap_or(rest);
+        out_lines.push(stripped.trim_end().to_string());
+    }
+    // Strip trailing blank lines from expected output (Go example semantics).
+    while out_lines.last().is_some_and(|l| l.is_empty()) {
+        out_lines.pop();
+    }
+    // Compute byte offset of `start_idx` in `text`.
+    let mut byte_pos = 0usize;
+    for l in &lines[..start_idx] {
+        byte_pos += l.len() + 1;
+    }
+    let code = &text[..byte_pos.min(text.len())];
+    (code, Some((out_lines.join("\n"), unordered)))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Inline {
     Text(String),
@@ -798,7 +861,20 @@ fn render_block(block: &Block, links: &mut dyn LinkRender, out: &mut String) {
             let Some(text) = (if is_burdin_info(info) { visible_code(text) } else { Some(text.clone()) }) else {
                 return;
             };
-            let _ = writeln!(out, "<pre><code class=\"language-{}\">{}</code></pre>", escape(class), escape(&text));
+            if is_burdin_info(info) {
+                let (code, expected) = split_doc_output(&text);
+                let _ = writeln!(out, "<pre><code class=\"language-{}\">{}</code></pre>", escape(class), escape(code));
+                if let Some((expected_text, unordered)) = expected {
+                    let heading = if unordered { "Unordered output" } else { "Output" };
+                    let _ = writeln!(
+                        out,
+                        "<div class=\"doc-output\"><div class=\"doc-output-label\">{heading}</div><pre><code>{}</code></pre></div>",
+                        escape(&expected_text)
+                    );
+                }
+            } else {
+                let _ = writeln!(out, "<pre><code class=\"language-{}\">{}</code></pre>", escape(class), escape(&text));
+            }
         }
         Block::Quote(inner) => {
             let _ = writeln!(out, "<blockquote>\n{}</blockquote>", render_blocks(inner, links));

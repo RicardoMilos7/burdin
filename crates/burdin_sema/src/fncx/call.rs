@@ -102,10 +102,23 @@ impl FnCx<'_> {
                             return self.debug_assert_call(args, span);
                         } else if self.globals.assert_fn == Some(f) && args.len() > 1 {
                             return self.assert_msg_call(args, span);
+                        } else if self.globals.testing_caller_fn == Some(f) && args.is_empty() {
+                            if let Some(parse_fn) = self.globals.location_from_str_fn {
+                                let loc = self.caller_loc_expr(span);
+                                let ret = self.globals.sigs[parse_fn.0].ret.clone();
+                                return mk(tir::ExprKind::Call(parse_fn, vec![loc], Vec::new()), ret, span);
+                            }
+                            let sig = &self.globals.sigs[f.0];
+                            (sig.params.clone(), sig.ret.clone(), Callee::User(f))
                         } else {
                             self.check_unsafe_call(f, &id.name, id.span);
                             let sig = &self.globals.sigs[f.0];
-                            (sig.params.clone(), sig.ret.clone(), Callee::User(f))
+                            let params = if sig.track_caller {
+                                sig.params[..sig.params.len() - 1].to_vec()
+                            } else {
+                                sig.params.clone()
+                            };
+                            (params, sig.ret.clone(), Callee::User(f))
                         }
                     }
                     Some(Global::Generic(g)) => {
@@ -233,9 +246,31 @@ impl FnCx<'_> {
             ast::ExprKind::Name { name, .. } => name.name.clone(),
             _ => String::new(),
         };
-        let Some(checked) = self.args_ordered(&name, &params, args, None, span) else { return error_expr(span) };
+        let Some(mut checked) = self.args_ordered(&name, &params, args, None, span) else { return error_expr(span) };
         let kind = match target {
-            Callee::User(f) => tir::ExprKind::Call(f, checked.args, checked.order),
+            Callee::User(f) => {
+                if self.globals.sigs[f.0].track_caller {
+                    checked.args.push(self.caller_loc_expr(span));
+                    if !checked.order.is_empty() {
+                        checked.order.push(checked.args.len() - 1);
+                    }
+                }
+                tir::ExprKind::Call(f, checked.args, checked.order)
+            }
+            Callee::Builtin(Builtin::Panic) if self.caller_loc.is_some() && checked.args.len() == 1 => {
+                let loc_id = self.caller_loc.unwrap();
+                let msg_expr = checked.args.pop().unwrap();
+                if self.globals.std_struct_ty("Formatter").is_some() {
+                    let loc_expr = mk(tir::ExprKind::Local(loc_id), Ty::Str, span);
+                    let formatted = self.format_generated(
+                        vec![("", Some((msg_expr, false))), (" (at ", Some((loc_expr, false))), (")", None)],
+                        span,
+                    );
+                    let coerced = self.coerce_arg(formatted, &Ty::Str);
+                    return mk(tir::ExprKind::Builtin(Builtin::Panic, vec![coerced]), Ty::Never, span);
+                }
+                tir::ExprKind::Builtin(Builtin::Panic, vec![msg_expr])
+            }
             Callee::Builtin(b) => tir::ExprKind::Builtin(b, checked.args),
         };
         mk(kind, ret, span)
@@ -361,9 +396,70 @@ impl FnCx<'_> {
         Globals::mk_result(ok, value, result_ty, span)
     }
 
+    /// `assert_matches(value, pattern [if guard])` (#1218): lowers to a `match` expression fed into `assert`.
+    pub(super) fn assert_matches_expr(
+        &mut self,
+        value: &ast::Expr,
+        pattern: &ast::Pattern,
+        guard: Option<&ast::Expr>,
+        span: Span,
+    ) -> tir::Expr {
+        let match_expr = ast::Expr {
+            kind: ast::ExprKind::Match(
+                Box::new(value.clone()),
+                vec![
+                    ast::MatchArm {
+                        pattern: Some(pattern.clone()),
+                        guard: guard.cloned(),
+                        body: ast::Expr { kind: ast::ExprKind::Bool(true), span },
+                        span,
+                    },
+                    ast::MatchArm {
+                        pattern: None,
+                        guard: None,
+                        body: ast::Expr { kind: ast::ExprKind::Bool(false), span },
+                        span,
+                    },
+                ],
+            ),
+            span,
+        };
+        let arg = ast::Arg { name: None, mut_marker: false, mut_span: None, expr: match_expr };
+        if let Some(f) = self.globals.test_assert
+            && self.can_propagate_assert_error()
+        {
+            return self.test_assert_call(f, &[arg], span);
+        }
+        if let Some(panic_fn) = self.globals.assert_fn {
+            let sig = self.globals.sigs[panic_fn.0].clone();
+            let cond = self.expr(&arg.expr, Some(&Ty::Bool));
+            let cond = self.expect_ty(cond, &Ty::Bool);
+            return mk(tir::ExprKind::Call(panic_fn, vec![cond], Vec::new()), sig.ret, span);
+        }
+        self.expr(&arg.expr, Some(&Ty::Bool))
+    }
+
+    /// Builds the location expression for a typed assertion: inside `#[track_caller]`, formats the caller
+    /// location together with the helper site (`<caller>\n  in helper (<here>)`, #1233).
+    fn assertion_location_expr(&mut self, here: &str, span: Span) -> tir::Expr {
+        if let Some(loc_id) = self.caller_loc {
+            if self.globals.std_struct_ty("Formatter").is_some() {
+                let loc_expr = mk(tir::ExprKind::Local(loc_id), Ty::Str, span);
+                let suffix = format!("\n  in helper ({here})");
+                let formatted =
+                    self.format_generated(vec![("", Some((loc_expr, false))), (suffix.as_str(), None)], span);
+                return self.coerce_arg(formatted, &Ty::Str);
+            }
+            mk(tir::ExprKind::Local(loc_id), Ty::Str, span)
+        } else {
+            mk(tir::ExprKind::Str(here.to_string()), Ty::Str, span)
+        }
+    }
+
     /// The test-build `assert`: the argument is the condition and an optional formatted message, and the
     /// compiler appends the call's source text and location, which the `AssertError` message reports
-    /// (`spec/errors.md`, ERR9).
+    /// (`spec/errors.md`, ERR9). For binary comparisons without an explicit message, builds a power-assertion
+    /// diagram showing sub-expression values evaluated once (#1218).
     fn test_assert_call(&mut self, f: FuncId, args: &[ast::Arg], span: Span) -> tir::Expr {
         self.reject_named_args("assert", args);
         let sig = self.globals.sigs[f.0].clone();
@@ -371,18 +467,152 @@ impl FnCx<'_> {
             self.diags.error(Code::ARG_COUNT, span, "`assert` takes a condition");
             return self.args_then_error(args, span);
         }
+        // Power assertion for binary comparisons when no custom message is supplied (#1218).
+        if args.len() == 1
+            && !self.symbolic
+            && self.globals.std_struct_ty("Formatter").is_some()
+            && let ast::ExprKind::Binary(op, lhs_ast, rhs_ast) = &args[0].expr.kind
+            && matches!(
+                op,
+                ast::BinOp::Eq | ast::BinOp::Ne | ast::BinOp::Lt | ast::BinOp::Le | ast::BinOp::Gt | ast::BinOp::Ge
+            )
+            && let Some(expr) = self.power_assert_binary(f, &sig, *op, lhs_ast, rhs_ast, args[0].expr.span, span)
+        {
+            return expr;
+        }
         let cond = self.expr(&args[0].expr, Some(&Ty::Bool));
         let cond = self.expect_ty(cond, &Ty::Bool);
         let message = self.test_message(args, 1, span);
         let (condition, location) = self.assertion_texts(span);
         let message_ast = if args.len() > 1 { checked_arg(&args[1], span) } else { checked_arg(&args[0], span) };
+        let location_expr = self.assertion_location_expr(&location, span);
+        let condition_expr = mk(tir::ExprKind::Str(condition.clone()), Ty::Str, span);
         let augmented =
             vec![checked_arg(&args[0], span), message_ast, string_arg(condition, span), string_arg(location, span)];
-        let Some(checked) = self.args_pre("assert", &sig.params, &augmented, None, span, Some(vec![cond, message]))
-        else {
+        let Some(checked) = self.args_pre(
+            "assert",
+            &sig.params,
+            &augmented,
+            None,
+            span,
+            Some(vec![cond, message, condition_expr, location_expr]),
+        ) else {
             return error_expr(span);
         };
         mk(tir::ExprKind::Call(f, checked, Vec::new()), sig.ret, span)
+    }
+
+    /// Power assertion lowering for `assert(lhs <op> rhs)` (#1218): evaluates `lhs` and `rhs` once into
+    /// temporaries, evaluates `lhs <op> rhs`, and only formats the diagram on failure.
+    #[allow(clippy::too_many_arguments)]
+    fn power_assert_binary(
+        &mut self,
+        f: FuncId,
+        sig: &burdin_tir::Signature,
+        op: ast::BinOp,
+        lhs_ast: &ast::Expr,
+        rhs_ast: &ast::Expr,
+        cond_span: Span,
+        span: Span,
+    ) -> Option<tir::Expr> {
+        // Avoid altering error paths when either operand is a literal needing bidirectional inference.
+        let lhs_is_int = matches!(lhs_ast.kind, ast::ExprKind::Int(_));
+        let rhs_is_int = matches!(rhs_ast.kind, ast::ExprKind::Int(_));
+        let (lhs, rhs) = if lhs_is_int && !rhs_is_int {
+            let r = self.expr(rhs_ast, None);
+            let l = self.expr(lhs_ast, Some(&r.ty));
+            (l, r)
+        } else {
+            let l = self.expr(lhs_ast, None);
+            let r = self.expr(rhs_ast, Some(&l.ty));
+            (l, r)
+        };
+        if lhs.ty == Ty::Error || rhs.ty == Ty::Error {
+            return None;
+        }
+        // Only activate power-assertion bindings for Copy primitive values so we never move a non-Copy place,
+        // extend a view borrow past a temporary, or trigger operator checks on raw pointers (`CPtr`).
+        let is_power_ty = |ty: &Ty| matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char);
+        if !is_power_ty(&lhs.ty) || !is_power_ty(&rhs.ty) {
+            return None;
+        }
+        let lhs_debug = self.globals.has_debug(&lhs.ty);
+        let rhs_debug = self.globals.has_debug(&rhs.ty);
+        let lhs_local = self.declare_hidden("__pa_lhs", lhs.ty.clone(), false, tir::LocalKind::Owned);
+        let rhs_local = self.declare_hidden("__pa_rhs", rhs.ty.clone(), false, tir::LocalKind::Owned);
+        let lhs_ref = mk(tir::ExprKind::Local(lhs_local), lhs.ty.clone(), lhs_ast.span);
+        let rhs_ref = mk(tir::ExprKind::Local(rhs_local), rhs.ty.clone(), rhs_ast.span);
+        let op_str = match op {
+            ast::BinOp::Eq => "==",
+            ast::BinOp::Ne => "!=",
+            ast::BinOp::Lt => "<",
+            ast::BinOp::Le => "<=",
+            ast::BinOp::Gt => ">",
+            ast::BinOp::Ge => ">=",
+            _ => return None,
+        };
+        let cond = self.binary_checked(op, lhs_ref, rhs_ref, cond_span, op_str);
+        if cond.ty != Ty::Bool {
+            return None;
+        }
+        let (condition, location) = self.assertion_texts(span);
+        let sf = self.sources.get(cond_span.file);
+        let cond_src = sf.text.get(cond_span.lo as usize..cond_span.hi as usize).unwrap_or("").trim().to_string();
+        let lhs_src =
+            sf.text.get(lhs_ast.span.lo as usize..lhs_ast.span.hi as usize).unwrap_or("lhs").trim().to_string();
+        let rhs_src =
+            sf.text.get(rhs_ast.span.lo as usize..rhs_ast.span.hi as usize).unwrap_or("rhs").trim().to_string();
+        let head = format!("\n  {cond_src}\n  | {lhs_src} = ");
+        let mid = if lhs_debug { format!("\n  | {rhs_src} = ") } else { format!("<no Debug>\n  | {rhs_src} = ") };
+        let tail = if rhs_debug { "\n  | result = false" } else { "<no Debug>\n  | result = false" };
+        let lhs_fmt = lhs_debug.then(|| (mk(tir::ExprKind::Local(lhs_local), lhs.ty.clone(), span), true));
+        let rhs_fmt = rhs_debug.then(|| (mk(tir::ExprKind::Local(rhs_local), rhs.ty.clone(), span), true));
+        let diag_msg =
+            self.format_generated(vec![(head.as_str(), lhs_fmt), (mid.as_str(), rhs_fmt), (tail, None)], span);
+        let diag_str = self.coerce_arg(diag_msg, &Ty::Str);
+        let loc_expr = self.assertion_location_expr(&location, span);
+        let cond_str = mk(tir::ExprKind::Str(condition), Ty::Str, span);
+        let fail_call = mk(
+            tir::ExprKind::Call(
+                f,
+                vec![mk(tir::ExprKind::Bool(false), Ty::Bool, span), diag_str, cond_str, loc_expr],
+                Vec::new(),
+            ),
+            sig.ret.clone(),
+            span,
+        );
+        let ok_expr = mk(
+            tir::ExprKind::Call(
+                f,
+                vec![
+                    mk(tir::ExprKind::Bool(true), Ty::Bool, span),
+                    mk(tir::ExprKind::Str(String::new()), Ty::Str, span),
+                    mk(tir::ExprKind::Str(String::new()), Ty::Str, span),
+                    mk(tir::ExprKind::Str(String::new()), Ty::Str, span),
+                ],
+                Vec::new(),
+            ),
+            sig.ret.clone(),
+            span,
+        );
+        let if_expr = mk(
+            tir::ExprKind::If(
+                Box::new(cond),
+                tir::Block { stmts: Vec::new(), tail: Some(Box::new(ok_expr)), close: span },
+                Some(Box::new(fail_call)),
+            ),
+            sig.ret.clone(),
+            span,
+        );
+        let block = tir::Block {
+            stmts: vec![
+                tir::Stmt::Let(Pat::Binding(lhs_local, tir::BindMode::Move), lhs, None),
+                tir::Stmt::Let(Pat::Binding(rhs_local, tir::BindMode::Move), rhs, None),
+            ],
+            tail: Some(Box::new(if_expr)),
+            close: span,
+        };
+        Some(mk(tir::ExprKind::Block(block), sig.ret.clone(), span))
     }
 
     /// The test-build `assert_eq` (`spec/errors.md`, ERR9).
@@ -435,7 +665,7 @@ impl FnCx<'_> {
         let message = self.test_message(args, 2, span);
         let (condition, location) = self.assertion_texts(span);
         let condition_value = mk(tir::ExprKind::Str(condition.clone()), Ty::Str, span);
-        let location_value = mk(tir::ExprKind::Str(location.clone()), Ty::Str, span);
+        let location_value = self.assertion_location_expr(&location, span);
         let message_ast = if args.len() > 2 { checked_arg(&args[2], span) } else { checked_arg(&args[0], span) };
         let augmented = vec![
             checked_arg(&args[0], span),
@@ -1646,7 +1876,9 @@ impl FnCx<'_> {
                 );
                 return self.args_then_error(args, span);
             }
-            let (receiver, rest, ret) = (sig.params[0].clone(), sig.params[1..].to_vec(), sig.ret.clone());
+            let track_caller = sig.track_caller;
+            let rest_end = if track_caller { sig.params.len() - 1 } else { sig.params.len() };
+            let (receiver, rest, ret) = (sig.params[0].clone(), sig.params[1..rest_end].to_vec(), sig.ret.clone());
             // Only `mut self` borrows the receiver exclusively; `own self` takes it, and read-only `self`
             // only reads it.
             if receiver.by_ref && receiver.exclusive && is_place_expr(&recv) && !self.place_mutable(&recv) {
@@ -1668,7 +1900,13 @@ impl FnCx<'_> {
             let Some(checked) = self.args_ordered(&name.name, &rest, args, receiver_place, span) else {
                 return error_expr(span);
             };
-            let checked = checked.with_receiver(recv);
+            let mut checked = checked.with_receiver(recv);
+            if track_caller {
+                checked.args.push(self.caller_loc_expr(span));
+                if !checked.order.is_empty() {
+                    checked.order.push(checked.args.len() - 1);
+                }
+            }
             return mk(tir::ExprKind::Call(f, checked.args, checked.order), ret, span);
         }
         if name.name == "hash" && args.is_empty() && self.globals.has_hash_in(&recv.ty, &self.bounds) {
@@ -2021,7 +2259,9 @@ impl FnCx<'_> {
                 format!("`{}` changes its receiver, but `{whose}` is not mutable", name.name),
             );
         }
-        let rest = sig.params[1..].to_vec();
+        let track_caller = sig.track_caller;
+        let rest_end = if track_caller { sig.params.len() - 1 } else { sig.params.len() };
+        let rest = sig.params[1..rest_end].to_vec();
         if !receiver.own {
             self.static_mut_borrowed(&recv, recv.span);
         }
@@ -2029,7 +2269,13 @@ impl FnCx<'_> {
         let Some(checked) = self.args_ordered(&name.name, &rest, args, receiver_place, span) else {
             return error_expr(span);
         };
-        let checked = checked.with_receiver(recv);
+        let mut checked = checked.with_receiver(recv);
+        if track_caller {
+            checked.args.push(self.caller_loc_expr(span));
+            if !checked.order.is_empty() {
+                checked.order.push(checked.args.len() - 1);
+            }
+        }
         mk(tir::ExprKind::Call(f, checked.args, checked.order), sig.ret, span)
     }
 
@@ -2060,12 +2306,29 @@ impl FnCx<'_> {
         }
         match value {
             Some(Global::Func(f)) => {
+                if self.globals.testing_caller_fn == Some(f)
+                    && args.is_empty()
+                    && let Some(parse_fn) = self.globals.location_from_str_fn
+                {
+                    let loc = self.caller_loc_expr(span);
+                    let ret = self.globals.sigs[parse_fn.0].ret.clone();
+                    return mk(tir::ExprKind::Call(parse_fn, vec![loc], Vec::new()), ret, span);
+                }
                 self.check_unsafe_call(f, &item.name, item.span);
                 let sig = &self.globals.sigs[f.0];
-                let (params, ret) = (sig.params.clone(), sig.ret.clone());
-                let Some(checked) = self.args_ordered(&item.name, &params, args, None, span) else {
+                let track_caller = sig.track_caller;
+                let params =
+                    if track_caller { sig.params[..sig.params.len() - 1].to_vec() } else { sig.params.clone() };
+                let ret = sig.ret.clone();
+                let Some(mut checked) = self.args_ordered(&item.name, &params, args, None, span) else {
                     return error_expr(span);
                 };
+                if track_caller {
+                    checked.args.push(self.caller_loc_expr(span));
+                    if !checked.order.is_empty() {
+                        checked.order.push(checked.args.len() - 1);
+                    }
+                }
                 mk(tir::ExprKind::Call(f, checked.args, checked.order), ret, span)
             }
             Some(Global::Generic(g)) => self.generic_call(g, item, args, explicit, span, expect),

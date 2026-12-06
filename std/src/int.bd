@@ -8624,30 +8624,35 @@ test "try from int" {
         ]))?
 }
 
-test "int ilog zero" [should_panic("ilog2 of a number that is not positive")] {
+#[should_panic("ilog2 of a number that is not positive")]
+test "int ilog zero" {
     let z: u32 = 0
     println("before")
     println("{}", z.ilog2())
 }
 
-test "int isqrt negative" [should_panic("isqrt of a negative number")] {
+#[should_panic("isqrt of a negative number")]
+test "int isqrt negative" {
     let n: i32 = -4
     println("before")
     println("{}", n.isqrt())
 }
 
-test "int next power overflow" [should_panic("next_power_of_two overflowed")] {
+#[should_panic("next_power_of_two overflowed")]
+test "int next power overflow" {
     let n: u8 = 200
     println("before")
     println("{}", n.next_power_of_two())
 }
 
-test "int parse radix bad radix" [should_panic("parse_radix: radix must be 2 to 36")] {
+#[should_panic("parse_radix: radix must be 2 to 36")]
+test "int parse radix bad radix" {
     println("before")
     println("{}", i32.parse_radix("1", 1).is_ok())
 }
 
-test "int radix bad radix" [should_panic("to_string_radix: radix must be 2 to 36")] {
+#[should_panic("to_string_radix: radix must be 2 to 36")]
+test "int radix bad radix" {
     let n: i32 = 5
     println("before")
     println("{}", n.to_string_radix(37))
@@ -8655,7 +8660,8 @@ test "int radix bad radix" [should_panic("to_string_radix: radix must be 2 to 36
 
 // `expect` on the `Err` of a conversion panics with the message it is given (spec/stdlib.md, "Conversions").
 
-test "try from expect aborts" [should_panic("panic: the byte")] {
+#[should_panic("panic: the byte")]
+test "try from expect aborts" {
     println("before")
     let big: i64 = 1000
     let b = u8.try_from(big).expect("the byte")

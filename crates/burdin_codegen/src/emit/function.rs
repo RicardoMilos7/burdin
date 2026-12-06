@@ -144,11 +144,13 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             None => {
                 let tests: Vec<_> = program.tests.iter().map(|t| self.functions[t.func.0]).collect();
                 let fuzzes: Vec<_> = program.fuzzes.iter().map(|z| self.functions[z.func.0]).collect();
+                let hooks: Vec<_> = program.test_hooks.iter().map(|h| self.functions[h.func.0]).collect();
                 crate::runtime::define_test_main(
                     self.cx,
                     self.module,
                     &tests,
                     &fuzzes,
+                    &hooks,
                     self.usize_ty,
                     self.rt.leak_check,
                     self.static_init,

@@ -526,14 +526,16 @@ test "bytes share" {
         ]))?
 }
 
-test "bytes index out of bounds" [should_panic("BytesMut index out of bounds")] {
+#[should_panic("BytesMut index out of bounds")]
+test "bytes index out of bounds" {
     let mut b = BytesMut.new()
     b.push(1)
     println("before")
     println("{}", b[3])
 }
 
-test "bytes slice out of bounds" [should_panic("Bytes slice out of bounds")] {
+#[should_panic("Bytes slice out of bounds")]
+test "bytes slice out of bounds" {
     let b = Bytes.from_text("abc")
     println("before")
     let s = b.slice(2, 5)

@@ -880,7 +880,15 @@ impl<'a> Expander<'a> {
         cx: &Cx<'a>,
     ) -> Option<String> {
         let call = peel_to_call(typed?)?;
-        let T::Call(_, targs, order) = &call.kind else { return None };
+        let T::Call(callee_id, all_targs, order) = &call.kind else { return None };
+        // Exclude the compiler-synthesized trailing caller-location argument of `#[track_caller]` functions (#1233).
+        let is_track_caller = self
+            .program
+            .functions
+            .get(callee_id.0)
+            .is_some_and(|f| f.params.last().is_some_and(|p| f.locals[p.0].name == "__burdin_caller_loc"));
+        let targs =
+            if is_track_caller && !all_targs.is_empty() { &all_targs[..all_targs.len() - 1] } else { all_targs };
         // Named arguments evaluate in source order (`spec/arguments.md`, AG6), so reordering a call whose
         // arguments may have side effects would change its behavior (INS6); leave such calls as written.
         if !order.is_empty() && args.iter().any(|a| !is_reorder_safe(&a.expr)) {
@@ -1335,6 +1343,12 @@ fn children<'e>(e: &'e ast::Expr, out: &mut Vec<&'e ast::Expr>) {
             out.push(ty);
             out.push(name);
             out.extend(fields.iter().filter(|i| i.each.is_none()).filter_map(|i| i.value.as_ref()));
+        }
+        K::AssertMatches { value, guard, .. } => {
+            out.push(value);
+            if let Some(g) = guard {
+                out.push(g);
+            }
         }
     }
 }

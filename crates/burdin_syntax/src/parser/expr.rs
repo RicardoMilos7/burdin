@@ -231,6 +231,19 @@ impl Parser<'_> {
                     }
                 }
                 TokenKind::LParen if !self.nl() => {
+                    if matches!(&e.kind, ExprKind::Name { name, args } if name.name == "assert_matches" && args.is_empty())
+                    {
+                        self.open(&TokenKind::LParen, false)?;
+                        let value = self.expr()?;
+                        self.expect(&TokenKind::Comma)?;
+                        let pattern = self.pattern()?;
+                        let guard = if self.eat(&TokenKind::If) { Some(Box::new(self.expr()?)) } else { None };
+                        self.eat(&TokenKind::Comma);
+                        let close = self.close(&TokenKind::RParen)?;
+                        let span = e.span.to(close.span);
+                        e = Expr { kind: ExprKind::AssertMatches { value: Box::new(value), pattern, guard }, span };
+                        continue;
+                    }
                     self.open(&TokenKind::LParen, false)?;
                     let mut args = Vec::new();
                     // Set when the list stops at the end of a statement: the call is kept with the arguments read.

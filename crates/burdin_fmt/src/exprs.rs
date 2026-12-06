@@ -329,6 +329,12 @@ impl Fmt<'_> {
             let value = f.expr()?;
             hugs.push(value.hug);
             parts.push(value.doc);
+            if f.at(&TokenKind::If) {
+                parts.push(space());
+                parts.push(f.tok_doc());
+                parts.push(space());
+                parts.push(f.expr()?.doc);
+            }
             Ok(concat(parts))
         })?;
         Ok(self.call_list(list, &hugs))

@@ -195,6 +195,10 @@ impl Fmt<'_> {
         self.at_word("test") && matches!(self.nth(1), TokenKind::Str(_))
     }
 
+    fn at_group_item(&self) -> bool {
+        self.at_word("group") && matches!(self.nth(1), TokenKind::Str(_))
+    }
+
     fn at_bench_item(&self) -> bool {
         self.at_word("bench") && matches!(self.nth(1), TokenKind::Str(_))
     }
@@ -212,9 +216,11 @@ impl Fmt<'_> {
 
     fn item(&mut self) -> R<D> {
         let lead = self.start_of_line();
-        if self.at_test_item() {
-            let body = self.test_item()?;
-            return Ok(concat(vec![lead, body]));
+        if self.at(&TokenKind::Hash) && matches!(self.nth(1), TokenKind::Bang) {
+            let hash = self.take(&TokenKind::Hash)?;
+            let bang = self.take(&TokenKind::Bang)?;
+            let list = self.delimited(&TokenKind::LBracket, &TokenKind::RBracket, |f| f.annotation_entry())?;
+            return Ok(concat(vec![lead, hash, bang, self.list_doc(list, false)]));
         }
         if self.at_bench_item() {
             let body = self.bench_item()?;
@@ -228,6 +234,14 @@ impl Fmt<'_> {
         if self.at(&TokenKind::Hash) {
             parts.push(self.annotation_lists()?);
             parts.push(Doc::Hard);
+        }
+        if self.at_test_item() {
+            parts.push(self.test_item()?);
+            return Ok(concat(parts));
+        }
+        if self.at_group_item() {
+            parts.push(self.group_item()?);
+            return Ok(concat(parts));
         }
         let is_priv = self.at(&TokenKind::Priv);
         if is_priv {
@@ -352,6 +366,10 @@ impl Fmt<'_> {
             return Ok(self.tok_doc());
         }
         let mut parts = Vec::new();
+        if self.at(&TokenKind::Hash) {
+            parts.push(self.annotation_lists()?);
+            parts.push(space());
+        }
         if matches!(self.kind(), TokenKind::Mut | TokenKind::Own) {
             parts.push(self.tok_doc());
             parts.push(space());
@@ -627,6 +645,10 @@ impl Fmt<'_> {
                 members.push(Member { doc: concat(parts), after: Doc::Nil, blank_before });
                 continue;
             }
+            if self.at(&TokenKind::Hash) {
+                parts.push(self.annotation_lists()?);
+                parts.push(Doc::Hard);
+            }
             if self.at(&TokenKind::Priv) {
                 parts.push(self.tok_doc());
                 parts.push(space());
@@ -731,7 +753,7 @@ impl Fmt<'_> {
         Ok(concat(parts))
     }
 
-    /// `test "name" [attributes] { ... }`.
+    /// `test "name" [attributes] [(params)] { ... }`.
     fn test_item(&mut self) -> R<D> {
         let kw = self.tok_doc();
         let name = self.tok_doc();
@@ -749,10 +771,26 @@ impl Fmt<'_> {
             parts.push(space());
             parts.push(self.list_doc(attrs, false));
         }
+        if self.at(&TokenKind::LParen) {
+            parts.push(space());
+            let params = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| f.param())?;
+            parts.push(self.list_doc(params, false));
+        }
         parts.push(space());
         let block = self.block_parts()?;
         parts.push(self.block_doc(block, false));
         Ok(concat(parts))
+    }
+
+    /// `group "name" { ... }` (issue #1228).
+    fn group_item(&mut self) -> R<D> {
+        let kw = self.tok_doc();
+        let name = self.tok_doc();
+        let open = self.open(&TokenKind::LBrace, true)?;
+        self.depth += 1;
+        let (members, close) = self.brace_entries(|f| f.item())?;
+        self.depth -= 1;
+        Ok(concat(vec![kw, space(), name, space(), self.members_doc(open, members, close, "")]))
     }
 
     /// `bench "name" { ... }` (`spec/bench.md`, BN1): the keyword, the name, and the block. A benchmark takes no
@@ -817,7 +855,13 @@ impl Fmt<'_> {
 
     fn annotation_decl(&mut self) -> R<D> {
         let mut parts = vec![self.tok_doc(), space(), self.ident()?];
-        while self.at_word("on") || self.at_word("requires") || self.at_word("conflicts") {
+        while self.at_word("repeatable") || self.at_word("on") || self.at_word("requires") || self.at_word("conflicts")
+        {
+            if self.at_word("repeatable") {
+                parts.push(space());
+                parts.push(self.tok_doc());
+                continue;
+            }
             parts.push(space());
             parts.push(self.tok_doc());
             parts.push(space());

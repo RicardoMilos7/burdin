@@ -819,6 +819,98 @@ priv fn waiter_notify(w: CPtr<Waiter>) {
     }
 }
 
+// ---- deterministic testing scheduler (#1224) -----------------------------------------------------------------
+
+priv static mut DET_ENABLED: u64 = 0
+priv static mut DET_SEED: u64 = 0
+priv static mut DET_RNG: u64 = 0
+priv static mut DET_SWITCHES: u64 = 0
+
+/// Enables single-threaded, seed-controlled task scheduling for `#[deterministic]` tests (#1224).
+/// Must be called before the first task is spawned; forces 1 worker thread and initializes the deterministic
+/// schedule PRNG with `seed`.
+///
+/// ```burdin,no_run
+/// use std.task.enable_deterministic
+/// enable_deterministic(42)
+/// ```
+fn enable_deterministic(seed: u64) {
+    let fallback: u64 = 0x9e3779b97f4a7c15
+    let s = if seed == 0 { fallback } else { seed }
+    unsafe {
+        DET_ENABLED = 1
+        DET_SEED = s
+        DET_RNG = s
+        DET_SWITCHES = 0
+        __spin_lock()
+        if __global_get().is_null() {
+            __config_set(1)
+        }
+        __spin_unlock()
+    }
+}
+
+/// Returns the active deterministic schedule seed, or `0` when deterministic mode is inactive (#1224).
+///
+/// ```
+/// use std.task.deterministic_seed
+/// let _ = deterministic_seed()
+/// ```
+fn deterministic_seed(): u64 {
+    unsafe { DET_SEED }
+}
+
+/// Returns whether deterministic scheduling mode is currently active (#1224).
+///
+/// ```
+/// use std.task.is_deterministic
+/// assert(!is_deterministic())
+/// ```
+fn is_deterministic(): bool {
+    unsafe { DET_ENABLED != 0 }
+}
+
+/// Draws the next deterministic scheduling choice from the SplitMix64 state (#1224).
+///
+/// ```
+/// use std.task.deterministic_next
+/// let _ = deterministic_next()
+/// ```
+fn deterministic_next(): u64 {
+    unsafe {
+        DET_RNG = DET_RNG.wrapping_add(0x9e3779b97f4a7c15)
+        let mut z = DET_RNG
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+        z ^ (z >> 31)
+    }
+}
+
+/// Yields the current task while recording a deterministic switch event (#1224).
+///
+/// ```burdin,no_run
+/// use std.task.deterministic_yield
+/// deterministic_yield()
+/// ```
+fn deterministic_yield() {
+    unsafe {
+        if DET_ENABLED != 0 {
+            DET_SWITCHES = DET_SWITCHES + 1
+        }
+    }
+    yield()
+}
+
+/// Summary of the deterministic schedule executed so far (seed and switch count, #1224).
+///
+/// ```
+/// use std.task.deterministic_trace
+/// assert(deterministic_trace().contains("seed="))
+/// ```
+fn deterministic_trace(): String {
+    unsafe { format("deterministic schedule (seed={}, switches={})", DET_SEED, DET_SWITCHES) }
+}
+
 // Tests moved from tests/s2_tasks (issue #1145).
 
 // A task that waits for another by yielding in a loop must not keep the only worker to itself: the task it waits for is
@@ -1102,7 +1194,8 @@ priv fn boom() {
     panic("boom in a task")
 }
 
-test "panic aborts" [should_panic("panic: boom in a task")] {
+#[should_panic("panic: boom in a task")]
+test "panic aborts" {
     println("before")
     let handle = task.spawn(|| { boom() })
     handle.join()
@@ -1111,13 +1204,15 @@ test "panic aborts" [should_panic("panic: boom in a task")] {
 
 // The number of workers is fixed when the first task starts; asking for another number later is a panic.
 
-test "set workers late" [should_panic("set_workers: the scheduler is already running")] {
+#[should_panic("set_workers: the scheduler is already running")]
+test "set workers late" {
     let h = task.spawn(|| 1)
     println("started")
     h.join()
     task.set_workers(2)
 }
 
-test "set workers zero" [should_panic("set_workers: at least one worker is needed")] {
+#[should_panic("set_workers: at least one worker is needed")]
+test "set workers zero" {
     task.set_workers(0)
 }

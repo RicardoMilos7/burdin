@@ -1059,14 +1059,16 @@ test "float round trip" {
 
 // `clamp` panics when `min` is greater than `max` (spec/stdlib.md, "Float functions").
 
-test "float clamp abort" [should_panic("clamp: min is NaN, max is NaN, or min is greater than max")] {
+#[should_panic("clamp: min is NaN, max is NaN, or min is greater than max")]
+test "float clamp abort" {
     println("before")
     println("{}", (1.0).clamp(2.0, 1.0))
 }
 
 // `clamp` panics when a bound is NaN (spec/stdlib.md, "Float functions").
 
-test "float clamp nan abort" [should_panic("clamp: min is NaN, max is NaN, or min is greater than max")] {
+#[should_panic("clamp: min is NaN, max is NaN, or min is greater than max")]
+test "float clamp nan abort" {
     println("before")
     println("{}", (1.0).clamp(f64.NAN, 3.0))
 }

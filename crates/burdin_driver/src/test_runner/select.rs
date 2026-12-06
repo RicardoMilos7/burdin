@@ -33,12 +33,18 @@ pub(super) fn plan_tests(
     failed: Option<&FailedRecord>,
     default_timeout: Option<Duration>,
 ) -> Plan {
+    let has_only = cases.iter().any(|c| c.attrs.only);
     let mut filtered_out = 0usize;
     let mut kept = Vec::new();
     for case in cases {
+        let by_only = !has_only || case.attrs.only;
         let by_name = name_selected(args, &case.path);
         let by_record = failed.is_none_or(|record| record.contains(&case.package, &case.local));
-        if !by_name || !by_record {
+        let by_tags = if args.tags.is_empty() { true } else { case.attrs.tags.iter().any(|t| args.tags.contains(t)) };
+        let excluded_by_tag = !args.exclude_tags.is_empty()
+            && case.attrs.tags.iter().any(|t| args.exclude_tags.contains(t))
+            && !case.attrs.tags.iter().any(|t| args.tags.contains(t));
+        if !by_only || !by_name || !by_record || !by_tags || excluded_by_tag {
             filtered_out += 1;
         } else if !args.ignored_only || case.attrs.ignore {
             // `--ignored` runs only the ignored tests; the others are not "filtered out" of that run.
@@ -195,6 +201,7 @@ mod tests {
         TestCase {
             package: package.to_string(),
             module: module.to_string(),
+            groups: Vec::new(),
             name: name.to_string(),
             local: local.clone(),
             display: name.to_string(),

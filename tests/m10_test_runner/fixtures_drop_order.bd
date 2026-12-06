@@ -1,0 +1,40 @@
+//@ burdin-test passed=2 failed=0
+
+struct Db {
+    id: i32,
+}
+
+Db: Drop {
+    fn drop(mut self) {
+        let _ = self.id
+    }
+}
+
+struct Seeded {
+    db: Db,
+    count: i32,
+}
+
+#[fixture]
+fn make_db(): Db {
+    Db { id: 7 }
+}
+
+#[fixture]
+fn make_seeded(own db: Db): Seeded {
+    Seeded { db, count: 3 }
+}
+
+#[fixture(name: "admin")]
+fn admin_id(): i32 {
+    99
+}
+
+test "uses nested fixture" (s: Seeded) {
+    assert_eq(s.db.id, 7)?
+    assert_eq(s.count, 3)?
+}
+
+test "uses named fixture" (#[use_fixture("admin")] uid: i32) {
+    assert_eq(uid, 99)?
+}

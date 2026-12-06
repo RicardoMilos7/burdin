@@ -399,6 +399,11 @@ Instant {
     /// assert(start.elapsed().as_secs() < 60)
     /// ```
     fn now(): Instant {
+        unsafe {
+            if VIRTUAL_TIME_ACTIVE {
+                return Instant { nanos: VIRTUAL_CLOCK_NANOS }
+            }
+        }
         Instant { nanos: __clock(1) as u64 }
     }
 
@@ -1088,6 +1093,36 @@ ManualClock : Clock {
     }
 }
 
+priv static mut VIRTUAL_TIME_ACTIVE: bool = false
+priv static mut VIRTUAL_CLOCK_NANOS: u64 = 0
+
+/// Enables process-local virtual time for `#[virtual_time]` tests (#1224).
+///
+/// ```burdin,no_run
+/// use std.time.enable_virtual_time
+/// enable_virtual_time()
+/// ```
+fn enable_virtual_time() {
+    unsafe {
+        VIRTUAL_TIME_ACTIVE = true
+        VIRTUAL_CLOCK_NANOS = 0
+    }
+}
+
+/// Advances the virtual clock by `d` when virtual time is active (#1224).
+///
+/// ```burdin,no_run
+/// use std.time.{Duration, advance_virtual_time}
+/// advance_virtual_time(Duration.from_millis(10))
+/// ```
+fn advance_virtual_time(d: Duration) {
+    unsafe {
+        if VIRTUAL_TIME_ACTIVE {
+            VIRTUAL_CLOCK_NANOS = VIRTUAL_CLOCK_NANOS + d.nanos
+        }
+    }
+}
+
 /// Suspends the current thread for about `d`: the system may round it up to its timer resolution, and a signal can
 /// end a Unix sleep early. A constant evaluation that reaches it fails with E0224.
 ///
@@ -1096,6 +1131,12 @@ ManualClock : Clock {
 /// assert(true)
 /// ```
 fn sleep(d: Duration) {
+    unsafe {
+        if VIRTUAL_TIME_ACTIVE {
+            VIRTUAL_CLOCK_NANOS = VIRTUAL_CLOCK_NANOS + d.nanos
+            return
+        }
+    }
     if in_task() {
         // A task parks on the reactor's timer instead of holding its worker (`spec/io.md`, IO7).
         sleep_async(d.nanos)
@@ -1144,15 +1185,18 @@ test "Duration: checked, saturating, and absolute arithmetic" {
     assert_eq(Duration.default(), Duration.zero())?
 }
 
-test "Duration: subtracting a longer duration aborts" [should_panic] {
+#[should_panic]
+test "Duration: subtracting a longer duration aborts" {
     let _ = Duration.from_secs(1) - Duration.from_secs(2)
 }
 
-test "Duration: dividing by zero aborts" [should_panic] {
+#[should_panic]
+test "Duration: dividing by zero aborts" {
     let _ = Duration.from_secs(1).divide(0)
 }
 
-test "Duration: times past the maximum aborts" [should_panic] {
+#[should_panic]
+test "Duration: times past the maximum aborts" {
     let _ = Duration.from_secs(18446744073).times(2)
 }
 
@@ -1586,7 +1630,8 @@ test "time instant" {
 
 // A negative number of seconds is not a `Duration` (spec/stdlib.md, "Time").
 
-test "time duration negative float" [should_panic("Duration.from_secs_f64: the value is negative or NaN")] {
+#[should_panic("Duration.from_secs_f64: the value is negative or NaN")]
+test "time duration negative float" {
     println("before")
     let d = Duration.from_secs_f64(-1.0)
     println("{d}")
@@ -1595,7 +1640,8 @@ test "time duration negative float" [should_panic("Duration.from_secs_f64: the v
 // A `Duration` is never negative: the `-` operator panics when the right side is longer, in a release build too (spec/stdlib.md, "Time").
 // `checked_sub` and `saturating_sub` are the ways to ask for a result anyway.
 
-test "time duration underflow" [should_panic("Duration: the difference is negative")] {
+#[should_panic("Duration: the difference is negative")]
+test "time duration underflow" {
     println("before")
     let d = Duration.from_secs(1) - Duration.from_secs(2)
     println("{d}")

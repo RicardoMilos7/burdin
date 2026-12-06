@@ -629,6 +629,7 @@ pub(crate) fn define_test_main<'ctx>(
     module: &Module<'ctx>,
     tests: &[FunctionValue<'ctx>],
     fuzzes: &[FunctionValue<'ctx>],
+    hooks: &[FunctionValue<'ctx>],
     usize_ty: IntType<'ctx>,
     leak_check: Option<FunctionValue<'ctx>>,
     statics: Option<FunctionValue<'ctx>>,
@@ -748,6 +749,27 @@ pub(crate) fn define_test_main<'ctx>(
                     .into_int_value()
             }
             None => i32_ty.const_zero(),
+        };
+        b.build_return(Some(&code)).map_err(llvm_err)?;
+        b.position_at_end(next);
+    }
+    for (h, hook) in hooks.iter().enumerate() {
+        let neg = (-(h as i32 + 1)) as u64;
+        let case = cx.append_basic_block(f, &format!("hook.{h}"));
+        let next = cx.append_basic_block(f, &format!("hook.next.{h}"));
+        let is = b.build_int_compare(IntPredicate::EQ, index, i32_ty.const_int(neg, true), "").map_err(llvm_err)?;
+        b.build_conditional_branch(is, case, next).map_err(llvm_err)?;
+        b.position_at_end(case);
+        let call = b.build_call(*hook, &[], "hook_res").map_err(llvm_err)?;
+        let code = if let Some(inkwell::values::BasicValueEnum::StructValue(result)) = call.try_as_basic_value().basic()
+        {
+            let tag = b.build_extract_value(result, 0, "tag").map_err(llvm_err)?.into_int_value();
+            let ok = b.build_int_compare(IntPredicate::EQ, tag, i32_ty.const_zero(), "ok").map_err(llvm_err)?;
+            b.build_select(ok, i32_ty.const_zero(), i32_ty.const_int(1, false), "code")
+                .map_err(llvm_err)?
+                .into_int_value()
+        } else {
+            i32_ty.const_zero()
         };
         b.build_return(Some(&code)).map_err(llvm_err)?;
         b.position_at_end(next);

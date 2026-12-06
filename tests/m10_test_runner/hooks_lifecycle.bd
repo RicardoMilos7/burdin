@@ -1,0 +1,36 @@
+//@ burdin-test passed=2 failed=0
+
+static mut LOG_COUNT: i32 = 0
+
+#[before_each]
+fn setup() {
+    unsafe {
+        LOG_COUNT = LOG_COUNT + 10
+    }
+}
+
+#[after_each]
+fn teardown() {
+    unsafe {
+        LOG_COUNT = LOG_COUNT + 1
+    }
+}
+
+test "hook ran before" {
+    let v = unsafe { LOG_COUNT }
+    assert_eq(v, 10)?
+}
+
+group "inner" {
+    #[before_each]
+    fn inner_setup() {
+        unsafe {
+            LOG_COUNT = LOG_COUNT + 5
+        }
+    }
+
+    test "outer then inner hook" {
+        let v = unsafe { LOG_COUNT }
+        assert_eq(v, 15)?
+    }
+}

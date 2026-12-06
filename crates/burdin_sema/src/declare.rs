@@ -8,7 +8,7 @@ use crate::generics::{
 };
 use crate::globals::{ExternInfo, Global, Globals, TypeName};
 use crate::session::{FnItem, NamedSrc, Sema};
-use burdin_diag::{Code, Diagnostics};
+use burdin_diag::{Code, Diagnostics, Span};
 use burdin_syntax::ast;
 use burdin_tir::{self as tir, AdtRef, ConstId, Signature, Ty};
 use std::rc::Rc;
@@ -683,45 +683,279 @@ impl<'t> Sema<'t> {
     /// reported even if the body is fine.
     fn declare_tests(&mut self, diags: &mut Diagnostics) {
         let root = self.globals.modules[self.entry].package;
+        let enabled_features = self.collect_enabled_features(root);
         for module in 0..self.module_asts.len() {
             if self.globals.modules[module].package != root {
                 continue;
             }
             let ast = self.module_asts[module];
-            for test in &ast.tests {
-                let attrs = check_test_attrs(test, diags);
-                // The parser leaves the test as two functions: the wrapper named `__burdin_test_N` (which prints
-                // an error before returning it) and the renamed body `__burdin_test_N_body`. Both are declared
-                // package-private; the runner calls the wrapper.
-                let mut declared = [None, None];
-                for (slot, func) in declared.iter_mut().zip([&test.func, &test.body_func]) {
-                    let name = func.name.name.clone();
-                    if self.globals.modules[module].values.contains_key(&name) || builtin(&name).is_some() {
-                        diags.error(
-                            Code::DUPLICATE_NAME,
-                            test.name_span,
-                            format!("`{name}` is defined more than once"),
-                        );
-                        continue;
+            let module_path = test_module_path(&self.globals.modules[module].path);
+            let mut module_attrs = tir::TestAttrs::default();
+            apply_test_annotations(&ast.annotations, "module", &enabled_features, &mut module_attrs, diags);
+            let mut module_hooks = crate::test_expand::HookScope::default();
+            crate::test_expand::collect_scope_hooks(&ast.items, &mut module_hooks);
+            // Record module-level `#[before_all]` / `#[after_all]` hooks and `#[no_mutate]` functions.
+            let module_no_mutate = ast.annotations.iter().any(|a| a.name.name == "no_mutate");
+            for item in &ast.items {
+                if let ast::Item::Fn(f) = item
+                    && let Some(&Global::Func(id)) = self.globals.modules[module].values.get(&f.name.name)
+                {
+                    if module_no_mutate || f.annotations.iter().any(|a| a.name.name == "no_mutate") {
+                        self.no_mutate_funcs.push(id);
                     }
-                    let full = self.globals.qualified(module, &name);
-                    let id = self.push_fn(FnItem::plain(func, full, module, None));
-                    self.globals.modules[module].values.insert(name.clone(), Global::Func(id));
-                    self.globals.modules[module].value_priv.insert(name, true);
-                    *slot = Some(id);
-                }
-                if let [Some(func), Some(body)] = declared {
-                    let module_path = test_module_path(&self.globals.modules[module].path);
-                    self.tests.push(tir::TestEntry {
-                        name: test.name.clone(),
-                        module: module_path,
-                        span: test.name_span,
-                        func,
-                        body,
-                        attrs,
-                    });
+                    if f.annotations.iter().any(|a| a.name.name == "before_all") {
+                        self.test_hooks.push(tir::TestHookEntry {
+                            kind: tir::TestHookKind::BeforeAll,
+                            module: module_path.clone(),
+                            name: f.name.name.clone(),
+                            span: f.name.span,
+                            func: id,
+                        });
+                    }
+                    if f.annotations.iter().any(|a| a.name.name == "after_all") {
+                        self.test_hooks.push(tir::TestHookEntry {
+                            kind: tir::TestHookKind::AfterAll,
+                            module: module_path.clone(),
+                            name: f.name.name.clone(),
+                            span: f.name.span,
+                            func: id,
+                        });
+                    }
                 }
             }
+            for test in &ast.tests {
+                self.declare_one_test(
+                    module,
+                    &module_path,
+                    &[],
+                    &module_hooks,
+                    &module_attrs,
+                    &enabled_features,
+                    test,
+                    diags,
+                );
+            }
+            for group in &ast.groups {
+                self.declare_test_group(
+                    module,
+                    &module_path,
+                    &[],
+                    &module_hooks,
+                    &module_attrs,
+                    &enabled_features,
+                    group,
+                    diags,
+                );
+            }
+        }
+    }
+
+    /// Collects the enabled feature names from the generated `features` module of `package` (#1230).
+    fn collect_enabled_features(&self, package: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        for (m, ast) in self.module_asts.iter().enumerate() {
+            if self.globals.modules[m].package == package
+                && self.globals.modules[m].path.len() == 1
+                && self.globals.modules[m].path[0] == "features"
+            {
+                for item in &ast.items {
+                    if let ast::Item::Const(c) = item
+                        && matches!(c.value.kind, ast::ExprKind::Bool(true))
+                    {
+                        out.push(c.name.name.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn declare_test_group(
+        &mut self,
+        module: usize,
+        module_path: &str,
+        parent_groups: &[String],
+        parent_hooks: &crate::test_expand::HookScope,
+        inherited: &tir::TestAttrs,
+        enabled_features: &[String],
+        group: &'t ast::TestGroupDecl,
+        diags: &mut Diagnostics,
+    ) {
+        // `use` is not allowed inside a `group` block (issue #1228).
+        for u in &group.uses {
+            diags.error(
+                Code::TEST_ATTRIBUTE,
+                u.span,
+                "`use` declarations are not allowed inside a `group` block; move the `use` to module scope",
+            );
+        }
+        let mut group_attrs = inherited.clone();
+        apply_test_annotations(&group.annotations, "group", enabled_features, &mut group_attrs, diags);
+        let mut group_hooks = parent_hooks.clone();
+        crate::test_expand::collect_scope_hooks(&group.items, &mut group_hooks);
+        let mut groups = parent_groups.to_vec();
+        groups.push(group.name.clone());
+        // Declare helper functions, fixtures, and hooks inside the group.
+        for item in &group.items {
+            if let ast::Item::Fn(f) = item {
+                let name = f.name.name.clone();
+                if !self.globals.modules[module].values.contains_key(&name) && builtin(&name).is_none() {
+                    let full = self.globals.qualified(module, &name);
+                    let id = self.push_fn(FnItem::plain(f, full, module, None));
+                    self.globals.modules[module].values.insert(name.clone(), Global::Func(id));
+                    self.globals.modules[module].value_priv.insert(name, true);
+                }
+            }
+        }
+        // Check for duplicate test names within this group (issue #1228).
+        let mut seen_names: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for test in &group.tests {
+            if !seen_names.insert(test.name.as_str()) {
+                diags.error(
+                    Code::DUPLICATE_NAME,
+                    test.name_span,
+                    format!("duplicate test `{}` in group `{}`", test.name, group.name),
+                );
+            }
+            self.declare_one_test(
+                module,
+                module_path,
+                &groups,
+                &group_hooks,
+                &group_attrs,
+                enabled_features,
+                test,
+                diags,
+            );
+        }
+        for child in &group.groups {
+            self.declare_test_group(
+                module,
+                module_path,
+                &groups,
+                &group_hooks,
+                &group_attrs,
+                enabled_features,
+                child,
+                diags,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn declare_one_test(
+        &mut self,
+        module: usize,
+        module_path: &str,
+        groups: &[String],
+        hooks: &crate::test_expand::HookScope,
+        inherited: &tir::TestAttrs,
+        enabled_features: &[String],
+        test: &'t ast::TestDecl,
+        diags: &mut Diagnostics,
+    ) {
+        let mut attrs = inherited.clone();
+        // Legacy `[...]` attributes after the test name: keep supporting with deprecation warning + `burdin fix` edit (#1217).
+        if !test.attrs.is_empty() {
+            let legacy = check_test_attrs(test, diags);
+            if legacy.ignore {
+                attrs.ignore = true;
+            }
+            if legacy.timeout_ms.is_some() {
+                attrs.timeout_ms = legacy.timeout_ms;
+            }
+            if legacy.should_panic {
+                attrs.should_panic = true;
+                attrs.should_panic_message = legacy.should_panic_message;
+            }
+            if legacy.should_fail {
+                attrs.should_fail = true;
+            }
+            if let Some(bracket_span) = test.legacy_attrs_span {
+                let replacement_attrs = format_legacy_attrs_as_annotations(&test.attrs);
+                let test_start = Span::new(test.span.file, test.span.lo, test.span.lo);
+                // Remove ` [...]` (including the preceding space if present).
+                let remove_lo = bracket_span.lo.saturating_sub(1);
+                let remove_span = Span::new(bracket_span.file, remove_lo, bracket_span.hi);
+                let d = diags.warning(
+                    Code::TEST_ATTRIBUTE,
+                    bracket_span,
+                    "test attributes after the name (`[...]`) are deprecated; write them as `#[...]` annotations before `test`",
+                );
+                d.label(bracket_span, "deprecated test attribute syntax");
+                d.suggest_edits(
+                    "move test attributes to `#[...]` before `test`",
+                    vec![
+                        burdin_diag::Edit { span: test_start, replacement: format!("{replacement_attrs}\n") },
+                        burdin_diag::Edit { span: remove_span, replacement: String::new() },
+                    ],
+                    burdin_diag::Applicability::MachineApplicable,
+                );
+            }
+        }
+        apply_test_annotations(&test.annotations, "test", enabled_features, &mut attrs, diags);
+        if attrs.should_panic && attrs.should_fail && test.attrs.is_empty() {
+            // Also handled by `conflicts should_panic` in `annotations.rs`, no duplicate error needed.
+        }
+        // Check compile-time `#[only_if(os/arch/feature)]` / `#[skip_if(...)]` (#1230) and `#[should_not_compile]` (#1225).
+        if let Some(snc) = &mut attrs.should_not_compile {
+            let file = self.sources.get(test.body_func.body.span.file);
+            let lo = (test.body_func.body.span.lo as usize).min(file.text.len());
+            let hi = (test.body_func.body.span.hi as usize).min(file.text.len());
+            if lo < hi {
+                snc.body_source = file.text[lo..hi].to_string();
+            }
+            snc.module_file = file.path.clone();
+        }
+        if attrs.compile_skip_reason.is_some() || attrs.should_not_compile.is_some() {
+            // For compile-time skipped or `#[should_not_compile]` tests, synthesize a dummy no-op function so the
+            // body is never compiled into the binary (and compile-fail errors never break other tests).
+            let dummy = Box::leak(Box::new(dummy_ok_test_fn(&test.func.name.name, test.name_span)));
+            let full = self.globals.qualified(module, &dummy.name.name);
+            let id = self.push_fn(FnItem::plain(dummy, full, module, None));
+            self.globals.modules[module].values.insert(dummy.name.name.clone(), Global::Func(id));
+            self.globals.modules[module].value_priv.insert(dummy.name.name.clone(), true);
+            self.tests.push(tir::TestEntry {
+                name: test.name.clone(),
+                module: module_path.to_string(),
+                groups: groups.to_vec(),
+                span: test.name_span,
+                func: id,
+                body: id,
+                attrs,
+            });
+            return;
+        }
+        if self.declare_expanded_test(module, module_path, groups, hooks, &attrs, test, diags) {
+            return;
+        }
+        // The parser leaves the test as two functions: the wrapper named `__burdin_test_N` (which prints
+        // an error before returning it) and the renamed body `__burdin_test_N_body`. Both are declared
+        // package-private; the runner calls the wrapper.
+        let mut declared = [None, None];
+        for (slot, func) in declared.iter_mut().zip([&test.func, &test.body_func]) {
+            let name = func.name.name.clone();
+            if self.globals.modules[module].values.contains_key(&name) || builtin(&name).is_some() {
+                diags.error(Code::DUPLICATE_NAME, test.name_span, format!("`{name}` is defined more than once"));
+                continue;
+            }
+            let full = self.globals.qualified(module, &name);
+            let id = self.push_fn(FnItem::plain(func, full, module, None));
+            self.globals.modules[module].values.insert(name.clone(), Global::Func(id));
+            self.globals.modules[module].value_priv.insert(name, true);
+            *slot = Some(id);
+        }
+        if let [Some(func), Some(body)] = declared {
+            self.tests.push(tir::TestEntry {
+                name: test.name.clone(),
+                module: module_path.to_string(),
+                groups: groups.to_vec(),
+                span: test.name_span,
+                func,
+                body,
+                attrs,
+            });
         }
     }
 
@@ -1053,6 +1287,274 @@ fn check_test_attrs(test: &ast::TestDecl, diags: &mut Diagnostics) -> tir::TestA
         diags.error(Code::TEST_ATTRIBUTE, span, "`should_panic` and `should_fail` cannot be combined");
     }
     attrs
+}
+
+/// Formats legacy `[ignore, timeout(500)]` test attributes as `#[ignore, timeout(500)]` for `burdin fix` (#1217).
+fn format_legacy_attrs_as_annotations(attrs: &[ast::TestAttr]) -> String {
+    let mut parts = Vec::with_capacity(attrs.len());
+    for a in attrs {
+        match &a.value {
+            None => parts.push(a.name.name.clone()),
+            Some(ast::TestAttrValue::Int(n)) => parts.push(format!("{}({n})", a.name.name)),
+            Some(ast::TestAttrValue::Str(s)) => {
+                let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+                parts.push(format!("{}(\"{escaped}\")", a.name.name));
+            }
+        }
+    }
+    format!("#[{}]", parts.join(", "))
+}
+
+/// Extracts literal string from an annotation argument expression.
+fn arg_str(expr: &ast::Expr) -> Option<String> {
+    match &expr.kind {
+        ast::ExprKind::Str(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Extracts literal integer from an annotation argument expression.
+fn arg_u64(expr: &ast::Expr) -> Option<u64> {
+    match &expr.kind {
+        ast::ExprKind::Int(n) => u64::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+/// Extracts literal bool from an annotation argument expression.
+fn arg_bool(expr: &ast::Expr) -> Option<bool> {
+    match &expr.kind {
+        ast::ExprKind::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
+/// Applies `#[...]` annotations from a module, group, or test onto `attrs` (#1217, #1221-#1234).
+fn apply_test_annotations(
+    annotations: &[ast::Annotation],
+    scope_kind: &str,
+    enabled_features: &[String],
+    attrs: &mut tir::TestAttrs,
+    _diags: &mut Diagnostics,
+) {
+    for a in annotations {
+        match a.name.name.as_str() {
+            "ignore" => {
+                attrs.ignore = true;
+                if let Some(arg) = a.args.first()
+                    && let Some(reason) = arg_str(&arg.expr)
+                {
+                    attrs.ignore_reason = Some(reason);
+                }
+            }
+            "timeout" => {
+                if let Some(arg) = a.args.first()
+                    && let Some(ms) = arg_u64(&arg.expr)
+                {
+                    attrs.timeout_ms = Some(ms);
+                }
+            }
+            "should_panic" => {
+                attrs.should_panic = true;
+                if let Some(arg) = a.args.first()
+                    && let Some(msg) = arg_str(&arg.expr)
+                {
+                    attrs.should_panic_message = Some(msg);
+                }
+            }
+            "should_fail" => {
+                attrs.should_fail = true;
+            }
+            "tag" => {
+                for arg in &a.args {
+                    if let Some(tag) = arg_str(&arg.expr)
+                        && !attrs.tags.contains(&tag)
+                    {
+                        attrs.tags.push(tag);
+                    }
+                }
+            }
+            "resource" => {
+                let mut name = None;
+                let mut read = false;
+                for arg in &a.args {
+                    match arg.name.as_ref().map(|n| n.name.as_str()) {
+                        Some("read") => {
+                            if let Some(b) = arg_bool(&arg.expr) {
+                                read = b;
+                            }
+                        }
+                        Some("name") | None => {
+                            if let Some(s) = arg_str(&arg.expr) {
+                                name = Some(s);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(name) = name {
+                    attrs.resources.push(tir::ResourceLock { name, read });
+                }
+            }
+            "serial" => {
+                let within_module = a.args.first().is_some_and(|arg| match &arg.expr.kind {
+                    ast::ExprKind::Name { name, .. } => name.name == "within_module",
+                    ast::ExprKind::Str(s) => s == "within_module",
+                    _ => false,
+                });
+                attrs.serial = Some(tir::SerialMode { within_module, reason: scope_kind.to_string() });
+            }
+            "only" => {
+                attrs.only = true;
+            }
+            "retries" => {
+                if let Some(arg) = a.args.first()
+                    && let Some(n) = arg_u64(&arg.expr)
+                {
+                    attrs.retries = n;
+                }
+            }
+            "long" => {
+                attrs.long = true;
+            }
+            "pass_env" => {
+                for arg in &a.args {
+                    if let Some(var) = arg_str(&arg.expr)
+                        && !attrs.pass_env.contains(&var)
+                    {
+                        attrs.pass_env.push(var);
+                    }
+                }
+            }
+            "only_if" => {
+                for arg in &a.args {
+                    let key = arg.name.as_ref().map(|n| n.name.as_str()).unwrap_or("");
+                    let Some(val) = arg_str(&arg.expr) else { continue };
+                    match key {
+                        "os" => {
+                            if !val.eq_ignore_ascii_case(tir::target_os()) {
+                                attrs.compile_skip_reason = Some(format!("only_if(os: \"{val}\")"));
+                            }
+                        }
+                        "arch" => {
+                            if !val.eq_ignore_ascii_case(tir::target_arch()) {
+                                attrs.compile_skip_reason = Some(format!("only_if(arch: \"{val}\")"));
+                            }
+                        }
+                        "feature" => {
+                            if !enabled_features.iter().any(|f| f == &val) {
+                                attrs.compile_skip_reason = Some(format!("only_if(feature: \"{val}\")"));
+                            }
+                        }
+                        "env" => attrs.only_if_env.push(val),
+                        "command" => attrs.only_if_command.push(val),
+                        _ => {}
+                    }
+                }
+            }
+            "skip_if" => {
+                for arg in &a.args {
+                    let key = arg.name.as_ref().map(|n| n.name.as_str()).unwrap_or("");
+                    let Some(val) = arg_str(&arg.expr) else { continue };
+                    match key {
+                        "os" => {
+                            if val.eq_ignore_ascii_case(tir::target_os()) {
+                                attrs.compile_skip_reason = Some(format!("skip_if(os: \"{val}\")"));
+                            }
+                        }
+                        "arch" => {
+                            if val.eq_ignore_ascii_case(tir::target_arch()) {
+                                attrs.compile_skip_reason = Some(format!("skip_if(arch: \"{val}\")"));
+                            }
+                        }
+                        "feature" => {
+                            if enabled_features.iter().any(|f| f == &val) {
+                                attrs.compile_skip_reason = Some(format!("skip_if(feature: \"{val}\")"));
+                            }
+                        }
+                        "env" => attrs.skip_if_env.push(val),
+                        "command" => attrs.skip_if_command.push(val),
+                        _ => {}
+                    }
+                }
+            }
+            "should_not_compile" => {
+                let mut code = None;
+                let mut message = None;
+                for arg in &a.args {
+                    match arg.name.as_ref().map(|n| n.name.as_str()) {
+                        Some("code") | None if code.is_none() => code = arg_str(&arg.expr),
+                        Some("message") => message = arg_str(&arg.expr),
+                        _ => {}
+                    }
+                }
+                attrs.should_not_compile = Some(tir::ShouldNotCompile {
+                    code,
+                    message,
+                    body_source: String::new(),
+                    module_file: String::new(),
+                });
+            }
+            "virtual_time" => {
+                attrs.virtual_time = true;
+            }
+            "deterministic" => {
+                let seed = a.args.first().and_then(|arg| arg_u64(&arg.expr)).unwrap_or(0);
+                attrs.deterministic_seed = Some(seed);
+            }
+            "property" => {
+                let cases = a.args.first().and_then(|arg| arg_u64(&arg.expr)).unwrap_or(100);
+                attrs.property_cases = Some(cases);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Builds a no-op `priv fn name(): Result<()> { Result.Ok(()) }` for compile-time skipped or `#[should_not_compile]` tests.
+fn dummy_ok_test_fn(name: &str, span: Span) -> ast::FnDecl {
+    let ret = ast::Type {
+        kind: ast::TypeKind::Path(vec![ast::PathSegment {
+            name: ast::Ident { name: "Result".to_string(), span },
+            args: vec![ast::Type { kind: ast::TypeKind::Unit, span }],
+        }]),
+        span,
+    };
+    let result = ast::Expr {
+        kind: ast::ExprKind::Name { name: ast::Ident { name: "Result".to_string(), span }, args: Vec::new() },
+        span,
+    };
+    let ok =
+        ast::Expr { kind: ast::ExprKind::Field(Box::new(result), ast::Ident { name: "Ok".to_string(), span }), span };
+    let tail = ast::Expr {
+        kind: ast::ExprKind::Call(
+            Box::new(ok),
+            vec![ast::Arg {
+                name: None,
+                mut_marker: false,
+                mut_span: None,
+                expr: ast::Expr { kind: ast::ExprKind::Unit, span },
+            }],
+        ),
+        span,
+    };
+    ast::FnDecl {
+        is_priv: true,
+        is_unsafe: false,
+        is_blocking: false,
+        name: ast::Ident { name: name.to_string(), span },
+        generics: Vec::new(),
+        params: Vec::new(),
+        is_vararg: false,
+        ret: Some(ret),
+        where_clause: Vec::new(),
+        body: ast::Block { stmts: vec![ast::Stmt::Expr(tail)], span },
+        has_body: true,
+        is_const: false,
+        preds: Vec::new(),
+        annotations: Vec::new(),
+        span,
+    }
 }
 
 /// The bounds of each type parameter of a function: from the parameter list and from `where` clauses.

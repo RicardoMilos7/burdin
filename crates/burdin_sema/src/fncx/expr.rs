@@ -88,6 +88,9 @@ impl FnCx<'_> {
             K::Labeled { label, body } => self.labeled_loop(label, body, expect, span),
             K::For { pattern, iter, mutable, body } => self.for_expr(pattern, iter, *mutable, body, None, span),
             K::Match(scrutinee, arms) => self.match_expr(scrutinee, arms, expect, span),
+            K::AssertMatches { value, pattern, guard } => {
+                self.assert_matches_expr(value, pattern, guard.as_deref(), span)
+            }
             K::Break { label, value } => self.jump(label.as_ref(), true, value.as_deref(), span),
             K::Continue(label) => self.jump(label.as_ref(), false, None, span),
             K::Return(value) => {

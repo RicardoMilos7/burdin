@@ -1377,12 +1377,14 @@ test "append, extend_from_slice, drain, and drain_inclusive" {
     assert_eq("{more:?} {xs:?}".as_str(), "[1, 4] [5, 6]")?
 }
 
-test "removing past the end aborts" [should_panic("out of bounds")] {
+#[should_panic("out of bounds")]
+test "removing past the end aborts" {
     let mut xs = List.from([1])
     let _ = xs.remove(1)
 }
 
-test "indexing past the end aborts" [should_panic("out of bounds")] {
+#[should_panic("out of bounds")]
+test "indexing past the end aborts" {
     let xs = List<i32>.new()
     let _ = xs[0]
 }
@@ -2242,7 +2244,8 @@ test "list retain reverse" {
 
 // `drain` checks both ends of the range against the length and rejects a reversed range.
 
-test "list drain out of bounds" [should_panic("drain: range out of bounds")] {
+#[should_panic("drain: range out of bounds")]
+test "list drain out of bounds" {
     let mut xs = List<i32>.new()
     xs.push(1)
     xs.push(2)
@@ -2252,7 +2255,8 @@ test "list drain out of bounds" [should_panic("drain: range out of bounds")] {
 
 // A reservation whose length would overflow `usize` panics instead of wrapping into a small allocation.
 
-test "list reserve overflow" [should_panic("reserve: capacity overflow")] {
+#[should_panic("reserve: capacity overflow")]
+test "list reserve overflow" {
     let mut xs = List<i32>.new()
     xs.push(1)
     println("before")
@@ -2261,14 +2265,16 @@ test "list reserve overflow" [should_panic("reserve: capacity overflow")] {
 
 // The split index may equal the length (an empty tail), but not pass it.
 
-test "list split off out of bounds" [should_panic("split_off: index out of bounds")] {
+#[should_panic("split_off: index out of bounds")]
+test "list split off out of bounds" {
     let mut xs = List<i32>.new()
     xs.push(1)
     println("before")
     let _ = xs.split_off(2)
 }
 
-test "list swap out of bounds" [should_panic("swap: index out of bounds")] {
+#[should_panic("swap: index out of bounds")]
+test "list swap out of bounds" {
     let mut xs = List<i32>.new()
     xs.push(1)
     println("before")
@@ -2277,7 +2283,8 @@ test "list swap out of bounds" [should_panic("swap: index out of bounds")] {
 
 // `swap_remove` panics when the index is out of bounds, like `remove`.
 
-test "list swap remove out of bounds" [should_panic("swap_remove: index out of bounds")] {
+#[should_panic("swap_remove: index out of bounds")]
+test "list swap remove out of bounds" {
     let mut xs = List<i32>.new()
     xs.push(1)
     println("before")

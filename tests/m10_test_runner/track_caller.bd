@@ -1,0 +1,32 @@
+//@ burdin-test passed=2 failed=0
+
+#[track_caller]
+fn inner_helper(ok: bool): Result<(), AssertError> {
+    assert(ok)
+}
+
+#[track_caller]
+fn outer_helper(ok: bool): Result<(), AssertError> {
+    inner_helper(ok)
+}
+
+#[track_caller]
+fn get_caller_line(): u32 {
+    testing.caller().line
+}
+
+test "track_caller points at caller line" {
+    let expected_line = get_caller_line()
+    assert(expected_line > 15)?
+    match outer_helper(false) {
+        Result.Err(e) => {
+            let msg = format("{e}")
+            assert(msg.contains("track_caller.bd:21:"))?
+        }
+        Result.Ok(_) => assert(false)?,
+    }
+}
+
+test "track_caller passes normally" {
+    outer_helper(true)?
+}

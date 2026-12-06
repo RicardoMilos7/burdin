@@ -8,6 +8,14 @@ use burdin_diag::{Code, Span};
 impl Parser<'_> {
     pub(super) fn file(&mut self) -> File {
         let mut file = File::default();
+        // Leading `#![...]` module-level annotations (e.g. `#![tag("slow")]`, `#![serial]`, `#![no_mutate]`).
+        while self.at(&TokenKind::Hash) && matches!(self.nth_kind(1), TokenKind::Bang) {
+            let start = self.pos;
+            match self.inner_annotation_list() {
+                Ok(mut list) => file.annotations.append(&mut list),
+                Err(Reported) => self.recover_unparsed_item(start, &mut file.unparsed),
+            }
+        }
         while !self.at_eof() {
             self.nl_stack.clear();
             let start = self.pos;
@@ -18,13 +26,6 @@ impl Parser<'_> {
                 let is_priv = self.at_priv_use();
                 match self.use_decl(is_priv) {
                     Ok(use_decl) => file.uses.push(use_decl),
-                    Err(Reported) => self.recover_unparsed_item(start, &mut file.unparsed),
-                }
-                continue;
-            }
-            if self.at_test_item() {
-                match self.test_decl() {
-                    Ok(test) => file.tests.push(test),
                     Err(Reported) => self.recover_unparsed_item(start, &mut file.unparsed),
                 }
                 continue;
@@ -43,7 +44,29 @@ impl Parser<'_> {
                 }
                 continue;
             }
-            match self.item() {
+            let item_start = self.span();
+            let annotations = match self.annotation_lists() {
+                Ok(list) => list,
+                Err(Reported) => {
+                    self.recover_unparsed_item(start, &mut file.unparsed);
+                    continue;
+                }
+            };
+            if self.at_test_item() {
+                match self.test_decl(annotations) {
+                    Ok(test) => file.tests.push(test),
+                    Err(Reported) => self.recover_unparsed_item(start, &mut file.unparsed),
+                }
+                continue;
+            }
+            if self.at_group_item() {
+                match self.group_decl(annotations) {
+                    Ok(group) => file.groups.push(group),
+                    Err(Reported) => self.recover_unparsed_item(start, &mut file.unparsed),
+                }
+                continue;
+            }
+            match self.item_with_annotations(item_start, annotations) {
                 Ok(Some(item)) => file.items.push(item),
                 Ok(None) => {}
                 Err(Reported) => self.recover_unparsed_item(start, &mut file.unparsed),
@@ -100,6 +123,12 @@ impl Parser<'_> {
         matches!(self.kind(), TokenKind::Ident(name) if name == "test") && matches!(self.nth_kind(1), TokenKind::Str(_))
     }
 
+    /// A `group` item: `group`, the contextual keyword, followed by a string (issue #1228).
+    fn at_group_item(&self) -> bool {
+        matches!(self.kind(), TokenKind::Ident(name) if name == "group")
+            && matches!(self.nth_kind(1), TokenKind::Str(_))
+    }
+
     /// A `bench` item: like `test`, the contextual keyword followed by a string (`spec/bench.md`, BN1).
     fn at_bench_item(&self) -> bool {
         matches!(self.kind(), TokenKind::Ident(name) if name == "bench")
@@ -121,9 +150,7 @@ impl Parser<'_> {
             && matches!(self.nth_kind(1), TokenKind::Fn | TokenKind::Unsafe)
     }
 
-    pub(super) fn item(&mut self) -> PResult<Option<Item>> {
-        let start = self.span();
-        let annotations = self.annotation_lists()?;
+    fn item_with_annotations(&mut self, start: Span, annotations: Vec<Annotation>) -> PResult<Option<Item>> {
         let mut item = self.item_after_annotations(start)?;
         if annotations.is_empty() {
             return Ok(item);
@@ -132,55 +159,69 @@ impl Parser<'_> {
             Some(Item::Struct(s)) => s.annotations = annotations,
             Some(Item::Enum(e)) => e.annotations = annotations,
             Some(Item::Fn(f)) => f.annotations = annotations,
+            Some(Item::Extension(e)) => e.func.annotations = annotations,
             Some(Item::Interface(i)) => i.annotations = annotations,
             _ => {
                 self.diags.error(
                     Code::INVALID_ANNOTATION,
                     annotations[0].span,
-                    "annotations are written on a struct, an enum, a field, a variant, a function, or an \
-                     interface (spec/reflection.md, RFL17)",
+                    "annotations are written on a struct, an enum, a field, a variant, a function, an \
+                     interface, a test, or a group (spec/reflection.md, RFL17)",
                 );
             }
         }
         Ok(item)
     }
 
+    /// `#![A, B(x: 1)]`: a module-level inner annotation list at the top of a file.
+    fn inner_annotation_list(&mut self) -> PResult<Vec<Annotation>> {
+        self.expect(&TokenKind::Hash)?;
+        self.expect(&TokenKind::Bang)?;
+        self.annotation_bracket_body()
+    }
+
     /// `#[A, B(x: 1)]`, any number of times: the annotations written before a declaration (`spec/reflection.md`,
     /// RFL17). `#[A] #[B]` is the same as `#[A, B]`. Empty when the next token is not `#`.
     pub(super) fn annotation_lists(&mut self) -> PResult<Vec<Annotation>> {
         let mut out = Vec::new();
-        while self.at(&TokenKind::Hash) {
+        while self.at(&TokenKind::Hash) && !matches!(self.nth_kind(1), TokenKind::Bang) {
             self.bump();
-            self.open(&TokenKind::LBracket, false)?;
-            while !self.at(&TokenKind::RBracket) {
-                let name = self.ident("an annotation name")?;
-                let mut args = Vec::new();
-                if self.at(&TokenKind::LParen) {
-                    self.open(&TokenKind::LParen, false)?;
-                    while !self.at(&TokenKind::RParen) {
-                        let arg_name = match self.kind().clone() {
-                            TokenKind::Ident(text) if self.nth_kind(1) == &TokenKind::Colon => {
-                                let t = self.bump();
-                                self.bump();
-                                Some(Ident { name: text, span: t.span })
-                            }
-                            _ => None,
-                        };
-                        let expr = self.expr()?;
-                        args.push(Arg { name: arg_name, mut_marker: false, mut_span: None, expr });
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
-                    }
-                    self.close(&TokenKind::RParen)?;
-                }
-                out.push(Annotation { span: name.span.to(self.prev_span()), name, args });
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
-            self.close(&TokenKind::RBracket)?;
+            out.extend(self.annotation_bracket_body()?);
         }
+        Ok(out)
+    }
+
+    fn annotation_bracket_body(&mut self) -> PResult<Vec<Annotation>> {
+        let mut out = Vec::new();
+        self.open(&TokenKind::LBracket, false)?;
+        while !self.at(&TokenKind::RBracket) {
+            let name = self.ident("an annotation name")?;
+            let mut args = Vec::new();
+            if self.at(&TokenKind::LParen) {
+                self.open(&TokenKind::LParen, false)?;
+                while !self.at(&TokenKind::RParen) {
+                    let arg_name = match self.kind().clone() {
+                        TokenKind::Ident(text) if self.nth_kind(1) == &TokenKind::Colon => {
+                            let t = self.bump();
+                            self.bump();
+                            Some(Ident { name: text, span: t.span })
+                        }
+                        _ => None,
+                    };
+                    let expr = self.expr()?;
+                    args.push(Arg { name: arg_name, mut_marker: false, mut_span: None, expr });
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.close(&TokenKind::RParen)?;
+            }
+            out.push(Annotation { span: name.span.to(self.prev_span()), name, args });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.close(&TokenKind::RBracket)?;
         Ok(out)
     }
 
@@ -194,15 +235,22 @@ impl Parser<'_> {
     fn annotation_decl(&mut self, is_priv: bool, start: Span) -> PResult<AnnotationDecl> {
         self.bump();
         let name = self.ident("an annotation name")?;
+        let mut is_repeatable = false;
         let mut targets = Vec::new();
         let mut requires = Vec::new();
         let mut conflicts = Vec::new();
         loop {
             let word = match self.kind() {
-                TokenKind::Ident(w) if matches!(w.as_str(), "on" | "requires" | "conflicts") => w.clone(),
+                TokenKind::Ident(w) if matches!(w.as_str(), "repeatable" | "on" | "requires" | "conflicts") => {
+                    w.clone()
+                }
                 _ => break,
             };
             self.bump();
+            if word == "repeatable" {
+                is_repeatable = true;
+                continue;
+            }
             loop {
                 let span = self.span();
                 let entry = match self.kind().clone() {
@@ -255,7 +303,7 @@ impl Parser<'_> {
             fields,
             span,
         };
-        Ok(AnnotationDecl { is_priv, name, targets, requires, conflicts, value, defaults, span })
+        Ok(AnnotationDecl { is_priv, is_repeatable, name, targets, requires, conflicts, value, defaults, span })
     }
 
     fn item_after_annotations(&mut self, start: Span) -> PResult<Option<Item>> {
@@ -693,6 +741,7 @@ impl Parser<'_> {
                 continue;
             }
             let fn_start = self.span();
+            let method_annotations = self.annotation_lists()?;
             let is_priv = self.eat(&TokenKind::Priv);
             if self.at(&TokenKind::Const) {
                 methods.push(self.assoc_const(is_priv, fn_start, false)?.0);
@@ -701,7 +750,9 @@ impl Parser<'_> {
             if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
                 return Err(self.unexpected("a method, an associated constant, or an associated type binding"));
             }
-            methods.push(self.member_fn_decl(is_priv, fn_start)?);
+            let mut m = self.member_fn_decl(is_priv, fn_start)?;
+            m.annotations = method_annotations;
+            methods.push(m);
         }
         self.close(&TokenKind::RBrace)?;
         Ok(ImplBlock {
@@ -715,12 +766,9 @@ impl Parser<'_> {
         })
     }
 
-    /// `test "name" { ... }` or `test "name" [attrs] { ... }`. The test is compiled as a function with no
-    /// parameters that returns `Result<()>`, the dynamic error: its body is the block followed by `Ok(())`, so
-    /// `assert(...)?` and any other `?` in the body propagate the failure to the runner (spec/errors.md, ERR9).
-    /// Tests are only declared and checked by `burdin test`.
-    pub(super) fn test_decl(&mut self) -> PResult<TestDecl> {
-        let start = self.span();
+    /// `#[...] test "name" [(params)] { ... }` or deprecated `test "name" [attrs] { ... }`.
+    pub(super) fn test_decl(&mut self, annotations: Vec<Annotation>) -> PResult<TestDecl> {
+        let start = annotations.first().map(|a| a.span).unwrap_or_else(|| self.span());
         self.bump(); // `test`
         let name = match self.kind().clone() {
             TokenKind::Str(name) => {
@@ -730,7 +778,18 @@ impl Parser<'_> {
             _ => return Err(self.unexpected("a test name string")),
         };
         let name_span = self.prev_span();
-        let attrs = self.test_attrs()?;
+        let (attrs, legacy_attrs_span) = self.test_attrs()?;
+        let mut params = Vec::new();
+        if self.at(&TokenKind::LParen) {
+            self.open(&TokenKind::LParen, false)?;
+            while !self.at(&TokenKind::RParen) {
+                params.push(self.param()?);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.close(&TokenKind::RParen)?;
+        }
         let body = self.block()?;
         let body_span = body.span;
         self.bodies.push(body_span);
@@ -759,7 +818,7 @@ impl Parser<'_> {
             is_blocking: false,
             name: Ident { name: format!("__burdin_test_{index}"), span: name_span },
             generics: Vec::new(),
-            params: Vec::new(),
+            params: params.clone(),
             is_vararg: false,
             ret: Some(ret),
             where_clause: Vec::new(),
@@ -790,16 +849,60 @@ impl Parser<'_> {
             annotations: Vec::new(),
             span,
         };
-        Ok(TestDecl { name, name_span, attrs, func, body_func, span })
+        Ok(TestDecl { name, name_span, annotations, attrs, legacy_attrs_span, params, func, body_func, span })
     }
 
-    /// The optional attribute list of a test item: `[ignore, timeout(500), should_panic("boom"), differential]`. The values are
-    /// parsed but not checked here; `burdin_sema` validates the names, values, duplicates, and combinations (E0170).
-    fn test_attrs(&mut self) -> PResult<Vec<TestAttr>> {
+    /// `#[...] group "name" { ... }`: a nested test group (issue #1228).
+    pub(super) fn group_decl(&mut self, annotations: Vec<Annotation>) -> PResult<TestGroupDecl> {
+        let start = annotations.first().map(|a| a.span).unwrap_or_else(|| self.span());
+        self.bump(); // `group`
+        let name = match self.kind().clone() {
+            TokenKind::Str(name) => {
+                self.bump();
+                name
+            }
+            _ => return Err(self.unexpected("a group name string")),
+        };
+        let name_span = self.prev_span();
+        self.open(&TokenKind::LBrace, true)?;
+        let mut tests = Vec::new();
+        let mut groups = Vec::new();
+        let mut items = Vec::new();
+        let mut uses = Vec::new();
+        while !self.at(&TokenKind::RBrace) {
+            if self.at_eof() {
+                return Err(self.unexpected("`}`"));
+            }
+            if self.at(&TokenKind::Use) || self.at_priv_use() {
+                let is_priv = self.at_priv_use();
+                uses.push(self.use_decl(is_priv)?);
+                continue;
+            }
+            let item_start = self.span();
+            let member_annotations = self.annotation_lists()?;
+            if self.at_test_item() {
+                tests.push(self.test_decl(member_annotations)?);
+                continue;
+            }
+            if self.at_group_item() {
+                groups.push(self.group_decl(member_annotations)?);
+                continue;
+            }
+            if let Some(item) = self.item_with_annotations(item_start, member_annotations)? {
+                items.push(item);
+            }
+        }
+        let close = self.close(&TokenKind::RBrace)?;
+        Ok(TestGroupDecl { name, name_span, annotations, tests, groups, items, uses, span: start.to(close.span) })
+    }
+
+    /// The optional legacy attribute list of a test item: `[ignore, timeout(500), should_panic("boom")]`.
+    fn test_attrs(&mut self) -> PResult<(Vec<TestAttr>, Option<Span>)> {
         let mut attrs = Vec::new();
         if !self.at(&TokenKind::LBracket) {
-            return Ok(attrs);
+            return Ok((attrs, None));
         }
+        let open_span = self.span();
         self.open(&TokenKind::LBracket, true)?;
         while !self.at(&TokenKind::RBracket) {
             let name = self.ident("a test attribute")?;
@@ -825,8 +928,8 @@ impl Parser<'_> {
                 break;
             }
         }
-        self.close(&TokenKind::RBracket)?;
-        Ok(attrs)
+        let close = self.close(&TokenKind::RBracket)?;
+        Ok((attrs, Some(open_span.to(close.span))))
     }
 
     /// `bench "name" { ... }` (`spec/bench.md`, BN1). The bench is compiled as a private function with no parameters
@@ -1199,6 +1302,7 @@ impl Parser<'_> {
 
     pub(super) fn param(&mut self) -> PResult<Param> {
         let start = self.span();
+        let annotations = self.annotation_lists()?;
         let convention = if self.eat(&TokenKind::Mut) {
             Convention::Mut
         } else if self.eat(&TokenKind::Own) {
@@ -1208,6 +1312,7 @@ impl Parser<'_> {
         };
         if self.eat(&TokenKind::SelfValue) {
             return Ok(Param {
+                annotations,
                 convention,
                 kind: ParamKind::SelfParam,
                 default: None,
@@ -1219,7 +1324,13 @@ impl Parser<'_> {
         let ty = self.ty()?;
         // `name: Type = expr`: a default argument (spec/arguments.md, AG1).
         let default = if self.eat(&TokenKind::Eq) { Some(self.expr()?) } else { None };
-        Ok(Param { convention, kind: ParamKind::Named { name, ty }, default, span: start.to(self.prev_span()) })
+        Ok(Param {
+            annotations,
+            convention,
+            kind: ParamKind::Named { name, ty },
+            default,
+            span: start.to(self.prev_span()),
+        })
     }
 
     /// `impl Interface` in a parameter is sugar for one hidden type parameter with that interface as its bound

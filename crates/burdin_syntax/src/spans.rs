@@ -8,6 +8,7 @@ use burdin_diag::Span;
 /// Calls `f` on every span of `file`, in no particular order.
 pub fn map_spans(file: &mut File, f: &mut dyn FnMut(&mut Span)) {
     let mut m = Mapper { f };
+    m.annotations(&mut file.annotations);
     for item in &mut file.items {
         m.item(item);
     }
@@ -15,13 +16,10 @@ pub fn map_spans(file: &mut File, f: &mut dyn FnMut(&mut Span)) {
         m.use_decl(u);
     }
     for t in &mut file.tests {
-        (m.f)(&mut t.name_span);
-        for a in &mut t.attrs {
-            m.ident(&mut a.name);
-        }
-        m.fn_decl(&mut t.func);
-        m.fn_decl(&mut t.body_func);
-        (m.f)(&mut t.span);
+        m.test_decl(t);
+    }
+    for g in &mut file.groups {
+        m.test_group(g);
     }
     for b in &mut file.benches {
         (m.f)(&mut b.name_span);
@@ -228,22 +226,62 @@ impl Mapper<'_> {
         }
     }
 
+    fn test_decl(&mut self, t: &mut TestDecl) {
+        self.annotations(&mut t.annotations);
+        (self.f)(&mut t.name_span);
+        for a in &mut t.attrs {
+            self.ident(&mut a.name);
+        }
+        if let Some(s) = &mut t.legacy_attrs_span {
+            (self.f)(s);
+        }
+        for p in &mut t.params {
+            self.param(p);
+        }
+        self.fn_decl(&mut t.func);
+        self.fn_decl(&mut t.body_func);
+        (self.f)(&mut t.span);
+    }
+
+    fn test_group(&mut self, g: &mut TestGroupDecl) {
+        self.annotations(&mut g.annotations);
+        (self.f)(&mut g.name_span);
+        for t in &mut g.tests {
+            self.test_decl(t);
+        }
+        for child in &mut g.groups {
+            self.test_group(child);
+        }
+        for item in &mut g.items {
+            self.item(item);
+        }
+        for u in &mut g.uses {
+            self.use_decl(u);
+        }
+        (self.f)(&mut g.span);
+    }
+
+    fn param(&mut self, p: &mut Param) {
+        self.annotations(&mut p.annotations);
+        match &mut p.kind {
+            ParamKind::SelfParam => {}
+            ParamKind::Named { name, ty } => {
+                self.ident(name);
+                self.ty(ty);
+            }
+        }
+        if let Some(e) = &mut p.default {
+            self.expr(e);
+        }
+        (self.f)(&mut p.span);
+    }
+
     fn fn_decl(&mut self, d: &mut FnDecl) {
         self.annotations(&mut d.annotations);
         self.ident(&mut d.name);
         self.generics(&mut d.generics);
         for p in &mut d.params {
-            match &mut p.kind {
-                ParamKind::SelfParam => {}
-                ParamKind::Named { name, ty } => {
-                    self.ident(name);
-                    self.ty(ty);
-                }
-            }
-            if let Some(e) = &mut p.default {
-                self.expr(e);
-            }
-            (self.f)(&mut p.span);
+            self.param(p);
         }
         if let Some(t) = &mut d.ret {
             self.ty(t);
@@ -502,6 +540,13 @@ impl Mapper<'_> {
                     }
                     self.expr(&mut arm.body);
                     (self.f)(&mut arm.span);
+                }
+            }
+            ExprKind::AssertMatches { value, pattern, guard } => {
+                self.expr(value);
+                self.pat(pattern);
+                if let Some(g) = guard {
+                    self.expr(g);
                 }
             }
             ExprKind::Closure { params, ret, body } => {
