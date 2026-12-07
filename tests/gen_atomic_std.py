@@ -59,23 +59,23 @@ AtomicBool {
     }
 
     /// The current value.
-    fn load(self): bool {
+    fn load(&self): bool {
         unsafe { __atomic_load_u32(self.cell) != 0 }
     }
 
     /// Writes `value`.
-    fn store(self, value: bool) {
+    fn store(&self, value: bool) {
         unsafe { __atomic_store_u32(self.cell, if value { 1 } else { 0 }) }
     }
 
     /// Writes `value` and returns the value that was there.
-    fn swap(self, value: bool): bool {
+    fn swap(&self, value: bool): bool {
         unsafe { __atomic_swap_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 
     /// Writes `new` if the flag holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it held
     /// something else and was left alone.
-    fn compare_exchange(self, current: bool, new: bool): Result<bool, bool> {
+    fn compare_exchange(&self, current: bool, new: bool): Result<bool, bool> {
         unsafe {
             let c: u32 = if current { 1 } else { 0 }
             let n: u32 = if new { 1 } else { 0 }
@@ -89,23 +89,23 @@ AtomicBool {
     }
 
     /// Sets the flag to `old && value` and returns the old value.
-    fn fetch_and(self, value: bool): bool {
+    fn fetch_and(&self, value: bool): bool {
         unsafe { __atomic_and_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 
     /// Sets the flag to `old || value` and returns the old value.
-    fn fetch_or(self, value: bool): bool {
+    fn fetch_or(&self, value: bool): bool {
         unsafe { __atomic_or_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 
     /// Sets the flag to `old != value` and returns the old value.
-    fn fetch_xor(self, value: bool): bool {
+    fn fetch_xor(&self, value: bool): bool {
         unsafe { __atomic_xor_u32(self.cell, if value { 1 } else { 0 }) != 0 }
     }
 }
 
 AtomicBool : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe { __dealloc(self.cell as CPtr<u8>, 4, 4) }
     }
 }
@@ -132,23 +132,23 @@ struct {name} {
     }
 
     /// The current value.
-    fn load(self): {ty} {
+    fn load(&self): {ty} {
         unsafe { __atomic_load_{word}(self.cell) as {ty} }
     }
 
     /// Writes `value`.
-    fn store(self, value: {ty}) {
+    fn store(&self, value: {ty}) {
         unsafe { __atomic_store_{word}(self.cell, value as {word}) }
     }
 
     /// Writes `value` and returns the value that was there.
-    fn swap(self, value: {ty}): {ty} {
+    fn swap(&self, value: {ty}): {ty} {
         unsafe { __atomic_swap_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
     /// held something else and was left alone.
-    fn compare_exchange(self, current: {ty}, new: {ty}): Result<{ty}, {ty}> {
+    fn compare_exchange(&self, current: {ty}, new: {ty}): Result<{ty}, {ty}> {
         unsafe {
             let old = __atomic_cas_{word}(self.cell, current as {word}, new as {word}) as {ty}
             if old == current {
@@ -160,32 +160,32 @@ struct {name} {
     }
 
     /// Adds `value` (wrapping around on overflow) and returns the value that was there.
-    fn fetch_add(self, value: {ty}): {ty} {
+    fn fetch_add(&self, value: {ty}): {ty} {
         unsafe { __atomic_add_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
-    fn fetch_sub(self, value: {ty}): {ty} {
+    fn fetch_sub(&self, value: {ty}): {ty} {
         unsafe { __atomic_sub_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
-    fn fetch_and(self, value: {ty}): {ty} {
+    fn fetch_and(&self, value: {ty}): {ty} {
         unsafe { __atomic_and_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
-    fn fetch_or(self, value: {ty}): {ty} {
+    fn fetch_or(&self, value: {ty}): {ty} {
         unsafe { __atomic_or_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
-    fn fetch_xor(self, value: {ty}): {ty} {
+    fn fetch_xor(&self, value: {ty}): {ty} {
         unsafe { __atomic_xor_{word}(self.cell, value as {word}) as {ty} }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.
-    fn fetch_max(self, value: {ty}): {ty} {
+    fn fetch_max(&self, value: {ty}): {ty} {
         loop {
             let current = self.load()
             if value <= current {
@@ -199,7 +199,7 @@ struct {name} {
     }
 
     /// Sets the atomic to the smaller of its value and `value` and returns the old value.
-    fn fetch_min(self, value: {ty}): {ty} {
+    fn fetch_min(&self, value: {ty}): {ty} {
         loop {
             let current = self.load()
             if value >= current {
@@ -214,7 +214,7 @@ struct {name} {
 }
 
 {name} : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe { __dealloc(self.cell as CPtr<u8>, {bytes}, {bytes}) }
     }
 }

@@ -279,7 +279,9 @@ impl FnCx<'_> {
         // An instance of a generic body calls the impl a bound's method resolves to, whose parameter may be a `Copy`
         // value where the interface wrote `&Self`: the template was checked against the interface, which is where
         // the written form is judged, and the borrow is dropped here.
-        if !self.symbolic && !self.subst.is_empty() {
+        // A parameter written before edition 2027 that borrows (read-only) takes `&place` too: the borrow is the
+        // internal convention whatever the call writes (the bridge, BP12 item 4, BP14).
+        if (!self.symbolic && !self.subst.is_empty()) || legacy_borrow(p) {
             return self.expr_arg(inner, hint, false);
         }
         let d = self.diags.error(
@@ -296,8 +298,10 @@ impl FnCx<'_> {
 
     /// In an instance of generic code, a `&T` value that the template passed to a bound's `&Self` parameter reaches the
     /// impl's by-value `Copy` parameter, which is the same internal convention (BP14): the value is read through it.
+    /// The same holds for any parameter written before edition 2027 that borrows: a 2027 body (an interface's default
+    /// method in `std`, say) may pass a `&Self` value to a 2024 impl's read-only `Copy` parameter.
     fn instance_value_arg(&mut self, e: tir::Expr, p: &ParamSig) -> tir::Expr {
-        if self.symbolic || self.subst.is_empty() {
+        if (self.symbolic || self.subst.is_empty()) && !legacy_borrow(p) {
             return e;
         }
         match &e.ty {
@@ -478,4 +482,10 @@ impl FnCx<'_> {
                 .note_without_span(note);
         }
     }
+}
+
+/// A read-only parameter declared before edition 2027: it borrows its argument whatever the call site writes, so a
+/// 2027 call may pass a plain `Copy` value, `&place`, or a `&T` value (BP12 item 4, BP14).
+fn legacy_borrow(p: &ParamSig) -> bool {
+    p.written == tir::ParamSurface::Legacy && p.by_ref && !p.mut_param && !p.own
 }

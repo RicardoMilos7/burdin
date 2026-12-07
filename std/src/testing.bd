@@ -2581,12 +2581,12 @@ interface Arbitrary {
             let pick = g.range_usize(0, count)
             for v in Self.variants {
                 if v.index == pick {
-                    return Self.{v.name} { for f in v.fields { .{f.name}: f.Type.arbitrary(mut g) } }
+                    return Self.{v.name} { for f in v.fields { .{f.name}: f.Type.arbitrary(g) } }
                 }
             }
             panic("no variant matched")
         } else {
-            Self { for f in Self.fields { .{f.name}: f.Type.arbitrary(mut g) } }
+            Self { for f in Self.fields { .{f.name}: f.Type.arbitrary(g) } }
         }
     }
     /// Testing helper shrink.

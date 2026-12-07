@@ -528,6 +528,12 @@ impl<'a> Analyzer<'a> {
             K::Field(base, _) if e.ty.is_second_class() && self.ref_param_referent(base).is_some() => {
                 Origin::param(self.ref_param_referent(base).unwrap_or_default())
             }
+            // The referent of a `&T` parameter, as a value that holds views (`*self` of `&mut self` on an iterator
+            // over a slice, passed on to `self.next()`): its views are the caller's, so it is reached through the
+            // parameter (RT6). Its place, which `&self.pos` borrows, is still the parameter's storage (`place_origin`).
+            K::DerefRef(_) if e.ty.is_second_class() && self.ref_param_referent(e).is_some() => {
+                Origin::param(self.ref_param_referent(e).unwrap_or_default())
+            }
             // A field, an element, a pointee, or a referent derives from the storage of its base.
             K::Field(base, _) | K::DerefRef(base) => self.expr(base),
             // A `Heap` owns its pointee, so a view of it derives from the heap's own storage.
