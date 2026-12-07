@@ -2289,7 +2289,9 @@ A warning. The package's edition still accepts the form, but the next edition re
 package names its edition in `burdin.toml` (`[package] edition = "2024"`; a package that names none, and a one-file
 target, is edition 2024). The warning carries a machine-applicable fix that writes the form every edition accepts,
 with the same behavior. Edition 2024 deprecates `unimplemented()`; edition 2026 removes it, and a call there is
-E0002 with the same fix.
+E0002 with the same fix. Edition 2026 deprecates the parameter forms edition 2027 replaces with reference parameters
+(`own`, `mut` parameters and receivers, the `mut` argument marker, and a bare parameter or receiver that edition 2027
+makes owned); edition 2027 removes them (`spec/reference-parameters.md`), and `burdin fix --migrate` rewrites a package.
 
 <!-- warning-example: E0301 -->
 ```burdin

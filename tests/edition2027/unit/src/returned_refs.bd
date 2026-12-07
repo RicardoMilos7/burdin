@@ -1,0 +1,53 @@
+// BP7: a returned view must derive from exactly one parameter that is a reference or a view, or from `&self` and
+// `&mut self`. A view of an owned parameter would outlive it and is E0122 (`tests/edition2027/owned_view`).
+
+struct Counter {
+    n: i32
+    label: String
+}
+
+Counter {
+    fn name(&self): str {
+        self.label.as_str()
+    }
+
+    fn label_ref(&self): &String {
+        &self.label
+    }
+
+    fn count_mut(&mut self): &mut i32 {
+        &mut self.n
+    }
+}
+
+fn label_of(c: &Counter): str {
+    c.label.as_str()
+}
+
+fn count_of(c: &mut Counter): &mut i32 {
+    &mut c.n
+}
+
+fn first(xs: &List<i32>): &i32 {
+    &xs[0]
+}
+
+test "a view derived from a shared reference parameter is returned" {
+    let c = Counter { n: 1, label: String.from("abc") }
+    assert_eq(label_of(&c), "abc")?
+    assert_eq(c.name(), "abc")?
+    assert_eq(c.label_ref().len(), 3)?
+}
+
+test "a reference derived from a reference parameter is returned" {
+    let xs = List.from([7, 8])
+    assert_eq(*first(&xs), 7)?
+}
+
+test "an exclusive reference derived from an exclusive parameter is written through" {
+    let mut c = Counter { n: 1, label: String.from("a") }
+    *count_of(&mut c) = 5
+    assert_eq(c.n, 5)?
+    *c.count_mut() = 6
+    assert_eq(c.n, 6)?
+}

@@ -80,18 +80,23 @@ pub enum Edition {
     E2024,
     /// Removes the forms edition 2024 deprecates (`spec/fix.md`, FX11).
     E2026,
+    /// Reference parameters and owned-by-default parameters (`spec/reference-parameters.md`, BP12): `x: T` owns its
+    /// argument, `x: &T` and `x: &mut T` borrow it, receivers are `self`, `&self`, and `&mut self`, and `own`, the
+    /// `mut` parameter and receiver conventions, and the `mut` argument marker are errors.
+    E2027,
 }
 
 impl Edition {
     /// Every edition this compiler knows, oldest first.
-    pub const ALL: [Edition; 2] = [Edition::E2024, Edition::E2026];
+    pub const ALL: [Edition; 3] = [Edition::E2024, Edition::E2026, Edition::E2027];
     /// The newest edition: what `burdin fix --migrate` moves a package to.
-    pub const LATEST: Edition = Edition::E2026;
+    pub const LATEST: Edition = Edition::E2027;
 
     pub fn as_str(self) -> &'static str {
         match self {
             Edition::E2024 => "2024",
             Edition::E2026 => "2026",
+            Edition::E2027 => "2027",
         }
     }
 
@@ -203,4 +208,27 @@ pub fn check_cached<'a>(
     let bodies_time = cache.stats().check_bodies_time;
     cache.record_timings(sema_start.elapsed().saturating_sub(bodies_time), bodies_time);
     Some(r)
+}
+
+#[cfg(test)]
+mod edition_tests {
+    use super::Edition;
+
+    #[test]
+    fn editions_are_ordered_and_2027_is_the_newest() {
+        assert_eq!(Edition::ALL, [Edition::E2024, Edition::E2026, Edition::E2027]);
+        assert_eq!(Edition::LATEST, Edition::E2027);
+        assert_eq!(Edition::default(), Edition::E2024);
+        assert!(Edition::E2026 < Edition::E2027);
+        assert_eq!(Edition::E2026.next(), Some(Edition::E2027));
+        assert_eq!(Edition::E2027.next(), None);
+    }
+
+    #[test]
+    fn an_edition_round_trips_through_its_name() {
+        for edition in Edition::ALL {
+            assert_eq!(Edition::parse(edition.as_str()), Some(edition));
+        }
+        assert_eq!(Edition::parse("2025"), None);
+    }
 }

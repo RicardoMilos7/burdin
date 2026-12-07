@@ -593,6 +593,7 @@ impl<'t> Sema<'t> {
     fn check_export_signatures(&self, diags: &mut Diagnostics) {
         for &(func, e) in &self.export_srcs {
             let decl = &e.decl;
+            let modern = self.globals.edition_of(self.fn_items[func.0].module) >= crate::Edition::E2027;
             if e.abi != "C" {
                 diags.error(Code::C_ABI, e.abi_span, format!("the `{}` ABI cannot be exported; only \"C\"", e.abi));
             }
@@ -606,6 +607,15 @@ impl<'t> Sema<'t> {
                 match &p.kind {
                     ast::ParamKind::SelfParam => {
                         diags.error(Code::C_ABI, p.span, "an exported function cannot take `self`");
+                    }
+                    ast::ParamKind::Named { ty, .. } if modern => {
+                        if p.convention != ast::Convention::Read || matches!(ty.kind, ast::TypeKind::Ref { .. }) {
+                            diags.error(
+                                Code::C_ABI,
+                                p.span,
+                                "an exported function parameter is passed by value in C; write it as a plain value `x: T`",
+                            );
+                        }
                     }
                     ast::ParamKind::Named { .. } if p.convention != ast::Convention::Own => {
                         diags.error(

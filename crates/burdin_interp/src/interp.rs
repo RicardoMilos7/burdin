@@ -1127,7 +1127,17 @@ impl<'p, 'c> Interp<'p, 'c> {
         let mut slots: Vec<Slot> = func.locals.iter().map(|_| Slot::Val(Value::Moved)).collect();
         let param_offset = if let Some(recv) = recv {
             let first = func.params.first().expect("a method has a receiver");
-            slots[first.0] = Slot::Alias(recv);
+            let local = &func.locals[first.0];
+            slots[first.0] = if local.ref_param {
+                // An edition 2027 `&self` or `&mut self` holds a reference to the receiver's place (BP14).
+                if matches!(local.ty, Ty::Ref { mutable: true, .. }) {
+                    Slot::Val(Value::Ref(recv))
+                } else {
+                    Slot::Val(Value::Borrow(Box::new(self.place_mut(&recv, span)?.clone().deref())))
+                }
+            } else {
+                Slot::Alias(recv)
+            };
             1
         } else {
             0
@@ -1137,7 +1147,14 @@ impl<'p, 'c> Interp<'p, 'c> {
             let Some(param) = func.params.get(param_offset + i) else { continue };
             let arg = &args[i];
             let local = &func.locals[param.0];
-            slots[param.0] = if local.by_ref && Self::is_place(arg) {
+            slots[param.0] = if local.ref_param {
+                // An edition 2027 `&T` or `&mut T` parameter holds a reference to the argument's place (BP14).
+                if matches!(local.ty, Ty::Ref { mutable: true, .. }) {
+                    Slot::Val(Value::Ref(self.eval_place(arg)?))
+                } else {
+                    Slot::Val(Value::Borrow(Box::new(self.eval(arg, Mode::Use)?.deref())))
+                }
+            } else if local.by_ref && Self::is_place(arg) {
                 Slot::Alias(self.eval_place(arg)?)
             } else {
                 if local.by_ref {

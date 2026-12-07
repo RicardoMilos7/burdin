@@ -1,0 +1,36 @@
+//@ run
+//> 1 3 3 4 4 counter 16 16
+
+// The cross-edition bridge, an edition 2027 caller of an edition 2026 package (BP12, item 4): the call site follows
+// the caller's edition. `&x` goes to a read-only parameter whose type is not `Copy`, `&mut x` to a `mut` parameter, and
+// a plain value to an `own` parameter or a `Copy` one. A 2027 package implements a 2026 interface with its own receivers.
+
+use oldlib.{Counter, Shape, read, add_to, finish, twice, describe, grow_twice}
+
+struct Square {
+    side: i32
+}
+
+Square: Shape {
+    fn area(&self): i32 {
+        self.side * self.side
+    }
+
+    fn grow(&mut self) {
+        self.side = self.side + 1
+    }
+}
+
+fn main() {
+    let mut c = Counter.new(1)
+    let a = read(&c)
+    add_to(&mut c, 2)
+    let b = read(&c)
+    c.bump()
+    let m = c.get()
+    let last = twice(2)
+    let label = c.into_label()
+    let mut s = Square { side: 2 }
+    grow_twice(&mut s)
+    println("{a} {b} {b} {m} {last} {label} {describe(&s)} {finish(Counter.new(16))}")
+}

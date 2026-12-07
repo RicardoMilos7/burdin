@@ -48,7 +48,7 @@ outside a git checkout still reports where it came from.
 ## Editions and migration
 
 `[package] edition` in `burdin.toml` names the language edition new code is written in; a manifest without the line,
-and a one-file target, is the 2024 edition. The compiler knows 2024 and 2026.
+and a one-file target, is the 2024 edition. The compiler knows 2024, 2026, and 2027.
 
 A breaking change to the language does not reach every package at once:
 

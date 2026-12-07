@@ -267,7 +267,7 @@ impl Parser<'_> {
                             _ => None,
                         };
                         let expr = self.expr()?;
-                        args.push(Arg { name, mut_marker: mut_span.is_some(), mut_span, expr });
+                        args.push(Arg { name, mut_marker: mut_span.is_some(), synthetic: false, mut_span, expr });
                         if !self.eat(&TokenKind::Comma) {
                             break;
                         }

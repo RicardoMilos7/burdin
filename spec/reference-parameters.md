@@ -1,11 +1,12 @@
 # Reference parameters and owned-by-default (issue #1250)
 
-**Status: decided, not implemented.** This file records the decision of issue #1250 and the plan that carries it
-out. Until the edition it names ships, the rules in force are the ones in `memory-rules.md` (CV1-CV4, RF6) and
-`grammar.md` (`Convention`): a parameter without a convention is a read-only borrow, `mut` is an exclusive borrow
-passed with the `mut` marker, and `own` moves. Nothing in the compiler, `std`, the packages, or the tests follows this
-file yet; each step below names the issue that will make it so, and the rules here become normative for a package
-when that package is at edition `2027` (BP12).
+**Status: decided; the compiler part (#1268) is implemented, and the migration of `std`, the packages, the tests, the
+tools, and the website is in progress.** This file records the decision of issue #1250 and the plan that carries it
+out. The compiler accepts edition `2027` (BP12): a package that names it follows the rules below, and a package at an
+earlier edition keeps the rules in `memory-rules.md` (CV1-CV4, RF6) and `grammar.md` (`Convention`): a parameter
+without a convention is a read-only borrow, `mut` is an exclusive borrow passed with the `mut` marker, and `own`
+moves. `std`, the official packages, and the conformance suite are still at their old editions; each step of the plan
+below names the issue that moves one of them, and `burdin fix --migrate` (#1269) rewrites a package from 2026 to 2027.
 
 ## Why
 
@@ -124,6 +125,28 @@ records how the parameter was written (a reference or a value) so a 2027 call si
 value, and a by-value parameter takes a plain argument. A 2027 call of a 2026 read-only parameter whose type is not
 `Copy` takes `&place`, and of a 2026 `mut` parameter `&mut place`. A 2026 call site follows its own rules against the
 internal convention, which is the bridge of BP12 item 4.
+
+## Tests
+
+`tests/edition2027/` is the conformance folder of this file. Each case is a package, because an edition is a manifest
+setting, and the folder is registered in `tests/README.md` (the folder list, the unit packages, and the suggestion
+registry) and in the conformance steps of `.github/workflows/ci.yml`.
+
+| Rules | Tests |
+| --- | --- |
+| BP1 owned parameters, BP2 borrowed parameters | `unit/src/owned_params.bd`, `unit/src/borrowed_params.bd`; `reference_bodies` (E0005: writing through `&T`, assigning a parameter binding) |
+| BP3 call sites | `unit/src/call_sites.bd`; `call_site_errors` (E0003 and E0001 with their suggestions, each applied and the result checked); `exclusive_args` (E0113, E0110) |
+| BP4 receivers | `unit/src/receivers.bd` (`self`, `&self`, `&mut self`, extension and interface methods, reborrowed receivers); `receiver_before_2027` (`&self` before 2027 is E0001) |
+| BP7 returned references | `unit/src/returned_refs.bd`; `owned_view` (E0122) |
+| BP8 generic code, BP10 closures and function values | `unit/src/generics_and_closures.bd` (`|x: &T|`, `Fn(&T): U`, the method value `Point.sum`) |
+| BP12 the `own`, `mut`, and marker errors | `convention_errors` (E0001 and E0002 with their suggestions) |
+| BP12 item 2, the 2026 deprecations | `deprecated_2026` (parameters and call sites, every suggestion applied and the result checked), `deprecated_2026_receivers` |
+| BP12 item 4, the bridge | `bridge/old_calls_new` (a 2026 package calls a 2027 one), `bridge/new_calls_old` (a 2027 package calls a 2026 one); each also implements the other edition's interface |
+| BP12 item 3, BP13 the mechanical rewrite | `tests/fix/migrate_2027` and `tests/check_fix.py`: the migrated package equals `after`, checks cleanly under 2027, and prints what the 2026 package printed |
+
+Known limits of the compiler part: a `&mut` parameter is a reference that stays in its parameter, so passing it where
+a *value* of type `&mut T` is moved (for example `f(p)` to a closure that takes `&mut T`) is E0101, and the reborrow is
+written `f(&mut *p)`; and `std` and the packages are still edition 2024 or 2026 (#1270 and #1271).
 
 ## Diagnostics
 

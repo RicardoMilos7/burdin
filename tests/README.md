@@ -63,6 +63,9 @@ tests/
                        `brew install openssl@3`)
   target_typing/       target-typed initializers `.name`, `.name(args)`, and `.{ ... }`, whose type is the expected type
                        of their position (spec/target-typing.md): run and compile-fail programs
+  edition2027/         edition 2027's reference parameters (spec/reference-parameters.md, BP1-BP14): `x: T` owns, `&T` and
+                       `&mut T` borrow, the `&self`/`&mut self` receivers, call sites written as the parameter takes them,
+                       the `own`/`mut` errors, the 2026 deprecations, and the 2026/2027 call bridge between path dependencies
 ```
 
 Stage 3's driver and tooling work has no conformance folders beyond `s3_bench`: each tool's behavior is pinned by
@@ -202,6 +205,7 @@ package holds new tests while the folder's programs have not moved yet.
 | `m23_allocators` | `m23_allocators/unit` | all |
 | `array_patterns` | `array_patterns/unit` | all |
 | `compound_assign` | `compound_assign/unit` | all |
+| `edition2027` | `edition2027/unit` | new tests |
 | `int128` | `int128/unit` | all |
 | `rest_patterns` | `rest_patterns/unit` | all |
 | `s2_io` | `s2_io/unit` | all |
@@ -313,9 +317,9 @@ unassigned, stale, or owned by a milestone that has shipped.
 
 | Code | Meaning |
 | --- | --- |
-| E0001 | Syntax error (lexing or parsing) |
-| E0002 | Unknown name (variable, function, type, module, or imported item); a `break` or `continue` label that no enclosing loop has (`spec/grammar.md`, rule 8.9) |
-| E0003 | Type mismatch |
+| E0001 | Syntax error (lexing or parsing); at edition 2027, a `mut` parameter, a `mut self` receiver, or a `mut` argument marker (`spec/reference-parameters.md`, BP1, BP3, BP4), and before it a `&self` or `&mut self` receiver |
+| E0002 | Unknown name (variable, function, type, module, or imported item); a `break` or `continue` label that no enclosing loop has (`spec/grammar.md`, rule 8.9); at edition 2027, `own` (BP1) |
+| E0003 | Type mismatch; at edition 2027, an argument not written as its parameter takes it: a plain place for `&T` or `&mut T`, a borrow of the other kind, or a `&x` for a `T` (BP3) |
 | E0004 | Wrong number of arguments |
 | E0005 | Assignment to an immutable binding, or mutation through a read-only parameter |
 | E0006 | Non-exhaustive `match` (reported at the `match` line) |
@@ -433,7 +437,7 @@ here names an unknown code, a code that already has a test, or no reason.
 | E0215 | A warning, so compilation continues. `m18_extension/shadowed_method.bd`, `shadowed_builtin_method.bd`, and `shadowed_interface_method.bd` assert it with `//@ stderr: warning[E0215]`. |
 | E0263 | Reported by `burdin bindgen --export`, which checks a package after the compiler is done; the conformance runner only builds and runs programs. `tests/check_bindgen.py` runs the fixture in `tests/bindgen/export_invalid` and checks every report. |
 | E0265 | Reported by `burdin build` and `burdin check` from the package's manifest, before any source is checked for a library (spec/library.md, LB1 and LB4). The conformance runner builds programs, not library packages. `tests/check_library.py` runs the fixtures in `tests/library/with_main` and the invalid manifests and checks every report. |
-| E0301 | A warning, so compilation continues. `m24_stdlib/unimplemented_deprecated.bd` asserts it with `//@ stderr: warning[E0301]`, and `tests/check_fix.py` migrates a package that uses the deprecated form. |
+| E0301 | A warning, so compilation continues. `m24_stdlib/unimplemented_deprecated.bd` asserts it with `//@ stderr: warning[E0301]`, and `tests/check_fix.py` migrates a package that uses the deprecated form. At edition 2026 it is also the deprecation of the parameter and receiver conventions and of the call sites edition 2027 changes (`edition2027/deprecated_2026`, `edition2027/deprecated_2026_receivers`, `tests/fix/migrate_2027`). |
 
 ### Codes with suggestions
 
@@ -443,14 +447,17 @@ checks both. A machine-applicable suggestion is one `burdin fix` applies on its 
 
 | Code | Suggestion | Applicability | Tests |
 | --- | --- | --- | --- |
+| E0001 | At edition 2027, a `mut` argument marker becomes `&mut` (or is deleted where the parameter takes a value), and a `mut` parameter or `mut self` becomes `&mut T` or `&mut self` | machine-applicable | `edition2027/call_site_errors`, `edition2027/convention_errors` |
 | E0002 | The one name in scope a misspelled name is close to; the one `use` that imports an unknown name from another module of the package; and for a function an edition removed, its replacement | machine-applicable | `m03_typecheck/suggest_misspelled_name.bd`, `suggest_misspelled_function.bd`, `m08_modules/suggest_missing_import`, `m24_stdlib/edition_2026_removes_unimplemented` |
+| E0002 | At edition 2027, deleting `own` | machine-applicable | `edition2027/convention_errors` |
 | E0003 | Removing the parentheses from a call of a constant that takes no arguments (`target.os()` to `target.os`, issue #398) | machine-applicable | `m20_const/suggest_target_fact_call.bd` |
+| E0003 | At edition 2027, the `&` or `&mut` an argument is missing, the borrow of the right kind in place of the wrong one, or removing the `&` from an argument for a parameter that takes a value (BP3) | machine-applicable | `edition2027/call_site_errors` |
 | E0005 | `mut` on the binding an assignment writes | machine-applicable | `m06_conventions/suggest_mut_on_assigned_binding.bd` |
 | E0100 | `.clone()` at the move, when the moved value's type is `Clone` | maybe-incorrect | `m05_ownership/suggest_clone_before_move.bd` |
-| E0113 | `mut` on the binding a `mut` argument or `&mut` borrows | machine-applicable | `m06_conventions/suggest_mut_on_borrowed_binding.bd` |
+| E0113 | `mut` on the binding a `mut` argument or `&mut` borrows | machine-applicable | `m06_conventions/suggest_mut_on_borrowed_binding.bd`, `edition2027/exclusive_args` |
 | E0114 | the missing `mut` marker at the call | machine-applicable | `m06_conventions/suggest_mut_marker.bd` |
 | E0115 | removing a `mut` marker the parameter does not take | machine-applicable | `m06_conventions/suggest_remove_mut_marker.bd` |
-| E0301 | the replacement of a deprecated form | machine-applicable | `m24_stdlib/unimplemented_deprecated.bd` |
+| E0301 | the replacement of a deprecated form | machine-applicable | `m24_stdlib/unimplemented_deprecated.bd`, `edition2027/deprecated_2026` |
 | E0305 | `Option.` or `Result.` before a bare `Some`, `None`, `Ok`, or `Err` | machine-applicable | `target_typing/bare_prelude_names.bd` |
 | E0306 | `?` after a discarded test-mode assertion (or `Result<(), AssertError>` call) | machine-applicable | `m10_test_runner/assert_discarded_result.bd` |
 

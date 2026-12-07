@@ -273,6 +273,7 @@ impl Mapper<'_> {
         if let Some(e) = &mut p.default {
             self.expr(e);
         }
+        (self.f)(&mut p.convention_span);
         (self.f)(&mut p.span);
     }
 

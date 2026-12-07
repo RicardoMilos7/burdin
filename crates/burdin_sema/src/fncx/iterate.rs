@@ -311,7 +311,15 @@ impl FnCx<'_> {
     pub(super) fn declare_hidden(&mut self, name: &str, ty: Ty, mutable: bool, kind: LocalKind) -> LocalId {
         let id = LocalId(self.locals.len());
         let span = Span::new(burdin_diag::FileId(0), 0, 0);
-        self.locals.push(tir::Local { name: name.to_string(), ty, mutable, by_ref: false, kind, span });
+        self.locals.push(tir::Local {
+            name: name.to_string(),
+            ty,
+            mutable,
+            by_ref: false,
+            ref_param: false,
+            kind,
+            span,
+        });
         id
     }
 

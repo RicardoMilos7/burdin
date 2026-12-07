@@ -513,6 +513,30 @@ mod tests {
     }
 
     #[test]
+    fn receivers_are_self_ref_self_and_mut_ref_self() {
+        // Edition 2027's receivers (`spec/reference-parameters.md`, BP4) parse in every edition; sema reports the ones
+        // an edition does not have. The convention's span covers what is written before `self`.
+        let src = "Counter {
+    fn a(self) {}
+    fn b(&self) {}
+    fn c(&mut self, by: i32) {}
+    fn d(own self) {}
+}
+";
+        let (file, out) = render(src);
+        assert_eq!(out, "");
+        let Item::Impl(block) = &file.items[0] else { panic!("an impl block") };
+        let conventions: Vec<Convention> = block.methods.iter().map(|f| f.params[0].convention).collect();
+        assert_eq!(conventions, [Convention::Read, Convention::Ref, Convention::RefMut, Convention::Own]);
+        let written = |i: usize| {
+            let span = block.methods[i].params[0].convention_span;
+            &src[span.lo as usize..span.hi as usize]
+        };
+        assert_eq!((written(0), written(1), written(2), written(3)), ("", "&", "&mut", "own"));
+        assert_eq!(block.methods[2].params.len(), 2);
+    }
+
+    #[test]
     fn recovers_at_the_next_statement() {
         let (file, out) = render("fn main() {\n    let = 5\n    let x = 1\n    let y = x + 1\n}\n");
         assert_eq!(out, "t.bd:2:9: error[E0001]: expected a pattern, found `=`\n");

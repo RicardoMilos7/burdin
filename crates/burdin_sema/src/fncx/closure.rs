@@ -478,6 +478,8 @@ impl FnCx<'_> {
                 exclusive: false,
                 name: None,
                 default: None,
+                written: tir::ParamSurface::Legacy,
+                call_form: tir::ArgForm::Value,
             })
             .collect();
         let receiver = Some((&callee, kind != FnKind::Fn));

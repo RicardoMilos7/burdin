@@ -255,7 +255,11 @@ impl<'a> Analyzer<'a> {
             None => {
                 let local = &self.f.locals[id.0];
                 let param = matches!(local.kind, LocalKind::BorrowedParam | LocalKind::OwnParam);
-                if param && local.ty.is_second_class() {
+                // An edition 2027 `&T` parameter holds the address of the caller's place, not a view the caller
+                // holds, so what it points at is the parameter's own storage (BP14).
+                if local.ref_param {
+                    Origin::param_storage(self.param_index(id))
+                } else if param && local.ty.is_second_class() {
                     Origin::param(self.param_index(id))
                 } else {
                     self.local_storage(id)

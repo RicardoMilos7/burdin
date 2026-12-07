@@ -1,0 +1,30 @@
+//@ compile-fail
+
+// BP7: an owned parameter is dropped at return, so a view derived from one is E0122, whether it is `self`, a `String`,
+// or a `Copy` value that is passed by value.
+
+struct Counter {
+    label: String
+}
+
+Counter {
+    fn name(self): str {
+        self.label.as_str() //~ E0122
+    }
+}
+
+struct Point: Copy {
+    xs: [i32; 2]
+}
+
+fn label(s: String): str {
+    s.as_str() //~ E0122
+}
+
+fn first(p: Point): [i32] {
+    p.xs[0..1] //~ E0122
+}
+
+fn main() {
+    println("unused")
+}

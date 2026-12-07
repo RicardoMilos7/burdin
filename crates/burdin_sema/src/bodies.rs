@@ -150,7 +150,7 @@ impl Sema<'_> {
                 let Some(default) = &p.default else { continue };
                 if checked_default_spans.contains(&span_key(default.span))
                     || ps.ty == tir::Ty::Error
-                    || p.convention == ast::Convention::Mut
+                    || ps.mut_param
                     || self.globals.ty_has_param(&ps.ty)
                     || !self.globals.materializable(&ps.ty)
                 {

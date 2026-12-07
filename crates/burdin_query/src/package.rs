@@ -1609,7 +1609,12 @@ fn relative_between(from: &Path, to: &Path) -> String {
 /// The error for an edition this compiler does not know.
 fn unknown_edition(text: &str) -> String {
     let known: Vec<&str> = burdin_sema::Edition::ALL.iter().map(|e| e.as_str()).collect();
-    format!("unknown edition `{text}` (this compiler knows {})", known.join(" and "))
+    let list = match known.split_last() {
+        Some((last, rest)) if rest.len() == 1 => format!("{} and {last}", rest[0]),
+        Some((last, rest)) if !rest.is_empty() => format!("{}, and {last}", rest.join(", ")),
+        _ => known.join(""),
+    };
+    format!("unknown edition `{text}` (this compiler knows {list})")
 }
 
 /// Reads a manifest line by line: the workspace sections and the inherited `[package]` values, with their lines. Every

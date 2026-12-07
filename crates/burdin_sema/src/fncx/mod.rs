@@ -4,6 +4,7 @@
 mod aggregate;
 mod annotations;
 mod any;
+mod borrow_args;
 mod builtin_impls;
 mod call;
 mod closure;
@@ -102,6 +103,8 @@ struct FnCx<'a> {
     self_ty: Option<Ty>,
     /// The `self` parameter of the method being checked.
     self_local: Option<LocalId>,
+    /// The locals of the function's own parameters, in order (not the captures a closure body makes of them).
+    param_locals: Vec<LocalId>,
     /// The hidden caller location parameter of a `#[track_caller]` function (#1233).
     caller_loc: Option<LocalId>,
     /// For a generic instance, the call that first asked for it: where an error its `str` const arguments cause is
@@ -190,6 +193,7 @@ impl<'a> FnCx<'a> {
             loops: Vec::new(),
             self_ty,
             self_local: None,
+            param_locals: Vec::new(),
             caller_loc: None,
             origin: None,
             subst: Vec::new(),
@@ -630,7 +634,15 @@ impl<'a> FnCx<'a> {
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, kind: LocalKind, span: Span) -> LocalId {
         let id = LocalId(self.locals.len());
-        self.locals.push(tir::Local { name: name.to_string(), ty, mutable, by_ref: false, kind, span });
+        self.locals.push(tir::Local {
+            name: name.to_string(),
+            ty,
+            mutable,
+            by_ref: false,
+            ref_param: false,
+            kind,
+            span,
+        });
         self.scopes.last_mut().expect("a scope is open").insert(name.to_string(), id);
         id
     }

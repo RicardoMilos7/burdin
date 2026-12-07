@@ -1,0 +1,44 @@
+//@ compile-fail
+//@ suggest: E0003 machine-applicable: borrow the argument
+//@ suggest: E0003 machine-applicable: borrow the argument exclusively
+//@ suggest: E0003 machine-applicable: borrow the argument exclusively
+//@ suggest: E0003 machine-applicable: borrow the argument shared
+//@ suggest: E0003 machine-applicable: pass the value itself
+//@ suggest: E0001 machine-applicable: borrow the argument exclusively with `&mut`
+//@ suggest: E0001 machine-applicable: delete the `mut` marker
+
+// BP3: an argument is written as its parameter takes it. A plain place where `&T` or `&mut T` is expected, a borrow of
+// the wrong kind, and a `&x` where `T` is expected are type mismatches (E0003) whose fix adds, changes, or removes the
+// `&`; the `mut` marker of earlier editions is a syntax error (E0001) whose fix is `&mut` or nothing.
+
+struct Counter {
+    n: i32
+}
+
+fn read(c: &Counter): i32 {
+    c.n
+}
+
+fn add_to(c: &mut Counter, k: i32) {
+    c.n = c.n + k
+}
+
+fn finish(c: Counter): i32 {
+    c.n
+}
+
+fn double(n: i32): i32 {
+    n * 2
+}
+
+fn main() {
+    let mut c = Counter { n: 1 }
+    read(c) //~ E0003
+    add_to(c, 1) //~ E0003
+    add_to(&c, 1) //~ E0003
+    read(&mut c) //~ E0003
+    add_to(mut c, 1) //~ E0001
+    double(mut c.n) //~ E0001
+    finish(&c) //~ E0003
+    println("done")
+}

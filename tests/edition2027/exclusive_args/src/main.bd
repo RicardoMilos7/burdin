@@ -1,0 +1,27 @@
+//@ compile-fail
+//@ suggest: E0113 machine-applicable: make `c` mutable
+//@ fixed-error: E0110
+//@ fixed-error: E0110
+
+// BP3: `&mut x` needs a mutable place (E0113, MU3), and the exclusivity rule applies to `&mut` arguments as it did to
+// `mut` ones: a place another argument reads while it is borrowed exclusively is E0110 (EX1).
+
+struct Counter {
+    n: i32
+}
+
+fn add_to(c: &mut Counter, k: i32) {
+    c.n = c.n + k
+}
+
+fn add_from(c: &mut Counter, k: i32, other: &Counter) {
+    c.n = c.n + k + other.n
+}
+
+fn main() {
+    let c = Counter { n: 1 }
+    add_to(&mut c, 1) //~ E0113
+    let mut d = Counter { n: 1 }
+    add_to(&mut d, d.n) //~ E0110
+    add_from(&mut d, 1, &d) //~ E0110
+}

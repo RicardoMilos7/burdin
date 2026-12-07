@@ -424,7 +424,7 @@ impl FnCx<'_> {
             ),
             span,
         };
-        let arg = ast::Arg { name: None, mut_marker: false, mut_span: None, expr: match_expr };
+        let arg = ast::Arg { name: None, mut_marker: false, synthetic: true, mut_span: None, expr: match_expr };
         if let Some(f) = self.globals.test_assert
             && self.can_propagate_assert_error()
         {
@@ -755,6 +755,7 @@ impl FnCx<'_> {
         let bool_arg = ast::Arg {
             name: None,
             mut_marker: false,
+            synthetic: true,
             mut_span: None,
             expr: ast::Expr { kind: ast::ExprKind::Bool(inline), span },
         };
@@ -1272,6 +1273,10 @@ impl FnCx<'_> {
         for &pi in &order {
             let p = &params[pi];
             let arg = match slots[pi] {
+                Some(ai) if self.explicit_borrows() && !args[ai].synthetic => match pending[ai].take() {
+                    Some(arg) => arg,
+                    None => self.call_arg(name, p, &args[ai], Some(&p.ty)),
+                },
                 Some(ai) => {
                     let a = &args[ai];
                     if p.mut_param && !a.mut_marker {
@@ -1312,6 +1317,11 @@ impl FnCx<'_> {
                 // without a default was reported by `arg_slots`.
                 None => p.default.clone().expect("a missing required argument was reported"),
             };
+            if !self.explicit_borrows()
+                && let Some(ai) = slots[pi]
+            {
+                self.deprecated_call_arg(p, &args[ai], &arg);
+            }
             // A parameter that borrows its argument may not borrow a `static mut` (spec/globals.md, GL4).
             if !p.own {
                 self.static_mut_borrowed(&arg, arg.span);
@@ -1319,17 +1329,23 @@ impl FnCx<'_> {
             let arg = self.coerce_arg(arg, &p.ty);
             if p.mut_param && !matches!(arg.ty, Ty::Error) {
                 if !is_place_expr(&arg) {
+                    let exclusive = if self.explicit_borrows() { "&mut" } else { "mut" };
                     self.diags.error(
                         Code::MUT_OF_IMMUTABLE,
                         arg.span,
-                        "the argument of a `mut` parameter must be a place",
+                        format!("the argument of a `{exclusive}` parameter must be a place"),
                     );
                 } else if !self.place_mutable(&arg) {
                     let fix = self.mut_binding_fix(&arg);
+                    let exclusive = if self.explicit_borrows() {
+                        "borrow this place with `&mut`"
+                    } else {
+                        "pass this place as `mut`"
+                    };
                     let d = self.diags.error(
                         Code::MUT_OF_IMMUTABLE,
                         arg.span,
-                        "cannot pass this place as `mut`: it is not mutable",
+                        format!("cannot {exclusive}: it is not mutable"),
                     );
                     Self::attach_mut_fix(fix, d);
                 }
@@ -1491,10 +1507,11 @@ impl FnCx<'_> {
             for j in 0..entries.len() {
                 if i != j && entries[i].2.iter().any(|p| entries[j].2.iter().any(|q| places_overlap(p, q))) {
                     let other = entries[j].1;
+                    let exclusive = if self.explicit_borrows() { "&mut" } else { "mut" };
                     let d = self.diags.error(
                         Code::EXCLUSIVITY,
                         span,
-                        "another argument of this call touches the same value as a `mut` argument",
+                        format!("another argument of this call touches the same value as a `{exclusive}` argument"),
                     );
                     d.label(span, "conflicts with another argument");
                     d.label(other, "this argument touches the same place");
@@ -3041,7 +3058,13 @@ fn join_names(names: &[String]) -> String {
 
 /// A synthetic argument of a lowered call: the string literal `text`.
 fn string_arg(text: String, span: Span) -> ast::Arg {
-    ast::Arg { name: None, mut_marker: false, mut_span: None, expr: ast::Expr { kind: ast::ExprKind::Str(text), span } }
+    ast::Arg {
+        name: None,
+        mut_marker: false,
+        synthetic: true,
+        mut_span: None,
+        expr: ast::Expr { kind: ast::ExprKind::Str(text), span },
+    }
 }
 
 /// The placeholder for an argument whose checked expression the caller supplies separately. It keeps the `mut`
@@ -3050,6 +3073,7 @@ fn checked_arg(original: &ast::Arg, span: Span) -> ast::Arg {
     ast::Arg {
         name: None,
         mut_marker: original.mut_marker,
+        synthetic: original.synthetic,
         mut_span: original.mut_span,
         expr: ast::Expr { kind: ast::ExprKind::Unit, span },
     }

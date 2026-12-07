@@ -55,7 +55,7 @@ pub(crate) fn check_default_signatures<'t, F>(
             ps.default = Some(placeholder);
             continue;
         }
-        if p.convention == ast::Convention::Mut {
+        if ps.mut_param {
             let d = diags.error(
                 Code::INVALID_DEFAULT,
                 default.span,
@@ -376,14 +376,29 @@ impl FnCx<'_> {
                     (name.name.as_str(), p.convention == ast::Convention::Mut, name.span)
                 }
                 ast::ParamKind::SelfParam if sig.has_self && params.is_empty() => {
-                    ("self", p.convention == ast::Convention::Mut, p.span)
+                    // `&mut self` before edition 2027 is reported, and read as `mut self` so the body is still checked.
+                    let exclusive = p.convention == ast::Convention::Mut
+                        || (p.convention == ast::Convention::RefMut
+                            && self.globals.edition_of(self.module) < crate::Edition::E2027);
+                    ("self", exclusive, p.span)
                 }
                 ast::ParamKind::SelfParam => continue,
             };
             let Some(ps) = sig_params.next() else { break };
-            let kind = if ps.own { LocalKind::OwnParam } else { LocalKind::BorrowedParam };
-            let id = self.declare(name, ps.ty.clone(), mutable, kind, name_span);
-            self.locals[id.0].by_ref = ps.by_ref;
+            // An edition 2027 `&T` or `&mut T` parameter is a reference in the body: the caller passes the address of
+            // its place, as for any `by_ref` parameter, and the local holds it (BP14). A by-value parameter that is
+            // read-only because its type is `Copy` is still owned: a view of it cannot be returned (BP7).
+            let (ty, ref_param) = match ps.written {
+                tir::ParamSurface::Ref => (Ty::Ref { mutable: false, inner: Box::new(ps.ty.clone()) }, true),
+                tir::ParamSurface::RefMut => (Ty::Ref { mutable: true, inner: Box::new(ps.ty.clone()) }, true),
+                _ => (ps.ty.clone(), false),
+            };
+            let owned = ps.own || ps.written == tir::ParamSurface::Value;
+            let kind = if owned { LocalKind::OwnParam } else { LocalKind::BorrowedParam };
+            let id = self.declare(name, ty, mutable, kind, name_span);
+            self.locals[id.0].by_ref = ps.by_ref && !ref_param;
+            self.locals[id.0].ref_param = ref_param;
+            self.param_locals.push(id);
             if name == "self" {
                 self.self_local = Some(id);
             }

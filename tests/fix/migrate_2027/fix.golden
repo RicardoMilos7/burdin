@@ -1,0 +1,21 @@
+fixed pkg/src/main.bd:6: [E0301] borrow the receiver with `&self`
+fixed pkg/src/main.bd:10: [E0301] borrow the receiver exclusively with `&mut self`
+fixed pkg/src/main.bd:14: [E0301] borrow the receiver with `&self`
+fixed pkg/src/main.bd:18: [E0301] delete `own`
+fixed pkg/src/main.bd:31: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:35: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:39: [E0301] borrow the argument exclusively with `&mut`
+fixed pkg/src/main.bd:43: [E0301] borrow the argument exclusively with `&mut`
+fixed pkg/src/main.bd:44: [E0301] pass the `&mut` reference on
+fixed pkg/src/main.bd:45: [E0301] pass the `&mut` reference on
+fixed pkg/src/main.bd:48: [E0301] delete `own`
+fixed pkg/src/main.bd:52: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:60: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:67: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:68: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:69: [E0301] borrow the argument
+fixed pkg/src/main.bd:70: [E0301] borrow the argument
+fixed pkg/src/main.bd:76: [E0301] borrow the argument
+fixed pkg/src/main.bd:77: [E0301] borrow the argument
+fixed pkg/src/main.bd:54: [E0003] iterate over the referent with `*`
+migrated the package to edition 2027

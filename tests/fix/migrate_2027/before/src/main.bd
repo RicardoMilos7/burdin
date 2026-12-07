@@ -1,0 +1,82 @@
+struct Counter {
+    n: i32
+    label: String
+}
+
+fn Counter.get(self): i32 {
+    self.n
+}
+
+fn Counter.bump(mut self) {
+    self.n = self.n + 1
+}
+
+fn Counter.label_len(self): usize {
+    self.label.len()
+}
+
+fn Counter.finish(own self): String {
+    self.label
+}
+
+struct Point: Copy {
+    x: i32
+    y: i32
+}
+
+fn Point.sum(self): i32 {
+    self.x + self.y
+}
+
+fn describe(c: Counter, tag: str): String {
+    format("{tag}: {c.label} {c.n}")
+}
+
+fn forward(c: Counter): String {
+    describe(c, "fwd")
+}
+
+fn add_to(mut c: Counter, k: i32) {
+    c.n = c.n + k
+}
+
+fn add_twice(mut c: Counter) {
+    add_to(mut c, 1)
+    add_to(mut c, 1)
+}
+
+fn keep(own c: Counter): Counter {
+    c
+}
+
+fn total(xs: List<i32>): i32 {
+    let mut t = 0
+    for x in xs {
+        t = t + x
+    }
+    t
+}
+
+fn first(xs: List<i32>): i32 {
+    xs[0]
+}
+
+fn main() {
+    let mut c = Counter { n: 1, label: "a".to_string() }
+    c.bump()
+    add_to(mut c, 5)
+    add_twice(mut c)
+    println(describe(c, "x"))
+    println(forward(c))
+    println(c.get().to_string())
+    println(c.label_len().to_string())
+    let mut xs: List<i32> = List.new()
+    xs.push(1)
+    xs.push(2)
+    println(total(xs).to_string())
+    println(first(xs).to_string())
+    let p = Point { x: 1, y: 2 }
+    println(p.sum().to_string())
+    let c2 = keep(c)
+    println(c2.finish())
+}

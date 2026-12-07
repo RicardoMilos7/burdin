@@ -1,0 +1,46 @@
+//@ run
+//@ stderr: warning[E0301]
+//@ stderr: a bare `self` borrows its receiver
+//@ stderr: `mut self` is deprecated
+//@ stderr: `own` is deprecated
+//> 2 3 a
+
+// Edition 2026 deprecates the receiver forms edition 2027 changes (BP12, item 2): a bare `self` (`&self`), `mut self`
+// (`&mut self`), and `own self` (`self`). A receiver of a `Copy` type needs no change. The fixes rewrite the receiver
+// only, so they are applied together with the manifest by `burdin fix --migrate` (`tests/fix/migrate_2027`): `&self` is
+// not accepted before edition 2027.
+
+struct Counter {
+    n: i32
+    label: String
+}
+
+Counter {
+    fn get(self): i32 {
+        self.n
+    }
+
+    fn bump(mut self) {
+        self.n = self.n + 1
+    }
+
+    fn into_label(own self): String {
+        self.label
+    }
+}
+
+struct Point: Copy {
+    x: i32
+}
+
+Point {
+    fn double(self): i32 {
+        self.x * 2
+    }
+}
+
+fn main() {
+    let mut c = Counter { n: 1, label: String.from("a") }
+    c.bump()
+    println("{c.get()} {Point { x: 1 }.double() + 1} {c.into_label()}")
+}

@@ -1,0 +1,22 @@
+//@ compile-fail
+
+// BP4, BP12: `&self` and `&mut self` are edition 2027 forms. A package at an earlier edition keeps the receivers `self`,
+// `mut self`, and `own self`, so the new forms are a syntax error there (E0001).
+
+struct Counter {
+    n: i32
+}
+
+Counter {
+    fn get(&self): i32 { //~ E0001
+        self.n
+    }
+
+    fn bump(&mut self) { //~ E0001
+        self.n = self.n + 1
+    }
+}
+
+fn main() {
+    println("unused")
+}

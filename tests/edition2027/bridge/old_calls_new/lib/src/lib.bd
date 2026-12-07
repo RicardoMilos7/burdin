@@ -1,0 +1,55 @@
+// A package at edition 2027: its parameters are `&T`, `&mut T`, and `T`, and its receivers `&self`, `&mut self`, and
+// `self`. A package at edition 2026 calls it with the call sites of its own edition (BP12, item 4).
+
+struct Counter {
+    n: i32
+    label: String
+}
+
+Counter {
+    fn new(n: i32): Counter {
+        Counter { n: n, label: String.from("counter") }
+    }
+
+    fn get(&self): i32 {
+        self.n
+    }
+
+    fn bump(&mut self) {
+        self.n = self.n + 1
+    }
+
+    fn into_label(self): String {
+        self.label
+    }
+}
+
+fn read(c: &Counter): i32 {
+    c.n
+}
+
+fn add_to(c: &mut Counter, k: i32) {
+    c.n = c.n + k
+}
+
+fn finish(c: Counter): i32 {
+    c.n
+}
+
+fn twice(n: i32): i32 {
+    n * 2
+}
+
+interface Shape {
+    fn area(&self): i32
+    fn grow(&mut self)
+}
+
+fn describe<S: Shape>(s: &S): i32 {
+    s.area()
+}
+
+fn grow_twice<S: Shape>(s: &mut S) {
+    s.grow()
+    s.grow()
+}

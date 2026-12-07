@@ -55,7 +55,7 @@ fn expr(kind: ast::ExprKind, span: Span) -> ast::Expr {
 }
 
 fn arg(kind: ast::ExprKind, span: Span) -> ast::Arg {
-    ast::Arg { name: None, mut_marker: false, mut_span: None, expr: expr(kind, span) }
+    ast::Arg { name: None, mut_marker: false, synthetic: true, mut_span: None, expr: expr(kind, span) }
 }
 
 impl FnCx<'_> {

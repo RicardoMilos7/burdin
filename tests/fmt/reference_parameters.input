@@ -1,0 +1,28 @@
+struct Counter { n: i32 }
+
+Counter {
+    fn get( & self ): i32 { self.n }
+
+    fn bump(&   mut   self, by: i32) { self.n = self.n + by }
+
+    fn into_n(self): i32 { self.n }
+}
+
+interface Shape {
+    fn area(&self): i32
+    fn grow( &mut self )
+}
+
+fn read(c: & Counter): i32 { c.n }
+
+fn add_to(c: &  mut Counter, k: i32) { c.n = c.n + k }
+
+fn Counter.twice(&self): i32 { self.n * 2 }
+
+fn main() {
+    let mut c = Counter { n: 1 }
+    add_to( & mut c, 2 )
+    println(read( &c ).to_string())
+    let f = |q: & Counter| q.n
+    println(f(&c).to_string())
+}

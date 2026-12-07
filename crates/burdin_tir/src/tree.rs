@@ -117,6 +117,10 @@ pub struct Local {
     pub mutable: bool,
     /// A parameter passed by address (a `mut self` receiver): the local is the caller's place.
     pub by_ref: bool,
+    /// An edition 2027 `&T` or `&mut T` parameter (`spec/reference-parameters.md`, BP14): the caller passes the
+    /// address of its place, as it does for a `by_ref` parameter, and the local holds that address as a reference
+    /// of type `&T` (so it is not itself `by_ref`).
+    pub ref_param: bool,
     pub kind: LocalKind,
     /// The name where the binding is written (a `let`, a pattern, a parameter), for the linter's diagnostics. A
     /// local the compiler made up has an empty span (`lo == hi`).

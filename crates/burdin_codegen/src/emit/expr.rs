@@ -149,7 +149,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 for i in burdin_tir::eval_order(args.len(), order) {
                     let Some(p) = callee.params.get(i) else { continue };
                     let a = &args[i];
-                    if callee.locals[p.0].by_ref {
+                    if callee.locals[p.0].by_ref || callee.locals[p.0].ref_param {
                         let ptr = match self.place_ptr(a)? {
                             Some(ptr) => ptr,
                             None => self.cx.ptr_type(AddressSpace::default()).get_undef(),

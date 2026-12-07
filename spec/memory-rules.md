@@ -134,8 +134,8 @@ Tests: `std/src/slice.bd`, `m24_stdlib/slice_reverse_immutable` (E0113), `m24_st
 
 Issue #1250 decided to replace these conventions with reference parameters and owned-by-default parameters
 (`x: T` moves, `x: &T` and `x: &mut T` borrow, receivers `self`/`&self`/`&mut self`, no `own`, call sites `f(&x)` and
-`f(&mut x)`), at edition 2027. That is not implemented yet: the rules below hold until a package is at edition 2027.
-The decision, its rules (BP1-BP13), and the migration plan are in [`reference-parameters.md`](reference-parameters.md).
+`f(&mut x)`), at edition 2027. The compiler implements it (issue #1268); the rules below hold until a package is at edition 2027, and `std`, the
+packages, and the tests move to it step by step. The decision, its rules (BP1-BP14), and the migration plan are in [`reference-parameters.md`](reference-parameters.md).
 
 **CV1 Read-only (default).** The callee may read the argument and pass it on to other read-only parameters. It may not mutate
 (E0005), move out of it (E0101), or pass it on as `mut`/`own`. The caller's place is borrowed for the duration of the call.
