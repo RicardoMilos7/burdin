@@ -1116,3 +1116,54 @@ fn check_ann(): bool {
     assert_eq!(def_has.at(&["range", "start", "line"]).as_i64(), Some(0), "{}", def_has.to_text());
     assert_eq!(s.client.shutdown(), 0);
 }
+
+#[test]
+fn same_package_modules_and_items_complete_with_auto_import() {
+    let dir = fresh_dir("same-pkg-completion");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("burdin.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(
+        dir.join("src/foo.bd"),
+        "fn foo(): i32 {\n    1\n}\n\nstruct Bar {\n    x: i32\n}\n\ninterface Baz {\n    fn run(self)\n}\n",
+    )
+    .unwrap();
+    let main_path = dir.join("src/main.bd");
+    std::fs::write(&main_path, "fn main() {\n    \n}\n").unwrap();
+
+    let mut client = Client::with(&[&dir], default_caps(), Json::Null);
+    let (uri, text) = client.open(&main_path);
+    let _ = client.diagnostics(&uri, |_| true);
+    let mut s = Session { client, uri, text, version: 1 };
+
+    // Inside `fn main()`: both the sibling module `foo` and its items (`foo.foo`, `foo.Bar`) are offered.
+    let items = s.complete("    \n", 4);
+    assert!(has(&items, "foo"), "sibling module `foo` missing: {:?}", labels(&items));
+    let fn_foo = item(&items, "foo.foo");
+    assert_eq!(fn_foo.get("filterText").as_str(), Some("foo"));
+    assert_eq!(fn_foo.get("insertText").as_str(), Some("foo"));
+    let edits = fn_foo.get("additionalTextEdits").as_array();
+    assert_eq!(edits.len(), 1, "{}", fn_foo.to_text());
+    assert!(edits[0].get("newText").as_str().unwrap_or("").contains("use foo.foo"), "{}", edits[0].to_text());
+    assert!(has(&items, "foo.Bar"), "sibling struct `foo.Bar` missing: {:?}", labels(&items));
+
+    // Type position: `foo.Bar` is offered, `foo.foo` is not.
+    s.edit("fn main() {\n    let x: \n}\n");
+    let ty_items = s.complete("let x: ", 7);
+    assert!(has(&ty_items, "foo.Bar"), "{:?}", labels(&ty_items));
+    assert!(!has(&ty_items, "foo.foo"), "{:?}", labels(&ty_items));
+
+    // Bound position: `foo.Baz` is offered, `foo.foo` and `foo.Bar` are not.
+    s.edit("fn helper<T: >() {}\n\nfn main() {}\n");
+    let bound_items = s.complete("fn helper<T: ", 13);
+    assert!(has(&bound_items, "foo.Baz"), "{:?}", labels(&bound_items));
+    assert!(!has(&bound_items, "foo.foo"), "{:?}", labels(&bound_items));
+    assert!(!has(&bound_items, "foo.Bar"), "{:?}", labels(&bound_items));
+
+    // Once `use foo.foo` is in the file, `foo.foo` is not duplicated.
+    s.edit("use foo.foo\n\nfn main() {\n    \n}\n");
+    let imported = s.complete("    \n", 4);
+    assert!(has(&imported, "foo"), "{:?}", labels(&imported));
+    assert!(!has(&imported, "foo.foo"), "already-imported item should not be duplicated: {:?}", labels(&imported));
+
+    assert_eq!(s.client.shutdown(), 0);
+}
