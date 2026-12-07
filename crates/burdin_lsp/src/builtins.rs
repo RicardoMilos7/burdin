@@ -77,6 +77,10 @@ mod tests {
         let b = Builtins::new();
         let println = b.find("", "println").unwrap();
         assert!(println.detail.contains("println(fmt: str, ...)"), "{}", println.detail);
+        let embed = b.find("", "embed").unwrap();
+        assert!(embed.detail.contains("embed(path: str): str"), "{}", embed.detail);
+        let black_box = b.find("", "black_box").unwrap();
+        assert!(black_box.detail.contains("black_box<T>(own value: T): T"), "{}", black_box.detail);
         assert!(b.find("i32", "wrapping_add").unwrap().detail.contains("wrapping_add(self, other: i32): i32"));
         assert!(b.find("f32", "to_bits").unwrap().detail.contains("): u32"));
         assert!(b.find("u8", "abs").is_none(), "an unsigned type has no `abs`");
