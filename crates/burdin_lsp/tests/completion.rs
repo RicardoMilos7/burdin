@@ -158,11 +158,31 @@ fn builtins_and_the_standard_library_answer_definition_hover_signatures_and_comp
         Some("fn wrapping_add(self, other: i32): i32")
     );
     assert_eq!(method.get("activeParameter").as_i64(), Some(1));
+    // `embed`: definition, hover, and signature help from `builtins.bd`.
+    let edited = s.text.replace("    println(", "    let _ = embed(\"main.bd\")\n    println(");
+    s.edit(&edited);
+    let embed_def = s.call("textDocument/definition", "embed(\"main.bd\")", 2);
+    assert!(embed_def.get("uri").as_str().unwrap().ends_with("/builtins.bd"), "{embed_def:?}");
+    let embed_hover = s.call("textDocument/hover", "embed(\"main.bd\")", 2);
+    let embed_md = embed_hover.at(&["contents", "value"]).as_str().unwrap().to_string();
+    assert!(embed_md.contains("fn embed(path: str): str") && embed_md.contains("compile time"), "{embed_md}");
+    let embed_sig = s.call("textDocument/signatureHelp", "embed(\"main.bd\")", 7);
+    assert_eq!(embed_sig.get("signatures").as_array()[0].get("label").as_str(), Some("fn embed(path: str): str"));
+    // `black_box`: definition, hover, and signature help from `builtins.bd`.
+    let edited = s.text.replace("    println(", "    let _ = black_box(n)\n    println(");
+    s.edit(&edited);
+    let bb_def = s.call("textDocument/definition", "black_box(n)", 2);
+    assert!(bb_def.get("uri").as_str().unwrap().ends_with("/builtins.bd"), "{bb_def:?}");
+    let bb_hover = s.call("textDocument/hover", "black_box(n)", 2);
+    let bb_md = bb_hover.at(&["contents", "value"]).as_str().unwrap().to_string();
+    assert!(bb_md.contains("fn black_box<T>(own value: T): T") && bb_md.contains("optimizer barrier"), "{bb_md}");
+    let bb_sig = s.call("textDocument/signatureHelp", "black_box(n)", 10);
+    assert_eq!(bb_sig.get("signatures").as_array()[0].get("label").as_str(), Some("fn black_box<T>(own value: T): T"));
     // An empty statement: the built-in functions, the prelude's functions, and the standard modules.
     let edited = s.text.replace("    println(", "    \n    println(");
     s.edit(&edited);
     let names = labels(&s.complete("    \n    println(", 4));
-    for name in ["println", "format", "assert_eq", "hash_of", "swap", "env", "fs", "mem"] {
+    for name in ["println", "format", "embed", "black_box", "assert_eq", "hash_of", "swap", "env", "fs", "mem"] {
         assert!(names.contains(&name.to_string()), "{name}: {names:?}");
     }
     assert!(!names.iter().any(|n| n.starts_with("__")), "{names:?}");
@@ -1166,4 +1186,53 @@ Color {
         "`Color.Rgb(1, 2, 3).` should complete Color methods: {payload_labels:?}"
     );
     assert_eq!(s.client.shutdown(), 0);
+}
+
+#[test]
+fn same_package_modules_and_items_complete_with_auto_import() {
+    let dir = fresh_dir("same-pkg-completion");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("burdin.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(
+        dir.join("src/foo.bd"),
+        "fn foo(): i32 {\n    1\n}\n\nstruct Bar {\n    x: i32\n}\n\ninterface Baz {\n    fn run(self)\n}\n",
+    )
+    .unwrap();
+    let main_path = dir.join("src/main.bd");
+    std::fs::write(&main_path, "fn main() {\n    \n}\n").unwrap();
+
+    let mut client = Client::with(&[&dir], default_caps(), Json::Null);
+    let (uri, text) = client.open(&main_path);
+    let _ = client.diagnostics(&uri, |_| true);
+    let mut s = Session { client, uri, text, version: 1 };
+
+    // Inside `fn main()`: both the sibling module `foo` and its items (`foo.foo`, `foo.Bar`) are offered.
+    let items = s.complete("    \n", 4);
+    assert!(has(&items, "foo"), "sibling module `foo` missing: {:?}", labels(&items));
+    let fn_foo = item(&items, "foo.foo");
+    assert_eq!(fn_foo.get("filterText").as_str(), Some("foo"));
+    assert_eq!(fn_foo.get("insertText").as_str(), Some("foo"));
+    let edits = fn_foo.get("additionalTextEdits").as_array();
+    assert_eq!(edits.len(), 1, "{}", fn_foo.to_text());
+    assert!(edits[0].get("newText").as_str().unwrap_or("").contains("use foo.foo"), "{}", edits[0].to_text());
+    assert!(has(&items, "foo.Bar"), "sibling struct `foo.Bar` missing: {:?}", labels(&items));
+
+    // Type position: `foo.Bar` is offered, `foo.foo` is not.
+    s.edit("fn main() {\n    let x: \n}\n");
+    let ty_items = s.complete("let x: ", 7);
+    assert!(has(&ty_items, "foo.Bar"), "{:?}", labels(&ty_items));
+    assert!(!has(&ty_items, "foo.foo"), "{:?}", labels(&ty_items));
+
+    // Bound position: `foo.Baz` is offered, `foo.foo` and `foo.Bar` are not.
+    s.edit("fn helper<T: >() {}\n\nfn main() {}\n");
+    let bound_items = s.complete("fn helper<T: ", 13);
+    assert!(has(&bound_items, "foo.Baz"), "{:?}", labels(&bound_items));
+    assert!(!has(&bound_items, "foo.foo"), "{:?}", labels(&bound_items));
+    assert!(!has(&bound_items, "foo.Bar"), "{:?}", labels(&bound_items));
+
+    // Once `use foo.foo` is in the file, `foo.foo` is not duplicated.
+    s.edit("use foo.foo\n\nfn main() {\n    \n}\n");
+    let imported = s.complete("    \n", 4);
+    assert!(has(&imported, "foo"), "{:?}", labels(&imported));
+    assert!(!has(&imported, "foo.foo"), "already-imported item should not be duplicated: {:?}", labels(&imported));
 }

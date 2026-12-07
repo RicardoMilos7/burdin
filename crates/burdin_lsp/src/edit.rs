@@ -2636,7 +2636,40 @@ fn scope_completions(r: &mut Resolver, official: &OfficialIndex, site: &Site<'_>
         }
     }
     if let Some(current) = r.p.package_of(path) {
+        package_completions(r, path, imports, current, scope, out);
         official_completions(r.p, official, imports, current, prefix, scope, out);
+    }
+}
+
+/// Other modules of the same package: their top-level module name, and their items by qualified name with an edit
+/// that inserts `use <module>.<item>`, narrowed to what `scope` admits (`spec/lsp.md`, LS12).
+fn package_completions(
+    r: &mut Resolver,
+    path: &str,
+    imports: &Imports,
+    current: usize,
+    scope: Scope,
+    out: &mut Completions,
+) {
+    let siblings: Vec<(String, String, String)> =
+        r.p.modules
+            .iter()
+            .filter(|m| m.package == current && m.path != path && !m.module.is_empty())
+            .map(|m| (m.path.clone(), m.module[0].clone(), m.module.join(".")))
+            .collect();
+    for (file, top, module) in &siblings {
+        out.add(top, 9, &format!("module {top}"), None, 3);
+        if let Some(mix) = r.index(file) {
+            for item in mix.items.iter().filter(|i| {
+                i.parent.is_none()
+                    && !matches!(i.kind, Kind::Method | Kind::Impl | Kind::Test)
+                    && !i.name.starts_with("__")
+                    && scope.admits(i.kind)
+            }) {
+                let edit = imports.edit(&format!("{module}.{}", item.name));
+                out.qualified(module, item, edit, 3);
+            }
+        }
     }
 }
 
