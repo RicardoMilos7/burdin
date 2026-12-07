@@ -106,6 +106,25 @@ needs no change for field access, method calls, and operators on scalars (RF1, O
 read-only parameter was used as a value of type `T` (passed on to a `T` parameter, compared with a user type's `==`)
 gets `*` or `&` as the type checker's suggestion says.
 
+**BP14 One internal signature.** Every edition's parameters map to the same internal conventions, so a signature
+has one meaning whatever edition wrote it, and interface matching, `any` vtables, and code generation are unchanged:
+
+| Edition 2027 | Internal convention | The binding in the body |
+| --- | --- | --- |
+| `x: &T`, `&self` | read-only `T` (passed by address) | `x: &T`, holding that address |
+| `x: &mut T`, `&mut self` | `mut` `T` (passed by address, exclusive) | `x: &mut T`, holding that address |
+| `x: T`, `self`, where `T` is `Copy` and not a type parameter | read-only `T` | `x: T`, an immutable copy |
+| `x: T`, `self`, any other `T` | `own` `T` | `x: T`, owned |
+
+The third row is why a `Copy` parameter's signature is the same in both editions (`n: i32` is read-only in 2026 and
+by-value in 2027), so an interface declared in one edition matches an impl written in the other. A by-value parameter
+is still owned for the origin rule (BP7): a view of it cannot be returned (E0122), whatever it maps to. The signature
+records how the parameter was written (a reference or a value) so a 2027 call site is checked as written (BP3): a
+`&T` parameter takes `&place` or a `&T` value (passed as `*value`), a `&mut T` parameter takes `&mut place` or a `&mut T`
+value, and a by-value parameter takes a plain argument. A 2027 call of a 2026 read-only parameter whose type is not
+`Copy` takes `&place`, and of a 2026 `mut` parameter `&mut place`. A 2026 call site follows its own rules against the
+internal convention, which is the bridge of BP12 item 4.
+
 ## Diagnostics
 
 No new codes. At edition 2027: E0001 (a `mut` parameter or receiver convention), E0002 (`own`), E0003 (a borrow
