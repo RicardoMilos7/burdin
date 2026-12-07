@@ -833,6 +833,9 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn expect_ty_from(&mut self, e: tir::Expr, want: &Ty, origin: Option<(Span, &str)>) -> tir::Expr {
+        if matches!(want, Ty::Param(n) if n.starts_with(INFER_PREFIX)) {
+            return e;
+        }
         if !compatible(&e.ty, want)
             && !self.param_meets_fn(&e.ty, want)
             && !self.globals.opaque_unresolved(want)

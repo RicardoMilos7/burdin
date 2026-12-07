@@ -12,19 +12,19 @@ fn main() {
     for x in list {
         sum = sum + x
     }
-    println(sum)
+    println("{sum}")
 
     let doubled = [1, 2, 3].into_iter().map(|x| x * 2).collect<List<_>>()
     let mut dsum = 0
     for x in doubled {
         dsum = dsum + x
     }
-    println(dsum)
+    println("{dsum}")
 
     let counts: Map<String, _> = [(String.from("a"), 1), (String.from("b"), 2)].into_iter().collect()
-    println(counts.len())
+    println("{counts.len()}")
 
     let pair: (_, i32) = (true, 42)
     let x: _ = pair.1
-    println(x)
+    println("{x}")
 }

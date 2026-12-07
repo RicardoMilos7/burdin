@@ -92,7 +92,7 @@ impl Fmt<'_> {
                 parts.push(self.ty()?);
                 Ok(concat(parts))
             }
-            TokenKind::Bang => Ok(self.tok_doc()),
+            TokenKind::Bang | TokenKind::Underscore => Ok(self.tok_doc()),
             _ => Err(self.error("expected a type")),
         }
     }
