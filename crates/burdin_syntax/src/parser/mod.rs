@@ -338,8 +338,8 @@ impl Parser<'_> {
 
     /// Skips to the end of the current statement: a line break or `}` at the block's own depth.
     fn recover_stmt(&mut self, block_depth: usize) {
+        let mut depth = self.nl_stack.get(block_depth..).map_or(0, |s| s.iter().filter(|&&b| b).count()) as i32;
         self.nl_stack.truncate(block_depth);
-        let mut depth = 0i32;
         let start = self.pos;
         while !self.at_eof() {
             let t = self.tok();

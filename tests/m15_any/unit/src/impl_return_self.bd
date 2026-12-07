@@ -1,3 +1,7 @@
+interface Producer<T> {
+    fn produce(mut self): Option<T>
+}
+
 struct Color {
     r: i32
     g: i32
@@ -19,17 +23,23 @@ ColorIter: Iterator<Color> {
     }
 }
 
+ColorIter: Producer<Color> {
+    fn produce(mut self): Option<Color> {
+        self.next()
+    }
+}
+
 Color {
     fn palette(): impl Iterator<Self> {
         ColorIter { cur: 0 }
     }
 
-    fn boxed_palette(): any Iterator<Self> {
+    fn boxed_palette(): any Producer<Self> {
         ColorIter { cur: 0 }
     }
 }
 
-test "a method returns impl Iterator<Self> and any Iterator<Self>" {
+test "a method returns impl Iterator<Self> and any Producer<Self>" {
     let mut sum = 0
     for c in Color.palette() {
         sum = sum + c.r + c.g + c.b
@@ -38,7 +48,7 @@ test "a method returns impl Iterator<Self> and any Iterator<Self>" {
 
     let mut boxed = Color.boxed_palette()
     let mut count = 0
-    while let Option.Some(c) = boxed.next() {
+    while let Option.Some(c) = boxed.produce() {
         count = count + 1
         let _ = c.r
     }

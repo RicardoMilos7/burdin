@@ -1610,9 +1610,18 @@ pub(crate) fn receiver_type(
     }
     match &tok.kind {
         Tk::SelfValue => ix.self_owner(tok.lo),
-        // `resp.body`: the field's declared type, read from the value before the dot.
+        // `Color.Red` (enum variant) or `resp.body` (struct field).
         Tk::Ident(name) if dot_before(ix, ti) => {
-            let owner = base_type(&receiver_type(a, ix, all, path, text, ti.checked_sub(2)?)?);
+            let prev = ti.checked_sub(2)?;
+            if let Tk::Ident(owner) = &ix.tokens[prev].kind
+                && names_type(a, ix, all, path, prev, owner)
+                && all
+                    .iter()
+                    .any(|(_, i)| i.kind == Kind::Variant && i.owner.as_deref() == Some(owner) && i.name == *name)
+            {
+                return Some(owner.clone());
+            }
+            let owner = base_type(&receiver_type(a, ix, all, path, text, prev)?);
             field_type(all, &owner, name)
         }
         // `pair.0`: the tuple element's type, read from the tuple before the dot.
@@ -1648,17 +1657,30 @@ pub(crate) fn receiver_type(
             let callee = ix.tokens[name_at].ident()?;
             if name_at >= 2 && dot_before(ix, name_at) {
                 let receiver = name_at - 2;
-                // `Self.new()`: an associated function of the enclosing type.
+                // `Self.new()`, `Self.Rgb(1, 2, 3)`: an associated function or payload variant of the enclosing type.
                 if ix.tokens[receiver].kind == Tk::SelfType
                     && let Some(owner) = ix.self_owner(ix.tokens[receiver].lo)
                 {
-                    return method_return(all, &owner, callee, &explicit);
+                    return method_return(all, &owner, callee, &explicit).or_else(|| {
+                        all.iter()
+                            .any(|(_, i)| {
+                                i.kind == Kind::Variant && i.owner.as_deref() == Some(&owner) && i.name == callee
+                            })
+                            .then_some(owner)
+                    });
                 }
-                // `Point.origin()`, `args.Command.new("x")`: an associated function of a type named by the receiver.
+                // `Point.origin()`, `args.Command.new("x")`, `Color.Rgb(1, 2, 3)`: an associated function or payload
+                // variant of a type named by the receiver.
                 if let Tk::Ident(owner) = &ix.tokens[receiver].kind
                     && names_type(a, ix, all, path, receiver, owner)
                 {
-                    return method_return(all, owner, callee, &explicit);
+                    return method_return(all, owner, callee, &explicit).or_else(|| {
+                        all.iter()
+                            .any(|(_, i)| {
+                                i.kind == Kind::Variant && i.owner.as_deref() == Some(owner) && i.name == callee
+                            })
+                            .then(|| owner.clone())
+                    });
                 }
                 if let Some(owner) = receiver_type(a, ix, all, path, text, receiver) {
                     return method_return(all, &owner, callee, &explicit);
@@ -2664,7 +2686,40 @@ fn scope_completions(r: &mut Resolver, official: &OfficialIndex, site: &Site<'_>
         }
     }
     if let Some(current) = r.p.package_of(path) {
+        package_completions(r, path, imports, current, scope, out);
         official_completions(r.p, official, imports, current, prefix, scope, out);
+    }
+}
+
+/// Other modules of the same package: their top-level module name, and their items by qualified name with an edit
+/// that inserts `use <module>.<item>`, narrowed to what `scope` admits (`spec/lsp.md`, LS12).
+fn package_completions(
+    r: &mut Resolver,
+    path: &str,
+    imports: &Imports,
+    current: usize,
+    scope: Scope,
+    out: &mut Completions,
+) {
+    let siblings: Vec<(String, String, String)> =
+        r.p.modules
+            .iter()
+            .filter(|m| m.package == current && m.path != path && !m.module.is_empty())
+            .map(|m| (m.path.clone(), m.module[0].clone(), m.module.join(".")))
+            .collect();
+    for (file, top, module) in &siblings {
+        out.add(top, 9, &format!("module {top}"), None, 3);
+        if let Some(mix) = r.index(file) {
+            for item in mix.items.iter().filter(|i| {
+                i.parent.is_none()
+                    && !matches!(i.kind, Kind::Method | Kind::Impl | Kind::Test)
+                    && !i.name.starts_with("__")
+                    && scope.admits(i.kind)
+            }) {
+                let edit = imports.edit(&format!("{module}.{}", item.name));
+                out.qualified(module, item, edit, 3);
+            }
+        }
     }
 }
 

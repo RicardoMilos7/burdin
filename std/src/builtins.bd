@@ -20,6 +20,12 @@ fn format(fmt: str, ...): String
 /// Stops the program with a message.
 fn panic(message: str): !
 
+/// Reads a file relative to the source file at compile time as `str` (or `[u8; N]` / `[u8]` when expected).
+fn embed(path: str): str
+
+/// Returns `value` unchanged through an optimizer barrier, preventing dead-code elimination or constant folding.
+fn black_box<T>(own value: T): T
+
 /// The owning, growable UTF-8 text.
 struct String {}
 

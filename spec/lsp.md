@@ -335,7 +335,9 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   impl implements). The interfaces the name can stand for are offered (the file's, imported, and the prelude's), and
   nothing else. A module stays offered in both, as a path prefix.
 - **Anywhere else**, the locals and parameters declared before the cursor (nearest first), the file's items, the
-  imported names, the built-in functions, the prelude (every public item of every standard-library module, and the
+  imported names, sibling modules of the same package and their top-level items (by qualified name, inserting the bare
+  name and adding `use <module>.<item>` as an `additionalTextEdits` entry, narrowed to the position's scope; issue
+  #1255), the built-in functions, the prelude (every public item of every standard-library module, and the
   one-segment standard modules by name, such as `env`, `fs`, and `mem`), the built-in types, the keywords, and, while
   a name is being typed, the items of every official package the package does not shadow, by their qualified name
   (`http.Client`). Such an item filters by its own name (`filterText`), inserts its own name (`Client`), and carries
