@@ -65,6 +65,9 @@ struct ParamState {
     decl: Key,
     index: usize,
     cloned: bool,
+    /// An edition 2027 `&T` parameter (`spec/reference-parameters.md`, BP2): taking it by value is written `x: T`,
+    /// not `own x: T`.
+    reference: bool,
 }
 
 #[derive(Clone, Default)]
@@ -189,6 +192,8 @@ struct An<'a> {
     loop_depth: u32,
     mutated: HashSet<LocalId>,
     clones: Vec<CloneSite>,
+    /// Edition 2027 `&T` parameters cloned through the reference, `(*x).clone()`.
+    ref_clones: HashSet<LocalId>,
     calls: Vec<CallSite>,
     /// Findings of this function that need no agreement with other copies.
     plain: Vec<Finding>,
@@ -224,6 +229,7 @@ fn analyze(
         loop_depth: 0,
         mutated: HashSet::new(),
         clones: Vec::new(),
+        ref_clones: HashSet::new(),
         calls: Vec::new(),
         plain: Vec::new(),
     };
@@ -281,8 +287,10 @@ impl An<'_> {
                 decl: key(f.span),
                 index,
                 cloned: true,
+                reference: local.ref_param,
             });
-            entry.cloned &= cloned.contains(p) && local.kind == LocalKind::BorrowedParam;
+            entry.cloned &=
+                (cloned.contains(p) && local.kind == LocalKind::BorrowedParam) || self.ref_clones.contains(p);
         }
         for site in &self.calls {
             let consumed = match site.arg {
@@ -462,6 +470,19 @@ impl An<'_> {
                 {
                     let seq = self.seq;
                     self.clones.push(CloneSite { call: e.span, receiver: recv.span, local: *id, seq });
+                }
+                // `(*x).clone()` of an edition 2027 `&T` parameter: a clone of what the parameter borrows, for
+                // `borrow_could_own` only (the value cannot be moved out of the reference, so it is never a
+                // redundant clone).
+                if *m == Method::Clone
+                    && let [recv] = args.as_slice()
+                    && let K::DerefRef(inner) = &recv.kind
+                    && let K::Local(id) = &inner.kind
+                    && self.f.locals[id.0].ref_param
+                    && matches!(inner.ty, Ty::Ref { mutable: false, .. })
+                    && recv.ty == e.ty
+                {
+                    self.ref_clones.insert(*id);
                 }
                 if matches!(m, Method::Iter | Method::IntoIter)
                     && let Some(recv) = args.first()
@@ -876,7 +897,14 @@ fn report(cx: &Ctx, info: &AstInfo, shared: Shared, out: &mut Vec<Finding>) {
                     short_name(&state.function)
                 ),
             )
-            .note(format!("take it with `own {}` and use the value directly instead of cloning it", state.name)),
+            .note(if state.reference {
+                format!(
+                    "take it by value (`{}: T` instead of `&T`) and use it directly instead of cloning it",
+                    state.name
+                )
+            } else {
+                format!("take it with `own {}` and use the value directly instead of cloning it", state.name)
+            }),
         );
     }
 }

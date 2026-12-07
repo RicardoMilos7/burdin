@@ -116,6 +116,14 @@ case(
     ["refactor", "extract-function", "pkg/src/main.bd:4:5-5:23", "--name", "report"],
     ["refactor", "extract-function", "pkg/src/main.bd:4:5-4:21", "--name", "sum"],
 )
+refusal_text = "binds `kept`"
+# At edition 2027 the parameters are written as references and values, and the call borrows with `&` and `&mut`
+# (spec/reference-parameters.md, BP1-BP3).
+case(
+    "extract_function_2027",
+    ["refactor", "extract-function", "pkg/src/main.bd:6:5-8:43", "--name", "record"],
+    ["refactor", "extract-function", "pkg/src/main.bd:7:5-7:20", "--name", "keep"],
+)
 refusal_text = "2 times"
 case(
     "inline_variable",

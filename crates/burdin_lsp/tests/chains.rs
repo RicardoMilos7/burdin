@@ -100,9 +100,9 @@ fn iterator_adapters_hover_as_methods_and_a_module_path_names_a_type() {
 fn iterator_methods_in_std_hover_as_methods_and_type_the_closures_after_them() {
     let mut s = open();
     for (needle, method) in [
-        (".sum()", "fn sum(own self): T where T: Number"),
-        (".max()", "fn max(own self): Option<T> where T: Ord"),
-        (".cloned()", "fn cloned<U: Clone>(own self): ClonedIter<Self, U> where Self: Iterator<&U>"),
+        (".sum()", "fn sum(self): T where T: Number"),
+        (".max()", "fn max(self): Option<T> where T: Ord"),
+        (".cloned()", "fn cloned<U: Clone>(self): ClonedIter<Self, U> where Self: Iterator<&U>"),
     ] {
         let markdown = s.hover(needle, 1);
         assert!(markdown.contains(method) && markdown.contains("method of `Iterator`"), "{needle}: {markdown}");

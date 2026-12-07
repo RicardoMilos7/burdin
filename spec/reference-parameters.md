@@ -1,7 +1,7 @@
 # Reference parameters and owned-by-default (issue #1250)
 
 **Status: decided; the compiler part (#1268), the migration (#1269), `std` (#1270), and the official packages
-(#1271) are implemented, and the migration of the tests, the tools, and the website is in progress.** This file records the
+(#1271), and the tools (#1272) are implemented, and the migration of the tests and the website is in progress.** This file records the
 decision of issue #1250 and the plan that carries it out. The compiler accepts edition `2027` (BP12): a package that
 names it follows the rules below, and a package at an earlier edition keeps the rules in `memory-rules.md` (CV1-CV4,
 RF6) and `grammar.md` (`Convention`): a parameter without a convention is a read-only borrow, `mut` is an exclusive
@@ -201,6 +201,14 @@ Each step is one issue, with a `## Verification` section, and they land in this 
    migration and covered by `tests/fix/migrate_2027`.
 5. **The tools** (#1272): `burdin fmt`, `burdin lint` (its lints that talk about conventions), the language server's hover and
    signature help, `burdin doc`, `burdin refactor` (change signature), the REPL, and the Rust interop shim (BP11).
+   Done where a tool writes code: `burdin lint`'s L0014 sees a `&T` parameter that is only cloned and says to take it
+   as `x: T` (`spec/lint.md`, LN24); `burdin refactor extract-function` writes `&T`/`&mut T` parameters and `&x`/
+   `&mut x` arguments (`spec/refactor.md`, RF10); the language server offers `&self`, `&mut self`, and `self`, writes
+   a created function's parameters from the `&x`/`&mut x` its call passes and a created method's receiver as
+   `&self` (`spec/lsp.md`), and shows `std`'s iterator methods with `self`. Each follows the edition of the package it
+   writes into (`Db::edition_of`). The formatter, hover, signature help, `burdin doc`, `burdin expand`, and change
+   signature print the declarations as they are written, and the Rust interop module passes Rust references as
+   `CPtr<T>`, so none of them depends on the edition. The REPL runs at the default edition and moves with it (#1273).
 6. **The conformance suite and the default edition.** (#1273) `burdin new` writes edition 2027; the milestone tests are
    migrated folder by folder, keeping the pre-2027 tests that pin the edition bridge and the deprecations.
 7. **The website and the guides** (#1274) (`website/`, `bun run check:examples`), `README.md`, and the burdin skill.

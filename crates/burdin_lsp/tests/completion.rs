@@ -212,6 +212,23 @@ fn self_is_offered_only_as_the_first_parameter_of_a_method() {
     assert_eq!(s.client.shutdown(), 0);
 }
 
+/// At edition 2027 a method reads its receiver with `&self`, changes it with `&mut self`, and consumes it with `self`
+/// (`spec/reference-parameters.md`, BP4); `mut self` and `own self` are the old spellings and are not offered.
+#[test]
+fn the_receivers_offered_at_edition_2027_are_references() {
+    let mut s = open_fixture("edition2027");
+    let text = format!("struct S {{\n    n: i32,\n}}\n\nS {{\n    fn scale(\n}}\n\n{}", s.text);
+    s.edit(&text);
+    let first = s.complete("fn scale(", 9);
+    for name in ["&self", "&mut self", "self"] {
+        assert!(has(&first, name), "{name}: {:?}", labels(&first));
+    }
+    for name in ["mut self", "own self", "own"] {
+        assert!(!has(&first, name), "{name}: {:?}", labels(&first));
+    }
+    assert_eq!(s.client.shutdown(), 0);
+}
+
 #[test]
 fn snippets_follow_the_position_and_the_client() {
     let mut s = open(true);

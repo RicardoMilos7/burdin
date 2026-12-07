@@ -1,0 +1,56 @@
+// The ownership lints at edition 2027 (spec/lint.md, spec/reference-parameters.md BP14): a parameter that borrows is
+// written `&T` and its clone is `(*x).clone()`, a mutating parameter is `&mut T`, and a by-value parameter owns.
+
+// `borrow_could_own`: a borrowed parameter that is cloned while every caller is done with its argument; the fix is
+// to take it by value, `items: List<i32>`.
+priv fn total(items: &List<i32>): usize { //~ L0014
+    let copy = (*items).clone()
+    copy.len()
+}
+
+// One caller still uses its argument afterwards, so the clone is needed.
+priv fn needed(items: &List<i32>): usize {
+    let copy = (*items).clone()
+    copy.len()
+}
+
+// Already by value: the clone is a redundant_clone instead.
+priv fn takes_value(items: List<i32>): usize {
+    let copy = items.clone() //~ L0011
+    copy.len()
+}
+
+struct Counter {
+    n: i32
+}
+
+Counter {
+    fn bump(&mut self) {
+        self.n = self.n + 1
+    }
+
+    fn peek(&self): i32 {
+        self.n
+    }
+}
+
+// `unused_mut`: a `mut` binding that is mutated through `&mut` and a `&mut self` method is used; one that is only read
+// is not.
+fn add_one(v: &mut List<i32>) {
+    v.push(1)
+}
+
+fn main() {
+    let kept: List<i32> = [3].iter().to_list()
+    println("{}", total(&[1, 2].iter().to_list()))
+    println("{} {}", needed(&kept), kept.len())
+    println("{}", needed(&[4].iter().to_list()))
+    println("{}", takes_value([7].iter().to_list()))
+
+    let mut c = Counter { n: 1 }
+    c.bump()
+    let mut xs: List<i32> = List.new()
+    add_one(&mut xs)
+    let mut idle = Counter { n: 2 } //~ L0013
+    println("{} {} {}", c.peek(), xs.len(), idle.peek())
+}

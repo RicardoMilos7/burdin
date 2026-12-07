@@ -458,7 +458,17 @@ fn is_plain_name(word: &str) -> bool {
         && !KEYWORDS.contains(&word)
 }
 
-/// The parameters a call's arguments ask for (`r: Rect`, `mut total: i32`), typed by the checker. The call is
+/// How a call passes an argument: as a value, with `mut` (before edition 2027), or borrowed with `&` or `&mut`
+/// (edition 2027, `spec/reference-parameters.md`, BP3).
+#[derive(Clone, Copy)]
+enum Marker {
+    Value,
+    Mut,
+    Ref,
+    RefMut,
+}
+
+/// The parameters a call's arguments ask for (`r: Rect`, `mut total: i32`, `seen: &mut List<i32>`), typed by the checker. The call is
 /// analyzed as the tuple of its arguments (`area(r, 2)` as `(r, 2, ())`), which has a type even when the callee is
 /// unknown. `None` when an argument has no type; the document's text is put back before the answer.
 fn call_parameters(
@@ -474,18 +484,27 @@ fn call_parameters(
     if args.is_empty() {
         return Some(Vec::new());
     }
-    // `mut x` and `name: x` are the call's own syntax; the probe keeps the value only.
+    // `mut x`, `&x`, `&mut x`, and `name: x` are the call's own syntax; the probe keeps the value only.
     let mut values = Vec::new();
     let mut written = Vec::new();
     for &(lo, hi) in &args {
         let arg = &text[lo as usize..hi as usize];
-        let (marker, rest) = match arg.strip_prefix("mut ") {
-            Some(rest) => (true, rest.trim_start()),
-            None => (false, arg),
+        let (mut marker, rest) = match arg.strip_prefix("mut ") {
+            Some(rest) => (Marker::Mut, rest.trim_start()),
+            None => (Marker::Value, arg),
         };
         let (label, value) = match rest.split_once(':') {
             Some((label, value)) if is_plain_name(label.trim()) => (Some(label.trim()), value.trim()),
             _ => (None, rest),
+        };
+        let value = if let Some(place) = value.strip_prefix("&mut ") {
+            marker = Marker::RefMut;
+            place.trim_start()
+        } else if let Some(place) = value.strip_prefix('&') {
+            marker = Marker::Ref;
+            place.trim_start()
+        } else {
+            value
         };
         values.push(value.to_string());
         written.push((marker, label.map(str::to_string), value.to_string()));
@@ -510,7 +529,13 @@ fn call_parameters(
             name.push('_');
         }
         used.push(name.clone());
-        params.push(format!("{}{name}: {}", if marker { "mut " } else { "" }, ty.trim()));
+        let ty = ty.trim();
+        params.push(match marker {
+            Marker::Value => format!("{name}: {ty}"),
+            Marker::Mut => format!("mut {name}: {ty}"),
+            Marker::Ref => format!("{name}: &{ty}"),
+            Marker::RefMut => format!("{name}: &mut {ty}"),
+        });
     }
     Some(params)
 }
@@ -590,7 +615,10 @@ pub fn missing_method(server: &mut Server, i: usize, path: &str, text: &str, d: 
     let Some(params) = call_parameters(server, i, path, text, &ix, call_lo, d.span.hi) else { return Vec::new() };
     let ret = expected_return(text, &ix, call_lo);
     let params: String = params.iter().map(|p| format!(", {p}")).collect();
-    let method = format!("fn {name}(self{params}){ret} {{\n        todo()\n    }}\n");
+    // The receiver reads the value: `self` before edition 2027, `&self` at it (`spec/reference-parameters.md`, BP4).
+    let modern = server.packages[i].db.edition_of(&type_path) >= burdin_query::Edition::E2027;
+    let receiver = if modern { "&self" } else { "self" };
+    let method = format!("fn {name}({receiver}{params}){ret} {{\n        todo()\n    }}\n");
     let Some(tree) = server.packages[i].db.syntax_tree(&type_path) else { return Vec::new() };
     let type_text = tree.text();
     let block = tree.ast().items.iter().find_map(|item| match item {

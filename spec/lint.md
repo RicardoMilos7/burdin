@@ -169,8 +169,9 @@ Tests: `ownership/unused_mut.bd`, `fix/unused_mut.bd`.
 
 **LN24. `borrow_could_own` (L0014).** A `priv` function or method whose borrowed parameter is cloned inside the body while
 every call in the package passes a temporary or the last use of a local. Reported at the parameter. No fix: it changes a
-signature and its callers.
-Tests: `ownership/borrow_could_own.bd`.
+signature and its callers. At edition 2027 the borrowed parameter is a `&T` cloned as `(*x).clone()`, and the note
+says to take it by value, `x: T` (`reference-parameters.md`, BP1-BP2); before 2027 it says `own x`.
+Tests: `ownership/borrow_could_own.bd`, `ownership_2027` (a package at edition 2027).
 
 **LN25. `loop_invariant_alloc` (L0015).** An immutable local initialized inside a loop with an allocation (`String.from`,
 `Heap.new`, `to_string`, ...) built only from literals and constants, so every iteration makes the same value. No fix.

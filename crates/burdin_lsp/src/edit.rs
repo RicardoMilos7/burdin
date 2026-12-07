@@ -1091,6 +1091,8 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
     let snippets = server.caps.snippets;
     let official = server.official();
     let encoding = server.encoding;
+    // At edition 2027 a receiver is `self`, `&self`, or `&mut self` (`spec/reference-parameters.md`, BP4).
+    let references = server.packages[i].db.edition_of(&path) >= burdin_query::Edition::E2027;
     let ix = Resolver::new(&mut server.packages[i]).index(&path).unwrap_or_default();
     let prefix = &text[start..offset as usize];
     let imports = Imports { encoding, place: import_place(&text, &ix), text: text.clone() };
@@ -1180,15 +1182,25 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
         }
         Context::Parameter { first, method } => {
             if first && method {
-                for (label, what) in [
-                    ("self", "read the receiver"),
-                    ("mut self", "change the receiver"),
-                    ("own self", "consume the receiver"),
-                ] {
+                let receivers = if references {
+                    [
+                        ("&self", "read the receiver"),
+                        ("&mut self", "change the receiver"),
+                        ("self", "consume the receiver"),
+                    ]
+                } else {
+                    [
+                        ("self", "read the receiver"),
+                        ("mut self", "change the receiver"),
+                        ("own self", "consume the receiver"),
+                    ]
+                };
+                for (label, what) in receivers {
                     out.add(label, 14, what, None, 0);
                 }
             }
-            for word in ["mut", "own"] {
+            let words: &[&str] = if references { &["mut"] } else { &["mut", "own"] };
+            for word in words {
                 out.add(word, 14, "keyword", None, 1);
             }
         }
@@ -2519,7 +2531,7 @@ fn value_members(all: &[(String, Item)], ty: &str, out: &mut Completions) {
     }
     if range {
         out.add("iter", 2, "fn iter(self): RangeIter", Some("Iterates over the range."), 1);
-        out.add("into_iter", 2, "fn into_iter(own self): RangeIter", Some("Iterates over the range."), 1);
+        out.add("into_iter", 2, "fn into_iter(self): RangeIter", Some("Iterates over the range."), 1);
     }
     if is_iterable(&owners, &interfaces) {
         for (_, item) in all.iter().filter(|(_, i)| is_iterable_adapter(i)) {

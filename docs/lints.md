@@ -357,7 +357,8 @@ A `priv` function takes a parameter by borrow and then clones it, while every ca
 local it never uses again. If the parameter were `own`, the callers would hand the value over and the function would use
 it without the copy.
 
-**How to fix:** declare the parameter `own` and use it directly instead of cloning. The lint only looks at `priv` functions,
+**How to fix:** take the parameter by value and use it directly instead of cloning: `x: T` instead of `x: &T` at edition
+2027, `own x: T` before it. The lint only looks at `priv` functions,
 since a public function's callers are not all known.
 
 <!-- lint-example: L0014 -->

@@ -1,0 +1,16 @@
+fn show(label: &String) {
+    let items: List<i32> = [1, 2, 3].iter().to_list()
+    let mut seen: List<i32> = List.new()
+    let name = String.from("total")
+    let scale = 10
+    record(&mut seen, &items, scale, name, label)
+}
+fn record(seen: &mut List<i32>, items: &List<i32>, scale: i32, name: String, label: &String) {
+    seen.push(items.len() as i32 * scale)
+    let kept = name
+    println("{label} {kept} {seen.len()}")
+}
+
+fn main() {
+    show(&String.from("x"))
+}
