@@ -326,6 +326,7 @@ impl FnCx<'_> {
         expect: Option<&Ty>,
     ) -> tir::Expr {
         if name.name == "clone" && args.is_empty() && self.param_has(&recv.ty, Bound::Clone) {
+            self.deprecated_clone_of_param(&recv);
             let ty = recv.ty.clone();
             return mk(tir::ExprKind::Method(Method::Clone, vec![recv]), ty, span);
         }

@@ -150,14 +150,14 @@ fn hover_on_a_bounded_receiver_names_the_bounds() {
     assert!(in_body.contains("I: Iterator<i32>"), "{in_body}");
 
     let next = s.hover("it.next", 4);
-    assert!(next.contains("fn next(mut self): Option<T>") && next.contains("method of `Iterator`"), "{next}");
+    assert!(next.contains("fn next(&mut self): Option<T>") && next.contains("method of `Iterator`"), "{next}");
     let weight = s.hover("x.weight", 3);
     assert!(weight.contains("fn weight(self): i32") && weight.contains("method of `Heavy`"), "{weight}");
     assert!(!weight.contains("Dog"), "{weight}");
     let required = s.hover("self.item.shout", 11);
     assert!(required.contains("method of `Named`") && required.contains("The name, shouted."), "{required}");
     let clone = s.hover("x.clone", 3);
-    assert!(clone.contains("fn clone(self): Self") && clone.contains("method of `Clone`"), "{clone}");
+    assert!(clone.contains("fn clone(&self): Self") && clone.contains("method of `Clone`"), "{clone}");
     assert_eq!(s.client.shutdown(), 0);
 }
 

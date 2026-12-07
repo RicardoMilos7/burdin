@@ -285,7 +285,7 @@ priv fn expire_timers(r: CPtr<Reactor>) {
 /// the helper is done. This is why `f` needs no `Send` bound: it is not left running after the call (`spec/io.md`,
 /// IO3). Outside a task there is no worker to keep free, and the calling thread would only wait for the helper, so
 /// `f` runs right here: the round trip through the pool and the reactor costs about 100 us (issue #1021).
-priv fn offload<T, F: FnMut(): T>(own f: F): T {
+priv fn offload<T, F: FnMut(): T>(f: F): T {
     if !in_task() {
         let mut f = f
         return f()
@@ -327,7 +327,7 @@ priv fn offload<T, F: FnMut(): T>(own f: F): T {
 
 /// Runs the raw code and record of a compiler-generated thunk on a helper thread and waits for it. This is what a
 /// `blocking` extern call uses: the compiler builds the thunk and the argument block (`spec/io.md`, IO4).
-priv fn offload_raw(own code: CPtr<u8>, own env: CPtr<u8>) {
+priv fn offload_raw(code: CPtr<u8>, env: CPtr<u8>) {
     unsafe {
         let r = reactor()
         let wait = new_wait(-1)
@@ -358,6 +358,6 @@ priv fn sleep_async(nanos: u64) {
 /// The shim a call to a `blocking` extern goes through (`spec/io.md`, IO4). The compiler generates a thunk that
 /// performs the C call from the arguments it marshals, then calls this function with the thunk and the block. The
 /// thunk runs on the helper pool, so the calling task parks instead of holding a worker.
-priv fn offload_blocking(own code: CPtr<u8>, own env: CPtr<u8>) {
+priv fn offload_blocking(code: CPtr<u8>, env: CPtr<u8>) {
     unsafe { offload_raw(code, env) }
 }

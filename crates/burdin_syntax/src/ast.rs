@@ -429,6 +429,16 @@ pub struct FnDecl {
     pub span: Span,
 }
 
+impl FnDecl {
+    /// Whether the compiler wrote this function from a declaration (`derives (Debug)`, an `error` declaration): every
+    /// token of generated text carries one span. Generated text is written in the pre-2027 parameter forms whatever
+    /// the edition of the package, so edition rules about those forms do not apply to it
+    /// (`spec/reference-parameters.md`, BP12).
+    pub fn is_generated(&self) -> bool {
+        self.name.span == self.body.span || self.params.iter().any(|p| p.span == self.name.span)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GenericParam {
     pub name: Ident,

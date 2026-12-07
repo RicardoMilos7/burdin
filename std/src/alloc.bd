@@ -31,7 +31,7 @@ interface Allocator {
     ///     g.deallocate(block, 8, 8)
     /// }
     /// ```
-    fn allocate(mut self, size: usize, align: usize): CPtr<u8>
+    fn allocate(&mut self, size: usize, align: usize): CPtr<u8>
     /// A block of `new_size` bytes that holds the first `old_size` bytes of `ptr`. When a new block is returned,
     /// `ptr` is given up; a null pointer means `ptr` stays valid.
     ///
@@ -43,7 +43,7 @@ interface Allocator {
     ///     g.deallocate(bigger, 32, 8)
     /// }
     /// ```
-    fn reallocate(mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8>
+    fn reallocate(&mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8>
     /// Gives back a block that `allocate` or `reallocate` returned, with the `size` and `align` it was made with.
     ///
     /// ```
@@ -53,7 +53,7 @@ interface Allocator {
     ///     g.deallocate(block, 16, 8)
     /// }
     /// ```
-    fn deallocate(mut self, ptr: CPtr<u8>, size: usize, align: usize)
+    fn deallocate(&mut self, ptr: CPtr<u8>, size: usize, align: usize)
 }
 
 /// The default allocator, stored nowhere: a container made with `.new()` uses it, and its buffer belongs to the
@@ -68,16 +68,16 @@ struct Global {}
 
 Global : Allocator {
     /// Returns null when the C heap has no block of `size` bytes.
-    fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
+    fn allocate(&mut self, size: usize, align: usize): CPtr<u8> {
         unsafe { __try_alloc(size, align) }
     }
 
     /// Returns null when the C heap cannot resize the block; the old block is still valid then.
-    fn reallocate(mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
+    fn reallocate(&mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
         unsafe { __try_realloc(ptr, old_size, new_size, align) }
     }
 
-    fn deallocate(mut self, ptr: CPtr<u8>, size: usize, align: usize) {
+    fn deallocate(&mut self, ptr: CPtr<u8>, size: usize, align: usize) {
         unsafe { __dealloc(ptr, size, align) }
     }
 }
@@ -133,7 +133,7 @@ Arena {
     /// let a = Arena.new()
     /// assert_eq(a.bytes_allocated(), 0)
     /// ```
-    fn bytes_allocated(self): usize {
+    fn bytes_allocated(&self): usize {
         self.used
     }
 
@@ -145,7 +145,7 @@ Arena {
     /// a.reset()
     /// assert_eq(a.bytes_allocated(), 0)
     /// ```
-    fn reset(mut self) {
+    fn reset(&mut self) {
         unsafe {
             if !self.block.is_null() {
                 __dealloc(self.block, self.chunk, 8)
@@ -166,7 +166,7 @@ Arena : Allocator {
     /// Bump-allocates `size` bytes rounded up to eight, at the next address that is a multiple of `align`, growing
     /// by a block when the current one is exhausted. The bytes skipped to reach the alignment count as handed out.
     /// It returns null, and changes nothing, when the request cannot be rounded or the C heap has no block to give.
-    fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
+    fn allocate(&mut self, size: usize, align: usize): CPtr<u8> {
         let mut need = size
         if need == 0 {
             need = 1
@@ -217,7 +217,7 @@ Arena : Allocator {
 
     /// Allocates a new block and copies the smaller of the two sizes into it; the old memory stays part of its
     /// block and is released with it. Returns null, like `allocate`, when the new block cannot be had.
-    fn reallocate(mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
+    fn reallocate(&mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
         unsafe {
             let p = self.allocate(new_size, align)
             if p.is_null() {
@@ -237,7 +237,7 @@ Arena : Allocator {
     }
 
     /// Arena memory is released in blocks, so an individual free is a no-op.
-    fn deallocate(mut self, ptr: CPtr<u8>, size: usize, align: usize) {
+    fn deallocate(&mut self, ptr: CPtr<u8>, size: usize, align: usize) {
         unsafe {
             let _ = ptr
             let _ = size
@@ -247,7 +247,7 @@ Arena : Allocator {
 }
 
 Arena : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         self.reset()
     }
 }

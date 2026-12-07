@@ -116,7 +116,7 @@ fn str.to_utf8(self): List<u8> {
 /// let bytes = String.from("é").to_utf8()
 /// assert_eq(bytes.len(), 2)
 /// ```
-fn String.to_utf8(self): List<u8> {
+fn String.to_utf8(&self): List<u8> {
     self.as_bytes().to_list()
 }
 
@@ -141,7 +141,7 @@ fn from_utf8(data: [u8]): Result<String, DecodeError> {
 }
 
 /// Like `from_utf8`, adopting an owned `List<u8>` buffer without copying after validation.
-priv fn from_utf8_owned(own bytes: List<u8>): Result<String, DecodeError> {
+priv fn from_utf8_owned(bytes: List<u8>): Result<String, DecodeError> {
     match utf8_error_at(bytes.as_slice()) {
         Option.Some(index) => Result.Err(DecodeError.InvalidUtf8 { index }),
         // The bytes were just checked, so adopting the buffer as a `String` is sound here.
@@ -151,7 +151,7 @@ priv fn from_utf8_owned(own bytes: List<u8>): Result<String, DecodeError> {
 
 /// The text `bytes` spell, or the first invalid byte's offset. This is `String.from_utf8`
 /// (`spec/stdlib.md`, "String bytes and UTF-8 validation").
-priv fn string_from_utf8(own bytes: List<u8>): Result<String, Utf8Error> {
+priv fn string_from_utf8(bytes: List<u8>): Result<String, Utf8Error> {
     match utf8_error_at(bytes.as_slice()) {
         Option.Some(index) => Result.Err(Utf8Error.Invalid { index }),
         // The bytes were just checked, so adopting the buffer as a `String` is sound here.
@@ -1336,7 +1336,7 @@ fn url_decode(text: str): Result<String, DecodeError> {
 /// ```
 /// assert_eq(BytesMut.from_text("hi").to_list().to_hex(), String.from("6869"))
 /// ```
-fn List<u8>.to_hex(self): String {
+fn List<u8>.to_hex(&self): String {
     hex_encode(self.as_slice())
 }
 
@@ -1345,7 +1345,7 @@ fn List<u8>.to_hex(self): String {
 /// ```
 /// assert_eq(BytesMut.from_text("hi").to_list().to_base64(), String.from("aGk="))
 /// ```
-fn List<u8>.to_base64(self): String {
+fn List<u8>.to_base64(&self): String {
     base64_encode(self.as_slice())
 }
 
@@ -1354,7 +1354,7 @@ fn List<u8>.to_base64(self): String {
 /// ```
 /// assert_eq(BytesMut.from_text("hi").to_list().to_base64_url(), String.from("aGk"))
 /// ```
-fn List<u8>.to_base64_url(self): String {
+fn List<u8>.to_base64_url(&self): String {
     base64_url_encode(self.as_slice())
 }
 
@@ -1364,7 +1364,7 @@ fn List<u8>.to_base64_url(self): String {
 /// let text = BytesMut.from_text("hi").to_list().to_text()
 /// assert_eq(text, Result.Ok(String.from("hi")))
 /// ```
-fn List<u8>.to_text(self): Result<String, DecodeError> {
+fn List<u8>.to_text(&self): Result<String, DecodeError> {
     from_utf8(self.as_slice())
 }
 
@@ -1373,8 +1373,8 @@ fn List<u8>.to_text(self): Result<String, DecodeError> {
 // Standard and URL-safe base64: the RFC 4648 test vectors, the two characters that differ, padding that the URL-safe
 // form leaves optional, and the errors for a bad length or character.
 
-priv fn show(r: Result<List<u8>, DecodeError>) {
-    match r {
+priv fn show(r: &Result<List<u8>, DecodeError>) {
+    match *r {
         Result.Ok(b) => { testout.line(format("ok [{b.to_text().unwrap()}]")) }
         Result.Err(e) => { testout.line(format("err {e}")) }
     }
@@ -1385,7 +1385,7 @@ test "encoding base64" {
     for s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
         let encoded = base64_encode(s.to_utf8()[0..s.len()])
         testout.line(format("[{}] [{}]", s, encoded))
-        show(base64_decode(encoded))
+        show(&base64_decode(encoded))
     }
     // The two characters that differ between the alphabets.
     let mut raw = List<u8>.new()
@@ -1397,15 +1397,15 @@ test "encoding base64" {
         format("{:?} {:?}", base64_decode("+/++").unwrap().to_hex(), base64_url_decode("-_--").unwrap().to_hex()),
     )
     // The URL-safe form takes padding or leaves it.
-    show(base64_url_decode("Zm8"))
-    show(base64_url_decode("Zm8="))
+    show(&base64_url_decode("Zm8"))
+    show(&base64_url_decode("Zm8="))
     testout.line(format("{}", base64_url_encode("fo".to_utf8()[0..2])))
-    show(base64_decode("Zm8"))
-    show(base64_decode("Zm9vY"))
-    show(base64_decode("Zm=v"))
-    show(base64_decode("Zm9v!"))
-    show(base64_decode("Zm9-"))
-    show(base64_url_decode("Zm9+"))
+    show(&base64_decode("Zm8"))
+    show(&base64_decode("Zm9vY"))
+    show(&base64_decode("Zm=v"))
+    show(&base64_decode("Zm9v!"))
+    show(&base64_decode("Zm9-"))
+    show(&base64_url_decode("Zm9+"))
     assert_eq(testout.taken(), testout.lines([
             "[] []",
             "ok []",
@@ -1438,8 +1438,8 @@ test "encoding base64" {
 // `hex_encode` and `hex_decode`: two digits per byte, either case accepted when decoding, with `InvalidLength` for an
 // odd count and `InvalidCharacter` (and the byte offset) for a character that is not a digit.
 
-priv fn show_encoding_hex(r: Result<List<u8>, DecodeError>) {
-    match r {
+priv fn show_encoding_hex(r: &Result<List<u8>, DecodeError>) {
+    match *r {
         Result.Ok(b) => { testout.line(format("ok {b.len()} [{b.to_hex()}]")) }
         Result.Err(e) => { testout.line(format("err {e}")) }
     }
@@ -1455,11 +1455,11 @@ test "encoding hex" {
     testout.line(format("{}", bytes.to_hex()))
     testout.line(format("{}", hex_encode_upper(bytes[0..bytes.len()])))
     testout.line(format("[{}]", hex_encode(bytes[0..0])))
-    show_encoding_hex(hex_decode("000f10abFF"))
-    show_encoding_hex(hex_decode(""))
-    show_encoding_hex(hex_decode("abc"))
-    show_encoding_hex(hex_decode("0g"))
-    show_encoding_hex(hex_decode("00zz"))
+    show_encoding_hex(&hex_decode("000f10abFF"))
+    show_encoding_hex(&hex_decode(""))
+    show_encoding_hex(&hex_decode("abc"))
+    show_encoding_hex(&hex_decode("0g"))
+    show_encoding_hex(&hex_decode("00zz"))
     testout.line(format("{:?}", hex_decode("é")))
     assert_eq(testout.taken(), testout.lines([
             "000f10abff",

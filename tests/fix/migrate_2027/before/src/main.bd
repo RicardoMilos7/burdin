@@ -61,7 +61,112 @@ fn first(xs: List<i32>): i32 {
     xs[0]
 }
 
+// Code the compiler generates for a derive is written in the forms before 2027 and is not the package's to migrate.
+struct Pair: Eq, Ord, Hash, Debug, Clone {
+    a: i32
+    b: String
+}
+
+fn dup(p: Pair): Pair {
+    p.clone()
+}
+
+fn same(a: Pair, b: Pair): bool {
+    a == b
+}
+
+fn show_pair(p: Pair): String {
+    format("{p:?}")
+}
+
+fn kind(o: Option<String>): usize {
+    match o {
+        Option.Some(s) => s.len(),
+        Option.None => 0,
+    }
+}
+
+fn reset(mut n: i32) {
+    n = 0
+}
+
+fn swap_two(mut a: i32, mut b: i32) {
+    mem.swap(mut a, mut b)
+}
+
+struct Tag {
+    id: i32
+}
+
+Tag : Debug {
+    fn debug(self, mut f: Formatter) {
+        f.write_str("Tag#")
+        self.id.debug(mut f)
+    }
+}
+
+fn heap_len(h: Heap<String>): usize {
+    (*h).len()
+}
+
+// A raw pointer is a value whatever it points to, so its parameter stays a value.
+fn byte_view<T>(p: CPtr<Option<T>>): CPtr<u8> {
+    unsafe { p as CPtr<u8> }
+}
+
+// An aggregate that holds a view still owns what else it holds: `own` stays an owned parameter.
+fn drain<I: Iterator<i32>>(own it: I): i32 {
+    let mut t = 0
+    for x in it {
+        t = t + x
+    }
+    t
+}
+
+interface Plus {
+    fn plus(self, other: Self): Self
+}
+
+Point : Plus {
+    fn plus(self, other: Point): Point {
+        Point { x: self.x + other.x, y: self.y + other.y }
+    }
+}
+
+fn plus_all<T: Plus>(a: T, b: T): T {
+    a.plus(b)
+}
+
+fn pair_sum(t: (i32, i32)): i32 {
+    t.0 + t.1
+}
+
+fn more() {
+    let p = Pair { a: 1, b: "x".to_string() }
+    let q = dup(p)
+    println(same(p, q).to_string())
+    println(show_pair(q))
+    println(kind(Option.Some("abc".to_string())).to_string())
+    let mut n = 5
+    reset(mut n)
+    let mut a = 1
+    let mut b = 2
+    swap_two(mut a, mut b)
+    println(format("{n} {a} {b}"))
+    println(format("{:?}", Tag { id: 7 }))
+    println(heap_len(Heap.new("abcd".to_string())).to_string())
+    unsafe {
+        println(byte_view(CPtr<Option<i32>>.null()).is_null().to_string())
+    }
+    let xs = List.from([1, 2, 3])
+    println(drain(xs.iter().map(|x| x * 2)).to_string())
+    let s = plus_all(Point { x: 1, y: 2 }, Point { x: 10, y: 20 })
+    println(s.sum().to_string())
+    println(pair_sum((3, 4)).to_string())
+}
+
 fn main() {
+    more()
     let mut c = Counter { n: 1, label: "a".to_string() }
     c.bump()
     add_to(mut c, 5)

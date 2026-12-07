@@ -243,6 +243,13 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// The parameter position when `e` is `*p` for an edition 2027 `&T` or `&mut T` parameter `p`.
+    fn ref_param_referent(&self, e: &tir::Expr) -> Option<usize> {
+        let tir::ExprKind::DerefRef(inner) = &e.kind else { return None };
+        let tir::ExprKind::Local(id) = &inner.kind else { return None };
+        self.f.locals[id.0].ref_param.then(|| self.param_index(*id))
+    }
+
     fn param_index(&self, id: LocalId) -> usize {
         self.f.params.iter().position(|p| *p == id).unwrap_or(0)
     }
@@ -515,6 +522,11 @@ impl<'a> Analyzer<'a> {
                 } else {
                     Origin::default()
                 }
+            }
+            // A view a `&T` parameter's referent holds (`self.source` of `&mut self`) is read through the parameter, as a
+            // second-class parameter's own views are (RT6): the referent holds it, the parameter's storage does not.
+            K::Field(base, _) if e.ty.is_second_class() && self.ref_param_referent(base).is_some() => {
+                Origin::param(self.ref_param_referent(base).unwrap_or_default())
             }
             // A field, an element, a pointee, or a referent derives from the storage of its base.
             K::Field(base, _) | K::DerefRef(base) => self.expr(base),

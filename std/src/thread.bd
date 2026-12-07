@@ -42,7 +42,7 @@ struct Thread<T> {
 /// let handle = thread.spawn(|| 6 * 7)
 /// assert_eq(handle.join(), 42)
 /// ```
-fn spawn<T: Send, F: FnOnce(): T + Send>(own f: F): Thread<T> {
+fn spawn<T: Send, F: FnOnce(): T + Send>(f: F): Thread<T> {
     unsafe {
         let st = __alloc(ThreadState.size() + Option<T>.size(), 8) as CPtr<ThreadState>
         (*st).lock = __mutex_new()
@@ -87,7 +87,7 @@ fn spawn<T: Send, F: FnOnce(): T + Send>(own f: F): Thread<T> {
 /// Runs `f` and drops it before returning. The thread's closure keeps what it captured until it ends, which is after
 /// the thread has told its handle it is done; consuming `f` in a call of its own means everything `f` owns is released
 /// before the handle can observe the result (a test's leak check runs as soon as `join` returns).
-priv fn call_once<T, F: FnOnce(): T>(own f: F): T {
+priv fn call_once<T, F: FnOnce(): T>(f: F): T {
     f()
 }
 
@@ -119,7 +119,7 @@ Thread<T> {
     /// let handle = thread.spawn(|| 3 + 4)
     /// assert_eq(handle.join(), 7)
     /// ```
-    fn join(own self): T {
+    fn join(self): T {
         let mut me = self
         unsafe {
             let st = me.state as CPtr<ThreadState>
@@ -152,7 +152,7 @@ Thread<T> {
     /// }
     /// assert_eq(h.join(), 7)
     /// ```
-    fn is_finished(self): bool {
+    fn is_finished(&self): bool {
         unsafe {
             let st = self.state as CPtr<ThreadState>
             __mutex_lock((*st).lock)
@@ -168,7 +168,7 @@ unsafe Thread<T> : Send where T: Send {}
 unsafe Thread<T> : Sync where T: Send {}
 
 Thread<T> : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.joined {
             return
         }

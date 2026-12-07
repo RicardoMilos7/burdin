@@ -31,7 +31,7 @@ struct List<T, A: Allocator = Global> {
 }
 
 List<T, A> : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe {
             let mut i: usize = 0
             while i < self.len {
@@ -103,7 +103,7 @@ List<T> {
     /// assert_eq(l.len(), 3)
     /// assert_eq(l[2], 3)
     /// ```
-    fn from<const N: usize>(own items: [T; N]): List<T> {
+    fn from<const N: usize>(items: [T; N]): List<T> {
         list_from_iter(items.into_iter())
     }
 }
@@ -115,7 +115,7 @@ List<T, A> {
     /// let l = List<i32, Global>.new_in(Global {})
     /// assert_eq(l.len(), 0)
     /// ```
-    fn new_in(own alloc: A): List<T, A> {
+    fn new_in(alloc: A): List<T, A> {
         List { ptr: unsafe { CPtr<T>.null() }, len: 0, cap: 0, alloc: alloc }
     }
 
@@ -125,7 +125,7 @@ List<T, A> {
     /// let l = List<i32, Global>.with_capacity_in(8, Global {})
     /// assert(l.capacity() >= 8)
     /// ```
-    fn with_capacity_in(n: usize, own alloc: A): List<T, A> {
+    fn with_capacity_in(n: usize, alloc: A): List<T, A> {
         let mut out = List<T, A>.new_in(alloc)
         out.reserve_exact(n)
         out
@@ -139,7 +139,7 @@ List<T, A> {
     ///     Result.Err(_) => panic("no memory"),
     /// }
     /// ```
-    fn try_with_capacity_in(n: usize, own alloc: A): Result<List<T, A>, AllocError> {
+    fn try_with_capacity_in(n: usize, alloc: A): Result<List<T, A>, AllocError> {
         let mut out = List<T, A>.new_in(alloc)
         out.try_reserve_exact(n)?
         Result.Ok(out)
@@ -152,7 +152,7 @@ List<T, A> {
     /// l.push(1)
     /// assert_eq(l.len(), 1)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.len
     }
     /// The number of elements the buffer holds before it grows.
@@ -161,7 +161,7 @@ List<T, A> {
     /// let l = List<i32>.with_capacity(10)
     /// assert(l.capacity() >= 10)
     /// ```
-    fn capacity(self): usize {
+    fn capacity(&self): usize {
         self.cap
     }
     /// Whether the list has no elements.
@@ -172,12 +172,12 @@ List<T, A> {
     /// l.push(1)
     /// assert(!l.is_empty())
     /// ```
-    fn is_empty(self): bool {
+    fn is_empty(&self): bool {
         self.len == 0
     }
 
     /// Moves the buffer to `cap` elements (`cap >= len`); `Err` leaves the list unchanged.
-    priv fn set_capacity(mut self, cap: usize): Result<(), AllocError> {
+    priv fn set_capacity(&mut self, cap: usize): Result<(), AllocError> {
         if cap == self.cap {
             return Result.Ok(())
         }
@@ -210,7 +210,7 @@ List<T, A> {
         Result.Ok(())
     }
 
-    priv fn want(self, additional: usize): Result<usize, AllocError> {
+    priv fn want(&self, additional: usize): Result<usize, AllocError> {
         if additional > 18446744073709551615 - self.len {
             return Result.Err(AllocError.CapacityOverflow)
         }
@@ -226,7 +226,7 @@ List<T, A> {
     ///     Result.Err(_) => panic("no memory"),
     /// }
     /// ```
-    fn try_reserve(mut self, additional: usize): Result<(), AllocError> {
+    fn try_reserve(&mut self, additional: usize): Result<(), AllocError> {
         let want = self.want(additional)?
         if want <= self.cap {
             return Result.Ok(())
@@ -244,7 +244,7 @@ List<T, A> {
     ///     Result.Err(_) => panic("no memory"),
     /// }
     /// ```
-    fn try_reserve_exact(mut self, additional: usize): Result<(), AllocError> {
+    fn try_reserve_exact(&mut self, additional: usize): Result<(), AllocError> {
         let want = self.want(additional)?
         if want <= self.cap {
             return Result.Ok(())
@@ -259,7 +259,7 @@ List<T, A> {
     /// l.reserve(10)
     /// assert(l.capacity() >= 10)
     /// ```
-    fn reserve(mut self, additional: usize) {
+    fn reserve(&mut self, additional: usize) {
         match self.try_reserve(additional) {
             Result.Ok(_) => {}
             Result.Err(e) => panic(
@@ -278,7 +278,7 @@ List<T, A> {
     /// l.reserve_exact(10)
     /// assert(l.capacity() >= 10)
     /// ```
-    fn reserve_exact(mut self, additional: usize) {
+    fn reserve_exact(&mut self, additional: usize) {
         match self.try_reserve_exact(additional) {
             Result.Ok(_) => {}
             Result.Err(e) => panic(
@@ -297,7 +297,7 @@ List<T, A> {
     /// l.shrink_to_fit()
     /// assert_eq(l.len(), 1)
     /// ```
-    fn shrink_to_fit(mut self) {
+    fn shrink_to_fit(&mut self) {
         let n = self.len
         let _ = self.set_capacity(n)
     }
@@ -310,7 +310,7 @@ List<T, A> {
     /// l.push(2)
     /// assert_eq(l.len(), 2)
     /// ```
-    fn push(mut self, own value: T) {
+    fn push(&mut self, value: T) {
         if self.len == self.cap {
             let doubled = self.cap * 2
             match self.set_capacity(if doubled < 4 { 4 } else { doubled }) {
@@ -330,7 +330,7 @@ List<T, A> {
     /// assert_eq(l.pop(), Option.Some(1))
     /// assert_eq(l.pop(), Option.None)
     /// ```
-    fn pop(mut self): Option<T> {
+    fn pop(&mut self): Option<T> {
         if self.len == 0 {
             return Option.None
         }
@@ -345,7 +345,7 @@ List<T, A> {
     /// l.push(1)
     /// assert_eq(l.as_slice().len(), 1)
     /// ```
-    fn as_slice(self): [T] {
+    fn as_slice(&self): [T] {
         unsafe { __slice_raw(self.ptr, self.len) }
     }
     /// A view of the elements, to walk in order.
@@ -360,7 +360,7 @@ List<T, A> {
     /// }
     /// assert_eq(n, 3)
     /// ```
-    fn iter(self): [T] {
+    fn iter(&self): [T] {
         unsafe { __slice_raw(self.ptr, self.len) }
     }
 
@@ -372,7 +372,7 @@ List<T, A> {
     /// assert_eq(*l.get(0).unwrap(), 5)
     /// assert(l.get(1).is_none())
     /// ```
-    fn get(self, index: usize): Option<&T> {
+    fn get(&self, index: usize): Option<&T> {
         if index < self.len {
             Option.Some(unsafe { &*(self.ptr + index) })
         } else {
@@ -390,7 +390,7 @@ List<T, A> {
     /// }
     /// assert_eq(l[0], 6)
     /// ```
-    fn get_mut(mut self, index: usize): Option<&mut T> {
+    fn get_mut(&mut self, index: usize): Option<&mut T> {
         if index < self.len {
             Option.Some(unsafe { &mut *(self.ptr + index) })
         } else {
@@ -405,7 +405,7 @@ List<T, A> {
     /// l.push(2)
     /// assert_eq(*l.first().unwrap(), 1)
     /// ```
-    fn first(self): Option<&T> {
+    fn first(&self): Option<&T> {
         self.get(0)
     }
     /// A mutable reference to the first element, or `None` when the list is empty.
@@ -419,7 +419,7 @@ List<T, A> {
     /// }
     /// assert_eq(l[0], 7)
     /// ```
-    fn first_mut(mut self): Option<&mut T> {
+    fn first_mut(&mut self): Option<&mut T> {
         self.get_mut(0)
     }
     /// A reference to the last element, or `None` when the list is empty.
@@ -430,7 +430,7 @@ List<T, A> {
     /// l.push(2)
     /// assert_eq(*l.last().unwrap(), 2)
     /// ```
-    fn last(self): Option<&T> {
+    fn last(&self): Option<&T> {
         if self.len == 0 {
             Option.None
         } else {
@@ -448,7 +448,7 @@ List<T, A> {
     /// }
     /// assert_eq(l[0], 7)
     /// ```
-    fn last_mut(mut self): Option<&mut T> {
+    fn last_mut(&mut self): Option<&mut T> {
         if self.len == 0 {
             return Option.None
         }
@@ -463,7 +463,7 @@ List<T, A> {
     /// l.clear()
     /// assert_eq(l.len(), 0)
     /// ```
-    fn clear(mut self) {
+    fn clear(&mut self) {
         self.truncate(0)
     }
 
@@ -476,7 +476,7 @@ List<T, A> {
     /// l.truncate(1)
     /// assert_eq(l.len(), 1)
     /// ```
-    fn truncate(mut self, len: usize) {
+    fn truncate(&mut self, len: usize) {
         if len >= self.len {
             return
         }
@@ -499,7 +499,7 @@ List<T, A> {
     /// assert_eq(l[1], 2)
     /// assert_eq(l.len(), 3)
     /// ```
-    fn insert(mut self, index: usize, own value: T) {
+    fn insert(&mut self, index: usize, value: T) {
         if index > self.len {
             list_oob(index, self.len)
         }
@@ -530,7 +530,7 @@ List<T, A> {
     /// assert_eq(l.remove(0), 1)
     /// assert_eq(l.len(), 1)
     /// ```
-    fn remove(mut self, index: usize): T {
+    fn remove(&mut self, index: usize): T {
         if index >= self.len {
             list_oob(index, self.len)
         }
@@ -555,7 +555,7 @@ List<T, A> {
     /// l.swap(0, 1)
     /// assert_eq(l[0], 2)
     /// ```
-    fn swap(mut self, a: usize, b: usize) {
+    fn swap(&mut self, a: usize, b: usize) {
         if a >= self.len || b >= self.len {
             panic("swap: index out of bounds")
         }
@@ -579,7 +579,7 @@ List<T, A> {
     /// assert_eq(l.swap_remove(0), 1)
     /// assert_eq(l[0], 3)
     /// ```
-    fn swap_remove(mut self, index: usize): T {
+    fn swap_remove(&mut self, index: usize): T {
         if index >= self.len {
             panic("swap_remove: index out of bounds")
         }
@@ -603,7 +603,7 @@ List<T, A> {
     /// a.append(b)
     /// assert_eq(a.len(), 2)
     /// ```
-    fn append(mut self, own other: List<T, A>) {
+    fn append(&mut self, other: List<T, A>) {
         let mut other = other
         self.reserve(other.len)
         unsafe {
@@ -627,8 +627,8 @@ List<T, A> {
     /// }
     /// assert_eq(l[0], 2)
     /// ```
-    fn iter_mut(mut self): IterMut<&mut List<T, A>> {
-        IterMut { source: &mut self, pos: 0 }
+    fn iter_mut(&mut self): IterMut<&mut List<T, A>> {
+        IterMut { source: &mut *self, pos: 0 }
     }
 
     /// Moves the elements from `at` on into a new list with the default allocator.
@@ -642,7 +642,7 @@ List<T, A> {
     /// assert_eq(l.len(), 1)
     /// assert_eq(tail.len(), 2)
     /// ```
-    fn split_off(mut self, at: usize): List<T> {
+    fn split_off(&mut self, at: usize): List<T> {
         if at > self.len {
             panic("split_off: index out of bounds")
         }
@@ -673,7 +673,7 @@ List<T, A> {
     /// assert_eq(n, 3)
     /// assert_eq(l.len(), 1)
     /// ```
-    fn drain(mut self, range: Range<usize>): ListIntoIter<T> {
+    fn drain(&mut self, range: Range<usize>): ListIntoIter<T> {
         self.drain_range(range.start, range.end)
     }
 
@@ -691,7 +691,7 @@ List<T, A> {
     /// assert_eq(n, 3)
     /// assert_eq(l.len(), 1)
     /// ```
-    fn drain_inclusive(mut self, range: RangeInclusive<usize>): ListIntoIter<T> {
+    fn drain_inclusive(&mut self, range: RangeInclusive<usize>): ListIntoIter<T> {
         let hi = range.end
         if hi >= self.len {
             panic("drain: range out of bounds")
@@ -699,7 +699,7 @@ List<T, A> {
         self.drain_range(range.start, hi + 1)
     }
 
-    priv fn drain_range(mut self, lo: usize, hi: usize): ListIntoIter<T> {
+    priv fn drain_range(&mut self, lo: usize, hi: usize): ListIntoIter<T> {
         if lo > hi || hi > self.len {
             panic("drain: range out of bounds")
         }
@@ -733,7 +733,7 @@ List<T, A> {
     /// }
     /// assert_eq(n, 3)
     /// ```
-    fn into_iter(own self): ListIntoIter<T, A> {
+    fn into_iter(self): ListIntoIter<T, A> {
         let mut me = self
         let it = unsafe {
             ListIntoIter { ptr: me.ptr, len: me.len, cap: me.cap, pos: 0, alloc: __read(&me.alloc as CPtr<A>) }
@@ -763,7 +763,7 @@ struct ListIntoIter<T, A: Allocator = Global> {
 }
 
 ListIntoIter<T, A> : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe {
             while self.pos < self.len {
                 drop(__read(self.ptr + self.pos))
@@ -777,7 +777,7 @@ ListIntoIter<T, A> : Drop {
 }
 
 ListIntoIter<T, A> : Iterator<T> {
-    fn next(mut self): Option<T> {
+    fn next(&mut self): Option<T> {
         if self.pos >= self.len {
             return Option.None
         }
@@ -814,7 +814,7 @@ unsafe IterMut<&mut List<T, A>> : Iterator<&mut T> where A: Allocator {
     /// *it.next().unwrap() = 6
     /// assert_eq(l[0], 6)
     /// ```
-    fn next(mut self): Option<&mut T> {
+    fn next(&mut self): Option<&mut T> {
         let at = self.pos
         if at >= self.source.len {
             return Option.None
@@ -866,7 +866,7 @@ List<T> : FromIterator<T> {
     /// let xs = List<i32>.from_iter([1, 2].into_iter())
     /// assert_eq(xs[1], 2)
     /// ```
-    fn from_iter<I: Iterator<T>>(own iter: I): List<T> {
+    fn from_iter<I: Iterator<T>>(iter: I): List<T> {
         list_from_iter(iter)
     }
 }
@@ -884,7 +884,7 @@ where
     /// l.extend_from_slice(a[0..2])
     /// assert_eq(l.len(), 2)
     /// ```
-    fn extend_from_slice(mut self, values: [T]) {
+    fn extend_from_slice(&mut self, values: [T]) {
         self.reserve(values.len())
         for x in values {
             self.push(x.clone())
@@ -905,7 +905,7 @@ where
     /// assert(l.contains(1))
     /// assert(!l.contains(2))
     /// ```
-    fn contains(self, value: T): bool {
+    fn contains(&self, value: &T): bool {
         self.as_slice().contains(value)
     }
 }
@@ -924,7 +924,7 @@ where
     /// l.sort()
     /// assert_eq(l[0], 1)
     /// ```
-    fn sort(mut self) {
+    fn sort(&mut self) {
         let mut view = self.as_slice()
         view.sort()
     }
@@ -935,7 +935,7 @@ where
     T: Debug,
     A: Allocator,
 {
-    fn debug(self, mut f: Formatter) {
+    fn debug(&self, f: &mut Formatter) {
         f.write_str("[")
         let mut first = true
         for x in self.iter() {
@@ -943,7 +943,7 @@ where
                 f.write_str(", ")
             }
             first = false
-            x.debug(mut f)
+            x.debug(f)
         }
         f.write_str("]")
     }
@@ -954,7 +954,7 @@ where
     T: Eq,
     A: Allocator,
 {
-    fn eq(self, other: List<T, A>): bool {
+    fn eq(&self, other: &List<T, A>): bool {
         if self.len != other.len {
             return false
         }
@@ -1005,7 +1005,7 @@ where
 /// l.retain(|x| *x % 2 == 1)
 /// assert_eq(l.len(), 2)
 /// ```
-fn List<T>.retain<F: FnMut(&T): bool>(mut self, own f: F) {
+fn List<T>.retain<F: FnMut(&T): bool>(&mut self, f: F) {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     let n = self.len
@@ -1037,7 +1037,7 @@ fn List<T>.retain<F: FnMut(&T): bool>(mut self, own f: F) {
 /// l.push(1)
 /// assert_eq(l.rposition(|x| *x == 1), Option.Some(2))
 /// ```
-fn List<T>.rposition<F: FnMut(&T): bool>(self, own f: F): Option<usize> {
+fn List<T>.rposition<F: FnMut(&T): bool>(&self, f: F): Option<usize> {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     let mut i = self.len()
@@ -1059,7 +1059,7 @@ fn List<T>.rposition<F: FnMut(&T): bool>(self, own f: F): Option<usize> {
 /// l.reverse()
 /// assert_eq(l[0], 2)
 /// ```
-fn List<T>.reverse(mut self) {
+fn List<T>.reverse(&mut self) {
     let n = self.len
     if n <= 1 {
         return
@@ -1087,7 +1087,7 @@ fn List<T>.reverse(mut self) {
 /// l.dedup()
 /// assert_eq(l.len(), 2)
 /// ```
-fn List<T>.dedup(mut self) where T: Eq {
+fn List<T>.dedup(&mut self) where T: Eq {
     let n = self.len
     if n <= 1 {
         return
@@ -1124,7 +1124,7 @@ fn List<T>.dedup(mut self) where T: Eq {
 /// assert_eq(l.len(), 2)
 /// assert_eq(l[1], 20)
 /// ```
-fn List<T>.dedup_by_key<K: Eq, F: FnMut(&T): K>(mut self, own key: F) {
+fn List<T>.dedup_by_key<K: Eq, F: FnMut(&T): K>(&mut self, key: F) {
     let n = self.len
     if n <= 1 {
         return
@@ -1164,7 +1164,7 @@ fn List<T>.dedup_by_key<K: Eq, F: FnMut(&T): K>(mut self, own key: F) {
 /// a.extend(b)
 /// assert_eq(a.len(), 3)
 /// ```
-fn List<T>.extend(mut self, own other: List<T>) {
+fn List<T>.extend(&mut self, other: List<T>) {
     self.append(other)
 }
 
@@ -1175,7 +1175,7 @@ fn List<T>.extend(mut self, own other: List<T>) {
 /// l.extend_iter([1, 2, 3].into_iter())
 /// assert_eq(l.len(), 3)
 /// ```
-fn List<T, A>.extend_iter<I: Iterator<T>>(mut self, own iter: I) where A: Allocator {
+fn List<T, A>.extend_iter<I: Iterator<T>>(&mut self, iter: I) where A: Allocator {
     let mut iter = iter
     loop {
         match iter.next() {
@@ -1195,9 +1195,9 @@ fn List<T, A>.extend_iter<I: Iterator<T>>(mut self, own iter: I) where A: Alloca
 /// a.extend_from(b)
 /// assert_eq(a.len(), 2)
 /// ```
-fn List<T>.extend_from(mut self, other: List<T>) where T: Clone {
+fn List<T>.extend_from(&mut self, other: &List<T>) where T: Clone {
     self.reserve(other.len())
-    for x in other {
+    for x in *other {
         self.push(x.clone())
     }
 }
@@ -1211,7 +1211,7 @@ fn List<T>.extend_from(mut self, other: List<T>) where T: Clone {
 /// assert_eq(l.len(), 3)
 /// assert_eq(l[2], 0)
 /// ```
-fn List<T>.resize(mut self, new_len: usize, own value: T) where T: Clone {
+fn List<T>.resize(&mut self, new_len: usize, value: T) where T: Clone {
     let cur = self.len
     if new_len <= cur {
         self.truncate(new_len)
@@ -1236,7 +1236,7 @@ priv struct Noisy {
 }
 
 Noisy : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe {
             DROPPED[DROPPED_LEN] = self.id
             DROPPED_LEN = DROPPED_LEN + 1
@@ -1272,8 +1272,8 @@ test "push, index, insert, remove, pop, last, contains, and clear" {
     assert_eq(xs[0], 15)?
     assert_eq(xs.pop(), Option.Some(30))? // [15, 25]
     assert_eq("{xs.last():?}".as_str(), "Some(25)")?
-    assert_eq(xs.contains(25), true)?
-    assert_eq(xs.contains(99), false)?
+    assert_eq(xs.contains(&25), true)?
+    assert_eq(xs.contains(&99), false)?
     xs.clear()
     assert_eq(xs.len(), 0)?
     assert_eq(xs.pop(), Option.None)?
@@ -1450,10 +1450,10 @@ test "interfaces list" {
 // `last_mut`, and `is_empty` complete the pair `last` already had. The `*_mut` forms hand out a mutable view of
 // the element and need a mutable list.
 
-priv fn show(xs: List<i32>) {
+priv fn show(xs: &List<i32>) {
     let mut out = String.new()
     let mut first = true
-    for x in xs {
+    for x in *xs {
         if !first {
             out.push_str(" ")
         }
@@ -1474,7 +1474,7 @@ test "list access" {
     *xs.get_mut(1).unwrap() = 21
     *xs.first_mut().unwrap() = 11
     *xs.last_mut().unwrap() = 31
-    show(xs)
+    show(&xs)
 
     let mut empty = List<i32>.new()
     let no_first = empty.first().is_none()
@@ -1514,16 +1514,16 @@ priv struct Token {
 
 // The element prints its id; the drop order is checked by `list_drop_order.bd`.
 
-priv fn show_list_allocator_methods(xs: List<Token>) {
-    for t in xs {
+priv fn show_list_allocator_methods(xs: &List<Token>) {
+    for t in *xs {
         testout.line(format("{}", t.id))
     }
 }
 
-priv fn show_arena(xs: List<Token, Arena>) {
+priv fn show_arena(xs: &List<Token, Arena>) {
     let mut out = String.new()
     let mut first = true
-    for t in xs {
+    for t in *xs {
         if !first {
             out.push_str(" ")
         }
@@ -1551,10 +1551,10 @@ test "list allocator methods" {
 
     let tail = xs.split_off(5)
     testout.line(format("tail {tail.len()}"))
-    show_list_allocator_methods(tail)
+    show_list_allocator_methods(&tail)
 
     let removed = xs.drain(1..=2)
-    show_arena(xs)
+    show_arena(&xs)
     for t in removed {
         testout.line(format("removed {t.id}"))
     }
@@ -1591,10 +1591,10 @@ test "list allocator methods" {
 // cuts the list, `split_off` moves the tail into a new list, `append` moves another list's elements in,
 // `extend_from_slice` clones a slice view, and `drain` removes a range and yields it.
 
-priv fn show_list_bulk_edits(xs: List<i32>) {
+priv fn show_list_bulk_edits(xs: &List<i32>) {
     let mut out = String.new()
     let mut first = true
-    for x in xs {
+    for x in *xs {
         if !first {
             out.push_str(" ")
         }
@@ -1610,32 +1610,32 @@ test "list bulk edits" {
         xs.push(i)
     }
     xs.swap(0, 4)
-    show_list_bulk_edits(xs)
+    show_list_bulk_edits(&xs)
     testout.line(format("{xs.swap_remove(1)}"))
-    show_list_bulk_edits(xs)
+    show_list_bulk_edits(&xs)
     xs.truncate(2)
-    show_list_bulk_edits(xs)
+    show_list_bulk_edits(&xs)
 
     let tail = xs.split_off(1)
-    show_list_bulk_edits(xs)
-    show_list_bulk_edits(tail)
+    show_list_bulk_edits(&xs)
+    show_list_bulk_edits(&tail)
     xs.append(tail)
-    show_list_bulk_edits(xs)
+    show_list_bulk_edits(&xs)
 
     let mut more = List<i32>.new()
     more.push(7)
     more.push(8)
     xs.extend_from_slice(more[0..more.len()])
-    show_list_bulk_edits(xs)
+    show_list_bulk_edits(&xs)
 
     let removed = xs.drain(1..3)
-    show_list_bulk_edits(xs)
+    show_list_bulk_edits(&xs)
     for x in removed {
         testout.line(format("{x}"))
     }
 
     let gone = xs.drain(0..=0)
-    show_list_bulk_edits(xs)
+    show_list_bulk_edits(&xs)
     for x in gone {
         testout.line(format("{x}"))
     }
@@ -1751,10 +1751,10 @@ test "list const" {
 
 // `dedup` removes consecutive duplicates only, so a repeated value that is not adjacent stays.
 
-priv fn show_list_dedup(xs: List<i32>) {
+priv fn show_list_dedup(xs: &List<i32>) {
     let mut out = String.new()
     let mut first = true
-    for x in xs {
+    for x in *xs {
         if !first {
             out.push(' ')
         }
@@ -1770,7 +1770,7 @@ test "list dedup" {
         xs.push(x)
     }
     xs.dedup()
-    show_list_dedup(xs)
+    show_list_dedup(&xs)
 
     let mut words = List<String>.new()
     words.push(String.from("a"))
@@ -1795,7 +1795,7 @@ priv struct TokenInListDedupByKey {
 }
 
 TokenInListDedupByKey : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("drop {self.id}"))
     }
 }
@@ -1850,7 +1850,7 @@ priv struct TokenInListDropOrder {
 }
 
 TokenInListDropOrder : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("drop {self.id}"))
     }
 }
@@ -1912,7 +1912,7 @@ priv struct TokenInListDrops {
 }
 
 TokenInListDrops : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("drop {self.id}"))
     }
 }
@@ -1946,8 +1946,8 @@ priv struct EqList : Eq {
     value: List<i32>,
 }
 
-priv fn same<T: Eq>(a: T, b: T): bool {
-    a == b
+priv fn same<T: Eq>(a: &T, b: &T): bool {
+    *a == *b
 }
 
 test "list equality" {
@@ -1967,7 +1967,7 @@ test "list equality" {
 
     assert_eq(a, b)?
     assert_ne(a, c)?
-    testout.line(format("{same(a, b)} {same(a, c)}"))
+    testout.line(format("{same(&a, &b)} {same(&a, &c)}"))
 
     let mut names = List<String>.new()
     names.push(String.from("ann"))
@@ -1999,7 +1999,7 @@ test "list equality" {
     testout.line(format("{p == q}"))
 
     let nests = List<List<i32>>.from([List<i32>.from([1]), List<i32>.from([1, 2])])
-    let found = nests.contains(List<i32>.from([1, 2]))
+    let found = nests.contains(&List<i32>.from([1, 2]))
     testout.line(format("{found}"))
     assert_eq(testout.taken(), testout.lines([
             "true true false",
@@ -2018,10 +2018,10 @@ test "list equality" {
 // `extend` moves the elements of another list, `extend_from` clones them, `resize` and `truncate` change the
 // length, and `swap` exchanges two elements.
 
-priv fn show_list_extend_resize(xs: List<i32>) {
+priv fn show_list_extend_resize(xs: &List<i32>) {
     let mut out = String.new()
     let mut first = true
-    for x in xs {
+    for x in *xs {
         if !first {
             out.push(' ')
         }
@@ -2039,20 +2039,20 @@ test "list extend resize" {
     b.push(3)
     b.push(4)
     a.extend(b)
-    show_list_extend_resize(a)
+    show_list_extend_resize(&a)
 
     let mut c = List<i32>.new()
     c.push(1)
     c.push(2)
-    a.extend_from(c)
-    show_list_extend_resize(a)
+    a.extend_from(&c)
+    show_list_extend_resize(&a)
 
     a.truncate(3)
-    show_list_extend_resize(a)
+    show_list_extend_resize(&a)
     a.resize(5, 0)
-    show_list_extend_resize(a)
+    show_list_extend_resize(&a)
     a.swap(0, 4)
-    show_list_extend_resize(a)
+    show_list_extend_resize(&a)
     a.truncate(100)
     a.resize(2, 7)
     a.swap(0, 1)
@@ -2062,8 +2062,8 @@ test "list extend resize" {
     d.push(2)
     d.swap(0, 1)
     d.swap(0, 1)
-    show_list_extend_resize(d)
-    show_list_extend_resize(d)
+    show_list_extend_resize(&d)
+    show_list_extend_resize(&d)
 
     let mut words = List<String>.new()
     words.push(String.from("x"))
@@ -2097,7 +2097,7 @@ test "list keys" {
     m.insert(List<i32>.from([1, 2]), 10)
     m.insert(List<i32>.from([1, 2]), 20)
     m.insert(List<i32>.from([2, 1]), 30)
-    testout.line(format("{m.len()} {m.get(List<i32>.from([1, 2])):?}"))
+    testout.line(format("{m.len()} {m.get(&List<i32>.from([1, 2])):?}"))
 
     let mut s = Set<List<i32>>.new()
     s.insert(List<i32>.from([3]))
@@ -2121,11 +2121,11 @@ priv struct Inventory : Eq, Debug {
     counts: Map<String, i32>,
 }
 
-priv fn same_list_map_std_impls<T: Eq>(a: T, b: T): bool {
-    a == b
+priv fn same_list_map_std_impls<T: Eq>(a: &T, b: &T): bool {
+    *a == *b
 }
 
-priv fn show_list_map_std_impls<T: Debug>(value: T): String {
+priv fn show_list_map_std_impls<T: Debug>(value: &T): String {
     "{value:?}"
 }
 
@@ -2145,10 +2145,10 @@ test "list map std impls" {
     testout.line(format("{first == second} {first == third}"))
 
     let nested = Map.from([(1, List.from([1, 2]))])
-    testout.line(format("{show_list_map_std_impls(nested)}"))
+    testout.line(format("{show_list_map_std_impls(&nested)}"))
     testout.line(
         format(
-            "{same_list_map_std_impls(nested, Map.from([(1, List.from([1, 2]))]))} {same_list_map_std_impls(List.from([1]), List.from([1]))}",
+            "{same_list_map_std_impls(&nested, &Map.from([(1, List.from([1, 2]))]))} {same_list_map_std_impls(&List.from([1]), &List.from([1]))}",
         ),
     )
 
@@ -2172,7 +2172,7 @@ test "list map std impls" {
     testout.line(format("{d.len()} {untyped:?}"))
 
     let later = Map.from([(1, 10), (1, 20), (2, 30)])
-    testout.line(format("{later.len()} {*later.get(1).unwrap() == 20}"))
+    testout.line(format("{later.len()} {*later.get(&1).unwrap() == 20}"))
     assert_eq(testout.taken(), testout.lines([
             "true false true",
             "true false",
@@ -2205,10 +2205,10 @@ test "list position" {
 
 // `retain` keeps the accepted elements in order; `reverse` works in place; both work on non-`Copy` elements.
 
-priv fn show_list_retain_reverse(xs: List<i32>) {
+priv fn show_list_retain_reverse(xs: &List<i32>) {
     let mut out = String.new()
     let mut first = true
-    for x in xs {
+    for x in *xs {
         if !first {
             out.push(' ')
         }
@@ -2224,11 +2224,11 @@ test "list retain reverse" {
         xs.push(i)
     }
     xs.retain(|x| *x % 2 == 0)
-    show_list_retain_reverse(xs)
+    show_list_retain_reverse(&xs)
     xs.reverse()
-    show_list_retain_reverse(xs)
+    show_list_retain_reverse(&xs)
     xs.retain(|x| *x > 100)
-    show_list_retain_reverse(xs)
+    show_list_retain_reverse(&xs)
 
     let mut names = List<String>.new()
     names.push(String.from("a"))

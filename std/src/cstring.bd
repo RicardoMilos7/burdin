@@ -51,7 +51,7 @@ CString {
     /// let c = CString.from("hello")
     /// assert(!unsafe { c.as_ptr().is_null() })
     /// ```
-    fn as_ptr(self): CPtr<CChar> {
+    fn as_ptr(&self): CPtr<CChar> {
         unsafe { self.ptr }
     }
 
@@ -62,7 +62,7 @@ CString {
     /// let d = c.clone()
     /// assert(!unsafe { d.as_ptr().is_null() })
     /// ```
-    fn clone(self): CString {
+    fn clone(&self): CString {
         unsafe {
             let ptr = __alloc(self.len + 1, 1) as CPtr<CChar>
             let mut i: usize = 0
@@ -76,7 +76,7 @@ CString {
 }
 
 CString : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe { __dealloc(self.ptr as CPtr<u8>, self.len + 1, 1) }
     }
 }

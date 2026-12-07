@@ -1,12 +1,14 @@
 # Reference parameters and owned-by-default (issue #1250)
 
-**Status: decided; the compiler part (#1268) is implemented, and the migration of `std`, the packages, the tests, the
-tools, and the website is in progress.** This file records the decision of issue #1250 and the plan that carries it
-out. The compiler accepts edition `2027` (BP12): a package that names it follows the rules below, and a package at an
-earlier edition keeps the rules in `memory-rules.md` (CV1-CV4, RF6) and `grammar.md` (`Convention`): a parameter
-without a convention is a read-only borrow, `mut` is an exclusive borrow passed with the `mut` marker, and `own`
-moves. `std`, the official packages, and the conformance suite are still at their old editions; each step of the plan
-below names the issue that moves one of them, and `burdin fix --migrate` (#1269) rewrites a package from 2026 to 2027.
+**Status: decided; the compiler part (#1268), the migration (#1269), and `std` (#1270) are implemented, and the
+migration of the official packages, the tests, the tools, and the website is in progress.** This file records the
+decision of issue #1250 and the plan that carries it out. The compiler accepts edition `2027` (BP12): a package that
+names it follows the rules below, and a package at an earlier edition keeps the rules in `memory-rules.md` (CV1-CV4,
+RF6) and `grammar.md` (`Convention`): a parameter without a convention is a read-only borrow, `mut` is an exclusive
+borrow passed with the `mut` marker, and `own` moves. `std` is written at edition 2027 (`std/burdin.toml`, and the
+copy embedded in the driver); the official packages and the conformance suite are still at their old editions, each
+step of the plan below names the issue that moves one of them, and `burdin fix --migrate` (#1269) rewrites a package
+from 2026 to 2027.
 
 ## Why
 
@@ -142,11 +144,38 @@ registry) and in the conformance steps of `.github/workflows/ci.yml`.
 | BP12 the `own`, `mut`, and marker errors | `convention_errors` (E0001 and E0002 with their suggestions) |
 | BP12 item 2, the 2026 deprecations | `deprecated_2026` (parameters and call sites, every suggestion applied and the result checked), `deprecated_2026_receivers` |
 | BP12 item 4, the bridge | `bridge/old_calls_new` (a 2026 package calls a 2027 one), `bridge/new_calls_old` (a 2027 package calls a 2026 one); each also implements the other edition's interface |
-| BP12 item 3, BP13 the mechanical rewrite | `tests/fix/migrate_2027` and `tests/check_fix.py`: the migrated package equals `after`, checks cleanly under 2027, and prints what the 2026 package printed |
+| BP12 item 3, BP13 the mechanical rewrite | `tests/fix/migrate_2027` and `tests/check_fix.py`: the migrated package equals `after`, checks cleanly under 2027, and prints what the 2026 package printed; it covers a derive, `clone`, `==`, `match`, an assignment through a `&mut` parameter, `mem.swap`, a formatter, a `Heap` parameter, a raw pointer, an owned chain over a view, and a generic call that borrows |
+| BP13, BP14 as `std` needs them | `unit/src/std_conventions.bd`: a generic call that borrows reaches a `Copy` impl, an owned chain over a view is moved once (`collect` into a `Set` and a `Map`), a `Heap` parameter is read through its reference |
 
 Known limits of the compiler part: a `&mut` parameter is a reference that stays in its parameter, so passing it where
 a *value* of type `&mut T` is moved (for example `f(p)` to a closure that takes `&mut T`) is E0101, and the reborrow is
-written `f(&mut *p)`; and `std` and the packages are still edition 2024 or 2026 (#1270 and #1271).
+written `f(&mut *p)`; and the official packages are still edition 2024 or 2026 (#1271).
+
+**What the move of `std` (#1270) settled.** `std` is at edition 2027 (`std/burdin.toml`, `std_package()` in
+`burdin_query`), and a package at an older edition calls it through the bridge (BP12, item 4). The migration of `std`
+was `burdin fix --migrate` twice (2024 to 2026, 2026 to 2027) plus four one-line edits the compiler cannot make: a
+function used as a value (`or_else(length_error)`), a copy out of a `&mut` (`let mut z = *state`), a view out of a
+`&mut [T]` (`xs: *self`), and a generic helper that returns a read-only `T` (`least<T: Ord + Copy>`). The interface
+declarations of `std` (`ops.bd`, `fmt.bd`, `iter.bd`, `rw.bd`, `serialize.bd`, `alloc.bd`, and the rest of BP9) are
+the migrated ones, and `std/src/builtins.bd`, which only the tools read, is written by hand in the same spelling. What
+the migration of `std` added to the rules above:
+
+- A view is `str`, a slice, or a reference, and only a view is read where it is written. An aggregate that holds a view
+  (`MapIter` over a list's `[T]`) may own a closure or a list, so a bare `self` or `x: I` of one owns it, and the
+  rewrite of its read-only parameter is `&T` like any other (BP13).
+- A raw pointer is a value whatever it points to: `p: CPtr<Option<T>>` stays `p: CPtr<Option<T>>` (BP14, third row),
+  because `&CPtr<...>` would be the address of the pointer.
+- `*x` of a `Heap<T>` parameter that becomes `&Heap<T>` is the `Heap`, not its value, so the rewrite is `**x`; `x.clone()`
+  of a parameter that becomes a reference is `(*x).clone()`; `&x` of one is `&*x`; and `match x`, `if let`, `while let`,
+  `for ... in x`, and `==` on one read through it with `*` (all E0301 at 2026, each with its suggestion).
+- An instance of generic code that borrows (`a.plus(b)` with `b: &T`) may reach an impl whose parameter is a `Copy`
+  value (`fn plus(self, other: i32)`), which is the same internal convention (BP14); the instance reads the value
+  through the reference, and the template, checked against the bound, is where the written form is judged.
+- Code the compiler generates for a derive, an `error` declaration, or a `derives` clause is written in the forms
+  before 2027 whatever the package's edition and is never deprecated (BP12).
+- The doc comments of `std` keep the 2024 spelling in their examples: a doc test is a one-file package with no
+  edition, so it is edition 2024 and reaches `std` through the bridge, and `burdin doc` shows the signature as
+  written at 2027.
 
 ## Diagnostics
 

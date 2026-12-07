@@ -746,10 +746,11 @@ pub(crate) fn fn_signature(
     }
     let mut params = Vec::new();
     let mut has_self = false;
-    let rep = Reporting {
-        edition: globals.edition_of(module),
-        generated: f.name.span == f.body.span || f.params.iter().any(|p| p.span == f.name.span),
-    };
+    // A generated function is written in the pre-2027 forms whatever the package's edition (BP12), and what is wrong
+    // with it is not the program's to fix, so it is read as edition 2026 and never deprecated.
+    let generated = f.is_generated();
+    let edition = globals.edition_of(module);
+    let rep = Reporting { edition: if generated { edition.min(crate::Edition::E2026) } else { edition }, generated };
     for (i, p) in f.params.iter().enumerate() {
         match &p.kind {
             ast::ParamKind::SelfParam => {
@@ -758,8 +759,10 @@ pub(crate) fn fn_signature(
                     continue;
                 };
                 has_self = true;
+                // A method's own type parameters do not make `Self` generic: only the impl's do (BP14).
+                let impl_generic = subst.iter().any(|(name, _)| !f.generics.iter().any(|g| g.name.name == *name));
                 let by_value_copy =
-                    st.is_second_class() || (subst.is_empty() && globals.is_copy(st) && !matches!(st, Ty::Param(_)));
+                    is_view(st) || (!impl_generic && globals.is_copy(st) && !matches!(st, Ty::Param(_)));
                 params.push(receiver_sig(p, st, by_value_copy, rep, diags));
             }
             ast::ParamKind::Named { name, ty } => {
@@ -963,12 +966,28 @@ fn mentions_type_param(ty: &ast::Type, subst: &[(String, Ty)]) -> bool {
     }
 }
 
+/// Whether a type is a view: `str`, a slice, or a reference. A view is read where it is written (BP6, BP13), whatever
+/// edition writes it. An aggregate that holds a view is not one: it may own a closure or a list, so it is owned or
+/// borrowed like any other value.
+fn is_view(ty: &Ty) -> bool {
+    matches!(ty, Ty::Str | Ty::Slice(_) | Ty::Ref { .. })
+}
+
 /// Whether a parameter written `x: T` (edition 2027) is read-only internally: `T` is `Copy` and neither a type
 /// parameter nor a projection (BP14).
 pub(crate) fn copies_by_value(globals: &Globals, resolved: &Ty, written: &ast::Type, subst: &[(String, Ty)]) -> bool {
     !matches!(resolved, Ty::Param(_) | Ty::Projection { .. } | Ty::Error)
-        && !mentions_type_param(written, subst)
+        && (!mentions_type_param(written, subst) || is_pointer_written_out(resolved, written, subst))
         && globals.is_copy(resolved)
+}
+
+/// Whether the written type is a raw pointer spelled out (`CPtr<Option<T>>`, not a `T` that stands for one): a pointer
+/// is `Copy` whatever it points to, so a parameter of that type is read-only in every instance and edition 2026's
+/// `p: CPtr<T>` stays `p: CPtr<T>` (BP13), not `&CPtr<T>`, which would be the address of the pointer.
+fn is_pointer_written_out(resolved: &Ty, written: &ast::Type, subst: &[(String, Ty)]) -> bool {
+    matches!(resolved, Ty::CPtr(_))
+        && matches!(&written.kind, ast::TypeKind::Path(segments)
+            if segments.first().is_some_and(|seg| !subst.iter().any(|(name, _)| *name == seg.name.name)))
 }
 
 /// The internal signature of a named parameter (`spec/reference-parameters.md`, BP14). Before edition 2027 the
@@ -1084,7 +1103,7 @@ fn named_param_sig(
     let ty = globals.resolve_type_bounded(written, self_ty, subst, bounds, module, diags);
     // A read-only parameter of a type that is `Copy` or a view reads the same in edition 2027; any other borrows,
     // which edition 2027 writes `&T` (BP13).
-    let plain = ty == Ty::Error || ty.is_second_class() || copies_by_value(globals, &ty, written, subst);
+    let plain = ty == Ty::Error || is_view(&ty) || copies_by_value(globals, &ty, written, subst);
     let mut sig = ParamSig {
         ty,
         by_ref: true,

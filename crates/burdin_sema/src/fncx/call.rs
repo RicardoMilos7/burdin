@@ -932,8 +932,8 @@ impl FnCx<'_> {
             self.diags.error(Code::ARG_COUNT, span, format!("`swap` takes 2 arguments, but {} were given", args.len()));
             return self.args_then_error(args, span);
         }
-        let a = self.expr_arg(&args[0].expr, None, true);
-        let b = self.expr_arg(&args[1].expr, None, true);
+        let a = self.mut_place_arg("swap", &args[0]);
+        let b = self.mut_place_arg("swap", &args[1]);
         for e in [&a, &b] {
             if e.ty != Ty::Error && (!is_place_expr(e) || !self.place_mutable(e)) {
                 self.diags.error(Code::MUT_OF_IMMUTABLE, e.span, "`swap` needs two mutable places");
@@ -1169,7 +1169,7 @@ impl FnCx<'_> {
             );
             return self.args_then_error(args, span);
         }
-        let place = self.expr_arg(&args[0].expr, None, true);
+        let place = self.mut_place_arg("replace", &args[0]);
         if place.ty != Ty::Error && (!is_place_expr(&place) || !self.place_mutable(&place)) {
             self.diags.error(Code::MUT_OF_IMMUTABLE, place.span, "`replace` needs a mutable place");
         }
@@ -1811,6 +1811,9 @@ impl FnCx<'_> {
         }
         // `x.clone()`: the deep copy the compiler derives (CP). It applies to the receiver as written, before
         // any auto-dereference, so cloning a shared reference clones the reference.
+        if name.name == "clone" && args.is_empty() {
+            self.deprecated_clone_of_param(&recv);
+        }
         if name.name == "clone" && args.is_empty() && self.globals.is_clone_in(&recv.ty, &self.bounds) {
             let ty = recv.ty.clone();
             return mk(tir::ExprKind::Method(Method::Clone, vec![recv]), ty, span);

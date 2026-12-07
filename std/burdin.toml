@@ -1,2 +1,3 @@
 [package]
 name = "std"
+edition = "2027"

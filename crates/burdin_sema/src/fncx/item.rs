@@ -296,6 +296,7 @@ fn check_function_with(
     cx.ret_span = f.ret.as_ref().map(|r| r.span);
     cx.origin = globals.instance_origins.get(&item.name).copied();
     cx.infer_returns = infer;
+    cx.generated = f.is_generated();
     cx.subst = item.subst.clone();
     cx.bounds = item.bounds.clone();
     let params = cx.declare_params(f, sig);
@@ -378,8 +379,7 @@ impl FnCx<'_> {
                 ast::ParamKind::SelfParam if sig.has_self && params.is_empty() => {
                     // `&mut self` before edition 2027 is reported, and read as `mut self` so the body is still checked.
                     let exclusive = p.convention == ast::Convention::Mut
-                        || (p.convention == ast::Convention::RefMut
-                            && self.globals.edition_of(self.module) < crate::Edition::E2027);
+                        || (p.convention == ast::Convention::RefMut && self.edition() < crate::Edition::E2027);
                     ("self", exclusive, p.span)
                 }
                 ast::ParamKind::SelfParam => continue,
@@ -399,6 +399,9 @@ impl FnCx<'_> {
             self.locals[id.0].by_ref = ps.by_ref && !ref_param;
             self.locals[id.0].ref_param = ref_param;
             self.param_locals.push(id);
+            if ps.written == tir::ParamSurface::Legacy {
+                self.legacy_forms.push((id, ps.call_form));
+            }
             if name == "self" {
                 self.self_local = Some(id);
             }

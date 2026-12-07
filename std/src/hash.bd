@@ -51,7 +51,7 @@ interface Hash {
     ///     assert_eq(x.hash(), 42.hash())
     /// }
     /// ```
-    fn hash_from(self, state: u64): u64
+    fn hash_from(&self, state: u64): u64
 
     /// Hashes `self` from the FNV-1a offset basis. The default is `self.hash_from(0xcbf29ce484222325)`.
     ///
@@ -71,7 +71,7 @@ interface Hash {
     ///     assert_eq(x.hash(), x.hash_from(0xcbf29ce484222325))
     /// }
     /// ```
-    fn hash(self): u64 {
+    fn hash(&self): u64 {
         self.hash_from(0xcbf29ce484222325)
     }
 }
@@ -119,7 +119,7 @@ Hasher {
     /// h.write_u64(1)
     /// assert(h.finish() != 0)
     /// ```
-    fn write_u64(mut self, x: u64) {
+    fn write_u64(&mut self, x: u64) {
         self.state = (self.state ^ x).wrapping_mul(0x100000001b3)
     }
 
@@ -130,7 +130,7 @@ Hasher {
     /// h.write_u8(1)
     /// assert(h.finish() != 0)
     /// ```
-    fn write_u8(mut self, x: u8) {
+    fn write_u8(&mut self, x: u8) {
         self.write_u64(x as u64)
     }
 
@@ -141,7 +141,7 @@ Hasher {
     /// h.write_u32(1)
     /// assert(h.finish() != 0)
     /// ```
-    fn write_u32(mut self, x: u32) {
+    fn write_u32(&mut self, x: u32) {
         self.write_u64(x as u64)
     }
 
@@ -152,7 +152,7 @@ Hasher {
     /// h.write_bytes("ab".as_bytes())
     /// assert(h.finish() != 0)
     /// ```
-    fn write_bytes(mut self, bytes: [u8]) {
+    fn write_bytes(&mut self, bytes: [u8]) {
         let mut i: usize = 0
         while i < bytes.len() {
             self.write_u8(bytes[i])
@@ -169,7 +169,7 @@ Hasher {
     /// b.write_str("ab")
     /// assert_eq(a.finish(), b.finish())
     /// ```
-    fn write_str(mut self, text: str) {
+    fn write_str(&mut self, text: str) {
         self.state = text.hash_from(self.state)
     }
 
@@ -182,7 +182,7 @@ Hasher {
     /// other.write(8)
     /// assert(h.finish() != other.finish())
     /// ```
-    fn write<T: Hash>(mut self, value: T) {
+    fn write<T: Hash>(&mut self, value: &T) {
         self.state = value.hash_from(self.state)
     }
 
@@ -205,7 +205,7 @@ Hasher {
 /// ```
 /// assert_eq(hash_of(7), hash_of(7))
 /// ```
-fn hash_of<T: Hash>(value: T): u64 {
+fn hash_of<T: Hash>(value: &T): u64 {
     value.hash()
 }
 
@@ -215,7 +215,7 @@ fn hash_of<T: Hash>(value: T): u64 {
 /// assert(hash_seeded(1, 7) != hash_seeded(2, 7))
 /// assert_eq(hash_seeded(1, 7), hash_seeded(1, 7))
 /// ```
-fn hash_seeded<T: Hash>(seed: u64, value: T): u64 {
+fn hash_seeded<T: Hash>(seed: u64, value: &T): u64 {
     let mut h = Hasher.with_seed(seed)
     h.write(value)
     h.finish()
@@ -248,7 +248,7 @@ Table {
         Table { buckets }
     }
 
-    fn add(mut self, text: str): bool {
+    fn add(&mut self, text: str): bool {
         let slot = (fold_hash(text) % 4) as usize
         for known in self.buckets[slot].iter() {
             if known.eq_ignore_ascii_case(text) {
@@ -282,7 +282,7 @@ test "hash case insensitive" {
     keyed.insert("Hello".to_ascii_lowercase(), 1)
     keyed.insert("HELLO".to_ascii_lowercase(), 2)
     keyed.insert("World".to_ascii_lowercase(), 3)
-    testout.line(format("{keyed.len()} {keyed.get("hello".to_string()).unwrap()}"))
+    testout.line(format("{keyed.len()} {keyed.get(&"hello".to_string()).unwrap()}"))
     assert_eq(testout.taken(), testout.lines(["true true false", "2", "2 2"]))?
 }
 
@@ -292,16 +292,16 @@ test "hash case insensitive" {
 priv const BUILT: u64 = {
     let mut h = Hasher.new()
     h.write_str("abc")
-    h.write(7)
+    h.write(&7)
     h.finish()
 }
 
-priv const DIRECT: u64 = { hash_of("abc") }
+priv const DIRECT: u64 = { hash_of(&"abc") }
 
 priv fn runtime_built(): u64 {
     let mut h = Hasher.new()
     h.write_str("abc")
-    h.write(7)
+    h.write(&7)
     h.finish()
 }
 
@@ -323,34 +323,34 @@ priv struct Wrapper<T> : Eq, Hash {
     inner: T,
 }
 
-priv fn fingerprint<T: Hash>(value: T): u64 {
+priv fn fingerprint<T: Hash>(value: &T): u64 {
     let mut h = Hasher.new()
     h.write(value)
     h.finish()
 }
 
-priv fn seeded_in<T: Hash>(seed: u64, value: T): u64 {
+priv fn seeded_in<T: Hash>(seed: u64, value: &T): u64 {
     let mut h = Hasher.with_seed(seed)
     h.write(value)
     h.finish()
 }
 
-priv fn same<T: Hash>(a: T, b: T): bool {
+priv fn same<T: Hash>(a: &T, b: &T): bool {
     hash_of(a) == b.hash()
 }
 
-priv fn from_state<T: Hash>(value: T, state: u64): u64 {
+priv fn from_state<T: Hash>(value: &T, state: u64): u64 {
     value.hash_from(state)
 }
 
 test "hash generic" {
     let tag = Tag { name: String.from("abc"), id: 7 }
-    testout.line(format("{fingerprint(tag)} {fingerprint(tag) == hash_of(tag)}"))
-    testout.line(format("{seeded_in(3, "abc")}"))
+    testout.line(format("{fingerprint(&tag)} {fingerprint(&tag) == hash_of(&tag)}"))
+    testout.line(format("{seeded_in(3, &"abc")}"))
     let w1 = Wrapper { inner: String.from("x") }
     let w2 = Wrapper { inner: String.from("y") }
-    testout.line(format("{same(w1, Wrapper { inner: String.from("x") })} {same(w1, w2)}"))
-    testout.line(format("{from_state("c", "ab".hash()) == "abc".hash()}"))
+    testout.line(format("{same(&w1, &Wrapper { inner: String.from("x") })} {same(&w1, &w2)}"))
+    testout.line(format("{from_state(&"c", "ab".hash()) == "abc".hash()}"))
     assert_eq(testout.taken(), testout.lines([
             "18165194896842380836 true",
             "3753867429526904406",
@@ -386,7 +386,7 @@ test "hash hasher" {
     let mut b = Hasher.new()
     b.write_bytes(bytes[0..bytes.len()])
     let mut whole = Hasher.new()
-    whole.write("abc")
+    whole.write(&"abc")
     testout.line(
         format("{a.finish()} {a.finish() == b.finish()} {a.finish() == "abc".hash()} {a.finish() == whole.finish()}"),
     )
@@ -402,15 +402,15 @@ test "hash hasher" {
     c.write_str("a")
     let t = (1, "a")
     let mut e = Hasher.new()
-    e.write(tag)
+    e.write(&tag)
     testout.line(format("{c.finish()} {c.finish() == t.hash()} {e.finish() == tag.hash()}"))
 
     // A value written after another continues from the state the first left.
     let mut d = Hasher.new()
-    d.write(3)
-    d.write("abc")
+    d.write(&3)
+    d.write(&"abc")
     let continued = "abc".hash_from(Hasher.new().finish())
-    testout.line(format("{d.finish()} {d.finish() == hash_seeded(3, "abc")}"))
+    testout.line(format("{d.finish()} {d.finish() == hash_seeded(3, &"abc")}"))
     let first = "ab".hash()
     testout.line(format("{"c".hash_from(first) == "abc".hash()} {continued == "abc".hash()}"))
 
@@ -450,7 +450,7 @@ test "hash map consistent" {
     ages.insert(Key { name: String.from("ann"), id: 1 }, 30)
     ages.insert(Key { name: String.from("ann"), id: 2 }, 31)
     ages.insert(Key { name: String.from("bob"), id: 1 }, 40)
-    testout.line(format("{ages.len()} {*ages.get(b).unwrap() == 30}"))
+    testout.line(format("{ages.len()} {*ages.get(&b).unwrap() == 30}"))
 
     let mut seen = Set<String>.new()
     for name in ["x", "y", "z"] {
@@ -459,7 +459,7 @@ test "hash map consistent" {
     let mut order = List<usize>.new()
     let mut i: usize = 0
     for name in ["x", "y", "z"] {
-        if seen.contains(name.to_string()) {
+        if seen.contains(&name.to_string()) {
             order.push(i)
         }
         i = i + 1
@@ -473,7 +473,7 @@ test "hash map consistent" {
 // hash functions. The seed is not a secret: this resists nothing.
 
 priv fn bit(seed: u64, text: str): u64 {
-    hash_seeded(seed, text) % 64
+    hash_seeded(seed, &text) % 64
 }
 
 priv fn has(filter: u64, b: u64): bool {
@@ -482,12 +482,12 @@ priv fn has(filter: u64, b: u64): bool {
 
 test "hash seeded" {
     testout.line(format("{Hasher.with_seed(0).finish()} {Hasher.with_seed(1).finish()} {Hasher.with_seed(2).finish()}"))
-    testout.line(format("{hash_seeded(0, "abc")} {hash_seeded(1, "abc")} {hash_seeded(2, "abc")}"))
+    testout.line(format("{hash_seeded(0, &"abc")} {hash_seeded(1, &"abc")} {hash_seeded(2, &"abc")}"))
 
     let mut h = Hasher.new()
     h.write_u64(2)
-    testout.line(format("{h == Hasher.with_seed(2)} {hash_seeded(2, "abc") != hash_seeded(3, "abc")}"))
-    testout.line(format("{hash_of("abc") == "abc".hash()}"))
+    testout.line(format("{h == Hasher.with_seed(2)} {hash_seeded(2, &"abc") != hash_seeded(3, &"abc")}"))
+    testout.line(format("{hash_of(&"abc") == "abc".hash()}"))
 
     let mut filter: u64 = 0
     for word in ["abc", "hello"] {

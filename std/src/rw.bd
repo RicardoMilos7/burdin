@@ -35,7 +35,7 @@ interface Read {
     /// assert_eq(src.read(mut buf, 3).unwrap(), 3)
     /// assert_eq(buf.len(), 3)
     /// ```
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError>
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError>
 
     /// Appends exactly `count` bytes to `buf`. A source that ends first is `IoError.UnexpectedEof`, and the bytes it
     /// did produce stay in `buf`.
@@ -46,11 +46,11 @@ interface Read {
     /// src.read_exact(mut buf, 2).unwrap()
     /// assert_eq(buf.len(), 2)
     /// ```
-    fn read_exact(mut self, mut buf: List<u8>, count: usize): Result<(), IoError> {
+    fn read_exact(&mut self, buf: &mut List<u8>, count: usize): Result<(), IoError> {
         buf.reserve(count)
         let mut left = count
         while left > 0 {
-            let n = self.read(mut buf, left)?
+            let n = self.read(buf, left)?
             if n == 0 {
                 return Result.Err(IoError.UnexpectedEof)
             }
@@ -68,7 +68,7 @@ interface Read {
     /// let mut buf = List<u8>.new()
     /// assert_eq(src.read_to_end(mut buf).unwrap(), 3)
     /// ```
-    fn read_to_end(mut self, mut buf: List<u8>): Result<usize, IoError> {
+    fn read_to_end(&mut self, buf: &mut List<u8>): Result<usize, IoError> {
         let mut total: usize = 0
         let mut chunk = READ_CHUNK_MIN
         loop {
@@ -79,7 +79,7 @@ interface Read {
                 }
             }
             let room = buf.capacity() - buf.len()
-            let n = self.read(mut buf, room)?
+            let n = self.read(buf, room)?
             if n == 0 {
                 return Result.Ok(total)
             }
@@ -94,9 +94,9 @@ interface Read {
     /// let mut src = Cursor.from_text("abc")
     /// assert_eq(src.read_to_string().unwrap(), String.from("abc"))
     /// ```
-    fn read_to_string(mut self): Result<String, IoError> {
+    fn read_to_string(&mut self): Result<String, IoError> {
         let mut bytes = List<u8>.new()
-        self.read_to_end(mut bytes)?
+        self.read_to_end(&mut bytes)?
         match String.from_utf8(bytes) {
             Result.Ok(text) => Result.Ok(text),
             Result.Err(_) => Result.Err(IoError.InvalidData),
@@ -122,7 +122,7 @@ interface Write {
     /// let mut sink = Cursor.empty()
     /// assert_eq(sink.write("ab".as_bytes()).unwrap(), 2)
     /// ```
-    fn write(mut self, data: [u8]): Result<usize, IoError>
+    fn write(&mut self, data: [u8]): Result<usize, IoError>
 
     /// Pushes every byte the sink holds back to what it wraps, so none is lost if the program ends now.
     ///
@@ -131,7 +131,7 @@ interface Write {
     /// sink.flush().unwrap()
     /// assert_eq(sink.get_ref().len(), 0)
     /// ```
-    fn flush(mut self): Result<(), IoError>
+    fn flush(&mut self): Result<(), IoError>
 
     /// Writes all of `data`, calling `write` until it is taken. A sink that takes no bytes is `IoError.WriteZero`.
     ///
@@ -140,7 +140,7 @@ interface Write {
     /// sink.write_all("abc".as_bytes()).unwrap()
     /// assert_eq(sink.get_ref().len(), 3)
     /// ```
-    fn write_all(mut self, data: [u8]): Result<(), IoError> {
+    fn write_all(&mut self, data: [u8]): Result<(), IoError> {
         let mut done: usize = 0
         while done < data.len() {
             let n = self.write(data[done..data.len()])?
@@ -159,7 +159,7 @@ interface Write {
     /// sink.write_text("é").unwrap()
     /// assert_eq(sink.get_ref().len(), 2)
     /// ```
-    fn write_text(mut self, text: str): Result<(), IoError> {
+    fn write_text(&mut self, text: str): Result<(), IoError> {
         self.write_all(text.as_bytes())
     }
 
@@ -170,7 +170,7 @@ interface Write {
     /// sink.write_line("hi").unwrap()
     /// assert_eq(sink.get_ref().len(), 3)
     /// ```
-    fn write_line(mut self, text: str): Result<(), IoError> {
+    fn write_line(&mut self, text: str): Result<(), IoError> {
         self.write_text(text)?
         self.write_all("\n".as_bytes())
     }
@@ -208,7 +208,7 @@ interface Seek {
     /// let mut c = Cursor.from_text("hello")
     /// assert_eq(c.seek(SeekFrom.End(-1)).unwrap(), 4)
     /// ```
-    fn seek(mut self, from: SeekFrom): Result<u64, IoError>
+    fn seek(&mut self, from: SeekFrom): Result<u64, IoError>
 
     /// The current position, in bytes from the start.
     ///
@@ -217,7 +217,7 @@ interface Seek {
     /// c.seek(SeekFrom.Start(1)).unwrap()
     /// assert_eq(c.position().unwrap(), 1)
     /// ```
-    fn position(mut self): Result<u64, IoError> {
+    fn position(&mut self): Result<u64, IoError> {
         self.seek(SeekFrom.Current(0))
     }
 
@@ -229,7 +229,7 @@ interface Seek {
     /// c.rewind().unwrap()
     /// assert_eq(c.position().unwrap(), 0)
     /// ```
-    fn rewind(mut self): Result<(), IoError> {
+    fn rewind(&mut self): Result<(), IoError> {
         self.seek(SeekFrom.Start(0))?
         Result.Ok(())
     }
@@ -251,7 +251,7 @@ interface BufRead requires Read {
     /// assert_eq(r.read_until(44, mut buf).unwrap(), 3)
     /// assert_eq(buf.len(), 3)
     /// ```
-    fn read_until(mut self, delim: u8, mut buf: List<u8>): Result<usize, IoError>
+    fn read_until(&mut self, delim: u8, buf: &mut List<u8>): Result<usize, IoError>
 
     /// Reads one line without its terminator: the `\n`, and the `\r` of a `\r\n` pair, are dropped. `Ok(None)` is the
     /// end of the input, and the last line may have no terminator. The bytes must be valid UTF-8
@@ -264,9 +264,9 @@ interface BufRead requires Read {
     /// assert_eq(r.read_line().unwrap(), Option.Some(String.from("two")))
     /// assert_eq(r.read_line().unwrap(), Option.None)
     /// ```
-    fn read_line(mut self): Result<Option<String>, IoError> {
+    fn read_line(&mut self): Result<Option<String>, IoError> {
         let mut bytes = List<u8>.new()
-        let n = self.read_until(10, mut bytes)?
+        let n = self.read_until(10, &mut bytes)?
         if n == 0 {
             return Result.Ok(Option.None)
         }
@@ -294,7 +294,7 @@ interface BufRead requires Read {
     /// }
     /// assert_eq(count, 2)
     /// ```
-    fn lines(own self): Lines<Self> {
+    fn lines(self): Lines<Self> {
         Lines { inner: self, done: false }
     }
 }
@@ -313,7 +313,7 @@ struct Lines<R> {
 }
 
 Lines<R> : Iterator<Result<String, IoError>> where R: BufRead {
-    fn next(mut self): Option<Result<String, IoError>> {
+    fn next(&mut self): Option<Result<String, IoError>> {
         if self.done {
             return Option.None
         }
@@ -347,12 +347,12 @@ priv const READ_CHUNK_MIN: usize = 4096
 /// assert_eq(copy(mut from, mut to).unwrap(), 7)
 /// assert_eq(to.get_ref().len(), 7)
 /// ```
-fn copy<R: Read, W: Write>(mut from: R, mut to: W): Result<u64, IoError> {
+fn copy<R: Read, W: Write>(from: &mut R, to: &mut W): Result<u64, IoError> {
     let mut chunk = List<u8>.with_capacity(COPY_CHUNK)
     let mut total: u64 = 0
     loop {
         chunk.clear()
-        let n = from.read(mut chunk, COPY_CHUNK)?
+        let n = from.read(&mut chunk, COPY_CHUNK)?
         if n == 0 {
             return Result.Ok(total)
         }
@@ -384,7 +384,7 @@ Cursor {
     /// let c = Cursor.new(BytesMut.from_text("hi").to_list())
     /// assert_eq(c.get_ref().len(), 2)
     /// ```
-    fn new(own data: List<u8>): Cursor {
+    fn new(data: List<u8>): Cursor {
         Cursor { data: data, pos: 0 }
     }
 
@@ -414,7 +414,7 @@ Cursor {
     /// let c = Cursor.from_text("ab")
     /// assert_eq(c.get_ref().len(), 2)
     /// ```
-    fn get_ref(self): &List<u8> {
+    fn get_ref(&self): &List<u8> {
         &self.data
     }
 
@@ -424,12 +424,12 @@ Cursor {
     /// let c = Cursor.from_text("ab")
     /// assert_eq(c.into_inner().len(), 2)
     /// ```
-    fn into_inner(own self): List<u8> {
+    fn into_inner(self): List<u8> {
         self.data
     }
 
     /// How many bytes are left from the position to the end; 0 when the position is past the end.
-    priv fn remaining(self): usize {
+    priv fn remaining(&self): usize {
         if self.pos < self.data.len() {
             self.data.len() - self.pos
         } else {
@@ -460,7 +460,7 @@ priv fn through(data: [u8], start: usize, delim: u8): usize {
 }
 
 Cursor : Read {
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         let n = smaller(max, self.remaining())
         if n == 0 {
             return Result.Ok(0)
@@ -471,14 +471,14 @@ Cursor : Read {
     }
 
     /// The rest of the data is known, so `buf` grows once, by exactly that much.
-    fn read_to_end(mut self, mut buf: List<u8>): Result<usize, IoError> {
+    fn read_to_end(&mut self, buf: &mut List<u8>): Result<usize, IoError> {
         let n = self.remaining()
-        self.read(mut buf, n)
+        self.read(buf, n)
     }
 }
 
 Cursor : BufRead {
-    fn read_until(mut self, delim: u8, mut buf: List<u8>): Result<usize, IoError> {
+    fn read_until(&mut self, delim: u8, buf: &mut List<u8>): Result<usize, IoError> {
         if self.remaining() == 0 {
             return Result.Ok(0)
         }
@@ -491,7 +491,7 @@ Cursor : BufRead {
 }
 
 Cursor : Write {
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         // A position past the end is filled with zeros first; the room for the zeros and the new bytes is reserved
         // together, so the buffer grows at most once.
         if self.data.len() < self.pos {
@@ -513,13 +513,13 @@ Cursor : Write {
         Result.Ok(data.len())
     }
 
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         Result.Ok(())
     }
 }
 
 Cursor : Seek {
-    fn seek(mut self, from: SeekFrom): Result<u64, IoError> {
+    fn seek(&mut self, from: SeekFrom): Result<u64, IoError> {
         let target = match from {
             SeekFrom.Start(n) => n as i64,
             SeekFrom.End(d) => (self.data.len() as i64) + d,
@@ -536,12 +536,12 @@ Cursor : Seek {
 // ---- the byte buffer as a sink ----
 
 BytesMut : Write {
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         self.extend(data)
         Result.Ok(data.len())
     }
 
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         Result.Ok(())
     }
 }
@@ -568,7 +568,7 @@ BufReader<R> where R: Read {
     /// let r = BufReader.new(Cursor.from_text("hi"))
     /// assert_eq(r.buffered(), 0)
     /// ```
-    fn new(own inner: R): BufReader<R> {
+    fn new(inner: R): BufReader<R> {
         BufReader { inner: inner, buf: List<u8>.new(), pos: 0, cap: 4096 }
     }
 
@@ -578,7 +578,7 @@ BufReader<R> where R: Read {
     /// let r = BufReader.with_capacity(4, Cursor.from_text("hi"))
     /// assert_eq(r.buffered(), 0)
     /// ```
-    fn with_capacity(capacity: usize, own inner: R): BufReader<R> {
+    fn with_capacity(capacity: usize, inner: R): BufReader<R> {
         if capacity == 0 {
             panic("BufReader capacity is 0")
         }
@@ -591,7 +591,7 @@ BufReader<R> where R: Read {
     /// let r = BufReader.new(Cursor.from_text("hi"))
     /// assert_eq(r.get_ref().get_ref().len(), 2)
     /// ```
-    fn get_ref(self): &R {
+    fn get_ref(&self): &R {
         &self.inner
     }
 
@@ -603,7 +603,7 @@ BufReader<R> where R: Read {
     /// r.read(mut buf, 1).unwrap()
     /// assert_eq(r.buffered(), 1)
     /// ```
-    fn buffered(self): usize {
+    fn buffered(&self): usize {
         self.buf.len() - self.pos
     }
 
@@ -614,30 +614,30 @@ BufReader<R> where R: Read {
     /// let inner = r.into_inner()
     /// assert_eq(inner.get_ref().len(), 2)
     /// ```
-    fn into_inner(own self): R {
+    fn into_inner(self): R {
         self.inner
     }
 
     /// Makes sure the buffer holds at least one byte unless the input has ended; returns how many it holds.
-    priv fn fill(mut self): Result<usize, IoError> {
+    priv fn fill(&mut self): Result<usize, IoError> {
         if self.pos >= self.buf.len() {
             self.buf.clear()
             self.pos = 0
             // The buffer is allocated once, at its full size, the first time it is filled.
             self.buf.reserve_exact(self.cap)
-            self.inner.read(mut self.buf, self.cap)?
+            self.inner.read(&mut self.buf, self.cap)?
         }
         Result.Ok(self.buf.len() - self.pos)
     }
 }
 
 BufReader<R> : Read where R: Read {
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         if max == 0 {
             return Result.Ok(0)
         }
         if self.pos >= self.buf.len() && max >= self.cap {
-            return self.inner.read(mut buf, max)
+            return self.inner.read(buf, max)
         }
         let have = self.fill()?
         let n = smaller(max, have)
@@ -647,18 +647,18 @@ BufReader<R> : Read where R: Read {
     }
 
     /// What is buffered goes to `buf` first; the rest is read straight from the wrapped reader, past the buffer.
-    fn read_to_end(mut self, mut buf: List<u8>): Result<usize, IoError> {
+    fn read_to_end(&mut self, buf: &mut List<u8>): Result<usize, IoError> {
         let have = self.buffered()
         buf.extend_from_slice(self.buf[self.pos..self.buf.len()])
         self.buf.clear()
         self.pos = 0
-        let rest = self.inner.read_to_end(mut buf)?
+        let rest = self.inner.read_to_end(buf)?
         Result.Ok(have + rest)
     }
 }
 
 BufReader<R> : BufRead where R: Read {
-    fn read_until(mut self, delim: u8, mut buf: List<u8>): Result<usize, IoError> {
+    fn read_until(&mut self, delim: u8, buf: &mut List<u8>): Result<usize, IoError> {
         let mut total: usize = 0
         loop {
             let have = self.fill()?
@@ -678,7 +678,7 @@ BufReader<R> : BufRead where R: Read {
 }
 
 BufReader<R> : Seek where R: Read + Seek {
-    fn seek(mut self, from: SeekFrom): Result<u64, IoError> {
+    fn seek(&mut self, from: SeekFrom): Result<u64, IoError> {
         // The wrapped reader is ahead of this one by the buffered bytes, so a relative seek starts behind it.
         let target = match from {
             SeekFrom.Current(d) => SeekFrom.Current(d - (self.buffered() as i64)),
@@ -717,7 +717,7 @@ BufWriter<W> where W: Write {
     /// let w = BufWriter.new(Cursor.empty())
     /// assert_eq(w.buffered(), 0)
     /// ```
-    fn new(own inner: W): BufWriter<W> {
+    fn new(inner: W): BufWriter<W> {
         BufWriter.with_capacity(4096, inner)
     }
 
@@ -728,7 +728,7 @@ BufWriter<W> where W: Write {
     /// w.write("abc".as_bytes()).unwrap()
     /// assert_eq(w.buffered(), 3)
     /// ```
-    fn with_capacity(capacity: usize, own inner: W): BufWriter<W> {
+    fn with_capacity(capacity: usize, inner: W): BufWriter<W> {
         if capacity == 0 {
             panic("BufWriter capacity is 0")
         }
@@ -744,7 +744,7 @@ BufWriter<W> where W: Write {
     /// w.write_all("ab".as_bytes()).unwrap()
     /// assert_eq(w.get_ref().get_ref().len(), 0)
     /// ```
-    fn get_ref(self): &W {
+    fn get_ref(&self): &W {
         &self.inner[0]
     }
 
@@ -755,7 +755,7 @@ BufWriter<W> where W: Write {
     /// w.write_all("ab".as_bytes()).unwrap()
     /// assert_eq(w.buffered(), 2)
     /// ```
-    fn buffered(self): usize {
+    fn buffered(&self): usize {
         self.buf.len()
     }
 
@@ -767,7 +767,7 @@ BufWriter<W> where W: Write {
     /// let inner = w.into_inner().unwrap()
     /// assert_eq(inner.get_ref().len(), 2)
     /// ```
-    fn into_inner(own self): Result<W, IoError> {
+    fn into_inner(self): Result<W, IoError> {
         let mut me = self
         me.flush()?
         match me.inner.pop() {
@@ -777,13 +777,13 @@ BufWriter<W> where W: Write {
     }
 
     /// Writes the buffered bytes to the wrapped writer. On a failure the bytes it did not take stay buffered.
-    priv fn flush_buf(mut self): Result<(), IoError> {
+    priv fn flush_buf(&mut self): Result<(), IoError> {
         if self.inner.len() == 0 {
             return Result.Ok(())
         }
         // The pending bytes move out of the buffer while they are written, so the call borrows no other part of `self`.
         // The same allocation moves back afterwards, so flushing never allocates.
-        let mut pending = mem.replace(mut self.buf, List<u8>.new())
+        let mut pending = mem.replace(&mut self.buf, List<u8>.new())
         let mut done: usize = 0
         let mut failure: Option<IoError> = Option.None
         while done < pending.len() && failure.is_none() {
@@ -810,7 +810,7 @@ BufWriter<W> where W: Write {
 }
 
 BufWriter<W> : Write where W: Write {
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         if self.buf.len() + data.len() > self.cap {
             self.flush_buf()?
         }
@@ -824,21 +824,21 @@ BufWriter<W> : Write where W: Write {
         Result.Ok(data.len())
     }
 
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         self.flush_buf()?
         self.inner[0].flush()
     }
 }
 
 BufWriter<W> : Seek where W: Write + Seek {
-    fn seek(mut self, from: SeekFrom): Result<u64, IoError> {
+    fn seek(&mut self, from: SeekFrom): Result<u64, IoError> {
         self.flush_buf()?
         self.inner[0].seek(from)
     }
 }
 
 BufWriter<W> : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         let _ = self.flush_buf()
     }
 }
@@ -855,7 +855,7 @@ priv struct Counted {
 }
 
 Counted : Read {
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         self.calls = self.calls + 1
         let mut n: usize = 0
         while n < max && self.pos < self.data.len() {
@@ -867,7 +867,7 @@ Counted : Read {
     }
 }
 
-priv fn text(bytes: List<u8>): String {
+priv fn text(bytes: &List<u8>): String {
     from_utf8(bytes[0..bytes.len()]).unwrap()
 }
 
@@ -877,28 +877,28 @@ test "rw bufreader buffering" {
     testout.line(format("buffered {}, inner reads {}", r.buffered(), r.get_ref().calls))
 
     let mut one = List<u8>.new()
-    r.read(mut one, 1).unwrap()
-    testout.line(format("{}: buffered {}, inner reads {}", text(one), r.buffered(), r.get_ref().calls))
+    r.read(&mut one, 1).unwrap()
+    testout.line(format("{}: buffered {}, inner reads {}", text(&one), r.buffered(), r.get_ref().calls))
 
     let mut three = List<u8>.new()
-    r.read(mut three, 3).unwrap()
-    testout.line(format("{}: buffered {}, inner reads {}", text(three), r.buffered(), r.get_ref().calls))
+    r.read(&mut three, 3).unwrap()
+    testout.line(format("{}: buffered {}, inner reads {}", text(&three), r.buffered(), r.get_ref().calls))
 
     // The buffer is empty and 4 is the capacity: this read bypasses the buffer.
     let mut four = List<u8>.new()
-    r.read(mut four, 4).unwrap()
-    testout.line(format("{}: buffered {}, inner reads {}", text(four), r.buffered(), r.get_ref().calls))
+    r.read(&mut four, 4).unwrap()
+    testout.line(format("{}: buffered {}, inner reads {}", text(&four), r.buffered(), r.get_ref().calls))
 
     let mut six = List<u8>.new()
-    r.read_exact(mut six, 6).unwrap()
-    testout.line(format("{}: inner reads {}", text(six), r.get_ref().calls))
+    r.read_exact(&mut six, 6).unwrap()
+    testout.line(format("{}: inner reads {}", text(&six), r.get_ref().calls))
 
     let mut rest = List<u8>.new()
-    let n = r.read_to_end(mut rest).unwrap()
-    testout.line(format("{} {}: inner reads {}", text(rest), n, r.get_ref().calls))
+    let n = r.read_to_end(&mut rest).unwrap()
+    testout.line(format("{} {}: inner reads {}", text(&rest), n, r.get_ref().calls))
 
     let mut more = List<u8>.new()
-    testout.line(format("{} {}: inner reads {}", r.read(mut more, 4).unwrap(), more.len(), r.get_ref().calls))
+    testout.line(format("{} {}: inner reads {}", r.read(&mut more, 4).unwrap(), more.len(), r.get_ref().calls))
     assert_eq(testout.taken(), testout.lines([
             "buffered 0, inner reads 0",
             "a: buffered 3, inner reads 1",
@@ -941,7 +941,7 @@ test "rw bufreader lines" {
     let mut out = String.new()
     loop {
         let mut piece = List<u8>.new()
-        let n = u.read_until(44, mut piece).unwrap()
+        let n = u.read_until(44, &mut piece).unwrap()
         if n == 0 {
             break
         }
@@ -977,7 +977,7 @@ priv struct CountedInRwBufwriter {
 }
 
 CountedInRwBufwriter : Write {
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         self.writes = self.writes + 1
         let mut i: usize = 0
         while i < data.len() {
@@ -987,7 +987,7 @@ CountedInRwBufwriter : Write {
         Result.Ok(data.len())
     }
 
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         Result.Ok(())
     }
 }
@@ -1027,13 +1027,13 @@ priv struct Sink {
 }
 
 Sink : Write {
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         self.writes = self.writes + 1
         testout.line(format("sink got {} bytes", data.len()))
         Result.Ok(data.len())
     }
 
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         Result.Ok(())
     }
 }
@@ -1041,11 +1041,11 @@ Sink : Write {
 priv struct Broken {}
 
 Broken : Write {
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         Result.Err(IoError.Write { path: String.from("broken"), kind: IoErrorKind.Other, os_code: Option.None })
     }
 
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         Result.Ok(())
     }
 }
@@ -1116,7 +1116,7 @@ priv fn pattern(count: usize): List<u8> {
     out
 }
 
-priv fn same(a: List<u8>, b: List<u8>): bool {
+priv fn same(a: &List<u8>, b: &List<u8>): bool {
     if a.len() != b.len() {
         return false
     }
@@ -1133,19 +1133,19 @@ priv fn same(a: List<u8>, b: List<u8>): bool {
 test "rw copy" {
     let mut src = Cursor.from_text("hello world")
     let mut dst = Cursor.empty()
-    let n = copy(mut src, mut dst).unwrap()
+    let n = copy(&mut src, &mut dst).unwrap()
     testout.line(format("copied {} bytes", n))
     dst.rewind().unwrap()
     testout.line(format("{}", dst.read_to_string().unwrap()))
 
-    let n2 = copy(mut src, mut dst).unwrap()
+    let n2 = copy(&mut src, &mut dst).unwrap()
     testout.line(format("copied {} bytes", n2))
 
     let mut reader = BufReader.with_capacity(64, Cursor.new(pattern(5000)))
     let mut writer = BufWriter.with_capacity(100, Cursor.empty())
-    let moved = copy(mut reader, mut writer).unwrap()
+    let moved = copy(&mut reader, &mut writer).unwrap()
     let out = writer.into_inner().unwrap()
-    testout.line(format("through a buffered pair: {} bytes, equal {}", moved, same(out.into_inner(), pattern(5000))))
+    testout.line(format("through a buffered pair: {} bytes, equal {}", moved, same(&out.into_inner(), &pattern(5000))))
     assert_eq(testout.taken(), testout.lines([
             "copied 11 bytes",
             "hello world",
@@ -1157,39 +1157,39 @@ test "rw copy" {
 // `Cursor` is a reader over bytes in memory. `read` appends up to `max` bytes to the caller's list and returns how many
 // it appended; `0` is the end. `read_exact`, `read_to_end`, and `read_to_string` are built on `read`.
 
-priv fn text_rw_cursor_read(bytes: List<u8>): String {
+priv fn text_rw_cursor_read(bytes: &List<u8>): String {
     from_utf8(bytes[0..bytes.len()]).unwrap()
 }
 
 test "rw cursor read" {
     let mut c = Cursor.from_text("hello, world!")
     let mut buf = List<u8>.new()
-    let n = c.read(mut buf, 5).unwrap()
-    testout.line(format("{} {}", n, text_rw_cursor_read(buf)))
+    let n = c.read(&mut buf, 5).unwrap()
+    testout.line(format("{} {}", n, text_rw_cursor_read(&buf)))
 
     let mut more = List<u8>.new()
-    let n2 = c.read(mut more, 2).unwrap()
-    testout.line(format("{} {}", n2, text_rw_cursor_read(more)))
+    let n2 = c.read(&mut more, 2).unwrap()
+    testout.line(format("{} {}", n2, text_rw_cursor_read(&more)))
 
     let mut exact = List<u8>.new()
-    c.read_exact(mut exact, 5).unwrap()
-    testout.line(format("{} {}", exact.len(), text_rw_cursor_read(exact)))
+    c.read_exact(&mut exact, 5).unwrap()
+    testout.line(format("{} {}", exact.len(), text_rw_cursor_read(&exact)))
 
     let mut none = List<u8>.new()
-    testout.line(format("{} {}", c.read(mut none, 0).unwrap(), none.len()))
+    testout.line(format("{} {}", c.read(&mut none, 0).unwrap(), none.len()))
 
     let mut rest = Cursor.from_text("hello, world!")
     testout.line(format("{}", rest.read_to_string().unwrap()))
-    testout.line(format("{}", rest.read_to_end(mut none).unwrap()))
+    testout.line(format("{}", rest.read_to_end(&mut none).unwrap()))
 
     let mut again = Cursor.from_text("hello, world")
     let mut all = List<u8>.new()
-    let total = again.read_to_end(mut all).unwrap()
-    testout.line(format("{} {}", total, text_rw_cursor_read(all)))
+    let total = again.read_to_end(&mut all).unwrap()
+    testout.line(format("{} {}", total, text_rw_cursor_read(&all)))
 
     let mut tail = Cursor.from_text("hello world")
     let mut skip = List<u8>.new()
-    tail.read_exact(mut skip, 6).unwrap()
+    tail.read_exact(&mut skip, 6).unwrap()
     testout.line(format("{}", tail.read_to_string().unwrap()))
     assert_eq(testout.taken(), testout.lines([
             "5 hello",
@@ -1207,7 +1207,7 @@ test "rw cursor read" {
 // `seek` takes `Start`, `End`, or `Current` and returns the new position; a position before the start is
 // `IoError.Seek` and changes nothing.
 
-priv fn text_rw_cursor_write_seek(c: Cursor): String {
+priv fn text_rw_cursor_write_seek(c: &Cursor): String {
     let bytes = c.get_ref()
     from_utf8(bytes[0..bytes.len()]).unwrap()
 }
@@ -1215,18 +1215,18 @@ priv fn text_rw_cursor_write_seek(c: Cursor): String {
 test "rw cursor write seek" {
     let mut c = Cursor.empty()
     c.write_text("hello").unwrap()
-    testout.line(format("{} {}", c.position().unwrap(), text_rw_cursor_write_seek(c)))
+    testout.line(format("{} {}", c.position().unwrap(), text_rw_cursor_write_seek(&c)))
 
     c.seek(SeekFrom.Start(1)).unwrap()
     c.write_text("EY").unwrap()
-    testout.line(format("{} {}", c.position().unwrap(), text_rw_cursor_write_seek(c)))
+    testout.line(format("{} {}", c.position().unwrap(), text_rw_cursor_write_seek(&c)))
 
     testout.line(format("{}", c.seek(SeekFrom.End(0)).unwrap()))
     c.write_text(" world").unwrap()
-    testout.line(format("{} {}", c.position().unwrap() - 6, text_rw_cursor_write_seek(c)))
+    testout.line(format("{} {}", c.position().unwrap() - 6, text_rw_cursor_write_seek(&c)))
 
     testout.line(format("{}", c.seek(SeekFrom.Current(-5)).unwrap()))
-    testout.line(format("{} {}", c.get_ref().len(), text_rw_cursor_write_seek(c)))
+    testout.line(format("{} {}", c.get_ref().len(), text_rw_cursor_write_seek(&c)))
 
     c.seek(SeekFrom.Start(15)).unwrap()
     c.write_text("!").unwrap()
@@ -1268,7 +1268,7 @@ priv struct Flaky {
 }
 
 Flaky : Read {
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         if self.pos >= self.fail_after {
             return Result.Err(
                 IoError.Read { path: String.from("<flaky>"), kind: IoErrorKind.NotFound, os_code: Option.None },
@@ -1288,14 +1288,14 @@ priv fn flaky(text: str, fail_after: usize): Flaky {
     Flaky { data: text.to_utf8(), pos: 0, fail_after: fail_after }
 }
 
-priv fn first_two(own source: Flaky): Result<String> {
+priv fn first_two(source: Flaky): Result<String> {
     let mut r = BufReader.with_capacity(3, source)
     let a = r.read_line().context("reading the config")?
     let b = r.read_line().context("reading the config")?
     Result.Ok(format("{} {}", a.unwrap(), b.unwrap()))
 }
 
-priv fn typed(own source: Flaky): Result<String, IoError> {
+priv fn typed(source: Flaky): Result<String, IoError> {
     let mut r = BufReader.new(source)
     let line = r.read_line()?
     Result.Ok(line.unwrap())
@@ -1349,7 +1349,7 @@ priv struct Trickle {
 }
 
 Trickle : Read {
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         self.reads = self.reads + 1
         if max == 0 || self.pos >= self.data.len() {
             return Result.Ok(0)
@@ -1360,19 +1360,19 @@ Trickle : Read {
     }
 }
 
-priv fn trickle(own bytes: List<u8>): Trickle {
+priv fn trickle(bytes: List<u8>): Trickle {
     Trickle { data: bytes, pos: 0, reads: 0 }
 }
 
 test "rw read chunks" {
     let mut a = trickle("abcdefgh".to_utf8())
     let mut buf = List<u8>.new()
-    a.read_exact(mut buf, 7).unwrap()
+    a.read_exact(&mut buf, 7).unwrap()
     testout.line(format("read_exact 7: {}", from_utf8(buf[0..buf.len()]).unwrap()))
 
     let mut b = trickle("abcdefg".to_utf8())
     let mut all = List<u8>.new()
-    let n = b.read_to_end(mut all).unwrap()
+    let n = b.read_to_end(&mut all).unwrap()
     testout.line(format("to_end: {} bytes in {} reads", n, b.reads))
 
     let mut c = trickle("abcdefg".to_utf8())
@@ -1406,10 +1406,10 @@ test "rw read chunks" {
 
 // `read_exact` on a source that ends first is `IoError.UnexpectedEof`; the bytes it did read stay in the list.
 
-priv fn fetch(own c: Cursor, count: usize): Result<String> {
+priv fn fetch(c: Cursor, count: usize): Result<String> {
     let mut src = c
     let mut buf = List<u8>.new()
-    src.read_exact(mut buf, count).context("cannot continue")?
+    src.read_exact(&mut buf, count).context("cannot continue")?
     Result.Ok(from_utf8(buf[0..buf.len()]).unwrap())
 }
 
@@ -1424,7 +1424,7 @@ test "rw read exact eof" {
     }
     let mut c = Cursor.from_text("abcd")
     let mut buf = List<u8>.new()
-    let r = c.read_exact(mut buf, 6)
+    let r = c.read_exact(&mut buf, 6)
     testout.line(format("kept {}", buf.len()))
     match r {
         Result.Err(IoError.UnexpectedEof) => testout.line(format("eof")),
@@ -1441,20 +1441,20 @@ test "rw read exact eof" {
 // Seeking a `BufReader` accounts for the bytes it has buffered ahead of the wrapped reader, and discards them.
 // Seeking a `BufWriter` flushes first, so the bytes land where they were written.
 
-priv fn take(mut r: BufReader<Cursor>, count: usize): String {
+priv fn take(r: &mut BufReader<Cursor>, count: usize): String {
     let mut buf = List<u8>.new()
-    r.read_exact(mut buf, count).unwrap()
+    r.read_exact(&mut buf, count).unwrap()
     from_utf8(buf[0..buf.len()]).unwrap()
 }
 
 test "rw seek buffered" {
     let mut r = BufReader.with_capacity(6, Cursor.from_text("0123456789"))
-    let first = take(mut r, 2)
+    let first = take(&mut r, 2)
     testout.line(format("{} {}", r.position().unwrap(), first))
     testout.line(format("{}", r.position().unwrap()))
-    testout.line(format("{}", take(mut r, 2)))
+    testout.line(format("{}", take(&mut r, 2)))
     r.seek(SeekFrom.Start(7)).unwrap()
-    testout.line(format("{} {}", r.position().unwrap(), take(mut r, 3)))
+    testout.line(format("{} {}", r.position().unwrap(), take(&mut r, 3)))
     testout.line(format("{}", r.seek(SeekFrom.End(-7)).unwrap()))
 
     let mut w = BufWriter.new(Cursor.from_text("abcdef"))
@@ -1488,7 +1488,7 @@ priv struct Slow {
 }
 
 Slow : Write {
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         let mut n = data.len()
         if n > self.limit {
             n = self.limit
@@ -1502,7 +1502,7 @@ Slow : Write {
         Result.Ok(n)
     }
 
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         self.flushes = self.flushes + 1
         Result.Ok(())
     }
@@ -1512,7 +1512,7 @@ priv fn slow(limit: usize): Slow {
     Slow { out: List<u8>.new(), sizes: List<usize>.new(), limit: limit, flushes: 0 }
 }
 
-priv fn text_rw_write_all(bytes: List<u8>): String {
+priv fn text_rw_write_all(bytes: &List<u8>): String {
     from_utf8(bytes[0..bytes.len()]).unwrap()
 }
 
@@ -1521,7 +1521,7 @@ test "rw write all" {
     s.write_text("abcdefghij").unwrap()
     testout.line(format("accepted {:?}", s.sizes))
     s.flush().unwrap()
-    testout.line(format("written {} {}", s.out.len(), text_rw_write_all(s.out)))
+    testout.line(format("written {} {}", s.out.len(), text_rw_write_all(&s.out)))
     testout.line(format("flushes {}", s.flushes))
 
     let mut z = slow(0)
@@ -1539,11 +1539,11 @@ test "rw write all" {
     l.write_line("one").unwrap()
     l.write_text("two").unwrap()
     l.write_line("").unwrap()
-    testout.line(format("line: {}", text_rw_write_all(l.out).replace("\n", "|")))
+    testout.line(format("line: {}", text_rw_write_all(&l.out).replace("\n", "|")))
 
     let mut u = slow(2)
     u.write_text("héllo").unwrap()
-    testout.line(format("text_rw_write_all: {}", text_rw_write_all(u.out)))
+    testout.line(format("text_rw_write_all: {}", text_rw_write_all(&u.out)))
     assert_eq(testout.taken(), testout.lines([
             "accepted [3, 3, 3, 1]",
             "written 10 abcdefghij",

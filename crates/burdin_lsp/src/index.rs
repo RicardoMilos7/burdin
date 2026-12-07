@@ -1244,7 +1244,7 @@ mod tests {
         assert_eq!(method("rev"), "fn rev(own self): RevIter<Self, T> where Self: DoubleEndedIterator<T>");
         assert_eq!(method("unzip"), "fn unzip<A, B>(own self): (List<A>, List<B>) where Self: Iterator<(A, B)>");
         assert_eq!(method("cloned"), "fn cloned<U: Clone>(own self): ClonedIter<Self, U> where Self: Iterator<&U>");
-        assert_eq!(method("eq"), "fn eq<J: Iterator<T>>(own self, own b: J): bool where T: Eq");
+        assert_eq!(method("eq"), "fn eq<J: Iterator<T>>(own self, b: J): bool where T: Eq");
         let names = burdin_query::ITERATOR_ITEM_FNS
             .iter()
             .chain(burdin_query::ITERATOR_ADAPTER_FNS)

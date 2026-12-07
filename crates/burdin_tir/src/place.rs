@@ -41,9 +41,9 @@ pub fn is_place_expr(e: &Expr) -> bool {
 /// A place as the memory checks compare them: the local at its root and the field path below it.
 pub type Place = (LocalId, Vec<usize>);
 
-/// The place an expression names: a root local and a field path, which stops at indexing, a `Heap`
-/// dereference, or a reference dereference (memory-rules.md, place definition). The flag is false once the path
-/// was cut, so a later field selection does not extend it.
+/// The place an expression names: a root local and a field path, which stops at indexing or a `Heap`
+/// dereference (memory-rules.md, place definition) and goes on through a reference dereference. The flag is false
+/// once the path was cut, so a later field selection does not extend it.
 pub fn tir_place(e: &Expr) -> Option<(LocalId, Vec<usize>, bool)> {
     match &e.kind {
         ExprKind::Local(id) => Some((*id, Vec::new(), true)),
@@ -54,7 +54,11 @@ pub fn tir_place(e: &Expr) -> Option<(LocalId, Vec<usize>, bool)> {
             }
             Some((root, path, direct))
         }
-        ExprKind::Index(base, _) | ExprKind::Deref(base) | ExprKind::PtrDeref(base) | ExprKind::DerefRef(base) => {
+        // A reference is the only way to the value it points to while it is live, so the fields below `*r` are disjoint
+        // places like the fields of any value: `self.alloc` and `self.ptr` of a `&mut self` method do not overlap
+        // (edition 2027 passes `self` and the other borrowing parameters as references, BP14).
+        ExprKind::DerefRef(base) => tir_place(base),
+        ExprKind::Index(base, _) | ExprKind::Deref(base) | ExprKind::PtrDeref(base) => {
             let (root, _, _) = tir_place(base)?;
             Some((root, Vec::new(), false))
         }
@@ -339,10 +343,10 @@ mod tests {
         assert_eq!(tir_place(&indexed), Some((LocalId(0), vec![], false)));
         assert_eq!(tir_place(&field(indexed, 3)), Some((LocalId(0), vec![], false)));
         assert_eq!(tir_place(&deref(local(2, Ty::CPtr(Box::new(i32_()))))), Some((LocalId(2), vec![], false)));
-        assert_eq!(
-            tir_place(&deref_ref(local(3, Ty::Ref { mutable: true, inner: Box::new(i32_()) }))),
-            Some((LocalId(3), vec![], false))
-        );
+        // Reference dereferences keep the direct field path so disjoint fields of `&mut self` do not overlap.
+        let r = deref_ref(local(3, Ty::Ref { mutable: true, inner: Box::new(i32_()) }));
+        assert_eq!(tir_place(&r), Some((LocalId(3), vec![], true)));
+        assert_eq!(tir_place(&field(r, 1)), Some((LocalId(3), vec![1], true)));
         assert_eq!(tir_place(&call(vec![])), None);
     }
 

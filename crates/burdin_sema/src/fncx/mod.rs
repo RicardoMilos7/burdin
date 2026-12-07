@@ -107,6 +107,11 @@ struct FnCx<'a> {
     param_locals: Vec<LocalId>,
     /// The hidden caller location parameter of a `#[track_caller]` function (#1233).
     caller_loc: Option<LocalId>,
+    /// The function is generated from a declaration, in the pre-2027 forms whatever the package's edition.
+    pub(super) generated: bool,
+    /// The parameters written in the forms before edition 2027, with how edition 2027 passes each one: a parameter
+    /// that becomes `&T` or `&mut T` is a reference there (`spec/reference-parameters.md`, BP13).
+    legacy_forms: Vec<(LocalId, tir::ArgForm)>,
     /// For a generic instance, the call that first asked for it: where an error its `str` const arguments cause is
     /// reported (RFL15).
     pub(super) origin: Option<Span>,
@@ -195,6 +200,8 @@ impl<'a> FnCx<'a> {
             self_local: None,
             param_locals: Vec::new(),
             caller_loc: None,
+            generated: false,
+            legacy_forms: Vec::new(),
             origin: None,
             subst: Vec::new(),
             bounds: Vec::new(),
@@ -744,6 +751,7 @@ impl<'a> FnCx<'a> {
 
     pub(super) fn mismatch_with(&mut self, span: Span, expected: &Ty, found: &Ty, origin: Option<(Span, &str)>) {
         let snippet = self.span_snippet(span);
+        let (generated, edition) = (self.generated, self.edition());
         let d = self.diags.error(Code::TYPE_MISMATCH, span, format!("expected `{expected}`, found `{found}`"));
         d.label(span, format!("found `{found}`"));
         if let Some((origin_span, origin_msg)) = origin
@@ -751,7 +759,10 @@ impl<'a> FnCx<'a> {
         {
             d.label(origin_span, origin_msg.to_string());
         }
-        Self::attach_type_conversion_hints(span, snippet.as_deref(), expected, found, d);
+        // From edition 2027 a reference is written and read explicitly (`spec/reference-parameters.md`, BP3, BP13), so
+        // the one name that stands for the wrong side of a `&` is the one `&` or `*` that fixes it.
+        let explicit = !generated && edition >= crate::Edition::E2027;
+        Self::attach_type_conversion_hints(span, snippet.as_deref(), expected, found, explicit, d);
     }
 
     fn span_snippet(&self, span: Span) -> Option<String> {
@@ -765,11 +776,14 @@ impl<'a> FnCx<'a> {
         snippet: Option<&str>,
         expected: &Ty,
         found: &Ty,
+        explicit: bool,
         d: &mut burdin_diag::Diagnostic,
     ) {
-        use burdin_diag::Applicability::MaybeIncorrect;
+        use burdin_diag::Applicability::{MachineApplicable, MaybeIncorrect};
         let end = Span::new(span.file, span.hi, span.hi);
         let simple = snippet.is_some_and(|s| !s.is_empty() && !s.contains('\n') && !s.contains(' '));
+        // A single name: `*` or `&` written before it applies to the whole expression.
+        let name = snippet.is_some_and(is_plain_name);
         match (expected, found) {
             (Ty::Str, Ty::String) => {
                 if simple {
@@ -827,13 +841,19 @@ impl<'a> FnCx<'a> {
             (Ty::Ref { mutable: false, inner }, _) if compatible(found, inner) => {
                 if simple {
                     let start = Span::new(span.file, span.lo, span.lo);
-                    d.suggest_with(start, "borrow with `&`", "&", MaybeIncorrect);
+                    let how = if explicit && name { MachineApplicable } else { MaybeIncorrect };
+                    d.suggest_with(start, "borrow with `&`", "&", how);
                 } else {
                     d.help("borrow the value with `&`");
                 }
             }
             (_, Ty::Ref { inner, .. }) if compatible(inner, expected) => {
-                d.help("dereference with `*` or copy with `.clone()`");
+                if explicit && name {
+                    let start = Span::new(span.file, span.lo, span.lo);
+                    d.suggest_with(start, "read through the reference with `*`", "*", MachineApplicable);
+                } else {
+                    d.help("dereference with `*` or copy with `.clone()`");
+                }
             }
             _ => {}
         }
@@ -1046,6 +1066,12 @@ impl<'a> FnCx<'a> {
 }
 
 pub(super) const INFER_PREFIX: &str = "__infer_";
+
+/// Whether `text` is one name (a local or `self`), so a prefix operator written before it applies to all of it.
+fn is_plain_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_') && chars.all(|c| c.is_alphanumeric() || c == '_')
+}
 
 pub(super) fn ast_has_infer(ty: &ast::Type) -> bool {
     match &ty.kind {

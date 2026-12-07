@@ -1,4 +1,4 @@
-//@ burdin-test passed=35 failed=0
+//@ burdin-test passed=40 failed=0
 
 // Edition 2027 (spec/reference-parameters.md, BP1-BP14) as `test` items: owned parameters, borrowed parameters,
 // call sites, receivers, returned references, generic code, and closures. The package is at edition 2027

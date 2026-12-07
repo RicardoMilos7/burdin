@@ -567,7 +567,8 @@ fn std_package() -> PackageFiles {
         lint: Vec::new(),
         lib: Vec::new(),
         rust: Default::default(),
-        edition: Default::default(),
+        // `std/burdin.toml` says the same: the library is written in the forms of edition 2027 (#1270).
+        edition: burdin_sema::Edition::E2027,
     }
 }
 

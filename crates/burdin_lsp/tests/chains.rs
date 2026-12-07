@@ -90,7 +90,7 @@ fn iterator_adapters_hover_as_methods_and_a_module_path_names_a_type() {
     let start = first[0].as_i64().unwrap() as usize;
     let end = first[1].as_i64().unwrap() as usize;
     let utf16: Vec<u16> = label.encode_utf16().collect();
-    assert_eq!(String::from_utf16(&utf16[start..end]).unwrap(), "own self", "{label}");
+    assert_eq!(String::from_utf16(&utf16[start..end]).unwrap(), "self", "{label}");
     assert_eq!(s.client.shutdown(), 0);
 }
 

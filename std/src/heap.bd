@@ -62,7 +62,7 @@ interface HeapSlots<T> {
     /// let h = PriorityHeap<i32>.from([1])
     /// assert_eq(h.heap_len(), 1)
     /// ```
-    fn heap_len(self): usize
+    fn heap_len(&self): usize
 
     /// The element at position `i` of the heap's storage, which is not its priority order (position 0 is the greatest).
     ///
@@ -70,21 +70,21 @@ interface HeapSlots<T> {
     /// let h = PriorityHeap<i32>.from([1, 5])
     /// assert_eq(*h.heap_slot(0), 5)
     /// ```
-    fn heap_slot(self, i: usize): &T
+    fn heap_slot(&self, i: usize): &T
 }
 
 PriorityHeap<T> : HeapSlots<T> where T: Ord {
-    fn heap_len(self): usize {
+    fn heap_len(&self): usize {
         self.entries.len()
     }
 
-    fn heap_slot(self, i: usize): &T {
+    fn heap_slot(&self, i: usize): &T {
         &self.entries[i].value
     }
 }
 
 /// Whether `a` comes out of the heap before `b`: it is greater, or equal and pushed first.
-priv fn above<T: Ord>(a: HeapEntry<T>, b: HeapEntry<T>): bool {
+priv fn above<T: Ord>(a: &HeapEntry<T>, b: &HeapEntry<T>): bool {
     if b.value < a.value {
         true
     } else if a.value < b.value {
@@ -95,7 +95,7 @@ priv fn above<T: Ord>(a: HeapEntry<T>, b: HeapEntry<T>): bool {
 }
 
 /// The order `sort_by` puts `a` and `b` in for a walk from the highest priority to the lowest.
-priv fn priority_cmp<T: Ord>(a: HeapEntry<T>, b: HeapEntry<T>): Ordering {
+priv fn priority_cmp<T: Ord>(a: &HeapEntry<T>, b: &HeapEntry<T>): Ordering {
     if above(a, b) {
         Ordering.Less
     } else if above(b, a) {
@@ -136,7 +136,7 @@ PriorityHeap<T> where T: Ord {
     /// let h = PriorityHeap<i32>.from_list(l)
     /// assert_eq(h.len(), 1)
     /// ```
-    fn from_list(own items: List<T>): PriorityHeap<T> {
+    fn from_list(items: List<T>): PriorityHeap<T> {
         let mut out = PriorityHeap<T>.new()
         out.extend(items)
         out
@@ -148,7 +148,7 @@ PriorityHeap<T> where T: Ord {
     /// let h = PriorityHeap<i32>.from([1, 8, 3])
     /// assert_eq(*h.peek().unwrap(), 8)
     /// ```
-    fn from<const N: usize>(own items: [T; N]): PriorityHeap<T> {
+    fn from<const N: usize>(items: [T; N]): PriorityHeap<T> {
         let mut out = PriorityHeap<T>.new()
         out.extend_iter(items.into_iter())
         out
@@ -160,7 +160,7 @@ PriorityHeap<T> where T: Ord {
     /// let h = PriorityHeap<i32>.from([1, 2, 3])
     /// assert_eq(h.len(), 3)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.entries.len()
     }
 
@@ -170,7 +170,7 @@ PriorityHeap<T> where T: Ord {
     /// let h = PriorityHeap<i32>.new()
     /// assert(h.is_empty())
     /// ```
-    fn is_empty(self): bool {
+    fn is_empty(&self): bool {
         self.entries.len() == 0
     }
 
@@ -182,7 +182,7 @@ PriorityHeap<T> where T: Ord {
     /// h.push(8)
     /// assert_eq(*h.peek().unwrap(), 8)
     /// ```
-    fn push(mut self, own value: T) {
+    fn push(&mut self, value: T) {
         self.append(value)
         let last = self.entries.len() - 1
         self.sift_up(last)
@@ -197,7 +197,7 @@ PriorityHeap<T> where T: Ord {
     /// h.extend(l)
     /// assert_eq(*h.peek().unwrap(), 5)
     /// ```
-    fn extend(mut self, own items: List<T>) {
+    fn extend(&mut self, items: List<T>) {
         let start = self.entries.len()
         self.entries.reserve(items.len())
         for x in items.into_iter() {
@@ -213,7 +213,7 @@ PriorityHeap<T> where T: Ord {
     /// h.extend_iter([5, 7].into_iter())
     /// assert_eq(h.len(), 2)
     /// ```
-    fn extend_iter<I: Iterator<T>>(mut self, own iter: I) {
+    fn extend_iter<I: Iterator<T>>(&mut self, iter: I) {
         let start = self.entries.len()
         let mut iter = iter
         loop {
@@ -232,7 +232,7 @@ PriorityHeap<T> where T: Ord {
     /// assert_eq(h.pop(), Option.Some(9))
     /// assert_eq(h.pop(), Option.Some(3))
     /// ```
-    fn pop(mut self): Option<T> {
+    fn pop(&mut self): Option<T> {
         if self.entries.len() == 0 {
             return Option.None
         }
@@ -249,7 +249,7 @@ PriorityHeap<T> where T: Ord {
     /// let h = PriorityHeap<i32>.from([3, 9, 2])
     /// assert_eq(*h.peek().unwrap(), 9)
     /// ```
-    fn peek(self): Option<&T> {
+    fn peek(&self): Option<&T> {
         if self.entries.len() == 0 {
             return Option.None
         }
@@ -263,7 +263,7 @@ PriorityHeap<T> where T: Ord {
     /// h.clear()
     /// assert(h.is_empty())
     /// ```
-    fn clear(mut self) {
+    fn clear(&mut self) {
         self.entries.clear()
         self.next_seq = 0
     }
@@ -276,7 +276,7 @@ PriorityHeap<T> where T: Ord {
     /// assert_eq(sorted[0], 3)
     /// assert_eq(sorted[2], 1)
     /// ```
-    fn into_sorted_list(own self): List<T> {
+    fn into_sorted_list(self): List<T> {
         let mut heap = self
         let mut out = List<T>.with_capacity(heap.len())
         loop {
@@ -289,18 +289,18 @@ PriorityHeap<T> where T: Ord {
     }
 
     /// The positions of the elements in `entries`, from the highest priority to the lowest.
-    priv fn priority_order(self): List<usize> {
+    priv fn priority_order(&self): List<usize> {
         let n = self.entries.len()
         let mut order = List<usize>.with_capacity(n)
         for i in 0..n {
             order.push(i)
         }
-        order.sort_by(|a, b| priority_cmp(self.entries[*a], self.entries[*b]))
+        order.sort_by(|a, b| priority_cmp(&self.entries[*a], &self.entries[*b]))
         order
     }
 
     /// Adds `value` at the end of the storage with the next push number, without restoring the heap order.
-    priv fn append(mut self, own value: T) {
+    priv fn append(&mut self, value: T) {
         let seq = self.next_seq
         self.next_seq = self.next_seq + 1
         self.entries.push(HeapEntry { value: value, seq: seq })
@@ -308,7 +308,7 @@ PriorityHeap<T> where T: Ord {
 
     /// Restores the heap order after elements were appended from position `start` on: one at a time when they are few
     /// next to the heap, and by rebuilding the whole heap bottom-up (O(n)) when that does fewer comparisons.
-    priv fn restore_from(mut self, start: usize) {
+    priv fn restore_from(&mut self, start: usize) {
         let len = self.entries.len()
         let added = len - start
         if added == 0 {
@@ -324,7 +324,7 @@ PriorityHeap<T> where T: Ord {
     }
 
     /// Puts the whole storage in heap order, sifting down every parent from the last one to the root.
-    priv fn rebuild(mut self) {
+    priv fn rebuild(&mut self) {
         let mut i = self.entries.len() / 2
         while i > 0 {
             i = i - 1
@@ -333,11 +333,11 @@ PriorityHeap<T> where T: Ord {
     }
 
     /// Moves the element at `i` up while it is above its parent.
-    priv fn sift_up(mut self, i: usize) {
+    priv fn sift_up(&mut self, i: usize) {
         let mut at = i
         while at > 0 {
             let parent = (at - 1) / 2
-            if !above(self.entries[at], self.entries[parent]) {
+            if !above(&self.entries[at], &self.entries[parent]) {
                 return
             }
             self.entries.swap(at, parent)
@@ -346,7 +346,7 @@ PriorityHeap<T> where T: Ord {
     }
 
     /// Moves the element at `i` down while one of its children is above it, swapping it with the higher child.
-    priv fn sift_down(mut self, i: usize) {
+    priv fn sift_down(&mut self, i: usize) {
         let len = self.entries.len()
         let mut at = i
         loop {
@@ -356,10 +356,10 @@ PriorityHeap<T> where T: Ord {
             }
             let mut child = left
             let right = left + 1
-            if right < len && above(self.entries[right], self.entries[left]) {
+            if right < len && above(&self.entries[right], &self.entries[left]) {
                 child = right
             }
-            if !above(self.entries[child], self.entries[at]) {
+            if !above(&self.entries[child], &self.entries[at]) {
                 return
             }
             self.entries.swap(at, child)
@@ -369,7 +369,7 @@ PriorityHeap<T> where T: Ord {
 }
 
 PriorityHeap<T> : FromIterator<T> where T: Ord {
-    fn from_iter<I: Iterator<T>>(own iter: I): PriorityHeap<T> {
+    fn from_iter<I: Iterator<T>>(iter: I): PriorityHeap<T> {
         let mut out = PriorityHeap<T>.new()
         out.extend_iter(iter)
         out
@@ -381,13 +381,13 @@ PriorityHeap<T> : Iterable<&T> where T: Ord {
 
     /// An iterator over views of the elements, from the highest priority to the lowest. Making it sorts the
     /// positions of the elements once (O(n log n)).
-    fn iter(self): PriorityHeapIter<&PriorityHeap<T>, T> {
-        PriorityHeapIter { source: &self, order: self.priority_order(), next_index: 0 }
+    fn iter(&self): PriorityHeapIter<&PriorityHeap<T>, T> {
+        PriorityHeapIter { source: &*self, order: self.priority_order(), next_index: 0 }
     }
 }
 
 PriorityHeapIter<D, T> : Iterator<&T> where D: HeapSlots<T> {
-    fn next(mut self): Option<&T> {
+    fn next(&mut self): Option<&T> {
         if self.next_index >= self.order.len() {
             return Option.None
         }
@@ -399,7 +399,7 @@ PriorityHeapIter<D, T> : Iterator<&T> where D: HeapSlots<T> {
 
 /// Two heaps are equal when they hold equal elements in priority order, whatever their storage order.
 PriorityHeap<T> : Eq where T: Ord {
-    fn eq(self, other: PriorityHeap<T>): bool {
+    fn eq(&self, other: &PriorityHeap<T>): bool {
         if self.len() != other.len() {
             return false
         }
@@ -425,7 +425,7 @@ PriorityHeap<T> where T: Ord + Clone {
     /// let copy = h.clone()
     /// assert_eq(*copy.peek().unwrap(), 4)
     /// ```
-    fn clone(self): PriorityHeap<T> {
+    fn clone(&self): PriorityHeap<T> {
         let mut entries = List<HeapEntry<T>>.with_capacity(self.entries.len())
         for e in self.entries {
             entries.push(HeapEntry { value: e.value.clone(), seq: e.seq })
@@ -435,15 +435,15 @@ PriorityHeap<T> where T: Ord + Clone {
 }
 
 PriorityHeap<T> : Debug where T: Ord + Debug {
-    fn debug(self, mut f: Formatter) {
+    fn debug(&self, f: &mut Formatter) {
         f.write_str("[")
         let mut first = true
-        for x in self {
+        for x in *self {
             if !first {
                 f.write_str(", ")
             }
             first = false
-            x.debug(mut f)
+            x.debug(f)
         }
         f.write_str("]")
     }
@@ -517,13 +517,13 @@ priv struct Token {
 }
 
 Token : Ord {
-    fn lt(self, other: Token): bool {
+    fn lt(&self, other: &Token): bool {
         self.id < other.id
     }
 }
 
 Token : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("drop {self.id}"))
     }
 }
@@ -612,7 +612,7 @@ priv struct Job {
 }
 
 Job : Ord {
-    fn lt(self, other: Job): bool {
+    fn lt(&self, other: &Job): bool {
         self.priority < other.priority
     }
 }

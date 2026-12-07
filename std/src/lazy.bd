@@ -37,7 +37,7 @@ Once<T> {
     /// cell.set(1)
     /// assert(cell.is_set())
     /// ```
-    fn is_set(self): bool {
+    fn is_set(&self): bool {
         self.value.len() > 0
     }
 
@@ -49,7 +49,7 @@ Once<T> {
     /// cell.set(3)
     /// assert_eq(*cell.get().unwrap(), 3)
     /// ```
-    fn get(self): Option<&T> {
+    fn get(&self): Option<&T> {
         if self.value.len() == 0 {
             return Option.None
         }
@@ -65,7 +65,7 @@ Once<T> {
     /// assert(!cell.set(2))
     /// assert_eq(*cell.get().unwrap(), 1)
     /// ```
-    fn set(mut self, own value: T): bool {
+    fn set(&mut self, value: T): bool {
         if self.value.len() > 0 {
             return false
         }
@@ -81,7 +81,7 @@ Once<T> {
     /// assert_eq(v, 7)
     /// assert_eq(*cell.get_or_init(|| 8), 7)
     /// ```
-    fn get_or_init<F: FnOnce(): T>(mut self, own init: F): &T {
+    fn get_or_init<F: FnOnce(): T>(&mut self, init: F): &T {
         if self.value.len() == 0 {
             self.value.push(init())
         }
@@ -96,7 +96,7 @@ Once<T> {
     /// assert_eq(cell.take(), Option.Some(4))
     /// assert(!cell.is_set())
     /// ```
-    fn take(mut self): Option<T> {
+    fn take(&mut self): Option<T> {
         self.value.pop()
     }
 }
@@ -121,7 +121,7 @@ Lazy<T, F> where F: FnOnce(): T {
     /// v.force()
     /// assert(v.is_forced())
     /// ```
-    fn is_forced(self): bool {
+    fn is_forced(&self): bool {
         self.value.len() > 0
     }
 
@@ -132,7 +132,7 @@ Lazy<T, F> where F: FnOnce(): T {
     /// assert_eq(*v.force(), 5)
     /// assert_eq(*v.force(), 5)
     /// ```
-    fn force(mut self): &T {
+    fn force(&mut self): &T {
         if self.value.len() == 0 {
             match self.init.take() {
                 Option.Some(f) => { self.value.push(f()) }
@@ -150,7 +150,7 @@ Lazy<T, F> where F: FnOnce(): T {
     /// v.force()
     /// assert_eq(*v.peek().unwrap(), 2)
     /// ```
-    fn peek(self): Option<&T> {
+    fn peek(&self): Option<&T> {
         if self.value.len() == 0 {
             return Option.None
         }
@@ -164,7 +164,7 @@ Lazy<T, F> where F: FnOnce(): T {
 /// let mut answer = lazy(|| 6 * 7)
 /// assert_eq(*answer.force(), 42)
 /// ```
-fn lazy<T, F: FnOnce(): T>(own init: F): Lazy<T, F> {
+fn lazy<T, F: FnOnce(): T>(init: F): Lazy<T, F> {
     Lazy { value: List<T>.new(), init: Option.Some(init) }
 }
 
@@ -238,7 +238,7 @@ priv struct Tag {
 }
 
 Tag : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("drop {self.id}"))
     }
 }

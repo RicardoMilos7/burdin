@@ -467,7 +467,7 @@ with harness.temporary_dir("burdin-doc-std-") as work:
     for impl in ["Iterable&lt;(&amp;K, &amp;V)&gt;", "FromIterator&lt;(K, V)&gt;"]:
         check(f'id="impl.{impl}"' in map_page, f"std: the Map page lists `{impl}`")
     iterator = page(site, "iter/interface.Iterator.html")
-    check('id="method.peekable"' in iterator and "peekable(own self)" in iterator, "std: `peekable` is on the Iterator page")
+    check('id="method.peekable"' in iterator and "peekable(self)" in iterator, "std: `peekable` is on the Iterator page")
     index = page(site, "search-index.js")
     check('"u":"fs/index.html"' in index and '"n":"peekable"' in index, "std: the search index names the modules and methods")
     check_site_integrity(site, "std site", allow_external=True)

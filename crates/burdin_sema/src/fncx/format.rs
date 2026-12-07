@@ -517,11 +517,38 @@ impl FnCx<'_> {
             _ => return None,
         };
         let formatter_ty = self.globals.std_struct_ty("Formatter")?;
-        if args.len() != 1 || !args[0].mut_marker || !self.formattable(&recv.ty, debug) {
+        if args.len() != 1 || !self.formattable(&recv.ty, debug) {
             return None;
         }
-        let ast::ExprKind::Name { name: f_name, .. } = &args[0].expr.kind else { return None };
-        let f = self.expr(&args[0].expr, Some(&formatter_ty));
+        // The formatter is a name: `mut f` before edition 2027, and `f` (a `&mut Formatter`) or `&mut f` from then on.
+        let modern = self.explicit_borrows();
+        let written = match &args[0].expr.kind {
+            ast::ExprKind::Unary(ast::UnOp::RefMut, inner) if modern => &inner.kind,
+            kind => kind,
+        };
+        let ast::ExprKind::Name { name: f_name, .. } = written else { return None };
+        if !modern && !args[0].mut_marker {
+            return None;
+        }
+        // The parameter `mut f: Formatter` of `fmt` and `debug` (`&mut Formatter` from edition 2027, BP14).
+        let param = tir::ParamSig {
+            ty: formatter_ty.clone(),
+            by_ref: true,
+            mut_param: true,
+            own: false,
+            exclusive: true,
+            name: None,
+            default: None,
+            written: tir::ParamSurface::Legacy,
+            call_form: tir::ArgForm::RefMut,
+        };
+        let f = if modern {
+            self.call_arg(&name.name, &param, &args[0], Some(&formatter_ty))
+        } else {
+            let f = self.expr(&args[0].expr, Some(&formatter_ty));
+            self.deprecated_call_arg(&param, &args[0], &f);
+            f
+        };
         if f.ty != formatter_ty {
             return None;
         }

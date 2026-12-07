@@ -593,11 +593,11 @@ fn str.eq_ignore_ascii_case(self, other: str): bool {
 /// s.make_ascii_lowercase()
 /// assert_eq(s, String.from("Äb"))
 /// ```
-fn String.make_ascii_lowercase(mut self) {
+fn String.make_ascii_lowercase(&mut self) {
     if self.len() == 0 {
         return
     }
-    let mut bytes = __string_into_bytes(mem.replace(mut self, String.new()))
+    let mut bytes = __string_into_bytes(mem.replace(self, String.new()))
     let mut i: usize = 0
     while i < bytes.len() {
         let b = bytes[i]
@@ -607,7 +607,7 @@ fn String.make_ascii_lowercase(mut self) {
         i = i + 1
     }
     let mut out = unsafe { __bytes_into_string(bytes) }
-    mem.swap(mut self, mut out)
+    mem.swap(self, &mut out)
 }
 
 /// Converts `a`-`z` to `A`-`Z` in place; every other byte is unchanged.
@@ -617,11 +617,11 @@ fn String.make_ascii_lowercase(mut self) {
 /// s.make_ascii_uppercase()
 /// assert_eq(s, String.from("äB"))
 /// ```
-fn String.make_ascii_uppercase(mut self) {
+fn String.make_ascii_uppercase(&mut self) {
     if self.len() == 0 {
         return
     }
-    let mut bytes = __string_into_bytes(mem.replace(mut self, String.new()))
+    let mut bytes = __string_into_bytes(mem.replace(self, String.new()))
     let mut i: usize = 0
     while i < bytes.len() {
         let b = bytes[i]
@@ -631,7 +631,7 @@ fn String.make_ascii_uppercase(mut self) {
         i = i + 1
     }
     let mut out = unsafe { __bytes_into_string(bytes) }
-    mem.swap(mut self, mut out)
+    mem.swap(self, &mut out)
 }
 
 /// Whether every character is in the ASCII range.

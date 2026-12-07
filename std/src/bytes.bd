@@ -61,7 +61,7 @@ BytesMut {
     /// let b = BytesMut.from_list(BytesMut.from_text("ab").to_list())
     /// assert_eq(b.len(), 2)
     /// ```
-    fn from_list(own data: List<u8>): BytesMut {
+    fn from_list(data: List<u8>): BytesMut {
         BytesMut { data: data }
     }
 
@@ -81,7 +81,7 @@ BytesMut {
     /// let b = BytesMut.from_text("abc")
     /// assert_eq(b.len(), 3)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.data.len()
     }
 
@@ -90,7 +90,7 @@ BytesMut {
     /// ```
     /// assert(BytesMut.new().is_empty())
     /// ```
-    fn is_empty(self): bool {
+    fn is_empty(&self): bool {
         self.data.len() == 0
     }
 
@@ -101,7 +101,7 @@ BytesMut {
     /// assert_eq(b.get(1), Option.Some(98))
     /// assert_eq(b.get(2), Option.None)
     /// ```
-    fn get(self, i: usize): Option<u8> {
+    fn get(&self, i: usize): Option<u8> {
         if i >= self.data.len() {
             return Option.None
         }
@@ -115,7 +115,7 @@ BytesMut {
     /// b.push(7)
     /// assert_eq(b[0], 7)
     /// ```
-    fn push(mut self, byte: u8) {
+    fn push(&mut self, byte: u8) {
         self.data.push(byte)
     }
 
@@ -126,7 +126,7 @@ BytesMut {
     /// b.extend(BytesMut.from_text("bc").as_slice())
     /// assert_eq(b.len(), 3)
     /// ```
-    fn extend(mut self, bytes: [u8]) {
+    fn extend(&mut self, bytes: [u8]) {
         let n = bytes.len()
         if n == 0 {
             return
@@ -144,7 +144,7 @@ BytesMut {
     /// b.push_text("hi")
     /// assert_eq(b.len(), 2)
     /// ```
-    fn push_text(mut self, text: str) {
+    fn push_text(&mut self, text: str) {
         self.extend(text.as_bytes())
     }
 
@@ -157,7 +157,7 @@ BytesMut {
     /// b.truncate(10)
     /// assert_eq(b.len(), 2)
     /// ```
-    fn truncate(mut self, len: usize) {
+    fn truncate(&mut self, len: usize) {
         if len < self.data.len() {
             self.data.len = len
         }
@@ -170,7 +170,7 @@ BytesMut {
     /// b.clear()
     /// assert(b.is_empty())
     /// ```
-    fn clear(mut self) {
+    fn clear(&mut self) {
         self.data.clear()
     }
 
@@ -181,7 +181,7 @@ BytesMut {
     /// let s = b.as_slice()
     /// assert_eq(s[1], 98)
     /// ```
-    fn as_slice(self): [u8] {
+    fn as_slice(&self): [u8] {
         self.data.as_slice()
     }
 
@@ -192,7 +192,7 @@ BytesMut {
     /// let list = b.into_list()
     /// assert_eq(list.len(), 2)
     /// ```
-    fn into_list(own self): List<u8> {
+    fn into_list(self): List<u8> {
         self.data
     }
 
@@ -204,7 +204,7 @@ BytesMut {
     /// assert_eq(list[0], 97)
     /// assert_eq(b.len(), 2)
     /// ```
-    fn to_list(self): List<u8> {
+    fn to_list(&self): List<u8> {
         self.as_slice().to_list()
     }
 
@@ -215,13 +215,13 @@ BytesMut {
     /// let frozen = b.freeze()
     /// assert_eq(frozen.to_hex(), String.from("6869"))
     /// ```
-    fn freeze(own self): Bytes {
+    fn freeze(self): Bytes {
         Bytes.from_list(self.data)
     }
 }
 
 BytesMut : Index<u8> {
-    fn index(self, i: usize): &u8 {
+    fn index(&self, i: usize): &u8 {
         if i >= self.data.len() {
             panic("BytesMut index out of bounds")
         }
@@ -230,7 +230,7 @@ BytesMut : Index<u8> {
 }
 
 BytesMut : IndexMut<u8> {
-    fn index_mut(mut self, i: usize): &mut u8 {
+    fn index_mut(&mut self, i: usize): &mut u8 {
         if i >= self.data.len() {
             panic("BytesMut index out of bounds")
         }
@@ -239,14 +239,14 @@ BytesMut : IndexMut<u8> {
 }
 
 BytesMut : Eq {
-    fn eq(self, other: BytesMut): bool {
+    fn eq(&self, other: &BytesMut): bool {
         same_bytes(self.as_slice(), other.as_slice())
     }
 }
 
 BytesMut : Debug {
-    fn debug(self, mut f: Formatter) {
-        debug_bytes("BytesMut", self.as_slice(), mut f)
+    fn debug(&self, f: &mut Formatter) {
+        debug_bytes("BytesMut", self.as_slice(), f)
     }
 }
 
@@ -267,7 +267,7 @@ Bytes {
     /// let b = Bytes.from_list(BytesMut.from_text("ab").to_list())
     /// assert_eq(b.len(), 2)
     /// ```
-    fn from_list(own data: List<u8>): Bytes {
+    fn from_list(data: List<u8>): Bytes {
         let len = data.len()
         unsafe {
             let ptr = data.ptr
@@ -291,7 +291,7 @@ Bytes {
     /// let b = Bytes.from_text("four")
     /// assert_eq(b.len(), 4)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.len
     }
 
@@ -301,7 +301,7 @@ Bytes {
     /// assert(Bytes.new().is_empty())
     /// assert(!Bytes.from_text("x").is_empty())
     /// ```
-    fn is_empty(self): bool {
+    fn is_empty(&self): bool {
         self.len == 0
     }
 
@@ -312,7 +312,7 @@ Bytes {
     /// assert_eq(b.get(0), Option.Some(97))
     /// assert_eq(b.get(5), Option.None)
     /// ```
-    fn get(self, i: usize): Option<u8> {
+    fn get(&self, i: usize): Option<u8> {
         if i >= self.len {
             return Option.None
         }
@@ -326,7 +326,7 @@ Bytes {
     /// let s = b.as_slice()
     /// assert_eq(s.len(), 3)
     /// ```
-    fn as_slice(self): [u8] {
+    fn as_slice(&self): [u8] {
         unsafe { __slice_raw(self.ptr, self.len) }
     }
 
@@ -337,7 +337,7 @@ Bytes {
     /// let part = b.slice(1, 3)
     /// assert_eq(part.to_text(), Result.Ok(String.from("el")))
     /// ```
-    fn slice(self, from: usize, to: usize): Bytes {
+    fn slice(&self, from: usize, to: usize): Bytes {
         if from > to || to > self.len {
             panic("Bytes slice out of bounds")
         }
@@ -354,7 +354,7 @@ Bytes {
     /// assert_eq(left.len(), 2)
     /// assert_eq(right.len(), 3)
     /// ```
-    fn split_at(self, mid: usize): (Bytes, Bytes) {
+    fn split_at(&self, mid: usize): (Bytes, Bytes) {
         (self.slice(0, mid), self.slice(mid, self.len))
     }
 
@@ -365,7 +365,7 @@ Bytes {
     /// let list = b.to_list()
     /// assert_eq(list[1], 98)
     /// ```
-    fn to_list(self): List<u8> {
+    fn to_list(&self): List<u8> {
         self.as_slice().to_list()
     }
 
@@ -374,7 +374,7 @@ Bytes {
     /// ```
     /// assert_eq(Bytes.from_text("hi").to_text(), Result.Ok(String.from("hi")))
     /// ```
-    fn to_text(self): Result<String, DecodeError> {
+    fn to_text(&self): Result<String, DecodeError> {
         from_utf8(self.as_slice())
     }
 
@@ -383,13 +383,13 @@ Bytes {
     /// ```
     /// assert_eq(Bytes.from_text("hi").to_hex(), String.from("6869"))
     /// ```
-    fn to_hex(self): String {
+    fn to_hex(&self): String {
         hex_encode(self.as_slice())
     }
 }
 
 Bytes : Index<u8> {
-    fn index(self, i: usize): &u8 {
+    fn index(&self, i: usize): &u8 {
         if i >= self.len {
             panic("Bytes index out of bounds")
         }
@@ -398,14 +398,14 @@ Bytes : Index<u8> {
 }
 
 Bytes : Eq {
-    fn eq(self, other: Bytes): bool {
+    fn eq(&self, other: &Bytes): bool {
         same_bytes(self.as_slice(), other.as_slice())
     }
 }
 
 Bytes : Debug {
-    fn debug(self, mut f: Formatter) {
-        debug_bytes("Bytes", self.as_slice(), mut f)
+    fn debug(&self, f: &mut Formatter) {
+        debug_bytes("Bytes", self.as_slice(), f)
     }
 }
 
@@ -428,7 +428,7 @@ priv fn same_bytes(a: [u8], b: [u8]): bool {
 }
 
 /// Writes `Name[1, 2, 3]`.
-priv fn debug_bytes(name: str, bytes: [u8], mut f: Formatter) {
+priv fn debug_bytes(name: str, bytes: [u8], f: &mut Formatter) {
     f.write_str(name)
     f.write_str("[")
     let mut i: usize = 0
@@ -436,7 +436,7 @@ priv fn debug_bytes(name: str, bytes: [u8], mut f: Formatter) {
         if i > 0 {
             f.write_str(", ")
         }
-        bytes[i].debug(mut f)
+        bytes[i].debug(f)
         i = i + 1
     }
     f.write_str("]")

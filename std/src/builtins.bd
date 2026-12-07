@@ -24,7 +24,7 @@ fn panic(message: str): !
 fn embed(path: str): str
 
 /// Returns `value` unchanged through an optimizer barrier, preventing dead-code elimination or constant folding.
-fn black_box<T>(own value: T): T
+fn black_box<T>(value: T): T
 
 /// The owning, growable UTF-8 text.
 struct String {}
@@ -39,46 +39,46 @@ fn String.from(s: str): String
 fn String.with_capacity(capacity: usize): String
 
 /// Appends the text.
-fn String.push_str(mut self, s: str)
+fn String.push_str(&mut self, s: str)
 
 /// Appends one character.
-fn String.push(mut self, c: char)
+fn String.push(&mut self, c: char)
 
 /// The length in bytes, not characters.
-fn String.len(self): usize
+fn String.len(&self): usize
 
 /// Whether the text starts with `prefix`.
-fn String.starts_with(self, prefix: str): bool
+fn String.starts_with(&self, prefix: str): bool
 
 /// The byte offset of the first `c`.
-fn String.find(self, c: char): Option<usize>
+fn String.find(&self, c: char): Option<usize>
 
 /// The byte offset of the first `needle`.
-fn String.find_str(self, needle: str): Option<usize>
+fn String.find_str(&self, needle: str): Option<usize>
 
 /// A `str` view of the text.
-fn String.as_str(self): str
+fn String.as_str(&self): str
 
 /// A view of the UTF-8 bytes; copies nothing.
-fn String.as_bytes(self): [u8]
+fn String.as_bytes(&self): [u8]
 
 /// The buffer's capacity in bytes.
-fn String.capacity(self): usize
+fn String.capacity(&self): usize
 
 /// Room for `additional` more bytes.
-fn String.reserve(mut self, additional: usize)
+fn String.reserve(&mut self, additional: usize)
 
 /// Shrinks the buffer to the length.
-fn String.shrink_to_fit(mut self)
+fn String.shrink_to_fit(&mut self)
 
 /// Inserts the text at a character boundary.
-fn String.insert_str(mut self, byte_idx: usize, s: str)
+fn String.insert_str(&mut self, byte_idx: usize, s: str)
 
 /// Replaces the bytes `from..to` with the text.
-fn String.replace_range(mut self, from: usize, to: usize, s: str)
+fn String.replace_range(&mut self, from: usize, to: usize, s: str)
 
 /// A deep copy of the buffer.
-fn String.clone(self): String
+fn String.clone(&self): String
 
 /// A read-only view of UTF-8 text; a string literal has this type.
 struct str {}
@@ -660,7 +660,7 @@ fn char.to_string(self): String
 // `context` is the one method of them the compiler provides (`spec/errors.md`, ERR6).
 
 /// Prefixes a context message to the error.
-fn Result<T, E>.context(own self, message: str): Result<T, AnyError>
+fn Result<T, E>.context(self, message: str): Result<T, AnyError>
 
 /// One value in its own allocation.
 struct Heap<T> {}
@@ -687,16 +687,16 @@ fn [T].last(self): Option<&T>
 fn [T].to_list(self): List<T>
 
 /// Swaps two values; panics when an index is out of bounds.
-fn [T].swap(mut self, a: usize, b: usize)
+fn [T].swap(&mut self, a: usize, b: usize)
 
 /// Sets every value to a clone of `value`.
-fn [T].fill(mut self, value: T)
+fn [T].fill(&mut self, value: T)
 
 /// Copies `other` in; panics on a length mismatch.
-fn [T].copy_from_slice(mut self, other: [T])
+fn [T].copy_from_slice(&mut self, other: [T])
 
 /// Clones `other` in; panics on a length mismatch.
-fn [T].clone_from_slice(mut self, other: [T])
+fn [T].clone_from_slice(&mut self, other: [T])
 
 /// Iterates over the values, to change them: `std`'s `IterMut` over an exclusive view of the array.
-fn [T; N].iter_mut(mut self): IterMut<&mut [T; N]>
+fn [T; N].iter_mut(&mut self): IterMut<&mut [T; N]>

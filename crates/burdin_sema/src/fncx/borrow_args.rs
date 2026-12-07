@@ -22,10 +22,33 @@ pub(super) fn prefix_safe(e: &ast::Expr) -> bool {
             | K::Index(..)
             | K::Call(..)
             | K::Str(_)
+            | K::Int(_)
+            | K::Float(_)
+            | K::Char(_)
+            | K::Bool(_)
+            | K::Unit
+            | K::Interp(_)
+            | K::Unary(..)
+            | K::Try(_)
+            | K::TypeArgs(..)
+            | K::DynField(..)
             | K::StructLit(..)
             | K::Array(_)
+            | K::ArrayRepeat(..)
             | K::Tuple(_)
     )
+}
+
+/// The edits that write `&` before an argument: the `&` alone where it applies to all of the argument, and
+/// `&(...)` around any other expression (`a + b`, `x as T`).
+fn borrow_edits(expr: &ast::Expr) -> Vec<burdin_diag::Edit> {
+    let file = expr.span.file;
+    let edit = |at: u32, text: &str| burdin_diag::Edit { span: Span::new(file, at, at), replacement: text.to_string() };
+    if prefix_safe(expr) {
+        vec![edit(expr.span.lo, "&")]
+    } else {
+        vec![edit(expr.span.lo, "&("), edit(expr.span.hi, ")")]
+    }
 }
 
 /// `&inner` or `&mut inner`: whether it is mutable, the operand, and the span of the operator and the whitespace
@@ -40,17 +63,170 @@ fn peel(e: &ast::Expr) -> Option<(bool, &ast::Expr, Span)> {
 }
 
 impl FnCx<'_> {
+    /// The edition the function being checked follows: its package's, except that a generated function is written in
+    /// the forms before edition 2027 (BP12).
+    pub(super) fn edition(&self) -> crate::Edition {
+        let edition = self.globals.edition_of(self.module);
+        if self.generated { edition.min(crate::Edition::E2026) } else { edition }
+    }
+
+    /// Whether a use of a form edition 2027 changes is reported here (BP12): the package is at edition 2026, the code
+    /// is the program's own, and this is the function as written, not one instance of it, whose parameters are known
+    /// types and whose report would be the template's again.
+    pub(super) fn deprecates(&self) -> bool {
+        self.globals.edition_of(self.module) == crate::Edition::E2026
+            && !self.generated
+            && (self.symbolic || self.subst.is_empty())
+    }
+
+    /// How edition 2027 writes a parameter of this function that is written in the pre-2027 forms: `Ref` when it
+    /// becomes `&T`, `RefMut` when it becomes `&mut T`, and `None` for any other local, and for a parameter that
+    /// stays a value (BP13).
+    pub(super) fn migrating_param(&self, local: tir::LocalId) -> Option<tir::ArgForm> {
+        self.legacy_forms
+            .iter()
+            .find(|(id, _)| *id == local)
+            .map(|(_, form)| *form)
+            .filter(|form| *form != tir::ArgForm::Value)
+    }
+
+    /// Edition 2026 deprecates `&x` and `&mut x` of a parameter that edition 2027 makes a reference: the borrow of
+    /// the reference would be a `&&T`, so the fix reborrows what it points to, `&*x` (`spec/reference-parameters.md`,
+    /// BP13).
+    pub(super) fn deprecated_borrow_of_param(
+        &mut self,
+        place: &tir::Expr,
+        written: &ast::Expr,
+        mutable: bool,
+        span: Span,
+    ) {
+        if !self.deprecates() {
+            return;
+        }
+        let tir::ExprKind::Local(id) = &place.kind else { return };
+        let Some(form) = self.migrating_param(*id) else { return };
+        if !matches!(written.kind, ast::ExprKind::Name { .. } | ast::ExprKind::SelfValue) {
+            return;
+        }
+        // A `&mut` reborrow needs a `mut` parameter; the read-only one is reported as before.
+        if mutable && form != tir::ArgForm::RefMut {
+            return;
+        }
+        let reference = if form == tir::ArgForm::RefMut { "`&mut T`" } else { "`&T`" };
+        self.diags
+            .warning(
+                Code::DEPRECATED,
+                span,
+                format!("edition 2027 makes this parameter {reference}, so borrowing it again borrows the reference: write `&*x`"),
+            )
+            .label(span, "a borrow of a parameter that becomes a reference")
+            .suggest_safe(
+                Span::new(written.span.file, written.span.lo, written.span.lo),
+                "reborrow what the parameter points to",
+                "*",
+            )
+            .note_without_span("`burdin fix --migrate` applies the fix and moves the package to the next edition");
+    }
+
+    /// Edition 2026 deprecates `*x` of a `Heap<T>` parameter that edition 2027 makes a reference: `*x` would then be
+    /// the `Heap<T>` and not the value in it, so the fix reads through the reference first, `**x` (BP13).
+    pub(super) fn deprecated_deref_of_param(&mut self, operand: &tir::Expr, written: &ast::Expr, span: Span) {
+        if !self.deprecates() || !matches!(operand.ty, Ty::Heap(..)) {
+            return;
+        }
+        let tir::ExprKind::Local(id) = &operand.kind else { return };
+        if self.migrating_param(*id).is_none()
+            || !matches!(written.kind, ast::ExprKind::Name { .. } | ast::ExprKind::SelfValue)
+        {
+            return;
+        }
+        self.diags
+            .warning(
+                Code::DEPRECATED,
+                span,
+                "edition 2027 makes this parameter a reference, so `*x` is the `Heap` and not its value: write `**x`",
+            )
+            .label(span, "a dereference of a parameter that becomes a reference")
+            .suggest_safe(
+                Span::new(written.span.file, written.span.lo, written.span.lo),
+                "read through the reference first",
+                "*",
+            )
+            .note_without_span("`burdin fix --migrate` applies the fix and moves the package to the next edition");
+    }
+
+    /// Edition 2026 deprecates `x.clone()` of a parameter that edition 2027 makes a reference: cloning a reference
+    /// clones the reference, so the fix reads through it, `(*x).clone()` (BP13).
+    pub(super) fn deprecated_clone_of_param(&mut self, recv: &tir::Expr) {
+        if !self.deprecates() {
+            return;
+        }
+        let tir::ExprKind::Local(id) = &recv.kind else { return };
+        if self.migrating_param(*id).is_none() {
+            return;
+        }
+        let at = |at: u32, text: &str| burdin_diag::Edit {
+            span: Span::new(recv.span.file, at, at),
+            replacement: text.to_string(),
+        };
+        self.diags
+            .warning(
+                Code::DEPRECATED,
+                recv.span,
+                "edition 2027 makes this parameter a reference, and cloning a reference clones the reference: write `(*x).clone()`",
+            )
+            .label(recv.span, "a parameter that becomes a reference")
+            .suggest_edits(
+                "clone what the parameter points to",
+                vec![at(recv.span.lo, "(*"), at(recv.span.hi, ")")],
+                Applicability::MachineApplicable,
+            )
+            .note_without_span("`burdin fix --migrate` applies the fix and moves the package to the next edition");
+    }
+
+    /// The place a compiler-provided function (`swap`, `replace`) takes exclusively: `mut x` before edition 2027, and
+    /// `&mut x` or a `&mut T` value from then on, like the parameter of any function (BP3).
+    pub(super) fn mut_place_arg(&mut self, name: &str, a: &ast::Arg) -> tir::Expr {
+        let param = ParamSig {
+            mut_param: true,
+            exclusive: true,
+            by_ref: true,
+            call_form: tir::ArgForm::RefMut,
+            ..ParamSig::plain(Ty::Error)
+        };
+        self.call_arg(name, &param, a, None)
+    }
+
     /// Whether this package is at edition 2027, where a borrow is written at the call (BP3).
     pub(super) fn explicit_borrows(&self) -> bool {
-        self.globals.edition_of(self.module) >= crate::Edition::E2027
+        self.edition() >= crate::Edition::E2027
     }
 
     /// Checks one written argument against its parameter. Before edition 2027, and for an argument the compiler
     /// wrote itself, the argument is checked as an expression and the markers are checked by the caller; from
     /// edition 2027 on it is checked as its parameter takes it (BP3).
     pub(super) fn call_arg(&mut self, name: &str, p: &ParamSig, a: &ast::Arg, hint: Option<&Ty>) -> tir::Expr {
-        if !self.explicit_borrows() || a.synthetic {
-            return self.expr_arg(&a.expr, hint, p.mut_param);
+        if !self.explicit_borrows() {
+            let e = self.expr_arg(&a.expr, hint, p.mut_param);
+            self.deprecated_call_arg(p, a, &e);
+            return e;
+        }
+        if a.synthetic {
+            // An argument the compiler wrote names a place of the parameter's type, so a name that holds a reference
+            // (a `&mut Formatter` parameter) is read through it.
+            let e = self.expr_arg(&a.expr, hint, p.mut_param);
+            return match &e.ty {
+                Ty::Ref { inner, .. }
+                    if !matches!(
+                        p.ty,
+                        Ty::Ref { .. } | Ty::Param(_) | Ty::Projection { .. } | Ty::Error | Ty::Any(_) | Ty::Fn { .. }
+                    ) =>
+                {
+                    let (inner, span) = ((**inner).clone(), e.span);
+                    mk(tir::ExprKind::DerefRef(Box::new(e)), inner, span)
+                }
+                _ => e,
+            };
         }
         let form = p.call_form;
         let expr = &a.expr;
@@ -91,13 +267,20 @@ impl FnCx<'_> {
         hint: Option<&Ty>,
     ) -> tir::Expr {
         let Some((_, inner, op)) = peeled.filter(|_| !a.mut_marker) else {
-            return self.expr_arg(&a.expr, hint, false);
+            let e = self.expr_arg(&a.expr, hint, false);
+            return self.instance_value_arg(e, p);
         };
         if matches!(
             p.ty,
             Ty::Ref { .. } | Ty::Param(_) | Ty::Projection { .. } | Ty::Error | Ty::Any(_) | Ty::Fn { .. }
         ) {
             return self.expr_arg(&a.expr, hint, false);
+        }
+        // An instance of a generic body calls the impl a bound's method resolves to, whose parameter may be a `Copy`
+        // value where the interface wrote `&Self`: the template was checked against the interface, which is where
+        // the written form is judged, and the borrow is dropped here.
+        if !self.symbolic && !self.subst.is_empty() {
+            return self.expr_arg(inner, hint, false);
         }
         let d = self.diags.error(
             Code::TYPE_MISMATCH,
@@ -109,6 +292,21 @@ impl FnCx<'_> {
         // The value is not passed on: moving it here would report a second error for the same mistake.
         self.expr_arg(inner, hint, false);
         error_expr(a.expr.span)
+    }
+
+    /// In an instance of generic code, a `&T` value that the template passed to a bound's `&Self` parameter reaches the
+    /// impl's by-value `Copy` parameter, which is the same internal convention (BP14): the value is read through it.
+    fn instance_value_arg(&mut self, e: tir::Expr, p: &ParamSig) -> tir::Expr {
+        if self.symbolic || self.subst.is_empty() {
+            return e;
+        }
+        match &e.ty {
+            Ty::Ref { inner, .. } if **inner == p.ty && self.globals.is_copy(&p.ty) => {
+                let (ty, span) = ((**inner).clone(), e.span);
+                mk(tir::ExprKind::DerefRef(Box::new(e)), ty, span)
+            }
+            _ => e,
+        }
     }
 
     /// The argument of a parameter that borrows shared: `&place`, or a `&T` value, which is reborrowed.
@@ -157,9 +355,7 @@ impl FnCx<'_> {
                     format!("this parameter of `{name}` borrows its argument: expected `&{}`, found `{found}`", p.ty),
                 );
                 d.label(expr.span, "write `&` to borrow it");
-                if prefix_safe(expr) {
-                    d.suggest_safe(Span::new(expr.span.file, expr.span.lo, expr.span.lo), "borrow the argument", "&");
-                }
+                d.suggest_edits("borrow the argument", borrow_edits(expr), Applicability::MachineApplicable);
                 e
             }
         }
@@ -230,21 +426,22 @@ impl FnCx<'_> {
     /// takes the callee's signature as it is today, so the call and the migrated signature agree. An argument that is
     /// itself a parameter of this function becomes a reference with its own migration, so it needs no `&`.
     pub(super) fn deprecated_call_arg(&mut self, p: &ParamSig, a: &ast::Arg, arg: &tir::Expr) {
-        if self.globals.edition_of(self.module) != crate::Edition::E2026 || a.synthetic || arg.ty == Ty::Error {
+        // An argument the compiler checked itself stands in the list as a `()` placeholder (`checked_arg`): it is not
+        // text the program wrote.
+        let placeholder = matches!(a.expr.kind, ast::ExprKind::Unit) && arg.ty != Ty::Unit;
+        if !self.deprecates() || a.synthetic || placeholder || arg.ty == Ty::Error {
             return;
         }
         let expr = &a.expr;
         let file = expr.span.file;
         // What the argument is, when it is one of this function's own parameters: a read-only one will be `&T`, a
         // `mut` one `&mut T`.
-        let own_param = match &arg.kind {
-            tir::ExprKind::Local(id) if self.param_locals.contains(id) => {
-                let local = &self.locals[id.0];
-                Some((local.by_ref && local.mutable, local.by_ref && !local.mutable))
-            }
+        let form = match &arg.kind {
+            tir::ExprKind::Local(id) => self.migrating_param(*id),
             _ => None,
         };
-        let (own_mut, own_read) = own_param.unwrap_or((false, false));
+        let (own_mut, own_read) = (form == Some(tir::ArgForm::RefMut), form == Some(tir::ArgForm::Ref));
+
         let note = "`burdin fix --migrate` applies the fix and moves the package to the next edition";
         if a.mut_marker && p.mut_param {
             let marker = a.mut_span.map(|m| Span::new(m.file, m.lo, expr.span.lo));
@@ -263,9 +460,13 @@ impl FnCx<'_> {
                 .note_without_span(note);
             return;
         }
-        if p.call_form == tir::ArgForm::Ref && !a.mut_marker && prefix_safe(expr) && !own_read {
+        if p.call_form == tir::ArgForm::Ref && !a.mut_marker && !own_read {
             // A `mut` parameter handed to a shared one is reborrowed shared: `&*x`.
-            let text = if own_mut { "&*" } else { "&" };
+            let edits = if own_mut && prefix_safe(expr) {
+                vec![burdin_diag::Edit { span: Span::new(file, expr.span.lo, expr.span.lo), replacement: "&*".into() }]
+            } else {
+                borrow_edits(expr)
+            };
             self.diags
                 .warning(
                     Code::DEPRECATED,
@@ -273,7 +474,7 @@ impl FnCx<'_> {
                     "edition 2027 borrows this argument at the call: write `&` before it",
                 )
                 .label(expr.span, "borrowed by the parameter")
-                .suggest_safe(Span::new(file, expr.span.lo, expr.span.lo), "borrow the argument", text)
+                .suggest_edits("borrow the argument", edits, Applicability::MachineApplicable)
                 .note_without_span(note);
         }
     }

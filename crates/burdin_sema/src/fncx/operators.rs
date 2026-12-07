@@ -17,12 +17,45 @@ impl FnCx<'_> {
         self.write_place = true;
         let place = self.expr(lhs, None);
         self.write_place = saved;
+        let before = self.diags.len();
         let rhs = self.expr(rhs, Some(&place.ty));
         let rhs = self.coerce_arg(rhs, &place.ty);
         let origin_msg = format!("expected `{}` because of this variable's type", place.ty);
         let rhs = self.expect_ty_from(rhs, &place.ty, Some((place.span, origin_msg.as_str())));
         self.check_assign_target(&place, lhs.span, "=");
+        self.suggest_write_through(before, &place, lhs);
         mk(tir::ExprKind::Assign(Box::new(place), Box::new(rhs)), Ty::Unit, span)
+    }
+
+    /// From edition 2027 a `&mut T` parameter is a reference, so writing the place it points to is `*x = v`; a write
+    /// to the parameter itself is refused. Every diagnostic recorded since `before` that this write caused gets the
+    /// one fix, a `*` before the name (`spec/reference-parameters.md`, BP13).
+    fn suggest_write_through(&mut self, before: usize, place: &tir::Expr, lhs: &ast::Expr) {
+        if self.generated || self.edition() < crate::Edition::E2027 {
+            return;
+        }
+        let tir::ExprKind::Local(id) = &place.kind else { return };
+        if !self.locals[id.0].ref_param || !matches!(place.ty, Ty::Ref { mutable: true, .. }) {
+            return;
+        }
+        if !matches!(lhs.kind, ast::ExprKind::Name { .. } | ast::ExprKind::SelfValue) {
+            return;
+        }
+        let edit = burdin_diag::Edit {
+            span: Span::new(lhs.span.file, lhs.span.lo, lhs.span.lo),
+            replacement: "*".to_string(),
+        };
+        for index in before..self.diags.len() {
+            if let Some(d) = self.diags.get_mut(index)
+                && matches!(d.code, Code::TYPE_MISMATCH | Code::IMMUTABLE)
+            {
+                d.suggest_edits(
+                    "write through the reference with `*`",
+                    vec![edit.clone()],
+                    burdin_diag::Applicability::MachineApplicable,
+                );
+            }
+        }
     }
 
     /// `place op= value` (`spec/compound-assignment.md`). On a built-in type the place and the value are checked as the
@@ -43,6 +76,7 @@ impl FnCx<'_> {
         let place = self.expr(lhs, None);
         self.write_place = saved;
         let shift = matches!(op, B::Shl | B::Shr);
+        let before = self.diags.len();
         // The value is read through a reference to a scalar (OP15); the place is not: writing through a
         // reference stays explicit (`*r += 1`).
         let rhs = if shift {
@@ -72,6 +106,7 @@ impl FnCx<'_> {
         if !allowed {
             // Shifts are integer-only on every type (OP1), so a user type here is E0003 too.
             self.diags.error(Code::TYPE_MISMATCH, lhs.span, format!("`{op_text}` cannot be applied to `{}`", place.ty));
+            self.suggest_write_through(before, &place, lhs);
             return error_expr(span);
         }
         if shift && !matches!(rhs.ty, Ty::Int(_) | Ty::Error | Ty::Never) {
@@ -196,12 +231,82 @@ impl FnCx<'_> {
                         expect.filter(|t| t.is_numeric()).cloned()
                     };
                     let right = self.operand(r, hint.as_ref());
-                    return self.binary_checked(op, left, right, span, op_name);
+                    return self.binary_fixing_refs((l, r), left, right, op, span, op_name);
                 }
-                let (l, r) = self.operands(l, r, if comparison { None } else { expect });
-                self.binary_checked(op, l, r, span, op_name)
+                let (lt, rt) = self.operands(l, r, if comparison { None } else { expect });
+                self.binary_fixing_refs((l, r), lt, rt, op, span, op_name)
             }
         }
+    }
+
+    /// [`Self::binary_checked`] for operands written in the source. From edition 2027 an operand that is a reference to
+    /// something other than a scalar is not read through (OP15), so a comparison or an operator of two references,
+    /// or a reference and a value, is E0003; when the referents agree, the one fix is a `*` before each reference
+    /// (`spec/reference-parameters.md`, BP13).
+    fn binary_fixing_refs(
+        &mut self,
+        written: (&ast::Expr, &ast::Expr),
+        l: tir::Expr,
+        r: tir::Expr,
+        op: ast::BinOp,
+        span: Span,
+        op_name: &str,
+    ) -> tir::Expr {
+        let fix = self.deref_operands_fix(written, &l, &r);
+        let before = self.diags.len();
+        let out = self.binary_checked(op, l, r, span, op_name);
+        if let Some(edits) = fix
+            && self.diags.len() > before
+            && let Some(d) = self.diags.get_mut(before)
+            && d.code == Code::TYPE_MISMATCH
+        {
+            d.suggest_edits(
+                "read the operands through their references with `*`",
+                edits,
+                burdin_diag::Applicability::MachineApplicable,
+            );
+        }
+        out
+    }
+
+    /// The `*` edits that read two operands through their references, when both are written so that a prefix `*`
+    /// applies to all of one, and what is left after them has one type.
+    fn deref_operands_fix(
+        &self,
+        written: (&ast::Expr, &ast::Expr),
+        l: &tir::Expr,
+        r: &tir::Expr,
+    ) -> Option<Vec<burdin_diag::Edit>> {
+        if self.generated || self.edition() < crate::Edition::E2027 {
+            return None;
+        }
+        let peel = |t: &Ty| -> (usize, Ty) {
+            let mut depth = 0;
+            let mut t = t;
+            while let Ty::Ref { inner, .. } = t {
+                depth += 1;
+                t = inner;
+            }
+            (depth, t.clone())
+        };
+        let ((ld, lt), (rd, rt)) = (peel(&l.ty), peel(&r.ty));
+        if ld + rd == 0 || !compatible(&lt, &rt) || matches!(lt, Ty::Error | Ty::Never) {
+            return None;
+        }
+        let mut edits = Vec::new();
+        for (depth, expr) in [(ld, written.0), (rd, written.1)] {
+            if depth == 0 {
+                continue;
+            }
+            if !super::borrow_args::prefix_safe(expr) {
+                return None;
+            }
+            edits.push(burdin_diag::Edit {
+                span: Span::new(expr.span.file, expr.span.lo, expr.span.lo),
+                replacement: "*".repeat(depth),
+            });
+        }
+        Some(edits)
     }
 
     /// The type checks of a binary operator whose two operands are already checked.
@@ -535,6 +640,7 @@ impl FnCx<'_> {
             }
             ast::UnOp::Deref => {
                 let e = self.expr(operand, None);
+                self.deprecated_deref_of_param(&e, operand, span);
                 match &e.ty {
                     Ty::Heap(inner, _) => {
                         let inner = (**inner).clone();
@@ -575,6 +681,7 @@ impl FnCx<'_> {
                     self.diags.error(Code::TYPE_MISMATCH, span, "`&` needs a place to borrow");
                     return error_expr(span);
                 }
+                self.deprecated_borrow_of_param(&place, operand, mutable, span);
                 if self.static_mut_borrowed(&place, span) {
                     return error_expr(span);
                 }

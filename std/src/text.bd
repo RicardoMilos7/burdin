@@ -267,7 +267,7 @@ Chars<str> : Iterator<char> {
     /// assert_eq(it.next(), Option.Some('😀'))
     /// assert_eq(it.next(), Option.None)
     /// ```
-    fn next(mut self): Option<char> {
+    fn next(&mut self): Option<char> {
         if self.front >= self.back {
             return Option.None
         }
@@ -287,7 +287,7 @@ Chars<str> : DoubleEndedIterator<char> {
     /// assert_eq(it.next_back(), Option.Some('a'))
     /// assert_eq(it.next_back(), Option.None)
     /// ```
-    fn next_back(mut self): Option<char> {
+    fn next_back(&mut self): Option<char> {
         if self.front >= self.back {
             return Option.None
         }
@@ -324,7 +324,7 @@ CharIndices<str> : Iterator<(usize, char)> {
     /// assert_eq(it.next(), Option.Some((0, 'é')))
     /// assert_eq(it.next(), Option.Some((2, 'x')))
     /// ```
-    fn next(mut self): Option<(usize, char)> {
+    fn next(&mut self): Option<(usize, char)> {
         if self.front >= self.back {
             return Option.None
         }
@@ -343,7 +343,7 @@ CharIndices<str> : DoubleEndedIterator<(usize, char)> {
     /// assert_eq(it.next_back(), Option.Some((2, 'x')))
     /// assert_eq(it.next_back(), Option.Some((0, 'é')))
     /// ```
-    fn next_back(mut self): Option<(usize, char)> {
+    fn next_back(&mut self): Option<(usize, char)> {
         if self.front >= self.back {
             return Option.None
         }
@@ -382,7 +382,7 @@ Split<str> : Iterator<str> {
     /// assert_eq(it.next().unwrap(), "a")
     /// assert_eq(it.next().unwrap(), "b")
     /// ```
-    fn next(mut self): Option<str> {
+    fn next(&mut self): Option<str> {
         if self.done {
             return Option.None
         }
@@ -422,7 +422,7 @@ RSplit<str> : Iterator<str> {
     /// assert_eq(it.next().unwrap(), "b")
     /// assert_eq(it.next().unwrap(), "a")
     /// ```
-    fn next(mut self): Option<str> {
+    fn next(&mut self): Option<str> {
         if self.done {
             return Option.None
         }
@@ -466,7 +466,7 @@ SplitChar<str> : Iterator<str> {
     /// assert_eq(it.next().unwrap(), "a")
     /// assert_eq(it.next().unwrap(), "b")
     /// ```
-    fn next(mut self): Option<str> {
+    fn next(&mut self): Option<str> {
         if self.done {
             return Option.None
         }
@@ -489,7 +489,7 @@ SplitChar<str> : DoubleEndedIterator<str> {
     /// assert_eq(it.next_back().unwrap(), "c")
     /// assert_eq(it.next().unwrap(), "a")
     /// ```
-    fn next_back(mut self): Option<str> {
+    fn next_back(&mut self): Option<str> {
         if self.done {
             return Option.None
         }
@@ -533,7 +533,7 @@ RSplitChar<str> : Iterator<str> {
     /// assert_eq(it.next().unwrap(), "b")
     /// assert_eq(it.next().unwrap(), "a")
     /// ```
-    fn next(mut self): Option<str> {
+    fn next(&mut self): Option<str> {
         if self.done {
             return Option.None
         }
@@ -558,7 +558,7 @@ RSplitChar<str> : DoubleEndedIterator<str> {
     /// let mut it = "a,b,c".rsplit_char(',')
     /// assert_eq(it.next_back().unwrap(), "a")
     /// ```
-    fn next_back(mut self): Option<str> {
+    fn next_back(&mut self): Option<str> {
         if self.done {
             return Option.None
         }
@@ -596,7 +596,7 @@ SplitWhitespace<str> : Iterator<str> {
     /// assert_eq(it.next().unwrap(), "hi")
     /// assert_eq(it.next().unwrap(), "there")
     /// ```
-    fn next(mut self): Option<str> {
+    fn next(&mut self): Option<str> {
         let bytes = self.text.as_bytes()
         while self.front < self.back {
             let (c, width) = decode_char(bytes, self.front)
@@ -628,7 +628,7 @@ SplitWhitespace<str> : DoubleEndedIterator<str> {
     /// assert_eq(it.next_back().unwrap(), "there")
     /// assert_eq(it.next_back().unwrap(), "hi")
     /// ```
-    fn next_back(mut self): Option<str> {
+    fn next_back(&mut self): Option<str> {
         let bytes = self.text.as_bytes()
         while self.front < self.back {
             let mut at = self.back - 1
@@ -683,7 +683,7 @@ Lines<str> : Iterator<str> {
     /// assert_eq(it.next().unwrap(), "x")
     /// assert_eq(it.next().unwrap(), "y")
     /// ```
-    fn next(mut self): Option<str> {
+    fn next(&mut self): Option<str> {
         if self.front >= self.back {
             return Option.None
         }
@@ -714,7 +714,7 @@ Lines<str> : DoubleEndedIterator<str> {
     /// assert_eq(it.next_back().unwrap(), "b")
     /// assert_eq(it.next_back().unwrap(), "a")
     /// ```
-    fn next_back(mut self): Option<str> {
+    fn next_back(&mut self): Option<str> {
         if self.front >= self.back {
             return Option.None
         }
@@ -763,7 +763,7 @@ MatchIndices<str> : Iterator<(usize, str)> {
     /// let mut it = "abab".find_all("ab")
     /// assert_eq(it.next().unwrap().1, "ab")
     /// ```
-    fn next(mut self): Option<(usize, str)> {
+    fn next(&mut self): Option<(usize, str)> {
         let at = index_of(self.text, self.needle, self.pos)
         if at >= self.text.len() {
             return Option.None
@@ -1153,13 +1153,13 @@ fn str.slice_chars(self, start: usize, end: usize): String {
 /// chars.push('i')
 /// assert_eq(chars.collect_string(), String.from("hi"))
 /// ```
-fn List<char>.collect_string(self): String {
+fn List<char>.collect_string(&self): String {
     let mut cap: usize = 0
-    for c in self {
+    for c in *self {
         cap = cap + c.len_utf8()
     }
     let mut out = String.with_capacity(cap)
-    for c in self {
+    for c in *self {
         out.push(c)
     }
     out
@@ -1178,7 +1178,7 @@ fn List<char>.collect_string(self): String {
 /// s.clear()
 /// assert(s.is_empty())
 /// ```
-fn String.clear(mut self) {
+fn String.clear(&mut self) {
     self.truncate(0)
 }
 
@@ -1189,7 +1189,7 @@ fn String.clear(mut self) {
 /// s.truncate(2)
 /// assert_eq(s, String.from("he"))
 /// ```
-fn String.truncate(mut self, len: usize) {
+fn String.truncate(&mut self, len: usize) {
     let end = self.len()
     self.replace_range(len, end, "")
 }
@@ -1201,7 +1201,7 @@ fn String.truncate(mut self, len: usize) {
 /// assert_eq(s.pop(), Option.Some('b'))
 /// assert_eq(s, String.from("a"))
 /// ```
-fn String.pop(mut self): Option<char> {
+fn String.pop(&mut self): Option<char> {
     if self.len() == 0 {
         return Option.None
     }
@@ -1223,7 +1223,7 @@ fn String.pop(mut self): Option<char> {
 /// s.insert(1, 'b')
 /// assert_eq(s, String.from("abc"))
 /// ```
-fn String.insert(mut self, at: usize, c: char) {
+fn String.insert(&mut self, at: usize, c: char) {
     let (buf, len) = encode_char_utf8(c)
     let text = unsafe { __view_as_text(buf[0..len]) }
     self.insert_str(at, text)
@@ -1236,7 +1236,7 @@ fn String.insert(mut self, at: usize, c: char) {
 /// assert_eq(s.remove(1), 'b')
 /// assert_eq(s, String.from("ac"))
 /// ```
-fn String.remove(mut self, at: usize): char {
+fn String.remove(&mut self, at: usize): char {
     if at >= self.len() || !self.is_char_boundary(at) {
         panic("remove: the index is out of bounds or not a character boundary")
     }
@@ -1252,7 +1252,7 @@ fn String.remove(mut self, at: usize): char {
 /// s.retain(|c| c != '1')
 /// assert_eq(s, String.from("ab2"))
 /// ```
-fn String.retain<F: FnMut(char): bool>(mut self, own f: F) {
+fn String.retain<F: FnMut(char): bool>(&mut self, f: F) {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     let mut kept = String.with_capacity(self.len())
@@ -1261,7 +1261,7 @@ fn String.retain<F: FnMut(char): bool>(mut self, own f: F) {
             kept.push(c)
         }
     }
-    mem.swap(mut self, mut kept)
+    mem.swap(self, &mut kept)
 }
 
 /// Removes the bytes `from..to` and returns them as a new string. Both ends must be character boundaries; the
@@ -1273,7 +1273,7 @@ fn String.retain<F: FnMut(char): bool>(mut self, own f: F) {
 /// assert_eq(middle, String.from("el"))
 /// assert_eq(s, String.from("hlo"))
 /// ```
-fn String.drain(mut self, from: usize, to: usize): String {
+fn String.drain(&mut self, from: usize, to: usize): String {
     if from > to || to > self.len() || !self.is_char_boundary(from) || !self.is_char_boundary(to) {
         panic("drain: the range is out of bounds or not on character boundaries")
     }
@@ -1291,7 +1291,7 @@ fn String.drain(mut self, from: usize, to: usize): String {
 /// assert_eq(s, String.from("he"))
 /// assert_eq(tail, String.from("llo"))
 /// ```
-fn String.split_off(mut self, at: usize): String {
+fn String.split_off(&mut self, at: usize): String {
     if at > self.len() || !self.is_char_boundary(at) {
         panic("split_off: the index is out of bounds or not a character boundary")
     }
@@ -1308,17 +1308,17 @@ fn String.split_off(mut self, at: usize): String {
 /// parts.push(String.from("b"))
 /// assert_eq(parts.join(", "), String.from("a, b"))
 /// ```
-fn List<String>.join(self, sep: str): String {
+fn List<String>.join(&self, sep: str): String {
     if self.len() == 0 {
         return String.new()
     }
     let mut cap: usize = sep.len() * (self.len() - 1)
-    for part in self {
+    for part in *self {
         cap = cap + part.len()
     }
     let mut out = String.with_capacity(cap)
     let mut first = true
-    for part in self {
+    for part in *self {
         if !first {
             out.push_str(sep)
         }
@@ -1346,7 +1346,7 @@ fn str.bytes(self): [u8] {
 /// assert_eq(bytes[0], 65)
 /// assert_eq(bytes.len(), 2)
 /// ```
-fn String.into_bytes(own self): List<u8> {
+fn String.into_bytes(self): List<u8> {
     __string_into_bytes(self)
 }
 
@@ -1429,7 +1429,7 @@ fn str.get(self, from: usize, to: usize): Option<str> {
 /// s.extend_iter(['c', 'd'].into_iter())
 /// assert_eq(s, String.from("abcd"))
 /// ```
-fn String.extend_iter<I: Iterator<char>>(mut self, own iter: I) {
+fn String.extend_iter<I: Iterator<char>>(&mut self, iter: I) {
     let mut iter = iter
     loop {
         match iter.next() {
@@ -1584,7 +1584,7 @@ test "roundout text and time" {
 
     let mut random = Random.seeded(7)
     let mut deck: List<i32> = [1, 2, 3, 4, 5].into_iter().collect()
-    random.shuffle(mut deck)
+    random.shuffle(&mut deck)
     let mut total = 0
     for card in deck.iter() {
         total = total + card
@@ -1931,7 +1931,7 @@ test "string split" {
 // `CharIndices`) yield `str` views or pairs directly, work on both `str` and `String` via the read-only `str`
 // extension fallback, and support `DoubleEndedIterator` where order is symmetric (issue #1019).
 
-priv fn join_views(own it: Split<str>): String {
+priv fn join_views(it: Split<str>): String {
     let mut it = it
     let mut out = String.new()
     let mut first = true

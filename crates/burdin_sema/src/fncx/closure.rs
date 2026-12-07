@@ -237,6 +237,7 @@ impl FnCx<'_> {
         child.subst = subst;
         child.bounds = bounds;
         child.infer_returns = self.infer_returns;
+        child.generated = self.generated;
         child.capture =
             Some(CaptureCx { outer, captures: Vec::new(), parents: Vec::new(), move_captures, illegal_move: false });
         let mut param_ids = Vec::new();

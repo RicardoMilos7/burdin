@@ -175,9 +175,9 @@ fn builtins_and_the_standard_library_answer_definition_hover_signatures_and_comp
     assert!(bb_def.get("uri").as_str().unwrap().ends_with("/builtins.bd"), "{bb_def:?}");
     let bb_hover = s.call("textDocument/hover", "black_box(n)", 2);
     let bb_md = bb_hover.at(&["contents", "value"]).as_str().unwrap().to_string();
-    assert!(bb_md.contains("fn black_box<T>(own value: T): T") && bb_md.contains("optimizer barrier"), "{bb_md}");
+    assert!(bb_md.contains("fn black_box<T>(value: T): T") && bb_md.contains("optimizer barrier"), "{bb_md}");
     let bb_sig = s.call("textDocument/signatureHelp", "black_box(n)", 10);
-    assert_eq!(bb_sig.get("signatures").as_array()[0].get("label").as_str(), Some("fn black_box<T>(own value: T): T"));
+    assert_eq!(bb_sig.get("signatures").as_array()[0].get("label").as_str(), Some("fn black_box<T>(value: T): T"));
     // An empty statement: the built-in functions, the prelude's functions, and the standard modules.
     let edited = s.text.replace("    println(", "    \n    println(");
     s.edit(&edited);
@@ -988,7 +988,7 @@ fn array_and_slice_methods_answer_hover_definition_and_signature_help() {
     assert!(search.contains("binary_search"), "{search}");
     let iter_mut = hover_text(&mut s, "ys.iter_mut()", 3);
     assert!(
-        iter_mut.contains("fn iter_mut(mut self): IterMut<&mut [T; N]>") && iter_mut.contains("method of `[T; N]`"),
+        iter_mut.contains("fn iter_mut(&mut self): IterMut<&mut [T; N]>") && iter_mut.contains("method of `[T; N]`"),
         "{iter_mut}"
     );
     // Definition: a built-in lands in `builtins.bd`, an extension in `slice.bd`.
@@ -998,7 +998,7 @@ fn array_and_slice_methods_answer_hover_definition_and_signature_help() {
     assert!(location.get("uri").as_str().unwrap().ends_with("/slice.bd"), "{}", location.to_text());
     // Signature help marks the active parameter; the label lists `self`, which the call does not write.
     for (needle, delta, label, active) in [
-        ("ys.swap(0, 1)", 11, "fn swap(mut self, a: usize, b: usize)", 2),
+        ("ys.swap(0, 1)", 11, "fn swap(&mut self, a: usize, b: usize)", 2),
         ("xs.binary_search(1)", 17, "binary_search", 1),
     ] {
         let help = s.call("textDocument/signatureHelp", needle, delta);

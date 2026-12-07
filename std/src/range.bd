@@ -68,7 +68,7 @@ Range<T> {
     /// }
     /// assert_eq(n, 3)
     /// ```
-    fn iter(self): RangeIter<T> {
+    fn iter(&self): RangeIter<T> {
         RangeIter { cur: self.start, end: self.end, done: false }
     }
 
@@ -81,7 +81,7 @@ Range<T> {
     /// }
     /// assert_eq(n, 3)
     /// ```
-    fn into_iter(own self): RangeIter<T> {
+    fn into_iter(self): RangeIter<T> {
         RangeIter { cur: self.start, end: self.end, done: false }
     }
 }
@@ -96,7 +96,7 @@ RangeInclusive<T> {
     /// }
     /// assert_eq(n, 3)
     /// ```
-    fn iter(self): RangeIterInclusive<T> {
+    fn iter(&self): RangeIterInclusive<T> {
         RangeIterInclusive { cur: self.start, end: self.end, done: false }
     }
 
@@ -109,7 +109,7 @@ RangeInclusive<T> {
     /// }
     /// assert_eq(n, 3)
     /// ```
-    fn into_iter(own self): RangeIterInclusive<T> {
+    fn into_iter(self): RangeIterInclusive<T> {
         RangeIterInclusive { cur: self.start, end: self.end, done: false }
     }
 }
@@ -123,7 +123,7 @@ RangeInclusive<T> : Iterable<T> where T: Ord {
 }
 
 RangeIter<T> : Iterator<T> where T: Ord {
-    fn next(mut self): Option<T> {
+    fn next(&mut self): Option<T> {
         if self.done || self.cur >= self.end {
             self.done = true
             return Option.None
@@ -135,7 +135,7 @@ RangeIter<T> : Iterator<T> where T: Ord {
 }
 
 RangeIter<T> : DoubleEndedIterator<T> where T: Ord {
-    fn next_back(mut self): Option<T> {
+    fn next_back(&mut self): Option<T> {
         if self.done || self.cur >= self.end {
             self.done = true
             return Option.None
@@ -146,7 +146,7 @@ RangeIter<T> : DoubleEndedIterator<T> where T: Ord {
 }
 
 RangeIterInclusive<T> : Iterator<T> where T: Ord {
-    fn next(mut self): Option<T> {
+    fn next(&mut self): Option<T> {
         if self.done || self.cur > self.end {
             self.done = true
             return Option.None
@@ -162,7 +162,7 @@ RangeIterInclusive<T> : Iterator<T> where T: Ord {
 }
 
 RangeIterInclusive<T> : DoubleEndedIterator<T> where T: Ord {
-    fn next_back(mut self): Option<T> {
+    fn next_back(&mut self): Option<T> {
         if self.done || self.cur > self.end {
             self.done = true
             return Option.None

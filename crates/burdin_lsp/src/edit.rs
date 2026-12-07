@@ -613,7 +613,7 @@ fn takes_self(detail: &str) -> bool {
 }
 
 fn is_self_param(p: &str) -> bool {
-    matches!(p.trim(), "self" | "mut self" | "own self")
+    matches!(p.trim(), "self" | "mut self" | "own self" | "&self" | "&mut self")
 }
 
 /// The parameters of a function's declaration, as written.
