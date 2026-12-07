@@ -137,6 +137,10 @@ impl Parser<'_> {
                 self.bump();
                 Ok(Type { kind: TypeKind::Never, span: start })
             }
+            TokenKind::Underscore => {
+                self.bump();
+                Ok(Type { kind: TypeKind::Infer, span: start })
+            }
             TokenKind::Reserved(_) => {
                 self.ident("a type")?;
                 unreachable!()

@@ -639,10 +639,11 @@ pub fn std_module(p: &Package, package: usize, name: &str) -> Option<String> {
         .or_else(|| p.module_file(package, &["std".to_string(), name.to_string()]))
 }
 
-/// `List<i32>` -> `List`; `&mut Rect` -> `Rect`.
+/// `List<i32>` -> `List`; `&mut Rect` -> `Rect`; `impl Iterator<i32>` -> `Iterator`.
 pub fn base_type(ty: &str) -> String {
     let t = ty.trim().trim_start_matches('&').trim_start();
     let t = t.strip_prefix("mut ").unwrap_or(t);
+    let t = t.strip_prefix("impl ").or_else(|| t.strip_prefix("any ")).unwrap_or(t).trim_start();
     t.split(['<', '[', '(']).next().unwrap_or(t).trim().to_string()
 }
 

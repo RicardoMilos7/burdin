@@ -2280,6 +2280,15 @@ pub(crate) fn type_interfaces(all: &[(String, Item)], ty: &str) -> Vec<String> {
         .filter(|(_, i)| i.kind == Kind::Impl && i.owner.as_deref() == Some(owner.as_str()))
         .filter_map(|(_, i)| i.interface.clone())
         .collect();
+    // An `impl Interface` or `any Interface` value has the interface it names (`spec/existentials.md`).
+    let stripped = ty.trim().trim_start_matches('&').trim_start();
+    let stripped = stripped.strip_prefix("mut ").unwrap_or(stripped).trim_start();
+    if (stripped.starts_with("impl ") || stripped.starts_with("any "))
+        && !owner.is_empty()
+        && !interfaces.iter().any(|i| i == &owner)
+    {
+        interfaces.push(owner.clone());
+    }
     if let Owners::Sequence { array: false, .. } = Owners::of(ty) {
         interfaces.extend(["Iterator", "DoubleEndedIterator"].map(str::to_string));
     }

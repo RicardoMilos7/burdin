@@ -508,6 +508,8 @@ pub enum TypeKind {
         ty: Box<Type>,
     },
     Never,
+    /// `_`: a type placeholder inferred from context in local annotations and explicit type arguments.
+    Infer,
 }
 
 /// The payload of [`TypeKind::Projection`], boxed so a type stays small.
