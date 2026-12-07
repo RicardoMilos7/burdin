@@ -1351,11 +1351,41 @@ fn member_completions(
                 return;
             }
             let all = r.scoped_items(path, name);
-            if all.iter().any(|(_, i)| i.kind.is_type() && i.name == *name) {
+            if all.iter().any(|(_, i)| i.kind.is_type() && i.name == *name) || is_builtin_primitive(name) {
                 type_members(&all, name, out);
+                type_reflection_members(&all, name, out);
+                return;
+            }
+            if ix.bounds_of(receiver.lo, name).is_some() {
+                reflection_members(ReflectKind::Any, out);
                 return;
             }
         }
+        // A reflection loop variable (`for f in Type.fields`, `for v in Type.variants`, `for p in Type.params`,
+        // `for f in v.fields`): its `*Info` fields and methods plus the loop-variable-only member (`f.Type`,
+        // `v.fields`, `p.Type`) (`spec/reflection.md`, RFL4, RFL13).
+        if let Some(loop_var) = reflect_loop_var(ix, receiver.lo, name) {
+            let (info_ty, extra) = match loop_var {
+                ReflectLoopVar::Field => {
+                    ("FieldInfo", ("Type", 25, "type", "The field's type (`spec/reflection.md`, RFL4)."))
+                }
+                ReflectLoopVar::Variant => (
+                    "VariantInfo",
+                    ("fields", 21, "[FieldInfo; N]", "The variant's payload fields (`spec/reflection.md`, RFL13)."),
+                ),
+                ReflectLoopVar::Param => {
+                    ("ParamInfo", ("Type", 25, "type", "The type argument (`spec/reflection.md`, RFL4)."))
+                }
+            };
+            value_members(&r.scoped_items(path, info_ty), info_ty, out);
+            out.add(extra.0, extra.1, extra.2, Some(extra.3), 0);
+            return;
+        }
+    }
+    // `f.Type.` or `T.Element.`: a type-valued reflection path (`spec/reflection.md`, RFL2).
+    if member && matches!(&receiver.kind, Tk::Ident(n) if matches!(n.as_str(), "Type" | "Element")) {
+        reflection_members(ReflectKind::Any, out);
+        return;
     }
     // `args.Command.` or `geometry.Rect.`: a type named through its module, which has its associated functions and
     // variants as `Command.` does.
@@ -1369,11 +1399,41 @@ fn member_completions(
             || declaration_before(ix, receiver.lo, module).is_some();
         if !is_value && (file.is_some() || official.get(module).is_some()) {
             let all = r.scoped_items(path, name);
-            if all.iter().any(|(_, i)| i.kind.is_type() && i.name == *name) {
+            if all.iter().any(|(_, i)| i.kind.is_type() && i.name == *name) || is_builtin_primitive(name) {
                 type_members(&all, name, out);
+                type_reflection_members(&all, name, out);
+                return;
+            }
+            if ix.bounds_of(receiver.lo, name).is_some() {
+                reflection_members(ReflectKind::Any, out);
                 return;
             }
         }
+        // A reflection loop variable (`for f in Type.fields`, `for v in Type.variants`, `for p in Type.params`,
+        // `for f in v.fields`): its `*Info` fields and methods plus the loop-variable-only member (`f.Type`,
+        // `v.fields`, `p.Type`) (`spec/reflection.md`, RFL4, RFL13).
+        if let Some(loop_var) = reflect_loop_var(ix, receiver.lo, name) {
+            let (info_ty, extra) = match loop_var {
+                ReflectLoopVar::Field => {
+                    ("FieldInfo", ("Type", 25, "type", "The field's type (`spec/reflection.md`, RFL4)."))
+                }
+                ReflectLoopVar::Variant => (
+                    "VariantInfo",
+                    ("fields", 21, "[FieldInfo; N]", "The variant's payload fields (`spec/reflection.md`, RFL13)."),
+                ),
+                ReflectLoopVar::Param => {
+                    ("ParamInfo", ("Type", 25, "type", "The type argument (`spec/reflection.md`, RFL4)."))
+                }
+            };
+            value_members(&r.scoped_items(path, info_ty), info_ty, out);
+            out.add(extra.0, extra.1, extra.2, Some(extra.3), 0);
+            return;
+        }
+    }
+    // `f.Type.` or `T.Element.`: a type-valued reflection path (`spec/reflection.md`, RFL2).
+    if member && matches!(&receiver.kind, Tk::Ident(n) if matches!(n.as_str(), "Type" | "Element")) {
+        reflection_members(ReflectKind::Any, out);
+        return;
     }
     // `self.` in a method: the members of the type the method belongs to, whether or not the body parses (issue #852).
     if receiver.kind == Tk::SelfValue {
@@ -1383,11 +1443,14 @@ fn member_completions(
         }
         return;
     }
-    // `Self.` in a method or impl block: the associated functions and variants of the enclosing type.
+    // `Self.` in a method or interface default method: associated functions, variants, and reflection members (`spec/reflection.md`, RFL2).
     if receiver.kind == Tk::SelfType {
         if let Some(owner) = ix.self_owner(receiver.lo) {
             let all = r.scoped_items(path, &owner);
             type_members(&all, &owner, out);
+            type_reflection_members(&all, &owner, out);
+        } else {
+            reflection_members(ReflectKind::Any, out);
         }
         return;
     }
@@ -2279,6 +2342,136 @@ fn type_members(all: &[(String, Item)], name: &str, out: &mut Completions) {
         let detail = item.detail.replacen(&item.name, short, 1);
         out.add(short, completion_kind(item.kind), &detail, item.docs.as_deref(), 1);
     }
+}
+
+fn type_reflection_members(all: &[(String, Item)], name: &str, out: &mut Completions) {
+    let reflect_kind = if is_builtin_primitive(name) {
+        ReflectKind::Primitive
+    } else if all.iter().any(|(_, i)| matches!(i.kind, Kind::Struct | Kind::Enum) && i.name == name) {
+        ReflectKind::Aggregate
+    } else {
+        ReflectKind::Any
+    };
+    reflection_members(reflect_kind, out);
+}
+
+#[derive(Clone, Copy)]
+enum ReflectKind {
+    Aggregate,
+    Primitive,
+    Any,
+}
+
+#[derive(Clone, Copy)]
+enum ReflectLoopVar {
+    Field,
+    Variant,
+    Param,
+}
+
+fn is_builtin_primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "f32"
+            | "f64"
+            | "bool"
+            | "char"
+            | "str"
+            | "String"
+    )
+}
+
+/// Compile-time reflection members of a type (`spec/reflection.md`, RFL2).
+fn reflection_members(kind: ReflectKind, out: &mut Completions) {
+    out.add("name", 21, "str", Some("The type's short name (`spec/reflection.md`, RFL2)."), 2);
+    out.add("path", 21, "str", Some("The type's full module path (`spec/reflection.md`, RFL2)."), 2);
+    out.add("size", 21, "usize", Some("The type's size in bytes (`spec/reflection.md`, RFL2)."), 2);
+    out.add("align", 21, "usize", Some("The type's alignment in bytes (`spec/reflection.md`, RFL2)."), 2);
+    out.add("kind", 21, "TypeKind", Some("The type's `TypeKind` (`spec/reflection.md`, RFL2)."), 2);
+    out.add(
+        "params",
+        21,
+        "[ParamInfo; K]",
+        Some("The type arguments of a generic instance (`spec/reflection.md`, RFL2)."),
+        2,
+    );
+    if matches!(kind, ReflectKind::Aggregate | ReflectKind::Any) {
+        out.add(
+            "fields",
+            21,
+            "[FieldInfo; N]",
+            Some("The fields of a struct or elements of a tuple (`spec/reflection.md`, RFL2)."),
+            2,
+        );
+        out.add("variants", 21, "[VariantInfo; M]", Some("The variants of an enum (`spec/reflection.md`, RFL2)."), 2);
+    }
+    if matches!(kind, ReflectKind::Any) {
+        out.add("len", 21, "usize", Some("The length of an array type (`spec/reflection.md`, RFL2)."), 2);
+        out.add("Element", 25, "type", Some("The element type of an array or slice (`spec/reflection.md`, RFL2)."), 2);
+    }
+}
+
+/// Whether `name` is the loop variable of an enclosing `for <name> in <expr>.(fields|variants|params) { ... }` loop
+/// at byte offset `at` (`spec/reflection.md`, RFL4, RFL13).
+fn reflect_loop_var(ix: &FileIndex, at: u32, name: &str) -> Option<ReflectLoopVar> {
+    let tokens = &ix.tokens;
+    let limit = tokens.partition_point(|t| t.lo < at);
+    let mut found = None;
+    let mut i = 0;
+    while i + 3 < limit {
+        if tokens[i].kind == Tk::Keyword("for")
+            && matches!(&tokens[i + 1].kind, Tk::Ident(v) if v == name)
+            && tokens[i + 2].kind == Tk::Keyword("in")
+        {
+            // Find the `{` opening the loop body.
+            let mut j = i + 3;
+            while j < limit && tokens[j].kind != Tk::LBrace {
+                j += 1;
+            }
+            if j < limit && j >= i + 5 && tokens[j - 2].kind == Tk::Dot {
+                let kind = match &tokens[j - 1].kind {
+                    Tk::Ident(m) if m == "fields" => Some(ReflectLoopVar::Field),
+                    Tk::Ident(m) if m == "variants" => Some(ReflectLoopVar::Variant),
+                    Tk::Ident(m) if m == "params" => Some(ReflectLoopVar::Param),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    // Check that this loop's `{` is still open at `at`.
+                    let mut depth = 0usize;
+                    let mut open = true;
+                    for t in &tokens[j..limit] {
+                        match t.kind {
+                            Tk::LBrace => depth += 1,
+                            Tk::RBrace => {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 {
+                                    open = false;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if open {
+                        found = Some(kind);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    found
 }
 
 /// The fields and methods of a value of type `ty`: its own, its extension methods, the methods of the

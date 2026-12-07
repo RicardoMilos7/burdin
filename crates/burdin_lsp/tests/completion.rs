@@ -1305,3 +1305,82 @@ fn same_package_modules_and_items_complete_with_auto_import() {
     assert!(has(&imported, "foo"), "{:?}", labels(&imported));
     assert!(!has(&imported, "foo.foo"), "already-imported item should not be duplicated: {:?}", labels(&imported));
 }
+
+#[test]
+fn reflection_members_complete_on_types_params_self_and_loop_variables() {
+    let mut s = open(false);
+    let extra = "\
+enum Shade {
+    Light
+    Dark(i32)
+}
+
+interface Inspectable {
+    fn inspect_self(self) {
+        Self.
+    }
+}
+
+fn reflect_demo<T>() {
+    Point.
+    i32.
+    T.
+    T.Element.
+    for f in Point.fields {
+        f.
+        f.Type.
+    }
+    for v in Shade.variants {
+        v.
+    }
+    for p in Point.params {
+        p.
+    }
+}
+
+";
+    let edited = format!("{extra}{}", s.text);
+    s.edit(&edited);
+
+    // Struct: aggregate reflection members, not array-only `len`/`Element`.
+    let point = s.complete("    Point.\n", 10);
+    for name in ["name", "path", "size", "align", "kind", "fields", "variants", "params"] {
+        assert!(has(&point, name), "Point.{name} missing: {:?}", labels(&point));
+    }
+    assert!(!has(&point, "len") && !has(&point, "Element"), "{:?}", labels(&point));
+
+    // Built-in primitive: core reflection members, not `fields`/`variants`/`len`/`Element`.
+    let prim = s.complete("    i32.\n", 8);
+    for name in ["name", "path", "size", "align", "kind", "params"] {
+        assert!(has(&prim, name), "i32.{name} missing: {:?}", labels(&prim));
+    }
+    assert!(!has(&prim, "fields") && !has(&prim, "variants") && !has(&prim, "len"), "{:?}", labels(&prim));
+
+    // Generic type parameter `T.` and `Self.` in an interface: all reflection members.
+    for (needle, delta) in
+        [("    T.\n", 6), ("        Self.\n", 13), ("    T.Element.\n", 14), ("        f.Type.\n", 15)]
+    {
+        let items = s.complete(needle, delta);
+        for name in ["name", "path", "size", "align", "kind", "fields", "variants", "params", "len", "Element"] {
+            assert!(has(&items, name), "{needle} missing {name}: {:?}", labels(&items));
+        }
+    }
+
+    // Reflection loop variables: `*Info` fields plus loop-variable-only members (`Type`, `fields`).
+    let field_var = s.complete("        f.\n", 10);
+    for name in ["name", "type_name", "index", "offset", "is_pub", "doc", "decl", "Type"] {
+        assert!(has(&field_var, name), "f.{name} missing: {:?}", labels(&field_var));
+    }
+
+    let variant_var = s.complete("        v.\n", 10);
+    for name in ["name", "index", "arity", "is_tuple", "decl", "fields"] {
+        assert!(has(&variant_var, name), "v.{name} missing: {:?}", labels(&variant_var));
+    }
+
+    let param_var = s.complete("        p.\n", 10);
+    for name in ["name", "type_name", "index", "Type"] {
+        assert!(has(&param_var, name), "p.{name} missing: {:?}", labels(&param_var));
+    }
+
+    assert_eq!(s.client.shutdown(), 0);
+}
