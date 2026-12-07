@@ -10,7 +10,9 @@
  [dependencies]
 --- a/pkg/src/main.bd
 +++ b/pkg/src/main.bd
-@@ -1,27 +1,27 @@
+@@ -5,29 +5,29 @@
+ use util.twice
+ 
  struct Counter {
 -    n: i32
 -    label: String
@@ -47,7 +49,7 @@
  }
  
  fn Point.sum(self): i32 {
-@@ -28,85 +28,85 @@
+@@ -34,85 +34,85 @@
      self.x + self.y
  }
  
@@ -162,7 +164,7 @@
  }
  
  // A raw pointer is a value whatever it points to, so its parameter stays a value.
-@@ -115,7 +115,7 @@
+@@ -121,7 +121,7 @@
  }
  
  // An aggregate that holds a view still owns what else it holds: `own` stays an owned parameter.
@@ -171,7 +173,7 @@
      let mut t = 0
      for x in it {
          t = t + x
-@@ -124,7 +124,7 @@
+@@ -130,7 +130,7 @@
  }
  
  interface Plus {
@@ -180,7 +182,7 @@
  }
  
  Point : Plus {
-@@ -133,7 +133,7 @@
+@@ -139,7 +139,7 @@
      }
  }
  
@@ -189,7 +191,7 @@
      a.plus(b)
  }
  
-@@ -143,24 +143,22 @@
+@@ -149,24 +149,22 @@
  
  fn more() {
      let p = Pair { a: 1, b: "x".to_string() }
@@ -223,7 +225,7 @@
      println(s.sum().to_string())
      println(pair_sum((3, 4)).to_string())
  }
-@@ -167,8 +165,8 @@
+@@ -173,8 +171,8 @@
  
  // `let t = s` copies the array a `mut` parameter holds; edition 2027 makes `s` a `&mut [i32; 3]`, so the copy is
  // written `let t = *s`.
@@ -234,9 +236,9 @@
      s[0] = t[1]
      s[1] = t[2]
      s[2] = t[0]
-@@ -177,21 +175,21 @@
- fn main() {
+@@ -184,21 +182,21 @@
      more()
+     println("{mix(1)} {twice(2)}")
      let mut r = [1, 2, 3]
 -    rotate(mut r)
 +    rotate(&mut r)

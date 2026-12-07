@@ -1,3 +1,9 @@
+// The module `hash` has the name of a standard-library module, so its `use` is a group of its own (FX8).
+
+use hash.mix
+
+use util.twice
+
 struct Counter {
     n: i32
     label: String
@@ -176,6 +182,7 @@ fn rotate(mut s: [i32; 3]) {
 
 fn main() {
     more()
+    println("{mix(1)} {twice(2)}")
     let mut r = [1, 2, 3]
     rotate(mut r)
     println(r[0].to_string() + r[1].to_string().as_str() + r[2].to_string().as_str())

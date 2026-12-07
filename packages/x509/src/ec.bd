@@ -1,11 +1,12 @@
+use crypto
+use crypto.{HashAlg, Hmac, hmac, random_bytes}
+
 // ECDSA over the NIST curves P-256, P-384, and P-521 (FIPS 186-4, SEC 1), with deterministic signatures (RFC 6979).
 // Private-key operations use fixed-width Montgomery arithmetic, complete projective addition formulas (Renes, Costello,
 // Batina 2015, a = -3), and a Montgomery ladder (constant time in the source; see spec/x509.md X16). Verification
 // uses variable-time Jacobian arithmetic.
 
 use bigint.{BigUint, MontCtx, ct_cswap_limbs, ct_mask}
-use crypto
-use crypto.{HashAlg, Hmac, hmac, random_bytes}
 use errors.X509Error
 
 /// A named elliptic curve this package implements for ECDSA.

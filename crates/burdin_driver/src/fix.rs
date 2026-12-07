@@ -345,10 +345,12 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         Ok(r) => r,
         Err(code) => return code,
     };
-    // Format what the fixes touched (FX8). A file the formatter refuses keeps the fixed text as it is.
+    // Format what the fixes touched (FX8), grouping the `use` lines as `burdin fmt` does: the standard library's
+    // modules and the package's dependencies. A file the formatter refuses keeps the fixed text as it is.
     let mut changes = changes(&result);
-    for (_, _, new) in changes.iter_mut() {
-        if let Ok(formatted) = burdin_fmt::format_source(new, &burdin_fmt::Options::default()) {
+    let mut grouping = crate::fmt::Grouping::new();
+    for (path, _, new) in changes.iter_mut() {
+        if let Ok(formatted) = burdin_fmt::format_source(new, &grouping.options_for(path)) {
             *new = formatted;
         }
     }

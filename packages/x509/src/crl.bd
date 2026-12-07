@@ -1,9 +1,10 @@
+use crypto.constant_time_eq
+
 // Certificate revocation lists (RFC 5280 5): reading, checking a signature, looking up a serial number, and
 // building and signing one.
 
 use algorithm.SignatureAlgorithm
 use cert.{Certificate, Extension, write_extension}
-use crypto.constant_time_eq
 use der.{
     DateTime,
     DerReader,

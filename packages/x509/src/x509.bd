@@ -1,3 +1,5 @@
+use crypto.HashAlg
+
 use algorithm
 use algorithm.SignatureAlgorithm
 use asn1
@@ -30,7 +32,6 @@ use cert.{
 }
 use crl
 use crl.{Crl, CrlBuilder, RevokedCertificate, crl_reason_name}
-use crypto.HashAlg
 use csr
 use csr.{Csr, CsrBuilder}
 use der

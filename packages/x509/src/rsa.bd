@@ -1,10 +1,11 @@
+use crypto.{HashAlg, constant_time_eq, random_bytes}
+
 // RSA (RFC 8017): the PKCS#1 key encodings, RSASSA-PKCS1-v1_5, and RSASSA-PSS. Private-key operations use
 // fixed-width Montgomery multiplication, a Montgomery ladder, and base blinding (constant time in the source; see
 // spec/x509.md X16).
 
 use asn1.{Asn1, Unsigned, asn1_decode, asn1_encode}
 use bigint.{BigUint, MontCtx, ct_add_to_big, ct_mul_fixed, gcd, mod_inv_gcd}
-use crypto.{HashAlg, constant_time_eq, random_bytes}
 use errors.X509Error
 
 /// An RSA public key: the modulus `n` and the public exponent `e`.

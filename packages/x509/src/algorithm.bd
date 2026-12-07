@@ -1,6 +1,7 @@
 // Signature algorithms and their AlgorithmIdentifier encodings (RFC 5280 4.1.1.2, RFC 4055, RFC 5758, RFC 8410).
 
 use crypto.HashAlg
+
 use der.{DerReader, DerWriter, Oid, TAG_NULL}
 use errors.X509Error
 use oids

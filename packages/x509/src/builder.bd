@@ -1,3 +1,5 @@
+use crypto.{random_bytes, sha1}
+
 // Building and signing certificates: a builder for any certificate, and a one-call self-signed certificate for
 // tests and local development.
 
@@ -11,7 +13,6 @@ use cert.{
     subject_alt_name_der,
     write_extension,
 }
-use crypto.{random_bytes, sha1}
 use der.{BitString, DateTime, DerReader, DerWriter, Oid, context_tag}
 use ec.Curve
 use errors.X509Error

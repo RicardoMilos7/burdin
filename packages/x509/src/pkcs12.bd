@@ -1,10 +1,11 @@
+use crypto.{HashAlg, constant_time_eq, hmac, random_bytes, sha1}
+
 // PKCS#12 import and export (RFC 7292): the private key and certificates of a `.p12`/`.pfx` file. Import checks
 // the MAC (PKCS#12 KDF over SHA-1 or SHA-2) and decrypts PBES2 (PBKDF2 + AES-CBC) and legacy
 // `pbeWithSHAAnd3-KeyTripleDES-CBC`. Export writes OpenSSL 3's default form (PBES2 with PBKDF2-HMAC-SHA256 and
 // AES-256-CBC, HMAC-SHA256 MAC, localKeyId and friendlyName attributes).
 
 use cert.Certificate
-use crypto.{HashAlg, constant_time_eq, hmac, random_bytes, sha1}
 use der.{DerReader, DerWriter, Oid, TAG_INTEGER, TAG_SET, context_tag, der_element}
 use errors.X509Error
 use keys.PrivateKey

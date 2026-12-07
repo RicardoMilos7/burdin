@@ -1,10 +1,11 @@
+use crypto.{HashAlg, ed25519_generate, ed25519_public_key, ed25519_sign, ed25519_verify}
+
 // Public and private keys of the three kinds this package handles (RSA, ECDSA on P-256 and P-384, Ed25519), in
 // their standard encodings: SubjectPublicKeyInfo (RFC 5280), PKCS#8 (RFC 5958) plain and PBES2-encrypted, PKCS#1
 // (RFC 8017), and SEC 1 (RFC 5915), each as DER or PEM.
 
 use algorithm.SignatureAlgorithm
 use asn1.{Asn1, Explicit, OctetString, asn1_decode, asn1_encode}
-use crypto.{HashAlg, ed25519_generate, ed25519_public_key, ed25519_sign, ed25519_verify}
 use der.{BitString, DerReader, DerWriter, Oid, TAG_NULL, TAG_OID, context_tag}
 use ec.{Curve, ec_decode_point, ec_generate_secret, ec_public_key, ecdsa_sign_digest, ecdsa_verify_digest}
 use errors.X509Error

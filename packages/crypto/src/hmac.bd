@@ -1,7 +1,8 @@
-use errors.CryptoError
 // HMAC (RFC 2104), HKDF (RFC 5869), and PBKDF2 (RFC 8018) over any `HashAlg`.
 
 use hash.HashAlg
+
+use errors.CryptoError
 use util.constant_time_eq
 
 priv fn hmac_pads(alg: HashAlg, key: [u8]): (List<u8>, List<u8>) {
