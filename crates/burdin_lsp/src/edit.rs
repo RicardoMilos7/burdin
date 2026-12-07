@@ -1595,9 +1595,18 @@ pub(crate) fn receiver_type(
     }
     match &tok.kind {
         Tk::SelfValue => ix.self_owner(tok.lo),
-        // `resp.body`: the field's declared type, read from the value before the dot.
+        // `Color.Red` (enum variant) or `resp.body` (struct field).
         Tk::Ident(name) if dot_before(ix, ti) => {
-            let owner = base_type(&receiver_type(a, ix, all, path, text, ti.checked_sub(2)?)?);
+            let prev = ti.checked_sub(2)?;
+            if let Tk::Ident(owner) = &ix.tokens[prev].kind
+                && names_type(a, ix, all, path, prev, owner)
+                && all
+                    .iter()
+                    .any(|(_, i)| i.kind == Kind::Variant && i.owner.as_deref() == Some(owner) && i.name == *name)
+            {
+                return Some(owner.clone());
+            }
+            let owner = base_type(&receiver_type(a, ix, all, path, text, prev)?);
             field_type(all, &owner, name)
         }
         // `pair.0`: the tuple element's type, read from the tuple before the dot.
@@ -1633,11 +1642,18 @@ pub(crate) fn receiver_type(
             let callee = ix.tokens[name_at].ident()?;
             if name_at >= 2 && dot_before(ix, name_at) {
                 let receiver = name_at - 2;
-                // `Point.origin()`, `args.Command.new("x")`: an associated function of a type named by the receiver.
+                // `Point.origin()`, `args.Command.new("x")`, `Color.Rgb(1, 2, 3)`: an associated function or payload
+                // variant of a type named by the receiver.
                 if let Tk::Ident(owner) = &ix.tokens[receiver].kind
                     && names_type(a, ix, all, path, receiver, owner)
                 {
-                    return method_return(all, owner, callee, &explicit);
+                    return method_return(all, owner, callee, &explicit).or_else(|| {
+                        all.iter()
+                            .any(|(_, i)| {
+                                i.kind == Kind::Variant && i.owner.as_deref() == Some(owner) && i.name == callee
+                            })
+                            .then(|| owner.clone())
+                    });
                 }
                 if let Some(owner) = receiver_type(a, ix, all, path, text, receiver) {
                     return method_return(all, &owner, callee, &explicit);
