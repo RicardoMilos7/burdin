@@ -1138,6 +1138,57 @@ fn check_ann(): bool {
 }
 
 #[test]
+fn enum_variant_expression_completes_methods() {
+    // Issue #1261: `Color.Red.` and payload variant calls like `Color.Rgb(1, 2, 3).` complete methods on `Color`.
+    let mut s = open_fixture("partial");
+    let src = "\
+enum Color {
+    Red,
+    Orange,
+    Rgb(u8, u8, u8),
+}
+
+Color {
+    fn get_next_index(self, next: Color): i32 {
+        match self {
+            .Red => Color.Red.,
+            .Orange => Color.Rgb(1, 2, 3).,
+            .Rgb(_, _, _) => todo(),
+        }
+    }
+
+    fn get_index(self): i32 {
+        match self {
+            .Red => 1,
+            .Orange => 2,
+            .Rgb(_, _, _) => 3,
+        }
+    }
+}
+";
+    s.edit(src);
+
+    let unit_items = s.complete("Color.Red.,", "Color.Red.".len());
+    let unit_labels = labels(&unit_items);
+    assert!(
+        contains(&unit_labels, &["get_index", "get_next_index"]),
+        "`Color.Red.` should complete Color methods: {unit_labels:?}"
+    );
+    assert!(
+        excludes(&unit_labels, &["Red", "Orange", "Rgb"]),
+        "`Color.Red.` is a value, not the Color type: {unit_labels:?}"
+    );
+
+    let payload_items = s.complete("Color.Rgb(1, 2, 3).,", "Color.Rgb(1, 2, 3).".len());
+    let payload_labels = labels(&payload_items);
+    assert!(
+        contains(&payload_labels, &["get_index", "get_next_index"]),
+        "`Color.Rgb(1, 2, 3).` should complete Color methods: {payload_labels:?}"
+    );
+    assert_eq!(s.client.shutdown(), 0);
+}
+
+#[test]
 fn same_package_modules_and_items_complete_with_auto_import() {
     let dir = fresh_dir("same-pkg-completion");
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -1184,6 +1235,4 @@ fn same_package_modules_and_items_complete_with_auto_import() {
     let imported = s.complete("    \n", 4);
     assert!(has(&imported, "foo"), "{:?}", labels(&imported));
     assert!(!has(&imported, "foo.foo"), "already-imported item should not be duplicated: {:?}", labels(&imported));
-
-    assert_eq!(s.client.shutdown(), 0);
 }
