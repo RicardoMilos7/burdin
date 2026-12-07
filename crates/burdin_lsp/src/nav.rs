@@ -347,6 +347,17 @@ impl<'a> Resolver<'a> {
     pub fn symbol_at(&mut self, path: &str, offset: u32) -> Option<Symbol> {
         let ix = self.p.index(path)?;
         let ti = ix.token_at(offset)?;
+        let self_ti = if ix.tokens[ti].kind == Tk::SelfType {
+            Some(ti)
+        } else if ti > 0 && ix.tokens[ti - 1].hi == offset && ix.tokens[ti - 1].kind == Tk::SelfType {
+            Some(ti - 1)
+        } else {
+            None
+        };
+        if let Some(sti) = self_ti {
+            let owner = ix.self_owner(ix.tokens[sti].lo)?;
+            return self.find(path, &owner, |i| i.kind.is_type());
+        }
         let ti = if ix.tokens[ti].ident().is_some() {
             ti
         } else if ti > 0 && ix.tokens[ti - 1].hi == offset && ix.tokens[ti - 1].ident().is_some() {
@@ -750,7 +761,11 @@ pub fn enclosing_brace(ix: &FileIndex, ti: usize) -> Option<usize> {
 /// The type a struct literal or pattern that holds token `ti` names: the identifier before its unmatched `{`.
 pub fn literal_owner(ix: &FileIndex, ti: usize) -> Option<String> {
     let brace = enclosing_brace(ix, ti)?;
-    let name = ix.tokens.get(brace.checked_sub(1)?)?.ident()?;
+    let before = ix.tokens.get(brace.checked_sub(1)?)?;
+    if before.kind == Tk::SelfType {
+        return ix.self_owner(before.lo);
+    }
+    let name = before.ident()?;
     name.starts_with(|c: char| c.is_ascii_uppercase()).then(|| name.to_string())
 }
 

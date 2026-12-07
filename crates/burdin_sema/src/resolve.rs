@@ -399,6 +399,7 @@ impl Sema<'_> {
                     &mut self.src.structs,
                     i,
                     ty,
+                    self.fn_items[i].self_ty.as_ref(),
                     &self.fn_items[i].subst,
                     self.fn_items[i].module,
                     diags,

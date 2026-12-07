@@ -1,0 +1,46 @@
+struct Color {
+    r: i32
+    g: i32
+    b: i32
+}
+
+struct ColorIter {
+    cur: i32
+}
+
+ColorIter: Iterator<Color> {
+    fn next(mut self): Option<Color> {
+        if self.cur >= 3 {
+            return Option.None
+        }
+        let v = self.cur
+        self.cur = self.cur + 1
+        Option.Some(Color { r: v, g: v * 2, b: v * 3 })
+    }
+}
+
+Color {
+    fn palette(): impl Iterator<Self> {
+        ColorIter { cur: 0 }
+    }
+
+    fn boxed_palette(): any Iterator<Self> {
+        ColorIter { cur: 0 }
+    }
+}
+
+test "a method returns impl Iterator<Self> and any Iterator<Self>" {
+    let mut sum = 0
+    for c in Color.palette() {
+        sum = sum + c.r + c.g + c.b
+    }
+    assert_eq(sum, 18)?
+
+    let mut boxed = Color.boxed_palette()
+    let mut count = 0
+    while let Option.Some(c) = boxed.next() {
+        count = count + 1
+        let _ = c.r
+    }
+    assert_eq(count, 3)?
+}
