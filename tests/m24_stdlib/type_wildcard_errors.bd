@@ -1,0 +1,9 @@
+//@ compile-fail
+
+// `_` type wildcards are not allowed in item signatures (issue #1258).
+
+fn bad_param(x: _) {} //~ E0003
+
+fn bad_ret(): _ { 1 } //~ E0003
+
+fn main() {}

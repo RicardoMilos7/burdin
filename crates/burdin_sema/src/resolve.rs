@@ -699,7 +699,11 @@ fn alias_refs(ty: &ast::Type, module: usize, globals: &Globals, depth: usize, ou
                 alias_refs(iface, module, globals, depth, out);
             }
         }
-        ast::TypeKind::SelfType | ast::TypeKind::Unit | ast::TypeKind::Never | ast::TypeKind::Const(_) => {}
+        ast::TypeKind::SelfType
+        | ast::TypeKind::Unit
+        | ast::TypeKind::Never
+        | ast::TypeKind::Infer
+        | ast::TypeKind::Const(_) => {}
     }
 }
 

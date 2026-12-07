@@ -108,7 +108,7 @@ pub fn walk_type<V: Visit + ?Sized>(v: &mut V, t: &Type) {
                 v.ty(iface);
             }
         }
-        TypeKind::SelfType | TypeKind::Unit | TypeKind::Never => {}
+        TypeKind::SelfType | TypeKind::Unit | TypeKind::Never | TypeKind::Infer => {}
     }
 }
 

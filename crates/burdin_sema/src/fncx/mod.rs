@@ -255,6 +255,30 @@ impl<'a> FnCx<'a> {
         self.globals.resolve_type_bounded(ty, self.self_ty.as_ref(), &self.subst, &self.bounds, self.module, self.diags)
     }
 
+    /// Resolves `ty` while allowing `_` type placeholders (`TypeKind::Infer`), replacing each `_` with a fresh
+    /// `Ty::Param("__infer_k")` placeholder and returning the resolved type together with each placeholder's name
+    /// and source span.
+    pub(super) fn resolve_with_infer(&mut self, ty: &ast::Type) -> (Ty, Vec<(String, Span)>) {
+        if !ast_has_infer(ty) {
+            return (self.resolve(ty), Vec::new());
+        }
+        let mut vars = Vec::new();
+        let replaced = replace_infer(ty, &mut vars);
+        let mut subst = self.subst.clone();
+        for (name, _) in &vars {
+            subst.push((name.clone(), crate::generics::param_ty(name)));
+        }
+        let resolved = self.globals.resolve_type_bounded(
+            &replaced,
+            self.self_ty.as_ref(),
+            &subst,
+            &self.bounds,
+            self.module,
+            self.diags,
+        );
+        (resolved, vars)
+    }
+
     /// Whether a type parameter's bounds provide `bound`.
     pub(super) fn param_has(&self, ty: &Ty, bound: Bound) -> bool {
         matches!(ty, Ty::Param(_) | Ty::Projection { .. }) && self.globals.satisfies(ty, &bound, &self.bounds)
@@ -809,6 +833,9 @@ impl<'a> FnCx<'a> {
     }
 
     pub(super) fn expect_ty_from(&mut self, e: tir::Expr, want: &Ty, origin: Option<(Span, &str)>) -> tir::Expr {
+        if matches!(want, Ty::Param(n) if n.starts_with(INFER_PREFIX)) {
+            return e;
+        }
         if !compatible(&e.ty, want)
             && !self.param_meets_fn(&e.ty, want)
             && !self.globals.opaque_unresolved(want)
@@ -1004,4 +1031,84 @@ impl<'a> FnCx<'a> {
             );
         }
     }
+}
+
+pub(super) const INFER_PREFIX: &str = "__infer_";
+
+pub(super) fn ast_has_infer(ty: &ast::Type) -> bool {
+    match &ty.kind {
+        ast::TypeKind::Infer => true,
+        ast::TypeKind::Path(segs) => segs.iter().any(|s| s.args.iter().any(ast_has_infer)),
+        ast::TypeKind::Any(t) | ast::TypeKind::Impl(t) | ast::TypeKind::Slice(t) | ast::TypeKind::Array(t, _) => {
+            ast_has_infer(t)
+        }
+        ast::TypeKind::Ref { ty, .. } => ast_has_infer(ty),
+        ast::TypeKind::Tuple(ts) => ts.iter().any(ast_has_infer),
+        ast::TypeKind::Fn { params, ret, .. } => {
+            params.iter().any(ast_has_infer) || ret.as_deref().is_some_and(ast_has_infer)
+        }
+        ast::TypeKind::Projection(p) => ast_has_infer(&p.self_ty) || p.iface.as_deref().is_some_and(ast_has_infer),
+        ast::TypeKind::SelfType | ast::TypeKind::Unit | ast::TypeKind::Never | ast::TypeKind::Const(_) => false,
+    }
+}
+
+pub(super) fn ty_has_infer(globals: &crate::globals::Globals, ty: &Ty) -> bool {
+    match ty {
+        Ty::Param(name) => name.starts_with(INFER_PREFIX),
+        Ty::Ref { inner, .. } | Ty::Slice(inner) | Ty::Array(inner, _) | Ty::Heap(inner, _) | Ty::CPtr(inner) => {
+            ty_has_infer(globals, inner)
+        }
+        Ty::Tuple(ts) => ts.iter().any(|t| ty_has_infer(globals, t)),
+        Ty::Struct(_) | Ty::Enum(_) => crate::globals::adt_key(ty)
+            .and_then(|k| globals.adt_origin.get(&k))
+            .is_some_and(|(_, args)| args.iter().any(|t| ty_has_infer(globals, t))),
+        Ty::Any(a) => a.args.iter().any(|t| ty_has_infer(globals, t)),
+        Ty::Fn { sig, .. } => sig.params.iter().any(|t| ty_has_infer(globals, t)) || ty_has_infer(globals, &sig.ret),
+        Ty::Projection { self_ty, args, .. } => {
+            ty_has_infer(globals, self_ty) || args.iter().any(|t| ty_has_infer(globals, t))
+        }
+        Ty::TryFromError { self_ty, source } => ty_has_infer(globals, self_ty) || ty_has_infer(globals, source),
+        Ty::FieldOf { base, name } => ty_has_infer(globals, base) || ty_has_infer(globals, name),
+        _ => false,
+    }
+}
+
+fn replace_infer(ty: &ast::Type, vars: &mut Vec<(String, Span)>) -> ast::Type {
+    let kind = match &ty.kind {
+        ast::TypeKind::Infer => {
+            let name = format!("{INFER_PREFIX}{}", vars.len());
+            vars.push((name.clone(), ty.span));
+            ast::TypeKind::Path(vec![ast::PathSegment { name: ast::Ident { name, span: ty.span }, args: Vec::new() }])
+        }
+        ast::TypeKind::Path(segs) => ast::TypeKind::Path(
+            segs.iter()
+                .map(|s| ast::PathSegment {
+                    name: s.name.clone(),
+                    args: s.args.iter().map(|a| replace_infer(a, vars)).collect(),
+                })
+                .collect(),
+        ),
+        ast::TypeKind::Any(t) => ast::TypeKind::Any(Box::new(replace_infer(t, vars))),
+        ast::TypeKind::Impl(t) => ast::TypeKind::Impl(Box::new(replace_infer(t, vars))),
+        ast::TypeKind::Slice(t) => ast::TypeKind::Slice(Box::new(replace_infer(t, vars))),
+        ast::TypeKind::Array(t, len) => ast::TypeKind::Array(Box::new(replace_infer(t, vars)), len.clone()),
+        ast::TypeKind::Ref { mutable, ty: inner } => {
+            ast::TypeKind::Ref { mutable: *mutable, ty: Box::new(replace_infer(inner, vars)) }
+        }
+        ast::TypeKind::Tuple(ts) => ast::TypeKind::Tuple(ts.iter().map(|t| replace_infer(t, vars)).collect()),
+        ast::TypeKind::Fn { kind, params, ret } => ast::TypeKind::Fn {
+            kind: *kind,
+            params: params.iter().map(|p| replace_infer(p, vars)).collect(),
+            ret: ret.as_ref().map(|r| Box::new(replace_infer(r, vars))),
+        },
+        ast::TypeKind::Projection(p) => ast::TypeKind::Projection(Box::new(ast::ProjectionType {
+            self_ty: Box::new(replace_infer(&p.self_ty, vars)),
+            iface: p.iface.as_ref().map(|i| Box::new(replace_infer(i, vars))),
+            name: p.name.clone(),
+        })),
+        ast::TypeKind::SelfType | ast::TypeKind::Unit | ast::TypeKind::Never | ast::TypeKind::Const(_) => {
+            ty.kind.clone()
+        }
+    };
+    ast::Type { kind, span: ty.span }
 }

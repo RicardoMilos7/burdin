@@ -309,7 +309,7 @@ impl Mapper<'_> {
                     self.ty(r);
                 }
             }
-            TypeKind::SelfType | TypeKind::Unit | TypeKind::Never => {}
+            TypeKind::SelfType | TypeKind::Unit | TypeKind::Never | TypeKind::Infer => {}
             TypeKind::Projection(p) => {
                 self.ty(&mut p.self_ty);
                 if let Some(iface) = &mut p.iface {

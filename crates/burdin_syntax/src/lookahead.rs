@@ -31,6 +31,7 @@ fn is_type_token(kind: &TokenKind) -> bool {
             | TokenKind::Semi
             | TokenKind::Amp
             | TokenKind::Bang
+            | TokenKind::Underscore
             | TokenKind::Minus
             | TokenKind::LParen
             | TokenKind::RParen

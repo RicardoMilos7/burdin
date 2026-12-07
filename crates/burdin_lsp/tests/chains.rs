@@ -241,3 +241,43 @@ fn hover_on_incomplete_braceless_lambda_parameters_shows_inferred_types() {
 
     assert_eq!(s.client.shutdown(), 0);
 }
+
+/// Issue #1259: values of type `impl Interface` (such as `impl Iterator<i32>`) offer the interface's methods in
+/// completions and hover.
+#[test]
+fn completions_and_hover_on_impl_iterator_offer_interface_methods() {
+    let mut s = open();
+    let extra = "\nfn make_nums(): impl Iterator<i32> {\n    [1, 2, 3].into_iter()\n}\nfn use_impl_iter() {\n    let it = make_nums()\n    let _ = it.\n}\n";
+    let edited = format!("{}{extra}", s.text);
+    s.client.change(&s.uri, 2, &edited);
+    s.text = edited;
+
+    let params = s.client.at(&s.uri, &s.text, "let _ = it.\n", 0, 11);
+    let items = s.client.call("textDocument/completion", params).get("items").as_array().to_vec();
+    let labels: Vec<&str> = items.iter().filter_map(|i| i.get("label").as_str()).collect();
+    for expected in ["next", "map", "filter", "collect"] {
+        assert!(
+            labels.contains(&expected),
+            "expected `{expected}` in completions on `impl Iterator<i32>`, got: {labels:?}"
+        );
+    }
+
+    assert_eq!(s.client.shutdown(), 0);
+}
+
+/// Issue #1258: `_` type wildcards infer the element type in `let list: List<_> = ...` and `.collect<List<_>>()`.
+#[test]
+fn type_wildcard_infers_list_element_type_in_let_and_collect() {
+    let mut s = open();
+    let extra = "\nfn wildcard_demo() {\n    let list_a: List<_> = [1, 2, 3].into_iter().collect()\n    let list_b = [1, 2, 3].into_iter().map(|x| x * 2).collect<List<_>>()\n}\n";
+    let edited = format!("{}{extra}", s.text);
+    s.client.change(&s.uri, 2, &edited);
+    s.text = edited;
+
+    let a = s.hover("list_a: List<_>", 0);
+    assert!(a.contains("List<i32>"), "expected `List<i32>` for `list_a`, got:\n{a}");
+    let b = s.hover("list_b =", 0);
+    assert!(b.contains("List<i32>"), "expected `List<i32>` for `list_b`, got:\n{b}");
+
+    assert_eq!(s.client.shutdown(), 0);
+}

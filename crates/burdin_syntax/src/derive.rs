@@ -168,6 +168,7 @@ fn type_text(t: &Type) -> String {
             .collect::<Vec<_>>()
             .join("."),
         TypeKind::Unit => "()".to_string(),
+        TypeKind::Infer => "_".to_string(),
         TypeKind::Tuple(items) => {
             let items: Vec<String> = items.iter().map(type_text).collect();
             format!("({})", items.join(", "))

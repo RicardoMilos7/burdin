@@ -15,8 +15,41 @@ impl FnCx<'_> {
             let last = i + 1 == b.stmts.len();
             match s {
                 ast::Stmt::Let { pattern, ty, init, else_block, .. } => {
-                    let declared = ty.as_ref().map(|t| self.resolve(t));
+                    let (declared, infer_vars) = match ty.as_ref() {
+                        Some(t) if matches!(t.kind, ast::TypeKind::Infer) => (None, Vec::new()),
+                        Some(t) => {
+                            let (resolved, vars) = self.resolve_with_infer(t);
+                            (Some(resolved), vars)
+                        }
+                        None => (None, Vec::new()),
+                    };
                     let init = self.expr(init, declared.as_ref());
+                    let declared = match declared {
+                        Some(d) if !infer_vars.is_empty() => {
+                            let mut infer_bindings = Vec::new();
+                            if init.ty != Ty::Error {
+                                self.globals.unify(&d, &init.ty, &mut infer_bindings);
+                            }
+                            let resolved = self.globals.subst_ty(&d, &infer_bindings);
+                            if init.ty != Ty::Error && super::ty_has_infer(self.globals, &resolved) {
+                                for (name, span) in &infer_vars {
+                                    if !infer_bindings.iter().any(|(n, _)| n == name) {
+                                        self.diags.error(
+                                            Code::TYPE_MISMATCH,
+                                            *span,
+                                            "cannot infer type for `_`; add a concrete type",
+                                        );
+                                    }
+                                }
+                                Some(Ty::Error)
+                            } else if init.ty == Ty::Error {
+                                Some(Ty::Error)
+                            } else {
+                                Some(resolved)
+                            }
+                        }
+                        other => other,
+                    };
                     let init = match &declared {
                         Some(d) => {
                             let init = self.coerce_arg(init, d);

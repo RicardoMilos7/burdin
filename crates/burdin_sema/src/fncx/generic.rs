@@ -174,6 +174,10 @@ impl FnCx<'_> {
         if targs.contains(&Ty::Error) {
             return error_expr(span);
         }
+        if targs.iter().any(|t| super::ty_has_infer(globals, t)) {
+            self.diags.error(Code::TYPE_MISMATCH, span, "cannot infer type for `_`; add a concrete type");
+            return error_expr(span);
+        }
         let mut ok = true;
         let subst: Vec<(String, Ty)> = info.params.iter().cloned().zip(targs.iter().cloned()).collect();
         for ((pname, t), bounds) in info.params.iter().zip(&targs).zip(&info.bounds) {
@@ -295,10 +299,13 @@ impl FnCx<'_> {
         }
         let mut out = Vec::new();
         for ((name, bs), arg) in params.iter().zip(bounds).zip(explicit) {
+            if matches!(arg.kind, ast::TypeKind::Infer) {
+                continue;
+            }
             // A const parameter takes a value (CG2), not a type.
             let ty = match crate::globals::Globals::const_param_ty(bs) {
                 Some(declared) => self.globals.eval_const_arg(arg, declared, &self.subst, self.module, self.diags),
-                None => self.resolve(arg),
+                None => self.resolve_with_infer(arg).0,
             };
             if ty == Ty::Error {
                 return None;
@@ -1197,6 +1204,10 @@ impl FnCx<'_> {
         if targs.contains(&Ty::Error) {
             return error_expr(span);
         }
+        if targs.iter().any(|t| super::ty_has_infer(globals, t)) {
+            self.diags.error(Code::TYPE_MISMATCH, span, "cannot infer type for `_`; add a concrete type");
+            return error_expr(span);
+        }
         let mut subst = bindings.clone();
         subst.extend(params.iter().cloned().zip(targs.iter().cloned()));
         let mut ok = true;
@@ -1315,6 +1326,10 @@ impl FnCx<'_> {
             }
         }
         if targs.contains(&Ty::Error) {
+            return error_expr(span);
+        }
+        if targs.iter().any(|t| super::ty_has_infer(globals, t)) {
+            self.diags.error(Code::TYPE_MISMATCH, span, "cannot infer type for `_`; add a concrete type");
             return error_expr(span);
         }
         let mut subst = bindings.clone();
@@ -1446,6 +1461,10 @@ impl FnCx<'_> {
             }
         }
         if targs.contains(&Ty::Error) {
+            return error_expr(span);
+        }
+        if targs.iter().any(|t| super::ty_has_infer(globals, t)) {
+            self.diags.error(Code::TYPE_MISMATCH, span, "cannot infer type for `_`; add a concrete type");
             return error_expr(span);
         }
         let mut subst = bindings.clone();
@@ -1641,6 +1660,67 @@ fn bound_iterator_inference(
         }
         if bindings.len() == before {
             break;
+        }
+    }
+    bound_infer_placeholders(globals, params, bounds, bindings);
+}
+
+/// Resolves `_` type placeholders (`__infer_*`) inside `bindings` using interface bounds such as
+/// `C: FromIterator<T>` (so `List<_>` becomes `List<i32>` when `T` is `i32`).
+fn bound_infer_placeholders(
+    globals: &crate::globals::Globals,
+    params: &[String],
+    bounds: &[Vec<Bound>],
+    bindings: &mut [(String, Ty)],
+) {
+    if !bindings.iter().any(|(_, t)| super::ty_has_infer(globals, t)) {
+        return;
+    }
+    let mut infer_bindings: Vec<(String, Ty)> = Vec::new();
+    for (k, pname) in params.iter().enumerate() {
+        let Some(bound_ty) = bindings.iter().find(|(n, _)| n == pname).map(|(_, t)| t.clone()) else { continue };
+        if !super::ty_has_infer(globals, &bound_ty) {
+            continue;
+        }
+        let Some(bs) = bounds.get(k) else { continue };
+        for b in bs {
+            let Bound::User(iface, iface_args) = b else { continue };
+            let want_args: Vec<Ty> = iface_args.iter().map(|a| globals.subst_ty(a, bindings)).collect();
+            if want_args.iter().any(|a| super::ty_has_infer(globals, a) || globals.ty_has_param(a)) {
+                continue;
+            }
+            let Some(key) = crate::globals::adt_key(&bound_ty) else { continue };
+            let Some((origin, actual_args)) = globals.adt_origin.get(&key) else { continue };
+            for info in &globals.impls {
+                if info.iface != *iface || info.iface_args.len() != want_args.len() {
+                    continue;
+                }
+                let head_matches = match info.head {
+                    crate::generics::Head::Plain(k) => k == key,
+                    crate::generics::Head::Generic(t) => *origin == t,
+                    crate::generics::Head::Builtin => false,
+                };
+                if !head_matches || info.args.len() != actual_args.len() {
+                    continue;
+                }
+                let mut impl_bindings = Vec::new();
+                for (pat, actual) in info.iface_args.iter().zip(&want_args) {
+                    globals.unify(pat, actual, &mut impl_bindings);
+                }
+                for (impl_arg, actual_arg) in info.args.iter().zip(actual_args) {
+                    let concrete = globals.subst_ty(impl_arg, &impl_bindings);
+                    if !globals.ty_has_param(&concrete) {
+                        globals.unify(actual_arg, &concrete, &mut infer_bindings);
+                    }
+                }
+            }
+        }
+    }
+    if !infer_bindings.is_empty() {
+        for (_, t) in bindings.iter_mut() {
+            if super::ty_has_infer(globals, t) {
+                *t = globals.subst_ty(t, &infer_bindings);
+            }
         }
     }
 }

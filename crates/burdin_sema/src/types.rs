@@ -91,6 +91,10 @@ impl Globals {
         match &ty.kind {
             ast::TypeKind::Unit => Ty::Unit,
             ast::TypeKind::Never => Ty::Never,
+            ast::TypeKind::Infer => {
+                diags.error(Code::TYPE_MISMATCH, ty.span, "the type placeholder `_` is not allowed here");
+                Ty::Error
+            }
             // A value where a type is expected: the const arguments of a generic type are read by its path, not here.
             ast::TypeKind::Const(_) => {
                 diags.error(
