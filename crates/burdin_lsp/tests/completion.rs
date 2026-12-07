@@ -1138,6 +1138,75 @@ fn check_ann(): bool {
 }
 
 #[test]
+fn self_type_completion_hover_and_definition() {
+    let mut s = open(false);
+    let header = "\
+struct Color {
+    r: i32
+    g: i32
+    b: i32
+}
+
+Color {
+    fn from_rgb(r: i32, g: i32, b: i32): Self {
+        Self { r: r, g: g, b: b }
+    }
+
+    fn mix(self, other: Self): Option<Self> {
+        Option.Some(Self.from_rgb(self.r + other.r, self.g, self.b))
+    }
+
+    fn demo(self): i32 {
+        let a = Self.
+        let b = Self.from_rgb(1, 2, 3).
+        let c = Self {  }
+        a
+    }
+}
+
+";
+    let edited = format!("{header}{}", s.text);
+    s.edit(&edited);
+
+    // `Self.` completes associated functions of `Color`, not instance methods or fields.
+    let self_dot = s.complete("let a = Self.", 13);
+    let self_dot_labels = labels(&self_dot);
+    assert!(contains(&self_dot_labels, &["from_rgb"]), "{self_dot_labels:?}");
+    assert!(excludes(&self_dot_labels, &["mix", "r"]), "{self_dot_labels:?}");
+
+    // `Self.from_rgb(1, 2, 3).` chains through the `Self` return type to `Color`'s instance members.
+    let chained = s.complete("let b = Self.from_rgb(1, 2, 3).", 31);
+    let chained_labels = labels(&chained);
+    assert!(contains(&chained_labels, &["mix", "r", "g", "b"]), "{chained_labels:?}");
+
+    // `Self { ` completes `Color`'s struct fields.
+    let lit_fields = s.complete("let c = Self { ", 15);
+    let lit_labels = labels(&lit_fields);
+    assert!(contains(&lit_labels, &["r", "g", "b"]), "{lit_labels:?}");
+
+    // Hovering a method returning/taking `Self` substitutes `Color` for `Self`.
+    let hover_from_rgb = s.call("textDocument/hover", "fn from_rgb(", 3);
+    let hover_text = hover_from_rgb.at(&["contents", "value"]).as_str().unwrap_or("");
+    assert!(hover_text.contains("): Color"), "expected `Color` in hover, got: {hover_text}");
+    assert!(!hover_text.contains("Self"), "unexpected `Self` in hover: {hover_text}");
+
+    let hover_mix = s.call("textDocument/hover", "fn mix(", 3);
+    let mix_text = hover_mix.at(&["contents", "value"]).as_str().unwrap_or("");
+    assert!(mix_text.contains("other: Color"), "expected `other: Color` in hover, got: {mix_text}");
+    assert!(mix_text.contains("Option<Color>"), "expected `Option<Color>` in hover, got: {mix_text}");
+
+    // Hovering and go-to-definition on `Self` itself resolves to `struct Color`.
+    let hover_self = s.call("textDocument/hover", "): Self {", 3);
+    let self_text = hover_self.at(&["contents", "value"]).as_str().unwrap_or("");
+    assert!(self_text.contains("struct Color"), "expected `struct Color` in hover, got: {self_text}");
+
+    let def_self = s.call("textDocument/definition", "): Self {", 3);
+    assert_eq!(def_self.at(&["range", "start", "line"]).as_i64(), Some(0), "{}", def_self.to_text());
+
+    assert_eq!(s.client.shutdown(), 0);
+}
+
+#[test]
 fn enum_variant_expression_completes_methods() {
     // Issue #1261: `Color.Red.` and payload variant calls like `Color.Rgb(1, 2, 3).` complete methods on `Color`.
     let mut s = open_fixture("partial");

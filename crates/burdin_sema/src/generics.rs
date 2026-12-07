@@ -870,9 +870,22 @@ impl Globals {
         module: usize,
         diags: &mut Diagnostics,
     ) -> Option<Bound> {
+        self.resolve_bound_in(ty, None, subst, module, diags)
+    }
+
+    /// Resolves a bound with an optional enclosing `Self` type (inside a method, impl block, or interface).
+    pub(crate) fn resolve_bound_in(
+        &self,
+        ty: &ast::Type,
+        self_ty: Option<&Ty>,
+        subst: &[(String, Ty)],
+        module: usize,
+        diags: &mut Diagnostics,
+    ) -> Option<Bound> {
         if let ast::TypeKind::Fn { kind, params, ret } = &ty.kind {
-            let params: Vec<Ty> = params.iter().map(|p| self.resolve_type_in(p, None, subst, module, diags)).collect();
-            let ret = ret.as_ref().map(|r| self.resolve_type_in(r, None, subst, module, diags)).unwrap_or(Ty::Unit);
+            let params: Vec<Ty> =
+                params.iter().map(|p| self.resolve_type_in(p, self_ty, subst, module, diags)).collect();
+            let ret = ret.as_ref().map(|r| self.resolve_type_in(r, self_ty, subst, module, diags)).unwrap_or(Ty::Unit);
             let sig = FnSig { params, ret: Box::new(ret) };
             let mut bounds = self.fn_bounds.borrow_mut();
             // A signature that names an instance of a generic type that does not exist yet holds `Error`; it is
@@ -923,7 +936,7 @@ impl Globals {
                     diags.error(Code::TYPE_MISMATCH, ty.span, message);
                     return None;
                 }
-                let source = self.resolve_type_in(&first.args[0], None, subst, module, diags);
+                let source = self.resolve_type_in(&first.args[0], self_ty, subst, module, diags);
                 return Some(if name == "From" { Bound::From(source) } else { Bound::TryFrom(source) });
             }
             let builtin = match name {
@@ -957,7 +970,7 @@ impl Globals {
                     return None;
                 }
             };
-            return self.check_generic_bound(found, &first.args, subst, module, ty.span, diags);
+            return self.check_generic_bound(found, &first.args, self_ty, subst, module, ty.span, diags);
         }
         let names: Vec<String> = segs[..segs.len() - 1].iter().map(|s| s.name.name.clone()).collect();
         let Some(target) = self.resolve_module_path(module, &names) else {
@@ -972,7 +985,7 @@ impl Globals {
             diags.error(Code::PRIVATE_ITEM, last.name.span, format!("interface `{name}` is `priv` in another package"));
         }
         match self.exported_iface(target, name) {
-            Some(i) => self.check_generic_bound(i, &last.args, subst, target, ty.span, diags),
+            Some(i) => self.check_generic_bound(i, &last.args, self_ty, subst, target, ty.span, diags),
             None => {
                 diags.error(Code::UNKNOWN_NAME, last.name.span, format!("unknown interface `{name}`"));
                 None
@@ -982,10 +995,12 @@ impl Globals {
 
     /// Resolves the type arguments of a generic bound (`Iterator<i32>`) and checks their number. An interface
     /// without parameters takes no arguments.
+    #[allow(clippy::too_many_arguments)]
     fn check_generic_bound(
         &self,
         iface: usize,
         args: &[ast::Type],
+        self_ty: Option<&Ty>,
         subst: &[(String, Ty)],
         module: usize,
         span: Span,
@@ -1000,7 +1015,7 @@ impl Globals {
             );
             return None;
         }
-        let args: Vec<Ty> = args.iter().map(|a| self.resolve_type_in(a, None, subst, module, diags)).collect();
+        let args: Vec<Ty> = args.iter().map(|a| self.resolve_type_in(a, self_ty, subst, module, diags)).collect();
         Some(Bound::User(iface, args))
     }
 
@@ -1011,6 +1026,7 @@ impl Globals {
         &self,
         inner: &ast::Type,
         span: Span,
+        self_ty: Option<&Ty>,
         subst: &[(String, Ty)],
         module: usize,
         diags: &mut Diagnostics,
@@ -1040,7 +1056,7 @@ impl Globals {
             // A name may be both an interface and a type: `any Name` names the interface, so the
             // interface lookup comes first; only when there is no interface is the type rejection reported.
             if let Some(iface) = self.iface_name(module, name) {
-                return self.any_type_of(iface, &first.args, subst, module, span, diags);
+                return self.any_type_of(iface, &first.args, self_ty, subst, module, span, diags);
             }
             if self.type_name(module, name).is_some()
                 || crate::builtins::builtin_type(name).is_some()
@@ -1065,7 +1081,7 @@ impl Globals {
             diags.error(Code::PRIVATE_ITEM, span, format!("interface `{name}` is `priv` in another package"));
         }
         match self.exported_iface(target, name) {
-            Some(iface) => self.any_type_of(iface, &last.args, subst, target, span, diags),
+            Some(iface) => self.any_type_of(iface, &last.args, self_ty, subst, target, span, diags),
             None => {
                 if self.exported_type(target, name).is_some() {
                     diags.error(Code::NOT_AN_INTERFACE, span, format!("`{name}` is a type, not an interface"));
@@ -1078,16 +1094,18 @@ impl Globals {
     }
 
     /// The `Ty::Any` for interface `iface` with the written arguments, after interning the instance.
+    #[allow(clippy::too_many_arguments)]
     fn any_type_of(
         &self,
         iface: usize,
         args: &[ast::Type],
+        self_ty: Option<&Ty>,
         subst: &[(String, Ty)],
         module: usize,
         span: Span,
         diags: &mut Diagnostics,
     ) -> Ty {
-        match self.check_generic_bound(iface, args, subst, module, span, diags) {
+        match self.check_generic_bound(iface, args, self_ty, subst, module, span, diags) {
             Some(Bound::User(iface, args)) => {
                 let any = self.any_iface(iface, args);
                 self.record_any_use(&any, span);

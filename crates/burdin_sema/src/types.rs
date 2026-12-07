@@ -105,7 +105,7 @@ impl Globals {
                 Ty::Error
             }
             // `any Interface`: the owned boxed existential (spec/existentials.md, AN1).
-            ast::TypeKind::Any(inner) => self.resolve_any(inner, ty.span, subst, module, diags),
+            ast::TypeKind::Any(inner) => self.resolve_any(inner, ty.span, self_ty, subst, module, diags),
             // The parser desugars `impl` in a parameter list, and a return type is made by `crate::opaque`;
             // anywhere else it reaches here (AN4).
             ast::TypeKind::Impl(_) => {

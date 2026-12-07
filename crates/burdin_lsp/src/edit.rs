@@ -93,6 +93,13 @@ pub fn hover(server: &mut Server, params: &Json) -> Reply {
                     SymKind::Local => format!("let {}", typed(&symbol.name)),
                     SymKind::Parameter => typed(&symbol.name),
                     SymKind::Module => format!("module {}", symbol.name),
+                    SymKind::Item(Kind::Method) => {
+                        let detail = symbol.detail.clone().unwrap_or_default();
+                        match &symbol.owner {
+                            Some(owner) => replace_self(&detail, owner),
+                            None => detail,
+                        }
+                    }
                     SymKind::Item(_) => symbol.detail.clone().unwrap_or_default(),
                 };
                 if let Some(param) = &generic
@@ -1376,6 +1383,14 @@ fn member_completions(
         }
         return;
     }
+    // `Self.` in a method or impl block: the associated functions and variants of the enclosing type.
+    if receiver.kind == Tk::SelfType {
+        if let Some(owner) = ix.self_owner(receiver.lo) {
+            let all = r.scoped_items(path, &owner);
+            type_members(&all, &owner, out);
+        }
+        return;
+    }
     let all = r.all_items();
     // A value declared with a generic parameter has what its bounds give, whatever an instance's analysis says.
     if let Some(param) = generic_receiver(ix, &all, ti) {
@@ -1642,6 +1657,18 @@ pub(crate) fn receiver_type(
             let callee = ix.tokens[name_at].ident()?;
             if name_at >= 2 && dot_before(ix, name_at) {
                 let receiver = name_at - 2;
+                // `Self.new()`, `Self.Rgb(1, 2, 3)`: an associated function or payload variant of the enclosing type.
+                if ix.tokens[receiver].kind == Tk::SelfType
+                    && let Some(owner) = ix.self_owner(ix.tokens[receiver].lo)
+                {
+                    return method_return(all, &owner, callee, &explicit).or_else(|| {
+                        all.iter()
+                            .any(|(_, i)| {
+                                i.kind == Kind::Variant && i.owner.as_deref() == Some(&owner) && i.name == callee
+                            })
+                            .then_some(owner)
+                    });
+                }
                 // `Point.origin()`, `args.Command.new("x")`, `Color.Rgb(1, 2, 3)`: an associated function or payload
                 // variant of a type named by the receiver.
                 if let Tk::Ident(owner) = &ix.tokens[receiver].kind
@@ -2192,9 +2219,32 @@ fn return_type_of(detail: &str, owner: &str) -> Option<String> {
     let ty = ty.split(" where ").next().unwrap_or(ty).trim();
     match ty {
         "" => None,
-        "Self" => Some(owner.to_string()),
-        _ => Some(ty.to_string()),
+        _ if owner.is_empty() => Some(ty.to_string()),
+        _ => Some(replace_self(ty, owner)),
     }
+}
+
+/// Replaces whole-word occurrences of `Self` in `text` with `owner`.
+fn replace_self(text: &str, owner: &str) -> String {
+    let bytes = text.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if text[i..].starts_with("Self") {
+            let before = i > 0 && is_word(bytes[i - 1]);
+            let after = i + 4 < bytes.len() && is_word(bytes[i + 4]);
+            if !before && !after {
+                out.push_str(owner);
+                i += 4;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().expect("valid utf8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// The associated functions of a type written by name (`String.new`, `Rect.new`) and its variants: what follows

@@ -26,17 +26,19 @@ pub(crate) fn impl_return(decl: &ast::FnDecl) -> Option<&ast::Type> {
 /// The return type of the function at `fn_index`, which is declared `-> impl I`: its wrapper struct, made the first
 /// time the function is resolved. Every pass resolves the interface again, so its errors are reported by the pass
 /// that is kept.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn return_type<'t>(
     globals: &mut Globals,
     structs: &mut Vec<Option<AdtSrcEntry<'t, ast::StructDecl>>>,
     fn_index: usize,
     ty: &ast::Type,
+    self_ty: Option<&Ty>,
     subst: &[(String, Ty)],
     module: usize,
     diags: &mut Diagnostics,
 ) -> Ty {
     let ast::TypeKind::Impl(inner) = &ty.kind else { unreachable!("an opaque return is an `impl` type") };
-    let bound = match globals.resolve_bound(inner, subst, module, diags) {
+    let bound = match globals.resolve_bound_in(inner, self_ty, subst, module, diags) {
         Some(bound @ Bound::User(..)) => bound,
         Some(_) => {
             diags.error(
