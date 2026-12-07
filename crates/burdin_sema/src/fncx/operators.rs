@@ -43,10 +43,12 @@ impl FnCx<'_> {
         let place = self.expr(lhs, None);
         self.write_place = saved;
         let shift = matches!(op, B::Shl | B::Shr);
+        // The value is read through a reference to a scalar (OP15); the place is not: writing through a
+        // reference stays explicit (`*r += 1`).
         let rhs = if shift {
-            self.expr(rhs, if place.ty.is_int() { Some(&place.ty) } else { None })
+            self.operand(rhs, if place.ty.is_int() { Some(&place.ty) } else { None })
         } else {
-            self.expr(rhs, Some(&place.ty))
+            self.operand(rhs, Some(&place.ty))
         };
         if place.ty == Ty::Error {
             return error_expr(span);
@@ -112,18 +114,39 @@ impl FnCx<'_> {
         }
     }
 
+    /// Reads a built-in operator's operand through its references (`spec/operators.md`, OP15): an operand of type
+    /// `&T` or `&mut T` (at any depth) whose referent is an integer, a float, `bool`, or `char` becomes `*operand`.
+    /// Any other operand is returned unchanged, so a reference to a struct, a string, or a type parameter keeps the
+    /// same-type rule and the operator interfaces see exactly the types they did before.
+    pub(super) fn read_through(&self, e: tir::Expr) -> tir::Expr {
+        let mut referent = &e.ty;
+        while let Ty::Ref { inner, .. } = referent {
+            referent = inner;
+        }
+        if std::ptr::eq(referent, &e.ty) || !matches!(referent, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) {
+            return e;
+        }
+        self.auto_deref(e)
+    }
+
+    /// Checks an operand of a built-in operator and reads it through a reference to a scalar (OP15).
+    fn operand(&mut self, e: &ast::Expr, hint: Option<&Ty>) -> tir::Expr {
+        let checked = self.expr(e, hint);
+        self.read_through(checked)
+    }
+
     /// Checks two operands that must have the same type. A literal on the left takes its type from the right.
     pub(super) fn operands(&mut self, l: &ast::Expr, r: &ast::Expr, hint: Option<&Ty>) -> (tir::Expr, tir::Expr) {
         let numeric_hint = hint.filter(|t| t.is_numeric());
         if numeric_hint.is_none() && is_untyped_literal(l) && !is_untyped_literal(r) {
-            let r = self.expr(r, None);
+            let r = self.operand(r, None);
             let h = if r.ty.is_numeric() { Some(r.ty.clone()) } else { None };
-            let l = self.expr(l, h.as_ref());
+            let l = self.operand(l, h.as_ref());
             return (l, r);
         }
-        let l = self.expr(l, numeric_hint);
+        let l = self.operand(l, numeric_hint);
         let h = if l.ty.is_numeric() { Some(l.ty.clone()) } else { numeric_hint.cloned() };
-        let r = self.expr(r, h.as_ref());
+        let r = self.operand(r, h.as_ref());
         (l, r)
     }
 
@@ -139,15 +162,15 @@ impl FnCx<'_> {
         let op_name = op_text(op);
         match op {
             B::And | B::Or => {
-                let l = self.expr(l, Some(&Ty::Bool));
+                let l = self.operand(l, Some(&Ty::Bool));
                 let l = self.expect_ty(l, &Ty::Bool);
-                let r = self.expr(r, Some(&Ty::Bool));
+                let r = self.operand(r, Some(&Ty::Bool));
                 let r = self.expect_ty(r, &Ty::Bool);
                 mk(tir::ExprKind::Binary(bin_op(op), Box::new(l), Box::new(r)), Ty::Bool, span)
             }
             B::Shl | B::Shr => {
-                let l = self.expr(l, expect.filter(|t| t.is_int()));
-                let r = self.expr(r, if l.ty.is_int() { Some(&l.ty) } else { None });
+                let l = self.operand(l, expect.filter(|t| t.is_int()));
+                let r = self.operand(r, if l.ty.is_int() { Some(&l.ty) } else { None });
                 for operand in [&l, &r] {
                     if !matches!(operand.ty, Ty::Int(_) | Ty::Error | Ty::Never) {
                         self.diags.error(
@@ -163,7 +186,7 @@ impl FnCx<'_> {
             _ => {
                 let comparison = matches!(op, B::Eq | B::Ne | B::Lt | B::Gt | B::Le | B::Ge);
                 if matches!(op, B::Add | B::Sub | B::Eq | B::Ne) && !is_untyped_literal(l) {
-                    let left = self.expr(l, if comparison { None } else { expect });
+                    let left = self.operand(l, if comparison { None } else { expect });
                     if let Ty::CPtr(_) = left.ty.clone() {
                         return self.pointer_binary(op, left, r, span);
                     }
@@ -172,7 +195,7 @@ impl FnCx<'_> {
                     } else {
                         expect.filter(|t| t.is_numeric()).cloned()
                     };
-                    let right = self.expr(r, hint.as_ref());
+                    let right = self.operand(r, hint.as_ref());
                     return self.binary_checked(op, left, right, span, op_name);
                 }
                 let (l, r) = self.operands(l, r, if comparison { None } else { expect });
@@ -446,7 +469,7 @@ impl FnCx<'_> {
                     ast::ExprKind::Float(text) => return self.float_literal(text, true, expect, span),
                     _ => {}
                 }
-                let e = self.expr(operand, expect.filter(|t| t.is_numeric()));
+                let e = self.operand(operand, expect.filter(|t| t.is_numeric()));
                 let ok = match &e.ty {
                     Ty::Int(i) => i.signed(),
                     Ty::Float(_) | Ty::Error | Ty::Never => true,
@@ -481,7 +504,7 @@ impl FnCx<'_> {
                 mk(tir::ExprKind::Unary(UnOp::Neg, Box::new(e)), ty, span)
             }
             ast::UnOp::Not => {
-                let e = self.expr(operand, expect.filter(|t| t.is_int() || **t == Ty::Bool));
+                let e = self.operand(operand, expect.filter(|t| t.is_int() || **t == Ty::Bool));
                 if !matches!(e.ty, Ty::Bool | Ty::Int(_) | Ty::Error | Ty::Never) {
                     // A user type takes part through `Not` (`spec/operators.md`, OP4).
                     if let Some(ops) = self.globals.op_ifaces

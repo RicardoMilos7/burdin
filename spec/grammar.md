@@ -138,6 +138,9 @@ ParamList     = Param { "," Param } [ "," ] ;
 Param         = SelfParam | [ Convention ] IDENT ":" Type [ "=" Expr ] ;
 SelfParam     = [ Convention ] "self" ;                 (* only as the first parameter, only inside impl/interface *)
 Convention    = "mut" | "own" ;                         (* no convention = read-only *)
+(* Decided, not implemented (issue #1250): at edition 2027 `Convention` is removed. A parameter is
+   `IDENT ":" Type` and owns its argument; `&T`/`&mut T` borrow; `SelfParam` becomes `[ "&" [ "mut" ] ] "self"`;
+   and the `mut` argument marker (rule 8.4) is replaced by `&x`/`&mut x`. `reference-parameters.md`, BP1-BP4, BP12. *)
 
 GenericParams = "<" GenericParam { "," GenericParam } [ "," ] ">" ;
 GenericParam  = IDENT [ ":" Bounds ] [ "=" Type ]   (* a default: only on a struct's or enum's trailing type

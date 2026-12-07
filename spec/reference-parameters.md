@@ -1,0 +1,135 @@
+# Reference parameters and owned-by-default (issue #1250)
+
+**Status: decided, not implemented.** This file records the decision of issue #1250 and the plan that carries it
+out. Until the edition it names ships, the rules in force are the ones in `memory-rules.md` (CV1-CV4, RF6) and
+`grammar.md` (`Convention`): a parameter without a convention is a read-only borrow, `mut` is an exclusive borrow
+passed with the `mut` marker, and `own` moves. Nothing in the compiler, `std`, the packages, or the tests follows this
+file yet; each step below names the issue that will make it so, and the rules here become normative for a package
+when that package is at edition `2027` (BP12).
+
+## Why
+
+Burdin today has two ways to borrow in a signature: the parameter conventions (read-only by default, `mut`, `own`)
+and reference types (`&T`, `&mut T`, RF6), which are allowed as parameters but used almost nowhere. Two spellings for
+one idea cost every reader: a signature has to be read twice (convention and type), a returned view's origin rule
+(RT2) lists both, and the closure, `any`, and interface rules each repeat the convention table. The decision is to
+keep one spelling, the reference type, and make the bare parameter mean what a bare `let` means: the value is owned.
+This is the model a Rust reader already knows, minus lifetime annotations: references stay second-class, so the
+checker stays local to one function body (no lifetimes, no references in struct or enum fields).
+
+## The rules
+
+**BP1 Owned parameters.** A parameter `x: T` owns its argument: the caller moves the value in (a `Copy` value is
+copied), and the callee drops it at the end of the call unless it moves it on (DR3). This is today's `own` parameter,
+and the binding is immutable as today (MU2): rebind it (`let mut x = x`) to change it. A `mut` before a parameter's
+name is not accepted (E0001 with a machine-applicable suggestion, BP12); there is no mutable parameter binding, so
+the spelling `mut x: T` can never mean two things across editions.
+
+**BP2 Borrowed parameters.** A parameter `x: &T` borrows its argument shared, and `x: &mut T` borrows it exclusively,
+for the duration of the call (RF5). They are the only ways to borrow through a parameter. Inside the callee the
+parameter is a reference like any other: fields and methods auto-dereference (RF1), built-in operators read through a
+reference to a scalar (`operators.md`, OP15), and a write is spelled `*x = v`.
+
+**BP3 Call sites.** An argument is written as its parameter takes it: `f(x)` moves or copies, `f(&x)` borrows shared,
+`f(&mut x)` borrows exclusively (MU3: `x` must be a mutable place, E0113). The `mut` argument marker is removed, and
+E0114 and E0115 are not reported at edition 2027: a plain place where `&T` is expected, or a `&x` where `T` is
+expected, is a type mismatch (E0003) with a machine-applicable suggestion that adds or removes the `&`. The exclusivity
+rule (EX1-EX3) is unchanged and applies to `&mut` arguments where it applied to `mut` ones: `f(&mut c, c.n)` is E0110.
+
+**BP4 Receivers.** A method declares its receiver as `self` (owned, moves the receiver: today's `own self`), `&self`
+(shared borrow: today's `self`), or `&mut self` (exclusive borrow: today's `mut self`). A method call auto-borrows its
+receiver as the method declares, with no marker, as today (CV4): `c.bump()` borrows `c` mutably and needs a mutable
+place, `c.len()` borrows it shared, and `c.into_iter()` moves it. A receiver that is already a reference is reborrowed.
+An extension method (`fn List<T>.first(&self)`) and an interface method spell their receivers the same way.
+
+**BP5 No reference fields.** References stay second-class (SC1-SC3): a struct field, an enum payload, an array or
+collection element of a concrete type, and a `static` may not be a reference or a view (E0120), exactly as today. A
+generic type instantiated with a view (`Option<&T>`, `Chars<str>`) keeps the rules of SC3 and RT6. Nothing in this
+decision adds lifetime annotations, and the checker stays local to one function body.
+
+**BP6 `str` and `[T]`.** `str` and `[T]` are already borrowed view types: second-class, `Copy`, and written without
+`&` (RF4); `String` and `List<T>` (or an array) are the owned forms. They keep their spelling: `s: str` is a borrowed
+string slice, the counterpart of Rust's `&str`, and `xs: [T]` of `&[T]`. A `&str` is a reference to a view and is never
+needed; the migration never writes one. IC1 is unchanged: a `String` at a `str` position is borrowed as a `str`, so
+`greet(name)` with `name: String` and `fn greet(n: str)` does not move `name`. It is the one place where a plain
+argument does not move, and it stays the only implicit conversion. `std` APIs that read text take `str`, and APIs that
+read a sequence take `[T]`, as today; the migration rewrites a read-only `String` or `List<T>` parameter to `&String`
+or `&List<T>` mechanically, and narrowing such a signature to `str` or `[T]` is a separate, reviewed change.
+
+**BP7 Returned references.** The origin rule keeps its shape: a returned view must derive from exactly one parameter
+whose type is a reference or a view, or from `&self`/`&mut self` (RT1-RT6). An owned parameter (`x: T`, `self`) is
+dropped at return, so a view derived from one is E0122, as `own` is today.
+
+**BP8 Generic code.** A type parameter follows the same rules: `fn first<T>(xs: &List<T>): &T` borrows,
+`fn keep<T>(x: T)` owns. A bound's methods are called with the receivers BP4 gives them.
+
+**BP9 Interfaces whose methods borrow.** The operator interfaces and the derives keep their current behavior, which
+is to borrow their operands (OP8, `derives.md`): their methods are spelled with references, `fn add(&self, other:
+&Self): Self`, `fn eq(&self, other: &Self): bool`, `fn clone(&self): Self`, `fn hash(&self): u64`, and an operator
+expression `a + b` still borrows both operands and moves neither. `Drop` is `fn drop(&mut self)`. The iteration
+interfaces are `fn next(&mut self): Option<T>` and `fn iter(&self)`/`fn iter_mut(&mut self)`/`fn into_iter(self)`,
+so `for x in xs` and `for x in mut xs` keep IT1-IT15.
+
+**BP10 Closures and function values.** A closure's parameters are already owned (CL rules); a closure that borrows
+declares `|x: &T|`. A function value's type spells its parameters as written: `Fn(&T): U`, `FnMut(&mut T)`. The method
+value `Point.double` has type `Fn(&Point): i32` when `double` takes `&self`.
+
+**BP11 C and Rust interop.** An `extern` function's parameters are by value as in C; pointers stay `CPtr<T>`.
+`burdin bindgen` output does not change, and the Rust interop shim maps a Rust `&T`/`&mut T` parameter to a Burdin
+`&T`/`&mut T` parameter one for one.
+
+**BP12 Edition 2027.** The change reaches code through an edition (`fix.md`, FX11), not a flag day:
+
+1. Edition `2027` is added. In a package at edition 2027 the rules above hold; `own`, the `mut` parameter and
+   receiver conventions, and the `mut` argument marker are errors (E0002 for `own`, E0001 for a `mut` convention,
+   each with the machine-applicable rewrite), and a bare `self` moves.
+2. In edition 2026, the same forms are deprecated (E0301) with the same suggestions. Because a bare `x: T` and a bare
+   `self` change meaning between the two editions, the deprecation warns on the read-only forms too: a bare
+   parameter or receiver whose meaning is a read-only borrow gets the suggestion `&T`/`&self` (or no change for a
+   `Copy` type that is not a view, BP13).
+3. `burdin fix --migrate` rewrites a package from 2026 to 2027 with those suggestions: signatures, receivers, and
+   call sites (BP13), then checks the result under 2027 and writes nothing if it does not compile.
+4. Packages at different editions call each other. A call is checked against the callee's signature in the
+   compiler's internal form, which has one meaning whatever edition wrote it, and the call site is written in the
+   caller's edition: a 2026 caller passes a plain place to a 2027 `&T` parameter and a `mut x` to a 2027 `&mut T`
+   parameter, and a 2027 caller writes `&x` and `&mut x` for a 2026 read-only or `mut` parameter. So `std` and the
+   official packages can migrate before user code, and a user package can migrate on its own schedule.
+5. The edition after 2027 removes the 2026 call-site bridge of item 4 and the `own` keyword's reservation.
+
+**BP13 The mechanical rewrite.** Per parameter: read-only `x: T` becomes `x: &T`, except when `T` is `Copy` and not
+a view (then `x: T`, since copying is equivalent) or when `T` is a view (`str`, `[T]`, `&T`, which stay as written);
+`mut x: T` becomes `x: &mut T`; `own x: T` becomes `x: T`. Per receiver: `self` becomes `&self`, `mut self` becomes
+`&mut self`, `own self` becomes `self`. Per call: an argument for a parameter that became `&T` gets `&` unless it is
+already a reference, a view, a `Copy` value passed to a parameter that became by-value, or a `String` at a `str`
+parameter (IC1); a `mut x` argument becomes `&mut x`. Inside a migrated body, a read of a parameter that became `&T`
+needs no change for field access, method calls, and operators on scalars (RF1, OP15); a place where the old
+read-only parameter was used as a value of type `T` (passed on to a `T` parameter, compared with a user type's `==`)
+gets `*` or `&` as the type checker's suggestion says.
+
+## Diagnostics
+
+No new codes. At edition 2027: E0001 (a `mut` parameter or receiver convention), E0002 (`own`), E0003 (a borrow
+written or missing at a call site, with the `&` suggestion), E0113 (`&mut` of an immutable place), E0122 (a view
+returned from an owned parameter). E0114 and E0115 are reported only at editions before 2027. At edition 2026, E0301
+for every deprecated form. The registry in `tests/README.md` gains the suggestions when they land.
+
+## Plan
+
+Each step is one issue, with a `## Verification` section, and they land in this order:
+
+1. **Compiler: edition 2027 and the new conventions.** (#1268) The parser accepts `&self`/`&mut self` receivers; the
+   checker gives a bare parameter and receiver their edition's meaning (BP1-BP4, BP7-BP10); the cross-edition call
+   bridge (BP12, item 4); the 2026 deprecations and 2027 errors with suggestions. Conformance tests in a new
+   `tests/edition2027/` folder; the existing suite stays at its editions and keeps passing.
+2. **`burdin fix --migrate` 2026 to 2027** (#1269) (BP13), tested on fixtures and on a copy of `std`.
+3. **`std` to edition 2027** (#1270), by the migration plus review of the interface signatures (BP9); the derives and the
+   compiler-generated glue (`Drop`, `Clone`, iteration) follow.
+4. **The official packages to edition 2027** (#1271), one package per change.
+5. **The tools** (#1272): `burdin fmt`, `burdin lint` (its lints that talk about conventions), the language server's hover and
+   signature help, `burdin doc`, `burdin refactor` (change signature), the REPL, and the Rust interop shim (BP11).
+6. **The conformance suite and the default edition.** (#1273) `burdin new` writes edition 2027; the milestone tests are
+   migrated folder by folder, keeping the pre-2027 tests that pin the edition bridge and the deprecations.
+7. **The website and the guides** (#1274) (`website/`, `bun run check:examples`), `README.md`, and the burdin skill.
+8. **The next edition** (#1275) removes the bridge and the reservation (BP12, item 5).
+
+The decision of `str` (BP6) needs no step of its own: `str` already is the borrowed string type.

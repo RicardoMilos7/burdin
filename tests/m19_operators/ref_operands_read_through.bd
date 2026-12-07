@@ -1,0 +1,91 @@
+//@ run
+//> 7
+//> 7
+//> 11
+//> true
+//> false
+//> -3
+//> true
+//> 12
+//> 4
+//> 3000000000
+//> 2.5
+//> true
+//> 15
+//> 16
+//> 8
+
+// A built-in operator reads an operand of type `&T` or `&mut T` through the reference when `T` is an integer, a
+// float, `bool`, or `char`: `&i32 + i32` needs no `*` (spec/operators.md OP15, issue #1249).
+
+fn add(a: &i32, b: i32): i32 {
+    a + b
+}
+
+fn add_left(a: i32, b: &i32): i32 {
+    a + b
+}
+
+fn both(a: &i32, b: &i32): i32 {
+    a + b + b
+}
+
+fn less(a: &i32, b: &i32): bool {
+    a < b
+}
+
+fn bump(m: &mut i32) {
+    // The value side reads through the reference; writing through it stays explicit.
+    *m = m + 1
+}
+
+fn main() {
+    let x = 3
+    let y = 4
+    println(add(&x, y).to_string())
+    println(add_left(y, &x).to_string())
+    let r = &x
+    println(both(r, &y).to_string())
+    println(less(&x, &y).to_string())
+    println((r == &y).to_string())
+    println((-r).to_string())
+
+    let flag = true
+    let f = &flag
+    println((f && !false).to_string())
+
+    // Bitwise and shift operators read through too.
+    println((r << 2).to_string())
+    println((r ^ 7).to_string())
+
+    // A literal on either side takes the referent's type, not `i32`.
+    let big: i64 = 2999999999
+    let b = &big
+    println((b + 1).to_string())
+
+    let half = 1.25
+    let h = &half
+    println((h * 2.0).to_string())
+
+    let c = 'a'
+    let rc = &c
+    println((rc < 'b').to_string())
+
+    // Compound assignment reads its value through a reference.
+    let mut total = 5
+    let ten = 10
+    let t = &ten
+    total += t
+    println(total.to_string())
+
+    let mut n = 15
+    bump(&mut n)
+    println(n.to_string())
+
+    // A `&mut` operand is reborrowed and stays usable.
+    let mut m = 7
+    let mm = &mut m
+    let next = mm + 1
+    *mm = next
+    println(m.to_string())
+}

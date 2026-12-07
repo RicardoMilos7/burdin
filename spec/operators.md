@@ -227,7 +227,7 @@ still short-circuit and accept only `bool`.
 | E0141 | A struct, enum, or type parameter does not implement the operator interface (`Add`, `Neg`, `Eq`, `Ord`, `Index`, `IndexMut`, ...) the operator needs |
 | E0113 | `IndexMut` is needed through an immutable place, or an index expression is the receiver of a `mut self` method through the read-only `index` view |
 | E0101 | A non-`Copy` element is moved out of `x[i]` |
-| E0003 | Operands or the index have the wrong type; the type has no built-in operator and no overload; a failed `Eq`/`Ord` derive keeps the stage 0 code |
+| E0003 | Operands or the index have the wrong type; the type has no built-in operator and no overload; a failed `Eq`/`Ord` derive keeps the stage 0 code; a reference that OP15 does not read through |
 
 Missing interface methods and wrong impl signatures keep E0140 and E0003, like every other interface.
 
@@ -257,6 +257,45 @@ The rule is decided here rather than by a general `Add<Rhs>` interface (issue #9
 type would let one type implement `Add` for several operands and would change the once-per-type rule of OP2 and the
 literal rule of OP7, so it is not part of this rule and would need its own decision.
 
+## OP15: Reading through a reference to a scalar
+
+A built-in operator reads an operand of type `&T` or `&mut T` through the reference when `T`, after every reference is
+peeled, is an integer, a float, `bool`, or `char` (issue #1249). The operand behaves exactly as if `*` were written in
+front of it (`*r`, `**r` for a `&&i32`), so `&i32 + i32`, `i32 + &i32`, `&i32 + &i32`, `&i32 < &i32`, `-r`, `!f`,
+`r << 2`, and `f && g` all work and have the referent's type:
+
+```burdin
+fn add(a: &i32, b: i32): i32 { a + b }      // no `*a` needed
+fn less(a: &i32, b: &i32): bool { a < b }
+
+let big: i64 = 2999999999
+let b = &big
+let next = b + 1                          // the literal is `i64`, from the referent (OP7)
+```
+
+The rule covers every built-in operator: arithmetic, bitwise, the shifts, the comparisons, `&&`/`||`, unary `-` and
+`!`, and the value side of a compound assignment (`total += r`). Reading through is a plain read (RF1, RF4): it copies the
+`Copy` referent, never moves, and a `&mut` operand is reborrowed for the read and stays usable afterwards.
+
+What it does not cover, and stays as it was:
+
+- **Writing.** The place of an assignment or a compound assignment is never read through: `m += 1` with `m: &mut i32`
+  is E0003; write `*m += 1`. A write through a reference is always spelled with `*`.
+- **Other referents.** A reference to a struct, an enum, a string, a tuple, an array, or a type parameter is not read
+  through, so `&Meter + Meter` is E0003 (the same-type rule, OP2) and the operator interfaces see exactly the types
+  they did before. A user type that wants mixed operands keeps writing `*`.
+- **Mixed referents.** Reading through does not convert: `&i32 + &i64` is `i32 + i64`, which is E0003.
+- **Anything but an operator.** A call argument, a `let` annotation, a `return`, or a method receiver is unchanged:
+  passing a `&i32` where `i32` is expected is still E0003, because IC1's `String`-to-`str` borrow stays the only implicit
+  conversion (`memory-rules.md`). A method call on a reference already auto-dereferences (RF1).
+
+**Why this option.** Issue #1249 weighed three answers. Rust's answer, an `Add<&i32> for i32` impl for every pair,
+needs the general right-hand type OP14 declined and multiplies the impls and the literal-inference cases. Keeping `*`
+everywhere is honest but noisy, and it gets noisier as reference parameters become the way to borrow (issue #1250).
+Reading through a reference to a scalar is local, visible in the operand's type, cannot move anything, and leaves
+every user operator, every interface, and every other position untouched. Restricting it to scalars keeps the
+same-type rule of OP2 meaningful for user types, where a hidden dereference could hide a copy or a missing `Copy`.
+
 ## Tests
 
 | Rule | Tests (in `tests/m19_operators/`) |
@@ -270,4 +309,5 @@ literal rule of OP7, so it is not part of this rule and would need its own decis
 | OP11 | `vector_add_index` (the std interfaces are visible without `use`) |
 | OP12 | `builtin_operators`, `builtin_overflow_aborts`, `builtin_division_by_zero_aborts`, `builtin_shift_overflow_aborts`, `builtin_index_errors`, `and_or_not_overloadable` |
 | OP14 | `string_str_operators` (run), `string_str_mixed_compile_fail` (E0003 for the pairs still rejected) |
+| OP15 | `ref_operands_read_through` (run: every operator kind, literals, compound assignment, `&mut`), `ref_operands_not_scalar` (E0003: a reference to a user type, mixed referents, writing without `*`) |
 | OP1 (compound assignment) | `compound_assignment` (a user type without `Add`, E0141); the rest is in `tests/compound_assign/` (`spec/compound-assignment.md`, CA5) |

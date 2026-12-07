@@ -798,6 +798,20 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     elements it binds, by constant index; a pattern on a slice takes views, so it never moves out of one. The choices
     are rules AP1-AP12 in `spec/array-patterns.md`; `array_patterns/`, with the compile-fail codes E0003, E0006,
     E0010, E0011, and E0016.
+40. **Operators read through references to scalars.** A built-in operator reads an operand of type `&T` or `&mut T`
+    through the reference when `T` (after every reference) is an integer, a float, `bool`, or `char`, as if `*` were
+    written: `&i32 + i32`, `&i32 < &i32`, `-r`, `r << 2`, `f && g`, and the value of `total += r` (issue #1249). The
+    place of an assignment is never read through (`m += 1` on a `&mut i32` is E0003; write `*m += 1`), a reference to
+    any other type keeps the same-type rule (E0003), and no other position converts: IC1 stays the only implicit
+    conversion. Operator impls for references (Rust's `Add<&i32> for i32`) and keeping `*` everywhere were the options
+    not chosen. `spec/operators.md` OP15, `m19_operators/ref_operands_read_through`, `ref_operands_not_scalar`.
+41. **Reference parameters replace the conventions (decided, not implemented).** At edition 2027 a parameter `x: T`
+    owns its argument (today's `own`), `x: &T` and `x: &mut T` borrow, receivers are `self` (moves), `&self`, and
+    `&mut self`, call sites write `f(x)`, `f(&x)`, and `f(&mut x)`, and `own`, the `mut` convention, and the `mut`
+    argument marker are removed (issue #1250). References stay out of struct and enum fields, `str` and `[T]` stay the
+    borrowed views (IC1 unchanged), and the checker stays local. The change reaches code through edition 2027 with
+    `burdin fix --migrate` and a cross-edition call bridge. Until then decision 1 and CV1-CV4 hold and no test
+    encodes the new rules. `spec/reference-parameters.md` BP1-BP13 and its plan.
 
 ## Review of the expected outputs
 
