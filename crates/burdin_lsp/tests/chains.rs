@@ -191,7 +191,7 @@ fn module_paths_reexports_and_the_value_of_a_question_mark() {
     let items = s.client.call("textDocument/completion", params).get("items").as_array().to_vec();
     let mut names = labels(&items);
     names.sort();
-    assert_eq!(names, ["Green", "Red"]);
+    assert_eq!(names, ["Green", "Red", "align", "fields", "kind", "name", "params", "path", "size", "variants"]);
     assert_eq!(s.client.shutdown(), 0);
 }
 
