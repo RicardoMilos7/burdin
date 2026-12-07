@@ -1,7 +1,7 @@
 # Reference parameters and owned-by-default (issue #1250)
 
-**Status: decided; the compiler part (#1268), the migration (#1269), and `std` (#1270) are implemented, and the
-migration of the official packages, the tests, the tools, and the website is in progress.** This file records the
+**Status: decided; the compiler part (#1268), the migration (#1269), `std` (#1270), and the official packages
+(#1271) are implemented, and the migration of the tests, the tools, and the website is in progress.** This file records the
 decision of issue #1250 and the plan that carries it out. The compiler accepts edition `2027` (BP12): a package that
 names it follows the rules below, and a package at an earlier edition keeps the rules in `memory-rules.md` (CV1-CV4,
 RF6) and `grammar.md` (`Convention`): a parameter without a convention is a read-only borrow, `mut` is an exclusive
@@ -149,7 +149,8 @@ registry) and in the conformance steps of `.github/workflows/ci.yml`.
 
 Known limits of the compiler part: a `&mut` parameter is a reference that stays in its parameter, so passing it where
 a *value* of type `&mut T` is moved (for example `f(p)` to a closure that takes `&mut T`) is E0101, and the reborrow is
-written `f(&mut *p)`; and the official packages are still edition 2024 or 2026 (#1271).
+written `f(&mut *p)`. The official packages in `packages/` are at edition 2027 (#1271); the fixture copies in
+`tests/packages/official` stay at their editions and reach `std` through the bridge.
 
 **What the move of `std` (#1270) settled.** `std` is at edition 2027 (`std/burdin.toml`, `std_package()` in
 `burdin_query`), and a package at an older edition calls it through the bridge (BP12, item 4). The migration of `std`
@@ -195,7 +196,9 @@ Each step is one issue, with a `## Verification` section, and they land in this 
 2. **`burdin fix --migrate` 2026 to 2027** (#1269) (BP13), tested on fixtures and on a copy of `std`.
 3. **`std` to edition 2027** (#1270), by the migration plus review of the interface signatures (BP9); the derives and the
    compiler-generated glue (`Drop`, `Clone`, iteration) follow.
-4. **The official packages to edition 2027** (#1271), one package per change.
+4. **The official packages to edition 2027** (#1271): done, every package by `burdin fix --migrate` alone; the one
+   gap it found (`let t = s` of a `mut` parameter of a `Copy` type, now rewritten to `let t = *s`) is fixed in the
+   migration and covered by `tests/fix/migrate_2027`.
 5. **The tools** (#1272): `burdin fmt`, `burdin lint` (its lints that talk about conventions), the language server's hover and
    signature help, `burdin doc`, `burdin refactor` (change signature), the REPL, and the Rust interop shim (BP11).
 6. **The conformance suite and the default edition.** (#1273) `burdin new` writes edition 2027; the milestone tests are

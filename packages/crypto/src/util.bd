@@ -33,7 +33,7 @@ fn constant_time_eq(a: [u8], b: [u8]): bool {
 /// wipe(mut view)
 /// assert_eq(secret.to_hex().as_str(), "000000")
 /// ```
-fn wipe(mut buf: [u8]) {
+fn wipe(buf: &mut [u8]) {
     buf.fill(0)
 }
 
@@ -90,7 +90,7 @@ test "constant_time_eq compares lengths and every byte" {
 test "wipe zeroes the buffer" {
     let mut secret = List<u8>.from([1, 2, 3])
     let mut view = secret[0..3]
-    wipe(mut view)
+    wipe(&mut view)
     assert_eq("{secret:?}".as_str(), "[0, 0, 0]")?
 }
 

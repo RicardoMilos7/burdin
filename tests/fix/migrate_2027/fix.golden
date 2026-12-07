@@ -43,12 +43,15 @@ fixed pkg/src/main.bd:154: [E0301] borrow with `&mut`
 fixed pkg/src/main.bd:157: [E0301] borrow the argument
 fixed pkg/src/main.bd:163: [E0301] borrow the argument
 fixed pkg/src/main.bd:163: [E0301] borrow the argument
-fixed pkg/src/main.bd:172: [E0301] borrow with `&mut`
-fixed pkg/src/main.bd:173: [E0301] borrow with `&mut`
-fixed pkg/src/main.bd:174: [E0301] borrow the argument
-fixed pkg/src/main.bd:175: [E0301] borrow the argument
-fixed pkg/src/main.bd:181: [E0301] borrow the argument
-fixed pkg/src/main.bd:182: [E0301] borrow the argument
+fixed pkg/src/main.bd:170: [E0301] borrow the argument exclusively with `&mut`
+fixed pkg/src/main.bd:171: [E0301] copy what the parameter points to
+fixed pkg/src/main.bd:180: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:184: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:185: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:186: [E0301] borrow the argument
+fixed pkg/src/main.bd:187: [E0301] borrow the argument
+fixed pkg/src/main.bd:193: [E0301] borrow the argument
+fixed pkg/src/main.bd:194: [E0301] borrow the argument
 fixed pkg/src/main.bd:54: [E0003] iterate over the referent with `*`
 fixed pkg/src/main.bd:75: [E0003] read the operands through their references with `*`
 fixed pkg/src/main.bd:83: [E0003] match on the value the reference points to with `*`

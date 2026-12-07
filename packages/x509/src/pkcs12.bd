@@ -1,11 +1,10 @@
-use crypto.{HashAlg, constant_time_eq, hmac, random_bytes, sha1}
-
 // PKCS#12 import and export (RFC 7292): the private key and certificates of a `.p12`/`.pfx` file. Import checks
 // the MAC (PKCS#12 KDF over SHA-1 or SHA-2) and decrypts PBES2 (PBKDF2 + AES-CBC) and legacy
 // `pbeWithSHAAnd3-KeyTripleDES-CBC`. Export writes OpenSSL 3's default form (PBES2 with PBKDF2-HMAC-SHA256 and
 // AES-256-CBC, HMAC-SHA256 MAC, localKeyId and friendlyName attributes).
 
 use cert.Certificate
+use crypto.{HashAlg, constant_time_eq, hmac, random_bytes, sha1}
 use der.{DerReader, DerWriter, Oid, TAG_INTEGER, TAG_SET, context_tag, der_element}
 use errors.X509Error
 use keys.PrivateKey
@@ -79,7 +78,7 @@ fn pkcs12_import(der: [u8], password: str): Result<Pkcs12, X509Error> {
         let mut mac_data = pfx.read_sequence()?
         let mut digest_info = mac_data.read_sequence()?
         let mut alg = digest_info.read_sequence()?
-        let hash = hash_from_oid(alg.read_oid()?)?
+        let hash = hash_from_oid(&alg.read_oid()?)?
         if !alg.is_empty() {
             alg.read_null()?
         }
@@ -120,7 +119,7 @@ fn pkcs12_import(der: [u8], password: str): Result<Pkcs12, X509Error> {
         if kind.is(oids.PKCS7_DATA) {
             let safe_contents = content.read_octet_string()?
             content.finish()?
-            read_safe_contents(safe_contents.as_slice(), password, mut bags)?
+            read_safe_contents(safe_contents.as_slice(), password, &mut bags)?
         } else if kind.is(oids.PKCS7_ENCRYPTED_DATA) {
             // EncryptedData ::= SEQUENCE { version, EncryptedContentInfo { contentType, algorithm, [0] IMPLICIT data } }
             let mut enc = content.read_sequence()?
@@ -138,8 +137,8 @@ fn pkcs12_import(der: [u8], password: str): Result<Pkcs12, X509Error> {
             let ciphertext = eci.read_element(context_tag(0, false))?
             eci.finish()?
             let mut alg_reader = DerReader.new(alg.as_slice())
-            let plain = pbes2_decrypt(mut alg_reader, password, ciphertext.as_slice())?
-            read_safe_contents(plain.as_slice(), password, mut bags)?
+            let plain = pbes2_decrypt(&mut alg_reader, password, ciphertext.as_slice())?
+            read_safe_contents(plain.as_slice(), password, &mut bags)?
         } else {
             return Result.Err(X509Error.Unsupported { what: format("PKCS#12 content type {}", kind) })
         }
@@ -167,7 +166,7 @@ fn pkcs12_import(der: [u8], password: str): Result<Pkcs12, X509Error> {
     for b in bags.as_slice() {
         match b.cert {
             Option.Some(c) => {
-                let mine = certificate.is_none() && belongs_to(c, b.local_key_id, private_key, key_id)
+                let mine = certificate.is_none() && belongs_to(&c, &b.local_key_id, &private_key, &key_id)
                 if mine {
                     certificate = Option.Some(c.clone())
                 } else {
@@ -195,8 +194,8 @@ fn pkcs12_import(der: [u8], password: str): Result<Pkcs12, X509Error> {
 /// assert(bundle.private_key.is_some())
 /// ```
 fn pkcs12_export(
-    key: PrivateKey,
-    certificate: Certificate,
+    key: &PrivateKey,
+    certificate: &Certificate,
     ca_certificates: [Certificate],
     password: str,
     iterations: u32,
@@ -209,11 +208,11 @@ fn pkcs12_export(
     // 1. Key SafeContents (unencrypted ContentInfo holding a shroudedKeyBag encrypted with PBES2).
     let enc_key_der = key.to_encrypted_pkcs8_der(password, iterations)?
     let mut key_bag = DerWriter.new()
-    key_bag.write_oid(Oid.parse(oids.PKCS12_SHROUDED_KEY_BAG).unwrap())
+    key_bag.write_oid(&Oid.parse(oids.PKCS12_SHROUDED_KEY_BAG).unwrap())
     let mut key_val = DerWriter.new()
     key_val.write_raw(enc_key_der.as_slice())
     key_bag.write_explicit(0, key_val)
-    write_bag_attrs(mut key_bag, Option.Some(local_key_id.as_slice()), certificate.subject.to_string().as_str())
+    write_bag_attrs(&mut key_bag, Option.Some(local_key_id.as_slice()), certificate.subject.to_string().as_str())
     let mut key_safe = DerWriter.new()
     key_safe.write_sequence(key_bag)
     let mut key_safe_outer = DerWriter.new()
@@ -221,7 +220,7 @@ fn pkcs12_export(
     let key_safe_bytes = key_safe_outer.finish()
 
     let mut key_ci = DerWriter.new()
-    key_ci.write_oid(Oid.parse(oids.PKCS7_DATA).unwrap())
+    key_ci.write_oid(&Oid.parse(oids.PKCS7_DATA).unwrap())
     let mut key_ci_inner = DerWriter.new()
     key_ci_inner.write_octet_string(key_safe_bytes.as_slice())
     key_ci.write_explicit(0, key_ci_inner)
@@ -229,13 +228,13 @@ fn pkcs12_export(
     // 2. Certificate SafeContents (EncryptedData with PBES2).
     let mut certs_safe = DerWriter.new()
     write_cert_bag(
-        mut certs_safe,
+        &mut certs_safe,
         certificate,
         Option.Some(local_key_id.as_slice()),
         certificate.subject.to_string().as_str(),
     )
     for ca in ca_certificates {
-        write_cert_bag(mut certs_safe, ca.clone(), Option.None, ca.subject.to_string().as_str())
+        write_cert_bag(&mut certs_safe, &ca.clone(), Option.None, ca.subject.to_string().as_str())
     }
     let mut certs_safe_outer = DerWriter.new()
     certs_safe_outer.write_sequence(certs_safe)
@@ -243,7 +242,7 @@ fn pkcs12_export(
     let (alg_der, certs_ct) = pbes2_encrypt(password.as_bytes(), certs_plain.as_slice(), iterations)?
 
     let mut eci = DerWriter.new()
-    eci.write_oid(Oid.parse(oids.PKCS7_DATA).unwrap())
+    eci.write_oid(&Oid.parse(oids.PKCS7_DATA).unwrap())
     eci.write_raw(alg_der.as_slice())
     eci.write_raw(der_element(context_tag(0, false), certs_ct.as_slice()).as_slice())
     let mut enc_data = DerWriter.new()
@@ -252,7 +251,7 @@ fn pkcs12_export(
     let mut enc_ci_inner = DerWriter.new()
     enc_ci_inner.write_sequence(enc_data)
     let mut cert_ci = DerWriter.new()
-    cert_ci.write_oid(Oid.parse(oids.PKCS7_ENCRYPTED_DATA).unwrap())
+    cert_ci.write_oid(&Oid.parse(oids.PKCS7_ENCRYPTED_DATA).unwrap())
     cert_ci.write_explicit(0, enc_ci_inner)
 
     // AuthenticatedSafe
@@ -264,7 +263,7 @@ fn pkcs12_export(
     let auth_content = auth_safe_outer.finish()
 
     let mut auth_ci = DerWriter.new()
-    auth_ci.write_oid(Oid.parse(oids.PKCS7_DATA).unwrap())
+    auth_ci.write_oid(&Oid.parse(oids.PKCS7_DATA).unwrap())
     let mut auth_ci_inner = DerWriter.new()
     auth_ci_inner.write_octet_string(auth_content.as_slice())
     auth_ci.write_explicit(0, auth_ci_inner)
@@ -281,7 +280,7 @@ fn pkcs12_export(
     )
     let mac = hmac(HashAlg.Sha256, mac_key.as_slice(), auth_content.as_slice())
     let mut mac_alg = DerWriter.new()
-    mac_alg.write_oid(Oid.parse(oids.SHA256).unwrap())
+    mac_alg.write_oid(&Oid.parse(oids.SHA256).unwrap())
     mac_alg.write_null()
     let mut digest_info = DerWriter.new()
     digest_info.write_sequence(mac_alg)
@@ -308,12 +307,12 @@ priv fn bmp_string_bytes(text: str): List<u8> {
     out
 }
 
-priv fn write_bag_attrs(mut bag: DerWriter, local_key_id: Option<[u8]>, friendly_name: str) {
+priv fn write_bag_attrs(bag: &mut DerWriter, local_key_id: Option<[u8]>, friendly_name: str) {
     let mut attrs = DerWriter.new()
     match local_key_id {
         Option.Some(id) => {
             let mut attr = DerWriter.new()
-            attr.write_oid(Oid.parse(oids.PKCS9_LOCAL_KEY_ID).unwrap())
+            attr.write_oid(&Oid.parse(oids.PKCS9_LOCAL_KEY_ID).unwrap())
             let mut vals = DerWriter.new()
             vals.write_octet_string(id)
             attr.write_set(vals)
@@ -322,7 +321,7 @@ priv fn write_bag_attrs(mut bag: DerWriter, local_key_id: Option<[u8]>, friendly
         Option.None => {}
     }
     let mut fn_attr = DerWriter.new()
-    fn_attr.write_oid(Oid.parse(oids.PKCS9_FRIENDLY_NAME).unwrap())
+    fn_attr.write_oid(&Oid.parse(oids.PKCS9_FRIENDLY_NAME).unwrap())
     let mut fn_vals = DerWriter.new()
     fn_vals.write_raw(der_element(0x1e, bmp_string_bytes(friendly_name).as_slice()).as_slice())
     fn_attr.write_set(fn_vals)
@@ -330,34 +329,34 @@ priv fn write_bag_attrs(mut bag: DerWriter, local_key_id: Option<[u8]>, friendly
     bag.write_set(attrs)
 }
 
-priv fn write_cert_bag(mut safe: DerWriter, cert: Certificate, local_key_id: Option<[u8]>, friendly_name: str) {
+priv fn write_cert_bag(safe: &mut DerWriter, cert: &Certificate, local_key_id: Option<[u8]>, friendly_name: str) {
     let mut cert_val = DerWriter.new()
     cert_val.write_octet_string(cert.to_der().as_slice())
     let mut cert_bag = DerWriter.new()
-    cert_bag.write_oid(Oid.parse(oids.PKCS9_X509_CERTIFICATE).unwrap())
+    cert_bag.write_oid(&Oid.parse(oids.PKCS9_X509_CERTIFICATE).unwrap())
     cert_bag.write_explicit(0, cert_val)
     let mut cert_bag_outer = DerWriter.new()
     cert_bag_outer.write_sequence(cert_bag)
 
     let mut bag = DerWriter.new()
-    bag.write_oid(Oid.parse(oids.PKCS12_CERT_BAG).unwrap())
+    bag.write_oid(&Oid.parse(oids.PKCS12_CERT_BAG).unwrap())
     let mut bag_val = DerWriter.new()
     bag_val.write_raw(cert_bag_outer.finish().as_slice())
     bag.write_explicit(0, bag_val)
-    write_bag_attrs(mut bag, local_key_id, friendly_name)
+    write_bag_attrs(&mut bag, local_key_id, friendly_name)
     safe.write_sequence(bag)
 }
 
 priv fn belongs_to(
-    cert: Certificate,
-    cert_id: Option<List<u8>>,
-    key: Option<PrivateKey>,
-    key_id: Option<List<u8>>,
+    cert: &Certificate,
+    cert_id: &Option<List<u8>>,
+    key: &Option<PrivateKey>,
+    key_id: &Option<List<u8>>,
 ): bool {
-    match key {
+    match *key {
         Option.Some(k) => {
-            match key_id {
-                Option.Some(kid) => match cert_id {
+            match *key_id {
+                Option.Some(kid) => match *cert_id {
                     Option.Some(cid) => return kid == cid,
                     Option.None => {}
                 }
@@ -373,7 +372,7 @@ priv fn belongs_to(
 }
 
 // SafeContents ::= SEQUENCE OF SafeBag { bagId, [0] EXPLICIT bagValue, bagAttributes SET OF Attribute OPTIONAL }
-priv fn read_safe_contents(der: [u8], password: str, mut bags: List<Bag>): Result<(), X509Error> {
+priv fn read_safe_contents(der: [u8], password: str, bags: &mut List<Bag>): Result<(), X509Error> {
     let mut outer = DerReader.new(der)
     let mut seq = outer.read_sequence()?
     outer.finish()?
@@ -441,7 +440,7 @@ priv fn read_safe_contents(der: [u8], password: str, mut bags: List<Bag>): Resul
     Result.Ok(())
 }
 
-priv fn hash_from_oid(oid: Oid): Result<HashAlg, X509Error> {
+priv fn hash_from_oid(oid: &Oid): Result<HashAlg, X509Error> {
     if oid.is(oids.SHA1) {
         Result.Ok(HashAlg.Sha1)
     } else if oid.is(oids.SHA224) {
@@ -495,14 +494,14 @@ test "pkcs12 export round trip" {
     let ca_key = PrivateKey.generate_ed25519()
     let mut ca_b = builder.CertificateBuilder.new(name.Name.parse("CN=Test Root").unwrap(), ca_key.public_key())
     ca_b.ca(Option.None)
-    let ca = ca_b.self_signed(ca_key).unwrap()
+    let ca = ca_b.self_signed(&ca_key).unwrap()
 
     let key = PrivateKey.generate_ec(ec.Curve.P256)
     let b = builder.CertificateBuilder.new(name.Name.parse("CN=Test Leaf").unwrap(), key.public_key())
-    let cert = b.sign(ca.clone(), ca_key).unwrap()
+    let cert = b.sign(&ca.clone(), &ca_key).unwrap()
 
     let cas = [ca.clone()]
-    let p12 = pkcs12_export(key.clone(), cert.clone(), cas[0..1], "p12-pass", 100).unwrap()
+    let p12 = pkcs12_export(&key.clone(), &cert.clone(), cas[0..1], "p12-pass", 100).unwrap()
     let back = pkcs12_import(p12.as_slice(), "p12-pass").unwrap()
     assert_eq(back.private_key.unwrap(), key)?
     assert_eq(back.certificate.unwrap(), cert)?

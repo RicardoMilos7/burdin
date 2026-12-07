@@ -48,7 +48,7 @@ priv struct ArgsDeserializer {
 }
 
 ArgsDeserializer {
-    fn new(own root: Matches): ArgsDeserializer {
+    fn new(root: Matches): ArgsDeserializer {
         ArgsDeserializer {
             root,
             frames: List<Frame>.new(),
@@ -59,12 +59,12 @@ ArgsDeserializer {
         }
     }
 
-    priv fn fail(self, message: str): DeError {
+    priv fn fail(&self, message: str): DeError {
         DeError.new(message)
     }
 
     /// The entry of the field being read.
-    priv fn current_entry(self): Result<Entry, DeError> {
+    priv fn current_entry(&self): Result<Entry, DeError> {
         if self.frames.is_empty() {
             return Result.Err(DeError.new("a value outside a struct"))
         }
@@ -77,7 +77,7 @@ ArgsDeserializer {
     }
 
     /// Whether the field being read is the one that holds the subcommand.
-    priv fn on_subcommand(self): bool {
+    priv fn on_subcommand(&self): bool {
         if self.frames.is_empty() {
             return false
         }
@@ -89,7 +89,7 @@ ArgsDeserializer {
     }
 
     /// The next value of the field being read, as text, with the argument's name.
-    priv fn next_text(mut self): Result<(String, String), DeError> {
+    priv fn next_text(&mut self): Result<(String, String), DeError> {
         let e = self.current_entry()?
         let top = self.frames.len() - 1
         if e.kind == ArgKind.Flag {
@@ -109,7 +109,7 @@ ArgsDeserializer {
     }
 
     /// Reads the next value as a `T`.
-    priv fn scalar<T: FromArg>(mut self): Result<T, DeError> {
+    priv fn scalar<T: FromArg>(&mut self): Result<T, DeError> {
         let (display, text) = self.next_text()?
         match T.from_arg(text.as_str()) {
             Result.Ok(value) => Result.Ok(value),
@@ -119,7 +119,7 @@ ArgsDeserializer {
 
     /// The variant a value of an enum field stands for: the exact name when `choices_of` recorded it, otherwise the
     /// value in PascalCase.
-    priv fn variant_for(e: Entry, text: str): String {
+    priv fn variant_for(e: &Entry, text: str): String {
         let mut i: usize = 0
         while i < e.choices.len() && i < e.variants.len() {
             let same = e.choices[i].as_str() == text
@@ -133,105 +133,105 @@ ArgsDeserializer {
 }
 
 ArgsDeserializer : Deserializer {
-    fn deserialize_unit(mut self): Result<(), DeError> {
+    fn deserialize_unit(&mut self): Result<(), DeError> {
         Result.Err(DeError.new("a command line has no unit value"))
     }
 
-    fn deserialize_bool(mut self): Result<bool, DeError> {
+    fn deserialize_bool(&mut self): Result<bool, DeError> {
         self.scalar<bool>()
     }
 
-    fn deserialize_i8(mut self): Result<i8, DeError> {
+    fn deserialize_i8(&mut self): Result<i8, DeError> {
         self.scalar<i8>()
     }
 
-    fn deserialize_i16(mut self): Result<i16, DeError> {
+    fn deserialize_i16(&mut self): Result<i16, DeError> {
         self.scalar<i16>()
     }
 
-    fn deserialize_i32(mut self): Result<i32, DeError> {
+    fn deserialize_i32(&mut self): Result<i32, DeError> {
         self.scalar<i32>()
     }
 
-    fn deserialize_i64(mut self): Result<i64, DeError> {
+    fn deserialize_i64(&mut self): Result<i64, DeError> {
         self.scalar<i64>()
     }
 
-    fn deserialize_isize(mut self): Result<isize, DeError> {
+    fn deserialize_isize(&mut self): Result<isize, DeError> {
         self.scalar<isize>()
     }
 
-    fn deserialize_u8(mut self): Result<u8, DeError> {
+    fn deserialize_u8(&mut self): Result<u8, DeError> {
         self.scalar<u8>()
     }
 
-    fn deserialize_u16(mut self): Result<u16, DeError> {
+    fn deserialize_u16(&mut self): Result<u16, DeError> {
         self.scalar<u16>()
     }
 
-    fn deserialize_u32(mut self): Result<u32, DeError> {
+    fn deserialize_u32(&mut self): Result<u32, DeError> {
         self.scalar<u32>()
     }
 
-    fn deserialize_u64(mut self): Result<u64, DeError> {
+    fn deserialize_u64(&mut self): Result<u64, DeError> {
         self.scalar<u64>()
     }
 
-    fn deserialize_usize(mut self): Result<usize, DeError> {
+    fn deserialize_usize(&mut self): Result<usize, DeError> {
         self.scalar<usize>()
     }
 
-    fn deserialize_f32(mut self): Result<f32, DeError> {
+    fn deserialize_f32(&mut self): Result<f32, DeError> {
         self.scalar<f32>()
     }
 
-    fn deserialize_f64(mut self): Result<f64, DeError> {
+    fn deserialize_f64(&mut self): Result<f64, DeError> {
         self.scalar<f64>()
     }
 
-    fn deserialize_char(mut self): Result<char, DeError> {
+    fn deserialize_char(&mut self): Result<char, DeError> {
         self.scalar<char>()
     }
 
-    fn deserialize_str(mut self): Result<String, DeError> {
+    fn deserialize_str(&mut self): Result<String, DeError> {
         self.scalar<String>()
     }
 
-    fn deserialize_bytes(mut self): Result<List<u8>, DeError> {
+    fn deserialize_bytes(&mut self): Result<List<u8>, DeError> {
         Result.Err(DeError.new("a command line argument cannot be read as bytes"))
     }
 
-    fn begin_seq(mut self): Result<(), DeError> {
+    fn begin_seq(&mut self): Result<(), DeError> {
         Result.Ok(())
     }
 
-    fn has_next_seq_element(mut self): Result<bool, DeError> {
+    fn has_next_seq_element(&mut self): Result<bool, DeError> {
         let e = self.current_entry()?
         let top = self.frames.len() - 1
         Result.Ok(self.frames[top].cursor < e.values.len())
     }
 
-    fn end_seq(mut self): Result<(), DeError> {
+    fn end_seq(&mut self): Result<(), DeError> {
         Result.Ok(())
     }
 
-    fn begin_map(mut self): Result<(), DeError> {
+    fn begin_map(&mut self): Result<(), DeError> {
         Result.Err(DeError.new("a command line argument cannot be read as a map"))
     }
 
-    fn has_next_map_entry(mut self): Result<bool, DeError> {
+    fn has_next_map_entry(&mut self): Result<bool, DeError> {
         Result.Ok(false)
     }
 
-    fn map_key(mut self): Result<String, DeError> {
+    fn map_key(&mut self): Result<String, DeError> {
         Result.Err(DeError.new("a command line argument cannot be read as a map"))
     }
 
-    fn end_map(mut self): Result<(), DeError> {
+    fn end_map(&mut self): Result<(), DeError> {
         Result.Ok(())
     }
 
-    fn begin_struct(mut self, name: str): Result<(), DeError> {
+    fn begin_struct(&mut self, name: str): Result<(), DeError> {
         let source = match self.pending.take() {
             Option.Some(m) => m,
             Option.None => {
@@ -247,12 +247,12 @@ ArgsDeserializer : Deserializer {
         Result.Ok(())
     }
 
-    fn has_next_field(mut self): Result<bool, DeError> {
+    fn has_next_field(&mut self): Result<bool, DeError> {
         let top = self.frames.len() - 1
         Result.Ok(self.frames[top].next < self.frames[top].m.fields.len())
     }
 
-    fn field_name(mut self): Result<String, DeError> {
+    fn field_name(&mut self): Result<String, DeError> {
         let top = self.frames.len() - 1
         let name = self.frames[top].m.fields[self.frames[top].next].clone()
         self.frames[top].next = self.frames[top].next + 1
@@ -261,12 +261,12 @@ ArgsDeserializer : Deserializer {
         Result.Ok(name)
     }
 
-    fn end_struct(mut self): Result<(), DeError> {
+    fn end_struct(&mut self): Result<(), DeError> {
         let _ = self.frames.pop()
         Result.Ok(())
     }
 
-    fn begin_enum(mut self, name: str): Result<(), DeError> {
+    fn begin_enum(&mut self, name: str): Result<(), DeError> {
         if name == "Option" {
             let mut some = false
             if self.on_subcommand() {
@@ -293,14 +293,14 @@ ArgsDeserializer : Deserializer {
         }
         let e = self.current_entry()?
         let (display, text) = self.next_text()?
-        let variant = ArgsDeserializer.variant_for(e, text.as_str())
+        let variant = ArgsDeserializer.variant_for(&e, text.as_str())
         self.last_display = display
         self.last_raw = text
         self.enums.push(EnumFrame { kind: EnumKind.Value, some: true, variant })
         Result.Ok(())
     }
 
-    fn variant_name(mut self): Result<String, DeError> {
+    fn variant_name(&mut self): Result<String, DeError> {
         if self.enums.is_empty() {
             return Result.Err(DeError.new("a variant outside an enum"))
         }
@@ -314,7 +314,7 @@ ArgsDeserializer : Deserializer {
         Result.Ok(self.enums[top].variant.clone())
     }
 
-    fn begin_variant_payload(mut self, arity: usize): Result<(), DeError> {
+    fn begin_variant_payload(&mut self, arity: usize): Result<(), DeError> {
         if self.enums.is_empty() {
             return Result.Err(DeError.new("a variant payload outside an enum"))
         }
@@ -328,7 +328,7 @@ ArgsDeserializer : Deserializer {
         Result.Ok(())
     }
 
-    fn variant_payload_field(mut self, index: usize): Result<(), DeError> {
+    fn variant_payload_field(&mut self, index: usize): Result<(), DeError> {
         if self.enums.is_empty() {
             return Result.Err(DeError.new("a variant payload outside an enum"))
         }
@@ -343,7 +343,7 @@ ArgsDeserializer : Deserializer {
         Result.Ok(())
     }
 
-    fn end_variant_payload(mut self, arity: usize): Result<(), DeError> {
+    fn end_variant_payload(&mut self, arity: usize): Result<(), DeError> {
         let _ = self.enums.pop()
         Result.Ok(())
     }
@@ -367,9 +367,9 @@ Matches {
     /// assert_eq(cli.jobs, Option.Some(3))
     /// assert_eq(cli.files.len(), 2)
     /// ```
-    fn deserialize<T: Deserialize>(self): Result<T, ArgsError> {
+    fn deserialize<T: Deserialize>(&self): Result<T, ArgsError> {
         let mut d = ArgsDeserializer.new(self.dup())
-        match T.deserialize(mut d) {
+        match T.deserialize(&mut d) {
             Result.Ok(value) => Result.Ok(value),
             Result.Err(e) => {
                 let mut message = e.message.clone()

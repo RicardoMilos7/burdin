@@ -1,5 +1,3 @@
-use crypto.HashAlg
-
 use algorithm
 use algorithm.SignatureAlgorithm
 use asn1
@@ -32,6 +30,7 @@ use cert.{
 }
 use crl
 use crl.{Crl, CrlBuilder, RevokedCertificate, crl_reason_name}
+use crypto.HashAlg
 use csr
 use csr.{Csr, CsrBuilder}
 use der
@@ -77,7 +76,7 @@ test "usage" {
     root_builder.validity(start, end)
     root_builder.ca(Option.None)
     root_builder.key_usage([KU_KEY_CERT_SIGN, KU_CRL_SIGN])
-    let root = root_builder.self_signed(root_key).unwrap()
+    let root = root_builder.self_signed(&root_key).unwrap()
 
     let mut ca_builder = CertificateBuilder.new(
         Name.parse("CN=Burdin Issuing CA,O=Burdin").unwrap(),
@@ -87,7 +86,7 @@ test "usage" {
     ca_builder.validity(start, end)
     ca_builder.ca(Option.Some(0))
     ca_builder.key_usage([KU_KEY_CERT_SIGN, KU_CRL_SIGN])
-    let ca = ca_builder.sign(root, root_key).unwrap()
+    let ca = ca_builder.sign(&root, &root_key).unwrap()
 
     let mut leaf_builder = CertificateBuilder.new(Name.parse("CN=www.example.test").unwrap(), leaf_key.public_key())
     leaf_builder.serial_number(hex_decode("1001").unwrap().as_slice())
@@ -98,7 +97,7 @@ test "usage" {
     leaf_builder.dns_name("www.example.test")
     leaf_builder.dns_name("*.api.example.test")
     leaf_builder.dns_name("192.0.2.7")
-    let leaf = leaf_builder.sign(ca, ca_key).unwrap()
+    let leaf = leaf_builder.sign(&ca, &ca_key).unwrap()
 
     testout.line(format("root: {} (serial {}, ca {})", root.subject, root.serial_hex(), root.is_ca()))
     testout.line(format("leaf: {} issued by {}", leaf.subject, leaf.issuer))
@@ -118,7 +117,7 @@ test "usage" {
     let mut options = VerifyOptions.at(at)
     options.hostname = Option.Some("x.api.example.test".to_string())
     options.purpose = Option.Some(EKU_SERVER_AUTH.to_string())
-    match verify_chain(leaf, intermediates[0..1], store, options) {
+    match verify_chain(&leaf, intermediates[0..1], &store, &options) {
         Result.Ok(path) => {
             let mut names = List<String>.new()
             for c in path {
@@ -130,15 +129,20 @@ test "usage" {
     }
     let mut wrong_host = VerifyOptions.at(at)
     wrong_host.hostname = Option.Some("a.b.api.example.test".to_string())
-    match verify_chain(leaf, intermediates[0..1], store, wrong_host) {
+    match verify_chain(&leaf, intermediates[0..1], &store, &wrong_host) {
         Result.Ok(_) => testout.line("wrong host: accepted".to_string()),
         Result.Err(e) => testout.line(format("wrong host: {}", e)),
     }
-    match verify_chain(leaf, intermediates[0..1], store, VerifyOptions.at(DateTime.new(2040, 1, 1, 0, 0, 0).unwrap())) {
+    match verify_chain(
+        &leaf,
+        intermediates[0..1],
+        &store,
+        &VerifyOptions.at(DateTime.new(2040, 1, 1, 0, 0, 0).unwrap()),
+    ) {
         Result.Ok(_) => testout.line("later: accepted".to_string()),
         Result.Err(e) => testout.line(format("later: {}", e)),
     }
-    match verify_chain(leaf, List<Certificate>.new().as_slice(), store, VerifyOptions.at(at)) {
+    match verify_chain(&leaf, List<Certificate>.new().as_slice(), &store, &VerifyOptions.at(at)) {
         Result.Ok(_) => testout.line("no intermediate: accepted".to_string()),
         Result.Err(e) => testout.line(format("no intermediate: {}", e)),
     }
@@ -147,9 +151,9 @@ test "usage" {
     let mut crl_builder = CrlBuilder.new(at, at.add_seconds(7 * 86400))
     crl_builder.number(1)
     crl_builder.revoke(hex_decode("1001").unwrap().as_slice(), start, Option.Some(1))
-    let crl = crl_builder.sign(ca, ca_key).unwrap()
+    let crl = crl_builder.sign(&ca, &ca_key).unwrap()
     let crl_back = Crl.from_pem(crl.to_pem().as_str()).unwrap()
-    crl_back.verify_signature(ca.public_key().unwrap()).unwrap()
+    crl_back.verify_signature(&ca.public_key().unwrap()).unwrap()
     testout.line(
         format(
             "crl: {} revoked, reason {}",
@@ -159,7 +163,7 @@ test "usage" {
     )
     let mut with_crl = VerifyOptions.at(at)
     with_crl.crls.push(crl_back)
-    match verify_chain(leaf, intermediates[0..1], store, with_crl) {
+    match verify_chain(&leaf, intermediates[0..1], &store, &with_crl) {
         Result.Ok(_) => testout.line("revoked: accepted".to_string()),
         Result.Err(e) => testout.line(format("revoked: {}", e)),
     }
@@ -167,7 +171,7 @@ test "usage" {
     // a request, and the forms read back
     let mut request = CsrBuilder.new(Name.parse("CN=client,O=Burdin").unwrap())
     request.add_san(GeneralName.Email("client@example.test".to_string()))
-    let csr = Csr.from_pem(request.sign(leaf_key).unwrap().to_pem().as_str()).unwrap()
+    let csr = Csr.from_pem(request.sign(&leaf_key).unwrap().to_pem().as_str()).unwrap()
     csr.verify().unwrap()
     testout.line(format("csr: {} with {}", csr.subject, csr.subject_alt_names[0]))
     testout.line(format("pem round trip: {}", Certificate.from_pem(leaf.to_pem().as_str()).unwrap() == leaf))
@@ -183,7 +187,7 @@ test "usage" {
     let mut tampered = leaf.to_der()
     let last = tampered.len() - 1
     tampered[last] = tampered[last] ^ 1
-    match Certificate.from_der(tampered.as_slice()).unwrap().verify_signed_by(ca) {
+    match Certificate.from_der(tampered.as_slice()).unwrap().verify_signed_by(&ca) {
         Result.Ok(_) => testout.line("tampered: accepted".to_string()),
         Result.Err(e) => testout.line(format("tampered: {}", e)),
     }

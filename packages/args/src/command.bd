@@ -67,7 +67,7 @@ Command {
         Command.new(kebab(type_name).as_str())
     }
 
-    priv fn arg(own self, own arg: Arg): Command {
+    priv fn arg(self, arg: Arg): Command {
         let mut c = self
         let mut at: Option<usize> = Option.None
         let mut i: usize = 0
@@ -85,7 +85,7 @@ Command {
         c
     }
 
-    priv fn subcommand(own self, own sub: Command): Command {
+    priv fn subcommand(self, sub: Command): Command {
         let mut c = self
         c.subs.push(Heap.new(sub))
         c
@@ -101,7 +101,7 @@ Command {
     /// }
     /// assert(Cli.command().validate().is_ok())
     /// ```
-    fn validate(self): Result<(), ArgsError> {
+    fn validate(&self): Result<(), ArgsError> {
         parse.validate(self, self.name.as_str())
     }
 
@@ -120,11 +120,11 @@ Command {
     /// assert_eq(e.kind, ErrorKind.Version)
     /// assert_eq(e.message.as_str(), "tool 1.0")
     /// ```
-    fn try_parse(self, argv: List<String>): Result<Matches, ArgsError> {
+    fn try_parse(&self, argv: &List<String>): Result<Matches, ArgsError> {
         parse.parse_command(self, argv, 0, self.name.as_str())
     }
 
-    fn __try_parse_into<T>(self, argv: List<String>): Result<T, ArgsError> {
+    fn __try_parse_into<T>(&self, argv: &List<String>): Result<T, ArgsError> {
         if implements<T, Deserialize>() {
             let m = self.try_parse(argv)?
             m.deserialize<T>()
@@ -133,14 +133,14 @@ Command {
         }
     }
 
-    fn __parse_into<T>(self): T {
-        self.__parse_args_into<T>(util.env_args())
+    fn __parse_into<T>(&self): T {
+        self.__parse_args_into<T>(&util.env_args())
     }
 
-    fn __parse_args_into<T>(self, argv: List<String>): T {
+    fn __parse_args_into<T>(&self, argv: &List<String>): T {
         match self.__try_parse_into<T>(argv) {
             Result.Ok(value) => value,
-            Result.Err(e) => exit_with(e),
+            Result.Err(e) => exit_with(&e),
         }
     }
 
@@ -156,7 +156,7 @@ Command {
     /// }
     /// assert(Cli.command().help().starts_with("Does things\n\nUsage: tool [OPTIONS]"))
     /// ```
-    fn help(self): String {
+    fn help(&self): String {
         help.help_text(self, self.name.as_str())
     }
 
@@ -171,7 +171,7 @@ Command {
     /// }
     /// assert_eq(Cli.command().usage().as_str(), "Usage: tool [OPTIONS] [FILES]...")
     /// ```
-    fn usage(self): String {
+    fn usage(&self): String {
         format("Usage: {}", help.usage_text(self, self.name.as_str()))
     }
 
@@ -186,7 +186,7 @@ Command {
     /// let script = Cli.command().completions(Shell.Bash)
     /// assert(script.contains("_tool"))
     /// ```
-    fn completions(self, shell: Shell): String {
+    fn completions(&self, shell: Shell): String {
         complete.completions(self, shell)
     }
 
@@ -201,7 +201,7 @@ Command {
     /// let page = Cli.command().man_page()
     /// assert(page.starts_with(".TH TOOL 1"))
     /// ```
-    fn man_page(self): String {
+    fn man_page(&self): String {
         man.man_page(self)
     }
 
@@ -218,7 +218,7 @@ Command {
     /// let pages = Cli.command().man_pages()
     /// assert_eq(pages.len(), 2)
     /// ```
-    fn man_pages(self): List<man.ManPage> {
+    fn man_pages(&self): List<man.ManPage> {
         man.man_pages(self)
     }
 
@@ -306,7 +306,7 @@ Command {
                             Option.Some(cs) => { choices = parse_choices_str(cs.as_str()) }
                             Option.None => { choices = enum_choices_of_field<f.Type>() }
                         }
-                        if choices.len() > 0 && parse.find_choice(choices, d.as_str()).is_none() {
+                        if choices.len() > 0 && parse.find_choice(&choices, d.as_str()).is_none() {
                             return false
                         }
                     }
@@ -466,17 +466,17 @@ Command {
                 if f.Type.path.starts_with("std.option.Option<") {
                     arg.required = false
                     for _p in f.Type.params {
-                        populate_enum_choices<_p.Type>(mut arg)
+                        populate_enum_choices<_p.Type>(&mut arg)
                     }
                 } else if f.Type.path.starts_with("std.list.List<") {
                     arg.repeated = true
                     arg.required = false
                     for _p in f.Type.params {
-                        populate_enum_choices<_p.Type>(mut arg)
+                        populate_enum_choices<_p.Type>(&mut arg)
                     }
                 } else {
                     arg.required = true
-                    populate_enum_choices<f.Type>(mut arg)
+                    populate_enum_choices<f.Type>(&mut arg)
                 }
                 let p_ann = f.get<Positional>().unwrap()
                 match p_ann.value_name {
@@ -532,17 +532,17 @@ Command {
                             arg = Arg.flag(f.name.as_str())
                             arg.field = true
                         } else {
-                            populate_enum_choices<_p.Type>(mut arg)
+                            populate_enum_choices<_p.Type>(&mut arg)
                         }
                     }
                 } else if f.Type.path.starts_with("std.list.List<") {
                     arg = Arg.option(f.name.as_str()).repeated()
                     arg.field = true
                     for _p in f.Type.params {
-                        populate_enum_choices<_p.Type>(mut arg)
+                        populate_enum_choices<_p.Type>(&mut arg)
                     }
                 } else {
-                    populate_enum_choices<f.Type>(mut arg)
+                    populate_enum_choices<f.Type>(&mut arg)
                 }
 
                 match f.get<Arg>() {
@@ -713,7 +713,7 @@ priv fn enum_choices_of_field<F>(): List<String> {
     enum_choices_of<F>()
 }
 
-priv fn populate_enum_choices<U>(mut arg: Arg) {
+priv fn populate_enum_choices<U>(arg: &mut Arg) {
     if U.kind == TypeKind.Enum {
         let mut is_unit = true
         for v in U.variants {
@@ -757,7 +757,7 @@ fn split_args(text: str): List<String> {
 ///     exit_with(e)
 /// }
 /// ```
-fn exit_with(e: ArgsError): ! {
+fn exit_with(e: &ArgsError): ! {
     if e.is_info() {
         println("{}", e.message)
     } else {

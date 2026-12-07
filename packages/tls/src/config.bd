@@ -98,13 +98,13 @@ priv unsafe fn new_ctx(server: bool): Result<CPtr<SslCtx>, TlsError> {
 }
 
 /// Gives `ctx` the roots of `trust`.
-priv unsafe fn apply_trust(ctx: CPtr<SslCtx>, trust: TrustStore): Result<(), TlsError> {
+priv unsafe fn apply_trust(ctx: CPtr<SslCtx>, trust: &TrustStore): Result<(), TlsError> {
     if target.os == target.Os.Windows {
         let mut roots = List<CPtr<CertContext>>.new()
         for cert in trust.roots.iter() {
             roots.push(cert.handle as CPtr<CertContext>)
         }
-        if !config_set_trust(ctx as CPtr<WinConfig>, trust.use_system, roots) {
+        if !config_set_trust(ctx as CPtr<WinConfig>, trust.use_system, &roots) {
             return Result.Err(TlsError.Config("cannot load the trust store".to_string()))
         }
         Result.Ok(())
@@ -146,7 +146,7 @@ priv unsafe fn set_version(ctx: CPtr<SslCtx>, command: i32, version: TlsVersion)
 }
 
 /// The ALPN protocol list in its wire form: each name preceded by its length.
-priv fn alpn_wire(protocols: List<String>): Result<List<u8>, TlsError> {
+priv fn alpn_wire(protocols: &List<String>): Result<List<u8>, TlsError> {
     let mut wire = List<u8>.new()
     for name in protocols.iter() {
         let bytes = name.as_bytes()
@@ -159,7 +159,7 @@ priv fn alpn_wire(protocols: List<String>): Result<List<u8>, TlsError> {
     Result.Ok(wire)
 }
 
-priv unsafe fn set_alpn(ctx: CPtr<SslCtx>, protocols: List<String>): Result<(), TlsError> {
+priv unsafe fn set_alpn(ctx: CPtr<SslCtx>, protocols: &List<String>): Result<(), TlsError> {
     if target.os == target.Os.Windows {
         let wire = alpn_wire(protocols)?
         if !config_set_alpn(ctx as CPtr<WinConfig>, wire[0..wire.len()]) {
@@ -183,13 +183,13 @@ priv unsafe fn set_alpn(ctx: CPtr<SslCtx>, protocols: List<String>): Result<(), 
 }
 
 /// Installs a certificate chain (leaf first) and its key, and checks that they belong together.
-priv unsafe fn use_identity(ctx: CPtr<SslCtx>, chain: List<Certificate>, key: PrivateKey): Result<(), TlsError> {
+priv unsafe fn use_identity(ctx: CPtr<SslCtx>, chain: &List<Certificate>, key: &PrivateKey): Result<(), TlsError> {
     if target.os == target.Os.Windows {
         let mut contexts = List<CPtr<CertContext>>.new()
         for cert in chain.iter() {
             contexts.push(cert.handle as CPtr<CertContext>)
         }
-        config_set_identity(ctx as CPtr<WinConfig>, contexts, key.handle as CPtr<KeyBlock>)
+        config_set_identity(ctx as CPtr<WinConfig>, &contexts, key.handle as CPtr<KeyBlock>)
     } else if features.openssl {
         if chain.is_empty() {
             return Result.Err(TlsError.BadCertificate("the certificate chain is empty".to_string()))
@@ -260,7 +260,7 @@ ClientConfig {
     /// assert(!config.skips_verification())
     /// ```
     fn new(): Result<ClientConfig, TlsError> {
-        ClientConfig.with_trust(TrustStore.system())
+        ClientConfig.with_trust(&TrustStore.system())
     }
 
     /// A configuration that trusts exactly the authorities of `trust`.
@@ -274,7 +274,7 @@ ClientConfig {
     /// let config = ClientConfig.with_trust(trust).unwrap()
     /// assert(!config.skips_verification())
     /// ```
-    fn with_trust(trust: TrustStore): Result<ClientConfig, TlsError> {
+    fn with_trust(trust: &TrustStore): Result<ClientConfig, TlsError> {
         if target.os == target.Os.Windows {
             unsafe {
                 let ctx = new_ctx(false)?
@@ -313,7 +313,7 @@ ClientConfig {
     /// let mut config = ClientConfig.new().unwrap()
     /// config.min_version(TlsVersion.Tls13).unwrap()
     /// ```
-    fn min_version(mut self, version: TlsVersion): Result<(), TlsError> {
+    fn min_version(&mut self, version: TlsVersion): Result<(), TlsError> {
         unsafe { set_version(self.ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, version) }
     }
 
@@ -325,7 +325,7 @@ ClientConfig {
     /// let mut config = ClientConfig.new().unwrap()
     /// config.max_version(TlsVersion.Tls13).unwrap()
     /// ```
-    fn max_version(mut self, version: TlsVersion): Result<(), TlsError> {
+    fn max_version(&mut self, version: TlsVersion): Result<(), TlsError> {
         unsafe { set_version(self.ctx, SSL_CTRL_SET_MAX_PROTO_VERSION, version) }
     }
 
@@ -341,7 +341,7 @@ ClientConfig {
     /// protocols.push("http/1.1".to_string())
     /// config.alpn(protocols).unwrap()
     /// ```
-    fn alpn(mut self, protocols: List<String>): Result<(), TlsError> {
+    fn alpn(&mut self, protocols: &List<String>): Result<(), TlsError> {
         unsafe { set_alpn(self.ctx, protocols) }
     }
 
@@ -357,7 +357,7 @@ ClientConfig {
     /// let key = PrivateKey.from_pem(key_pem).unwrap()
     /// config.client_certificate(chain, key).unwrap()
     /// ```
-    fn client_certificate(mut self, chain: List<Certificate>, key: PrivateKey): Result<(), TlsError> {
+    fn client_certificate(&mut self, chain: &List<Certificate>, key: &PrivateKey): Result<(), TlsError> {
         unsafe { use_identity(self.ctx, chain, key) }
     }
 
@@ -370,7 +370,7 @@ ClientConfig {
     /// config.insecure_skip_verify()
     /// assert(config.skips_verification())
     /// ```
-    fn insecure_skip_verify(mut self) {
+    fn insecure_skip_verify(&mut self) {
         if target.os == target.Os.Windows {
             unsafe { (*(self.ctx as CPtr<WinConfig>)).mode = MODE_SKIP }
             self.skip_verify = true
@@ -388,13 +388,13 @@ ClientConfig {
     /// let config = ClientConfig.new().unwrap()
     /// assert(!config.skips_verification())
     /// ```
-    fn skips_verification(self): bool {
+    fn skips_verification(&self): bool {
         self.skip_verify
     }
 }
 
 ClientConfig : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if target.os == target.Os.Windows {
             unsafe { config_free(self.ctx as CPtr<WinConfig>) }
         } else if features.openssl {
@@ -441,7 +441,7 @@ ServerConfig {
     /// let key = PrivateKey.from_pem(key_pem).unwrap()
     /// let _config = ServerConfig.new(chain, key).unwrap()
     /// ```
-    fn new(chain: List<Certificate>, key: PrivateKey): Result<ServerConfig, TlsError> {
+    fn new(chain: &List<Certificate>, key: &PrivateKey): Result<ServerConfig, TlsError> {
         if target.os == target.Os.Windows {
             unsafe {
                 let ctx = new_ctx(true)?
@@ -483,7 +483,7 @@ ServerConfig {
     fn from_pem(chain_pem: str, key_pem: str): Result<ServerConfig, TlsError> {
         let chain = Certificate.chain_from_pem(chain_pem)?
         let key = PrivateKey.from_pem(key_pem)?
-        ServerConfig.new(chain, key)
+        ServerConfig.new(&chain, &key)
     }
 
     /// The lowest protocol version the server accepts (TLS 1.2 unless raised).
@@ -496,7 +496,7 @@ ServerConfig {
     /// let mut config = ServerConfig.from_pem(cert_pem, key_pem).unwrap()
     /// config.min_version(TlsVersion.Tls13).unwrap()
     /// ```
-    fn min_version(mut self, version: TlsVersion): Result<(), TlsError> {
+    fn min_version(&mut self, version: TlsVersion): Result<(), TlsError> {
         unsafe { set_version(self.ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, version) }
     }
 
@@ -510,7 +510,7 @@ ServerConfig {
     /// let mut config = ServerConfig.from_pem(cert_pem, key_pem).unwrap()
     /// config.max_version(TlsVersion.Tls13).unwrap()
     /// ```
-    fn max_version(mut self, version: TlsVersion): Result<(), TlsError> {
+    fn max_version(&mut self, version: TlsVersion): Result<(), TlsError> {
         unsafe { set_version(self.ctx, SSL_CTRL_SET_MAX_PROTO_VERSION, version) }
     }
 
@@ -526,7 +526,7 @@ ServerConfig {
     /// roots.add_pem(cert_pem).unwrap()
     /// config.require_client_certificate(roots).unwrap()
     /// ```
-    fn require_client_certificate(mut self, roots: TrustStore): Result<(), TlsError> {
+    fn require_client_certificate(&mut self, roots: &TrustStore): Result<(), TlsError> {
         if target.os == target.Os.Windows {
             unsafe {
                 apply_trust(self.ctx, roots)?
@@ -546,7 +546,7 @@ ServerConfig {
 }
 
 ServerConfig : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if target.os == target.Os.Windows {
             unsafe { config_free(self.ctx as CPtr<WinConfig>) }
         } else if features.openssl {

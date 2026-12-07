@@ -928,7 +928,7 @@ priv fn read_be64(bytes: [u8], at: usize): u64 {
     v
 }
 
-priv fn write_be64(mut out: List<u8>, v: u64) {
+priv fn write_be64(out: &mut List<u8>, v: u64) {
     let mut i: usize = 0
     while i < 8 {
         let shift = (7 - i) * 8
@@ -954,7 +954,7 @@ priv fn des3_cbc_decrypt(key: [u8], iv: [u8], ciphertext: [u8]): Result<List<u8>
         let d3 = des_block(c, sk3.as_slice(), true)
         let e2 = des_block(d3, sk2.as_slice(), false)
         let d1 = des_block(e2, sk1.as_slice(), true)
-        write_be64(mut out, d1 ^ prev)
+        write_be64(&mut out, d1 ^ prev)
         prev = c
         pos = pos + 8
     }

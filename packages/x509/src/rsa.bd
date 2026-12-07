@@ -1,11 +1,10 @@
-use crypto.{HashAlg, constant_time_eq, random_bytes}
-
 // RSA (RFC 8017): the PKCS#1 key encodings, RSASSA-PKCS1-v1_5, and RSASSA-PSS. Private-key operations use
 // fixed-width Montgomery multiplication, a Montgomery ladder, and base blinding (constant time in the source; see
 // spec/x509.md X16).
 
 use asn1.{Asn1, Unsigned, asn1_decode, asn1_encode}
 use bigint.{BigUint, MontCtx, ct_add_to_big, ct_mul_fixed, gcd, mod_inv_gcd}
+use crypto.{HashAlg, constant_time_eq, random_bytes}
 use errors.X509Error
 
 /// An RSA public key: the modulus `n` and the public exponent `e`.
@@ -70,11 +69,11 @@ priv struct RsaPrivateKeyDer : Default, Asn1 {
     qinv: Unsigned,
 }
 
-priv fn big(u: Unsigned): BigUint {
+priv fn big(u: &Unsigned): BigUint {
     BigUint.from_bytes_be(u.magnitude.as_slice())
 }
 
-priv fn unsigned(b: BigUint): Unsigned {
+priv fn unsigned(b: &BigUint): Unsigned {
     Unsigned { magnitude: b.to_bytes_be() }
 }
 
@@ -95,7 +94,7 @@ RsaPublicKey {
     /// ```
     fn from_pkcs1_der(der: [u8]): Result<RsaPublicKey, X509Error> {
         let raw = asn1_decode<RsaPublicKeyDer>(der)?
-        let key = RsaPublicKey { n: big(raw.n), e: big(raw.e) }
+        let key = RsaPublicKey { n: big(&raw.n), e: big(&raw.e) }
         key.check()?
         Result.Ok(key)
     }
@@ -113,8 +112,8 @@ RsaPublicKey {
     ///     else => println("not an RSA key"),
     /// }
     /// ```
-    fn to_pkcs1_der(self): List<u8> {
-        asn1_encode(RsaPublicKeyDer { n: unsigned(self.n), e: unsigned(self.e) })
+    fn to_pkcs1_der(&self): List<u8> {
+        asn1_encode(&RsaPublicKeyDer { n: unsigned(&self.n), e: unsigned(&self.e) })
     }
 
     /// The size of the modulus in bits.
@@ -130,7 +129,7 @@ RsaPublicKey {
     ///     else => println("not an RSA key"),
     /// }
     /// ```
-    fn bits(self): usize {
+    fn bits(&self): usize {
         self.n.bits()
     }
 
@@ -147,7 +146,7 @@ RsaPublicKey {
     ///     else => println("not an RSA key"),
     /// }
     /// ```
-    fn modulus(self): List<u8> {
+    fn modulus(&self): List<u8> {
         self.n.to_bytes_be()
     }
 
@@ -164,11 +163,11 @@ RsaPublicKey {
     ///     else => println("not an RSA key"),
     /// }
     /// ```
-    fn exponent(self): List<u8> {
+    fn exponent(&self): List<u8> {
         self.e.to_bytes_be()
     }
 
-    priv fn check(self): Result<(), X509Error> {
+    priv fn check(&self): Result<(), X509Error> {
         if self.n.bits() < 1024 || !self.n.is_odd() {
             return Result.Err(
                 X509Error.InvalidKey { what: "an RSA modulus must be odd and at least 1024 bits".to_string() },
@@ -179,7 +178,7 @@ RsaPublicKey {
                 X509Error.InvalidKey { what: "an RSA modulus above 16384 bits is not supported".to_string() },
             )
         }
-        if !self.e.is_odd() || self.e.bits() < 2 || !self.e.less_than(self.n) {
+        if !self.e.is_odd() || self.e.bits() < 2 || !self.e.less_than(&self.n) {
             return Result.Err(
                 X509Error.InvalidKey { what: "an RSA public exponent must be odd, above 1, and below n".to_string() },
             )
@@ -188,12 +187,12 @@ RsaPublicKey {
     }
 
     // RSAVP1: s^e mod n as `len` bytes, or None when s >= n or the result needs more bytes.
-    priv fn public_op(self, signature: [u8], len: usize): Option<List<u8>> {
+    priv fn public_op(&self, signature: [u8], len: usize): Option<List<u8>> {
         let s = BigUint.from_bytes_be(signature)
-        if !s.less_than(self.n) {
+        if !s.less_than(&self.n) {
             return Option.None
         }
-        s.mod_pow(self.e, self.n).to_bytes_be_padded(len)
+        s.mod_pow(&self.e, &self.n).to_bytes_be_padded(len)
     }
 
     /// Whether `signature` is a valid RSASSA-PKCS1-v1_5 signature of `message` with `hash`.
@@ -210,7 +209,7 @@ RsaPublicKey {
     ///     else => println("not an RSA key"),
     /// }
     /// ```
-    fn verify_pkcs1(self, hash: HashAlg, message: [u8], signature: [u8]): bool {
+    fn verify_pkcs1(&self, hash: HashAlg, message: [u8], signature: [u8]): bool {
         let k = (self.n.bits() + 7) / 8
         if signature.len() != k {
             return false
@@ -240,7 +239,7 @@ RsaPublicKey {
     ///     else => println("not an RSA key"),
     /// }
     /// ```
-    fn verify_pss(self, hash: HashAlg, salt_len: usize, message: [u8], signature: [u8]): bool {
+    fn verify_pss(&self, hash: HashAlg, salt_len: usize, message: [u8], signature: [u8]): bool {
         let k = (self.n.bits() + 7) / 8
         if signature.len() != k {
             return false
@@ -315,34 +314,34 @@ RsaPrivateKey {
         let mut p = generate_prime(p_bits, e_u64, rounds)
         loop {
             let mut q = generate_prime(p_bits, e_u64, rounds)
-            let diff = if p.less_than(q.clone()) { q.sub(p.clone()) } else { p.sub(q.clone()) }
+            let diff = if p.less_than(&q.clone()) { q.sub(&p.clone()) } else { p.sub(&q.clone()) }
             if diff.bits() <= p_bits - 100 {
                 continue
             }
-            if p.less_than(q.clone()) {
+            if p.less_than(&q.clone()) {
                 let tmp = p
                 p = q
                 q = tmp
             }
-            let n = p.mul(q.clone())
+            let n = p.mul(&q.clone())
             if n.bits() != bits {
                 p = generate_prime(p_bits, e_u64, rounds)
                 continue
             }
-            let pm1 = p.sub(BigUint.from_u64(1))
-            let qm1 = q.sub(BigUint.from_u64(1))
+            let pm1 = p.sub(&BigUint.from_u64(1))
+            let qm1 = q.sub(&BigUint.from_u64(1))
             let g = gcd(pm1.clone(), qm1.clone())
-            let (lambda, _) = pm1.mul(qm1.clone()).div_rem(g)
-            let d = match mod_inv_gcd(e.clone(), lambda) {
+            let (lambda, _) = pm1.mul(&qm1.clone()).div_rem(&g)
+            let d = match mod_inv_gcd(&e.clone(), &lambda) {
                 Option.Some(d) => d,
                 Option.None => continue,
             }
             if d.bits() <= bits / 2 {
                 continue
             }
-            let dp = d.rem(pm1)
-            let dq = d.rem(qm1)
-            let qinv = match mod_inv_gcd(q.clone(), p.clone()) {
+            let dp = d.rem(&pm1)
+            let dq = d.rem(&qm1)
+            let qinv = match mod_inv_gcd(&q.clone(), &p.clone()) {
                 Option.Some(v) => v,
                 Option.None => continue,
             }
@@ -369,27 +368,27 @@ RsaPrivateKey {
             return Result.Err(X509Error.Unsupported { what: "multi-prime RSA keys".to_string() })
         }
         let key = RsaPrivateKey {
-            n: big(raw.n),
-            e: big(raw.e),
-            d: big(raw.d),
-            p: big(raw.p),
-            q: big(raw.q),
-            dp: big(raw.dp),
-            dq: big(raw.dq),
-            qinv: big(raw.qinv),
+            n: big(&raw.n),
+            e: big(&raw.e),
+            d: big(&raw.d),
+            p: big(&raw.p),
+            q: big(&raw.q),
+            dp: big(&raw.dp),
+            dq: big(&raw.dq),
+            qinv: big(&raw.qinv),
         }
         key.public_key().check()?
-        if key.p.bits() < 2 || key.q.bits() < 2 || key.p.mul(key.q) != key.n {
+        if key.p.bits() < 2 || key.q.bits() < 2 || key.p.mul(&key.q) != key.n {
             return Result.Err(
                 X509Error.InvalidKey { what: "the RSA primes do not multiply to the modulus".to_string() },
             )
         }
-        if !key.dp.less_than(key.p) || !key.dq.less_than(key.q) || !key.qinv.less_than(key.p) {
+        if !key.dp.less_than(&key.p) || !key.dq.less_than(&key.q) || !key.qinv.less_than(&key.p) {
             return Result.Err(X509Error.InvalidKey { what: "the RSA CRT values are out of range".to_string() })
         }
         // A test signature checks d, dp, dq, and qinv together.
         let probe = BigUint.from_u64(0x1234_5678_9abc_def1)
-        if key.private_op(probe).mod_pow(key.e, key.n) != probe {
+        if key.private_op(&probe).mod_pow(&key.e, &key.n) != probe {
             return Result.Err(X509Error.InvalidKey { what: "the RSA private exponent does not match".to_string() })
         }
         Result.Ok(key)
@@ -408,18 +407,18 @@ RsaPrivateKey {
     ///     else => println("not an RSA key"),
     /// }
     /// ```
-    fn to_pkcs1_der(self): List<u8> {
+    fn to_pkcs1_der(&self): List<u8> {
         asn1_encode(
-            RsaPrivateKeyDer {
+            &RsaPrivateKeyDer {
                 version: 0,
-                n: unsigned(self.n),
-                e: unsigned(self.e),
-                d: unsigned(self.d),
-                p: unsigned(self.p),
-                q: unsigned(self.q),
-                dp: unsigned(self.dp),
-                dq: unsigned(self.dq),
-                qinv: unsigned(self.qinv),
+                n: unsigned(&self.n),
+                e: unsigned(&self.e),
+                d: unsigned(&self.d),
+                p: unsigned(&self.p),
+                q: unsigned(&self.q),
+                dp: unsigned(&self.dp),
+                dq: unsigned(&self.dq),
+                qinv: unsigned(&self.qinv),
             },
         )
     }
@@ -437,19 +436,19 @@ RsaPrivateKey {
     ///     else => println("not an RSA key"),
     /// }
     /// ```
-    fn public_key(self): RsaPublicKey {
+    fn public_key(&self): RsaPublicKey {
         RsaPublicKey { n: self.n.clone(), e: self.e.clone() }
     }
 
     // m^d mod n by the Chinese remainder theorem in constant time (fixed-width Montgomery ladder + base blinding).
-    priv fn private_op(self, m: BigUint): BigUint {
+    priv fn private_op(&self, m: &BigUint): BigUint {
         let k_bytes = (self.n.bits() + 7) / 8
         let mut r = BigUint.zero()
         let mut r_inv = BigUint.zero()
         loop {
-            let cand = BigUint.from_bytes_be(random_bytes(k_bytes).as_slice()).rem(self.n)
-            if BigUint.from_u64(1).less_than(cand) {
-                match mod_inv_gcd(cand.clone(), self.n.clone()) {
+            let cand = BigUint.from_bytes_be(random_bytes(k_bytes).as_slice()).rem(&self.n)
+            if BigUint.from_u64(1).less_than(&cand) {
+                match mod_inv_gcd(&cand.clone(), &self.n.clone()) {
                     Option.Some(inv) => {
                         r = cand
                         r_inv = inv
@@ -459,32 +458,32 @@ RsaPrivateKey {
                 }
             }
         }
-        let blind = r.mod_pow(self.e, self.n)
-        let m_blind = m.mod_mul(blind, self.n)
+        let blind = r.mod_pow(&self.e, &self.n)
+        let m_blind = m.mod_mul(&blind, &self.n)
 
-        let ctx_p = MontCtx.new(self.p.clone())
-        let ctx_q = MontCtx.new(self.q.clone())
-        let m1_in = ctx_p.reduce_wide(m_blind.clone())
-        let m2_in = ctx_q.reduce_wide(m_blind)
-        let dp_fixed = ctx_p.to_fixed(self.dp.clone())
-        let dq_fixed = ctx_q.to_fixed(self.dq.clone())
+        let ctx_p = MontCtx.new(&self.p.clone())
+        let ctx_q = MontCtx.new(&self.q.clone())
+        let m1_in = ctx_p.reduce_wide(&m_blind.clone())
+        let m2_in = ctx_q.reduce_wide(&m_blind)
+        let dp_fixed = ctx_p.to_fixed(&self.dp.clone())
+        let dq_fixed = ctx_q.to_fixed(&self.dq.clone())
         let m1_blind = ctx_p.mod_pow(m1_in.as_slice(), dp_fixed.as_slice(), ctx_p.k * 32)
         let m2_blind = ctx_q.mod_pow(m2_in.as_slice(), dq_fixed.as_slice(), ctx_q.k * 32)
-        let m2p = ctx_p.reduce_wide(ctx_q.from_fixed(m2_blind.as_slice()))
+        let m2p = ctx_p.reduce_wide(&ctx_q.from_fixed(m2_blind.as_slice()))
         let diff = ctx_p.mod_sub(m1_blind.as_slice(), m2p.as_slice())
-        let qinv_mont = ctx_p.to_mont(ctx_p.to_fixed(self.qinv.clone()).as_slice())
+        let qinv_mont = ctx_p.to_mont(ctx_p.to_fixed(&self.qinv.clone()).as_slice())
         let h = ctx_p.mont_mul(qinv_mont.as_slice(), diff.as_slice())
         let hq = ct_mul_fixed(h.as_slice(), ctx_q.m.as_slice())
         let s_blind = ct_add_to_big(m2_blind.as_slice(), hq.as_slice())
-        s_blind.mod_mul(r_inv, self.n)
+        s_blind.mod_mul(&r_inv, &self.n)
     }
 
     // RSASP1 on an encoded message, checked with the public exponent.
-    priv fn sign_encoded(self, em: [u8]): Result<List<u8>, X509Error> {
+    priv fn sign_encoded(&self, em: [u8]): Result<List<u8>, X509Error> {
         let k = (self.n.bits() + 7) / 8
         let m = BigUint.from_bytes_be(em)
-        let s = self.private_op(m)
-        if s.mod_pow(self.e, self.n) != m {
+        let s = self.private_op(&m)
+        if s.mod_pow(&self.e, &self.n) != m {
             return Result.Err(X509Error.InvalidKey { what: "the RSA private operation failed its check".to_string() })
         }
         Result.Ok(s.to_bytes_be_padded(k).unwrap())
@@ -504,7 +503,7 @@ RsaPrivateKey {
     ///     else => println("not an RSA key"),
     /// }
     /// ```
-    fn sign_pkcs1(self, hash: HashAlg, message: [u8]): Result<List<u8>, X509Error> {
+    fn sign_pkcs1(&self, hash: HashAlg, message: [u8]): Result<List<u8>, X509Error> {
         let k = (self.n.bits() + 7) / 8
         let em = match pkcs1_encode(hash, hash.digest(message).as_slice(), k) {
             Option.Some(em) => em,
@@ -529,7 +528,7 @@ RsaPrivateKey {
     ///     else => println("not an RSA key"),
     /// }
     /// ```
-    fn sign_pss(self, hash: HashAlg, message: [u8]): Result<List<u8>, X509Error> {
+    fn sign_pss(&self, hash: HashAlg, message: [u8]): Result<List<u8>, X509Error> {
         let h_len = hash.output_len()
         let salt_len = h_len
         let em_bits = self.n.bits() - 1
@@ -674,22 +673,22 @@ priv const SMALL_PRIMES: [u64; 64] = [
     313,
 ]
 
-priv fn miller_rabin(own n: BigUint, rounds: usize): bool {
-    let ctx = MontCtx.new(n.clone())
-    let nm1 = n.sub(BigUint.from_u64(1))
+priv fn miller_rabin(n: BigUint, rounds: usize): bool {
+    let ctx = MontCtx.new(&n.clone())
+    let nm1 = n.sub(&BigUint.from_u64(1))
     let s = nm1.ctz()
     let d = nm1.shr(s)
-    let d_fixed = ctx.to_fixed(d.clone())
+    let d_fixed = ctx.to_fixed(&d.clone())
     let d_bits = d.bits()
     let one_fixed = ctx.one()
-    let nm1_fixed = ctx.to_fixed(nm1)
+    let nm1_fixed = ctx.to_fixed(&nm1)
     let nm1_mont = ctx.to_mont(nm1_fixed.as_slice())
     let bytes_len = (n.bits() + 7) / 8
-    let nm3 = n.sub(BigUint.from_u64(3))
+    let nm3 = n.sub(&BigUint.from_u64(3))
     let mut round: usize = 0
     while round < rounds {
-        let a = BigUint.from_bytes_be(random_bytes(bytes_len).as_slice()).rem(nm3.clone()).add(BigUint.from_u64(2))
-        let x = ctx.mod_pow(ctx.to_fixed(a).as_slice(), d_fixed.as_slice(), d_bits)
+        let a = BigUint.from_bytes_be(random_bytes(bytes_len).as_slice()).rem(&nm3.clone()).add(&BigUint.from_u64(2))
+        let x = ctx.mod_pow(ctx.to_fixed(&a).as_slice(), d_fixed.as_slice(), d_bits)
         if x != one_fixed && x != nm1_fixed {
             let mut x_mont = ctx.to_mont(x.as_slice())
             let mut found = false
@@ -711,7 +710,7 @@ priv fn miller_rabin(own n: BigUint, rounds: usize): bool {
     true
 }
 
-priv fn mark_sieve(mut sieve: List<bool>, r: u64, sp: u64, target_rem: u64) {
+priv fn mark_sieve(sieve: &mut List<bool>, r: u64, sp: u64, target_rem: u64) {
     let need = if r <= target_rem { target_rem - r } else { sp + target_rem - r }
     let mut idx = if need % 2 == 0 { (need / 2) as usize } else { ((need + sp) / 2) as usize }
     let step = sp as usize
@@ -733,15 +732,15 @@ priv fn generate_prime(bits: usize, e_u64: u64, rounds: usize): BigUint {
         let mut pi: usize = 0
         while pi < SMALL_PRIMES.len() {
             let sp = SMALL_PRIMES[pi]
-            mark_sieve(mut sieve, base.rem_u64(sp), sp, 0)
+            mark_sieve(&mut sieve, base.rem_u64(sp), sp, 0)
             pi = pi + 1
         }
         // Also exclude p == 1 mod e so gcd(p - 1, e) == 1.
-        mark_sieve(mut sieve, base.rem_u64(e_u64), e_u64, 1)
+        mark_sieve(&mut sieve, base.rem_u64(e_u64), e_u64, 1)
         let mut i: usize = 0
         while i < sieve.len() {
             if sieve[i] {
-                let cand = base.add(BigUint.from_u64((2 * i) as u64))
+                let cand = base.add(&BigUint.from_u64((2 * i) as u64))
                 if cand.bits() != bits {
                     break
                 }
@@ -759,12 +758,12 @@ priv fn generate_prime(bits: usize, e_u64: u64, rounds: usize): BigUint {
 test "rsa key generation 2048" {
     let key = RsaPrivateKey.generate(2048).unwrap()
     assert_eq(key.public_key().bits(), 2048)?
-    assert_eq(key.p.mul(key.q.clone()), key.n)?
-    let pm1 = key.p.sub(BigUint.from_u64(1))
-    let qm1 = key.q.sub(BigUint.from_u64(1))
+    assert_eq(key.p.mul(&key.q.clone()), key.n)?
+    let pm1 = key.p.sub(&BigUint.from_u64(1))
+    let qm1 = key.q.sub(&BigUint.from_u64(1))
     let g = gcd(pm1.clone(), qm1.clone())
-    let (lambda, _) = pm1.mul(qm1).div_rem(g)
-    assert_eq(key.e.mod_mul(key.d.clone(), lambda), BigUint.from_u64(1))?
+    let (lambda, _) = pm1.mul(&qm1).div_rem(&g)
+    assert_eq(key.e.mod_mul(&key.d.clone(), &lambda), BigUint.from_u64(1))?
     let msg = "rsa keygen round trip".as_bytes()
     let sig = key.sign_pkcs1(HashAlg.Sha256, msg).unwrap()
     assert(key.public_key().verify_pkcs1(HashAlg.Sha256, msg, sig.as_slice()))?

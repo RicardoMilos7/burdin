@@ -1,6 +1,7 @@
 [package]
 name = "http"
 version = "0.1.0"
+edition = "2027"
 
 # `https` needs the `tls` package (spec/http-client.md, HC17; spec/tls.md, TLS7). The source imports it with
 # `use tls`, so the compiler loads it as an official dependency with its default features (`openssl` among them).

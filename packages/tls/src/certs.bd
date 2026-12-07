@@ -234,7 +234,7 @@ Certificate {
     /// let copy = cert.duplicate()
     /// assert_eq(copy.fingerprint(), cert.fingerprint())
     /// ```
-    fn duplicate(self): Certificate {
+    fn duplicate(&self): Certificate {
         if target.os == target.Os.Windows {
             unsafe {
                 Certificate { handle: CertDuplicateCertificateContext(self.handle as CPtr<CertContext>) as CPtr<X509> }
@@ -259,7 +259,7 @@ Certificate {
     /// let der = cert.to_der()
     /// assert_eq(der[0], 48)
     /// ```
-    fn to_der(self): List<u8> {
+    fn to_der(&self): List<u8> {
         if target.os == target.Os.Windows {
             unsafe { cert_der(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
@@ -290,7 +290,7 @@ Certificate {
     /// let cert = Certificate.from_pem(cert_pem).unwrap()
     /// assert_eq(cert.subject(), "/CN=localhost".to_string())
     /// ```
-    fn subject(self): String {
+    fn subject(&self): String {
         if target.os == target.Os.Windows {
             unsafe { cert_subject(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
@@ -309,7 +309,7 @@ Certificate {
     /// let cert = Certificate.from_pem(cert_pem).unwrap()
     /// assert_eq(cert.issuer(), "/CN=localhost".to_string())
     /// ```
-    fn issuer(self): String {
+    fn issuer(&self): String {
         if target.os == target.Os.Windows {
             unsafe { cert_issuer(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
@@ -328,7 +328,7 @@ Certificate {
     /// let cert = Certificate.from_pem(cert_pem).unwrap()
     /// assert(cert.not_before().len() > 0)
     /// ```
-    fn not_before(self): String {
+    fn not_before(&self): String {
         if target.os == target.Os.Windows {
             unsafe { cert_not_before(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
@@ -347,7 +347,7 @@ Certificate {
     /// let cert = Certificate.from_pem(cert_pem).unwrap()
     /// assert(cert.not_after().len() > 0)
     /// ```
-    fn not_after(self): String {
+    fn not_after(&self): String {
         if target.os == target.Os.Windows {
             unsafe { cert_not_after(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
@@ -366,7 +366,7 @@ Certificate {
     /// let cert = Certificate.from_pem(cert_pem).unwrap()
     /// assert_eq(cert.fingerprint().len(), 64)
     /// ```
-    fn fingerprint(self): String {
+    fn fingerprint(&self): String {
         if target.os == target.Os.Windows {
             unsafe { cert_fingerprint(self.handle as CPtr<CertContext>) }
         } else if features.openssl {
@@ -389,7 +389,7 @@ Certificate {
 }
 
 Certificate : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if target.os == target.Os.Windows {
             unsafe {
                 if !self.handle.is_null() {
@@ -603,7 +603,7 @@ PrivateKey {
 }
 
 PrivateKey : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if target.os == target.Os.Windows {
             unsafe {
                 if !self.handle.is_null() {
@@ -678,7 +678,7 @@ TrustStore {
     /// store.add(Certificate.from_pem(cert_pem).unwrap())
     /// assert_eq(store.len(), 1)
     /// ```
-    fn add(mut self, own cert: Certificate) {
+    fn add(&mut self, cert: Certificate) {
         self.roots.push(cert)
     }
 
@@ -693,7 +693,7 @@ TrustStore {
     /// assert(store.add_pem("no certificate here").is_err())
     /// assert_eq(store.len(), 1)
     /// ```
-    fn add_pem(mut self, pem: str): Result<(), TlsError> {
+    fn add_pem(&mut self, pem: str): Result<(), TlsError> {
         let all = Certificate.chain_from_pem(pem)?
         for cert in all.into_iter() {
             self.roots.push(cert)
@@ -709,7 +709,7 @@ TrustStore {
     /// let mut store = TrustStore.empty()
     /// store.add_pem_file("certs/root.pem").unwrap()
     /// ```
-    fn add_pem_file(mut self, path: str): Result<(), TlsError> {
+    fn add_pem_file(&mut self, path: str): Result<(), TlsError> {
         let text = read_text(path)?
         self.add_pem(text.as_str())
     }
@@ -725,7 +725,7 @@ TrustStore {
     /// store.add_pem(cert_pem).unwrap()
     /// assert_eq(store.len(), 1)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.roots.len()
     }
 }

@@ -1,5 +1,3 @@
-use crypto.{random_bytes, sha1}
-
 // Building and signing certificates: a builder for any certificate, and a one-call self-signed certificate for
 // tests and local development.
 
@@ -13,6 +11,7 @@ use cert.{
     subject_alt_name_der,
     write_extension,
 }
+use crypto.{random_bytes, sha1}
 use der.{BitString, DateTime, DerReader, DerWriter, Oid, context_tag}
 use ec.Curve
 use errors.X509Error
@@ -74,7 +73,7 @@ CertificateBuilder {
     /// assert_eq(builder.serial.len(), 16)
     /// assert(builder.basic_constraints.is_none())
     /// ```
-    fn new(own subject: Name, own public_key: PublicKey): CertificateBuilder {
+    fn new(subject: Name, public_key: PublicKey): CertificateBuilder {
         let mut serial = random_bytes(16)
         serial[0] = (serial[0] & 0x7f) | 0x40
         let now = DateTime.now()
@@ -104,7 +103,7 @@ CertificateBuilder {
     /// let cert = builder.self_signed(key).unwrap()
     /// assert_eq(cert.not_after.to_string().as_str(), "2026-01-01T00:00:00Z")
     /// ```
-    fn validity(mut self, not_before: DateTime, not_after: DateTime) {
+    fn validity(&mut self, not_before: DateTime, not_after: DateTime) {
         self.not_before = not_before
         self.not_after = not_after
     }
@@ -119,7 +118,7 @@ CertificateBuilder {
     /// builder.serial_number(hex_decode("ff01").unwrap().as_slice())
     /// assert_eq(builder.self_signed(key).unwrap().serial_hex().as_str(), "ff01")
     /// ```
-    fn serial_number(mut self, magnitude: [u8]) {
+    fn serial_number(&mut self, magnitude: [u8]) {
         let mut w = DerWriter.new()
         w.write_unsigned(magnitude)
         let der = w.finish()
@@ -138,7 +137,7 @@ CertificateBuilder {
     /// assert(cert.is_ca())
     /// assert_eq(cert.basic_constraints.unwrap().path_len.unwrap(), 0)
     /// ```
-    fn ca(mut self, path_len: Option<u64>) {
+    fn ca(&mut self, path_len: Option<u64>) {
         self.basic_constraints = Option.Some(BasicConstraints { ca: true, path_len })
     }
 
@@ -154,7 +153,7 @@ CertificateBuilder {
     /// assert(!cert.is_ca())
     /// assert(cert.basic_constraints.is_some())
     /// ```
-    fn end_entity(mut self) {
+    fn end_entity(&mut self) {
         self.basic_constraints = Option.Some(BasicConstraints { ca: false, path_len: Option.None })
     }
 
@@ -170,7 +169,7 @@ CertificateBuilder {
     /// assert(usage.has(KU_KEY_CERT_SIGN))
     /// assert(!usage.has(KU_DIGITAL_SIGNATURE))
     /// ```
-    fn key_usage<const N: usize>(mut self, bits: [usize; N]) {
+    fn key_usage<const N: usize>(&mut self, bits: [usize; N]) {
         let mut list = List<usize>.new()
         for b in bits {
             list.push(b)
@@ -189,7 +188,7 @@ CertificateBuilder {
     /// let cert = builder.self_signed(key).unwrap()
     /// assert(cert.ext_key_usage.unwrap()[0].is(EKU_SERVER_AUTH))
     /// ```
-    fn extended_key_usage(mut self, oid: str) {
+    fn extended_key_usage(&mut self, oid: str) {
         self.ext_key_usage.push(oid.to_string())
     }
 
@@ -204,7 +203,7 @@ CertificateBuilder {
     /// let cert = builder.self_signed(key).unwrap()
     /// assert_eq(cert.subject_alt_names[0].to_string().as_str(), "email:me@example.test")
     /// ```
-    fn add_san(mut self, own name: GeneralName) {
+    fn add_san(&mut self, name: GeneralName) {
         self.subject_alt_names.push(name)
     }
 
@@ -221,7 +220,7 @@ CertificateBuilder {
     /// assert(cert.matches_hostname("localhost"))
     /// assert(cert.matches_hostname("127.0.0.1"))
     /// ```
-    fn dns_name(mut self, host: str) {
+    fn dns_name(&mut self, host: str) {
         match parse_ip(host) {
             Option.Some(ip) => self.subject_alt_names.push(GeneralName.Ip(ip)),
             Option.None => self.subject_alt_names.push(GeneralName.Dns(host.to_string())),
@@ -240,7 +239,7 @@ CertificateBuilder {
     /// let cert = builder.self_signed(key).unwrap()
     /// assert(cert.extension("2.16.840.1.113730.1.13").is_some())
     /// ```
-    fn add_extension(mut self, own ext: Extension) {
+    fn add_extension(&mut self, ext: Extension) {
         self.extensions.push(ext)
     }
 
@@ -257,7 +256,7 @@ CertificateBuilder {
     /// cert.verify_signed_by(cert).unwrap()
     /// assert_eq(cert.signature_algorithm.name().as_str(), "ecdsa-with-SHA384")
     /// ```
-    fn self_signed(self, key: PrivateKey): Result<Certificate, X509Error> {
+    fn self_signed(&self, key: &PrivateKey): Result<Certificate, X509Error> {
         if key.public_key() != self.public_key {
             return Result.Err(
                 X509Error.InvalidKey {
@@ -265,8 +264,8 @@ CertificateBuilder {
                 },
             )
         }
-        let ski = key_identifier(self.public_key)
-        self.build(self.subject, Option.Some(ski), key)
+        let ski = key_identifier(&self.public_key)
+        self.build(&self.subject, &Option.Some(ski), key)
     }
 
     /// Signs the certificate as `issuer`, with `issuer_key`, the private half of the issuer's public key.
@@ -285,16 +284,16 @@ CertificateBuilder {
     /// assert_eq(cert.issuer.to_string().as_str(), "CN=Example CA")
     /// cert.verify_signed_by(ca).unwrap()
     /// ```
-    fn sign(self, issuer: Certificate, issuer_key: PrivateKey): Result<Certificate, X509Error> {
+    fn sign(&self, issuer: &Certificate, issuer_key: &PrivateKey): Result<Certificate, X509Error> {
         if issuer_key.public_key() != issuer.public_key()? {
             return Result.Err(
                 X509Error.InvalidKey { what: "the signing key does not match the issuer's public key".to_string() },
             )
         }
-        self.build(issuer.subject, issuer.subject_key_id, issuer_key)
+        self.build(&issuer.subject, &issuer.subject_key_id, issuer_key)
     }
 
-    priv fn build(self, issuer: Name, authority_key_id: Option<List<u8>>, key: PrivateKey): Result<
+    priv fn build(&self, issuer: &Name, authority_key_id: &Option<List<u8>>, key: &PrivateKey): Result<
         Certificate,
         X509Error,
     > {
@@ -308,18 +307,18 @@ CertificateBuilder {
         let mut exts = DerWriter.new()
         match self.basic_constraints {
             Option.Some(bc) => write_extension(
-                mut exts,
+                &mut exts,
                 oids.EXT_BASIC_CONSTRAINTS,
                 true,
-                basic_constraints_der(bc).as_slice(),
+                basic_constraints_der(&bc).as_slice(),
             ),
             Option.None => {}
         }
         match self.key_usage {
             Option.Some(bits) => {
                 let mut v = DerWriter.new()
-                v.write_bit_string(BitString.from_named_bits(bits.as_slice()))
-                write_extension(mut exts, oids.EXT_KEY_USAGE, true, v.finish().as_slice())
+                v.write_bit_string(&BitString.from_named_bits(bits.as_slice()))
+                write_extension(&mut exts, oids.EXT_KEY_USAGE, true, v.finish().as_slice())
             }
             Option.None => {}
         }
@@ -327,37 +326,37 @@ CertificateBuilder {
             let mut seq = DerWriter.new()
             for e in self.ext_key_usage.as_slice() {
                 match Oid.parse(e.as_str()) {
-                    Result.Ok(o) => seq.write_oid(o),
+                    Result.Ok(o) => seq.write_oid(&o),
                     Result.Err(err) => return Result.Err(err),
                 }
             }
             let mut v = DerWriter.new()
             v.write_sequence(seq)
-            write_extension(mut exts, oids.EXT_EXT_KEY_USAGE, false, v.finish().as_slice())
+            write_extension(&mut exts, oids.EXT_EXT_KEY_USAGE, false, v.finish().as_slice())
         }
         if !self.subject_alt_names.is_empty() {
             write_extension(
-                mut exts,
+                &mut exts,
                 oids.EXT_SUBJECT_ALT_NAME,
                 self.subject.is_empty(),
                 subject_alt_name_der(self.subject_alt_names.as_slice()).as_slice(),
             )
         }
         let mut ski = DerWriter.new()
-        ski.write_octet_string(key_identifier(self.public_key).as_slice())
-        write_extension(mut exts, oids.EXT_SUBJECT_KEY_ID, false, ski.finish().as_slice())
-        match authority_key_id {
+        ski.write_octet_string(key_identifier(&self.public_key).as_slice())
+        write_extension(&mut exts, oids.EXT_SUBJECT_KEY_ID, false, ski.finish().as_slice())
+        match *authority_key_id {
             Option.Some(id) => {
                 let mut aki = DerWriter.new()
                 aki.write_tlv(context_tag(0, false), id.as_slice())
                 let mut v = DerWriter.new()
                 v.write_sequence(aki)
-                write_extension(mut exts, oids.EXT_AUTHORITY_KEY_ID, false, v.finish().as_slice())
+                write_extension(&mut exts, oids.EXT_AUTHORITY_KEY_ID, false, v.finish().as_slice())
             }
             Option.None => {}
         }
         for e in self.extensions.as_slice() {
-            write_extension(mut exts, e.oid.as_str(), e.critical, e.value.as_slice())
+            write_extension(&mut exts, e.oid.as_str(), e.critical, e.value.as_slice())
         }
 
         let mut t = DerWriter.new()
@@ -365,7 +364,7 @@ CertificateBuilder {
         version.write_u64(2)
         t.write_explicit(0, version)
         t.write_integer(self.serial.as_slice())
-        alg.write(mut t)
+        alg.write(&mut t)
         t.write_raw(issuer.to_der().as_slice())
         let mut validity = DerWriter.new()
         validity.write_time(self.not_before)
@@ -382,7 +381,7 @@ CertificateBuilder {
         let signature = key.sign(alg, tbs_der.as_slice())?
         let mut body = DerWriter.new()
         body.write_raw(tbs_der.as_slice())
-        alg.write(mut body)
+        alg.write(&mut body)
         body.write_bit_string_bytes(signature.as_slice())
         let mut out = DerWriter.new()
         out.write_sequence(body)
@@ -391,7 +390,7 @@ CertificateBuilder {
 }
 
 // RFC 5280 4.2.1.2 method 1: the SHA-1 of the subjectPublicKey BIT STRING's bytes.
-priv fn key_identifier(key: PublicKey): List<u8> {
+priv fn key_identifier(key: &PublicKey): List<u8> {
     let spki = key.to_spki_der()
     let mut r = DerReader.new(spki.as_slice())
     let mut seq = r.read_sequence().unwrap()
@@ -431,7 +430,7 @@ fn generate_self_signed<const N: usize>(hosts: [str; N], days: u32): Result<(Cer
     b.key_usage([KU_DIGITAL_SIGNATURE])
     b.extended_key_usage("1.3.6.1.5.5.7.3.1")
     b.extended_key_usage("1.3.6.1.5.5.7.3.2")
-    let cert = b.self_signed(key)?
+    let cert = b.self_signed(&key)?
     Result.Ok((cert, key))
 }
 

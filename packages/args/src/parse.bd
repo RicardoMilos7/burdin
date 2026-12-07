@@ -14,7 +14,7 @@ priv fn definition_error(message: str): ArgsError {
     ArgsError.new(ErrorKind.Definition, message)
 }
 
-priv fn validate(cmd: Command, path: str): Result<(), ArgsError> {
+priv fn validate(cmd: &Command, path: str): Result<(), ArgsError> {
     let mut i: usize = 0
     while i < cmd.args.len() {
         let a = cmd.args[i].clone()
@@ -59,7 +59,7 @@ priv fn validate(cmd: Command, path: str): Result<(), ArgsError> {
         }
         if a.choices.len() > 0 && a.default.is_some() {
             let d = a.default.clone().unwrap()
-            if find_choice(a.choices, d.as_str()).is_none() {
+            if find_choice(&a.choices, d.as_str()).is_none() {
                 let message = format("command '{path}': the default '{d}' of '{}' is not one of its choices", a.id)
                 return Result.Err(definition_error(message))
             }
@@ -90,7 +90,7 @@ priv fn validate(cmd: Command, path: str): Result<(), ArgsError> {
             m = m + 1
         }
         let sub_path = format("{path} {}", (*cmd.subs[k]).name)
-        validate(*cmd.subs[k], sub_path.as_str())?
+        validate(&*cmd.subs[k], sub_path.as_str())?
         k = k + 1
     }
     Result.Ok(())
@@ -99,13 +99,13 @@ priv fn validate(cmd: Command, path: str): Result<(), ArgsError> {
 // ----- parsing -----------------------------------------------------------------------------------------------
 
 /// The case-insensitive match of `value` among `choices`: the choice as it is written.
-priv fn find_choice(choices: List<String>, value: str): Option<String> {
-    for c in choices {
+priv fn find_choice(choices: &List<String>, value: str): Option<String> {
+    for c in *choices {
         if c.as_str() == value {
             return Option.Some(c.clone())
         }
     }
-    for c in choices {
+    for c in *choices {
         if c.eq_ignore_ascii_case(value) {
             return Option.Some(c.clone())
         }
@@ -113,7 +113,7 @@ priv fn find_choice(choices: List<String>, value: str): Option<String> {
     Option.None
 }
 
-priv fn new_entry(a: Arg): Entry {
+priv fn new_entry(a: &Arg): Entry {
     Entry {
         id: a.id.clone(),
         display: a.display(),
@@ -126,11 +126,11 @@ priv fn new_entry(a: Arg): Entry {
     }
 }
 
-priv fn fail(cmd: Command, path: str, kind: ErrorKind, message: str): ArgsError {
+priv fn fail(cmd: &Command, path: str, kind: ErrorKind, message: str): ArgsError {
     ArgsError.new(kind, message).with_command(path, help.usage_text(cmd, path).as_str())
 }
 
-priv fn has_long(cmd: Command, name: str): bool {
+priv fn has_long(cmd: &Command, name: str): bool {
     for a in cmd.args {
         match a.long {
             Option.Some(long) => {
@@ -144,7 +144,7 @@ priv fn has_long(cmd: Command, name: str): bool {
     false
 }
 
-priv fn has_short(cmd: Command, c: char): bool {
+priv fn has_short(cmd: &Command, c: char): bool {
     for a in cmd.args {
         if a.short == Option.Some(c) {
             return true
@@ -153,7 +153,7 @@ priv fn has_short(cmd: Command, c: char): bool {
     false
 }
 
-priv fn find_long(cmd: Command, name: str): Option<usize> {
+priv fn find_long(cmd: &Command, name: str): Option<usize> {
     let mut i: usize = 0
     while i < cmd.args.len() {
         match cmd.args[i].long {
@@ -169,7 +169,7 @@ priv fn find_long(cmd: Command, name: str): Option<usize> {
     Option.None
 }
 
-priv fn find_short(cmd: Command, c: char): Option<usize> {
+priv fn find_short(cmd: &Command, c: char): Option<usize> {
     let mut i: usize = 0
     while i < cmd.args.len() {
         if cmd.args[i].short == Option.Some(c) {
@@ -181,7 +181,7 @@ priv fn find_short(cmd: Command, c: char): Option<usize> {
 }
 
 /// A word like `-5` or `-1.5`: a number, not a cluster of options, when no option has that short name.
-priv fn looks_negative(cmd: Command, text: str): bool {
+priv fn looks_negative(cmd: &Command, text: str): bool {
     let chars = text.to_char_list()
     if chars.len() < 2 || chars[0] != '-' || !chars[1].is_digit(10) {
         return false
@@ -189,11 +189,11 @@ priv fn looks_negative(cmd: Command, text: str): bool {
     !has_short(cmd, chars[1])
 }
 
-priv fn help_error(cmd: Command, path: str): ArgsError {
+priv fn help_error(cmd: &Command, path: str): ArgsError {
     ArgsError.new(ErrorKind.Help, help.help_text(cmd, path).as_str())
 }
 
-priv fn version_error(cmd: Command, path: str): ArgsError {
+priv fn version_error(cmd: &Command, path: str): ArgsError {
     let version = match cmd.version {
         Option.Some(v) => v.clone(),
         Option.None => String.new(),
@@ -204,13 +204,13 @@ priv fn version_error(cmd: Command, path: str): ArgsError {
 /// Records one occurrence of the option at `idx`, with its value when it takes one. `value` is the text after `=` or
 /// the rest of a short cluster; without it an option takes the next word.
 priv fn apply(
-    cmd: Command,
+    cmd: &Command,
     path: str,
-    mut entries: List<Entry>,
+    entries: &mut List<Entry>,
     idx: usize,
-    own value: Option<String>,
-    tokens: List<String>,
-    mut next: usize,
+    value: Option<String>,
+    tokens: &List<String>,
+    next: &mut usize,
 ): Result<(), ArgsError> {
     let kind = cmd.args[idx].kind
     let display = entries[idx].display.clone()
@@ -235,8 +235,8 @@ priv fn apply(
                 let message = format("option '{display}' requires a value")
                 return Result.Err(fail(cmd, path, ErrorKind.MissingOptionValue, message.as_str()))
             }
-            let taken = tokens[next].clone()
-            next = next + 1
+            let taken = tokens[*next].clone()
+            *next = next + 1
             taken
         }
     }
@@ -250,7 +250,7 @@ priv fn apply(
     Result.Ok(())
 }
 
-priv fn long_names(cmd: Command): List<String> {
+priv fn long_names(cmd: &Command): List<String> {
     let mut out = List<String>.new()
     for a in cmd.args {
         if !a.hidden {
@@ -267,7 +267,7 @@ priv fn long_names(cmd: Command): List<String> {
     out
 }
 
-priv fn sub_names(cmd: Command): List<String> {
+priv fn sub_names(cmd: &Command): List<String> {
     let mut out = List<String>.new()
     for h in cmd.subs {
         let s = &*h
@@ -279,12 +279,12 @@ priv fn sub_names(cmd: Command): List<String> {
 }
 
 /// Matches `tokens` from `start` against `cmd`, whose path is `path` (`tool add`).
-priv fn parse_command(cmd: Command, tokens: List<String>, start: usize, path: str): Result<Matches, ArgsError> {
+priv fn parse_command(cmd: &Command, tokens: &List<String>, start: usize, path: str): Result<Matches, ArgsError> {
     let mut entries = List<Entry>.new()
     let mut positionals = List<usize>.new()
     let mut k: usize = 0
     while k < cmd.args.len() {
-        entries.push(new_entry(cmd.args[k].clone()))
+        entries.push(new_entry(&cmd.args[k].clone()))
         if cmd.args[k].kind == ArgKind.Positional {
             positionals.push(k)
         }
@@ -327,11 +327,11 @@ priv fn parse_command(cmd: Command, tokens: List<String>, start: usize, path: st
                 return Result.Err(version_error(cmd, path))
             }
             match find_long(cmd, name) {
-                Option.Some(idx) => apply(cmd, path, mut entries, idx, inline, tokens, mut i)?,
+                Option.Some(idx) => apply(cmd, path, &mut entries, idx, inline, tokens, &mut i)?,
                 Option.None => {
                     let message = format("unknown option '--{name}'")
                     let mut err = fail(cmd, path, ErrorKind.UnknownOption, message.as_str())
-                    match closest(name, long_names(cmd)) {
+                    match closest(name, &long_names(cmd)) {
                         Option.Some(near) => { err = err.with_hint(format("did you mean '--{near}'?").as_str()) }
                         Option.None => {}
                     }
@@ -360,10 +360,10 @@ priv fn parse_command(cmd: Command, tokens: List<String>, start: usize, path: st
                                 rest = rest.slice_chars(1, rest.char_count())
                             }
                             let value = if j + 1 < chars.len() { Option.Some(rest) } else { Option.None }
-                            apply(cmd, path, mut entries, idx, value, tokens, mut i)?
+                            apply(cmd, path, &mut entries, idx, value, tokens, &mut i)?
                             break
                         }
-                        apply(cmd, path, mut entries, idx, Option.None, tokens, mut i)?
+                        apply(cmd, path, &mut entries, idx, Option.None, tokens, &mut i)?
                     }
                     Option.None => {
                         let message = format("unknown option '-{c}'")
@@ -387,7 +387,7 @@ priv fn parse_command(cmd: Command, tokens: List<String>, start: usize, path: st
             match found {
                 Option.Some(index) => {
                     let sub_path = format("{path} {}", (*cmd.subs[index]).name)
-                    let inner = parse_command(*cmd.subs[index], tokens, i, sub_path.as_str())?
+                    let inner = parse_command(&*cmd.subs[index], tokens, i, sub_path.as_str())?
                     sub_matches = Option.Some(Heap.new(inner))
                     sub_name = Option.Some((*cmd.subs[index]).name.clone())
                     sub_variant = (*cmd.subs[index]).variant.clone()
@@ -396,7 +396,7 @@ priv fn parse_command(cmd: Command, tokens: List<String>, start: usize, path: st
                 Option.None => {
                     let message = format("unknown subcommand '{text}'")
                     let mut err = fail(cmd, path, ErrorKind.UnknownSubcommand, message.as_str())
-                    match closest(text, sub_names(cmd)) {
+                    match closest(text, &sub_names(cmd)) {
                         Option.Some(near) => { err = err.with_hint(format("did you mean '{near}'?").as_str()) }
                         Option.None => {
                             err = err.with_hint(format("the subcommands are: {}", sub_names(cmd).join(", ")).as_str())
@@ -456,9 +456,9 @@ priv fn parse_command(cmd: Command, tokens: List<String>, start: usize, path: st
         if a.choices.len() > 0 && entries[k].values.len() > 0 {
             let mut fixed = List<String>.new()
             for v in entries[k].values.clone() {
-                match find_choice(a.choices.clone(), v.as_str()) {
+                match find_choice(&a.choices.clone(), v.as_str()) {
                     Option.Some(c) => fixed.push(c),
-                    Option.None => return Result.Err(invalid_choice(cmd, path, a.clone(), v.as_str())),
+                    Option.None => return Result.Err(invalid_choice(cmd, path, &a.clone(), v.as_str())),
                 }
             }
             entries[k].values = fixed
@@ -503,10 +503,10 @@ priv fn parse_command(cmd: Command, tokens: List<String>, start: usize, path: st
     )
 }
 
-priv fn invalid_choice(cmd: Command, path: str, a: Arg, value: str): ArgsError {
+priv fn invalid_choice(cmd: &Command, path: str, a: &Arg, value: str): ArgsError {
     let message = format("invalid value '{value}' for {}: expected one of {}", a.display(), a.choices.join(", "))
     let mut err = fail(cmd, path, ErrorKind.InvalidValue, message.as_str())
-    match closest(value, a.choices.clone()) {
+    match closest(value, &a.choices.clone()) {
         Option.Some(near) => { err = err.with_hint(format("did you mean '{near}'?").as_str()) }
         Option.None => {}
     }

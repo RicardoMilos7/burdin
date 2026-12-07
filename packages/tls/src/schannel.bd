@@ -1107,7 +1107,7 @@ priv unsafe fn config_set_version(cfg: CPtr<WinConfig>, lowest: bool, version: u
 
 /// Makes the roots the configuration trusts: `roots` (certificate contexts), and the Windows store when `system`.
 /// Returns false when Crypt32 cannot build the store.
-priv unsafe fn config_set_trust(cfg: CPtr<WinConfig>, system: bool, roots: List<CPtr<CertContext>>): bool {
+priv unsafe fn config_set_trust(cfg: CPtr<WinConfig>, system: bool, roots: &List<CPtr<CertContext>>): bool {
     if !(*cfg).engine.is_null() {
         CertFreeCertificateChainEngine((*cfg).engine)
         (*cfg).engine = CPtr.null()
@@ -1185,7 +1185,7 @@ priv unsafe fn config_set_alpn(cfg: CPtr<WinConfig>, wire: [u8]): bool {
 /// `BadKey` that says what failed.
 priv unsafe fn config_set_identity(
     cfg: CPtr<WinConfig>,
-    chain: List<CPtr<CertContext>>,
+    chain: &List<CPtr<CertContext>>,
     block: CPtr<KeyBlock>,
 ): Result<(), TlsError> {
     if chain.is_empty() {
@@ -1575,7 +1575,7 @@ priv unsafe fn win_free(c: CPtr<WinConn>) {
     conn_free(c)
 }
 
-priv fn push_u32_le(mut out: List<u8>, value: u32) {
+priv fn push_u32_le(out: &mut List<u8>, value: u32) {
     out.push((value & 0xFF) as u8)
     out.push(((value >> 8) & 0xFF) as u8)
     out.push(((value >> 16) & 0xFF) as u8)
@@ -1592,7 +1592,7 @@ priv unsafe fn win_feed(c: CPtr<WinConn>, data: [u8]): bool {
 
 /// Appends every byte waiting to be sent to `out` (through `scratch`, a list at least `scratch.len()` long) and returns
 /// how many there were.
-priv unsafe fn win_drain(c: CPtr<WinConn>, mut out: List<u8>, mut scratch: List<u8>): usize {
+priv unsafe fn win_drain(c: CPtr<WinConn>, out: &mut List<u8>, scratch: &mut List<u8>): usize {
     let outbuf = (*c).bufs + 1
     let mut total: usize = 0
     while (*outbuf).len > 0 {
@@ -1781,8 +1781,8 @@ priv unsafe fn win_handshake(c: CPtr<WinConn>, host: str): Result<u32, TlsError>
         if (*cfg).alpn_len > 0 {
             let wire_len = (*cfg).alpn_len
             let lists = 4 + 2 + wire_len
-            push_u32_le(mut alpn, lists as u32)
-            push_u32_le(mut alpn, 2)
+            push_u32_le(&mut alpn, lists as u32)
+            push_u32_le(&mut alpn, 2)
             alpn.push((wire_len & 0xFF) as u8)
             alpn.push(((wire_len >> 8) & 0xFF) as u8)
             let wire = copy_bytes((*cfg).alpn, wire_len)
@@ -1938,8 +1938,8 @@ priv unsafe fn win_handshake(c: CPtr<WinConn>, host: str): Result<u32, TlsError>
 /// Decrypts one record. Plaintext goes to the third buffer and is handed out by `win_take`.
 priv unsafe fn win_read(
     c: CPtr<WinConn>,
-    mut out: List<u8>,
-    mut scratch: List<u8>,
+    out: &mut List<u8>,
+    scratch: &mut List<u8>,
     max: usize,
 ): Result<(u32, usize), TlsError> {
     let inbuf = (*c).bufs

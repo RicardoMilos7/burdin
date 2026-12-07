@@ -165,8 +165,20 @@ fn more() {
     println(pair_sum((3, 4)).to_string())
 }
 
+// `let t = s` copies the array a `mut` parameter holds; edition 2027 makes `s` a `&mut [i32; 3]`, so the copy is
+// written `let t = *s`.
+fn rotate(mut s: [i32; 3]) {
+    let t = s
+    s[0] = t[1]
+    s[1] = t[2]
+    s[2] = t[0]
+}
+
 fn main() {
     more()
+    let mut r = [1, 2, 3]
+    rotate(mut r)
+    println(r[0].to_string() + r[1].to_string().as_str() + r[2].to_string().as_str())
     let mut c = Counter { n: 1, label: "a".to_string() }
     c.bump()
     add_to(mut c, 5)

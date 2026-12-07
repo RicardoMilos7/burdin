@@ -23,7 +23,11 @@ impl FnCx<'_> {
                         }
                         None => (None, Vec::new()),
                     };
-                    let init = self.expr(init, declared.as_ref());
+                    let checked = self.expr(init, declared.as_ref());
+                    if ty.is_none() {
+                        self.deprecated_copy_of_param(&checked, init);
+                    }
+                    let init = checked;
                     let declared = match declared {
                         Some(d) if !infer_vars.is_empty() => {
                             let mut infer_bindings = Vec::new();

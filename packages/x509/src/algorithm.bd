@@ -1,7 +1,6 @@
 // Signature algorithms and their AlgorithmIdentifier encodings (RFC 5280 4.1.1.2, RFC 4055, RFC 5758, RFC 8410).
 
 use crypto.HashAlg
-
 use der.{DerReader, DerWriter, Oid, TAG_NULL}
 use errors.X509Error
 use oids
@@ -72,11 +71,11 @@ SignatureAlgorithm {
     /// let mut r = DerReader.new(der.as_slice())
     /// assert_eq(SignatureAlgorithm.read(mut r).unwrap(), SignatureAlgorithm.Ed25519)
     /// ```
-    fn read(mut r: DerReader): Result<SignatureAlgorithm, X509Error> {
+    fn read(r: &mut DerReader): Result<SignatureAlgorithm, X509Error> {
         let mut seq = r.read_sequence()?
         let oid = seq.read_oid()?
         let alg = if oid.is(oids.RSASSA_PSS) {
-            read_pss_params(mut seq)?
+            read_pss_params(&mut seq)?
         } else if oid.is(oids.ED25519) {
             SignatureAlgorithm.Ed25519
         } else if oid.is(oids.ECDSA_SHA256) {
@@ -119,7 +118,7 @@ SignatureAlgorithm {
     /// ```
     fn from_der(der: [u8]): Result<SignatureAlgorithm, X509Error> {
         let mut r = DerReader.new(der)
-        let alg = SignatureAlgorithm.read(mut r)?
+        let alg = SignatureAlgorithm.read(&mut r)?
         r.finish()?
         Result.Ok(alg)
     }
@@ -133,7 +132,7 @@ SignatureAlgorithm {
     /// SignatureAlgorithm.Ed25519.write(mut w)
     /// assert_eq(w.finish().to_hex().as_str(), "300506032b6570")
     /// ```
-    fn write(self, mut w: DerWriter) {
+    fn write(self, w: &mut DerWriter) {
         let mut seq = DerWriter.new()
         match self {
             SignatureAlgorithm.RsaPkcs1 { hash } => {
@@ -145,19 +144,19 @@ SignatureAlgorithm {
                     // lint: allow(else_on_local_enum)
                     else => oids.SHA256_WITH_RSA,
                 }
-                seq.write_oid(Oid.parse(oid).unwrap())
+                seq.write_oid(&Oid.parse(oid).unwrap())
                 seq.write_null()
             }
             SignatureAlgorithm.RsaPss { hash, salt_len } => {
-                seq.write_oid(Oid.parse(oids.RSASSA_PSS).unwrap())
+                seq.write_oid(&Oid.parse(oids.RSASSA_PSS).unwrap())
                 let mut params = DerWriter.new()
                 let mut h = DerWriter.new()
-                write_hash_identifier(mut h, hash)
+                write_hash_identifier(&mut h, hash)
                 params.write_explicit(0, h)
                 let mut mgf = DerWriter.new()
                 let mut mgf_seq = DerWriter.new()
-                mgf_seq.write_oid(Oid.parse(oids.MGF1).unwrap())
-                write_hash_identifier(mut mgf_seq, hash)
+                mgf_seq.write_oid(&Oid.parse(oids.MGF1).unwrap())
+                write_hash_identifier(&mut mgf_seq, hash)
                 mgf.write_sequence(mgf_seq)
                 params.write_explicit(1, mgf)
                 let mut salt = DerWriter.new()
@@ -172,9 +171,9 @@ SignatureAlgorithm {
                     // lint: allow(else_on_local_enum)
                     else => oids.ECDSA_SHA256,
                 }
-                seq.write_oid(Oid.parse(oid).unwrap())
+                seq.write_oid(&Oid.parse(oid).unwrap())
             }
-            SignatureAlgorithm.Ed25519 => seq.write_oid(Oid.parse(oids.ED25519).unwrap()),
+            SignatureAlgorithm.Ed25519 => seq.write_oid(&Oid.parse(oids.ED25519).unwrap()),
         }
         w.write_sequence(seq)
     }
@@ -188,13 +187,13 @@ SignatureAlgorithm {
     /// ```
     fn to_der(self): List<u8> {
         let mut w = DerWriter.new()
-        self.write(mut w)
+        self.write(&mut w)
         w.finish()
     }
 }
 
 SignatureAlgorithm : Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(self, f: &mut Formatter) {
         f.pad_plain(self.name().as_str())
     }
 }
@@ -212,17 +211,17 @@ priv fn hash_short(hash: HashAlg): str {
 }
 
 /// The hash a hash AlgorithmIdentifier names.
-priv fn read_hash_identifier(mut r: DerReader): Result<HashAlg, X509Error> {
+priv fn read_hash_identifier(r: &mut DerReader): Result<HashAlg, X509Error> {
     let mut seq = r.read_sequence()?
     let oid = seq.read_oid()?
     if seq.next_is(TAG_NULL) {
         seq.read_null()?
     }
     seq.finish()?
-    hash_from_oid(oid)
+    hash_from_oid(&oid)
 }
 
-priv fn hash_from_oid(oid: Oid): Result<HashAlg, X509Error> {
+priv fn hash_from_oid(oid: &Oid): Result<HashAlg, X509Error> {
     if oid.is(oids.SHA1) {
         Result.Ok(HashAlg.Sha1)
     } else if oid.is(oids.SHA224) {
@@ -238,7 +237,7 @@ priv fn hash_from_oid(oid: Oid): Result<HashAlg, X509Error> {
     }
 }
 
-priv fn write_hash_identifier(mut w: DerWriter, hash: HashAlg) {
+priv fn write_hash_identifier(w: &mut DerWriter, hash: HashAlg) {
     let oid = match hash {
         HashAlg.Sha1 => oids.SHA1,
         HashAlg.Sha224 => oids.SHA224,
@@ -248,21 +247,21 @@ priv fn write_hash_identifier(mut w: DerWriter, hash: HashAlg) {
         else => oids.SHA256,
     }
     let mut seq = DerWriter.new()
-    seq.write_oid(Oid.parse(oid).unwrap())
+    seq.write_oid(&Oid.parse(oid).unwrap())
     seq.write_null()
     w.write_sequence(seq)
 }
 
 // RSASSA-PSS-params (RFC 4055 3.1): [0] hash DEFAULT sha1, [1] MGF1 over a hash DEFAULT sha1, [2] salt length
 // DEFAULT 20, [3] trailer field DEFAULT 1. MGF1 must use the signature's hash.
-priv fn read_pss_params(mut r: DerReader): Result<SignatureAlgorithm, X509Error> {
+priv fn read_pss_params(r: &mut DerReader): Result<SignatureAlgorithm, X509Error> {
     let mut params = r.read_sequence()?
     let mut hash = HashAlg.Sha1
     let mut mgf_hash = HashAlg.Sha1
     let mut salt_len: u64 = 20
     match params.read_explicit(0)? {
         Option.Some(mut inner) => {
-            hash = read_hash_identifier(mut inner)?
+            hash = read_hash_identifier(&mut inner)?
             inner.finish()?
         }
         Option.None => {}
@@ -274,7 +273,7 @@ priv fn read_pss_params(mut r: DerReader): Result<SignatureAlgorithm, X509Error>
             if !oid.is(oids.MGF1) {
                 return Result.Err(X509Error.Unsupported { what: format("mask generation function {}", oid) })
             }
-            mgf_hash = read_hash_identifier(mut mgf)?
+            mgf_hash = read_hash_identifier(&mut mgf)?
             mgf.finish()?
             inner.finish()?
         }

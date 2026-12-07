@@ -220,7 +220,7 @@ fn poly_eval(coefficients: [f64], x: f64): f64 {
 /// let root = math.bisect(|x: f64| x * x - 2.0, 0.0, 2.0, 0.000001).unwrap()
 /// assert(math.approx_eq(root, 1.41421356, 0.00001, 0.0))
 /// ```
-fn bisect<F: Fn(f64): f64>(f: F, low: f64, high: f64, tolerance: f64): Option<f64> {
+fn bisect<F: Fn(f64): f64>(f: &F, low: f64, high: f64, tolerance: f64): Option<f64> {
     if !(tolerance > 0.0) {
         panic("bisect: the tolerance must be positive")
     }
@@ -264,7 +264,7 @@ fn bisect<F: Fn(f64): f64>(f: F, low: f64, high: f64, tolerance: f64): Option<f6
 /// let area = math.simpson(|x: f64| x * x, 0.0, 3.0, 10)
 /// assert(math.approx_eq(area, 9.0, 0.000001, 0.0))
 /// ```
-fn simpson<F: Fn(f64): f64>(f: F, a: f64, b: f64, intervals: usize): f64 {
+fn simpson<F: Fn(f64): f64>(f: &F, a: f64, b: f64, intervals: usize): f64 {
     if intervals == 0 {
         panic("simpson: needs at least one interval")
     }
@@ -353,16 +353,16 @@ test "poly_eval" {
 }
 
 test "bisect finds a root or reports none" {
-    let root = bisect(|x: f64| x * x - 2.0, 0.0, 2.0, 0.000000001).unwrap()
+    let root = bisect(&(|x: f64| x * x - 2.0), 0.0, 2.0, 0.000000001).unwrap()
     assert(approx_eq(root, 1.4142135623730951, 0.0, 0.000000001))?
-    assert_eq(bisect(|x: f64| x * x + 1.0, -1.0, 1.0, 0.001), Option.None)?
+    assert_eq(bisect(&(|x: f64| x * x + 1.0), -1.0, 1.0, 0.001), Option.None)?
     // A root at an endpoint is that endpoint.
-    assert_eq(bisect(|x: f64| x - 3.0, 3.0, 5.0, 0.001), Option.Some(3.0))?
+    assert_eq(bisect(&(|x: f64| x - 3.0), 3.0, 5.0, 0.001), Option.Some(3.0))?
 }
 
 test "simpson is exact for a cubic" {
-    let area = simpson(|x: f64| x * x * x, 0.0, 2.0, 4)
+    let area = simpson(&(|x: f64| x * x * x), 0.0, 2.0, 4)
     assert(approx_eq(area, 4.0, 0.0, 0.000000000001))?
-    let square = simpson(|x: f64| x * x, 0.0, 3.0, 6)
+    let square = simpson(&(|x: f64| x * x), 0.0, 3.0, 6)
     assert(approx_eq(square, 9.0, 0.0, 0.000000000001))?
 }

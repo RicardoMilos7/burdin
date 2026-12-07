@@ -27,17 +27,17 @@ Threads {
         Threads { pcs: List<usize>.new(), slots: List<Option<usize>>.new(), seen: seen, gen: 1 }
     }
 
-    priv fn clear(mut self) {
+    priv fn clear(&mut self) {
         self.pcs.clear()
         self.slots.clear()
         self.gen = self.gen + 1
     }
 
-    priv fn contains(self, pc: usize): bool {
+    priv fn contains(&self, pc: usize): bool {
         self.seen[pc] == self.gen
     }
 
-    priv fn mark(mut self, pc: usize) {
+    priv fn mark(&mut self, pc: usize) {
         self.seen[pc] = self.gen
     }
 }
@@ -72,7 +72,7 @@ Pike {
         Pike { lists: lists, caps: caps, stack: List<Work>.new(), slots: slots }
     }
 
-    priv fn reset_caps(mut self) {
+    priv fn reset_caps(&mut self) {
         let mut k: usize = 0
         while k < self.slots {
             self.caps[k] = Option.None
@@ -81,7 +81,7 @@ Pike {
     }
 
     /// Loads the capture slots of thread `index` of list `which` into the walk's slots.
-    priv fn load(mut self, which: usize, index: usize) {
+    priv fn load(&mut self, which: usize, index: usize) {
         let base = index * self.slots
         let mut k: usize = 0
         while k < self.slots {
@@ -91,7 +91,7 @@ Pike {
     }
 
     /// The capture slots of thread `index` of list `which`, as a copy.
-    priv fn thread_slots(self, which: usize, index: usize): List<Option<usize>> {
+    priv fn thread_slots(&self, which: usize, index: usize): List<Option<usize>> {
         let mut out = List<Option<usize>>.new()
         let base = index * self.slots
         let mut k: usize = 0
@@ -105,7 +105,7 @@ Pike {
     /// Adds a thread for `pc` and for every instruction it reaches without consuming a character, in priority order.
     /// `prev` and `next` are the characters on either side of `pos`, for the assertions.
     priv fn add(
-        mut self,
+        &mut self,
         prog: &Program,
         which: usize,
         start_pc: usize,
@@ -148,7 +148,7 @@ Pike {
     }
 
     /// Appends a consuming (or `Match`) thread with the walk's current slots.
-    priv fn push_thread(mut self, which: usize, pc: usize) {
+    priv fn push_thread(&mut self, which: usize, pc: usize) {
         self.lists[which].pcs.push(pc)
         let mut k: usize = 0
         while k < self.slots {

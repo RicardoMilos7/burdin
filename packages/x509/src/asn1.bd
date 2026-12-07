@@ -51,18 +51,18 @@ interface Asn1 {
         tag == 0x30
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(&self, w: &mut DerWriter) {
         let mut inner = DerWriter.new()
         for field in Self.fields {
-            self.{field.name}.encode_der(mut inner)
+            self.{field.name}.encode_der(&mut inner)
         }
         w.write_sequence(inner)
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
         let mut inner = r.read_sequence()?
         for field in Self.fields {
-            self.{field.name}.decode_der(mut inner)?
+            self.{field.name}.decode_der(&mut inner)?
         }
         inner.finish()
     }
@@ -75,9 +75,9 @@ interface Asn1 {
 /// # use x509.{OctetString, asn1_encode}
 /// assert_eq(asn1_encode(OctetString { bytes: hex_decode("abcd").unwrap() }).to_hex().as_str(), "0402abcd")
 /// ```
-fn asn1_encode<T: Asn1>(value: T): List<u8> {
+fn asn1_encode<T: Asn1>(value: &T): List<u8> {
     let mut w = DerWriter.new()
-    value.encode_der(mut w)
+    value.encode_der(&mut w)
     w.finish()
 }
 
@@ -95,7 +95,7 @@ fn asn1_encode<T: Asn1>(value: T): List<u8> {
 fn asn1_decode<T: Asn1 + Default>(der: [u8]): Result<T, X509Error> {
     let mut r = DerReader.new(der)
     let mut value = T.default()
-    value.decode_der(mut r)?
+    value.decode_der(&mut r)?
     r.finish()?
     Result.Ok(value)
 }
@@ -111,12 +111,12 @@ bool : Asn1 {
         tag == TAG_BOOLEAN
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(self, w: &mut DerWriter) {
         w.write_bool(self)
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
-        self = r.read_bool()?
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
+        *self = r.read_bool()?
         Result.Ok(())
     }
 }
@@ -130,12 +130,12 @@ i64 : Asn1 {
         tag == TAG_INTEGER
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(self, w: &mut DerWriter) {
         w.write_i64(self)
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
-        self = r.read_i64()?
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
+        *self = r.read_i64()?
         Result.Ok(())
     }
 }
@@ -149,12 +149,12 @@ u64 : Asn1 {
         tag == TAG_INTEGER
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(self, w: &mut DerWriter) {
         w.write_u64(self)
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
-        self = r.read_u64()?
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
+        *self = r.read_u64()?
         Result.Ok(())
     }
 }
@@ -169,12 +169,12 @@ String : Asn1 {
         tag == TAG_UTF8_STRING
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(&self, w: &mut DerWriter) {
         w.write_utf8(self.as_str())
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
-        self = r.read_string(TAG_UTF8_STRING)?
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
+        *self = r.read_string(TAG_UTF8_STRING)?
         Result.Ok(())
     }
 }
@@ -188,12 +188,12 @@ Oid : Asn1 {
         tag == TAG_OID
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(&self, w: &mut DerWriter) {
         w.write_oid(self)
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
-        self = r.read_oid()?
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
+        *self = r.read_oid()?
         Result.Ok(())
     }
 }
@@ -207,12 +207,12 @@ BitString : Asn1 {
         tag == TAG_BIT_STRING
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(&self, w: &mut DerWriter) {
         w.write_bit_string(self)
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
-        self = r.read_bit_string()?
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
+        *self = r.read_bit_string()?
         Result.Ok(())
     }
 }
@@ -227,12 +227,12 @@ DateTime : Asn1 {
         tag == TAG_UTC_TIME || tag == TAG_GENERALIZED_TIME
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(self, w: &mut DerWriter) {
         w.write_time(self)
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
-        self = r.read_time()?
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
+        *self = r.read_time()?
         Result.Ok(())
     }
 }
@@ -258,11 +258,11 @@ OctetString : Asn1 {
         tag == TAG_OCTET_STRING
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(&self, w: &mut DerWriter) {
         w.write_octet_string(self.bytes.as_slice())
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
         self.bytes = r.read_octet_string()?
         Result.Ok(())
     }
@@ -289,11 +289,11 @@ Unsigned : Asn1 {
         tag == TAG_INTEGER
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(&self, w: &mut DerWriter) {
         w.write_unsigned(self.magnitude.as_slice())
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
         self.magnitude = r.read_unsigned()?
         Result.Ok(())
     }
@@ -317,11 +317,11 @@ Null : Asn1 {
         tag == TAG_NULL
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(self, w: &mut DerWriter) {
         w.write_null()
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
         r.read_null()
     }
 }
@@ -347,11 +347,11 @@ AnyDer : Asn1 {
         true
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(&self, w: &mut DerWriter) {
         w.write_raw(self.der.as_slice())
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
         self.der = r.read_raw()?
         Result.Ok(())
     }
@@ -374,25 +374,25 @@ where
         T.asn1_matches(tag)
     }
 
-    fn encode_der(self, mut w: DerWriter) {
-        match self {
-            Option.Some(v) => v.encode_der(mut w),
+    fn encode_der(&self, w: &mut DerWriter) {
+        match *self {
+            Option.Some(v) => v.encode_der(w),
             Option.None => {}
         }
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
         match r.peek_tag() {
             Option.Some(tag) => {
                 if T.asn1_matches(tag) {
                     let mut v = T.default()
-                    v.decode_der(mut r)?
-                    self = Option.Some(v)
+                    v.decode_der(r)?
+                    *self = Option.Some(v)
                 } else {
-                    self = Option.None
+                    *self = Option.None
                 }
             }
-            Option.None => self = Option.None,
+            Option.None => *self = Option.None,
         }
         Result.Ok(())
     }
@@ -412,20 +412,20 @@ where
         tag == TAG_SEQUENCE
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(&self, w: &mut DerWriter) {
         let mut inner = DerWriter.new()
         for v in self.as_slice() {
-            v.encode_der(mut inner)
+            v.encode_der(&mut inner)
         }
         w.write_sequence(inner)
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
         let mut inner = r.read_sequence()?
         self.clear()
         while !inner.is_empty() {
             let mut v = T.default()
-            v.decode_der(mut inner)?
+            v.decode_der(&mut inner)?
             self.push(v)
         }
         Result.Ok(())
@@ -470,20 +470,20 @@ where
         }
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(&self, w: &mut DerWriter) {
         let mut inner = DerWriter.new()
-        self.value.encode_der(mut inner)
+        self.value.encode_der(&mut inner)
         w.write_constructed_full(0xa0, N as u64, inner)
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
         let at = r.offset()
         let tlv = r.read_tlv()?
         if (tlv.tag & 0xe0) != 0xa0 || tlv.tag_number != (N as u64) {
             return Result.Err(X509Error.Der { offset: at, what: format("expected explicit tag [{}]", N) })
         }
         let mut inner = DerReader.new(tlv.content.as_slice())
-        self.value.decode_der(mut inner)?
+        self.value.decode_der(&mut inner)?
         inner.finish()
     }
 }
@@ -528,9 +528,9 @@ where
         }
     }
 
-    fn encode_der(self, mut w: DerWriter) {
+    fn encode_der(&self, w: &mut DerWriter) {
         let mut inner = DerWriter.new()
-        self.value.encode_der(mut inner)
+        self.value.encode_der(&mut inner)
         let bytes = inner.finish()
         if !bytes.is_empty() {
             let mut ir = DerReader.new(bytes.as_slice())
@@ -539,7 +539,7 @@ where
         }
     }
 
-    fn decode_der(mut self, mut r: DerReader): Result<(), X509Error> {
+    fn decode_der(&mut self, r: &mut DerReader): Result<(), X509Error> {
         let at = r.offset()
         let tlv = r.read_tlv()?
         let want_c: u8 = if T.asn1_tag() & 0x20 != 0 { 0x20 } else { 0 }
@@ -550,7 +550,7 @@ where
         rw.write_tlv(T.asn1_tag(), tlv.content.as_slice())
         let rewritten = rw.finish()
         let mut inner = DerReader.new(rewritten.as_slice())
-        self.value.decode_der(mut inner)
+        self.value.decode_der(&mut inner)
     }
 }
 
@@ -564,6 +564,6 @@ test "asn1 high tag" {
         a: Explicit<40, u64> { value: 5 },
         b: Implicit<41, u64> { value: 7 },
     }
-    let der = asn1_encode(v.clone())
+    let der = asn1_encode(&v.clone())
     assert_eq(asn1_decode<HighTagTest>(der.as_slice()).unwrap(), v)?
 }

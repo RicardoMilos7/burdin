@@ -155,6 +155,35 @@ impl FnCx<'_> {
             .note_without_span("`burdin fix --migrate` applies the fix and moves the package to the next edition");
     }
 
+    /// Edition 2026 deprecates `let t = x` of a `mut` parameter of a `Copy` type: it copies the value, but edition 2027
+    /// makes the parameter a `&mut T`, which stays in its parameter (E0101), so the fix copies what it points to,
+    /// `let t = *x` (BP13).
+    pub(super) fn deprecated_copy_of_param(&mut self, value: &tir::Expr, written: &ast::Expr) {
+        if !self.deprecates() {
+            return;
+        }
+        let tir::ExprKind::Local(id) = &value.kind else { return };
+        if self.migrating_param(*id) != Some(tir::ArgForm::RefMut)
+            || !matches!(written.kind, ast::ExprKind::Name { .. } | ast::ExprKind::SelfValue)
+            || !self.globals.is_copy(&value.ty)
+        {
+            return;
+        }
+        self.diags
+            .warning(
+                Code::DEPRECATED,
+                written.span,
+                "edition 2027 makes this parameter `&mut T`, so `let` would take the reference, not a copy: write `*x`",
+            )
+            .label(written.span, "a copy of a parameter that becomes a reference")
+            .suggest_safe(
+                Span::new(written.span.file, written.span.lo, written.span.lo),
+                "copy what the parameter points to",
+                "*",
+            )
+            .note_without_span("`burdin fix --migrate` applies the fix and moves the package to the next edition");
+    }
+
     /// Edition 2026 deprecates `x.clone()` of a parameter that edition 2027 makes a reference: cloning a reference
     /// clones the reference, so the fix reads through it, `(*x).clone()` (BP13).
     pub(super) fn deprecated_clone_of_param(&mut self, recv: &tir::Expr) {

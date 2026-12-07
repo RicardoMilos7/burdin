@@ -81,7 +81,7 @@ ArgsError {
     /// let e = ArgsError.new(ErrorKind.UnknownOption, "unknown option '--colour'").with_hint("did you mean '--color'?")
     /// assert_eq(format("{}", e), String.from("error: unknown option '--colour'\n  did you mean '--color'?"))
     /// ```
-    fn with_hint(own self, hint: str): ArgsError {
+    fn with_hint(self, hint: str): ArgsError {
         ArgsError {
             kind: self.kind,
             message: self.message,
@@ -99,7 +99,7 @@ ArgsError {
     /// assert(format("{}", e).contains("Usage: tool --name <NAME>"))
     /// assert(format("{}", e).ends_with("try 'tool --help'."))
     /// ```
-    fn with_command(own self, command: str, usage: str): ArgsError {
+    fn with_command(self, command: str, usage: str): ArgsError {
         ArgsError {
             kind: self.kind,
             message: self.message,
@@ -116,7 +116,7 @@ ArgsError {
     /// assert(ArgsError.new(ErrorKind.Help, "text").is_info())
     /// assert(!ArgsError.new(ErrorKind.UnknownOption, "text").is_info())
     /// ```
-    fn is_info(self): bool {
+    fn is_info(&self): bool {
         self.kind == ErrorKind.Help || self.kind == ErrorKind.Version
     }
 
@@ -127,7 +127,7 @@ ArgsError {
     /// assert_eq(ArgsError.new(ErrorKind.Version, "tool 1.0").exit_code(), 0)
     /// assert_eq(ArgsError.new(ErrorKind.MissingRequired, "missing").exit_code(), 2)
     /// ```
-    fn exit_code(self): i32 {
+    fn exit_code(&self): i32 {
         if self.is_info() {
             0
         } else {
@@ -137,7 +137,7 @@ ArgsError {
 }
 
 ArgsError : Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         if self.is_info() {
             f.write_str(self.message.as_str())
             return
