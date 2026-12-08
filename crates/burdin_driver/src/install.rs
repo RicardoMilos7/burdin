@@ -75,7 +75,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         );
         return ExitCode::from(1);
     };
-    let (pkg_dir, source_label) = match materialize_source(source, args.offline) {
+    let (pkg_dir, source_label) = match materialize_source(source, args.offline, args.quiet) {
         Ok(found) => found,
         Err(msg) => {
             eprintln!("error: {msg}");
@@ -166,6 +166,9 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
     for bin in &selected {
         let dest = installed_exe_path(&bin_dir, &bin.name);
         let stage = bin_dir.join(format!(".{}.tmp-{}", bin.name, std::process::id()));
+        if !args.quiet {
+            println!("Compiling {} ({})...", bin.name, args.profile);
+        }
         if let Err(code) = crate::compile_bin(&pkg_dir, &bin_dir, Some(&stage), &options, Some(&bin.name)) {
             let _ = std::fs::remove_file(&stage);
             return code;
@@ -384,7 +387,7 @@ fn resolve_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
         .ok_or_else(|| "cannot find the Burdin install root: set BURDIN_HOME or pass `--root`".to_string())
 }
 
-fn materialize_source(source: &Source, offline: bool) -> Result<(PathBuf, String), String> {
+fn materialize_source(source: &Source, offline: bool, quiet: bool) -> Result<(PathBuf, String), String> {
     match source {
         Source::Path(dir) => {
             let canonical = dir.canonicalize().map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
@@ -394,6 +397,9 @@ fn materialize_source(source: &Source, offline: bool) -> Result<(PathBuf, String
         Source::Git { url, reference } => {
             if offline {
                 return Err(format!("cannot fetch `{url}` with `--offline`"));
+            }
+            if !quiet {
+                println!("Fetching {url}...");
             }
             let commit = burdin_pkg::git::resolve(url, reference)?;
             let dir = burdin_pkg::git::checkout(url, &commit)?;
