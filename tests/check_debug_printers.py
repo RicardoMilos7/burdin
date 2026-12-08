@@ -65,7 +65,7 @@ fn main() {
 # function leaves it one past the end, and older gdb versions then find no `burdin.show` frame.
 PRINTER_FIXTURE = """\
 interface Measured {
-    fn size(self): i32
+    fn size(&self): i32
 }
 
 struct Block {
@@ -73,7 +73,7 @@ struct Block {
 }
 
 Block: Measured {
-    fn size(self): i32 {
+    fn size(&self): i32 {
         self.side
     }
 }

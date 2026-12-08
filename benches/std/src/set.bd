@@ -38,23 +38,23 @@ bench "from_list to_list 1M" {
 bench "union 100k" {
     let a = Set<i32>.from_list(range_list(0, 100000))
     let b = Set<i32>.from_list(range_list(50000, 150000))
-    black_box(a.union(b))
+    black_box(a.union(&b))
 }
 
 bench "intersection 100k" {
     let a = Set<i32>.from_list(range_list(0, 100000))
     let b = Set<i32>.from_list(range_list(50000, 150000))
-    black_box(a.intersection(b))
+    black_box(a.intersection(&b))
 }
 
 bench "difference 100k" {
     let a = Set<i32>.from_list(range_list(0, 100000))
     let b = Set<i32>.from_list(range_list(50000, 150000))
-    black_box(a.difference(b))
+    black_box(a.difference(&b))
 }
 
 bench "symmetric_difference 100k" {
     let a = Set<i32>.from_list(range_list(0, 100000))
     let b = Set<i32>.from_list(range_list(50000, 150000))
-    black_box(a.symmetric_difference(b))
+    black_box(a.symmetric_difference(&b))
 }

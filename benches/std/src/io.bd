@@ -45,7 +45,7 @@ bench "stdin read 100 MiB" {
     let mut buf = List<u8>.with_capacity(65536)
     let mut total: usize = 0
     loop {
-        let n = input.read(mut buf, 65536).unwrap()
+        let n = input.read(&mut buf, 65536).unwrap()
         if n == 0 {
             break
         }
@@ -61,7 +61,7 @@ bench "stdin read_until 100 MiB" {
     let mut line = List<u8>.with_capacity(128)
     let mut total: usize = 0
     loop {
-        let n = input.read_until(10, mut line).unwrap()
+        let n = input.read_until(10, &mut line).unwrap()
         if n == 0 {
             break
         }
