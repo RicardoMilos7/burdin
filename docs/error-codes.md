@@ -707,7 +707,7 @@ struct Widget {
 }
 
 Widget: Drop { //~ E0131
-    fn drop(mut self) {}
+    fn drop(&mut self) {}
     fn extra(self) {}
 }
 
@@ -715,7 +715,7 @@ fn main() {}
 ```
 <!-- /error-example -->
 
-**How to fix:** write `Type: Drop { fn drop(mut self) { ... } }` with no other methods. Put any other cleanup in an
+**How to fix:** write `Type: Drop { fn drop(&mut self) { ... } }` with no other methods. Put any other cleanup in an
 ordinary method or in the `drop` body.
 
 ## E0140: Interface implementation is missing a method
@@ -1778,7 +1778,7 @@ fn main() {}
 <!-- /error-example -->
 
 **How to fix:** remove the interface from the list and write an impl block with the method,
-`Handle: Drop { fn drop(mut self) { ... } }`.
+`Handle: Drop { fn drop(&mut self) { ... } }`.
 
 ## E0235: Invalid annotation declaration
 
@@ -2238,7 +2238,7 @@ fn main() {
 
 **How to fix:** keep the value on one task, or send plain data instead of the pointer. When the type really is safe
 to move or share (it only reads what the pointer holds, say), say so with an `unsafe` impl block: `unsafe Cursor: Send { }`.
-A generic function that passes its parameter to a task asks for it with a bound: `fn run<T: Send>(own value: T)`.
+A generic function that passes its parameter to a task asks for it with a bound: `fn run<T: Send>(value: T)`.
 
 ## E0281: Invalid `Send` or `Sync` implementation
 
