@@ -44,19 +44,19 @@ Every public item and public method, in source order. Names are shown as `burdin
 | `csv.Writer` | `struct Writer` | The CSV writer. |
 | `csv.Writer.new` | `fn new(): Writer` | A writer with commas, a header row, and `\n` line endings. |
 | `csv.Writer.with_options` | `fn with_options(delimiter: char, has_headers: bool): Result<Writer, DeError>` | A writer with the given delimiter (an ASCII character other than a quote or a line break) and whether the first record of a struct or map writes a header row. |
-| `csv.Writer.use_crlf` | `fn use_crlf(mut self)` | Ends each record with `\r\n` instead of `\n`. |
-| `csv.Writer.finish` | `fn finish(own self): String` | The text written so far, ending the writer. |
-| `csv.Writer.take` | `fn take(mut self): String` | The text written since the last call, leaving the writer empty. |
-| `csv.Writer.write` | `fn write<T: Serialize>(mut self, record: T): Result<(), DeError>` | Writes one record. |
-| `csv.Writer.write_row` | `fn write_row(mut self, fields: List<String>): Result<(), DeError>` | Writes one record of text fields, quoting what needs it. |
+| `csv.Writer.use_crlf` | `fn use_crlf(&mut self)` | Ends each record with `\r\n` instead of `\n`. |
+| `csv.Writer.finish` | `fn finish(self): String` | The text written so far, ending the writer. |
+| `csv.Writer.take` | `fn take(&mut self): String` | The text written since the last call, leaving the writer empty. |
+| `csv.Writer.write` | `fn write<T: Serialize>(&mut self, record: &T): Result<(), DeError>` | Writes one record. |
+| `csv.Writer.write_row` | `fn write_row(&mut self, fields: &List<String>): Result<(), DeError>` | Writes one record of text fields, quoting what needs it. |
 | `csv.Reader` | `struct Reader` | The CSV reader: a copy of the input, the offset of the next unread record, and the record being read. |
 | `csv.Reader.new` | `fn new(text: str): Reader` | A reader over `text`, with commas and a header row. |
 | `csv.Reader.with_options` | `fn with_options(text: str, delimiter: char, has_headers: bool): Result<Reader, DeError>` | A reader with the given delimiter (an ASCII character other than a quote or a line break) and whether the first record is a header row. |
-| `csv.Reader.set_headers` | `fn set_headers(mut self, own names: List<String>)` | Names the columns of a text that has no header row, so a struct can be read from it. |
-| `csv.Reader.headers` | `fn headers(mut self): Result<List<String>, DeError>` | The header row, reading it if nothing has been read yet. |
-| `csv.Reader.read_row` | `fn read_row(mut self): Result<Option<List<String>>, DeError>` | The next record as its text fields, or `Option.None` at the end. |
-| `csv.Reader.read` | `fn read<T: Deserialize>(mut self): Result<Option<T>, DeError>` | The next record as a `T`, or `Option.None` at the end. |
-| `csv.to_string` | `fn to_string<T: Serialize>(records: List<T>): Result<String, DeError>` | Writes `records` as CSV: a header row of the first record's field names (for a struct or map), then one line for each record. |
-| `csv.to_string_with` | `fn to_string_with<T: Serialize>(records: List<T>, delimiter: char, has_headers: bool): Result<String, DeError>` | Like `to_string`, with the delimiter and the header row chosen. |
+| `csv.Reader.set_headers` | `fn set_headers(&mut self, names: List<String>)` | Names the columns of a text that has no header row, so a struct can be read from it. |
+| `csv.Reader.headers` | `fn headers(&mut self): Result<List<String>, DeError>` | The header row, reading it if nothing has been read yet. |
+| `csv.Reader.read_row` | `fn read_row(&mut self): Result<Option<List<String>>, DeError>` | The next record as its text fields, or `Option.None` at the end. |
+| `csv.Reader.read` | `fn read<T: Deserialize>(&mut self): Result<Option<T>, DeError>` | The next record as a `T`, or `Option.None` at the end. |
+| `csv.to_string` | `fn to_string<T: Serialize>(records: &List<T>): Result<String, DeError>` | Writes `records` as CSV: a header row of the first record's field names (for a struct or map), then one line for each record. |
+| `csv.to_string_with` | `fn to_string_with<T: Serialize>(records: &List<T>, delimiter: char, has_headers: bool): Result<String, DeError>` | Like `to_string`, with the delimiter and the header row chosen. |
 | `csv.from_str` | `fn from_str<T: Deserialize>(text: str): Result<List<T>, DeError>` | Reads every record of `text` as a `T`. |
 | `csv.from_str_with` | `fn from_str_with<T: Deserialize>(text: str, delimiter: char, has_headers: bool): Result<List<T>, DeError>` | Like `from_str`, with the delimiter and the header row chosen. |

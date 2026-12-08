@@ -15,7 +15,8 @@ For each official package (every folder of `packages/` with a `burdin.toml`, or 
     without the library it names, and the module that declares it documents what it calls;
   * links: no intra-doc link is broken (`status` `broken` in `burdin doc --output-format json`);
   * doc tests: `burdin test --doc` passes, so every documented example compiles and runs (spec/test-runner.md);
-  * reference page: `docs/packages/<name>.md` exists and names the package's version and its `use` line.
+  * reference page: `docs/packages/<name>.md` exists, names the package's version and its `use` line, and its
+    `## Surface` table matches every public item and signature in `burdin doc --output-format json`.
 
 The checks print one line per problem and exit with status 1 when there is any.
 """
@@ -87,6 +88,24 @@ def public_items(doc):
                 yield module["name"] + "." + item["name"] + "." + method["name"], method
 
 
+def parse_surface_signatures(text: str) -> dict[str, str]:
+    """Returns {item: signature} from the `## Surface` markdown table."""
+    rows: dict[str, str] = {}
+    in_surface = False
+    for line in text.splitlines():
+        if line.strip() == "## Surface":
+            in_surface = True
+            continue
+        if in_surface and line.startswith("## "):
+            break
+        if not in_surface:
+            continue
+        match = re.match(r"^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|", line)
+        if match:
+            rows[match.group(1)] = match.group(2)
+    return rows
+
+
 def check_package(folder: Path, env) -> None:
     global checks
     name = folder.name
@@ -101,10 +120,12 @@ def check_package(folder: Path, env) -> None:
     undocumented = []
     no_example = []
     broken = []
+    expected_sigs: dict[str, str] = {}
     count = 0
     for label, item in public_items(doc):
         count += 1
         checks += 1
+        expected_sigs[label] = item.get("signature") or ""
         docs = item.get("docs") or ""
         if not docs.strip():
             undocumented.append(f"{label} ({item.get('span', {}).get('file', '?')}:{item.get('span', {}).get('line', '?')})")
@@ -139,6 +160,19 @@ def check_package(folder: Path, env) -> None:
         checks += 1
         if f"use {name}" not in text:
             add_problem(f"{name}: docs/packages/{name}.md does not show `use {name}`")
+        surface_sigs = parse_surface_signatures(text)
+        for label, expected_sig in expected_sigs.items():
+            checks += 1
+            if label not in surface_sigs:
+                add_problem(f"{name}: docs/packages/{name}.md is missing `{label}` (`{expected_sig}`)")
+            elif surface_sigs[label] != expected_sig:
+                add_problem(
+                    f"{name}: docs/packages/{name}.md signature for `{label}` is "
+                    f"`{surface_sigs[label]}`, expected `{expected_sig}`"
+                )
+        for label in sorted(set(surface_sigs) - set(expected_sigs)):
+            checks += 1
+            add_problem(f"{name}: docs/packages/{name}.md lists `{label}`, which is not a public item")
 
     print(f"{name}: {count} public items, {len(undocumented)} undocumented, {len(no_example)} without an example, "
           f"{len(broken)} broken links")

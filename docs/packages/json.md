@@ -44,10 +44,10 @@ Every public item and public method, in source order. Names are shown as `burdin
 | `json.Writer` | `struct Writer` | The JSON writer. |
 | `json.Writer.new` | `fn new(): Writer` | A compact writer. |
 | `json.Writer.new_pretty` | `fn new_pretty(): Writer` | A writer with two-space indentation. |
-| `json.Writer.finish` | `fn finish(own self): String` | The text written so far, ending the writer. |
+| `json.Writer.finish` | `fn finish(self): String` | The text written so far, ending the writer. |
 | `json.Parser` | `struct Parser` | The JSON reader: a copy of the input and the byte offset of the next unread byte. |
 | `json.Parser.new` | `fn new(text: str): Parser` | A reader over `text`. |
-| `json.Parser.end` | `fn end(mut self): Result<(), DeError>` | Checks that no non-whitespace text is left. |
-| `json.to_string` | `fn to_string<T: Serialize>(value: T): Result<String, DeError>` | Writes `value` as compact JSON. |
-| `json.to_string_pretty` | `fn to_string_pretty<T: Serialize>(value: T): Result<String, DeError>` | Writes `value` as JSON with two-space indentation and a final newline. |
+| `json.Parser.end` | `fn end(&mut self): Result<(), DeError>` | Checks that no non-whitespace text is left. |
+| `json.to_string` | `fn to_string<T: Serialize>(value: &T): Result<String, DeError>` | Writes `value` as compact JSON. |
+| `json.to_string_pretty` | `fn to_string_pretty<T: Serialize>(value: &T): Result<String, DeError>` | Writes `value` as JSON with two-space indentation and a final newline. |
 | `json.from_str` | `fn from_str<T: Deserialize>(text: str): Result<T, DeError>` | Reads a value of type `T` from `text`. |
