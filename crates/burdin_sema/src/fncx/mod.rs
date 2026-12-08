@@ -1038,6 +1038,22 @@ impl<'a> FnCx<'a> {
         self.expect_ty(e, want)
     }
 
+    /// A `&mut T` place used where a value of type `&mut T` is expected (a closure or function-value argument, a
+    /// `let` with an annotated `&mut T` type) is reborrowed as `&mut *place` for that use instead of being moved
+    /// (`spec/reference-parameters.md`, BP10; issue #1277). A `&mut` parameter is the address the caller lent for
+    /// the call (BP14), so it cannot be moved; the reborrow is an ordinary exclusive borrow of the referent, which
+    /// keeps the place unusable while it is live. Any other expression is returned unchanged: a temporary
+    /// `&mut T` moves, and a shared `&T` is `Copy`.
+    pub(super) fn reborrow_mut(&self, e: tir::Expr, want: &Ty) -> tir::Expr {
+        let Ty::Ref { mutable: true, inner } = &e.ty else { return e };
+        if !matches!(want, Ty::Ref { mutable: true, .. }) || !burdin_tir::place::is_place_expr(&e) {
+            return e;
+        }
+        let (span, ty, inner) = (e.span, e.ty.clone(), (**inner).clone());
+        let referent = mk(tir::ExprKind::DerefRef(Box::new(e)), inner, span);
+        mk(tir::ExprKind::Ref { place: Box::new(referent), mutable: true }, ty, span)
+    }
+
     /// Reports E0161 when `f` is an `unsafe fn` and this expression is not in an `unsafe` context.
     pub(super) fn check_unsafe_call(&mut self, f: tir::FuncId, name: &str, span: Span) {
         if self.unsafe_depth == 0 && self.globals.fn_unsafe[f.0] {

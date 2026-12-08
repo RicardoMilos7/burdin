@@ -487,6 +487,8 @@ impl FnCx<'_> {
         let Some(checked) = self.args_pre("this closure", &params, args, receiver, span, None) else {
             return super::error_expr(span);
         };
+        // A `&mut` place passed to a `&mut T` parameter is reborrowed for the call, not moved (BP10).
+        let checked = checked.into_iter().zip(&sig.params).map(|(arg, want)| self.reborrow_mut(arg, want)).collect();
         let ret = (*sig.ret).clone();
         mk(tir::ExprKind::ClosureCall { callee: Box::new(callee), args: checked, kind }, ret, span)
     }

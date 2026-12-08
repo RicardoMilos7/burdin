@@ -1,0 +1,20 @@
+//@ compile-fail
+
+// BP10 (issue #1277): a `&mut` parameter passed to a closure that takes `&mut T` is reborrowed for the call, which
+// is an ordinary exclusive borrow: another argument of the same call may not reach the same place while it is held.
+
+struct Counter {
+    n: i32
+}
+
+fn conflicts(c: &mut Counter, f: FnMut(&mut Counter, i32), g: FnMut(&mut Counter, &Counter)) {
+    let mut f = f
+    let mut g = g
+    f(c, c.n) //~ E0111
+    g(c, &*c) //~ E0111
+}
+
+fn main() {
+    let mut c = Counter { n: 0 }
+    conflicts(&mut c, |a: &mut Counter, k: i32| { a.n += k }, |a: &mut Counter, b: &Counter| { a.n += b.n })
+}
