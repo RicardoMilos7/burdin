@@ -12,16 +12,17 @@ error[E0100]: use of moved value `t`
            ownership
    = help: run `burdin check --explain` to trace the path to this error
 
-error[E0114]: this parameter of `bump` is `mut`; pass the argument as `mut ...`
+error[E0003]: this parameter of `bump` borrows its argument exclusively:
+    expected `&mut Counter`, found `Counter`
   --> tests/diagnostics/multi.bd:20:10
    |
 20 |     bump(c)
-   |          ^
+   |          ^ write `&mut` to borrow it
    |
-help: add `mut` before this argument
+help: borrow the argument exclusively
    |
 20 - bump(c)
-20 + bump(mut c)
+20 + bump(&mut c)
    |
 
 error[E0003]: expected `i32`, found `str`

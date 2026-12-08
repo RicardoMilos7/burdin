@@ -10,7 +10,7 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
@@ -26,27 +26,27 @@ fn make_result(id: i32): Result<Noisy, i32> {
 }
 
 // `n` is read-only, so the caller's argument is a temporary that it does not own.
-fn show(n: Noisy): i32 {
+fn show(n: &Noisy): i32 {
     droplog.record(100 + n.id)
     n.id
 }
 
 fn from_option(id: i32): Option<i32> {
-    let v = show(make(id)?)
+    let v = show(&make(id)?)
     Option.Some(v)
 }
 
 fn from_result(id: i32): Result<i32, i32> {
-    let v = show(make_result(id)?)
+    let v = show(&make_result(id)?)
     Result.Ok(v)
 }
 
 // The statement that passes the temporary is the tail, so the temporary drops when `show` returns.
 fn from_match(id: i32): i32 {
-    show(match make_result(id) {
+    show(&(match make_result(id) {
         Result.Ok(n) => n,
         Result.Err(_) => Noisy { id: 0 },
-    })
+    }))
 }
 
 fn field_of_block(id: i32): i32 {

@@ -23,7 +23,11 @@ impl FnCx<'_> {
                         }
                         None => (None, Vec::new()),
                     };
-                    let init = self.expr(init, declared.as_ref());
+                    let checked = self.expr(init, declared.as_ref());
+                    if ty.is_none() {
+                        self.deprecated_copy_of_param(&checked, init);
+                    }
+                    let init = checked;
                     let declared = match declared {
                         Some(d) if !infer_vars.is_empty() => {
                             let mut infer_bindings = Vec::new();
@@ -241,7 +245,7 @@ impl FnCx<'_> {
             | K::Field(value, _)
             | K::ConstCond(value)
             | K::ConstAssert { cond: value, .. } => self.check_expr_discarded(value, false),
-            K::Ref { place, .. } => self.check_expr_discarded(place, false),
+            K::Ref { place, .. } | K::AnyView { place, .. } => self.check_expr_discarded(place, false),
             K::Break { value: Some(v), .. } | K::Return(Some(v)) => self.check_expr_discarded(v, false),
             K::Assign(a, b) | K::CompoundAssign(_, a, b) | K::Binary(_, a, b) | K::Index(a, b) => {
                 self.check_expr_discarded(a, false);

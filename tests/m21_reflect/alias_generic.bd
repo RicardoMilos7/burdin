@@ -27,7 +27,7 @@ fn swap_pair(p: Pair<i32>): Pair<i32> {
     (p.1, p.0)
 }
 
-fn first_of<T: Copy>(p: Pair<T>): T {
+fn first_of<T: Copy>(p: &Pair<T>): T {
     p.0
 }
 
@@ -53,33 +53,33 @@ Stacked<T> {
         Stack { items: List<T>.new() }
     }
 
-    fn push(mut self, value: T) {
-        self.items.push(value)
+    fn push(&mut self, value: &T) {
+        self.items.push(*value)
     }
 
-    fn size(self): usize {
+    fn size(&self): usize {
         self.items.len()
     }
 }
 
 interface Describe {
-    fn describe(self): usize
+    fn describe(&self): usize
 }
 
 // An interface implementation through a generic alias.
 Stacked<T>: Describe {
-    fn describe(self): usize {
+    fn describe(&self): usize {
         self.items.len()
     }
 }
 
-fn show<T: Describe>(x: T) {
+fn show<T: Describe>(x: &T) {
     println("a stack of {}", x.describe())
 }
 
 // Through an alias without parameters, of an instance: only `Stack<i32>` has `sum`.
 Ints {
-    fn sum(self): i32 {
+    fn sum(&self): i32 {
         let mut total = 0
         for i in 0..self.items.len() {
             total = total + self.items[i]
@@ -97,13 +97,13 @@ type Spot = Point
 
 // Through an alias of an alias, and through an alias of a plain struct.
 MoreInts {
-    fn doubled(self): i32 {
+    fn doubled(&self): i32 {
         self.sum() * 2
     }
 }
 
 Spot {
-    fn manhattan(self): i32 {
+    fn manhattan(&self): i32 {
         self.x + self.y
     }
 }
@@ -114,7 +114,7 @@ fn main() {
     println("{} {}", s.0, s.1)
 
     let h: Holder<i32> = Holder { pair: (2, 5) }
-    println("{}", first_of(h.pair))
+    println("{}", first_of(&h.pair))
 
     let mut table: Table<i32> = Table<i32>.new()
     table.insert(String.from("a"), 1)
@@ -125,13 +125,13 @@ fn main() {
     println("{}", total([t.0.0, t.0.1, t.1.0, t.1.1]) + 2)
 
     let mut ints = Stack<i32>.new()
-    ints.push(1)
-    ints.push(2)
+    ints.push(&1)
+    ints.push(&2)
     let mut flags: Stacked<bool> = Stacked<bool>.new()
-    flags.push(true)
+    flags.push(&true)
     println("{} {}", ints.size(), flags.size())
     println("{}", ints.doubled())
     println("{}", Point { x: 3, y: 4 }.manhattan())
-    show(ints)
-    show(flags)
+    show(&ints)
+    show(&flags)
 }

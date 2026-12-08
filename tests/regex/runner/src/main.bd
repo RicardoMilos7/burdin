@@ -57,20 +57,20 @@ fn enc(text: str): String {
 }
 
 /// A match as `start:end:text`.
-fn span(m: Match): String {
+fn span(m: &Match): String {
     format("{}:{}:{}", m.start(), m.end(), enc(m.as_str()))
 }
 
 /// A group as its span, or `-` when it did not take part.
-fn group(caps: Captures, index: usize): String {
+fn group(caps: &Captures, index: usize): String {
     match caps.get(index) {
-        Option.Some(m) => span(m),
+        Option.Some(m) => span(&m),
         Option.None => "-".to_string(),
     }
 }
 
 /// Every group of a match, bracketed.
-fn groups(caps: Captures): String {
+fn groups(caps: &Captures): String {
     let mut parts = List<String>.new()
     let mut i: usize = 0
     while i < caps.len() {
@@ -110,30 +110,30 @@ fn row(op: str, pattern: str, text: str, arg: str): String {
         },
         "match" => format("{}", re.is_match(text)),
         "find" => match re.find(text) {
-            Option.Some(m) => span(m),
+            Option.Some(m) => span(&m),
             Option.None => "none".to_string(),
         },
         "find_all" => {
             let mut parts = List<String>.new()
             for m in re.find_all(text) {
-                parts.push(span(m))
+                parts.push(span(&m))
             }
             format("[{}]", parts.join(" "))
         }
         "captures" => match re.captures(text) {
-            Option.Some(caps) => groups(caps),
+            Option.Some(caps) => groups(&caps),
             Option.None => "none".to_string(),
         },
         "captures_all" => {
             let mut parts = List<String>.new()
             for caps in re.captures_all(text) {
-                parts.push(groups(caps))
+                parts.push(groups(&caps))
             }
             format("[{}]", parts.join(" "))
         }
         "name" => match re.captures(text) {
             Option.Some(caps) => match caps.name(arg.as_str()) {
-                Option.Some(m) => span(m),
+                Option.Some(m) => span(&m),
                 Option.None => "none".to_string(),
             },
             Option.None => "none".to_string(),

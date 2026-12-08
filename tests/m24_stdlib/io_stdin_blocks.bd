@@ -69,7 +69,7 @@ fn main() {
     let mut chunks = 0
     loop {
         let before = all.len()
-        let n = stdin().read_until(10, mut all).unwrap()
+        let n = stdin().read_until(10, &mut all).unwrap()
         if n == 0 {
             break
         }
@@ -82,7 +82,7 @@ fn main() {
     let mut read = List<u8>.new()
     let mut within = true
     loop {
-        let n = stdin().read(mut read, 1000).unwrap()
+        let n = stdin().read(&mut read, 1000).unwrap()
         if n == 0 {
             break
         }
@@ -93,14 +93,14 @@ fn main() {
     // `read` with a small and a large `max`, then `read_line`, then `read_until`, all from one buffer.
     stdin_from("stdin-blocks.bin")
     let mut mixed = List<u8>.new()
-    stdin().read(mut mixed, 7).unwrap()
-    stdin().read(mut mixed, 100000).unwrap()
-    stdin().read_until(10, mut mixed).unwrap()
+    stdin().read(&mut mixed, 7).unwrap()
+    stdin().read(&mut mixed, 100000).unwrap()
+    stdin().read_until(10, &mut mixed).unwrap()
     let line = stdin().read_line().unwrap().unwrap()
     mixed.extend_from_slice(line.as_bytes())
     mixed.push(10)
     loop {
-        if stdin().read_until(10, mut mixed).unwrap() == 0 {
+        if stdin().read_until(10, &mut mixed).unwrap() == 0 {
             break
         }
     }
@@ -111,19 +111,19 @@ fn main() {
     let mut skip = List<u8>.new()
     let mut k = 0
     while k < 301 {
-        stdin().read_until(10, mut skip).unwrap()
+        stdin().read_until(10, &mut skip).unwrap()
         k = k + 1
     }
     let mut zero = List<u8>.new()
-    let z = stdin().read_until(0, mut zero).unwrap()
+    let z = stdin().read_until(0, &mut zero).unwrap()
     println("delim 0: {} bytes, ends with 0 {}", z, zero[zero.len() - 1] == 0)
     let mut high = List<u8>.new()
-    let h = stdin().read_until(255, mut high).unwrap()
+    let h = stdin().read_until(255, &mut high).unwrap()
     println("delim 255: {} bytes, ends with 255 {}", h, high[high.len() - 1] == 255)
 
     // No `~` is left: the rest, 4, a newline, and 5000 `z`s, is read to the end.
     let mut rest = List<u8>.new()
-    let m = stdin().read_until(126, mut rest).unwrap()
+    let m = stdin().read_until(126, &mut rest).unwrap()
     println("missing delim: {} bytes, to the end {}", m, rest[0] == 4 && rest[rest.len() - 1] == 122)
 
     // A pipe: 12000 bytes of ten-byte lines, written before the read end replaces standard input. 12000 bytes fit in
@@ -149,7 +149,7 @@ fn main() {
     let mut got = List<u8>.new()
     let mut lines = 0
     loop {
-        if stdin().read_until(10, mut got).unwrap() == 0 {
+        if stdin().read_until(10, &mut got).unwrap() == 0 {
             break
         }
         lines = lines + 1
@@ -157,6 +157,6 @@ fn main() {
     println("pipe read_until: {} chunks, {} bytes, equal {}", lines, got.len(), got == piped)
 
     let mut none = List<u8>.new()
-    println("eof: {} {}", stdin().read(mut none, 8).unwrap(), stdin().read_until(10, mut none).unwrap())
+    println("eof: {} {}", stdin().read(&mut none, 8).unwrap(), stdin().read_until(10, &mut none).unwrap())
     remove_file("stdin-blocks.bin").unwrap()
 }

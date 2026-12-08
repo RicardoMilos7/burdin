@@ -126,7 +126,7 @@ impl FnCx<'_> {
             let hint = generic_hint(globals, &p.ty, &info.params, &info.bounds, &bindings);
             let e = match pre.as_ref().and_then(|pre| pre.get(ai)) {
                 Some(e) => e.clone(),
-                None => self.expr_arg(&args[ai].expr, hint.as_ref(), p.mut_param),
+                None => self.call_arg(&id.name, p, &args[ai], hint.as_ref()),
             };
             globals.unify(&p.ty, &e.ty, &mut bindings);
             bound_iterator_inference(globals, &info.params, &info.bounds, &self.bounds, &mut bindings);
@@ -326,6 +326,7 @@ impl FnCx<'_> {
         expect: Option<&Ty>,
     ) -> tir::Expr {
         if name.name == "clone" && args.is_empty() && self.param_has(&recv.ty, Bound::Clone) {
+            self.deprecated_clone_of_param(&recv);
             let ty = recv.ty.clone();
             return mk(tir::ExprKind::Method(Method::Clone, vec![recv]), ty, span);
         }
@@ -440,7 +441,7 @@ impl FnCx<'_> {
         let mut written = Vec::new();
         for (a, p) in args.iter().zip(params) {
             let hint = generic_hint(globals, &p.ty, own, bounds, &bindings);
-            let e = self.expr_arg(&a.expr, hint.as_ref(), p.mut_param);
+            let e = self.call_arg(name, p, a, hint.as_ref());
             globals.unify(&p.ty, &e.ty, &mut bindings);
             written.push(e);
         }
@@ -792,7 +793,13 @@ impl FnCx<'_> {
             } else {
                 Some(p.ty.clone())
             };
-            checked.push(self.expr(&a.expr, hint.as_ref()));
+            // From edition 2027 the argument is checked against its parameter's written form, so `&x` reaches a
+            // `&T` parameter as the `T` the inference reads (BP3); the values fill the call below as they are.
+            checked.push(if self.explicit_borrows() {
+                self.call_arg(&name.name, p, a, hint.as_ref())
+            } else {
+                self.expr(&a.expr, hint.as_ref())
+            });
         }
         let mut bindings = Vec::new();
         for (e, p) in checked.iter().zip(&pattern.params) {
@@ -1181,7 +1188,7 @@ impl FnCx<'_> {
         for (i, p) in pattern.params[1..pat_rest_end].iter().enumerate() {
             let Some(ai) = slots[i] else { continue };
             let hint = generic_hint(globals, &p.ty, &params, &bounds, &bindings);
-            let e = self.expr_arg(&args[ai].expr, hint.as_ref(), p.mut_param);
+            let e = self.call_arg(name, p, &args[ai], hint.as_ref());
             globals.unify(&p.ty, &e.ty, &mut bindings);
             bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
             checked[ai] = Some(e);
@@ -1304,7 +1311,7 @@ impl FnCx<'_> {
             let hint = generic_hint(globals, &p.ty, &params, &bounds, &bindings);
             let e = match pre.as_ref().and_then(|pre| pre.get(ai)) {
                 Some(e) => e.clone(),
-                None => self.expr_arg(&args[ai].expr, hint.as_ref(), p.mut_param),
+                None => self.call_arg(name, p, &args[ai], hint.as_ref()),
             };
             globals.unify(&p.ty, &e.ty, &mut bindings);
             bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
@@ -1443,7 +1450,7 @@ impl FnCx<'_> {
         for (i, p) in pattern.params[1..pat_rest_end].iter().enumerate() {
             let Some(ai) = slots[i] else { continue };
             let hint = generic_hint(globals, &p.ty, &params, &bounds, &bindings);
-            let e = self.expr_arg(&args[ai].expr, hint.as_ref(), p.mut_param);
+            let e = self.call_arg(name, p, &args[ai], hint.as_ref());
             globals.unify(&p.ty, &e.ty, &mut bindings);
             bound_iterator_inference(globals, &params, &bounds, &self.bounds, &mut bindings);
             checked[ai] = Some(e);

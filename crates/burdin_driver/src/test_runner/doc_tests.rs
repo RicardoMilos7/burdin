@@ -268,6 +268,16 @@ fn doc_targets(text: &str, item: &ast::Item) -> Vec<(String, u32)> {
                 return out;
             }
             let recv = docs::type_name(&b.ty).unwrap_or("_");
+            // The block's own doc comment (DC2) is named after the type and the interface as written:
+            // `List : Iterable<&T>`, or `List` for a block without an interface.
+            let owner = match &b.interface {
+                Some(iface) => {
+                    let written = text.get(iface.span.lo as usize..iface.span.hi as usize).unwrap_or("_");
+                    format!("{recv} : {written}")
+                }
+                None => recv.to_string(),
+            };
+            push(&mut out, owner, b.span);
             for method in &b.methods {
                 push(&mut out, format!("{recv}.{}", method.name.name), method.span);
             }
@@ -610,7 +620,7 @@ fn build_one(
         fuzz_target: None,
         verbose: false,
     };
-    let FrontEnd { files, sources, program: checked, diags, .. } =
+    let FrontEnd { files, sources, program: checked, diags, rust_libs, .. } =
         front_end(&dir, &doc_options, &SourceOverrides::new())?;
     // The compiler lists canonical paths (`\\?\` on Windows, `/private/var` on macOS), so compare canonical forms.
     let entry_file = dir.join("src").join("main.bd");
@@ -649,7 +659,8 @@ fn build_one(
     }
     let checked = checked.expect("no errors means checking produced a program");
     let exe = dir.join("program").with_extension(std::env::consts::EXE_EXTENSION);
-    emit_program(&checked, &sources, name, &exe, &doc_options, &[], &[])?;
+    // The example links what the documented package and its dependencies link (`spec/packages.md`, PKG34).
+    emit_program(&checked, &sources, name, &exe, &doc_options, &rust_libs, &[])?;
     Ok(Built::Exe(exe))
 }
 

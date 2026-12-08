@@ -6,6 +6,6 @@
 fn main() {
     let mut m = Map<i32, i32>.new()
     m.insert(1, 2)
-    let text = to_text(m) //~ E0141
+    let text = to_text(&m) //~ E0141
     println("{}", text.is_ok())
 }

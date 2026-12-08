@@ -339,6 +339,18 @@ impl Db {
         out
     }
 
+    /// The edition of the package that holds the file at `path` (`spec/fix.md`, FX11): how a tool writes code into
+    /// it, such as the parameters and the call of an extracted function (`spec/reference-parameters.md`, BP12). A
+    /// path no package holds is at the default edition.
+    pub fn edition_of(&self, path: &str) -> burdin_sema::Edition {
+        self.layout
+            .packages
+            .iter()
+            .find(|p| p.modules.iter().any(|m| self.files[m.file.0 as usize].path == path))
+            .map(|p| p.edition)
+            .unwrap_or_default()
+    }
+
     /// The packages of the program, in the order [`crate::navigate::ModuleInfo::package`] indexes them.
     pub fn packages(&self) -> Vec<crate::navigate::PackageInfo> {
         self.layout

@@ -211,7 +211,7 @@ priv fn gf_sq(a: [i64; 16]): [i64; 16] {
 }
 
 /// Swaps `p` and `q` when `b` is 1 and leaves them when `b` is 0, without a branch.
-priv fn gf_sel(mut p: [i64; 16], mut q: [i64; 16], b: i64) {
+priv fn gf_sel(p: &mut [i64; 16], q: &mut [i64; 16], b: i64) {
     let c = 0 - b
     let mut i: usize = 0
     while i < 16 {
@@ -237,7 +237,7 @@ priv fn gf_pack(n: [i64; 16]): List<u8> {
         m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1)
         let b = (m[15] >> 16) & 1
         m[14] = m[14] & 0xffff
-        gf_sel(mut t, mut m, 1 - b)
+        gf_sel(&mut t, &mut m, 1 - b)
         j = j + 1
     }
     let mut out = List<u8>.new()
@@ -317,8 +317,8 @@ priv fn scalarmult_montgomery(n: [u8], p: [u8]): List<u8> {
     let mut bit: i32 = 254
     while bit >= 0 {
         let r = ((z[(bit / 8) as usize] >> ((bit % 8) as u32)) & 1) as i64
-        gf_sel(mut a, mut b, r)
-        gf_sel(mut c, mut d, r)
+        gf_sel(&mut a, &mut b, r)
+        gf_sel(&mut c, &mut d, r)
         let e = gf_add(a, c)
         a = gf_sub(a, c)
         c = gf_add(b, d)
@@ -337,8 +337,8 @@ priv fn scalarmult_montgomery(n: [u8], p: [u8]): List<u8> {
         a = gf_mul(d, f)
         d = gf_mul(b, x)
         b = gf_sq(e2)
-        gf_sel(mut a, mut b, r)
-        gf_sel(mut c, mut d, r)
+        gf_sel(&mut a, &mut b, r)
+        gf_sel(&mut c, &mut d, r)
         bit = bit - 1
     }
     let inverse = gf_inv(c)
@@ -432,11 +432,11 @@ priv fn point_add(p: Point, q: Point): Point {
     Point { x: gf_mul(e, f), y: gf_mul(h, g), z: gf_mul(g, f), t: gf_mul(e, h) }
 }
 
-priv fn point_cswap(mut p: Point, mut q: Point, b: i64) {
-    gf_sel(mut p.x, mut q.x, b)
-    gf_sel(mut p.y, mut q.y, b)
-    gf_sel(mut p.z, mut q.z, b)
-    gf_sel(mut p.t, mut q.t, b)
+priv fn point_cswap(p: &mut Point, q: &mut Point, b: i64) {
+    gf_sel(&mut p.x, &mut q.x, b)
+    gf_sel(&mut p.y, &mut q.y, b)
+    gf_sel(&mut p.z, &mut q.z, b)
+    gf_sel(&mut p.t, &mut q.t, b)
 }
 
 priv fn point_pack(p: Point): List<u8> {
@@ -454,12 +454,12 @@ priv fn point_scalarmult(q0: Point, s: [u8]): Point {
     let mut i: i32 = 255
     while i >= 0 {
         let b = ((s[(i / 8) as usize] >> ((i % 8) as u32)) & 1) as i64
-        point_cswap(mut p, mut q, b)
+        point_cswap(&mut p, &mut q, b)
         let nq = point_add(q, p)
         let np = point_add(p, p)
         q = nq
         p = np
-        point_cswap(mut p, mut q, b)
+        point_cswap(&mut p, &mut q, b)
         i = i - 1
     }
     p
@@ -500,7 +500,7 @@ priv fn point_unpack_negated(pk: [u8]): Option<Point> {
 }
 
 /// Reduces a 64-byte little-endian number modulo the group order L, giving 32 bytes.
-priv fn mod_l(mut x: [i64; 64]): List<u8> {
+priv fn mod_l(x: &mut [i64; 64]): List<u8> {
     let mut i: usize = 63
     while i >= 32 {
         let mut carry: i64 = 0
@@ -545,7 +545,7 @@ priv fn reduce64(h: [u8]): List<u8> {
         x[i] = h[i] as i64
         i = i + 1
     }
-    mod_l(mut x)
+    mod_l(&mut x)
 }
 
 priv fn expand_seed(seed: [u8]): List<u8> {
@@ -627,7 +627,7 @@ fn ed25519_sign(seed: [u8], message: [u8]): Result<List<u8>, CryptoError> {
         }
         i = i + 1
     }
-    let s = mod_l(mut x)
+    let s = mod_l(&mut x)
     let mut sig = big_r
     sig.extend_from_slice(s.as_slice())
     Result.Ok(sig)

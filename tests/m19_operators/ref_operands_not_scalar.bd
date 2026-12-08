@@ -1,0 +1,34 @@
+//@ compile-fail
+
+// Only a reference to an integer, a float, `bool`, or `char` is read through (spec/operators.md OP15): a reference to a
+// user type keeps the same-type rule, two different referent types do not mix, and a reference is never written
+// through implicitly.
+
+struct Meter {
+    v: i32
+}
+
+Meter: Add {
+    fn add(&self, other: &Meter): Meter {
+        Meter { v: self.v + other.v }
+    }
+}
+
+fn main() {
+    let a = Meter { v: 1 }
+    let b = Meter { v: 2 }
+    let ra = &a
+    let c = ra + b //~ E0003
+    println(c.v.to_string())
+
+    let x: i32 = 1
+    let y: i64 = 2
+    let rx = &x
+    let ry = &y
+    println((rx + ry).to_string()) //~ E0003
+
+    let mut n = 1
+    let m = &mut n
+    m += 1 //~ E0003
+    println(n.to_string())
+}

@@ -3,16 +3,16 @@ struct Version: Copy, Clone, Eq, Ord {
     minor: i32
 }
 
-// Returning a parameter by value needs `own`: a read-only parameter is only borrowed.
-fn max_of<T: Ord>(own a: T, own b: T): T {
+// Returning a parameter by value needs an owned `T`: a `&T` parameter is only borrowed.
+fn max_of<T: Ord>(a: T, b: T): T {
     if a > b { a } else { b }
 }
 
-fn first_of_two<A, B>(own a: A, own b: B): A {
+fn first_of_two<A, B>(a: A, b: B): A {
     a
 }
 
-fn swap_pair<A, B>(own p: (A, B)): (B, A) {
+fn swap_pair<A, B>(p: (A, B)): (B, A) {
     (p.1, p.0)
 }
 

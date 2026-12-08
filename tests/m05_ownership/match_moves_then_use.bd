@@ -9,7 +9,7 @@ enum Holder {
     Empty
 }
 
-fn take(own t: Thing) {}
+fn take(t: Thing) {}
 
 fn main() {
     let h = Holder.Full(Thing { id: 1 })

@@ -8,7 +8,7 @@ fn get_basic() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(reply("200 OK", "X-One: 1\r\nX-One: 2\r\nContent-Type: text/plain\r\n", "hello").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             match client.get(server.url("/greet?name=burdin").as_str()) {
@@ -43,7 +43,7 @@ fn post_body() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(reply("201 Created", "", "stored").as_str()).read().write(ok("").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             let request = http.Request.post(server.url("/items").as_str())
@@ -51,7 +51,7 @@ fn post_body() {
                 .header("Content-Type", "text/plain")
                 .header("X-Token", "abc")
                 .body_text("name=burdin")
-            match client.send(request) {
+            match client.send(&request) {
                 Result.Ok(response) => {
                     let mut response = response
                     let reason = response.reason.clone()
@@ -62,7 +62,7 @@ fn post_body() {
                 Result.Err(e) => println("post_body: error {}", e),
             }
             let empty = http.Request.post(server.url("/empty").as_str()).unwrap()
-            let _ = client.send(empty)
+            let _ = client.send(&empty)
             client.close_idle()
             server.settle()
         })
@@ -85,12 +85,12 @@ fn overrides() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(ok("x").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = http.Client.new()
             client.user_agent = "tester/1".to_string()
             let request = http.Request.get(server.url("/").as_str()).unwrap().header("Host", "example.test")
-            let _ = client.send(request)
+            let _ = client.send(&request)
             client.close_idle()
             server.settle()
         })
@@ -103,9 +103,9 @@ fn bad_headers() {
     let server = Server.start(0)
     let client = http.Client.new()
     let value = http.Request.get(server.url("/").as_str()).unwrap().header("X-Bad", "a\r\nInjected: yes")
-    println("bad header value: {}", error_text(client.send(value)))
+    println("bad header value: {}", error_text(&client.send(&value)))
     let name = http.Request.get(server.url("/").as_str()).unwrap().header("X Bad", "1")
-    println("bad header name: {}", error_text(client.send(name)))
+    println("bad header name: {}", error_text(&client.send(&name)))
     println("bad header was never sent: accepted {} connections", server.accepted())
 }
 
@@ -122,7 +122,7 @@ fn statuses() {
             .write("HTTP/1.1 304 Not Modified\r\nContent-Length: 10\r\n\r\n"),
     )
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             match client.get(server.url("/missing").as_str()) {
@@ -135,8 +135,8 @@ fn statuses() {
                 }
                 Result.Err(e) => println("status 404: error {}", e),
             }
-            println("status 204: {}", fetch(client.clone(), server.url("/empty").as_str()))
-            let b = fetch(client.clone(), server.url("/cached").as_str())
+            println("status 204: {}", fetch(&client.clone(), server.url("/empty").as_str()))
+            let b = fetch(&client.clone(), server.url("/cached").as_str())
             println("status 304: {}", b)
             client.close_idle()
             server.settle()
@@ -156,7 +156,7 @@ fn head_request() {
             .write(ok("after head").as_str()),
     )
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             match client.head(server.url("/").as_str()) {
@@ -164,7 +164,7 @@ fn head_request() {
                     let mut response = response
                     let status = response.status
                     let text = response.text().unwrap()
-                    let next = fetch(client.clone(), server.url("/").as_str())
+                    let next = fetch(&client.clone(), server.url("/").as_str())
                     println("head: {} body={:?} next={:?}", status, text, next.replace("200 body=\"", "").replace("\"", ""))
                 }
                 Result.Err(e) => println("head: error {}", e),
@@ -181,7 +181,7 @@ fn stream() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(ok("abcdefgh").as_str()).read().write(ok("x").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             match client.get(server.url("/").as_str()) {
@@ -190,7 +190,7 @@ fn stream() {
                     let mut line = String.new()
                     loop {
                         let mut chunk = List<u8>.new()
-                        let n = response.body.read(mut chunk, 3).unwrap()
+                        let n = response.body.read(&mut chunk, 3).unwrap()
                         if n == 0 {
                             line.push_str("end")
                             break
@@ -201,7 +201,7 @@ fn stream() {
                 }
                 Result.Err(e) => println("stream: error {}", e),
             }
-            let _ = fetch(client.clone(), server.url("/").as_str())
+            let _ = fetch(&client.clone(), server.url("/").as_str())
             client.close_idle()
             server.settle()
         })
@@ -211,8 +211,8 @@ fn stream() {
 
 fn refused_urls() {
     let client = http.Client.new()
-    println("scheme: {}", fetch(client.clone(), "ftp://127.0.0.1/"))
-    println("userinfo: {}", fetch(client.clone(), "http://user:pw@127.0.0.1/"))
+    println("scheme: {}", fetch(&client.clone(), "ftp://127.0.0.1/"))
+    println("userinfo: {}", fetch(&client.clone(), "http://user:pw@127.0.0.1/"))
 }
 
 fn chunked_body() {
@@ -230,7 +230,7 @@ fn chunked_body() {
             .write(ok("again").as_str()),
     )
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             match client.get(server.url("/").as_str()) {
@@ -243,7 +243,7 @@ fn chunked_body() {
                 }
                 Result.Err(e) => println("chunked: error {}", e),
             }
-            let _ = fetch(client.clone(), server.url("/").as_str())
+            let _ = fetch(&client.clone(), server.url("/").as_str())
             client.close_idle()
             server.settle()
         })
@@ -257,11 +257,11 @@ fn close_delimited() {
     scripts.push(Script.new().read().write("HTTP/1.1 200 OK\r\n\r\nuntil the end").close())
     scripts.push(Script.new().read().write(ok("second").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
-            println("close-delimited: {}", fetch(client.clone(), server.url("/").as_str()).replace("200 ", ""))
-            let _ = fetch(client.clone(), server.url("/").as_str())
+            println("close-delimited: {}", fetch(&client.clone(), server.url("/").as_str()).replace("200 ", ""))
+            let _ = fetch(&client.clone(), server.url("/").as_str())
             client.close_idle()
             server.settle()
         })
@@ -275,10 +275,10 @@ fn broken_body(label: str, head: str, body: str) {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(head).write(body).close())
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
-            println("{}: {}", label, fetch(client.clone(), server.url("/").as_str()))
+            println("{}: {}", label, fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -290,15 +290,15 @@ fn truncated_stream() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcd").close())
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             match client.get(server.url("/").as_str()) {
                 Result.Ok(response) => {
                     let mut response = response
                     let mut chunk = List<u8>.new()
-                    let first = response.body.read(mut chunk, 100).unwrap()
-                    match response.body.read(mut chunk, 100) {
+                    let first = response.body.read(&mut chunk, 100).unwrap()
+                    match response.body.read(&mut chunk, 100) {
                         Result.Ok(_) => println("truncated stream: no error"),
                         Result.Err(e) => println("truncated stream: {} after {} bytes", e, first),
                     }
@@ -316,10 +316,10 @@ fn interim_response() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write("HTTP/1.1 100 Continue\r\n\r\n").write(ok("final").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
-            println("interim: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("interim: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -332,12 +332,12 @@ fn body_limit() {
     scripts.push(Script.new().read().write(ok("abcdefgh").as_str()))
     scripts.push(Script.new().read().write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\nabcdefgh\r\n0\r\n\r\n"))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = http.Client.new()
             client.max_body = 4
-            println("body limit: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("body limit later: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("body limit: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("body limit later: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })

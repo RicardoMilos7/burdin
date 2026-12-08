@@ -2,7 +2,7 @@
 
 Burdin is a native-compiled systems programming language with compile-time memory safety, no garbage collector, and value semantics. The compiler is written in Rust and targets LLVM 21.
 
-- **Memory safety without a GC:** Deterministic ownership, move semantics, parameter conventions, and lexical borrow checking enforced at compile time.
+- **Memory safety without a GC:** Deterministic ownership, move semantics, owned (`x: T`) and reference (`&T`, `&mut T`) parameters, and lexical borrow checking without lifetime annotations, enforced at compile time.
 - **Native performance:** Compiles directly to native executables via LLVM 21, with support for link-time optimization (LTO), profile-guided optimization (PGO), and sanitizers.
 - **Integrated toolchain:** A single `burdin` driver provides building, running, testing, benchmarking, fuzzing, formatting, linting, documentation generation, C/Rust FFI bindgen, a REPL, an LSP server, and a DAP debug adapter.
 - **Concurrency:** Lightweight tasks on a work-stealing scheduler, typed channels with `select`, and asynchronous I/O without function coloring.
@@ -104,7 +104,8 @@ The compiler has minimal direct Rust dependencies (`inkwell`, `libc`, and `clap`
 
 ### Language & tooling specifications
 - [`spec/grammar.md`](spec/grammar.md) — Language syntax.
-- [`spec/memory-rules.md`](spec/memory-rules.md) — Ownership, moves, conventions, exclusivity, references, and drops.
+- [`spec/memory-rules.md`](spec/memory-rules.md) — Ownership, moves, parameters, exclusivity, references, and drops.
+- [`spec/reference-parameters.md`](spec/reference-parameters.md) — Owned and reference parameters (edition 2027, the default) and `burdin fix --migrate`.
 - [`spec/stdlib.md`](spec/stdlib.md) — Standard library surface.
 - [`spec/errors.md`](spec/errors.md) — Error handling (`error` declarations, `Result<T>`, `context`, traces).
 - [`spec/iterators.md`](spec/iterators.md) — Iteration protocol, adapters, and ranges.

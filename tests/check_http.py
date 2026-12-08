@@ -126,7 +126,7 @@ fn join_case(line: str) {
 }
 
 /// One header operation per line, on one `Headers` that lives through the whole file.
-fn headers_case(mut headers: Headers, line: str) {
+fn headers_case(headers: &mut Headers, line: str) {
     let parts: List<String> = line.split(" ").collect()
     let op = parts[0].as_str()
     let rest = match line.find(' ') {
@@ -198,7 +198,7 @@ fn head_case(line: str) {
     let bytes = text.to_utf8()
     let mut buffer = List<u8>.new()
     buffer.extend_from_slice(bytes[0..bytes.len()])
-    match http.find_head_end(buffer) {
+    match http.find_head_end(&buffer) {
         Option.Some(end) => println("  head ends at {} of {}", end, bytes.len()),
         Option.None => println("  head is not complete"),
     }
@@ -208,9 +208,9 @@ fn head_case(line: str) {
             for n in 0..head.headers.len() {
                 println("    {}: {}", head.headers.name_at(n), head.headers.value_at(n))
             }
-            println("  keeps alive: {}", http.keeps_alive(head.minor, head.headers.clone()))
-            show_framing("GET", http.framing_of(Method.Get, head.status, head.headers.clone()))
-            show_framing("HEAD", http.framing_of(Method.Head, head.status, head.headers.clone()))
+            println("  keeps alive: {}", http.keeps_alive(head.minor, &head.headers))
+            show_framing("GET", http.framing_of(&Method.Get, head.status, &head.headers))
+            show_framing("HEAD", http.framing_of(&Method.Head, head.status, &head.headers))
         }
         Result.Err(e) => show_error(e),
     }
@@ -234,7 +234,7 @@ struct Mem {
 }
 
 Mem: Read {
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         let mut count = self.data.len() - self.at
         if count > self.step {
             count = self.step
@@ -272,7 +272,7 @@ fn body_case(line: str) {
     let mut out = List<u8>.new()
     let mut failure = String.new()
     loop {
-        match reader.read_body(mut out, 7) {
+        match reader.read_body(&mut out, 7) {
             Result.Ok(0) => break,
             Result.Ok(_) => {}
             Result.Err(e) => {
@@ -308,7 +308,7 @@ fn main() {
         } else if mode.as_str() == "join" {
             join_case(line)
         } else if mode.as_str() == "headers" {
-            headers_case(mut headers, line)
+            headers_case(&mut headers, line)
         } else if mode.as_str() == "request" {
             request_case(line)
         } else if mode.as_str() == "head" {

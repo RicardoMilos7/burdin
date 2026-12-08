@@ -81,7 +81,7 @@ priv const KECCAK_PI: [usize; 24] = [
 ]
 
 /// The Keccak-f[1600] permutation.
-priv fn keccak_f(mut state: [u64; 25]) {
+priv fn keccak_f(state: &mut [u64; 25]) {
     let mut bc: [u64; 5] = [0; 5]
     let mut round: usize = 0
     while round < 24 {
@@ -227,7 +227,7 @@ Sha3 {
     /// # use crypto.{Sha3}
     /// assert_eq(Sha3.new256().block_len(), 136)
     /// ```
-    fn block_len(self): usize {
+    fn block_len(&self): usize {
         self.rate
     }
 
@@ -238,11 +238,11 @@ Sha3 {
     /// # use crypto.{Sha3}
     /// assert_eq(Sha3.new512().output_len(), 64)
     /// ```
-    fn output_len(self): usize {
+    fn output_len(&self): usize {
         self.out_len
     }
 
-    priv fn absorb(mut self, block: [u8]) {
+    priv fn absorb(&mut self, block: [u8]) {
         let mut i: usize = 0
         while i < self.rate / 8 {
             let mut word: u64 = 0
@@ -254,7 +254,7 @@ Sha3 {
             self.state[i] = self.state[i] ^ word
             i = i + 1
         }
-        keccak_f(mut self.state)
+        keccak_f(&mut self.state)
     }
 
     /// Hashes more input.
@@ -267,7 +267,7 @@ Sha3 {
     /// hasher.update("bc".as_bytes())
     /// assert_eq(hasher.finish().to_hex().as_str(), "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532")
     /// ```
-    fn update(mut self, data: [u8]) {
+    fn update(&mut self, data: [u8]) {
         let mut pos: usize = 0
         if self.buf.len() > 0 {
             while pos < data.len() && self.buf.len() < self.rate {
@@ -299,7 +299,7 @@ Sha3 {
     /// let mut hasher = Sha3.new256()
     /// assert_eq(hasher.finish().to_hex().as_str(), "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a")
     /// ```
-    fn finish(mut self): List<u8> {
+    fn finish(&mut self): List<u8> {
         let mut last = self.buf.clone()
         let used = last.len()
         while last.len() < self.rate {
@@ -319,7 +319,7 @@ Sha3 {
             if out.len() >= self.out_len {
                 break
             }
-            keccak_f(mut self.state)
+            keccak_f(&mut self.state)
         }
         out
     }

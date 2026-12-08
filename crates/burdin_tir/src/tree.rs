@@ -117,6 +117,10 @@ pub struct Local {
     pub mutable: bool,
     /// A parameter passed by address (a `mut self` receiver): the local is the caller's place.
     pub by_ref: bool,
+    /// An edition 2027 `&T` or `&mut T` parameter (`spec/reference-parameters.md`, BP14): the caller passes the
+    /// address of its place, as it does for a `by_ref` parameter, and the local holds that address as a reference
+    /// of type `&T` (so it is not itself `by_ref`).
+    pub ref_param: bool,
     pub kind: LocalKind,
     /// The name where the binding is written (a `let`, a pattern, a parameter), for the linter's diagnostics. A
     /// local the compiler made up has an empty span (`lo == hi`).
@@ -279,6 +283,15 @@ pub enum ExprKind {
     BoxAny {
         value: Box<Expr>,
         vtable: usize,
+    },
+    /// `&place` or `&mut place` of a concrete type passed where `&any I` or `&mut any I` is expected: an `any I`
+    /// that views `place` with the `vtable` of its type instead of owning a box (spec/existentials.md, AN3). It is
+    /// only an argument of a parameter that borrows, so it is never dropped or moved, and `place` is borrowed (shared,
+    /// or exclusively when `mutable`) for the call.
+    AnyView {
+        place: Box<Expr>,
+        vtable: usize,
+        mutable: bool,
     },
     /// A method call through an `any` value's vtable: `iface` indexes [`crate::Program::any_ifaces`], `slot` its
     /// method list, and `params` are the method's parameter conventions without the receiver (AN5). `eval_order`

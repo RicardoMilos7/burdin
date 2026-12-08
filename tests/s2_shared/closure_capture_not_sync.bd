@@ -11,7 +11,7 @@ unsafe Counter: Send {}
 
 fn needs_sync<F: Sync>(f: &F) {}
 
-fn takes_sync<F: Fn(): bool + Sync>(own f: F) {}
+fn takes_sync<F: Fn(): bool + Sync>(f: F) {}
 
 fn main() {
     let c = Counter { cell: unsafe { CPtr.null() } }

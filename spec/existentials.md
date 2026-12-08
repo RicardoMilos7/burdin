@@ -66,6 +66,13 @@ This is an implicit conversion that produces an **owned** value, so like the `St
 allowed in every position where an expected type is known. Boxing moves a
 non-`Copy` value and copies a `Copy` value; the source is left moved.
 
+A borrow is not boxed. At edition 2027, `&place` or `&mut place` of a concrete type passed to a parameter `&any I` or
+`&mut any I` views the place as an `any I`: the callee sees the place's own storage through the type's vtable, nothing
+is allocated, and nothing is moved, so `greet(&dog)` leaves `dog` usable after the call. The place is borrowed for the
+call like any other borrowed argument: `&mut place` needs a mutable place (E0113) and excludes the call's other
+arguments from it (E0110). A borrow of a value that is not a place (`greet(&Dog.new())`) boxes the temporary, which is
+dropped at the end of the statement. Tests: `tests/edition2027/unit/src/any_views.bd`, `tests/edition2027/any_view_errors`.
+
 The value must implement `I` (E0141) and must be first-class: boxing a view (`str`, `[T]`, `&T`, `&mut T`, a closure
 with borrow captures, or a type containing one) is E0120, because the box would outlive the borrow. Boxing an
 `any I` value where `any I` is expected is the identity, not a second box. An `any J` where `any I` is

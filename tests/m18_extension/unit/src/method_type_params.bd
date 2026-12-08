@@ -5,7 +5,7 @@ struct Holder {
     value: i32,
 }
 
-fn Holder.pair<U>(self, own other: U): (i32, U) {
+fn Holder.pair<U>(&self, other: U): (i32, U) {
     (self.value, other)
 }
 

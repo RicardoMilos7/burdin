@@ -90,7 +90,7 @@ fn iterator_adapters_hover_as_methods_and_a_module_path_names_a_type() {
     let start = first[0].as_i64().unwrap() as usize;
     let end = first[1].as_i64().unwrap() as usize;
     let utf16: Vec<u16> = label.encode_utf16().collect();
-    assert_eq!(String::from_utf16(&utf16[start..end]).unwrap(), "own self", "{label}");
+    assert_eq!(String::from_utf16(&utf16[start..end]).unwrap(), "self", "{label}");
     assert_eq!(s.client.shutdown(), 0);
 }
 
@@ -100,9 +100,9 @@ fn iterator_adapters_hover_as_methods_and_a_module_path_names_a_type() {
 fn iterator_methods_in_std_hover_as_methods_and_type_the_closures_after_them() {
     let mut s = open();
     for (needle, method) in [
-        (".sum()", "fn sum(own self): T where T: Number"),
-        (".max()", "fn max(own self): Option<T> where T: Ord"),
-        (".cloned()", "fn cloned<U: Clone>(own self): ClonedIter<Self, U> where Self: Iterator<&U>"),
+        (".sum()", "fn sum(self): T where T: Number"),
+        (".max()", "fn max(self): Option<T> where T: Ord"),
+        (".cloned()", "fn cloned<U: Clone>(self): ClonedIter<Self, U> where Self: Iterator<&U>"),
     ] {
         let markdown = s.hover(needle, 1);
         assert!(markdown.contains(method) && markdown.contains("method of `Iterator`"), "{needle}: {markdown}");

@@ -13,13 +13,13 @@ struct Meter {
 }
 
 Meter: Add {
-    fn add(self, other: Meter): Meter {
+    fn add(&self, other: &Meter): Meter {
         Meter { v: self.v + other.v }
     }
 }
 
 Meter: Neg {
-    fn neg(self): Meter {
+    fn neg(&self): Meter {
         Meter { v: -self.v }
     }
 }

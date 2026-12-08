@@ -812,6 +812,11 @@ impl Diagnostics {
         self.list.iter()
     }
 
+    /// The diagnostic at `index`, to attach a suggestion to one an earlier check recorded.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut Diagnostic> {
+        self.list.get_mut(index)
+    }
+
     /// All diagnostics in source order, one plain line each. This is [`DiagnosticFormat::Short`] with no limit;
     /// the benchmark harness and older callers use it, and the driver uses [`Diagnostics::render_with`].
     pub fn render(&self, sources: &SourceMap) -> String {

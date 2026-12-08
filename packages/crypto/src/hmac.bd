@@ -102,7 +102,7 @@ Hmac {
     /// mac.update("The quick brown fox jumps over the lazy dog".as_bytes())
     /// assert_eq(mac.finish().to_hex().as_str(), "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
     /// ```
-    fn update(mut self, data: [u8]) {
+    fn update(&mut self, data: [u8]) {
         self.data.extend_from_slice(data)
     }
 
@@ -115,7 +115,7 @@ Hmac {
     /// mac.update("The quick brown fox jumps over the lazy dog".as_bytes())
     /// assert_eq(mac.finish().len(), 32)
     /// ```
-    fn finish(mut self): List<u8> {
+    fn finish(&mut self): List<u8> {
         let digest = self.alg.digest(self.data.as_slice())
         let mut outer = self.opad.clone()
         outer.extend_from_slice(digest.as_slice())

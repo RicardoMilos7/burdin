@@ -1,7 +1,7 @@
 //@ compile-fail
 
 interface Shape {
-    fn area(self): i32
+    fn area(&self): i32
 }
 
 struct Circle {
@@ -9,12 +9,12 @@ struct Circle {
 }
 
 Circle: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.r
     }
 }
 
-fn guarded(own shape: any Shape, flag: bool): i32 {
+fn guarded(shape: any Shape, flag: bool): i32 {
     match shape {
         c: Circle if flag => c.r, //~ E0003
         _ => 0,
@@ -28,21 +28,21 @@ fn not_any(n: i32): i32 {
     }
 }
 
-fn after_catch_all(own shape: any Shape): i32 {
+fn after_catch_all(shape: any Shape): i32 {
     match shape {
         _ => 0,
         c: Circle => c.r, //~ E0003
     }
 }
 
-fn mixed(own shape: any Shape): i32 {
+fn mixed(shape: any Shape): i32 {
     match shape {
         Option.Some(x) => 1, //~ E0003
         _ => 0,
     }
 }
 
-fn used_after(own shape: any Shape): i32 {
+fn used_after(shape: any Shape): i32 {
     let n = match shape {
         c: Circle => c.r,
         _ => 0,

@@ -1,0 +1,24 @@
+//@ compile-fail
+
+// BP1, BP2: inside the callee a `&T` parameter cannot be written through, a parameter binding is immutable, and an
+// owned parameter is changed only by rebinding it.
+
+struct Counter {
+    n: i32
+}
+
+fn write_shared(c: &Counter) {
+    c.n = 1 //~ E0005
+}
+
+fn write_scalar(x: &i32) {
+    *x = 1 //~ E0005
+}
+
+fn assign_owned(x: i32) {
+    x = 2 //~ E0005
+}
+
+fn main() {
+    println("unused")
+}

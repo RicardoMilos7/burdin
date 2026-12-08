@@ -51,7 +51,7 @@ fn main(): Result<()> {
     let mut trust = TrustStore.empty()
     trust.add_pem_file("ca.pem")?
     let mut pinned = http.Client.new()
-    pinned.trust(trust)?
+    pinned.trust(&trust)?
     let mut response = pinned.get("https://internal.example/")?
     println("{}", response.text()?)
     Result.Ok(())

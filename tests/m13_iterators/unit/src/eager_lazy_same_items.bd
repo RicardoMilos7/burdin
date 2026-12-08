@@ -1,9 +1,9 @@
 // Direct adapters on a `List` (`xs.map(f)`) and explicit `xs.iter().map(f)` have the same lazy meaning and yield
 // the same items; `to_list()` collects the eager `List` result (spec/iterators.md, IT10).
 
-fn items(xs: List<i32>): String {
+fn items(xs: &List<i32>): String {
     let mut out = String.new()
-    for x in xs {
+    for x in *xs {
         out.push_str(x.to_string())
         out.push_str(",")
     }
@@ -20,14 +20,14 @@ fn sample(): List<i32> {
 
 test "map yields the same items directly and through iter" {
     let xs = sample()
-    assert_eq(items(xs.map(|x| x * 2).to_list()).as_str(), "2,4,6,")?
-    assert_eq(items(xs.iter().map(|x| x * 2).to_list()).as_str(), "2,4,6,")?
+    assert_eq(items(&xs.map(|x| x * 2).to_list()).as_str(), "2,4,6,")?
+    assert_eq(items(&xs.iter().map(|x| x * 2).to_list()).as_str(), "2,4,6,")?
 }
 
 test "filter yields the same items directly and through iter" {
     let xs = sample()
-    assert_eq(items(xs.filter(|x| *x > 1).to_list()).as_str(), "2,3,")?
-    assert_eq(items(xs.iter().filter(|x| *x > 1).to_list()).as_str(), "2,3,")?
+    assert_eq(items(&xs.filter(|x| *x > 1).to_list()).as_str(), "2,3,")?
+    assert_eq(items(&xs.iter().filter(|x| *x > 1).to_list()).as_str(), "2,3,")?
 }
 
 test "fold, any, and find agree directly and through iter" {

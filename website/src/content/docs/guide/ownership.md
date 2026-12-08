@@ -1,6 +1,6 @@
 ---
 title: Ownership and references
-description: Moves, copies, the read-only default, mut and own, references, exclusive borrows, views, and drops.
+description: Moves, copies, owned and borrowed parameters, references, exclusive borrows, views, and drops.
 ---
 
 Burdin manages memory without a garbage collector, and it does so with rules that the compiler checks before the program
@@ -66,59 +66,63 @@ fn main() {
 
 A type that owns heap memory, such as `String`, `List<T>`, or a struct with a `String` field, is never `Copy`.
 
-## Parameters borrow by default
+## Parameters own or borrow
 
-A parameter without a marker is a *read-only borrow* of the caller's value. The function can read it, and the caller can
-use the value again afterwards:
+A parameter's type says what the function does with the caller's value. A reference type, `&T`, *borrows* it: the
+function can read it, and the caller can use the value again afterwards. The call writes the same `&`:
 
 ```burdin
 struct Counter {
     n: i32
 }
 
-fn peek(c: Counter): i32 {
+fn peek(c: &Counter): i32 {
     c.n
 }
 
 fn main() {
     let c = Counter { n: 1 }
-    println("{peek(c)}")
-    println("{peek(c)}")
+    println("{peek(&c)}")
+    println("{peek(&c)}")
 }
 ```
 
-Two markers change that, and both are visible at the call site:
+There are three forms, and each is visible both in the signature and at the call site:
 
 | Parameter | Call | Meaning |
 | --- | --- | --- |
-| `mut c: Counter` | `add_to(mut c, 4)` | The function may change `c`. The caller passes it with `mut`, and the variable must be declared `let mut`. |
-| `own c: Counter` | `consume(c)` | The function takes ownership. The caller's name is moved into the call. |
+| `c: &Counter` | `peek(&c)` | A shared borrow. The function reads `c`, and the caller keeps it. |
+| `c: &mut Counter` | `add_to(&mut c, 4)` | An exclusive borrow. The function may change `c`, and the variable must be declared `let mut`. |
+| `c: Counter` | `consume(c)` | The function takes ownership. The caller's name is moved into the call. A `Copy` value is copied instead. |
 
 ```burdin
 struct Counter {
     n: i32
 }
 
-fn add_to(mut c: Counter, amount: i32) {
+fn add_to(c: &mut Counter, amount: i32) {
     c.n = c.n + amount
 }
 
-fn consume(own c: Counter): i32 {
+fn consume(c: Counter): i32 {
     c.n * 10
 }
 
 fn main() {
     let mut c = Counter { n: 1 }
-    add_to(mut c, 4)
+    add_to(&mut c, 4)
     println("{c.n}")
     println("{consume(c)}")
 }
 ```
 
-The `mut` marker at the call site is not decoration. It tells a reader that this call may change `c`, so the code is easy
-to audit. Forgetting it is an error with a suggestion.
+Inside the function, fields and methods work through a reference without any extra syntax, as `c.n` does above. Where the
+value itself is needed, write `*c`: `*c = Counter { n: 0 }` replaces the caller's value, and `match *c` matches it.
 
-If a function takes a value with `own` and you pass a value you still need, the compiler reports it as a move:
+The `&mut` at the call site is not decoration. It tells a reader that this call may change `c`, so the code is easy to
+audit. Forgetting the `&` or `&mut` is an error with a suggestion.
+
+If a function takes ownership of a value and you use that value again, the compiler reports it as a move:
 
 ```text
 main.bd:12:15: error[E0100]: use of moved value `c`
@@ -129,8 +133,16 @@ error: could not compile main.bd (1 error)
 note: for an explanation of an error code, run `burdin explain <code>`
 ```
 
-The same rules apply to methods. `self` is read-only, `mut self` can change the value, and `own self` consumes it. See
+The same three forms apply to methods: `&self` reads, `&mut self` can change the value, and `self` consumes it. A method
+call borrows its receiver as the method declares, so you write `c.show()`, with no `&`. See
 [structs and methods](/guide/structs-and-methods/).
+
+A `str` or `[T]` parameter is already a borrowed view, so it is written without `&`, in the signature and at the call.
+
+:::note
+These are the rules of edition 2027, which is the default. A package whose `burdin.toml` names an earlier edition writes
+its parameters differently. `burdin fix --migrate` rewrites a package from edition 2026 to 2027.
+:::
 
 ## References
 
@@ -180,7 +192,8 @@ value into a plain `let` and use that.
 ## Views: str and slices
 
 `str` and `[T]` are views. They look at text or elements owned somewhere else, and they cannot be stored in a struct or
-returned from a function that has no owner for them. A function may return a view derived from one of its parameters:
+returned from a function that has no owner for them. References follow the same rule. A function may return a view or a
+reference derived from one of its borrowed parameters:
 
 ```burdin
 fn first(xs: [i32]): &i32 {
@@ -193,7 +206,7 @@ fn main() {
 }
 ```
 
-A function that returns a view must take it from exactly one parameter. Burdin has no lifetime annotations, so the
+A function that returns a view must take it from exactly one borrowed parameter. Burdin has no lifetime annotations, so the
 checker reads one function at a time, from its signature alone. If the result could come from two parameters, the
 compiler does not know which one, and it refuses:
 
@@ -218,8 +231,8 @@ note: for an explanation of an error code, run `burdin explain <code>`
 ```
 
 The fix is to return an owned `String`, which you build from the two inputs, or to take the inputs one at a time. A
-reference to a local variable cannot be returned at all, because the local is dropped when the function returns. The
-compiler reports that as E0122.
+reference to a local variable, or to a parameter the function owns, cannot be returned at all, because the value is
+dropped when the function returns. The compiler reports that as E0122.
 
 ## Drops
 
@@ -232,12 +245,12 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         println("drop {self.name}")
     }
 }
 
-fn consume(own n: Noisy) {
+fn consume(n: Noisy) {
     println("consuming {n.name}")
 }
 
@@ -290,6 +303,7 @@ share, put a `Mutex<T>` inside the `Shared`, as the [concurrency](/guide/concurr
 ## The short version
 
 - Assigning or passing a non-`Copy` value moves it. Use `.clone()` to keep both.
-- A parameter is read-only. `mut` lets a function change it, and the call says `mut`. `own` takes it.
+- A parameter `x: T` takes the value. `x: &T` borrows it, `x: &mut T` borrows it to change it, and the call writes the
+  same `&` or `&mut`.
 - `&` and `&mut` borrow. A borrow is live until its last use, and a live borrow blocks conflicting access.
-- A function can return a view only of one parameter, and never of a local.
+- A function can return a view only of one borrowed parameter, and never of a local.

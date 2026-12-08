@@ -8,7 +8,7 @@ struct Words {
 }
 
 Words: Index<String> {
-    fn index(self, i: usize): &String {
+    fn index(&self, i: usize): &String {
         &self.parts[i]
     }
 }

@@ -1,6 +1,6 @@
 // --fix replaces `x.clone()` by `x` when `x` is not used again (spec/lint.md LN30), and only then.
 
-fn consume(own xs: List<i32>): usize {
+fn consume(xs: List<i32>): usize {
     xs.len()
 }
 

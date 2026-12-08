@@ -36,7 +36,7 @@ priv fn not_in_const() {
 
 /// Runs `f` on consecutive ranges of `0..len` and returns the results in range order. `f` runs on several workers at
 /// once when `len` is above the threshold.
-priv fn chunks<Out: Send, F: Fn(usize, usize): Out + Sync>(len: usize, f: F): List<Out> {
+priv fn chunks<Out: Send, F: Fn(usize, usize): Out + Sync>(len: usize, f: &F): List<Out> {
     not_in_const()
     let mut out = List<Out>.new()
     if len <= CHUNK_MIN {
@@ -68,7 +68,7 @@ priv fn chunks<Out: Send, F: Fn(usize, usize): Out + Sync>(len: usize, f: F): Li
         }
     })
     let mut parts = slots.into_inner()
-    parts.sort_by(|a, b| a.0.cmp(b.0))
+    parts.sort_by(|a, b| a.0.cmp(&b.0))
     for part in parts.into_iter() {
         out.push(part.1)
     }
@@ -76,13 +76,13 @@ priv fn chunks<Out: Send, F: Fn(usize, usize): Out + Sync>(len: usize, f: F): Li
 }
 
 /// Whether `better` prefers `a` to `b`. The values are only read, so the caller keeps them.
-priv fn beats<T, F: Fn(&T, &T): bool>(better: F, a: T, b: T): bool {
-    better(&a, &b)
+priv fn beats<T, F: Fn(&T, &T): bool>(better: &F, a: &T, b: &T): bool {
+    better(&*a, &*b)
 }
 
 /// Whether `f` accepts `x`, which the caller keeps.
-priv fn accepts<T, F: Fn(&T): bool>(f: F, x: T): bool {
-    f(&x)
+priv fn accepts<T, F: Fn(&T): bool>(f: &F, x: &T): bool {
+    f(&*x)
 }
 
 /// A pipeline over positions `0..__par_len()`. `__par_get(i)` is the item at source position `i`, or `None` when a
@@ -93,8 +93,8 @@ priv fn accepts<T, F: Fn(&T): bool>(f: F, x: T): bool {
 /// assert_eq(total, 10)
 /// ```
 interface ParallelIterator<T> requires Sync {
-    fn __par_len(self): usize
-    fn __par_get(self, i: usize): Option<T>
+    fn __par_len(&self): usize
+    fn __par_get(&self, i: usize): Option<T>
 
     /// Applies `f` to each item.
     ///
@@ -102,7 +102,7 @@ interface ParallelIterator<T> requires Sync {
     /// let squares = par_range(1, 4).map(|x| x * x)
     /// assert_eq(squares.fold(0 as i64, |a, x| a + x, |a, b| a + b), 14)
     /// ```
-    fn map<U, F: Fn(T): U + Send + Sync>(own self, own f: F): ParMap<Self, T, U, F> {
+    fn map<U, F: Fn(T): U + Send + Sync>(self, f: F): ParMap<Self, T, U, F> {
         ParMap { inner: self, f: f }
     }
 
@@ -112,7 +112,7 @@ interface ParallelIterator<T> requires Sync {
     /// let evens = par_range(0, 10).filter(|x| *x % 2 == 0)
     /// assert_eq(evens.count(), 5)
     /// ```
-    fn filter<F: Fn(&T): bool + Send + Sync>(own self, own f: F): ParFilter<Self, T, F> {
+    fn filter<F: Fn(&T): bool + Send + Sync>(self, f: F): ParFilter<Self, T, F> {
         ParFilter { inner: self, f: f }
     }
 
@@ -122,7 +122,7 @@ interface ParallelIterator<T> requires Sync {
     /// let halves = par_range(0, 6).filter_map(|x| if x % 2 == 0 { Option.Some(x / 2) } else { Option.None })
     /// assert_eq(halves.fold(0 as i64, |a, x| a + x, |a, b| a + b), 3)
     /// ```
-    fn filter_map<U, F: Fn(T): Option<U> + Send + Sync>(own self, own f: F): ParFilterMap<Self, T, U, F> {
+    fn filter_map<U, F: Fn(T): Option<U> + Send + Sync>(self, f: F): ParFilterMap<Self, T, U, F> {
         ParFilterMap { inner: self, f: f }
     }
 
@@ -135,17 +135,22 @@ interface ParallelIterator<T> requires Sync {
     /// })
     /// assert_eq(hits.load(), 4950)
     /// ```
-    fn for_each<F: Fn(T) + Send + Sync>(self, own f: F) {
-        let _ = chunks(self.__par_len(), |lo, hi| {
-            let mut i = lo
-            while i < hi {
-                match self.__par_get(i) {
-                    Option.Some(x) => { f(x) }
-                    Option.None => {}
+    fn for_each<F: Fn(T) + Send + Sync>(&self, f: F) {
+        let _ = chunks(
+            self.__par_len(),
+            &(
+                |lo, hi| {
+                    let mut i = lo
+                    while i < hi {
+                        match self.__par_get(i) {
+                            Option.Some(x) => { f(x) }
+                            Option.None => {}
+                        }
+                        i = i + 1
+                    }
                 }
-                i = i + 1
-            }
-        })
+            ),
+        )
     }
 
     /// The number of items.
@@ -153,19 +158,24 @@ interface ParallelIterator<T> requires Sync {
     /// ```
     /// assert_eq(par_range(0, 7).filter(|x| *x > 2).count(), 4)
     /// ```
-    fn count(self): usize {
-        let parts = chunks(self.__par_len(), |lo, hi| {
-            let mut n: usize = 0
-            let mut i = lo
-            while i < hi {
-                match self.__par_get(i) {
-                    Option.Some(_) => { n = n + 1 }
-                    Option.None => {}
+    fn count(&self): usize {
+        let parts = chunks(
+            self.__par_len(),
+            &(
+                |lo, hi| {
+                    let mut n: usize = 0
+                    let mut i = lo
+                    while i < hi {
+                        match self.__par_get(i) {
+                            Option.Some(_) => { n = n + 1 }
+                            Option.None => {}
+                        }
+                        i = i + 1
+                    }
+                    n
                 }
-                i = i + 1
-            }
-            n
-        })
+            ),
+        )
         let mut total: usize = 0
         for part in parts.iter() {
             total = total + part
@@ -180,23 +190,28 @@ interface ParallelIterator<T> requires Sync {
     /// assert_eq(par_range(1, 5).fold(1 as i64, |a, x| a * x, |a, b| a * b), 24)
     /// ```
     fn fold<A: Send + Sync + Clone, F: Fn(A, T): A + Send + Sync, G: Fn(A, A): A>(
-        self,
-        own init: A,
-        own op: F,
-        own combine: G,
+        &self,
+        init: A,
+        op: F,
+        combine: G,
     ): A {
-        let parts = chunks(self.__par_len(), |lo, hi| {
-            let mut acc = init.clone()
-            let mut i = lo
-            while i < hi {
-                match self.__par_get(i) {
-                    Option.Some(x) => { acc = op(acc, x) }
-                    Option.None => {}
+        let parts = chunks(
+            self.__par_len(),
+            &(
+                |lo, hi| {
+                    let mut acc = init.clone()
+                    let mut i = lo
+                    while i < hi {
+                        match self.__par_get(i) {
+                            Option.Some(x) => { acc = op(acc, x) }
+                            Option.None => {}
+                        }
+                        i = i + 1
+                    }
+                    acc
                 }
-                i = i + 1
-            }
-            acc
-        })
+            ),
+        )
         let mut total = init.clone()
         for part in parts.into_iter() {
             total = combine(total, part)
@@ -210,23 +225,28 @@ interface ParallelIterator<T> requires Sync {
     /// assert_eq(par_range(0, 10).any(|x| x == 7), true)
     /// assert_eq(par_range(0, 10).any(|x| x > 9), false)
     /// ```
-    fn any<F: Fn(T): bool + Send + Sync>(self, own f: F): bool {
+    fn any<F: Fn(T): bool + Send + Sync>(&self, f: F): bool {
         let found = AtomicBool.new(false)
-        let _ = chunks(self.__par_len(), |lo, hi| {
-            let mut i = lo
-            while i < hi && !found.load() {
-                match self.__par_get(i) {
-                    Option.Some(x) => {
-                        if f(x) {
-                            found.store(true)
+        let _ = chunks(
+            self.__par_len(),
+            &(
+                |lo, hi| {
+                    let mut i = lo
+                    while i < hi && !found.load() {
+                        match self.__par_get(i) {
+                            Option.Some(x) => {
+                                if f(x) {
+                                    found.store(true)
+                                }
+                            }
+                            Option.None => {}
                         }
+                        i = i + 1
                     }
-                    Option.None => {}
+                    found.load()
                 }
-                i = i + 1
-            }
-            found.load()
-        })
+            ),
+        )
         found.load()
     }
 
@@ -236,23 +256,28 @@ interface ParallelIterator<T> requires Sync {
     /// assert_eq(par_range(0, 10).all(|x| x < 10), true)
     /// assert_eq(par_range(0, 10).all(|x| x < 5), false)
     /// ```
-    fn all<F: Fn(T): bool + Send + Sync>(self, own f: F): bool {
+    fn all<F: Fn(T): bool + Send + Sync>(&self, f: F): bool {
         let failed = AtomicBool.new(false)
-        let _ = chunks(self.__par_len(), |lo, hi| {
-            let mut i = lo
-            while i < hi && !failed.load() {
-                match self.__par_get(i) {
-                    Option.Some(x) => {
-                        if !f(x) {
-                            failed.store(true)
+        let _ = chunks(
+            self.__par_len(),
+            &(
+                |lo, hi| {
+                    let mut i = lo
+                    while i < hi && !failed.load() {
+                        match self.__par_get(i) {
+                            Option.Some(x) => {
+                                if !f(x) {
+                                    failed.store(true)
+                                }
+                            }
+                            Option.None => {}
                         }
+                        i = i + 1
                     }
-                    Option.None => {}
+                    !failed.load()
                 }
-                i = i + 1
-            }
-            !failed.load()
-        })
+            ),
+        )
         !failed.load()
     }
 }
@@ -269,19 +294,24 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
     /// ```
     /// assert_eq(par_range(1, 5).reduce(|| 1, |a, b| a * b), 24)
     /// ```
-    fn reduce<I: Fn(): T + Send + Sync, F: Fn(T, T): T + Send + Sync>(self, own identity: I, own op: F): T {
-        let parts = chunks(self.__par_len(), |lo, hi| {
-            let mut acc = identity()
-            let mut i = lo
-            while i < hi {
-                match self.__par_get(i) {
-                    Option.Some(x) => { acc = op(acc, x) }
-                    Option.None => {}
+    fn reduce<I: Fn(): T + Send + Sync, F: Fn(T, T): T + Send + Sync>(&self, identity: I, op: F): T {
+        let parts = chunks(
+            self.__par_len(),
+            &(
+                |lo, hi| {
+                    let mut acc = identity()
+                    let mut i = lo
+                    while i < hi {
+                        match self.__par_get(i) {
+                            Option.Some(x) => { acc = op(acc, x) }
+                            Option.None => {}
+                        }
+                        i = i + 1
+                    }
+                    acc
                 }
-                i = i + 1
-            }
-            acc
-        })
+            ),
+        )
         let mut total = identity()
         for part in parts.into_iter() {
             total = op(total, part)
@@ -294,23 +324,28 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
     /// ```
     /// assert_eq(par_range(0, 100).find(|x| *x * *x > 50), Option.Some(8))
     /// ```
-    fn find<F: Fn(&T): bool + Send + Sync>(self, own f: F): Option<T> {
-        let parts = chunks(self.__par_len(), |lo, hi| {
-            let mut found: Option<T> = Option.None
-            let mut i = lo
-            while i < hi && found.is_none() {
-                match self.__par_get(i) {
-                    Option.Some(x) => {
-                        if f(&x) {
-                            found = Option.Some(x)
+    fn find<F: Fn(&T): bool + Send + Sync>(&self, f: F): Option<T> {
+        let parts = chunks(
+            self.__par_len(),
+            &(
+                |lo, hi| {
+                    let mut found: Option<T> = Option.None
+                    let mut i = lo
+                    while i < hi && found.is_none() {
+                        match self.__par_get(i) {
+                            Option.Some(x) => {
+                                if f(&x) {
+                                    found = Option.Some(x)
+                                }
+                            }
+                            Option.None => {}
                         }
+                        i = i + 1
                     }
-                    Option.None => {}
+                    found
                 }
-                i = i + 1
-            }
-            found
-        })
+            ),
+        )
         for part in parts.into_iter() {
             if part.is_some() {
                 return part
@@ -322,18 +357,18 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
     /// The least item under `f`; the first of equal items.
     ///
     /// ```
-    /// assert_eq(par_range(-3, 4).min_by(|a, b| (*a).cmp(*b)), Option.Some(-3))
+    /// assert_eq(par_range(-3, 4).min_by(|a, b| (*a).cmp(&*b)), Option.Some(-3))
     /// ```
-    fn min_by<F: Fn(&T, &T): Ordering + Send + Sync>(self, own f: F): Option<T> {
+    fn min_by<F: Fn(&T, &T): Ordering + Send + Sync>(&self, f: F): Option<T> {
         self.__best(|a, b| f(a, b) == Ordering.Less)
     }
 
     /// The greatest item under `f`; the last of equal items.
     ///
     /// ```
-    /// assert_eq(par_range(0, 5).max_by(|a, b| (*a).cmp(*b)), Option.Some(4))
+    /// assert_eq(par_range(0, 5).max_by(|a, b| (*a).cmp(&*b)), Option.Some(4))
     /// ```
-    fn max_by<F: Fn(&T, &T): Ordering + Send + Sync>(self, own f: F): Option<T> {
+    fn max_by<F: Fn(&T, &T): Ordering + Send + Sync>(&self, f: F): Option<T> {
         self.__best(|a, b| f(a, b) != Ordering.Less)
     }
 
@@ -342,8 +377,8 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
     /// ```
     /// assert_eq(par_range(-3, 4).min_by_key(|x| *x * *x), Option.Some(0))
     /// ```
-    fn min_by_key<K: Ord, F: Fn(&T): K + Send + Sync>(self, own f: F): Option<T> {
-        self.__best(|a, b| f(a).cmp(f(b)) == Ordering.Less)
+    fn min_by_key<K: Ord, F: Fn(&T): K + Send + Sync>(&self, f: F): Option<T> {
+        self.__best(|a, b| f(a).cmp(&f(b)) == Ordering.Less)
     }
 
     /// The item with the greatest key; the last of equal ones.
@@ -351,41 +386,46 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
     /// ```
     /// assert_eq(par_range(-3, 4).max_by_key(|x| *x * *x), Option.Some(3))
     /// ```
-    fn max_by_key<K: Ord, F: Fn(&T): K + Send + Sync>(self, own f: F): Option<T> {
-        self.__best(|a, b| f(a).cmp(f(b)) != Ordering.Less)
+    fn max_by_key<K: Ord, F: Fn(&T): K + Send + Sync>(&self, f: F): Option<T> {
+        self.__best(|a, b| f(a).cmp(&f(b)) != Ordering.Less)
     }
 
     /// The item that wins every comparison `better(candidate, best)`, where a later item replaces an earlier one
     /// when `better` says so.
-    fn __best<F: Fn(&T, &T): bool + Send + Sync>(self, own better: F): Option<T> {
-        let parts = chunks(self.__par_len(), |lo, hi| {
-            let mut best: Option<T> = Option.None
-            let mut i = lo
-            while i < hi {
-                match self.__par_get(i) {
-                    Option.Some(x) => {
-                        best = match best {
-                            Option.Some(b) => {
-                                if beats(better, x, b) {
-                                    Option.Some(x)
-                                } else {
-                                    Option.Some(b)
+    fn __best<F: Fn(&T, &T): bool + Send + Sync>(&self, better: F): Option<T> {
+        let parts = chunks(
+            self.__par_len(),
+            &(
+                |lo, hi| {
+                    let mut best: Option<T> = Option.None
+                    let mut i = lo
+                    while i < hi {
+                        match self.__par_get(i) {
+                            Option.Some(x) => {
+                                best = match best {
+                                    Option.Some(b) => {
+                                        if beats(&better, &x, &b) {
+                                            Option.Some(x)
+                                        } else {
+                                            Option.Some(b)
+                                        }
+                                    }
+                                    Option.None => Option.Some(x),
                                 }
                             }
-                            Option.None => Option.Some(x),
+                            Option.None => {}
                         }
+                        i = i + 1
                     }
-                    Option.None => {}
+                    best
                 }
-                i = i + 1
-            }
-            best
-        })
+            ),
+        )
         let mut best: Option<T> = Option.None
         for part in parts.into_iter() {
             best = match (best, part) {
                 (Option.Some(b), Option.Some(x)) => {
-                    if beats(better, x, b) {
+                    if beats(&better, &x, &b) {
                         Option.Some(x)
                     } else {
                         Option.Some(b)
@@ -404,19 +444,24 @@ interface ParallelValues<T: Send> requires ParallelIterator<T> {
     /// let xs: List<i64> = par_range(0, 4).map(|x| x * 3).collect()
     /// assert_eq(xs[3], 9)
     /// ```
-    fn collect(self): List<T> {
-        let parts = chunks(self.__par_len(), |lo, hi| {
-            let mut items = List<T>.new()
-            let mut i = lo
-            while i < hi {
-                match self.__par_get(i) {
-                    Option.Some(x) => { items.push(x) }
-                    Option.None => {}
+    fn collect(&self): List<T> {
+        let parts = chunks(
+            self.__par_len(),
+            &(
+                |lo, hi| {
+                    let mut items = List<T>.new()
+                    let mut i = lo
+                    while i < hi {
+                        match self.__par_get(i) {
+                            Option.Some(x) => { items.push(x) }
+                            Option.None => {}
+                        }
+                        i = i + 1
+                    }
+                    items
                 }
-                i = i + 1
-            }
-            items
-        })
+            ),
+        )
         let mut out = List<T>.new()
         for part in parts.into_iter() {
             out.extend(part)
@@ -440,7 +485,7 @@ interface IndexedParallelIterator<T> requires ParallelIterator<T> {
     ///     35,
     /// )
     /// ```
-    fn enumerate(own self): ParEnumerate<Self, T> {
+    fn enumerate(self): ParEnumerate<Self, T> {
         ParEnumerate { inner: self }
     }
 
@@ -449,7 +494,7 @@ interface IndexedParallelIterator<T> requires ParallelIterator<T> {
     /// ```
     /// assert_eq(par_range(0, 100).take(4).fold(0 as i64, |a, x| a + x, |a, b| a + b), 6)
     /// ```
-    fn take(own self, count: usize): ParWindow<Self, T> {
+    fn take(self, count: usize): ParWindow<Self, T> {
         ParWindow { inner: self, skip: 0, limit: count, limited: true }
     }
 
@@ -458,7 +503,7 @@ interface IndexedParallelIterator<T> requires ParallelIterator<T> {
     /// ```
     /// assert_eq(par_range(0, 10).skip(7).fold(0 as i64, |a, x| a + x, |a, b| a + b), 24)
     /// ```
-    fn skip(own self, count: usize): ParWindow<Self, T> {
+    fn skip(self, count: usize): ParWindow<Self, T> {
         ParWindow { inner: self, skip: count, limit: 0, limited: false }
     }
 }
@@ -479,10 +524,10 @@ where
     I: ParallelIterator<T>,
     F: Fn(T): U + Send + Sync,
 {
-    fn __par_len(self): usize {
+    fn __par_len(&self): usize {
         self.inner.__par_len()
     }
-    fn __par_get(self, i: usize): Option<U> {
+    fn __par_get(&self, i: usize): Option<U> {
         match self.inner.__par_get(i) {
             Option.Some(x) => Option.Some(self.f(x)),
             Option.None => Option.None,
@@ -505,13 +550,13 @@ where
     I: ParallelIterator<T>,
     F: Fn(&T): bool + Send + Sync,
 {
-    fn __par_len(self): usize {
+    fn __par_len(&self): usize {
         self.inner.__par_len()
     }
-    fn __par_get(self, i: usize): Option<T> {
+    fn __par_get(&self, i: usize): Option<T> {
         match self.inner.__par_get(i) {
             Option.Some(x) => {
-                if accepts(self.f, x) {
+                if accepts(&self.f, &x) {
                     Option.Some(x)
                 } else {
                     Option.None
@@ -537,10 +582,10 @@ where
     I: ParallelIterator<T>,
     F: Fn(T): Option<U> + Send + Sync,
 {
-    fn __par_len(self): usize {
+    fn __par_len(&self): usize {
         self.inner.__par_len()
     }
-    fn __par_get(self, i: usize): Option<U> {
+    fn __par_get(&self, i: usize): Option<U> {
         match self.inner.__par_get(i) {
             Option.Some(x) => self.f(x),
             Option.None => Option.None,
@@ -559,10 +604,10 @@ struct ParEnumerate<I, T> {
 }
 
 ParEnumerate<I, T> : ParallelIterator<(usize, T)> where I: IndexedParallelIterator<T> {
-    fn __par_len(self): usize {
+    fn __par_len(&self): usize {
         self.inner.__par_len()
     }
-    fn __par_get(self, i: usize): Option<(usize, T)> {
+    fn __par_get(&self, i: usize): Option<(usize, T)> {
         match self.inner.__par_get(i) {
             Option.Some(x) => Option.Some((i, x)),
             Option.None => Option.None,
@@ -590,7 +635,7 @@ ParWindow<I, T> where I: IndexedParallelIterator<T> {
     /// ```
     /// assert_eq(par_range(0, 10).skip(2).take(3).fold(0 as i64, |a, x| a + x, |a, b| a + b), 9)
     /// ```
-    fn take(own self, count: usize): ParWindow<I, T> {
+    fn take(self, count: usize): ParWindow<I, T> {
         let mut limit = count
         if self.limited && self.limit < count {
             limit = self.limit
@@ -603,7 +648,7 @@ ParWindow<I, T> where I: IndexedParallelIterator<T> {
     /// ```
     /// assert_eq(par_range(0, 10).take(6).skip(4).fold(0 as i64, |a, x| a + x, |a, b| a + b), 9)
     /// ```
-    fn skip(own self, count: usize): ParWindow<I, T> {
+    fn skip(self, count: usize): ParWindow<I, T> {
         let mut limit = self.limit
         if self.limited {
             if limit > count {
@@ -617,7 +662,7 @@ ParWindow<I, T> where I: IndexedParallelIterator<T> {
 }
 
 ParWindow<I, T> : ParallelIterator<T> where I: IndexedParallelIterator<T> {
-    fn __par_len(self): usize {
+    fn __par_len(&self): usize {
         let n = self.inner.__par_len()
         let mut len: usize = 0
         if self.skip < n {
@@ -629,7 +674,7 @@ ParWindow<I, T> : ParallelIterator<T> where I: IndexedParallelIterator<T> {
             len
         }
     }
-    fn __par_get(self, i: usize): Option<T> {
+    fn __par_get(&self, i: usize): Option<T> {
         self.inner.__par_get(i + self.skip)
     }
 }
@@ -651,10 +696,10 @@ struct ParSlice<V> {
 }
 
 ParSlice<[T]> : ParallelIterator<&T> where T: Sync {
-    fn __par_len(self): usize {
+    fn __par_len(&self): usize {
         self.xs.len()
     }
-    fn __par_get(self, i: usize): Option<&T> {
+    fn __par_get(&self, i: usize): Option<&T> {
         Option.Some(&self.xs[i])
     }
 }
@@ -680,7 +725,7 @@ fn [T].par_iter(self): ParSlice<[T]> {
 /// xs.push(5)
 /// assert_eq(xs.par_iter().map(|x| *x).count(), 2)
 /// ```
-fn List<T>.par_iter(self): ParSlice<[T]> {
+fn List<T>.par_iter(&self): ParSlice<[T]> {
     ParSlice { xs: self.as_slice() }
 }
 
@@ -719,10 +764,10 @@ struct ParList<T> {
 }
 
 ParList<T> : ParallelIterator<T> where T: Send {
-    fn __par_len(self): usize {
+    fn __par_len(&self): usize {
         self.slots.len()
     }
-    fn __par_get(self, i: usize): Option<T> {
+    fn __par_get(&self, i: usize): Option<T> {
         self.slots[i].lock(|slot| { slot.take() })
     }
 }
@@ -739,7 +784,7 @@ ParList<T> : ParallelValues<T> where T: Send {}
 /// xs.push(8)
 /// assert_eq(xs.par_into_iter().count(), 2)
 /// ```
-fn List<T>.par_into_iter(own self): ParList<T> where T: Send {
+fn List<T>.par_into_iter(self): ParList<T> where T: Send {
     let mut slots = List<Mutex<Option<T>>>.new()
     for item in self.into_iter() {
         slots.push(Mutex.new(Option.Some(item)))
@@ -792,18 +837,23 @@ ParSliceMut<[T]> where T: Send {
     /// xs.par_iter_mut().for_each(|x| *x = *x + 1)
     /// assert_eq(xs[0], 2)
     /// ```
-    fn for_each<F: Fn(&mut T) + Send + Sync>(self, own f: F) {
+    fn for_each<F: Fn(&mut T) + Send + Sync>(&self, f: F) {
         let base = self.addr
-        let _ = chunks(self.xs.len(), |lo, hi| {
-            let mut i = lo
-            while i < hi {
-                unsafe {
-                    let p = base as CPtr<T>
-                    f(&mut *(p + i))
+        let _ = chunks(
+            self.xs.len(),
+            &(
+                |lo, hi| {
+                    let mut i = lo
+                    while i < hi {
+                        unsafe {
+                            let p = base as CPtr<T>
+                            f(&mut *(p + i))
+                        }
+                        i = i + 1
+                    }
                 }
-                i = i + 1
-            }
-        })
+            ),
+        )
     }
 
     /// Calls `f` on every item and its position, in no particular order.
@@ -815,18 +865,23 @@ ParSliceMut<[T]> where T: Send {
     /// xs.par_iter_mut().for_each_indexed(|i, x| *x = *x + i as i64)
     /// assert_eq(xs[1], 6)
     /// ```
-    fn for_each_indexed<F: Fn(usize, &mut T) + Send + Sync>(self, own f: F) {
+    fn for_each_indexed<F: Fn(usize, &mut T) + Send + Sync>(&self, f: F) {
         let base = self.addr
-        let _ = chunks(self.xs.len(), |lo, hi| {
-            let mut i = lo
-            while i < hi {
-                unsafe {
-                    let p = base as CPtr<T>
-                    f(i, &mut *(p + i))
+        let _ = chunks(
+            self.xs.len(),
+            &(
+                |lo, hi| {
+                    let mut i = lo
+                    while i < hi {
+                        unsafe {
+                            let p = base as CPtr<T>
+                            f(i, &mut *(p + i))
+                        }
+                        i = i + 1
+                    }
                 }
-                i = i + 1
-            }
-        })
+            ),
+        )
     }
 }
 
@@ -839,12 +894,12 @@ ParSliceMut<[T]> where T: Send {
 /// view.par_iter_mut().for_each(|x| *x = *x + 1)
 /// assert_eq(view[0], 2)
 /// ```
-fn [T].par_iter_mut(mut self): ParSliceMut<[T]> {
+fn [T].par_iter_mut(&mut self): ParSliceMut<[T]> {
     let mut addr: usize = 0
     if self.len() > 0 {
         addr = unsafe { (&self[0]) as CPtr<T> as usize }
     }
-    ParSliceMut { xs: self, addr: addr }
+    ParSliceMut { xs: *self, addr: addr }
 }
 
 /// A pipeline over the items of a list, by exclusive reference.
@@ -855,7 +910,7 @@ fn [T].par_iter_mut(mut self): ParSliceMut<[T]> {
 /// xs.par_iter_mut().for_each(|x| *x = *x * 2)
 /// assert_eq(xs[0], 6)
 /// ```
-fn List<T>.par_iter_mut(mut self): ParSliceMut<[T]> {
+fn List<T>.par_iter_mut(&mut self): ParSliceMut<[T]> {
     let mut view = self.as_slice()
     view.par_iter_mut()
 }
@@ -872,10 +927,10 @@ struct ParRange {
 }
 
 ParRange : ParallelIterator<i64> {
-    fn __par_len(self): usize {
+    fn __par_len(&self): usize {
         self.len
     }
-    fn __par_get(self, i: usize): Option<i64> {
+    fn __par_get(&self, i: usize): Option<i64> {
         Option.Some(self.start + i as i64)
     }
 }

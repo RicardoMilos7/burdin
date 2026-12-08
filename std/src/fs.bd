@@ -339,7 +339,7 @@ fn canonicalize(path: str): Result<String, IoError> {
 /// ```
 fn walk(root: str): Result<List<String>, IoError> {
     let mut out = offload(|| walk_now(root, "", false))?
-    sort_paths(mut out)
+    sort_paths(&mut out)
     Result.Ok(out)
 }
 
@@ -359,7 +359,7 @@ fn walk(root: str): Result<List<String>, IoError> {
 /// ```
 fn walk_glob(root: str, pattern: str): Result<List<String>, IoError> {
     let mut out = offload(|| walk_now(root, pattern, true))?
-    sort_paths(mut out)
+    sort_paths(&mut out)
     Result.Ok(out)
 }
 
@@ -376,30 +376,30 @@ priv fn walk_now(root: str, pattern: str, glob: bool): Result<List<String>, IoEr
     full.truncate(root.len())
     let mut name = String.new()
     let mut out = List<String>.new()
-    walk_level(mut full, base, start.separator(), pattern.as_bytes(), glob, mut name, mut out)?
+    walk_level(&mut full, base, start.separator(), pattern.as_bytes(), glob, &mut name, &mut out)?
     Result.Ok(out)
 }
 
 /// Sorts the paths in place by their bytes, as `String`'s `Ord` compares them: a heapsort, which allocates nothing and
 /// takes O(n log n) comparisons. It is not stable, which does not matter here because a walk's paths are distinct.
 /// One sort over every path keeps `walk`'s order: sorting each directory's names would put `a/x` before `a.txt`.
-priv fn sort_paths(mut xs: List<String>) {
+priv fn sort_paths(xs: &mut List<String>) {
     let n = xs.len()
     let mut start = n / 2
     while start > 0 {
         start = start - 1
-        sift_down(mut xs, start, n)
+        sift_down(xs, start, n)
     }
     let mut end = n
     while end > 1 {
         end = end - 1
         xs.swap(0, end)
-        sift_down(mut xs, 0, end)
+        sift_down(xs, 0, end)
     }
 }
 
 /// Moves `xs[root]` down the max-heap in `xs[0..end]` until both of its children are not greater.
-priv fn sift_down(mut xs: List<String>, start: usize, end: usize) {
+priv fn sift_down(xs: &mut List<String>, start: usize, end: usize) {
     let mut root = start
     loop {
         let mut child = 2 * root + 1
@@ -424,7 +424,7 @@ priv struct DirHandle {
 }
 
 DirHandle : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         __dir_close(self.id)
     }
 }
@@ -436,13 +436,13 @@ priv fn read_error(path: str, code: i32): IoError {
 /// Lists the directory `full` names and walks into each subdirectory, adding the relative paths to `out` (every one,
 /// or with `glob` those that match `pattern`). `full` comes back as it was.
 priv fn walk_level(
-    mut full: String,
+    full: &mut String,
     base: usize,
     sep: char,
     pattern: [u8],
     glob: bool,
-    mut name: String,
-    mut out: List<String>,
+    name: &mut String,
+    out: &mut List<String>,
 ): Result<(), IoError> {
     let dir = match __dir_open(full.as_str()) {
         Result.Ok(id) => DirHandle { id: id },
@@ -456,16 +456,16 @@ priv fn walk_level(
     // The loop takes no view of `full` or `name`: a view used in a loop is live for the whole loop (RF2), which would
     // forbid the `mut` passes. `walk_entry` takes them.
     loop {
-        let kind = match __dir_next(dir.id, mut name) {
+        let kind = match __dir_next(dir.id, *name) {
             Result.Ok(0) => break,
             Result.Ok(kind) => kind,
             Result.Err(code) => {
                 full.truncate(dir_end)
-                return Result.Err(walk_error(full, code))
+                return Result.Err(walk_error(&*full, code))
             }
         }
-        if walk_entry(mut full, start, base, name, kind, pattern, glob, mut out)? {
-            walk_level(mut full, base, sep, pattern, glob, mut name, mut out)?
+        if walk_entry(full, start, base, &*name, kind, pattern, glob, out)? {
+            walk_level(full, base, sep, pattern, glob, name, out)?
         }
     }
     full.truncate(dir_end)
@@ -476,14 +476,14 @@ priv fn walk_level(
 /// the listing's kind code; only when the listing did not report one is the entry's metadata read (issue #1127). The
 /// result says whether to walk into it: a directory, and with `glob` one a match can lie under.
 priv fn walk_entry(
-    mut full: String,
+    full: &mut String,
     start: usize,
     base: usize,
-    name: String,
+    name: &String,
     kind: u64,
     pattern: [u8],
     glob: bool,
-    mut out: List<String>,
+    out: &mut List<String>,
 ): Result<bool, IoError> {
     full.truncate(start)
     full.push_str(name.as_str())
@@ -505,7 +505,7 @@ priv fn walk_entry(
     Result.Ok(is_dir && (!glob || glob_may_descend(pattern, 0, rel.as_bytes(), 0)))
 }
 
-priv fn walk_error(path: String, code: i32): IoError {
+priv fn walk_error(path: &String, code: i32): IoError {
     read_error(path.as_str(), code)
 }
 
@@ -631,14 +631,14 @@ struct ReadDir {
 }
 
 ReadDir : Iterator<Result<String, IoError>> {
-    fn next(mut self): Option<Result<String, IoError>> {
+    fn next(&mut self): Option<Result<String, IoError>> {
         if self.done {
             return Option.None
         }
         let id = self.dir.id
         let mut name = String.new()
         let name_ptr = unsafe { (&mut name) as CPtr<String> }
-        let step = unsafe { offload(|| unsafe { __dir_next(id, mut *name_ptr) }) }
+        let step = unsafe { offload(|| unsafe { __dir_next(id, *name_ptr) }) }
         match step {
             Result.Ok(0) => {
                 self.done = true
@@ -704,7 +704,7 @@ DirEntry {
     /// assert(read_dir_entries("burdin-doc-entry-file").unwrap().next().unwrap().unwrap().is_file())
     /// remove_dir_all("burdin-doc-entry-file").unwrap()
     /// ```
-    fn is_file(self): bool {
+    fn is_file(&self): bool {
         self.kind == FileKind.File
     }
 
@@ -715,7 +715,7 @@ DirEntry {
     /// assert(read_dir_entries("burdin-doc-entry-dir").unwrap().next().unwrap().unwrap().is_dir())
     /// remove_dir_all("burdin-doc-entry-dir").unwrap()
     /// ```
-    fn is_dir(self): bool {
+    fn is_dir(&self): bool {
         self.kind == FileKind.Dir
     }
 
@@ -727,7 +727,7 @@ DirEntry {
     /// assert(!read_dir_entries("burdin-doc-entry-link").unwrap().next().unwrap().unwrap().is_symlink())
     /// remove_dir_all("burdin-doc-entry-link").unwrap()
     /// ```
-    fn is_symlink(self): bool {
+    fn is_symlink(&self): bool {
         self.kind == FileKind.Symlink
     }
 
@@ -740,7 +740,7 @@ DirEntry {
     /// assert_eq(entry.metadata().unwrap().size, 3)
     /// remove_dir_all("burdin-doc-entry-meta").unwrap()
     /// ```
-    fn metadata(self): Result<Metadata, IoError> {
+    fn metadata(&self): Result<Metadata, IoError> {
         metadata(self.path.as_str())
     }
 }
@@ -764,13 +764,13 @@ struct DirEntries {
 }
 
 DirEntries : Iterator<Result<DirEntry, IoError>> {
-    fn next(mut self): Option<Result<DirEntry, IoError>> {
+    fn next(&mut self): Option<Result<DirEntry, IoError>> {
         if self.done {
             return Option.None
         }
         let id = self.dir.id
         let name_ptr = unsafe { (&mut self.name) as CPtr<String> }
-        let step = unsafe { offload(|| unsafe { __dir_next(id, mut *name_ptr) }) }
+        let step = unsafe { offload(|| unsafe { __dir_next(id, *name_ptr) }) }
         let code = match step {
             Result.Ok(0) => {
                 self.done = true
@@ -841,7 +841,7 @@ Path {
     /// assert_eq(Path.unix("burdin-doc-path-list").read_dir().unwrap().len(), 1)
     /// remove_dir_all("burdin-doc-path-list").unwrap()
     /// ```
-    fn read_dir(self): Result<List<String>, IoError> {
+    fn read_dir(&self): Result<List<String>, IoError> {
         read_dir(self.as_str())
     }
 
@@ -853,7 +853,7 @@ Path {
     /// assert_eq(Path.unix("burdin-doc-path-iter").read_dir_iter().unwrap().count(), 1)
     /// remove_dir_all("burdin-doc-path-iter").unwrap()
     /// ```
-    fn read_dir_iter(self): Result<ReadDir, IoError> {
+    fn read_dir_iter(&self): Result<ReadDir, IoError> {
         read_dir_iter(self.as_str())
     }
 
@@ -865,7 +865,7 @@ Path {
     /// assert_eq(Path.unix("burdin-doc-path-entries").read_dir_entries().unwrap().count(), 1)
     /// remove_dir_all("burdin-doc-path-entries").unwrap()
     /// ```
-    fn read_dir_entries(self): Result<DirEntries, IoError> {
+    fn read_dir_entries(&self): Result<DirEntries, IoError> {
         read_dir_entries(self.as_str())
     }
 
@@ -877,7 +877,7 @@ Path {
     /// assert(m.is_file())
     /// remove_file("burdin-doc-path-metadata.txt").unwrap()
     /// ```
-    fn metadata(self): Result<Metadata, IoError> {
+    fn metadata(&self): Result<Metadata, IoError> {
         metadata(self.as_str())
     }
 
@@ -887,7 +887,7 @@ Path {
     /// let p = Path.unix(".").canonicalize().unwrap()
     /// assert(p.len() > 0)
     /// ```
-    fn canonicalize(self): Result<String, IoError> {
+    fn canonicalize(&self): Result<String, IoError> {
         canonicalize(self.as_str())
     }
 
@@ -899,7 +899,7 @@ Path {
     /// assert_eq(Path.unix("burdin-doc-pwalk").walk().unwrap().len(), 2)
     /// remove_dir_all("burdin-doc-pwalk").unwrap()
     /// ```
-    fn walk(self): Result<List<String>, IoError> {
+    fn walk(&self): Result<List<String>, IoError> {
         walk(self.as_str())
     }
 
@@ -912,7 +912,7 @@ Path {
     /// assert_eq(Path.unix("burdin-doc-pglob").walk_glob("**/*.bd").unwrap().len(), 2)
     /// remove_dir_all("burdin-doc-pglob").unwrap()
     /// ```
-    fn walk_glob(self, pattern: str): Result<List<String>, IoError> {
+    fn walk_glob(&self, pattern: str): Result<List<String>, IoError> {
         walk_glob(self.as_str(), pattern)
     }
 }
@@ -976,7 +976,7 @@ OpenOptions {
     /// f.close().unwrap()
     /// remove_file("burdin-doc-options-read.txt").unwrap()
     /// ```
-    fn read(mut self, on: bool) {
+    fn read(&mut self, on: bool) {
         self.read = on
     }
 
@@ -990,7 +990,7 @@ OpenOptions {
     /// f.close().unwrap()
     /// remove_file("burdin-doc-options-write.txt").unwrap()
     /// ```
-    fn write(mut self, on: bool) {
+    fn write(&mut self, on: bool) {
         self.write = on
     }
 
@@ -1006,7 +1006,7 @@ OpenOptions {
     /// assert_eq(read_to_string("burdin-doc-options-append.txt").unwrap(), String.from("ab"))
     /// remove_file("burdin-doc-options-append.txt").unwrap()
     /// ```
-    fn append(mut self, on: bool) {
+    fn append(&mut self, on: bool) {
         self.append = on
     }
 
@@ -1023,7 +1023,7 @@ OpenOptions {
     /// assert_eq(read_to_string("burdin-doc-truncate.txt").unwrap(), String.from(""))
     /// remove_file("burdin-doc-truncate.txt").unwrap()
     /// ```
-    fn truncate(mut self, on: bool) {
+    fn truncate(&mut self, on: bool) {
         self.truncate = on
     }
 
@@ -1038,7 +1038,7 @@ OpenOptions {
     /// assert(exists("burdin-doc-options-create.txt"))
     /// remove_file("burdin-doc-options-create.txt").unwrap()
     /// ```
-    fn create(mut self, on: bool) {
+    fn create(&mut self, on: bool) {
         self.create = on
     }
 
@@ -1054,7 +1054,7 @@ OpenOptions {
     /// assert(options.open("burdin-doc-create-new.txt").is_err())
     /// remove_file("burdin-doc-create-new.txt").unwrap()
     /// ```
-    fn create_new(mut self, on: bool) {
+    fn create_new(&mut self, on: bool) {
         self.create_new = on
     }
 
@@ -1070,7 +1070,7 @@ OpenOptions {
     /// f.close().unwrap()
     /// remove_file("burdin-doc-options-open.txt").unwrap()
     /// ```
-    fn open(self, path: str): Result<File, IoError> {
+    fn open(&self, path: str): Result<File, IoError> {
         if !self.read && !self.write && !self.append {
             return Result.Err(IoError.InvalidInput)
         }
@@ -1165,7 +1165,7 @@ File {
     /// f.close().unwrap()
     /// remove_file("burdin-doc-sync.txt").unwrap()
     /// ```
-    fn sync_all(self): Result<(), IoError> {
+    fn sync_all(&self): Result<(), IoError> {
         let fd = self.fd
         match offload(|| __file_sync(fd)) {
             Result.Ok(()) => Result.Ok(()),
@@ -1190,7 +1190,7 @@ File {
     /// assert_eq(read_to_string("burdin-doc-set-len.txt").unwrap(), String.from("he"))
     /// remove_file("burdin-doc-set-len.txt").unwrap()
     /// ```
-    fn set_len(mut self, size: u64): Result<(), IoError> {
+    fn set_len(&mut self, size: u64): Result<(), IoError> {
         let fd = self.fd
         match offload(|| __file_set_len(fd, size)) {
             Result.Ok(()) => Result.Ok(()),
@@ -1214,7 +1214,7 @@ File {
     /// f.close().unwrap()
     /// remove_file("burdin-doc-close.txt").unwrap()
     /// ```
-    fn close(own self): Result<(), IoError> {
+    fn close(self): Result<(), IoError> {
         let mut me = self
         let fd = me.fd
         me.fd = -1
@@ -1233,10 +1233,10 @@ File {
 }
 
 File : Read {
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         let fd = self.fd
-        let buf_ptr = unsafe { (&mut buf) as CPtr<List<u8>> }
-        match unsafe { offload(|| unsafe { __file_read(fd, mut *buf_ptr, max) }) } {
+        let buf_ptr = unsafe { (&mut *buf) as CPtr<List<u8>> }
+        match unsafe { offload(|| unsafe { __file_read(fd, *buf_ptr, max) }) } {
             Result.Ok(n) => Result.Ok(n),
             Result.Err(_) => {
                 let code = __file_error()
@@ -1251,7 +1251,7 @@ File : Read {
 }
 
 File : Write {
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         let fd = self.fd
         match offload(|| __file_write(fd, data)) {
             Result.Ok(n) => Result.Ok(n),
@@ -1267,13 +1267,13 @@ File : Write {
     }
 
     /// Does nothing: a file handle writes through to the system, so there is no buffer to push out.
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         Result.Ok(())
     }
 }
 
 File : Seek {
-    fn seek(mut self, from: SeekFrom): Result<u64, IoError> {
+    fn seek(&mut self, from: SeekFrom): Result<u64, IoError> {
         let (offset, whence) = match from {
             SeekFrom.Start(n) => (n as i64, 0),
             SeekFrom.End(d) => (d, 2),
@@ -1288,7 +1288,7 @@ File : Seek {
 }
 
 File : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.fd >= 0 {
             let closed = __file_close(self.fd)
             match closed {
@@ -1318,7 +1318,7 @@ fn read(path: str): Result<List<u8>, IoError> {
     let mut bytes = List<u8>.with_capacity(size + 1)
     loop {
         let room = bytes.capacity() - bytes.len()
-        let n = file.read(mut bytes, if room > 0 { room } else { COPY_CHUNK })?
+        let n = file.read(&mut bytes, if room > 0 { room } else { COPY_CHUNK })?
         if n == 0 {
             return Result.Ok(bytes)
         }
@@ -1458,7 +1458,7 @@ priv fn copy_chunks(from: i32, to: i32, total: u64): Result<u64, CopyFailure> {
     let mut chunk = List<u8>.with_capacity(COPY_CHUNK)
     loop {
         chunk.clear()
-        let n = match __file_read(from, mut chunk, COPY_CHUNK) {
+        let n = match __file_read(from, chunk, COPY_CHUNK) {
             Result.Ok(n) => n,
             Result.Err(_) => return Result.Err(CopyFailure.Read(__file_error())),
         }
@@ -1497,7 +1497,7 @@ fn exists(path: str): bool {
 
 priv fn names(path: str): String {
     let mut list = read_dir(path).unwrap()
-    list.sort_by(|a, b| a.cmp(*b))
+    list.sort_by(|a, b| a.cmp(&*b))
     format("{list:?}")
 }
 
@@ -1634,16 +1634,16 @@ priv fn norm_dir_glob_prune(path: str): String {
     path.replace("\\", "/")
 }
 
-priv fn show(list: List<String>): String {
+priv fn show(list: &List<String>): String {
     let mut out = List<String>.new()
-    for item in list {
+    for item in *list {
         out.push(norm_dir_glob_prune(item.as_str()))
     }
     format("{out:?}")
 }
 
 priv fn glob(pattern: str): String {
-    show(walk_glob("prune", pattern).unwrap())
+    show(&walk_glob("prune", pattern).unwrap())
 }
 
 test "dir glob prune" {
@@ -1733,7 +1733,7 @@ test "dir read dir entries" {
     // Stopping after the first entry leaves the rest unread; the drop closes the directory.
     let mut it = read_dir_entries("ents").unwrap()
     let first = it.next().unwrap().unwrap()
-    testout.line(format("first only {}", names.contains(first.name)))
+    testout.line(format("first only {}", names.contains(&first.name)))
 
     testout.line(format("empty {}", read_dir_entries("ents-empty").unwrap().count()))
 
@@ -1792,7 +1792,7 @@ test "dir read dir iter" {
     // Stopping after the first name leaves the rest unread; the drop closes the directory.
     let mut it = read_dir_iter("lazy").unwrap()
     let first = it.next().unwrap().unwrap()
-    testout.line(format("first only {}", names.contains(first)))
+    testout.line(format("first only {}", names.contains(&first)))
 
     testout.line(format("empty {}", read_dir_iter("lazy-empty").unwrap().count()))
 
@@ -1826,9 +1826,9 @@ priv fn norm_dir_walk(path: str): String {
     path.replace("\\", "/")
 }
 
-priv fn show_dir_walk(list: List<String>): String {
+priv fn show_dir_walk(list: &List<String>): String {
     let mut out = List<String>.new()
-    for item in list {
+    for item in *list {
         out.push(norm_dir_walk(item.as_str()))
     }
     format("{out:?}")
@@ -1841,15 +1841,15 @@ test "dir walk" {
     write_file("root/sub/b.txt", "b").unwrap()
     write_file("root/sub/deep/c.txt", "c").unwrap()
     let all = walk("root").unwrap()
-    testout.line(format("all {show_dir_walk(all)}"))
-    testout.line(format("txt {show_dir_walk(walk_glob("root", "**/*.txt").unwrap())}"))
-    testout.line(format("top {show_dir_walk(walk_glob("root", "*.txt").unwrap())}"))
-    testout.line(format("one {show_dir_walk(walk_glob("root", "sub/*").unwrap())}"))
-    testout.line(format("deep {show_dir_walk(walk_glob("root", "sub/**/c.txt").unwrap())}"))
-    testout.line(format("question {show_dir_walk(walk_glob("root", "?.txt").unwrap())}"))
-    testout.line(format("anywhere {show_dir_walk(walk_glob("root", "**/a.txt").unwrap())}"))
-    testout.line(format("under {show_dir_walk(walk_glob("root", "sub/**").unwrap())}"))
-    testout.line(format("none {show_dir_walk(walk_glob("root", "*.bd").unwrap())}"))
+    testout.line(format("all {show_dir_walk(&all)}"))
+    testout.line(format("txt {show_dir_walk(&walk_glob("root", "**/*.txt").unwrap())}"))
+    testout.line(format("top {show_dir_walk(&walk_glob("root", "*.txt").unwrap())}"))
+    testout.line(format("one {show_dir_walk(&walk_glob("root", "sub/*").unwrap())}"))
+    testout.line(format("deep {show_dir_walk(&walk_glob("root", "sub/**/c.txt").unwrap())}"))
+    testout.line(format("question {show_dir_walk(&walk_glob("root", "?.txt").unwrap())}"))
+    testout.line(format("anywhere {show_dir_walk(&walk_glob("root", "**/a.txt").unwrap())}"))
+    testout.line(format("under {show_dir_walk(&walk_glob("root", "sub/**").unwrap())}"))
+    testout.line(format("none {show_dir_walk(&walk_glob("root", "*.bd").unwrap())}"))
     let again = walk("root").unwrap()
     testout.line(format("stable {}", format("{again:?}") == format("{all:?}")))
     let root = Path.new("root")
@@ -1928,7 +1928,7 @@ test "file errors" {
     writing.create(true)
     let mut write_only = writing.open("access.txt").unwrap()
     let mut buf = List<u8>.new()
-    testout.line(format("write-only read {}", write_only.read(mut buf, 1).is_err()))
+    testout.line(format("write-only read {}", write_only.read(&mut buf, 1).is_err()))
     let mut read_only = File.open("access.txt").unwrap()
     let y = "y".to_utf8()
     testout.line(format("read-only write {}", read_only.write(y[0..y.len()]).is_err()))
@@ -1951,7 +1951,7 @@ test "file errors" {
 // File handles and the byte-level whole-file helpers (spec/stdlib.md, "Files and file handles"). A file is a
 // sequence of bytes on every system: 0x00, 0xFF, and bytes that are not valid UTF-8 come back exactly.
 
-priv fn same_bytes(a: List<u8>, b: List<u8>): bool {
+priv fn same_bytes(a: &List<u8>, b: &List<u8>): bool {
     if a.len() != b.len() {
         return false
     }
@@ -2013,15 +2013,15 @@ test "file handles" {
     let mut numbered = File.open("digits.txt").unwrap()
     let mut middle = List<u8>.new()
     numbered.seek(SeekFrom.Start(3)).unwrap()
-    let n = numbered.read(mut middle, 2).unwrap()
+    let n = numbered.read(&mut middle, 2).unwrap()
     testout.line(format("seek {} {}", n, from_utf8(middle[0..middle.len()]).unwrap()))
     let mut end = List<u8>.new()
     numbered.seek(SeekFrom.End(-2)).unwrap()
-    let m = numbered.read(mut end, 2).unwrap()
+    let m = numbered.read(&mut end, 2).unwrap()
     testout.line(format("seek end {} {}", m, from_utf8(end[0..end.len()]).unwrap()))
     testout.line(format("seek position {}", numbered.seek(SeekFrom.Current(0)).unwrap()))
     let mut none = List<u8>.new()
-    testout.line(format("seek eof {}", numbered.read(mut none, 4).unwrap()))
+    testout.line(format("seek eof {}", numbered.read(&mut none, 4).unwrap()))
 
     // `set_len` cuts the file and extends it with zeros.
     let mut resized = File.create("len.txt").unwrap()
@@ -2035,7 +2035,7 @@ test "file handles" {
 
     // `fs.copy_file` copies the bytes; `fs.exists` asks the system.
     let copied = fs.copy_file("data.bin", "copy.bin").unwrap()
-    testout.line(format("copy {} {}", copied, same_bytes(read("data.bin").unwrap(), read("copy.bin").unwrap())))
+    testout.line(format("copy {} {}", copied, same_bytes(&read("data.bin").unwrap(), &read("copy.bin").unwrap())))
     testout.line(format("exists {} {}", fs.exists("data.bin"), fs.exists("no-such-file")))
 
     // Dropping the handle closes it, so the file can be removed at once on every system.
@@ -2056,7 +2056,7 @@ test "file handles" {
     read_write.write_all(text[0..text.len()]).unwrap()
     read_write.seek(SeekFrom.Start(0)).unwrap()
     let mut back = List<u8>.new()
-    let n = read_write.read(mut back, 5).unwrap()
+    let n = read_write.read(&mut back, 5).unwrap()
     testout.line(format("options {} {}", n, from_utf8(back[0..back.len()]).unwrap()))
 
     // The buffered wrappers take a file handle like any other reader or writer.
@@ -2099,7 +2099,7 @@ test "file in task" {
     let reader = task.spawn(|| {
         let mut file = File.open("io-task.txt").unwrap()
         let mut buf = List<u8>.new()
-        let n = file.read(mut buf, 64).unwrap()
+        let n = file.read(&mut buf, 64).unwrap()
         testout.line(format("read {} bytes", n))
         n
     })

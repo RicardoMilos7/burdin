@@ -168,7 +168,8 @@ fn collect_mutants_in_expr(
         | tir::ExprKind::Field(inner, _)
         | tir::ExprKind::Return(Some(inner))
         | tir::ExprKind::Break { value: Some(inner), .. }
-        | tir::ExprKind::BoxAny { value: inner, .. } => {
+        | tir::ExprKind::BoxAny { value: inner, .. }
+        | tir::ExprKind::AnyView { place: inner, .. } => {
             collect_mutants_in_expr(program, func_idx, inner, in_loop_cond, ordinal, out);
         }
         tir::ExprKind::If(c, t, e) => {
@@ -320,7 +321,8 @@ fn mutate_expr(
         | tir::ExprKind::Field(inner, _)
         | tir::ExprKind::Return(Some(inner))
         | tir::ExprKind::Break { value: Some(inner), .. }
-        | tir::ExprKind::BoxAny { value: inner, .. } => {
+        | tir::ExprKind::BoxAny { value: inner, .. }
+        | tir::ExprKind::AnyView { place: inner, .. } => {
             mutate_expr(option_ids, inner, in_loop_cond, target, ordinal, apply, kind, saved)
         }
         tir::ExprKind::If(c, t, e) => {
@@ -476,6 +478,8 @@ pub(crate) fn run(args: &Args) -> ExitCode {
     };
     let mut program = fe.program.expect("test mode produces a program");
     let sources = fe.sources;
+    // Every binary links what the package and its dependencies link (`spec/packages.md`, PKG34).
+    let libs = fe.rust_libs;
     let test_count = program.tests.len();
     if test_count == 0 {
         eprintln!("note: no tests found to run against mutants");
@@ -491,7 +495,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
     };
     // Emit baseline binary and verify tests pass before mutating.
     let baseline_exe = tmp.path.join("baseline").with_extension(std::env::consts::EXE_EXTENSION);
-    if let Err(code) = emit_program(&program, &sources, "mutate_baseline", &baseline_exe, &options, &[], &[]) {
+    if let Err(code) = emit_program(&program, &sources, "mutate_baseline", &baseline_exe, &options, &libs, &[]) {
         return code;
     }
     let baseline_start = Instant::now();
@@ -547,7 +551,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
             &mut saved,
         );
         let exe = tmp.path.join(format!("mutant_{mi}")).with_extension(std::env::consts::EXE_EXTENSION);
-        let built = emit_program(&program, &sources, &format!("mutant_{mi}"), &exe, &options, &[], &[]).is_ok();
+        let built = emit_program(&program, &sources, &format!("mutant_{mi}"), &exe, &options, &libs, &[]).is_ok();
         let mut ord_rev = 0usize;
         mutate_block(
             &option_ids,

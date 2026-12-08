@@ -44,11 +44,11 @@ TrustStore {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let store = TrustStore.from_pem(cert.to_pem().as_str()).unwrap()
     /// assert_eq(store.len(), 1)
-    /// assert(store.contains(cert))
+    /// assert(store.contains(&cert))
     /// ```
     fn from_pem(text: str): Result<TrustStore, X509Error> {
         let mut store = TrustStore.new()
@@ -69,15 +69,15 @@ TrustStore {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let mut store = TrustStore.new()
     /// store.add(cert.clone())
     /// store.add(cert.clone())
     /// assert_eq(store.len(), 1)
     /// ```
-    fn add(mut self, own cert: Certificate) {
-        if !self.contains(cert) {
+    fn add(&mut self, cert: Certificate) {
+        if !self.contains(&cert) {
             self.roots.push(cert)
         }
     }
@@ -90,14 +90,14 @@ TrustStore {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let mut store = TrustStore.new()
-    /// assert(!store.contains(cert))
+    /// assert(!store.contains(&cert))
     /// store.add(cert.clone())
-    /// assert(store.contains(cert))
+    /// assert(store.contains(&cert))
     /// ```
-    fn contains(self, cert: Certificate): bool {
+    fn contains(&self, cert: &Certificate): bool {
         for r in self.roots.as_slice() {
             if r.to_der() == cert.to_der() {
                 return true
@@ -114,26 +114,41 @@ TrustStore {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let mut store = TrustStore.new()
     /// store.add(cert.clone())
     /// assert_eq(store.len(), 1)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.roots.len()
     }
 }
 
 /// Fetches missing intermediate certificates (AIA `caIssuers`) or CRLs (`cRLDistributionPoints`) by URL.
+///
+/// ```
+/// # use x509.{ChainFetcher}
+/// struct Offline {}
+///
+/// Offline : ChainFetcher {
+///     fn fetch(&self, url: str): Option<List<u8>> {
+///         let _ = url
+///         Option.None
+///     }
+/// }
+///
+/// let offline = Offline {}
+/// assert(offline.fetch("http://example.test/ca.der").is_none())
+/// ```
 interface ChainFetcher {
-    fn fetch(self, url: str): Option<List<u8>>
+    fn fetch(&self, url: str): Option<List<u8>>
 }
 
 priv struct NoFetcher {}
 
 NoFetcher : ChainFetcher {
-    fn fetch(self, url: str): Option<List<u8>> {
+    fn fetch(&self, url: str): Option<List<u8>> {
         Option.None
     }
 }
@@ -223,24 +238,24 @@ VerifyOptions {
 /// let root_key = PrivateKey.generate_ed25519()
 /// let mut root_builder = CertificateBuilder.new(Name.parse("CN=Example Root").unwrap(), root_key.public_key())
 /// root_builder.ca(Option.None)
-/// let root = root_builder.self_signed(root_key).unwrap()
+/// let root = root_builder.self_signed(&root_key).unwrap()
 ///
 /// let leaf_key = PrivateKey.generate_ec(Curve.P256)
 /// let mut leaf_builder = CertificateBuilder.new(Name.parse("CN=www.example.test").unwrap(), leaf_key.public_key())
 /// leaf_builder.dns_name("www.example.test")
-/// let leaf = leaf_builder.sign(root, root_key).unwrap()
+/// let leaf = leaf_builder.sign(&root, &root_key).unwrap()
 ///
 /// let mut store = TrustStore.new()
 /// store.add(root.clone())
 /// let mut options = VerifyOptions.new()
 /// options.hostname = Option.Some("www.example.test".to_string())
-/// let path = verify_chain(leaf, List<Certificate>.new().as_slice(), store, options).unwrap()
+/// let path = verify_chain(&leaf, List<Certificate>.new().as_slice(), &store, &options).unwrap()
 /// assert_eq(path.len(), 2)
 ///
 /// options.hostname = Option.Some("mail.example.test".to_string())
-/// assert(verify_chain(leaf, List<Certificate>.new().as_slice(), store, options).is_err())
+/// assert(verify_chain(&leaf, List<Certificate>.new().as_slice(), &store, &options).is_err())
 /// ```
-fn verify_chain(leaf: Certificate, intermediates: [Certificate], store: TrustStore, options: VerifyOptions): Result<
+fn verify_chain(leaf: &Certificate, intermediates: [Certificate], store: &TrustStore, options: &VerifyOptions): Result<
     List<Certificate>,
     X509Error,
 > {
@@ -256,43 +271,67 @@ fn verify_chain(leaf: Certificate, intermediates: [Certificate], store: TrustSto
 /// # use x509.{Certificate, CertificateBuilder, Name, PrivateKey, TrustStore, VerifyOptions, verify_chain_policies}
 /// # let key = PrivateKey.generate_ed25519()
 /// # let mut b = CertificateBuilder.new(Name.parse("CN=Example").unwrap(), key.public_key())
-/// # let cert = b.self_signed(key).unwrap()
+/// # let cert = b.self_signed(&key).unwrap()
 /// # let mut store = TrustStore.new()
 /// # store.add(cert.clone())
-/// let (path, policies) = verify_chain_policies(cert, List<Certificate>.new().as_slice(), store, VerifyOptions.new()).unwrap()
+/// let (path, policies) = verify_chain_policies(&cert, List<Certificate>.new().as_slice(), &store, &VerifyOptions.new()).unwrap()
 /// assert_eq(path.len(), 1)
 /// assert(policies.is_empty())
 /// ```
 fn verify_chain_policies(
-    leaf: Certificate,
+    leaf: &Certificate,
     intermediates: [Certificate],
-    store: TrustStore,
-    options: VerifyOptions,
+    store: &TrustStore,
+    options: &VerifyOptions,
 ): Result<(List<Certificate>, List<String>), X509Error> {
-    verify_chain_with_fetcher(leaf, intermediates, store, options, NoFetcher {})
+    verify_chain_with_fetcher(leaf, intermediates, store, options, &NoFetcher {})
 }
 
 /// Validates a path like `verify_chain_policies`, calling `fetcher` for missing intermediates (AIA `caIssuers`)
 /// and CRLs (`cRLDistributionPoints`).
+///
+/// ```
+/// # use x509.{Certificate, CertificateBuilder, ChainFetcher, Name, PrivateKey, TrustStore, VerifyOptions}
+/// # use x509.{verify_chain_with_fetcher}
+/// struct Offline {}
+///
+/// Offline : ChainFetcher {
+///     fn fetch(&self, url: str): Option<List<u8>> {
+///         let _ = url
+///         Option.None
+///     }
+/// }
+///
+/// # let key = PrivateKey.generate_ed25519()
+/// # let mut b = CertificateBuilder.new(Name.parse("CN=Example").unwrap(), key.public_key())
+/// # let cert = b.self_signed(&key).unwrap()
+/// # let mut store = TrustStore.new()
+/// # store.add(cert.clone())
+/// let offline = Offline {}
+/// let no_intermediates = List<Certificate>.new()
+/// let (path, _) =
+///     verify_chain_with_fetcher(&cert, no_intermediates.as_slice(), &store, &VerifyOptions.new(), &offline).unwrap()
+/// assert_eq(path.len(), 1)
+/// ```
 fn verify_chain_with_fetcher(
-    leaf: Certificate,
+    leaf: &Certificate,
     intermediates: [Certificate],
-    store: TrustStore,
-    options: VerifyOptions,
-    fetcher: any ChainFetcher,
+    store: &TrustStore,
+    options: &VerifyOptions,
+    fetcher: &any ChainFetcher,
 ): Result<(List<Certificate>, List<String>), X509Error> {
     // A leaf that is itself trusted needs no path.
     if store.contains(leaf) {
         check_time(leaf, options.time)?
         check_leaf(leaf, options)?
         let mut path = List<Certificate>.new()
-        path.push(leaf.clone())
+        path.push((*leaf).clone())
         return Result.Ok((path, List<String>.new()))
     }
     let mut path = List<Certificate>.new()
-    path.push(leaf.clone())
+    path.push((*leaf).clone())
     let mut first_error: Option<X509Error> = Option.None
-    match build(mut path, intermediates, store, options, fetcher, mut first_error) {
+    match build(&mut path, intermediates, store, options, fetcher, &mut first_error) {
         Option.Some(found) => Result.Ok(found),
         Option.None => match first_error {
             Option.Some(e) => Result.Err(e),
@@ -304,26 +343,26 @@ fn verify_chain_with_fetcher(
 // Extends `path` (leaf first) toward an anchor; returns the first path that validates. The first validation error
 // of a path that reached an anchor is kept in `first_error`.
 priv fn build(
-    mut path: List<Certificate>,
+    path: &mut List<Certificate>,
     intermediates: [Certificate],
-    store: TrustStore,
-    options: VerifyOptions,
-    fetcher: any ChainFetcher,
-    mut first_error: Option<X509Error>,
+    store: &TrustStore,
+    options: &VerifyOptions,
+    fetcher: &any ChainFetcher,
+    first_error: &mut Option<X509Error>,
 ): Option<(List<Certificate>, List<String>)> {
     let current = path[path.len() - 1].clone()
     // anchors first
     for root in store.roots.as_slice() {
-        if is_candidate_issuer(root, current) && !in_path(path.as_slice(), root) {
-            match validate(path.as_slice(), root, options, fetcher) {
+        if is_candidate_issuer(&root, &current) && !in_path(path.as_slice(), &root) {
+            match validate(path.as_slice(), &root, options, fetcher) {
                 Result.Ok(policies) => {
-                    let mut full = path.clone()
+                    let mut full = (*path).clone()
                     full.push(root.clone())
                     return Option.Some((full, policies))
                 }
                 Result.Err(e) => {
                     if first_error.is_none() {
-                        first_error = Option.Some(e)
+                        *first_error = Option.Some(e)
                     }
                 }
             }
@@ -331,14 +370,14 @@ priv fn build(
     }
     if path.len() + 1 >= options.max_depth {
         if first_error.is_none() {
-            first_error = Option.Some(X509Error.TooDeep)
+            *first_error = Option.Some(X509Error.TooDeep)
         }
         return Option.None
     }
     for c in intermediates {
-        if is_candidate_issuer(c, current) && !in_path(path.as_slice(), c) && !store.contains(c) {
+        if is_candidate_issuer(&c, &current) && !in_path(path.as_slice(), &c) && !store.contains(&c) {
             path.push(c.clone())
-            match build(mut path, intermediates, store, options, fetcher, mut first_error) {
+            match build(path, intermediates, store, options, fetcher, first_error) {
                 Option.Some(found) => return Option.Some(found),
                 Option.None => {}
             }
@@ -346,13 +385,13 @@ priv fn build(
             let _ = path.pop()
         }
     }
-    for url in aia_ca_issuers_urls(current).as_slice() {
+    for url in aia_ca_issuers_urls(&current).as_slice() {
         match fetcher.fetch(url.as_str()) {
             Option.Some(bytes) => {
                 for c in parse_fetched_certs(bytes.as_slice()).as_slice() {
-                    if is_candidate_issuer(c, current) && !in_path(path.as_slice(), c) && !store.contains(c) {
+                    if is_candidate_issuer(&c, &current) && !in_path(path.as_slice(), &c) && !store.contains(&c) {
                         path.push(c.clone())
-                        match build(mut path, intermediates, store, options, fetcher, mut first_error) {
+                        match build(path, intermediates, store, options, fetcher, first_error) {
                             Option.Some(found) => return Option.Some(found),
                             Option.None => {}
                         }
@@ -366,7 +405,7 @@ priv fn build(
     Option.None
 }
 
-priv fn in_path(path: [Certificate], c: Certificate): bool {
+priv fn in_path(path: [Certificate], c: &Certificate): bool {
     for p in path {
         if p.to_der() == c.to_der() {
             return true
@@ -376,8 +415,8 @@ priv fn in_path(path: [Certificate], c: Certificate): bool {
 }
 
 // `issuer` could have issued `cert`: its subject is the issuer name, and the key identifiers agree when both exist.
-priv fn is_candidate_issuer(issuer: Certificate, cert: Certificate): bool {
-    if !issuer.subject.matches(cert.issuer) {
+priv fn is_candidate_issuer(issuer: &Certificate, cert: &Certificate): bool {
+    if !issuer.subject.matches(&cert.issuer) {
         return false
     }
     match cert.authority_key_id {
@@ -404,7 +443,7 @@ priv fn handled(oid: str): bool {
         || oid == oids.EXT_INHIBIT_ANY_POLICY
 }
 
-priv fn check_time(cert: Certificate, t: DateTime): Result<(), X509Error> {
+priv fn check_time(cert: &Certificate, t: DateTime): Result<(), X509Error> {
     if t < cert.not_before {
         return Result.Err(X509Error.NotYetValid { subject: cert.subject.to_string() })
     }
@@ -414,7 +453,7 @@ priv fn check_time(cert: Certificate, t: DateTime): Result<(), X509Error> {
     Result.Ok(())
 }
 
-priv fn check_leaf(leaf: Certificate, options: VerifyOptions): Result<(), X509Error> {
+priv fn check_leaf(leaf: &Certificate, options: &VerifyOptions): Result<(), X509Error> {
     match options.purpose {
         Option.Some(p) => check_purpose(leaf, p.as_str())?,
         Option.None => {}
@@ -430,7 +469,7 @@ priv fn check_leaf(leaf: Certificate, options: VerifyOptions): Result<(), X509Er
     Result.Ok(())
 }
 
-priv fn check_purpose(cert: Certificate, purpose: str): Result<(), X509Error> {
+priv fn check_purpose(cert: &Certificate, purpose: str): Result<(), X509Error> {
     match cert.ext_key_usage {
         Option.Some(usages) => {
             for u in usages.as_slice() {
@@ -447,14 +486,14 @@ priv fn check_purpose(cert: Certificate, purpose: str): Result<(), X509Error> {
 // RFC 5280 6.1: `path` is leaf first, `anchor` issued the last certificate of `path`.
 priv fn validate(
     path: [Certificate],
-    anchor: Certificate,
-    options: VerifyOptions,
-    fetcher: any ChainFetcher,
+    anchor: &Certificate,
+    options: &VerifyOptions,
+    fetcher: &any ChainFetcher,
 ): Result<List<String>, X509Error> {
     let t = options.time
     check_time(anchor, t)?
     let mut working_key = anchor.public_key()?
-    let mut working_issuer = anchor.clone()
+    let mut working_issuer = (*anchor).clone()
     let mut constraints = List<NameConstraints>.new()
     match anchor.name_constraints {
         Option.Some(nc) => constraints.push(nc.clone()),
@@ -474,26 +513,26 @@ priv fn validate(
         let cert = path[k].clone()
         let is_leaf = k == 0
         // (a) signature, validity, revocation, and name chaining
-        if !working_issuer.subject.matches(cert.issuer) {
+        if !working_issuer.subject.matches(&cert.issuer) {
             return Result.Err(X509Error.UnknownIssuer { subject: cert.subject.to_string() })
         }
-        cert.verify_signature(working_key)?
-        check_time(cert, t)?
-        check_revocation(cert, working_issuer, working_key, options, fetcher)?
+        cert.verify_signature(&working_key)?
+        check_time(&cert, t)?
+        check_revocation(&cert, &working_issuer, &working_key, options, fetcher)?
         // (b, c) name constraints, for every certificate but a self-issued intermediate
         if is_leaf || !cert.is_self_issued() {
             for nc in constraints.as_slice() {
-                check_name_constraints(cert, nc)?
+                check_name_constraints(&cert, &nc)?
             }
         }
         // (d, e, f) certificate policies (RFC 5280 6.1.3)
-        let cert_policies = parse_cert_policies(cert)?
+        let cert_policies = parse_cert_policies(&cert)?
         match cert_policies {
             Option.Some(p_oids) => {
                 match policy_tree {
                     Option.Some(mut tree) => {
                         let allow_any = inhibit_any_policy > 0 || (!is_leaf && cert.is_self_issued())
-                        policy_tree = process_cert_policies(mut tree, depth, p_oids.as_slice(), allow_any)
+                        policy_tree = process_cert_policies(&mut tree, depth, p_oids.as_slice(), allow_any)
                     }
                     Option.None => {}
                 }
@@ -513,7 +552,7 @@ priv fn validate(
         }
         if !is_leaf {
             // (a, b) policy mappings (RFC 5280 6.1.4)
-            let mappings = parse_policy_mappings(cert)?
+            let mappings = parse_policy_mappings(&cert)?
             match mappings {
                 Option.Some(maps) => {
                     for pair in maps.as_slice() {
@@ -524,9 +563,9 @@ priv fn validate(
                     match policy_tree {
                         Option.Some(mut tree) => {
                             if policy_mapping > 0 {
-                                policy_tree = apply_policy_mappings(mut tree, depth, maps.as_slice())
+                                policy_tree = apply_policy_mappings(&mut tree, depth, maps.as_slice())
                             } else {
-                                policy_tree = inhibit_policy_mappings(mut tree, depth, maps.as_slice())
+                                policy_tree = inhibit_policy_mappings(&mut tree, depth, maps.as_slice())
                             }
                         }
                         Option.None => {}
@@ -547,7 +586,7 @@ priv fn validate(
                 }
             }
             // (i) policyConstraints
-            match parse_policy_constraints(cert)? {
+            match parse_policy_constraints(&cert)? {
                 Option.Some((req_exp, inh_map)) => {
                     match req_exp {
                         Option.Some(skip) => {
@@ -569,7 +608,7 @@ priv fn validate(
                 Option.None => {}
             }
             // (j) inhibitAnyPolicy
-            match parse_inhibit_any_policy(cert)? {
+            match parse_inhibit_any_policy(&cert)? {
                 Option.Some(skip) => {
                     if skip < inhibit_any_policy {
                         inhibit_any_policy = skip
@@ -615,7 +654,7 @@ priv fn validate(
             }
             // a CA that restricts its extended key usages must allow the purpose too
             match options.purpose {
-                Option.Some(p) => check_purpose(cert, p.as_str())?,
+                Option.Some(p) => check_purpose(&cert, p.as_str())?,
                 Option.None => {}
             }
             match cert.name_constraints.clone() {
@@ -631,7 +670,7 @@ priv fn validate(
     if !leaf.is_self_issued() && explicit_policy > 0 {
         explicit_policy = explicit_policy - 1
     }
-    match parse_policy_constraints(leaf)? {
+    match parse_policy_constraints(&leaf)? {
         Option.Some((req_exp, _)) => match req_exp {
             Option.Some(skip) => {
                 if skip < explicit_policy {
@@ -642,11 +681,11 @@ priv fn validate(
         }
         Option.None => {}
     }
-    let out_policies = intersect_user_policies(policy_tree, n, options.policies.as_slice())
+    let out_policies = intersect_user_policies(&policy_tree, n, options.policies.as_slice())
     if explicit_policy == 0 && out_policies.is_none() {
         return Result.Err(X509Error.Policy { subject: leaf.subject.to_string() })
     }
-    check_leaf(leaf, options)?
+    check_leaf(&leaf, options)?
     match out_policies {
         Option.Some(list) => Result.Ok(list),
         Option.None => Result.Ok(List<String>.new()),
@@ -682,7 +721,7 @@ priv fn list_has_str(list: [String], target: str): bool {
     false
 }
 
-priv fn prune_tree(mut tree: List<List<PolicyNode>>): Option<List<List<PolicyNode>>> {
+priv fn prune_tree(tree: &mut List<List<PolicyNode>>): Option<List<List<PolicyNode>>> {
     let mut d = tree.len() - 1
     while d > 0 {
         let mut keep_parent = List<bool>.new()
@@ -725,12 +764,12 @@ priv fn prune_tree(mut tree: List<List<PolicyNode>>): Option<List<List<PolicyNod
     if tree[0].is_empty() {
         Option.None
     } else {
-        Option.Some(tree.clone())
+        Option.Some((*tree).clone())
     }
 }
 
 priv fn process_cert_policies(
-    mut tree: List<List<PolicyNode>>,
+    tree: &mut List<List<PolicyNode>>,
     depth: usize,
     cert_policies: [String],
     allow_any: bool,
@@ -795,11 +834,11 @@ priv fn process_cert_policies(
         return Option.None
     }
     tree.push(next)
-    prune_tree(mut tree)
+    prune_tree(tree)
 }
 
 priv fn apply_policy_mappings(
-    mut tree: List<List<PolicyNode>>,
+    tree: &mut List<List<PolicyNode>>,
     depth: usize,
     maps: [(String, String)],
 ): Option<List<List<PolicyNode>>> {
@@ -843,11 +882,11 @@ priv fn apply_policy_mappings(
             }
         }
     }
-    Option.Some(tree.clone())
+    Option.Some((*tree).clone())
 }
 
 priv fn inhibit_policy_mappings(
-    mut tree: List<List<PolicyNode>>,
+    tree: &mut List<List<PolicyNode>>,
     depth: usize,
     maps: [(String, String)],
 ): Option<List<List<PolicyNode>>> {
@@ -868,15 +907,15 @@ priv fn inhibit_policy_mappings(
         return Option.None
     }
     tree[depth] = kept
-    prune_tree(mut tree)
+    prune_tree(tree)
 }
 
 priv fn intersect_user_policies(
-    tree_opt: Option<List<List<PolicyNode>>>,
+    tree_opt: &Option<List<List<PolicyNode>>>,
     depth: usize,
     user_policies: [String],
 ): Option<List<String>> {
-    let tree = match tree_opt {
+    let tree = match *tree_opt {
         Option.Some(t) => t.clone(),
         Option.None => return Option.None,
     }
@@ -946,7 +985,7 @@ priv fn intersect_user_policies(
     }
 }
 
-priv fn find_ext_bytes(cert: Certificate, oid: str): Option<List<u8>> {
+priv fn find_ext_bytes(cert: &Certificate, oid: str): Option<List<u8>> {
     for e in cert.extensions.as_slice() {
         if e.oid.is(oid) {
             return Option.Some(e.value.clone())
@@ -955,7 +994,7 @@ priv fn find_ext_bytes(cert: Certificate, oid: str): Option<List<u8>> {
     Option.None
 }
 
-priv fn parse_cert_policies(cert: Certificate): Result<Option<List<String>>, X509Error> {
+priv fn parse_cert_policies(cert: &Certificate): Result<Option<List<String>>, X509Error> {
     let bytes = match find_ext_bytes(cert, oids.EXT_CERTIFICATE_POLICIES) {
         Option.Some(b) => b,
         Option.None => return Result.Ok(Option.None),
@@ -980,7 +1019,7 @@ priv fn parse_cert_policies(cert: Certificate): Result<Option<List<String>>, X50
     Result.Ok(Option.Some(out))
 }
 
-priv fn parse_policy_mappings(cert: Certificate): Result<Option<List<(String, String)>>, X509Error> {
+priv fn parse_policy_mappings(cert: &Certificate): Result<Option<List<(String, String)>>, X509Error> {
     let bytes = match find_ext_bytes(cert, oids.EXT_POLICY_MAPPINGS) {
         Option.Some(b) => b,
         Option.None => return Result.Ok(Option.None),
@@ -1011,7 +1050,7 @@ priv fn parse_non_neg_int(bytes: [u8]): Result<usize, X509Error> {
     Result.Ok(v)
 }
 
-priv fn parse_policy_constraints(cert: Certificate): Result<Option<(Option<usize>, Option<usize>)>, X509Error> {
+priv fn parse_policy_constraints(cert: &Certificate): Result<Option<(Option<usize>, Option<usize>)>, X509Error> {
     let bytes = match find_ext_bytes(cert, oids.EXT_POLICY_CONSTRAINTS) {
         Option.Some(b) => b,
         Option.None => return Result.Ok(Option.None),
@@ -1033,7 +1072,7 @@ priv fn parse_policy_constraints(cert: Certificate): Result<Option<(Option<usize
     Result.Ok(Option.Some((req, inh)))
 }
 
-priv fn parse_inhibit_any_policy(cert: Certificate): Result<Option<usize>, X509Error> {
+priv fn parse_inhibit_any_policy(cert: &Certificate): Result<Option<usize>, X509Error> {
     let bytes = match find_ext_bytes(cert, oids.EXT_INHIBIT_ANY_POLICY) {
         Option.Some(b) => b,
         Option.None => return Result.Ok(Option.None),
@@ -1049,16 +1088,16 @@ priv fn parse_inhibit_any_policy(cert: Certificate): Result<Option<usize>, X509E
 }
 
 priv fn check_revocation(
-    cert: Certificate,
-    issuer: Certificate,
-    issuer_key: PublicKey,
-    options: VerifyOptions,
-    fetcher: any ChainFetcher,
+    cert: &Certificate,
+    issuer: &Certificate,
+    issuer_key: &PublicKey,
+    options: &VerifyOptions,
+    fetcher: &any ChainFetcher,
 ): Result<(), X509Error> {
     let mut checked = false
     for crl in options.crls.as_slice() {
-        if crl.issuer.matches(cert.issuer) {
-            match check_one_crl(cert, issuer, issuer_key, options.time, crl)? {
+        if crl.issuer.matches(&cert.issuer) {
+            match check_one_crl(cert, issuer, issuer_key, options.time, &crl)? {
                 true => checked = true,
                 false => {}
             }
@@ -1070,8 +1109,8 @@ priv fn check_revocation(
                 Option.Some(bytes) => {
                     match parse_fetched_crl(bytes.as_slice()) {
                         Option.Some(crl) => {
-                            if crl.issuer.matches(cert.issuer) {
-                                let _ = check_one_crl(cert, issuer, issuer_key, options.time, crl)?
+                            if crl.issuer.matches(&cert.issuer) {
+                                let _ = check_one_crl(cert, issuer, issuer_key, options.time, &crl)?
                                 break
                             }
                         }
@@ -1086,7 +1125,13 @@ priv fn check_revocation(
 }
 
 // Returns true if the CRL's signature matched `issuer_key` (and the CRL was valid and did not revoke `cert`).
-priv fn check_one_crl(cert: Certificate, issuer: Certificate, issuer_key: PublicKey, time: DateTime, crl: Crl): Result<
+priv fn check_one_crl(
+    cert: &Certificate,
+    issuer: &Certificate,
+    issuer_key: &PublicKey,
+    time: DateTime,
+    crl: &Crl,
+): Result<
     bool,
     X509Error,
 > {
@@ -1128,7 +1173,7 @@ priv fn check_one_crl(cert: Certificate, issuer: Certificate, issuer_key: Public
     Result.Ok(true)
 }
 
-priv fn aia_ca_issuers_urls(cert: Certificate): List<String> {
+priv fn aia_ca_issuers_urls(cert: &Certificate): List<String> {
     let mut urls = List<String>.new()
     let bytes = match find_ext_bytes(cert, oids.EXT_AUTHORITY_INFO_ACCESS) {
         Option.Some(b) => b,
@@ -1149,7 +1194,7 @@ priv fn aia_ca_issuers_urls(cert: Certificate): List<String> {
             Result.Err(_) => return urls,
         }
         if method.is(oids.AD_CA_ISSUERS) {
-            match GeneralName.read(mut ad) {
+            match GeneralName.read(&mut ad) {
                 Result.Ok(GeneralName.Uri(u)) => urls.push(u),
                 // lint: allow(else_on_local_enum)
                 else => {}
@@ -1159,7 +1204,7 @@ priv fn aia_ca_issuers_urls(cert: Certificate): List<String> {
     urls
 }
 
-priv fn crl_dp_urls(cert: Certificate): List<String> {
+priv fn crl_dp_urls(cert: &Certificate): List<String> {
     let mut urls = List<String>.new()
     let bytes = match find_ext_bytes(cert, oids.EXT_CRL_DISTRIBUTION_POINTS) {
         Option.Some(b) => b,
@@ -1182,7 +1227,7 @@ priv fn crl_dp_urls(cert: Certificate): List<String> {
                         match dpn.read_tagged(context_tag(0, true)) {
                             Result.Ok(mut names) => {
                                 while !names.is_empty() {
-                                    match GeneralName.read(mut names) {
+                                    match GeneralName.read(&mut names) {
                                         Result.Ok(GeneralName.Uri(u)) => urls.push(u),
                                         // lint: allow(else_on_local_enum)
                                         else => {}
@@ -1232,7 +1277,7 @@ priv fn parse_fetched_crl(bytes: [u8]): Option<Crl> {
 
 // ----- name constraints ------------------------------------------------------------------------------------------
 
-priv fn check_name_constraints(cert: Certificate, nc: NameConstraints): Result<(), X509Error> {
+priv fn check_name_constraints(cert: &Certificate, nc: &NameConstraints): Result<(), X509Error> {
     // The names of the certificate: its subject as a directory name, and the subjectAltName entries. Email
     // addresses in the subject (emailAddress) are checked as rfc822Names too.
     let mut names = List<GeneralName>.new()
@@ -1248,7 +1293,7 @@ priv fn check_name_constraints(cert: Certificate, nc: NameConstraints): Result<(
     }
     for name in names.as_slice() {
         for ex in nc.excluded.as_slice() {
-            if same_form(name, ex) && within(name, ex) {
+            if same_form(&name, &ex) && within(&name, &ex) {
                 return Result.Err(
                     X509Error.NameConstraints { subject: cert.subject.to_string(), name: name.to_string() },
                 )
@@ -1257,9 +1302,9 @@ priv fn check_name_constraints(cert: Certificate, nc: NameConstraints): Result<(
         let mut restricted = false
         let mut allowed = false
         for p in nc.permitted.as_slice() {
-            if same_form(name, p) {
+            if same_form(&name, &p) {
                 restricted = true
-                if within(name, p) {
+                if within(&name, &p) {
                     allowed = true
                 }
             }
@@ -1272,8 +1317,8 @@ priv fn check_name_constraints(cert: Certificate, nc: NameConstraints): Result<(
 }
 
 // A number for each form of name, the same for two names of the same form (0 for forms that are not constrained).
-priv fn form(n: GeneralName): u8 {
-    match n {
+priv fn form(n: &GeneralName): u8 {
+    match *n {
         GeneralName.Dns(_) => 1,
         GeneralName.Email(_) => 2,
         GeneralName.Uri(_) => 3,
@@ -1283,35 +1328,35 @@ priv fn form(n: GeneralName): u8 {
     }
 }
 
-priv fn same_form(a: GeneralName, b: GeneralName): bool {
+priv fn same_form(a: &GeneralName, b: &GeneralName): bool {
     form(a) != 0 && form(a) == form(b)
 }
 
 // Whether `name` is inside the subtree `base` (RFC 5280 4.2.1.10).
-priv fn within(name: GeneralName, base: GeneralName): bool {
-    match name {
-        GeneralName.Dns(n) => match base {
+priv fn within(name: &GeneralName, base: &GeneralName): bool {
+    match *name {
+        GeneralName.Dns(n) => match *base {
             GeneralName.Dns(b) => dns_within(n.as_str(), b.as_str()),
             // lint: allow(else_on_local_enum)
             else => false,
         }
-        GeneralName.Email(n) => match base {
+        GeneralName.Email(n) => match *base {
             GeneralName.Email(b) => email_within(n.as_str(), b.as_str()),
             // lint: allow(else_on_local_enum)
             else => false,
         }
-        GeneralName.Uri(n) => match base {
+        GeneralName.Uri(n) => match *base {
             GeneralName.Uri(b) => uri_within(n.as_str(), b.as_str()),
             // lint: allow(else_on_local_enum)
             else => false,
         }
-        GeneralName.Ip(n) => match base {
+        GeneralName.Ip(n) => match *base {
             GeneralName.Ip(b) => ip_within(n.as_slice(), b.as_slice()),
             // lint: allow(else_on_local_enum)
             else => false,
         }
-        GeneralName.Directory(n) => match base {
-            GeneralName.Directory(b) => directory_within(n, b),
+        GeneralName.Directory(n) => match *base {
+            GeneralName.Directory(b) => directory_within(&n, &b),
             // lint: allow(else_on_local_enum)
             else => false,
         }
@@ -1402,7 +1447,7 @@ priv fn uri_host(uri: str): Option<String> {
     Option.Some(found)
 }
 
-priv fn directory_within(name: Name, base: Name): bool {
+priv fn directory_within(name: &Name, base: &Name): bool {
     if base.rdns.len() > name.rdns.len() {
         return false
     }
@@ -1420,7 +1465,7 @@ priv struct StubAiaFetcher {
 }
 
 StubAiaFetcher : ChainFetcher {
-    fn fetch(self, url: str): Option<List<u8>> {
+    fn fetch(&self, url: str): Option<List<u8>> {
         if url == "http://ca.example.test/inter.cer" {
             Option.Some(self.inter_der.clone())
         } else {
@@ -1445,16 +1490,16 @@ test "verify_chain fetches intermediate via AIA hook" {
     rb.serial_number(hex_decode("01").unwrap().as_slice())
     rb.validity(start, end)
     rb.ca(Option.None)
-    let root = rb.self_signed(root_key).unwrap()
+    let root = rb.self_signed(&root_key).unwrap()
     let mut ib = builder.CertificateBuilder.new(Name.parse("CN=AIA Inter").unwrap(), inter_key.public_key())
     ib.serial_number(hex_decode("02").unwrap().as_slice())
     ib.validity(start, end)
     ib.ca(Option.Some(0))
-    let inter = ib.sign(root.clone(), root_key).unwrap()
+    let inter = ib.sign(&root.clone(), &root_key).unwrap()
     let inter_der = inter.to_der()
     // Encode AIA caIssuers = http://ca.example.test/inter.cer
     let mut ad = der.DerWriter.new()
-    ad.write_oid(der.Oid.parse(oids.AD_CA_ISSUERS).unwrap())
+    ad.write_oid(&der.Oid.parse(oids.AD_CA_ISSUERS).unwrap())
     ad.write_raw(der.der_element(der.context_tag(6, false), "http://ca.example.test/inter.cer".as_bytes()).as_slice())
     let mut aia = der.DerWriter.new()
     aia.write_sequence(ad)
@@ -1469,21 +1514,21 @@ test "verify_chain fetches intermediate via AIA hook" {
         critical: false,
         value: aia_outer.finish(),
     })
-    let leaf = lb.sign(inter, inter_key).unwrap()
+    let leaf = lb.sign(&inter, &inter_key).unwrap()
 
     let mut store = TrustStore.new()
     store.add(root)
     let empty_ints = List<Certificate>.new()
     let opts = VerifyOptions.at(DateTime.new(2030, 1, 1, 0, 0, 0).unwrap())
     // Without fetch hook, fails with UnknownIssuer
-    assert(verify_chain(leaf.clone(), empty_ints.as_slice(), store.clone(), opts.clone()).is_err())?
+    assert(verify_chain(&leaf.clone(), empty_ints.as_slice(), &store.clone(), &opts.clone()).is_err())?
     // With stub fetch hook, fetches intermediate and succeeds
     let (path, _) = verify_chain_with_fetcher(
-        leaf,
+        &leaf,
         empty_ints.as_slice(),
-        store,
-        opts,
-        StubAiaFetcher { inter_der },
+        &store,
+        &opts,
+        &StubAiaFetcher { inter_der },
     ).unwrap()
     assert_eq(path.len(), 3)?
 }

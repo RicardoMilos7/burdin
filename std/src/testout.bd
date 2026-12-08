@@ -10,13 +10,13 @@ priv static mut OUTPUT: [[u8; 256]; 64] = [[0; 256]; 64]
 priv static mut OUTPUT_LEN: usize = 0
 
 /// Appends one line of output.
-priv fn line(own text: String) {
+priv fn line(text: String) {
     write(text.as_str())
     write("\n")
 }
 
 /// Appends text with no line feed after it.
-priv fn text(own text: String) {
+priv fn text(text: String) {
     write(text.as_str())
 }
 
@@ -63,8 +63,8 @@ priv fn check(cond: bool) {
 }
 
 /// Panics when the two values differ.
-priv fn check_eq<T: Eq + Debug>(a: T, b: T) {
-    if a != b {
+priv fn check_eq<T: Eq + Debug>(a: &T, b: &T) {
+    if *a != *b {
         panic("assertion failed: {a:?} != {b:?}")
     }
 }

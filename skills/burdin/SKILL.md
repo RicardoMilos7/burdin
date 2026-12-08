@@ -28,7 +28,7 @@ Do not assume Rust syntax. Burdin differs in these core ways:
 - **Interfaces & implementations** use `interface` and `Type: Interface`:
   ```burdin
   interface Shape {
-      fn area(self): f64
+      fn area(&self): f64
   }
 
   struct Square {
@@ -36,7 +36,7 @@ Do not assume Rust syntax. Burdin differs in these core ways:
   }
 
   Square: Shape {
-      fn area(self): f64 { self.side * self.side }
+      fn area(&self): f64 { self.side * self.side }
   }
 
   fn main() {
@@ -52,7 +52,9 @@ Do not assume Rust syntax. Burdin differs in these core ways:
   hide an item from other packages. A `use` in `src/lib.bd` (the root) re-exports
   to dependents; `priv use` there imports without re-exporting.
 - **Tests** are top-level `test "name" { ... }` blocks using `assert(...)` /
-  `assert_eq(a, b)?`.
+  `assert_eq(a, b)?`. Attributes go before the test: `#[should_panic]`.
+- **References are second-class** and there is no `&str` or `&[T]` to write:
+  `str` and `[T]` are the borrowed view types.
 
 ## Ownership, Borrowing, and Memory Rules
 
@@ -60,25 +62,36 @@ Burdin checks memory locally—one function body at a time, from signatures
 only—with **no lifetime annotations**.
 
 1. **Moves vs `Copy`:** Non-`Copy` types (`String`, `List<T>`, structs owning
-   heap data) move on assignment or `own` calls. Use `.clone()` when both
-   names need a value. Primitives, `&T`, and structs/enums deriving `Copy` are
-   copied.
-2. **Parameter modes (visible at call sites):**
-   - `x: T` (default): **read-only borrow**. Caller keeps `x`.
-   - `mut x: T`: **mutable borrow**. Caller must bind `let mut x` and write
-     `foo(mut x)` at the call site (`E0114` if missing, `E0115` if extra).
-   - `own x: T`: **takes ownership**. Moves `x` into the function.
-   - Same for methods: `self`, `mut self`, `own self`.
+   heap data) move on assignment and when passed by value. Use `.clone()` when
+   both names need a value. Primitives, `&T`, and structs/enums deriving `Copy`
+   are copied.
+2. **Parameters (the call writes what the signature says):**
+   - `x: T`: **owns** the argument. Call `f(a)`; it moves (or copies). The
+     binding is immutable: there is no `mut x: T`.
+   - `x: &T`: **shared borrow**. Call `f(&a)`; the caller keeps `a`.
+   - `x: &mut T`: **exclusive borrow**. Bind `let mut a`, call `f(&mut a)`, and
+     write through it with `*x = v` or `x.field = v`.
+   - A missing or extra `&` is `E0003`, with a fix. `str` and `[T]` parameters
+     are already views: no `&`.
+   - Receivers: `self` (consumes), `&self`, `&mut self`. A method call borrows
+     the receiver itself: `a.method()`.
+   - In a body, fields and methods auto-dereference; write `*x` where the value
+     itself is needed (`match *x`, `(*x).clone()`, `==`).
 3. **Lexical borrows (`&x`, `&mut x`):** A borrow is live until its last use.
    Multiple readers are allowed; a `&mut` borrow or write is rejected while any
    borrow is still live (`E0111`).
 4. **Views (`str`, `[T]`, `&T`):** Second-class. Cannot be stored in structs,
-   enums, or collections (`E0120`), cannot be returned from a local (`E0122`),
-   and a function returning a view must derive it from **at most one** parameter
-   (`E0121`). Return an owned `String` or `List<T>` when combining inputs.
+   enums, or collections (`E0120`), cannot be returned from a local or an owned
+   parameter (`E0122`), and a function returning a view must derive it from
+   **at most one** borrowed parameter (`E0121`). Return an owned `String` or
+   `List<T>` when combining inputs.
 5. **Heap & shared ownership:** Use `Heap.new(val)` (`Heap<T>`) for single
    heap values and recursive types; use `Shared.new(val)` (`Shared<T>`) for
    reference-counted sharing (with `Mutex<T>` or `RwLock<T>` for mutation).
+
+These are the rules of **edition 2027**, the default (and what `burdin new`
+writes). A package whose `burdin.toml` names edition 2026 or earlier uses older
+parameter syntax; `burdin fix --migrate .` rewrites a 2026 package to 2027.
 
 When you hit a compiler error, run `burdin explain <CODE>` (e.g.
 `burdin explain E0100`) or `burdin check --explain`. See
@@ -125,7 +138,7 @@ for package layout, `burdin.toml`, test attributes, and cross-compilation.
 
   fn main() {
       let cfg = Config { host: String.from("localhost"), port: 8080 }
-      let text = json.to_string(cfg).unwrap()
+      let text = json.to_string(&cfg).unwrap()
       println(text)
   }
   ```

@@ -204,7 +204,7 @@ fn two_methods_of_one_name_cannot_share_an_instance() {
 
 #[test]
 fn drop_covers_every_instance_of_a_generic_type() {
-    assert!(with("Stack<T>: Drop { fn drop(mut self) {} }").is_empty());
-    assert_eq!(with("Stack<i32>: Drop { fn drop(mut self) {} }"), ["E0131"]);
-    assert_eq!(with("Stack<T>: Drop where T: Copy { fn drop(mut self) {} }"), ["E0131"]);
+    assert!(with("Stack<T>: Drop { fn drop(&mut self) {} }").is_empty());
+    assert_eq!(with("Stack<i32>: Drop { fn drop(&mut self) {} }"), ["E0131"]);
+    assert_eq!(with("Stack<T>: Drop where T: Copy { fn drop(&mut self) {} }"), ["E0131"]);
 }

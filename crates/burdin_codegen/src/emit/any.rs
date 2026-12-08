@@ -91,6 +91,18 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         Ok(Some(agg.into()))
     }
 
+    /// `&place` passed where `&any I` is expected: the two words of an `any I` whose data pointer is the place's own
+    /// storage. Nothing is allocated, and the view is never dropped: the place still owns its value (AN3).
+    pub(super) fn any_view(&mut self, place: &'a tir::Expr, vtable: usize) -> GenResult<StructValue<'ctx>> {
+        let ptr_ty = self.cx.ptr_type(AddressSpace::default());
+        let data = self.place_ptr(place)?.unwrap_or_else(|| ptr_ty.get_undef());
+        let vtable = self.vtable_global(vtable).as_pointer_value();
+        let mut agg = undef(self.any_ty.into()).into_struct_value();
+        agg = self.builder.build_insert_value(agg, data, 0, "view.data").map_err(llvm_err)?.into_struct_value();
+        agg = self.builder.build_insert_value(agg, vtable, 1, "view.vtable").map_err(llvm_err)?.into_struct_value();
+        Ok(agg)
+    }
+
     /// `any A` used as `any J` where `A requires J` (AN13): the box moves, and its vtable pointer is replaced by
     /// the `(T, J)` table stored in the `slot`-th super slot of the `(T, A)` table.
     pub(super) fn any_upcast(
@@ -115,7 +127,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// it is kept alive and dropped at the end of it (DR5), like a temporary `String` in `view_parts`.
     fn any_borrow(&mut self, e: &'a tir::Expr) -> GenResult<StructValue<'ctx>> {
         let v = self.expr_mode(e, Mode::Use)?;
-        if !is_lvalue(e) {
+        if !is_lvalue(e) && !matches!(e.kind, tir::ExprKind::AnyView { .. }) {
             self.add_temp_value(v, &e.ty)?;
         }
         Ok(self.need(v, &e.ty).into_struct_value())

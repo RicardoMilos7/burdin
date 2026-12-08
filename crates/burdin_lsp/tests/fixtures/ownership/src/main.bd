@@ -3,9 +3,9 @@ struct Pair {
     b: i32
 }
 
-fn consume(own s: String) {}
+fn consume(s: String) {}
 
-fn first_of(p: Pair): &i32 {
+fn first_of(p: &Pair): &i32 {
     &p.a
 }
 
@@ -17,6 +17,6 @@ fn main() {
     u = String.from("b")
     println(u)
     let p = Pair { a: 1, b: 2 }
-    let r = first_of(p)
+    let r = first_of(&p)
     println((*r).to_string())
 }

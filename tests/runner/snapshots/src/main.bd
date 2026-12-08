@@ -8,11 +8,11 @@ struct Point: Debug {
 }
 
 Point: Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         f.write_str("(")
-        self.x.fmt(mut f)
+        self.x.fmt(f)
         f.write_str(", ")
-        self.y.fmt(mut f)
+        self.y.fmt(f)
         f.write_str(")")
     }
 }

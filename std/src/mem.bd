@@ -7,36 +7,36 @@ use int.swap_bytes
 /// ```
 /// let mut a: i32 = 1
 /// let mut b: i32 = 2
-/// swap(mut a, mut b)
+/// swap(&mut a, &mut b)
 /// assert_eq(a, 2)
 /// assert_eq(b, 1)
 /// ```
-fn swap<T>(mut a: T, mut b: T) {
-    __swap(mut a, mut b)
+fn swap<T>(a: &mut T, b: &mut T) {
+    __swap(a, b)
 }
 
 /// Stores `value` in `place` and returns the value that was there.
 ///
 /// ```
 /// let mut n: i32 = 5
-/// let old = replace(mut n, 8)
+/// let old = replace(&mut n, 8)
 /// assert_eq(old, 5)
 /// assert_eq(n, 8)
 /// ```
-fn replace<T>(mut place: T, own value: T): T {
-    __replace(mut place, value)
+fn replace<T>(place: &mut T, value: T): T {
+    __replace(place, value)
 }
 
 /// Replaces the value in `place` with `T.default()` and returns the old value.
 ///
 /// ```
 /// let mut n: i32 = 5
-/// let old = take(mut n)
+/// let old = take(&mut n)
 /// assert_eq(old, 5)
 /// assert_eq(n, 0)
 /// ```
-fn take<T: Default>(mut place: T): T {
-    replace(mut place, T.default())
+fn take<T: Default>(place: &mut T): T {
+    replace(place, T.default())
 }
 
 /// Drops `value` now instead of at the end of its scope.
@@ -45,7 +45,7 @@ fn take<T: Default>(mut place: T): T {
 /// let name = String.from("bye")
 /// drop(name)
 /// ```
-fn drop<T>(own value: T) {
+fn drop<T>(value: T) {
     let _ = value
 }
 
@@ -65,21 +65,21 @@ struct ManuallyDrop<T> {
 test "swap exchanges two values" {
     let mut a = String.from("a")
     let mut b = String.from("b")
-    swap(mut a, mut b)
+    swap(&mut a, &mut b)
     assert_eq(a.as_str(), "b")?
     assert_eq(b.as_str(), "a")?
 }
 
 test "replace returns the old value" {
     let mut n = 5
-    let old = replace(mut n, 10)
+    let old = replace(&mut n, 10)
     assert_eq(old, 5)?
     assert_eq(n, 10)?
 }
 
 test "take leaves the default behind" {
     let mut s = String.from("full")
-    let taken = take(mut s)
+    let taken = take(&mut s)
     assert_eq(taken.as_str(), "full")?
     assert_eq(s.len(), 0)?
 }
@@ -94,7 +94,7 @@ priv struct Noisy {
 }
 
 Noisy : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("drop {}", self.id))
     }
 }
@@ -102,7 +102,7 @@ Noisy : Drop {
 // The program's body: its values drop when it returns, before the test compares the output.
 priv fn run_mem_helpers() {
     let mut x = 5
-    let old = mem.take(mut x)
+    let old = mem.take(&mut x)
     testout.line(format("{} {}", old, x))
     let noisy = Noisy { id: 1 }
     mem.drop(noisy)
@@ -126,7 +126,7 @@ priv struct Raw<T> {
 }
 
 Raw<T> : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe {
             let mut i: usize = 0
             while i < self.len {
@@ -145,7 +145,7 @@ Raw<T> {
         Raw { ptr: unsafe { CPtr<T>.null() }, len: 0, cap: 0 }
     }
 
-    fn push(mut self, own value: T) {
+    fn push(&mut self, value: T) {
         unsafe {
             if self.len == self.cap {
                 let cap: usize = if self.cap == 0 { 2 } else { self.cap * 2 }
@@ -166,11 +166,11 @@ Raw<T> {
         }
     }
 
-    fn at(self, i: usize): &T {
+    fn at(&self, i: usize): &T {
         unsafe { &*(self.ptr + i) }
     }
 
-    fn view(self): [T] {
+    fn view(&self): [T] {
         unsafe { __slice_raw(self.ptr, self.len) }
     }
 }

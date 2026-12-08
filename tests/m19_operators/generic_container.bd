@@ -12,18 +12,18 @@ struct Bag<T> {
 }
 
 Bag<T>: Index<T> {
-    fn index(self, i: usize): &T {
+    fn index(&self, i: usize): &T {
         &self.items[i]
     }
 }
 
 Bag<T>: IndexMut<T> {
-    fn index_mut(mut self, i: usize): &mut T {
+    fn index_mut(&mut self, i: usize): &mut T {
         &mut self.items[i]
     }
 }
 
-fn first_word<T: Index<String>>(b: T): String {
+fn first_word<T: Index<String>>(b: &T): String {
     b[0].clone()
 }
 
@@ -42,5 +42,5 @@ fn main() {
     let copy = words[1].clone()
     words[0] = copy
     println(words[0])
-    println(first_word(words).len().to_string())
+    println(first_word(&words).len().to_string())
 }

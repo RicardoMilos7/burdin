@@ -1,0 +1,33 @@
+//@ compile-fail
+//@ suggest: E0001 machine-applicable: borrow the receiver exclusively with `&mut self`
+//@ suggest: E0001 machine-applicable: borrow the argument exclusively with `&mut`
+//@ suggest: E0002 machine-applicable: delete `own`
+//@ suggest: E0002 machine-applicable: delete `own`
+
+// BP1, BP4, BP12: `own`, the `mut` parameter convention, and the `mut` receiver convention are errors at edition 2027.
+
+struct Counter {
+    n: i32
+}
+
+Counter {
+    fn bump(mut self) { //~ E0001
+        self.n = self.n + 1
+    }
+
+    fn finish(own self): i32 { //~ E0002
+        self.n
+    }
+}
+
+fn add_to(mut c: Counter, k: i32) { //~ E0001
+    c.n = c.n + k
+}
+
+fn eat(own s: String): usize { //~ E0002
+    s.len()
+}
+
+fn main() {
+    println("unused")
+}

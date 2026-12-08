@@ -385,10 +385,16 @@ pub enum ConstKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Convention {
-    /// No marker: a read-only borrow.
+    /// No marker: a read-only borrow before edition 2027, and an owned (or `Copy`) value from edition 2027 on
+    /// (`spec/reference-parameters.md`, BP1).
     Read,
     Mut,
     Own,
+    /// `&self`: the shared-borrow receiver of edition 2027 (BP4). Only a `self` parameter carries it; a named
+    /// parameter spells a borrow in its type (`x: &T`).
+    Ref,
+    /// `&mut self`: the exclusive-borrow receiver of edition 2027 (BP4).
+    RefMut,
 }
 
 #[derive(Debug, Clone)]
@@ -423,6 +429,16 @@ pub struct FnDecl {
     pub span: Span,
 }
 
+impl FnDecl {
+    /// Whether the compiler wrote this function from a declaration (`derives (Debug)`, an `error` declaration): every
+    /// token of generated text carries one span. Generated text is written in the pre-2027 parameter forms whatever
+    /// the edition of the package, so edition rules about those forms do not apply to it
+    /// (`spec/reference-parameters.md`, BP12).
+    pub fn is_generated(&self) -> bool {
+        self.name.span == self.body.span || self.params.iter().any(|p| p.span == self.name.span)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GenericParam {
     pub name: Ident,
@@ -455,6 +471,9 @@ pub struct Param {
     /// The `#[...]` annotations written before a parameter (e.g. `#[values(1, 2)]`, `#[use_fixture("db")]`, `#[gen(...)]`).
     pub annotations: Vec<Annotation>,
     pub convention: Convention,
+    /// The words that spell the convention (`mut`, `own`, `&`, or `&mut` through its `self`): empty where `convention`
+    /// is [`Convention::Read`] and nothing is written. A suggestion deletes or rewrites it.
+    pub convention_span: Span,
     pub kind: ParamKind,
     /// `= expr` after the type: the value a call may omit (`spec/arguments.md`, AG1). The checker validates it;
     /// a `self` parameter cannot have one.
@@ -646,6 +665,9 @@ pub struct Arg {
     pub name: Option<Ident>,
     /// The call-site `mut` marker.
     pub mut_marker: bool,
+    /// An argument the compiler wrote into a lowered call (a desugaring, an operator, a derive), not one the program
+    /// wrote: the edition 2027 call-site forms of `spec/reference-parameters.md` (BP3) apply only to written ones.
+    pub synthetic: bool,
     /// The `mut` token, when the marker is written; diagnostics suggest removing it (E0115).
     pub mut_span: Option<Span>,
     pub expr: Expr,

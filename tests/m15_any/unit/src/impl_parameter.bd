@@ -1,7 +1,7 @@
 interface Shape {
-    fn area(self): i32
-    fn name(self): String
-    fn grow(mut self, by: i32)
+    fn area(&self): i32
+    fn name(&self): String
+    fn grow(&mut self, by: i32)
 }
 
 struct Rect {
@@ -10,13 +10,13 @@ struct Rect {
 }
 
 Rect: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.w * self.h
     }
-    fn name(self): String {
+    fn name(&self): String {
         String.from("rect")
     }
-    fn grow(mut self, by: i32) {
+    fn grow(&mut self, by: i32) {
         self.w = self.w + by
         self.h = self.h + by
     }
@@ -27,28 +27,28 @@ struct Circle {
 }
 
 Circle: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.r * self.r
     }
-    fn name(self): String {
+    fn name(&self): String {
         String.from("circle")
     }
-    fn grow(mut self, by: i32) {
+    fn grow(&mut self, by: i32) {
         self.r = self.r + by
     }
 }
 
-fn show(shape: impl Shape): String {
+fn show(shape: &impl Shape): String {
     "{shape.name()} {shape.area()}"
 }
 
-fn consume(own shape: impl Shape): i32 {
+fn consume(shape: impl Shape): i32 {
     shape.area()
 }
 
 test "a function takes an impl parameter" {
-    assert_eq(show(Rect { w: 2, h: 3 }).as_str(), "rect 6")?
-    assert_eq(show(Circle { r: 3 }).as_str(), "circle 9")?
+    assert_eq(show(&Rect { w: 2, h: 3 }).as_str(), "rect 6")?
+    assert_eq(show(&Circle { r: 3 }).as_str(), "circle 9")?
 }
 
 test "an own impl parameter consumes a value" {

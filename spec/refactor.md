@@ -109,7 +109,10 @@ declared after the one they came from, and replaces them with a call.
   - a local it moves becomes `own`;
   - a local it writes, or borrows exclusively, becomes `mut`;
   - every other one is read, the default convention.
-  The call passes `mut x` for a `mut` parameter and `x` for the rest.
+  The call passes `mut x` for a `mut` parameter and `x` for the rest. In a package at edition 2027
+  (`spec/reference-parameters.md`, BP1-BP3) the same three cases are written `x: T` (moved), `x: &mut T` (written or
+  borrowed exclusively), and `x: &T` (read; `x: T` when `T` is `Copy`, and the type as it is when the local already
+  holds a reference), and the call passes `x`, `&mut x`, and `&x`. Test: `tests/refactor/extract_function_2027`.
 - **The value.** When the last selected statement is an expression whose type is not `()` or `!`, the function returns
   it and the call stands in its place.
 - **The body** is re-indented by one level.

@@ -619,6 +619,11 @@ impl Globals {
         self.modules[module].package
     }
 
+    /// The edition of the package a module belongs to.
+    pub(crate) fn edition_of(&self, module: usize) -> crate::Edition {
+        self.packages[self.package_of(module)].edition
+    }
+
     /// The value name `name` as seen from `module`, after imports.
     pub(crate) fn value(&self, module: usize, name: &str) -> Option<Global> {
         self.modules[module].values.get(name).copied()

@@ -166,7 +166,10 @@ fn cli_errors(output: &str) -> BTreeSet<DiagnosticKey> {
 /// The error diagnostics the library reports, optionally mapping an in-memory `"main.bd"` path back to `real_path`.
 fn library_errors(db: &Db, analysis: &burdin_query::Analysis, real_path: Option<&str>) -> BTreeSet<DiagnosticKey> {
     let mut errors = BTreeSet::new();
-    for diagnostic in analysis.diagnostics.iter().filter(|d| d.code.0.starts_with('E')) {
+    // Warnings (the E0301 deprecations of a package pinned to an earlier edition) are not errors on either side.
+    let reported_errors =
+        analysis.diagnostics.iter().filter(|d| d.severity == burdin_diag::Severity::Error && d.code.0.starts_with('E'));
+    for diagnostic in reported_errors {
         let Some(path) = analysis.file_paths().get(diagnostic.span.file.0 as usize) else { continue };
         let Some((line, _)) = db.line_col(path, diagnostic.span.lo) else { continue };
         let reported = match real_path {

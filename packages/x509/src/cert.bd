@@ -19,7 +19,7 @@ use pem.{pem_decode, pem_encode}
 /// # let key = PrivateKey.generate_ed25519()
 /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
 /// # builder.dns_name("example.test")
-/// # let cert = builder.self_signed(key).unwrap()
+/// # let cert = builder.self_signed(&key).unwrap()
 ///
 /// let san = cert.extension("2.5.29.17").unwrap()
 /// assert(!san.critical)
@@ -39,7 +39,7 @@ struct Extension : Clone, Eq, Debug {
 /// # let ca_key = PrivateKey.generate_ed25519()
 /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
 /// # ca_builder.ca(Option.None)
-/// # let ca = ca_builder.self_signed(ca_key).unwrap()
+/// # let ca = ca_builder.self_signed(&ca_key).unwrap()
 ///
 /// let bc = ca.basic_constraints.unwrap()
 /// assert(bc.ca)
@@ -105,7 +105,7 @@ KeyUsage {
     /// assert(usage.has(KU_DIGITAL_SIGNATURE))
     /// assert(!usage.has(KU_KEY_ENCIPHERMENT))
     /// ```
-    fn has(self, bit: usize): bool {
+    fn has(&self, bit: usize): bool {
         self.bits.bit(bit)
     }
 
@@ -117,7 +117,7 @@ KeyUsage {
     /// let usage = KeyUsage { bits: BitString.from_bytes(hex_decode("86").unwrap().as_slice()) }
     /// assert_eq(usage.names().join(", ").as_str(), "digitalSignature, keyCertSign, cRLSign")
     /// ```
-    fn names(self): List<String> {
+    fn names(&self): List<String> {
         let all = [
             "digitalSignature",
             "contentCommitment",
@@ -199,7 +199,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let back = Certificate.from_der(cert.to_der().as_slice()).unwrap()
     /// assert_eq(back, cert)
@@ -241,12 +241,12 @@ Certificate {
             )
         }
         let signature_algorithm = SignatureAlgorithm.from_der(inner_alg.as_slice())?
-        let issuer = Name.read(mut t)?
+        let issuer = Name.read(&mut t)?
         let mut validity = t.read_sequence()?
         let not_before = validity.read_time()?
         let not_after = validity.read_time()?
         validity.finish()?
-        let subject = Name.read(mut t)?
+        let subject = Name.read(&mut t)?
         let spki = t.read_raw()?
         // issuerUniqueID [1] and subjectUniqueID [2] (v2 and v3) are skipped.
         if t.next_is(context_tag(1, false)) {
@@ -265,7 +265,7 @@ Certificate {
                         },
                     )
                 }
-                extensions = read_extensions(mut e)?
+                extensions = read_extensions(&mut e)?
                 e.finish()?
             }
             Option.None => {}
@@ -295,13 +295,13 @@ Certificate {
             name_constraints: Option.None,
         }
         for ext in extensions.as_slice() {
-            c.decode_extension(ext)?
+            c.decode_extension(&ext)?
         }
         c.extensions = extensions
         Result.Ok(c)
     }
 
-    priv fn decode_extension(mut self, ext: Extension): Result<(), X509Error> {
+    priv fn decode_extension(&mut self, ext: &Extension): Result<(), X509Error> {
         let mut r = DerReader.new(ext.value.as_slice())
         let id = ext.oid.as_str()
         if id == oids.EXT_BASIC_CONSTRAINTS {
@@ -335,7 +335,7 @@ Certificate {
             }
             self.ext_key_usage = Option.Some(usages)
         } else if id == oids.EXT_SUBJECT_ALT_NAME {
-            self.subject_alt_names = read_general_names(mut r)?
+            self.subject_alt_names = read_general_names(&mut r)?
         } else if id == oids.EXT_SUBJECT_KEY_ID {
             self.subject_key_id = Option.Some(r.read_octet_string()?)
         } else if id == oids.EXT_AUTHORITY_KEY_ID {
@@ -356,11 +356,11 @@ Certificate {
             let mut nc = NameConstraints { permitted: List<GeneralName>.new(), excluded: List<GeneralName>.new() }
             if seq.next_is(context_tag(0, true)) {
                 let mut subtrees = seq.read_tagged(context_tag(0, true))?
-                nc.permitted = read_subtrees(mut subtrees)?
+                nc.permitted = read_subtrees(&mut subtrees)?
             }
             if seq.next_is(context_tag(1, true)) {
                 let mut subtrees = seq.read_tagged(context_tag(1, true))?
-                nc.excluded = read_subtrees(mut subtrees)?
+                nc.excluded = read_subtrees(&mut subtrees)?
             }
             seq.finish()?
             if nc.permitted.is_empty() && nc.excluded.is_empty() {
@@ -381,7 +381,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let back = Certificate.from_pem(cert.to_pem().as_str()).unwrap()
     /// assert_eq(back.subject.to_string().as_str(), "CN=example.test")
@@ -404,12 +404,12 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let der = cert.to_der()
     /// assert_eq(der[0], 0x30)
     /// ```
-    fn to_der(self): List<u8> {
+    fn to_der(&self): List<u8> {
         self.der.clone()
     }
 
@@ -421,11 +421,11 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert(cert.to_pem().starts_with("-----BEGIN CERTIFICATE-----\n"))
     /// ```
-    fn to_pem(self): String {
+    fn to_pem(&self): String {
         pem_encode("CERTIFICATE", self.der.as_slice())
     }
 
@@ -437,12 +437,12 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let tbs = cert.tbs_der()
     /// cert.public_key().unwrap().verify(cert.signature_algorithm, tbs.as_slice(), cert.signature.as_slice()).unwrap()
     /// ```
-    fn tbs_der(self): List<u8> {
+    fn tbs_der(&self): List<u8> {
         self.tbs.clone()
     }
 
@@ -454,11 +454,11 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert_eq(cert.spki_der(), cert.public_key().unwrap().to_spki_der())
     /// ```
-    fn spki_der(self): List<u8> {
+    fn spki_der(&self): List<u8> {
         self.spki.clone()
     }
 
@@ -470,11 +470,11 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert_eq(cert.public_key().unwrap().describe().as_str(), "Ed25519")
     /// ```
-    fn public_key(self): Result<PublicKey, X509Error> {
+    fn public_key(&self): Result<PublicKey, X509Error> {
         PublicKey.from_spki_der(self.spki.as_slice())
     }
 
@@ -486,11 +486,11 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert_eq(cert.serial_hex().len(), 32)
     /// ```
-    fn serial_hex(self): String {
+    fn serial_hex(&self): String {
         if self.serial.len() > 1 && self.serial[0] == 0 {
             return self.serial[1..self.serial.len()].to_list().to_hex()
         }
@@ -505,11 +505,11 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert_eq(cert.fingerprint(HashAlg.Sha256).len(), 32)
     /// ```
-    fn fingerprint(self, alg: HashAlg): List<u8> {
+    fn fingerprint(&self, alg: HashAlg): List<u8> {
         alg.digest(self.der.as_slice())
     }
 
@@ -521,12 +521,12 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert(cert.extension("2.5.29.17").is_some())
     /// assert(cert.extension("2.5.29.30").is_none())
     /// ```
-    fn extension(self, oid: str): Option<Extension> {
+    fn extension(&self, oid: str): Option<Extension> {
         for e in self.extensions.as_slice() {
             if e.oid.is(oid) {
                 return Option.Some(e.clone())
@@ -543,11 +543,11 @@ Certificate {
     /// # let ca_key = PrivateKey.generate_ed25519()
     /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
     /// # ca_builder.ca(Option.None)
-    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let ca = ca_builder.self_signed(&ca_key).unwrap()
     ///
     /// assert(ca.is_ca())
     /// ```
-    fn is_ca(self): bool {
+    fn is_ca(&self): bool {
         match self.basic_constraints {
             Option.Some(bc) => bc.ca,
             Option.None => false,
@@ -562,12 +562,12 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert(cert.is_self_issued())
     /// ```
-    fn is_self_issued(self): bool {
-        self.issuer.matches(self.subject)
+    fn is_self_issued(&self): bool {
+        self.issuer.matches(&self.subject)
     }
 
     /// Whether `t` is within the validity period (both ends included).
@@ -578,12 +578,12 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert(cert.valid_at(DateTime.now()))
     /// assert(!cert.valid_at(DateTime.now().add_seconds(400 * 86400)))
     /// ```
-    fn valid_at(self, t: DateTime): bool {
+    fn valid_at(&self, t: DateTime): bool {
         self.not_before <= t && t <= self.not_after
     }
 
@@ -595,13 +595,13 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
-    /// cert.verify_signature(cert.public_key().unwrap()).unwrap()
+    /// cert.verify_signature(&cert.public_key().unwrap()).unwrap()
     /// let other = PrivateKey.generate_ed25519().public_key()
-    /// assert(cert.verify_signature(other).is_err())
+    /// assert(cert.verify_signature(&other).is_err())
     /// ```
-    fn verify_signature(self, key: PublicKey): Result<(), X509Error> {
+    fn verify_signature(&self, key: &PublicKey): Result<(), X509Error> {
         key.verify(self.signature_algorithm, self.tbs.as_slice(), self.signature.as_slice())
     }
 
@@ -614,18 +614,18 @@ Certificate {
     /// # let ca_key = PrivateKey.generate_ed25519()
     /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
     /// # ca_builder.ca(Option.None)
-    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let ca = ca_builder.self_signed(&ca_key).unwrap()
     ///
     /// let key = PrivateKey.generate_ed25519()
-    /// let cert = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key()).sign(ca, ca_key).unwrap()
-    /// cert.verify_signed_by(ca).unwrap()
-    /// assert(ca.verify_signed_by(cert).is_err())
+    /// let cert = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key()).sign(&ca, &ca_key).unwrap()
+    /// cert.verify_signed_by(&ca).unwrap()
+    /// assert(ca.verify_signed_by(&cert).is_err())
     /// ```
-    fn verify_signed_by(self, issuer: Certificate): Result<(), X509Error> {
-        if !issuer.subject.matches(self.issuer) {
+    fn verify_signed_by(&self, issuer: &Certificate): Result<(), X509Error> {
+        if !issuer.subject.matches(&self.issuer) {
             return Result.Err(X509Error.UnknownIssuer { subject: self.subject.to_string() })
         }
-        self.verify_signature(issuer.public_key()?)
+        self.verify_signature(&issuer.public_key()?)
     }
 
     /// Whether the certificate is valid for the host `host`: a DNS name matched against the dNSName entries of
@@ -639,12 +639,12 @@ Certificate {
     /// let key = PrivateKey.generate_ed25519()
     /// let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// builder.dns_name("*.example.test")
-    /// let cert = builder.self_signed(key).unwrap()
+    /// let cert = builder.self_signed(&key).unwrap()
     /// assert(cert.matches_hostname("www.example.test"))
     /// assert(!cert.matches_hostname("a.b.example.test"))
     /// assert(!cert.matches_hostname("example.test"))
     /// ```
-    fn matches_hostname(self, host: str): bool {
+    fn matches_hostname(&self, host: str): bool {
         match parse_ip(strip_brackets(host)) {
             Option.Some(ip) => {
                 for n in self.subject_alt_names.as_slice() {
@@ -717,7 +717,7 @@ priv fn dns_matches(pattern: str, host: str): bool {
     }
 }
 
-priv fn read_extensions(mut r: DerReader): Result<List<Extension>, X509Error> {
+priv fn read_extensions(r: &mut DerReader): Result<List<Extension>, X509Error> {
     let mut seq = r.read_sequence()?
     let mut out = List<Extension>.new()
     while !seq.is_empty() {
@@ -747,11 +747,11 @@ priv fn read_extensions(mut r: DerReader): Result<List<Extension>, X509Error> {
     Result.Ok(out)
 }
 
-priv fn read_subtrees(mut r: DerReader): Result<List<GeneralName>, X509Error> {
+priv fn read_subtrees(r: &mut DerReader): Result<List<GeneralName>, X509Error> {
     let mut out = List<GeneralName>.new()
     while !r.is_empty() {
         let mut subtree = r.read_sequence()?
-        out.push(GeneralName.read(mut subtree)?)
+        out.push(GeneralName.read(&mut subtree)?)
         if !subtree.is_empty() {
             return Result.Err(X509Error.Unsupported { what: "name constraints with a minimum or maximum".to_string() })
         }
@@ -760,9 +760,9 @@ priv fn read_subtrees(mut r: DerReader): Result<List<GeneralName>, X509Error> {
 }
 
 /// Appends an Extension.
-priv fn write_extension(mut w: DerWriter, oid: str, critical: bool, value: [u8]) {
+priv fn write_extension(w: &mut DerWriter, oid: str, critical: bool, value: [u8]) {
     let mut e = DerWriter.new()
-    e.write_oid(Oid.parse(oid).unwrap())
+    e.write_oid(&Oid.parse(oid).unwrap())
     if critical {
         e.write_bool(true)
     }
@@ -771,7 +771,7 @@ priv fn write_extension(mut w: DerWriter, oid: str, critical: bool, value: [u8])
 }
 
 /// The DER of a basicConstraints value.
-priv fn basic_constraints_der(bc: BasicConstraints): List<u8> {
+priv fn basic_constraints_der(bc: &BasicConstraints): List<u8> {
     let mut seq = DerWriter.new()
     if bc.ca {
         seq.write_bool(true)
@@ -788,7 +788,7 @@ priv fn basic_constraints_der(bc: BasicConstraints): List<u8> {
 /// The DER of a subjectAltName value.
 priv fn subject_alt_name_der(names: [GeneralName]): List<u8> {
     let mut w = DerWriter.new()
-    write_general_names(mut w, names)
+    write_general_names(&mut w, names)
     w.finish()
 }
 

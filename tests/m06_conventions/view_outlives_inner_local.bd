@@ -6,14 +6,14 @@ struct Pair {
     b: i32
 }
 
-fn first_of(p: Pair): &i32 {
+fn first_of(p: &Pair): &i32 {
     &p.a
 }
 
 fn main() {
     let r = { //~ E0123
         let p = Pair { a: 1, b: 2 }
-        first_of(p)
+        first_of(&p)
     }
     println(r.to_string())
 }

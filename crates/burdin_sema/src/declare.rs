@@ -1532,6 +1532,7 @@ fn dummy_ok_test_fn(name: &str, span: Span) -> ast::FnDecl {
             vec![ast::Arg {
                 name: None,
                 mut_marker: false,
+                synthetic: true,
                 mut_span: None,
                 expr: ast::Expr { kind: ast::ExprKind::Unit, span },
             }],

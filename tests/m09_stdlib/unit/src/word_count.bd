@@ -1,5 +1,5 @@
-fn bump(mut counts: Map<String, i32>, own word: String) {
-    let current = match counts.get(word) {
+fn bump(counts: &mut Map<String, i32>, word: String) {
+    let current = match counts.get(&word) {
         Option.Some(c) => *c,
         Option.None => 0,
     }
@@ -12,7 +12,7 @@ fn count_words(text: str): Map<String, i32> {
     for c in text.chars() {
         if c == ' ' || c == '\n' {
             if word.len() > 0 {
-                bump(mut counts, word)
+                bump(&mut counts, word)
                 word = String.new()
             }
         } else {
@@ -20,7 +20,7 @@ fn count_words(text: str): Map<String, i32> {
         }
     }
     if word.len() > 0 {
-        bump(mut counts, word)
+        bump(&mut counts, word)
     }
     counts
 }
@@ -33,13 +33,13 @@ test "counting the words of a file" {
 
     // Map order is unspecified, so the keys are sorted before they are compared.
     let mut keys = List<String>.new()
-    for (k, v) in counts {
+    for (k, _v) in counts {
         keys.push(k.clone())
     }
     keys.sort()
     let mut lines = List<String>.new()
     for key in keys {
-        let n = match counts.get(key) {
+        let n = match counts.get(&key) {
             Option.Some(c) => *c,
             Option.None => 0,
         }

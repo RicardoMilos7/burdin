@@ -4,11 +4,11 @@ struct Point {
 }
 
 Point: Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         f.write_str("(")
-        self.x.fmt(mut f)
+        self.x.fmt(f)
         f.write_str(", ")
-        self.y.fmt(mut f)
+        self.y.fmt(f)
         f.write_str(")")
     }
 }
@@ -19,7 +19,7 @@ struct Name {
 
 // A type that honors the placeholder's width, fill, alignment, and precision through `pad`.
 Name: Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         f.pad(self.text)
     }
 }
@@ -30,8 +30,8 @@ enum Level {
 }
 
 Level: Display {
-    fn fmt(self, mut f: Formatter) {
-        match self {
+    fn fmt(&self, f: &mut Formatter) {
+        match *self {
             Level.Low => {
                 f.pad("low")
             }
@@ -47,18 +47,18 @@ struct Wrapper<T> {
 }
 
 Wrapper<T>: Display where T: Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         f.write_str("[")
-        self.inner.fmt(mut f)
+        self.inner.fmt(f)
         f.write_str("]")
     }
 }
 
-fn show<T: Display>(value: T): String {
+fn show<T: Display>(value: &T): String {
     "show: {value}"
 }
 
-fn describe<T: Display>(value: T): String {
+fn describe<T: Display>(value: &T): String {
     value.to_string()
 }
 
@@ -76,15 +76,15 @@ test "a user Display in interpolation" {
 test "a Display bound in generic functions" {
     let p = Point { x: 1, y: -2 }
     let w = Wrapper { inner: Wrapper { inner: 7 } }
-    assert_eq(show(p).as_str(), "show: (1, -2)")?
-    assert_eq(show(5).as_str(), "show: 5")?
-    assert_eq(show("text").as_str(), "show: text")?
-    assert_eq(show(Level.High).as_str(), "show: high")?
-    assert_eq(show(2.5).as_str(), "show: 2.5")?
+    assert_eq(show(&p).as_str(), "show: (1, -2)")?
+    assert_eq(show(&5).as_str(), "show: 5")?
+    assert_eq(show(&"text").as_str(), "show: text")?
+    assert_eq(show(&Level.High).as_str(), "show: high")?
+    assert_eq(show(&2.5).as_str(), "show: 2.5")?
     assert_eq(p.to_string().as_str(), "(1, -2)")?
-    assert_eq(describe(p).as_str(), "(1, -2)")?
-    assert_eq(describe(w).as_str(), "[[7]]")?
-    assert_eq(describe(1.25).as_str(), "1.25")?
+    assert_eq(describe(&p).as_str(), "(1, -2)")?
+    assert_eq(describe(&w).as_str(), "[[7]]")?
+    assert_eq(describe(&1.25).as_str(), "1.25")?
     let text = p.to_string()
     assert_eq("{text} has {text.len()} bytes".as_str(), "(1, -2) has 7 bytes")?
     assert_eq(format("{} / {}", p, Level.Low).as_str(), "(1, -2) / low")?

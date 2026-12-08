@@ -20,8 +20,8 @@ enum Shape {
     Rect { w: f64, h: f64 }
 }
 
-fn area(s: Shape): f64 {
-    match s {
+fn area(s: &Shape): f64 {
+    match *s {
         Shape.Circle(r) => 3.14 * r * r,
         Shape.Rect { w, h } => w * h,
     }
@@ -30,7 +30,7 @@ fn area(s: Shape): f64 {
 fn main() {
     let shapes = [Shape.Circle(1.5), Shape.Rect { w: 3.0, h: 4.0 }]
     for s in shapes {
-        println("area: {area(s)}")
+        println("area: {area(&s)}")
     }
 }
 ```
@@ -40,7 +40,8 @@ A few things are already visible in that program:
 - **No semicolons.** A statement ends where its expression ends, and a line break is enough.
 - **Types after a colon.** Parameters and return types use `name: Type` and `): Type`.
 - **Enums and `match`.** The compiler checks that every case is handled.
-- **Interpolation.** `"area: {area(s)}"` puts the value of any expression into a string.
+- **Interpolation.** `"area: {area(&s)}"` puts the value of any expression into a string.
+- **Borrows are written out.** `area` takes `&Shape`, so the call writes `&s` and the loop keeps the shape.
 - **Types are written where they matter.** Inference fills in the rest, so `let shapes = ...` has no annotation.
 
 ## The ideas behind it
@@ -49,8 +50,8 @@ Burdin is organized around a small number of rules that apply everywhere:
 
 - **Memory is checked at compile time.** Using a value after it moved, writing to a value that is borrowed, or
   returning a reference to a local is an error reported by `burdin check`. There is no run-time collector.
-- **Parameters are read-only by default.** A function can look at a value without taking it. `mut` and `own` at the call
-  site say when a value may change or is consumed. See [Ownership](/guide/ownership/).
+- **A signature says what happens to a value.** A parameter `x: T` takes it, `&T` borrows it, and `&mut T` borrows it
+  to change it. The call writes the same `&` or `&mut`, so a reader sees it. See [Ownership](/guide/ownership/).
 - **Heap memory is visible.** Heap allocation is written `Heap<T>`. Standard collections such as `List<T>` and `Map<K, V>`
   own their memory and free it when they are dropped.
 - **No nulls and no exceptions.** Missing values are `Option<T>`, and failures are `Result<T, E>`. The `?` operator passes

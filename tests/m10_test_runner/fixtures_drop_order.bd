@@ -5,7 +5,7 @@ struct Db {
 }
 
 Db: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         let _ = self.id
     }
 }
@@ -21,7 +21,7 @@ fn make_db(): Db {
 }
 
 #[fixture]
-fn make_seeded(own db: Db): Seeded {
+fn make_seeded(db: Db): Seeded {
     Seeded { db, count: 3 }
 }
 

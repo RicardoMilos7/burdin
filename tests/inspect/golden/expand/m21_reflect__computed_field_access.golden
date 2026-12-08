@@ -18,7 +18,7 @@ struct Triple {
 }
 
 interface Bump {
-    fn bump(mut self) {
+    fn bump(&mut self) {
         for field in Self.fields {
             self.{field.name} = self.{field.name} + 1
         }
@@ -31,7 +31,7 @@ struct Counter {
 }
 
 Counter : Bump {
-    fn bump(mut self) {
+    fn bump(&mut self) {
         { self.low = self.low + 1 }
         { self.high = self.high + 1 }
     }
@@ -44,7 +44,7 @@ fn main() {
     *r = 20
     println("{} {}", p.x, p.y)
 
-    let mut t = Triple { a: 1, b: 2, c: 3 }
+    let t = Triple { a: 1, b: 2, c: 3 }
     let a = t.a + 1
     println("{} {} {}", a, t.b + 1, t.c + 1)
 

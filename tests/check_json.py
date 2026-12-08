@@ -74,9 +74,9 @@ fn main() {
     match read {
         Result.Ok(config) => {
             if mode.as_str() == "pretty" {
-                print(json.to_string_pretty(config).unwrap())
+                print(json.to_string_pretty(&config).unwrap())
             } else {
-                println(json.to_string(config).unwrap())
+                println(json.to_string(&config).unwrap())
             }
         }
         Result.Err(e) => println(e.to_string()),
@@ -96,7 +96,7 @@ fn main() {
                 Option.None => println("backup=none"),
             }
             println("weights={}", config.weights.len())
-            match config.weights.get("a".to_string()) {
+            match config.weights.get(&"a".to_string()) {
                 Option.Some(weight) => println("a={weight}"),
                 Option.None => println("a=none"),
             }

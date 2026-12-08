@@ -5,4 +5,4 @@ trace for explain/E0122.bd:3:5: error[E0122]: this view borrows from a local or 
   rule: spec/memory-rules.md RT2
   note: spec/memory-rules.md, RT5: return an owned value (`String`, `List<T>`, ...) or borrow from a view parameter
   fails here: explain/E0122.bd:3:5
-  fix: return an owned value, or return a view derived from a read-only or `mut` parameter, whose storage belongs to the caller.
+  fix: return an owned value, or return a view derived from a `&T` or `&mut T` parameter, whose storage belongs to the caller.

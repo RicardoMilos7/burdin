@@ -237,6 +237,7 @@ impl FnCx<'_> {
         child.subst = subst;
         child.bounds = bounds;
         child.infer_returns = self.infer_returns;
+        child.generated = self.generated;
         child.capture =
             Some(CaptureCx { outer, captures: Vec::new(), parents: Vec::new(), move_captures, illegal_move: false });
         let mut param_ids = Vec::new();
@@ -478,6 +479,8 @@ impl FnCx<'_> {
                 exclusive: false,
                 name: None,
                 default: None,
+                written: tir::ParamSurface::Legacy,
+                call_form: tir::ArgForm::Value,
             })
             .collect();
         let receiver = Some((&callee, kind != FnKind::Fn));
@@ -616,7 +619,7 @@ fn walk(e: &tir::Expr, captures: &[tir::Capture], globals: &Globals, usage: &mut
             walk(base, captures, globals, usage, Mode::Use);
             walk(index, captures, globals, usage, Mode::Use);
         }
-        K::Ref { place, mutable } => {
+        K::Ref { place, mutable } | K::AnyView { place, mutable, .. } => {
             if *mutable {
                 mutated_place(place, usage);
             }

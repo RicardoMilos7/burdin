@@ -20,7 +20,7 @@ use map.MapEntries
 /// ```
 /// let mut s = Set<i32>.new()
 /// s.insert(3)
-/// assert(s.contains(3))
+/// assert(s.contains(&3))
 /// ```
 struct Set<T: Eq, A: Allocator = Global> {
     map: Map<T, bool, A>,
@@ -58,9 +58,9 @@ Set<T> where T: Eq {
     /// let mut l = List<i32>.new()
     /// l.push(4)
     /// let s = Set<i32>.from_list(l)
-    /// assert(s.contains(4))
+    /// assert(s.contains(&4))
     /// ```
-    fn from_list(own items: List<T>): Set<T> {
+    fn from_list(items: List<T>): Set<T> {
         let mut set = Set<T>.new()
         set.extend(items)
         set
@@ -77,7 +77,7 @@ Set<T> where T: Eq {
     /// let s = Set<i32>.from([1, 2, 1])
     /// assert_eq(s.len(), 2)
     /// ```
-    fn from<const N: usize>(own items: [T; N]): Set<T> {
+    fn from<const N: usize>(items: [T; N]): Set<T> {
         let mut set = Set<T>.with_room(N)
         set.extend_iter(items.into_iter())
         set
@@ -85,7 +85,7 @@ Set<T> where T: Eq {
 }
 
 Set<T> : FromIterator<T> where T: Eq {
-    fn from_iter<I: Iterator<T>>(own iter: I): Set<T> {
+    fn from_iter<I: Iterator<T>>(iter: I): Set<T> {
         let mut set = Set<T>.new()
         set.extend_iter(iter)
         set
@@ -104,7 +104,7 @@ where
     /// s.insert(4)
     /// assert_eq(s.len(), 1)
     /// ```
-    fn new_in(own alloc: A): Set<T, A> {
+    fn new_in(alloc: A): Set<T, A> {
         Set { map: Map<T, bool, A>.new_in(alloc) }
     }
 
@@ -114,7 +114,7 @@ where
     /// let s = Set<i32>.from([1, 2, 2])
     /// assert_eq(s.len(), 2)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.map.len()
     }
 
@@ -124,7 +124,7 @@ where
     /// let s = Set<i32>.new()
     /// assert(s.is_empty())
     /// ```
-    fn is_empty(self): bool {
+    fn is_empty(&self): bool {
         self.map.len() == 0
     }
 
@@ -132,10 +132,10 @@ where
     ///
     /// ```
     /// let s = Set<i32>.from([1])
-    /// assert(s.contains(1))
-    /// assert(!s.contains(2))
+    /// assert(s.contains(&1))
+    /// assert(!s.contains(&2))
     /// ```
-    fn contains(self, value: T): bool {
+    fn contains(&self, value: &T): bool {
         self.map.contains_key(value)
     }
 
@@ -147,7 +147,7 @@ where
     /// assert(s.insert(1))
     /// assert(!s.insert(1))
     /// ```
-    fn insert(mut self, own value: T): bool {
+    fn insert(&mut self, value: T): bool {
         // One hash and one probe: the map keeps the stored element of a key that is already there and drops `value`.
         let before = self.map.len()
         self.map.insert(value, true)
@@ -158,10 +158,10 @@ where
     ///
     /// ```
     /// let mut s = Set<i32>.from([1])
-    /// assert(s.remove(1))
-    /// assert(!s.remove(1))
+    /// assert(s.remove(&1))
+    /// assert(!s.remove(&1))
     /// ```
-    fn remove(mut self, value: T): bool {
+    fn remove(&mut self, value: &T): bool {
         match self.map.remove(value) {
             Option.Some(_) => true,
             Option.None => false,
@@ -175,7 +175,7 @@ where
     /// s.clear()
     /// assert(s.is_empty())
     /// ```
-    fn clear(mut self) {
+    fn clear(&mut self) {
         self.map.clear()
     }
 
@@ -189,7 +189,7 @@ where
     /// s.extend(l)
     /// assert_eq(s.len(), 1)
     /// ```
-    fn extend(mut self, own items: List<T>) {
+    fn extend(&mut self, items: List<T>) {
         self.reserve_for(items.len())
         for x in items.into_iter() {
             let _ = self.insert(x)
@@ -198,7 +198,7 @@ where
 
     /// Reserves for `incoming` elements that may repeat ones already there: all of them into an empty set, and half
     /// otherwise, so a mostly-repeated batch does not double a large table it does not need.
-    priv fn reserve_for(mut self, incoming: usize) {
+    priv fn reserve_for(&mut self, incoming: usize) {
         if self.map.len() == 0 {
             self.map.reserve(incoming)
         } else {
@@ -214,7 +214,7 @@ where
     /// s.extend_iter([1, 2, 2].into_iter())
     /// assert_eq(s.len(), 2)
     /// ```
-    fn extend_iter<I: Iterator<T>>(mut self, own iter: I) {
+    fn extend_iter<I: Iterator<T>>(&mut self, iter: I) {
         let mut iter = iter
         self.reserve_for(iter.size_hint().0)
         loop {
@@ -233,7 +233,7 @@ where
     /// let s = Set<i32>.from([5, 6])
     /// assert_eq(s.into_list().len(), 2)
     /// ```
-    fn into_list(own self): List<T> {
+    fn into_list(self): List<T> {
         let mut out = List<T>.with_capacity(self.map.len())
         let mut entries = self.map.into_iter()
         loop {
@@ -254,13 +254,13 @@ where
     type Iter = SetIter<MapEntries<&Map<T, bool, A>>, T>
 
     /// An iterator over views of the elements.
-    fn iter(self): SetIter<MapEntries<&Map<T, bool, A>>, T> {
+    fn iter(&self): SetIter<MapEntries<&Map<T, bool, A>>, T> {
         SetIter { inner: self.map.iter() }
     }
 }
 
 SetIter<I, T> : Iterator<&T> where I: Iterator<(&T, &bool)> {
-    fn next(mut self): Option<&T> {
+    fn next(&mut self): Option<&T> {
         match self.inner.next() {
             Option.Some((key, _)) => Option.Some(key),
             Option.None => Option.None,
@@ -278,7 +278,7 @@ Set<T> where T: Eq + Clone {
     /// assert_eq(l.len(), 1)
     /// assert_eq(l[0], 5)
     /// ```
-    fn to_list(self): List<T> {
+    fn to_list(&self): List<T> {
         let mut out = List<T>.with_capacity(self.map.len())
         for (key, _) in self.map {
             out.push(key.clone())
@@ -292,9 +292,9 @@ Set<T> where T: Eq + Clone {
     /// let a = Set<i32>.from([1])
     /// let b = a.clone()
     /// assert_eq(b.len(), 1)
-    /// assert(b.contains(1))
+    /// assert(b.contains(&1))
     /// ```
-    fn clone(self): Set<T> {
+    fn clone(&self): Set<T> {
         let mut out = Set<T>.with_room(self.map.len())
         for (key, _) in self.map {
             let _ = out.insert(key.clone())
@@ -307,16 +307,16 @@ Set<T> where T: Eq + Clone {
     /// ```
     /// let a = Set<i32>.from([1, 2])
     /// let b = Set<i32>.from([2, 3])
-    /// assert_eq(a.union(b).len(), 3)
+    /// assert_eq(a.union(&b).len(), 3)
     /// ```
-    fn union(self, other: Set<T>): Set<T> {
+    fn union(&self, other: &Set<T>): Set<T> {
         let mut out = Set<T>.with_room(self.map.len() + other.map.len())
         for (key, _) in self.map {
             let _ = out.insert(key.clone())
         }
         // Only the elements `self` lacks are cloned.
         for (key, _) in other.map {
-            if !self.contains(key) {
+            if !self.contains(&key) {
                 let _ = out.insert(key.clone())
             }
         }
@@ -328,18 +328,18 @@ Set<T> where T: Eq + Clone {
     /// ```
     /// let a = Set<i32>.from([1, 2])
     /// let b = Set<i32>.from([2, 3])
-    /// let both = a.intersection(b)
+    /// let both = a.intersection(&b)
     /// assert_eq(both.len(), 1)
-    /// assert(both.contains(2))
+    /// assert(both.contains(&2))
     /// ```
-    fn intersection(self, other: Set<T>): Set<T> {
+    fn intersection(&self, other: &Set<T>): Set<T> {
         // Walk the smaller set and look each element up in the larger one.
         if other.map.len() < self.map.len() {
             return other.intersection(self)
         }
         let mut out = Set<T>.with_room(self.map.len())
         for (key, _) in self.map {
-            if other.contains(key) {
+            if other.contains(&key) {
                 let _ = out.insert(key.clone())
             }
         }
@@ -351,14 +351,14 @@ Set<T> where T: Eq + Clone {
     /// ```
     /// let a = Set<i32>.from([1, 2])
     /// let b = Set<i32>.from([2, 3])
-    /// let d = a.difference(b)
+    /// let d = a.difference(&b)
     /// assert_eq(d.len(), 1)
-    /// assert(d.contains(1))
+    /// assert(d.contains(&1))
     /// ```
-    fn difference(self, other: Set<T>): Set<T> {
+    fn difference(&self, other: &Set<T>): Set<T> {
         let mut out = Set<T>.with_room(self.map.len())
         for (key, _) in self.map {
-            if !other.contains(key) {
+            if !other.contains(&key) {
                 let _ = out.insert(key.clone())
             }
         }
@@ -370,19 +370,19 @@ Set<T> where T: Eq + Clone {
     /// ```
     /// let a = Set<i32>.from([1, 2])
     /// let b = Set<i32>.from([2, 3])
-    /// let d = a.symmetric_difference(b)
+    /// let d = a.symmetric_difference(&b)
     /// assert_eq(d.len(), 2)
-    /// assert(d.contains(1) && d.contains(3))
+    /// assert(d.contains(&1) && d.contains(&3))
     /// ```
-    fn symmetric_difference(self, other: Set<T>): Set<T> {
+    fn symmetric_difference(&self, other: &Set<T>): Set<T> {
         let mut out = Set<T>.with_room(self.map.len() + other.map.len())
         for (key, _) in self.map {
-            if !other.contains(key) {
+            if !other.contains(&key) {
                 let _ = out.insert(key.clone())
             }
         }
         for (key, _) in other.map {
-            if !self.contains(key) {
+            if !self.contains(&key) {
                 let _ = out.insert(key.clone())
             }
         }
@@ -396,14 +396,14 @@ Set<T> where T: Eq {
     /// ```
     /// let a = Set<i32>.from([2])
     /// let b = Set<i32>.from([1, 2])
-    /// assert(a.is_subset(b))
+    /// assert(a.is_subset(&b))
     /// ```
-    fn is_subset(self, other: Set<T>): bool {
+    fn is_subset(&self, other: &Set<T>): bool {
         if self.map.len() > other.map.len() {
             return false
         }
         for (key, _) in self.map {
-            if !other.contains(key) {
+            if !other.contains(&key) {
                 return false
             }
         }
@@ -415,9 +415,9 @@ Set<T> where T: Eq {
     /// ```
     /// let a = Set<i32>.from([1, 2, 3])
     /// let b = Set<i32>.from([2, 3])
-    /// assert(a.is_superset(b))
+    /// assert(a.is_superset(&b))
     /// ```
-    fn is_superset(self, other: Set<T>): bool {
+    fn is_superset(&self, other: &Set<T>): bool {
         other.is_subset(self)
     }
 
@@ -426,15 +426,15 @@ Set<T> where T: Eq {
     /// ```
     /// let a = Set<i32>.from([1, 2])
     /// let b = Set<i32>.from([3, 4])
-    /// assert(a.is_disjoint(b))
+    /// assert(a.is_disjoint(&b))
     /// ```
-    fn is_disjoint(self, other: Set<T>): bool {
+    fn is_disjoint(&self, other: &Set<T>): bool {
         // Walk the smaller set.
         if other.map.len() < self.map.len() {
             return other.is_disjoint(self)
         }
         for (key, _) in self.map {
-            if other.contains(key) {
+            if other.contains(&key) {
                 return false
             }
         }
@@ -443,13 +443,13 @@ Set<T> where T: Eq {
 }
 
 Set<T> : Eq where T: Eq {
-    fn eq(self, other: Set<T>): bool {
+    fn eq(&self, other: &Set<T>): bool {
         self.map.len() == other.map.len() && self.is_subset(other)
     }
 }
 
 Set<T> : Debug where T: Eq + Debug {
-    fn debug(self, mut f: Formatter) {
+    fn debug(&self, f: &mut Formatter) {
         f.write_str("{{")
         let mut first = true
         for (key, _) in self.map {
@@ -457,7 +457,7 @@ Set<T> : Debug where T: Eq + Debug {
                 f.write_str(", ")
             }
             first = false
-            key.debug(mut f)
+            key.debug(f)
         }
         f.write_str("}}")
     }
@@ -473,7 +473,7 @@ test "interfaces std containers" {
     let mut set = Set<i32>.new()
     set.insert(1)
     set.insert(1)
-    testout.line(format("{} {}", set.contains(1), set.clone() == set))
+    testout.line(format("{} {}", set.contains(&1), set.clone() == set))
     let mut deque = Deque<i32>.new()
     deque.push_back(1)
     deque.push_front(0)
@@ -500,7 +500,7 @@ priv fn make(a: i32, b: i32, c: i32): Set<i32> {
     s
 }
 
-priv fn show(s: Set<i32>) {
+priv fn show(s: &Set<i32>) {
     let mut xs = s.to_list()
     xs.sort()
     let mut out = String.new()
@@ -518,18 +518,18 @@ priv fn show(s: Set<i32>) {
 test "set algebra" {
     let a = make(1, 2, 3)
     let b = make(2, 3, 4)
-    show(a.union(b))
-    show(a.intersection(b))
-    show(a.difference(b))
-    show(a.symmetric_difference(b))
+    show(&a.union(&b))
+    show(&a.intersection(&b))
+    show(&a.difference(&b))
+    show(&a.symmetric_difference(&b))
 
     let small = make(2, 3, 3)
-    testout.line(format("{small.is_subset(a)}"))
-    testout.line(format("{a.is_subset(small)}"))
-    testout.line(format("{a.is_superset(small)}"))
+    testout.line(format("{small.is_subset(&a)}"))
+    testout.line(format("{a.is_subset(&small)}"))
+    testout.line(format("{a.is_superset(&small)}"))
     let far = make(9, 9, 9)
-    testout.line(format("{a.is_disjoint(far)}"))
-    testout.line(format("{a.is_disjoint(b)}"))
+    testout.line(format("{a.is_disjoint(&far)}"))
+    testout.line(format("{a.is_disjoint(&b)}"))
     testout.line(format("{a == a.clone()}"))
     assert_eq(testout.taken(), testout.lines([
             "1 2 3 4",
@@ -553,16 +553,16 @@ priv struct Counter {
 }
 
 Counter : Allocator {
-    fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
+    fn allocate(&mut self, size: usize, align: usize): CPtr<u8> {
         unsafe { *self.count = *self.count + 1 }
         unsafe { __alloc(size, align) }
     }
 
-    fn reallocate(mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
+    fn reallocate(&mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
         unsafe { __realloc(ptr, old_size, new_size, align) }
     }
 
-    fn deallocate(mut self, ptr: CPtr<u8>, size: usize, align: usize) {
+    fn deallocate(&mut self, ptr: CPtr<u8>, size: usize, align: usize) {
         unsafe { __dealloc(ptr, size, align) }
     }
 }
@@ -575,12 +575,12 @@ test "set allocator" {
     s.insert(2)
     s.insert(3)
     testout.line(format("{s.len()} {count > 0}"))
-    testout.line(format("{s.contains(1)} {s.remove(2)} {s.contains(2)}"))
+    testout.line(format("{s.contains(&1)} {s.remove(&2)} {s.contains(&2)}"))
 
     let mut arena = Set<i32, Arena>.new_in(Arena.new())
     arena.insert(10)
     arena.insert(20)
-    testout.line(format("{arena.len()} {arena.contains(20)}"))
+    testout.line(format("{arena.len()} {arena.contains(&20)}"))
     assert_eq(testout.taken(), testout.lines(["3 true", "true true false", "2 true"]))?
 }
 
@@ -593,12 +593,12 @@ test "set basic" {
     testout.line(format("{s.insert(10)}"))
     s.insert(20)
     testout.line(format("{s.len()}"))
-    testout.line(format("{s.contains(10)}"))
-    testout.line(format("{s.contains(11)}"))
-    testout.line(format("{s.remove(10)}"))
-    testout.line(format("{s.remove(10)}"))
+    testout.line(format("{s.contains(&10)}"))
+    testout.line(format("{s.contains(&11)}"))
+    testout.line(format("{s.remove(&10)}"))
+    testout.line(format("{s.remove(&10)}"))
     testout.line(format("{s.len()}"))
-    testout.line(format("{s.contains(20)}"))
+    testout.line(format("{s.contains(&20)}"))
     s.clear()
     testout.line(format("{s.len()}"))
     assert_eq(testout.taken(), testout.lines([
@@ -619,7 +619,7 @@ test "set basic" {
 // A set can be built from a list or an array (a repeated element is stored once), grown with `extend`, emptied
 // with `clear`, and turned back into a list. A set has no order, so the list is sorted before it is printed.
 
-priv fn sorted(own items: List<i32>): List<i32> {
+priv fn sorted(items: List<i32>): List<i32> {
     let mut out = items
     out.sort()
     out
@@ -703,7 +703,7 @@ priv struct Tag : Eq {
 }
 
 Tag : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("drop {self.id}"))
     }
 }
@@ -713,7 +713,7 @@ test "set strings and drops" {
         let mut words = Set<String>.new()
         testout.line(format("{words.insert(String.from("alpha"))}"))
         testout.line(format("{words.insert(String.from("alpha"))}"))
-        testout.line(format("{words.contains(String.from("alpha"))}"))
+        testout.line(format("{words.contains(&String.from("alpha"))}"))
         testout.line(format("{words.len()}"))
 
         let mut tags = Set<Tag>.new()

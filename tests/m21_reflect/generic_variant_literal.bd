@@ -29,24 +29,24 @@ enum Shape<T> {
 }
 
 Shape<T> {
-    fn grow(self, by: T): Shape<T> {
-        match self {
+    fn grow(&self, by: &T): Shape<T> {
+        match *self {
             Shape.Dot => Shape.Dot,
             Shape.Circle(r) => Shape.Circle(r),
-            Shape.Rect { w, h } => Self.Rect { w: by, h: h },
+            Shape.Rect { w, h } => Self.Rect { w: *by, h: h },
         }
     }
 }
 
-fn area(s: Shape<i32>): i32 {
-    match s {
+fn area(s: &Shape<i32>): i32 {
+    match *s {
         Shape.Dot => 0,
         Shape.Circle(r) => r * r,
         Shape.Rect { w, h } => w * h,
     }
 }
 
-fn describe(own p: Pair2<String, i32>): String {
+fn describe(p: Pair2<String, i32>): String {
     match p {
         Pair2.P { a, b } => "{a}/{b}",
         Pair2.Q(a) => a,
@@ -56,18 +56,18 @@ fn describe(own p: Pair2<String, i32>): String {
 fn main() {
     // Explicit arguments on the head.
     let a = Shape<i32>.Rect { w: 2, h: 3 }
-    println(area(a).to_string())
+    println(area(&a).to_string())
     // Arguments from the expected type.
     let b: Shape<i32> = Shape.Rect { w: 4, h: 5 }
-    println(area(b).to_string())
+    println(area(&b).to_string())
     // Arguments from a tuple variant of the same enum, passed to a function.
-    println(area(Shape.Circle(3)).to_string())
+    println(area(&Shape.Circle(3)).to_string())
     // A generic struct with an explicit argument: its field is an `i64`, and the literal's `7` takes that type.
     let w = Wrapper<i64> { inner: 7 }
     println("{w.inner}")
     // Arguments inferred from the field values, then the variant matched by its fields.
     let s = Shape.Rect { w: 1, h: 2 }
-    match s.grow(5) {
+    match s.grow(&5) {
         Shape.Rect { w, h } => println("{w} {h}"),
         _ => println("other"),
     }

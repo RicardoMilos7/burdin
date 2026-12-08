@@ -13,7 +13,7 @@ data is only shared in ways that are safe, so a data race is not something a pro
 the closure returned:
 
 ```burdin
-fn square_all(own values: List<i32>): i32 {
+fn square_all(values: List<i32>): i32 {
     let handle = task.spawn(|| {
         let mut total = 0
         for v in values {
@@ -34,8 +34,8 @@ fn main() {
 ```
 
 The closure takes its variables by move, because a task can outlive the code that started it. That is why `values` is an
-`own` parameter: a borrowed parameter cannot be moved into a task. To let a task use a value that the caller keeps, share it
-with `Shared<T>` instead.
+owned parameter, `List<i32>` and not `&List<i32>`: a borrowed value cannot be moved into a task. To let a task use a
+value that the caller keeps, share it with `Shared<T>` instead.
 
 Tasks are scheduled cooperatively. A task runs until it finishes, waits (for `join` or a channel), or calls
 `task.yield()`. Work that does not wait should be split into pieces of reasonable size.

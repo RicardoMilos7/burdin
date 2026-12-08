@@ -440,7 +440,7 @@ fn yield() {
 
 /// Starts a task: gives it a stack and puts it in a queue. `body` runs on the task's stack; when it returns the task
 /// is finished by its worker.
-priv fn start(t: CPtr<Task>, own body: FnOnce(): ()) {
+priv fn start(t: CPtr<Task>, body: FnOnce(): ()) {
     unsafe {
         let s = scheduler()
         (*t).ctx = __ctx_new(TASK_STACK, || {
@@ -498,7 +498,7 @@ struct JoinHandle<T> {
 /// let h = task.spawn(|| 2 + 2)
 /// assert_eq(h.join(), 4)
 /// ```
-fn spawn<T: Send, F: FnOnce(): T + Send>(own f: F): JoinHandle<T> {
+fn spawn<T: Send, F: FnOnce(): T + Send>(f: F): JoinHandle<T> {
     unsafe {
         let t = new_task(Option<T>.size())
         // The result slot holds `None` until the task stores its value. It is written byte by byte from a real
@@ -538,7 +538,7 @@ JoinHandle<T> {
     /// let h = task.spawn(|| String.from("x"))
     /// assert_eq(h.join(), String.from("x"))
     /// ```
-    fn join(own self): T {
+    fn join(self): T {
         let mut me = self
         unsafe {
             let t = me.task as CPtr<Task>
@@ -582,7 +582,7 @@ JoinHandle<T> {
     /// }
     /// assert_eq(h.join(), 1)
     /// ```
-    fn is_finished(self): bool {
+    fn is_finished(&self): bool {
         unsafe {
             let t = self.task as CPtr<Task>
             let s = scheduler()
@@ -601,7 +601,7 @@ unsafe JoinHandle<T> : Send where T: Send {}
 unsafe JoinHandle<T> : Sync where T: Send {}
 
 JoinHandle<T> : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.joined {
             return
         }
@@ -655,7 +655,7 @@ struct Scope {
 /// })
 /// assert_eq(total, 11)
 /// ```
-fn scope<R, F: FnMut(Scope): R>(own f: F): R {
+fn scope<R, F: FnMut(Scope): R>(f: F): R {
     unsafe {
         let state = __alloc(ScopeState.size(), 8) as CPtr<ScopeState>
         (*state).pending = 0
@@ -687,13 +687,13 @@ Scope {
     /// })
     /// assert_eq(total, 11)
     /// ```
-    fn spawn<F: FnMut(): () + Send>(self, own f: F) {
+    fn spawn<F: FnMut(): () + Send>(&self, f: F) {
         unsafe { spawn_scoped(self.state as CPtr<ScopeState>, __closure_own(f)) }
     }
 }
 
 /// Starts a task that belongs to the scope `state`.
-priv fn spawn_scoped(state: CPtr<ScopeState>, own body: FnOnce(): ()) {
+priv fn spawn_scoped(state: CPtr<ScopeState>, body: FnOnce(): ()) {
     unsafe {
         let s = scheduler()
         let t = new_task(0)
@@ -955,7 +955,7 @@ priv struct Guard {
 }
 
 Guard : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("dropped Guard({})", self.id))
     }
 }

@@ -9,7 +9,7 @@ struct Thing {
     id: i32
 }
 
-fn take(own t: Thing) {}
+fn take(t: Thing) {}
 
 fn main() {
     let t = Thing { id: 1 }
@@ -18,7 +18,7 @@ fn main() {
 }
 ```
 
-**How to fix:** do not use the value after moving it. Pass it by reference (a read-only or `mut` parameter) if the
+**How to fix:** do not use the value after moving it. Pass it by reference (a `&T` or `&mut T` parameter) if the
 callee only needs to look at it, clone it first, or reorder the statements so the move is the last use.
 
 Online: https://ricardomilos7.github.io/burdin/errors/E0100

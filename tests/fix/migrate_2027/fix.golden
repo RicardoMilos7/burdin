@@ -1,0 +1,72 @@
+fixed pkg/src/main.bd:12: [E0301] borrow the receiver with `&self`
+fixed pkg/src/main.bd:16: [E0301] borrow the receiver exclusively with `&mut self`
+fixed pkg/src/main.bd:20: [E0301] borrow the receiver with `&self`
+fixed pkg/src/main.bd:24: [E0301] delete `own`
+fixed pkg/src/main.bd:37: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:41: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:45: [E0301] borrow the argument exclusively with `&mut`
+fixed pkg/src/main.bd:49: [E0301] borrow the argument exclusively with `&mut`
+fixed pkg/src/main.bd:50: [E0301] pass the `&mut` reference on
+fixed pkg/src/main.bd:51: [E0301] pass the `&mut` reference on
+fixed pkg/src/main.bd:54: [E0301] delete `own`
+fixed pkg/src/main.bd:58: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:66: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:76: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:77: [E0301] clone what the parameter points to
+fixed pkg/src/main.bd:80: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:80: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:84: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:88: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:95: [E0301] borrow the argument exclusively with `&mut`
+fixed pkg/src/main.bd:99: [E0301] borrow the argument exclusively with `&mut`
+fixed pkg/src/main.bd:99: [E0301] borrow the argument exclusively with `&mut`
+fixed pkg/src/main.bd:100: [E0301] pass the `&mut` reference on
+fixed pkg/src/main.bd:100: [E0301] pass the `&mut` reference on
+fixed pkg/src/main.bd:108: [E0301] borrow the receiver with `&self`
+fixed pkg/src/main.bd:108: [E0301] borrow the argument exclusively with `&mut`
+fixed pkg/src/main.bd:110: [E0301] pass the `&mut` reference on
+fixed pkg/src/main.bd:114: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:115: [E0301] read through the reference first
+fixed pkg/src/main.bd:124: [E0301] delete `own`
+fixed pkg/src/main.bd:133: [E0301] borrow the receiver with `&self`
+fixed pkg/src/main.bd:133: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:142: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:142: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:152: [E0301] borrow the argument
+fixed pkg/src/main.bd:153: [E0301] borrow the argument
+fixed pkg/src/main.bd:153: [E0301] borrow the argument
+fixed pkg/src/main.bd:154: [E0301] borrow the argument
+fixed pkg/src/main.bd:155: [E0301] borrow the argument
+fixed pkg/src/main.bd:157: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:160: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:160: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:163: [E0301] borrow the argument
+fixed pkg/src/main.bd:169: [E0301] borrow the argument
+fixed pkg/src/main.bd:169: [E0301] borrow the argument
+fixed pkg/src/main.bd:176: [E0301] borrow the argument exclusively with `&mut`
+fixed pkg/src/main.bd:177: [E0301] copy what the parameter points to
+fixed pkg/src/main.bd:190: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:190: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:201: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:213: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:214: [E0301] read through the reference
+fixed pkg/src/main.bd:221: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:225: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:226: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:227: [E0301] borrow the argument
+fixed pkg/src/main.bd:228: [E0301] borrow the argument
+fixed pkg/src/main.bd:234: [E0301] borrow the argument
+fixed pkg/src/main.bd:235: [E0301] borrow the argument
+fixed pkg/src/main.bd:240: [E0301] borrow the argument
+fixed pkg/src/main.bd:243: [E0301] borrow the argument
+fixed pkg/src/main.bd:243: [E0301] borrow the argument
+fixed pkg/src/main.bd:60: [E0003] iterate over the referent with `*`
+fixed pkg/src/main.bd:81: [E0003] read the operands through their references with `*`
+fixed pkg/src/main.bd:89: [E0003] match on the value the reference points to with `*`
+fixed pkg/src/main.bd:89: [E0003] match on the value the reference points to with `*`
+fixed pkg/src/main.bd:96: [E0005] write through the reference with `*`
+fixed pkg/src/main.bd:96: [E0003] write through the reference with `*`
+fixed pkg/src/main.bd:191: [E0003] read through the reference with `*`
+fixed pkg/src/main.bd:191: [E0003] read through the reference with `*`
+fixed pkg/src/main.bd:202: [E0003] match on the value the reference points to with `*`
+migrated the package to edition 2027

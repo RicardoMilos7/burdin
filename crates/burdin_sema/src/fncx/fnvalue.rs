@@ -29,6 +29,16 @@ impl Ctor {
     }
 }
 
+/// The type a function value gives a parameter: the reference an edition 2027 parameter was written as (BP10), and the
+/// parameter's type otherwise.
+fn value_param_ty(p: &tir::ParamSig) -> Ty {
+    match p.written {
+        tir::ParamSurface::Ref => Ty::Ref { mutable: false, inner: Box::new(p.ty.clone()) },
+        tir::ParamSurface::RefMut => Ty::Ref { mutable: true, inner: Box::new(p.ty.clone()) },
+        _ => p.ty.clone(),
+    }
+}
+
 impl FnCx<'_> {
     /// A named, non-generic function used as a value. Its closure parameter list is the function's parameter
     /// types; every argument is passed by value (CL6) and then forwarded with the function's own conventions.
@@ -52,12 +62,31 @@ impl FnCx<'_> {
             );
             return error_expr(span);
         }
-        let fn_sig =
-            FnSig { params: sig.params.iter().map(|p| p.ty.clone()).collect(), ret: Box::new(sig.ret.clone()) };
+        let fn_sig = FnSig { params: sig.params.iter().map(value_param_ty).collect(), ret: Box::new(sig.ret.clone()) };
         // A parameter the callee borrows exclusively (`mut x`, `mut self`) needs a mutable argument local.
-        let mutable: Vec<bool> = sig.params.iter().map(|p| p.mut_param || (p.by_ref && p.exclusive)).collect();
+        let mutable: Vec<bool> = sig
+            .params
+            .iter()
+            .map(|p| matches!(p.written, tir::ParamSurface::Legacy) && (p.mut_param || (p.by_ref && p.exclusive)))
+            .collect();
         let ret = sig.ret.clone();
-        self.value_closure(fn_sig, &mutable, span, |args| mk(tir::ExprKind::Call(f, args, Vec::new()), ret, span))
+        // An edition 2027 parameter written `&T` or `&mut T` is a reference in the function value's type (BP10); the
+        // callee takes the place it points to.
+        let written: Vec<tir::ParamSurface> = sig.params.iter().map(|p| p.written).collect();
+        self.value_closure(fn_sig, &mutable, span, |args| {
+            let args = args
+                .into_iter()
+                .zip(written)
+                .map(|(arg, surface)| match (surface, arg.ty.clone()) {
+                    (tir::ParamSurface::Ref | tir::ParamSurface::RefMut, Ty::Ref { inner, .. }) => {
+                        let span = arg.span;
+                        mk(tir::ExprKind::DerefRef(Box::new(arg)), *inner, span)
+                    }
+                    _ => arg,
+                })
+                .collect();
+            mk(tir::ExprKind::Call(f, args, Vec::new()), ret, span)
+        })
     }
 
     /// A built-in function used as a value (`println`, `panic`, the runtime helpers). Its signature is fixed.
@@ -281,6 +310,8 @@ impl FnCx<'_> {
             .map(|i| ast::Arg {
                 name: None,
                 mut_marker: false,
+                // A reference value for a `&T` or `&mut T` parameter is a written argument: it is reborrowed (BP14).
+                synthetic: matches!(rest[i].written, tir::ParamSurface::Legacy | tir::ParamSurface::Value),
                 mut_span: None,
                 expr: ast::Expr {
                     kind: ast::ExprKind::Name {
@@ -294,7 +325,7 @@ impl FnCx<'_> {
         let callee = ast::Expr { kind: ast::ExprKind::Field(Box::new(recv.clone()), name.clone()), span };
         let body = ast::Expr { kind: ast::ExprKind::Call(Box::new(callee), args), span };
         let expected = Ty::Fn {
-            sig: Rc::new(FnSig { params: rest.iter().map(|p| p.ty.clone()).collect(), ret: Box::new(sig.ret.clone()) }),
+            sig: Rc::new(FnSig { params: rest.iter().map(value_param_ty).collect(), ret: Box::new(sig.ret.clone()) }),
             kind: tir::FnKind::FnOnce,
             borrowed: !owned,
             send: tir::FnSend::unknown(),
@@ -327,6 +358,7 @@ impl FnCx<'_> {
                 ty: ty.clone(),
                 mutable: mutable.get(i).copied().unwrap_or(false),
                 by_ref: false,
+                ref_param: false,
                 kind: LocalKind::OwnParam,
                 span: Span::new(span.file, span.lo, span.lo),
             });

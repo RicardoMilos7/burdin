@@ -137,10 +137,10 @@ fn a_bounded_receiver_completes_on_an_unfinished_line() {
 fn hover_on_a_bounded_receiver_names_the_bounds() {
     let mut s = open();
     let parameter = s.hover("x.shout", 0);
-    assert!(parameter.contains("x: T\nwhere T: Named"), "{parameter}");
+    assert!(parameter.contains("x: &T\nwhere T: Named"), "{parameter}");
     assert!(!parameter.contains("Dog"), "{parameter}");
     let iterator = s.hover("it.next", 0);
-    assert!(iterator.contains("it: I\nwhere I: Iterator<i32>"), "{iterator}");
+    assert!(iterator.contains("it: &mut I\nwhere I: Iterator<i32>"), "{iterator}");
 
     let param = s.hover("I: Iterator<i32>>", 0);
     assert!(param.contains("I: Iterator<i32>") && param.contains("generic parameter"), "{param}");
@@ -150,14 +150,14 @@ fn hover_on_a_bounded_receiver_names_the_bounds() {
     assert!(in_body.contains("I: Iterator<i32>"), "{in_body}");
 
     let next = s.hover("it.next", 4);
-    assert!(next.contains("fn next(mut self): Option<T>") && next.contains("method of `Iterator`"), "{next}");
+    assert!(next.contains("fn next(&mut self): Option<T>") && next.contains("method of `Iterator`"), "{next}");
     let weight = s.hover("x.weight", 3);
-    assert!(weight.contains("fn weight(self): i32") && weight.contains("method of `Heavy`"), "{weight}");
+    assert!(weight.contains("fn weight(&self): i32") && weight.contains("method of `Heavy`"), "{weight}");
     assert!(!weight.contains("Dog"), "{weight}");
     let required = s.hover("self.item.shout", 11);
     assert!(required.contains("method of `Named`") && required.contains("The name, shouted."), "{required}");
     let clone = s.hover("x.clone", 3);
-    assert!(clone.contains("fn clone(self): Self") && clone.contains("method of `Clone`"), "{clone}");
+    assert!(clone.contains("fn clone(&self): Self") && clone.contains("method of `Clone`"), "{clone}");
     assert_eq!(s.client.shutdown(), 0);
 }
 
@@ -165,7 +165,7 @@ fn hover_on_a_bounded_receiver_names_the_bounds() {
 #[test]
 fn definition_of_a_bound_method_is_the_interface_method() {
     let mut s = open();
-    assert_eq!(s.definition_line("x.weight", 3), "fn weight(self): i32");
-    assert_eq!(s.definition_line("x.shout", 3), "fn shout(self): String {");
+    assert_eq!(s.definition_line("x.weight", 3), "fn weight(&self): i32");
+    assert_eq!(s.definition_line("x.shout", 3), "fn shout(&self): String {");
     assert_eq!(s.client.shutdown(), 0);
 }

@@ -5,7 +5,7 @@
 
 use lib.{Account, account}
 
-fn get<T, const F: str>(own x: T): T.field<F> {
+fn get<T, const F: str>(x: T): T.field<F> {
     x.{F}
 }
 

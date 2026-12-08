@@ -243,6 +243,13 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// The parameter position when `e` is `*p` for an edition 2027 `&T` or `&mut T` parameter `p`.
+    fn ref_param_referent(&self, e: &tir::Expr) -> Option<usize> {
+        let tir::ExprKind::DerefRef(inner) = &e.kind else { return None };
+        let tir::ExprKind::Local(id) = &inner.kind else { return None };
+        self.f.locals[id.0].ref_param.then(|| self.param_index(*id))
+    }
+
     fn param_index(&self, id: LocalId) -> usize {
         self.f.params.iter().position(|p| *p == id).unwrap_or(0)
     }
@@ -255,7 +262,11 @@ impl<'a> Analyzer<'a> {
             None => {
                 let local = &self.f.locals[id.0];
                 let param = matches!(local.kind, LocalKind::BorrowedParam | LocalKind::OwnParam);
-                if param && local.ty.is_second_class() {
+                // An edition 2027 `&T` parameter holds the address of the caller's place, not a view the caller
+                // holds, so what it points at is the parameter's own storage (BP14).
+                if local.ref_param {
+                    Origin::param_storage(self.param_index(id))
+                } else if param && local.ty.is_second_class() {
                     Origin::param(self.param_index(id))
                 } else {
                     self.local_storage(id)
@@ -512,6 +523,17 @@ impl<'a> Analyzer<'a> {
                     Origin::default()
                 }
             }
+            // A view a `&T` parameter's referent holds (`self.source` of `&mut self`) is read through the parameter, as a
+            // second-class parameter's own views are (RT6): the referent holds it, the parameter's storage does not.
+            K::Field(base, _) if e.ty.is_second_class() && self.ref_param_referent(base).is_some() => {
+                Origin::param(self.ref_param_referent(base).unwrap_or_default())
+            }
+            // The referent of a `&T` parameter, as a value that holds views (`*self` of `&mut self` on an iterator
+            // over a slice, passed on to `self.next()`): its views are the caller's, so it is reached through the
+            // parameter (RT6). Its place, which `&self.pos` borrows, is still the parameter's storage (`place_origin`).
+            K::DerefRef(_) if e.ty.is_second_class() && self.ref_param_referent(e).is_some() => {
+                Origin::param(self.ref_param_referent(e).unwrap_or_default())
+            }
             // A field, an element, a pointee, or a referent derives from the storage of its base.
             K::Field(base, _) | K::DerefRef(base) => self.expr(base),
             // A `Heap` owns its pointee, so a view of it derives from the heap's own storage.
@@ -530,7 +552,7 @@ impl<'a> Analyzer<'a> {
                 self.expr(index);
                 self.expr(base)
             }
-            K::Ref { place, .. } => self.place_origin(place),
+            K::Ref { place, .. } | K::AnyView { place, .. } => self.place_origin(place),
             K::Slice { base, lo, hi, .. } => {
                 self.expr(lo);
                 self.expr(hi);

@@ -18,7 +18,7 @@ use pem.{pem_decode, pem_encode}
 /// # let key = PrivateKey.generate_ec(Curve.P256)
 /// # let mut request = CsrBuilder.new(Name.parse("CN=client.example.test").unwrap())
 /// # request.add_san(GeneralName.Dns("client.example.test".to_string()))
-/// # let csr = request.sign(key).unwrap()
+/// # let csr = request.sign(&key).unwrap()
 ///
 /// assert_eq(csr.subject.to_string().as_str(), "CN=client.example.test")
 /// assert_eq(csr.subject_alt_names[0].to_string().as_str(), "DNS:client.example.test")
@@ -45,7 +45,7 @@ Csr {
     /// # let key = PrivateKey.generate_ec(Curve.P256)
     /// # let mut request = CsrBuilder.new(Name.parse("CN=client.example.test").unwrap())
     /// # request.add_san(GeneralName.Dns("client.example.test".to_string()))
-    /// # let csr = request.sign(key).unwrap()
+    /// # let csr = request.sign(&key).unwrap()
     ///
     /// assert_eq(Csr.from_der(csr.to_der().as_slice()).unwrap(), csr)
     /// ```
@@ -54,7 +54,7 @@ Csr {
         let mut req = outer.read_sequence()?
         outer.finish()?
         let info = req.read_raw()?
-        let signature_algorithm = SignatureAlgorithm.read(mut req)?
+        let signature_algorithm = SignatureAlgorithm.read(&mut req)?
         let signature = req.read_bit_string_bytes()?
         req.finish()?
 
@@ -63,7 +63,7 @@ Csr {
         if i.read_u64()? != 0 {
             return Result.Err(X509Error.Malformed { what: "certificate request: version is not 1".to_string() })
         }
-        let subject = Name.read(mut i)?
+        let subject = Name.read(&mut i)?
         let spki = i.read_raw()?
         let mut requested_extensions = List<Extension>.new()
         let mut subject_alt_names = List<GeneralName>.new()
@@ -87,7 +87,7 @@ Csr {
                     e.finish()?
                     if ext_oid.is(oids.EXT_SUBJECT_ALT_NAME) {
                         let mut r = DerReader.new(value.as_slice())
-                        subject_alt_names = read_general_names(mut r)?
+                        subject_alt_names = read_general_names(&mut r)?
                         r.finish()?
                     }
                     requested_extensions.push(Extension { oid: ext_oid, critical, value })
@@ -119,7 +119,7 @@ Csr {
     /// # let key = PrivateKey.generate_ec(Curve.P256)
     /// # let mut request = CsrBuilder.new(Name.parse("CN=client.example.test").unwrap())
     /// # request.add_san(GeneralName.Dns("client.example.test".to_string()))
-    /// # let csr = request.sign(key).unwrap()
+    /// # let csr = request.sign(&key).unwrap()
     ///
     /// let back = Csr.from_pem(csr.to_pem().as_str()).unwrap()
     /// back.verify().unwrap()
@@ -142,11 +142,11 @@ Csr {
     /// # let key = PrivateKey.generate_ec(Curve.P256)
     /// # let mut request = CsrBuilder.new(Name.parse("CN=client.example.test").unwrap())
     /// # request.add_san(GeneralName.Dns("client.example.test".to_string()))
-    /// # let csr = request.sign(key).unwrap()
+    /// # let csr = request.sign(&key).unwrap()
     ///
     /// assert_eq(csr.to_der()[0], 0x30)
     /// ```
-    fn to_der(self): List<u8> {
+    fn to_der(&self): List<u8> {
         self.der.clone()
     }
 
@@ -158,11 +158,11 @@ Csr {
     /// # let key = PrivateKey.generate_ec(Curve.P256)
     /// # let mut request = CsrBuilder.new(Name.parse("CN=client.example.test").unwrap())
     /// # request.add_san(GeneralName.Dns("client.example.test".to_string()))
-    /// # let csr = request.sign(key).unwrap()
+    /// # let csr = request.sign(&key).unwrap()
     ///
     /// assert(csr.to_pem().starts_with("-----BEGIN CERTIFICATE REQUEST-----"))
     /// ```
-    fn to_pem(self): String {
+    fn to_pem(&self): String {
         pem_encode("CERTIFICATE REQUEST", self.der.as_slice())
     }
 
@@ -174,11 +174,11 @@ Csr {
     /// # let key = PrivateKey.generate_ec(Curve.P256)
     /// # let mut request = CsrBuilder.new(Name.parse("CN=client.example.test").unwrap())
     /// # request.add_san(GeneralName.Dns("client.example.test".to_string()))
-    /// # let csr = request.sign(key).unwrap()
+    /// # let csr = request.sign(&key).unwrap()
     ///
     /// assert_eq(csr.spki_der(), key.public_key().to_spki_der())
     /// ```
-    fn spki_der(self): List<u8> {
+    fn spki_der(&self): List<u8> {
         self.spki.clone()
     }
 
@@ -190,11 +190,11 @@ Csr {
     /// # let key = PrivateKey.generate_ec(Curve.P256)
     /// # let mut request = CsrBuilder.new(Name.parse("CN=client.example.test").unwrap())
     /// # request.add_san(GeneralName.Dns("client.example.test".to_string()))
-    /// # let csr = request.sign(key).unwrap()
+    /// # let csr = request.sign(&key).unwrap()
     ///
     /// assert_eq(csr.public_key().unwrap(), key.public_key())
     /// ```
-    fn public_key(self): Result<PublicKey, X509Error> {
+    fn public_key(&self): Result<PublicKey, X509Error> {
         PublicKey.from_spki_der(self.spki.as_slice())
     }
 
@@ -206,11 +206,11 @@ Csr {
     /// # let key = PrivateKey.generate_ec(Curve.P256)
     /// # let mut request = CsrBuilder.new(Name.parse("CN=client.example.test").unwrap())
     /// # request.add_san(GeneralName.Dns("client.example.test".to_string()))
-    /// # let csr = request.sign(key).unwrap()
+    /// # let csr = request.sign(&key).unwrap()
     ///
     /// csr.verify().unwrap()
     /// ```
-    fn verify(self): Result<(), X509Error> {
+    fn verify(&self): Result<(), X509Error> {
         self.public_key()?.verify(self.signature_algorithm, self.info.as_slice(), self.signature.as_slice())
     }
 }
@@ -223,7 +223,7 @@ Csr {
 /// let key = PrivateKey.generate_ed25519()
 /// let mut b = CsrBuilder.new(Name.parse("CN=www.example.test").unwrap())
 /// b.add_san(GeneralName.Dns("www.example.test".to_string()))
-/// let csr = b.sign(key).unwrap()
+/// let csr = b.sign(&key).unwrap()
 /// csr.verify().unwrap()
 /// let again = Csr.from_pem(csr.to_pem().as_str()).unwrap()
 /// assert_eq(again.subject_alt_names.len(), 1)
@@ -241,10 +241,10 @@ CsrBuilder {
     /// # use x509
     /// # use x509.{CsrBuilder, Name, PrivateKey}
     /// let key = PrivateKey.generate_ed25519()
-    /// let csr = CsrBuilder.new(Name.parse("CN=example.test,O=Burdin").unwrap()).sign(key).unwrap()
+    /// let csr = CsrBuilder.new(Name.parse("CN=example.test,O=Burdin").unwrap()).sign(&key).unwrap()
     /// assert_eq(csr.subject.get("O").unwrap().as_str(), "Burdin")
     /// ```
-    fn new(own subject: Name): CsrBuilder {
+    fn new(subject: Name): CsrBuilder {
         CsrBuilder { subject, subject_alt_names: List<GeneralName>.new(), extensions: List<Extension>.new() }
     }
 
@@ -256,10 +256,10 @@ CsrBuilder {
     /// let key = PrivateKey.generate_ed25519()
     /// let mut request = CsrBuilder.new(Name.parse("CN=example.test").unwrap())
     /// request.add_san(GeneralName.Ip(parse_ip("192.0.2.1").unwrap()))
-    /// let csr = request.sign(key).unwrap()
+    /// let csr = request.sign(&key).unwrap()
     /// assert_eq(csr.subject_alt_names[0].to_string().as_str(), "IP:192.0.2.1")
     /// ```
-    fn add_san(mut self, own name: GeneralName) {
+    fn add_san(&mut self, name: GeneralName) {
         self.subject_alt_names.push(name)
     }
 
@@ -271,10 +271,10 @@ CsrBuilder {
     /// let key = PrivateKey.generate_ed25519()
     /// let mut request = CsrBuilder.new(Name.parse("CN=example.test").unwrap())
     /// request.add_extension(Extension { oid: Oid.parse("2.16.840.1.113730.1.13").unwrap(), critical: false, value: hex_decode("16026869").unwrap() })
-    /// let csr = request.sign(key).unwrap()
+    /// let csr = request.sign(&key).unwrap()
     /// assert_eq(csr.requested_extensions.len(), 1)
     /// ```
-    fn add_extension(mut self, own ext: Extension) {
+    fn add_extension(&mut self, ext: Extension) {
         self.extensions.push(ext)
     }
 
@@ -284,10 +284,10 @@ CsrBuilder {
     /// # use x509
     /// # use x509.{CsrBuilder, Curve, Name, PrivateKey}
     /// let key = PrivateKey.generate_ec(Curve.P384)
-    /// let csr = CsrBuilder.new(Name.parse("CN=example.test").unwrap()).sign(key).unwrap()
+    /// let csr = CsrBuilder.new(Name.parse("CN=example.test").unwrap()).sign(&key).unwrap()
     /// assert_eq(csr.signature_algorithm.name().as_str(), "ecdsa-with-SHA384")
     /// ```
-    fn sign(self, key: PrivateKey): Result<Csr, X509Error> {
+    fn sign(&self, key: &PrivateKey): Result<Csr, X509Error> {
         let public = key.public_key()
         let alg = public.default_signature_algorithm()
         let mut info = DerWriter.new()
@@ -299,19 +299,19 @@ CsrBuilder {
             let mut exts = DerWriter.new()
             if !self.subject_alt_names.is_empty() {
                 write_extension(
-                    mut exts,
+                    &mut exts,
                     oids.EXT_SUBJECT_ALT_NAME,
                     false,
                     subject_alt_name_der(self.subject_alt_names.as_slice()).as_slice(),
                 )
             }
             for e in self.extensions.as_slice() {
-                write_extension(mut exts, e.oid.as_str(), e.critical, e.value.as_slice())
+                write_extension(&mut exts, e.oid.as_str(), e.critical, e.value.as_slice())
             }
             let mut ext_seq = DerWriter.new()
             ext_seq.write_sequence(exts)
             let mut attr = DerWriter.new()
-            attr.write_oid(Oid.parse(oids.PKCS9_EXTENSION_REQUEST).unwrap())
+            attr.write_oid(&Oid.parse(oids.PKCS9_EXTENSION_REQUEST).unwrap())
             attr.write_set(ext_seq)
             attrs.write_sequence(attr)
         }
@@ -322,7 +322,7 @@ CsrBuilder {
         let signature = key.sign(alg, info_der.as_slice())?
         let mut body = DerWriter.new()
         body.write_raw(info_der.as_slice())
-        alg.write(mut body)
+        alg.write(&mut body)
         body.write_bit_string_bytes(signature.as_slice())
         let mut out = DerWriter.new()
         out.write_sequence(body)

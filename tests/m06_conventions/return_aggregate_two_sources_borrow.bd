@@ -10,14 +10,14 @@ struct Pair<A, B> {
     second: B
 }
 
-fn both(a: Counter, b: Counter): Pair<&i32, &i32> {
+fn both(a: &Counter, b: &Counter): Pair<&i32, &i32> {
     Pair { first: &a.n, second: &b.n }
 }
 
 fn main() {
     let x = Counter { n: 1 }
     let mut y = Counter { n: 2 }
-    let p = both(x, y)
+    let p = both(&x, &y)
     y.n = 5 //~ E0111
     println("{*p.first}")
 }

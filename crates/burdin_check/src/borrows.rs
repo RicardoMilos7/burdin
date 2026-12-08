@@ -368,7 +368,7 @@ impl<'a> Checker<'a> {
                 let access = if mode == Mode::Move && !self.is_copy(&e.ty) { Access::Move } else { Access::Read };
                 self.access_place(e, access);
             }
-            K::Ref { place, mutable } => {
+            K::Ref { place, mutable } | K::AnyView { place, mutable, .. } => {
                 self.access_place(place, if *mutable { Access::BorrowMut } else { Access::Read });
                 self.add_loan(place, *mutable);
             }
@@ -695,7 +695,11 @@ impl<'a> Checker<'a> {
         let sig = &self.env.sigs[f];
         let loans_before = self.loans.len();
         for i in burdin_tir::eval_order(args.len(), order) {
-            let arg = &args[i];
+            // A view of a place as an `any` (AN3) is that place borrowed for the call.
+            let arg = match &args[i].kind {
+                tir::ExprKind::AnyView { place, .. } => &**place,
+                _ => &args[i],
+            };
             let Some(param) = sig.params.get(i) else {
                 self.expr(arg, Mode::Use);
                 continue;
@@ -890,7 +894,7 @@ fn locals_used(e: &tir::Expr, out: &mut Vec<LocalId>) {
             locals_used(base, out);
             locals_used(index, out);
         }
-        K::Ref { place, .. } => locals_used(place, out),
+        K::Ref { place, .. } | K::AnyView { place, .. } => locals_used(place, out),
         K::Slice { base, lo, hi, .. } => {
             locals_used(base, out);
             locals_used(lo, out);
@@ -1018,7 +1022,7 @@ fn uses_expr(e: &tir::Expr, stmt: usize, last: &mut [Option<usize>]) {
             uses_expr(base, stmt, last);
             uses_expr(index, stmt, last);
         }
-        K::Ref { place, .. } => uses_expr(place, stmt, last),
+        K::Ref { place, .. } | K::AnyView { place, .. } => uses_expr(place, stmt, last),
         K::Slice { base, lo, hi, .. } => {
             uses_expr(base, stmt, last);
             uses_expr(lo, stmt, last);

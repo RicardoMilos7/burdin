@@ -10,19 +10,19 @@ struct Bits {
 }
 
 Bits: BitAnd {
-    fn bitand(self, other: Bits): Bits {
+    fn bitand(&self, other: &Bits): Bits {
         Bits { v: self.v & other.v }
     }
 }
 
 Bits: BitOr {
-    fn bitor(self, other: Bits): Bits {
+    fn bitor(&self, other: &Bits): Bits {
         Bits { v: self.v | other.v }
     }
 }
 
 Bits: BitXor {
-    fn bitxor(self, other: Bits): Bits {
+    fn bitxor(&self, other: &Bits): Bits {
         Bits { v: self.v ^ other.v }
     }
 }

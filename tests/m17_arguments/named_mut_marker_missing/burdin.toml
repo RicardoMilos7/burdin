@@ -1,0 +1,4 @@
+[package]
+name = "named_mut_marker_missing"
+version = "0.1.0"
+edition = "2026"

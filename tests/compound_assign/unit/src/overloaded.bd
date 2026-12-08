@@ -7,7 +7,7 @@ struct Money {
 }
 
 Money: Add {
-    fn add(self, other: Money): Money {
+    fn add(&self, other: &Money): Money {
         Money { cents: self.cents + other.cents }
     }
 }

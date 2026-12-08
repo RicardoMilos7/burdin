@@ -168,6 +168,32 @@ impl FnCx<'_> {
     }
 
     /// `Point { x: 1, y }` or `Shape.Rect { w: 1, h: 2 }`.
+    /// A shorthand field `{ value }` is the field's name and a value at once, so a fix that edits the value (`*` to
+    /// read through a reference that a migrated parameter became) must keep the name: `{ value: *value }`.
+    fn keep_shorthand_name(&mut self, from: usize, name: &ast::Ident) {
+        let (lo, hi) = (name.span.lo, name.span.hi);
+        for i in from..self.diags.len() {
+            let Some(d) = self.diags.get_mut(i) else { continue };
+            for s in &mut d.suggestions {
+                // Only insertions keep the name in place: a replacement of it is left as it is.
+                let inserts = s.edits.iter().any(|e| e.span.lo == e.span.hi && e.span.lo >= lo && e.span.hi <= hi);
+                if !inserts || s.edits.iter().any(|e| e.span.lo < hi && e.span.hi > lo) {
+                    continue;
+                }
+                match s.edits.iter_mut().find(|e| e.span.lo == lo && e.span.hi == lo) {
+                    Some(e) => e.replacement = format!("{}: {}", name.name, e.replacement),
+                    None => s.edits.insert(
+                        0,
+                        burdin_diag::Edit {
+                            span: Span::new(name.span.file, lo, lo),
+                            replacement: format!("{}: ", name.name),
+                        },
+                    ),
+                }
+            }
+        }
+    }
+
     pub(super) fn struct_literal(
         &mut self,
         path: &[ast::Ident],
@@ -311,7 +337,11 @@ impl FnCx<'_> {
                     &shorthand
                 }
             };
+            let before = self.diags.len();
             self.field_init(&target, &defs, &mut given, &mut checked, text, &f.name, value);
+            if f.value.is_none() {
+                self.keep_shorthand_name(before, &f.name);
+            }
         }
         let Some((ty, variant, owner)) = target else {
             if let Some(base) = base {

@@ -1,0 +1,4 @@
+[package]
+name = "borrow_could_own"
+version = "0.1.0"
+edition = "2024"

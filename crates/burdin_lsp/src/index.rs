@@ -264,7 +264,7 @@ impl FileIndex {
     /// Adds, for `std`'s `iter.bd`, the `Iterator` methods the compiler sends to a generic function `iter_<name>` of
     /// `std` because an interface default cannot state their bounds (`min`, `sum`, `dedup`, `flatten`, ...;
     /// `spec/iterators.md`, IT9, IT13). Each is an `Iterator` method named `<name>` whose declaration is the
-    /// function's with the iterator as `self` (`fn min<T: Ord>(own self): Option<T>`), its documentation, and its
+    /// function's with the iterator as `self` (`fn min<T: Ord>(self): Option<T>`), its documentation, and its
     /// location, so completion, hover, signature help, and go to definition treat it like `map` (`spec/lsp.md`, LS13).
     pub fn add_iterator_methods(&mut self) {
         let names = burdin_query::ITERATOR_ITEM_FNS
@@ -449,9 +449,16 @@ impl FileIndex {
         if self.tokens.get(binding + 1)?.kind != Tk::Colon {
             return None;
         }
-        let ty = self.tokens.get(binding + 2)?.ident()?;
+        let mut at_ty = binding + 2;
+        if self.tokens.get(at_ty)?.kind == Tk::Other {
+            at_ty += 1;
+            if self.tokens.get(at_ty)?.kind == Tk::Keyword("mut") {
+                at_ty += 1;
+            }
+        }
+        let ty = self.tokens.get(at_ty)?.ident()?;
         // `x: T` alone, not `x: T.Item` or `x: Wrapper<T>`.
-        if self.tokens.get(binding + 3).is_some_and(|t| matches!(t.kind, Tk::Dot | Tk::Lt)) {
+        if self.tokens.get(at_ty + 1).is_some_and(|t| matches!(t.kind, Tk::Dot | Tk::Lt)) {
             return None;
         }
         self.generic_param(at, ty)
@@ -992,9 +999,9 @@ pub fn annotation_pos(tokens: &[Tok], end: usize) -> Option<AnnotationPos> {
     None
 }
 
-/// The declaration of the `std` function `function` (`priv fn iter_min<T: Ord, I: Iterator<T>>(own it: I):
-/// Option<T>`) as the `Iterator` method `name` it stands for: the iterator's parameter as `own self` and its type as
-/// `Self`, the item type as the interface's `T`, and their bounds as a `where` clause (`fn min(own self): Option<T>
+/// The declaration of the `std` function `function` (`priv fn iter_min<T: Ord, I: Iterator<T>>(it: I):
+/// Option<T>`) as the `Iterator` method `name` it stands for: the iterator's parameter as `self` and its type as
+/// `Self`, the item type as the interface's `T`, and their bounds as a `where` clause (`fn min(self): Option<T>
 /// where T: Ord`; `where Self: Iterator<&U>` when the item has a particular shape).
 fn iterator_method_detail(detail: &str, function: &str, name: &str) -> Option<String> {
     let at = detail.find(&format!("fn {function}"))? + 3 + function.len();
@@ -1057,7 +1064,7 @@ fn iterator_method_detail(detail: &str, function: &str, name: &str) -> Option<St
     if !kept.is_empty() {
         out.push_str(&format!("<{}>", kept.join(", ")));
     }
-    let params: Vec<String> = std::iter::once("own self".to_string()).chain(params.iter().map(|p| rename(p))).collect();
+    let params: Vec<String> = std::iter::once("self".to_string()).chain(params.iter().map(|p| rename(p))).collect();
     out.push_str(&format!("({}){}", params.join(", "), rename(tail).trim_end()));
     if !wheres.is_empty() {
         out.push_str(&format!(" where {}", wheres.join(", ")));
@@ -1238,20 +1245,20 @@ mod tests {
                 .map(|i| i.detail.clone())
                 .unwrap_or_else(|| panic!("no `Iterator` method `{name}`"))
         };
-        assert_eq!(method("min"), "fn min(own self): Option<T> where T: Ord");
-        assert_eq!(method("sum"), "fn sum(own self): T where T: Number");
-        assert_eq!(method("flatten"), "fn flatten<U>(own self): FlattenIter<Self, T, U> where T: Iterator<U>");
-        assert_eq!(method("rev"), "fn rev(own self): RevIter<Self, T> where Self: DoubleEndedIterator<T>");
-        assert_eq!(method("unzip"), "fn unzip<A, B>(own self): (List<A>, List<B>) where Self: Iterator<(A, B)>");
-        assert_eq!(method("cloned"), "fn cloned<U: Clone>(own self): ClonedIter<Self, U> where Self: Iterator<&U>");
-        assert_eq!(method("eq"), "fn eq<J: Iterator<T>>(own self, own b: J): bool where T: Eq");
+        assert_eq!(method("min"), "fn min(self): Option<T> where T: Ord");
+        assert_eq!(method("sum"), "fn sum(self): T where T: Number");
+        assert_eq!(method("flatten"), "fn flatten<U>(self): FlattenIter<Self, T, U> where T: Iterator<U>");
+        assert_eq!(method("rev"), "fn rev(self): RevIter<Self, T> where Self: DoubleEndedIterator<T>");
+        assert_eq!(method("unzip"), "fn unzip<A, B>(self): (List<A>, List<B>) where Self: Iterator<(A, B)>");
+        assert_eq!(method("cloned"), "fn cloned<U: Clone>(self): ClonedIter<Self, U> where Self: Iterator<&U>");
+        assert_eq!(method("eq"), "fn eq<J: Iterator<T>>(self, b: J): bool where T: Eq");
         let names = burdin_query::ITERATOR_ITEM_FNS
             .iter()
             .chain(burdin_query::ITERATOR_ADAPTER_FNS)
             .chain(burdin_query::ITERATOR_NUMBER_FNS);
         for name in names {
             let detail = method(name);
-            assert!(detail.starts_with(&format!("fn {name}")) && detail.contains("(own self"), "{detail}");
+            assert!(detail.starts_with(&format!("fn {name}")) && detail.contains("(self"), "{detail}");
             assert!(!detail.contains(" I>") && !detail.contains("<I,") && !detail.contains("iter_"), "{detail}");
         }
     }

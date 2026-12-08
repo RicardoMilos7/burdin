@@ -1,5 +1,5 @@
 fn consume (ownership/drops.bd:1):
-   1 | fn consume(own s: String) {}
+   1 | fn consume(s: String) {}
      | drop s
 
 fn main (ownership/drops.bd:3):

@@ -5,16 +5,16 @@ struct Secret {
 
 // A hand-written `Debug` hides the key; `Display` shows the id. `Debug` and `Display` are separate interfaces.
 Secret: Debug {
-    fn debug(self, mut f: Formatter) {
+    fn debug(&self, f: &mut Formatter) {
         f.write_str("Secret#")
-        self.id.debug(mut f)
+        self.id.debug(f)
     }
 }
 
 Secret: Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         f.write_str("secret ")
-        self.id.fmt(mut f)
+        self.id.fmt(f)
     }
 }
 

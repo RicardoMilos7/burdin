@@ -55,17 +55,17 @@ priv struct Node : Clone, Debug {
 
 Node {
     /// The path as one word: `tool add`.
-    fn words(self): String {
+    fn words(&self): String {
         self.path.join(" ")
     }
 
     /// The path joined with `-`: `tool-add`, the name of a manual page.
-    fn dashed(self): String {
+    fn dashed(&self): String {
         self.path.join("-")
     }
 
     /// The path without the root, joined with spaces: `` for the root and `add sub` below it.
-    fn key(self): String {
+    fn key(&self): String {
         let mut out = String.new()
         let mut i: usize = 1
         while i < self.path.len() {
@@ -79,7 +79,7 @@ Node {
     }
 
     /// Every spelling of every option: `-o`, `--release`, ...
-    fn flags(self): List<String> {
+    fn flags(&self): List<String> {
         let mut out = List<String>.new()
         for o in self.opts {
             match o.short {
@@ -102,7 +102,7 @@ priv fn is_path_name(value_name: str): bool {
     n.contains("file") || n.contains("dir") || n.contains("path")
 }
 
-priv fn value_of(a: Arg): Value {
+priv fn value_of(a: &Arg): Value {
     if !a.takes_value() {
         return Value.None
     }
@@ -124,7 +124,7 @@ priv fn one_line(text: str): String {
     parts.join(" ")
 }
 
-priv fn describe(cmd: Command, own path: List<String>): Node {
+priv fn describe(cmd: &Command, path: List<String>): Node {
     let words = path.join(" ")
     let mut opts = List<Opt>.new()
     let mut positionals = List<Positional>.new()
@@ -156,7 +156,7 @@ priv fn describe(cmd: Command, own path: List<String>): Node {
         }
         if a.kind == ArgKind.Positional {
             if !seen_first {
-                first = value_of(a.clone())
+                first = value_of(&a.clone())
                 if first == Value.Free {
                     first = Value.Path
                 }
@@ -168,7 +168,7 @@ priv fn describe(cmd: Command, own path: List<String>): Node {
                 Opt {
                     long: a.long.clone(),
                     short: a.short,
-                    value: value_of(a.clone()),
+                    value: value_of(&a.clone()),
                     value_name: a.display_value(),
                     help: text,
                 },
@@ -236,22 +236,22 @@ priv fn describe(cmd: Command, own path: List<String>): Node {
 }
 
 /// The root first, then every subcommand depth first in declaration order.
-priv fn collect(cmd: Command, own path: List<String>, mut out: List<Node>) {
+priv fn collect(cmd: &Command, path: List<String>, out: &mut List<Node>) {
     out.push(describe(cmd, path.clone()))
     for h in cmd.subs {
         let s = &*h
         if !s.hidden {
             let mut child = path.clone()
             child.push(s.name.clone())
-            collect(*h, child, mut out)
+            collect(&*h, child, out)
         }
     }
 }
 
-priv fn model(cmd: Command): List<Node> {
+priv fn model(cmd: &Command): List<Node> {
     let mut out = List<Node>.new()
     let mut path = List<String>.new()
     path.push(cmd.name.clone())
-    collect(cmd, path, mut out)
+    collect(cmd, path, &mut out)
     out
 }

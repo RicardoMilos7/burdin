@@ -7,7 +7,7 @@
 // closure its parameter types while its return stays open.
 
 interface Show {
-    fn show(self): String
+    fn show(&self): String
 }
 
 struct Num {
@@ -15,7 +15,7 @@ struct Num {
 }
 
 Num: Show {
-    fn show(self): String {
+    fn show(&self): String {
         self.n.to_string()
     }
 }
@@ -26,19 +26,19 @@ struct Pair<A> {
 
 Pair<A> {
     // `A` is the impl's parameter; `U` is the method's own.
-    fn zip<U>(own self, own u: U): (A, U) {
+    fn zip<U>(self, u: U): (A, U) {
         (self.a, u)
     }
 
-    fn wrap<U>(own self, own u: U): Pair<U> {
+    fn wrap<U>(self, u: U): Pair<U> {
         Pair { a: u }
     }
 
-    fn render<U: Show>(self, u: U): String {
+    fn render<U: Show>(&self, u: &U): String {
         u.show()
     }
 
-    fn pick<U>(self, own u: U): U where U: Show {
+    fn pick<U>(&self, u: U): U where U: Show {
         u
     }
 }
@@ -50,7 +50,7 @@ enum Maybe<A> {
 
 Maybe<A> {
     // A closure parameter written as a function type whose return is the open `U`.
-    fn map<U>(own self, own f: Fn(A): U): Maybe<U> {
+    fn map<U>(self, f: Fn(A): U): Maybe<U> {
         match self {
             Maybe.None => Maybe.None,
             Maybe.Some(v) => Maybe.Some(f(v)),
@@ -66,39 +66,39 @@ Holder {
         U.default()
     }
 
-    fn apply<U>(self, f: Fn(i32): U): U {
+    fn apply<U>(&self, f: &Fn(i32): U): U {
         f(1)
     }
 
-    fn consume<U>(self, own f: FnOnce(i32): U): U {
+    fn consume<U>(&self, f: FnOnce(i32): U): U {
         f(2)
     }
 
     // A parameter that appears only in another parameter's closure bound.
-    fn map_first<U, F: Fn(i32): U>(self, own f: F): U {
+    fn map_first<U, F: Fn(i32): U>(&self, f: F): U {
         f(1)
     }
 
     // A const parameter may be a method's own too.
-    fn count<const N: usize>(self): usize {
+    fn count<const N: usize>(&self): usize {
         N
     }
 }
 
 interface Wrap {
-    fn wrapped<U: Show>(self, u: U): String
+    fn wrapped<U: Show>(&self, u: &U): String
 }
 
 struct Wrapped {}
 
 Wrapped: Wrap {
-    fn wrapped<U: Show>(self, u: U): String {
+    fn wrapped<U: Show>(&self, u: &U): String {
         u.show()
     }
 }
 
-fn through_bound<T: Wrap>(t: T): String {
-    t.wrapped(Num { n: 9 })
+fn through_bound<T: Wrap>(t: &T): String {
+    t.wrapped(&Num { n: 9 })
 }
 
 test "a method-level parameter is inferred from the arguments" {
@@ -107,7 +107,7 @@ test "a method-level parameter is inferred from the arguments" {
     assert_eq("{r.0} {r.1}".as_str(), "1 x")?
     let q = Pair { a: 2 }.wrap(true)
     assert_eq(q.a, true)?
-    assert_eq(Pair { a: 3 }.render(Num { n: 5 }).as_str(), "5")?
+    assert_eq(Pair { a: 3 }.render(&Num { n: 5 }).as_str(), "5")?
     assert_eq(Pair { a: 4 }.pick(Num { n: 21 }).show().as_str(), "21")?
 }
 
@@ -127,14 +127,14 @@ test "an associated function takes its parameter from the expected type" {
 
 test "a parameter that only a closure bound mentions is inferred" {
     let h = Holder {}
-    assert_eq(h.apply(|n| n + 1), 2)?
+    assert_eq(h.apply(&(|n| n + 1)), 2)?
     assert_eq(h.consume(|n| n * 3), 6)?
     assert_eq(h.map_first(|n| n + 2), 3)?
     assert_eq(h.count<7>(), 7)?
 }
 
 test "an interface method has parameters of its own" {
-    assert_eq(through_bound(Wrapped {}).as_str(), "9")?
+    assert_eq(through_bound(&Wrapped {}).as_str(), "9")?
     let w = Pair { a: 8 }.wrap<i64>(2)
     assert_eq(w.a, 2)?
 }

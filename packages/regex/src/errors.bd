@@ -26,8 +26,8 @@ RegexError {
     ///     Result.Err(err) => assert_eq(err.offset(), 1),
     /// }
     /// ```
-    fn offset(self): usize {
-        match self {
+    fn offset(&self): usize {
+        match *self {
             RegexError.Syntax { at, message: _message } => at,
         }
     }
@@ -41,8 +41,8 @@ RegexError {
     ///     Result.Err(err) => assert_eq(err.reason().as_str(), "unopened group"),
     /// }
     /// ```
-    fn reason(self): String {
-        match self {
+    fn reason(&self): String {
+        match *self {
             RegexError.Syntax { at: _at, message } => message.clone(),
         }
     }

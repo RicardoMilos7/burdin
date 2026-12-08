@@ -2481,7 +2481,10 @@ the layout queries, so `mem` adds no `size_of`/`align_of` aliases (issue #715).
 `panic` prints its message and location and aborts (`memory-rules.md`, DR10); `unreachable()` panics with
 `unreachable`; `todo()` and `unimplemented()` panic with `not yet implemented` and `not implemented`; `assert` panics
 with `assertion failed`; `assert_eq` panics with `assertion failed: the two values differ` when the values differ, and
-`assert_ne` with `assertion failed: the two values are equal` when they are equal.
+`assert_ne` with `assertion failed: the two values are equal` when they are equal. The compiler compares the two
+values of `assert_eq` and `assert_ne` itself, as it does in a test, so at every edition each is written as a value and
+neither is moved (`assert_eq(x, 3)`, `assert_eq(s, t)` with `s` still usable after it); a reference on either side reads
+through (`assert_eq(&a, &b)`). `std/src/assert.bd` declares them with `&T` parameters at edition 2027.
 
 **Every assertion has a message form** (`assert(cond, "text {x}")`, `assert_eq(a, b, "text {x}")`,
 `assert_ne(a, b, "text {x}")`): the arguments after the condition (or the two values) are formatted exactly as

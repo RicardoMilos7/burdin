@@ -4,7 +4,7 @@
 // `unimplemented()` marks a declared but unsupported path.
 
 fn encode(): i32 {
-    unimplemented()
+    panic("not implemented")
 }
 
 fn main() {

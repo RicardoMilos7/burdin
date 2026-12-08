@@ -28,8 +28,8 @@ test "maps" {
     let mut counts = Map<String, i32>.new()
     counts.insert(String.from("a"), 1)
     counts.insert(String.from("b"), 2)
-    assert_eq(*counts.get(String.from("a")).unwrap(), 1)?
-    assert_eq(counts.contains_key(String.from("z")), false)?
+    assert_eq(*counts.get(&String.from("a")).unwrap(), 1)?
+    assert_eq(counts.contains_key(&String.from("z")), false)?
     assert_eq(counts.len(), 2)?
 }
 

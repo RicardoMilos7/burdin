@@ -13,7 +13,7 @@ struct Holder<T> {
 }
 
 Holder<T> where T: Eq {
-    fn make(own value: T): Holder<T> {
+    fn make(value: T): Holder<T> {
         Holder { value: value }
     }
 }

@@ -4,9 +4,9 @@
 // (spec/reflection.md, RFL13): matching a borrowed `self` gives views, so a field cannot be moved out of one.
 
 interface Take {
-    fn take(self): Self {
+    fn take(&self): Self {
         for v in Self.variants {
-            if let Self.{v.name}(p) = self {
+            if let Self.{v.name}(p) = *self {
                 return Self.{v.name} { for f in v.fields { .{f.name}: p.{f.name} } } //~ E0101
             }
         }

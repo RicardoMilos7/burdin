@@ -2,7 +2,7 @@
 
 use std.testing.TestContext
 
-test "dynamic subtests pass" (mut t: TestContext) {
+test "dynamic subtests pass" (t: &mut TestContext) {
     t.cleanup(|| {
         eprintln("cleanup-1")
     })
@@ -16,7 +16,7 @@ test "dynamic subtests pass" (mut t: TestContext) {
     })
 }
 
-test "dynamic subtest failure keeps going" (mut t: TestContext) {
+test "dynamic subtest failure keeps going" (t: &mut TestContext) {
     t.run("fails", || {
         assert_eq(1, 2)?
         Result.Ok(())

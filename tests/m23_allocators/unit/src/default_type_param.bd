@@ -6,17 +6,17 @@ struct Buffer<A: Allocator = Global> {
 }
 
 Buffer {
-    fn add(mut self, value: i32) {
+    fn add(&mut self, value: i32) {
         self.items.push(value)
     }
 
-    fn len(self): usize {
+    fn len(&self): usize {
         self.items.len()
     }
 }
 
 Buffer: Drop {
-    fn drop(mut self) { }
+    fn drop(&mut self) { }
 }
 
 test "a defaulted allocator parameter means Global" {

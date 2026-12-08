@@ -103,7 +103,7 @@ use geo.{Square, area}
 
 fn main() {
     let s = Square { side: 4 }
-    println("area {area(s)}")
+    println("area {area(&s)}")
 }
 ```
 
@@ -125,7 +125,7 @@ struct Server: Serialize, Deserialize {
 
 fn main() {
     let server = Server { host: "example.test".to_string(), port: 8080 }
-    let text = json.to_string_pretty(server).unwrap()
+    let text = json.to_string_pretty(&server).unwrap()
     println(text)
 }
 ```

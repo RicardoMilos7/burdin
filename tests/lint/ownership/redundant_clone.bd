@@ -9,16 +9,16 @@ struct Noisy: Clone {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         println("drop {}", self.id)
     }
 }
 
-fn consume(own xs: List<i32>): usize {
+fn consume(xs: List<i32>): usize {
     xs.len()
 }
 
-fn consume_noisy(own n: Noisy): i32 {
+fn consume_noisy(n: Noisy): i32 {
     n.id
 }
 
@@ -32,7 +32,7 @@ fn positives() {
     println("{} {} {}", n, t, q.items.len())
 }
 
-fn negatives(shared: List<i32>) {
+fn negatives(shared: &List<i32>) {
     // used again after the clone
     let a: List<i32> = [1, 2].iter().to_list()
     let n = consume(a.clone())
@@ -50,10 +50,10 @@ fn negatives(shared: List<i32>) {
     let noisy = Noisy { id: 1 }
     println("{}", consume_noisy(noisy.clone()))
     // a borrowed parameter cannot be moved out
-    println("{}", consume(shared.clone()))
+    println("{}", consume((*shared).clone()))
 }
 
 fn main() {
     positives()
-    negatives([9].iter().to_list())
+    negatives(&[9].iter().to_list())
 }

@@ -662,7 +662,7 @@ with harness.temporary_dir("burdin-runner-") as work:
     # The fixture's `test` block runs with its doc tests, and the summary counts both.
     run_driver(burdin, "test", str(doctests), "-j", "4")
     expect_status("doc tests (run)", 1)
-    expect_contains("doc tests (run)", "test result: 12 passed, 3 failed, 1 ignored", out)
+    expect_contains("doc tests (run)", "test result: 14 passed, 3 failed, 1 ignored", out)
     expect_contains("doc tests (run)", "FAIL failing (line 25)", out)
     expect_contains("doc tests (run)", "FAIL not_compiling (line 33)", out)
     expect_contains("doc tests (run)", "FAIL wrong_code (line 72)", out)
@@ -688,12 +688,12 @@ with harness.temporary_dir("burdin-runner-") as work:
     # `--doc` runs only the doc tests: the package's `test` block is neither compiled nor run.
     run_driver(burdin, "test", str(doctests), "--doc", "-j", "4")
     expect_status("doc tests (--doc)", 1)
-    expect_contains("doc tests (--doc)", "test result: 11 passed, 3 failed, 1 ignored", out)
+    expect_contains("doc tests (--doc)", "test result: 13 passed, 3 failed, 1 ignored", out)
     run_driver(burdin, "test", str(doctests), "--doc", "--filter", "bad", "--list")
     expect_equal(
         "doc tests (a filter selects by path)",
         out,
-        "bad (line 56) [compile_fail]\nbad_with_code (line 64) [compile_fail E0003]\n2 tests, 13 filtered out",
+        "bad (line 56) [compile_fail]\nbad_with_code (line 64) [compile_fail E0003]\n2 tests, 15 filtered out",
     )
     # The attributes decide an example without running it.
     run_driver(burdin, "test", str(doctests), "--doc", "--filter", "bad", "-j", "4")
@@ -709,6 +709,8 @@ with harness.temporary_dir("burdin-runner-") as work:
             [
                 "extra.extra (line 3)",
                 "extra.extra_double (line 10)",
+                "extra.Meters : Eq (line 22)",
+                "extra.Meters (line 33)",
                 "lib (line 5)",
                 "double (line 14)",
                 "failing (line 25)",
@@ -722,21 +724,24 @@ with harness.temporary_dir("burdin-runner-") as work:
                 "unknown_attr (line 94)",
                 "with_helper (line 101)",
                 "whole_program (line 110)",
-                "15 tests",
+                "17 tests",
             ]
         ),
     )
     # Without --doc the listing holds the `test` blocks too, first in the package.
     run_driver(burdin, "test", str(doctests), "--list")
     expect_equal("doc tests (blocks come first)", out.split("\n")[0], "block runs too")
-    expect_equal("doc tests (the count)", out.split("\n")[-1], "16 tests")
+    expect_equal("doc tests (the count)", out.split("\n")[-1], "18 tests")
 
     # The JSON listing carries the doc attributes and the original file and line.
     run_driver(burdin, "test", str(doctests), "--doc", "--list", "--format", "json")
     entries = json_lines(out)
     expect_equal("doc tests (json identity)", [entry["name"] for entry in entries[:2]], ["extra (line 3)", "extra_double (line 10)"])
     expect_equal("doc tests (json module)", entries[0]["module"], "extra")
-    expect_equal("doc tests (json line)", entries[2]["line"], 5)
+    module_doc = next((entry for entry in entries if entry["name"] == "lib (line 5)"), {})
+    expect_equal("doc tests (json line)", module_doc.get("line"), 5)
+    impl_doc = next((entry for entry in entries if entry["name"] == "Meters : Eq (line 22)"), {})
+    expect_equal("doc tests (json impl block)", (impl_doc.get("module"), impl_doc.get("line")), ("extra", 22))
     no_run = next(entry for entry in entries if entry["name"] == "checked_only (line 41)")
     expect_equal("doc tests (json no_run)", no_run["attributes"], {
         "ignore": False, "should_panic": False, "no_run": True, "compile_fail": False, "compile_fail_code": None

@@ -9,7 +9,12 @@ use common::*;
 
 /// A client with `body` as the text of `main.bd`, after the server has checked it.
 fn open(body: &str) -> (Client, String, String) {
-    let root = fixture("arms");
+    open_in("arms", body)
+}
+
+/// [`open`] in the package `name` of the fixtures (`edition2027` is a package at edition 2027).
+fn open_in(name: &str, body: &str) -> (Client, String, String) {
+    let root = fixture(name);
     let mut client = Client::new(&[&root]);
     let (uri, _) = client.open(&root.join("src/main.bd"));
     client.diagnostics(&uri, |_| true);
@@ -60,7 +65,12 @@ fn apply_action(mut client: Client, uri: &str, text: &str, kind: &str, title: &s
 
 /// The program after the quick fix `title` for the one error `code` in `body`.
 fn fixed_by(body: &str, code: &str, title: &str) -> String {
-    let (mut client, uri, text) = open(body);
+    fixed_in("arms", body, code, title)
+}
+
+/// [`fixed_by`] in the fixture package `name`.
+fn fixed_in(name: &str, body: &str, code: &str, title: &str) -> String {
+    let (mut client, uri, text) = open_in(name, body);
     assert_eq!(codes(&mut client, &uri, 2), [code]);
     apply_action(client, &uri, &text, "quickfix", title, whole(&text))
 }
@@ -150,6 +160,23 @@ fn a_function_called_from_a_method_goes_after_the_whole_impl_block() {
     assert!(fixed.contains("    }\n}\n\nfn measure(arg1: i32): i32 {\n    todo()\n}\n"), "{fixed}");
 }
 
+/// At edition 2027 an argument borrowed with `&` or `&mut` asks for a reference parameter, and a value for a value
+/// parameter (`spec/reference-parameters.md`, BP1-BP3).
+#[test]
+fn a_function_created_at_edition_2027_takes_the_references_its_call_passes() {
+    let body = format!("{RECT}fn go(r: Rect) {{\n    let mut total = 0\n    record(&mut total, &r, 2)\n}}\n");
+    let fixed = fixed_in("edition2027", &body, "E0002", "create function `record`");
+    assert!(fixed.contains("fn record(total: &mut i32, r: &Rect, arg3: i32) {\n    todo()\n}\n"), "{fixed}");
+}
+
+/// A method created at edition 2027 reads its receiver with `&self`.
+#[test]
+fn a_method_created_at_edition_2027_reads_its_receiver_with_a_reference() {
+    let body = format!("{RECT}fn go(r: Rect) {{\n    r.grow(2)\n}}\n");
+    let fixed = fixed_in("edition2027", &body, "E0002", "create method `grow` on `Rect`");
+    assert!(fixed.contains("Rect {\n    fn grow(&self, arg1: i32) {\n        todo()\n    }\n}\n"), "{fixed}");
+}
+
 // ---- a missing method ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -157,7 +184,7 @@ fn a_method_is_added_in_a_new_impl_block_after_the_type() {
     let body = format!("{RECT}fn go(r: Rect) {{\n    r.grow(2)\n}}\n");
     let fixed = fixed_by(&body, "E0002", "create method `grow` on `Rect`");
     assert!(
-        fixed.contains("}\n\nRect {\n    fn grow(self, arg1: i32) {\n        todo()\n    }\n}\n\nfn go"),
+        fixed.contains("}\n\nRect {\n    fn grow(&self, arg1: i32) {\n        todo()\n    }\n}\n\nfn go"),
         "{fixed}"
     );
 }
@@ -165,11 +192,11 @@ fn a_method_is_added_in_a_new_impl_block_after_the_type() {
 #[test]
 fn a_method_is_added_to_the_impl_block_the_type_has() {
     let body = format!(
-        "{RECT}Rect {{\n    fn area(self): i32 {{\n        self.w * self.h\n    }}\n}}\n\nfn go(r: Rect) {{\n    let n: i32 = r.perimeter()\n}}\n"
+        "{RECT}Rect {{\n    fn area(&self): i32 {{\n        self.w * self.h\n    }}\n}}\n\nfn go(r: Rect) {{\n    let n: i32 = r.perimeter()\n}}\n"
     );
     let fixed = fixed_by(&body, "E0002", "create method `perimeter` on `Rect`");
     assert!(
-        fixed.contains("        self.w * self.h\n    }\n\n    fn perimeter(self): i32 {\n        todo()\n    }\n}\n"),
+        fixed.contains("        self.w * self.h\n    }\n\n    fn perimeter(&self): i32 {\n        todo()\n    }\n}\n"),
         "{fixed}"
     );
 }
@@ -178,14 +205,14 @@ fn a_method_is_added_to_the_impl_block_the_type_has() {
 fn a_method_of_a_generic_type_keeps_the_type_parameters() {
     let body = "struct Wrapper<T> {\n    value: T,\n}\n\nfn go(w: Wrapper<i32>) {\n    w.reset()\n}\n";
     let fixed = fixed_by(body, "E0002", "create method `reset` on `Wrapper`");
-    assert!(fixed.contains("}\n\nWrapper<T> {\n    fn reset(self) {\n        todo()\n    }\n}\n"), "{fixed}");
+    assert!(fixed.contains("}\n\nWrapper<T> {\n    fn reset(&self) {\n        todo()\n    }\n}\n"), "{fixed}");
 }
 
 #[test]
 fn a_method_on_a_receiver_that_is_a_chain_is_typed_from_its_arguments() {
     let body = format!("{RECT}struct Holder {{\n    r: Rect,\n}}\n\nfn go(h: Holder) {{\n    h.r.scale(h.r.w)\n}}\n");
     let fixed = fixed_by(&body, "E0002", "create method `scale` on `Rect`");
-    assert!(fixed.contains("Rect {\n    fn scale(self, arg1: i32) {\n        todo()\n    }\n}\n"), "{fixed}");
+    assert!(fixed.contains("Rect {\n    fn scale(&self, arg1: i32) {\n        todo()\n    }\n}\n"), "{fixed}");
 }
 
 #[test]
@@ -204,7 +231,7 @@ fn a_method_of_a_type_in_another_module_is_written_in_its_own_file() {
     assert_eq!(changes.len(), 1);
     assert!(changes[0].0.ends_with("src/shapes.bd"), "{}", changes[0].0);
     let fixed = apply(&read(&root.join("src/shapes.bd")), changes[0].1.as_array(), client.encoding);
-    assert_eq!(fixed, "struct Dot {\n    n: i32,\n}\n\nDot {\n    fn bump(self) {\n        todo()\n    }\n}\n");
+    assert_eq!(fixed, "struct Dot {\n    n: i32,\n}\n\nDot {\n    fn bump(&self) {\n        todo()\n    }\n}\n");
     assert_eq!(client.shutdown(), 0);
 }
 

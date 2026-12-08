@@ -342,7 +342,7 @@ fn check(args: &LintArgs, options: &CompileOptions) -> ExitCode {
 // ----- --fix ----------------------------------------------------------------------------------------------------
 
 fn fix(args: &LintArgs, options: &CompileOptions) -> ExitCode {
-    let result = match crate::fix::fix_loop(&args.target, options, &args.levels, SourceOverrides::new()) {
+    let result = match crate::fix::fix_loop(&args.target, options, &args.levels, SourceOverrides::new(), None) {
         Ok(r) => r,
         Err(code) => return code,
     };

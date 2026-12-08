@@ -5,7 +5,7 @@ struct Holder {
 }
 
 Holder: Drop {
-    fn drop(mut self) {}
+    fn drop(&mut self) {}
 }
 
 fn make(): Holder {

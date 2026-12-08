@@ -30,6 +30,8 @@ pub struct LocalInfo {
     pub ty: String,
     pub is_parameter: bool,
     pub mutable: bool,
+    /// The type is `Copy` (a view included): a tool may pass it by value where it would otherwise borrow it.
+    pub is_copy: bool,
 }
 
 /// What a `match` leaves out and what each of its arms covers, as patterns written in source form.
@@ -187,6 +189,7 @@ impl Analysis {
     /// The locals and parameters whose binding is in `path`, in source order, once each.
     pub fn locals(&self, path: &str) -> Vec<LocalInfo> {
         let Some(program) = self.typed() else { return Vec::new() };
+        let defs = burdin_tir::TypeDefs { structs: &program.structs, enums: &program.enums };
         let mut out: Vec<LocalInfo> = Vec::new();
         for function in bodies(program) {
             for local in &function.locals {
@@ -201,6 +204,7 @@ impl Analysis {
                     ty: crate::api::type_text(&local.ty),
                     is_parameter: matches!(local.kind, LocalKind::BorrowedParam | LocalKind::OwnParam),
                     mutable: local.mutable,
+                    is_copy: defs.is_copy(&local.ty),
                 });
             }
         }

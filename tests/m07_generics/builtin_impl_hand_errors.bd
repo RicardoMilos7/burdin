@@ -6,7 +6,7 @@ struct DupClone: Clone {
     x: i32
 }
 DupClone: Clone { //~ E0007
-    fn clone(self): DupClone {
+    fn clone(&self): DupClone {
         DupClone { x: self.x }
     }
 }
@@ -15,7 +15,7 @@ struct DupDebug: Debug { //~ E0007
     x: i32
 }
 DupDebug: Debug {
-    fn debug(self, mut f: Formatter) {
+    fn debug(&self, f: &mut Formatter) {
         f.write_str("DupDebug")
     }
 }
@@ -33,7 +33,7 @@ struct DupHash: Hash {
     x: i32
 }
 DupHash: Hash { //~ E0007
-    fn hash_from(self, state: u64): u64 {
+    fn hash_from(&self, state: u64): u64 {
         self.x.hash_from(state)
     }
 }

@@ -6,7 +6,7 @@
 // checked: `self.{f.name}.to_string()` is never checked for a field whose type has no `Display`.
 
 interface Layout {
-    fn layout(self): String {
+    fn layout(&self): String {
         let mut out = String.from(Self.name)
         out.push_str("\n")
         out.push_str(walk<Self>(1))
@@ -37,7 +37,7 @@ fn walk<T>(depth: usize): String {
 }
 
 interface Show {
-    fn show(self): String {
+    fn show(&self): String {
         let mut out = String.from("")
         for f in Self.fields {
             if f.index > 0 {
@@ -76,7 +76,7 @@ struct Pixel: Layout, Show {
     history: [u16; 4]
 }
 
-fn describe<T>(x: T): String {
+fn describe<T>(x: &T): String {
     if implements<T, Display>() {
         format("shown: {}", x)
     } else {
@@ -95,8 +95,8 @@ fn main() {
     }
     print(p.layout())
     println(p.show())
-    println(describe(42))
-    println(describe(Opaque { secret: 1 }))
+    println(describe(&42))
+    println(describe(&Opaque { secret: 1 }))
     println("{} {}", i32.kind == TypeKind.Int, implements<String, Display>())
 }
 

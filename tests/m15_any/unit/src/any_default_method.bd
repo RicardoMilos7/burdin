@@ -1,6 +1,6 @@
 interface Greeter {
-    fn name(self): String
-    fn greet(self): String {
+    fn name(&self): String
+    fn greet(&self): String {
         let mut out = String.from("[")
         out.push_str(self.name().as_str())
         out.push_str("]")
@@ -13,7 +13,7 @@ struct Person {
 }
 
 Person: Greeter {
-    fn name(self): String {
+    fn name(&self): String {
         String.from("p")
     }
 }

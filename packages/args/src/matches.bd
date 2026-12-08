@@ -168,7 +168,7 @@ String : FromArg {
 ///     #[Arg(default: "4")]
 ///     jobs: u32
 /// }
-/// let m = Cli.command().try_parse(split_args("")).unwrap()
+/// let m = Cli.command().try_parse(&split_args("")).unwrap()
 /// assert_eq(m.source("jobs"), Option.Some(Source.Default))
 /// ```
 enum Source : Copy, Clone, Eq, Debug {
@@ -187,7 +187,7 @@ enum Source : Copy, Clone, Eq, Debug {
 /// struct Cli : Args, Deserialize {
 ///     tag: List<String>
 /// }
-/// let m = Cli.command().try_parse(split_args("--tag a --tag b")).unwrap()
+/// let m = Cli.command().try_parse(&split_args("--tag a --tag b")).unwrap()
 /// let e = m.entry("tag").unwrap()
 /// assert_eq(e.occurrences, 2)
 /// assert_eq(e.values.len(), 2)
@@ -214,12 +214,12 @@ Entry {
     /// struct Cli : Deserialize, Args {
     ///     quiet: bool
     /// }
-    /// let on = Cli.command().try_parse(split_args("--quiet")).unwrap().entry("quiet").unwrap()
-    /// let off = Cli.command().try_parse(split_args("")).unwrap().entry("quiet").unwrap()
+    /// let on = Cli.command().try_parse(&split_args("--quiet")).unwrap().entry("quiet").unwrap()
+    /// let off = Cli.command().try_parse(&split_args("")).unwrap().entry("quiet").unwrap()
     /// assert(on.present())
     /// assert(!off.present())
     /// ```
-    fn present(self): bool {
+    fn present(&self): bool {
         if self.kind == ArgKind.Flag || self.kind == ArgKind.Count {
             self.occurrences > 0
         } else {
@@ -237,7 +237,7 @@ Entry {
 ///     #[Arg(default: "4")]
 ///     jobs: u32
 /// }
-/// let m = Cli.command().try_parse(split_args("")).unwrap()
+/// let m = Cli.command().try_parse(&split_args("")).unwrap()
 /// assert_eq(m.value("jobs"), Option.Some("4".to_string()))
 /// ```
 struct Matches {
@@ -258,7 +258,7 @@ struct Matches {
 
 Matches {
     /// A copy of the matches (the type is recursive, so it has no derived `Clone`).
-    priv fn dup(self): Matches {
+    priv fn dup(&self): Matches {
         let sub = match self.sub {
             Option.Some(inner) => Option.Some(Heap.new((*inner).dup())),
             Option.None => Option.None,
@@ -282,11 +282,11 @@ Matches {
     /// struct Cli : Deserialize, Args {
     ///     jobs: Option<u32>
     /// }
-    /// let m = Cli.command().try_parse(split_args("--jobs 2")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--jobs 2")).unwrap()
     /// assert(m.entry("jobs").is_some())
     /// assert(m.entry("nope").is_none())
     /// ```
-    fn entry(self, id: str): Option<Entry> {
+    fn entry(&self, id: str): Option<Entry> {
         for e in self.entries {
             let hit = e.id.as_str() == id
             if hit {
@@ -305,11 +305,11 @@ Matches {
     ///     verbose: bool
     ///     quiet: bool
     /// }
-    /// let m = Cli.command().try_parse(split_args("--verbose")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--verbose")).unwrap()
     /// assert(m.is_present("verbose"))
     /// assert(!m.is_present("quiet"))
     /// ```
-    fn is_present(self, id: str): bool {
+    fn is_present(&self, id: str): bool {
         match self.entry(id) {
             Option.Some(e) => e.present(),
             Option.None => false,
@@ -324,10 +324,10 @@ Matches {
     ///     #[Arg(short: 'v'), Count]
     ///     verbose: u8
     /// }
-    /// let m = Cli.command().try_parse(split_args("-vvv")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("-vvv")).unwrap()
     /// assert_eq(m.count("verbose"), 3)
     /// ```
-    fn count(self, id: str): u32 {
+    fn count(&self, id: str): u32 {
         match self.entry(id) {
             Option.Some(e) => e.occurrences,
             Option.None => 0,
@@ -341,10 +341,10 @@ Matches {
     /// struct Cli : Deserialize, Args {
     ///     jobs: Option<u32>
     /// }
-    /// let m = Cli.command().try_parse(split_args("--jobs 2")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--jobs 2")).unwrap()
     /// assert_eq(m.value("jobs"), Option.Some("2".to_string()))
     /// ```
-    fn value(self, id: str): Option<String> {
+    fn value(&self, id: str): Option<String> {
         match self.entry(id) {
             Option.Some(e) => {
                 if e.values.len() > 0 {
@@ -364,10 +364,10 @@ Matches {
     /// struct Cli : Deserialize, Args {
     ///     tag: List<String>
     /// }
-    /// let m = Cli.command().try_parse(split_args("--tag a --tag b")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--tag a --tag b")).unwrap()
     /// assert_eq(m.values("tag").len(), 2)
     /// ```
-    fn values(self, id: str): List<String> {
+    fn values(&self, id: str): List<String> {
         match self.entry(id) {
             Option.Some(e) => e.values.clone(),
             Option.None => List<String>.new(),
@@ -381,10 +381,10 @@ Matches {
     /// struct Cli : Deserialize, Args {
     ///     jobs: Option<u32>
     /// }
-    /// let m = Cli.command().try_parse(split_args("--jobs 2")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--jobs 2")).unwrap()
     /// assert_eq(m.source("jobs"), Option.Some(Source.Cli))
     /// ```
-    fn source(self, id: str): Option<Source> {
+    fn source(&self, id: str): Option<Source> {
         match self.entry(id) {
             Option.Some(e) => {
                 if e.present() {
@@ -406,11 +406,11 @@ Matches {
     ///     #[Subcommand]
     ///     cmd: Option<Sub>
     /// }
-    /// let m = Cli.command().try_parse(split_args("add")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("add")).unwrap()
     /// let (name, _) = m.subcommand().unwrap()
     /// assert_eq(name.as_str(), "add")
     /// ```
-    fn subcommand(self): Option<(String, Matches)> {
+    fn subcommand(&self): Option<(String, Matches)> {
         match self.sub {
             Option.Some(inner) => {
                 let name = match self.sub_name {

@@ -18,14 +18,16 @@ test "inclusive ranges slice strings and arrays" {
 }
 
 // An inclusive end is the last included index, so it must be strictly less than the length.
-test "an inclusive end equal to the length is out of bounds" [should_panic("out of bounds")] {
+#[should_panic("out of bounds")]
+test "an inclusive end equal to the length is out of bounds" {
     let a = [1, 2, 3]
     let _ = a[0..=3].len()
 }
 
 // An inclusive range is reversed when the written start is greater than the written end, even though advancing the
 // end by one would make the pair look empty.
-test "a reversed inclusive range is out of bounds" [should_panic("out of bounds")] {
+#[should_panic("out of bounds")]
+test "a reversed inclusive range is out of bounds" {
     let a = [1, 2, 3]
     let _ = a[2..=1].len()
 }

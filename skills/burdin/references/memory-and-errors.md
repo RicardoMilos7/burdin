@@ -1,37 +1,42 @@
 # Memory, Borrowing, and Errors
 
-## Ownership and Parameter Conventions
+## Owned and Reference Parameters
 
 ```burdin
 struct Counter {
     value: i32
 }
 
-fn read_only(c: Counter): i32 {
+fn read_only(c: &Counter): i32 {
     c.value
 }
 
-fn increment(mut c: Counter, delta: i32) {
+fn increment(c: &mut Counter, delta: i32) {
     c.value = c.value + delta
 }
 
-fn consume(own c: Counter): i32 {
+fn consume(c: Counter): i32 {
     c.value * 2
 }
 
 fn main() {
     let mut c = Counter { value: 10 }
-    println("peek: {read_only(c)}")
-    increment(mut c, 5)
+    println("peek: {read_only(&c)}")
+    increment(&mut c, 5)
     println("after mut: {c.value}")
     println("consumed: {consume(c)}")
 }
 ```
 
-- **Default (`c: Counter`)**: read-only borrow; caller retains ownership.
-- **`mut` (`mut c: Counter`)**: exclusive mutable borrow; caller must declare
-  `let mut` and pass `mut c` at the call site.
-- **`own` (`own c: Counter`)**: moves ownership into the callee.
+- **`c: &Counter`**: shared borrow; caller retains ownership and passes `&c`.
+- **`c: &mut Counter`**: exclusive mutable borrow; caller must declare
+  `let mut` and pass `&mut c`.
+- **`c: Counter`**: moves ownership into the callee (a `Copy` value is copied).
+- **Generics** follow the same rules: `fn first<T>(xs: &List<T>): &T` borrows,
+  `fn keep<T>(x: T)` owns. A type parameter is never assumed `Copy`.
+- **Closures and function types** spell parameters as written: `|x: &T|`,
+  `Fn(&T): U`, `FnMut(&mut T)`.
+- Older editions: `burdin fix --migrate .` moves a package from 2026 to 2027.
 
 ## References and Views
 
@@ -40,8 +45,9 @@ fn main() {
 - Borrows are lexical and end at their **last use** in the function.
 - `str` and `[T]` are second-class views:
   - Cannot be stored in struct fields, enum variants, or `List`/`Map` (`E0120`).
-  - Cannot be returned if derived from more than one parameter (`E0121`) or a
-    local variable (`E0122`).
+  - Cannot be returned if derived from more than one borrowed parameter
+    (`E0121`), or from a local or an owned parameter (`E0122`).
+- References (`&T`, `&mut T`) follow the same rules as these views.
   - Fix `E0121` / `E0122` by returning an owned `String` or `List<T>`.
 
 ```burdin
@@ -68,10 +74,10 @@ enum Tree {
     Node { left: Heap<Tree>, right: Heap<Tree> }
 }
 
-fn sum(t: Tree): i32 {
-    match t {
+fn sum(t: &Tree): i32 {
+    match *t {
         Tree.Leaf(v) => v,
-        Tree.Node { left, right } => sum(*left) + sum(*right),
+        Tree.Node { left, right } => sum(&*left) + sum(&*right),
     }
 }
 
@@ -80,7 +86,7 @@ fn main() {
         left: Heap.new(Tree.Leaf(2)),
         right: Heap.new(Tree.Leaf(3)),
     }
-    println("sum: {sum(t)}")
+    println("sum: {sum(&t)}")
 
     let shared = Shared.new(String.from("hello"))
     let alias = shared.clone()
@@ -92,18 +98,17 @@ fn main() {
 
 | Code | Meaning | Idiomatic Fix |
 | --- | --- | --- |
-| `E0100` | Use of moved value | `.clone()` before the move, or pass by borrow (omit `own`) |
-| `E0101` | Move out of borrowed content | Return `.clone()`, or take parameter as `own` |
+| `E0003` | A `&` is missing or extra at a call site (one of many type mismatches) | Write the argument as the parameter takes it: `x`, `&x`, or `&mut x` |
+| `E0100` | Use of moved value | `.clone()` before the move, or have the callee take `&T` |
+| `E0101` | Move out of borrowed content | Return `.clone()`, or take the parameter by value (`x: T`) |
 | `E0103` | Partial move out of a `Drop` type | Move the whole value or `.clone()` the field |
 | `E0104` | Value moved in a previous loop iteration | Borrow instead of moving, or `.clone()` inside the loop |
-| `E0110` | Exclusivity violation (`mut` arg aliases another arg) | Copy/clone one argument or split into separate steps |
+| `E0110` | Exclusivity violation (a `&mut` arg aliases another arg) | Copy/clone one argument or split into separate steps |
 | `E0111` | Conflicting borrow while a reference is still live | Finish reading the reference before mutating/moving |
 | `E0113` | Mutable use of an immutable binding | Change `let x` to `let mut x` |
-| `E0114` | Missing `mut` marker at call site | Write `fn_name(mut arg)` |
-| `E0115` | Extra `mut` marker at call site | Remove `mut` at the call site |
 | `E0120` | View (`str`, `[T]`, `&T`) stored in struct/enum/collection | Store owned `String`, `List<T>`, or `Heap<T>` |
 | `E0121` | Returned view derives from multiple parameters | Return owned `String` / `List<T>`, or split the function |
-| `E0122` | Returned view points to a local variable | Return an owned value instead |
+| `E0122` | Returned view points to a local or an owned parameter | Return an owned value, or borrow the parameter (`&T`) |
 
 Run `burdin explain <CODE>` for the full specification of any diagnostic.
 

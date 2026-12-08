@@ -129,7 +129,7 @@ impl FnCx<'_> {
                             if self.can_propagate_assert_error() {
                                 return self.test_assert_eq_call(g, id, args, span, expect);
                             }
-                            if args.len() > 2 {
+                            if args.len() >= 2 {
                                 return self.assert_compare_msg_call(args, span, AssertKind::Eq);
                             }
                             let panic_gen = self.globals.assert_eq_gen.unwrap_or(g);
@@ -139,7 +139,7 @@ impl FnCx<'_> {
                             if self.can_propagate_assert_error() {
                                 return self.test_assert_ne_call(g, id, args, span, expect);
                             }
-                            if args.len() > 2 {
+                            if args.len() >= 2 {
                                 return self.assert_compare_msg_call(args, span, AssertKind::Ne);
                             }
                             let panic_gen = self.globals.assert_ne_gen.unwrap_or(g);
@@ -154,10 +154,10 @@ impl FnCx<'_> {
                         if self.globals.debug_assert_ne_gen == Some(g) {
                             return self.debug_compare_call(args, span, AssertKind::DebugAssertNe);
                         }
-                        if args.len() > 2 && self.globals.assert_eq_gen == Some(g) {
+                        if args.len() >= 2 && self.globals.assert_eq_gen == Some(g) {
                             return self.assert_compare_msg_call(args, span, AssertKind::Eq);
                         }
-                        if args.len() > 2 && self.globals.assert_ne_gen == Some(g) {
+                        if args.len() >= 2 && self.globals.assert_ne_gen == Some(g) {
                             return self.assert_compare_msg_call(args, span, AssertKind::Ne);
                         }
                         return self.generic_call(g, id, args, type_args, span, expect);
@@ -424,7 +424,7 @@ impl FnCx<'_> {
             ),
             span,
         };
-        let arg = ast::Arg { name: None, mut_marker: false, mut_span: None, expr: match_expr };
+        let arg = ast::Arg { name: None, mut_marker: false, synthetic: true, mut_span: None, expr: match_expr };
         if let Some(f) = self.globals.test_assert
             && self.can_propagate_assert_error()
         {
@@ -755,6 +755,7 @@ impl FnCx<'_> {
         let bool_arg = ast::Arg {
             name: None,
             mut_marker: false,
+            synthetic: true,
             mut_span: None,
             expr: ast::Expr { kind: ast::ExprKind::Bool(inline), span },
         };
@@ -851,14 +852,18 @@ impl FnCx<'_> {
         mk(tir::ExprKind::Builtin(Builtin::Assertion(AssertKind::Assert), vec![cond, message]), Ty::Unit, span)
     }
 
-    /// The message forms of `assert_eq` and `assert_ne`: the two values must have the same `Eq` type, and the
-    /// message (from the third argument on) is formatted and reported by the panic.
+    /// `assert_eq` and `assert_ne` outside a test: the two values must have the same `Eq` type and are compared
+    /// here, so each is written as a value at every edition (`assert_eq(x, 3)`, as in a test; `spec/stdlib.md`),
+    /// and the message, when there is one (from the third argument on), is formatted and reported by the panic.
     fn assert_compare_msg_call(&mut self, args: &[ast::Arg], span: Span, kind: AssertKind) -> tir::Expr {
         let name = if kind == AssertKind::Ne { "assert_ne" } else { "assert_eq" };
         self.reject_named_args(name, args);
         let (l, r) = self.comparison_args(args, name, span);
-        let message = self.assertion_message(&args[2..], span);
-        mk(tir::ExprKind::Builtin(Builtin::Assertion(kind), vec![l, r, message]), Ty::Unit, span)
+        let mut values = vec![l, r];
+        if args.len() > 2 {
+            values.push(self.assertion_message(&args[2..], span));
+        }
+        mk(tir::ExprKind::Builtin(Builtin::Assertion(kind), values), Ty::Unit, span)
     }
 
     /// `debug_assert(cond[, message])`: the compiler keeps the check in a debug build and drops it from a
@@ -901,11 +906,21 @@ impl FnCx<'_> {
     /// The two values of a comparison assertion (`assert_eq`, `assert_ne`, and their `debug_` forms): the left
     /// value fixes the type, the right one takes it, and both must support `==` (`spec/stdlib.md`).
     fn comparison_args(&mut self, args: &[ast::Arg], name: &str, span: Span) -> (tir::Expr, tir::Expr) {
+        fn operand(e: &ast::Expr) -> &ast::Expr {
+            match &e.kind {
+                ast::ExprKind::Unary(ast::UnOp::Ref | ast::UnOp::RefMut, inner) => inner,
+                _ => e,
+            }
+        }
         // Check the left value first; the right one takes its type, so a literal right side fits a typed left
         // side, exactly as the ordinary `assert_eq` call does.
-        let l = self.expr(&args[0].expr, None);
+        // The comparison reads its values in place and never moves them, so a written borrow (`&x`, `&"ok"`, the
+        // edition 2027 spelling of a call that borrows) compares the value under it, temporaries included.
+        let l = self.expr(operand(&args[0].expr), None);
         let l = self.auto_deref(l);
-        let r = self.expr(&args[1].expr, Some(&l.ty));
+        let r = self.expr(operand(&args[1].expr), Some(&l.ty));
+        // A reference reads through on either side, so `assert_eq(&a, &b)` compares the values too.
+        let r = if matches!(r.ty, Ty::Ref { .. }) && !matches!(l.ty, Ty::Ref { .. }) { self.auto_deref(r) } else { r };
         let r = self.coerce_arg(r, &l.ty);
         if !self.globals.has_eq_in(&l.ty, &self.bounds) && !self.param_has(&l.ty, crate::generics::Bound::Eq) {
             self.diags.error(
@@ -931,8 +946,8 @@ impl FnCx<'_> {
             self.diags.error(Code::ARG_COUNT, span, format!("`swap` takes 2 arguments, but {} were given", args.len()));
             return self.args_then_error(args, span);
         }
-        let a = self.expr_arg(&args[0].expr, None, true);
-        let b = self.expr_arg(&args[1].expr, None, true);
+        let a = self.mut_place_arg("swap", &args[0]);
+        let b = self.mut_place_arg("swap", &args[1]);
         for e in [&a, &b] {
             if e.ty != Ty::Error && (!is_place_expr(e) || !self.place_mutable(e)) {
                 self.diags.error(Code::MUT_OF_IMMUTABLE, e.span, "`swap` needs two mutable places");
@@ -1168,7 +1183,7 @@ impl FnCx<'_> {
             );
             return self.args_then_error(args, span);
         }
-        let place = self.expr_arg(&args[0].expr, None, true);
+        let place = self.mut_place_arg("replace", &args[0]);
         if place.ty != Ty::Error && (!is_place_expr(&place) || !self.place_mutable(&place)) {
             self.diags.error(Code::MUT_OF_IMMUTABLE, place.span, "`replace` needs a mutable place");
         }
@@ -1272,6 +1287,10 @@ impl FnCx<'_> {
         for &pi in &order {
             let p = &params[pi];
             let arg = match slots[pi] {
+                Some(ai) if self.explicit_borrows() && !args[ai].synthetic => match pending[ai].take() {
+                    Some(arg) => arg,
+                    None => self.call_arg(name, p, &args[ai], Some(&p.ty)),
+                },
                 Some(ai) => {
                     let a = &args[ai];
                     if p.mut_param && !a.mut_marker {
@@ -1312,24 +1331,41 @@ impl FnCx<'_> {
                 // without a default was reported by `arg_slots`.
                 None => p.default.clone().expect("a missing required argument was reported"),
             };
+            if !self.explicit_borrows()
+                && let Some(ai) = slots[pi]
+            {
+                self.deprecated_call_arg(p, &args[ai], &arg);
+            }
             // A parameter that borrows its argument may not borrow a `static mut` (spec/globals.md, GL4).
+            // A view of a place as an `any` (AN3) borrows that place, so the checks below look at it.
+            let borrowed = match &arg.kind {
+                tir::ExprKind::AnyView { place, .. } => (**place).clone(),
+                _ => arg.clone(),
+            };
             if !p.own {
-                self.static_mut_borrowed(&arg, arg.span);
+                self.static_mut_borrowed(&borrowed, arg.span);
             }
             let arg = self.coerce_arg(arg, &p.ty);
             if p.mut_param && !matches!(arg.ty, Ty::Error) {
-                if !is_place_expr(&arg) {
+                let arg = &borrowed;
+                if !is_place_expr(arg) {
+                    let exclusive = if self.explicit_borrows() { "&mut" } else { "mut" };
                     self.diags.error(
                         Code::MUT_OF_IMMUTABLE,
                         arg.span,
-                        "the argument of a `mut` parameter must be a place",
+                        format!("the argument of a `{exclusive}` parameter must be a place"),
                     );
-                } else if !self.place_mutable(&arg) {
-                    let fix = self.mut_binding_fix(&arg);
+                } else if !self.place_mutable(arg) {
+                    let fix = self.mut_binding_fix(arg);
+                    let exclusive = if self.explicit_borrows() {
+                        "borrow this place with `&mut`"
+                    } else {
+                        "pass this place as `mut`"
+                    };
                     let d = self.diags.error(
                         Code::MUT_OF_IMMUTABLE,
                         arg.span,
-                        "cannot pass this place as `mut`: it is not mutable",
+                        format!("cannot {exclusive}: it is not mutable"),
                     );
                     Self::attach_mut_fix(fix, d);
                 }
@@ -1491,16 +1527,17 @@ impl FnCx<'_> {
             for j in 0..entries.len() {
                 if i != j && entries[i].2.iter().any(|p| entries[j].2.iter().any(|q| places_overlap(p, q))) {
                     let other = entries[j].1;
+                    let exclusive = if self.explicit_borrows() { "&mut" } else { "mut" };
                     let d = self.diags.error(
                         Code::EXCLUSIVITY,
                         span,
-                        "another argument of this call touches the same value as a `mut` argument",
+                        format!("another argument of this call touches the same value as a `{exclusive}` argument"),
                     );
                     d.label(span, "conflicts with another argument");
                     d.label(other, "this argument touches the same place");
-                    d.note_without_span(
-                        "spec/memory-rules.md, EX1: a `mut` argument requires exclusive access for the call",
-                    );
+                    d.note_without_span(format!(
+                        "spec/memory-rules.md, EX1: a `{exclusive}` argument requires exclusive access for the call"
+                    ));
                     d.help(EXCLUSIVITY_HELP);
                     return;
                 }
@@ -1794,6 +1831,9 @@ impl FnCx<'_> {
         }
         // `x.clone()`: the deep copy the compiler derives (CP). It applies to the receiver as written, before
         // any auto-dereference, so cloning a shared reference clones the reference.
+        if name.name == "clone" && args.is_empty() {
+            self.deprecated_clone_of_param(&recv);
+        }
         if name.name == "clone" && args.is_empty() && self.globals.is_clone_in(&recv.ty, &self.bounds) {
             let ty = recv.ty.clone();
             return mk(tir::ExprKind::Method(Method::Clone, vec![recv]), ty, span);
@@ -3041,7 +3081,13 @@ fn join_names(names: &[String]) -> String {
 
 /// A synthetic argument of a lowered call: the string literal `text`.
 fn string_arg(text: String, span: Span) -> ast::Arg {
-    ast::Arg { name: None, mut_marker: false, mut_span: None, expr: ast::Expr { kind: ast::ExprKind::Str(text), span } }
+    ast::Arg {
+        name: None,
+        mut_marker: false,
+        synthetic: true,
+        mut_span: None,
+        expr: ast::Expr { kind: ast::ExprKind::Str(text), span },
+    }
 }
 
 /// The placeholder for an argument whose checked expression the caller supplies separately. It keeps the `mut`
@@ -3050,6 +3096,7 @@ fn checked_arg(original: &ast::Arg, span: Span) -> ast::Arg {
     ast::Arg {
         name: None,
         mut_marker: original.mut_marker,
+        synthetic: original.synthetic,
         mut_span: original.mut_span,
         expr: ast::Expr { kind: ast::ExprKind::Unit, span },
     }

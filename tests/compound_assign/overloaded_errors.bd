@@ -8,7 +8,7 @@ struct Cell {
 }
 
 Cell: Add {
-    fn add(self, other: Cell): Cell {
+    fn add(&self, other: &Cell): Cell {
         Cell { n: self.n + other.n }
     }
 }

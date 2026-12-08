@@ -4,6 +4,16 @@ use util.kebab
 
 /// What an argument is: a flag (present or not), a count (a flag that may repeat, `-vvv`), an option (`--name value`),
 /// or a positional value.
+///
+/// ```
+/// # use args.{Arg, Args, ArgKind, Command, Count}
+/// struct Cli : Deserialize, Args {
+///     #[Arg(short: 'v'), Count]
+///     verbose: u8
+/// }
+/// let command = Cli.command()
+/// assert_eq(command.args[0].kind, ArgKind.Count)
+/// ```
 enum ArgKind : Copy, Clone, Eq, Debug {
     Flag,
     Count,
@@ -12,6 +22,17 @@ enum ArgKind : Copy, Clone, Eq, Debug {
 }
 
 /// One argument of a command (internal model built by `derive Args`).
+///
+/// ```
+/// # use args.{Arg, Args, Command}
+/// struct Cli : Deserialize, Args {
+///     #[Arg(short: 'j', default: "4")]
+///     jobs: u32
+/// }
+/// let command = Cli.command()
+/// assert_eq(command.args[0].id.as_str(), "jobs")
+/// assert_eq(command.args[0].short, Option.Some('j'))
+/// ```
 struct Arg : Clone, Debug {
     /// The name the value is read by (`Matches.get("jobs")`), and the long name unless `long` changes it.
     id: String,
@@ -38,7 +59,7 @@ struct Arg : Clone, Debug {
 }
 
 Arg {
-    priv fn make(id: str, kind: ArgKind, own long: Option<String>): Arg {
+    priv fn make(id: str, kind: ArgKind, long: Option<String>): Arg {
         Arg {
             id: id.to_string(),
             kind,
@@ -73,49 +94,49 @@ Arg {
     }
 
     /// The short spelling, `-v`.
-    priv fn short(own self, c: char): Arg {
+    priv fn short(self, c: char): Arg {
         let mut a = self
         a.short = Option.Some(c)
         a
     }
 
     /// The long spelling, `--name`, instead of the id's.
-    priv fn long(own self, name: str): Arg {
+    priv fn long(self, name: str): Arg {
         let mut a = self
         a.long = Option.Some(name.to_string())
         a
     }
 
     /// What the value is called in help and usage.
-    priv fn value_name(own self, name: str): Arg {
+    priv fn value_name(self, name: str): Arg {
         let mut a = self
         a.value_name = Option.Some(name.to_string())
         a
     }
 
     /// The help line.
-    priv fn help(own self, text: str): Arg {
+    priv fn help(self, text: str): Arg {
         let mut a = self
         a.help = Option.Some(text.to_string())
         a
     }
 
     /// The value used when the argument is absent from the command line and the environment.
-    priv fn default(own self, value: str): Arg {
+    priv fn default(self, value: str): Arg {
         let mut a = self
         a.default = Option.Some(value.to_string())
         a
     }
 
     /// The environment variable that gives the value when the command line does not (ARG8).
-    priv fn env(own self, name: str): Arg {
+    priv fn env(self, name: str): Arg {
         let mut a = self
         a.env = Option.Some(name.to_string())
         a
     }
 
     /// The values the argument accepts. A value that is not one is an error with a suggestion.
-    priv fn choices<const N: usize>(own self, values: [str; N]): Arg {
+    priv fn choices<const N: usize>(self, values: [str; N]): Arg {
         let mut a = self
         a.choices.clear()
         a.variants.clear()
@@ -125,7 +146,7 @@ Arg {
         a
     }
 
-    priv fn count(own self): Arg {
+    priv fn count(self): Arg {
         let mut a = self
         a.kind = ArgKind.Count
         a.repeated = false
@@ -135,40 +156,40 @@ Arg {
 
     /// An option that may be given more than once (`--tag a --tag b`), or a positional that collects every
     /// remaining value.
-    priv fn repeated(own self): Arg {
+    priv fn repeated(self): Arg {
         let mut a = self
         a.repeated = true
         a
     }
 
     /// The argument must be present (on the command line, in the environment, or through a default).
-    priv fn required(own self): Arg {
+    priv fn required(self): Arg {
         let mut a = self
         a.required = true
         a
     }
 
     /// The argument may be absent.
-    priv fn optional(own self): Arg {
+    priv fn optional(self): Arg {
         let mut a = self
         a.required = false
         a
     }
 
     /// The argument is left out of help, completions, and the manual page.
-    priv fn hidden(own self): Arg {
+    priv fn hidden(self): Arg {
         let mut a = self
         a.hidden = true
         a
     }
 
     /// Whether the argument takes a value (an option or a positional).
-    priv fn takes_value(self): bool {
+    priv fn takes_value(&self): bool {
         self.kind == ArgKind.Option || self.kind == ArgKind.Positional
     }
 
     /// The value's name for help: the value name, or the id in capitals.
-    priv fn display_value(self): String {
+    priv fn display_value(&self): String {
         match self.value_name {
             Option.Some(name) => name.clone(),
             Option.None => self.id.to_uppercase().replace("_", "-"),
@@ -176,7 +197,7 @@ Arg {
     }
 
     /// How the argument is named in messages: `--jobs`, or `<FILES>` for a positional.
-    priv fn display(self): String {
+    priv fn display(&self): String {
         match self.long {
             Option.Some(long) => format("--{long}"),
             Option.None => match self.short {

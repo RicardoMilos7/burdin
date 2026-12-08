@@ -48,7 +48,7 @@ def check(condition: bool, message: str) -> None:
 
 burdin = harness.require_burdin()
 
-MANIFEST = '[package]\nname = "app"\nversion = "0.1.0"\n'
+MANIFEST = '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2027"\n'
 MAIN = 'fn main() {\n    println("hello, world")\n}\n'
 GITIGNORE = "/target/\n/app\n/app.exe\n"
 LIB = """// The root module of the library: other packages reach it as `use <name>`, and `burdin test` runs the
@@ -207,7 +207,7 @@ with harness.temporary_dir("burdin-new-lib-") as work:
     )
     if greet.is_dir():
         check(
-            harness.read_text(greet / "burdin.toml") == '[package]\nname = "greet"\nversion = "0.1.0"\n',
+            harness.read_text(greet / "burdin.toml") == '[package]\nname = "greet"\nversion = "0.1.0"\nedition = "2027"\n',
             "a library's burdin.toml has unexpected contents",
         )
         check(harness.read_text(greet / "src" / "lib.bd") == LIB, "src/lib.bd has unexpected contents")
@@ -278,7 +278,7 @@ with harness.temporary_dir("burdin-init-") as work:
         )
         check(harness.read_text(proj / "src" / "main.bd") == MAIN, "`burdin init` wrote unexpected src/main.bd")
         check(
-            harness.read_text(proj / "burdin.toml") == '[package]\nname = "proj"\nversion = "0.1.0"\n',
+            harness.read_text(proj / "burdin.toml") == '[package]\nname = "proj"\nversion = "0.1.0"\nedition = "2027"\n',
             "`burdin init` wrote unexpected burdin.toml",
         )
         check(

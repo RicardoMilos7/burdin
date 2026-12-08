@@ -1,7 +1,7 @@
 use droplog
 
 interface Number {
-    fn value(self): i32
+    fn value(&self): i32
 }
 
 struct Four {
@@ -9,7 +9,7 @@ struct Four {
 }
 
 Four: Number {
-    fn value(self): i32 {
+    fn value(&self): i32 {
         self.v
     }
 }
@@ -19,7 +19,7 @@ struct Nine {
 }
 
 Nine: Number {
-    fn value(self): i32 {
+    fn value(&self): i32 {
         self.v
     }
 }

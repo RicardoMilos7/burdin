@@ -1,7 +1,7 @@
 use droplog
 
 interface Shape {
-    fn area(self): i32
+    fn area(&self): i32
 }
 
 struct Circle {
@@ -17,30 +17,30 @@ struct Tri {
 }
 
 Circle: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.r
     }
 }
 
 Square: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.side
     }
 }
 
 Tri: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.base
     }
 }
 
 Square: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.side)
     }
 }
 
-fn describe(own shape: any Shape): String {
+fn describe(shape: any Shape): String {
     match shape {
         c: Circle => "circle {c.r}",
         s: Square => "square {s.side}",

@@ -31,6 +31,41 @@ impl FnCx<'_> {
         (self.declare(&name.name, ty.clone(), mutable, kind, name.span), mode)
     }
 
+    /// [`Self::pattern`] for a pattern that matches the value of `written`. From edition 2027 a parameter that borrows is
+    /// a reference, and a pattern does not see through one, so a pattern that names a variant or a struct against a
+    /// reference is E0003; the one fix is to match on the referent, `*written` (`spec/reference-parameters.md`, BP13).
+    pub(super) fn pattern_on(&mut self, p: &ast::Pattern, written: &ast::Expr, ty: &Ty, owned: bool) -> Pat {
+        let before = self.diags.len();
+        let pat = self.pattern(p, ty, owned);
+        if self.diags.len() > before
+            && !self.generated
+            && self.edition() >= crate::Edition::E2027
+            && matches!(ty, Ty::Ref { .. })
+            && super::borrow_args::prefix_safe(written)
+            && let Some(d) = self.diags.get_mut(before)
+            && ((d.code == Code::TYPE_MISMATCH
+                && (d.message.starts_with(&format!("expected `{ty}`, found"))
+                    || d.message.contains(&format!("needs a scrutinee that is an enum, but this one is `{ty}`"))))
+                || (d.code == Code::UNKNOWN_NAME && d.message.ends_with("is not an enum variant")))
+        {
+            let mut depth = 0;
+            let mut t = ty;
+            while let Ty::Ref { inner, .. } = t {
+                depth += 1;
+                t = inner;
+            }
+            d.suggest_edits(
+                "match on the value the reference points to with `*`",
+                vec![burdin_diag::Edit {
+                    span: Span::new(written.span.file, written.span.lo, written.span.lo),
+                    replacement: "*".repeat(depth),
+                }],
+                burdin_diag::Applicability::MachineApplicable,
+            );
+        }
+        pat
+    }
+
     pub(super) fn pattern(&mut self, p: &ast::Pattern, ty: &Ty, owned: bool) -> Pat {
         use ast::PatternKind as P;
         let pat_mismatch = |cx: &mut Self, what: &str| {

@@ -65,8 +65,8 @@ fn assert(cond: bool) {
 /// ```
 /// assert_eq(2 + 2, 4)
 /// ```
-fn assert_eq<T: Eq>(a: T, b: T) {
-    if a != b {
+fn assert_eq<T: Eq>(a: &T, b: &T) {
+    if *a != *b {
         panic("assertion failed: the two values differ")
     }
 }
@@ -77,8 +77,8 @@ fn assert_eq<T: Eq>(a: T, b: T) {
 /// ```
 /// assert_ne(1, 2)
 /// ```
-fn assert_ne<T: Eq>(a: T, b: T) {
-    if a == b {
+fn assert_ne<T: Eq>(a: &T, b: &T) {
+    if *a == *b {
         panic("assertion failed: the two values are equal")
     }
 }
@@ -93,24 +93,24 @@ fn assert_ne<T: Eq>(a: T, b: T) {
 /// ```
 /// assert_snapshot(42)
 /// ```
-fn assert_snapshot<T: Debug>(value: T) {}
+fn assert_snapshot<T: Debug>(value: &T) {}
 
 // lint: allow(dead_code)
 /// `assert_snapshot(value)`: the `Debug` text, recorded for the runner with the call's `path:line:col`.
-priv fn snapshot_debug<T: Debug>(value: T, location: str, inline: bool) {
-    snapshot_record(format("{value:?}"), location, inline)
+priv fn snapshot_debug<T: Debug>(value: &T, location: str, inline: bool) {
+    snapshot_record(&format("{value:?}"), location, inline)
 }
 
 // lint: allow(dead_code)
 /// `assert_snapshot(value, display: true)`: the `Display` text.
-priv fn snapshot_display<T: Display>(value: T, location: str, inline: bool) {
-    snapshot_record(format("{value}"), location, inline)
+priv fn snapshot_display<T: Display>(value: &T, location: str, inline: bool) {
+    snapshot_record(&format("{value}"), location, inline)
 }
 
 /// Appends one record to the file `burdin test` names in `BURDIN_SNAPSHOTS`: a header line
 /// `snapshot <inline 0|1> <byte length> <location>`, the text, and a newline. The runner compares the records
 /// after the test process ends, so a test sees no difference between a matching and a differing snapshot.
-priv fn snapshot_record(text: String, location: str, inline: bool) {
+priv fn snapshot_record(text: &String, location: str, inline: bool) {
     match get("BURDIN_SNAPSHOTS") {
         Option.Some(path) => {
             let kind = if inline { 1 } else { 0 }
@@ -141,8 +141,8 @@ fn debug_assert(cond: bool) {
 /// ```
 /// debug_assert_eq(2 + 2, 4)
 /// ```
-fn debug_assert_eq<T: Eq>(a: T, b: T) {
-    if a != b {
+fn debug_assert_eq<T: Eq>(a: &T, b: &T) {
+    if *a != *b {
         panic("assertion failed: the two values differ")
     }
 }
@@ -152,8 +152,8 @@ fn debug_assert_eq<T: Eq>(a: T, b: T) {
 /// ```
 /// debug_assert_ne(1, 2)
 /// ```
-fn debug_assert_ne<T: Eq>(a: T, b: T) {
-    if a == b {
+fn debug_assert_ne<T: Eq>(a: &T, b: &T) {
+    if *a == *b {
         panic("assertion failed: the two values are equal")
     }
 }
@@ -181,13 +181,13 @@ priv fn test_assert(cond: bool, message: str, condition: str, location: str): Re
 /// The test-mode `assert_eq`. The compiler appends the message, the call's source text, and its location, as
 /// for `assert`.
 priv fn test_assert_eq<T: Eq + Debug>(
-    a: T,
-    b: T,
+    a: &T,
+    b: &T,
     message: str,
     condition: str,
     location: str,
 ): Result<(), AssertError> {
-    if a == b {
+    if *a == *b {
         Result.Ok(())
     } else {
         let left = format("{a:?}")
@@ -429,10 +429,10 @@ fn check(cond: bool, message: str = "") {
 /// Soft equality assertion (#1218): records a failure when `a != b` and keeps running.
 ///
 /// ```
-/// check_eq(2 + 2, 4)
+/// check_eq(&(2 + 2), &4)
 /// ```
-fn check_eq<T: Eq + Debug>(a: T, b: T, message: str = "") {
-    if a != b {
+fn check_eq<T: Eq + Debug>(a: &T, b: &T, message: str = "") {
+    if *a != *b {
         let left = format("{a:?}")
         let right = format("{b:?}")
         let text = if message.len() == 0 {
@@ -632,10 +632,10 @@ fn assume(cond: bool, reason: str = "assumption failed"): Result<(), AssertError
 /// Skips the current test when `a != b` (#1230).
 ///
 /// ```
-/// assert(assume_eq(2, 2).is_ok())
+/// assert(assume_eq(&2, &2).is_ok())
 /// ```
-fn assume_eq<T: Eq + Debug>(a: T, b: T): Result<(), AssertError> {
-    if a != b {
+fn assume_eq<T: Eq + Debug>(a: &T, b: &T): Result<(), AssertError> {
+    if *a != *b {
         let msg = format("assumption failed: {a:?} != {b:?}")
         skip(msg.as_str())
     }
@@ -646,13 +646,13 @@ fn assume_eq<T: Eq + Debug>(a: T, b: T): Result<(), AssertError> {
 /// The test-mode `assert_ne`. The compiler appends the message, the call's source text, and its location, as
 /// for `assert`.
 priv fn test_assert_ne<T: Eq + Debug>(
-    a: T,
-    b: T,
+    a: &T,
+    b: &T,
     message: str,
     condition: str,
     location: str,
 ): Result<(), AssertError> {
-    if a != b {
+    if *a != *b {
         Result.Ok(())
     } else {
         let left = format("{a:?}")
@@ -710,7 +710,10 @@ fn todo(): ! {
 
 /// Panics with `not implemented`, for a function that is declared but not supported.
 ///
-/// ```
+/// Edition 2024 deprecates it and edition 2026 removes it, so the example, a program at the default edition, does
+/// not compile (E0002); `burdin fix` rewrites a call to `panic("not implemented")`.
+///
+/// ```compile_fail E0002
 /// fn pending(flag: bool): i32 {
 ///     if flag {
 ///         1
@@ -735,25 +738,25 @@ test "assert messages" {
     assert(x > 0, "x must be positive, not {x}")
     assert(x == 3)
     assert_eq(x, 3, "x should be 3, got {x}")
-    assert_eq(text, "ok")
+    assert_eq(&text, &"ok")
     assert_ne(x, 4, "x should not be 4")
-    assert_ne(text, "no")
+    assert_ne(&text, &"no")
     testout.line(format("{}", x))
     // The index is out of bounds, but the assertion passes, so the message is never formatted.
     let values = [1, 2, 3]
     assert(values.len() == 3, "missing {values[10]}")
     testout.line(format("lazy"))
-    assert_eq(testout.taken(), testout.lines(["3", "lazy"]))
+    assert_eq(&testout.taken(), &testout.lines(["3", "lazy"]))
 }
 
 // `assert_ne` passes when the values differ, for the types `Eq` covers.
 
 test "assert ne passes" {
-    assert_ne(1, 2)
-    assert_ne("left", "right")
-    assert_ne(String.from("a"), String.from("b"))
+    assert_ne(&1, &2)
+    assert_ne(&"left", &"right")
+    assert_ne(&String.from("a"), &String.from("b"))
     testout.line(format("different"))
-    assert_eq(testout.taken(), testout.lines(["different"]))
+    assert_eq(&testout.taken(), &testout.lines(["different"]))
 }
 
 // A failing `assert_eq`/`assert_ne` with a message panics with the formatted message.
@@ -776,7 +779,7 @@ test "assert message aborts" {
 
 #[should_panic("assertion failed: the two values are equal")]
 test "assert ne aborts" {
-    assert_ne(3, 3)
+    assert_ne(&3, &3)
 }
 
 // `todo()` marks a function whose body is still to be written.

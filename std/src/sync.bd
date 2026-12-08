@@ -224,7 +224,7 @@ Mutex<T> {
     /// m.lock(|s| s.push_str("b"))
     /// assert_eq(m.lock(|s| s.len()), 2)
     /// ```
-    fn new(own value: T): Mutex<T> {
+    fn new(value: T): Mutex<T> {
         let mut list = List<T>.new()
         list.push(value)
         Mutex { head: unsafe { new_head() as CPtr<u8> }, value: list }
@@ -238,7 +238,7 @@ Mutex<T> {
     /// counter.lock(|v| { *v = *v + 5 })
     /// assert_eq(counter.lock(|v| *v), 5)
     /// ```
-    fn lock<R, F: FnOnce(&mut T): R>(self, own f: F): R {
+    fn lock<R, F: FnOnce(&mut T): R>(&self, f: F): R {
         unsafe {
             acquire(self.head as CPtr<LockHead>, true)
             let p = (&self.value[0]) as CPtr<T>
@@ -254,7 +254,7 @@ Mutex<T> {
     /// let m = Mutex.new(1)
     /// assert_eq(m.try_lock(|v| *v + 1), Option.Some(2))
     /// ```
-    fn try_lock<R, F: FnOnce(&mut T): R>(self, own f: F): Option<R> {
+    fn try_lock<R, F: FnOnce(&mut T): R>(&self, f: F): Option<R> {
         unsafe {
             if !try_acquire(self.head as CPtr<LockHead>, true) {
                 return Option.None
@@ -274,7 +274,7 @@ Mutex<T> {
     /// *slot = 4
     /// assert_eq(m.lock(|x| *x), 4)
     /// ```
-    fn get_mut(mut self): &mut T {
+    fn get_mut(&mut self): &mut T {
         &mut self.value[0]
     }
 
@@ -285,7 +285,7 @@ Mutex<T> {
     /// let s = m.into_inner()
     /// assert_eq(s, String.from("x"))
     /// ```
-    fn into_inner(own self): T {
+    fn into_inner(self): T {
         let mut inner = self
         match inner.value.pop() {
             Option.Some(v) => v,
@@ -295,7 +295,7 @@ Mutex<T> {
 }
 
 Mutex<T> : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe { free_head(self.head as CPtr<LockHead>) }
     }
 }
@@ -329,7 +329,7 @@ RwLock<T> {
     /// let lock = RwLock.new(1)
     /// assert_eq(lock.read(|v| *v + 1), 2)
     /// ```
-    fn new(own value: T): RwLock<T> {
+    fn new(value: T): RwLock<T> {
         let mut list = List<T>.new()
         list.push(value)
         RwLock { head: unsafe { new_head() as CPtr<u8> }, value: list }
@@ -341,7 +341,7 @@ RwLock<T> {
     /// let lock = RwLock.new(String.from("abc"))
     /// assert_eq(lock.read(|s| s.len()), 3)
     /// ```
-    fn read<R, F: FnOnce(&T): R>(self, own f: F): R {
+    fn read<R, F: FnOnce(&T): R>(&self, f: F): R {
         unsafe {
             acquire(self.head as CPtr<LockHead>, false)
             let p = (&self.value[0]) as CPtr<T>
@@ -358,7 +358,7 @@ RwLock<T> {
     /// lock.write(|v| *v = 9)
     /// assert_eq(lock.read(|v| *v), 9)
     /// ```
-    fn write<R, F: FnOnce(&mut T): R>(self, own f: F): R {
+    fn write<R, F: FnOnce(&mut T): R>(&self, f: F): R {
         unsafe {
             acquire(self.head as CPtr<LockHead>, true)
             let p = (&self.value[0]) as CPtr<T>
@@ -374,7 +374,7 @@ RwLock<T> {
     /// let lock = RwLock.new(4)
     /// assert_eq(lock.try_read(|v| *v), Option.Some(4))
     /// ```
-    fn try_read<R, F: FnOnce(&T): R>(self, own f: F): Option<R> {
+    fn try_read<R, F: FnOnce(&T): R>(&self, f: F): Option<R> {
         unsafe {
             if !try_acquire(self.head as CPtr<LockHead>, false) {
                 return Option.None
@@ -395,7 +395,7 @@ RwLock<T> {
     ///         *v
     ///     }), Option.Some(5))
     /// ```
-    fn try_write<R, F: FnOnce(&mut T): R>(self, own f: F): Option<R> {
+    fn try_write<R, F: FnOnce(&mut T): R>(&self, f: F): Option<R> {
         unsafe {
             if !try_acquire(self.head as CPtr<LockHead>, true) {
                 return Option.None
@@ -415,7 +415,7 @@ RwLock<T> {
     /// *slot = 2
     /// assert_eq(lock.read(|v| *v), 2)
     /// ```
-    fn get_mut(mut self): &mut T {
+    fn get_mut(&mut self): &mut T {
         &mut self.value[0]
     }
 
@@ -425,7 +425,7 @@ RwLock<T> {
     /// let lock = RwLock.new(7)
     /// assert_eq(lock.into_inner(), 7)
     /// ```
-    fn into_inner(own self): T {
+    fn into_inner(self): T {
         let mut inner = self
         match inner.value.pop() {
             Option.Some(v) => v,
@@ -435,7 +435,7 @@ RwLock<T> {
 }
 
 RwLock<T> : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe { free_head(self.head as CPtr<LockHead>) }
     }
 }
@@ -472,7 +472,7 @@ Shared<T> {
     /// let s = Shared.new(5)
     /// assert_eq(*s.get(), 5)
     /// ```
-    fn new(own value: T): Shared<T> {
+    fn new(value: T): Shared<T> {
         unsafe {
             let cell = __alloc(SharedCell<T>.size(), 8) as CPtr<SharedCell<T>>
             (*cell).strong = 1
@@ -487,7 +487,7 @@ Shared<T> {
     /// let s = Shared.new(String.from("abc"))
     /// assert_eq(s.get().len(), 3)
     /// ```
-    fn get(self): &T {
+    fn get(&self): &T {
         unsafe { &(*self.cell).value }
     }
 
@@ -498,7 +498,7 @@ Shared<T> {
     /// let t = s.clone()
     /// assert_eq(t.strong_count(), 2)
     /// ```
-    fn strong_count(self): usize {
+    fn strong_count(&self): usize {
         unsafe { __atomic_load_u64(&(*self.cell).strong as CPtr<u64>) as usize }
     }
 
@@ -509,7 +509,7 @@ Shared<T> {
     /// let t = s.clone()
     /// assert_eq(*t.get(), 1)
     /// ```
-    fn clone(self): Shared<T> {
+    fn clone(&self): Shared<T> {
         unsafe {
             __atomic_add_u64(&(*self.cell).strong as CPtr<u64>, 1)
             Shared { cell: self.cell }
@@ -518,7 +518,7 @@ Shared<T> {
 }
 
 Shared<T> : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe {
             if __atomic_sub_u64(&(*self.cell).strong as CPtr<u64>, 1) == 1 {
                 drop(__read(&(*self.cell).value as CPtr<T>))
@@ -537,7 +537,7 @@ unsafe Shared<T> : Sync where T: Send + Sync {}
 // A view that `Shared.get` returns is tied to the handle it came from, so it can be kept in a local while the
 // handle is alive.
 
-priv fn first(s: Shared<List<i32>>): i32 {
+priv fn first(s: &Shared<List<i32>>): i32 {
     let list = s.get()
     list[0]
 }
@@ -549,7 +549,7 @@ test "shared get view" {
     let s = Shared.new(l)
     let t = s.clone()
     let view = t.get()
-    testout.line(format("{} {} {}", first(s), view.len(), view[1]))
+    testout.line(format("{} {} {}", first(&s), view.len(), view[1]))
     assert_eq(testout.taken(), testout.lines(["7 2 8"]))?
 }
 

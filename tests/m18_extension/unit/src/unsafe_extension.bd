@@ -1,7 +1,7 @@
 // An extension may be `unsafe fn`; calling it needs an `unsafe` block, like any other unsafe function (EX1,
 // EX6).
 
-unsafe fn String.raw_len(self): usize {
+unsafe fn String.raw_len(&self): usize {
     self.len()
 }
 

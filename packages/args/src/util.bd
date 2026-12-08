@@ -97,14 +97,14 @@ priv fn edit_distance(a: str, b: str): usize {
 
 /// The candidate closest to `word`, when one is close enough to be a typo of it (ARG11): within one third of the
 /// word's length, and at least one step.
-priv fn closest(word: str, candidates: List<String>): Option<String> {
+priv fn closest(word: str, candidates: &List<String>): Option<String> {
     let mut limit = word.char_count() / 3
     if limit < 1 {
         limit = 1
     }
     let mut best: Option<String> = Option.None
     let mut best_distance = limit + 1
-    for candidate in candidates {
+    for candidate in *candidates {
         let d = edit_distance(word, candidate.as_str())
         if d < best_distance && d > 0 {
             best_distance = d

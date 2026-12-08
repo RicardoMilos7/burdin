@@ -10,7 +10,7 @@ struct CountdownIter {
 }
 
 CountdownIter: Iterator<i32> {
-    fn next(mut self): Option<i32> {
+    fn next(&mut self): Option<i32> {
         if self.n <= 0 {
             return Option.None
         }
@@ -25,7 +25,7 @@ Countdown: Iterable<i32> {
 }
 
 Countdown {
-    fn iter(self): CountdownIter {
+    fn iter(&self): CountdownIter {
         CountdownIter { n: self.from }
     }
 }

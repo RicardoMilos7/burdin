@@ -6,13 +6,13 @@
 // arguments work on a static and on a dynamic (`any`) call (spec/arguments.md, AG4-AG5).
 
 interface Adder {
-    fn add(self, x: i32): i32
+    fn add(&self, x: i32): i32
 }
 
 struct Base { }
 
 Base: Adder {
-    fn add(self, x: i32): i32 { x + 1 }
+    fn add(&self, x: i32): i32 { x + 1 }
 }
 
 fn main() {

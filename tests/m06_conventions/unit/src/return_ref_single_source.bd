@@ -5,17 +5,17 @@ struct Pair {
     b: i32
 }
 
-fn first_of(p: Pair): &i32 {
+fn first_of(p: &Pair): &i32 {
     &p.a
 }
 
-fn first_mut(mut p: Pair): &mut i32 {
+fn first_mut(p: &mut Pair): &mut i32 {
     &mut p.a
 }
 
 test "a returned reference derives from its one parameter" {
     let mut p = Pair { a: 1, b: 2 }
-    assert_eq(*first_of(p), 1)?
-    *first_mut(mut p) = 9
+    assert_eq(*first_of(&p), 1)?
+    *first_mut(&mut p) = 9
     assert_eq(p.a, 9)?
 }

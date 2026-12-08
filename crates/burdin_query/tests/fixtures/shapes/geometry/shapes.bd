@@ -8,7 +8,7 @@ struct Rect {
 }
 
 Square {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.side * self.side
     }
 }
@@ -18,7 +18,7 @@ Rect {
         Rect { w, h }
     }
 
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.w * self.h
     }
 }

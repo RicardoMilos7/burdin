@@ -1,13 +1,13 @@
 //@ compile-fail
 
-// `drop` takes `mut self` and returns nothing; `self` and `own self` are both wrong.
+// `drop` takes `&mut self` and returns nothing; `&self` and `self` are both wrong.
 
 struct ReadOnly {
     id: i32
 }
 
 ReadOnly: Drop {
-    fn drop(self) { //~ E0003
+    fn drop(&self) { //~ E0003
     }
 }
 
@@ -16,7 +16,7 @@ struct Owned {
 }
 
 Owned: Drop {
-    fn drop(own self) { //~ E0003
+    fn drop(self) { //~ E0003
     }
 }
 

@@ -10,12 +10,12 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
 
-fn take(own n: Noisy) {
+fn take(n: Noisy) {
     droplog.record(100 + n.id)
 }
 

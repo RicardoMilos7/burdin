@@ -83,9 +83,10 @@ with status 2. The command applies the package's fixes (FX3), then:
 
 ## FX11 — Editions
 
-`[package] edition` in `burdin.toml` names the language edition. The compiler knows `2024` (the default, for a manifest
-without the line and for a one-file target) and `2026` (the newest). An unknown edition is an error naming the known
-ones.
+`[package] edition` in `burdin.toml` names the language edition. The compiler knows `2024`, `2026`, and `2027` (the newest,
+and the default for a manifest without the line and for a one-file target; issue #1273). `burdin new` writes the
+newest edition into the manifest it creates. An unknown edition is an error naming the
+known ones.
 
 An edition is how a language change reaches code one release later:
 
@@ -98,7 +99,12 @@ The deprecation one edition earlier is required. The policy, and what the releas
 `docs/releasing.md`.
 
 The first form on this path is `unimplemented`: deprecated from edition 2024 with `panic("not implemented")` as its
-replacement, removed in edition 2026.
+replacement, removed in edition 2026. The second is the parameter conventions: edition 2026 deprecates `own`, `mut`
+parameters and receivers, the `mut` argument marker, and the bare parameter and receiver whose meaning changes, and
+edition 2027 removes them (`spec/reference-parameters.md`, BP12 and BP13). Because 2027's syntax (`&self`) is not valid
+in 2026, `burdin fix --migrate` checks each round, and the migrated package, under the next edition rather than the
+current one; a plain `burdin fix` of a 2026 package keeps checking under 2026, so a round with a fix that 2026 does not
+accept is reverted (FX6) and those fixes wait for `--migrate`.
 
 ## FX12 — Conformance test directives
 

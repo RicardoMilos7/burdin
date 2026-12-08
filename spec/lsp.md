@@ -266,13 +266,13 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   reaches them through `iter()` (`spec/iterators.md`, IT10; issue #1129). The methods of `Iterator` include the ones the
   compiler sends to a generic function `iter_<name>` of `std` because an interface default cannot state their bounds
   (`min`, `sum`, `product`, `dedup`, `join`, `contains`, `flatten`, `cloned`, ...; `spec/iterators.md`, IT9, IT13): the
-  server reads each from that function, as a method with the iterator as `own self`, the item type as `T`, and the
-  bounds in a `where` clause (`fn min(own self): Option<T> where T: Ord`, `fn cloned<U: Clone>(own self): ClonedIter<Self,
-  U> where Self: Iterator<&U>`), with the function's documentation and location. They are offered whatever the item
+  server reads each from that function, as a method with the iterator as `self` (`std` is written at edition 2027, where `self` is the
+  receiver a method consumes), the item type as `T`, and the bounds in a `where` clause (`fn min(self): Option<T> where
+  T: Ord`, `fn cloned<U: Clone>(self): ClonedIter<Self, U> where Self: Iterator<&U>`), with the function's documentation and location. They are offered whatever the item
   type, as the interface's defaults are; the compiler reports an item that does not meet the bound (E0141). Hover,
   definition, and signature help answer
   the same methods: `xs.len` lands in `builtins.bd`, `xs.first` in `slice.bd`, `list.map` in `iter.bd`, and
-  `xs.swap(` shows `fn swap(mut self, a: usize, b: usize)`. The element of an array literal receiver is read
+  `xs.swap(` shows `fn swap(&mut self, a: usize, b: usize)`. The element of an array literal receiver is read
   from its first element when the typed tree does not hold it (`[1, 2].` is `[i32; _]`).
   `self.` in a method offers the members of the type the method belongs to (its impl block's type, or an extension
   method's receiver), whether or not the body parses. A value whose type is a generic parameter (`s: S`) offers the
@@ -312,7 +312,9 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   dependencies (a dependency's `priv` items are left out).
 - **At a function declaration's parameter**: directly after `fn name(` inside an impl block, an interface, or a
   `derive`, or in an extension method (`fn Type.name(`), the receiver forms `self`, `mut self`, and `own self`; at any
-  other parameter, and in a free function, only the conventions `mut` and `own`. A `self` parameter is
+  other parameter, and in a free function, only the conventions `mut` and `own`. In a package at edition 2027
+  (`spec/reference-parameters.md`, BP4) the receiver forms are `&self`, `&mut self`, and `self`, and the keyword is
+  `mut` alone (for `&mut T`). A `self` parameter is
   valid only first and only in a method, so it is never offered elsewhere.
 - **In the `: A, B` list after `struct Name` or `enum Name`** (and their generic parameters; issue #825), after the
   `:` or a `,`, the nine derives the compiler knows (`Copy`, `Clone`, `Eq`, `Ord`, `Hash`, `Default`, `Debug`,
@@ -432,7 +434,8 @@ a `use` path, and when the client has no `snippetSupport`. `.` triggers completi
 Tests: `completion_offers_members_names_in_scope_and_imports`, `a_dependency_in_another_root_is_navigable_and_not_checked_again`,
 `members_after_a_type_name_a_literal_and_a_primitive`, `member_chains_offer_their_members_on_the_dot_that_starts_them`
 (`fixtures/nested`), `builtins_and_the_standard_library_answer_definition_hover_signatures_and_completion`,
-`self_is_offered_only_as_the_first_parameter_of_a_method`, `snippets_follow_the_position_and_the_client`,
+`self_is_offered_only_as_the_first_parameter_of_a_method`, `the_receivers_offered_at_edition_2027_are_references`,
+`snippets_follow_the_position_and_the_client`,
 `completing_a_function_inserts_the_call`, `derives_and_the_derivable_interfaces`,
 `self_and_bounded_parameters_complete_in_an_interface_impl`, `completion_offers_only_what_the_position_takes`,
 `a_dependency_completes_without_a_use_in_the_file`, `a_use_offers_every_official_package`,
@@ -582,11 +585,13 @@ checks (a `todo()` body has the type of anything) and is what `burdin fmt` write
   after the item the call is in (after a whole `impl` block when the call is in a method), with one parameter for each
   argument and `todo()` as the body. An argument's type is the checker's: the call is analyzed as the tuple of its
   arguments, so the type of `p.x` or `a + 1` is known even though the callee is not. A plain name is the parameter's
-  name (`area(r)` gives `r: Rect`; a named argument keeps its label; a `mut` argument gives a `mut` parameter) and any
+  name (`area(r)` gives `r: Rect`; a named argument keeps its label; a `mut` argument gives a `mut` parameter, and at edition 2027 a `&x` argument a
+  `x: &T` parameter and a `&mut x` argument a `x: &mut T` parameter) and any
   other argument is `arg<n>`. In `let x: T = area(r)` the function returns `T`; elsewhere it returns nothing, so a call
   whose value is used in another way needs its type written by hand.
 - **A missing method.** An E0002 `` no method `grow` on type `Rect` `` where the entry package declares `Rect` gets
-  "create method `grow` on `Rect`": `fn grow(self, ...)` with the parameters of the arguments (as above) and `todo()`,
+  "create method `grow` on `Rect`": `fn grow(self, ...)` (`fn grow(&self, ...)` when the type's package is at edition
+  2027) with the parameters of the arguments (as above) and `todo()`,
   in the type's own `Rect { }` block (before its closing brace, after a blank line), or in a new block after the type
   (`Wrapper<T> { }` for a generic one). The edit is in the file that declares the type. A method on a standard-library
   or dependency type gets no action.
@@ -607,6 +612,8 @@ Tests: `a_literal_with_missing_fields_gets_them_in_declaration_order`, `a_litera
 `an_argument_that_is_not_a_name_is_called_argn_and_the_let_type_is_the_return_type`,
 `a_call_without_arguments_makes_a_function_without_parameters`,
 `a_function_called_from_a_method_goes_after_the_whole_impl_block`,
+`a_function_created_at_edition_2027_takes_the_references_its_call_passes`,
+`a_method_created_at_edition_2027_reads_its_receiver_with_a_reference`,
 `a_method_is_added_in_a_new_impl_block_after_the_type`, `a_method_is_added_to_the_impl_block_the_type_has`,
 `a_method_of_a_generic_type_keeps_the_type_parameters`, `a_method_on_a_receiver_that_is_a_chain_is_typed_from_its_arguments`,
 `a_method_of_a_type_in_another_module_is_written_in_its_own_file`, `a_method_of_a_standard_type_gets_no_action`,

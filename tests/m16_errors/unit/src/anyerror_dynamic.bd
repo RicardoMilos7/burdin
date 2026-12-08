@@ -14,7 +14,7 @@ fn direct(ok: bool): Result<i32, AnyError> {
     Result.Ok(n)
 }
 
-fn describe(e: AnyError): String {
+fn describe(e: &AnyError): String {
     if e.is<ConfigError>() { "err-type ok".to_string() } else { "err-type bad".to_string() }
 }
 
@@ -32,6 +32,6 @@ test "a function names AnyError directly" {
 test "context returns the dynamic error with the original inside" {
     match load(false).context("reading") {
         Result.Ok(_) => assert(false)?,
-        Result.Err(e) => assert_eq(describe(e).as_str(), "err-type ok")?,
+        Result.Err(e) => assert_eq(describe(&e).as_str(), "err-type ok")?,
     }
 }

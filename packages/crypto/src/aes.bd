@@ -620,7 +620,7 @@ Aes {
         Result.Ok(Aes { rk: w, rounds: rounds })
     }
 
-    priv fn add_round_key(self, mut s: [u8; 16], round: usize) {
+    priv fn add_round_key(&self, s: &mut [u8; 16], round: usize) {
         let mut i: usize = 0
         while i < 16 {
             s[i] = s[i] ^ self.rk[round * 16 + i]
@@ -637,14 +637,14 @@ Aes {
     /// let block = aes.encrypt_block(hex_decode("00112233445566778899aabbccddeeff").unwrap().as_slice())
     /// assert_eq(block.to_hex().as_str(), "69c4e0d86a7b0430d8cdb78070b4c55a")
     /// ```
-    fn encrypt_block(self, block: [u8]): List<u8> {
+    fn encrypt_block(&self, block: [u8]): List<u8> {
         let mut s: [u8; 16] = [0; 16]
         let mut i: usize = 0
         while i < 16 {
             s[i] = block[i]
             i = i + 1
         }
-        self.encrypt_state(mut s)
+        self.encrypt_state(&mut s)
         let mut out = List<u8>.new()
         i = 0
         while i < 16 {
@@ -654,8 +654,8 @@ Aes {
         out
     }
 
-    priv fn encrypt_state(self, mut s: [u8; 16]) {
-        self.add_round_key(mut s, 0)
+    priv fn encrypt_state(&self, s: &mut [u8; 16]) {
+        self.add_round_key(s, 0)
         let mut round: usize = 1
         while round <= self.rounds {
             let mut i: usize = 0
@@ -664,7 +664,7 @@ Aes {
                 i = i + 1
             }
             // ShiftRows
-            let t = s
+            let t = *s
             let mut c: usize = 0
             while c < 4 {
                 let mut r: usize = 1
@@ -689,7 +689,7 @@ Aes {
                     c = c + 1
                 }
             }
-            self.add_round_key(mut s, round)
+            self.add_round_key(s, round)
             round = round + 1
         }
     }
@@ -703,14 +703,14 @@ Aes {
     /// let block = aes.decrypt_block(hex_decode("69c4e0d86a7b0430d8cdb78070b4c55a").unwrap().as_slice())
     /// assert_eq(block.to_hex().as_str(), "00112233445566778899aabbccddeeff")
     /// ```
-    fn decrypt_block(self, block: [u8]): List<u8> {
+    fn decrypt_block(&self, block: [u8]): List<u8> {
         let mut s: [u8; 16] = [0; 16]
         let mut i: usize = 0
         while i < 16 {
             s[i] = block[i]
             i = i + 1
         }
-        self.add_round_key(mut s, self.rounds)
+        self.add_round_key(&mut s, self.rounds)
         let mut round: usize = self.rounds
         while round >= 1 {
             // InvShiftRows
@@ -729,7 +729,7 @@ Aes {
                 s[i] = AES_INV_SBOX[s[i] as usize]
                 i = i + 1
             }
-            self.add_round_key(mut s, round - 1)
+            self.add_round_key(&mut s, round - 1)
             if round > 1 {
                 // InvMixColumns
                 c = 0
@@ -759,7 +759,7 @@ Aes {
 
 // ----- CTR ----------------------------------------------------------------------------------------------------
 
-priv fn increment_be(mut counter: List<u8>, from: usize) {
+priv fn increment_be(counter: &mut List<u8>, from: usize) {
     // Adds one to the big-endian number in counter[from..], wrapping at its width.
     let mut i = counter.len()
     while i > from {
@@ -800,7 +800,7 @@ fn aes_ctr_xor(key: [u8], iv: [u8], data: [u8]): Result<List<u8>, CryptoError> {
             out.push(data[pos + i] ^ stream[i])
             i = i + 1
         }
-        increment_be(mut counter, 0)
+        increment_be(&mut counter, 0)
         pos = pos + 16
     }
     Result.Ok(out)
@@ -915,7 +915,7 @@ priv fn be64(data: [u8], at: usize): u64 {
     v
 }
 
-priv fn push_be64(mut out: List<u8>, v: u64) {
+priv fn push_be64(out: &mut List<u8>, v: u64) {
     let mut i: u32 = 8
     while i > 0 {
         i = i - 1
@@ -985,7 +985,7 @@ priv fn ghash(hh: u64, hl: u64, aad: [u8], ciphertext: [u8]): (u64, u64) {
     ghash_mul(yh, yl, hh, hl)
 }
 
-priv fn gcm_tag(aes: Aes, nonce: [u8], aad: [u8], ciphertext: [u8]): List<u8> {
+priv fn gcm_tag(aes: &Aes, nonce: [u8], aad: [u8], ciphertext: [u8]): List<u8> {
     let zero: [u8; 16] = [0; 16]
     let h = aes.encrypt_block(zero[0..16])
     let hh = be64(h.as_slice(), 0)
@@ -995,8 +995,8 @@ priv fn gcm_tag(aes: Aes, nonce: [u8], aad: [u8], ciphertext: [u8]): List<u8> {
     let mask = aes.encrypt_block(j0.as_slice())
     let s = ghash(hh, hl, aad, ciphertext)
     let mut sb = List<u8>.new()
-    push_be64(mut sb, s.0)
-    push_be64(mut sb, s.1)
+    push_be64(&mut sb, s.0)
+    push_be64(&mut sb, s.1)
     let mut tag = List<u8>.new()
     let mut i: usize = 0
     while i < 16 {
@@ -1006,7 +1006,7 @@ priv fn gcm_tag(aes: Aes, nonce: [u8], aad: [u8], ciphertext: [u8]): List<u8> {
     tag
 }
 
-priv fn gcm_crypt(aes: Aes, nonce: [u8], data: [u8]): List<u8> {
+priv fn gcm_crypt(aes: &Aes, nonce: [u8], data: [u8]): List<u8> {
     let mut counter = nonce.to_list()
     counter.extend_from_slice(GCM_TWO[0..4])
     let mut out = List<u8>.new()
@@ -1019,7 +1019,7 @@ priv fn gcm_crypt(aes: Aes, nonce: [u8], data: [u8]): List<u8> {
             out.push(data[pos + i] ^ stream[i])
             i = i + 1
         }
-        increment_be(mut counter, 12)
+        increment_be(&mut counter, 12)
         pos = pos + 16
     }
     out
@@ -1043,8 +1043,8 @@ fn aes_gcm_seal(key: [u8], nonce: [u8], aad: [u8], plaintext: [u8]): Result<List
     if nonce.len() != 12 {
         return Result.Err(CryptoError.InvalidNonceLength { expected: 12, got: nonce.len() })
     }
-    let mut sealed = gcm_crypt(aes, nonce, plaintext)
-    let tag = gcm_tag(aes, nonce, aad, sealed.as_slice())
+    let mut sealed = gcm_crypt(&aes, nonce, plaintext)
+    let tag = gcm_tag(&aes, nonce, aad, sealed.as_slice())
     sealed.extend_from_slice(tag.as_slice())
     Result.Ok(sealed)
 }
@@ -1071,11 +1071,11 @@ fn aes_gcm_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8]): Result<List<u8
     }
     let split = sealed.len() - 16
     let ciphertext = sealed[0..split]
-    let expected = gcm_tag(aes, nonce, aad, ciphertext)
+    let expected = gcm_tag(&aes, nonce, aad, ciphertext)
     if !constant_time_eq(expected.as_slice(), sealed[split..sealed.len()]) {
         return Result.Err(CryptoError.AuthenticationFailed)
     }
-    Result.Ok(gcm_crypt(aes, nonce, ciphertext))
+    Result.Ok(gcm_crypt(&aes, nonce, ciphertext))
 }
 
 // Tests (issue #941). `tests/check_source_tests.py` runs them; tests/crypto holds the published vectors that

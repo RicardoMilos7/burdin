@@ -43,7 +43,28 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             "a `blocking` extern needs the standard library's `offload_blocking` function (`spec/io.md`, IO4)",
         )?;
         let thunk_ptr = thunk.as_global_value().as_pointer_value();
-        self.builder.build_call(shim, &[thunk_ptr.into(), env.into()], "").map_err(llvm_err)?;
+        // The shim takes its two pointers the way its signature says: by value, or, for a parameter passed by address
+        // (an edition 2027 by-value `Copy` parameter is read-only internally, `spec/reference-parameters.md` BP14),
+        // through a slot that holds the pointer.
+        let by_ref = self
+            .program
+            .functions
+            .iter()
+            .find(|f| f.name == "std.reactor.offload_blocking")
+            .map(|f| f.params.iter().map(|p| f.locals[p.0].by_ref).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut shim_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+        for (i, value) in [thunk_ptr, env].into_iter().enumerate() {
+            if by_ref.get(i).copied().unwrap_or(false) {
+                let ptr_ty = self.cx.ptr_type(AddressSpace::default());
+                let slot = self.entry_builder.build_alloca(ptr_ty, "blocking.arg").map_err(llvm_err)?;
+                self.builder.build_store(slot, value).map_err(llvm_err)?;
+                shim_args.push(slot.into());
+            } else {
+                shim_args.push(value.into());
+            }
+        }
+        self.builder.build_call(shim, &shim_args, "").map_err(llvm_err)?;
         match self.llvm_ty(ty) {
             Some(result_ty) => {
                 let slot = self.blocking_slot(env, args.len())?;
@@ -149,7 +170,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 for i in burdin_tir::eval_order(args.len(), order) {
                     let Some(p) = callee.params.get(i) else { continue };
                     let a = &args[i];
-                    if callee.locals[p.0].by_ref {
+                    if callee.locals[p.0].by_ref || callee.locals[p.0].ref_param {
                         let ptr = match self.place_ptr(a)? {
                             Some(ptr) => ptr,
                             None => self.cx.ptr_type(AddressSpace::default()).get_undef(),
@@ -200,6 +221,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             K::Closure { closure, captures } => self.closure_value(*closure, captures, e.span)?,
             K::ClosureCall { callee, args, kind } => self.closure_call(callee, args, *kind)?,
             K::BoxAny { value, vtable } => self.box_any(value, *vtable)?,
+            K::AnyView { place, vtable, .. } => Some(self.any_view(place, *vtable)?.into()),
             K::AnyCall { recv, iface, slot, params, args, eval_order } => {
                 self.any_call(recv, *iface, *slot, params, args, eval_order, &e.ty)?
             }

@@ -1,6 +1,7 @@
 [package]
 name = "tls"
 version = "0.1.0"
+edition = "2027"
 
 # Windows uses SChannel, Crypt32, and CNG (spec/tls.md, TLS1): the system libraries below are linked there, and the
 # OpenSSL libraries are not. Everywhere else the OpenSSL 3 libraries are linked by the optional `openssl_link` package

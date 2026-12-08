@@ -3,7 +3,7 @@
 use droplog
 
 interface Thing {
-    fn touch(self): i32
+    fn touch(&self): i32
 }
 
 struct Noisy {
@@ -11,13 +11,13 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
 
 Noisy: Thing {
-    fn touch(self): i32 {
+    fn touch(&self): i32 {
         droplog.record(1000)
         self.id
     }
@@ -28,13 +28,13 @@ struct Other {
 }
 
 Other: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
 
 Other: Thing {
-    fn touch(self): i32 {
+    fn touch(&self): i32 {
         self.id
     }
 }

@@ -15,22 +15,22 @@ struct Table {
 }
 
 Table: Index<Cell> {
-    fn index(self, i: usize): &Cell {
+    fn index(&self, i: usize): &Cell {
         &self.cells[i]
     }
 }
 
 Table: IndexMut<Cell> {
-    fn index_mut(mut self, i: usize): &mut Cell {
+    fn index_mut(&mut self, i: usize): &mut Cell {
         &mut self.cells[i]
     }
 }
 
-fn bump(mut x: i32) {
-    x = x + 1
+fn bump(x: &mut i32) {
+    *x = x + 1
 }
 
-fn set_first(mut t: Table) {
+fn set_first(t: &mut Table) {
     t[0].v = 6
 }
 
@@ -46,7 +46,7 @@ fn main() {
     println(t[0].v.to_string())
     println(t[1].v.to_string())
 
-    bump(mut t[0].v)
-    set_first(mut t)
+    bump(&mut t[0].v)
+    set_first(&mut t)
     println(t[0].v.to_string())
 }

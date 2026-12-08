@@ -132,6 +132,13 @@ Tests: `std/src/slice.bd`, `m24_stdlib/slice_reverse_immutable` (E0113), `m24_st
 
 ## 3. Parameter conventions (CV)
 
+At edition 2027, the default (issue #1273), parameters are reference parameters and owned-by-default parameters
+(issue #1250): `x: T` moves (or copies) its argument, `x: &T` and `x: &mut T` borrow it, receivers are
+`self`/`&self`/`&mut self`, there is no `own`, and call sites write `f(x)`, `f(&x)`, and `f(&mut x)`. Those rules are
+normative and are stated in [`reference-parameters.md`](reference-parameters.md) (BP1-BP14), which also maps each
+2027 parameter onto the conventions below (BP14). The conventions CV1-CV4 are the rules of a package that names an
+earlier edition (`edition = "2024"` or `"2026"`), and the internal model the checks run on at every edition.
+
 **CV1 Read-only (default).** The callee may read the argument and pass it on to other read-only parameters. It may not mutate
 (E0005), move out of it (E0101), or pass it on as `mut`/`own`. The caller's place is borrowed for the duration of the call.
 The same value may be passed to several read-only parameters in one call.
@@ -192,7 +199,9 @@ Tests (E0110): `exclusivity_same_twice`, `exclusivity_arg_reads_value`, `exclusi
 ## 5. References and borrows (RF)
 
 **RF1** `&P` creates a shared reference to place `P`, `&mut P` a mutable one (MU3). `*r` reads or writes the referent. Field access
-and method calls auto-dereference, so `r.n` works for `r: &Counter` and `r: &mut Counter`.
+and method calls auto-dereference, so `r.n` works for `r: &Counter` and `r: &mut Counter`. A built-in operator reads an
+operand that is a reference to an integer, a float, `bool`, or `char` through the reference, as if `*` were written
+(`a + b` for `a: &i32`; `operators.md` OP15, issue #1249); a write through a reference is always spelled `*r`.
 Tests: `m06_conventions/unit/src/references_basic`.
 
 **RF2 Liveness.** A borrow is live from where it is created to the last use of the reference or of any value derived

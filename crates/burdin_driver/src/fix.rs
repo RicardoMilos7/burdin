@@ -88,11 +88,18 @@ fn offered(outcome: &Outcome) -> BTreeMap<FileId, Vec<(FixRecord, Vec<TextEdit>)
 
 /// Runs the front end and the lints, applies the fixes they offer, and repeats until a round changes nothing or
 /// [`MAX_FIX_ROUNDS`] rounds ran. A round whose fixes would raise the number of errors is undone and ends the loop.
+///
+/// With a migration (`--migrate`, FX10) the first round applies the deprecations of the package's own edition, whose
+/// fixes are written in the next edition's syntax (`&self` is not valid before edition 2027). The text they leave is
+/// checked under the next edition, so the manifest names it from then on, and the rounds after the first work on the
+/// errors that edition reports (each with its own fix). The first round is not held to the error count of the old
+/// edition: its fixes belong to the new one.
 pub(crate) fn fix_loop(
     target: &Path,
     options: &CompileOptions,
     levels: &[(String, Level)],
     start: SourceOverrides,
+    migration: Option<&crate::migrate::Plan>,
 ) -> Result<LoopResult, ExitCode> {
     let mut overrides = start;
     let mut originals: HashMap<PathBuf, String> = HashMap::new();
@@ -119,8 +126,13 @@ pub(crate) fn fix_loop(
         if round_applied.is_empty() {
             break;
         }
+        // The text a migration's first round leaves is checked under the edition it migrates to.
+        let first_of_migration = migration.filter(|plan| plan.to != plan.from && !next.contains_key(&plan.manifest));
+        if let Some(plan) = first_of_migration {
+            next.insert(plan.manifest.clone(), crate::migrate::set_edition(&plan.text, plan.to));
+        }
         let candidate = lint_once(target, options, &next, levels)?;
-        if error_count(&candidate) > error_count(&outcome) {
+        if first_of_migration.is_none() && error_count(&candidate) > error_count(&outcome) {
             reverted = true;
             break;
         }
@@ -329,14 +341,16 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
     } else {
         None
     };
-    let result = match fix_loop(&args.target, &options, &[], SourceOverrides::new()) {
+    let result = match fix_loop(&args.target, &options, &[], SourceOverrides::new(), migration.as_ref()) {
         Ok(r) => r,
         Err(code) => return code,
     };
-    // Format what the fixes touched (FX8). A file the formatter refuses keeps the fixed text as it is.
+    // Format what the fixes touched (FX8), grouping the `use` lines as `burdin fmt` does: the standard library's
+    // modules and the package's dependencies. A file the formatter refuses keeps the fixed text as it is.
     let mut changes = changes(&result);
-    for (_, _, new) in changes.iter_mut() {
-        if let Ok(formatted) = burdin_fmt::format_source(new, &burdin_fmt::Options::default()) {
+    let mut grouping = crate::fmt::Grouping::new();
+    for (path, _, new) in changes.iter_mut() {
+        if let Ok(formatted) = burdin_fmt::format_source(new, &grouping.options_for(path)) {
             *new = formatted;
         }
     }

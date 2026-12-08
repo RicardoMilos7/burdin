@@ -63,6 +63,9 @@ tests/
                        `brew install openssl@3`)
   target_typing/       target-typed initializers `.name`, `.name(args)`, and `.{ ... }`, whose type is the expected type
                        of their position (spec/target-typing.md): run and compile-fail programs
+  edition2027/         edition 2027's reference parameters (spec/reference-parameters.md, BP1-BP14): `x: T` owns, `&T` and
+                       `&mut T` borrow, the `&self`/`&mut self` receivers, call sites written as the parameter takes them,
+                       the `own`/`mut` errors, the 2026 deprecations, and the 2026/2027 call bridge between path dependencies
 ```
 
 Stage 3's driver and tooling work has no conformance folders beyond `s3_bench`: each tool's behavior is pinned by
@@ -202,6 +205,7 @@ package holds new tests while the folder's programs have not moved yet.
 | `m23_allocators` | `m23_allocators/unit` | all |
 | `array_patterns` | `array_patterns/unit` | all |
 | `compound_assign` | `compound_assign/unit` | all |
+| `edition2027` | `edition2027/unit` | new tests |
 | `int128` | `int128/unit` | all |
 | `rest_patterns` | `rest_patterns/unit` | all |
 | `s2_io` | `s2_io/unit` | all |
@@ -313,9 +317,9 @@ unassigned, stale, or owned by a milestone that has shipped.
 
 | Code | Meaning |
 | --- | --- |
-| E0001 | Syntax error (lexing or parsing) |
-| E0002 | Unknown name (variable, function, type, module, or imported item); a `break` or `continue` label that no enclosing loop has (`spec/grammar.md`, rule 8.9) |
-| E0003 | Type mismatch |
+| E0001 | Syntax error (lexing or parsing); at edition 2027, a `mut` parameter, a `mut self` receiver, or a `mut` argument marker (`spec/reference-parameters.md`, BP1, BP3, BP4), and before it a `&self` or `&mut self` receiver |
+| E0002 | Unknown name (variable, function, type, module, or imported item); a `break` or `continue` label that no enclosing loop has (`spec/grammar.md`, rule 8.9); at edition 2027, `own` (BP1) |
+| E0003 | Type mismatch; at edition 2027, an argument not written as its parameter takes it: a plain place for `&T` or `&mut T`, a borrow of the other kind, or a `&x` for a `T` (BP3) |
 | E0004 | Wrong number of arguments |
 | E0005 | Assignment to an immutable binding, or mutation through a read-only parameter |
 | E0006 | Non-exhaustive `match` (reported at the `match` line) |
@@ -433,7 +437,7 @@ here names an unknown code, a code that already has a test, or no reason.
 | E0215 | A warning, so compilation continues. `m18_extension/shadowed_method.bd`, `shadowed_builtin_method.bd`, and `shadowed_interface_method.bd` assert it with `//@ stderr: warning[E0215]`. |
 | E0263 | Reported by `burdin bindgen --export`, which checks a package after the compiler is done; the conformance runner only builds and runs programs. `tests/check_bindgen.py` runs the fixture in `tests/bindgen/export_invalid` and checks every report. |
 | E0265 | Reported by `burdin build` and `burdin check` from the package's manifest, before any source is checked for a library (spec/library.md, LB1 and LB4). The conformance runner builds programs, not library packages. `tests/check_library.py` runs the fixtures in `tests/library/with_main` and the invalid manifests and checks every report. |
-| E0301 | A warning, so compilation continues. `m24_stdlib/unimplemented_deprecated.bd` asserts it with `//@ stderr: warning[E0301]`, and `tests/check_fix.py` migrates a package that uses the deprecated form. |
+| E0301 | A warning, so compilation continues. `m24_stdlib/unimplemented_deprecated` asserts it with `//@ stderr: warning[E0301]`, and `tests/check_fix.py` migrates a package that uses the deprecated form. At edition 2026 it is also the deprecation of the parameter and receiver conventions and of the call sites edition 2027 changes (`edition2027/deprecated_2026`, `edition2027/deprecated_2026_receivers`, `tests/fix/migrate_2027`). |
 
 ### Codes with suggestions
 
@@ -443,14 +447,17 @@ checks both. A machine-applicable suggestion is one `burdin fix` applies on its 
 
 | Code | Suggestion | Applicability | Tests |
 | --- | --- | --- | --- |
+| E0001 | At edition 2027, a `mut` argument marker becomes `&mut` (or is deleted where the parameter takes a value), and a `mut` parameter or `mut self` becomes `&mut T` or `&mut self` | machine-applicable | `edition2027/call_site_errors`, `edition2027/convention_errors` |
 | E0002 | The one name in scope a misspelled name is close to; the one `use` that imports an unknown name from another module of the package; and for a function an edition removed, its replacement | machine-applicable | `m03_typecheck/suggest_misspelled_name.bd`, `suggest_misspelled_function.bd`, `m08_modules/suggest_missing_import`, `m24_stdlib/edition_2026_removes_unimplemented` |
+| E0002 | At edition 2027, deleting `own` | machine-applicable | `edition2027/convention_errors` |
 | E0003 | Removing the parentheses from a call of a constant that takes no arguments (`target.os()` to `target.os`, issue #398) | machine-applicable | `m20_const/suggest_target_fact_call.bd` |
+| E0003 | At edition 2027, the `&` or `&mut` an argument is missing, the borrow of the right kind in place of the wrong one, or removing the `&` from an argument for a parameter that takes a value (BP3) | machine-applicable | `edition2027/call_site_errors` |
 | E0005 | `mut` on the binding an assignment writes | machine-applicable | `m06_conventions/suggest_mut_on_assigned_binding.bd` |
 | E0100 | `.clone()` at the move, when the moved value's type is `Clone` | maybe-incorrect | `m05_ownership/suggest_clone_before_move.bd` |
-| E0113 | `mut` on the binding a `mut` argument or `&mut` borrows | machine-applicable | `m06_conventions/suggest_mut_on_borrowed_binding.bd` |
-| E0114 | the missing `mut` marker at the call | machine-applicable | `m06_conventions/suggest_mut_marker.bd` |
-| E0115 | removing a `mut` marker the parameter does not take | machine-applicable | `m06_conventions/suggest_remove_mut_marker.bd` |
-| E0301 | the replacement of a deprecated form | machine-applicable | `m24_stdlib/unimplemented_deprecated.bd` |
+| E0113 | `mut` on the binding a `mut` argument or `&mut` borrows | machine-applicable | `m06_conventions/suggest_mut_on_borrowed_binding`, `edition2027/exclusive_args` |
+| E0114 | the missing `mut` marker at the call | machine-applicable | `m06_conventions/suggest_mut_marker` |
+| E0115 | removing a `mut` marker the parameter does not take | machine-applicable | `m06_conventions/suggest_remove_mut_marker` |
+| E0301 | the replacement of a deprecated form | machine-applicable | `m24_stdlib/unimplemented_deprecated`, `edition2027/deprecated_2026` |
 | E0305 | `Option.` or `Result.` before a bare `Some`, `None`, `Ok`, or `Err` | machine-applicable | `target_typing/bare_prelude_names.bd` |
 | E0306 | `?` after a discarded test-mode assertion (or `Result<(), AssertError>` call) | machine-applicable | `m10_test_runner/assert_discarded_result.bd` |
 
@@ -460,10 +467,14 @@ These were the 16 open assumptions of the original suite. Issue #21 settled them
 language decision recorded in `spec/`, and the tests below (and the decision tests in the next section) are its
 executable form. The design document leaves them open; where a rule says "deviation", stage 0 deliberately differs.
 
-1. **Call sites.** A named `mut` parameter is passed with a `mut` marker (`push(mut list, 1)`); a missing marker is
-   E0114 and a marker on a non-`mut` (including `own`) parameter is E0115. An `own` parameter is passed plainly and
-   moves the value. A read-only parameter is passed plainly and borrows. A `mut self` receiver takes no marker (a
-   marker there is a syntax error, E0001). `spec/grammar.md` 8.4, `spec/memory-rules.md` CV2-CV4.
+1. **Call sites.** At edition 2027, the default (decision 41), a call writes what the parameter takes: `f(x)` for
+   `x: T`, which moves (or copies) the value, `f(&x)` for `x: &T`, and `f(&mut x)` for `x: &mut T`; any other form
+   is E0003 with the borrow that fits (`spec/reference-parameters.md`, BP3). A receiver takes no marker. Before 2027
+   (a package that names `edition = "2024"` or `"2026"`), a named `mut` parameter is passed with a `mut` marker
+   (`push(mut list, 1)`); a missing marker is E0114 and a marker on a non-`mut` (including `own`) parameter is E0115.
+   An `own` parameter is passed plainly and moves the value. A read-only parameter is passed plainly and borrows. A
+   `mut self` receiver takes no marker (a marker there is a syntax error, E0001). `spec/grammar.md` 8.4,
+   `spec/memory-rules.md` CV2-CV4.
 2. **One implicit coercion.** A `String` passed where `str` is expected is borrowed as a `str` and stays usable.
    This is the only implicit conversion, and it applies at every position that has a `str` type (call arguments,
    `Option.Some`/`Result.Ok`/`Result.Err` payloads, `assert_eq`, `mem.replace`, a `let` annotation, assignment, `return` and a function's
@@ -798,6 +809,22 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     elements it binds, by constant index; a pattern on a slice takes views, so it never moves out of one. The choices
     are rules AP1-AP12 in `spec/array-patterns.md`; `array_patterns/`, with the compile-fail codes E0003, E0006,
     E0010, E0011, and E0016.
+40. **Operators read through references to scalars.** A built-in operator reads an operand of type `&T` or `&mut T`
+    through the reference when `T` (after every reference) is an integer, a float, `bool`, or `char`, as if `*` were
+    written: `&i32 + i32`, `&i32 < &i32`, `-r`, `r << 2`, `f && g`, and the value of `total += r` (issue #1249). The
+    place of an assignment is never read through (`m += 1` on a `&mut i32` is E0003; write `*m += 1`), a reference to
+    any other type keeps the same-type rule (E0003), and no other position converts: IC1 stays the only implicit
+    conversion. Operator impls for references (Rust's `Add<&i32> for i32`) and keeping `*` everywhere were the options
+    not chosen. `spec/operators.md` OP15, `m19_operators/ref_operands_read_through`, `ref_operands_not_scalar`.
+41. **Reference parameters replace the conventions (implemented; edition 2027 is the default).** At edition 2027 a parameter `x: T`
+    owns its argument (today's `own`), `x: &T` and `x: &mut T` borrow, receivers are `self` (moves), `&self`, and
+    `&mut self`, call sites write `f(x)`, `f(&x)`, and `f(&mut x)`, and `own`, the `mut` convention, and the `mut`
+    argument marker are removed (issue #1250). References stay out of struct and enum fields, `str` and `[T]` stay the
+    borrowed views (IC1 unchanged), and the checker stays local. The change reaches code through edition 2027 with
+    `burdin fix --migrate` and a cross-edition call bridge. Edition 2027 is the default for a one-file target and a
+    manifest without an `edition` line (#1273), so the suite is written in it; the tests that pin the older rules
+    (decision 1 before 2027, the bridge, the deprecations) are packages that name their edition.
+    `spec/reference-parameters.md` BP1-BP14 and its plan.
 
 ## Review of the expected outputs
 

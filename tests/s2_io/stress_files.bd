@@ -15,7 +15,7 @@ fn work(index: usize) {
     file.write_all(data[0..data.len()]).unwrap()
     let mut read = fs.File.open(name.as_str()).unwrap()
     let mut buf = List<u8>.new()
-    let n = read.read(mut buf, 64).unwrap()
+    let n = read.read(&mut buf, 64).unwrap()
     if n != 10 {
         panic("a stress file came back short")
     }

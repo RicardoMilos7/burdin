@@ -30,6 +30,7 @@ my_app/
 [package]
 name = "my_app"
 version = "0.1.0"
+edition = "2027"            # the default; `burdin new` writes it
 
 [dependencies]
 geo = { path = "../geo" }
@@ -82,7 +83,8 @@ test "addition works" {
     assert(add(0, 0) == 0)?
 }
 
-test "expected panic" [should_panic("boom")] {
+#[should_panic("boom")]
+test "expected panic" {
     fail_now()
 }
 
@@ -94,7 +96,7 @@ test "zero extra allocations after reserve" {
 }
 ```
 
-Test attributes go in brackets after the test name:
-- `[should_panic]` or `[should_panic("substring")]`
-- `[ignore]` (run with `burdin test --include-ignored`)
-- `[timeout(ms)]`
+Test attributes go before the test, as `#[...]`:
+- `#[should_panic]` or `#[should_panic("substring")]`
+- `#[ignore]` (run with `burdin test --include-ignored`)
+- `#[timeout(ms)]`

@@ -30,14 +30,14 @@ fn main() {
     let server = ServerConfig.from_pem(ED25519, ED25519_KEY).unwrap()
     let mut trust = TrustStore.empty()
     trust.add_pem(ROOT).unwrap()
-    let client = ClientConfig.with_trust(trust).unwrap()
+    let client = ClientConfig.with_trust(&trust).unwrap()
     let listener = net.TcpListener.bind("127.0.0.1:0").unwrap()
     let port = listener.local_addr().unwrap().port()
     let log = Mutex.new(List<String>.new())
     task.scope(|s| {
         s.spawn(|| {
             let (tcp, _) = listener.accept().unwrap()
-            match TlsStream.accept(tcp, server) {
+            match TlsStream.accept(tcp, &server) {
                 Result.Ok(stream) => {
                     let mut stream = stream
                     let name = match stream.server_name() {
@@ -51,14 +51,14 @@ fn main() {
                     let version = stream.tls_version()
                     log.lock(|list| list.push(format("server: handshake ok version={} sni={} peer={}", version, name, subject)))
                     let mut chunk = List<u8>.new()
-                    let _ = stream.recv(mut chunk, 16)
+                    let _ = stream.recv(&mut chunk, 16)
                 }
                 Result.Err(_) => log.lock(|list| list.push("server: handshake failed".to_string())),
             }
         })
         s.spawn(|| {
             let tcp = net.TcpStream.connect(format("127.0.0.1:{}", port).as_str()).unwrap()
-            match TlsStream.connect(tcp, "localhost", client) {
+            match TlsStream.connect(tcp, "localhost", &client) {
                 Result.Ok(stream) => {
                     let mut stream = stream
                     let subject = match stream.peer_certificate() {

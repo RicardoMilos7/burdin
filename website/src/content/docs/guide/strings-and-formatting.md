@@ -172,7 +172,7 @@ struct Point {
 }
 
 Point: Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         f.write_str("<{self.x}, {self.y}>")
     }
 }

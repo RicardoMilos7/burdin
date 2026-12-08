@@ -8,7 +8,7 @@ struct Pair<A, B> {
 }
 
 Pair<A, B> {
-    fn make(own a: A, own b: B): Pair<A, B> {
+    fn make(a: A, b: B): Pair<A, B> {
         Pair { a, b }
     }
 }

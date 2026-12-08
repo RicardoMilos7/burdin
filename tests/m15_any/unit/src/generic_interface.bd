@@ -1,6 +1,6 @@
 interface Store<T> {
-    fn get(self): T
-    fn set(mut self, value: T)
+    fn get(&self): T
+    fn set(&mut self, value: &T)
 }
 
 struct Cell {
@@ -8,10 +8,10 @@ struct Cell {
 }
 
 Cell: Store<i32> {
-    fn get(self): i32 {
+    fn get(&self): i32 {
         self.v
     }
-    fn set(mut self, value: i32) {
+    fn set(&mut self, value: i32) {
         self.v = value
     }
 }
@@ -19,6 +19,6 @@ Cell: Store<i32> {
 test "a box of a generic interface" {
     let mut cell: any Store<i32> = Cell { v: 7 }
     assert_eq(cell.get(), 7)?
-    cell.set(8)
+    cell.set(&8)
     assert_eq(cell.get(), 8)?
 }

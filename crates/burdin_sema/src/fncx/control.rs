@@ -157,12 +157,13 @@ impl FnCx<'_> {
         span: Span,
     ) -> tir::Expr {
         self.loops.push(LoopScope::while_body(label));
+        let written = scrutinee;
         let value = self.expr(scrutinee, None);
         let (scrutinee, owned_temp) =
             if pattern_has_binding(pattern) { self.own_scrutinee_temp(value) } else { (value, None) };
         let owned = self.owns_scrutinee(&scrutinee);
         self.scopes.push(Default::default());
-        let pat = self.pattern(pattern, &scrutinee.ty, owned);
+        let pat = self.pattern_on(pattern, written, &scrutinee.ty, owned);
         // A pattern that always matches never ends the loop, so it is refused. `let ... else` refuses an `else` on
         // such a pattern the same way.
         if self.exhaustive(&scrutinee.ty, &[&pat]) {
@@ -390,11 +391,27 @@ impl FnCx<'_> {
             } else if let Some(item) = self.globals.iterator_item(&iterable.ty, &self.bounds) {
                 return self.protocol_for(pattern, iterable, item, body, label, span);
             } else {
-                self.diags.error(
+                let d = self.diags.error(
                     Code::TYPE_MISMATCH,
                     iter.span,
                     format!("cannot iterate over a value of type `{}`", iterable.ty),
                 );
+                // A reference to something iterable (a parameter edition 2027 borrows, BP13) iterates through `*`: the
+                // loop borrows the referent as it would the place.
+                if let Ty::Ref { inner, .. } = &iterable.ty
+                    && (self.globals.iterable_item(inner, &self.bounds).is_some()
+                        || self.globals.iterator_item(inner, &self.bounds).is_some()
+                        || self.globals.range_parts(inner).is_some()
+                        || self.globals.map_parts(inner).is_some()
+                        || matches!(**inner, Ty::Array(..) | Ty::Slice(_)))
+                    && super::borrow_args::prefix_safe(iter)
+                {
+                    d.suggest_safe(
+                        Span::new(iter.span.file, iter.span.lo, iter.span.lo),
+                        "iterate over the referent with `*`",
+                        "*",
+                    );
+                }
                 return error_expr(span);
             }
         }
@@ -511,6 +528,7 @@ impl FnCx<'_> {
         if arms.iter().any(|a| matches!(a.pattern.as_ref().map(|p| &p.kind), Some(ast::PatternKind::Typed { .. }))) {
             return self.any_match(scrutinee, arms, expect, span);
         }
+        let written = scrutinee;
         let value = self.expr(scrutinee, None);
         let moves = arms.iter().any(|a| a.pattern.as_ref().is_some_and(pattern_has_binding));
         let (scrutinee, owned_temp) = if moves { self.own_scrutinee_temp(value) } else { (value, None) };
@@ -520,7 +538,7 @@ impl FnCx<'_> {
         for arm in arms {
             self.scopes.push(Default::default());
             let pat = match &arm.pattern {
-                Some(p) => self.pattern(p, &scrutinee.ty, owned),
+                Some(p) => self.pattern_on(p, written, &scrutinee.ty, owned),
                 None => Pat::Wild,
             };
             let guard = arm.guard.as_ref().map(|g| {
@@ -755,7 +773,15 @@ impl FnCx<'_> {
         let kind = if mode == tir::BindMode::View { LocalKind::View } else { LocalKind::Owned };
         let id = LocalId(self.locals.len());
         let span = Span::new(burdin_diag::FileId(0), 0, 0);
-        self.locals.push(tir::Local { name: name.to_string(), ty, mutable: false, by_ref: false, kind, span });
+        self.locals.push(tir::Local {
+            name: name.to_string(),
+            ty,
+            mutable: false,
+            by_ref: false,
+            ref_param: false,
+            kind,
+            span,
+        });
         (id, mode)
     }
 
@@ -769,12 +795,13 @@ impl FnCx<'_> {
         expect: Option<&Ty>,
         span: Span,
     ) -> tir::Expr {
+        let written = scrutinee;
         let value = self.expr(scrutinee, None);
         let (scrutinee, owned_temp) =
             if pattern_has_binding(pattern) { self.own_scrutinee_temp(value) } else { (value, None) };
         let owned = self.owns_scrutinee(&scrutinee);
         self.scopes.push(Default::default());
-        let pat = self.pattern(pattern, &scrutinee.ty, owned);
+        let pat = self.pattern_on(pattern, written, &scrutinee.ty, owned);
         let (then, other, ty) = match else_expr {
             Some(e) => {
                 let (then, then_ty) = self.block(then_block, expect);
@@ -812,6 +839,7 @@ impl FnCx<'_> {
             ty: ty.clone(),
             mutable: false,
             by_ref: false,
+            ref_param: false,
             kind: LocalKind::Scrutinee,
             span: Span::new(span.file, span.lo, span.lo),
         });

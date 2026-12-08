@@ -10,12 +10,12 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
 
-fn consume_two(own a: Noisy, own b: Noisy) {
+fn consume_two(a: Noisy, b: Noisy) {
     droplog.record(200)
 }
 

@@ -47,7 +47,7 @@ CharClass {
     }
 
     /// Whether some item holds `c`, without the negation or the case folding.
-    priv fn any_item(self, c: char): bool {
+    priv fn any_item(&self, c: char): bool {
         let mut i: usize = 0
         while i < self.items.len() {
             if item_matches(self.items[i], c) {
@@ -60,7 +60,7 @@ CharClass {
 
     /// Whether the class holds `c`. With `fold`, the lower and upper forms of `c` count as `c`, and a negated class
     /// excludes them too.
-    priv fn matches(self, c: char): bool {
+    priv fn matches(&self, c: char): bool {
         let mut hit = self.any_item(c)
         if !hit && self.fold {
             hit = self.any_item(c.to_lowercase()) || self.any_item(c.to_uppercase())

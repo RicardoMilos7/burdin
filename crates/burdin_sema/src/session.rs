@@ -593,6 +593,7 @@ impl<'t> Sema<'t> {
     fn check_export_signatures(&self, diags: &mut Diagnostics) {
         for &(func, e) in &self.export_srcs {
             let decl = &e.decl;
+            let modern = self.globals.edition_of(self.fn_items[func.0].module) >= crate::Edition::E2027;
             if e.abi != "C" {
                 diags.error(Code::C_ABI, e.abi_span, format!("the `{}` ABI cannot be exported; only \"C\"", e.abi));
             }
@@ -606,6 +607,15 @@ impl<'t> Sema<'t> {
                 match &p.kind {
                     ast::ParamKind::SelfParam => {
                         diags.error(Code::C_ABI, p.span, "an exported function cannot take `self`");
+                    }
+                    ast::ParamKind::Named { ty, .. } if modern => {
+                        if p.convention != ast::Convention::Read || matches!(ty.kind, ast::TypeKind::Ref { .. }) {
+                            diags.error(
+                                Code::C_ABI,
+                                p.span,
+                                "an exported function parameter is passed by value in C; write it as a plain value `x: T`",
+                            );
+                        }
                     }
                     ast::ParamKind::Named { .. } if p.convention != ast::Convention::Own => {
                         diags.error(
@@ -644,10 +654,13 @@ impl<'t> Sema<'t> {
             let receiver = sig.params.first();
             let mut_self = receiver.is_some_and(|p| p.by_ref && p.exclusive);
             if !(sig.has_self && sig.params.len() == 1 && mut_self && sig.ret == Ty::Unit) {
+                // Each edition spells the exclusive receiver its own way (`spec/reference-parameters.md`, BP4).
+                let modern = self.globals.edition_of(self.fn_items[id.0].module) >= crate::Edition::E2027;
+                let receiver = if modern { "&mut self" } else { "mut self" };
                 diags.error(
                     Code::TYPE_MISMATCH,
                     span,
-                    "`drop` must be declared as `fn drop(mut self)` and return nothing",
+                    format!("`drop` must be declared as `fn drop({receiver})` and return nothing"),
                 );
             }
         }

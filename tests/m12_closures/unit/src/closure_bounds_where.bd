@@ -3,17 +3,17 @@ type Callback = Fn(i32): i32
 
 static mut HIT: i32 = 0
 
-fn apply<F>(f: F, x: i32): i32 where F: Fn(i32): i32 {
+fn apply<F>(f: &F, x: i32): i32 where F: Fn(i32): i32 {
     f(x)
 }
 
-fn run<F: Fn(): ()>(f: F) {
+fn run<F: Fn(): ()>(f: &F) {
     f()
 }
 
 test "an Fn bound in a where clause" {
     let add = |x: i32| x + 1
-    assert_eq(apply(add, 5), 6)?
+    assert_eq(apply(&add, 5), 6)?
 }
 
 test "an Fn bound through a type alias" {
@@ -22,6 +22,6 @@ test "an Fn bound through a type alias" {
 }
 
 test "a zero-argument closure may return unit" {
-    run(|| unsafe { HIT = 7 })
+    run(&(|| unsafe { HIT = 7 }))
     assert_eq(unsafe { HIT }, 7)?
 }

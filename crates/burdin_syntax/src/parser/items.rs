@@ -209,7 +209,7 @@ impl Parser<'_> {
                         _ => None,
                     };
                     let expr = self.expr()?;
-                    args.push(Arg { name: arg_name, mut_marker: false, mut_span: None, expr });
+                    args.push(Arg { name: arg_name, mut_marker: false, synthetic: false, mut_span: None, expr });
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }
@@ -807,7 +807,10 @@ impl Parser<'_> {
             Expr { kind: ExprKind::Name { name: Ident { name: "Result".to_string(), span }, args: Vec::new() }, span };
         let ok = Expr { kind: ExprKind::Field(Box::new(result), Ident { name: "Ok".to_string(), span }), span };
         let tail = Expr {
-            kind: ExprKind::Call(Box::new(ok), vec![Arg { name: None, mut_marker: false, mut_span: None, expr: unit }]),
+            kind: ExprKind::Call(
+                Box::new(ok),
+                vec![Arg { name: None, mut_marker: false, synthetic: true, mut_span: None, expr: unit }],
+            ),
             span: body_span,
         };
         let mut stmts = body.stmts;
@@ -1300,20 +1303,41 @@ impl Parser<'_> {
         Ok(ConstDecl { is_priv, kind, name, ty, value, span })
     }
 
+    /// Whether the `&` at the cursor starts `&self` or `&mut self`.
+    fn receiver_ref_ahead(&self) -> bool {
+        match self.nth_kind(1) {
+            TokenKind::SelfValue => true,
+            TokenKind::Mut => matches!(self.nth_kind(2), TokenKind::SelfValue),
+            _ => false,
+        }
+    }
+
     pub(super) fn param(&mut self) -> PResult<Param> {
         let start = self.span();
         let annotations = self.annotation_lists()?;
-        let convention = if self.eat(&TokenKind::Mut) {
+        // `&self` and `&mut self` (BP4): the receiver spellings of edition 2027. The parser accepts them in every
+        // edition; the checker reports one where the edition does not have it.
+        let convention_start = self.span();
+        let convention = if self.at(&TokenKind::Amp) && self.receiver_ref_ahead() {
+            self.bump();
+            if self.eat(&TokenKind::Mut) { Convention::RefMut } else { Convention::Ref }
+        } else if self.eat(&TokenKind::Mut) {
             Convention::Mut
         } else if self.eat(&TokenKind::Own) {
             Convention::Own
         } else {
             Convention::Read
         };
+        let convention_span = if convention == Convention::Read {
+            Span::new(convention_start.file, convention_start.lo, convention_start.lo)
+        } else {
+            convention_start.to(self.prev_span())
+        };
         if self.eat(&TokenKind::SelfValue) {
             return Ok(Param {
                 annotations,
                 convention,
+                convention_span,
                 kind: ParamKind::SelfParam,
                 default: None,
                 span: start.to(self.prev_span()),
@@ -1327,6 +1351,7 @@ impl Parser<'_> {
         Ok(Param {
             annotations,
             convention,
+            convention_span,
             kind: ParamKind::Named { name, ty },
             default,
             span: start.to(self.prev_span()),
@@ -1340,6 +1365,11 @@ impl Parser<'_> {
     fn desugar_impl_params(&mut self, mut generics: Vec<GenericParam>, params: &mut [Param]) -> Vec<GenericParam> {
         for p in params {
             let ParamKind::Named { ty, .. } = &mut p.kind else { continue };
+            // `x: &impl Interface` (edition 2027's borrowed spelling) is the same sugar under the reference.
+            let ty = match &mut ty.kind {
+                TypeKind::Ref { ty: inner, .. } if matches!(inner.kind, TypeKind::Impl(_)) => &mut **inner,
+                _ => ty,
+            };
             if !matches!(ty.kind, TypeKind::Impl(_)) {
                 continue;
             }

@@ -3,11 +3,11 @@
 
 struct Pair<T> { a: T, b: T }
 
-fn largest<T: Ord>(own x: T, own y: T): T {
+fn largest<T: Ord>(x: T, y: T): T {
     if x > y { x } else { y }
 }
 
-fn twice<T: Ord + Copy>(own x: T): T {
+fn twice<T: Ord + Copy>(x: T): T {
     largest(x, x)
 }
 

@@ -39,7 +39,7 @@ struct NameAttribute : Clone, Eq, Debug {
 /// assert_eq(name.to_string().as_str(), "CN=example.com,O=Example\\, Inc.,C=US")
 /// assert_eq(name.common_name().unwrap().as_str(), "example.com")
 /// let again = Name.from_der(name.to_der().as_slice()).unwrap()
-/// assert(again.matches(name))
+/// assert(again.matches(&name))
 /// ```
 struct Name : Clone, Eq, Debug, Default {
     rdns: List<List<NameAttribute>>,
@@ -122,9 +122,9 @@ Name {
     /// # use x509.{DerReader, Name}
     /// let der = Name.parse("CN=a").unwrap().to_der()
     /// let mut r = DerReader.new(der.as_slice())
-    /// assert_eq(Name.read(mut r).unwrap().to_string().as_str(), "CN=a")
+    /// assert_eq(Name.read(&mut r).unwrap().to_string().as_str(), "CN=a")
     /// ```
-    fn read(mut r: DerReader): Result<Name, X509Error> {
+    fn read(r: &mut DerReader): Result<Name, X509Error> {
         let der = r.read_raw()?
         let mut outer = DerReader.new(der.as_slice())
         let mut seq = outer.read_sequence()?
@@ -159,7 +159,7 @@ Name {
     /// ```
     fn from_der(der: [u8]): Result<Name, X509Error> {
         let mut r = DerReader.new(der)
-        let name = Name.read(mut r)?
+        let name = Name.read(&mut r)?
         r.finish()?
         Result.Ok(name)
     }
@@ -171,7 +171,7 @@ Name {
     /// # use x509.{Name}
     /// assert_eq(Name.parse("CN=a").unwrap().to_der().to_hex().as_str(), "300c310a300806035504030c0161")
     /// ```
-    fn to_der(self): List<u8> {
+    fn to_der(&self): List<u8> {
         self.der.clone()
     }
 
@@ -261,13 +261,13 @@ Name {
     /// rdns.push(rdn)
     /// assert_eq(Name.from_rdns(rdns).to_string().as_str(), "CN=a")
     /// ```
-    fn from_rdns(own rdns: List<List<NameAttribute>>): Name {
+    fn from_rdns(rdns: List<List<NameAttribute>>): Name {
         let mut seq = DerWriter.new()
         for rdn in rdns.as_slice() {
             let mut elements = List<List<u8>>.new()
             for a in rdn.as_slice() {
                 let mut atv = DerWriter.new()
-                atv.write_oid(a.oid)
+                atv.write_oid(&a.oid)
                 atv.write_string(a.tag, a.value.as_str())
                 let mut one = DerWriter.new()
                 one.write_sequence(atv)
@@ -287,7 +287,7 @@ Name {
     /// # use x509.{Name}
     /// assert(!Name.parse("CN=a").unwrap().is_empty())
     /// ```
-    fn is_empty(self): bool {
+    fn is_empty(&self): bool {
         self.rdns.is_empty()
     }
 
@@ -301,7 +301,7 @@ Name {
     /// assert_eq(name.get("2.5.4.3").unwrap().as_str(), "a")
     /// assert(name.get("OU").is_none())
     /// ```
-    fn get(self, short: str): Option<String> {
+    fn get(&self, short: str): Option<String> {
         let dotted = match oid_of_short(short) {
             Option.Some(d) => d,
             Option.None => short,
@@ -324,7 +324,7 @@ Name {
     /// # use x509.{Name}
     /// assert_eq(Name.parse("CN=www.example.test,O=Burdin").unwrap().common_name().unwrap().as_str(), "www.example.test")
     /// ```
-    fn common_name(self): Option<String> {
+    fn common_name(&self): Option<String> {
         self.get("CN")
     }
 
@@ -336,10 +336,10 @@ Name {
     /// # use x509
     /// # use x509.{Name}
     /// let a = Name.parse("CN=Example  CA").unwrap()
-    /// assert(a.matches(Name.parse("CN=example ca").unwrap()))
-    /// assert(!a.matches(Name.parse("CN=other").unwrap()))
+    /// assert(a.matches(&Name.parse("CN=example ca").unwrap()))
+    /// assert(!a.matches(&Name.parse("CN=other").unwrap()))
     /// ```
-    fn matches(self, other: Name): bool {
+    fn matches(&self, other: &Name): bool {
         if self.der == other.der {
             return true
         }
@@ -372,7 +372,7 @@ Name {
 }
 
 Name : Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         let mut out = String.new()
         let mut i = self.rdns.len()
         while i > 0 {
@@ -433,7 +433,7 @@ priv fn escape_value(value: str): String {
     out
 }
 
-priv fn map_compat_and_fold(c: char, mut out: List<u32>) {
+priv fn map_compat_and_fold(c: char, out: &mut List<u32>) {
     let cp = c as u32
     // Ignored characters (RFC 4518 2.2.1: soft hyphen, CGJ, zero-width space/joiners, BOM)
     if cp == 0x00ad || cp == 0x034f || cp == 0x1806 || (cp >= 0x200b && cp <= 0x200d) || cp == 0x2060 || cp == 0xfeff {
@@ -613,7 +613,7 @@ priv fn map_compat_and_fold(c: char, mut out: List<u32>) {
 priv fn normalize(value: str): String {
     let mut folded = List<u32>.new()
     for c in value.chars() {
-        map_compat_and_fold(c, mut folded)
+        map_compat_and_fold(c, &mut folded)
     }
     let mut out = String.new()
     let mut space = false
@@ -669,9 +669,9 @@ GeneralName {
     /// # use x509.{DerReader, GeneralName}
     /// let der = hex_decode("820161").unwrap()
     /// let mut r = DerReader.new(der.as_slice())
-    /// assert_eq(GeneralName.read(mut r).unwrap(), GeneralName.Dns("a".to_string()))
+    /// assert_eq(GeneralName.read(&mut r).unwrap(), GeneralName.Dns("a".to_string()))
     /// ```
-    fn read(mut r: DerReader): Result<GeneralName, X509Error> {
+    fn read(r: &mut DerReader): Result<GeneralName, X509Error> {
         let at = r.offset()
         let tag = match r.peek_tag() {
             Option.Some(t) => t,
@@ -706,7 +706,7 @@ GeneralName {
         }
         if tag == context_tag(4, true) {
             let mut inner = r.read_tagged(tag)?
-            let name = Name.read(mut inner)?
+            let name = Name.read(&mut inner)?
             inner.finish()?
             return Result.Ok(GeneralName.Directory(name))
         }
@@ -723,11 +723,11 @@ GeneralName {
     /// # use x509
     /// # use x509.{DerWriter, GeneralName}
     /// let mut w = DerWriter.new()
-    /// GeneralName.Email("a@b".to_string()).write(mut w)
+    /// GeneralName.Email("a@b".to_string()).write(&mut w)
     /// assert_eq(w.finish().to_hex().as_str(), "8103614062")
     /// ```
-    fn write(self, mut w: DerWriter) {
-        match self {
+    fn write(&self, w: &mut DerWriter) {
+        match *self {
             GeneralName.Dns(s) => w.write_tlv(context_tag(2, false), s.as_bytes()),
             GeneralName.Email(s) => w.write_tlv(context_tag(1, false), s.as_bytes()),
             GeneralName.Uri(s) => w.write_tlv(context_tag(6, false), s.as_bytes()),
@@ -743,8 +743,8 @@ GeneralName {
 }
 
 GeneralName : Display {
-    fn fmt(self, mut f: Formatter) {
-        let text = match self {
+    fn fmt(&self, f: &mut Formatter) {
+        let text = match *self {
             GeneralName.Dns(s) => format("DNS:{}", s),
             GeneralName.Email(s) => format("email:{}", s),
             GeneralName.Uri(s) => format("URI:{}", s),
@@ -757,11 +757,11 @@ GeneralName : Display {
 }
 
 /// Reads a GeneralNames: SEQUENCE OF GeneralName, at least one.
-priv fn read_general_names(mut r: DerReader): Result<List<GeneralName>, X509Error> {
+priv fn read_general_names(r: &mut DerReader): Result<List<GeneralName>, X509Error> {
     let mut seq = r.read_sequence()?
     let mut names = List<GeneralName>.new()
     while !seq.is_empty() {
-        names.push(GeneralName.read(mut seq)?)
+        names.push(GeneralName.read(&mut seq)?)
     }
     if names.is_empty() {
         return Result.Err(X509Error.Malformed { what: "GeneralNames: the sequence is empty".to_string() })
@@ -770,10 +770,10 @@ priv fn read_general_names(mut r: DerReader): Result<List<GeneralName>, X509Erro
 }
 
 /// Appends a GeneralNames.
-priv fn write_general_names(mut w: DerWriter, names: [GeneralName]) {
+priv fn write_general_names(w: &mut DerWriter, names: [GeneralName]) {
     let mut seq = DerWriter.new()
     for n in names {
-        n.write(mut seq)
+        n.write(&mut seq)
     }
     w.write_sequence(seq)
 }
@@ -925,19 +925,19 @@ test "name matching folds case and spaces" {
     let a = Name.parse("CN=Example  CA,O=Burdin").unwrap()
     let b = Name.parse("CN=example ca,O=BURDIN").unwrap()
     let c = Name.parse("CN=example ca,O=Other").unwrap()
-    assert(a.matches(b))?
-    assert(!a.matches(c))?
-    assert(!a.matches(Name.parse("O=Burdin").unwrap()))?
+    assert(a.matches(&b))?
+    assert(!a.matches(&c))?
+    assert(!a.matches(&Name.parse("O=Burdin").unwrap()))?
     // RFC 4518: Unicode case folding, NFKC compatibility, and decomposed/precomposed equivalence
-    assert(Name.parse("CN=Café").unwrap().matches(Name.parse("CN=CAFÉ").unwrap()))?
+    assert(Name.parse("CN=Café").unwrap().matches(&Name.parse("CN=CAFÉ").unwrap()))?
     assert(
         Name
             .parse("CN=Café")
             .unwrap()
-            .matches(Name.parse(format("CN=Cafe{}", (0x0301 as u32) as char).as_str()).unwrap()),
+            .matches(&Name.parse(format("CN=Cafe{}", (0x0301 as u32) as char).as_str()).unwrap()),
     )?
-    assert(Name.parse("CN=Straße").unwrap().matches(Name.parse("CN=STRASSE").unwrap()))?
-    assert(Name.parse("CN=ａｂｃ  ﬁ").unwrap().matches(Name.parse("CN=ABC fi").unwrap()))?
+    assert(Name.parse("CN=Straße").unwrap().matches(&Name.parse("CN=STRASSE").unwrap()))?
+    assert(Name.parse("CN=ａｂｃ  ﬁ").unwrap().matches(&Name.parse("CN=ABC fi").unwrap()))?
 }
 
 test "ip addresses" {

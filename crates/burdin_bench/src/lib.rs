@@ -41,7 +41,7 @@ pub fn generate(units: usize) -> String {
     write_chunks(&mut src, units, "");
     src.push_str("fn main() {\n    let mut acc: i64 = 0\n");
     for i in 0..units {
-        write!(src, "    acc = acc + fold{i}(3)\n    acc = acc + kind{i}(K{i}.Pair(1, 2))\n")
+        write!(src, "    acc = acc + fold{i}(3)\n    acc = acc + kind{i}(&K{i}.Pair(1, 2))\n")
             .expect("writing to a String cannot fail");
     }
     src.push_str("    println(acc.to_string())\n}\n");
@@ -86,24 +86,24 @@ V{tag}{i} {{
         V{tag}{i} {{ a, b, on }}
     }}
 
-    fn total(self): i64 {{
+    fn total(&self): i64 {{
         self.a as i64 + self.b
     }}
 
-    fn bump(mut self, by: i32) {{
+    fn bump(&mut self, by: i32) {{
         self.a = self.a + by
     }}
 }}
 
-fn kind{tag}{i}(value: K{tag}{i}): i64 {{
-    match value {{
+fn kind{tag}{i}(value: &K{tag}{i}): i64 {{
+    match *value {{
         K{tag}{i}.Unit => 0,
         K{tag}{i}.Pair(x, y) => x as i64 + y,
         K{tag}{i}.Record {{ x, on }} => if on {{ x as i64 }} else {{ 0 - x as i64 }},
     }}
 }}
 
-fn maxv{tag}{i}<T: Ord>(own a: T, own b: T): T {{
+fn maxv{tag}{i}<T: Ord>(a: T, b: T): T {{
     if a > b {{ a }} else {{ b }}
 }}
 

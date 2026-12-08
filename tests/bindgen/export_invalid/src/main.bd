@@ -22,18 +22,18 @@ struct Wrapper<T> {
     value: T
 }
 
-extern "C" fn int(own x: i32): i32 {
+extern "C" fn int(x: i32): i32 {
     x
 }
 
-extern "C" fn holder_value(own h: CPtr<Holder>): i32 {
+extern "C" fn holder_value(h: CPtr<Holder>): i32 {
     0
 }
 
-extern "C" fn odd_value(own o: CPtr<Odd>): i32 {
+extern "C" fn odd_value(o: CPtr<Odd>): i32 {
     0
 }
 
-extern "C" fn wrapped(own w: CPtr<Wrapper<i32>>): i32 {
+extern "C" fn wrapped(w: CPtr<Wrapper<i32>>): i32 {
     0
 }

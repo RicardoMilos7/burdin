@@ -5,11 +5,11 @@ struct Gadget {
     n: i32,
 }
 
-fn String.label(self): String {
+fn String.label(&self): String {
     String.from("string")
 }
 
-fn Gadget.label(self): String {
+fn Gadget.label(&self): String {
     String.from("gadget")
 }
 

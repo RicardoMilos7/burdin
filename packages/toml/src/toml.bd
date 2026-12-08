@@ -233,7 +233,7 @@ priv fn byte_less(a: str, b: str): bool {
 }
 
 /// The children of the table or array at `index`, in the order they are written: a sorted table's by key.
-priv fn ordered_kids(nodes: List<Node>, index: usize): List<usize> {
+priv fn ordered_kids(nodes: &List<Node>, index: usize): List<usize> {
     let mut order = List<usize>.new()
     let mut i: usize = 0
     while i < nodes[index].kids.len() {
@@ -255,7 +255,7 @@ priv fn ordered_kids(nodes: List<Node>, index: usize): List<usize> {
 }
 
 /// The `Value` tree of the node at `index` (read-only: the arena is copied out, not moved).
-priv fn node_value(nodes: List<Node>, index: usize): Value {
+priv fn node_value(nodes: &List<Node>, index: usize): Value {
     let kind = nodes[index].kind
     if kind == KIND_TABLE {
         let order = ordered_kids(nodes, index)
@@ -378,17 +378,17 @@ Parser {
     }
 
     /// Whether the input is exhausted.
-    priv fn at_end(self): bool {
+    priv fn at_end(&self): bool {
         self.pos >= self.text.len()
     }
 
     /// A copy of the input from byte `start` up to (not including) `end`.
-    priv fn slice_text(self, start: usize, end: usize): String {
+    priv fn slice_text(&self, start: usize, end: usize): String {
         self.text[start..end].to_string()
     }
 
     /// The byte at `index`, or 0 past the end (callers check the bounds they need).
-    priv fn byte_at(self, index: usize): u8 {
+    priv fn byte_at(&self, index: usize): u8 {
         if index >= self.text.len() {
             0
         } else {
@@ -398,7 +398,7 @@ Parser {
     }
 
     /// Whether the input at the current position starts with `literal`, compared byte for byte.
-    priv fn starts_with_at(self, literal: str): bool {
+    priv fn starts_with_at(&self, literal: str): bool {
         let hay = self.text.as_bytes()
         let needle = literal.as_bytes()
         if self.pos + needle.len() > self.text.len() {
@@ -415,7 +415,7 @@ Parser {
     }
 
     /// The line and column of byte offset `at` (1-based; a column counts Unicode scalar values).
-    priv fn locate(self, at: usize): (usize, usize) {
+    priv fn locate(&self, at: usize): (usize, usize) {
         let mut line_index: usize = 0
         let mut i: usize = 0
         while i < self.line_starts.len() {
@@ -439,31 +439,31 @@ Parser {
     }
 
     /// A syntax error at byte offset `at`.
-    priv fn fail(self, message: str, at: usize): DeError {
+    priv fn fail(&self, message: str, at: usize): DeError {
         let (line, column) = self.locate(at)
         DeError.syntax(message, line as i32, column as i32)
     }
 
     /// The span from byte offset `start` to `end`.
-    priv fn span_from(self, start: usize, end: usize): Span {
+    priv fn span_from(&self, start: usize, end: usize): Span {
         let (line, column) = self.locate(start)
         Span { line: line, column: column, start: start, end: end }
     }
 
     /// Adds a node of `kind` and `origin` at `span` to the arena and returns its index.
-    priv fn create(mut self, kind: i32, origin: i32, span: Span): usize {
+    priv fn create(&mut self, kind: i32, origin: i32, span: Span): usize {
         self.nodes.push(new_node(kind, origin, span))
         self.nodes.len() - 1
     }
 
     /// Adds a scalar of `kind` that spans from `start` to the current position, and returns its index.
-    priv fn leaf(mut self, kind: i32, start: usize): usize {
+    priv fn leaf(&mut self, kind: i32, start: usize): usize {
         let span = self.span_from(start, self.pos)
         self.create(kind, ORIGIN_IMPLICIT, span)
     }
 
     /// Skips spaces and tabs.
-    priv fn skip_blank(mut self) {
+    priv fn skip_blank(&mut self) {
         while self.pos < self.text.len() {
             let b = self.byte_at(self.pos)
             if b == 32 || b == 9 {
@@ -475,7 +475,7 @@ Parser {
     }
 
     /// The error for a carriage return at `at` that is not followed by a line feed (TOML2).
-    priv fn check_cr(self, at: usize): Result<(), DeError> {
+    priv fn check_cr(&self, at: usize): Result<(), DeError> {
         if self.byte_at(at + 1) == 10 {
             Result.Ok(())
         } else {
@@ -484,7 +484,7 @@ Parser {
     }
 
     /// Skips a comment, which starts at `#` and runs to the end of its line. The line break itself is not consumed.
-    priv fn skip_comment(mut self): Result<(), DeError> {
+    priv fn skip_comment(&mut self): Result<(), DeError> {
         self.pos = self.pos + 1
         loop {
             if self.at_end() {
@@ -505,7 +505,7 @@ Parser {
     }
 
     /// Skips the white space, line breaks, and comments between the elements of an array (TOML10).
-    priv fn skip_layout(mut self): Result<(), DeError> {
+    priv fn skip_layout(&mut self): Result<(), DeError> {
         loop {
             if self.at_end() {
                 return Result.Ok(())
@@ -525,7 +525,7 @@ Parser {
     }
 
     /// Ends a line: optional blanks and a comment, then a line break or the end of the input (TOML2).
-    priv fn end_of_line(mut self): Result<(), DeError> {
+    priv fn end_of_line(&mut self): Result<(), DeError> {
         self.skip_blank()
         if self.at_end() {
             return Result.Ok(())
@@ -551,7 +551,7 @@ Parser {
 
     /// Checks that a number or datetime ends at a delimiter: a blank, a line break, a comma, a closing bracket or brace,
     /// a comment, or the end of the input. Anything else is `message` at `start`.
-    priv fn delimiter(self, start: usize, message: str): Result<(), DeError> {
+    priv fn delimiter(&self, start: usize, message: str): Result<(), DeError> {
         if self.at_end() {
             return Result.Ok(())
         }
@@ -564,7 +564,7 @@ Parser {
     }
 
     /// Reads the whole document (TOML2): key/value lines and table headers in any order.
-    priv fn document(mut self): Result<(), DeError> {
+    priv fn document(&mut self): Result<(), DeError> {
         loop {
             self.skip_blank()
             if self.at_end() {
@@ -591,7 +591,7 @@ Parser {
 
     /// Reads a dotted key (TOML3): one or more segments, each a bare key or a quoted string, with optional blanks
     /// around the dots.
-    priv fn dotted_key(mut self): Result<List<Key>, DeError> {
+    priv fn dotted_key(&mut self): Result<List<Key>, DeError> {
         let mut keys = List<Key>.new()
         loop {
             self.skip_blank()
@@ -624,7 +624,7 @@ Parser {
     }
 
     /// Reads `key = value` into `table` (TOML3).
-    priv fn key_value(mut self, table: usize): Result<(), DeError> {
+    priv fn key_value(&mut self, table: usize): Result<(), DeError> {
         let keys = self.dotted_key()?
         self.skip_blank()
         if self.at_end() || self.byte_at(self.pos) != 61 {
@@ -633,17 +633,17 @@ Parser {
         self.pos = self.pos + 1
         self.skip_blank()
         let value = self.value()?
-        self.insert(table, keys, value)
+        self.insert(table, &keys, value)
     }
 
     /// Puts `value` under the dotted key `keys` in `table`: the tables the path names are created or entered, and the last
     /// key must be new (TOML3, TOML4).
-    priv fn insert(mut self, table: usize, keys: List<Key>, value: usize): Result<(), DeError> {
+    priv fn insert(&mut self, table: usize, keys: &List<Key>, value: usize): Result<(), DeError> {
         let last = keys.len() - 1
         let mut parent = table
         let mut i: usize = 0
         while i < last {
-            parent = self.dotted_table(parent, keys[i])?
+            parent = self.dotted_table(parent, &keys[i])?
             i = i + 1
         }
         let name = keys[last].name.clone()
@@ -657,7 +657,7 @@ Parser {
     }
 
     /// The child of `table` named `name`, if there is one.
-    priv fn find(self, table: usize, name: str): Option<usize> {
+    priv fn find(&self, table: usize, name: str): Option<usize> {
         let mut i: usize = 0
         while i < self.nodes[table].kids.len() {
             let child = self.nodes[table].kids[i]
@@ -671,7 +671,7 @@ Parser {
 
     /// The table a dotted key's segment names inside `parent` (TOML4): an existing table is entered, and a missing one is
     /// created. A table a header defined, and an inline table, cannot be extended.
-    priv fn dotted_table(mut self, parent: usize, key: Key): Result<usize, DeError> {
+    priv fn dotted_table(&mut self, parent: usize, key: &Key): Result<usize, DeError> {
         let name = key.name.clone()
         let found = self.find(parent, name.as_str())
         match found {
@@ -703,7 +703,7 @@ Parser {
     }
 
     /// Reads a table header (`[a.b]`) or an array-of-tables header (`[[a.b]]`), and makes its table the current one.
-    priv fn header(mut self): Result<(), DeError> {
+    priv fn header(&mut self): Result<(), DeError> {
         let start = self.pos
         if self.byte_at(self.pos + 1) == 91 {
             self.pos = self.pos + 2
@@ -714,7 +714,7 @@ Parser {
                 return Result.Err(self.fail("expected ']'", self.pos))
             }
             self.pos = self.pos + 2
-            self.current = self.array_element(keys, start)?
+            self.current = self.array_element(&keys, start)?
         } else {
             self.pos = self.pos + 1
             self.skip_blank()
@@ -724,7 +724,7 @@ Parser {
                 return Result.Err(self.fail("expected ']'", self.pos))
             }
             self.pos = self.pos + 1
-            self.current = self.table_header(keys, start)?
+            self.current = self.table_header(&keys, start)?
         }
         Result.Ok(())
     }
@@ -732,7 +732,7 @@ Parser {
     /// The table a header's path segment `key` enters inside `parent`. Headers pass through tables, the last element of an
     /// array of tables, and implied tables (a missing one is created as an implied table). A static array, a scalar, or an
     /// inline table is an error at the segment.
-    priv fn header_table(mut self, parent: usize, key: Key): Result<usize, DeError> {
+    priv fn header_table(&mut self, parent: usize, key: &Key): Result<usize, DeError> {
         let name = key.name.clone()
         let found = self.find(parent, name.as_str())
         match found {
@@ -766,12 +766,12 @@ Parser {
 
     /// The table a `[header]` names (TOML4): a table an implied path created is now defined by the header. Anything else
     /// that already has the name is an error.
-    priv fn table_header(mut self, keys: List<Key>, start: usize): Result<usize, DeError> {
+    priv fn table_header(&mut self, keys: &List<Key>, start: usize): Result<usize, DeError> {
         let last = keys.len() - 1
         let mut parent: usize = 0
         let mut i: usize = 0
         while i < last {
-            parent = self.header_table(parent, keys[i])?
+            parent = self.header_table(parent, &keys[i])?
             i = i + 1
         }
         let name = keys[last].name.clone()
@@ -817,12 +817,12 @@ Parser {
     }
 
     /// Appends an element to the array of tables a `[[header]]` names (TOML4), and returns the new element's table.
-    priv fn array_element(mut self, keys: List<Key>, start: usize): Result<usize, DeError> {
+    priv fn array_element(&mut self, keys: &List<Key>, start: usize): Result<usize, DeError> {
         let last = keys.len() - 1
         let mut parent: usize = 0
         let mut i: usize = 0
         while i < last {
-            parent = self.header_table(parent, keys[i])?
+            parent = self.header_table(parent, &keys[i])?
             i = i + 1
         }
         let name = keys[last].name.clone()
@@ -861,7 +861,7 @@ Parser {
     // ----- values -----------------------------------------------------------------------------------------------
 
     /// Reads a value (TOML5-TOML11) and returns the index of its node. The node has no key yet.
-    priv fn value(mut self): Result<usize, DeError> {
+    priv fn value(&mut self): Result<usize, DeError> {
         if self.at_end() {
             return Result.Err(self.fail("expected a value", self.pos))
         }
@@ -901,7 +901,7 @@ Parser {
     }
 
     /// Reads a string value that starts at its opening quote `quote`, a basic (34) or a literal (39) one (TOML5).
-    priv fn string_value(mut self, quote: u8, start: usize): Result<String, DeError> {
+    priv fn string_value(&mut self, quote: u8, start: usize): Result<String, DeError> {
         let triple = if quote == 34 { "\"\"\"" } else { "'''" }
         if self.starts_with_at(triple) {
             self.pos = self.pos + 3
@@ -912,7 +912,7 @@ Parser {
     }
 
     /// Reads a single-line string after its opening quote (TOML5). A line break ends it as unterminated.
-    priv fn line_string(mut self, quote: u8, start: usize): Result<String, DeError> {
+    priv fn line_string(&mut self, quote: u8, start: usize): Result<String, DeError> {
         let mut out = String.new()
         let mut chunk = self.pos
         loop {
@@ -946,7 +946,7 @@ Parser {
     /// Reads a multi-line string after its opening delimiter (TOML5). A break right after the delimiter is removed, a
     /// carriage return and line feed read as a line feed, and in a basic string a backslash at a line's end removes the
     /// break and the white space after it.
-    priv fn multiline_string(mut self, quote: u8, start: usize): Result<String, DeError> {
+    priv fn multiline_string(&mut self, quote: u8, start: usize): Result<String, DeError> {
         if self.byte_at(self.pos) == 10 {
             self.pos = self.pos + 1
         } else if self.byte_at(self.pos) == 13 && self.byte_at(self.pos + 1) == 10 {
@@ -1015,7 +1015,7 @@ Parser {
     }
 
     /// How many times the byte `b` repeats from the current position.
-    priv fn run_length(self, b: u8): usize {
+    priv fn run_length(&self, b: u8): usize {
         let mut n: usize = 0
         while self.pos + n < self.text.len() && self.byte_at(self.pos + n) == b {
             n = n + 1
@@ -1024,7 +1024,7 @@ Parser {
     }
 
     /// Whether the backslash at `at` ends its line: only blanks come between it and a line break (TOML5).
-    priv fn break_after_backslash(self, at: usize): bool {
+    priv fn break_after_backslash(&self, at: usize): bool {
         let mut i = at + 1
         while self.byte_at(i) == 32 || self.byte_at(i) == 9 {
             i = i + 1
@@ -1036,7 +1036,7 @@ Parser {
     }
 
     /// Reads an escape at the backslash at the current position and returns the character it stands for (TOML5).
-    priv fn escape(mut self): Result<char, DeError> {
+    priv fn escape(&mut self): Result<char, DeError> {
         let at = self.pos
         self.pos = self.pos + 1
         if self.at_end() {
@@ -1068,7 +1068,7 @@ Parser {
     }
 
     /// Reads `digits` hexadecimal digits of a `\u` or `\U` escape that began at `at`, which must name a scalar value.
-    priv fn unicode(mut self, at: usize, digits: usize): Result<char, DeError> {
+    priv fn unicode(&mut self, at: usize, digits: usize): Result<char, DeError> {
         let mut code: u32 = 0
         let mut i: usize = 0
         while i < digits {
@@ -1087,7 +1087,7 @@ Parser {
     }
 
     /// Reads an array (TOML10). `start` is the opening bracket, where an unterminated array is reported.
-    priv fn array(mut self, start: usize): Result<usize, DeError> {
+    priv fn array(&mut self, start: usize): Result<usize, DeError> {
         self.pos = self.pos + 1
         let open_span = self.span_from(start, start + 1)
         let index = self.create(KIND_ARRAY, ORIGIN_STATIC, open_span)
@@ -1119,7 +1119,7 @@ Parser {
     }
 
     /// Reads an inline table (TOML11) on one line. It is closed: nothing may be added to it later.
-    priv fn inline_table(mut self, start: usize): Result<usize, DeError> {
+    priv fn inline_table(&mut self, start: usize): Result<usize, DeError> {
         self.pos = self.pos + 1
         let open_span = self.span_from(start, start + 1)
         let index = self.create(KIND_TABLE, ORIGIN_INLINE, open_span)
@@ -1148,7 +1148,7 @@ Parser {
             self.pos = self.pos + 1
             self.skip_blank()
             let value = self.value()?
-            self.insert(index, keys, value)?
+            self.insert(index, &keys, value)?
             self.skip_blank()
             if self.at_end() {
                 return Result.Err(self.fail("unterminated inline table", start))
@@ -1170,7 +1170,7 @@ Parser {
     }
 
     /// Reads a run of digits with single underscores between them, and returns how many digits it had.
-    priv fn digit_run(mut self, start: usize): Result<usize, DeError> {
+    priv fn digit_run(&mut self, start: usize): Result<usize, DeError> {
         let mut digits: usize = 0
         let mut underscore = false
         loop {
@@ -1199,7 +1199,7 @@ Parser {
 
     /// Reads a number: an integer (decimal, or hexadecimal, octal, or binary) or a float (TOML6, TOML7). `start` is the
     /// first byte: a sign, a digit, `i`, or `n`.
-    priv fn number(mut self, start: usize): Result<usize, DeError> {
+    priv fn number(&mut self, start: usize): Result<usize, DeError> {
         let mut negative = false
         let mut signed = false
         let first = self.byte_at(self.pos)
@@ -1314,7 +1314,7 @@ Parser {
     }
 
     /// The text of the float that `start` begins, without its underscores and without a `+`, ready for `f64.parse`.
-    priv fn clean_float(self, start: usize): String {
+    priv fn clean_float(&self, start: usize): String {
         let mut out = String.new()
         let bytes = self.text.as_bytes()
         let mut i = start
@@ -1329,7 +1329,7 @@ Parser {
     }
 
     /// Reads a hexadecimal, octal, or binary integer after its `0x`, `0o`, or `0b` prefix (TOML6).
-    priv fn radix(mut self, start: usize, base: u64): Result<usize, DeError> {
+    priv fn radix(&mut self, start: usize, base: u64): Result<usize, DeError> {
         let mut value: u64 = 0
         let mut digits: usize = 0
         let mut underscore = false
@@ -1369,7 +1369,7 @@ Parser {
     }
 
     /// Whether `at` starts a date: `YYYY-MM-DD`.
-    priv fn looks_like_date(self, at: usize): bool {
+    priv fn looks_like_date(&self, at: usize): bool {
         is_digit(self.byte_at(at))
             && is_digit(self.byte_at(at + 1))
             && is_digit(self.byte_at(at + 2))
@@ -1383,12 +1383,12 @@ Parser {
     }
 
     /// Whether `at` starts a time of day: `HH:`.
-    priv fn looks_like_time(self, at: usize): bool {
+    priv fn looks_like_time(&self, at: usize): bool {
         is_digit(self.byte_at(at)) && is_digit(self.byte_at(at + 1)) && self.byte_at(at + 2) == 58
     }
 
     /// Reads exactly `count` digits and returns their value, or the invalid-date error at `start`.
-    priv fn digits_exact(mut self, count: usize, start: usize): Result<i64, DeError> {
+    priv fn digits_exact(&mut self, count: usize, start: usize): Result<i64, DeError> {
         let mut value: i64 = 0
         let mut i: usize = 0
         while i < count {
@@ -1404,7 +1404,7 @@ Parser {
     }
 
     /// Consumes `b`, or reports an invalid date or time at `start`.
-    priv fn expect_byte(mut self, b: u8, start: usize): Result<(), DeError> {
+    priv fn expect_byte(&mut self, b: u8, start: usize): Result<(), DeError> {
         if self.byte_at(self.pos) != b {
             return Result.Err(self.fail("invalid date or time", start))
         }
@@ -1413,7 +1413,7 @@ Parser {
     }
 
     /// Reads a date (TOML9), which must exist.
-    priv fn date_part(mut self, start: usize): Result<Date, DeError> {
+    priv fn date_part(&mut self, start: usize): Result<Date, DeError> {
         let year = self.digits_exact(4, start)?
         self.expect_byte(45, start)?
         let month = self.digits_exact(2, start)?
@@ -1426,7 +1426,7 @@ Parser {
     }
 
     /// Reads a time of day (TOML9): `HH:MM:SS` with an optional fraction of up to nine digits.
-    priv fn time_part(mut self, start: usize): Result<Time, DeError> {
+    priv fn time_part(&mut self, start: usize): Result<Time, DeError> {
         let hour = self.digits_exact(2, start)?
         self.expect_byte(58, start)?
         let minute = self.digits_exact(2, start)?
@@ -1460,7 +1460,7 @@ Parser {
     }
 
     /// Reads an optional offset: `Z`, or a sign and `HH:MM`. Returns its minutes east of UTC, or nothing when there is none.
-    priv fn offset_part(mut self, start: usize): Result<Option<i32>, DeError> {
+    priv fn offset_part(&mut self, start: usize): Result<Option<i32>, DeError> {
         let b = self.byte_at(self.pos)
         if b == 90 || b == 122 {
             self.pos = self.pos + 1
@@ -1484,7 +1484,7 @@ Parser {
     }
 
     /// Reads a date, a time, or a date-time (TOML9) and returns its node. `start` is the first digit.
-    priv fn datetime(mut self, start: usize): Result<usize, DeError> {
+    priv fn datetime(&mut self, start: usize): Result<usize, DeError> {
         let value = if self.looks_like_date(self.pos) {
             let date = self.date_part(start)?
             let b = self.byte_at(self.pos)
@@ -1520,7 +1520,7 @@ Parser {
 fn parse(text: str): Result<Value, DeError> {
     let mut parser = Parser.new(text)
     parser.document()?
-    Result.Ok(node_value(parser.nodes, 0))
+    Result.Ok(node_value(&parser.nodes, 0))
 }
 
 // ----- the canonical text -------------------------------------------------------------------------------------------
@@ -1531,13 +1531,13 @@ fn parse(text: str): Result<Value, DeError> {
 /// ```
 /// # use toml
 /// let doc = toml.parse("name = \"Ink\"\nqty = 12\n").unwrap()
-/// assert_eq(toml.render(doc).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
+/// assert_eq(toml.render(&doc).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
 /// ```
-fn render(value: Value): Result<String, DeError> {
-    match value {
+fn render(value: &Value): Result<String, DeError> {
+    match *value {
         Value.Table(entries) => {
             let mut out = String.new()
-            write_table(mut out, entries, "")
+            write_table(&mut out, &entries, "")
             Result.Ok(out)
         }
         _ => Result.Err(DeError.new("a TOML document must be a table")),
@@ -1545,20 +1545,20 @@ fn render(value: Value): Result<String, DeError> {
 }
 
 /// Whether a value is written as a section: a table, or a non-empty array of tables (TOML13).
-priv fn is_section(value: Value): bool {
-    match value {
+priv fn is_section(value: &Value): bool {
+    match *value {
         Value.Table(_) => true,
-        Value.Array(items) => is_table_array(items),
+        Value.Array(items) => is_table_array(&items),
         _ => false,
     }
 }
 
 /// Whether `items` is a non-empty array whose items are all tables.
-priv fn is_table_array(items: List<Item>): bool {
+priv fn is_table_array(items: &List<Item>): bool {
     if items.len() == 0 {
         return false
     }
-    for item in items {
+    for item in *items {
         match *item.value {
             Value.Table(_) => {}
             _ => return false,
@@ -1582,7 +1582,7 @@ priv fn key_text(key: str): String {
         key.to_string()
     } else {
         let mut out = String.new()
-        write_basic(mut out, key)
+        write_basic(&mut out, key)
         out
     }
 }
@@ -1599,28 +1599,28 @@ priv fn join_path(path: str, key: str): String {
 
 /// Writes the body of one table: its scalars and inline arrays in order, then each sub-table and each array of tables as
 /// a section in order. `path` is the table's header path.
-priv fn write_table(mut out: String, entries: List<Entry>, path: str) {
-    for entry in entries {
-        if !is_section(*entry.item.value) {
+priv fn write_table(out: &mut String, entries: &List<Entry>, path: str) {
+    for entry in *entries {
+        if !is_section(&*entry.item.value) {
             out.push_str(key_text(entry.key.as_str()).as_str())
             out.push_str(" = ")
-            write_inline(mut out, *entry.item.value)
+            write_inline(out, &*entry.item.value)
             out.push('\n')
         }
     }
-    for entry in entries {
+    for entry in *entries {
         let name = join_path(path, entry.key.as_str())
         match *entry.item.value {
             Value.Table(sub) => {
-                write_header(mut out, name.as_str(), false)
-                write_table(mut out, sub, name.as_str())
+                write_header(out, name.as_str(), false)
+                write_table(out, &sub, name.as_str())
             }
             Value.Array(items) => {
-                if is_table_array(items) {
+                if is_table_array(&items) {
                     for item in items {
-                        write_header(mut out, name.as_str(), true)
+                        write_header(out, name.as_str(), true)
                         match *item.value {
-                            Value.Table(sub) => write_table(mut out, sub, name.as_str()),
+                            Value.Table(sub) => write_table(out, &sub, name.as_str()),
                             _ => {}
                         }
                     }
@@ -1632,7 +1632,7 @@ priv fn write_table(mut out: String, entries: List<Entry>, path: str) {
 }
 
 /// Writes a section header: a blank line first, unless the header starts the document (TOML13).
-priv fn write_header(mut out: String, name: str, array: bool) {
+priv fn write_header(out: &mut String, name: str, array: bool) {
     if out.len() > 0 {
         out.push('\n')
     }
@@ -1648,9 +1648,9 @@ priv fn write_header(mut out: String, name: str, array: bool) {
 }
 
 /// Writes a value inline: a scalar, an array `[1, 2]`, or an inline table `{ a = 1 }` (TOML13).
-priv fn write_inline(mut out: String, value: Value) {
-    match value {
-        Value.Str(text) => write_basic(mut out, text.as_str()),
+priv fn write_inline(out: &mut String, value: &Value) {
+    match *value {
+        Value.Str(text) => write_basic(out, text.as_str()),
         Value.Int(n) => out.push_str(n.to_string().as_str()),
         Value.Float(f) => out.push_str(float_text(f).as_str()),
         Value.Bool(b) => {
@@ -1669,7 +1669,7 @@ priv fn write_inline(mut out: String, value: Value) {
                     out.push_str(", ")
                 }
                 first = false
-                write_inline(mut out, *item.value)
+                write_inline(out, &*item.value)
             }
             out.push(']')
         }
@@ -1686,7 +1686,7 @@ priv fn write_inline(mut out: String, value: Value) {
                     first = false
                     out.push_str(key_text(entry.key.as_str()).as_str())
                     out.push_str(" = ")
-                    write_inline(mut out, *entry.item.value)
+                    write_inline(out, &*entry.item.value)
                 }
                 out.push_str(" }}")
             }
@@ -1696,7 +1696,7 @@ priv fn write_inline(mut out: String, value: Value) {
 
 /// Writes `text` as a basic string: `"` and `\` are escaped, the common control characters have their short escapes, and
 /// every other control character and DEL is `\uXXXX` in lowercase hex (TOML13).
-priv fn write_basic(mut out: String, text: str) {
+priv fn write_basic(out: &mut String, text: str) {
     out.push('"')
     for c in text.chars() {
         let code = c as u32
@@ -1716,7 +1716,7 @@ priv fn write_basic(mut out: String, text: str) {
             out.push_str("\\r")
         } else if code < 32 || code == 127 {
             out.push_str("\\u")
-            write_hex4(mut out, code)
+            write_hex4(out, code)
         } else {
             out.push(c)
         }
@@ -1725,7 +1725,7 @@ priv fn write_basic(mut out: String, text: str) {
 }
 
 /// Writes a code point as four lowercase hex digits.
-priv fn write_hex4(mut out: String, code: u32) {
+priv fn write_hex4(out: &mut String, code: u32) {
     let mut place: u32 = 4096
     while place > 0 {
         let digit = (code / place) % 16
@@ -1877,8 +1877,8 @@ priv struct WFrame {
 ///     qty: u32,
 /// }
 /// let mut writer = toml.Writer.new()
-/// Setting { name: "Ink".to_string(), qty: 12 }.serialize(mut writer).unwrap()
-/// assert_eq(toml.render(writer.document()).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
+/// Setting { name: "Ink".to_string(), qty: 12 }.serialize(&mut writer).unwrap()
+/// assert_eq(toml.render(&writer.document()).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
 /// ```
 struct Writer {
     priv nodes: List<Node>,
@@ -1894,8 +1894,8 @@ Writer {
     ///     qty: u32,
     /// }
     /// let mut writer = toml.Writer.new()
-    /// Setting { qty: 3 }.serialize(mut writer).unwrap()
-    /// assert_eq(toml.render(writer.document()).unwrap().as_str(), "qty = 3\n")
+    /// Setting { qty: 3 }.serialize(&mut writer).unwrap()
+    /// assert_eq(toml.render(&writer.document()).unwrap().as_str(), "qty = 3\n")
     /// ```
     fn new(): Writer {
         let mut nodes = List<Node>.new()
@@ -1904,13 +1904,13 @@ Writer {
     }
 
     /// Adds a node of `kind` and `origin`, with the zero span the writer gives everything, and returns its index.
-    priv fn create(mut self, kind: i32, origin: i32): usize {
+    priv fn create(&mut self, kind: i32, origin: i32): usize {
         self.nodes.push(new_node(kind, origin, zero_span()))
         self.nodes.len() - 1
     }
 
     /// Puts the node `child` where the innermost frame says the next value goes. A top-level value must be a table.
-    priv fn attach(mut self, child: usize): Result<(), DeError> {
+    priv fn attach(&mut self, child: usize): Result<(), DeError> {
         if self.frames.is_empty() {
             return Result.Err(DeError.new("a TOML document must be a table"))
         }
@@ -1924,14 +1924,14 @@ Writer {
     }
 
     /// A new scalar of `kind`, attached where the next value goes.
-    priv fn leaf(mut self, kind: i32): Result<usize, DeError> {
+    priv fn leaf(&mut self, kind: i32): Result<usize, DeError> {
         let index = self.create(kind, ORIGIN_IMPLICIT)
         self.attach(index)?
         Result.Ok(index)
     }
 
     /// Opens a table for a struct or a map, attached where the next value goes; a top-level table is the root.
-    priv fn open_table(mut self, sorted: bool): Result<(), DeError> {
+    priv fn open_table(&mut self, sorted: bool): Result<(), DeError> {
         if self.frames.is_empty() {
             self.nodes[0].sorted = sorted
             self.frames.push(WFrame { node: 0, array: false, key: String.new(), payload: false, transparent: false })
@@ -1945,7 +1945,7 @@ Writer {
     }
 
     /// Removes the innermost frame.
-    priv fn close(mut self) {
+    priv fn close(&mut self) {
         let _ = self.frames.pop()
     }
 
@@ -1957,77 +1957,77 @@ Writer {
     ///     name: String,
     /// }
     /// let mut writer = toml.Writer.new()
-    /// Setting { name: "Ink".to_string() }.serialize(mut writer).unwrap()
+    /// Setting { name: "Ink".to_string() }.serialize(&mut writer).unwrap()
     /// match writer.document() {
     ///     toml.Value.Table(entries) => assert_eq(entries[0].key.as_str(), "name"),
     ///     _ => assert(false),
     /// }
     /// ```
-    fn document(self): Value {
-        node_value(self.nodes, 0)
+    fn document(&self): Value {
+        node_value(&self.nodes, 0)
     }
 }
 
 Writer : Serializer {
-    fn serialize_unit(mut self): Result<(), DeError> {
+    fn serialize_unit(&mut self): Result<(), DeError> {
         Result.Err(DeError.new("TOML has no unit value"))
     }
 
-    fn serialize_bool(mut self, value: bool): Result<(), DeError> {
+    fn serialize_bool(&mut self, value: bool): Result<(), DeError> {
         let index = self.leaf(KIND_BOOL)?
         self.nodes[index].flag = value
         Result.Ok(())
     }
 
-    fn serialize_i8(mut self, value: i8): Result<(), DeError> {
+    fn serialize_i8(&mut self, value: i8): Result<(), DeError> {
         let index = self.leaf(KIND_INTEGER)?
         self.nodes[index].number = value as i64
         Result.Ok(())
     }
 
-    fn serialize_i16(mut self, value: i16): Result<(), DeError> {
+    fn serialize_i16(&mut self, value: i16): Result<(), DeError> {
         let index = self.leaf(KIND_INTEGER)?
         self.nodes[index].number = value as i64
         Result.Ok(())
     }
 
-    fn serialize_i32(mut self, value: i32): Result<(), DeError> {
+    fn serialize_i32(&mut self, value: i32): Result<(), DeError> {
         let index = self.leaf(KIND_INTEGER)?
         self.nodes[index].number = value as i64
         Result.Ok(())
     }
 
-    fn serialize_i64(mut self, value: i64): Result<(), DeError> {
+    fn serialize_i64(&mut self, value: i64): Result<(), DeError> {
         let index = self.leaf(KIND_INTEGER)?
         self.nodes[index].number = value
         Result.Ok(())
     }
 
-    fn serialize_isize(mut self, value: isize): Result<(), DeError> {
+    fn serialize_isize(&mut self, value: isize): Result<(), DeError> {
         let index = self.leaf(KIND_INTEGER)?
         self.nodes[index].number = value as i64
         Result.Ok(())
     }
 
-    fn serialize_u8(mut self, value: u8): Result<(), DeError> {
+    fn serialize_u8(&mut self, value: u8): Result<(), DeError> {
         let index = self.leaf(KIND_INTEGER)?
         self.nodes[index].number = value as i64
         Result.Ok(())
     }
 
-    fn serialize_u16(mut self, value: u16): Result<(), DeError> {
+    fn serialize_u16(&mut self, value: u16): Result<(), DeError> {
         let index = self.leaf(KIND_INTEGER)?
         self.nodes[index].number = value as i64
         Result.Ok(())
     }
 
-    fn serialize_u32(mut self, value: u32): Result<(), DeError> {
+    fn serialize_u32(&mut self, value: u32): Result<(), DeError> {
         let index = self.leaf(KIND_INTEGER)?
         self.nodes[index].number = value as i64
         Result.Ok(())
     }
 
-    fn serialize_u64(mut self, value: u64): Result<(), DeError> {
+    fn serialize_u64(&mut self, value: u64): Result<(), DeError> {
         if value > i64.MAX as u64 {
             return Result.Err(DeError.new("an unsigned integer that does not fit in a TOML integer"))
         }
@@ -2036,7 +2036,7 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn serialize_usize(mut self, value: usize): Result<(), DeError> {
+    fn serialize_usize(&mut self, value: usize): Result<(), DeError> {
         if value as u64 > i64.MAX as u64 {
             return Result.Err(DeError.new("an unsigned integer that does not fit in a TOML integer"))
         }
@@ -2045,7 +2045,7 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn serialize_f32(mut self, value: f32): Result<(), DeError> {
+    fn serialize_f32(&mut self, value: f32): Result<(), DeError> {
         let index = self.leaf(KIND_FLOAT)?
         if value.is_nan() {
             self.nodes[index].fraction = 0.0 / 0.0
@@ -2062,13 +2062,13 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn serialize_f64(mut self, value: f64): Result<(), DeError> {
+    fn serialize_f64(&mut self, value: f64): Result<(), DeError> {
         let index = self.leaf(KIND_FLOAT)?
         self.nodes[index].fraction = value
         Result.Ok(())
     }
 
-    fn serialize_char(mut self, value: char): Result<(), DeError> {
+    fn serialize_char(&mut self, value: char): Result<(), DeError> {
         let index = self.leaf(KIND_STRING)?
         let mut text = String.new()
         text.push(value)
@@ -2076,13 +2076,13 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn serialize_str(mut self, value: str): Result<(), DeError> {
+    fn serialize_str(&mut self, value: str): Result<(), DeError> {
         let index = self.leaf(KIND_STRING)?
         self.nodes[index].text = value.to_string()
         Result.Ok(())
     }
 
-    fn serialize_bytes(mut self, value: [u8]): Result<(), DeError> {
+    fn serialize_bytes(&mut self, value: [u8]): Result<(), DeError> {
         self.begin_seq(value.len())?
         let mut i: usize = 0
         while i < value.len() {
@@ -2092,23 +2092,23 @@ Writer : Serializer {
         self.end_seq()
     }
 
-    fn begin_seq(mut self, len: usize): Result<(), DeError> {
+    fn begin_seq(&mut self, len: usize): Result<(), DeError> {
         let array = self.create(KIND_ARRAY, ORIGIN_STATIC)
         self.attach(array)?
         self.frames.push(WFrame { node: array, array: true, key: String.new(), payload: false, transparent: false })
         Result.Ok(())
     }
 
-    fn end_seq(mut self): Result<(), DeError> {
+    fn end_seq(&mut self): Result<(), DeError> {
         self.close()
         Result.Ok(())
     }
 
-    fn begin_map(mut self, len: usize): Result<(), DeError> {
+    fn begin_map(&mut self, len: usize): Result<(), DeError> {
         self.open_table(true)
     }
 
-    fn map_key(mut self, key: str): Result<(), DeError> {
+    fn map_key(&mut self, key: str): Result<(), DeError> {
         if self.frames.is_empty() {
             return Result.Err(DeError.new("a map key outside a map"))
         }
@@ -2117,16 +2117,16 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn end_map(mut self): Result<(), DeError> {
+    fn end_map(&mut self): Result<(), DeError> {
         self.close()
         Result.Ok(())
     }
 
-    fn begin_struct(mut self, name: str, len: usize): Result<(), DeError> {
+    fn begin_struct(&mut self, name: str, len: usize): Result<(), DeError> {
         self.open_table(false)
     }
 
-    fn struct_field(mut self, name: str): Result<(), DeError> {
+    fn struct_field(&mut self, name: str): Result<(), DeError> {
         if self.frames.is_empty() {
             return Result.Err(DeError.new("a struct field outside a struct"))
         }
@@ -2135,13 +2135,13 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn end_struct(mut self): Result<(), DeError> {
+    fn end_struct(&mut self): Result<(), DeError> {
         self.close()
         Result.Ok(())
     }
 
     fn begin_variant(
-        mut self,
+        &mut self,
         type_name: str,
         variant: str,
         index: usize,
@@ -2189,7 +2189,7 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn end_variant(mut self, arity: usize): Result<(), DeError> {
+    fn end_variant(&mut self, arity: usize): Result<(), DeError> {
         if arity > 1 {
             self.close()
         }
@@ -2208,12 +2208,12 @@ Writer : Serializer {
 ///     name: String,
 ///     qty: u32,
 /// }
-/// let value = toml.to_value(Setting { name: "Ink".to_string(), qty: 12 }).unwrap()
-/// assert_eq(toml.render(value).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
+/// let value = toml.to_value(&Setting { name: "Ink".to_string(), qty: 12 }).unwrap()
+/// assert_eq(toml.render(&value).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
 /// ```
-fn to_value<T: Serialize>(value: T): Result<Value, DeError> {
+fn to_value<T: Serialize>(value: &T): Result<Value, DeError> {
     let mut writer = Writer.new()
-    value.serialize(mut writer)?
+    value.serialize(&mut writer)?
     Result.Ok(writer.document())
 }
 
@@ -2225,11 +2225,11 @@ fn to_value<T: Serialize>(value: T): Result<Value, DeError> {
 ///     name: String,
 ///     qty: u32,
 /// }
-/// assert_eq(toml.to_string(Setting { name: "Ink".to_string(), qty: 12 }).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
+/// assert_eq(toml.to_string(&Setting { name: "Ink".to_string(), qty: 12 }).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
 /// ```
-fn to_string<T: Serialize>(value: T): Result<String, DeError> {
+fn to_string<T: Serialize>(value: &T): Result<String, DeError> {
     let document = to_value(value)?
-    render(document)
+    render(&document)
 }
 
 // ----- the reader: the format side of `Deserializer` ----------------------------------------------------------------
@@ -2241,28 +2241,28 @@ priv struct Flatten {
 
 Flatten {
     /// Adds `value`, with its key and spans, and returns its node.
-    priv fn value(mut self, value: Value, key: String, key_span: Span, span: Span): usize {
-        match value {
+    priv fn value(&mut self, value: &Value, key: &String, key_span: Span, span: Span): usize {
+        match *value {
             Value.Table(entries) => {
                 let mut table = new_node(KIND_TABLE, ORIGIN_IMPLICIT, span)
-                table.key = key.clone()
+                table.key = (*key).clone()
                 table.key_span = key_span
                 let index = self.nodes.len()
                 self.nodes.push(table)
                 for entry in entries {
-                    let child = self.value(*entry.item.value, entry.key, entry.key_span, entry.item.span)
+                    let child = self.value(&*entry.item.value, &entry.key, entry.key_span, entry.item.span)
                     self.nodes[index].kids.push(child)
                 }
                 index
             }
             Value.Array(items) => {
                 let mut array = new_node(KIND_ARRAY, ORIGIN_STATIC, span)
-                array.key = key.clone()
+                array.key = (*key).clone()
                 array.key_span = key_span
                 let index = self.nodes.len()
                 self.nodes.push(array)
                 for item in items {
-                    let child = self.value(*item.value, String.new(), item.span, item.span)
+                    let child = self.value(&*item.value, &String.new(), item.span, item.span)
                     self.nodes[index].kids.push(child)
                 }
                 index
@@ -2272,7 +2272,7 @@ Flatten {
                 key,
                 key_span,
                 span,
-                text,
+                &text,
                 0,
                 0.0,
                 false,
@@ -2283,7 +2283,7 @@ Flatten {
                 key,
                 key_span,
                 span,
-                String.new(),
+                &String.new(),
                 n,
                 0.0,
                 false,
@@ -2294,7 +2294,7 @@ Flatten {
                 key,
                 key_span,
                 span,
-                String.new(),
+                &String.new(),
                 0,
                 f,
                 false,
@@ -2305,33 +2305,33 @@ Flatten {
                 key,
                 key_span,
                 span,
-                String.new(),
+                &String.new(),
                 0,
                 0.0,
                 b,
                 Datetime.LocalDate(Date { year: 1970, month: 1, day: 1 }),
             ),
-            Value.Datetime(d) => self.leaf_with(KIND_DATETIME, key, key_span, span, String.new(), 0, 0.0, false, d),
+            Value.Datetime(d) => self.leaf_with(KIND_DATETIME, key, key_span, span, &String.new(), 0, 0.0, false, d),
         }
     }
 
     /// Adds a scalar node with the given fields.
     priv fn leaf_with(
-        mut self,
+        &mut self,
         kind: i32,
-        key: String,
+        key: &String,
         key_span: Span,
         span: Span,
-        text: String,
+        text: &String,
         number: i64,
         fraction: f64,
         flag: bool,
         when: Datetime,
     ): usize {
         let mut scalar = new_node(kind, ORIGIN_IMPLICIT, span)
-        scalar.key = key.clone()
+        scalar.key = (*key).clone()
         scalar.key_span = key_span
-        scalar.text = text.clone()
+        scalar.text = (*text).clone()
         scalar.number = number
         scalar.fraction = fraction
         scalar.flag = flag
@@ -2364,7 +2364,7 @@ priv struct EFrame {
 ///     qty: u32,
 /// }
 /// let doc = toml.parse("name = \"Ink\"\nqty = 12\n").unwrap()
-/// let setting: Result<Setting, DeError> = toml.from_value(doc)
+/// let setting: Result<Setting, DeError> = toml.from_value(&doc)
 /// assert_eq(setting.unwrap().qty, 12)
 /// ```
 struct Reader {
@@ -2375,7 +2375,7 @@ struct Reader {
 
 Reader {
     /// The node the next read takes.
-    priv fn current(self): Result<usize, DeError> {
+    priv fn current(&self): Result<usize, DeError> {
         if self.frames.is_empty() {
             return Result.Ok(0)
         }
@@ -2389,7 +2389,7 @@ Reader {
     }
 
     /// Consumes the value the last read took: the innermost container moves on to its next child.
-    priv fn advance(mut self) {
+    priv fn advance(&mut self) {
         if !self.frames.is_empty() {
             let i = self.frames.len() - 1
             self.frames[i].next = self.frames[i].next + 1
@@ -2397,7 +2397,7 @@ Reader {
     }
 
     /// Whether the innermost container has another child.
-    priv fn more(self): bool {
+    priv fn more(&self): bool {
         if self.frames.is_empty() {
             return false
         }
@@ -2406,13 +2406,13 @@ Reader {
     }
 
     /// Closes the innermost container, which the value it was read from consumes.
-    priv fn close(mut self) {
+    priv fn close(&mut self) {
         let _ = self.frames.pop()
         self.advance()
     }
 
     /// Reads the current value as a scalar of `kind`, which `expected` names when the value has another kind.
-    priv fn leaf(mut self, kind: i32, expected: str): Result<usize, DeError> {
+    priv fn leaf(&mut self, kind: i32, expected: str): Result<usize, DeError> {
         let i = self.current()?
         if self.nodes[i].kind != kind {
             return Result.Err(self.mismatch(i, expected))
@@ -2422,20 +2422,20 @@ Reader {
     }
 
     /// The error for node `i` having the wrong kind: `expected ..., found ...` at its place.
-    priv fn mismatch(self, i: usize, expected: str): DeError {
+    priv fn mismatch(&self, i: usize, expected: str): DeError {
         let found = describe(self.nodes[i].kind)
         let message = format("expected {expected}, found {found}")
         syntax_error(message.as_str(), self.nodes[i].span)
     }
 
     /// The error for an integer that does not fit the width `width` at node `i`.
-    priv fn range_error(self, i: usize, width: str): DeError {
+    priv fn range_error(&self, i: usize, width: str): DeError {
         let message = format("a number that does not fit in {width}")
         syntax_error(message.as_str(), self.nodes[i].span)
     }
 
     /// Reads an integer in `low..=high`, reporting `width` when it is out of range.
-    priv fn integer(mut self, low: i64, high: i64, width: str): Result<i64, DeError> {
+    priv fn integer(&mut self, low: i64, high: i64, width: str): Result<i64, DeError> {
         let i = self.leaf(KIND_INTEGER, "an integer")?
         let value = self.nodes[i].number
         if value < low || value > high {
@@ -2445,82 +2445,82 @@ Reader {
     }
 
     /// Reads an enum that is written as a table, which `begin_enum` has opened: the variant's name is its one key.
-    priv fn enum_table(self): usize {
+    priv fn enum_table(&self): usize {
         let i = self.frames.len() - 1
         self.frames[i].node
     }
 }
 
 Reader : Deserializer {
-    fn deserialize_unit(mut self): Result<(), DeError> {
+    fn deserialize_unit(&mut self): Result<(), DeError> {
         Result.Err(DeError.new("TOML has no unit value"))
     }
 
-    fn deserialize_bool(mut self): Result<bool, DeError> {
+    fn deserialize_bool(&mut self): Result<bool, DeError> {
         let i = self.leaf(KIND_BOOL, "a boolean")?
         Result.Ok(self.nodes[i].flag)
     }
 
-    fn deserialize_i8(mut self): Result<i8, DeError> {
+    fn deserialize_i8(&mut self): Result<i8, DeError> {
         let value = self.integer(-128, 127, "i8")?
         Result.Ok(value as i8)
     }
 
-    fn deserialize_i16(mut self): Result<i16, DeError> {
+    fn deserialize_i16(&mut self): Result<i16, DeError> {
         let value = self.integer(-32768, 32767, "i16")?
         Result.Ok(value as i16)
     }
 
-    fn deserialize_i32(mut self): Result<i32, DeError> {
+    fn deserialize_i32(&mut self): Result<i32, DeError> {
         let value = self.integer(-2147483648, 2147483647, "i32")?
         Result.Ok(value as i32)
     }
 
-    fn deserialize_i64(mut self): Result<i64, DeError> {
+    fn deserialize_i64(&mut self): Result<i64, DeError> {
         self.integer(i64.MIN, i64.MAX, "i64")
     }
 
-    fn deserialize_isize(mut self): Result<isize, DeError> {
+    fn deserialize_isize(&mut self): Result<isize, DeError> {
         let value = self.integer(i64.MIN, i64.MAX, "isize")?
         Result.Ok(value as isize)
     }
 
-    fn deserialize_u8(mut self): Result<u8, DeError> {
+    fn deserialize_u8(&mut self): Result<u8, DeError> {
         let value = self.integer(0, 255, "u8")?
         Result.Ok(value as u8)
     }
 
-    fn deserialize_u16(mut self): Result<u16, DeError> {
+    fn deserialize_u16(&mut self): Result<u16, DeError> {
         let value = self.integer(0, 65535, "u16")?
         Result.Ok(value as u16)
     }
 
-    fn deserialize_u32(mut self): Result<u32, DeError> {
+    fn deserialize_u32(&mut self): Result<u32, DeError> {
         let value = self.integer(0, 4294967295, "u32")?
         Result.Ok(value as u32)
     }
 
-    fn deserialize_u64(mut self): Result<u64, DeError> {
+    fn deserialize_u64(&mut self): Result<u64, DeError> {
         let value = self.integer(0, i64.MAX, "u64")?
         Result.Ok(value as u64)
     }
 
-    fn deserialize_usize(mut self): Result<usize, DeError> {
+    fn deserialize_usize(&mut self): Result<usize, DeError> {
         let value = self.integer(0, i64.MAX, "usize")?
         Result.Ok(value as usize)
     }
 
-    fn deserialize_f32(mut self): Result<f32, DeError> {
+    fn deserialize_f32(&mut self): Result<f32, DeError> {
         let i = self.leaf(KIND_FLOAT, "a float")?
         Result.Ok(self.nodes[i].fraction as f32)
     }
 
-    fn deserialize_f64(mut self): Result<f64, DeError> {
+    fn deserialize_f64(&mut self): Result<f64, DeError> {
         let i = self.leaf(KIND_FLOAT, "a float")?
         Result.Ok(self.nodes[i].fraction)
     }
 
-    fn deserialize_char(mut self): Result<char, DeError> {
+    fn deserialize_char(&mut self): Result<char, DeError> {
         let i = self.leaf(KIND_STRING, "a string")?
         let text = self.nodes[i].text.clone()
         let mut count: usize = 0
@@ -2537,12 +2537,12 @@ Reader : Deserializer {
         Result.Ok(only)
     }
 
-    fn deserialize_str(mut self): Result<String, DeError> {
+    fn deserialize_str(&mut self): Result<String, DeError> {
         let i = self.leaf(KIND_STRING, "a string")?
         Result.Ok(self.nodes[i].text.clone())
     }
 
-    fn deserialize_bytes(mut self): Result<List<u8>, DeError> {
+    fn deserialize_bytes(&mut self): Result<List<u8>, DeError> {
         let i = self.leaf(KIND_ARRAY, "an array")?
         let mut out = List<u8>.new()
         let mut k: usize = 0
@@ -2561,7 +2561,7 @@ Reader : Deserializer {
         Result.Ok(out)
     }
 
-    fn begin_seq(mut self): Result<(), DeError> {
+    fn begin_seq(&mut self): Result<(), DeError> {
         let i = self.current()?
         if self.nodes[i].kind != KIND_ARRAY {
             return Result.Err(self.mismatch(i, "an array"))
@@ -2570,16 +2570,16 @@ Reader : Deserializer {
         Result.Ok(())
     }
 
-    fn has_next_seq_element(mut self): Result<bool, DeError> {
+    fn has_next_seq_element(&mut self): Result<bool, DeError> {
         Result.Ok(self.more())
     }
 
-    fn end_seq(mut self): Result<(), DeError> {
+    fn end_seq(&mut self): Result<(), DeError> {
         self.close()
         Result.Ok(())
     }
 
-    fn begin_map(mut self): Result<(), DeError> {
+    fn begin_map(&mut self): Result<(), DeError> {
         let i = self.current()?
         if self.nodes[i].kind != KIND_TABLE {
             return Result.Err(self.mismatch(i, "a table"))
@@ -2588,21 +2588,21 @@ Reader : Deserializer {
         Result.Ok(())
     }
 
-    fn has_next_map_entry(mut self): Result<bool, DeError> {
+    fn has_next_map_entry(&mut self): Result<bool, DeError> {
         Result.Ok(self.more())
     }
 
-    fn map_key(mut self): Result<String, DeError> {
+    fn map_key(&mut self): Result<String, DeError> {
         let i = self.current()?
         Result.Ok(self.nodes[i].key.clone())
     }
 
-    fn end_map(mut self): Result<(), DeError> {
+    fn end_map(&mut self): Result<(), DeError> {
         self.close()
         Result.Ok(())
     }
 
-    fn begin_struct(mut self, name: str): Result<(), DeError> {
+    fn begin_struct(&mut self, name: str): Result<(), DeError> {
         let i = self.current()?
         if self.nodes[i].kind != KIND_TABLE {
             return Result.Err(self.mismatch(i, "a table"))
@@ -2611,21 +2611,21 @@ Reader : Deserializer {
         Result.Ok(())
     }
 
-    fn has_next_field(mut self): Result<bool, DeError> {
+    fn has_next_field(&mut self): Result<bool, DeError> {
         Result.Ok(self.more())
     }
 
-    fn field_name(mut self): Result<String, DeError> {
+    fn field_name(&mut self): Result<String, DeError> {
         let i = self.current()?
         Result.Ok(self.nodes[i].key.clone())
     }
 
-    fn end_struct(mut self): Result<(), DeError> {
+    fn end_struct(&mut self): Result<(), DeError> {
         self.close()
         Result.Ok(())
     }
 
-    fn begin_enum(mut self, name: str): Result<(), DeError> {
+    fn begin_enum(&mut self, name: str): Result<(), DeError> {
         if name == "Option" {
             self.enums.push(EFrame { option: true, object: false })
             return Result.Ok(())
@@ -2643,7 +2643,7 @@ Reader : Deserializer {
         Result.Err(syntax_error("expected a variant: a string or a table with one key", self.nodes[i].span))
     }
 
-    fn variant_name(mut self): Result<String, DeError> {
+    fn variant_name(&mut self): Result<String, DeError> {
         if self.enums.is_empty() {
             return Result.Err(DeError.new("a variant name outside an enum"))
         }
@@ -2662,7 +2662,7 @@ Reader : Deserializer {
         Result.Ok(name)
     }
 
-    fn begin_variant_payload(mut self, arity: usize): Result<(), DeError> {
+    fn begin_variant_payload(&mut self, arity: usize): Result<(), DeError> {
         if self.enums.is_empty() {
             return Result.Err(DeError.new("a variant payload outside an enum"))
         }
@@ -2692,11 +2692,11 @@ Reader : Deserializer {
         Result.Ok(())
     }
 
-    fn variant_payload_field(mut self, index: usize): Result<(), DeError> {
+    fn variant_payload_field(&mut self, index: usize): Result<(), DeError> {
         Result.Ok(())
     }
 
-    fn end_variant_payload(mut self, arity: usize): Result<(), DeError> {
+    fn end_variant_payload(&mut self, arity: usize): Result<(), DeError> {
         if self.enums.is_empty() {
             return Result.Err(DeError.new("a variant payload outside an enum"))
         }
@@ -2724,14 +2724,14 @@ Reader : Deserializer {
 ///     qty: u32,
 /// }
 /// let doc = toml.parse("name = \"Ink\"\nqty = 12\n").unwrap()
-/// let setting: Setting = toml.from_value<Setting>(doc).unwrap()
+/// let setting: Setting = toml.from_value<Setting>(&doc).unwrap()
 /// assert_eq(setting.name.as_str(), "Ink")
 /// ```
-fn from_value<T: Deserialize>(value: Value): Result<T, DeError> {
+fn from_value<T: Deserialize>(value: &Value): Result<T, DeError> {
     let mut flat = Flatten { nodes: List<Node>.new() }
-    flat.value(value, String.new(), zero_span(), zero_span())
+    flat.value(value, &String.new(), zero_span(), zero_span())
     let mut reader = Reader { nodes: flat.nodes, frames: List<RFrame>.new(), enums: List<EFrame>.new() }
-    T.deserialize(mut reader)
+    T.deserialize(&mut reader)
 }
 
 /// Reads a `T` from TOML text (TOML2-TOML15). The text must parse as a table.
@@ -2747,7 +2747,7 @@ fn from_value<T: Deserialize>(value: Value): Result<T, DeError> {
 /// ```
 fn from_str<T: Deserialize>(text: str): Result<T, DeError> {
     let document = parse(text)?
-    from_value(document)
+    from_value(&document)
 }
 
 // Tests moved from tests/s3_serialize (issue #1145).
@@ -2794,7 +2794,7 @@ test "toml" {
         weights,
         note: 'é',
     }
-    let text = to_string(value).unwrap()
+    let text = to_string(&value).unwrap()
     testout.text(format("{}", text))
     let read: Result<Config, DeError> = from_str(text.as_str())
     let back = read.unwrap()
@@ -2820,7 +2820,7 @@ test "toml" {
         weights: no_weights,
         note: 'x',
     }
-    let text2 = to_string(without).unwrap()
+    let text2 = to_string(&without).unwrap()
     testout.text(format("{}", text2))
     let missed: Result<Config, DeError> = from_str(text2.as_str())
     testout.line(format("{}", missed.unwrap_err().to_string()))
@@ -2844,7 +2844,7 @@ test "toml" {
 
     let document = "when = 1979-05-27T07:32:00.5Z\nlist = [ {{ x = 1 }}, {{ x = 2 }} ]\n"
     match parse(document) {
-        Result.Ok(value) => testout.text(format("{}", render(value).unwrap())),
+        Result.Ok(value) => testout.text(format("{}", render(&value).unwrap())),
         Result.Err(e) => testout.line(format("{}", e.to_string())),
     }
     match parse("a = 1\na = 2\n") {
@@ -2908,7 +2908,7 @@ test "toml" {
 // and a rejected document shows its error with the line and column (TOML16).
 
 priv fn test_canonical(text: str): String {
-    render(parse(text).unwrap()).unwrap()
+    render(&parse(text).unwrap()).unwrap()
 }
 
 priv fn test_error(text: str): String {
@@ -3052,12 +3052,12 @@ test "the framework mapping and the strict reader (TOML14, TOML15)" {
     let mut m = Map<String, i32>.new()
     m.insert("b".to_string(), 2)
     m.insert("a".to_string(), 1)
-    assert_eq(to_string(TestWeights { m }).unwrap().as_str(), "[m]\na = 1\nb = 2\n")?
-    assert_eq(to_string(TestFloat { v: 2.0 }).unwrap().as_str(), "v = 2.0\n")?
-    assert_eq(to_string(TestLetter { c: 'é' }).unwrap().as_str(), "c = \"é\"\n")?
-    assert_eq(to_string(TestBig { v: 9223372036854775807 }).unwrap().as_str(), "v = 9223372036854775807\n")?
+    assert_eq(to_string(&TestWeights { m }).unwrap().as_str(), "[m]\na = 1\nb = 2\n")?
+    assert_eq(to_string(&TestFloat { v: 2.0 }).unwrap().as_str(), "v = 2.0\n")?
+    assert_eq(to_string(&TestLetter { c: 'é' }).unwrap().as_str(), "c = \"é\"\n")?
+    assert_eq(to_string(&TestBig { v: 9223372036854775807 }).unwrap().as_str(), "v = 9223372036854775807\n")?
     assert(
-        to_string(TestBig { v: u64.MAX })
+        to_string(&TestBig { v: u64.MAX })
             .unwrap_err()
             .to_string()
             .starts_with(
@@ -3068,9 +3068,9 @@ test "the framework mapping and the strict reader (TOML14, TOML15)" {
     list.push(Option.Some(1))
     list.push(Option.None)
     assert(
-        to_string(TestMaybe { v: list }).unwrap_err().to_string().starts_with("an Option.None has no TOML form here"),
+        to_string(&TestMaybe { v: list }).unwrap_err().to_string().starts_with("an Option.None has no TOML form here"),
     )?
-    assert_eq(to_string(5).unwrap_err().to_string().as_str(), "a TOML document must be a table")?
+    assert_eq(to_string(&5).unwrap_err().to_string().as_str(), "a TOML document must be a table")?
 
     assert_eq(from_str<TestFloat>("v = 1.5\n").unwrap().v, 1.5)?
     assert_eq(

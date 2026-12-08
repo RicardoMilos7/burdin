@@ -11,23 +11,23 @@ struct Counter {
 }
 
 Counter {
-    fn value(self): i32 {
+    fn value(&self): i32 {
         self.n
     }
 }
 
-fn String.shout(self): String {
+fn String.shout(&self): String {
     let mut out = String.new()
-    out.push_str(self)
+    out.push_str(*self)
     out.push_str("!")
     out
 }
 
-fn Point.manhattan(self): i32 {
+fn Point.manhattan(&self): i32 {
     self.x.abs() + self.y.abs()
 }
 
-fn Counter.bump(mut self) {
+fn Counter.bump(&mut self) {
     self.n = self.n + 1
 }
 
@@ -35,7 +35,7 @@ fn i32.doubled(self): i32 {
     self * 2
 }
 
-fn List<T>.count_all(self): usize {
+fn List<T>.count_all(&self): usize {
     self.len()
 }
 
@@ -51,5 +51,5 @@ test "an extension called through its receiver type" {
     assert_eq(List<i32>.count_all(xs), 3)?
     let mut c = Counter { n: 1 }
     Counter.bump(c)
-    assert_eq(Counter.value(c), 2)?
+    assert_eq(Counter.value(&c), 2)?
 }

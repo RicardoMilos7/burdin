@@ -292,7 +292,7 @@ priv fn decimal_len(value: u64): usize {
 
 /// Appends `value` in decimal to `out`, zero padded on the left to at least `width` digits. The digits are made in a
 /// stack buffer, least significant first and dividing only by the constant 10, with no temporary `String`.
-priv fn push_padded(mut out: List<u8>, value: u64, width: usize) {
+priv fn push_padded(out: &mut List<u8>, value: u64, width: usize) {
     // `u64` has at most 20 digits; a wider field is zeros on the left.
     let mut digits: [u8; 20] = [0; 20]
     let mut len: usize = 0
@@ -316,14 +316,14 @@ priv fn push_padded(mut out: List<u8>, value: u64, width: usize) {
 }
 
 /// Appends the bytes of `text` to `out`.
-priv fn push_text(mut out: List<u8>, text: str) {
+priv fn push_text(out: &mut List<u8>, text: str) {
     for b in text.as_bytes() {
         out.push(b)
     }
 }
 
 /// The bytes built by the functions above as a `String`, without copying them.
-priv fn into_text(own bytes: List<u8>): String {
+priv fn into_text(bytes: List<u8>): String {
     // Safety: only ASCII bytes and whole `str` runs were pushed, so `bytes` is UTF-8.
     unsafe { __bytes_into_string(bytes) }
 }
@@ -342,40 +342,40 @@ priv fn trim_fraction(fraction: u64, digits: usize): (u64, usize) {
 
 /// Appends `value` in units of `unit` nanoseconds to `out`, with a fraction when there is one and no trailing zeros
 /// (`1.5`, `250`), then `suffix`. `digits` is the number of decimal digits of the fraction in `unit` (9 for seconds).
-priv fn push_scaled(mut out: List<u8>, value: u64, unit: u64, digits: usize, suffix: str) {
-    push_padded(mut out, value / unit, 1)
+priv fn push_scaled(out: &mut List<u8>, value: u64, unit: u64, digits: usize, suffix: str) {
+    push_padded(out, value / unit, 1)
     let fraction = value % unit
     if fraction != 0 {
         let (rest, width) = trim_fraction(fraction, digits)
         out.push(46)
-        push_padded(mut out, rest, width)
+        push_padded(out, rest, width)
     }
-    push_text(mut out, suffix)
+    push_text(out, suffix)
 }
 
 Duration : Display {
     /// Writes the duration in its largest whole unit: `1.5s`, `250ms`, `42µs`, `7ns`. Width, fill, and alignment
     /// apply; the precision does not.
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(self, f: &mut Formatter) {
         let n = self.nanos
         // The longest text, `18446744073.709551615s`, is 22 bytes, so this is the only allocation.
         let mut bytes = List<u8>.with_capacity(22)
         if n >= 1_000_000_000 {
-            push_scaled(mut bytes, n, 1_000_000_000, 9, "s")
+            push_scaled(&mut bytes, n, 1_000_000_000, 9, "s")
         } else if n >= 1_000_000 {
-            push_scaled(mut bytes, n, 1_000_000, 6, "ms")
+            push_scaled(&mut bytes, n, 1_000_000, 6, "ms")
         } else if n >= 1_000 {
-            push_scaled(mut bytes, n, 1_000, 3, "µs")
+            push_scaled(&mut bytes, n, 1_000, 3, "µs")
         } else {
-            push_scaled(mut bytes, n, 1, 0, "ns")
+            push_scaled(&mut bytes, n, 1, 0, "ns")
         }
         f.pad_plain(into_text(bytes).as_str())
     }
 }
 
 Duration : Debug {
-    fn debug(self, mut f: Formatter) {
-        self.fmt(mut f)
+    fn debug(self, f: &mut Formatter) {
+        self.fmt(f)
     }
 }
 
@@ -637,7 +637,7 @@ enum Weekday : Copy, Clone, Eq, Ord, Hash, Debug {
 }
 
 Weekday : Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(self, f: &mut Formatter) {
         let name = match self {
             Weekday.Monday => "Monday",
             Weekday.Tuesday => "Tuesday",
@@ -732,11 +732,11 @@ priv fn zero_padded_len(n: i64, width: usize): usize {
 }
 
 /// Appends `n` to `out`, with its sign, zero padded to at least `width` digits.
-priv fn push_zero_padded(mut out: List<u8>, n: i64, width: usize) {
+priv fn push_zero_padded(out: &mut List<u8>, n: i64, width: usize) {
     if n < 0 {
         out.push(45)
     }
-    push_padded(mut out, n.abs_diff(0), width)
+    push_padded(out, n.abs_diff(0), width)
 }
 
 /// The value and the width of the `format` field `code` (the byte after a `%`), or `None` when `code` names no field.
@@ -790,13 +790,13 @@ priv fn fraction_len(nanosecond: u32): usize {
 }
 
 /// Appends the fraction of a second as `.` and its digits without trailing zeros, or nothing for zero.
-priv fn push_fraction(mut out: List<u8>, nanosecond: u32) {
+priv fn push_fraction(out: &mut List<u8>, nanosecond: u32) {
     if nanosecond == 0 {
         return
     }
     let (value, width) = trim_fraction(nanosecond as u64, 9)
     out.push(46)
-    push_padded(mut out, value, width)
+    push_padded(out, value, width)
 }
 
 DateTime {
@@ -938,7 +938,7 @@ DateTime {
                 i = i + 1
                 continue
             }
-            push_text(mut out, pattern[start..i])
+            push_text(&mut out, pattern[start..i])
             if i + 1 == bytes.len() {
                 out.push(37)
                 i = i + 1
@@ -946,7 +946,7 @@ DateTime {
                 let code = bytes[i + 1]
                 match date_field(self, code) {
                     Option.Some((value, width)) => {
-                        push_zero_padded(mut out, value, width)
+                        push_zero_padded(&mut out, value, width)
                         i = i + 2
                     }
                     Option.None => {
@@ -959,7 +959,7 @@ DateTime {
             }
             start = i
         }
-        push_text(mut out, pattern[start..i])
+        push_text(&mut out, pattern[start..i])
         into_text(out)
     }
 }
@@ -967,21 +967,21 @@ DateTime {
 DateTime : Display {
     /// Writes the date and time as ISO 8601 in UTC: `2026-11-17T09:41:07Z`, with the fraction of a second
     /// (without trailing zeros) before the `Z` when it is not zero.
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(self, f: &mut Formatter) {
         let pattern = "%Y-%m-%dT%H:%M:%S"
         let mut bytes = List<u8>.with_capacity(format_len(self, pattern) + fraction_len(self.nanosecond) + 1)
-        push_zero_padded(mut bytes, self.year as i64, 4)
+        push_zero_padded(&mut bytes, self.year as i64, 4)
         bytes.push(45)
-        push_padded(mut bytes, self.month as u64, 2)
+        push_padded(&mut bytes, self.month as u64, 2)
         bytes.push(45)
-        push_padded(mut bytes, self.day as u64, 2)
+        push_padded(&mut bytes, self.day as u64, 2)
         bytes.push(84)
-        push_padded(mut bytes, self.hour as u64, 2)
+        push_padded(&mut bytes, self.hour as u64, 2)
         bytes.push(58)
-        push_padded(mut bytes, self.minute as u64, 2)
+        push_padded(&mut bytes, self.minute as u64, 2)
         bytes.push(58)
-        push_padded(mut bytes, self.second as u64, 2)
-        push_fraction(mut bytes, self.nanosecond)
+        push_padded(&mut bytes, self.second as u64, 2)
+        push_fraction(&mut bytes, self.nanosecond)
         bytes.push(90)
         f.pad_plain(into_text(bytes).as_str())
     }
@@ -1004,14 +1004,14 @@ interface Clock {
     /// let clock = ManualClock.new(SystemTime.unix_epoch())
     /// assert_eq(clock.now(), Instant.from_start(Duration.zero()))
     /// ```
-    fn now(self): Instant
+    fn now(&self): Instant
     /// A reading of the real-time clock.
     ///
     /// ```
     /// let clock = ManualClock.new(SystemTime.from_unix_secs(7))
     /// assert_eq(clock.system_time().unix_secs(), 7)
     /// ```
-    fn system_time(self): SystemTime
+    fn system_time(&self): SystemTime
 }
 
 /// The clock of the operating system. It is zero-sized.
@@ -1023,11 +1023,11 @@ interface Clock {
 struct SystemClock {}
 
 SystemClock : Clock {
-    fn now(self): Instant {
+    fn now(&self): Instant {
         Instant.now()
     }
 
-    fn system_time(self): SystemTime {
+    fn system_time(&self): SystemTime {
         SystemTime.now()
     }
 }
@@ -1066,7 +1066,7 @@ ManualClock {
     /// clock.advance(Duration.from_secs(5))
     /// assert_eq(clock.system_time().unix_secs(), 5)
     /// ```
-    fn advance(mut self, d: Duration) {
+    fn advance(&mut self, d: Duration) {
         self.instant = self.instant.checked_add(d).unwrap()
         self.system = self.system.checked_add(d).unwrap()
     }
@@ -1078,17 +1078,17 @@ ManualClock {
     /// clock.set_system_time(SystemTime.from_unix_secs(100))
     /// assert_eq(clock.system_time().unix_secs(), 100)
     /// ```
-    fn set_system_time(mut self, time: SystemTime) {
+    fn set_system_time(&mut self, time: SystemTime) {
         self.system = time
     }
 }
 
 ManualClock : Clock {
-    fn now(self): Instant {
+    fn now(&self): Instant {
         self.instant
     }
 
-    fn system_time(self): SystemTime {
+    fn system_time(&self): SystemTime {
         self.system
     }
 }
@@ -1454,15 +1454,15 @@ priv struct Timer {
     limit: Duration,
 }
 
-priv fn start_timer<C: Clock>(clock: C, limit: Duration): Timer {
+priv fn start_timer<C: Clock>(clock: &C, limit: Duration): Timer {
     Timer { started: clock.now(), limit: limit }
 }
 
-priv fn expired<C: Clock>(timer: Timer, clock: C): bool {
+priv fn expired<C: Clock>(timer: &Timer, clock: &C): bool {
     clock.now().duration_since(timer.started) >= timer.limit
 }
 
-priv fn measure<C: Clock>(clock: C, since: Instant): Duration {
+priv fn measure<C: Clock>(clock: &C, since: Instant): Duration {
     clock.now().duration_since(since)
 }
 
@@ -1478,28 +1478,28 @@ test "time clock" {
     testout.line(format("wall clock after 2020 {SystemTime.now().unix_secs() > 1_577_836_800}"))
     let real = SystemClock {}
     let began = real.now()
-    testout.line(format("real elapsed {measure(real, began) < Duration.from_secs(30)}"))
+    testout.line(format("real elapsed {measure(&real, began) < Duration.from_secs(30)}"))
 
     let mut clock = ManualClock.new(SystemTime.from_unix_secs(1_700_000_000))
     let start = clock.now()
-    testout.line(format("manual {measure(clock, start)}"))
+    testout.line(format("manual {measure(&clock, start)}"))
     clock.advance(Duration.from_millis(1500))
-    testout.line(format("manual {measure(clock, start)}"))
+    testout.line(format("manual {measure(&clock, start)}"))
     let at = clock.system_time().unix_secs()
     clock.advance(Duration.from_secs(2))
     testout.line(format("manual system {at} {clock.system_time().unix_secs()}"))
     clock.set_system_time(SystemTime.from_unix_secs(100))
-    testout.line(format("jump {clock.system_time().unix_secs()} {measure(clock, start)}"))
+    testout.line(format("jump {clock.system_time().unix_secs()} {measure(&clock, start)}"))
 
     let mut c = ManualClock.new(SystemTime.unix_epoch())
-    let timer = start_timer(c, Duration.from_millis(250))
+    let timer = start_timer(&c, Duration.from_millis(250))
     c.advance(Duration.from_millis(250))
     testout.line(format("generic {c.now().since_start()} {c.now().duration_since(timer.started)}"))
     let mut d = ManualClock.new(SystemTime.unix_epoch())
-    let t2 = start_timer(d, Duration.from_secs(1))
-    let early = expired(t2, d)
+    let t2 = start_timer(&d, Duration.from_secs(1))
+    let early = expired(&t2, &d)
     d.advance(Duration.from_secs(1))
-    testout.line(format("expired {early} {expired(t2, d)}"))
+    testout.line(format("expired {early} {expired(&t2, &d)}"))
     assert_eq(testout.taken(), testout.lines([
             "monotonic true",
             "sleep true",

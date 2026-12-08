@@ -228,6 +228,13 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let p = self.builder.build_load(self.ptr_ty(), ptr_slot, "heap").map_err(llvm_err)?;
                 Ok(Some(p.into_pointer_value()))
             }
+            // A view of a place in an `any`: spilled so the callee can borrow it, but never dropped (AN3).
+            tir::ExprKind::AnyView { place, vtable, .. } => {
+                let view = self.any_view(place, *vtable)?;
+                let slot = self.alloca(self.any_ty.into(), "any.view")?;
+                self.builder.build_store(slot, view).map_err(llvm_err)?;
+                Ok(Some(slot))
+            }
             tir::ExprKind::PtrDeref(base) => {
                 let Some(v) = self.expr_mode(base, Mode::Use)? else { return Ok(None) };
                 let ptr = v.into_pointer_value();

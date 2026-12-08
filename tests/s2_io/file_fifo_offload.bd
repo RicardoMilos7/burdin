@@ -25,7 +25,7 @@ fn main() {
             options.read(true)
             let mut file = options.open("pipe").unwrap()
             let mut buf = List<u8>.new()
-            let n = file.read(mut buf, 64).unwrap()
+            let n = file.read(&mut buf, 64).unwrap()
             println("fifo read {} bytes", n)
         })
         s.spawn(|| {

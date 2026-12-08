@@ -51,7 +51,7 @@ annotation tag on field {
 }
 
 interface Encode {
-    fn encode(self): String {
+    fn encode(&self): String {
         let mut out = String.new()
         if Self.has<Table>() {
             out.push_str(Self.get<Table>().unwrap().name)
@@ -104,7 +104,7 @@ enum Color {
     Green
 }
 
-fn validate<T>(x: T): bool {
+fn validate<T>(x: &T): bool {
     let mut ok = true
     for f in T.fields {
         if f.has<Range>() {
@@ -129,7 +129,7 @@ fn main() {
     }
 
     let bad = User { name: String.from("bob"), age: 200, cache: 0, jobs: 1 }
-    println("valid={}, out_of_range={}", validate(u), validate(bad))
+    println("valid={}, out_of_range={}", validate(&u), validate(&bad))
 
     for f in User.fields {
         if f.name == "jobs" {

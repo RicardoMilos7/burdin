@@ -54,6 +54,6 @@ test "structural diff on multiline string" {
 
 test "soft assertions collect multiple failures" {
     check(false, "first failure")
-    check_eq(1, 2, "second failure")
+    check_eq(&1, &2, "second failure")
     check(true, "passes")
 }

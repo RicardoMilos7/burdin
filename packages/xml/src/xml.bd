@@ -68,7 +68,7 @@ Attribute {
     /// assert(xml.Attribute.new("xmlns:p", "urn:p").is_declaration())
     /// assert(!xml.Attribute.new("id", "1").is_declaration())
     /// ```
-    fn is_declaration(self): bool {
+    fn is_declaration(&self): bool {
         self.name.as_str() == "xmlns" || self.name.starts_with("xmlns:")
     }
 
@@ -79,7 +79,7 @@ Attribute {
     /// assert_eq(xml.Attribute.new("xml:lang", "en").prefix().as_str(), "xml")
     /// assert_eq(xml.Attribute.new("id", "1").prefix().as_str(), "")
     /// ```
-    fn prefix(self): String {
+    fn prefix(&self): String {
         __prefix_of(self.name.as_str())
     }
 
@@ -90,7 +90,7 @@ Attribute {
     /// assert_eq(xml.Attribute.new("xml:lang", "en").local_name().as_str(), "lang")
     /// assert_eq(xml.Attribute.new("id", "1").local_name().as_str(), "id")
     /// ```
-    fn local_name(self): String {
+    fn local_name(&self): String {
         __local_of(self.name.as_str())
     }
 }
@@ -201,8 +201,8 @@ Node {
     ///     _ => assert(false),
     /// }
     /// ```
-    fn copy(self): Node {
-        match self {
+    fn copy(&self): Node {
+        match *self {
             Node.Element(e) => Node.Element(Heap.new((*e).copy())),
             Node.Text(t) => Node.Text(t.clone()),
             Node.CData(t) => Node.CData(t.clone()),
@@ -218,18 +218,18 @@ Node {
     /// assert(xml.Node.Text("  \n".to_string()).is_blank_text())
     /// assert(!xml.Node.CData(" ".to_string()).is_blank_text())
     /// ```
-    fn is_blank_text(self): bool {
-        match self {
+    fn is_blank_text(&self): bool {
+        match *self {
             Node.Text(t) => __is_blank(t.as_str()),
             // lint: allow(else_on_local_enum)
             else => false,
         }
     }
 
-    priv fn write_to(self, mut out: String, pretty: bool, level: usize): Result<(), DeError> {
-        match self {
-            Node.Element(e) => (*e).write_to(mut out, pretty, level),
-            Node.Text(t) => __escape_text(mut out, t.as_str()),
+    priv fn write_to(&self, out: &mut String, pretty: bool, level: usize): Result<(), DeError> {
+        match *self {
+            Node.Element(e) => (*e).write_to(out, pretty, level),
+            Node.Text(t) => __escape_text(out, t.as_str()),
             Node.CData(t) => {
                 __check_chars(t.as_str())?
                 if t.find_str("]]>").is_some() {
@@ -309,7 +309,7 @@ Element {
     /// assert_eq(xml.Element.new("svg:rect").prefix().as_str(), "svg")
     /// assert_eq(xml.Element.new("item").prefix().as_str(), "")
     /// ```
-    fn prefix(self): String {
+    fn prefix(&self): String {
         __prefix_of(self.name.as_str())
     }
 
@@ -320,14 +320,14 @@ Element {
     /// assert_eq(xml.Element.new("svg:rect").local_name().as_str(), "rect")
     /// assert_eq(xml.Element.new("item").local_name().as_str(), "item")
     /// ```
-    fn local_name(self): String {
+    fn local_name(&self): String {
         __local_of(self.name.as_str())
     }
 
     // ----- building
 
     /// Whether an attribute of this element has the namespace and local name of `other` (a declaration never does).
-    priv fn has_same_expanded_name(self, other: Attribute): bool {
+    priv fn has_same_expanded_name(&self, other: &Attribute): bool {
         if other.namespace.len() == 0 {
             return false
         }
@@ -345,7 +345,7 @@ Element {
     }
 
     /// The index of the attribute `name`.
-    priv fn attr_index(self, name: str): Option<usize> {
+    priv fn attr_index(&self, name: str): Option<usize> {
         let mut i: usize = 0
         while i < self.attributes.len() {
             if self.attributes[i].name.as_str() == name {
@@ -365,7 +365,7 @@ Element {
     /// el.set_attr("id", "2")
     /// assert_eq(el.attr("id").unwrap().as_str(), "2")
     /// ```
-    fn set_attr(mut self, name: str, value: str) {
+    fn set_attr(&mut self, name: str, value: str) {
         match self.attr_index(name) {
             Option.Some(i) => self.attributes[i].value = value.to_string(),
             Option.None => self.attributes.push(Attribute.new(name, value)),
@@ -381,7 +381,7 @@ Element {
     /// el.set_attr_ns("p:name", "urn:p", "v")
     /// assert_eq(el.attr_ns("urn:p", "name").unwrap().as_str(), "v")
     /// ```
-    fn set_attr_ns(mut self, name: str, namespace: str, value: str) {
+    fn set_attr_ns(&mut self, name: str, namespace: str, value: str) {
         self.set_attr(name, value)
         match self.attr_index(name) {
             Option.Some(i) => self.attributes[i].namespace = namespace.to_string(),
@@ -402,7 +402,7 @@ Element {
     /// assert(el.remove_attr("id"))
     /// assert(!el.remove_attr("id"))
     /// ```
-    fn remove_attr(mut self, name: str): bool {
+    fn remove_attr(&mut self, name: str): bool {
         match self.attr_index(name) {
             Option.Some(i) => {
                 self.attributes.remove(i)
@@ -420,7 +420,7 @@ Element {
     /// el.declare_namespace("p", "urn:p")
     /// assert_eq(el.lookup_namespace("p").unwrap().as_str(), "urn:p")
     /// ```
-    fn declare_namespace(mut self, prefix: str, uri: str) {
+    fn declare_namespace(&mut self, prefix: str, uri: str) {
         if prefix.len() == 0 {
             self.set_attr("xmlns", uri)
         } else {
@@ -436,7 +436,7 @@ Element {
     /// el.set_namespace("urn:a")
     /// assert_eq(el.to_xml().unwrap().as_str(), "<a xmlns=\"urn:a\"/>")
     /// ```
-    fn set_namespace(mut self, uri: str) {
+    fn set_namespace(&mut self, uri: str) {
         self.namespace = uri.to_string()
         let prefix = self.prefix()
         self.declare_namespace(prefix.as_str(), uri)
@@ -450,7 +450,7 @@ Element {
     /// root.push_child(xml.Element.new("item"))
     /// assert_eq(root.elements().len(), 1)
     /// ```
-    fn push_child(mut self, own child: Element) {
+    fn push_child(&mut self, child: Element) {
         self.children.push(Node.Element(Heap.new(child)))
     }
 
@@ -462,7 +462,7 @@ Element {
     /// el.push_text("hi")
     /// assert_eq(el.to_xml().unwrap().as_str(), "<a>hi</a>")
     /// ```
-    fn push_text(mut self, text: str) {
+    fn push_text(&mut self, text: str) {
         self.children.push(Node.Text(text.to_string()))
     }
 
@@ -474,7 +474,7 @@ Element {
     /// el.push_cdata("x<y")
     /// assert_eq(el.to_xml().unwrap().as_str(), "<a><![CDATA[x<y]]></a>")
     /// ```
-    fn push_cdata(mut self, text: str) {
+    fn push_cdata(&mut self, text: str) {
         self.children.push(Node.CData(text.to_string()))
     }
 
@@ -486,7 +486,7 @@ Element {
     /// el.push_comment("note")
     /// assert_eq(el.to_xml().unwrap().as_str(), "<a><!--note--></a>")
     /// ```
-    fn push_comment(mut self, text: str) {
+    fn push_comment(&mut self, text: str) {
         self.children.push(Node.Comment(text.to_string()))
     }
 
@@ -498,7 +498,7 @@ Element {
     /// el.push_instruction("pi", "data")
     /// assert_eq(el.to_xml().unwrap().as_str(), "<a><?pi data?></a>")
     /// ```
-    fn push_instruction(mut self, target: str, data: str) {
+    fn push_instruction(&mut self, target: str, data: str) {
         self.children.push(Node.Pi(Instruction { target: target.to_string(), data: data.to_string() }))
     }
 
@@ -509,7 +509,7 @@ Element {
     /// let el = xml.Element.new("a").with_attr("id", "1")
     /// assert_eq(el.to_xml().unwrap().as_str(), "<a id=\"1\"/>")
     /// ```
-    fn with_attr(own self, name: str, value: str): Element {
+    fn with_attr(self, name: str, value: str): Element {
         let mut element = self
         element.set_attr(name, value)
         element
@@ -522,7 +522,7 @@ Element {
     /// let el = xml.Element.new("a").with_namespace("urn:a")
     /// assert_eq(el.to_xml().unwrap().as_str(), "<a xmlns=\"urn:a\"/>")
     /// ```
-    fn with_namespace(own self, uri: str): Element {
+    fn with_namespace(self, uri: str): Element {
         let mut element = self
         element.set_namespace(uri)
         element
@@ -535,7 +535,7 @@ Element {
     /// let el = xml.Element.new("a").with_child(xml.Element.new("b"))
     /// assert_eq(el.to_xml().unwrap().as_str(), "<a><b/></a>")
     /// ```
-    fn with_child(own self, own child: Element): Element {
+    fn with_child(self, child: Element): Element {
         let mut element = self
         element.push_child(child)
         element
@@ -548,7 +548,7 @@ Element {
     /// let el = xml.Element.new("a").with_text("hi")
     /// assert_eq(el.to_xml().unwrap().as_str(), "<a>hi</a>")
     /// ```
-    fn with_text(own self, text: str): Element {
+    fn with_text(self, text: str): Element {
         let mut element = self
         element.push_text(text)
         element
@@ -564,7 +564,7 @@ Element {
     /// assert_eq(el.attr("id").unwrap().as_str(), "1")
     /// assert(el.attr("missing").is_none())
     /// ```
-    fn attr(self, name: str): Option<String> {
+    fn attr(&self, name: str): Option<String> {
         match self.attr_index(name) {
             Option.Some(i) => Option.Some(self.attributes[i].value.clone()),
             Option.None => Option.None,
@@ -579,7 +579,7 @@ Element {
     /// assert(el.has_attr("id"))
     /// assert(!el.has_attr("class"))
     /// ```
-    fn has_attr(self, name: str): bool {
+    fn has_attr(&self, name: str): bool {
         self.attr(name).is_some()
     }
 
@@ -592,7 +592,7 @@ Element {
     /// el.set_attr_ns("p:name", "urn:p", "v")
     /// assert_eq(el.attr_ns("urn:p", "name").unwrap().as_str(), "v")
     /// ```
-    fn attr_ns(self, namespace: str, local: str): Option<String> {
+    fn attr_ns(&self, namespace: str, local: str): Option<String> {
         let mut i: usize = 0
         while i < self.attributes.len() {
             let found =
@@ -617,7 +617,7 @@ Element {
     /// assert_eq(el.lookup_namespace("").unwrap().as_str(), "urn:default")
     /// assert(el.lookup_namespace("p").is_none())
     /// ```
-    fn lookup_namespace(self, prefix: str): Option<String> {
+    fn lookup_namespace(&self, prefix: str): Option<String> {
         if prefix == "xml" {
             return Option.Some(XML_NAMESPACE.to_string())
         }
@@ -634,7 +634,7 @@ Element {
     /// let el = xml.Element.new("a").with_text("hi").with_child(xml.Element.new("b"))
     /// assert_eq(el.text().as_str(), "hi")
     /// ```
-    fn text(self): String {
+    fn text(&self): String {
         let mut out = String.new()
         let mut i: usize = 0
         while i < self.children.len() {
@@ -656,19 +656,19 @@ Element {
     /// let el = xml.Element.new("a").with_text("x").with_child(xml.Element.new("b").with_text("y"))
     /// assert_eq(el.text_content().as_str(), "xy")
     /// ```
-    fn text_content(self): String {
+    fn text_content(&self): String {
         let mut out = String.new()
-        self.collect_text(mut out)
+        self.collect_text(&mut out)
         out
     }
 
-    priv fn collect_text(self, mut out: String) {
+    priv fn collect_text(&self, out: &mut String) {
         let mut i: usize = 0
         while i < self.children.len() {
             match self.children[i] {
                 Node.Text(t) => out.push_str(t.as_str()),
                 Node.CData(t) => out.push_str(t.as_str()),
-                Node.Element(e) => (*e).collect_text(mut out),
+                Node.Element(e) => (*e).collect_text(out),
                 // lint: allow(else_on_local_enum)
                 else => {}
             }
@@ -684,7 +684,7 @@ Element {
     /// assert_eq(el.child("b").unwrap().text().as_str(), "1")
     /// assert(el.child("c").is_none())
     /// ```
-    fn child(self, name: str): Option<Element> {
+    fn child(&self, name: str): Option<Element> {
         let mut i: usize = 0
         while i < self.children.len() {
             match self.children[i] {
@@ -708,7 +708,7 @@ Element {
     /// let el = xml.Element.new("a").with_child(xml.Element.new("b")).with_child(xml.Element.new("c")).with_child(xml.Element.new("b"))
     /// assert_eq(el.children_named("b").len(), 2)
     /// ```
-    fn children_named(self, name: str): List<Element> {
+    fn children_named(&self, name: str): List<Element> {
         let mut out = List<Element>.new()
         let mut i: usize = 0
         while i < self.children.len() {
@@ -733,7 +733,7 @@ Element {
     /// let el = xml.Element.new("a").with_text("x").with_child(xml.Element.new("b"))
     /// assert_eq(el.elements().len(), 1)
     /// ```
-    fn elements(self): List<Element> {
+    fn elements(&self): List<Element> {
         let mut out = List<Element>.new()
         let mut i: usize = 0
         while i < self.children.len() {
@@ -754,7 +754,7 @@ Element {
     /// let doc = xml.parse("<a xmlns:p=\"urn:p\"><p:b>1</p:b></a>").unwrap()
     /// assert_eq(doc.root.child_ns("urn:p", "b").unwrap().text().as_str(), "1")
     /// ```
-    fn child_ns(self, namespace: str, local: str): Option<Element> {
+    fn child_ns(&self, namespace: str, local: str): Option<Element> {
         let mut i: usize = 0
         while i < self.children.len() {
             match self.children[i] {
@@ -778,7 +778,7 @@ Element {
     /// let doc = xml.parse("<a xmlns:p=\"urn:p\"><p:b/><b/><p:b/></a>").unwrap()
     /// assert_eq(doc.root.children_ns("urn:p", "b").len(), 2)
     /// ```
-    fn children_ns(self, namespace: str, local: str): List<Element> {
+    fn children_ns(&self, namespace: str, local: str): List<Element> {
         let mut out = List<Element>.new()
         let mut i: usize = 0
         while i < self.children.len() {
@@ -804,7 +804,7 @@ Element {
     /// let doc = xml.parse("<a><x><p:b xmlns:p=\"urn:p\"/></x></a>").unwrap()
     /// assert(doc.root.find_ns("urn:p", "b").is_some())
     /// ```
-    fn find_ns(self, namespace: str, local: str): Option<Element> {
+    fn find_ns(&self, namespace: str, local: str): Option<Element> {
         if self.is_named(namespace, local) {
             return Option.Some(self.copy())
         }
@@ -832,7 +832,7 @@ Element {
     /// let doc = xml.parse("<a xmlns:p=\"urn:p\"><p:b/></a>").unwrap()
     /// assert(doc.root.child_ns("urn:p", "b").unwrap().is_named("urn:p", "b"))
     /// ```
-    fn is_named(self, namespace: str, local: str): bool {
+    fn is_named(&self, namespace: str, local: str): bool {
         self.namespace.as_str() == namespace && self.local_name().as_str() == local
     }
 
@@ -844,7 +844,7 @@ Element {
     /// let copy = el.copy()
     /// assert_eq(copy.to_xml().unwrap().as_str(), el.to_xml().unwrap().as_str())
     /// ```
-    fn copy(self): Element {
+    fn copy(&self): Element {
         let mut out = Element {
             name: self.name.clone(),
             namespace: self.namespace.clone(),
@@ -872,9 +872,9 @@ Element {
     /// let el = xml.Element.new("a").with_attr("id", "1").with_text("x < y")
     /// assert_eq(el.to_xml().unwrap().as_str(), "<a id=\"1\">x &lt; y</a>")
     /// ```
-    fn to_xml(self): Result<String, DeError> {
+    fn to_xml(&self): Result<String, DeError> {
         let mut out = String.new()
-        self.write_to(mut out, false, 0)?
+        self.write_to(&mut out, false, 0)?
         Result.Ok(out)
     }
 
@@ -886,13 +886,13 @@ Element {
     /// let el = xml.Element.new("a").with_child(xml.Element.new("b").with_text("1"))
     /// assert_eq(el.to_xml_pretty().unwrap().as_str(), "<a>\n  <b>1</b>\n</a>")
     /// ```
-    fn to_xml_pretty(self): Result<String, DeError> {
+    fn to_xml_pretty(&self): Result<String, DeError> {
         let mut out = String.new()
-        self.write_to(mut out, true, 0)?
+        self.write_to(&mut out, true, 0)?
         Result.Ok(out)
     }
 
-    priv fn write_to(self, mut out: String, pretty: bool, level: usize): Result<(), DeError> {
+    priv fn write_to(&self, out: &mut String, pretty: bool, level: usize): Result<(), DeError> {
         if level >= MAX_DEPTH {
             return __err_too_deep()
         }
@@ -909,7 +909,7 @@ Element {
             out.push(' ')
             out.push_str(self.attributes[i].name.as_str())
             out.push_str("=\"")
-            __escape_attribute(mut out, self.attributes[i].value.as_str())?
+            __escape_attribute(out, self.attributes[i].value.as_str())?
             out.push('"')
             i = i + 1
         }
@@ -944,25 +944,25 @@ Element {
             if structural {
                 if !self.children[j].is_blank_text() {
                     out.push('\n')
-                    __indent(mut out, level + 1)
+                    __indent(out, level + 1)
                     match self.children[j] {
-                        Node.Element(e) => (*e).write_to(mut out, true, level + 1)?,
+                        Node.Element(e) => (*e).write_to(out, true, level + 1)?,
                         // lint: allow(else_on_local_enum)
-                        else => self.children[j].write_to(mut out, true, level + 1)?,
+                        else => self.children[j].write_to(out, true, level + 1)?,
                     }
                 }
             } else {
                 match self.children[j] {
-                    Node.Element(e) => (*e).write_to(mut out, false, level + 1)?,
+                    Node.Element(e) => (*e).write_to(out, false, level + 1)?,
                     // lint: allow(else_on_local_enum)
-                    else => self.children[j].write_to(mut out, false, level + 1)?,
+                    else => self.children[j].write_to(out, false, level + 1)?,
                 }
             }
             j = j + 1
         }
         if structural {
             out.push('\n')
-            __indent(mut out, level)
+            __indent(out, level)
         }
         out.push_str("</")
         out.push_str(self.name.as_str())
@@ -970,7 +970,7 @@ Element {
         Result.Ok(())
     }
 
-    priv fn flatten_into(self, mut slots: List<Slot>, depth: usize): Result<usize, DeError> {
+    priv fn flatten_into(&self, slots: &mut List<Slot>, depth: usize): Result<usize, DeError> {
         if depth >= MAX_DEPTH {
             return Result.Err(DeError.new(format("elements are nested more than {MAX_DEPTH} deep")))
         }
@@ -986,7 +986,7 @@ Element {
         while i < self.children.len() {
             match self.children[i] {
                 Node.Element(e) => {
-                    let child = (*e).flatten_into(mut slots, depth + 1)?
+                    let child = (*e).flatten_into(slots, depth + 1)?
                     slots[index].kids.push(child)
                 }
                 // lint: allow(else_on_local_enum)
@@ -1007,7 +1007,7 @@ Document {
     /// assert(doc.declaration.is_none())
     /// assert_eq(doc.root.name.as_str(), "a")
     /// ```
-    fn new(own root: Element): Document {
+    fn new(root: Element): Document {
         Document {
             declaration: Option.None,
             before: List<Node>.new(),
@@ -1023,7 +1023,7 @@ Document {
     /// let doc = xml.Document.new(xml.Element.new("a")).with_declaration()
     /// assert(doc.declaration.is_some())
     /// ```
-    fn with_declaration(own self): Document {
+    fn with_declaration(self): Document {
         let mut document = self
         document.declaration = Option.Some(Declaration.new())
         document
@@ -1036,7 +1036,7 @@ Document {
     /// let doc = xml.Document.new(xml.Element.new("a").with_text("x"))
     /// assert_eq(doc.to_xml().unwrap().as_str(), "<a>x</a>")
     /// ```
-    fn to_xml(self): Result<String, DeError> {
+    fn to_xml(&self): Result<String, DeError> {
         self.write_all(false)
     }
 
@@ -1048,15 +1048,15 @@ Document {
     /// let doc = xml.Document.new(xml.Element.new("a").with_child(xml.Element.new("b")))
     /// assert_eq(doc.to_xml_pretty().unwrap().as_str(), "<a>\n  <b/>\n</a>\n")
     /// ```
-    fn to_xml_pretty(self): Result<String, DeError> {
+    fn to_xml_pretty(&self): Result<String, DeError> {
         self.write_all(true)
     }
 
-    priv fn write_all(self, pretty: bool): Result<String, DeError> {
+    priv fn write_all(&self, pretty: bool): Result<String, DeError> {
         let mut out = String.new()
         match self.declaration {
             Option.Some(d) => {
-                __write_declaration(mut out, d)?
+                __write_declaration(&mut out, &d)?
                 if pretty {
                     out.push('\n')
                 }
@@ -1065,19 +1065,19 @@ Document {
         }
         let mut i: usize = 0
         while i < self.before.len() {
-            self.before[i].write_to(mut out, false, 0)?
+            self.before[i].write_to(&mut out, false, 0)?
             if pretty {
                 out.push('\n')
             }
             i = i + 1
         }
-        self.root.write_to(mut out, pretty, 0)?
+        self.root.write_to(&mut out, pretty, 0)?
         if pretty {
             out.push('\n')
         }
         let mut j: usize = 0
         while j < self.after.len() {
-            self.after[j].write_to(mut out, false, 0)?
+            self.after[j].write_to(&mut out, false, 0)?
             if pretty {
                 out.push('\n')
             }
@@ -1159,7 +1159,7 @@ Parser {
     /// let mut parser = xml.Parser.new("<a>")
     /// assert(parser.parse_document().is_err())
     /// ```
-    fn parse_document(mut self): Result<Document, DeError> {
+    fn parse_document(&mut self): Result<Document, DeError> {
         let mut declaration: Option<Declaration> = Option.None
         if self.starts_with_at("<?xml") && self.xml_declaration_follows() {
             declaration = Option.Some(self.parse_declaration()?)
@@ -1208,22 +1208,22 @@ Parser {
 
     // ----- scanning
 
-    priv fn at_end(self): bool {
+    priv fn at_end(&self): bool {
         self.pos >= self.text.len()
     }
 
     /// A copy of the input bytes `start` up to (not including) `end`.
-    priv fn slice_text(self, start: usize, end: usize): String {
+    priv fn slice_text(&self, start: usize, end: usize): String {
         self.text[start..end].to_string()
     }
 
     /// Appends the input bytes `start` up to (not including) `end` to `out`.
-    priv fn copy_chunk(self, mut out: String, start: usize, end: usize) {
+    priv fn copy_chunk(&self, out: &mut String, start: usize, end: usize) {
         out.push_str(self.text[start..end])
     }
 
     /// The byte `offset` bytes past the current position, or 0 past the end.
-    priv fn byte_after(self, offset: usize): u8 {
+    priv fn byte_after(&self, offset: usize): u8 {
         let bytes = self.text.as_bytes()
         if self.pos + offset >= bytes.len() {
             0
@@ -1233,7 +1233,7 @@ Parser {
     }
 
     /// The byte at the current position, or 0 at the end (callers check `at_end` first).
-    priv fn peek(self): u8 {
+    priv fn peek(&self): u8 {
         if self.pos >= self.text.len() {
             0
         } else {
@@ -1244,7 +1244,7 @@ Parser {
 
     /// Whether the input at the current position starts with `literal`. The comparison is over bytes, so a position
     /// inside a character never matches and never splits one.
-    priv fn starts_with_at(self, literal: str): bool {
+    priv fn starts_with_at(&self, literal: str): bool {
         let hay = self.text.as_bytes()
         let needle = literal.as_bytes()
         if self.pos + needle.len() > self.text.len() {
@@ -1261,7 +1261,7 @@ Parser {
     }
 
     /// Skips spaces, tabs, line feeds, and carriage returns; whether any was skipped.
-    priv fn skip_ws(mut self): bool {
+    priv fn skip_ws(&mut self): bool {
         let start = self.pos
         while self.pos < self.text.len() {
             let b = self.peek()
@@ -1275,7 +1275,7 @@ Parser {
     }
 
     /// Moves the cached line and column to `position`, counting from the cache when it is not past it.
-    priv fn advance_mark(mut self, position: usize) {
+    priv fn advance_mark(&mut self, position: usize) {
         if position < self.mark_pos {
             self.mark_pos = 0
             self.mark_line = 1
@@ -1304,12 +1304,12 @@ Parser {
     }
 
     /// An error at the current position, with its line and column.
-    priv fn fail(self, message: str): DeError {
+    priv fn fail(&self, message: str): DeError {
         self.fail_at(message, self.pos)
     }
 
     /// An error at `position`, with its line and column. A column counts Unicode scalar values (SER10).
-    priv fn fail_at(self, message: str, position: usize): DeError {
+    priv fn fail_at(&self, message: str, position: usize): DeError {
         let bytes = self.text.as_bytes()
         let mut line: i32 = 1
         let mut column: i32 = 1
@@ -1329,7 +1329,7 @@ Parser {
         DeError.syntax(message, line, column)
     }
 
-    priv fn unsupported_declaration(self): DeError {
+    priv fn unsupported_declaration(&self): DeError {
         if self.starts_with_at("<!DOCTYPE") {
             self.fail("a DOCTYPE is not supported: DTDs and external entities are rejected")
         } else {
@@ -1338,7 +1338,7 @@ Parser {
     }
 
     /// Reads an XML name: ASCII letters, digits, `_`, `:`, `-`, `.`, and every non-ASCII character.
-    priv fn read_name(mut self): Result<String, DeError> {
+    priv fn read_name(&mut self): Result<String, DeError> {
         let start = self.pos
         if self.at_end() || !__is_name_start(self.peek()) {
             return Result.Err(self.fail("expected a name"))
@@ -1351,7 +1351,7 @@ Parser {
     }
 
     /// Whether the text after `<?xml` makes it the declaration (white space or `?`), not another target.
-    priv fn xml_declaration_follows(self): bool {
+    priv fn xml_declaration_follows(&self): bool {
         let hay = self.text.as_bytes()
         if self.pos + 5 >= self.text.len() {
             return false
@@ -1363,7 +1363,7 @@ Parser {
     // ----- the declaration, comments, instructions, CDATA
 
     /// Reads `name = "value"` of the declaration.
-    priv fn read_pseudo_attribute(mut self, name: str): Result<String, DeError> {
+    priv fn read_pseudo_attribute(&mut self, name: str): Result<String, DeError> {
         self.pos = self.pos + name.len()
         self.skip_ws()
         if self.at_end() || self.peek() != 61 {
@@ -1388,7 +1388,7 @@ Parser {
         Result.Ok(value)
     }
 
-    priv fn parse_declaration(mut self): Result<Declaration, DeError> {
+    priv fn parse_declaration(&mut self): Result<Declaration, DeError> {
         self.pos = self.pos + 5
         self.skip_ws()
         if !self.starts_with_at("version") {
@@ -1410,7 +1410,7 @@ Parser {
             }
             let at = self.pos
             let value = self.read_pseudo_attribute("encoding")?
-            if !__encoding_ok(value) {
+            if !__encoding_ok(&value) {
                 let shown = value.clone()
                 let message = format("unsupported encoding '{shown}': only UTF-8 is supported")
                 return Result.Err(self.fail_at(message.as_str(), at))
@@ -1424,7 +1424,7 @@ Parser {
             }
             let at = self.pos
             let value = self.read_pseudo_attribute("standalone")?
-            match __yes_no(value) {
+            match __yes_no(&value) {
                 Option.Some(answer) => standalone = Option.Some(answer),
                 Option.None => return Result.Err(self.fail_at("standalone must be 'yes' or 'no'", at)),
             }
@@ -1438,7 +1438,7 @@ Parser {
     }
 
     /// Reads `<!-- text -->`.
-    priv fn parse_comment(mut self): Result<String, DeError> {
+    priv fn parse_comment(&mut self): Result<String, DeError> {
         self.pos = self.pos + 4
         let start = self.pos
         loop {
@@ -1462,7 +1462,7 @@ Parser {
     }
 
     /// Reads `<?target data?>`.
-    priv fn parse_instruction(mut self): Result<Instruction, DeError> {
+    priv fn parse_instruction(&mut self): Result<Instruction, DeError> {
         self.pos = self.pos + 2
         let target_at = self.pos
         let target = match self.read_name() {
@@ -1500,7 +1500,7 @@ Parser {
     }
 
     /// Reads `<![CDATA[ text ]]>`.
-    priv fn parse_cdata(mut self): Result<String, DeError> {
+    priv fn parse_cdata(&mut self): Result<String, DeError> {
         self.pos = self.pos + 9
         let start = self.pos
         loop {
@@ -1522,7 +1522,7 @@ Parser {
 
     /// Whether the byte at the current position starts a character XML cannot contain: a control character other
     /// than tab, line feed, and carriage return, or U+FFFE and U+FFFF.
-    priv fn invalid_char_here(self): bool {
+    priv fn invalid_char_here(&self): bool {
         let bytes = self.text.as_bytes()
         __invalid_char_at(bytes, self.pos)
     }
@@ -1531,7 +1531,7 @@ Parser {
 
     /// Reads a reference at `&` and appends what it stands for: a predefined entity or a character reference. Any
     /// other entity is an error; there is no DTD to declare one.
-    priv fn read_reference(mut self, mut out: String): Result<(), DeError> {
+    priv fn read_reference(&mut self, out: &mut String): Result<(), DeError> {
         let start = self.pos
         self.pos = self.pos + 1
         if self.at_end() {
@@ -1603,7 +1603,7 @@ Parser {
     }
 
     /// Reads character data up to the next `<`, resolving references and normalizing line ends to line feeds.
-    priv fn parse_text(mut self): Result<String, DeError> {
+    priv fn parse_text(&mut self): Result<String, DeError> {
         let mut out = String.new()
         let mut chunk = self.pos
         while self.pos < self.text.len() {
@@ -1612,11 +1612,11 @@ Parser {
                 break
             }
             if b == 38 {
-                self.copy_chunk(mut out, chunk, self.pos)
-                self.read_reference(mut out)?
+                self.copy_chunk(&mut out, chunk, self.pos)
+                self.read_reference(&mut out)?
                 chunk = self.pos
             } else if b == 13 {
-                self.copy_chunk(mut out, chunk, self.pos)
+                self.copy_chunk(&mut out, chunk, self.pos)
                 out.push('\n')
                 self.pos = self.pos + 1
                 if !self.at_end() && self.peek() == 10 {
@@ -1631,13 +1631,13 @@ Parser {
                 self.pos = self.pos + 1
             }
         }
-        self.copy_chunk(mut out, chunk, self.pos)
+        self.copy_chunk(&mut out, chunk, self.pos)
         Result.Ok(out)
     }
 
     /// Reads a quoted attribute value: references are resolved and each tab, line feed, and carriage return becomes a
     /// space (a character reference to one is kept).
-    priv fn read_attribute_value(mut self): Result<String, DeError> {
+    priv fn read_attribute_value(&mut self): Result<String, DeError> {
         if self.at_end() || (self.peek() != 34 && self.peek() != 39) {
             return Result.Err(self.fail("expected a quoted attribute value"))
         }
@@ -1648,7 +1648,7 @@ Parser {
         while self.pos < self.text.len() {
             let b = self.peek()
             if b == quote {
-                self.copy_chunk(mut out, chunk, self.pos)
+                self.copy_chunk(&mut out, chunk, self.pos)
                 self.pos = self.pos + 1
                 return Result.Ok(out)
             }
@@ -1656,16 +1656,16 @@ Parser {
                 return Result.Err(self.fail("'<' is not allowed in an attribute value"))
             }
             if b == 38 {
-                self.copy_chunk(mut out, chunk, self.pos)
-                self.read_reference(mut out)?
+                self.copy_chunk(&mut out, chunk, self.pos)
+                self.read_reference(&mut out)?
                 chunk = self.pos
             } else if b == 9 || b == 10 {
-                self.copy_chunk(mut out, chunk, self.pos)
+                self.copy_chunk(&mut out, chunk, self.pos)
                 out.push(' ')
                 self.pos = self.pos + 1
                 chunk = self.pos
             } else if b == 13 {
-                self.copy_chunk(mut out, chunk, self.pos)
+                self.copy_chunk(&mut out, chunk, self.pos)
                 out.push(' ')
                 self.pos = self.pos + 1
                 if !self.at_end() && self.peek() == 10 {
@@ -1684,7 +1684,7 @@ Parser {
     // ----- namespaces
 
     /// The URI bound to `prefix` in the scopes that are open (an empty prefix is the default namespace).
-    priv fn lookup(self, prefix: str): Option<String> {
+    priv fn lookup(&self, prefix: str): Option<String> {
         if prefix == "xml" {
             return Option.Some(XML_NAMESPACE.to_string())
         }
@@ -1705,11 +1705,11 @@ Parser {
 
     /// Reads a start tag at `<`: the name, the attributes, and `>` or `/>`; resolves the namespaces it declares and
     /// the prefixes it uses. The bindings stay in scope for a tag that is not empty.
-    priv fn parse_start_tag(mut self): Result<StartTag, DeError> {
+    priv fn parse_start_tag(&mut self): Result<StartTag, DeError> {
         let start = self.pos
         self.pos = self.pos + 1
         let name = self.read_name()?
-        let problem = __qname_problem(name)
+        let problem = __qname_problem(&name)
         if problem.len() > 0 {
             return Result.Err(self.fail_at(problem.as_str(), start + 1))
         }
@@ -1738,7 +1738,7 @@ Parser {
             }
             let attribute_at = self.pos
             let attribute_name = self.read_name()?
-            let attribute_problem = __qname_problem(attribute_name)
+            let attribute_problem = __qname_problem(&attribute_name)
             if attribute_problem.len() > 0 {
                 return Result.Err(self.fail_at(attribute_problem.as_str(), attribute_at))
             }
@@ -1755,7 +1755,7 @@ Parser {
                     self.fail_at(format("more than {MAX_ATTRIBUTES} attributes in one element"), attribute_at),
                 )
             }
-            if __has_raw(raw, attribute_name) {
+            if __has_raw(&raw, &attribute_name) {
                 let shown = attribute_name.clone()
                 let message = format("duplicate attribute '{shown}'")
                 return Result.Err(self.fail_at(message.as_str(), attribute_at))
@@ -1775,9 +1775,9 @@ Parser {
                 }
                 self.scopes.push(Binding { prefix: String.new(), uri: raw[i].value.clone() })
             } else if raw[i].name.starts_with("xmlns:") {
-                let prefix = __after_prefix(raw[i].name)
+                let prefix = __after_prefix(&raw[i].name)
                 let uri = raw[i].value.clone()
-                let problem_text = __declaration_problem(prefix, uri)
+                let problem_text = __declaration_problem(&prefix, &uri)
                 if problem_text.len() > 0 {
                     self.scopes.truncate(base)
                     return Result.Err(self.fail_at(problem_text.as_str(), raw[i].position))
@@ -1826,7 +1826,7 @@ Parser {
                     }
                 }
                 // Two names that differ only in the prefix are one attribute when the prefixes name one namespace.
-                if element.has_same_expanded_name(attribute) {
+                if element.has_same_expanded_name(&attribute) {
                     self.scopes.truncate(base)
                     let message = format(
                         "duplicate attribute '{}' after resolving its namespace",
@@ -1846,14 +1846,14 @@ Parser {
     }
 
     /// The line and column of `position`.
-    priv fn position_of(mut self, position: usize): (usize, usize) {
+    priv fn position_of(&mut self, position: usize): (usize, usize) {
         self.advance_mark(position)
         (self.mark_line, self.mark_column)
     }
 
     /// Reads the root element and everything inside it. The open elements are a stack, not recursion, so a deeply
     /// nested input cannot exhaust the stack: past `MAX_DEPTH` it is an error instead.
-    priv fn parse_element(mut self): Result<Element, DeError> {
+    priv fn parse_element(&mut self): Result<Element, DeError> {
         let mut stack = List<Element>.new()
         let mut declared = List<usize>.new()
         let first = self.parse_start_tag()?
@@ -1953,7 +1953,7 @@ priv struct WriterFrame {
 ///     id: u32,
 /// }
 /// let mut writer = xml.Writer.with_root("item")
-/// Item { id: 1 }.serialize(mut writer).unwrap()
+/// Item { id: 1 }.serialize(&mut writer).unwrap()
 /// let root = writer.finish().unwrap()
 /// assert_eq(root.name.as_str(), "item")
 /// ```
@@ -1972,7 +1972,7 @@ Writer {
     ///     id: u32,
     /// }
     /// let mut writer = xml.Writer.new()
-    /// Item { id: 1 }.serialize(mut writer).unwrap()
+    /// Item { id: 1 }.serialize(&mut writer).unwrap()
     /// let root = writer.finish().unwrap()
     /// assert_eq(root.name.as_str(), "Item")
     /// ```
@@ -1985,7 +1985,7 @@ Writer {
     /// ```
     /// # use xml
     /// let mut writer = xml.Writer.with_root("n")
-    /// serialize_i32(mut writer, 5).unwrap()
+    /// serialize_i32(&mut writer, 5).unwrap()
     /// let root = writer.finish().unwrap()
     /// assert_eq(root.text().as_str(), "5")
     /// ```
@@ -1998,11 +1998,11 @@ Writer {
     /// ```
     /// # use xml
     /// let mut writer = xml.Writer.with_root("n")
-    /// serialize_bool(mut writer, true).unwrap()
+    /// serialize_bool(&mut writer, true).unwrap()
     /// let root = writer.finish().unwrap()
     /// assert_eq(root.to_xml().unwrap().as_str(), "<n>true</n>")
     /// ```
-    fn finish(own self): Result<Element, DeError> {
+    fn finish(self): Result<Element, DeError> {
         if !self.frames.is_empty() {
             return Result.Err(DeError.new("a container was not closed"))
         }
@@ -2013,7 +2013,7 @@ Writer {
     }
 
     /// The name of the element the next value becomes.
-    priv fn element_name(mut self, type_name: str): Result<String, DeError> {
+    priv fn element_name(&mut self, type_name: str): Result<String, DeError> {
         if self.frames.is_empty() {
             if self.root_name.len() > 0 {
                 return Result.Ok(self.root_name.clone())
@@ -2048,7 +2048,7 @@ Writer {
     }
 
     /// Places a finished element in the container that is open, or makes it the root.
-    priv fn attach(mut self, own element: Element): Result<(), DeError> {
+    priv fn attach(&mut self, element: Element): Result<(), DeError> {
         if self.frames.is_empty() {
             if self.root.is_some() {
                 return Result.Err(DeError.new("an XML document has one root element"))
@@ -2073,7 +2073,7 @@ Writer {
     }
 
     /// Writes a scalar: an element holding `text` (none for an empty text).
-    priv fn leaf(mut self, text: str): Result<(), DeError> {
+    priv fn leaf(&mut self, text: str): Result<(), DeError> {
         let name = self.element_name("")?
         let mut element = Element.new(name.as_str())
         if text.len() > 0 {
@@ -2082,7 +2082,7 @@ Writer {
         self.attach(element)
     }
 
-    priv fn open(mut self, type_name: str, kind: i32, variant: str, arity: usize): Result<(), DeError> {
+    priv fn open(&mut self, type_name: str, kind: i32, variant: str, arity: usize): Result<(), DeError> {
         let name = self.element_name(type_name)?
         self.frames.push(WriterFrame {
             element: Element.new(name.as_str()),
@@ -2094,7 +2094,7 @@ Writer {
         Result.Ok(())
     }
 
-    priv fn close(mut self, kind: i32): Result<WriterFrame, DeError> {
+    priv fn close(&mut self, kind: i32): Result<WriterFrame, DeError> {
         match self.frames.pop() {
             Option.Some(frame) => {
                 if frame.kind == kind {
@@ -2107,7 +2107,7 @@ Writer {
         }
     }
 
-    priv fn set_pending(mut self, kind: i32, name: str): Result<(), DeError> {
+    priv fn set_pending(&mut self, kind: i32, name: str): Result<(), DeError> {
         if self.frames.is_empty() {
             return Result.Err(DeError.new("a name outside a struct or a map"))
         }
@@ -2124,11 +2124,11 @@ Writer {
 }
 
 Writer : Serializer {
-    fn serialize_unit(mut self): Result<(), DeError> {
+    fn serialize_unit(&mut self): Result<(), DeError> {
         self.leaf("")
     }
 
-    fn serialize_bool(mut self, value: bool): Result<(), DeError> {
+    fn serialize_bool(&mut self, value: bool): Result<(), DeError> {
         if value {
             self.leaf("true")
         } else {
@@ -2136,47 +2136,47 @@ Writer : Serializer {
         }
     }
 
-    fn serialize_i8(mut self, value: i8): Result<(), DeError> {
+    fn serialize_i8(&mut self, value: i8): Result<(), DeError> {
         self.leaf(value.to_string().as_str())
     }
 
-    fn serialize_i16(mut self, value: i16): Result<(), DeError> {
+    fn serialize_i16(&mut self, value: i16): Result<(), DeError> {
         self.leaf(value.to_string().as_str())
     }
 
-    fn serialize_i32(mut self, value: i32): Result<(), DeError> {
+    fn serialize_i32(&mut self, value: i32): Result<(), DeError> {
         self.leaf(value.to_string().as_str())
     }
 
-    fn serialize_i64(mut self, value: i64): Result<(), DeError> {
+    fn serialize_i64(&mut self, value: i64): Result<(), DeError> {
         self.leaf(value.to_string().as_str())
     }
 
-    fn serialize_isize(mut self, value: isize): Result<(), DeError> {
+    fn serialize_isize(&mut self, value: isize): Result<(), DeError> {
         self.leaf(value.to_string().as_str())
     }
 
-    fn serialize_u8(mut self, value: u8): Result<(), DeError> {
+    fn serialize_u8(&mut self, value: u8): Result<(), DeError> {
         self.leaf(value.to_string().as_str())
     }
 
-    fn serialize_u16(mut self, value: u16): Result<(), DeError> {
+    fn serialize_u16(&mut self, value: u16): Result<(), DeError> {
         self.leaf(value.to_string().as_str())
     }
 
-    fn serialize_u32(mut self, value: u32): Result<(), DeError> {
+    fn serialize_u32(&mut self, value: u32): Result<(), DeError> {
         self.leaf(value.to_string().as_str())
     }
 
-    fn serialize_u64(mut self, value: u64): Result<(), DeError> {
+    fn serialize_u64(&mut self, value: u64): Result<(), DeError> {
         self.leaf(value.to_string().as_str())
     }
 
-    fn serialize_usize(mut self, value: usize): Result<(), DeError> {
+    fn serialize_usize(&mut self, value: usize): Result<(), DeError> {
         self.leaf(value.to_string().as_str())
     }
 
-    fn serialize_f32(mut self, value: f32): Result<(), DeError> {
+    fn serialize_f32(&mut self, value: f32): Result<(), DeError> {
         if value.is_nan() {
             return self.leaf("NaN")
         }
@@ -2187,7 +2187,7 @@ Writer : Serializer {
         self.leaf(text.as_str())
     }
 
-    fn serialize_f64(mut self, value: f64): Result<(), DeError> {
+    fn serialize_f64(&mut self, value: f64): Result<(), DeError> {
         if value.is_nan() {
             return self.leaf("NaN")
         }
@@ -2198,17 +2198,17 @@ Writer : Serializer {
         self.leaf(text.as_str())
     }
 
-    fn serialize_char(mut self, value: char): Result<(), DeError> {
+    fn serialize_char(&mut self, value: char): Result<(), DeError> {
         let mut text = String.new()
         text.push(value)
         self.leaf(text.as_str())
     }
 
-    fn serialize_str(mut self, value: str): Result<(), DeError> {
+    fn serialize_str(&mut self, value: str): Result<(), DeError> {
         self.leaf(value)
     }
 
-    fn serialize_bytes(mut self, value: [u8]): Result<(), DeError> {
+    fn serialize_bytes(&mut self, value: [u8]): Result<(), DeError> {
         let mut text = String.new()
         let mut i: usize = 0
         while i < value.len() {
@@ -2219,43 +2219,43 @@ Writer : Serializer {
         self.leaf(text.as_str())
     }
 
-    fn begin_seq(mut self, len: usize): Result<(), DeError> {
+    fn begin_seq(&mut self, len: usize): Result<(), DeError> {
         self.open("", 0, "", 0)
     }
 
-    fn end_seq(mut self): Result<(), DeError> {
+    fn end_seq(&mut self): Result<(), DeError> {
         let frame = self.close(0)?
         self.attach(frame.element)
     }
 
-    fn begin_map(mut self, len: usize): Result<(), DeError> {
+    fn begin_map(&mut self, len: usize): Result<(), DeError> {
         self.open("", 2, "", 0)
     }
 
-    fn map_key(mut self, key: str): Result<(), DeError> {
+    fn map_key(&mut self, key: str): Result<(), DeError> {
         self.set_pending(2, key)
     }
 
-    fn end_map(mut self): Result<(), DeError> {
+    fn end_map(&mut self): Result<(), DeError> {
         let frame = self.close(2)?
         self.attach(frame.element)
     }
 
-    fn begin_struct(mut self, name: str, len: usize): Result<(), DeError> {
+    fn begin_struct(&mut self, name: str, len: usize): Result<(), DeError> {
         self.open(name, 1, "", 0)
     }
 
-    fn struct_field(mut self, name: str): Result<(), DeError> {
+    fn struct_field(&mut self, name: str): Result<(), DeError> {
         self.set_pending(1, name)
     }
 
-    fn end_struct(mut self): Result<(), DeError> {
+    fn end_struct(&mut self): Result<(), DeError> {
         let frame = self.close(1)?
         self.attach(frame.element)
     }
 
     fn begin_variant(
-        mut self,
+        &mut self,
         type_name: str,
         variant: str,
         index: usize,
@@ -2264,7 +2264,7 @@ Writer : Serializer {
         self.open(type_name, 3, variant, arity)
     }
 
-    fn end_variant(mut self, arity: usize): Result<(), DeError> {
+    fn end_variant(&mut self, arity: usize): Result<(), DeError> {
         let mut frame = self.close(3)?
         if arity == 0 {
             let child = Element.new(frame.variant.as_str())
@@ -2313,7 +2313,7 @@ priv struct VariantFrame {
 /// ```
 /// # use xml
 /// let mut reader = xml.Reader.new("<n>5</n>").unwrap()
-/// assert_eq(deserialize_i32(mut reader).unwrap(), 5)
+/// assert_eq(deserialize_i32(&mut reader).unwrap(), 5)
 /// ```
 struct Reader {
     priv slots: List<Slot>,
@@ -2329,11 +2329,11 @@ Reader {
     /// ```
     /// # use xml
     /// let mut reader = xml.Reader.new("<n>true</n>").unwrap()
-    /// assert_eq(deserialize_bool(mut reader).unwrap(), true)
+    /// assert_eq(deserialize_bool(&mut reader).unwrap(), true)
     /// ```
     fn new(text: str): Result<Reader, DeError> {
         let document = parse(text)?
-        Reader.from_document(document)
+        Reader.from_document(&document)
     }
 
     /// A reader over the root element of `document`.
@@ -2341,12 +2341,12 @@ Reader {
     /// ```
     /// # use xml
     /// let doc = xml.parse("<n>7</n>").unwrap()
-    /// let mut reader = xml.Reader.from_document(doc).unwrap()
-    /// assert_eq(deserialize_i32(mut reader).unwrap(), 7)
+    /// let mut reader = xml.Reader.from_document(&doc).unwrap()
+    /// assert_eq(deserialize_i32(&mut reader).unwrap(), 7)
     /// ```
-    fn from_document(document: Document): Result<Reader, DeError> {
+    fn from_document(document: &Document): Result<Reader, DeError> {
         let mut slots = List<Slot>.new()
-        document.root.flatten_into(mut slots, 0)?
+        document.root.flatten_into(&mut slots, 0)?
         Result.Ok(Reader {
             slots,
             value: 0,
@@ -2357,12 +2357,12 @@ Reader {
     }
 
     /// An error at the start of the element `slot`.
-    priv fn fail_at(self, slot: usize, message: str): DeError {
+    priv fn fail_at(&self, slot: usize, message: str): DeError {
         DeError.syntax(message, self.slots[slot].line as i32, self.slots[slot].column as i32)
     }
 
     /// The text of the current value, which must be an element without child elements.
-    priv fn leaf_text(mut self): Result<String, DeError> {
+    priv fn leaf_text(&mut self): Result<String, DeError> {
         self.reads = self.reads + 1
         let slot = self.value
         if !self.slots[slot].kids.is_empty() {
@@ -2373,12 +2373,12 @@ Reader {
     }
 
     /// Whether `slot` has child elements or text that is not white space.
-    priv fn has_content(self, slot: usize): bool {
+    priv fn has_content(&self, slot: usize): bool {
         !self.slots[slot].kids.is_empty() || !__is_blank(self.slots[slot].text.as_str())
     }
 
     /// Checks that `slot` holds no text of its own: a container's content is its child elements.
-    priv fn require_no_text(self, slot: usize): Result<(), DeError> {
+    priv fn require_no_text(&self, slot: usize): Result<(), DeError> {
         if __is_blank(self.slots[slot].text.as_str()) {
             Result.Ok(())
         } else {
@@ -2388,7 +2388,7 @@ Reader {
     }
 
     /// Opens a sequence, map, or struct on the current value.
-    priv fn open(mut self): Result<(), DeError> {
+    priv fn open(&mut self): Result<(), DeError> {
         self.reads = self.reads + 1
         let slot = self.value
         self.require_no_text(slot)?
@@ -2396,7 +2396,7 @@ Reader {
         Result.Ok(())
     }
 
-    priv fn close(mut self): Result<(), DeError> {
+    priv fn close(&mut self): Result<(), DeError> {
         match self.cursors.pop() {
             Option.Some(_) => Result.Ok(()),
             Option.None => Result.Err(DeError.new("unbalanced XML container")),
@@ -2404,7 +2404,7 @@ Reader {
     }
 
     /// Whether the open container has another child element.
-    priv fn more(self): Result<bool, DeError> {
+    priv fn more(&self): Result<bool, DeError> {
         if self.cursors.is_empty() {
             return Result.Err(DeError.new("a value outside a container"))
         }
@@ -2414,7 +2414,7 @@ Reader {
     }
 
     /// Takes the next child element of the open container.
-    priv fn take_child(mut self): Result<usize, DeError> {
+    priv fn take_child(&mut self): Result<usize, DeError> {
         if self.cursors.is_empty() {
             return Result.Err(DeError.new("a value outside a container"))
         }
@@ -2429,7 +2429,7 @@ Reader {
     }
 
     /// The child of `slot` called `name`, which must be there exactly once.
-    priv fn only_child(self, slot: usize, name: str): Result<usize, DeError> {
+    priv fn only_child(&self, slot: usize, name: str): Result<usize, DeError> {
         let mut found: Option<usize> = Option.None
         let mut i: usize = 0
         while i < self.slots[slot].kids.len() {
@@ -2448,7 +2448,7 @@ Reader {
         }
     }
 
-    priv fn read_signed(mut self, low: i64, high: i64, width: str): Result<i64, DeError> {
+    priv fn read_signed(&mut self, low: i64, high: i64, width: str): Result<i64, DeError> {
         let slot = self.value
         let text = self.leaf_text()?
         let trimmed = text.trim()
@@ -2467,7 +2467,7 @@ Reader {
         }
     }
 
-    priv fn read_unsigned(mut self, high: u64, width: str): Result<u64, DeError> {
+    priv fn read_unsigned(&mut self, high: u64, width: str): Result<u64, DeError> {
         let slot = self.value
         let text = self.leaf_text()?
         let trimmed = text.trim()
@@ -2488,7 +2488,7 @@ Reader {
 }
 
 Reader : Deserializer {
-    fn deserialize_unit(mut self): Result<(), DeError> {
+    fn deserialize_unit(&mut self): Result<(), DeError> {
         self.reads = self.reads + 1
         let slot = self.value
         if !self.has_content(slot) {
@@ -2498,7 +2498,7 @@ Reader : Deserializer {
         }
     }
 
-    fn deserialize_bool(mut self): Result<bool, DeError> {
+    fn deserialize_bool(&mut self): Result<bool, DeError> {
         let slot = self.value
         let text = self.leaf_text()?
         let trimmed = text.trim()
@@ -2511,55 +2511,55 @@ Reader : Deserializer {
         }
     }
 
-    fn deserialize_i8(mut self): Result<i8, DeError> {
+    fn deserialize_i8(&mut self): Result<i8, DeError> {
         let value = self.read_signed(-128, 127, "i8")?
         Result.Ok(value as i8)
     }
 
-    fn deserialize_i16(mut self): Result<i16, DeError> {
+    fn deserialize_i16(&mut self): Result<i16, DeError> {
         let value = self.read_signed(-32768, 32767, "i16")?
         Result.Ok(value as i16)
     }
 
-    fn deserialize_i32(mut self): Result<i32, DeError> {
+    fn deserialize_i32(&mut self): Result<i32, DeError> {
         let value = self.read_signed(-2147483647 - 1, 2147483647, "i32")?
         Result.Ok(value as i32)
     }
 
-    fn deserialize_i64(mut self): Result<i64, DeError> {
+    fn deserialize_i64(&mut self): Result<i64, DeError> {
         self.read_signed(i64.MIN, i64.MAX, "i64")
     }
 
-    fn deserialize_isize(mut self): Result<isize, DeError> {
+    fn deserialize_isize(&mut self): Result<isize, DeError> {
         let value = self.read_signed(isize.MIN as i64, isize.MAX as i64, "isize")?
         Result.Ok(value as isize)
     }
 
-    fn deserialize_u8(mut self): Result<u8, DeError> {
+    fn deserialize_u8(&mut self): Result<u8, DeError> {
         let value = self.read_unsigned(255, "u8")?
         Result.Ok(value as u8)
     }
 
-    fn deserialize_u16(mut self): Result<u16, DeError> {
+    fn deserialize_u16(&mut self): Result<u16, DeError> {
         let value = self.read_unsigned(65535, "u16")?
         Result.Ok(value as u16)
     }
 
-    fn deserialize_u32(mut self): Result<u32, DeError> {
+    fn deserialize_u32(&mut self): Result<u32, DeError> {
         let value = self.read_unsigned(4294967295, "u32")?
         Result.Ok(value as u32)
     }
 
-    fn deserialize_u64(mut self): Result<u64, DeError> {
+    fn deserialize_u64(&mut self): Result<u64, DeError> {
         self.read_unsigned(u64.MAX, "u64")
     }
 
-    fn deserialize_usize(mut self): Result<usize, DeError> {
+    fn deserialize_usize(&mut self): Result<usize, DeError> {
         let value = self.read_unsigned(usize.MAX as u64, "usize")?
         Result.Ok(value as usize)
     }
 
-    fn deserialize_f32(mut self): Result<f32, DeError> {
+    fn deserialize_f32(&mut self): Result<f32, DeError> {
         let slot = self.value
         let text = self.leaf_text()?
         let trimmed = text.trim()
@@ -2575,7 +2575,7 @@ Reader : Deserializer {
         }
     }
 
-    fn deserialize_f64(mut self): Result<f64, DeError> {
+    fn deserialize_f64(&mut self): Result<f64, DeError> {
         let slot = self.value
         let text = self.leaf_text()?
         let trimmed = text.trim()
@@ -2591,7 +2591,7 @@ Reader : Deserializer {
         }
     }
 
-    fn deserialize_char(mut self): Result<char, DeError> {
+    fn deserialize_char(&mut self): Result<char, DeError> {
         let slot = self.value
         let text = self.leaf_text()?
         let mut count: usize = 0
@@ -2606,11 +2606,11 @@ Reader : Deserializer {
         Result.Ok(first)
     }
 
-    fn deserialize_str(mut self): Result<String, DeError> {
+    fn deserialize_str(&mut self): Result<String, DeError> {
         self.leaf_text()
     }
 
-    fn deserialize_bytes(mut self): Result<List<u8>, DeError> {
+    fn deserialize_bytes(&mut self): Result<List<u8>, DeError> {
         let slot = self.value
         let text = self.leaf_text()?
         let trimmed = text.trim()
@@ -2632,7 +2632,7 @@ Reader : Deserializer {
         Result.Ok(out)
     }
 
-    fn begin_seq(mut self): Result<(), DeError> {
+    fn begin_seq(&mut self): Result<(), DeError> {
         self.open()?
         // A derived tuple reads its first part before it ever asks `has_next_seq_element`, so the first child is
         // already the current value.
@@ -2643,7 +2643,7 @@ Reader : Deserializer {
         Result.Ok(())
     }
 
-    fn has_next_seq_element(mut self): Result<bool, DeError> {
+    fn has_next_seq_element(&mut self): Result<bool, DeError> {
         if self.cursors.is_empty() {
             return Result.Err(DeError.new("a value outside a container"))
         }
@@ -2668,19 +2668,19 @@ Reader : Deserializer {
         Result.Ok(true)
     }
 
-    fn end_seq(mut self): Result<(), DeError> {
+    fn end_seq(&mut self): Result<(), DeError> {
         self.close()
     }
 
-    fn begin_map(mut self): Result<(), DeError> {
+    fn begin_map(&mut self): Result<(), DeError> {
         self.open()
     }
 
-    fn has_next_map_entry(mut self): Result<bool, DeError> {
+    fn has_next_map_entry(&mut self): Result<bool, DeError> {
         self.more()
     }
 
-    fn map_key(mut self): Result<String, DeError> {
+    fn map_key(&mut self): Result<String, DeError> {
         let entry = self.take_child()?
         if self.slots[entry].name.as_str() != "entry" {
             let name = self.slots[entry].name.clone()
@@ -2699,36 +2699,36 @@ Reader : Deserializer {
         Result.Ok(self.slots[key].text.clone())
     }
 
-    fn end_map(mut self): Result<(), DeError> {
+    fn end_map(&mut self): Result<(), DeError> {
         self.close()
     }
 
-    fn begin_struct(mut self, name: str): Result<(), DeError> {
+    fn begin_struct(&mut self, name: str): Result<(), DeError> {
         self.open()
     }
 
-    fn has_next_field(mut self): Result<bool, DeError> {
+    fn has_next_field(&mut self): Result<bool, DeError> {
         self.more()
     }
 
-    fn field_name(mut self): Result<String, DeError> {
+    fn field_name(&mut self): Result<String, DeError> {
         let child = self.take_child()?
         self.value = child
         Result.Ok(self.slots[child].name.clone())
     }
 
-    fn end_struct(mut self): Result<(), DeError> {
+    fn end_struct(&mut self): Result<(), DeError> {
         self.close()
     }
 
-    fn begin_enum(mut self, name: str): Result<(), DeError> {
+    fn begin_enum(&mut self, name: str): Result<(), DeError> {
         self.reads = self.reads + 1
         let slot = self.value
         self.variants.push(VariantFrame { slot, variant: slot, arity: 0, next: 0 })
         Result.Ok(())
     }
 
-    fn variant_name(mut self): Result<String, DeError> {
+    fn variant_name(&mut self): Result<String, DeError> {
         if self.variants.is_empty() {
             return Result.Err(DeError.new("a variant outside an enum"))
         }
@@ -2744,7 +2744,7 @@ Reader : Deserializer {
         Result.Ok(self.slots[variant].name.clone())
     }
 
-    fn begin_variant_payload(mut self, arity: usize): Result<(), DeError> {
+    fn begin_variant_payload(&mut self, arity: usize): Result<(), DeError> {
         if self.variants.is_empty() {
             return Result.Err(DeError.new("a variant payload outside an enum"))
         }
@@ -2765,7 +2765,7 @@ Reader : Deserializer {
         Result.Ok(())
     }
 
-    fn variant_payload_field(mut self, index: usize): Result<(), DeError> {
+    fn variant_payload_field(&mut self, index: usize): Result<(), DeError> {
         if self.variants.is_empty() {
             return Result.Err(DeError.new("a variant payload outside an enum"))
         }
@@ -2790,7 +2790,7 @@ Reader : Deserializer {
         Result.Ok(())
     }
 
-    fn end_variant_payload(mut self, arity: usize): Result<(), DeError> {
+    fn end_variant_payload(&mut self, arity: usize): Result<(), DeError> {
         let frame = match self.variants.pop() {
             Option.Some(frame) => frame,
             Option.None => return Result.Err(DeError.new("a variant payload outside an enum")),
@@ -2826,12 +2826,12 @@ fn parse(text: str): Result<Document, DeError> {
 /// struct Item: Serialize {
 ///     id: u32,
 /// }
-/// let doc = xml.to_document(Item { id: 1 }).unwrap()
+/// let doc = xml.to_document(&Item { id: 1 }).unwrap()
 /// assert_eq(doc.root.name.as_str(), "Item")
 /// ```
-fn to_document<T: Serialize>(value: T): Result<Document, DeError> {
+fn to_document<T: Serialize>(value: &T): Result<Document, DeError> {
     let mut writer = Writer.new()
-    value.serialize(mut writer)?
+    value.serialize(&mut writer)?
     let root = writer.finish()?
     Result.Ok(Document.new(root))
 }
@@ -2843,12 +2843,12 @@ fn to_document<T: Serialize>(value: T): Result<Document, DeError> {
 /// struct Item: Serialize {
 ///     id: u32,
 /// }
-/// let doc = xml.to_document_root(Item { id: 1 }, "row").unwrap()
+/// let doc = xml.to_document_root(&Item { id: 1 }, "row").unwrap()
 /// assert_eq(doc.root.name.as_str(), "row")
 /// ```
-fn to_document_root<T: Serialize>(value: T, root: str): Result<Document, DeError> {
+fn to_document_root<T: Serialize>(value: &T, root: str): Result<Document, DeError> {
     let mut writer = Writer.with_root(root)
-    value.serialize(mut writer)?
+    value.serialize(&mut writer)?
     let element = writer.finish()?
     Result.Ok(Document.new(element))
 }
@@ -2860,9 +2860,9 @@ fn to_document_root<T: Serialize>(value: T, root: str): Result<Document, DeError
 /// struct Item: Serialize {
 ///     id: u32,
 /// }
-/// assert_eq(xml.to_string(Item { id: 1 }).unwrap().as_str(), "<Item><id>1</id></Item>")
+/// assert_eq(xml.to_string(&Item { id: 1 }).unwrap().as_str(), "<Item><id>1</id></Item>")
 /// ```
-fn to_string<T: Serialize>(value: T): Result<String, DeError> {
+fn to_string<T: Serialize>(value: &T): Result<String, DeError> {
     let document = to_document(value)?
     document.to_xml()
 }
@@ -2874,9 +2874,9 @@ fn to_string<T: Serialize>(value: T): Result<String, DeError> {
 /// struct Item: Serialize {
 ///     id: u32,
 /// }
-/// assert_eq(xml.to_string_pretty(Item { id: 1 }).unwrap().as_str(), "<Item>\n  <id>1</id>\n</Item>\n")
+/// assert_eq(xml.to_string_pretty(&Item { id: 1 }).unwrap().as_str(), "<Item>\n  <id>1</id>\n</Item>\n")
 /// ```
-fn to_string_pretty<T: Serialize>(value: T): Result<String, DeError> {
+fn to_string_pretty<T: Serialize>(value: &T): Result<String, DeError> {
     let document = to_document(value)?
     document.to_xml_pretty()
 }
@@ -2893,7 +2893,7 @@ fn to_string_pretty<T: Serialize>(value: T): Result<String, DeError> {
 /// ```
 fn from_str<T: Deserialize>(text: str): Result<T, DeError> {
     let mut reader = Reader.new(text)?
-    T.deserialize(mut reader)
+    T.deserialize(&mut reader)
 }
 
 /// Reads a value of type `T` from the root element of a document.
@@ -2904,18 +2904,18 @@ fn from_str<T: Deserialize>(text: str): Result<T, DeError> {
 ///     id: u32,
 /// }
 /// let doc = xml.parse("<Item><id>2</id></Item>").unwrap()
-/// let item: Result<Item, DeError> = xml.from_document(doc)
+/// let item: Result<Item, DeError> = xml.from_document(&doc)
 /// assert_eq(item.unwrap().id, 2)
 /// ```
-fn from_document<T: Deserialize>(document: Document): Result<T, DeError> {
+fn from_document<T: Deserialize>(document: &Document): Result<T, DeError> {
     let mut reader = Reader.from_document(document)?
-    T.deserialize(mut reader)
+    T.deserialize(&mut reader)
 }
 
 // ----- helpers -------------------------------------------------------------------------------------------------
 
 /// An error message when `name` is not a valid qualified name, or an empty string.
-priv fn __qname_problem(name: String): String {
+priv fn __qname_problem(name: &String): String {
     let mut colons: usize = 0
     for c in name.chars() {
         if c == ':' {
@@ -2930,7 +2930,7 @@ priv fn __qname_problem(name: String): String {
 }
 
 /// Whether `raw` already has an attribute `name`.
-priv fn __has_raw(raw: List<RawAttribute>, name: String): bool {
+priv fn __has_raw(raw: &List<RawAttribute>, name: &String): bool {
     let mut i: usize = 0
     while i < raw.len() {
         if raw[i].name.as_str() == name.as_str() {
@@ -2942,12 +2942,12 @@ priv fn __has_raw(raw: List<RawAttribute>, name: String): bool {
 }
 
 /// The part of the name `xmlns:prefix` after the colon.
-priv fn __after_prefix(name: String): String {
+priv fn __after_prefix(name: &String): String {
     name[6..name.len()].to_string()
 }
 
 /// The reason a declaration `xmlns:prefix="uri"` is not allowed, or an empty string.
-priv fn __declaration_problem(prefix: String, uri: String): String {
+priv fn __declaration_problem(prefix: &String, uri: &String): String {
     if prefix.as_str() == "xmlns" {
         "the prefix 'xmlns' cannot be declared".to_string()
     } else if prefix.as_str() == "xml" && uri.as_str() != XML_NAMESPACE {
@@ -2962,13 +2962,13 @@ priv fn __declaration_problem(prefix: String, uri: String): String {
 }
 
 /// Whether `name` names an encoding the package reads and writes.
-priv fn __encoding_ok(name: String): bool {
+priv fn __encoding_ok(name: &String): bool {
     let lower = name.to_ascii_lowercase()
     lower.as_str() == "utf-8" || lower.as_str() == "us-ascii"
 }
 
 /// `Some(true)` for `yes`, `Some(false)` for `no`.
-priv fn __yes_no(text: String): Option<bool> {
+priv fn __yes_no(text: &String): Option<bool> {
     if text.as_str() == "yes" {
         Option.Some(true)
     } else if text.as_str() == "no" {
@@ -3111,7 +3111,7 @@ priv fn __code_text(code: u32): String {
 
 /// Writes `text` as character data: `&`, `<`, and `>` are escaped, and a carriage return is a character reference so it
 /// survives the reader's line-end normalization.
-priv fn __escape_text(mut out: String, text: str): Result<(), DeError> {
+priv fn __escape_text(out: &mut String, text: str): Result<(), DeError> {
     for c in text.chars() {
         let code = c as u32
         if c == '&' {
@@ -3133,7 +3133,7 @@ priv fn __escape_text(mut out: String, text: str): Result<(), DeError> {
 
 /// Writes `text` as the inside of a double-quoted attribute value: also `"`, and tab and line ends as references so
 /// the reader's attribute-value normalization keeps them.
-priv fn __escape_attribute(mut out: String, text: str): Result<(), DeError> {
+priv fn __escape_attribute(out: &mut String, text: str): Result<(), DeError> {
     for c in text.chars() {
         let code = c as u32
         if c == '&' {
@@ -3160,7 +3160,7 @@ priv fn __escape_attribute(mut out: String, text: str): Result<(), DeError> {
 }
 
 /// Writes the declaration `<?xml version="..." encoding="..." standalone="..."?>`.
-priv fn __write_declaration(mut out: String, declaration: Declaration): Result<(), DeError> {
+priv fn __write_declaration(out: &mut String, declaration: &Declaration): Result<(), DeError> {
     if declaration.version.as_str() != "1.0" {
         return Result.Err(DeError.new(format("unsupported XML version '{}'", declaration.version)))
     }
@@ -3192,7 +3192,7 @@ priv fn __write_declaration(mut out: String, declaration: Declaration): Result<(
 }
 
 /// Writes two spaces for each level.
-priv fn __indent(mut out: String, level: usize) {
+priv fn __indent(out: &mut String, level: usize) {
     let mut i: usize = 0
     while i < level {
         out.push_str("  ")
@@ -3319,7 +3319,7 @@ test "xml" {
         weights,
         note: 'é',
     }
-    let text = to_string(value).unwrap()
+    let text = to_string(&value).unwrap()
     testout.line(format("{}", text))
 
     let read: Result<Config, DeError> = from_str(text.as_str())
@@ -3336,7 +3336,7 @@ test "xml" {
     }
 
     let small = Server { host: "a".to_string(), port: 1, tls: true }
-    testout.text(format("{}", to_string_pretty(small).unwrap()))
+    testout.text(format("{}", to_string_pretty(&small).unwrap()))
 
     let missing: Result<Config, DeError> = from_str("<Config><name>edge</name></Config>")
     testout.line(format("{}", missing.unwrap_err().to_string()))
@@ -3347,9 +3347,9 @@ test "xml" {
     let closing: Result<Server, DeError> = from_str("<Server>\n  <host>a</hos>\n</Server>")
     testout.line(format("{}", closing.unwrap_err().to_string()))
 
-    let nested = to_string(Outer.Value(Option.None)).unwrap()
+    let nested = to_string(&Outer.Value(Option.None)).unwrap()
     testout.line(format("{}", nested))
-    let both = to_string(Outer.Pair(Option.Some(1), Inner.One(2))).unwrap()
+    let both = to_string(&Outer.Pair(Option.Some(1), Inner.One(2))).unwrap()
     testout.line(format("{}", both))
     let again: Result<Outer, DeError> = from_str(both.as_str())
     match again {
@@ -3509,7 +3509,7 @@ test "every scalar shape writes as element text and reads back" {
         s: "a&b".to_string(),
         e: String.new(),
     }
-    let text = to_string(value).unwrap()
+    let text = to_string(&value).unwrap()
     assert_eq(
         text.as_str(),
         "<TestScalars><b>true</b><i>-8</i><u>18446744073709551615</u><f>0.25</f><c>&lt;</c><s>a&amp;b</s><e/></TestScalars>",
@@ -3519,7 +3519,7 @@ test "every scalar shape writes as element text and reads back" {
     assert_eq(back.s.as_str(), "a&b")?
     assert_eq(back.e.as_str(), "")?
     let floats = TestFloats { a: 1.0, b: f64.NAN, c: f64.INFINITY, d: f64.NEG_INFINITY }
-    let float_text = to_string(floats).unwrap()
+    let float_text = to_string(&floats).unwrap()
     assert_eq(float_text.as_str(), "<TestFloats><a>1</a><b>NaN</b><c>INF</c><d>-INF</d></TestFloats>")?
     let float_back = from_str<TestFloats>(float_text.as_str()).unwrap()
     assert(
@@ -3534,18 +3534,18 @@ test "sequences, maps, and the root name" {
     let mut numbers = List<i32>.new()
     numbers.push(1)
     numbers.push(2)
-    assert_eq(to_string(numbers).unwrap().as_str(), "<root><item>1</item><item>2</item></root>")?
+    assert_eq(to_string(&numbers).unwrap().as_str(), "<root><item>1</item><item>2</item></root>")?
     let mut more = List<i32>.new()
     more.push(3)
-    assert_eq(to_document_root(more, "nums").unwrap().to_xml().unwrap().as_str(), "<nums><item>3</item></nums>")?
+    assert_eq(to_document_root(&more, "nums").unwrap().to_xml().unwrap().as_str(), "<nums><item>3</item></nums>")?
     let mut map = Map<String, i32>.new()
     map.insert("k".to_string(), 1)
-    assert_eq(to_string(map).unwrap().as_str(), "<root><entry><key>k</key><value>1</value></entry></root>")?
+    assert_eq(to_string(&map).unwrap().as_str(), "<root><entry><key>k</key><value>1</value></entry></root>")?
     let read = from_str<List<i32>>("<anything>\n  <item>4</item>\n  <item> 5 </item>\n</anything>").unwrap()
     assert_eq(read.len(), 2)?
     assert_eq(read[1], 5)?
     assert_eq(
-        to_string_pretty(TestPerson { name: "a".to_string(), age: 1 }).unwrap().as_str(),
+        to_string_pretty(&TestPerson { name: "a".to_string(), age: 1 }).unwrap().as_str(),
         "<TestPerson>\n  <name>a</name>\n  <age>1</age>\n</TestPerson>\n",
     )?
 }

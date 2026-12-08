@@ -3,9 +3,9 @@ struct Point: Clone {
     y: i32
 }
 
-fn take(own p: Point) {}
+fn take(p: Point) {}
 
-fn total(a: Point, b: Point): i32 {
+fn total(a: &Point, b: &Point): i32 {
     a.x + b.y
 }
 
@@ -17,5 +17,5 @@ fn main() {
     let m = n
     let p = Point { x: 3, y: 4 }
     let q = p.clone()
-    println("{} {}", total(p, q), m)
+    println("{} {}", total(&p, &q), m)
 }

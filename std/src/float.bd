@@ -885,39 +885,39 @@ test "float min max" {
 // `infinity`, `nan` in any case. Anything else is `Invalid`, an empty text is `Empty`, and a number past the range
 // of the type is infinity.
 
-priv fn show(r: Result<f64, ParseFloatError>) {
-    match r {
+priv fn show(r: &Result<f64, ParseFloatError>) {
+    match *r {
         Result.Ok(v) => { testout.line(format("ok {v}")) }
         Result.Err(e) => { testout.line(format("err {e}")) }
     }
 }
 
 test "float parse" {
-    show(f64.parse("1.5"))
-    show(f64.parse("-0.1"))
-    show(f64.parse("+2"))
-    show(f64.parse("1e3"))
-    show(f64.parse("2.5E-3"))
-    show(f64.parse(".5"))
-    show(f64.parse("5."))
-    show(f64.parse("1e"))
-    show(f64.parse("1e+"))
-    show(f64.parse("e5"))
-    show(f64.parse("."))
-    show(f64.parse("-"))
-    show(f64.parse(""))
-    show(f64.parse("abc"))
-    show(f64.parse(" 1"))
-    show(f64.parse("1 "))
-    show(f64.parse("1.2.3"))
-    show(f64.parse("0x10"))
-    show(f64.parse("inf"))
-    show(f64.parse("-Infinity"))
-    show(f64.parse("NaN"))
-    show(f64.parse("infinit"))
-    show(f64.parse("1e999"))
-    show(f64.parse("-1e999"))
-    show(f64.parse("1e-999"))
+    show(&f64.parse("1.5"))
+    show(&f64.parse("-0.1"))
+    show(&f64.parse("+2"))
+    show(&f64.parse("1e3"))
+    show(&f64.parse("2.5E-3"))
+    show(&f64.parse(".5"))
+    show(&f64.parse("5."))
+    show(&f64.parse("1e"))
+    show(&f64.parse("1e+"))
+    show(&f64.parse("e5"))
+    show(&f64.parse("."))
+    show(&f64.parse("-"))
+    show(&f64.parse(""))
+    show(&f64.parse("abc"))
+    show(&f64.parse(" 1"))
+    show(&f64.parse("1 "))
+    show(&f64.parse("1.2.3"))
+    show(&f64.parse("0x10"))
+    show(&f64.parse("inf"))
+    show(&f64.parse("-Infinity"))
+    show(&f64.parse("NaN"))
+    show(&f64.parse("infinit"))
+    show(&f64.parse("1e999"))
+    show(&f64.parse("-1e999"))
+    show(&f64.parse("1e-999"))
     testout.line(format("{}", f32.parse("3.14").unwrap()))
     testout.line(format("{}", f32.parse("1e39").unwrap()))
     testout.line(format("{}", f32.parse("nope").is_err()))

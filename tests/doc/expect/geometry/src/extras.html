@@ -80,12 +80,12 @@
 <div class="src-line" id="L3"><a class="src-num" href="#L3">3</a><span class="src-code"><span class="hl-kw">use</span> shapes.<span class="hl-type">Circle</span></span></div>
 <div class="src-line" id="L4"><a class="src-num" href="#L4">4</a><span class="src-code"></span></div>
 <div class="src-line" id="L5"><a class="src-num" href="#L5">5</a><span class="src-code"><span class="hl-doc">/// The diameter of a circle.</span></span></div>
-<div class="src-line" id="L6"><a class="src-num" href="#L6">6</a><span class="src-code"><span class="hl-kw">fn</span> <span class="hl-fn">Circle</span>.<span class="hl-fn">diameter</span>(<span class="hl-kw">self</span>): <span class="hl-type">f64</span> {</span></div>
+<div class="src-line" id="L6"><a class="src-num" href="#L6">6</a><span class="src-code"><span class="hl-kw">fn</span> <span class="hl-fn">Circle</span>.<span class="hl-fn">diameter</span>(&amp;<span class="hl-kw">self</span>): <span class="hl-type">f64</span> {</span></div>
 <div class="src-line" id="L7"><a class="src-num" href="#L7">7</a><span class="src-code">    <span class="hl-kw">self</span>.radius * <span class="hl-num">2.0</span></span></div>
 <div class="src-line" id="L8"><a class="src-num" href="#L8">8</a><span class="src-code">}</span></div>
 <div class="src-line" id="L9"><a class="src-num" href="#L9">9</a><span class="src-code"></span></div>
-<div class="src-line" id="L10"><a class="src-num" href="#L10">10</a><span class="src-code"><span class="hl-kw">fn</span> <span class="hl-fn">String</span>.<span class="hl-fn">shout</span>(<span class="hl-kw">self</span>): <span class="hl-type">String</span> {</span></div>
-<div class="src-line" id="L11"><a class="src-num" href="#L11">11</a><span class="src-code">    <span class="hl-kw">let</span> <span class="hl-kw">mut</span> out = <span class="hl-type">String</span>.<span class="hl-kw">from</span>(<span class="hl-kw">self</span>)</span></div>
+<div class="src-line" id="L10"><a class="src-num" href="#L10">10</a><span class="src-code"><span class="hl-kw">fn</span> <span class="hl-fn">String</span>.<span class="hl-fn">shout</span>(&amp;<span class="hl-kw">self</span>): <span class="hl-type">String</span> {</span></div>
+<div class="src-line" id="L11"><a class="src-num" href="#L11">11</a><span class="src-code">    <span class="hl-kw">let</span> <span class="hl-kw">mut</span> out = <span class="hl-type">String</span>.<span class="hl-kw">from</span>(*<span class="hl-kw">self</span>)</span></div>
 <div class="src-line" id="L12"><a class="src-num" href="#L12">12</a><span class="src-code">    out.<span class="hl-fn">push_str</span>(<span class="hl-str">&quot;!&quot;</span>)</span></div>
 <div class="src-line" id="L13"><a class="src-num" href="#L13">13</a><span class="src-code">    out</span></div>
 <div class="src-line" id="L14"><a class="src-num" href="#L14">14</a><span class="src-code">}</span></div>

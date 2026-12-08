@@ -2,7 +2,7 @@ use util.twice
 
 /// Something that describes itself.
 interface Describe {
-    fn describe(self): String {
+    fn describe(&self): String {
         String.from(Self.name)
     }
 }
@@ -18,11 +18,11 @@ Point {
         Point { x: 0, y: 0 }
     }
 
-    fn sum(self): i32 {
+    fn sum(&self): i32 {
         self.x + self.y
     }
 
-    fn shift(mut self, dx: i32) {
+    fn shift(&mut self, dx: i32) {
         self.x = self.x + dx
     }
 }

@@ -10,7 +10,7 @@ struct Buffered<S> {
 }
 
 Buffered<[i32]>: Iterator<&i32> {
-    fn next(mut self): Option<&i32> {
+    fn next(&mut self): Option<&i32> {
         let k = self.pos
         if k >= self.buffer.len() {
             return Option.None

@@ -31,41 +31,41 @@ priv fn floor_log2(n: usize): usize {
 }
 
 priv fn is_less_at<T, F: FnMut(&T, &T): Ordering>(
-    list: List<T>,
+    list: &List<T>,
     a: usize,
     b: usize,
-    mut f: F,
+    f: &mut F,
 ): bool {
     f(&list[a], &list[b]).is_lt()
 }
 
 priv fn is_val_less_at<T, F: FnMut(&T, &T): Ordering>(
-    key: T,
-    list: List<T>,
+    key: &T,
+    list: &List<T>,
     idx: usize,
-    mut f: F,
+    f: &mut F,
 ): bool {
-    f(&key, &list[idx]).is_lt()
+    f(&*key, &list[idx]).is_lt()
 }
 
 /// Stable insertion sort on `list[lo..hi]`.
 priv fn insertion_sort<T, F: FnMut(&T, &T): Ordering>(
-    mut list: List<T>,
+    list: &mut List<T>,
     lo: usize,
     hi: usize,
-    mut f: F,
+    f: &mut F,
 ) {
     if hi <= lo + 1 {
         return
     }
     let mut i = lo + 1
     while i < hi {
-        if is_less_at(list, i, i - 1, mut f) {
+        if is_less_at(&*list, i, i - 1, f) {
             unsafe {
                 let key = __read(list.ptr + i)
                 __write(list.ptr + i, __read(list.ptr + (i - 1)))
                 let mut j = i - 1
-                while j > lo && is_val_less_at(key, list, j - 1, mut f) {
+                while j > lo && is_val_less_at(&key, &*list, j - 1, f) {
                     __write(list.ptr + j, __read(list.ptr + (j - 1)))
                     j = j - 1
                 }
@@ -79,12 +79,12 @@ priv fn insertion_sort<T, F: FnMut(&T, &T): Ordering>(
 /// Merges adjacent sorted runs `list[lo..mid]` and `list[mid..hi]` using `scratch` (capacity >= `mid - lo`).
 /// `scratch.len` stays 0 so dropping `scratch` only frees its buffer.
 priv fn merge_in_place<T, F: FnMut(&T, &T): Ordering>(
-    mut list: List<T>,
-    mut scratch: List<T>,
+    list: &mut List<T>,
+    scratch: &mut List<T>,
     lo: usize,
     mid: usize,
     hi: usize,
-    mut f: F,
+    f: &mut F,
 ) {
     let left_len = mid - lo
     unsafe {
@@ -115,31 +115,31 @@ priv fn merge_in_place<T, F: FnMut(&T, &T): Ordering>(
 }
 
 priv fn merge_sort_rec<T, F: FnMut(&T, &T): Ordering>(
-    mut list: List<T>,
-    mut scratch: List<T>,
+    list: &mut List<T>,
+    scratch: &mut List<T>,
     lo: usize,
     hi: usize,
-    mut f: F,
+    f: &mut F,
 ) {
     if hi - lo <= INSERTION_THRESHOLD {
-        insertion_sort(mut list, lo, hi, mut f)
+        insertion_sort(list, lo, hi, f)
         return
     }
     let mid = lo + (hi - lo) / 2
-    merge_sort_rec(mut list, mut scratch, lo, mid, mut f)
-    merge_sort_rec(mut list, mut scratch, mid, hi, mut f)
-    if !is_less_at(list, mid, mid - 1, mut f) {
+    merge_sort_rec(list, scratch, lo, mid, f)
+    merge_sort_rec(list, scratch, mid, hi, f)
+    if !is_less_at(&*list, mid, mid - 1, f) {
         return
     }
-    merge_in_place(mut list, mut scratch, lo, mid, hi, mut f)
+    merge_in_place(list, scratch, lo, mid, hi, f)
 }
 
 priv fn sift_down<T, F: FnMut(&T, &T): Ordering>(
-    mut list: List<T>,
+    list: &mut List<T>,
     lo: usize,
     root: usize,
     len: usize,
-    mut f: F,
+    f: &mut F,
 ) {
     let mut root = root
     loop {
@@ -149,10 +149,10 @@ priv fn sift_down<T, F: FnMut(&T, &T): Ordering>(
         }
         let mut child = left
         let right = left + 1
-        if right < len && is_less_at(list, lo + left, lo + right, mut f) {
+        if right < len && is_less_at(&*list, lo + left, lo + right, f) {
             child = right
         }
-        if !is_less_at(list, lo + root, lo + child, mut f) {
+        if !is_less_at(&*list, lo + root, lo + child, f) {
             break
         }
         list.swap(lo + root, lo + child)
@@ -161,10 +161,10 @@ priv fn sift_down<T, F: FnMut(&T, &T): Ordering>(
 }
 
 priv fn heapsort<T, F: FnMut(&T, &T): Ordering>(
-    mut list: List<T>,
+    list: &mut List<T>,
     lo: usize,
     hi: usize,
-    mut f: F,
+    f: &mut F,
 ) {
     let len = hi - lo
     if len <= 1 {
@@ -173,52 +173,52 @@ priv fn heapsort<T, F: FnMut(&T, &T): Ordering>(
     let mut i = len / 2
     while i > 0 {
         i = i - 1
-        sift_down(mut list, lo, i, len, mut f)
+        sift_down(list, lo, i, len, f)
     }
     let mut end = len
     while end > 1 {
         end = end - 1
         list.swap(lo, lo + end)
-        sift_down(mut list, lo, 0, end, mut f)
+        sift_down(list, lo, 0, end, f)
     }
 }
 
 priv fn median_of_three<T, F: FnMut(&T, &T): Ordering>(
-    mut list: List<T>,
+    list: &mut List<T>,
     a: usize,
     b: usize,
     c: usize,
-    mut f: F,
+    f: &mut F,
 ) {
-    if is_less_at(list, b, a, mut f) {
+    if is_less_at(&*list, b, a, f) {
         list.swap(a, b)
     }
-    if is_less_at(list, c, b, mut f) {
+    if is_less_at(&*list, c, b, f) {
         list.swap(b, c)
-        if is_less_at(list, b, a, mut f) {
+        if is_less_at(&*list, b, a, f) {
             list.swap(a, b)
         }
     }
 }
 
 priv fn partition<T, F: FnMut(&T, &T): Ordering>(
-    mut list: List<T>,
+    list: &mut List<T>,
     lo: usize,
     hi: usize,
-    mut f: F,
+    f: &mut F,
 ): usize {
     let mid = lo + (hi - lo) / 2
-    median_of_three(mut list, lo, mid, hi - 1, mut f)
+    median_of_three(list, lo, mid, hi - 1, f)
     list.swap(lo, mid)
     let mut i = lo
     let mut j = hi
     loop {
         i = i + 1
-        while i < hi && is_less_at(list, i, lo, mut f) {
+        while i < hi && is_less_at(&*list, i, lo, f) {
             i = i + 1
         }
         j = j - 1
-        while j > lo && is_less_at(list, lo, j, mut f) {
+        while j > lo && is_less_at(&*list, lo, j, f) {
             j = j - 1
         }
         if i >= j {
@@ -231,31 +231,31 @@ priv fn partition<T, F: FnMut(&T, &T): Ordering>(
 }
 
 priv fn introsort_rec<T, F: FnMut(&T, &T): Ordering>(
-    mut list: List<T>,
+    list: &mut List<T>,
     lo: usize,
     hi: usize,
     depth_limit: usize,
-    mut f: F,
+    f: &mut F,
 ) {
     let mut lo = lo
     let mut hi = hi
     let mut depth_limit = depth_limit
     while hi - lo > INSERTION_THRESHOLD {
         if depth_limit == 0 {
-            heapsort(mut list, lo, hi, mut f)
+            heapsort(list, lo, hi, f)
             return
         }
         depth_limit = depth_limit - 1
-        let p = partition(mut list, lo, hi, mut f)
+        let p = partition(list, lo, hi, f)
         if p - lo < hi - (p + 1) {
-            introsort_rec(mut list, lo, p, depth_limit, mut f)
+            introsort_rec(list, lo, p, depth_limit, f)
             lo = p + 1
         } else {
-            introsort_rec(mut list, p + 1, hi, depth_limit, mut f)
+            introsort_rec(list, p + 1, hi, depth_limit, f)
             hi = p
         }
     }
-    insertion_sort(mut list, lo, hi, mut f)
+    insertion_sort(list, lo, hi, f)
 }
 
 /// Sorts the list with the comparator `f`, which returns how its first argument orders against its second. The sort is
@@ -266,22 +266,22 @@ priv fn introsort_rec<T, F: FnMut(&T, &T): Ordering>(
 /// l.push(1)
 /// l.push(3)
 /// l.push(2)
-/// l.sort_by(|a, b| (*b).cmp(*a))
+/// l.sort_by(|a, b| (*b).cmp(&*a))
 /// assert_eq(l[0], 3)
 /// assert_eq(l[2], 1)
 /// ```
-fn List<T>.sort_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
+fn List<T>.sort_by<F: FnMut(&T, &T): Ordering>(&mut self, f: F) {
     let n = self.len()
     if n <= 1 {
         return
     }
     let mut f = f
     if n <= INSERTION_THRESHOLD {
-        insertion_sort(mut self, 0, n, mut f)
+        insertion_sort(self, 0, n, &mut f)
         return
     }
     let mut scratch = List<T>.with_capacity(n / 2)
-    merge_sort_rec(mut self, mut scratch, 0, n, mut f)
+    merge_sort_rec(self, &mut scratch, 0, n, &mut f)
 }
 
 /// Sorts the list by the key `key` computes for each element; keys compare with `Ord`. The sort is stable.
@@ -295,10 +295,10 @@ fn List<T>.sort_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
 /// assert_eq(l[0], 1)
 /// assert_eq(l[2], -5)
 /// ```
-fn List<T>.sort_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
+fn List<T>.sort_by_key<K: Ord, F: FnMut(&T): K>(&mut self, key: F) {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut key = key
-    self.sort_by(|a, b| key(a).cmp(key(b)))
+    self.sort_by(|a, b| key(a).cmp(&key(b)))
 }
 
 /// Sorts the list by the key `key` computes once for each element; keys compare with `Ord`. The sort is stable.
@@ -312,7 +312,7 @@ fn List<T>.sort_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
 /// assert_eq(l[0], 1)
 /// assert_eq(l[2], -5)
 /// ```
-fn List<T>.sort_by_cached_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
+fn List<T>.sort_by_cached_key<K: Ord, F: FnMut(&T): K>(&mut self, key: F) {
     let n = self.len()
     if n <= 1 {
         return
@@ -325,7 +325,7 @@ fn List<T>.sort_by_cached_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
         keyed.push((key(&self[i]), i))
         i = i + 1
     }
-    keyed.sort_by(|a, b| a.0.cmp(b.0))
+    keyed.sort_by(|a, b| a.0.cmp(&b.0))
     let mut dest = List<usize>.with_capacity(n)
     i = 0
     while i < n {
@@ -357,18 +357,18 @@ fn List<T>.sort_by_cached_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
 /// l.push(1)
 /// l.push(3)
 /// l.push(2)
-/// l.sort_unstable_by(|a, b| (*b).cmp(*a))
+/// l.sort_unstable_by(|a, b| (*b).cmp(&*a))
 /// assert_eq(l[0], 3)
 /// assert_eq(l[2], 1)
 /// ```
-fn List<T>.sort_unstable_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
+fn List<T>.sort_unstable_by<F: FnMut(&T, &T): Ordering>(&mut self, f: F) {
     let n = self.len()
     if n <= 1 {
         return
     }
     let mut f = f
     let depth_limit = 2 * floor_log2(n)
-    introsort_rec(mut self, 0, n, depth_limit, mut f)
+    introsort_rec(self, 0, n, depth_limit, &mut f)
 }
 
 /// Like `sort_by_key`, with no promise about the order of equal elements.
@@ -382,10 +382,10 @@ fn List<T>.sort_unstable_by<F: FnMut(&T, &T): Ordering>(mut self, own f: F) {
 /// assert_eq(l[0], 1)
 /// assert_eq(l[2], -5)
 /// ```
-fn List<T>.sort_unstable_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
+fn List<T>.sort_unstable_by_key<K: Ord, F: FnMut(&T): K>(&mut self, key: F) {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut key = key
-    self.sort_unstable_by(|a, b| key(a).cmp(key(b)))
+    self.sort_unstable_by(|a, b| key(a).cmp(&key(b)))
 }
 
 /// Whether every element is not greater than the next one under the comparator `f`.
@@ -395,11 +395,11 @@ fn List<T>.sort_unstable_by_key<K: Ord, F: FnMut(&T): K>(mut self, own key: F) {
 /// l.push(1)
 /// l.push(2)
 /// l.push(2)
-/// assert(l.is_sorted_by(|a, b| (*a).cmp(*b)))
+/// assert(l.is_sorted_by(|a, b| (*a).cmp(&*b)))
 /// l.push(0)
-/// assert(!l.is_sorted_by(|a, b| (*a).cmp(*b)))
+/// assert(!l.is_sorted_by(|a, b| (*a).cmp(&*b)))
 /// ```
-fn List<T>.is_sorted_by<F: FnMut(&T, &T): Ordering>(self, own f: F): bool {
+fn List<T>.is_sorted_by<F: FnMut(&T, &T): Ordering>(&self, f: F): bool {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
     let mut f = f
     let mut i: usize = 1
@@ -428,12 +428,12 @@ priv struct DropItem {
 }
 
 DropItem : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         let _ = self.counter.get().fetch_add(1)
     }
 }
 
-priv fn check_stable_sorted(xs: List<Item>): bool {
+priv fn check_stable_sorted(xs: &List<Item>): bool {
     let mut i: usize = 1
     while i < xs.len() {
         if xs[i - 1].key > xs[i].key {
@@ -459,8 +459,8 @@ priv fn run_sort_algorithms() {
             xs.push(Item { key: (rng.next_u64() % 11) as i32, seq: i })
             i = i + 1
         }
-        xs.sort_by(|a, b| a.key.cmp(b.key))
-        testout.check(check_stable_sorted(xs))
+        xs.sort_by(|a, b| a.key.cmp(&b.key))
+        testout.check(check_stable_sorted(&xs))
     }
     testout.line(format("stable ok"))
 
@@ -479,14 +479,14 @@ priv fn run_sort_algorithms() {
             rand.push((rng.next_u64() % 50) as i32)
             i = i + 1
         }
-        sorted.sort_unstable_by(|a, b| a.cmp(*b))
-        rev.sort_unstable_by(|a, b| a.cmp(*b))
-        eq.sort_unstable_by(|a, b| a.cmp(*b))
-        rand.sort_unstable_by(|a, b| a.cmp(*b))
-        testout.check(sorted.is_sorted_by(|a, b| a.cmp(*b)))
-        testout.check(rev.is_sorted_by(|a, b| a.cmp(*b)))
-        testout.check(eq.is_sorted_by(|a, b| a.cmp(*b)))
-        testout.check(rand.is_sorted_by(|a, b| a.cmp(*b)))
+        sorted.sort_unstable_by(|a, b| a.cmp(&*b))
+        rev.sort_unstable_by(|a, b| a.cmp(&*b))
+        eq.sort_unstable_by(|a, b| a.cmp(&*b))
+        rand.sort_unstable_by(|a, b| a.cmp(&*b))
+        testout.check(sorted.is_sorted_by(|a, b| a.cmp(&*b)))
+        testout.check(rev.is_sorted_by(|a, b| a.cmp(&*b)))
+        testout.check(eq.is_sorted_by(|a, b| a.cmp(&*b)))
+        testout.check(rand.is_sorted_by(|a, b| a.cmp(&*b)))
     }
     testout.line(format("unstable ok"))
 
@@ -500,7 +500,7 @@ priv fn run_sort_algorithms() {
         i = i + 1
     }
     cached.sort_by_cached_key(|x| x.key)
-    testout.check(check_stable_sorted(cached))
+    testout.check(check_stable_sorted(&cached))
     testout.line(format("cached ok"))
 
     // Non-total-order comparator on sort_unstable_by with n > 20 (triggers heapsort fallback).
@@ -518,15 +518,15 @@ priv fn run_sort_algorithms() {
     for x in bad {
         sum = sum + x
     }
-    testout.check_eq(bad.len(), 64)
-    testout.check_eq(sum, expected_sum)
+    testout.check_eq(&bad.len(), &64)
+    testout.check_eq(&sum, &expected_sum)
     bad.sort_unstable_by(|a, _b| if *a % 2 == 0 { Ordering.Less } else { Ordering.Greater })
     sum = 0
     for x in bad {
         sum = sum + x
     }
-    testout.check_eq(bad.len(), 64)
-    testout.check_eq(sum, expected_sum)
+    testout.check_eq(&bad.len(), &64)
+    testout.check_eq(&sum, &expected_sum)
     testout.line(format("inconsistent ok"))
 
     // Drop count for sort_unstable_by and sort_by_cached_key (50 + 50 = 100 drops, no double drops).
@@ -540,7 +540,7 @@ priv fn run_sort_algorithms() {
             b.push(DropItem { key: (50 - i) as i32, counter: counter.clone() })
             i = i + 1
         }
-        a.sort_unstable_by(|x, y| x.key.cmp(y.key))
+        a.sort_unstable_by(|x, y| x.key.cmp(&y.key))
         b.sort_by_cached_key(|x| x.key)
     }
     let drops = counter.get().load()
@@ -566,26 +566,26 @@ test "sort by" {
     for x in [5, 2, 9, 1, 5, 6] {
         xs.push(x)
     }
-    xs.sort_by(|a, b| b.cmp(*a))
+    xs.sort_by(|a, b| b.cmp(&*a))
     testout.line(format("{xs:?}"))
 
     let mut words = List<String>.new()
     words.push(String.from("pear"))
     words.push(String.from("fig"))
     words.push(String.from("apple"))
-    words.sort_by(|a, b| a.cmp(*b))
+    words.sort_by(|a, b| a.cmp(&*b))
     testout.line(format("{words:?}"))
-    words.sort_by(|a, b| a.len().cmp(b.len()))
+    words.sort_by(|a, b| a.len().cmp(&b.len()))
     testout.line(format("{words:?}"))
 
-    testout.line(format("{xs.is_sorted_by(|a, b| b.cmp(*a))} {xs.is_sorted_by(|a, b| a.cmp(*b))}"))
+    testout.line(format("{xs.is_sorted_by(|a, b| b.cmp(&*a))} {xs.is_sorted_by(|a, b| a.cmp(&*b))}"))
 
     let mut none = List<i32>.new()
-    none.sort_by(|a, b| a.cmp(*b))
+    none.sort_by(|a, b| a.cmp(&*b))
     testout.line(format("{none:?}"))
     let mut one = List<i32>.new()
     one.push(7)
-    one.sort_by(|a, b| a.cmp(*b))
+    one.sort_by(|a, b| a.cmp(&*b))
     testout.line(format("{one:?}"))
     assert_eq(testout.taken(), testout.lines([
             "[9, 6, 5, 5, 2, 1]",
@@ -650,7 +650,7 @@ priv struct Token {
 }
 
 Token : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("drop {self.id}"))
     }
 }
@@ -661,7 +661,7 @@ priv fn run_sort_drops() {
     xs.push(Token { id: 3 })
     xs.push(Token { id: 1 })
     xs.push(Token { id: 2 })
-    xs.sort_by(|a, b| a.id.cmp(b.id))
+    xs.sort_by(|a, b| a.id.cmp(&b.id))
     let mut out = String.new()
     for t in xs {
         if out.len() > 0 {
@@ -714,7 +714,7 @@ test "sort unstable" {
     for x in [3, 1, 4, 2] {
         xs.push(x)
     }
-    xs.sort_unstable_by(|a, b| a.cmp(*b))
+    xs.sort_unstable_by(|a, b| a.cmp(&*b))
     testout.line(format("{xs:?}"))
     xs.sort_unstable_by_key(|x| 0 - *x)
     testout.line(format("{xs:?}"))

@@ -12,13 +12,13 @@ struct B {
 }
 
 A: Add {
-    fn add(self, other: A): A {
+    fn add(&self, other: &A): A {
         A { n: self.n + other.n }
     }
 }
 
 B: Add {
-    fn add(self, other: B): B {
+    fn add(&self, other: &B): B {
         B { n: self.n + other.n }
     }
 }

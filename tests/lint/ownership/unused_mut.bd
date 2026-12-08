@@ -6,16 +6,16 @@ struct Counter {
 }
 
 Counter {
-    fn bump(mut self) {
+    fn bump(&mut self) {
         self.n = self.n + 1
     }
 
-    fn peek(self): i32 {
+    fn peek(&self): i32 {
         self.n
     }
 }
 
-fn add_one(mut v: List<i32>) {
+fn add_one(v: &mut List<i32>) {
     v.push(1)
 }
 
@@ -33,7 +33,7 @@ fn negatives() {
     let mut counter = Counter { n: 0 }
     counter.bump()
     let mut passed: List<i32> = List<i32>.new()
-    add_one(mut passed)
+    add_one(&mut passed)
     let mut written = 0
     let mut inc = || {
         written = written + 1

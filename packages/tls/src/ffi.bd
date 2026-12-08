@@ -71,7 +71,7 @@ priv fn no_openssl(): TlsError {
 }
 
 /// `text` with a fallback for the empty string.
-priv fn or_else(own text: String, fallback: str): String {
+priv fn or_else(text: String, fallback: str): String {
     if text.is_empty() {
         return fallback.to_string()
     }

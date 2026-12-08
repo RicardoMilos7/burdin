@@ -370,7 +370,17 @@ impl Fmt<'_> {
             parts.push(self.annotation_lists()?);
             parts.push(space());
         }
-        if matches!(self.kind(), TokenKind::Mut | TokenKind::Own) {
+        // `&self` and `&mut self`: the `&` touches what follows.
+        if self.at(&TokenKind::Amp)
+            && (matches!(self.nth(1), TokenKind::SelfValue)
+                || (matches!(self.nth(1), TokenKind::Mut) && matches!(self.nth(2), TokenKind::SelfValue)))
+        {
+            parts.push(self.tok_doc());
+            if self.at(&TokenKind::Mut) {
+                parts.push(self.tok_doc());
+                parts.push(space());
+            }
+        } else if matches!(self.kind(), TokenKind::Mut | TokenKind::Own) {
             parts.push(self.tok_doc());
             parts.push(space());
         }

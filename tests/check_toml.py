@@ -71,13 +71,13 @@ struct Config: Serialize, Deserialize, Debug {
     note: char
 }
 
-fn print_spans(value: toml.Value, path: String) {
-    match value {
+fn print_spans(value: &toml.Value, path: &String) {
+    match *value {
         toml.Value.Table(entries) => {
             for entry in entries {
                 let child = if path.len() == 0 { entry.key.clone() } else { format("{path}.{entry.key}") }
                 println("{} key {}:{} value {}:{}", child, entry.key_span.line, entry.key_span.column, entry.item.span.line, entry.item.span.column)
-                print_spans(*entry.item.value, child)
+                print_spans(&*entry.item.value, &child)
             }
         }
         toml.Value.Array(items) => {
@@ -85,7 +85,7 @@ fn print_spans(value: toml.Value, path: String) {
             for item in items {
                 let child = format("{path}[{index}]")
                 println("{} value {}:{}", child, item.span.line, item.span.column)
-                print_spans(*item.value, child)
+                print_spans(&*item.value, &child)
                 index = index + 1
             }
         }
@@ -133,14 +133,14 @@ fn main() {
     let mode = args[1].as_str()
     if mode == "write" {
         let with_backup = sample(true)
-        match toml.to_string(with_backup) {
+        match toml.to_string(&with_backup) {
             Result.Ok(text) => {
                 print(text.as_str())
                 reread(text.as_str())
             }
             Result.Err(e) => println(e.to_string()),
         }
-        match toml.to_string(sample(false)) {
+        match toml.to_string(&sample(false)) {
             Result.Ok(text) => {
                 print(text.as_str())
                 reread(text.as_str())
@@ -152,7 +152,7 @@ fn main() {
     let text = read_to_string(args[2].as_str()).unwrap()
     if mode == "roundtrip" {
         match toml.parse(text.as_str()) {
-            Result.Ok(document) => match toml.render(document) {
+            Result.Ok(document) => match toml.render(&document) {
                 Result.Ok(out) => print(out.as_str()),
                 Result.Err(e) => println(e.to_string()),
             },
@@ -160,7 +160,7 @@ fn main() {
         }
     } else if mode == "spans" {
         match toml.parse(text.as_str()) {
-            Result.Ok(document) => print_spans(document, "".to_string()),
+            Result.Ok(document) => print_spans(&document, &"".to_string()),
             Result.Err(e) => println(e.to_string()),
         }
     } else {
@@ -178,7 +178,7 @@ fn main() {
                     Option.None => println("backup=none"),
                 }
                 println("weights={}", config.weights.len())
-                match config.weights.get("a".to_string()) {
+                match config.weights.get(&"a".to_string()) {
                     Option.Some(weight) => println("a={weight}"),
                     Option.None => println("a=none"),
                 }

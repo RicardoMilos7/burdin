@@ -13,6 +13,7 @@ What it checks:
   * a `[target.'cfg(...)'.link]` table whose predicate does not hold on this host adds nothing: the build succeeds and
     the program runs, and the table of the host's own platform (`cfg(unix)` or `cfg(windows)`) fails it by name;
   * a `[link]` library and a matching target table's are both requested (the merge and its order are the loader's unit test);
+  * a package's doc tests link what the package links;
   * `burdin check` does not link, so the same package checks cleanly;
   * a package with no table builds as before;
   * the manifest errors name the line: an unknown key, a value that is not an array of strings, a name that is a flag or
@@ -128,6 +129,17 @@ with harness.temporary_dir("burdin-link-") as work:
     text = err(result) + out(result)
     check(result.returncode != 0 and "burdin_no_such_lib_first" in text, f"the `[link]` library was not requested: {text[:400]!r}")
     # The linker may stop at the first missing library; the merge itself is the loader's unit test.
+    # --- A doc test links what its package links: the example depends on the package (spec/test-runner.md) ---
+    case = work / "doctest"
+    doc_source = "/// ```\n/// assert(true)\n/// ```\nfn value(): i32 {\n    7\n}\n"
+    package(case, "native", '[link]\nlibs = ["burdin_no_such_lib_doc"]\n', source=doc_source)
+    result = harness.run([burdin, "test", ".", "--doc"], cwd=case / "native")
+    check(result.returncode != 0 and "burdin_no_such_lib_doc" in err(result) + out(result),
+          f"a doc test did not link its package's library: exit {result.returncode}, {err(result)[:400]!r}")
+    package(case, "plain_doc", source=doc_source)
+    result = harness.run([burdin, "test", ".", "--doc"], cwd=case / "plain_doc")
+    check(result.returncode == 0, f"a doc test without a link table failed: {err(result)[:400]!r} {out(result)[:400]!r}")
+
     # --- `burdin check` does not link ---
     result = harness.run([burdin, "check", "."], cwd=directory)
     check(result.returncode == 0, f"`burdin check` linked or failed: {err(result)[:400]!r}")

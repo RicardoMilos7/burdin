@@ -12,9 +12,9 @@
 use int.rotate_left
 
 /// The next SplitMix64 output for `state`, which it advances.
-priv fn splitmix_next(mut state: u64): u64 {
-    state = state.wrapping_add(0x9E3779B97F4A7C15)
-    let mut z = state
+priv fn splitmix_next(state: &mut u64): u64 {
+    *state = state.wrapping_add(0x9E3779B97F4A7C15)
+    let mut z = *state
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)
     z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB)
     z ^ (z >> 31)
@@ -57,10 +57,10 @@ Random {
     /// ```
     fn seeded(seed: u64): Random {
         let mut state = seed
-        let s0 = splitmix_next(mut state)
-        let s1 = splitmix_next(mut state)
-        let s2 = splitmix_next(mut state)
-        let s3 = splitmix_next(mut state)
+        let s0 = splitmix_next(&mut state)
+        let s1 = splitmix_next(&mut state)
+        let s2 = splitmix_next(&mut state)
+        let s3 = splitmix_next(&mut state)
         Random { s0: s0, s1: s1, s2: s2, s3: s3 }
     }
 
@@ -82,7 +82,7 @@ Random {
     /// let mut again = Random.seeded(4)
     /// assert_eq(again.next_u64(), first)
     /// ```
-    fn next_u64(mut self): u64 {
+    fn next_u64(&mut self): u64 {
         let result = self.s1.wrapping_mul(5).rotate_left(7).wrapping_mul(9)
         let t = self.s1 << 17
         self.s2 = self.s2 ^ self.s0
@@ -102,7 +102,7 @@ Random {
     /// let mut again = Random.seeded(4)
     /// assert_eq(again.next_u32(), first)
     /// ```
-    fn next_u32(mut self): u32 {
+    fn next_u32(&mut self): u32 {
         (self.next_u64() >> 32) as u32
     }
 
@@ -120,7 +120,7 @@ Random {
     /// }
     /// assert(count > 20 && count < 80)
     /// ```
-    fn next_bool(mut self): bool {
+    fn next_bool(&mut self): bool {
         (self.next_u64() >> 63) == 1
     }
 
@@ -132,7 +132,7 @@ Random {
     /// let x = r.next_f64()
     /// assert(x >= 0.0 && x < 1.0)
     /// ```
-    fn next_f64(mut self): f64 {
+    fn next_f64(&mut self): f64 {
         ((self.next_u64() >> 11) as f64) * (1.0 / 9007199254740992.0)
     }
 
@@ -144,7 +144,7 @@ Random {
     /// assert(r.below(10) < 10)
     /// assert_eq(r.below(1), 0)
     /// ```
-    fn below(mut self, bound: u64): u64 {
+    fn below(&mut self, bound: u64): u64 {
         if bound == 0 {
             panic("Random.below: the bound is zero")
         }
@@ -166,7 +166,7 @@ Random {
     /// let x = r.range(-5, 5)
     /// assert(x >= -5 && x < 5)
     /// ```
-    fn range(mut self, low: i64, high: i64): i64 {
+    fn range(&mut self, low: i64, high: i64): i64 {
         if low >= high {
             panic("Random.range: the range is empty")
         }
@@ -182,7 +182,7 @@ Random {
     /// let x = r.range_f64(1.0, 2.0)
     /// assert(x >= 1.0 && x < 2.0)
     /// ```
-    fn range_f64(mut self, low: f64, high: f64): f64 {
+    fn range_f64(&mut self, low: f64, high: f64): f64 {
         if !(low < high) || (high - low) > 1.7976931348623157e308 {
             panic("Random.range_f64: the range is empty or not finite")
         }
@@ -197,7 +197,7 @@ Random {
     /// let i = r.index(4).unwrap()
     /// assert(i < 4)
     /// ```
-    fn index(mut self, len: usize): Option<usize> {
+    fn index(&mut self, len: usize): Option<usize> {
         if len == 0 {
             return Option.None
         }
@@ -209,11 +209,11 @@ Random {
     /// ```
     /// let mut r = Random.seeded(5)
     /// let mut items: List<i32> = [1, 2, 3].into_iter().collect()
-    /// r.shuffle(mut items)
+    /// r.shuffle(&mut items)
     /// assert_eq(items.len(), 3)
     /// assert_eq(items[0] + items[1] + items[2], 6)
     /// ```
-    fn shuffle<T>(mut self, mut items: List<T>) {
+    fn shuffle<T>(&mut self, items: &mut List<T>) {
         let mut i = items.len()
         while i > 1 {
             let j = self.below(i as u64) as usize
@@ -347,7 +347,7 @@ test "random properties" {
     for i in 0..n {
         items.push(i as i32)
     }
-    shuffler.shuffle(mut items)
+    shuffler.shuffle(&mut items)
     let shuffled = items.clone()
     items.sort()
     let mut sorted_back = true
@@ -361,7 +361,7 @@ test "random properties" {
     for i in 0..n {
         again.push(i as i32)
     }
-    Random.seeded(7).shuffle(mut again)
+    Random.seeded(7).shuffle(&mut again)
     let mut deterministic = true
     let mut identity = true
     for i in 0..n {
@@ -377,8 +377,8 @@ test "random properties" {
     let mut one = List<i32>.new()
     one.push(5)
     let mut none = List<i32>.new()
-    Random.seeded(1).shuffle(mut one)
-    Random.seeded(1).shuffle(mut none)
+    Random.seeded(1).shuffle(&mut one)
+    Random.seeded(1).shuffle(&mut none)
     testout.line(format("shuffle small {one[0] == 5 && none.len() == 0}"))
     let mut idx = Random.seeded(1)
     testout.line(format("index {Random.seeded(1).index(1):?} {idx.index(0):?} {idx.index(5).unwrap() < 5}"))
@@ -437,7 +437,7 @@ test "random seeded" {
     for i in 0..10 {
         items.push(i)
     }
-    shuffler.shuffle(mut items)
+    shuffler.shuffle(&mut items)
     testout.line(format("{items:?}"))
     assert_eq(testout.taken(), testout.lines([
             "11091344671253066420 13793997310169335082 1900383378846508768",

@@ -41,7 +41,7 @@ struct Tally {
 }
 
 Tally {
-    fn check(mut self, name: str, ok: bool, detail: str) {
+    fn check(&mut self, name: str, ok: bool, detail: str) {
         self.cases = self.cases + 1
         if ok {
             println("{}: ok", name)
@@ -108,7 +108,7 @@ fn mat_of(text: str): Mat {
     }
 }
 
-fn show_list(values: List<f64>): String {
+fn show_list(values: &List<f64>): String {
     let mut out = String.new()
     let mut i: usize = 0
     while i < values.len() {
@@ -121,7 +121,7 @@ fn show_list(values: List<f64>): String {
     out
 }
 
-fn lists_close(got: List<f64>, want: List<f64>, tolerance: f64): bool {
+fn lists_close(got: &List<f64>, want: &List<f64>, tolerance: f64): bool {
     if got.len() != want.len() {
         return false
     }
@@ -135,11 +135,11 @@ fn lists_close(got: List<f64>, want: List<f64>, tolerance: f64): bool {
     true
 }
 
-fn float_check(mut t: Tally, name: str, got: f64, want: str, tolerance: f64) {
+fn float_check(t: &mut Tally, name: str, got: f64, want: str, tolerance: f64) {
     t.check(name, close(got, float_of(want), tolerance), format("got {}, want {}", got, want))
 }
 
-fn option_check(mut t: Tally, name: str, got: Option<f64>, want: str, tolerance: f64) {
+fn option_check(t: &mut Tally, name: str, got: Option<f64>, want: str, tolerance: f64) {
     match got {
         Option.Some(v) => {
             if want == "none" {
@@ -154,19 +154,19 @@ fn option_check(mut t: Tally, name: str, got: Option<f64>, want: str, tolerance:
     }
 }
 
-fn list_check(mut t: Tally, name: str, got: List<f64>, want: str, tolerance: f64) {
+fn list_check(t: &mut Tally, name: str, got: &List<f64>, want: str, tolerance: f64) {
     if want == "none" {
         t.check(name, false, format("got {}, want none", show_list(got)))
     } else {
         let expected = list_of(want)
-        t.check(name, lists_close(got, expected, tolerance), format("got {}, want {}", show_list(got), want))
+        t.check(name, lists_close(got, &expected, tolerance), format("got {}, want {}", show_list(got), want))
     }
 }
 
-fn option_list_check(mut t: Tally, name: str, got: Option<List<f64>>, want: str, tolerance: f64) {
-    match got {
+fn option_list_check(t: &mut Tally, name: str, got: &Option<List<f64>>, want: str, tolerance: f64) {
+    match *got {
         Option.Some(values) => {
-            list_check(mut t, name, values, want, tolerance)
+            list_check(t, name, &values, want, tolerance)
         }
         Option.None => {
             t.check(name, want == "none", format("got none, want {}", want))
@@ -184,7 +184,7 @@ fn show_opt_u64(value: Option<u64>): String {
     }
 }
 
-fn run_num(mut t: Tally, p: List<String>) {
+fn run_num(t: &mut Tally, p: &List<String>) {
     let name = p[0].as_str()
     let op = p[1].as_str()
     let want = p[p.len() - 1].as_str()
@@ -218,13 +218,13 @@ fn run_num(mut t: Tally, p: List<String>) {
 // ---------------------------------------------------------------------------------------------------------------------
 // scalar.kat and gamma.kat: floats.
 
-fn run_float(mut t: Tally, p: List<String>) {
+fn run_float(t: &mut Tally, p: &List<String>) {
     let name = p[0].as_str()
     let op = p[1].as_str()
     let want = p[p.len() - 1].as_str()
     if op == "lerp" {
         let got = lerp(float_of(p[2].as_str()), float_of(p[3].as_str()), float_of(p[4].as_str()))
-        float_check(mut t, name, got, want, 1e-12)
+        float_check(t, name, got, want, 1e-12)
     } else if op == "approx" {
         let got = approx_eq(
             float_of(p[2].as_str()),
@@ -236,11 +236,11 @@ fn run_float(mut t: Tally, p: List<String>) {
     } else if op == "poly" {
         let coefficients = list_of(p[2].as_str())
         let got = poly_eval(coefficients.as_slice(), float_of(p[3].as_str()))
-        float_check(mut t, name, got, want, 1e-12)
+        float_check(t, name, got, want, 1e-12)
     } else if op == "gamma" {
-        float_check(mut t, name, gamma(float_of(p[2].as_str())), want, 1e-12)
+        float_check(t, name, gamma(float_of(p[2].as_str())), want, 1e-12)
     } else if op == "lngamma" {
-        float_check(mut t, name, ln_gamma(float_of(p[2].as_str())), want, 1e-12)
+        float_check(t, name, ln_gamma(float_of(p[2].as_str())), want, 1e-12)
     } else {
         panic("scalar.kat: unknown operation")
     }
@@ -249,36 +249,36 @@ fn run_float(mut t: Tally, p: List<String>) {
 // ---------------------------------------------------------------------------------------------------------------------
 // stats.kat: statistics over slices.
 
-fn run_stats(mut t: Tally, p: List<String>) {
+fn run_stats(t: &mut Tally, p: &List<String>) {
     let name = p[0].as_str()
     let op = p[1].as_str()
     let xs = list_of(p[2].as_str())
     let ys = list_of(p[3].as_str())
     let want = p[5].as_str()
     if op == "sum" {
-        float_check(mut t, name, sum(xs.as_slice()), want, 1e-12)
+        float_check(t, name, sum(xs.as_slice()), want, 1e-12)
     } else if op == "mean" {
-        option_check(mut t, name, mean(xs.as_slice()), want, 1e-12)
+        option_check(t, name, mean(xs.as_slice()), want, 1e-12)
     } else if op == "variance" {
-        option_check(mut t, name, variance(xs.as_slice()), want, 1e-12)
+        option_check(t, name, variance(xs.as_slice()), want, 1e-12)
     } else if op == "sample_variance" {
-        option_check(mut t, name, sample_variance(xs.as_slice()), want, 1e-12)
+        option_check(t, name, sample_variance(xs.as_slice()), want, 1e-12)
     } else if op == "std_dev" {
-        option_check(mut t, name, std_dev(xs.as_slice()), want, 1e-12)
+        option_check(t, name, std_dev(xs.as_slice()), want, 1e-12)
     } else if op == "sample_std_dev" {
-        option_check(mut t, name, sample_std_dev(xs.as_slice()), want, 1e-12)
+        option_check(t, name, sample_std_dev(xs.as_slice()), want, 1e-12)
     } else if op == "minimum" {
-        option_check(mut t, name, minimum(xs.as_slice()), want, 1e-12)
+        option_check(t, name, minimum(xs.as_slice()), want, 1e-12)
     } else if op == "maximum" {
-        option_check(mut t, name, maximum(xs.as_slice()), want, 1e-12)
+        option_check(t, name, maximum(xs.as_slice()), want, 1e-12)
     } else if op == "median" {
-        option_check(mut t, name, median(xs.as_slice()), want, 1e-12)
+        option_check(t, name, median(xs.as_slice()), want, 1e-12)
     } else if op == "quantile" {
-        option_check(mut t, name, quantile(xs.as_slice(), float_of(p[4].as_str())), want, 1e-12)
+        option_check(t, name, quantile(xs.as_slice(), float_of(p[4].as_str())), want, 1e-12)
     } else if op == "covariance" {
-        option_check(mut t, name, covariance(xs.as_slice(), ys.as_slice()), want, 1e-12)
+        option_check(t, name, covariance(xs.as_slice(), ys.as_slice()), want, 1e-12)
     } else if op == "correlation" {
-        option_check(mut t, name, correlation(xs.as_slice(), ys.as_slice()), want, 1e-12)
+        option_check(t, name, correlation(xs.as_slice(), ys.as_slice()), want, 1e-12)
     } else {
         panic("stats.kat: unknown operation")
     }
@@ -287,20 +287,20 @@ fn run_stats(mut t: Tally, p: List<String>) {
 // ---------------------------------------------------------------------------------------------------------------------
 // vector.kat: vectors of two, three, and four components.
 
-fn vec2(v: List<f64>): Vector<2> {
+fn vec2(v: &List<f64>): Vector<2> {
     Vector { data: [v[0], v[1]] }
 }
 
-fn vec3(v: List<f64>): Vector<3> {
+fn vec3(v: &List<f64>): Vector<3> {
     Vector { data: [v[0], v[1], v[2]] }
 }
 
-fn vec4(v: List<f64>): Vector<4> {
+fn vec4(v: &List<f64>): Vector<4> {
     Vector { data: [v[0], v[1], v[2], v[3]] }
 }
 
 /// The components of a vector, in order.
-fn components<const N: usize>(v: Vector<N>): List<f64> {
+fn components<const N: usize>(v: &Vector<N>): List<f64> {
     let mut out = List<f64>.new()
     for i in 0..N {
         out.push(v.data[i])
@@ -308,17 +308,17 @@ fn components<const N: usize>(v: Vector<N>): List<f64> {
     out
 }
 
-fn vector_dot(a: List<f64>, b: List<f64>): f64 {
+fn vector_dot(a: &List<f64>, b: &List<f64>): f64 {
     if a.len() == 2 {
-        vec2(a).dot(vec2(b))
+        vec2(a).dot(&vec2(b))
     } else if a.len() == 3 {
-        vec3(a).dot(vec3(b))
+        vec3(a).dot(&vec3(b))
     } else {
-        vec4(a).dot(vec4(b))
+        vec4(a).dot(&vec4(b))
     }
 }
 
-fn vector_norm_squared(a: List<f64>): f64 {
+fn vector_norm_squared(a: &List<f64>): f64 {
     if a.len() == 2 {
         vec2(a).norm_squared()
     } else if a.len() == 3 {
@@ -328,7 +328,7 @@ fn vector_norm_squared(a: List<f64>): f64 {
     }
 }
 
-fn vector_norm(a: List<f64>): f64 {
+fn vector_norm(a: &List<f64>): f64 {
     if a.len() == 2 {
         vec2(a).norm()
     } else if a.len() == 3 {
@@ -338,102 +338,102 @@ fn vector_norm(a: List<f64>): f64 {
     }
 }
 
-fn vector_distance(a: List<f64>, b: List<f64>): f64 {
+fn vector_distance(a: &List<f64>, b: &List<f64>): f64 {
     if a.len() == 2 {
-        vec2(a).distance(vec2(b))
+        vec2(a).distance(&vec2(b))
     } else if a.len() == 3 {
-        vec3(a).distance(vec3(b))
+        vec3(a).distance(&vec3(b))
     } else {
-        vec4(a).distance(vec4(b))
+        vec4(a).distance(&vec4(b))
     }
 }
 
-fn vector_angle(a: List<f64>, b: List<f64>): Option<f64> {
+fn vector_angle(a: &List<f64>, b: &List<f64>): Option<f64> {
     if a.len() == 2 {
-        vec2(a).angle(vec2(b))
+        vec2(a).angle(&vec2(b))
     } else if a.len() == 3 {
-        vec3(a).angle(vec3(b))
+        vec3(a).angle(&vec3(b))
     } else {
-        vec4(a).angle(vec4(b))
+        vec4(a).angle(&vec4(b))
     }
 }
 
-fn vector_normalized(a: List<f64>): Option<List<f64>> {
+fn vector_normalized(a: &List<f64>): Option<List<f64>> {
     if a.len() == 2 {
         match vec2(a).normalized() {
-            Option.Some(v) => Option.Some(components(v)),
+            Option.Some(v) => Option.Some(components(&v)),
             Option.None => Option.None,
         }
     } else if a.len() == 3 {
         match vec3(a).normalized() {
-            Option.Some(v) => Option.Some(components(v)),
+            Option.Some(v) => Option.Some(components(&v)),
             Option.None => Option.None,
         }
     } else {
         match vec4(a).normalized() {
-            Option.Some(v) => Option.Some(components(v)),
+            Option.Some(v) => Option.Some(components(&v)),
             Option.None => Option.None,
         }
     }
 }
 
-fn vector_add(a: List<f64>, b: List<f64>): List<f64> {
+fn vector_add(a: &List<f64>, b: &List<f64>): List<f64> {
     if a.len() == 2 {
-        components(vec2(a) + vec2(b))
+        components(&(vec2(a) + vec2(b)))
     } else if a.len() == 3 {
-        components(vec3(a) + vec3(b))
+        components(&(vec3(a) + vec3(b)))
     } else {
-        components(vec4(a) + vec4(b))
+        components(&(vec4(a) + vec4(b)))
     }
 }
 
-fn vector_sub(a: List<f64>, b: List<f64>): List<f64> {
+fn vector_sub(a: &List<f64>, b: &List<f64>): List<f64> {
     if a.len() == 2 {
-        components(vec2(a) - vec2(b))
+        components(&(vec2(a) - vec2(b)))
     } else if a.len() == 3 {
-        components(vec3(a) - vec3(b))
+        components(&(vec3(a) - vec3(b)))
     } else {
-        components(vec4(a) - vec4(b))
+        components(&(vec4(a) - vec4(b)))
     }
 }
 
-fn vector_scale(a: List<f64>, k: f64): List<f64> {
+fn vector_scale(a: &List<f64>, k: f64): List<f64> {
     if a.len() == 2 {
-        components(vec2(a).scale(k))
+        components(&vec2(a).scale(k))
     } else if a.len() == 3 {
-        components(vec3(a).scale(k))
+        components(&vec3(a).scale(k))
     } else {
-        components(vec4(a).scale(k))
+        components(&vec4(a).scale(k))
     }
 }
 
-fn run_vector(mut t: Tally, p: List<String>) {
+fn run_vector(t: &mut Tally, p: &List<String>) {
     let name = p[0].as_str()
     let op = p[1].as_str()
     let a = list_of(p[2].as_str())
     let b = list_of(p[3].as_str())
     let want = p[4].as_str()
     if op == "dot" {
-        float_check(mut t, name, vector_dot(a, b), want, 1e-12)
+        float_check(t, name, vector_dot(&a, &b), want, 1e-12)
     } else if op == "norm_squared" {
-        float_check(mut t, name, vector_norm_squared(a), want, 1e-12)
+        float_check(t, name, vector_norm_squared(&a), want, 1e-12)
     } else if op == "norm" {
-        float_check(mut t, name, vector_norm(a), want, 1e-12)
+        float_check(t, name, vector_norm(&a), want, 1e-12)
     } else if op == "distance" {
-        float_check(mut t, name, vector_distance(a, b), want, 1e-12)
+        float_check(t, name, vector_distance(&a, &b), want, 1e-12)
     } else if op == "angle" {
-        option_check(mut t, name, vector_angle(a, b), want, 1e-12)
+        option_check(t, name, vector_angle(&a, &b), want, 1e-12)
     } else if op == "normalized" {
-        option_list_check(mut t, name, vector_normalized(a), want, 1e-12)
+        option_list_check(t, name, &vector_normalized(&a), want, 1e-12)
     } else if op == "add" {
-        list_check(mut t, name, vector_add(a, b), want, 1e-12)
+        list_check(t, name, &vector_add(&a, &b), want, 1e-12)
     } else if op == "sub" {
-        list_check(mut t, name, vector_sub(a, b), want, 1e-12)
+        list_check(t, name, &vector_sub(&a, &b), want, 1e-12)
     } else if op == "scale" {
-        list_check(mut t, name, vector_scale(a, float_of(p[3].as_str())), want, 1e-12)
+        list_check(t, name, &vector_scale(&a, float_of(p[3].as_str())), want, 1e-12)
     } else if op == "cross" {
-        let got = components(vec3(a).cross(vec3(b)))
-        list_check(mut t, name, got, want, 1e-12)
+        let got = components(&vec3(&a).cross(vec3(&b)))
+        list_check(t, name, &got, want, 1e-12)
     } else {
         panic("vector.kat: unknown operation")
     }
@@ -444,7 +444,7 @@ fn run_vector(mut t: Tally, p: List<String>) {
 // the heap-backed `DynMatrix` runs them.
 
 /// A fixed-size matrix from a `Mat` of the shape `R` by `C`. The caller has checked the shape.
-fn to_fixed<const R: usize, const C: usize>(m: Mat): Matrix<R, C> {
+fn to_fixed<const R: usize, const C: usize>(m: &Mat): Matrix<R, C> {
     let mut out: Matrix<R, C> = Matrix { data: [0.0; R * C] }
     for i in 0..R * C {
         out.data[i] = m.data[i]
@@ -453,7 +453,7 @@ fn to_fixed<const R: usize, const C: usize>(m: Mat): Matrix<R, C> {
 }
 
 /// A `Mat` from a fixed-size matrix.
-fn mat_of_fixed<const R: usize, const C: usize>(m: Matrix<R, C>): Mat {
+fn mat_of_fixed<const R: usize, const C: usize>(m: &Matrix<R, C>): Mat {
     let mut data = List<f64>.new()
     for i in 0..R * C {
         data.push(m.data[i])
@@ -461,7 +461,7 @@ fn mat_of_fixed<const R: usize, const C: usize>(m: Matrix<R, C>): Mat {
     Mat { rows: R, cols: C, data: data }
 }
 
-fn copy_of(values: List<f64>): List<f64> {
+fn copy_of(values: &List<f64>): List<f64> {
     let mut out = List<f64>.new()
     let mut i: usize = 0
     while i < values.len() {
@@ -471,11 +471,11 @@ fn copy_of(values: List<f64>): List<f64> {
     out
 }
 
-fn dyn_of(m: Mat): DynMatrix {
-    DynMatrix.from_list(m.rows, m.cols, copy_of(m.data))
+fn dyn_of(m: &Mat): DynMatrix {
+    DynMatrix.from_list(m.rows, m.cols, copy_of(&m.data))
 }
 
-fn mat_of_dyn(d: DynMatrix): Mat {
+fn mat_of_dyn(d: &DynMatrix): Mat {
     let mut data = List<f64>.new()
     for r in 0..d.rows() {
         for c in 0..d.cols() {
@@ -485,98 +485,98 @@ fn mat_of_dyn(d: DynMatrix): Mat {
     Mat { rows: d.rows(), cols: d.cols(), data: data }
 }
 
-fn fixed_transpose(a: Mat): Mat {
+fn fixed_transpose(a: &Mat): Mat {
     if a.rows == 2 && a.cols == 2 {
         let x: Matrix<2, 2> = to_fixed(a)
-        return mat_of_fixed(x.transpose())
+        return mat_of_fixed(&x.transpose())
     }
     if a.rows == 2 && a.cols == 3 {
         let x: Matrix<2, 3> = to_fixed(a)
-        return mat_of_fixed(x.transpose())
+        return mat_of_fixed(&x.transpose())
     }
     if a.rows == 3 && a.cols == 2 {
         let x: Matrix<3, 2> = to_fixed(a)
-        return mat_of_fixed(x.transpose())
+        return mat_of_fixed(&x.transpose())
     }
     if a.rows == 3 && a.cols == 3 {
         let x: Matrix<3, 3> = to_fixed(a)
-        return mat_of_fixed(x.transpose())
+        return mat_of_fixed(&x.transpose())
     }
     if a.rows == 4 && a.cols == 4 {
         let x: Matrix<4, 4> = to_fixed(a)
-        return mat_of_fixed(x.transpose())
+        return mat_of_fixed(&x.transpose())
     }
     panic("fixed: no shape for transpose")
 }
 
-fn fixed_times(a: Mat, b: Mat): Mat {
+fn fixed_times(a: &Mat, b: &Mat): Mat {
     if a.rows == 2 && a.cols == 2 && b.cols == 1 {
         let x: Matrix<2, 2> = to_fixed(a)
         let y: Matrix<2, 1> = to_fixed(b)
-        return mat_of_fixed(x.times(y))
+        return mat_of_fixed(&x.times(&y))
     }
     if a.rows == 2 && a.cols == 2 && b.cols == 2 {
         let x: Matrix<2, 2> = to_fixed(a)
         let y: Matrix<2, 2> = to_fixed(b)
-        return mat_of_fixed(x.times(y))
+        return mat_of_fixed(&x.times(&y))
     }
     if a.rows == 3 && a.cols == 3 && b.cols == 1 {
         let x: Matrix<3, 3> = to_fixed(a)
         let y: Matrix<3, 1> = to_fixed(b)
-        return mat_of_fixed(x.times(y))
+        return mat_of_fixed(&x.times(&y))
     }
     if a.rows == 3 && a.cols == 3 && b.cols == 2 {
         let x: Matrix<3, 3> = to_fixed(a)
         let y: Matrix<3, 2> = to_fixed(b)
-        return mat_of_fixed(x.times(y))
+        return mat_of_fixed(&x.times(&y))
     }
     if a.rows == 4 && a.cols == 4 && b.cols == 1 {
         let x: Matrix<4, 4> = to_fixed(a)
         let y: Matrix<4, 1> = to_fixed(b)
-        return mat_of_fixed(x.times(y))
+        return mat_of_fixed(&x.times(&y))
     }
     if a.rows == 2 && a.cols == 3 && b.cols == 2 {
         let x: Matrix<2, 3> = to_fixed(a)
         let y: Matrix<3, 2> = to_fixed(b)
-        return mat_of_fixed(x.times(y))
+        return mat_of_fixed(&x.times(&y))
     }
     if a.rows == 3 && a.cols == 2 && b.cols == 3 {
         let x: Matrix<3, 2> = to_fixed(a)
         let y: Matrix<2, 3> = to_fixed(b)
-        return mat_of_fixed(x.times(y))
+        return mat_of_fixed(&x.times(&y))
     }
     panic("fixed: no shape for times")
 }
 
-fn fixed_add(a: Mat, b: Mat): Mat {
+fn fixed_add(a: &Mat, b: &Mat): Mat {
     if a.rows == 2 && a.cols == 2 {
         let x: Matrix<2, 2> = to_fixed(a)
         let y: Matrix<2, 2> = to_fixed(b)
-        return mat_of_fixed(x + y)
+        return mat_of_fixed(&(x + y))
     }
     if a.rows == 3 && a.cols == 3 {
         let x: Matrix<3, 3> = to_fixed(a)
         let y: Matrix<3, 3> = to_fixed(b)
-        return mat_of_fixed(x + y)
+        return mat_of_fixed(&(x + y))
     }
     panic("fixed: no shape for add")
 }
 
-fn fixed_sub(a: Mat, b: Mat): Mat {
+fn fixed_sub(a: &Mat, b: &Mat): Mat {
     if a.rows == 2 && a.cols == 2 {
         let x: Matrix<2, 2> = to_fixed(a)
         let y: Matrix<2, 2> = to_fixed(b)
-        return mat_of_fixed(x - y)
+        return mat_of_fixed(&(x - y))
     }
     if a.rows == 3 && a.cols == 3 {
         let x: Matrix<3, 3> = to_fixed(a)
         let y: Matrix<3, 3> = to_fixed(b)
-        return mat_of_fixed(x - y)
+        return mat_of_fixed(&(x - y))
     }
     panic("fixed: no shape for sub")
 }
 
-fn fixed_trace(a: Mat): f64 {
+fn fixed_trace(a: &Mat): f64 {
     if a.rows == 2 {
         let x: Matrix<2, 2> = to_fixed(a)
         return x.trace()
@@ -589,7 +589,7 @@ fn fixed_trace(a: Mat): f64 {
     x.trace()
 }
 
-fn fixed_det(a: Mat): f64 {
+fn fixed_det(a: &Mat): f64 {
     if a.rows == 2 {
         let x: Matrix<2, 2> = to_fixed(a)
         return x.det()
@@ -602,113 +602,113 @@ fn fixed_det(a: Mat): f64 {
     x.det()
 }
 
-fn fixed_inverse(a: Mat): Option<Mat> {
+fn fixed_inverse(a: &Mat): Option<Mat> {
     if a.rows == 2 {
         let x: Matrix<2, 2> = to_fixed(a)
         return match x.inverse() {
-            Option.Some(m) => Option.Some(mat_of_fixed(m)),
+            Option.Some(m) => Option.Some(mat_of_fixed(&m)),
             Option.None => Option.None,
         }
     }
     if a.rows == 3 {
         let x: Matrix<3, 3> = to_fixed(a)
         return match x.inverse() {
-            Option.Some(m) => Option.Some(mat_of_fixed(m)),
+            Option.Some(m) => Option.Some(mat_of_fixed(&m)),
             Option.None => Option.None,
         }
     }
     let x: Matrix<4, 4> = to_fixed(a)
     match x.inverse() {
-        Option.Some(m) => Option.Some(mat_of_fixed(m)),
+        Option.Some(m) => Option.Some(mat_of_fixed(&m)),
         Option.None => Option.None,
     }
 }
 
-fn fixed_solve(a: Mat, b: Mat): Option<Mat> {
+fn fixed_solve(a: &Mat, b: &Mat): Option<Mat> {
     if a.rows == 2 && b.cols == 1 {
         let x: Matrix<2, 2> = to_fixed(a)
         let y: Matrix<2, 1> = to_fixed(b)
-        return match x.solve(y) {
-            Option.Some(m) => Option.Some(mat_of_fixed(m)),
+        return match x.solve(&y) {
+            Option.Some(m) => Option.Some(mat_of_fixed(&m)),
             Option.None => Option.None,
         }
     }
     if a.rows == 2 && b.cols == 2 {
         let x: Matrix<2, 2> = to_fixed(a)
         let y: Matrix<2, 2> = to_fixed(b)
-        return match x.solve(y) {
-            Option.Some(m) => Option.Some(mat_of_fixed(m)),
+        return match x.solve(&y) {
+            Option.Some(m) => Option.Some(mat_of_fixed(&m)),
             Option.None => Option.None,
         }
     }
     if a.rows == 3 && b.cols == 1 {
         let x: Matrix<3, 3> = to_fixed(a)
         let y: Matrix<3, 1> = to_fixed(b)
-        return match x.solve(y) {
-            Option.Some(m) => Option.Some(mat_of_fixed(m)),
+        return match x.solve(&y) {
+            Option.Some(m) => Option.Some(mat_of_fixed(&m)),
             Option.None => Option.None,
         }
     }
     if a.rows == 3 && b.cols == 2 {
         let x: Matrix<3, 3> = to_fixed(a)
         let y: Matrix<3, 2> = to_fixed(b)
-        return match x.solve(y) {
-            Option.Some(m) => Option.Some(mat_of_fixed(m)),
+        return match x.solve(&y) {
+            Option.Some(m) => Option.Some(mat_of_fixed(&m)),
             Option.None => Option.None,
         }
     }
     if a.rows == 4 && b.cols == 1 {
         let x: Matrix<4, 4> = to_fixed(a)
         let y: Matrix<4, 1> = to_fixed(b)
-        return match x.solve(y) {
-            Option.Some(m) => Option.Some(mat_of_fixed(m)),
+        return match x.solve(&y) {
+            Option.Some(m) => Option.Some(mat_of_fixed(&m)),
             Option.None => Option.None,
         }
     }
     panic("fixed: no shape for solve")
 }
 
-fn dyn_option_mat(value: Option<DynMatrix>): Option<Mat> {
-    match value {
-        Option.Some(d) => Option.Some(mat_of_dyn(d)),
+fn dyn_option_mat(value: &Option<DynMatrix>): Option<Mat> {
+    match *value {
+        Option.Some(d) => Option.Some(mat_of_dyn(&d)),
         Option.None => Option.None,
     }
 }
 
 /// The same operations as the fixed-size functions, by the heap-backed matrix.
-fn run_op_transpose(fixed: bool, a: Mat): Mat {
+fn run_op_transpose(fixed: bool, a: &Mat): Mat {
     if fixed {
         fixed_transpose(a)
     } else {
-        mat_of_dyn(dyn_of(a).transpose())
+        mat_of_dyn(&dyn_of(a).transpose())
     }
 }
 
-fn run_op_times(fixed: bool, a: Mat, b: Mat): Mat {
+fn run_op_times(fixed: bool, a: &Mat, b: &Mat): Mat {
     if fixed {
         fixed_times(a, b)
     } else {
-        mat_of_dyn(dyn_of(a).times(dyn_of(b)))
+        mat_of_dyn(&dyn_of(a).times(&dyn_of(b)))
     }
 }
 
-fn run_op_add(fixed: bool, a: Mat, b: Mat): Mat {
+fn run_op_add(fixed: bool, a: &Mat, b: &Mat): Mat {
     if fixed {
         fixed_add(a, b)
     } else {
-        mat_of_dyn(dyn_of(a) + dyn_of(b))
+        mat_of_dyn(&(dyn_of(a) + dyn_of(b)))
     }
 }
 
-fn run_op_sub(fixed: bool, a: Mat, b: Mat): Mat {
+fn run_op_sub(fixed: bool, a: &Mat, b: &Mat): Mat {
     if fixed {
         fixed_sub(a, b)
     } else {
-        mat_of_dyn(dyn_of(a) - dyn_of(b))
+        mat_of_dyn(&(dyn_of(a) - dyn_of(b)))
     }
 }
 
-fn run_op_trace(fixed: bool, a: Mat): f64 {
+fn run_op_trace(fixed: bool, a: &Mat): f64 {
     if fixed {
         fixed_trace(a)
     } else {
@@ -716,7 +716,7 @@ fn run_op_trace(fixed: bool, a: Mat): f64 {
     }
 }
 
-fn run_op_det(fixed: bool, a: Mat): f64 {
+fn run_op_det(fixed: bool, a: &Mat): f64 {
     if fixed {
         fixed_det(a)
     } else {
@@ -724,37 +724,37 @@ fn run_op_det(fixed: bool, a: Mat): f64 {
     }
 }
 
-fn run_op_inverse(fixed: bool, a: Mat): Option<Mat> {
+fn run_op_inverse(fixed: bool, a: &Mat): Option<Mat> {
     if fixed {
         fixed_inverse(a)
     } else {
-        dyn_option_mat(dyn_of(a).inverse())
+        dyn_option_mat(&dyn_of(a).inverse())
     }
 }
 
-fn run_op_solve(fixed: bool, a: Mat, b: Mat): Option<Mat> {
+fn run_op_solve(fixed: bool, a: &Mat, b: &Mat): Option<Mat> {
     if fixed {
         fixed_solve(a, b)
     } else {
-        dyn_option_mat(dyn_of(a).solve(dyn_of(b)))
+        dyn_option_mat(&dyn_of(a).solve(&dyn_of(b)))
     }
 }
 
 /// Whether a matrix result has the shape and the values of `want`.
-fn mat_check(mut t: Tally, name: str, got: Mat, want: str) {
+fn mat_check(t: &mut Tally, name: str, got: &Mat, want: str) {
     let expected = mat_of(want)
     let same_shape = got.rows == expected.rows && got.cols == expected.cols
-    let ok = same_shape && lists_close(got.data, expected.data, 1e-9)
-    t.check(name, ok, format("got {}x{}:{}, want {}", got.rows, got.cols, show_list(got.data), want))
+    let ok = same_shape && lists_close(&got.data, &expected.data, 1e-9)
+    t.check(name, ok, format("got {}x{}:{}, want {}", got.rows, got.cols, show_list(&got.data), want))
 }
 
-fn opt_mat_check(mut t: Tally, name: str, got: Option<Mat>, want: str) {
-    match got {
+fn opt_mat_check(t: &mut Tally, name: str, got: &Option<Mat>, want: str) {
+    match *got {
         Option.Some(m) => {
             if want == "none" {
-                t.check(name, false, format("got {}x{}:{}, want none", m.rows, m.cols, show_list(m.data)))
+                t.check(name, false, format("got {}x{}:{}, want none", m.rows, m.cols, show_list(&m.data)))
             } else {
-                mat_check(mut t, name, m, want)
+                mat_check(t, name, &m, want)
             }
         }
         Option.None => {
@@ -763,27 +763,27 @@ fn opt_mat_check(mut t: Tally, name: str, got: Option<Mat>, want: str) {
     }
 }
 
-fn run_matrix(mut t: Tally, p: List<String>, fixed: bool) {
+fn run_matrix(t: &mut Tally, p: &List<String>, fixed: bool) {
     let name = p[0].as_str()
     let op = p[1].as_str()
     let a = mat_of(p[2].as_str())
     let want = p[p.len() - 1].as_str()
     if op == "transpose" {
-        mat_check(mut t, name, run_op_transpose(fixed, a), want)
+        mat_check(t, name, &run_op_transpose(fixed, &a), want)
     } else if op == "times" {
-        mat_check(mut t, name, run_op_times(fixed, a, mat_of(p[3].as_str())), want)
+        mat_check(t, name, &run_op_times(fixed, &a, &mat_of(p[3].as_str())), want)
     } else if op == "add" {
-        mat_check(mut t, name, run_op_add(fixed, a, mat_of(p[3].as_str())), want)
+        mat_check(t, name, &run_op_add(fixed, &a, &mat_of(p[3].as_str())), want)
     } else if op == "sub" {
-        mat_check(mut t, name, run_op_sub(fixed, a, mat_of(p[3].as_str())), want)
+        mat_check(t, name, &run_op_sub(fixed, &a, &mat_of(p[3].as_str())), want)
     } else if op == "trace" {
-        float_check(mut t, name, run_op_trace(fixed, a), want, 1e-9)
+        float_check(t, name, run_op_trace(fixed, &a), want, 1e-9)
     } else if op == "det" {
-        float_check(mut t, name, run_op_det(fixed, a), want, 1e-9)
+        float_check(t, name, run_op_det(fixed, &a), want, 1e-9)
     } else if op == "inverse" {
-        opt_mat_check(mut t, name, run_op_inverse(fixed, a), want)
+        opt_mat_check(t, name, &run_op_inverse(fixed, &a), want)
     } else if op == "solve" {
-        opt_mat_check(mut t, name, run_op_solve(fixed, a, mat_of(p[3].as_str())), want)
+        opt_mat_check(t, name, &run_op_solve(fixed, &a, &mat_of(p[3].as_str())), want)
     } else {
         panic("matrix fixture: unknown operation")
     }
@@ -803,17 +803,17 @@ fn main() {
         }
         let p: List<String> = trimmed.split("|").collect()
         if mode == "num" {
-            run_num(mut t, p)
+            run_num(&mut t, &p)
         } else if mode == "float" {
-            run_float(mut t, p)
+            run_float(&mut t, &p)
         } else if mode == "stats" {
-            run_stats(mut t, p)
+            run_stats(&mut t, &p)
         } else if mode == "vector" {
-            run_vector(mut t, p)
+            run_vector(&mut t, &p)
         } else if mode == "fixed" {
-            run_matrix(mut t, p, true)
+            run_matrix(&mut t, &p, true)
         } else if mode == "dyn" {
-            run_matrix(mut t, p, false)
+            run_matrix(&mut t, &p, false)
         } else {
             panic("mathkat: unknown mode")
         }

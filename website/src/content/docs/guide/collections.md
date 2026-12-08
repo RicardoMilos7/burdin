@@ -48,7 +48,7 @@ fn main() {
         Option.Some(v) => println("popped {v}"),
         Option.None => println("empty"),
     }
-    println("contains 25: {xs.contains(25)}")
+    println("contains 25: {xs.contains(&25)}")
     xs.sort()
     xs.clear()
     println("empty now: {xs.len() == 0}")
@@ -66,19 +66,20 @@ before it, so a run of equal keys is reduced to its first element.
 ## Map
 
 `Map<K, V>` pairs keys with values. A key type must be comparable and hashable: `String`, the integers, and any struct
-that derives `Eq` and `Hash` qualify. `get` returns an `Option` of a reference to the value:
+that derives `Eq` and `Hash` qualify. `insert` takes the key and the value, while a lookup borrows the key, so it is
+passed with `&`. `get` returns an `Option` of a reference to the value:
 
 ```burdin
 fn main() {
     let mut ages = Map<String, i32>.new()
     ages.insert(String.from("ana"), 31)
     ages.insert(String.from("ben"), 27)
-    match ages.get(String.from("ana")) {
+    match ages.get(&String.from("ana")) {
         Option.Some(age) => println("ana is {*age}"),
         Option.None => println("no ana"),
     }
-    println("has ben: {ages.contains_key(String.from("ben"))}")
-    ages.remove(String.from("ben"))
+    println("has ben: {ages.contains_key(&String.from("ben"))}")
+    ages.remove(&String.from("ben"))
     println("{ages.len()} entry left")
 }
 ```
@@ -98,8 +99,8 @@ fn main() {
     let mut seen = Set<i32>.new()
     seen.insert(3)
     seen.insert(3)
-    println("{seen.len()} distinct, has 3: {seen.contains(3)}")
-    seen.remove(3)
+    println("{seen.len()} distinct, has 3: {seen.contains(&3)}")
+    seen.remove(&3)
     println("empty: {seen.is_empty()}")
 }
 ```

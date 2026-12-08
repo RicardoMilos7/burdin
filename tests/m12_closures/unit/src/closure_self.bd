@@ -1,20 +1,20 @@
 // A closure inside a method captures `self` like any other local. A closure that is returned must own it,
-// which a read-only receiver cannot be moved from, so `make` takes `own self`.
+// which a `&self` receiver cannot be moved from, so `make` takes `self`.
 struct Counter {
     n: i32
 }
 
 Counter {
-    fn show(self): i32 {
+    fn show(&self): i32 {
         let f = |x: i32| self.n + x
         f(1)
     }
 
-    fn make(own self): Fn(i32): i32 {
+    fn make(self): Fn(i32): i32 {
         |x| self.n + x
     }
 
-    fn nested(self): i32 {
+    fn nested(&self): i32 {
         let f = || {
             let g = || self.n + 1
             g()

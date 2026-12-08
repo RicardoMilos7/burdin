@@ -37,7 +37,7 @@ priv fn copy_slice(xs: [f64]): List<f64> {
 }
 
 /// Swaps rows `r1` and `r2` of a row-major list with `rows` rows and `cols` columns.
-priv fn swap_rows(mut m: List<f64>, cols: usize, r1: usize, r2: usize) {
+priv fn swap_rows(m: &mut List<f64>, cols: usize, r1: usize, r2: usize) {
     let mut c: usize = 0
     while c < cols {
         let a = m[r1 * cols + c]
@@ -70,7 +70,7 @@ priv fn determinant_of(n: usize, a: [f64]): f64 {
             return 0.0
         }
         if pivot != col {
-            swap_rows(mut m, n, pivot, col)
+            swap_rows(&mut m, n, pivot, col)
             sign = -sign
         }
         let p = m[col * n + col]
@@ -112,8 +112,8 @@ priv fn solve_by_elimination(n: usize, a: [f64], k: usize, b: [f64]): Option<Lis
             return Option.None
         }
         if pivot != col {
-            swap_rows(mut m, n, pivot, col)
-            swap_rows(mut x, k, pivot, col)
+            swap_rows(&mut m, n, pivot, col)
+            swap_rows(&mut x, k, pivot, col)
         }
         let p = m[col * n + col]
         r = col + 1
@@ -195,7 +195,7 @@ DynMatrix {
     /// let m = DynMatrix.from_list(2, 2, List.from([1.0, 2.0, 3.0, 4.0]))
     /// assert_eq(m.get(0, 1), 2.0)
     /// ```
-    fn from_list(rows: usize, cols: usize, own data: List<f64>): DynMatrix {
+    fn from_list(rows: usize, cols: usize, data: List<f64>): DynMatrix {
         let count = data.len()
         if count != rows * cols {
             panic("DynMatrix.from_list: the number of values is not rows * cols")
@@ -211,7 +211,7 @@ DynMatrix {
     /// let m = DynMatrix.zeros(3, 2)
     /// assert_eq(m.rows(), 3)
     /// ```
-    fn rows(self): usize {
+    fn rows(&self): usize {
         self.nrows
     }
 
@@ -223,7 +223,7 @@ DynMatrix {
     /// let m = DynMatrix.zeros(3, 2)
     /// assert_eq(m.cols(), 2)
     /// ```
-    fn cols(self): usize {
+    fn cols(&self): usize {
         self.ncols
     }
 
@@ -235,7 +235,7 @@ DynMatrix {
     /// assert(DynMatrix.identity(2).is_square())
     /// assert(!DynMatrix.zeros(2, 3).is_square())
     /// ```
-    fn is_square(self): bool {
+    fn is_square(&self): bool {
         self.nrows == self.ncols
     }
 
@@ -247,7 +247,7 @@ DynMatrix {
     /// let m = DynMatrix.from_list(2, 2, List.from([1.0, 2.0, 3.0, 4.0]))
     /// assert_eq(m.get(1, 1), 4.0)
     /// ```
-    fn get(self, row: usize, col: usize): f64 {
+    fn get(&self, row: usize, col: usize): f64 {
         if row >= self.nrows || col >= self.ncols {
             panic("DynMatrix.get: index out of range")
         }
@@ -263,7 +263,7 @@ DynMatrix {
     /// m.set(0, 1, 5.0)
     /// assert_eq(m.get(0, 1), 5.0)
     /// ```
-    fn set(mut self, row: usize, col: usize, value: f64) {
+    fn set(&mut self, row: usize, col: usize, value: f64) {
         if row >= self.nrows || col >= self.ncols {
             panic("DynMatrix.set: index out of range")
         }
@@ -280,7 +280,7 @@ DynMatrix {
     /// assert_eq(t.rows(), 3)
     /// assert_eq(t.get(2, 1), 6.0)
     /// ```
-    fn transpose(self): DynMatrix {
+    fn transpose(&self): DynMatrix {
         let mut out = DynMatrix.zeros(self.ncols, self.nrows)
         let mut r: usize = 0
         while r < self.nrows {
@@ -302,7 +302,7 @@ DynMatrix {
     /// let m = DynMatrix.identity(2).scale(3.0)
     /// assert_eq(m.get(1, 1), 3.0)
     /// ```
-    fn scale(self, k: f64): DynMatrix {
+    fn scale(&self, k: f64): DynMatrix {
         let mut out = DynMatrix.zeros(self.nrows, self.ncols)
         let mut i: usize = 0
         while i < self.data.len() {
@@ -318,10 +318,10 @@ DynMatrix {
     /// # use math
     /// # use math.{DynMatrix, Matrix, Vector}
     /// let a = DynMatrix.from_list(2, 2, List.from([1.0, 2.0, 3.0, 4.0]))
-    /// let p = a.times(DynMatrix.identity(2))
+    /// let p = a.times(&DynMatrix.identity(2))
     /// assert_eq(p.get(1, 0), 3.0)
     /// ```
-    fn times(self, other: DynMatrix): DynMatrix {
+    fn times(&self, other: &DynMatrix): DynMatrix {
         if self.ncols != other.nrows {
             panic("DynMatrix.times: the columns of the left side differ from the rows of the right side")
         }
@@ -354,7 +354,7 @@ DynMatrix {
     /// assert_eq(v[0], 3.0)
     /// assert_eq(v[1], 7.0)
     /// ```
-    fn mul_vector(self, v: [f64]): List<f64> {
+    fn mul_vector(&self, v: [f64]): List<f64> {
         if v.len() != self.ncols {
             panic("DynMatrix.mul_vector: the vector length differs from the number of columns")
         }
@@ -381,7 +381,7 @@ DynMatrix {
     /// let a = DynMatrix.from_list(2, 2, List.from([1.0, 2.0, 3.0, 4.0]))
     /// assert_eq(a.trace(), 5.0)
     /// ```
-    fn trace(self): f64 {
+    fn trace(&self): f64 {
         if self.nrows != self.ncols {
             panic("DynMatrix.trace: the matrix is not square")
         }
@@ -402,7 +402,7 @@ DynMatrix {
     /// let a = DynMatrix.from_list(2, 2, List.from([1.0, 2.0, 3.0, 4.0]))
     /// assert_eq(a.det(), -2.0)
     /// ```
-    fn det(self): f64 {
+    fn det(&self): f64 {
         if self.nrows != self.ncols {
             panic("DynMatrix.det: the matrix is not square")
         }
@@ -418,7 +418,7 @@ DynMatrix {
     /// assert_eq(a.inverse().unwrap().get(1, 1), 0.25)
     /// assert(DynMatrix.zeros(2, 2).inverse().is_none())
     /// ```
-    fn inverse(self): Option<DynMatrix> {
+    fn inverse(&self): Option<DynMatrix> {
         if self.nrows != self.ncols {
             panic("DynMatrix.inverse: the matrix is not square")
         }
@@ -438,11 +438,11 @@ DynMatrix {
     /// # use math.{DynMatrix, Matrix, Vector}
     /// let a = DynMatrix.from_list(2, 2, List.from([2.0, 0.0, 0.0, 4.0]))
     /// let b = DynMatrix.from_list(2, 1, List.from([2.0, 8.0]))
-    /// let x = a.solve(b).unwrap()
+    /// let x = a.solve(&b).unwrap()
     /// assert_eq(x.get(0, 0), 1.0)
     /// assert_eq(x.get(1, 0), 2.0)
     /// ```
-    fn solve(self, b: DynMatrix): Option<DynMatrix> {
+    fn solve(&self, b: &DynMatrix): Option<DynMatrix> {
         if self.nrows != self.ncols {
             panic("DynMatrix.solve: the matrix is not square")
         }
@@ -459,7 +459,7 @@ DynMatrix {
 }
 
 DynMatrix : Add {
-    fn add(self, other: DynMatrix): DynMatrix {
+    fn add(&self, other: &DynMatrix): DynMatrix {
         if self.nrows != other.nrows || self.ncols != other.ncols {
             panic("DynMatrix add: the shapes differ")
         }
@@ -474,7 +474,7 @@ DynMatrix : Add {
 }
 
 DynMatrix : Sub {
-    fn sub(self, other: DynMatrix): DynMatrix {
+    fn sub(&self, other: &DynMatrix): DynMatrix {
         if self.nrows != other.nrows || self.ncols != other.ncols {
             panic("DynMatrix sub: the shapes differ")
         }
@@ -489,7 +489,7 @@ DynMatrix : Sub {
 }
 
 DynMatrix : Neg {
-    fn neg(self): DynMatrix {
+    fn neg(&self): DynMatrix {
         self.scale(-1.0)
     }
 }
@@ -502,7 +502,7 @@ test "a matrix sized at run time" {
     assert_eq(a.cols(), 3)?
     assert(!a.is_square())?
     let b = a.transpose()
-    let product = a.times(b)
+    let product = a.times(&b)
     assert_eq(product.rows(), 2)?
     assert_eq(product.get(0, 0), 14.0)?
     assert_eq(product.get(0, 1), 32.0)?
@@ -522,7 +522,7 @@ test "a square run-time matrix inverts and solves" {
     assert(a.is_square())?
     assert_eq(a.trace(), 10.0)?
     assert((a.det() - 10.0).abs() < 0.000000000001)?
-    let check = a.times(a.inverse().unwrap())
+    let check = a.times(&a.inverse().unwrap())
     let identity = DynMatrix.identity(2)
     let n: usize = 2
     for r in 0..n {
@@ -530,7 +530,7 @@ test "a square run-time matrix inverts and solves" {
             assert((check.get(r, c) - identity.get(r, c)).abs() < 0.000000000001)?
         }
     }
-    let x = a.solve(DynMatrix.from_list(2, 1, List.from([1.0, 2.0]))).unwrap()
+    let x = a.solve(&DynMatrix.from_list(2, 1, List.from([1.0, 2.0]))).unwrap()
     assert((x.get(0, 0) + 0.8).abs() < 0.000000000001)?
     assert((x.get(1, 0) - 0.6).abs() < 0.000000000001)?
     assert(DynMatrix.from_list(2, 2, List.from([1.0, 2.0, 2.0, 4.0])).inverse().is_none())?

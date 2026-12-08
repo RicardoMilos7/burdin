@@ -24,7 +24,8 @@ When these disagree, the repository's files win over any copy hosted elsewhere, 
 | Topic | File |
 | --- | --- |
 | Syntax of the core language | [`spec/grammar.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/grammar.md) |
-| Moves, conventions, exclusivity, references, and drops, with rule IDs | [`spec/memory-rules.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/memory-rules.md) |
+| Moves, parameters, exclusivity, references, and drops, with rule IDs | [`spec/memory-rules.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/memory-rules.md) |
+| Owned and reference parameters (edition 2027, the default) and the migration to them | [`spec/reference-parameters.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/reference-parameters.md) |
 | Errors: `error` declarations, `Result<T>`, `context`, traces, `main` returning a `Result` | [`spec/errors.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/errors.md) |
 | Closures | [`spec/memory-rules.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/memory-rules.md) (rules CL1 to CL11) |
 | Iteration: `Iterable`, `Iterator`, adapters, and ranges | [`spec/iterators.md`](https://github.com/RicardoMilos7/burdin/blob/main/spec/iterators.md) |

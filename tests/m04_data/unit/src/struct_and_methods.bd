@@ -11,7 +11,7 @@ Point {
     fn new(x: i32, y: i32): Point { Point { x, y } }
     fn origin(): Point { Point { x: 0, y: 0 } }
     fn manhattan(self): i32 { abs_val(self.x) + abs_val(self.y) }
-    fn translate(mut self, dx: i32, dy: i32) {
+    fn translate(&mut self, dx: i32, dy: i32) {
         self.x = self.x + dx
         self.y = self.y + dy
     }

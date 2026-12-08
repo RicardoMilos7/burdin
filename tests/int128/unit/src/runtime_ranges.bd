@@ -14,22 +14,22 @@ test "for over a 128-bit range runs in order and stops at the top of the type" {
     assert_eq(last.to_string().as_str(), "170141183460469231731687303715884105729")?
     let top: u128 = 340282366920938463463374607431768211455
     let mut m: u128 = 0
-    for j in (top - 2)..=top {
+    for _j in (top - 2)..=top {
         m = m + 1
     }
     assert_eq(m.to_string().as_str(), "3")?
     let mut k: u128 = 0
-    for j in top..top {
+    for _j in top..top {
         k = k + 1
     }
     assert_eq(k.to_string().as_str(), "0")?
     let mut q: u128 = 0
-    for j in lo..hi {
+    for _j in lo..hi {
         q = q + 1
     }
     assert_eq(q.to_string().as_str(), "3")?
     let mut e: u128 = 0
-    for j in top..=top {
+    for _j in top..=top {
         e = e + 1
     }
     assert_eq(e.to_string().as_str(), "1")?

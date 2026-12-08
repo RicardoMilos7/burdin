@@ -62,7 +62,7 @@ test "integer Display allocates only the formatter output" {
     while i < 3 {
         let mut f = Formatter.new()
         let before = __alloc_count()
-        values[i].fmt(mut f)
+        values[i].fmt(&mut f)
         // Digits live on the stack; only the formatter's output buffer allocates.
         assert_eq(__alloc_count() - before, 1)?
         assert_eq("{values[i]} {values[i]:x}".as_str(), expected[i])?

@@ -34,8 +34,8 @@ TlsError {
     /// # use tls.{TlsError}
     /// assert(!TlsError.Closed.is_timeout())
     /// ```
-    fn is_timeout(self): bool {
-        match self {
+    fn is_timeout(&self): bool {
+        match *self {
             TlsError.Io(failure) => match failure.kind() {
                 IoErrorKind.TimedOut => true,
                 else => false,
@@ -53,8 +53,8 @@ TlsError {
     /// assert(TlsError.CertificateInvalid("expired".to_string()).is_verification())
     /// assert(!TlsError.Closed.is_verification())
     /// ```
-    fn is_verification(self): bool {
-        match self {
+    fn is_verification(&self): bool {
+        match *self {
             TlsError.CertificateInvalid(_) => true,
             TlsError.HostnameMismatch(_) => true,
             // lint: allow(else_on_local_enum)
@@ -71,7 +71,7 @@ TlsError {
     /// let io = TlsError.Closed.to_io()
     /// println("{}", io)
     /// ```
-    fn to_io(own self): IoError {
+    fn to_io(self): IoError {
         match self {
             TlsError.Io(failure) => failure,
             TlsError.UnexpectedEof => IoError.UnexpectedEof,

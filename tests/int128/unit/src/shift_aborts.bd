@@ -1,6 +1,7 @@
 // A shift by the bit width (128) or more panics in every profile (spec/int128.md, I128-4).
 
-test "a shift by the bit width aborts" [should_panic("attempt to shift with overflow")] {
+#[should_panic("attempt to shift with overflow")]
+test "a shift by the bit width aborts" {
     let v: u128 = 1
     let s: u32 = 128
     assert_eq((v << s).to_string().as_str(), "unreachable")?

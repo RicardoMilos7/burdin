@@ -4,7 +4,7 @@
 // A use after a move of a `Clone` value: cloning at the move keeps the value, but it copies it, so the fix is
 // maybe-incorrect and `burdin fix` does not apply it on its own (`spec/fix.md`, FX13).
 
-fn consume(own s: String) {
+fn consume(s: String) {
     println(s)
 }
 

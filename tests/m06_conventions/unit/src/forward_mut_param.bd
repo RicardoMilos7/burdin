@@ -4,17 +4,17 @@ struct Counter {
     n: i32
 }
 
-fn bump(mut c: Counter) {
+fn bump(c: &mut Counter) {
     c.n = c.n + 1
 }
 
-fn bump_twice(mut c: Counter) {
-    bump(mut c)
-    bump(mut c)
+fn bump_twice(c: &mut Counter) {
+    bump(c)
+    bump(c)
 }
 
 test "a mut parameter is forwarded as mut" {
     let mut c = Counter { n: 0 }
-    bump_twice(mut c)
+    bump_twice(&mut c)
     assert_eq(c.n, 2)?
 }

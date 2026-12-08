@@ -181,7 +181,7 @@ priv fn init_none<T>(slot: CPtr<Option<T>>) {
 }
 
 /// A node holding `value`, not linked anywhere.
-priv fn node_new<T>(own value: T): CPtr<u8> {
+priv fn node_new<T>(value: T): CPtr<u8> {
     unsafe {
         let n = __alloc(NODE_HEADER + Option<T>.size(), 8)
         *(n as CPtr<CPtr<u8>>) = CPtr.null()
@@ -194,7 +194,7 @@ priv fn node_new<T>(own value: T): CPtr<u8> {
 
 /// Tries to queue the value in `slot`. It is done when the value was queued (the slot is left empty) and when the
 /// channel is closed (the slot keeps the value, which the caller hands back); it is not done when the channel is full.
-priv fn send_ready<T>(h: CPtr<Head>, mut slot: Option<T>): bool {
+priv fn send_ready<T>(h: CPtr<Head>, slot: &mut Option<T>): bool {
     unsafe {
         if (*h).closed == 1 {
             return true
@@ -223,7 +223,7 @@ priv fn send_ready<T>(h: CPtr<Head>, mut slot: Option<T>): bool {
 
 /// Tries to take a value into `slot`. It is done when a value was taken and when the channel is closed and empty (the
 /// slot stays `None`); it is not done when the channel is open and empty.
-priv fn recv_ready<T>(h: CPtr<Head>, mut slot: Option<T>): bool {
+priv fn recv_ready<T>(h: CPtr<Head>, slot: &mut Option<T>): bool {
     unsafe {
         if (*h).len > 0 {
             let n = (*h).first
@@ -233,7 +233,7 @@ priv fn recv_ready<T>(h: CPtr<Head>, mut slot: Option<T>): bool {
             }
             (*h).len = (*h).len - 1
             let item = (n + NODE_HEADER) as CPtr<Option<T>>
-            slot = (*item).take()
+            *slot = (*item).take()
             __dealloc(n, NODE_HEADER + Option<T>.size(), 8)
             sched_bump()
             wake_links((*h).send_links)
@@ -320,21 +320,21 @@ Channel<T> {
     ///     Result.Ok(()) => assert(false),
     /// }
     /// ```
-    fn send(self, own value: T): Result<(), T> {
+    fn send(&self, value: T): Result<(), T> {
         let mut slot = Option.Some(value)
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
-            let done = send_ready(h, mut slot)
+            let done = send_ready(h, &mut slot)
             sched_unlock()
             if done {
-                return self.__send_outcome(mut slot)
+                return self.__send_outcome(&mut slot)
             }
             let waiter = waiter_new()
             let link = link_new(waiter, h, 1)
             loop {
                 sched_lock()
-                if send_ready(h, mut slot) {
+                if send_ready(h, &mut slot) {
                     sched_unlock()
                     break
                 }
@@ -348,7 +348,7 @@ Channel<T> {
             __dealloc(link as CPtr<u8>, Link.size(), 8)
             waiter_free(waiter)
         }
-        self.__send_outcome(mut slot)
+        self.__send_outcome(&mut slot)
     }
 
     /// Takes the oldest value out of the channel, waiting while it is empty. Returns `None` when the channel is closed
@@ -359,12 +359,12 @@ Channel<T> {
     /// ch.send(String.from("hi"))
     /// assert_eq(ch.recv(), Option.Some(String.from("hi")))
     /// ```
-    fn recv(self): Option<T> {
+    fn recv(&self): Option<T> {
         let mut slot: Option<T> = Option.None
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
-            let done = recv_ready(h, mut slot)
+            let done = recv_ready(h, &mut slot)
             sched_unlock()
             if done {
                 return slot
@@ -373,7 +373,7 @@ Channel<T> {
             let link = link_new(waiter, h, 0)
             loop {
                 sched_lock()
-                if recv_ready(h, mut slot) {
+                if recv_ready(h, &mut slot) {
                     sched_unlock()
                     break
                 }
@@ -403,13 +403,13 @@ Channel<T> {
     ///     _ => assert(false),
     /// }
     /// ```
-    fn try_send(self, own value: T): TrySend<T> {
+    fn try_send(&self, value: T): TrySend<T> {
         let mut slot = Option.Some(value)
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
             let closed = (*h).closed == 1
-            let done = send_ready(h, mut slot)
+            let done = send_ready(h, &mut slot)
             sched_unlock()
             match slot.take() {
                 Option.None => TrySend.Sent,
@@ -432,12 +432,12 @@ Channel<T> {
     ///     _ => assert(false),
     /// }
     /// ```
-    fn try_recv(self): TryRecv<T> {
+    fn try_recv(&self): TryRecv<T> {
         let mut slot: Option<T> = Option.None
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
-            let done = recv_ready(h, mut slot)
+            let done = recv_ready(h, &mut slot)
             sched_unlock()
             match slot {
                 Option.Some(v) => TryRecv.Value(v),
@@ -456,7 +456,7 @@ Channel<T> {
     /// assert_eq(ch.recv(), Option.Some(5))
     /// assert_eq(ch.recv(), Option.None)
     /// ```
-    fn close(self) {
+    fn close(&self) {
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
@@ -478,7 +478,7 @@ Channel<T> {
     /// ch.close()
     /// assert(ch.is_closed())
     /// ```
-    fn is_closed(self): bool {
+    fn is_closed(&self): bool {
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
@@ -496,7 +496,7 @@ Channel<T> {
     /// ch.send(2)
     /// assert_eq(ch.len(), 2)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
@@ -514,7 +514,7 @@ Channel<T> {
     /// let unbounded: Channel<i32> = Channel.unbounded()
     /// assert_eq(unbounded.capacity(), Option.None)
     /// ```
-    fn capacity(self): Option<usize> {
+    fn capacity(&self): Option<usize> {
         unsafe {
             let h = self.head as CPtr<Head>
             if (*h).cap == 0 {
@@ -534,7 +534,7 @@ Channel<T> {
     /// other.send(7)
     /// assert_eq(ch.recv(), Option.Some(7))
     /// ```
-    fn clone(self): Channel<T> {
+    fn clone(&self): Channel<T> {
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
@@ -547,23 +547,23 @@ Channel<T> {
     // What the parser's rewriting of `select` calls (spec/channels.md, CH7).
 
     /// An empty slot for a received value.
-    fn __empty(self): Option<T> {
+    fn __empty(&self): Option<T> {
         Option.None
     }
 
     /// A slot holding a value to send.
-    fn __wrap(self, own value: T): Option<T> {
+    fn __wrap(&self, value: T): Option<T> {
         Option.Some(value)
     }
 
     /// The value in `slot`, leaving it empty.
-    fn __take(self, mut slot: Option<T>): Option<T> {
+    fn __take(&self, slot: &mut Option<T>): Option<T> {
         slot.take()
     }
 
     /// What `send` returns for a slot after the send was tried: `Ok` when the value was queued (the slot is empty),
     /// `Err` with the value when the channel was closed (the slot still holds it).
-    fn __send_outcome(self, mut slot: Option<T>): Result<(), T> {
+    fn __send_outcome(&self, slot: &mut Option<T>): Result<(), T> {
         match slot.take() {
             Option.None => Result.Ok(()),
             Option.Some(v) => Result.Err(v),
@@ -571,22 +571,22 @@ Channel<T> {
     }
 
     /// `recv` without waiting, into `slot`; true when the receive case can run.
-    fn __try_recv_slot(self, mut slot: Option<T>): bool {
+    fn __try_recv_slot(&self, slot: &mut Option<T>): bool {
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
-            let done = recv_ready(h, mut slot)
+            let done = recv_ready(h, slot)
             sched_unlock()
             done
         }
     }
 
     /// `send` without waiting, from `slot`; true when the send case can run.
-    fn __try_send_slot(self, mut slot: Option<T>): bool {
+    fn __try_send_slot(&self, slot: &mut Option<T>): bool {
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
-            let done = send_ready(h, mut slot)
+            let done = send_ready(h, slot)
             sched_unlock()
             done
         }
@@ -594,7 +594,7 @@ Channel<T> {
 }
 
 Channel<T> : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe {
             let h = self.head as CPtr<Head>
             sched_lock()
@@ -635,7 +635,7 @@ struct ChannelIter<T> {
 }
 
 ChannelIter<T> : Iterator<T> {
-    fn next(mut self): Option<T> {
+    fn next(&mut self): Option<T> {
         self.channel.recv()
     }
 }
@@ -644,8 +644,8 @@ Channel<T> : Iterable<T> {
     type Iter = ChannelIter<T>
 
     /// An iterator that receives (so it removes values from the channel) until the channel is closed and empty.
-    fn iter(self): ChannelIter<T> {
-        ChannelIter { channel: self.clone() }
+    fn iter(&self): ChannelIter<T> {
+        ChannelIter { channel: (*self).clone() }
     }
 }
 
@@ -668,16 +668,16 @@ fn __select_new(cases: usize): __Select {
 
 __Select {
     /// Adds a receive case on `channel`.
-    fn add_recv<T>(mut self, channel: Channel<T>) {
+    fn add_recv<T>(&mut self, channel: &Channel<T>) {
         unsafe { self.add(channel.head as CPtr<Head>, 0) }
     }
 
     /// Adds a send case on `channel`.
-    fn add_send<T>(mut self, channel: Channel<T>) {
+    fn add_send<T>(&mut self, channel: &Channel<T>) {
         unsafe { self.add(channel.head as CPtr<Head>, 1) }
     }
 
-    priv fn add(mut self, head: CPtr<Head>, send: usize) {
+    priv fn add(&mut self, head: CPtr<Head>, send: usize) {
         unsafe {
             if self.count >= self.capacity {
                 panic("select: more cases than it was made for")
@@ -689,7 +689,7 @@ __Select {
     }
 
     /// The channels' change counter. A `select` reads it before it looks at its cases and gives it to `wait`.
-    fn epoch(self): usize {
+    fn epoch(&self): usize {
         sched_lock()
         let e = sched_epoch()
         sched_unlock()
@@ -699,7 +699,7 @@ __Select {
     /// Waits until a channel of the cases changes. It returns at once when a channel changed since `epoch` was read
     /// (`seen`), so a change between looking at the cases and waiting cannot be missed. A return means "look again":
     /// it does not say which case is ready.
-    fn wait(mut self, seen: usize) {
+    fn wait(&mut self, seen: usize) {
         unsafe {
             if self.count == 0 {
                 panic("select: every arm is switched off by its guard and there is no `default`")
@@ -730,7 +730,7 @@ __Select {
 }
 
 __Select : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe {
             __dealloc(self.links, Link.size() * self.capacity, 8)
             waiter_free(self.waiter as CPtr<Waiter>)
@@ -777,8 +777,8 @@ test "close semantics" {
 // A bounded channel holds at most `capacity` values. `try_send` reports a full channel and returns the value;
 // receiving makes room (CH2, CH5).
 
-priv fn show(r: TrySend<i32>) {
-    match r {
+priv fn show(r: &TrySend<i32>) {
+    match *r {
         TrySend.Sent => testout.line(format("Sent")),
         TrySend.Full(v) => testout.line(format("full, got {} back", v)),
         TrySend.Closed(v) => testout.line(format("closed, got {} back", v)),
@@ -788,12 +788,12 @@ priv fn show(r: TrySend<i32>) {
 test "bounded capacity" {
     let ch = Channel<i32>.bounded(2)
     testout.line(format("capacity {:?}", ch.capacity()))
-    show(ch.try_send(1))
-    show(ch.try_send(2))
-    show(ch.try_send(3))
+    show(&ch.try_send(1))
+    show(&ch.try_send(2))
+    show(&ch.try_send(3))
     testout.line(format("len {}", ch.len()))
     testout.line(format("received {}", ch.recv().unwrap()))
-    show(ch.try_send(3))
+    show(&ch.try_send(3))
     testout.line(format("len {}", ch.len()))
     assert_eq(testout.taken(), testout.lines([
             "capacity Some(2)",
@@ -1095,7 +1095,7 @@ priv struct Guard {
 }
 
 Guard : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("dropped Guard({})", self.id))
     }
 }
@@ -1185,10 +1185,10 @@ test "select binding forms" {
 // The arm bodies of a `select` are ordinary code of the enclosing function: `continue` and `break` act on the loop
 // around the `select`, and `return` and `?` leave the function (CH6).
 
-priv fn first_even(ch: Channel<i32>): Option<i32> {
+priv fn first_even(ch: &Channel<i32>): Option<i32> {
     loop {
         select {
-            v = ch.recv() => match v {
+            v = (*ch).recv() => match v {
                 Option.Some(n) => {
                     if n % 2 == 0 {
                         return Option.Some(n)
@@ -1227,7 +1227,7 @@ test "select break continue" {
     let _ = other.send(7)
     let _ = other.send(9)
     let _ = other.send(12)
-    match first_even(other) {
+    match first_even(&other) {
         Option.Some(n) => testout.line(format("found {} in the helper", n)),
         Option.None => testout.line(format("nothing")),
     }
@@ -1243,9 +1243,9 @@ test "select break continue" {
 // `default` makes a `select` non-blocking: it runs when no other arm can, and never when one can (CH8). A closed channel
 // counts as ready, because a receive on it finishes at once.
 
-priv fn poll(ch: Channel<i32>): String {
+priv fn poll(ch: &Channel<i32>): String {
     select {
-        v = ch.recv() => match v {
+        v = (*ch).recv() => match v {
             Option.Some(n) => format("got {}", n),
             Option.None => "closed".to_string(),
         }
@@ -1255,12 +1255,12 @@ priv fn poll(ch: Channel<i32>): String {
 
 test "select default" {
     let ch = Channel<i32>.unbounded()
-    testout.line(format("{}", poll(ch.clone())))
+    testout.line(format("{}", poll(&ch.clone())))
     let _ = ch.send(4)
-    testout.line(format("{}", poll(ch.clone())))
-    testout.line(format("{}", poll(ch.clone())))
+    testout.line(format("{}", poll(&ch.clone())))
+    testout.line(format("{}", poll(&ch.clone())))
     ch.close()
-    testout.line(format("{}", poll(ch.clone())))
+    testout.line(format("{}", poll(&ch.clone())))
     assert_eq(testout.taken(), testout.lines(["nothing ready", "got 4", "nothing ready", "closed"]))?
 }
 
@@ -1268,7 +1268,7 @@ test "select default" {
 // `break` leaves the consumer's own loop, not anything the `select` generates (CH6). When a producer closes its
 // channel, the guard of its arm switches the arm off (CH8).
 
-priv fn produce(out: Channel<i32>, base: i32) {
+priv fn produce(out: &Channel<i32>, base: i32) {
     let mut i = 1
     while i <= 10 {
         let _ = out.send(base + i)
@@ -1285,8 +1285,8 @@ test "select fan in" {
     let b = Channel<i32>.bounded(2)
     let a_tx = a.clone()
     let b_tx = b.clone()
-    let pa = task.spawn(|| produce(a_tx, 0))
-    let pb = task.spawn(|| produce(b_tx, 100))
+    let pa = task.spawn(|| produce(&a_tx, 0))
+    let pb = task.spawn(|| produce(&b_tx, 100))
     let mut count = 0
     let mut sum = 0
     let mut a_open = true
@@ -1396,7 +1396,7 @@ priv struct GuardInSelectUnchosenDropped {
 }
 
 GuardInSelectUnchosenDropped : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("dropped GuardInSelectUnchosenDropped({})", self.id))
     }
 }
@@ -1536,8 +1536,8 @@ test "thread and task" {
 
 // `try_recv` never waits: a value, an open channel with nothing in it, or a closed and empty channel (CH5).
 
-priv fn show_try_recv(r: TryRecv<i32>) {
-    match r {
+priv fn show_try_recv(r: &TryRecv<i32>) {
+    match *r {
         TryRecv.Value(v) => testout.line(format("value {}", v)),
         TryRecv.Empty => testout.line(format("empty")),
         TryRecv.Closed => testout.line(format("closed")),
@@ -1546,12 +1546,12 @@ priv fn show_try_recv(r: TryRecv<i32>) {
 
 test "try recv" {
     let ch = Channel<i32>.unbounded()
-    show_try_recv(ch.try_recv())
+    show_try_recv(&ch.try_recv())
     let _ = ch.send(7)
-    show_try_recv(ch.try_recv())
-    show_try_recv(ch.try_recv())
+    show_try_recv(&ch.try_recv())
+    show_try_recv(&ch.try_recv())
     ch.close()
-    show_try_recv(ch.try_recv())
+    show_try_recv(&ch.try_recv())
     assert_eq(testout.taken(), testout.lines(["empty", "value 7", "empty", "closed"]))?
 }
 

@@ -2,7 +2,7 @@
 // only when every instance agrees (spec/lint.md LN27).
 
 // The same `mut` is unneeded in every instance: one finding, not one per type.
-fn twice<T: Clone>(own x: T): T {
+fn twice<T: Clone>(x: T): T {
     let mut spare = 1 //~ L0013
     println("{}", spare)
     x

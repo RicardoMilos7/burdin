@@ -1,0 +1,317 @@
+--- a/pkg/burdin.toml
++++ b/pkg/burdin.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "migrate_2027"
+ version = "0.1.0"
+-edition = "2026"
++edition = "2027"
+ 
+ [dependencies]
+--- a/pkg/src/main.bd
++++ b/pkg/src/main.bd
+@@ -5,29 +5,29 @@
+ use util.twice
+ 
+ struct Counter {
+-    n: i32
+-    label: String
++    n: i32,
++    label: String,
+ }
+ 
+-fn Counter.get(self): i32 {
++fn Counter.get(&self): i32 {
+     self.n
+ }
+ 
+-fn Counter.bump(mut self) {
++fn Counter.bump(&mut self) {
+     self.n = self.n + 1
+ }
+ 
+-fn Counter.label_len(self): usize {
++fn Counter.label_len(&self): usize {
+     self.label.len()
+ }
+ 
+-fn Counter.finish(own self): String {
++fn Counter.finish(self): String {
+     self.label
+ }
+ 
+-struct Point: Copy {
+-    x: i32
+-    y: i32
++struct Point : Copy {
++    x: i32,
++    y: i32,
+ }
+ 
+ fn Point.sum(self): i32 {
+@@ -34,85 +34,85 @@
+     self.x + self.y
+ }
+ 
+-fn describe(c: Counter, tag: str): String {
++fn describe(c: &Counter, tag: str): String {
+     format("{tag}: {c.label} {c.n}")
+ }
+ 
+-fn forward(c: Counter): String {
++fn forward(c: &Counter): String {
+     describe(c, "fwd")
+ }
+ 
+-fn add_to(mut c: Counter, k: i32) {
++fn add_to(c: &mut Counter, k: i32) {
+     c.n = c.n + k
+ }
+ 
+-fn add_twice(mut c: Counter) {
+-    add_to(mut c, 1)
+-    add_to(mut c, 1)
++fn add_twice(c: &mut Counter) {
++    add_to(c, 1)
++    add_to(c, 1)
+ }
+ 
+-fn keep(own c: Counter): Counter {
++fn keep(c: Counter): Counter {
+     c
+ }
+ 
+-fn total(xs: List<i32>): i32 {
++fn total(xs: &List<i32>): i32 {
+     let mut t = 0
+-    for x in xs {
++    for x in *xs {
+         t = t + x
+     }
+     t
+ }
+ 
+-fn first(xs: List<i32>): i32 {
++fn first(xs: &List<i32>): i32 {
+     xs[0]
+ }
+ 
+ // Code the compiler generates for a derive is written in the forms before 2027 and is not the package's to migrate.
+-struct Pair: Eq, Ord, Hash, Debug, Clone {
+-    a: i32
+-    b: String
++struct Pair : Eq, Ord, Hash, Debug, Clone {
++    a: i32,
++    b: String,
+ }
+ 
+-fn dup(p: Pair): Pair {
+-    p.clone()
++fn dup(p: &Pair): Pair {
++    (*p).clone()
+ }
+ 
+-fn same(a: Pair, b: Pair): bool {
+-    a == b
++fn same(a: &Pair, b: &Pair): bool {
++    *a == *b
+ }
+ 
+-fn show_pair(p: Pair): String {
++fn show_pair(p: &Pair): String {
+     format("{p:?}")
+ }
+ 
+-fn kind(o: Option<String>): usize {
+-    match o {
++fn kind(o: &Option<String>): usize {
++    match *o {
+         Option.Some(s) => s.len(),
+         Option.None => 0,
+     }
+ }
+ 
+-fn reset(mut n: i32) {
+-    n = 0
++fn reset(n: &mut i32) {
++    *n = 0
+ }
+ 
+-fn swap_two(mut a: i32, mut b: i32) {
+-    mem.swap(mut a, mut b)
++fn swap_two(a: &mut i32, b: &mut i32) {
++    mem.swap(a, b)
+ }
+ 
+ struct Tag {
+-    id: i32
++    id: i32,
+ }
+ 
+ Tag : Debug {
+-    fn debug(self, mut f: Formatter) {
++    fn debug(&self, f: &mut Formatter) {
+         f.write_str("Tag#")
+-        self.id.debug(mut f)
++        self.id.debug(f)
+     }
+ }
+ 
+-fn heap_len(h: Heap<String>): usize {
+-    (*h).len()
++fn heap_len(h: &Heap<String>): usize {
++    (**h).len()
+ }
+ 
+ // A raw pointer is a value whatever it points to, so its parameter stays a value.
+@@ -121,7 +121,7 @@
+ }
+ 
+ // An aggregate that holds a view still owns what else it holds: `own` stays an owned parameter.
+-fn drain<I: Iterator<i32>>(own it: I): i32 {
++fn drain<I: Iterator<i32>>(it: I): i32 {
+     let mut t = 0
+     for x in it {
+         t = t + x
+@@ -130,7 +130,7 @@
+ }
+ 
+ interface Plus {
+-    fn plus(self, other: Self): Self
++    fn plus(&self, other: &Self): Self
+ }
+ 
+ Point : Plus {
+@@ -139,7 +139,7 @@
+     }
+ }
+ 
+-fn plus_all<T: Plus>(a: T, b: T): T {
++fn plus_all<T: Plus>(a: &T, b: &T): T {
+     a.plus(b)
+ }
+ 
+@@ -149,24 +149,22 @@
+ 
+ fn more() {
+     let p = Pair { a: 1, b: "x".to_string() }
+-    let q = dup(p)
+-    println(same(p, q).to_string())
+-    println(show_pair(q))
+-    println(kind(Option.Some("abc".to_string())).to_string())
++    let q = dup(&p)
++    println(same(&p, &q).to_string())
++    println(show_pair(&q))
++    println(kind(&Option.Some("abc".to_string())).to_string())
+     let mut n = 5
+-    reset(mut n)
++    reset(&mut n)
+     let mut a = 1
+     let mut b = 2
+-    swap_two(mut a, mut b)
++    swap_two(&mut a, &mut b)
+     println(format("{n} {a} {b}"))
+     println(format("{:?}", Tag { id: 7 }))
+-    println(heap_len(Heap.new("abcd".to_string())).to_string())
+-    unsafe {
+-        println(byte_view(CPtr<Option<i32>>.null()).is_null().to_string())
+-    }
++    println(heap_len(&Heap.new("abcd".to_string())).to_string())
++    unsafe { println(byte_view(CPtr<Option<i32>>.null()).is_null().to_string()) }
+     let xs = List.from([1, 2, 3])
+     println(drain(xs.iter().map(|x| x * 2)).to_string())
+-    let s = plus_all(Point { x: 1, y: 2 }, Point { x: 10, y: 20 })
++    let s = plus_all(&Point { x: 1, y: 2 }, &Point { x: 10, y: 20 })
+     println(s.sum().to_string())
+     println(pair_sum((3, 4)).to_string())
+ }
+@@ -173,8 +171,8 @@
+ 
+ // `let t = s` copies the array a `mut` parameter holds; edition 2027 makes `s` a `&mut [i32; 3]`, so the copy is
+ // written `let t = *s`.
+-fn rotate(mut s: [i32; 3]) {
+-    let t = s
++fn rotate(s: &mut [i32; 3]) {
++    let t = *s
+     s[0] = t[1]
+     s[1] = t[2]
+     s[2] = t[0]
+@@ -183,23 +181,23 @@
+ // A shorthand field of a parameter that becomes `&T` keeps its name: `Self { value: *value }`. The impl's `T` is
+ // inferred through the `&` its call is given.
+ struct Holder<T: Copy> {
+-    value: T
++    value: T,
+ }
+ 
+ Holder<T> {
+-    fn new(value: T): Self {
+-        Self { value }
++    fn new(value: &T): Self {
++        Self { value: *value }
+     }
+ }
+ 
+ enum Shape {
+-    Circle(i32)
+-    Square(i32)
++    Circle(i32),
++    Square(i32),
+ }
+ 
+ // A `match` with `.Variant` patterns on a parameter that becomes a reference matches on `*s`.
+-fn is_circle(s: Shape): bool {
+-    match s {
++fn is_circle(s: &Shape): bool {
++    match *s {
+         .Circle(_) => true,
+         _ => false,
+     }
+@@ -210,8 +208,8 @@
+ }
+ 
+ // A `str` borrows a `String`, not a `&String`, so the argument reads through the parameter: `count(*s)`.
+-fn name_len(s: String): usize {
+-    count(s)
++fn name_len(s: &String): usize {
++    count(*s)
+ }
+ 
+ fn main() {
+@@ -218,27 +216,27 @@
+     more()
+     println("{mix(1)} {twice(2)}")
+     let mut r = [1, 2, 3]
+-    rotate(mut r)
++    rotate(&mut r)
+     println(r[0].to_string() + r[1].to_string().as_str() + r[2].to_string().as_str())
+     let mut c = Counter { n: 1, label: "a".to_string() }
+     c.bump()
+-    add_to(mut c, 5)
+-    add_twice(mut c)
+-    println(describe(c, "x"))
+-    println(forward(c))
++    add_to(&mut c, 5)
++    add_twice(&mut c)
++    println(describe(&c, "x"))
++    println(forward(&c))
+     println(c.get().to_string())
+     println(c.label_len().to_string())
+     let mut xs: List<i32> = List.new()
+     xs.push(1)
+     xs.push(2)
+-    println(total(xs).to_string())
+-    println(first(xs).to_string())
++    println(total(&xs).to_string())
++    println(first(&xs).to_string())
+     let p = Point { x: 1, y: 2 }
+     println(p.sum().to_string())
+     let c2 = keep(c)
+     println(c2.finish())
+-    let h = Holder.new(5)
++    let h = Holder.new(&5)
+     let shape = Shape.Square(2)
+     let name = "ab".to_string()
+-    println("{h.value} {is_circle(shape)} {name_len(name)}")
++    println("{h.value} {is_circle(&shape)} {name_len(&name)}")
+ }

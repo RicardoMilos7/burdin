@@ -8,12 +8,12 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(2)
     }
 }
 
-fn Noisy.consume(own self): String {
+fn Noisy.consume(self): String {
     droplog.record(1)
     self.name.clone()
 }

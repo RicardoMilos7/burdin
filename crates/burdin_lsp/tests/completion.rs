@@ -175,9 +175,9 @@ fn builtins_and_the_standard_library_answer_definition_hover_signatures_and_comp
     assert!(bb_def.get("uri").as_str().unwrap().ends_with("/builtins.bd"), "{bb_def:?}");
     let bb_hover = s.call("textDocument/hover", "black_box(n)", 2);
     let bb_md = bb_hover.at(&["contents", "value"]).as_str().unwrap().to_string();
-    assert!(bb_md.contains("fn black_box<T>(own value: T): T") && bb_md.contains("optimizer barrier"), "{bb_md}");
+    assert!(bb_md.contains("fn black_box<T>(value: T): T") && bb_md.contains("optimizer barrier"), "{bb_md}");
     let bb_sig = s.call("textDocument/signatureHelp", "black_box(n)", 10);
-    assert_eq!(bb_sig.get("signatures").as_array()[0].get("label").as_str(), Some("fn black_box<T>(own value: T): T"));
+    assert_eq!(bb_sig.get("signatures").as_array()[0].get("label").as_str(), Some("fn black_box<T>(value: T): T"));
     // An empty statement: the built-in functions, the prelude's functions, and the standard modules.
     let edited = s.text.replace("    println(", "    \n    println(");
     s.edit(&edited);
@@ -193,22 +193,57 @@ fn builtins_and_the_standard_library_answer_definition_hover_signatures_and_comp
 fn self_is_offered_only_as_the_first_parameter_of_a_method() {
     let mut s = open(false);
     let original = s.text.clone();
-    let method = original.replace("    fn sum(self)", "    fn scale(\n\n    fn sum(self)");
+    let method = original.replace("    fn sum(&self)", "    fn scale(\n\n    fn sum(&self)");
     s.edit(&method);
     let first = s.complete("fn scale(", 9);
-    for name in ["self", "mut self", "own self"] {
+    for name in ["self", "&self", "&mut self"] {
         assert!(has(&first, name), "{name}: {:?}", labels(&first));
     }
     // A later parameter of a method.
-    let later = original.replace("    fn sum(self)", "    fn scale(a: i32, \n\n    fn sum(self)");
+    let later = original.replace("    fn sum(&self)", "    fn scale(a: i32, \n\n    fn sum(&self)");
     s.edit(&later);
     let second = s.complete("fn scale(a: i32, ", 17);
-    assert!(!has(&second, "self") && !has(&second, "mut self"), "{:?}", labels(&second));
+    assert!(!has(&second, "self") && !has(&second, "&self"), "{:?}", labels(&second));
     // The first parameter of a free function.
     let free = format!("{original}\nfn helper(\n");
     s.edit(&free);
     let items = s.complete("fn helper(", 10);
-    assert!(!has(&items, "self") && !has(&items, "mut self"), "{:?}", labels(&items));
+    assert!(!has(&items, "self") && !has(&items, "&self"), "{:?}", labels(&items));
+    assert_eq!(s.client.shutdown(), 0);
+}
+
+/// Before edition 2027 the receivers offered are the conventions: `self`, `mut self`, and `own self`.
+#[test]
+fn the_receivers_offered_before_edition_2027_are_conventions() {
+    let root = fixture("edition2027");
+    std::fs::write(root.join("burdin.toml"), "[package]\nname = \"edition2027\"\nedition = \"2026\"\n").unwrap();
+    let mut client = Client::with(&[&root], default_caps(), Json::Null);
+    let (uri, text) = client.open(&root.join("src/main.bd"));
+    client.diagnostics(&uri, |_| true);
+    let mut s = Session { client, uri, text, version: 1 };
+    let edited = format!("struct S {{\n    n: i32,\n}}\n\nS {{\n    fn scale(\n}}\n\n{}", s.text);
+    s.edit(&edited);
+    let first = s.complete("fn scale(", 9);
+    for name in ["self", "mut self", "own self"] {
+        assert!(has(&first, name), "{name}: {:?}", labels(&first));
+    }
+    assert_eq!(s.client.shutdown(), 0);
+}
+
+/// At edition 2027 a method reads its receiver with `&self`, changes it with `&mut self`, and consumes it with `self`
+/// (`spec/reference-parameters.md`, BP4); `mut self` and `own self` are the old spellings and are not offered.
+#[test]
+fn the_receivers_offered_at_edition_2027_are_references() {
+    let mut s = open_fixture("edition2027");
+    let text = format!("struct S {{\n    n: i32,\n}}\n\nS {{\n    fn scale(\n}}\n\n{}", s.text);
+    s.edit(&text);
+    let first = s.complete("fn scale(", 9);
+    for name in ["&self", "&mut self", "self"] {
+        assert!(has(&first, name), "{name}: {:?}", labels(&first));
+    }
+    for name in ["mut self", "own self", "own"] {
+        assert!(!has(&first, name), "{name}: {:?}", labels(&first));
+    }
     assert_eq!(s.client.shutdown(), 0);
 }
 
@@ -248,7 +283,7 @@ fn snippets_follow_the_position_and_the_client() {
     assert_eq!(item(&items, "main").get("kind").as_i64(), Some(3), "the function, not the snippet");
     assert!(!has(&items, "impl interface"));
     // In an impl block: a method snippet.
-    let block = original.replace("    fn sum(self)", "    f\n\n    fn sum(self)");
+    let block = original.replace("    fn sum(&self)", "    f\n\n    fn sum(&self)");
     s.edit(&block);
     let items = s.complete("    f\n", 5);
     assert_eq!(item(&items, "fn").get("insertText").as_str(), Some("fn ${1:name}(${2:self}): ${3:Type} {\n    $0\n}"));
@@ -988,7 +1023,7 @@ fn array_and_slice_methods_answer_hover_definition_and_signature_help() {
     assert!(search.contains("binary_search"), "{search}");
     let iter_mut = hover_text(&mut s, "ys.iter_mut()", 3);
     assert!(
-        iter_mut.contains("fn iter_mut(mut self): IterMut<&mut [T; N]>") && iter_mut.contains("method of `[T; N]`"),
+        iter_mut.contains("fn iter_mut(&mut self): IterMut<&mut [T; N]>") && iter_mut.contains("method of `[T; N]`"),
         "{iter_mut}"
     );
     // Definition: a built-in lands in `builtins.bd`, an extension in `slice.bd`.
@@ -998,7 +1033,7 @@ fn array_and_slice_methods_answer_hover_definition_and_signature_help() {
     assert!(location.get("uri").as_str().unwrap().ends_with("/slice.bd"), "{}", location.to_text());
     // Signature help marks the active parameter; the label lists `self`, which the call does not write.
     for (needle, delta, label, active) in [
-        ("ys.swap(0, 1)", 11, "fn swap(mut self, a: usize, b: usize)", 2),
+        ("ys.swap(0, 1)", 11, "fn swap(&mut self, a: usize, b: usize)", 2),
         ("xs.binary_search(1)", 17, "binary_search", 1),
     ] {
         let help = s.call("textDocument/signatureHelp", needle, delta);

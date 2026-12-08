@@ -1,9 +1,12 @@
-fn eat(own s: String) {}
+fn eat(s: String) {}
 
-fn touch(s: String) {
-    eat(s) //~ E0101
+fn touch(o: &Option<String>) {
+    match *o {
+        Option.Some(s) => eat(s), //~ E0101
+        Option.None => {},
+    }
 }
 
 fn main() {
-    touch(String.from("x"))
+    touch(&Option.Some(String.from("x")))
 }

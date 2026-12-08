@@ -1,8 +1,8 @@
 fn take (ownership/moves.bd:6):
-   6 | fn take(own p: Point) {}
+   6 | fn take(p: Point) {}
 
 fn total (ownership/moves.bd:8):
-   8 | fn total(a: Point, b: Point): i32 {
+   8 | fn total(a: &Point, b: &Point): i32 {
    9 |     a.x + b.y
   10 | }
 
@@ -21,7 +21,7 @@ fn main (ownership/moves.bd:12):
   19 |     let q = p.clone()
      | call arg `self`: read
      | clone p (derived)
-  20 |     println("{} {}", total(p, q), m)
+  20 |     println("{} {}", total(&p, &q), m)
      | call arg `s`: read
      | call arg `a`: read
      | call arg `b`: read

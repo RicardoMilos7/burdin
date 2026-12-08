@@ -1,6 +1,6 @@
 interface Shape {
-    fn area(self): i32
-    fn name(self): String
+    fn area(&self): i32
+    fn name(&self): String
 }
 
 struct Rect {
@@ -9,10 +9,10 @@ struct Rect {
 }
 
 Rect: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.w * self.h
     }
-    fn name(self): String {
+    fn name(&self): String {
         String.from("rect")
     }
 }
@@ -22,10 +22,10 @@ struct Circle {
 }
 
 Circle: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.r * self.r
     }
-    fn name(self): String {
+    fn name(&self): String {
         String.from("circle")
     }
 }

@@ -2,25 +2,25 @@
 // accepts them like any other implementer. A list of `Copy` elements is an `Iterable<T>` and yields each element; a list
 // of other elements is an `Iterable<&T>` and yields views; a map is an `Iterable<(&K, &V)>` (IT5).
 
-fn sum_all<C: Iterable<i32>>(c: C): i32 {
+fn sum_all<C: Iterable<i32>>(c: &C): i32 {
     let mut total = 0
-    for x in c {
+    for x in *c {
         total = total + x
     }
     total
 }
 
-fn total_len<C: Iterable<&String>>(c: C): usize {
+fn total_len<C: Iterable<&String>>(c: &C): usize {
     let mut n: usize = 0
-    for s in c {
+    for s in *c {
         n = n + s.len()
     }
     n
 }
 
-fn count_entries<C: Iterable<(&String, &i32)>>(c: C): i32 {
+fn count_entries<C: Iterable<(&String, &i32)>>(c: &C): i32 {
     let mut n = 0
-    for _ in c {
+    for _ in *c {
         n = n + 1
     }
     n
@@ -31,22 +31,22 @@ fn build<C: FromIterator<i32>>(n: i32): C {
 }
 
 test "a list of Copy elements is an Iterable of values" {
-    assert_eq(sum_all(List.from([1, 2, 3])), 6)?
+    assert_eq(sum_all(&List.from([1, 2, 3])), 6)?
 }
 
 test "a list of other elements is an Iterable of views" {
-    assert_eq(total_len(List.from([String.from("a"), String.from("bc")])), 3)?
+    assert_eq(total_len(&List.from([String.from("a"), String.from("bc")])), 3)?
 }
 
 test "a map is an Iterable of pairs of views" {
     let mut m = Map<String, i32>.new()
     m.insert(String.from("a"), 1)
-    assert_eq(count_entries(m), 1)?
+    assert_eq(count_entries(&m), 1)?
 }
 
 test "List and Map are FromIterator" {
     let xs: List<i32> = build(4)
     assert_eq(xs.len(), 4)?
     let pairs: Map<i32, i32> = [(1, 1), (1, 2), (2, 3)].into_iter().collect()
-    assert_eq("{pairs.len()} {pairs.get(1).map(|v| *v - 1).unwrap_or(0)}".as_str(), "2 1")?
+    assert_eq("{pairs.len()} {pairs.get(&1).map(|v| *v - 1).unwrap_or(0)}".as_str(), "2 1")?
 }

@@ -5,12 +5,12 @@ struct Holder<T> {
     value: T,
 }
 
-fn pick(s: String): str {
-    return s
+fn pick(s: &String): str {
+    *s
 }
 
-fn tail(s: String): str {
-    s
+fn tail(s: &String): str {
+    *s
 }
 
 test "a String is a str at every type-directed position" {
@@ -23,8 +23,8 @@ test "a String is a str at every type-directed position" {
     b = other
     assert_eq(b, "xyz")?
 
-    assert_eq(pick(s), "abc")?
-    assert_eq(tail(s), "abc")?
+    assert_eq(pick(&s), "abc")?
+    assert_eq(tail(&s), "abc")?
 
     let arr: [str; 2] = [s, s]
     assert_eq(arr[0], "abc")?

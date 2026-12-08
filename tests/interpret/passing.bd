@@ -27,7 +27,7 @@ test "std containers and iterators" {
     assert_eq(doubled.len(), 4)?
     let mut seen = Map<String, i32>.new()
     seen.insert(String.from("a"), 1)
-    assert_eq(seen.contains_key(String.from("a")), true)?
+    assert_eq(seen.contains_key(&String.from("a")), true)?
     assert_eq(seen.len(), 1)?
 }
 

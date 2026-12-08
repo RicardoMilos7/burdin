@@ -1,5 +1,5 @@
 interface Producer<T> {
-    fn produce(mut self): Option<T>
+    fn produce(&mut self): Option<T>
 }
 
 struct Color {
@@ -13,7 +13,7 @@ struct ColorIter {
 }
 
 ColorIter: Iterator<Color> {
-    fn next(mut self): Option<Color> {
+    fn next(&mut self): Option<Color> {
         if self.cur >= 3 {
             return Option.None
         }
@@ -24,7 +24,7 @@ ColorIter: Iterator<Color> {
 }
 
 ColorIter: Producer<Color> {
-    fn produce(mut self): Option<Color> {
+    fn produce(&mut self): Option<Color> {
         self.next()
     }
 }

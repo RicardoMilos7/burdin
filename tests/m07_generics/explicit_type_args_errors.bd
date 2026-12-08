@@ -6,7 +6,7 @@
 // and a callee with an `impl` parameter (TA4). Each refused call is reported on its line.
 
 interface Count {
-    fn count(self): i32
+    fn count(&self): i32
 }
 
 struct One {
@@ -14,7 +14,7 @@ struct One {
 }
 
 One: Count {
-    fn count(self): i32 {
+    fn count(&self): i32 {
         self.n
     }
 }
@@ -24,16 +24,16 @@ struct Holder {
 }
 
 Holder {
-    fn plain(self): i32 {
+    fn plain(&self): i32 {
         self.n
     }
 
-    fn wrap<U>(self, own u: U): U {
+    fn wrap<U>(&self, u: U): U {
         u
     }
 }
 
-fn id<T>(own x: T): T {
+fn id<T>(x: T): T {
     x
 }
 
@@ -41,11 +41,11 @@ fn plain_fn(x: i32): i32 {
     x
 }
 
-fn with_impl<T>(x: T, own y: impl Count): T {
+fn with_impl<T>(x: T, y: impl Count): T {
     x
 }
 
-fn show<T: Count>(own x: T): T {
+fn show<T: Count>(x: T): T {
     x
 }
 

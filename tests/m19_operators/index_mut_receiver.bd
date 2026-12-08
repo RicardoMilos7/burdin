@@ -1,6 +1,6 @@
 //@ compile-fail
 
-// `x[i]` yields the element through the read-only `index` view, so calling a `mut self` method on it needs a
+// `x[i]` yields the element through the read-only `index` view, so calling a `&mut self` method on it needs a
 // mutable place: write `&mut x[i]` first (E0113, spec/operators.md OP10, OP13).
 
 struct Words {
@@ -8,7 +8,7 @@ struct Words {
 }
 
 Words: Index<String> {
-    fn index(self, i: usize): &String {
+    fn index(&self, i: usize): &String {
         &self.parts[i]
     }
 }

@@ -102,7 +102,7 @@ Regex {
     /// # use regex.{Regex}
     /// assert_eq(Regex.new("a+").unwrap().as_str(), "a+")
     /// ```
-    fn as_str(self): str {
+    fn as_str(&self): str {
         self.pattern.as_str()
     }
 
@@ -113,7 +113,7 @@ Regex {
     /// assert_eq(Regex.new("(a)(b)").unwrap().group_count(), 2)
     /// assert_eq(Regex.new("ab").unwrap().group_count(), 0)
     /// ```
-    fn group_count(self): usize {
+    fn group_count(&self): usize {
         self.names.len() - 1
     }
 
@@ -125,7 +125,7 @@ Regex {
     /// assert_eq(re.group_index("word").unwrap(), 1)
     /// assert(re.group_index("missing").is_none())
     /// ```
-    fn group_index(self, name: str): Option<usize> {
+    fn group_index(&self, name: str): Option<usize> {
         name_index(self.names.as_slice(), name)
     }
 
@@ -137,7 +137,7 @@ Regex {
     /// assert(re.is_match("123"))
     /// assert(!re.is_match("12a"))
     /// ```
-    fn is_match(self, text: str): bool {
+    fn is_match(&self, text: str): bool {
         run(&self.prog, text.as_bytes(), 0, false).is_some()
     }
 
@@ -149,7 +149,7 @@ Regex {
     /// assert_eq(m.as_str(), "42")
     /// assert_eq(m.start(), 4)
     /// ```
-    fn find(self, text: str): Option<Match> {
+    fn find(&self, text: str): Option<Match> {
         match run(&self.prog, text.as_bytes(), 0, false) {
             Option.Some(slots) => Option.Some(whole_match(text, slots.as_slice())),
             Option.None => Option.None,
@@ -164,7 +164,7 @@ Regex {
     /// assert_eq(words.len(), 2)
     /// assert_eq(words[1].as_str(), "words")
     /// ```
-    fn find_all(self, text: str): List<Match> {
+    fn find_all(&self, text: str): List<Match> {
         let found = self.all_slots(text, Option.None)
         let mut out = List<Match>.new()
         let mut i: usize = 0
@@ -182,7 +182,7 @@ Regex {
     /// let caps = Regex.new("(\\d+)-(\\d+)").unwrap().captures("released 2024-05").unwrap()
     /// assert_eq(caps.get(2).unwrap().as_str(), "05")
     /// ```
-    fn captures(self, text: str): Option<Captures> {
+    fn captures(&self, text: str): Option<Captures> {
         match run(&self.prog, text.as_bytes(), 0, false) {
             Option.Some(slots) => Option.Some(self.captures_of(text, slots.as_slice())),
             Option.None => Option.None,
@@ -197,7 +197,7 @@ Regex {
     /// assert_eq(all.len(), 2)
     /// assert_eq(all[1].get(1).unwrap().as_str(), "b")
     /// ```
-    fn captures_all(self, text: str): List<Captures> {
+    fn captures_all(&self, text: str): List<Captures> {
         let found = self.all_slots(text, Option.None)
         let mut out = List<Captures>.new()
         let mut i: usize = 0
@@ -214,7 +214,7 @@ Regex {
     /// # use regex.{Regex}
     /// assert_eq(Regex.new("o").unwrap().replace("foo", "0").as_str(), "f0o")
     /// ```
-    fn replace(self, text: str, replacement: str): String {
+    fn replace(&self, text: str, replacement: str): String {
         self.replace_with(text, Option.Some(1), replacement)
     }
 
@@ -224,7 +224,7 @@ Regex {
     /// # use regex.{Regex}
     /// assert_eq(Regex.new("a").unwrap().replacen("aaa", 2, "b").as_str(), "bba")
     /// ```
-    fn replacen(self, text: str, limit: usize, replacement: str): String {
+    fn replacen(&self, text: str, limit: usize, replacement: str): String {
         self.replace_with(text, Option.Some(limit), replacement)
     }
 
@@ -234,7 +234,7 @@ Regex {
     /// # use regex.{Regex}
     /// assert_eq(Regex.new("\\s+").unwrap().replace_all("a   b", " ").as_str(), "a b")
     /// ```
-    fn replace_all(self, text: str, replacement: str): String {
+    fn replace_all(&self, text: str, replacement: str): String {
         self.replace_with(text, Option.None, replacement)
     }
 
@@ -246,7 +246,7 @@ Regex {
     /// assert_eq(pieces.len(), 3)
     /// assert_eq(pieces[1].as_str(), "b")
     /// ```
-    fn split(self, text: str): List<String> {
+    fn split(&self, text: str): List<String> {
         self.split_with(text, Option.None)
     }
 
@@ -257,12 +257,12 @@ Regex {
     /// let pieces = Regex.new(",").unwrap().splitn("a,b,c", 2)
     /// assert_eq(pieces[1].as_str(), "b,c")
     /// ```
-    fn splitn(self, text: str, limit: usize): List<String> {
+    fn splitn(&self, text: str, limit: usize): List<String> {
         self.split_with(text, Option.Some(limit))
     }
 
     /// The capture slots of every match, from left to right (RX10). At most `limit` of them when one is given.
-    priv fn all_slots(self, text: str, limit: Option<usize>): List<List<Option<usize>>> {
+    priv fn all_slots(&self, text: str, limit: Option<usize>): List<List<Option<usize>>> {
         let bytes = text.as_bytes()
         let len = text.len()
         let mut out = List<List<Option<usize>>>.new()
@@ -292,7 +292,7 @@ Regex {
         out
     }
 
-    priv fn captures_of(self, text: str, slots: [Option<usize>]): Captures {
+    priv fn captures_of(&self, text: str, slots: [Option<usize>]): Captures {
         let mut spans = List<Option<Match>>.new()
         let groups = self.names.len()
         let mut g: usize = 0
@@ -312,7 +312,7 @@ Regex {
         Captures { spans: spans, names: names }
     }
 
-    priv fn replace_with(self, text: str, limit: Option<usize>, replacement: str): String {
+    priv fn replace_with(&self, text: str, limit: Option<usize>, replacement: str): String {
         let found = self.all_slots(text, limit)
         let mut out = String.new()
         let mut last: usize = 0
@@ -331,7 +331,7 @@ Regex {
         out
     }
 
-    priv fn split_with(self, text: str, limit: Option<usize>): List<String> {
+    priv fn split_with(&self, text: str, limit: Option<usize>): List<String> {
         let mut pieces = List<String>.new()
         if let Option.Some(n) = limit {
             if n == 0 {
@@ -365,7 +365,7 @@ Match {
     /// let m = Regex.new("c").unwrap().find("abc").unwrap()
     /// assert_eq(m.start(), 2)
     /// ```
-    fn start(self): usize {
+    fn start(&self): usize {
         self.span_start
     }
 
@@ -376,7 +376,7 @@ Match {
     /// let m = Regex.new("c").unwrap().find("abc").unwrap()
     /// assert_eq(m.end(), 3)
     /// ```
-    fn end(self): usize {
+    fn end(&self): usize {
         self.span_end
     }
 
@@ -387,7 +387,7 @@ Match {
     /// let m = Regex.new("\\d+").unwrap().find("order 66").unwrap()
     /// assert_eq(m.as_str(), "66")
     /// ```
-    fn as_str(self): str {
+    fn as_str(&self): str {
         self.text.as_str()
     }
 
@@ -398,7 +398,7 @@ Match {
     /// let m = Regex.new("b+").unwrap().find("abbc").unwrap()
     /// assert_eq(m.len(), 2)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.span_end - self.span_start
     }
 
@@ -410,7 +410,7 @@ Match {
     /// assert(m.is_empty())
     /// assert(!Regex.new("a").unwrap().find("a").unwrap().is_empty())
     /// ```
-    fn is_empty(self): bool {
+    fn is_empty(&self): bool {
         self.span_end == self.span_start
     }
 }
@@ -423,7 +423,7 @@ Captures {
     /// let caps = Regex.new("(\\w)(\\w)").unwrap().captures("ab").unwrap()
     /// assert_eq(caps.len(), 3)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.spans.len()
     }
 
@@ -436,7 +436,7 @@ Captures {
     /// assert(caps.get(2).is_none())
     /// assert(caps.get(9).is_none())
     /// ```
-    fn get(self, index: usize): Option<Match> {
+    fn get(&self, index: usize): Option<Match> {
         if index < self.spans.len() {
             self.spans[index].clone()
         } else {
@@ -452,7 +452,7 @@ Captures {
     /// assert_eq(caps.name("key").unwrap().as_str(), "key")
     /// assert(caps.name("other").is_none())
     /// ```
-    fn name(self, key: str): Option<Match> {
+    fn name(&self, key: str): Option<Match> {
         match name_index(self.names.as_slice(), key) {
             Option.Some(index) => self.get(index),
             Option.None => Option.None,
@@ -467,7 +467,7 @@ Captures {
     /// let caps = Regex.new("(\\w)(\\w)").unwrap().captures("ab").unwrap()
     /// assert_eq(caps.expand("$2$1").as_str(), "ba")
     /// ```
-    fn expand(self, template: str): String {
+    fn expand(&self, template: str): String {
         let chars = template.to_char_list()
         let mut out = String.new()
         let mut i: usize = 0
@@ -517,7 +517,7 @@ Captures {
     }
 
     /// The text of the group a reference names by number or by name, empty when there is no such group.
-    priv fn reference(self, key: str): String {
+    priv fn reference(&self, key: str): String {
         let index = if all_digits(key) { parse_index(key) } else { name_index(self.names.as_slice(), key) }
         match index {
             Option.Some(i) => match self.get(i) {

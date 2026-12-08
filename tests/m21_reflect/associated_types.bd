@@ -19,9 +19,9 @@
 interface Container {
     type Item
     // An interface method's signature may return its own associated type.
-    fn get(self): Self.Item
+    fn get(&self): Self.Item
     // A default method may use `Self.Item` in its signature and in its body.
-    fn again(self): Self.Item { self.get() }
+    fn again(&self): Self.Item { self.get() }
 }
 
 struct Counter {
@@ -31,7 +31,7 @@ struct Counter {
 // A concrete implementation binds the associated type to a concrete type; its own method may write `Self.Item`.
 Counter: Container {
     type Item = i32
-    fn get(self): Self.Item { self.n }
+    fn get(&self): Self.Item { self.n }
 }
 
 struct Holder<T> {
@@ -41,11 +41,11 @@ struct Holder<T> {
 // A generic implementation binds the associated type to its type parameter.
 Holder<T>: Container where T: Copy {
     type Item = T
-    fn get(self): Self.Item { self.value }
+    fn get(&self): Self.Item { self.value }
 }
 
 // A generic function returns a projection on its bound; each instantiation normalizes it to the binding.
-fn describe<T: Container>(c: T): T.Item {
+fn describe<T: Container>(c: &T): T.Item {
     c.get()
 }
 
@@ -61,14 +61,14 @@ struct Slot<I: Container> {
 
 type ItemOf<T: Container> = T.Item
 
-fn from_slot(s: Slot<Counter>): ItemOf<Counter> {
+fn from_slot(s: &Slot<Counter>): ItemOf<Counter> {
     s.value
 }
 
 // A generic interface's associated type is the implementation's type parameter.
 interface Pair<T> {
     type Left
-    fn left(self): Self.Left
+    fn left(&self): Self.Left
 }
 
 struct One<T> {
@@ -77,22 +77,22 @@ struct One<T> {
 
 One<T>: Pair<T> {
     type Left = T
-    fn left(self): Self.Left { self.value }
+    fn left(&self): Self.Left { self.value }
 }
 
-fn left_of<P: Pair<i32>>(p: P): P.Left {
+fn left_of<P: Pair<i32>>(p: &P): P.Left {
     p.left()
 }
 
 // A `requires` interface's associated type is visible through the derived interface's bound.
 interface Base {
     type Item
-    fn get(self): Self.Item
+    fn get(&self): Self.Item
 }
 
 interface Derived requires Base {
-    fn name(self): i32
-    fn twice(self): Self.Item { self.get() }
+    fn name(&self): i32
+    fn twice(&self): Self.Item { self.get() }
 }
 
 struct Both {
@@ -101,26 +101,26 @@ struct Both {
 
 Both: Base {
     type Item = i32
-    fn get(self): Self.Item { self.n }
+    fn get(&self): Self.Item { self.n }
 }
 
 Both: Derived {
-    fn name(self): i32 { 1 }
+    fn name(&self): i32 { 1 }
 }
 
-fn read<D: Derived>(d: D): D.Item {
+fn read<D: Derived>(d: &D): D.Item {
     d.get()
 }
 
 // Two interfaces give one type an `Item`; the qualified form chooses between them.
 interface A {
     type Item
-    fn a(self): i32
+    fn a(&self): i32
 }
 
 interface B {
     type Item
-    fn b(self): i32
+    fn b(&self): i32
 }
 
 struct Two {
@@ -129,15 +129,15 @@ struct Two {
 
 Two: A {
     type Item = i32
-    fn a(self): i32 { self.n }
+    fn a(&self): i32 { self.n }
 }
 
 Two: B {
     type Item = bool
-    fn b(self): i32 { self.n }
+    fn b(&self): i32 { self.n }
 }
 
-fn chosen(t: Two): <Two as A>.Item {
+fn chosen(t: &Two): <Two as A>.Item {
     t.n
 }
 
@@ -159,10 +159,10 @@ fn main() {
     let c = Counter { n: 5 }
     println("{}", c.get())
     println("{}", c.again())
-    println("{}", describe(c))
+    println("{}", describe(&c))
 
     let h = Holder { value: 42 }
-    println("{}", describe(h))
+    println("{}", describe(&h))
     println("{}", h.get())
     println("{}", make())
 
@@ -170,11 +170,11 @@ fn main() {
     println("{}", d.get() + d.again())
 
     let s: Slot<Counter> = Slot { value: 11 }
-    println("{}", from_slot(s))
-    println("{}", left_of(One { value: 13 }))
+    println("{}", from_slot(&s))
+    println("{}", left_of(&One { value: 13 }))
 
-    println("{}", read(Both { n: 6 }))
+    println("{}", read(&Both { n: 6 }))
     println("{}", Both { n: 2 }.twice())
-    println("{}", chosen(Two { n: 9 }))
+    println("{}", chosen(&Two { n: 9 }))
     println("{}", mirrored(Mirror { n: 4 }).n)
 }

@@ -484,11 +484,16 @@ impl<'p, 'c> Interp<'p, 'c> {
                 p.path.push(Step::Deref);
                 Ok(p)
             }
-            K::DerefRef(r) => match self.eval(r, Mode::Use)? {
-                Value::Ref(p) => Ok(p),
-                Value::Borrow(v) => Ok(self.temp(*v, &e.ty)),
-                v => Ok(self.temp(v, &e.ty)),
-            },
+            // A shared reference holds a copy of what it points to: the temporary that copy waits in is a view of
+            // the referent, which its owner drops, so the temporary is typed as the reference and never dropped.
+            K::DerefRef(r) => {
+                let view = Ty::Ref { mutable: false, inner: Box::new(e.ty.clone()) };
+                match self.eval(r, Mode::Use)? {
+                    Value::Ref(p) => Ok(p),
+                    Value::Borrow(v) => Ok(self.temp(*v, &view)),
+                    v => Ok(self.temp(v, &view)),
+                }
+            }
             // A store through `*p` is handled by the assignment itself; a field or an index of it reads the
             // pointee into a temporary, so `(*p).field` works (`spec/test-runner.md`, IN2).
             K::PtrDeref(_) => {
@@ -566,15 +571,24 @@ impl<'p, 'c> Interp<'p, 'c> {
             }
             K::ClosureCall { callee, args, kind } => self.closure_call(callee, args, *kind, span)?,
             K::BoxAny { value, vtable } => Value::Any(*vtable, Box::new(self.eval(value, Mode::Move)?)),
+            // A view holds the place it borrows, not a copy, so a call through it reads and writes the place (AN3).
+            K::AnyView { place, vtable, .. } => Value::Any(*vtable, Box::new(Value::Ref(self.eval_place(place)?))),
             K::AnyCall { recv, slot, args, eval_order, .. } => {
                 let p = self.eval_place(recv)?;
-                let vt = match self.place_mut(&p, span)?.clone().deref() {
-                    Value::Any(vt, _) => vt,
+                let (vt, viewed) = match self.place_mut(&p, span)?.clone().deref() {
+                    Value::Any(vt, inner) => match *inner {
+                        Value::Ref(viewed) => (vt, Some(viewed)),
+                        _ => (vt, None),
+                    },
                     _ => return Err(Fault::Internal("a dynamic call on a value that is not boxed".into(), span).into()),
                 };
                 let func = self.p.any_vtables[vt].entries[*slot];
-                let mut recv_place = p;
-                recv_place.path.push(Step::Deref);
+                // The receiver is the boxed value, or, for a view, the place it borrows.
+                let recv_place = viewed.unwrap_or_else(|| {
+                    let mut boxed = p;
+                    boxed.path.push(Step::Deref);
+                    boxed
+                });
                 self.call(func, Some(recv_place), args, eval_order, span)?
             }
             K::AnyUpcast { value, slot, .. } => match self.eval(value, Mode::Move)? {
@@ -1127,7 +1141,17 @@ impl<'p, 'c> Interp<'p, 'c> {
         let mut slots: Vec<Slot> = func.locals.iter().map(|_| Slot::Val(Value::Moved)).collect();
         let param_offset = if let Some(recv) = recv {
             let first = func.params.first().expect("a method has a receiver");
-            slots[first.0] = Slot::Alias(recv);
+            let local = &func.locals[first.0];
+            slots[first.0] = if local.ref_param {
+                // An edition 2027 `&self` or `&mut self` holds a reference to the receiver's place (BP14).
+                if matches!(local.ty, Ty::Ref { mutable: true, .. }) {
+                    Slot::Val(Value::Ref(recv))
+                } else {
+                    Slot::Val(Value::Borrow(Box::new(self.place_mut(&recv, span)?.clone().deref())))
+                }
+            } else {
+                Slot::Alias(recv)
+            };
             1
         } else {
             0
@@ -1137,7 +1161,14 @@ impl<'p, 'c> Interp<'p, 'c> {
             let Some(param) = func.params.get(param_offset + i) else { continue };
             let arg = &args[i];
             let local = &func.locals[param.0];
-            slots[param.0] = if local.by_ref && Self::is_place(arg) {
+            slots[param.0] = if local.ref_param {
+                // An edition 2027 `&T` or `&mut T` parameter holds a reference to the argument's place (BP14).
+                if matches!(local.ty, Ty::Ref { mutable: true, .. }) {
+                    Slot::Val(Value::Ref(self.eval_place(arg)?))
+                } else {
+                    Slot::Val(Value::Borrow(Box::new(self.eval(arg, Mode::Use)?.deref())))
+                }
+            } else if local.by_ref && Self::is_place(arg) {
                 Slot::Alias(self.eval_place(arg)?)
             } else {
                 if local.by_ref {
@@ -1410,6 +1441,8 @@ impl<'p, 'c> Interp<'p, 'c> {
                 }
             }
             (Ty::Heap(t, _), Value::Heap(b)) => self.drop_value(*b, t, span)?,
+            // A view borrows its place, which still owns the value.
+            (Ty::Any(_), Value::Any(_, inner)) if matches!(*inner, Value::Ref(_)) => {}
             (Ty::Any(_), Value::Any(vt, inner)) => {
                 let concrete = self.p.any_vtables[vt].concrete.clone();
                 self.drop_value(*inner, &concrete, span)?;
@@ -1436,6 +1469,19 @@ impl<'p, 'c> Interp<'p, 'c> {
         let func = &self.p.functions[f.0];
         let mut slots: Vec<Slot> = func.locals.iter().map(|_| Slot::Val(Value::Moved)).collect();
         let this = func.params[0].0;
+        if func.locals[this].ref_param
+            && !self.frames.is_empty()
+            && let Ty::Ref { inner, .. } = &func.locals[this].ty
+        {
+            // An edition 2027 `drop(&mut self)` takes a reference: the value waits in a temporary of the current
+            // frame while the body runs through the reference, then leaves it for the field drops.
+            let place = self.temp(v, inner);
+            let Root::Temp(temp) = place.root else { unreachable!("a temporary") };
+            slots[this] = Slot::Val(Value::Ref(place.clone()));
+            self.run(&func.name, func.locals.as_slice(), &func.body, slots, span)?;
+            let (v, _) = self.frames[place.frame].temps.remove(temp);
+            return Ok(v);
+        }
         slots[this] = Slot::Val(v);
         let (_, mut slots) = self.run(&func.name, func.locals.as_slice(), &func.body, slots, span)?;
         Ok(match std::mem::replace(&mut slots[this], Slot::Val(Value::Moved)) {

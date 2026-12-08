@@ -127,11 +127,11 @@ test "maps, sets, and hashing" {
     m.insert(BIG, 1)
     m.insert(SHIFTED, 2)
     m.insert(1, 3)
-    assert_eq(m.get(BIG).unwrap().to_string().as_str(), "1")?
-    assert_eq(m.get(SHIFTED).unwrap().to_string().as_str(), "2")?
+    assert_eq(m.get(&BIG).unwrap().to_string().as_str(), "1")?
+    assert_eq(m.get(&SHIFTED).unwrap().to_string().as_str(), "2")?
     assert_eq(m.len().to_string().as_str(), "3")?
     let mut s: Set<i128> = Set<i128>.new()
     s.insert(SMALL)
     s.insert(0 - 1)
-    assert(s.contains(SMALL))?
+    assert(s.contains(&SMALL))?
 }

@@ -149,18 +149,18 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
 }
 
 /// The `use` grouping for a file: the standard library's module names, and the dependencies of the package the file is
-/// in (the nearest `burdin.toml` above it).
-struct Grouping {
+/// in (the nearest `burdin.toml` above it). `burdin fix` formats what it touched with the same grouping (FX8).
+pub(crate) struct Grouping {
     std_modules: Vec<String>,
     manifests: HashMap<PathBuf, Vec<String>>,
 }
 
 impl Grouping {
-    fn new() -> Grouping {
+    pub(crate) fn new() -> Grouping {
         Grouping { std_modules: package::std_module_names(), manifests: HashMap::new() }
     }
 
-    fn options_for(&mut self, file: &Path) -> Options {
+    pub(crate) fn options_for(&mut self, file: &Path) -> Options {
         let dependencies = match package::manifest_dir(file) {
             Some(dir) => self.manifests.entry(dir.clone()).or_insert_with(|| package::dependency_names(&dir)).clone(),
             None => Vec::new(),

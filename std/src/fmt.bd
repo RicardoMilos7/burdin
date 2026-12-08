@@ -14,7 +14,7 @@
 /// }
 ///
 /// Name : Display {
-///     fn fmt(self, mut f: Formatter) {
+///     fn fmt(&self, f: &mut Formatter) {
 ///         f.pad(self.text)
 ///     }
 /// }
@@ -33,7 +33,7 @@ interface Display {
     /// }
     ///
     /// Name : Display {
-    ///     fn fmt(self, mut f: Formatter) {
+    ///     fn fmt(&self, f: &mut Formatter) {
     ///         f.pad(self.text)
     ///     }
     /// }
@@ -44,7 +44,7 @@ interface Display {
     ///     assert_eq(format("[{:>5}]", n), String.from("[  ada]"))
     /// }
     /// ```
-    fn fmt(self, mut f: Formatter)
+    fn fmt(&self, f: &mut Formatter)
 }
 
 /// A type that can be shown to a programmer: `{:?}` in a format string.
@@ -55,7 +55,7 @@ interface Display {
 /// }
 ///
 /// Name : Debug {
-///     fn debug(self, mut f: Formatter) {
+///     fn debug(&self, f: &mut Formatter) {
 ///         f.write_str("Name(")
 ///         f.write_str(self.text)
 ///         f.write_str(")")
@@ -76,7 +76,7 @@ interface Debug {
     /// }
     ///
     /// Name : Debug {
-    ///     fn debug(self, mut f: Formatter) {
+    ///     fn debug(&self, f: &mut Formatter) {
     ///         f.write_str("Name(")
     ///         f.write_str(self.text)
     ///         f.write_str(")")
@@ -88,7 +88,7 @@ interface Debug {
     ///     assert_eq(format("{:?}", n), String.from("Name(ada)"))
     /// }
     /// ```
-    fn debug(self, mut f: Formatter)
+    fn debug(&self, f: &mut Formatter)
 }
 
 /// The text a formatting operation builds, plus the specifier of the placeholder being formatted.
@@ -99,7 +99,7 @@ interface Debug {
 /// }
 ///
 /// Tag : Display {
-///     fn fmt(self, mut f: Formatter) {
+///     fn fmt(&self, f: &mut Formatter) {
 ///         f.write_str("<")
 ///         f.write_str(self.name)
 ///         f.write_str(">")
@@ -157,7 +157,7 @@ Formatter {
     /// f.write_str("ok")
     /// assert_eq(f.finish(), String.from("ok"))
     /// ```
-    fn finish(own self): String {
+    fn finish(self): String {
         self.out
     }
 
@@ -168,7 +168,7 @@ Formatter {
     /// f.write_str("ab")
     /// assert_eq(f.finish(), String.from("ab"))
     /// ```
-    fn write_str(mut self, s: str) {
+    fn write_str(&mut self, s: str) {
         self.out.push_str(s)
     }
 
@@ -179,7 +179,7 @@ Formatter {
     /// f.write_char('z')
     /// assert_eq(f.finish(), String.from("z"))
     /// ```
-    fn write_char(mut self, c: char) {
+    fn write_char(&mut self, c: char) {
         self.out.push(c)
     }
 
@@ -192,7 +192,7 @@ Formatter {
     /// assert_eq(f.finish(), String.from("****x"))
     /// ```
     fn set_spec(
-        mut self,
+        &mut self,
         fill: char,
         align: i32,
         plus: bool,
@@ -225,7 +225,7 @@ Formatter {
     /// f.pad("ab")
     /// assert_eq(f.finish(), String.from("ab"))
     /// ```
-    fn reset_spec(mut self) {
+    fn reset_spec(&mut self) {
         self.fill = ' '
         self.align = 0
         self.plus = false
@@ -244,7 +244,7 @@ Formatter {
     /// f.set_spec('*', 3, false, false, false, true, 5, false, 0, 10)
     /// assert_eq(f.width(), Option.Some(5))
     /// ```
-    fn width(self): Option<usize> {
+    fn width(&self): Option<usize> {
         if self.has_width {
             Option.Some(self.width)
         } else {
@@ -258,7 +258,7 @@ Formatter {
     /// let f = Formatter.new()
     /// assert(f.precision().is_none())
     /// ```
-    fn precision(self): Option<usize> {
+    fn precision(&self): Option<usize> {
         if self.has_precision {
             Option.Some(self.precision)
         } else {
@@ -272,7 +272,7 @@ Formatter {
     /// let f = Formatter.new()
     /// assert_eq(f.fill(), ' ')
     /// ```
-    fn fill(self): char {
+    fn fill(&self): char {
         self.fill
     }
 
@@ -282,7 +282,7 @@ Formatter {
     /// let f = Formatter.new()
     /// assert(!f.alternate())
     /// ```
-    fn alternate(self): bool {
+    fn alternate(&self): bool {
         self.alt
     }
 
@@ -292,7 +292,7 @@ Formatter {
     /// let f = Formatter.new()
     /// assert(!f.sign_plus())
     /// ```
-    fn sign_plus(self): bool {
+    fn sign_plus(&self): bool {
         self.plus
     }
 
@@ -305,7 +305,7 @@ Formatter {
     /// f.pad("ab")
     /// assert_eq(f.finish(), String.from("***ab"))
     /// ```
-    fn pad(mut self, s: str) {
+    fn pad(&mut self, s: str) {
         if !self.has_precision && !self.has_width {
             self.out.push_str(s)
             return
@@ -341,7 +341,7 @@ Formatter {
     /// f.pad_plain("ab")
     /// assert_eq(f.finish(), String.from("ab"))
     /// ```
-    fn pad_plain(mut self, s: str) {
+    fn pad_plain(&mut self, s: str) {
         if !self.has_width {
             self.out.push_str(s)
             return
@@ -357,7 +357,7 @@ Formatter {
     /// f.pad_number("-", "", "42")
     /// assert_eq(f.finish(), String.from("-42"))
     /// ```
-    fn pad_number(mut self, sign: str, prefix: str, digits: str) {
+    fn pad_number(&mut self, sign: str, prefix: str, digits: str) {
         let n = sign.len() + prefix.len() + digits.len()
         if !self.has_width || self.width <= n {
             if n > 0 {
@@ -381,7 +381,7 @@ Formatter {
             if prefix.len() > 0 {
                 self.out.push_str(prefix)
             }
-            push_zeros(mut self.out, gap)
+            push_zeros(&mut self.out, gap)
             self.out.push_str(digits)
             return
         }
@@ -407,7 +407,7 @@ Formatter {
         self.fill_n(gap - left)
     }
 
-    priv fn pad_text(mut self, text: str, chars: usize, default_align: i32) {
+    priv fn pad_text(&mut self, text: str, chars: usize, default_align: i32) {
         if !self.has_width || self.width <= chars {
             self.out.push_str(text)
             return
@@ -429,7 +429,7 @@ Formatter {
         self.fill_n(gap - left)
     }
 
-    priv fn fill_n(mut self, n: usize) {
+    priv fn fill_n(&mut self, n: usize) {
         if n == 0 {
             return
         }
@@ -506,7 +506,7 @@ priv fn encode_char_utf8(c: char): ([u8; 4], usize) {
     )
 }
 
-priv fn push_zeros(mut out: String, n: usize) {
+priv fn push_zeros(out: &mut String, n: usize) {
     let mut rem = n
     while rem >= 16 {
         out.push_str("0000000000000000")
@@ -535,7 +535,7 @@ priv fn count_chars(s: str): usize {
 
 /// Writes the ASCII digits of `mag` in base `radix` (2 to 36) into the tail of `buf`, returning the start index so
 /// `buf[start..128]` is the formatted digit slice with no heap allocation.
-priv fn write_radix_digits(mag: u128, radix: u32, upper: bool, mut buf: [u8; 128]): usize {
+priv fn write_radix_digits(mag: u128, radix: u32, upper: bool, buf: &mut [u8; 128]): usize {
     let mut pos: usize = 128
     if radix == 10 {
         let pairs = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899".as_bytes()
@@ -673,7 +673,7 @@ priv fn write_radix_digits(mag: u128, radix: u32, upper: bool, mut buf: [u8; 128
 /// (issue #1034): the digits go into a stack buffer and then into one `String` of exactly the text's length.
 priv fn radix_text(negative: bool, mag: u128, radix: u32, upper: bool): String {
     let mut buf: [u8; 128] = [0; 128]
-    let start = write_radix_digits(mag, radix, upper, mut buf)
+    let start = write_radix_digits(mag, radix, upper, &mut buf)
     let len = 128 - start
     let mut out = String.with_capacity(len + negative as usize)
     if negative {
@@ -686,13 +686,13 @@ priv fn radix_text(negative: bool, mag: u128, radix: u32, upper: bool): String {
 
 /// An integer of magnitude `mag` in the formatter's radix (17 is upper-case hexadecimal), with its sign and the `#`
 /// prefix, padded directly into `f` without heap-allocating the digits.
-priv fn emit_int(negative: bool, mag: u128, mut f: Formatter) {
+priv fn emit_int(negative: bool, mag: u128, f: &mut Formatter) {
     let mut radix: u32 = 16
     if f.radix != 17 {
         radix = f.radix as u32
     }
     let mut buf: [u8; 128] = [0; 128]
-    let start = write_radix_digits(mag, radix, f.radix == 17, mut buf)
+    let start = write_radix_digits(mag, radix, f.radix == 17, &mut buf)
     // Safety: `write_radix_digits` writes only ASCII digits and letters.
     let body = unsafe { __view_as_text(buf[start..128]) }
     let mut sign = ""
@@ -716,65 +716,65 @@ priv fn emit_int(negative: bool, mag: u128, mut f: Formatter) {
 
 /// A signed integer of `bits` bits, widened to `i64`. In a radix other than ten a negative value shows its two's
 /// complement in that many bits.
-priv fn fmt_i64(v: i64, bits: i32, mut f: Formatter) {
+priv fn fmt_i64(v: i64, bits: i32, f: &mut Formatter) {
     if f.radix == 10 {
         let negative = v < 0
         let mut mag: u64 = v as u64
         if negative {
             mag = (0 - (v + 1)) as u64 + 1
         }
-        emit_int(negative, mag as u128, mut f)
+        emit_int(negative, mag as u128, f)
     } else {
         let mut mag = v as u64
         if bits < 64 {
             let one: u64 = 1
             mag = mag & ((one << (bits as u64)) - 1)
         }
-        emit_int(false, mag as u128, mut f)
+        emit_int(false, mag as u128, f)
     }
 }
 
-priv fn fmt_u64(v: u64, mut f: Formatter) {
-    emit_int(false, v as u128, mut f)
+priv fn fmt_u64(v: u64, f: &mut Formatter) {
+    emit_int(false, v as u128, f)
 }
 
 // The 128-bit integers (spec/int128.md, I128-5) share `emit_int`; the sign and the radix rules are the same.
 
 /// A signed 128-bit integer. In a radix other than ten a negative value shows its two's complement in `bits` bits.
-priv fn fmt_i128(v: i128, bits: i32, mut f: Formatter) {
+priv fn fmt_i128(v: i128, bits: i32, f: &mut Formatter) {
     if f.radix == 10 {
         let negative = v < 0
         let mut mag: u128 = v as u128
         if negative {
             mag = (0 - (v + 1)) as u128 + 1
         }
-        emit_int(negative, mag, mut f)
+        emit_int(negative, mag, f)
     } else {
         let mut mag = v as u128
         if bits < 128 {
             let one: u128 = 1
             mag = mag & ((one << (bits as u128)) - 1)
         }
-        emit_int(false, mag, mut f)
+        emit_int(false, mag, f)
     }
 }
 
-priv fn fmt_u128(v: u128, mut f: Formatter) {
-    emit_int(false, v, mut f)
+priv fn fmt_u128(v: u128, f: &mut Formatter) {
+    emit_int(false, v, f)
 }
 
 // ----- floats -----------------------------------------------------------------------------------------------
 
 /// Writes the positional digits of a finite, non-negative float from its significand `digits[0..n]` and base-10
 /// exponent `exp` directly into `out`.
-priv fn write_float_digits(digits: [u8; 32], n: usize, exp: i32, append_dot_zero: bool, mut out: String) {
+priv fn write_float_digits(digits: [u8; 32], n: usize, exp: i32, append_dot_zero: bool, out: &mut String) {
     let ni = n as i32
     if exp >= ni - 1 {
         // Safety: `digits[0..n]` holds ASCII `'0'`..`'9'`.
         out.push_str(unsafe { __view_as_text(digits[0..n]) })
         let trailing = (exp - (ni - 1)) as usize
         if trailing > 0 {
-            push_zeros(mut out, trailing)
+            push_zeros(out, trailing)
         }
         if append_dot_zero {
             out.push_str(".0")
@@ -789,14 +789,14 @@ priv fn write_float_digits(digits: [u8; 32], n: usize, exp: i32, append_dot_zero
         out.push_str("0.")
         let leading = (0 - exp - 1) as usize
         if leading > 0 {
-            push_zeros(mut out, leading)
+            push_zeros(out, leading)
         }
         // Safety: `digits[0..n]` holds ASCII `'0'`..`'9'`.
         out.push_str(unsafe { __view_as_text(digits[0..n]) })
     }
 }
 
-priv fn fmt_float(v: f64, single: bool, debug: bool, mut f: Formatter) {
+priv fn fmt_float(v: f64, single: bool, debug: bool, f: &mut Formatter) {
     if v != v {
         f.pad_plain("NaN")
         return
@@ -876,7 +876,7 @@ priv fn fmt_float(v: f64, single: bool, debug: bool, mut f: Formatter) {
         if sign.len() > 0 {
             f.out.push_str(sign)
         }
-        write_float_digits(digits, n, exp, append_dot_zero, mut f.out)
+        write_float_digits(digits, n, exp, append_dot_zero, &mut f.out)
         return
     }
     let gap = f.width - total
@@ -885,8 +885,8 @@ priv fn fmt_float(v: f64, single: bool, debug: bool, mut f: Formatter) {
         if sign.len() > 0 {
             f.out.push_str(sign)
         }
-        push_zeros(mut f.out, gap)
-        write_float_digits(digits, n, exp, append_dot_zero, mut f.out)
+        push_zeros(&mut f.out, gap)
+        write_float_digits(digits, n, exp, append_dot_zero, &mut f.out)
         return
     }
     let mut align = f.align
@@ -904,17 +904,17 @@ priv fn fmt_float(v: f64, single: bool, debug: bool, mut f: Formatter) {
     if sign.len() > 0 {
         f.out.push_str(sign)
     }
-    write_float_digits(digits, n, exp, append_dot_zero, mut f.out)
+    write_float_digits(digits, n, exp, append_dot_zero, &mut f.out)
     f.fill_n(gap - left)
 }
 
 // ----- text -------------------------------------------------------------------------------------------------
 
-priv fn fmt_str(s: str, mut f: Formatter) {
+priv fn fmt_str(s: str, f: &mut Formatter) {
     f.pad(s)
 }
 
-priv fn fmt_char(c: char, mut f: Formatter) {
+priv fn fmt_char(c: char, f: &mut Formatter) {
     if f.has_precision && f.precision == 0 {
         f.pad_text("", 0, 1)
         return
@@ -928,7 +928,7 @@ priv fn fmt_char(c: char, mut f: Formatter) {
     f.pad_text(unsafe { __view_as_text(buf[0..len]) }, 1, 1)
 }
 
-priv fn fmt_bool(b: bool, mut f: Formatter) {
+priv fn fmt_bool(b: bool, f: &mut Formatter) {
     if b {
         f.pad("true")
     } else {
@@ -936,7 +936,7 @@ priv fn fmt_bool(b: bool, mut f: Formatter) {
     }
 }
 
-priv fn write_escaped_str(s: str, escapes: usize, mut out: String) {
+priv fn write_escaped_str(s: str, escapes: usize, out: &mut String) {
     out.push('"')
     if escapes == 0 {
         out.push_str(s)
@@ -976,7 +976,7 @@ priv fn write_escaped_str(s: str, escapes: usize, mut out: String) {
     out.push('"')
 }
 
-priv fn debug_str(s: str, mut f: Formatter) {
+priv fn debug_str(s: str, f: &mut Formatter) {
     let bytes = s.as_bytes()
     let len = bytes.len()
     if !f.has_width {
@@ -990,7 +990,7 @@ priv fn debug_str(s: str, mut f: Formatter) {
             i = i + 1
         }
         f.out.reserve(len + 2 + escapes)
-        write_escaped_str(s, escapes, mut f.out)
+        write_escaped_str(s, escapes, &mut f.out)
         return
     }
     let mut escapes: usize = 0
@@ -1010,7 +1010,7 @@ priv fn debug_str(s: str, mut f: Formatter) {
     let chars = non_cont + 2 + escapes
     if f.width <= chars {
         f.out.reserve(out_bytes)
-        write_escaped_str(s, escapes, mut f.out)
+        write_escaped_str(s, escapes, &mut f.out)
         return
     }
     let gap = f.width - chars
@@ -1026,11 +1026,11 @@ priv fn debug_str(s: str, mut f: Formatter) {
     }
     f.out.reserve(out_bytes + gap * utf8_len(f.fill))
     f.fill_n(left)
-    write_escaped_str(s, escapes, mut f.out)
+    write_escaped_str(s, escapes, &mut f.out)
     f.fill_n(gap - left)
 }
 
-priv fn debug_char(c: char, mut f: Formatter) {
+priv fn debug_char(c: char, f: &mut Formatter) {
     let mut buf: [u8; 6] = [0; 6]
     buf[0] = 39
     let mut len: usize = 1
@@ -1086,76 +1086,76 @@ priv fn debug_char(c: char, mut f: Formatter) {
 // parameter is passed by address, as the vtable's `self` pointer is, so the entry is the instance of one of these
 // for the boxed type.
 
-priv fn any_display<T: Display>(v: T, mut f: Formatter) {
-    v.fmt(mut f)
+priv fn any_display<T: Display>(v: &T, f: &mut Formatter) {
+    v.fmt(f)
 }
 
-priv fn any_debug<T: Debug>(v: T, mut f: Formatter) {
-    v.debug(mut f)
+priv fn any_debug<T: Debug>(v: &T, f: &mut Formatter) {
+    v.debug(f)
 }
 
 // ----- compound types ---------------------------------------------------------------------------------------
 
-priv fn debug_unit(mut f: Formatter) {
+priv fn debug_unit(f: &mut Formatter) {
     f.write_str("()")
 }
 
-priv fn debug_option<T: Debug>(o: Option<T>, mut f: Formatter) {
-    match o {
+priv fn debug_option<T: Debug>(o: &Option<T>, f: &mut Formatter) {
+    match *o {
         Option.Some(x) => {
             f.write_str("Some(")
-            x.debug(mut f)
+            x.debug(f)
             f.write_str(")")
         }
         Option.None => { f.write_str("None") }
     }
 }
 
-priv fn debug_result<T: Debug, E: Debug>(r: Result<T, E>, mut f: Formatter) {
-    match r {
+priv fn debug_result<T: Debug, E: Debug>(r: &Result<T, E>, f: &mut Formatter) {
+    match *r {
         Result.Ok(x) => {
             f.write_str("Ok(")
-            x.debug(mut f)
+            x.debug(f)
             f.write_str(")")
         }
         Result.Err(e) => {
             f.write_str("Err(")
-            e.debug(mut f)
+            e.debug(f)
             f.write_str(")")
         }
     }
 }
 
-priv fn debug_heap<T: Debug>(h: Heap<T>, mut f: Formatter) {
-    (*h).debug(mut f)
+priv fn debug_heap<T: Debug>(h: &Heap<T>, f: &mut Formatter) {
+    (**h).debug(f)
 }
 
-priv fn debug_tuple2<A: Debug, B: Debug>(t: (A, B), mut f: Formatter) {
+priv fn debug_tuple2<A: Debug, B: Debug>(t: &(A, B), f: &mut Formatter) {
     f.write_str("(")
-    t.0.debug(mut f)
+    t.0.debug(f)
     f.write_str(", ")
-    t.1.debug(mut f)
+    t.1.debug(f)
     f.write_str(")")
 }
 
-priv fn debug_tuple3<A: Debug, B: Debug, C: Debug>(t: (A, B, C), mut f: Formatter) {
+priv fn debug_tuple3<A: Debug, B: Debug, C: Debug>(t: &(A, B, C), f: &mut Formatter) {
     f.write_str("(")
-    t.0.debug(mut f)
+    t.0.debug(f)
     f.write_str(", ")
-    t.1.debug(mut f)
+    t.1.debug(f)
     f.write_str(", ")
-    t.2.debug(mut f)
+    t.2.debug(f)
     f.write_str(")")
 }
 
-priv fn debug_tuple4<A: Debug, B: Debug, C: Debug, D: Debug>(t: (A, B, C, D), mut f: Formatter) {
+priv fn debug_tuple4<A: Debug, B: Debug, C: Debug, D: Debug>(t: &(A, B, C, D), f: &mut Formatter) {
     f.write_str("(")
-    t.0.debug(mut f)
+    t.0.debug(f)
     f.write_str(", ")
-    t.1.debug(mut f)
+    t.1.debug(f)
     f.write_str(", ")
-    t.2.debug(mut f)
+    t.2.debug(f)
     f.write_str(", ")
-    t.3.debug(mut f)
+    t.3.debug(f)
     f.write_str(")")
 }

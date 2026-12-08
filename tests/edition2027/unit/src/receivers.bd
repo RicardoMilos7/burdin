@@ -1,0 +1,194 @@
+// BP4: a receiver is `self` (owned, moves the receiver), `&self` (shared borrow), or `&mut self` (exclusive borrow). A
+// call auto-borrows its receiver as the method declares, with no marker, and a receiver that is already a reference is
+// reborrowed. Extension methods and interface methods spell their receivers the same way.
+
+use droplog
+
+struct Counter {
+    n: i32
+    label: String
+}
+
+Counter {
+    fn get(&self): i32 {
+        self.n
+    }
+
+    fn bump(&mut self) {
+        self.n = self.n + 1
+    }
+
+    fn into_label(self): String {
+        self.label
+    }
+}
+
+struct Point: Copy {
+    x: i32
+    y: i32
+}
+
+Point {
+    fn sum(self): i32 {
+        self.x + self.y
+    }
+
+    fn shift(&mut self, dx: i32) {
+        self.x = self.x + dx
+    }
+}
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(&mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn Noisy.finish(self) {
+    droplog.record(100 + self.id)
+}
+
+fn Counter.twice(&self): i32 {
+    self.n * 2
+}
+
+fn List<i32>.total(&self): i32 {
+    let mut t = 0
+    for x in self.iter() {
+        t = t + x
+    }
+    t
+}
+
+interface Shape {
+    fn area(&self): i32
+    fn grow(&mut self)
+}
+
+struct Square {
+    side: i32
+}
+
+Square: Shape {
+    fn area(&self): i32 {
+        self.side * self.side
+    }
+
+    fn grow(&mut self) {
+        self.side = self.side + 1
+    }
+}
+
+fn describe<S: Shape>(s: &S): i32 {
+    s.area()
+}
+
+fn grow_twice<S: Shape>(s: &mut S) {
+    s.grow()
+    s.grow()
+}
+
+fn bump_through(c: &mut Counter) {
+    c.bump()
+    c.bump()
+}
+
+fn get_through(c: &Counter): i32 {
+    c.get() + c.twice()
+}
+
+test "a &self method borrows its receiver" {
+    let c = Counter { n: 4, label: String.from("a") }
+    assert_eq(c.get(), 4)?
+    assert_eq(c.get(), 4)?
+    assert_eq(c.twice(), 8)?
+}
+
+test "a &mut self method borrows its receiver exclusively" {
+    let mut c = Counter { n: 0, label: String.from("a") }
+    c.bump()
+    c.bump()
+    assert_eq(c.n, 2)?
+}
+
+test "a self method moves its receiver" {
+    let c = Counter { n: 0, label: String.from("name") }
+    assert_eq(c.into_label().as_str(), "name")?
+}
+
+test "an owned receiver is dropped when the method ends" {
+    let n = Noisy { id: 1 }
+    n.finish()
+    assert_eq(droplog.text().as_str(), "101 1")?
+}
+
+test "a Copy receiver is copied" {
+    let mut p = Point { x: 1, y: 2 }
+    assert_eq(p.sum(), 3)?
+    p.shift(10)
+    assert_eq(p.sum(), 13)?
+}
+
+test "a receiver that is a reference is reborrowed" {
+    let mut c = Counter { n: 0, label: String.from("a") }
+    bump_through(&mut c)
+    assert_eq(get_through(&c), 6)?
+}
+
+test "an extension method takes &self" {
+    let xs = List.from([1, 2, 3])
+    assert_eq(xs.total(), 6)?
+    assert_eq(xs.total(), 6)?
+}
+
+test "an interface method takes &self and &mut self" {
+    let mut s = Square { side: 2 }
+    assert_eq(describe(&s), 4)?
+    grow_twice(&mut s)
+    assert_eq(describe(&s), 16)?
+}
+
+interface Piece {
+    fn value(self): i32
+    fn joined(self, other: Self): i32
+}
+
+char: Piece {
+    fn value(self): i32 {
+        self as i32
+    }
+
+    fn joined(self, other: char): i32 {
+        self as i32 + other as i32
+    }
+}
+
+Point: Piece {
+    fn value(self): i32 {
+        self.x + self.y
+    }
+
+    fn joined(self, other: Point): i32 {
+        self.x + other.y
+    }
+}
+
+fn value_twice<T: Piece + Copy>(x: T): i32 {
+    let y = x
+    x.value() + x.joined(y)
+}
+
+test "a Copy type implements an interface whose self and Self are by value" {
+    let c = 'a'
+    let p = Point { x: 3, y: 4 }
+    assert_eq(c.value(), 97)?
+    assert_eq(c.joined('b'), 195)?
+    assert_eq(p.joined(p), 7)?
+    assert_eq(value_twice(c), 291)?
+    assert_eq(value_twice(p), 14)?
+    assert_eq(c, 'a')?
+}

@@ -3,7 +3,7 @@
 // `std/src/bytes.bd` (issue #1033): `to_list`, `from_text`, `extend`, and `push_text` copy in bulk and reserve once,
 // `==` compares in bulk without allocating, and `Bytes` stays `Send` and `Sync` (`__alloc_count()`, spec/allocators.md AL9).
 
-fn assert_send_sync<T: Send + Sync>(own value: T): T {
+fn assert_send_sync<T: Send + Sync>(value: T): T {
     value
 }
 

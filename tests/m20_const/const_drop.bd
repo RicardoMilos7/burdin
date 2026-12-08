@@ -9,7 +9,7 @@ struct Guard {
 }
 
 Guard: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.armed {
             panic("dropped at the end of its scope")
         }

@@ -7,7 +7,7 @@
   * glue deduplication (issue #426): two same-shaped types share one drop-glue function;
   * large arrays (issue #1156): 64 KiB arrays build in linear memory and run, as constants (`static`, `const`,
     `embed`: a literal is one constant, not one `insertvalue` per element) and as values that are copied, passed by
-    `own`, returned, chosen by `if`, kept in a struct field, and returned through a closure and an `any` method.
+    value, returned, chosen by `if`, kept in a struct field, and returned through a closure and an `any` method.
     LLVM's instruction selection fails on a whole value of 65536 elements, so such values live in memory.
 
 The checks read the unoptimized `--emit-ir` text, so they do not depend on the optimization pipeline.
@@ -53,16 +53,16 @@ with harness.temporary_dir("burdin-opt-") as work:
     # --- Drop flags (issue #427) --------------------------------------------------
     harness.write_text(
         work / "flags.bd",
-        "fn take(s: String): i32 {\n"
+        "fn take(s: &String): i32 {\n"
         "    s.len() as i32\n"
         "}\n"
         "fn always(): i32 {\n"
         '    let s = String.from("always")\n'
-        "    take(s)\n"
+        "    take(&s)\n"
         "}\n"
         "fn maybe(c: bool): i32 {\n"
         '    let s = String.from("maybe")\n'
-        "    if c { take(s) } else { 0 }\n"
+        "    if c { take(&s) } else { 0 }\n"
         "}\n"
         "fn main() {\n"
         "    println((always() + maybe(false)).to_string())\n"
@@ -173,19 +173,19 @@ with harness.temporary_dir("burdin-opt-") as work:
         "    data: [u16; 40000]\n"
         "}\n"
         "interface Source {\n"
-        "    fn fill(self, v: u8): [u8; 65536]\n"
+        "    fn fill(&self, v: u8): [u8; 65536]\n"
         "}\n"
         "struct Plain {\n"
         "    base: u8\n"
         "}\n"
         "Plain: Source {\n"
-        "    fn fill(self, v: u8): [u8; 65536] {\n"
+        "    fn fill(&self, v: u8): [u8; 65536] {\n"
         "        let mut a: [u8; 65536] = [self.base; 65536]\n"
         "        a[9] = v\n"
         "        a\n"
         "    }\n"
         "}\n"
-        "fn total(own a: [u8; 65536]): u64 {\n"
+        "fn total(a: [u8; 65536]): u64 {\n"
         "    let mut t: u64 = 0\n"
         "    for x in a {\n"
         "        t = t + x as u64\n"
@@ -197,7 +197,7 @@ with harness.temporary_dir("burdin-opt-") as work:
         "    let b: [u8; 65536] = [2; 65536]\n"
         "    if c { a } else { b }\n"
         "}\n"
-        "fn grow(own b: Big): Big {\n"
+        "fn grow(b: Big): Big {\n"
         "    let mut c = b\n"
         "    c.id = c.id + 1\n"
         "    c.data[39999] = 77\n"

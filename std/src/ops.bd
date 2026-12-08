@@ -13,7 +13,7 @@
 /// }
 ///
 /// Meters : Add {
-///     fn add(self, other: Meters): Meters {
+///     fn add(&self, other: &Meters): Meters {
 ///         Meters { value: self.value + other.value }
 ///     }
 /// }
@@ -32,7 +32,7 @@ interface Add {
     /// }
     ///
     /// Meters : Add {
-    ///     fn add(self, other: Meters): Meters {
+    ///     fn add(&self, other: &Meters): Meters {
     ///         Meters { value: self.value + other.value }
     ///     }
     /// }
@@ -42,7 +42,7 @@ interface Add {
     ///     assert_eq(total.value, 5)
     /// }
     /// ```
-    fn add(self, other: Self): Self
+    fn add(&self, other: &Self): Self
 }
 
 /// A type that supports `a - b`: `a - b` calls `a.sub(b)`.
@@ -53,7 +53,7 @@ interface Add {
 /// }
 ///
 /// Meters : Sub {
-///     fn sub(self, other: Meters): Meters {
+///     fn sub(&self, other: &Meters): Meters {
 ///         Meters { value: self.value - other.value }
 ///     }
 /// }
@@ -72,7 +72,7 @@ interface Sub {
     /// }
     ///
     /// Meters : Sub {
-    ///     fn sub(self, other: Meters): Meters {
+    ///     fn sub(&self, other: &Meters): Meters {
     ///         Meters { value: self.value - other.value }
     ///     }
     /// }
@@ -82,7 +82,7 @@ interface Sub {
     ///     assert_eq(m.value, 3)
     /// }
     /// ```
-    fn sub(self, other: Self): Self
+    fn sub(&self, other: &Self): Self
 }
 
 /// A type that supports `a * b`: `a * b` calls `a.mul(b)`.
@@ -93,7 +93,7 @@ interface Sub {
 /// }
 ///
 /// Meters : Mul {
-///     fn mul(self, other: Meters): Meters {
+///     fn mul(&self, other: &Meters): Meters {
 ///         Meters { value: self.value * other.value }
 ///     }
 /// }
@@ -112,7 +112,7 @@ interface Mul {
     /// }
     ///
     /// Meters : Mul {
-    ///     fn mul(self, other: Meters): Meters {
+    ///     fn mul(&self, other: &Meters): Meters {
     ///         Meters { value: self.value * other.value }
     ///     }
     /// }
@@ -122,7 +122,7 @@ interface Mul {
     ///     assert_eq(m.value, 12)
     /// }
     /// ```
-    fn mul(self, other: Self): Self
+    fn mul(&self, other: &Self): Self
 }
 
 /// A type that supports `a / b`: `a / b` calls `a.div(b)`.
@@ -133,7 +133,7 @@ interface Mul {
 /// }
 ///
 /// Meters : Div {
-///     fn div(self, other: Meters): Meters {
+///     fn div(&self, other: &Meters): Meters {
 ///         Meters { value: self.value / other.value }
 ///     }
 /// }
@@ -152,7 +152,7 @@ interface Div {
     /// }
     ///
     /// Meters : Div {
-    ///     fn div(self, other: Meters): Meters {
+    ///     fn div(&self, other: &Meters): Meters {
     ///         Meters { value: self.value / other.value }
     ///     }
     /// }
@@ -162,7 +162,7 @@ interface Div {
     ///     assert_eq(m.value, 4)
     /// }
     /// ```
-    fn div(self, other: Self): Self
+    fn div(&self, other: &Self): Self
 }
 
 /// A type that supports `a % b`: `a % b` calls `a.rem(b)`.
@@ -173,7 +173,7 @@ interface Div {
 /// }
 ///
 /// Meters : Rem {
-///     fn rem(self, other: Meters): Meters {
+///     fn rem(&self, other: &Meters): Meters {
 ///         Meters { value: self.value % other.value }
 ///     }
 /// }
@@ -192,7 +192,7 @@ interface Rem {
     /// }
     ///
     /// Meters : Rem {
-    ///     fn rem(self, other: Meters): Meters {
+    ///     fn rem(&self, other: &Meters): Meters {
     ///         Meters { value: self.value % other.value }
     ///     }
     /// }
@@ -202,7 +202,7 @@ interface Rem {
     ///     assert_eq(m.value, 3)
     /// }
     /// ```
-    fn rem(self, other: Self): Self
+    fn rem(&self, other: &Self): Self
 }
 
 /// A type that supports `a & b`: `a & b` calls `a.bitand(b)`.
@@ -213,7 +213,7 @@ interface Rem {
 /// }
 ///
 /// Bits : BitAnd {
-///     fn bitand(self, other: Bits): Bits {
+///     fn bitand(&self, other: &Bits): Bits {
 ///         Bits { value: self.value & other.value }
 ///     }
 /// }
@@ -232,7 +232,7 @@ interface BitAnd {
     /// }
     ///
     /// Bits : BitAnd {
-    ///     fn bitand(self, other: Bits): Bits {
+    ///     fn bitand(&self, other: &Bits): Bits {
     ///         Bits { value: self.value & other.value }
     ///     }
     /// }
@@ -242,7 +242,7 @@ interface BitAnd {
     ///     assert_eq(b.value, 2)
     /// }
     /// ```
-    fn bitand(self, other: Self): Self
+    fn bitand(&self, other: &Self): Self
 }
 
 /// A type that supports `a | b`: `a | b` calls `a.bitor(b)`.
@@ -253,7 +253,7 @@ interface BitAnd {
 /// }
 ///
 /// Bits : BitOr {
-///     fn bitor(self, other: Bits): Bits {
+///     fn bitor(&self, other: &Bits): Bits {
 ///         Bits { value: self.value | other.value }
 ///     }
 /// }
@@ -272,7 +272,7 @@ interface BitOr {
     /// }
     ///
     /// Bits : BitOr {
-    ///     fn bitor(self, other: Bits): Bits {
+    ///     fn bitor(&self, other: &Bits): Bits {
     ///         Bits { value: self.value | other.value }
     ///     }
     /// }
@@ -282,7 +282,7 @@ interface BitOr {
     ///     assert_eq(b.value, 5)
     /// }
     /// ```
-    fn bitor(self, other: Self): Self
+    fn bitor(&self, other: &Self): Self
 }
 
 /// A type that supports `a ^ b`: `a ^ b` calls `a.bitxor(b)`.
@@ -293,7 +293,7 @@ interface BitOr {
 /// }
 ///
 /// Bits : BitXor {
-///     fn bitxor(self, other: Bits): Bits {
+///     fn bitxor(&self, other: &Bits): Bits {
 ///         Bits { value: self.value ^ other.value }
 ///     }
 /// }
@@ -312,7 +312,7 @@ interface BitXor {
     /// }
     ///
     /// Bits : BitXor {
-    ///     fn bitxor(self, other: Bits): Bits {
+    ///     fn bitxor(&self, other: &Bits): Bits {
     ///         Bits { value: self.value ^ other.value }
     ///     }
     /// }
@@ -322,7 +322,7 @@ interface BitXor {
     ///     assert_eq(b.value, 5)
     /// }
     /// ```
-    fn bitxor(self, other: Self): Self
+    fn bitxor(&self, other: &Self): Self
 }
 
 /// A type that supports `-a`: `-a` calls `a.neg()`.
@@ -333,7 +333,7 @@ interface BitXor {
 /// }
 ///
 /// Meters : Neg {
-///     fn neg(self): Meters {
+///     fn neg(&self): Meters {
 ///         Meters { value: -self.value }
 ///     }
 /// }
@@ -352,7 +352,7 @@ interface Neg {
     /// }
     ///
     /// Meters : Neg {
-    ///     fn neg(self): Meters {
+    ///     fn neg(&self): Meters {
     ///         Meters { value: -self.value }
     ///     }
     /// }
@@ -362,7 +362,7 @@ interface Neg {
     ///     assert_eq(m.value, -4)
     /// }
     /// ```
-    fn neg(self): Self
+    fn neg(&self): Self
 }
 
 /// A type that supports `!a`: `!a` calls `a.not()`.
@@ -373,7 +373,7 @@ interface Neg {
 /// }
 ///
 /// Flag : Not {
-///     fn not(self): Flag {
+///     fn not(&self): Flag {
 ///         Flag { on: !self.on }
 ///     }
 /// }
@@ -392,7 +392,7 @@ interface Not {
     /// }
     ///
     /// Flag : Not {
-    ///     fn not(self): Flag {
+    ///     fn not(&self): Flag {
     ///         Flag { on: !self.on }
     ///     }
     /// }
@@ -402,7 +402,7 @@ interface Not {
     ///     assert(!f.on)
     /// }
     /// ```
-    fn not(self): Self
+    fn not(&self): Self
 }
 
 /// A type that supports `==` and `!=` by hand. `==` calls `a.eq(b)` and `!=` calls `a.ne(b)`.
@@ -413,7 +413,7 @@ interface Not {
 /// }
 ///
 /// Meters : Eq {
-///     fn eq(self, other: Meters): bool {
+///     fn eq(&self, other: &Meters): bool {
 ///         self.value == other.value
 ///     }
 /// }
@@ -432,7 +432,7 @@ interface Eq {
     /// }
     ///
     /// Meters : Eq {
-    ///     fn eq(self, other: Meters): bool {
+    ///     fn eq(&self, other: &Meters): bool {
     ///         self.value == other.value
     ///     }
     /// }
@@ -441,7 +441,7 @@ interface Eq {
     ///     assert(Meters { value: 1 } == Meters { value: 1 })
     /// }
     /// ```
-    fn eq(self, other: Self): bool
+    fn eq(&self, other: &Self): bool
 
     /// Whether `self` differs from `other`. The default is `!self.eq(other)`.
     ///
@@ -451,7 +451,7 @@ interface Eq {
     /// }
     ///
     /// Meters : Eq {
-    ///     fn eq(self, other: Meters): bool {
+    ///     fn eq(&self, other: &Meters): bool {
     ///         self.value == other.value
     ///     }
     /// }
@@ -461,7 +461,7 @@ interface Eq {
     ///     assert(!(Meters { value: 1 } != Meters { value: 1 }))
     /// }
     /// ```
-    fn ne(self, other: Self): bool {
+    fn ne(&self, other: &Self): bool {
         !self.eq(other)
     }
 }
@@ -474,7 +474,7 @@ interface Eq {
 /// }
 ///
 /// Meters : Ord {
-///     fn lt(self, other: Meters): bool {
+///     fn lt(&self, other: &Meters): bool {
 ///         self.value < other.value
 ///     }
 /// }
@@ -493,7 +493,7 @@ interface Ord {
     /// }
     ///
     /// Meters : Ord {
-    ///     fn lt(self, other: Meters): bool {
+    ///     fn lt(&self, other: &Meters): bool {
     ///         self.value < other.value
     ///     }
     /// }
@@ -503,7 +503,7 @@ interface Ord {
     ///     assert(!(Meters { value: 2 } < Meters { value: 2 }))
     /// }
     /// ```
-    fn lt(self, other: Self): bool
+    fn lt(&self, other: &Self): bool
 
     /// Whether `self` is less than or equal to `other`. The default is `!self.gt(other)`.
     ///
@@ -513,7 +513,7 @@ interface Ord {
     /// }
     ///
     /// Meters : Ord {
-    ///     fn lt(self, other: Meters): bool {
+    ///     fn lt(&self, other: &Meters): bool {
     ///         self.value < other.value
     ///     }
     /// }
@@ -523,7 +523,7 @@ interface Ord {
     ///     assert(!(Meters { value: 3 } <= Meters { value: 2 }))
     /// }
     /// ```
-    fn le(self, other: Self): bool {
+    fn le(&self, other: &Self): bool {
         !self.gt(other)
     }
 
@@ -535,7 +535,7 @@ interface Ord {
     /// }
     ///
     /// Meters : Ord {
-    ///     fn lt(self, other: Meters): bool {
+    ///     fn lt(&self, other: &Meters): bool {
     ///         self.value < other.value
     ///     }
     /// }
@@ -545,8 +545,8 @@ interface Ord {
     ///     assert(!(Meters { value: 2 } > Meters { value: 2 }))
     /// }
     /// ```
-    fn gt(self, other: Self): bool {
-        other.lt(self)
+    fn gt(&self, other: &Self): bool {
+        other.lt(&*self)
     }
 
     /// Whether `self` is greater than or equal to `other`. The default is `!self.lt(other)`.
@@ -557,7 +557,7 @@ interface Ord {
     /// }
     ///
     /// Meters : Ord {
-    ///     fn lt(self, other: Meters): bool {
+    ///     fn lt(&self, other: &Meters): bool {
     ///         self.value < other.value
     ///     }
     /// }
@@ -567,8 +567,8 @@ interface Ord {
     ///     assert(!(Meters { value: 1 } >= Meters { value: 2 }))
     /// }
     /// ```
-    fn ge(self, other: Self): bool {
-        !self.lt(other)
+    fn ge(&self, other: &Self): bool {
+        !self.lt(&*other)
     }
 }
 
@@ -583,7 +583,7 @@ interface Ord {
 /// }
 ///
 /// Counter : Clone {
-///     fn clone(self): Counter {
+///     fn clone(&self): Counter {
 ///         Counter { value: self.value }
 ///     }
 /// }
@@ -602,7 +602,7 @@ interface Clone {
     /// }
     ///
     /// Counter : Clone {
-    ///     fn clone(self): Counter {
+    ///     fn clone(&self): Counter {
     ///         Counter { value: self.value }
     ///     }
     /// }
@@ -612,7 +612,7 @@ interface Clone {
     ///     assert_eq(c.clone().value, 4)
     /// }
     /// ```
-    fn clone(self): Self
+    fn clone(&self): Self
 }
 
 /// A type with a default value via `Type.default()`.
@@ -663,7 +663,7 @@ interface Default {
 ///     cells: List<i32>
 /// }
 /// Row: Index<i32> {
-///     fn index(self, i: usize): &i32 {
+///     fn index(&self, i: usize): &i32 {
 ///         &self.cells[i]
 ///     }
 /// }
@@ -679,7 +679,7 @@ interface Index<T> {
     /// }
     ///
     /// Row : Index<i32> {
-    ///     fn index(self, i: usize): &i32 {
+    ///     fn index(&self, i: usize): &i32 {
     ///         &self.items[i]
     ///     }
     /// }
@@ -691,7 +691,7 @@ interface Index<T> {
     ///     assert_eq(row[0], 7)
     /// }
     /// ```
-    fn index(self, i: usize): &T
+    fn index(&self, i: usize): &T
 }
 
 /// A type whose elements `x[i]` can be written: `x[i] = v` calls `x.index_mut(i)` and writes through it.
@@ -701,12 +701,12 @@ interface Index<T> {
 ///     cells: List<i32>
 /// }
 /// Row: Index<i32> {
-///     fn index(self, i: usize): &i32 {
+///     fn index(&self, i: usize): &i32 {
 ///         &self.cells[i]
 ///     }
 /// }
 /// Row: IndexMut<i32> {
-///     fn index_mut(mut self, i: usize): &mut i32 {
+///     fn index_mut(&mut self, i: usize): &mut i32 {
 ///         &mut self.cells[i]
 ///     }
 /// }
@@ -723,7 +723,7 @@ interface IndexMut<T> {
     /// }
     ///
     /// Row : IndexMut<i32> {
-    ///     fn index_mut(mut self, i: usize): &mut i32 {
+    ///     fn index_mut(&mut self, i: usize): &mut i32 {
     ///         &mut self.items[i]
     ///     }
     /// }
@@ -735,5 +735,5 @@ interface IndexMut<T> {
     ///     assert_eq(row.items[0], 5)
     /// }
     /// ```
-    fn index_mut(mut self, i: usize): &mut T
+    fn index_mut(&mut self, i: usize): &mut T
 }

@@ -30,7 +30,7 @@ priv struct Frame {
 ///     qty: u32,
 /// }
 /// let mut writer = json.Writer.new()
-/// Item { name: "Ink".to_string(), qty: 12 }.serialize(mut writer).unwrap()
+/// Item { name: "Ink".to_string(), qty: 12 }.serialize(&mut writer).unwrap()
 /// assert_eq(writer.finish().as_str(), "{{\"name\":\"Ink\",\"qty\":12}}")
 /// ```
 struct Writer {
@@ -45,7 +45,7 @@ Writer {
     /// ```
     /// # use json
     /// let mut writer = json.Writer.new()
-    /// serialize_bool(mut writer, true).unwrap()
+    /// serialize_bool(&mut writer, true).unwrap()
     /// assert_eq(writer.finish().as_str(), "true")
     /// ```
     fn new(): Writer {
@@ -60,7 +60,7 @@ Writer {
     ///     qty: u32,
     /// }
     /// let mut writer = json.Writer.new_pretty()
-    /// Item { qty: 3 }.serialize(mut writer).unwrap()
+    /// Item { qty: 3 }.serialize(&mut writer).unwrap()
     /// assert_eq(writer.finish().as_str(), "{{\n  \"qty\": 3\n}}")
     /// ```
     fn new_pretty(): Writer {
@@ -72,17 +72,17 @@ Writer {
     /// ```
     /// # use json
     /// let mut writer = json.Writer.new()
-    /// serialize_str(mut writer, "hi").unwrap()
+    /// serialize_str(&mut writer, "hi").unwrap()
     /// let text = writer.finish()
     /// assert_eq(text.as_str(), "\"hi\"")
     /// ```
-    fn finish(own self): String {
+    fn finish(self): String {
         self.out
     }
 
     /// The indentation level: the open containers that really nest. A transparent frame (the payload of an `Option`
     /// or a unit variant) writes nothing of its own, so it adds no level.
-    priv fn depth(self): usize {
+    priv fn depth(&self): usize {
         let mut count: usize = 0
         let mut i: usize = 0
         while i < self.frames.len() {
@@ -95,7 +95,7 @@ Writer {
     }
 
     /// Writes the indentation of the innermost open container.
-    priv fn indent(mut self) {
+    priv fn indent(&mut self) {
         let count = self.depth() * 2
         let mut i: usize = 0
         while i < count {
@@ -105,7 +105,7 @@ Writer {
     }
 
     /// Places the separator a value needs in the innermost open container.
-    priv fn value_start(mut self): Result<(), DeError> {
+    priv fn value_start(&mut self): Result<(), DeError> {
         if self.frames.is_empty() {
             return Result.Ok(())
         }
@@ -131,7 +131,7 @@ Writer {
     }
 
     /// Writes the name of the next object member and its `:`.
-    priv fn write_member(mut self, name: str): Result<(), DeError> {
+    priv fn write_member(&mut self, name: str): Result<(), DeError> {
         if self.frames.is_empty() {
             return Result.Err(DeError.new("a JSON object member outside an object"))
         }
@@ -149,7 +149,7 @@ Writer {
             self.out.push('\n')
             self.indent()
         }
-        __write_quoted(mut self.out, name)
+        __write_quoted(&mut self.out, name)
         self.out.push(':')
         if self.pretty {
             self.out.push(' ')
@@ -160,7 +160,7 @@ Writer {
     }
 
     /// Removes the innermost container, checking that it is of `kind`.
-    priv fn pop(mut self, kind: i32): Result<Frame, DeError> {
+    priv fn pop(&mut self, kind: i32): Result<Frame, DeError> {
         match self.frames.pop() {
             Option.Some(frame) => {
                 if frame.kind == kind {
@@ -175,13 +175,13 @@ Writer {
 }
 
 Writer : Serializer {
-    fn serialize_unit(mut self): Result<(), DeError> {
+    fn serialize_unit(&mut self): Result<(), DeError> {
         self.value_start()?
         self.out.push_str("null")
         Result.Ok(())
     }
 
-    fn serialize_bool(mut self, value: bool): Result<(), DeError> {
+    fn serialize_bool(&mut self, value: bool): Result<(), DeError> {
         self.value_start()?
         if value {
             self.out.push_str("true")
@@ -191,101 +191,101 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn serialize_i8(mut self, value: i8): Result<(), DeError> {
+    fn serialize_i8(&mut self, value: i8): Result<(), DeError> {
         self.value_start()?
         self.out.push_str(value.to_string())
         Result.Ok(())
     }
 
-    fn serialize_i16(mut self, value: i16): Result<(), DeError> {
+    fn serialize_i16(&mut self, value: i16): Result<(), DeError> {
         self.value_start()?
         self.out.push_str(value.to_string())
         Result.Ok(())
     }
 
-    fn serialize_i32(mut self, value: i32): Result<(), DeError> {
+    fn serialize_i32(&mut self, value: i32): Result<(), DeError> {
         self.value_start()?
         self.out.push_str(value.to_string())
         Result.Ok(())
     }
 
-    fn serialize_i64(mut self, value: i64): Result<(), DeError> {
+    fn serialize_i64(&mut self, value: i64): Result<(), DeError> {
         self.value_start()?
         self.out.push_str(value.to_string())
         Result.Ok(())
     }
 
-    fn serialize_isize(mut self, value: isize): Result<(), DeError> {
+    fn serialize_isize(&mut self, value: isize): Result<(), DeError> {
         self.value_start()?
         self.out.push_str(value.to_string())
         Result.Ok(())
     }
 
-    fn serialize_u8(mut self, value: u8): Result<(), DeError> {
+    fn serialize_u8(&mut self, value: u8): Result<(), DeError> {
         self.value_start()?
         self.out.push_str(value.to_string())
         Result.Ok(())
     }
 
-    fn serialize_u16(mut self, value: u16): Result<(), DeError> {
+    fn serialize_u16(&mut self, value: u16): Result<(), DeError> {
         self.value_start()?
         self.out.push_str(value.to_string())
         Result.Ok(())
     }
 
-    fn serialize_u32(mut self, value: u32): Result<(), DeError> {
+    fn serialize_u32(&mut self, value: u32): Result<(), DeError> {
         self.value_start()?
         self.out.push_str(value.to_string())
         Result.Ok(())
     }
 
-    fn serialize_u64(mut self, value: u64): Result<(), DeError> {
+    fn serialize_u64(&mut self, value: u64): Result<(), DeError> {
         self.value_start()?
         self.out.push_str(value.to_string())
         Result.Ok(())
     }
 
-    fn serialize_usize(mut self, value: usize): Result<(), DeError> {
+    fn serialize_usize(&mut self, value: usize): Result<(), DeError> {
         self.value_start()?
         self.out.push_str(value.to_string())
         Result.Ok(())
     }
 
-    fn serialize_f32(mut self, value: f32): Result<(), DeError> {
+    fn serialize_f32(&mut self, value: f32): Result<(), DeError> {
         if !value.is_finite() {
             return Result.Err(DeError.new("a float that is not finite cannot be written to JSON"))
         }
         self.value_start()?
         let text = value.to_string()
-        __write_number(mut self.out, text.as_str())
+        __write_number(&mut self.out, text.as_str())
         Result.Ok(())
     }
 
-    fn serialize_f64(mut self, value: f64): Result<(), DeError> {
+    fn serialize_f64(&mut self, value: f64): Result<(), DeError> {
         if !value.is_finite() {
             return Result.Err(DeError.new("a float that is not finite cannot be written to JSON"))
         }
         self.value_start()?
         let text = value.to_string()
-        __write_number(mut self.out, text.as_str())
+        __write_number(&mut self.out, text.as_str())
         Result.Ok(())
     }
 
-    fn serialize_char(mut self, value: char): Result<(), DeError> {
+    fn serialize_char(&mut self, value: char): Result<(), DeError> {
         self.value_start()?
         self.out.push('"')
-        __write_escaped(mut self.out, value)
+        __write_escaped(&mut self.out, value)
         self.out.push('"')
         Result.Ok(())
     }
 
-    fn serialize_str(mut self, value: str): Result<(), DeError> {
+    fn serialize_str(&mut self, value: str): Result<(), DeError> {
         self.value_start()?
-        __write_quoted(mut self.out, value)
+        __write_quoted(&mut self.out, value)
         Result.Ok(())
     }
 
-    fn serialize_bytes(mut self, value: [u8]): Result<(), DeError> {
+    fn serialize_bytes(&mut self, value: [u8]): Result<(), DeError> {
         self.begin_seq(value.len())?
         let mut i: usize = 0
         while i < value.len() {
@@ -295,14 +295,14 @@ Writer : Serializer {
         self.end_seq()
     }
 
-    fn begin_seq(mut self, len: usize): Result<(), DeError> {
+    fn begin_seq(&mut self, len: usize): Result<(), DeError> {
         self.value_start()?
         self.out.push('[')
         self.frames.push(Frame { kind: 0, count: 0, pending: false })
         Result.Ok(())
     }
 
-    fn end_seq(mut self): Result<(), DeError> {
+    fn end_seq(&mut self): Result<(), DeError> {
         let frame = self.pop(0)?
         if self.pretty && frame.count > 0 {
             self.out.push('\n')
@@ -312,18 +312,18 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn begin_map(mut self, len: usize): Result<(), DeError> {
+    fn begin_map(&mut self, len: usize): Result<(), DeError> {
         self.value_start()?
         self.out.push('{')
         self.frames.push(Frame { kind: 1, count: 0, pending: false })
         Result.Ok(())
     }
 
-    fn map_key(mut self, key: str): Result<(), DeError> {
+    fn map_key(&mut self, key: str): Result<(), DeError> {
         self.write_member(key)
     }
 
-    fn end_map(mut self): Result<(), DeError> {
+    fn end_map(&mut self): Result<(), DeError> {
         let frame = self.pop(1)?
         if self.pretty && frame.count > 0 {
             self.out.push('\n')
@@ -333,18 +333,18 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn begin_struct(mut self, name: str, len: usize): Result<(), DeError> {
+    fn begin_struct(&mut self, name: str, len: usize): Result<(), DeError> {
         self.value_start()?
         self.out.push('{')
         self.frames.push(Frame { kind: 1, count: 0, pending: false })
         Result.Ok(())
     }
 
-    fn struct_field(mut self, name: str): Result<(), DeError> {
+    fn struct_field(&mut self, name: str): Result<(), DeError> {
         self.write_member(name)
     }
 
-    fn end_struct(mut self): Result<(), DeError> {
+    fn end_struct(&mut self): Result<(), DeError> {
         let frame = self.pop(1)?
         if self.pretty && frame.count > 0 {
             self.out.push('\n')
@@ -355,7 +355,7 @@ Writer : Serializer {
     }
 
     fn begin_variant(
-        mut self,
+        &mut self,
         type_name: str,
         variant: str,
         index: usize,
@@ -372,7 +372,7 @@ Writer : Serializer {
         }
         self.value_start()?
         if arity == 0 {
-            __write_quoted(mut self.out, variant)
+            __write_quoted(&mut self.out, variant)
             self.frames.push(Frame { kind: 2, count: 0, pending: false })
             return Result.Ok(())
         }
@@ -388,7 +388,7 @@ Writer : Serializer {
         Result.Ok(())
     }
 
-    fn end_variant(mut self, arity: usize): Result<(), DeError> {
+    fn end_variant(&mut self, arity: usize): Result<(), DeError> {
         if !self.frames.is_empty() {
             let i = self.frames.len() - 1
             if self.frames[i].kind == 2 {
@@ -442,7 +442,7 @@ priv struct EnumFrame {
 /// ```
 /// # use json
 /// let mut parser = json.Parser.new("42")
-/// let first = deserialize_i32(mut parser).unwrap()
+/// let first = deserialize_i32(&mut parser).unwrap()
 /// assert_eq(first, 42)
 /// ```
 struct Parser {
@@ -458,7 +458,7 @@ Parser {
     /// ```
     /// # use json
     /// let mut parser = json.Parser.new("true")
-    /// let flag = deserialize_bool(mut parser).unwrap()
+    /// let flag = deserialize_bool(&mut parser).unwrap()
     /// assert_eq(flag, true)
     /// parser.end().unwrap()
     /// ```
@@ -476,11 +476,11 @@ Parser {
     /// ```
     /// # use json
     /// let mut parser = json.Parser.new("1 2")
-    /// let one = deserialize_i32(mut parser).unwrap()
+    /// let one = deserialize_i32(&mut parser).unwrap()
     /// assert_eq(one, 1)
     /// assert(parser.end().is_err())
     /// ```
-    fn end(mut self): Result<(), DeError> {
+    fn end(&mut self): Result<(), DeError> {
         self.skip_ws()
         if self.pos < self.text.len() {
             Result.Err(self.fail("trailing characters"))
@@ -490,12 +490,12 @@ Parser {
     }
 
     /// Whether the input is exhausted.
-    priv fn at_end(self): bool {
+    priv fn at_end(&self): bool {
         self.pos >= self.text.len()
     }
 
     /// The byte at the current position, or 0 at the end (callers check `at_end` first).
-    priv fn peek(self): u8 {
+    priv fn peek(&self): u8 {
         if self.pos >= self.text.len() {
             0
         } else {
@@ -505,13 +505,13 @@ Parser {
     }
 
     /// A copy of the input bytes `start` up to (not including) `end`.
-    priv fn slice_text(self, start: usize, end: usize): String {
+    priv fn slice_text(&self, start: usize, end: usize): String {
         self.text[start..end].to_string()
     }
 
     /// Whether the input at the current position starts with `literal`. The comparison is over bytes: a slice at a
     /// position that is not a character boundary would invalidate the text, and bad input must never do that.
-    priv fn starts_with_at(self, literal: str): bool {
+    priv fn starts_with_at(&self, literal: str): bool {
         let hay = self.text.as_bytes()
         let needle = literal.as_bytes()
         if self.pos + needle.len() > self.text.len() {
@@ -528,12 +528,12 @@ Parser {
     }
 
     /// An error at the current position, with its line and column.
-    priv fn fail(self, message: str): DeError {
+    priv fn fail(&self, message: str): DeError {
         self.fail_at(message, self.pos)
     }
 
     /// An error at `position`, with its line and column. A column counts Unicode scalar values (SER10).
-    priv fn fail_at(self, message: str, position: usize): DeError {
+    priv fn fail_at(&self, message: str, position: usize): DeError {
         let bytes = self.text.as_bytes()
         let mut line: i32 = 1
         let mut col: i32 = 1
@@ -554,7 +554,7 @@ Parser {
     }
 
     /// Skips spaces, tabs, line feeds, and carriage returns.
-    priv fn skip_ws(mut self) {
+    priv fn skip_ws(&mut self) {
         while self.pos < self.text.len() {
             let b = self.peek()
             if b == 32 || b == 9 || b == 10 || b == 13 {
@@ -566,7 +566,7 @@ Parser {
     }
 
     /// Consumes `b` after whitespace, or reports `message`.
-    priv fn expect_byte(mut self, b: u8, message: str): Result<(), DeError> {
+    priv fn expect_byte(&mut self, b: u8, message: str): Result<(), DeError> {
         self.skip_ws()
         if self.pos < self.text.len() && self.peek() == b {
             self.pos = self.pos + 1
@@ -577,7 +577,7 @@ Parser {
     }
 
     /// Consumes `literal` after whitespace, or reports `message`.
-    priv fn read_literal(mut self, literal: str, message: str): Result<(), DeError> {
+    priv fn read_literal(&mut self, literal: str, message: str): Result<(), DeError> {
         self.skip_ws()
         if self.starts_with_at(literal) {
             self.pos = self.pos + literal.len()
@@ -588,7 +588,7 @@ Parser {
     }
 
     /// Reads a JSON number's text. The grammar is `-? (0 | [1-9][0-9]*)` with an optional fraction and exponent.
-    priv fn read_number_text(mut self): Result<String, DeError> {
+    priv fn read_number_text(&mut self): Result<String, DeError> {
         self.skip_ws()
         if self.pos >= self.text.len() {
             return Result.Err(self.fail("unexpected end of input"))
@@ -646,7 +646,7 @@ Parser {
 
     /// Reads a signed integer of the range `low..=high`, reporting `width` on overflow. A fraction or exponent
     /// is accepted only when it does not change the value (`1.0` and `1e2` are integers; `1.5` is not).
-    priv fn read_signed(mut self, low: i64, high: i64, width: str): Result<i64, DeError> {
+    priv fn read_signed(&mut self, low: i64, high: i64, width: str): Result<i64, DeError> {
         let text = self.read_number_text()?
         let start = self.pos - text.len()
         if __has_fraction_or_exponent(text.as_str()) {
@@ -681,7 +681,7 @@ Parser {
     }
 
     /// Reads an unsigned integer no larger than `high`, reporting `width` on overflow.
-    priv fn read_unsigned(mut self, high: u64, width: str): Result<u64, DeError> {
+    priv fn read_unsigned(&mut self, high: u64, width: str): Result<u64, DeError> {
         let text = self.read_number_text()?
         let start = self.pos - text.len()
         if __has_fraction_or_exponent(text.as_str()) {
@@ -715,7 +715,7 @@ Parser {
     }
 
     /// Reads a JSON string, decoding its escapes.
-    priv fn read_string(mut self): Result<String, DeError> {
+    priv fn read_string(&mut self): Result<String, DeError> {
         self.skip_ws()
         if self.pos >= self.text.len() {
             return Result.Err(self.fail("unexpected end of input"))
@@ -782,7 +782,7 @@ Parser {
     }
 
     /// Reads a `\u` escape, combining a surrogate pair into one scalar value.
-    priv fn read_unicode_escape(mut self): Result<u32, DeError> {
+    priv fn read_unicode_escape(&mut self): Result<u32, DeError> {
         let high = self.read_hex4()?
         if high >= 55296 && high <= 56319 {
             // A high surrogate: an escaped low surrogate must follow.
@@ -803,7 +803,7 @@ Parser {
     }
 
     /// Reads four hexadecimal digits of a `\u` escape.
-    priv fn read_hex4(mut self): Result<u32, DeError> {
+    priv fn read_hex4(&mut self): Result<u32, DeError> {
         let mut value: u32 = 0
         let mut i: usize = 0
         while i < 4 {
@@ -822,7 +822,7 @@ Parser {
     }
 
     /// Whether another entry follows in the innermost container, consuming the separator.
-    priv fn next_entry(mut self): Result<bool, DeError> {
+    priv fn next_entry(&mut self): Result<bool, DeError> {
         if self.frames.is_empty() {
             return Result.Err(DeError.new("a JSON value outside a container"))
         }
@@ -861,7 +861,7 @@ Parser {
 
     /// Reads an object member's name and its `:`, rejecting a name that this object already used. `kind` names the
     /// member in the message (`key` for a map, `field` for a struct).
-    priv fn read_member(mut self, kind: str): Result<String, DeError> {
+    priv fn read_member(&mut self, kind: str): Result<String, DeError> {
         self.skip_ws()
         let start = self.pos
         let name = self.read_string()?
@@ -873,7 +873,7 @@ Parser {
             Option.Some(frame) => frame,
             Option.None => return Result.Err(DeError.new("an object member outside an object")),
         }
-        if __has_name(frame.names, name.as_str()) {
+        if __has_name(&frame.names, name.as_str()) {
             return Result.Err(self.fail_at(format("duplicate {kind} '{name}'"), start))
         }
         frame.names.push(name.clone())
@@ -882,7 +882,7 @@ Parser {
     }
 
     /// Removes the innermost container, checking that it is of `kind`.
-    priv fn pop_frame(mut self, kind: i32): Result<(), DeError> {
+    priv fn pop_frame(&mut self, kind: i32): Result<(), DeError> {
         match self.frames.pop() {
             Option.Some(frame) => {
                 if frame.kind == kind {
@@ -897,11 +897,11 @@ Parser {
 }
 
 Parser : Deserializer {
-    fn deserialize_unit(mut self): Result<(), DeError> {
+    fn deserialize_unit(&mut self): Result<(), DeError> {
         self.read_literal("null", "expected null")
     }
 
-    fn deserialize_bool(mut self): Result<bool, DeError> {
+    fn deserialize_bool(&mut self): Result<bool, DeError> {
         self.skip_ws()
         if self.starts_with_at("true") {
             self.pos = self.pos + 4
@@ -914,55 +914,55 @@ Parser : Deserializer {
         }
     }
 
-    fn deserialize_i8(mut self): Result<i8, DeError> {
+    fn deserialize_i8(&mut self): Result<i8, DeError> {
         let value = self.read_signed(-128, 127, "i8")?
         Result.Ok(value as i8)
     }
 
-    fn deserialize_i16(mut self): Result<i16, DeError> {
+    fn deserialize_i16(&mut self): Result<i16, DeError> {
         let value = self.read_signed(-32768, 32767, "i16")?
         Result.Ok(value as i16)
     }
 
-    fn deserialize_i32(mut self): Result<i32, DeError> {
+    fn deserialize_i32(&mut self): Result<i32, DeError> {
         let value = self.read_signed(-2147483647 - 1, 2147483647, "i32")?
         Result.Ok(value as i32)
     }
 
-    fn deserialize_i64(mut self): Result<i64, DeError> {
+    fn deserialize_i64(&mut self): Result<i64, DeError> {
         self.read_signed(i64.MIN, i64.MAX, "i64")
     }
 
-    fn deserialize_isize(mut self): Result<isize, DeError> {
+    fn deserialize_isize(&mut self): Result<isize, DeError> {
         let value = self.read_signed(isize.MIN as i64, isize.MAX as i64, "isize")?
         Result.Ok(value as isize)
     }
 
-    fn deserialize_u8(mut self): Result<u8, DeError> {
+    fn deserialize_u8(&mut self): Result<u8, DeError> {
         let value = self.read_unsigned(255, "u8")?
         Result.Ok(value as u8)
     }
 
-    fn deserialize_u16(mut self): Result<u16, DeError> {
+    fn deserialize_u16(&mut self): Result<u16, DeError> {
         let value = self.read_unsigned(65535, "u16")?
         Result.Ok(value as u16)
     }
 
-    fn deserialize_u32(mut self): Result<u32, DeError> {
+    fn deserialize_u32(&mut self): Result<u32, DeError> {
         let value = self.read_unsigned(4294967295, "u32")?
         Result.Ok(value as u32)
     }
 
-    fn deserialize_u64(mut self): Result<u64, DeError> {
+    fn deserialize_u64(&mut self): Result<u64, DeError> {
         self.read_unsigned(u64.MAX, "u64")
     }
 
-    fn deserialize_usize(mut self): Result<usize, DeError> {
+    fn deserialize_usize(&mut self): Result<usize, DeError> {
         let value = self.read_unsigned(usize.MAX as u64, "usize")?
         Result.Ok(value as usize)
     }
 
-    fn deserialize_f32(mut self): Result<f32, DeError> {
+    fn deserialize_f32(&mut self): Result<f32, DeError> {
         let text = self.read_number_text()?
         let start = self.pos - text.len()
         match f32.parse(text.as_str()) {
@@ -977,7 +977,7 @@ Parser : Deserializer {
         }
     }
 
-    fn deserialize_f64(mut self): Result<f64, DeError> {
+    fn deserialize_f64(&mut self): Result<f64, DeError> {
         let text = self.read_number_text()?
         let start = self.pos - text.len()
         match f64.parse(text.as_str()) {
@@ -992,7 +992,7 @@ Parser : Deserializer {
         }
     }
 
-    fn deserialize_char(mut self): Result<char, DeError> {
+    fn deserialize_char(&mut self): Result<char, DeError> {
         let text = self.read_string()?
         let mut count: usize = 0
         let mut first: char = '\0'
@@ -1006,11 +1006,11 @@ Parser : Deserializer {
         Result.Ok(first)
     }
 
-    fn deserialize_str(mut self): Result<String, DeError> {
+    fn deserialize_str(&mut self): Result<String, DeError> {
         self.read_string()
     }
 
-    fn deserialize_bytes(mut self): Result<List<u8>, DeError> {
+    fn deserialize_bytes(&mut self): Result<List<u8>, DeError> {
         self.begin_seq()?
         let mut out = List<u8>.new()
         loop {
@@ -1025,60 +1025,60 @@ Parser : Deserializer {
         Result.Ok(out)
     }
 
-    fn begin_seq(mut self): Result<(), DeError> {
+    fn begin_seq(&mut self): Result<(), DeError> {
         self.expect_byte(91, "expected an array")?
         self.frames.push(ReaderFrame { kind: 0, close: 93, first: true, names: List<String>.new() })
         Result.Ok(())
     }
 
-    fn has_next_seq_element(mut self): Result<bool, DeError> {
+    fn has_next_seq_element(&mut self): Result<bool, DeError> {
         self.next_entry()
     }
 
-    fn end_seq(mut self): Result<(), DeError> {
+    fn end_seq(&mut self): Result<(), DeError> {
         self.expect_byte(93, "expected ']'")?
         self.pop_frame(0)
     }
 
-    fn begin_map(mut self): Result<(), DeError> {
+    fn begin_map(&mut self): Result<(), DeError> {
         self.expect_byte(123, "expected an object")?
         self.frames.push(ReaderFrame { kind: 1, close: 125, first: true, names: List<String>.new() })
         Result.Ok(())
     }
 
-    fn has_next_map_entry(mut self): Result<bool, DeError> {
+    fn has_next_map_entry(&mut self): Result<bool, DeError> {
         self.next_entry()
     }
 
-    fn map_key(mut self): Result<String, DeError> {
+    fn map_key(&mut self): Result<String, DeError> {
         self.read_member("key")
     }
 
-    fn end_map(mut self): Result<(), DeError> {
+    fn end_map(&mut self): Result<(), DeError> {
         self.expect_byte(125, "expected '}}'")?
         self.pop_frame(1)
     }
 
-    fn begin_struct(mut self, name: str): Result<(), DeError> {
+    fn begin_struct(&mut self, name: str): Result<(), DeError> {
         self.expect_byte(123, "expected an object")?
         self.frames.push(ReaderFrame { kind: 1, close: 125, first: true, names: List<String>.new() })
         Result.Ok(())
     }
 
-    fn has_next_field(mut self): Result<bool, DeError> {
+    fn has_next_field(&mut self): Result<bool, DeError> {
         self.next_entry()
     }
 
-    fn field_name(mut self): Result<String, DeError> {
+    fn field_name(&mut self): Result<String, DeError> {
         self.read_member("field")
     }
 
-    fn end_struct(mut self): Result<(), DeError> {
+    fn end_struct(&mut self): Result<(), DeError> {
         self.expect_byte(125, "expected '}}'")?
         self.pop_frame(1)
     }
 
-    fn begin_enum(mut self, name: str): Result<(), DeError> {
+    fn begin_enum(&mut self, name: str): Result<(), DeError> {
         let option = name == "Option"
         self.enums.push(EnumFrame { option, none: false, object: false, arity: 0 })
         if option {
@@ -1092,7 +1092,7 @@ Parser : Deserializer {
         Result.Ok(())
     }
 
-    fn variant_name(mut self): Result<String, DeError> {
+    fn variant_name(&mut self): Result<String, DeError> {
         if self.enums.is_empty() {
             return Result.Err(DeError.new("a variant outside an enum"))
         }
@@ -1122,7 +1122,7 @@ Parser : Deserializer {
         Result.Ok(name)
     }
 
-    fn begin_variant_payload(mut self, arity: usize): Result<(), DeError> {
+    fn begin_variant_payload(&mut self, arity: usize): Result<(), DeError> {
         if self.enums.is_empty() {
             return Result.Err(DeError.new("a variant payload outside an enum"))
         }
@@ -1154,7 +1154,7 @@ Parser : Deserializer {
         Result.Ok(())
     }
 
-    fn variant_payload_field(mut self, index: usize): Result<(), DeError> {
+    fn variant_payload_field(&mut self, index: usize): Result<(), DeError> {
         if self.enums.is_empty() {
             return Result.Ok(())
         }
@@ -1168,7 +1168,7 @@ Parser : Deserializer {
         Result.Ok(())
     }
 
-    fn end_variant_payload(mut self, arity: usize): Result<(), DeError> {
+    fn end_variant_payload(&mut self, arity: usize): Result<(), DeError> {
         if self.enums.is_empty() {
             return Result.Err(DeError.new("a variant payload outside an enum"))
         }
@@ -1204,12 +1204,12 @@ Parser : Deserializer {
 ///     name: String,
 ///     qty: u32,
 /// }
-/// let text = json.to_string(Item { name: "Ink".to_string(), qty: 12 }).unwrap()
+/// let text = json.to_string(&Item { name: "Ink".to_string(), qty: 12 }).unwrap()
 /// assert_eq(text.as_str(), "{{\"name\":\"Ink\",\"qty\":12}}")
 /// ```
-fn to_string<T: Serialize>(value: T): Result<String, DeError> {
+fn to_string<T: Serialize>(value: &T): Result<String, DeError> {
     let mut writer = Writer.new()
-    value.serialize(mut writer)?
+    value.serialize(&mut writer)?
     Result.Ok(writer.finish())
 }
 
@@ -1221,12 +1221,12 @@ fn to_string<T: Serialize>(value: T): Result<String, DeError> {
 ///     name: String,
 ///     qty: u32,
 /// }
-/// let text = json.to_string_pretty(Item { name: "Ink".to_string(), qty: 12 }).unwrap()
+/// let text = json.to_string_pretty(&Item { name: "Ink".to_string(), qty: 12 }).unwrap()
 /// assert_eq(text.as_str(), "{{\n  \"name\": \"Ink\",\n  \"qty\": 12\n}}\n")
 /// ```
-fn to_string_pretty<T: Serialize>(value: T): Result<String, DeError> {
+fn to_string_pretty<T: Serialize>(value: &T): Result<String, DeError> {
     let mut writer = Writer.new_pretty()
-    value.serialize(mut writer)?
+    value.serialize(&mut writer)?
     let mut text = writer.finish()
     text.push('\n')
     Result.Ok(text)
@@ -1245,7 +1245,7 @@ fn to_string_pretty<T: Serialize>(value: T): Result<String, DeError> {
 /// ```
 fn from_str<T: Deserialize>(text: str): Result<T, DeError> {
     let mut parser = Parser.new(text)
-    let value = T.deserialize(mut parser)?
+    let value = T.deserialize(&mut parser)?
     parser.end()?
     Result.Ok(value)
 }
@@ -1254,7 +1254,7 @@ fn from_str<T: Deserialize>(text: str): Result<T, DeError> {
 
 /// Writes a floating-point value's text as a JSON number. `Display` writes a negative zero as `-.0`, and JSON
 /// requires a digit before the point, so the leading `-` gets its `0`.
-priv fn __write_number(mut out: String, text: str) {
+priv fn __write_number(out: &mut String, text: str) {
     if text.starts_with("-.") {
         out.push_str("-0")
         out.push_str(text[1..text.len()])
@@ -1264,16 +1264,16 @@ priv fn __write_number(mut out: String, text: str) {
 }
 
 /// Writes `text` as a JSON string, with `"` and `\` escaped and control characters written as `\u00XX`.
-priv fn __write_quoted(mut out: String, text: str) {
+priv fn __write_quoted(out: &mut String, text: str) {
     out.push('"')
     for c in text.chars() {
-        __write_escaped(mut out, c)
+        __write_escaped(out, c)
     }
     out.push('"')
 }
 
 /// Writes one character, escaped for a JSON string.
-priv fn __write_escaped(mut out: String, c: char) {
+priv fn __write_escaped(out: &mut String, c: char) {
     let code = c as u32
     if c == '"' {
         out.push_str("\\\"")
@@ -1331,7 +1331,7 @@ priv fn __has_fraction_or_exponent(text: str): bool {
 }
 
 /// Whether `names` already holds `name`.
-priv fn __has_name(names: List<String>, name: str): bool {
+priv fn __has_name(names: &List<String>, name: str): bool {
     let mut i: usize = 0
     while i < names.len() {
         if names[i].as_str() == name {
@@ -1395,7 +1395,7 @@ test "json" {
         weights,
         note: 'é',
     }
-    let text = to_string(value).unwrap()
+    let text = to_string(&value).unwrap()
     testout.line(format("{}", text))
 
     let read: Result<Config, DeError> = from_str(text.as_str())
@@ -1412,7 +1412,7 @@ test "json" {
     }
 
     let small = Server { host: "a".to_string(), port: 1, tls: true }
-    testout.text(format("{}", to_string_pretty(small).unwrap()))
+    testout.text(format("{}", to_string_pretty(&small).unwrap()))
 
     let missing: Result<Config, DeError> = from_str("{{\"name\": \"edge\"}}")
     testout.line(format("{}", missing.unwrap_err().to_string()))
@@ -1429,9 +1429,9 @@ test "json" {
     let escape: Result<Config, DeError> = from_str("{{\"name\": \"\\q\"}}")
     testout.line(format("{}", escape.unwrap_err().to_string()))
 
-    let nested = to_string(Outer.Value(Option.None)).unwrap()
+    let nested = to_string(&Outer.Value(Option.None)).unwrap()
     testout.line(format("{}", nested))
-    let both = to_string(Outer.Pair(Option.Some(1), Inner.One(2))).unwrap()
+    let both = to_string(&Outer.Pair(Option.Some(1), Inner.One(2))).unwrap()
     testout.line(format("{}", both))
     let read: Result<Outer, DeError> = from_str(both.as_str())
     match read {
@@ -1483,8 +1483,8 @@ priv enum TestShape : Serialize, Deserialize, Debug, Eq {
 }
 
 test "integers keep their full range" {
-    assert_eq(to_string(i64.MIN).unwrap().as_str(), "-9223372036854775808")?
-    assert_eq(to_string(u64.MAX).unwrap().as_str(), "18446744073709551615")?
+    assert_eq(to_string(&i64.MIN).unwrap().as_str(), "-9223372036854775808")?
+    assert_eq(to_string(&u64.MAX).unwrap().as_str(), "18446744073709551615")?
     assert_eq(from_str<i64>("-9223372036854775808").unwrap(), i64.MIN)?
     assert_eq(from_str<u64>("18446744073709551615").unwrap(), u64.MAX)?
     assert(from_str<u8>("256").is_err())?
@@ -1492,22 +1492,22 @@ test "integers keep their full range" {
 }
 
 test "floats and booleans" {
-    assert_eq(to_string(1.5).unwrap().as_str(), "1.5")?
+    assert_eq(to_string(&1.5).unwrap().as_str(), "1.5")?
     assert_eq(from_str<f64>("2.5e3").unwrap(), 2500.0)?
     assert_eq(from_str<f64>("-0.125").unwrap(), -0.125)?
-    assert(to_string(f64.NAN).is_err())?
-    assert(to_string(f64.INFINITY).is_err())?
-    assert_eq(to_string(true).unwrap().as_str(), "true")?
+    assert(to_string(&f64.NAN).is_err())?
+    assert(to_string(&f64.INFINITY).is_err())?
+    assert_eq(to_string(&true).unwrap().as_str(), "true")?
     assert_eq(from_str<bool>("false").unwrap(), false)?
 }
 
 test "strings escape what JSON requires and nothing more" {
     let text = String.from("a\"b\\c\nd\te/é")
-    assert_eq(to_string(text.clone()).unwrap().as_str(), r#""a\"b\\c\nd\te/é""#)?
+    assert_eq(to_string(&text.clone()).unwrap().as_str(), r#""a\"b\\c\nd\te/é""#)?
     assert_eq(from_str<String>(r#""a\"b\\c\nd\te\/é""#).unwrap(), text)?
     let mut control = String.new()
     control.push((1 as u8) as char)
-    assert_eq(to_string(control).unwrap().as_str(), r#""\u0001""#)?
+    assert_eq(to_string(&control).unwrap().as_str(), r#""\u0001""#)?
     // A `\u` escape outside the BMP is a surrogate pair.
     assert_eq(from_str<String>(r#""😀""#).unwrap().as_str(), "😀")?
     assert_eq(from_str<String>(r#""é""#).unwrap().as_str(), "é")?
@@ -1516,31 +1516,31 @@ test "strings escape what JSON requires and nothing more" {
 test "options, lists, and maps" {
     let some: Option<i32> = Option.Some(3)
     let none: Option<i32> = Option.None
-    assert_eq(to_string(some).unwrap().as_str(), "3")?
-    assert_eq(to_string(none).unwrap().as_str(), "null")?
+    assert_eq(to_string(&some).unwrap().as_str(), "3")?
+    assert_eq(to_string(&none).unwrap().as_str(), "null")?
     assert_eq(from_str<Option<i32>>("null").unwrap(), Option.None)?
     let xs = List.from([1, 2, 3])
-    assert_eq(to_string(xs.clone()).unwrap().as_str(), "[1,2,3]")?
+    assert_eq(to_string(&xs.clone()).unwrap().as_str(), "[1,2,3]")?
     assert_eq(from_str<List<i32>>(" [ 1 , 2 , 3 ] ").unwrap(), xs)?
     assert_eq(from_str<List<i32>>("[]").unwrap().len(), 0)?
     let mut m = Map<String, i32>.new()
     m.insert(String.from("k"), 7)
-    assert_eq(to_string(m).unwrap().as_str(), r#"{"k":7}"#)?
+    assert_eq(to_string(&m).unwrap().as_str(), r#"{"k":7}"#)?
     let back = from_str<Map<String, i32>>(r#"{"a": 1, "b": 2}"#).unwrap()
     assert_eq(back.len(), 2)?
-    assert_eq(*back.get(String.from("b")).unwrap(), 2)?
+    assert_eq(*back.get(&String.from("b")).unwrap(), 2)?
 }
 
 test "structs and every kind of variant" {
     let p = TestPoint { x: 1, y: -2 }
-    assert_eq(to_string(p).unwrap().as_str(), r#"{"x":1,"y":-2}"#)?
+    assert_eq(to_string(&p).unwrap().as_str(), r#"{"x":1,"y":-2}"#)?
     assert_eq(from_str<TestPoint>(r#"{"y": 5, "x": 4}"#).unwrap(), TestPoint { x: 4, y: 5 })?
-    assert_eq(to_string(TestShape.Dot).unwrap().as_str(), r#""Dot""#)?
-    assert_eq(to_string(TestShape.Circle(9)).unwrap().as_str(), r#"{"Circle":9}"#)?
+    assert_eq(to_string(&TestShape.Dot).unwrap().as_str(), r#""Dot""#)?
+    assert_eq(to_string(&TestShape.Circle(9)).unwrap().as_str(), r#"{"Circle":9}"#)?
     let line = TestShape.Line(TestPoint { x: 0, y: 0 }, TestPoint { x: 1, y: 1 })
-    assert_eq(to_string(line).unwrap().as_str(), r#"{"Line":[{"x":0,"y":0},{"x":1,"y":1}]}"#)?
+    assert_eq(to_string(&line).unwrap().as_str(), r#"{"Line":[{"x":0,"y":0},{"x":1,"y":1}]}"#)?
     let labeled = TestShape.Labeled { name: String.from("n"), size: 3 }
-    let text = to_string(labeled).unwrap()
+    let text = to_string(&labeled).unwrap()
     assert_eq(text.as_str(), r#"{"Labeled":["n",3]}"#)?
     assert_eq(from_str<TestShape>(text.as_str()).unwrap(), TestShape.Labeled { name: String.from("n"), size: 3 })?
     assert_eq(from_str<TestShape>(r#""Dot""#).unwrap(), TestShape.Dot)?
@@ -1548,8 +1548,8 @@ test "structs and every kind of variant" {
 
 test "pretty output indents by two spaces" {
     let p = TestPoint { x: 1, y: 2 }
-    assert_eq(to_string_pretty(p).unwrap().as_str(), "{{\n  \"x\": 1,\n  \"y\": 2\n}}\n")?
-    assert_eq(to_string_pretty(List<i32>.new()).unwrap().as_str(), "[]\n")?
+    assert_eq(to_string_pretty(&p).unwrap().as_str(), "{{\n  \"x\": 1,\n  \"y\": 2\n}}\n")?
+    assert_eq(to_string_pretty(&List<i32>.new()).unwrap().as_str(), "[]\n")?
 }
 
 test "errors name the line, the column, and the path" {

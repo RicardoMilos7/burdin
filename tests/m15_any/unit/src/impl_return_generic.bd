@@ -1,5 +1,5 @@
 interface Shape {
-    fn area(self): i32
+    fn area(&self): i32
 }
 
 struct Rect {
@@ -8,16 +8,16 @@ struct Rect {
 }
 
 Rect: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.w * self.h
     }
 }
 
-fn wrap<T: Shape>(own x: T): impl Shape {
+fn wrap<T: Shape>(x: T): impl Shape {
     x
 }
 
-fn twice<T: Shape>(own x: T): i32 {
+fn twice<T: Shape>(x: T): i32 {
     let w = wrap(x)
     w.area() * 2
 }
@@ -27,7 +27,7 @@ struct Holder {
 }
 
 Holder {
-    fn shape(own self): impl Shape {
+    fn shape(self): impl Shape {
         Rect { w: self.n, h: 2 }
     }
 }

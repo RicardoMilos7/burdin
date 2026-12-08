@@ -12,13 +12,13 @@ struct Row {
 }
 
 Row: Index<i32> {
-    fn index(self, i: usize): &i32 {
+    fn index(&self, i: usize): &i32 {
         &self.cells[i]
     }
 }
 
 Row: IndexMut<i32> {
-    fn index_mut(mut self, i: usize): &mut i32 {
+    fn index_mut(&mut self, i: usize): &mut i32 {
         &mut self.cells[i]
     }
 }
@@ -28,13 +28,13 @@ struct Grid {
 }
 
 Grid: Index<Row> {
-    fn index(self, i: usize): &Row {
+    fn index(&self, i: usize): &Row {
         &self.rows[i]
     }
 }
 
 Grid: IndexMut<Row> {
-    fn index_mut(mut self, i: usize): &mut Row {
+    fn index_mut(&mut self, i: usize): &mut Row {
         &mut self.rows[i]
     }
 }

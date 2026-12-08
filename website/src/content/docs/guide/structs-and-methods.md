@@ -1,6 +1,6 @@
 ---
 title: Structs and methods
-description: Defining structs, building values, adding methods, and the self conventions.
+description: Defining structs, building values, adding methods, and the three kinds of receiver.
 ---
 
 A struct groups named fields. It is declared with `struct`, and each field has a name and a type:
@@ -40,11 +40,11 @@ Point {
         Point { x: 0, y: 0 }
     }
 
-    fn manhattan(self): i32 {
+    fn manhattan(&self): i32 {
         abs(self.x) + abs(self.y)
     }
 
-    fn translate(mut self, dx: i32, dy: i32) {
+    fn translate(&mut self, dx: i32, dy: i32) {
         self.x = self.x + dx
         self.y = self.y + dy
     }
@@ -66,18 +66,18 @@ fn main() {
 Two kinds of function live in that block:
 
 - **Associated functions** have no `self`. They are called on the type: `Point.new(3, -4)`.
-- **Methods** take `self` as their first parameter, and they are called on a value: `p.manhattan()`.
+- **Methods** take a *receiver* as their first parameter, and they are called on a value: `p.manhattan()`.
 
-The first parameter `self` is read-only, like any parameter. The method can read the fields and cannot change them. Two
-other forms are available:
+The receiver `&self` borrows the value, like any `&T` parameter. The method can read the fields and cannot change them.
+There are three forms:
 
 | Receiver | Meaning |
 | --- | --- |
-| `self` | Read the value. The caller keeps it. |
-| `mut self` | Change the value in place. The caller writes `p.translate(...)`, and `p` must be a `mut` binding. |
-| `own self` | Consume the value. The caller cannot use it afterwards. |
+| `&self` | Read the value. The caller keeps it. |
+| `&mut self` | Change the value in place. The caller writes `p.translate(...)`, and `p` must be a `mut` binding. |
+| `self` | Consume the value. The caller cannot use it afterwards, unless the type is `Copy`. |
 
-`own self` is useful for a method that builds a new value out of the old one:
+A bare `self` is useful for a method that builds a new value out of the old one:
 
 ```burdin
 struct Counter {
@@ -85,7 +85,7 @@ struct Counter {
 }
 
 Counter {
-    fn finish(own self): i32 {
+    fn finish(self): i32 {
         self.n * 10
     }
 }
@@ -97,7 +97,7 @@ fn main() {
 }
 ```
 
-The [ownership](/guide/ownership/) chapter explains these conventions in full.
+The [ownership](/guide/ownership/) chapter explains owning and borrowing in full.
 
 ## Extension methods
 
@@ -151,7 +151,7 @@ Each derive checks its own requirements: `Copy` needs every field to be `Copy`, 
 `Ord` does not give you `Eq`, so a type that needs both lists both. A float field has no derived ordering, so a struct with an
 `f64` field cannot derive `Ord`. The compiler names the field when a requirement fails.
 
-`Debug`, `Clone`, `Eq`, `Ord`, `Hash`, and `Default` can also be implemented by hand (`Point: Clone { fn clone(self): Point { ... } }`)
+`Debug`, `Clone`, `Eq`, `Ord`, `Hash`, and `Default` can also be implemented by hand (`Point: Clone { fn clone(&self): Point { ... } }`)
 when you need custom behavior; deriving one and writing its impl block on the same type is an error (`E0007`). `Copy` is
 a compiler-verified marker and can only be derived.
 

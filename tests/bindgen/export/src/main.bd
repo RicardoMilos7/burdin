@@ -24,23 +24,23 @@ struct Counter {
     ticks: i32
 }
 
-extern "C" fn add_one(own x: i32): i32 {
+extern "C" fn add_one(x: i32): i32 {
     x + 1
 }
 
-extern "C" fn scale(own x: f64, own k: f64): f64 {
+extern "C" fn scale(x: f64, k: f64): f64 {
     x * k
 }
 
-extern "C" fn point_sum(own p: CPtr<Point>): i32 {
+extern "C" fn point_sum(p: CPtr<Point>): i32 {
     unsafe { (*p).x + (*p).y }
 }
 
-extern "C" fn segment_dx(own s: CPtr<Segment>): i32 {
+extern "C" fn segment_dx(s: CPtr<Segment>): i32 {
     unsafe { (*s).to.x - (*s).from.x }
 }
 
-extern "C" fn fill(own buffer: CPtr<u8>, own length: usize, own value: u8) {
+extern "C" fn fill(buffer: CPtr<u8>, length: usize, value: u8) {
     unsafe {
         let mut i = 0 as usize
         while i < length {
@@ -50,18 +50,18 @@ extern "C" fn fill(own buffer: CPtr<u8>, own length: usize, own value: u8) {
     }
 }
 
-extern "C" fn name_length(own name: CPtr<CChar>): usize {
+extern "C" fn name_length(name: CPtr<CChar>): usize {
     unsafe { CStr.to_string(name).len() }
 }
 
-extern "C" fn counter_ticks(own counter: CPtr<Counter>): i32 {
+extern "C" fn counter_ticks(counter: CPtr<Counter>): i32 {
     42
 }
 
 extern "C" fn nothing() {}
 
 // Private: not part of the header.
-priv extern "C" fn hidden(own x: i32): i32 {
+priv extern "C" fn hidden(x: i32): i32 {
     x
 }
 

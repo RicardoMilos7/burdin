@@ -39,7 +39,7 @@ enum IoErrorKind : Copy, Clone, Eq, Debug {
 }
 
 IoErrorKind : Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(self, f: &mut Formatter) {
         f.write_str(
             match self {
                 IoErrorKind.NotFound => "not found",
@@ -100,8 +100,8 @@ IoError {
     ///     Result.Err(e) => assert_eq(e.kind(), IoErrorKind.NotFound),
     /// }
     /// ```
-    fn kind(self): IoErrorKind {
-        match self {
+    fn kind(&self): IoErrorKind {
+        match *self {
             IoError.Read { path: _, kind, os_code: _ } => kind,
             IoError.Write { path: _, kind, os_code: _ } => kind,
             IoError.Run { command: _, kind, os_code: _ } => kind,
@@ -123,8 +123,8 @@ IoError {
     ///     Result.Err(e) => assert(e.os_code().is_some()),
     /// }
     /// ```
-    fn os_code(self): Option<i32> {
-        match self {
+    fn os_code(&self): Option<i32> {
+        match *self {
             IoError.Read { path: _, kind: _, os_code } => os_code,
             IoError.Write { path: _, kind: _, os_code } => os_code,
             IoError.Run { command: _, kind: _, os_code } => os_code,
@@ -201,7 +201,7 @@ struct Stderr {}
 ///
 /// ```
 /// let mut buf = List<u8>.new()
-/// assert_eq(stdin().read(mut buf, 0).unwrap(), 0)
+/// assert_eq(stdin().read(&mut buf, 0).unwrap(), 0)
 /// ```
 struct Stdin {}
 
@@ -230,7 +230,7 @@ fn stderr(): Stderr {
 ///
 /// ```
 /// let mut buf = List<u8>.new()
-/// assert_eq(stdin().read(mut buf, 0).unwrap(), 0)
+/// assert_eq(stdin().read(&mut buf, 0).unwrap(), 0)
 /// ```
 fn stdin(): Stdin {
     Stdin {}
@@ -242,7 +242,7 @@ Stdout {
     /// ```
     /// println("stdout is a terminal: {}", stdout().is_terminal())
     /// ```
-    fn is_terminal(self): bool {
+    fn is_terminal(&self): bool {
         __is_terminal(1)
     }
 }
@@ -252,13 +252,13 @@ Stdout : Write {
     /// order the program wrote them. They reach the operating system when the buffer fills (or, on a terminal,
     /// after a line), at `flush`, or at a flush point of `print`. All of `data` is taken, and a write error is
     /// ignored, as `print` ignores one.
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         __stdout_write_bytes(data)
         Result.Ok(data.len())
     }
 
     /// Writes everything the buffer holds now, including what `print` and `println` wrote.
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         __stdout_flush()
         Result.Ok(())
     }
@@ -270,7 +270,7 @@ Stderr {
     /// ```
     /// println("stderr is a terminal: {}", stderr().is_terminal())
     /// ```
-    fn is_terminal(self): bool {
+    fn is_terminal(&self): bool {
         __is_terminal(2)
     }
 }
@@ -278,13 +278,13 @@ Stderr {
 Stderr : Write {
     /// Writes `data` unbuffered: the bytes reach the operating system during the call and appear before a later
     /// panic message. All of `data` is taken, and a write error is ignored.
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         __stderr_write_bytes(data)
         Result.Ok(data.len())
     }
 
     /// Does nothing, because standard error is not buffered.
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         Result.Ok(())
     }
 }
@@ -295,7 +295,7 @@ Stdin {
     /// ```
     /// println("stdin is a terminal: {}", stdin().is_terminal())
     /// ```
-    fn is_terminal(self): bool {
+    fn is_terminal(&self): bool {
         __is_terminal(0)
     }
 }
@@ -310,11 +310,11 @@ Stdin : Read {
     /// operating system when the buffer is empty, so it returns as soon as some input is there and never waits for
     /// `max` bytes. `Ok(0)` is the end of the input (or a `max` of 0). The bytes are copied in one block, after
     /// `buf` has grown to hold them.
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         if max == 0 {
             return Result.Ok(0)
         }
-        let n = __stdin_read(mut buf, max)
+        let n = __stdin_read(*buf, max)
         if n < 0 {
             return Result.Err(stdin_error(__stdin_error()))
         }
@@ -322,7 +322,7 @@ Stdin : Read {
     }
 
     /// Reads everything left, up to the end of the input. The bytes are not checked for UTF-8, like a file's.
-    fn read_to_string(mut self): Result<String, IoError> {
+    fn read_to_string(&mut self): Result<String, IoError> {
         match __stdin_read_to_string() {
             Result.Ok(text) => Result.Ok(text),
             Result.Err(code) => Result.Err(stdin_error(code)),
@@ -334,8 +334,8 @@ Stdin : BufRead {
     /// Appends bytes to `buf` up to and including the first `delim`, or up to the end of the input. The runtime
     /// searches each buffered block for `delim` and copies the bytes up to it in one block. On a read error the
     /// bytes read before it stay in `buf`.
-    fn read_until(mut self, delim: u8, mut buf: List<u8>): Result<usize, IoError> {
-        let n = __stdin_read_until(delim, mut buf)
+    fn read_until(&mut self, delim: u8, buf: &mut List<u8>): Result<usize, IoError> {
+        let n = __stdin_read_until(delim, *buf)
         if n < 0 {
             return Result.Err(stdin_error(__stdin_error()))
         }
@@ -344,7 +344,7 @@ Stdin : BufRead {
 
     /// Reads one line without its terminator (a `\n`, or the `\r` of a `\r\n`). `Ok(None)` is the end of the
     /// input; the last line may have no terminator. The bytes are not checked for UTF-8, like a file's.
-    fn read_line(mut self): Result<Option<String>, IoError> {
+    fn read_line(&mut self): Result<Option<String>, IoError> {
         match __stdin_read_line() {
             Result.Ok(line) => Result.Ok(line),
             Result.Err(code) => Result.Err(stdin_error(code)),
@@ -473,7 +473,7 @@ test "io error kind mapping" {
 // error code on Windows. The reader and writer variants observe their failure themselves, so they have no code
 // and `kind()` classifies them.
 
-priv fn report(failure: IoError) {
+priv fn report(failure: &IoError) {
     testout.line(format("{failure}"))
     if failure.os_code().is_some() {
         testout.line(format("{} some", failure.kind()))
@@ -488,7 +488,7 @@ test "io error kinds" {
         Result.Err(e) => {
             // ENOENT and ERROR_FILE_NOT_FOUND are both 2.
             assert(e.os_code() == Option.Some(2))?
-            report(e)
+            report(&e)
         }
     }
 
@@ -501,7 +501,7 @@ test "io error kinds" {
             } else {
                 assert(e.os_code() == Option.Some(17))? // EEXIST
             }
-            report(e)
+            report(&e)
         }
     }
 
@@ -513,7 +513,7 @@ test "io error kinds" {
             } else {
                 assert(e.os_code() == Option.Some(20))? // ENOTDIR
             }
-            report(e)
+            report(&e)
         }
     }
 
@@ -529,7 +529,7 @@ test "io error kinds" {
             } else {
                 assert(e.os_code() == Option.Some(39))? // ENOTEMPTY
             }
-            report(e)
+            report(&e)
         }
     }
 
@@ -538,21 +538,21 @@ test "io error kinds" {
         Result.Ok(_) => testout.line(format("remove_dir_all succeeded")),
         Result.Err(e) => {
             assert(e.os_code().is_none())?
-            report(e)
+            report(&e)
         }
     }
 
     // `process.run` fails only when the shell cannot start, which a test cannot arrange portably, so the third
     // variant is built directly (spec/errors.md, ERR10).
-    report(IoError.Run { command: "no-such-command".to_string(), kind: IoErrorKind.Other, os_code: Option.None })
+    report(&IoError.Run { command: "no-such-command".to_string(), kind: IoErrorKind.Other, os_code: Option.None })
 
     // The reader and writer failures of #409 and the option rejection of #702 carry no path and no OS code;
     // `kind()` still classifies every one.
-    report(IoError.UnexpectedEof)
-    report(IoError.InvalidData)
-    report(IoError.WriteZero)
-    report(IoError.Seek)
-    report(IoError.InvalidInput)
+    report(&IoError.UnexpectedEof)
+    report(&IoError.InvalidData)
+    report(&IoError.WriteZero)
+    report(&IoError.Seek)
+    report(&IoError.InvalidInput)
     assert_eq(testout.taken(), testout.lines([
             "cannot read missing.txt: not found",
             "not found some",

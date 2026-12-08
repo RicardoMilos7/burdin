@@ -272,13 +272,59 @@ pub struct ParamSig {
     /// `None` when the parameter is required. A default is a constant expression, so a call may insert it
     /// directly, and it may not mention a type parameter.
     pub default: Option<Expr>,
+    /// How an edition 2027 parameter was written (`spec/reference-parameters.md`, BP14). The conventions above are
+    /// the one internal meaning of every edition, so this field is ignored wherever signatures are compared; it
+    /// only tells a call site written in edition 2027 which spelling the argument takes (BP3), and the origin check
+    /// that a by-value parameter is owned (BP7).
+    pub written: ParamSurface,
+    /// How a call site of edition 2027 writes the argument (BP3), whatever edition declared the parameter: `&place` for
+    /// a parameter that borrows shared (a read-only parameter whose type is not `Copy` and not a view, and every
+    /// `&T`), `&mut place` for one that borrows exclusively (a `mut` parameter, and every `&mut T`), and the plain
+    /// value otherwise (BP14).
+    pub call_form: ArgForm,
+}
+
+/// How a call site of edition 2027 writes an argument (`spec/reference-parameters.md`, BP3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArgForm {
+    /// A plain argument: the value moves or is copied.
+    #[default]
+    Value,
+    /// `&place`, or a `&T` value, which is reborrowed.
+    Ref,
+    /// `&mut place`, or a `&mut T` value, which is reborrowed.
+    RefMut,
+}
+
+/// How a parameter was written (`spec/reference-parameters.md`, BP14).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParamSurface {
+    /// Declared before edition 2027, or built in: the conventions say all there is.
+    #[default]
+    Legacy,
+    /// `x: &T` or `&self` (edition 2027): read-only, passed by address, a `&T` in the body.
+    Ref,
+    /// `x: &mut T` or `&mut self` (edition 2027): `mut`, passed by address, a `&mut T` in the body.
+    RefMut,
+    /// `x: T` or `self` (edition 2027): owned, or a copy when `T` is `Copy`.
+    Value,
 }
 
 impl ParamSig {
     /// A plain read-only parameter: borrowed for the call, never dropped by the callee. Used for built-in
     /// functions and methods, whose arguments code generation evaluates directly.
     pub fn plain(ty: Ty) -> ParamSig {
-        ParamSig { ty, by_ref: false, mut_param: false, own: false, exclusive: false, name: None, default: None }
+        ParamSig {
+            ty,
+            by_ref: false,
+            mut_param: false,
+            own: false,
+            exclusive: false,
+            name: None,
+            default: None,
+            written: ParamSurface::Legacy,
+            call_form: ArgForm::Value,
+        }
     }
 }
 

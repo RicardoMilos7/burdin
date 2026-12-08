@@ -14,13 +14,13 @@ struct Words {
 }
 
 Words: Index<String> {
-    fn index(self, i: usize): &String {
+    fn index(&self, i: usize): &String {
         &self.parts[i]
     }
 }
 
 Words: IndexMut<String> {
-    fn index_mut(mut self, i: usize): &mut String {
+    fn index_mut(&mut self, i: usize): &mut String {
         &mut self.parts[i]
     }
 }

@@ -131,7 +131,7 @@ error enum ConfigError {
     Missing(String) "missing key {0}"
 }
 
-fn read_key(own key: String): Result<String, ConfigError> {
+fn read_key(key: String): Result<String, ConfigError> {
     Result.Err(ConfigError.Missing(key))
 }
 

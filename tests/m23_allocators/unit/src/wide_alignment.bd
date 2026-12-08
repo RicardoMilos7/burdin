@@ -8,21 +8,21 @@ struct Expect {
 }
 
 Expect: Allocator {
-    fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
+    fn allocate(&mut self, size: usize, align: usize): CPtr<u8> {
         if align != self.align {
             panic("allocate asked for alignment {align}, expected {self.align}")
         }
         unsafe { __alloc(size, align) }
     }
 
-    fn reallocate(mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
+    fn reallocate(&mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
         if align != self.align {
             panic("reallocate asked for alignment {align}, expected {self.align}")
         }
         unsafe { __realloc(ptr, old_size, new_size, align) }
     }
 
-    fn deallocate(mut self, ptr: CPtr<u8>, size: usize, align: usize) {
+    fn deallocate(&mut self, ptr: CPtr<u8>, size: usize, align: usize) {
         if align != self.align {
             panic("deallocate asked for alignment {align}, expected {self.align}")
         }
@@ -69,7 +69,7 @@ test "a Map<u128, i32> asks for 16-byte alignment and its keys are 16-aligned" {
         i = i + 1
     }
     assert_eq(m.len(), 40)?
-    match m.get(17 << 100) {
+    match m.get(&(17 << 100)) {
         Option.Some(v) => assert_eq(*v, 17)?,
         Option.None => assert(false)?,
     }

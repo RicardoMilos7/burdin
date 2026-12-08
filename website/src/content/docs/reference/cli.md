@@ -78,7 +78,7 @@ $ burdin test --list .
 | --- | --- |
 | `fmt` | Format source files in the one style Burdin uses. There are no options to choose from. |
 | `lint` | Report common mistakes and style issues, and with `--fix`, apply the safe fixes. |
-| `fix` | Apply the machine-applicable fixes of the compiler and the linter across a package. |
+| `fix` | Apply the machine-applicable fixes of the compiler and the linter across a package. With `--migrate`, also move the package to the next edition. |
 | `ssr` | Structural search and replace: match a pattern written as Burdin code across a package. |
 | `refactor` | Extract a function, inline one, change a signature, or move an item. |
 

@@ -152,14 +152,14 @@ pub fn function(engine: &mut Engine<'_>, path: &str, lo: u32, hi: u32, name: &st
     let locals = engine.analysis.locals(path);
     let occurrences = engine.analysis.occurrences();
     let inside = |at: &burdin_query::Location| at.path == path && lo <= at.lo && at.hi <= hi;
-    let mut params: Vec<(String, String, String)> = Vec::new();
+    let mut params: Vec<(String, String, String, bool)> = Vec::new();
     for occurrence in occurrences.iter().filter(|o| o.at.path == path && lo <= o.at.lo && o.at.hi <= hi) {
         if !matches!(occurrence.kind, DefinitionKind::Local | DefinitionKind::Parameter) {
             continue;
         }
         if occurrence.name.starts_with("__")
             || occurrence.definition.as_ref().is_some_and(inside)
-            || params.iter().any(|(n, _, _)| n == &occurrence.name)
+            || params.iter().any(|(n, _, _, _)| n == &occurrence.name)
         {
             continue;
         }
@@ -173,6 +173,7 @@ pub fn function(engine: &mut Engine<'_>, path: &str, lo: u32, hi: u32, name: &st
             occurrence.name.clone(),
             local.ty.clone(),
             convention(engine, path, lo, hi, &occurrence.name, local.mutable),
+            local.is_copy,
         ));
     }
     // A local the selection binds and the code after it uses cannot move into the function.
@@ -197,9 +198,18 @@ pub fn function(engine: &mut Engine<'_>, path: &str, lo: u32, hi: u32, name: &st
         _ => None,
     };
     // The call, and the function that is called.
+    // Edition 2027 writes a borrow in the type and at the call (`&T`, `&x`), and a value plainly; earlier editions write
+    // the convention before the name and mark a `mut` argument (`spec/reference-parameters.md`, BP1-BP3).
+    let references = engine.db.edition_of(path) >= burdin_query::Edition::E2027;
     let mut call_args: Vec<String> = Vec::new();
     let mut param_text: Vec<String> = Vec::new();
-    for (name, ty, convention) in &params {
+    for (name, ty, convention, copy) in &params {
+        if references {
+            let (param, arg) = reference_param(convention, ty, *copy);
+            param_text.push(format!("{name}: {param}"));
+            call_args.push(format!("{arg}{name}"));
+            continue;
+        }
         let marker = match convention.as_str() {
             "own" => "own ",
             "mut" => "mut ",
@@ -258,6 +268,21 @@ fn convention(engine: &Engine<'_>, path: &str, lo: u32, hi: u32, name: &str, mut
         "mut".to_string()
     } else {
         "read".to_string()
+    }
+}
+
+/// How edition 2027 writes a parameter of an extracted function and its argument (BP1-BP3): a moved local is taken by
+/// value; a written one by `&mut`; a read one by `&`, unless its type is `Copy`, which is read by value; and a local
+/// that already holds a reference is passed as it is.
+fn reference_param(convention: &str, ty: &str, copy: bool) -> (String, &'static str) {
+    if ty.starts_with('&') {
+        return (ty.to_string(), "");
+    }
+    match convention {
+        "own" => (ty.to_string(), ""),
+        "mut" => (format!("&mut {ty}"), "&mut "),
+        _ if copy => (ty.to_string(), ""),
+        _ => (format!("&{ty}"), "&"),
     }
 }
 

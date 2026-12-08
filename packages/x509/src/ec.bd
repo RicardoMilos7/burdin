@@ -166,60 +166,60 @@ priv fn infinity(): Point {
     Point { x: BigUint.from_u64(1), y: BigUint.from_u64(1), z: BigUint.zero() }
 }
 
-priv fn double(c: Params, a: Point): Point {
+priv fn double(c: &Params, a: &Point): Point {
     if a.z.is_zero() || a.y.is_zero() {
         return infinity()
     }
     let p = c.p.clone()
     // dbl-2001-b, for a = -3
-    let delta = a.z.mod_mul(a.z, p)
-    let gamma = a.y.mod_mul(a.y, p)
-    let beta = a.x.mod_mul(gamma, p)
-    let t1 = a.x.mod_sub(delta, p)
-    let t2 = a.x.mod_add(delta, p)
-    let t3 = t1.mod_mul(t2, p)
-    let alpha = t3.mod_add(t3, p).mod_add(t3, p)
-    let beta4 = beta.mod_add(beta, p).mod_add(beta.mod_add(beta, p), p)
-    let beta8 = beta4.mod_add(beta4, p)
-    let x3 = alpha.mod_mul(alpha, p).mod_sub(beta8, p)
-    let yz = a.y.mod_add(a.z, p)
-    let z3 = yz.mod_mul(yz, p).mod_sub(gamma, p).mod_sub(delta, p)
-    let gamma2 = gamma.mod_mul(gamma, p)
-    let gamma2x4 = gamma2.mod_add(gamma2, p).mod_add(gamma2.mod_add(gamma2, p), p)
-    let gamma2x8 = gamma2x4.mod_add(gamma2x4, p)
-    let y3 = alpha.mod_mul(beta4.mod_sub(x3, p), p).mod_sub(gamma2x8, p)
+    let delta = a.z.mod_mul(&a.z, &p)
+    let gamma = a.y.mod_mul(&a.y, &p)
+    let beta = a.x.mod_mul(&gamma, &p)
+    let t1 = a.x.mod_sub(&delta, &p)
+    let t2 = a.x.mod_add(&delta, &p)
+    let t3 = t1.mod_mul(&t2, &p)
+    let alpha = t3.mod_add(&t3, &p).mod_add(&t3, &p)
+    let beta4 = beta.mod_add(&beta, &p).mod_add(&beta.mod_add(&beta, &p), &p)
+    let beta8 = beta4.mod_add(&beta4, &p)
+    let x3 = alpha.mod_mul(&alpha, &p).mod_sub(&beta8, &p)
+    let yz = a.y.mod_add(&a.z, &p)
+    let z3 = yz.mod_mul(&yz, &p).mod_sub(&gamma, &p).mod_sub(&delta, &p)
+    let gamma2 = gamma.mod_mul(&gamma, &p)
+    let gamma2x4 = gamma2.mod_add(&gamma2, &p).mod_add(&gamma2.mod_add(&gamma2, &p), &p)
+    let gamma2x8 = gamma2x4.mod_add(&gamma2x4, &p)
+    let y3 = alpha.mod_mul(&beta4.mod_sub(&x3, &p), &p).mod_sub(&gamma2x8, &p)
     Point { x: x3, y: y3, z: z3 }
 }
 
-priv fn add(c: Params, a: Point, b: Point): Point {
+priv fn add(c: &Params, a: &Point, b: &Point): Point {
     if a.z.is_zero() {
-        return b.clone()
+        return (*b).clone()
     }
     if b.z.is_zero() {
-        return a.clone()
+        return (*a).clone()
     }
     let p = c.p.clone()
     // add-2007-bl
-    let z1z1 = a.z.mod_mul(a.z, p)
-    let z2z2 = b.z.mod_mul(b.z, p)
-    let u1 = a.x.mod_mul(z2z2, p)
-    let u2 = b.x.mod_mul(z1z1, p)
-    let s1 = a.y.mod_mul(b.z, p).mod_mul(z2z2, p)
-    let s2 = b.y.mod_mul(a.z, p).mod_mul(z1z1, p)
-    let h = u2.mod_sub(u1, p)
-    let r = s2.mod_sub(s1, p)
+    let z1z1 = a.z.mod_mul(&a.z, &p)
+    let z2z2 = b.z.mod_mul(&b.z, &p)
+    let u1 = a.x.mod_mul(&z2z2, &p)
+    let u2 = b.x.mod_mul(&z1z1, &p)
+    let s1 = a.y.mod_mul(&b.z, &p).mod_mul(&z2z2, &p)
+    let s2 = b.y.mod_mul(&a.z, &p).mod_mul(&z1z1, &p)
+    let h = u2.mod_sub(&u1, &p)
+    let r = s2.mod_sub(&s1, &p)
     if h.is_zero() {
         if r.is_zero() {
             return double(c, a)
         }
         return infinity()
     }
-    let hh = h.mod_mul(h, p)
-    let hhh = h.mod_mul(hh, p)
-    let v = u1.mod_mul(hh, p)
-    let x3 = r.mod_mul(r, p).mod_sub(hhh, p).mod_sub(v.mod_add(v, p), p)
-    let y3 = r.mod_mul(v.mod_sub(x3, p), p).mod_sub(s1.mod_mul(hhh, p), p)
-    let z3 = a.z.mod_mul(b.z, p).mod_mul(h, p)
+    let hh = h.mod_mul(&h, &p)
+    let hhh = h.mod_mul(&hh, &p)
+    let v = u1.mod_mul(&hh, &p)
+    let x3 = r.mod_mul(&r, &p).mod_sub(&hhh, &p).mod_sub(&v.mod_add(&v, &p), &p)
+    let y3 = r.mod_mul(&v.mod_sub(&x3, &p), &p).mod_sub(&s1.mod_mul(&hhh, &p), &p)
+    let z3 = a.z.mod_mul(&b.z, &p).mod_mul(&h, &p)
     Point { x: x3, y: y3, z: z3 }
 }
 
@@ -230,15 +230,15 @@ priv struct CtPoint : Clone {
     z: List<u32>,
 }
 
-priv fn ct_point_cswap(mask: u32, mut a: CtPoint, mut b: CtPoint) {
-    ct_cswap_limbs(mask, mut a.x, mut b.x)
-    ct_cswap_limbs(mask, mut a.y, mut b.y)
-    ct_cswap_limbs(mask, mut a.z, mut b.z)
+priv fn ct_point_cswap(mask: u32, a: &mut CtPoint, b: &mut CtPoint) {
+    ct_cswap_limbs(mask, &mut a.x, &mut b.x)
+    ct_cswap_limbs(mask, &mut a.y, &mut b.y)
+    ct_cswap_limbs(mask, &mut a.z, &mut b.z)
 }
 
 // Complete addition formula for prime-order short Weierstrass curves with a = -3
 // (Renes, Costello, Batina 2015, ePrint 2015/1060, Algorithm 4).
-priv fn ct_point_add(ctx: MontCtx, b_mont: [u32], a: CtPoint, b: CtPoint): CtPoint {
+priv fn ct_point_add(ctx: &MontCtx, b_mont: [u32], a: &CtPoint, b: &CtPoint): CtPoint {
     let mut t0 = ctx.mont_mul(a.x.as_slice(), b.x.as_slice())
     let mut t1 = ctx.mont_mul(a.y.as_slice(), b.y.as_slice())
     let mut t2 = ctx.mont_mul(a.z.as_slice(), b.z.as_slice())
@@ -286,13 +286,13 @@ priv fn ct_point_add(ctx: MontCtx, b_mont: [u32], a: CtPoint, b: CtPoint): CtPoi
 }
 
 // Constant-time scalar multiplication `k * base` returning affine `(x, y)`.
-priv fn ct_multiply_to_affine(c: Params, k: BigUint, base: Point): (BigUint, BigUint) {
-    let ctx = MontCtx.new(c.p.clone())
-    let b_mont = ctx.to_mont(ctx.to_fixed(c.b.clone()).as_slice())
+priv fn ct_multiply_to_affine(c: &Params, k: &BigUint, base: &Point): (BigUint, BigUint) {
+    let ctx = MontCtx.new(&c.p.clone())
+    let b_mont = ctx.to_mont(ctx.to_fixed(&c.b.clone()).as_slice())
     let mut r0 = CtPoint { x: ctx.zero(), y: ctx.one_mont.clone(), z: ctx.zero() }
     let mut r1 = CtPoint {
-        x: ctx.to_mont(ctx.to_fixed(base.x.clone()).as_slice()),
-        y: ctx.to_mont(ctx.to_fixed(base.y.clone()).as_slice()),
+        x: ctx.to_mont(ctx.to_fixed(&base.x.clone()).as_slice()),
+        y: ctx.to_mont(ctx.to_fixed(&base.y.clone()).as_slice()),
         z: ctx.one_mont.clone(),
     }
     let k_fixed = ctx.to_fixed(k)
@@ -304,10 +304,10 @@ priv fn ct_multiply_to_affine(c: Params, k: BigUint, base: Point): (BigUint, Big
         let bit_idx = (i % 32) as u32
         let word = if word_idx < k_fixed.len() { k_fixed[word_idx] } else { 0 }
         let mask = ct_mask((word >> bit_idx) & 1)
-        ct_point_cswap(mask, mut r0, mut r1)
-        r1 = ct_point_add(ctx.clone(), b_mont.as_slice(), r0.clone(), r1)
-        r0 = ct_point_add(ctx.clone(), b_mont.as_slice(), r0.clone(), r0)
-        ct_point_cswap(mask, mut r0, mut r1)
+        ct_point_cswap(mask, &mut r0, &mut r1)
+        r1 = ct_point_add(&ctx.clone(), b_mont.as_slice(), &r0.clone(), &r1)
+        r0 = ct_point_add(&ctx.clone(), b_mont.as_slice(), &r0.clone(), &r0)
+        ct_point_cswap(mask, &mut r0, &mut r1)
     }
     let z_norm = ctx.from_mont(r0.z.as_slice())
     let zinv = ctx.mod_inv_prime(z_norm.as_slice())
@@ -317,38 +317,38 @@ priv fn ct_multiply_to_affine(c: Params, k: BigUint, base: Point): (BigUint, Big
     (ctx.from_fixed(x_limbs.as_slice()), ctx.from_fixed(y_limbs.as_slice()))
 }
 
-priv fn multiply(c: Params, k: BigUint, a: Point): Point {
+priv fn multiply(c: &Params, k: &BigUint, a: &Point): Point {
     let mut r = infinity()
     let mut i = k.bits()
     while i > 0 {
         i = i - 1
-        r = double(c, r)
+        r = double(c, &r)
         if k.bit(i) {
-            r = add(c, r, a)
+            r = add(c, &r, a)
         }
     }
     r
 }
 
 // The affine (x, y) of a point that is not infinity.
-priv fn to_affine(c: Params, a: Point): (BigUint, BigUint) {
-    let zinv = a.z.mod_inv_prime(c.p)
-    let zinv2 = zinv.mod_mul(zinv, c.p)
-    let x = a.x.mod_mul(zinv2, c.p)
-    let y = a.y.mod_mul(zinv2.mod_mul(zinv, c.p), c.p)
+priv fn to_affine(c: &Params, a: &Point): (BigUint, BigUint) {
+    let zinv = a.z.mod_inv_prime(&c.p)
+    let zinv2 = zinv.mod_mul(&zinv, &c.p)
+    let x = a.x.mod_mul(&zinv2, &c.p)
+    let y = a.y.mod_mul(&zinv2.mod_mul(&zinv, &c.p), &c.p)
     (x, y)
 }
 
 // y^2 = x^3 - 3x + b
-priv fn on_curve(c: Params, x: BigUint, y: BigUint): bool {
-    if !x.less_than(c.p) || !y.less_than(c.p) {
+priv fn on_curve(c: &Params, x: &BigUint, y: &BigUint): bool {
+    if !x.less_than(&c.p) || !y.less_than(&c.p) {
         return false
     }
     let p = c.p.clone()
-    let x3 = x.mod_mul(x, p).mod_mul(x, p)
-    let three_x = x.mod_add(x, p).mod_add(x, p)
-    let rhs = x3.mod_sub(three_x, p).mod_add(c.b, p)
-    y.mod_mul(y, p) == rhs
+    let x3 = x.mod_mul(x, &p).mod_mul(x, &p)
+    let three_x = x.mod_add(x, &p).mod_add(x, &p)
+    let rhs = x3.mod_sub(&three_x, &p).mod_add(&c.b, &p)
+    y.mod_mul(y, &p) == rhs
 }
 
 /// Decodes an encoded point (SEC 1, 2.3.4): uncompressed `04 || x || y` or compressed `02`/`03 || x`, and returns
@@ -359,25 +359,25 @@ priv fn ec_decode_point(curve: Curve, data: [u8]): Result<List<u8>, X509Error> {
     if data.len() == 1 + 2 * size && data[0] == 4 {
         let x = BigUint.from_bytes_be(data[1..1 + size])
         let y = BigUint.from_bytes_be(data[1 + size..1 + 2 * size])
-        if !on_curve(c, x, y) {
+        if !on_curve(&c, &x, &y) {
             return Result.Err(X509Error.InvalidKey { what: format("the point is not on {}", curve.name()) })
         }
         return Result.Ok(data.to_list())
     }
     if data.len() == 1 + size && (data[0] == 2 || data[0] == 3) {
         let x = BigUint.from_bytes_be(data[1..1 + size])
-        if !x.less_than(c.p) {
+        if !x.less_than(&c.p) {
             return Result.Err(X509Error.InvalidKey { what: format("the point is not on {}", curve.name()) })
         }
         let p = c.p.clone()
-        let rhs = x.mod_mul(x, p).mod_mul(x, p).mod_sub(x.mod_add(x, p).mod_add(x, p), p).mod_add(c.b, p)
+        let rhs = x.mod_mul(&x, &p).mod_mul(&x, &p).mod_sub(&x.mod_add(&x, &p).mod_add(&x, &p), &p).mod_add(&c.b, &p)
         // p = 3 mod 4 for both curves, so a square root is rhs^((p + 1) / 4).
-        let mut y = rhs.mod_pow(p.add(BigUint.from_u64(1)).shr(2), p)
-        if y.mod_mul(y, p) != rhs {
+        let mut y = rhs.mod_pow(&p.add(&BigUint.from_u64(1)).shr(2), &p)
+        if y.mod_mul(&y, &p) != rhs {
             return Result.Err(X509Error.InvalidKey { what: format("the point is not on {}", curve.name()) })
         }
         if y.is_odd() != (data[0] == 3) {
-            y = p.sub(y)
+            y = p.sub(&y)
         }
         let mut out = List<u8>.new()
         out.push(4)
@@ -397,10 +397,10 @@ priv fn ec_decode_point(curve: Curve, data: [u8]): Result<List<u8>, X509Error> {
 priv fn ec_public_key(curve: Curve, secret: [u8]): Result<List<u8>, X509Error> {
     let c = params(curve)
     let d = BigUint.from_bytes_be(secret)
-    if secret.len() != c.size || d.is_zero() || !d.less_than(c.n) {
+    if secret.len() != c.size || d.is_zero() || !d.less_than(&c.n) {
         return Result.Err(X509Error.InvalidKey { what: format("a {} private key must be in [1, n - 1]", curve.name()) })
     }
-    let (x, y) = ct_multiply_to_affine(c, d, c.g.clone())
+    let (x, y) = ct_multiply_to_affine(&c, &d, &c.g.clone())
     let mut out = List<u8>.new()
     out.push(4)
     out.extend_from_slice(x.to_bytes_be_padded(c.size).unwrap().as_slice())
@@ -418,14 +418,14 @@ priv fn ec_generate_secret(curve: Curve): List<u8> {
             candidate[0] = candidate[0] & (0xff >> (unused_bits as u8))
         }
         let d = BigUint.from_bytes_be(candidate.as_slice())
-        if !d.is_zero() && d.less_than(c.n) {
+        if !d.is_zero() && d.less_than(&c.n) {
             return candidate
         }
     }
 }
 
 // The leftmost bits of a digest as an integer, as many as the order has (SEC 1, 4.1.3 step 5).
-priv fn digest_int(c: Params, digest: [u8]): BigUint {
+priv fn digest_int(c: &Params, digest: [u8]): BigUint {
     let e = BigUint.from_bytes_be(digest)
     let nbits = c.n.bits()
     if digest.len() * 8 > nbits {
@@ -444,26 +444,26 @@ priv fn ecdsa_verify_digest(curve: Curve, public: [u8], digest: [u8], r_bytes: [
     }
     let r = BigUint.from_bytes_be(r_bytes)
     let s = BigUint.from_bytes_be(s_bytes)
-    if r.is_zero() || s.is_zero() || !r.less_than(c.n) || !s.less_than(c.n) {
+    if r.is_zero() || s.is_zero() || !r.less_than(&c.n) || !s.less_than(&c.n) {
         return false
     }
     let qx = BigUint.from_bytes_be(public[1..1 + c.size])
     let qy = BigUint.from_bytes_be(public[1 + c.size..1 + 2 * c.size])
-    if !on_curve(c, qx, qy) {
+    if !on_curve(&c, &qx, &qy) {
         return false
     }
     let n = c.n.clone()
-    let e = digest_int(c, digest).rem(n)
-    let w = s.mod_inv_prime(n)
-    let u1 = e.mod_mul(w, n)
-    let u2 = r.mod_mul(w, n)
+    let e = digest_int(&c, digest).rem(&n)
+    let w = s.mod_inv_prime(&n)
+    let u1 = e.mod_mul(&w, &n)
+    let u2 = r.mod_mul(&w, &n)
     let q = Point { x: qx, y: qy, z: BigUint.from_u64(1) }
-    let sum = add(c, multiply(c, u1, c.g.clone()), multiply(c, u2, q))
+    let sum = add(&c, &multiply(&c, &u1, &c.g.clone()), &multiply(&c, &u2, &q))
     if sum.z.is_zero() {
         return false
     }
-    let (x, _) = to_affine(c, sum)
-    x.rem(n) == r
+    let (x, _) = to_affine(&c, &sum)
+    x.rem(&n) == r
 }
 
 /// The deterministic ECDSA signature (RFC 6979) of `digest` by the private scalar `secret`, as big-endian `r` and
@@ -474,15 +474,15 @@ priv fn ecdsa_sign_digest(curve: Curve, secret: [u8], hash: HashAlg, digest: [u8
 > {
     let c = params(curve)
     let x = BigUint.from_bytes_be(secret)
-    if secret.len() != c.size || x.is_zero() || !x.less_than(c.n) {
+    if secret.len() != c.size || x.is_zero() || !x.less_than(&c.n) {
         return Result.Err(X509Error.InvalidKey { what: format("a {} private key must be in [1, n - 1]", curve.name()) })
     }
     let n = c.n.clone()
     let rlen = (n.bits() + 7) / 8
-    let e = digest_int(c, digest)
-    let ctx_n = MontCtx.new(n.clone())
-    let e_mod = ctx_n.reduce_wide(e)
-    let x_fixed = ctx_n.to_fixed(x)
+    let e = digest_int(&c, digest)
+    let ctx_n = MontCtx.new(&n.clone())
+    let e_mod = ctx_n.reduce_wide(&e)
+    let x_fixed = ctx_n.to_fixed(&x)
     let x_mont = ctx_n.to_mont(x_fixed.as_slice())
     let h1 = ctx_n.from_fixed(e_mod.as_slice()).to_bytes_be_padded(rlen).unwrap()
     let xbytes = x.to_bytes_be_padded(rlen).unwrap()
@@ -510,13 +510,13 @@ priv fn ecdsa_sign_digest(curve: Curve, secret: [u8], hash: HashAlg, digest: [u8
             v = hmac(hash, k.as_slice(), v.as_slice())
             t.extend_from_slice(v.as_slice())
         }
-        let kint = digest_int(c, t[0..rlen])
-        if !kint.is_zero() && kint.less_than(n) {
-            let (px, _) = ct_multiply_to_affine(c, kint.clone(), c.g.clone())
-            let r_limbs = ctx_n.reduce_wide(px)
+        let kint = digest_int(&c, t[0..rlen])
+        if !kint.is_zero() && kint.less_than(&n) {
+            let (px, _) = ct_multiply_to_affine(&c, &kint.clone(), &c.g.clone())
+            let r_limbs = ctx_n.reduce_wide(&px)
             let r = ctx_n.from_fixed(r_limbs.as_slice())
             if !r.is_zero() {
-                let kinv = ctx_n.mod_inv_prime(ctx_n.to_fixed(kint).as_slice())
+                let kinv = ctx_n.mod_inv_prime(ctx_n.to_fixed(&kint).as_slice())
                 let r_mont = ctx_n.to_mont(r_limbs.as_slice())
                 let xr = ctx_n.from_mont(ctx_n.mont_mul(x_mont.as_slice(), r_mont.as_slice()).as_slice())
                 let sum = ctx_n.mod_add(e_mod.as_slice(), xr.as_slice())

@@ -126,7 +126,7 @@ test "extend_from allocates once when growing" {
     }
     let mut dst = List<i32>.new()
     let before = __alloc_count()
-    dst.extend_from(src)
+    dst.extend_from(&src)
     assert_eq(__alloc_count() - before, 1)?
     assert_eq(dst.len(), 32)?
     assert_eq(dst[31], 31)?

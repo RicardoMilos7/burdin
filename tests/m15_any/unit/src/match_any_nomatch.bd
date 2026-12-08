@@ -6,7 +6,7 @@
 use droplog
 
 interface Thing {
-    fn id(self): i32
+    fn id(&self): i32
 }
 
 struct First {
@@ -22,45 +22,45 @@ struct Third {
 }
 
 First: Thing {
-    fn id(self): i32 {
+    fn id(&self): i32 {
         self.id
     }
 }
 
 Second: Thing {
-    fn id(self): i32 {
+    fn id(&self): i32 {
         self.id
     }
 }
 
 Third: Thing {
-    fn id(self): i32 {
+    fn id(&self): i32 {
         self.id
     }
 }
 
 First: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
 
 Second: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
 
 Third: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
 
-fn run(own thing: any Thing) {
+fn run(thing: any Thing) {
     match thing {
         _: First => droplog.record(1001),
-        s: Second => droplog.record(1002),
+        _s: Second => droplog.record(1002),
         other => droplog.record(1000 + other.id()),
     }
 }

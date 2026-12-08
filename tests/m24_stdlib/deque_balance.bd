@@ -6,7 +6,8 @@
 // fails that. `from_list` adopts the list and `into_list` hands back the back half when it holds everything, so
 // under `burdin test`'s checking allocator (spec/allocators.md, AL9) neither allocates; `extend` grows once.
 
-test "alternating pops take linear time" [timeout(10000)] {
+#[timeout(10000)]
+test "alternating pops take linear time" {
     let mut d = Deque<i64>.new()
     let mut i: i64 = 0
     while i < 100000 {
@@ -112,7 +113,7 @@ struct Token {
 }
 
 Token : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         unsafe { DROPS = DROPS + 1 }
     }
 }

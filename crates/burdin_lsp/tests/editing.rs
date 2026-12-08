@@ -54,7 +54,7 @@ fn a_new_official_use_reloads_the_package() {
     // The fixture imports no official package, so its first publication reports nothing.
     let first = client.diagnostics(&uri, |_| true);
     assert!(first.is_empty(), "the fixture starts with diagnostics: {first:?}");
-    let edited = format!("use json\n\n{text}\nfn __official_probe() {{\n    let _ = json.to_string(1);\n}}\n");
+    let edited = format!("use json\n\n{text}\nfn __official_probe() {{\n    let _ = json.to_string(&1);\n}}\n");
     client.change(&uri, 2, &edited);
     // Without the reload this publication would carry E0002 `unknown module `json``.
     let after = client.diagnostics(&uri, |p| p.get("diagnostics").as_array().is_empty());
@@ -70,13 +70,13 @@ fn hover_shows_the_callee_of_an_incomplete_call() {
     client.diagnostics(&uri, |_| true);
     // Each case writes `let q = <expr>` before the `println` of `main`, then hovers the callee's name in `<expr>`.
     let cases: &[(&str, &str, &str)] = &[
-        ("sq.area", "area", "fn area(self): i32"),
-        ("sq.area(", "area", "fn area(self): i32"),
-        ("sq.area()", "area", "fn area(self): i32"),
-        ("sq.grow", "grow", "fn grow(mut self, by: i32)"),
-        ("sq.grow(", "grow", "fn grow(mut self, by: i32)"),
-        ("Square.area", "area", "fn area(self): i32"),
-        ("Square.area(", "area", "fn area(self): i32"),
+        ("sq.area", "area", "fn area(&self): i32"),
+        ("sq.area(", "area", "fn area(&self): i32"),
+        ("sq.area()", "area", "fn area(&self): i32"),
+        ("sq.grow", "grow", "fn grow(&mut self, by: i32)"),
+        ("sq.grow(", "grow", "fn grow(&mut self, by: i32)"),
+        ("Square.area", "area", "fn area(&self): i32"),
+        ("Square.area(", "area", "fn area(&self): i32"),
         ("json.from_str", "from_str", "fn from_str<T: Deserialize>(text: str): Result<T, DeError>"),
         ("json.from_str(", "from_str", "fn from_str<T: Deserialize>(text: str): Result<T, DeError>"),
         ("add", "add", "fn add(a: i32, b: i32): i32"),
@@ -111,14 +111,14 @@ fn hover_on_a_method_of_a_nested_receiver_shows_its_signature() {
     };
     let nested = "let body = resp.body.read_to_string()";
     let method = hover(&mut client, nested, "let body = resp.body.".len());
-    assert!(method.contains("fn read_to_string(self): Option<String>"), "{method}");
+    assert!(method.contains("fn read_to_string(&self): Option<String>"), "{method}");
     assert!(method.contains("Reads the whole body."), "{method}");
     let receiver = hover(&mut client, nested, "let body = ".len());
     assert!(receiver.contains("Response"), "{receiver}");
     let field = hover(&mut client, nested, "let body = resp.".len());
     assert!(field.contains("body: Body"), "{field}");
     let one = hover(&mut client, "let one = resp.read_to_string()", "let one = resp.".len());
-    assert!(one.contains("fn read_to_string(self): Option<String>"), "{one}");
+    assert!(one.contains("fn read_to_string(&self): Option<String>"), "{one}");
     assert_eq!(client.shutdown(), 0);
 }
 

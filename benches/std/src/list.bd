@@ -50,7 +50,7 @@ bench "extend 1M" {
 bench "extend_from 1M" {
     let mut dst = List<i32>.new()
     let src = make_list(1000000)
-    dst.extend_from(src)
+    dst.extend_from(&src)
     black_box(dst)
 }
 

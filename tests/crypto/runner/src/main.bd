@@ -56,7 +56,7 @@ struct Tally {
 }
 
 Tally {
-    fn check(mut self, name: str, ok: bool, detail: str) {
+    fn check(&mut self, name: str, ok: bool, detail: str) {
         self.cases = self.cases + 1
         if ok {
             println("{}: ok", name)
@@ -66,7 +66,7 @@ Tally {
         }
     }
 
-    fn same(mut self, name: str, got: List<u8>, want: List<u8>) {
+    fn same(&mut self, name: str, got: &List<u8>, want: &List<u8>) {
         let ok = constant_time_eq(got.as_slice(), want.as_slice())
         let detail = format("got {} want {}", got.to_hex(), want.to_hex())
         self.check(name, ok, detail.as_str())
@@ -159,21 +159,21 @@ fn incremental(name: str, msg: [u8], chunk: usize): List<u8> {
     }
 }
 
-fn run_hash(mut t: Tally, p: List<String>) {
+fn run_hash(t: &mut Tally, p: &List<String>) {
     let msg = field(p[2].as_str())
     let want = field(p[3].as_str())
     let alg = algorithm(p[1].as_str())
-    t.same(p[0].as_str(), alg.digest(msg.as_slice()), want.clone())
+    t.same(p[0].as_str(), &alg.digest(msg.as_slice()), &want.clone())
     t.same(
         tag(p[0].as_str(), " (one byte at a time)").as_str(),
-        incremental(p[1].as_str(), msg.as_slice(), 1),
-        want.clone(),
+        &incremental(p[1].as_str(), msg.as_slice(), 1),
+        &want.clone(),
     )
-    t.same(tag(p[0].as_str(), " (7-byte pieces)").as_str(), incremental(p[1].as_str(), msg.as_slice(), 7), want.clone())
-    t.same(tag(p[0].as_str(), " (whole)").as_str(), incremental(p[1].as_str(), msg.as_slice(), 100000), want)
+    t.same(tag(p[0].as_str(), " (7-byte pieces)").as_str(), &incremental(p[1].as_str(), msg.as_slice(), 7), &want.clone())
+    t.same(tag(p[0].as_str(), " (whole)").as_str(), &incremental(p[1].as_str(), msg.as_slice(), 100000), &want)
 }
 
-fn run_shake(mut t: Tally, p: List<String>) {
+fn run_shake(t: &mut Tally, p: &List<String>) {
     let parts: List<String> = p[1].split(":").collect()
     let out_len = usize.parse(parts[1].as_str()).unwrap()
     let msg = field(p[2].as_str())
@@ -182,15 +182,15 @@ fn run_shake(mut t: Tally, p: List<String>) {
     } else {
         shake256(msg.as_slice(), out_len)
     }
-    t.same(p[0].as_str(), got, field(p[3].as_str()))
+    t.same(p[0].as_str(), &got, &field(p[3].as_str()))
 }
 
-fn run_hmac(mut t: Tally, p: List<String>) {
+fn run_hmac(t: &mut Tally, p: &List<String>) {
     let alg = algorithm(p[1].as_str())
     let key = field(p[2].as_str())
     let msg = field(p[3].as_str())
     let want = field(p[4].as_str())
-    t.same(p[0].as_str(), hmac(alg, key.as_slice(), msg.as_slice()), want.clone())
+    t.same(p[0].as_str(), &hmac(alg, key.as_slice(), msg.as_slice()), &want.clone())
     t.check(
         tag(p[0].as_str(), " (verify)").as_str(),
         hmac_verify(alg, key.as_slice(), msg.as_slice(), want.as_slice()),
@@ -205,7 +205,7 @@ fn run_hmac(mut t: Tally, p: List<String>) {
     )
 }
 
-fn run_hkdf(mut t: Tally, p: List<String>) {
+fn run_hkdf(t: &mut Tally, p: &List<String>) {
     let alg = algorithm(p[1].as_str())
     let length = usize.parse(p[5].as_str()).unwrap()
     let got = hkdf(
@@ -215,37 +215,37 @@ fn run_hkdf(mut t: Tally, p: List<String>) {
         field(p[4].as_str()).as_slice(),
         length,
     )
-    t.same(p[0].as_str(), got.unwrap(), field(p[6].as_str()))
+    t.same(p[0].as_str(), &got.unwrap(), &field(p[6].as_str()))
 }
 
-fn run_pbkdf2(mut t: Tally, p: List<String>) {
+fn run_pbkdf2(t: &mut Tally, p: &List<String>) {
     let alg = algorithm(p[1].as_str())
     let iterations = u32.parse(p[4].as_str()).unwrap()
     let length = usize.parse(p[5].as_str()).unwrap()
     let got = pbkdf2(alg, field(p[2].as_str()).as_slice(), field(p[3].as_str()).as_slice(), iterations, length)
-    t.same(p[0].as_str(), got.unwrap(), field(p[6].as_str()))
+    t.same(p[0].as_str(), &got.unwrap(), &field(p[6].as_str()))
 }
 
-fn run_chacha20(mut t: Tally, p: List<String>) {
+fn run_chacha20(t: &mut Tally, p: &List<String>) {
     let counter = u32.parse(p[3].as_str()).unwrap()
     let data = field(p[4].as_str())
     let got = chacha20_xor(field(p[1].as_str()).as_slice(), field(p[2].as_str()).as_slice(), counter, data.as_slice())
     let out = got.unwrap()
-    t.same(p[0].as_str(), out.clone(), field(p[5].as_str()))
+    t.same(p[0].as_str(), &out.clone(), &field(p[5].as_str()))
     let back = chacha20_xor(field(p[1].as_str()).as_slice(), field(p[2].as_str()).as_slice(), counter, out.as_slice())
-    t.same(tag(p[0].as_str(), " (decrypt)").as_str(), back.unwrap(), data)
+    t.same(tag(p[0].as_str(), " (decrypt)").as_str(), &back.unwrap(), &data)
 }
 
-fn run_hchacha20(mut t: Tally, p: List<String>) {
+fn run_hchacha20(t: &mut Tally, p: &List<String>) {
     let got = hchacha20(field(p[1].as_str()).as_slice(), field(p[2].as_str()).as_slice())
-    t.same(p[0].as_str(), got.unwrap(), field(p[3].as_str()))
+    t.same(p[0].as_str(), &got.unwrap(), &field(p[3].as_str()))
 }
 
-fn run_poly1305(mut t: Tally, p: List<String>) {
+fn run_poly1305(t: &mut Tally, p: &List<String>) {
     let key = field(p[1].as_str())
     let msg = field(p[2].as_str())
     let want = field(p[3].as_str())
-    t.same(p[0].as_str(), poly1305(key.as_slice(), msg.as_slice()).unwrap(), want.clone())
+    t.same(p[0].as_str(), &poly1305(key.as_slice(), msg.as_slice()).unwrap(), &want.clone())
     // the incremental form, in odd pieces
     let mut mac = Poly1305.new(key.as_slice()).unwrap()
     let mut pos: usize = 0
@@ -257,7 +257,7 @@ fn run_poly1305(mut t: Tally, p: List<String>) {
         mac.update(msg.as_slice()[pos..end])
         pos = end
     }
-    t.same(tag(p[0].as_str(), " (5-byte pieces)").as_str(), mac.finish(), want)
+    t.same(tag(p[0].as_str(), " (5-byte pieces)").as_str(), &mac.finish(), &want)
 }
 
 fn seal(alg: str, key: [u8], nonce: [u8], aad: [u8], plain: [u8]): List<u8> {
@@ -276,7 +276,7 @@ fn open(alg: str, key: [u8], nonce: [u8], aad: [u8], sealed: [u8]): Result<List<
     }
 }
 
-fn run_aead(mut t: Tally, p: List<String>) {
+fn run_aead(t: &mut Tally, p: &List<String>) {
     let alg = p[1].as_str()
     let key = field(p[2].as_str())
     let nonce = field(p[3].as_str())
@@ -285,9 +285,9 @@ fn run_aead(mut t: Tally, p: List<String>) {
     let want = field(p[6].as_str())
     let name = p[0].as_str()
     let sealed = seal(alg, key.as_slice(), nonce.as_slice(), aad.as_slice(), plain.as_slice())
-    t.same(name, sealed, want.clone())
+    t.same(name, &sealed, &want.clone())
     match open(alg, key.as_slice(), nonce.as_slice(), aad.as_slice(), want.as_slice()) {
-        Result.Ok(back) => t.same(tag(name, " (open)").as_str(), back, plain),
+        Result.Ok(back) => t.same(tag(name, " (open)").as_str(), &back, &plain),
         Result.Err(e) => t.check(tag(name, " (open)").as_str(), false, e.to_string()),
     }
     let mut flipped = want.clone()
@@ -320,58 +320,58 @@ fn run_aead(mut t: Tally, p: List<String>) {
     )
 }
 
-fn run_aes_ecb(mut t: Tally, p: List<String>) {
+fn run_aes_ecb(t: &mut Tally, p: &List<String>) {
     let aes = Aes.new(field(p[2].as_str()).as_slice()).unwrap()
     let block = field(p[4].as_str())
     let enc = aes.encrypt_block(block.as_slice())
-    t.same(p[0].as_str(), enc.clone(), field(p[5].as_str()))
-    t.same(tag(p[0].as_str(), " (decrypt)").as_str(), aes.decrypt_block(enc.as_slice()), block)
+    t.same(p[0].as_str(), &enc.clone(), &field(p[5].as_str()))
+    t.same(tag(p[0].as_str(), " (decrypt)").as_str(), &aes.decrypt_block(enc.as_slice()), &block)
 }
 
-fn run_aes_ctr(mut t: Tally, p: List<String>) {
+fn run_aes_ctr(t: &mut Tally, p: &List<String>) {
     let key = field(p[2].as_str())
     let iv = field(p[3].as_str())
     let plain = field(p[4].as_str())
     let out = aes_ctr_xor(key.as_slice(), iv.as_slice(), plain.as_slice()).unwrap()
-    t.same(p[0].as_str(), out.clone(), field(p[5].as_str()))
+    t.same(p[0].as_str(), &out.clone(), &field(p[5].as_str()))
     t.same(
         tag(p[0].as_str(), " (decrypt)").as_str(),
-        aes_ctr_xor(key.as_slice(), iv.as_slice(), out.as_slice()).unwrap(),
-        plain,
+        &aes_ctr_xor(key.as_slice(), iv.as_slice(), out.as_slice()).unwrap(),
+        &plain,
     )
 }
 
-fn run_aes_cbc(mut t: Tally, p: List<String>) {
+fn run_aes_cbc(t: &mut Tally, p: &List<String>) {
     let key = field(p[2].as_str())
     let iv = field(p[3].as_str())
     let plain = field(p[4].as_str())
     let want = field(p[5].as_str())
-    t.same(p[0].as_str(), aes_cbc_encrypt(key.as_slice(), iv.as_slice(), plain.as_slice()).unwrap(), want.clone())
+    t.same(p[0].as_str(), &aes_cbc_encrypt(key.as_slice(), iv.as_slice(), plain.as_slice()).unwrap(), &want.clone())
     t.same(
         tag(p[0].as_str(), " (decrypt)").as_str(),
-        aes_cbc_decrypt(key.as_slice(), iv.as_slice(), want.as_slice()).unwrap(),
-        plain,
+        &aes_cbc_decrypt(key.as_slice(), iv.as_slice(), want.as_slice()).unwrap(),
+        &plain,
     )
 }
 
-fn run_x25519_dh(mut t: Tally, p: List<String>) {
+fn run_x25519_dh(t: &mut Tally, p: &List<String>) {
     let got = x25519(field(p[1].as_str()).as_slice(), field(p[2].as_str()).as_slice())
-    t.same(p[0].as_str(), got.unwrap(), field(p[3].as_str()))
+    t.same(p[0].as_str(), &got.unwrap(), &field(p[3].as_str()))
 }
 
-fn run_x25519_public(mut t: Tally, p: List<String>) {
+fn run_x25519_public(t: &mut Tally, p: &List<String>) {
     let got = x25519_public_key(field(p[1].as_str()).as_slice())
-    t.same(p[0].as_str(), got.unwrap(), field(p[2].as_str()))
+    t.same(p[0].as_str(), &got.unwrap(), &field(p[2].as_str()))
 }
 
-fn run_ed25519(mut t: Tally, p: List<String>) {
+fn run_ed25519(t: &mut Tally, p: &List<String>) {
     let seed = field(p[1].as_str())
     let public = field(p[2].as_str())
     let msg = field(p[3].as_str())
     let sig = field(p[4].as_str())
     let name = p[0].as_str()
-    t.same(tag(name, " (public key)").as_str(), ed25519_public_key(seed.as_slice()).unwrap(), public.clone())
-    t.same(name, ed25519_sign(seed.as_slice(), msg.as_slice()).unwrap(), sig.clone())
+    t.same(tag(name, " (public key)").as_str(), &ed25519_public_key(seed.as_slice()).unwrap(), &public.clone())
+    t.same(name, &ed25519_sign(seed.as_slice(), msg.as_slice()).unwrap(), &sig.clone())
     t.check(
         tag(name, " (verify)").as_str(),
         ed25519_verify(public.as_slice(), msg.as_slice(), sig.as_slice()),
@@ -410,8 +410,8 @@ fn zeros(n: usize): List<u8> {
     out
 }
 
-fn message(result: Result<List<u8>, CryptoError>): String {
-    match result {
+fn message(result: &Result<List<u8>, CryptoError>): String {
+    match *result {
         Result.Ok(_) => "ok".to_string(),
         Result.Err(e) => e.to_string(),
     }
@@ -429,49 +429,49 @@ fn scenario(name: str): String {
             Result.Ok(_) => "ok".to_string(),
             Result.Err(e) => e.to_string(),
         }
-        "aes_ctr_iv_8" => message(aes_ctr_xor(key16.as_slice(), zeros(8).as_slice(), nothing.as_slice())),
-        "aes_cbc_iv_8" => message(aes_cbc_encrypt(key16.as_slice(), zeros(8).as_slice(), nothing.as_slice())),
-        "cbc_length" => message(aes_cbc_decrypt(key16.as_slice(), iv16.as_slice(), zeros(15).as_slice())),
-        "cbc_empty" => message(aes_cbc_decrypt(key16.as_slice(), iv16.as_slice(), nothing.as_slice())),
-        "cbc_padding" => message(aes_cbc_decrypt(key16.as_slice(), iv16.as_slice(), zeros(16).as_slice())),
+        "aes_ctr_iv_8" => message(&aes_ctr_xor(key16.as_slice(), zeros(8).as_slice(), nothing.as_slice())),
+        "aes_cbc_iv_8" => message(&aes_cbc_encrypt(key16.as_slice(), zeros(8).as_slice(), nothing.as_slice())),
+        "cbc_length" => message(&aes_cbc_decrypt(key16.as_slice(), iv16.as_slice(), zeros(15).as_slice())),
+        "cbc_empty" => message(&aes_cbc_decrypt(key16.as_slice(), iv16.as_slice(), nothing.as_slice())),
+        "cbc_padding" => message(&aes_cbc_decrypt(key16.as_slice(), iv16.as_slice(), zeros(16).as_slice())),
         "gcm_nonce_8" => message(
-            aes_gcm_seal(key16.as_slice(), zeros(8).as_slice(), nothing.as_slice(), nothing.as_slice()),
+            &aes_gcm_seal(key16.as_slice(), zeros(8).as_slice(), nothing.as_slice(), nothing.as_slice()),
         ),
         "gcm_short" => message(
-            aes_gcm_open(key16.as_slice(), nonce12.as_slice(), nothing.as_slice(), zeros(10).as_slice()),
+            &aes_gcm_open(key16.as_slice(), nonce12.as_slice(), nothing.as_slice(), zeros(10).as_slice()),
         ),
         "gcm_tampered" => message(
-            aes_gcm_open(key16.as_slice(), nonce12.as_slice(), nothing.as_slice(), zeros(16).as_slice()),
+            &aes_gcm_open(key16.as_slice(), nonce12.as_slice(), nothing.as_slice(), zeros(16).as_slice()),
         ),
-        "chacha_key_31" => message(chacha20_xor(zeros(31).as_slice(), nonce12.as_slice(), 0, nothing.as_slice())),
-        "chacha_nonce_13" => message(chacha20_xor(key32.as_slice(), zeros(13).as_slice(), 0, nothing.as_slice())),
+        "chacha_key_31" => message(&chacha20_xor(zeros(31).as_slice(), nonce12.as_slice(), 0, nothing.as_slice())),
+        "chacha_nonce_13" => message(&chacha20_xor(key32.as_slice(), zeros(13).as_slice(), 0, nothing.as_slice())),
         "chacha_aead_nonce_8" => message(
-            chacha20_poly1305_seal(key32.as_slice(), zeros(8).as_slice(), nothing.as_slice(), nothing.as_slice()),
+            &chacha20_poly1305_seal(key32.as_slice(), zeros(8).as_slice(), nothing.as_slice(), nothing.as_slice()),
         ),
         "xchacha_nonce_12" => message(
-            xchacha20_poly1305_seal(key32.as_slice(), nonce12.as_slice(), nothing.as_slice(), nothing.as_slice()),
+            &xchacha20_poly1305_seal(key32.as_slice(), nonce12.as_slice(), nothing.as_slice(), nothing.as_slice()),
         ),
         "chacha_open_short" => message(
-            chacha20_poly1305_open(key32.as_slice(), nonce12.as_slice(), nothing.as_slice(), zeros(15).as_slice()),
+            &chacha20_poly1305_open(key32.as_slice(), nonce12.as_slice(), nothing.as_slice(), zeros(15).as_slice()),
         ),
         "chacha_open_tampered" => message(
-            chacha20_poly1305_open(key32.as_slice(), nonce12.as_slice(), nothing.as_slice(), zeros(16).as_slice()),
+            &chacha20_poly1305_open(key32.as_slice(), nonce12.as_slice(), nothing.as_slice(), zeros(16).as_slice()),
         ),
-        "poly1305_key_31" => message(poly1305(zeros(31).as_slice(), nothing.as_slice())),
+        "poly1305_key_31" => message(&poly1305(zeros(31).as_slice(), nothing.as_slice())),
         "hkdf_too_long" => message(
-            hkdf(HashAlg.Sha256, nothing.as_slice(), key16.as_slice(), nothing.as_slice(), 8161),
+            &hkdf(HashAlg.Sha256, nothing.as_slice(), key16.as_slice(), nothing.as_slice(), 8161),
         ),
         "hkdf_longest" => format(
             "{}",
             hkdf(HashAlg.Sha256, nothing.as_slice(), key16.as_slice(), nothing.as_slice(), 8160).unwrap().len(),
         ),
-        "pbkdf2_zero" => message(pbkdf2(HashAlg.Sha256, key16.as_slice(), key16.as_slice(), 0, 16)),
-        "x25519_key_31" => message(x25519(zeros(31).as_slice(), key32.as_slice())),
-        "x25519_point_31" => message(x25519(key32.as_slice(), zeros(31).as_slice())),
-        "x25519_zero_point" => message(x25519(key32.as_slice(), key32.as_slice())),
-        "x25519_public_31" => message(x25519_public_key(zeros(31).as_slice())),
-        "ed25519_seed_31" => message(ed25519_public_key(zeros(31).as_slice())),
-        "ed25519_sign_seed_33" => message(ed25519_sign(zeros(33).as_slice(), nothing.as_slice())),
+        "pbkdf2_zero" => message(&pbkdf2(HashAlg.Sha256, key16.as_slice(), key16.as_slice(), 0, 16)),
+        "x25519_key_31" => message(&x25519(zeros(31).as_slice(), key32.as_slice())),
+        "x25519_point_31" => message(&x25519(key32.as_slice(), zeros(31).as_slice())),
+        "x25519_zero_point" => message(&x25519(key32.as_slice(), key32.as_slice())),
+        "x25519_public_31" => message(&x25519_public_key(zeros(31).as_slice())),
+        "ed25519_seed_31" => message(&ed25519_public_key(zeros(31).as_slice())),
+        "ed25519_sign_seed_33" => message(&ed25519_sign(zeros(33).as_slice(), nothing.as_slice())),
         "ed25519_verify_short_key" => format(
             "verify={}",
             ed25519_verify(zeros(31).as_slice(), nothing.as_slice(), zeros(64).as_slice()),
@@ -488,7 +488,7 @@ fn scenario(name: str): String {
     }
 }
 
-fn run_errors(mut t: Tally, p: List<String>) {
+fn run_errors(t: &mut Tally, p: &List<String>) {
     let got = scenario(p[0].as_str())
     t.check(p[0].as_str(), got.as_str() == p[1].as_str(), format("got {:?} want {:?}", got, p[1]).as_str())
 }
@@ -505,22 +505,22 @@ fn main() {
         }
         let p: List<String> = trimmed.split("|").collect()
         match mode.as_str() {
-            "hash" => run_hash(mut t, p),
-            "shake" => run_shake(mut t, p),
-            "hmac" => run_hmac(mut t, p),
-            "hkdf" => run_hkdf(mut t, p),
-            "pbkdf2" => run_pbkdf2(mut t, p),
-            "chacha20" => run_chacha20(mut t, p),
-            "hchacha20" => run_hchacha20(mut t, p),
-            "poly1305" => run_poly1305(mut t, p),
-            "aead" => run_aead(mut t, p),
-            "aes_ecb" => run_aes_ecb(mut t, p),
-            "aes_ctr" => run_aes_ctr(mut t, p),
-            "aes_cbc" => run_aes_cbc(mut t, p),
-            "x25519_dh" => run_x25519_dh(mut t, p),
-            "x25519_public" => run_x25519_public(mut t, p),
-            "ed25519" => run_ed25519(mut t, p),
-            "errors" => run_errors(mut t, p),
+            "hash" => run_hash(&mut t, &p),
+            "shake" => run_shake(&mut t, &p),
+            "hmac" => run_hmac(&mut t, &p),
+            "hkdf" => run_hkdf(&mut t, &p),
+            "pbkdf2" => run_pbkdf2(&mut t, &p),
+            "chacha20" => run_chacha20(&mut t, &p),
+            "hchacha20" => run_hchacha20(&mut t, &p),
+            "poly1305" => run_poly1305(&mut t, &p),
+            "aead" => run_aead(&mut t, &p),
+            "aes_ecb" => run_aes_ecb(&mut t, &p),
+            "aes_ctr" => run_aes_ctr(&mut t, &p),
+            "aes_cbc" => run_aes_cbc(&mut t, &p),
+            "x25519_dh" => run_x25519_dh(&mut t, &p),
+            "x25519_public" => run_x25519_public(&mut t, &p),
+            "ed25519" => run_ed25519(&mut t, &p),
+            "errors" => run_errors(&mut t, &p),
             _ => panic("unknown mode {mode}"),
         }
     }

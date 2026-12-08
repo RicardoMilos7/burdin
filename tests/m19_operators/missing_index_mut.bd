@@ -7,7 +7,7 @@ struct Row {
 }
 
 Row: Index<i32> {
-    fn index(self, i: usize): &i32 {
+    fn index(&self, i: usize): &i32 {
         &self.cells[i]
     }
 }

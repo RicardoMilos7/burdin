@@ -6,7 +6,7 @@ version = 1
 name = "args"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:9c81b573523309f7754322cf06688b493c5d3043370c31c647749af032d5289c"
+checksum = "sha256:4a8f7c17ac16209c27619d042fe49094f833efc88d4b09ffa6426ec35900f9b5"
 dependencies = []
 
 [[package]]

@@ -50,7 +50,7 @@ Option<C> : FromIterator<Option<T>> where C: FromIterator<T> {
     /// let gap: Option<List<i32>> = [Option.Some(1), Option.None].into_iter().collect()
     /// assert(gap.is_none())
     /// ```
-    fn from_iter<I: Iterator<Option<T>>>(own iter: I): Option<C> {
+    fn from_iter<I: Iterator<Option<T>>>(iter: I): Option<C> {
         option_from_iter(iter)
     }
 }
@@ -62,7 +62,7 @@ Result<C, E> : FromIterator<Result<T, E>> where C: FromIterator<T> {
     /// let parsed: Result<List<i32>, ParseIntError> = ["1", "2"].into_iter().map(|s| i32.parse(s)).collect()
     /// assert_eq(parsed.unwrap()[1], 2)
     /// ```
-    fn from_iter<I: Iterator<Result<T, E>>>(own iter: I): Result<C, E> {
+    fn from_iter<I: Iterator<Result<T, E>>>(iter: I): Result<C, E> {
         result_from_iter(iter)
     }
 }
@@ -75,8 +75,8 @@ Result<C, E> : FromIterator<Result<T, E>> where C: FromIterator<T> {
 /// let a: Option<i32> = Option.Some(1)
 /// assert(a.is_some())
 /// ```
-fn Option<T>.is_some(self): bool {
-    match self {
+fn Option<T>.is_some(&self): bool {
+    match *self {
         Option.Some(_) => true,
         Option.None => false,
     }
@@ -88,8 +88,8 @@ fn Option<T>.is_some(self): bool {
 /// let a: Option<i32> = Option.None
 /// assert(a.is_none())
 /// ```
-fn Option<T>.is_none(self): bool {
-    match self {
+fn Option<T>.is_none(&self): bool {
+    match *self {
         Option.Some(_) => false,
         Option.None => true,
     }
@@ -102,7 +102,7 @@ fn Option<T>.is_none(self): bool {
 /// assert_eq(a.unwrap(), 4)
 /// ```
 #[track_caller]
-fn Option<T>.unwrap(own self): T {
+fn Option<T>.unwrap(self): T {
     match self {
         Option.Some(x) => x,
         Option.None => panic("called `unwrap` on a `None` value"),
@@ -116,7 +116,7 @@ fn Option<T>.unwrap(own self): T {
 /// assert_eq(a.expect("a value"), 4)
 /// ```
 #[track_caller]
-fn Option<T>.expect(own self, message: str): T {
+fn Option<T>.expect(self, message: str): T {
     match self {
         Option.Some(x) => x,
         Option.None => panic(message),
@@ -129,7 +129,7 @@ fn Option<T>.expect(own self, message: str): T {
 /// let a: Option<i32> = Option.Some(2)
 /// assert_eq(a.map(|v| v * 10), Option.Some(20))
 /// ```
-fn Option<T>.map<U, F: FnOnce(T): U>(own self, own f: F): Option<U> {
+fn Option<T>.map<U, F: FnOnce(T): U>(self, f: F): Option<U> {
     match self {
         Option.Some(x) => Option.Some(f(x)),
         Option.None => Option.None,
@@ -143,7 +143,7 @@ fn Option<T>.map<U, F: FnOnce(T): U>(own self, own f: F): Option<U> {
 /// let half = a.and_then(|v| if v % 2 == 0 { Option.Some(v / 2) } else { Option.None })
 /// assert_eq(half, Option.Some(2))
 /// ```
-fn Option<T>.and_then<U, F: FnOnce(T): Option<U>>(own self, own f: F): Option<U> {
+fn Option<T>.and_then<U, F: FnOnce(T): Option<U>>(self, f: F): Option<U> {
     match self {
         Option.Some(x) => f(x),
         Option.None => Option.None,
@@ -156,7 +156,7 @@ fn Option<T>.and_then<U, F: FnOnce(T): Option<U>>(own self, own f: F): Option<U>
 /// let a: Option<i32> = Option.None
 /// assert_eq(a.or_else(|| Option.Some(7)), Option.Some(7))
 /// ```
-fn Option<T>.or_else<F: FnOnce(): Option<T>>(own self, own f: F): Option<T> {
+fn Option<T>.or_else<F: FnOnce(): Option<T>>(self, f: F): Option<T> {
     match self {
         Option.Some(x) => Option.Some(x),
         Option.None => f(),
@@ -169,7 +169,7 @@ fn Option<T>.or_else<F: FnOnce(): Option<T>>(own self, own f: F): Option<T> {
 /// let a: Option<i32> = Option.None
 /// assert_eq(a.or(Option.Some(3)), Option.Some(3))
 /// ```
-fn Option<T>.or(own self, own other: Option<T>): Option<T> {
+fn Option<T>.or(self, other: Option<T>): Option<T> {
     match self {
         Option.Some(x) => Option.Some(x),
         Option.None => other,
@@ -182,7 +182,7 @@ fn Option<T>.or(own self, own other: Option<T>): Option<T> {
 /// let a: Option<i32> = Option.Some(1)
 /// assert_eq(a.and(Option.Some(2)), Option.Some(2))
 /// ```
-fn Option<T>.and<U>(own self, own other: Option<U>): Option<U> {
+fn Option<T>.and<U>(self, other: Option<U>): Option<U> {
     match self {
         Option.Some(_) => other,
         Option.None => Option.None,
@@ -196,7 +196,7 @@ fn Option<T>.and<U>(own self, own other: Option<U>): Option<U> {
 /// let b: Option<i32> = Option.None
 /// assert_eq(a.xor(b), Option.Some(1))
 /// ```
-fn Option<T>.xor(own self, own other: Option<T>): Option<T> {
+fn Option<T>.xor(self, other: Option<T>): Option<T> {
     match self {
         Option.Some(x) => match other {
             Option.Some(_) => Option.None,
@@ -213,7 +213,7 @@ fn Option<T>.xor(own self, own other: Option<T>): Option<T> {
 /// let b: Option<char> = Option.Some('x')
 /// assert_eq(a.zip(b), Option.Some((1, 'x')))
 /// ```
-fn Option<T>.zip<U>(own self, own other: Option<U>): Option<(T, U)> {
+fn Option<T>.zip<U>(self, other: Option<U>): Option<(T, U)> {
     match self {
         Option.Some(a) => match other {
             Option.Some(b) => Option.Some((a, b)),
@@ -229,7 +229,7 @@ fn Option<T>.zip<U>(own self, own other: Option<U>): Option<(T, U)> {
 /// let a: Option<i32> = Option.None
 /// assert_eq(a.unwrap_or(9), 9)
 /// ```
-fn Option<T>.unwrap_or(own self, own default: T): T {
+fn Option<T>.unwrap_or(self, default: T): T {
     match self {
         Option.Some(x) => x,
         Option.None => default,
@@ -242,7 +242,7 @@ fn Option<T>.unwrap_or(own self, own default: T): T {
 /// let a: Option<i32> = Option.None
 /// assert_eq(a.unwrap_or_else(|| 4 * 2), 8)
 /// ```
-fn Option<T>.unwrap_or_else<F: FnOnce(): T>(own self, own f: F): T {
+fn Option<T>.unwrap_or_else<F: FnOnce(): T>(self, f: F): T {
     match self {
         Option.Some(x) => x,
         Option.None => f(),
@@ -257,7 +257,7 @@ fn Option<T>.unwrap_or_else<F: FnOnce(): T>(own self, own f: F): T {
 /// assert_eq(a.unwrap_or_default(), 0)
 /// assert_eq(b.unwrap_or_default(), String.from("kept"))
 /// ```
-fn Option<T>.unwrap_or_default(own self): T where T: Default {
+fn Option<T>.unwrap_or_default(self): T where T: Default {
     match self {
         Option.Some(x) => x,
         Option.None => T.default(),
@@ -270,7 +270,7 @@ fn Option<T>.unwrap_or_default(own self): T where T: Default {
 /// let a: Option<i32> = Option.Some(3)
 /// assert_eq(a.map_or(0, |v| v + 1), 4)
 /// ```
-fn Option<T>.map_or<U, F: FnOnce(T): U>(own self, own default: U, own f: F): U {
+fn Option<T>.map_or<U, F: FnOnce(T): U>(self, default: U, f: F): U {
     match self {
         Option.Some(x) => f(x),
         Option.None => default,
@@ -283,7 +283,7 @@ fn Option<T>.map_or<U, F: FnOnce(T): U>(own self, own default: U, own f: F): U {
 /// let a: Option<i32> = Option.None
 /// assert_eq(a.map_or_else(|| -1, |v| v + 1), -1)
 /// ```
-fn Option<T>.map_or_else<U, D: FnOnce(): U, F: FnOnce(T): U>(own self, own default: D, own f: F): U {
+fn Option<T>.map_or_else<U, D: FnOnce(): U, F: FnOnce(T): U>(self, default: D, f: F): U {
     match self {
         Option.Some(x) => f(x),
         Option.None => default(),
@@ -296,7 +296,7 @@ fn Option<T>.map_or_else<U, D: FnOnce(): U, F: FnOnce(T): U>(own self, own defau
 /// let a: Option<i32> = Option.None
 /// assert(a.ok_or(String.from("missing")).is_err())
 /// ```
-fn Option<T>.ok_or<E>(own self, own err: E): Result<T, E> {
+fn Option<T>.ok_or<E>(self, err: E): Result<T, E> {
     match self {
         Option.Some(x) => Result.Ok(x),
         Option.None => Result.Err(err),
@@ -309,7 +309,7 @@ fn Option<T>.ok_or<E>(own self, own err: E): Result<T, E> {
 /// let a: Option<i32> = Option.Some(5)
 /// assert_eq(a.ok_or_else(|| String.from("missing")).unwrap(), 5)
 /// ```
-fn Option<T>.ok_or_else<E, F: FnOnce(): E>(own self, own f: F): Result<T, E> {
+fn Option<T>.ok_or_else<E, F: FnOnce(): E>(self, f: F): Result<T, E> {
     match self {
         Option.Some(x) => Result.Ok(x),
         Option.None => Result.Err(f()),
@@ -323,7 +323,7 @@ fn Option<T>.ok_or_else<E, F: FnOnce(): E>(own self, own f: F): Result<T, E> {
 /// assert_eq(a.filter(|v| *v > 3), Option.Some(4))
 /// assert(a.filter(|v| *v > 10).is_none())
 /// ```
-fn Option<T>.filter<F: FnOnce(&T): bool>(own self, own f: F): Option<T> {
+fn Option<T>.filter<F: FnOnce(&T): bool>(self, f: F): Option<T> {
     match self {
         Option.Some(x) => {
             if f(&x) {
@@ -342,8 +342,8 @@ fn Option<T>.filter<F: FnOnce(&T): bool>(own self, own f: F): Option<T> {
 /// let a: Option<i32> = Option.Some(3)
 /// assert(a.is_some_and(|v| *v == 3))
 /// ```
-fn Option<T>.is_some_and<F: FnOnce(&T): bool>(self, own f: F): bool {
-    match self {
+fn Option<T>.is_some_and<F: FnOnce(&T): bool>(&self, f: F): bool {
+    match *self {
         Option.Some(x) => f(&x),
         Option.None => false,
     }
@@ -356,8 +356,8 @@ fn Option<T>.is_some_and<F: FnOnce(&T): bool>(self, own f: F): bool {
 /// assert(a.is_none_or(|v| *v > 0))
 /// assert(Option.Some(-1).is_none_or(|v| *v > 0) == false)
 /// ```
-fn Option<T>.is_none_or<F: FnOnce(&T): bool>(self, own f: F): bool {
-    match self {
+fn Option<T>.is_none_or<F: FnOnce(&T): bool>(&self, f: F): bool {
+    match *self {
         Option.Some(x) => f(&x),
         Option.None => true,
     }
@@ -371,8 +371,8 @@ fn Option<T>.is_none_or<F: FnOnce(&T): bool>(self, own f: F): bool {
 /// assert_eq(taken, Option.Some(2))
 /// assert(a.is_none())
 /// ```
-fn Option<T>.take(mut self): Option<T> {
-    mem.replace(mut self, Option.None)
+fn Option<T>.take(&mut self): Option<T> {
+    mem.replace(self, Option.None)
 }
 
 /// Stores `value` and returns the value that was there.
@@ -383,8 +383,8 @@ fn Option<T>.take(mut self): Option<T> {
 /// assert_eq(old, Option.Some(2))
 /// assert_eq(a, Option.Some(5))
 /// ```
-fn Option<T>.replace(mut self, own value: T): Option<T> {
-    mem.replace(mut self, Option.Some(value))
+fn Option<T>.replace(&mut self, value: T): Option<T> {
+    mem.replace(self, Option.Some(value))
 }
 
 /// The value of the inner `Some`; a `None` at either level gives `None`.
@@ -395,7 +395,7 @@ fn Option<T>.replace(mut self, own value: T): Option<T> {
 /// assert_eq(a.flatten(), Option.Some(4))
 /// assert(b.flatten().is_none())
 /// ```
-fn Option<Option<T>>.flatten(own self): Option<T> {
+fn Option<Option<T>>.flatten(self): Option<T> {
     match self {
         Option.Some(inner) => inner,
         Option.None => Option.None,
@@ -410,8 +410,8 @@ fn Option<Option<T>>.flatten(own self): Option<T> {
 /// let r: Result<i32, String> = Result.Ok(1)
 /// assert(r.is_ok())
 /// ```
-fn Result<T, E>.is_ok(self): bool {
-    match self {
+fn Result<T, E>.is_ok(&self): bool {
+    match *self {
         Result.Ok(_) => true,
         Result.Err(_) => false,
     }
@@ -423,8 +423,8 @@ fn Result<T, E>.is_ok(self): bool {
 /// let r: Result<i32, String> = Result.Err(String.from("no"))
 /// assert(r.is_err())
 /// ```
-fn Result<T, E>.is_err(self): bool {
-    match self {
+fn Result<T, E>.is_err(&self): bool {
+    match *self {
         Result.Ok(_) => false,
         Result.Err(_) => true,
     }
@@ -437,7 +437,7 @@ fn Result<T, E>.is_err(self): bool {
 /// assert_eq(r.unwrap(), 4)
 /// ```
 #[track_caller]
-fn Result<T, E>.unwrap(own self): T {
+fn Result<T, E>.unwrap(self): T {
     match self {
         Result.Ok(x) => x,
         Result.Err(_) => panic("called `unwrap` on a `Err` value"),
@@ -451,7 +451,7 @@ fn Result<T, E>.unwrap(own self): T {
 /// assert_eq(r.expect("a value"), 4)
 /// ```
 #[track_caller]
-fn Result<T, E>.expect(own self, message: str): T {
+fn Result<T, E>.expect(self, message: str): T {
     match self {
         Result.Ok(x) => x,
         Result.Err(_) => panic(message),
@@ -464,7 +464,7 @@ fn Result<T, E>.expect(own self, message: str): T {
 /// let r: Result<i32, String> = Result.Ok(2)
 /// assert_eq(r.map(|v| v * 3).unwrap(), 6)
 /// ```
-fn Result<T, E>.map<U, F: FnOnce(T): U>(own self, own f: F): Result<U, E> {
+fn Result<T, E>.map<U, F: FnOnce(T): U>(self, f: F): Result<U, E> {
     match self {
         Result.Ok(x) => Result.Ok(f(x)),
         Result.Err(e) => Result.Err(e),
@@ -479,7 +479,7 @@ fn Result<T, E>.map<U, F: FnOnce(T): U>(own self, own f: F): Result<U, E> {
 /// let m: Result<i32, usize> = r.map_err(|e| e.len())
 /// assert_eq(m.unwrap_err(), 3)
 /// ```
-fn Result<T, E>.map_err<G, F: FnOnce(E): G>(own self, own f: F): Result<T, G> {
+fn Result<T, E>.map_err<G, F: FnOnce(E): G>(self, f: F): Result<T, G> {
     match self {
         Result.Ok(x) => Result.Ok(x),
         Result.Err(e) => Result.Err(f(e)),
@@ -496,7 +496,7 @@ fn Result<T, E>.map_err<G, F: FnOnce(E): G>(own self, own f: F): Result<T, G> {
 /// let quartered: Result<i32, String> = r.and_then(half)
 /// assert_eq(quartered.unwrap(), 4)
 /// ```
-fn Result<T, E>.and_then<U, F: FnOnce(T): Result<U, E>>(own self, own f: F): Result<U, E> {
+fn Result<T, E>.and_then<U, F: FnOnce(T): Result<U, E>>(self, f: F): Result<U, E> {
     match self {
         Result.Ok(x) => f(x),
         Result.Err(e) => Result.Err(e),
@@ -513,7 +513,7 @@ fn Result<T, E>.and_then<U, F: FnOnce(T): Result<U, E>>(own self, own f: F): Res
 /// let recovered: Result<i32, String> = r.or_else(recover)
 /// assert_eq(recovered.unwrap(), 4)
 /// ```
-fn Result<T, E>.or_else<G, F: FnOnce(E): Result<T, G>>(own self, own f: F): Result<T, G> {
+fn Result<T, E>.or_else<G, F: FnOnce(E): Result<T, G>>(self, f: F): Result<T, G> {
     match self {
         Result.Ok(x) => Result.Ok(x),
         Result.Err(e) => f(e),
@@ -526,7 +526,7 @@ fn Result<T, E>.or_else<G, F: FnOnce(E): Result<T, G>>(own self, own f: F): Resu
 /// let r: Result<i32, String> = Result.Err(String.from("bad"))
 /// assert_eq(r.unwrap_or(7), 7)
 /// ```
-fn Result<T, E>.unwrap_or(own self, own default: T): T {
+fn Result<T, E>.unwrap_or(self, default: T): T {
     match self {
         Result.Ok(x) => x,
         Result.Err(_) => default,
@@ -539,7 +539,7 @@ fn Result<T, E>.unwrap_or(own self, own default: T): T {
 /// let r: Result<i32, String> = Result.Err(String.from("four"))
 /// assert_eq(r.unwrap_or_else(|e| e.len() as i32), 4)
 /// ```
-fn Result<T, E>.unwrap_or_else<F: FnOnce(E): T>(own self, own f: F): T {
+fn Result<T, E>.unwrap_or_else<F: FnOnce(E): T>(self, f: F): T {
     match self {
         Result.Ok(x) => x,
         Result.Err(e) => f(e),
@@ -552,7 +552,7 @@ fn Result<T, E>.unwrap_or_else<F: FnOnce(E): T>(own self, own f: F): T {
 /// let r: Result<i32, String> = Result.Ok(3)
 /// assert_eq(r.map_or(0, |v| v * 2), 6)
 /// ```
-fn Result<T, E>.map_or<U, F: FnOnce(T): U>(own self, own default: U, own f: F): U {
+fn Result<T, E>.map_or<U, F: FnOnce(T): U>(self, default: U, f: F): U {
     match self {
         Result.Ok(x) => f(x),
         Result.Err(_) => default,
@@ -565,7 +565,7 @@ fn Result<T, E>.map_or<U, F: FnOnce(T): U>(own self, own default: U, own f: F): 
 /// let r: Result<i32, String> = Result.Ok(3)
 /// assert_eq(r.ok(), Option.Some(3))
 /// ```
-fn Result<T, E>.ok(own self): Option<T> {
+fn Result<T, E>.ok(self): Option<T> {
     match self {
         Result.Ok(x) => Option.Some(x),
         Result.Err(_) => Option.None,
@@ -578,7 +578,7 @@ fn Result<T, E>.ok(own self): Option<T> {
 /// let r: Result<i32, String> = Result.Err(String.from("bad"))
 /// assert_eq(r.err(), Option.Some(String.from("bad")))
 /// ```
-fn Result<T, E>.err(own self): Option<E> {
+fn Result<T, E>.err(self): Option<E> {
     match self {
         Result.Ok(_) => Option.None,
         Result.Err(e) => Option.Some(e),
@@ -591,7 +591,7 @@ fn Result<T, E>.err(own self): Option<E> {
 /// let r: Result<i32, String> = Result.Err(String.from("bad"))
 /// assert_eq(r.unwrap_err(), String.from("bad"))
 /// ```
-fn Result<T, E>.unwrap_err(own self): E {
+fn Result<T, E>.unwrap_err(self): E {
     match self {
         Result.Ok(_) => panic("called unwrap_err on an Ok value"),
         Result.Err(e) => e,
@@ -604,8 +604,8 @@ fn Result<T, E>.unwrap_err(own self): E {
 /// let r: Result<i32, String> = Result.Ok(3)
 /// assert(r.is_ok_and(|v| *v > 2))
 /// ```
-fn Result<T, E>.is_ok_and<F: FnOnce(&T): bool>(self, own f: F): bool {
-    match self {
+fn Result<T, E>.is_ok_and<F: FnOnce(&T): bool>(&self, f: F): bool {
+    match *self {
         Result.Ok(x) => f(&x),
         Result.Err(_) => false,
     }
@@ -617,8 +617,8 @@ fn Result<T, E>.is_ok_and<F: FnOnce(&T): bool>(self, own f: F): bool {
 /// let r: Result<i32, String> = Result.Err(String.from("bad"))
 /// assert(r.is_err_and(|e| e.len() == 3))
 /// ```
-fn Result<T, E>.is_err_and<F: FnOnce(&E): bool>(self, own f: F): bool {
-    match self {
+fn Result<T, E>.is_err_and<F: FnOnce(&E): bool>(&self, f: F): bool {
+    match *self {
         Result.Ok(_) => false,
         Result.Err(e) => f(&e),
     }

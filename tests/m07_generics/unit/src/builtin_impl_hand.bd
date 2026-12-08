@@ -6,7 +6,7 @@ struct Node {
 }
 
 Node: Clone {
-    fn clone(self): Node {
+    fn clone(&self): Node {
         let mut out: List<Heap<Node>> = List.new()
         let mut i: usize = 0
         while i < self.kids.len() {
@@ -18,11 +18,11 @@ Node: Clone {
 }
 
 Node: Debug {
-    fn debug(self, mut f: Formatter) {
+    fn debug(&self, f: &mut Formatter) {
         f.write_str("Node(")
         f.write_str(self.name.as_str())
         f.write_str(", ")
-        self.kids.len().debug(mut f)
+        self.kids.len().debug(f)
         f.write_str(")")
     }
 }
@@ -57,33 +57,33 @@ struct Key {
 }
 
 Key: Eq {
-    fn eq(self, other: Key): bool {
+    fn eq(&self, other: &Key): bool {
         self.id == other.id
     }
 }
 
 Key: Hash {
-    fn hash_from(self, state: u64): u64 {
+    fn hash_from(&self, state: u64): u64 {
         self.id.hash_from(state)
     }
 }
 
-fn dup<T: Clone>(x: T): T {
-    x.clone()
+fn dup<T: Clone>(x: &T): T {
+    (*x).clone()
 }
 
 fn make<T: Default>(): T {
     T.default()
 }
 
-fn hash_val<T: Hash>(x: T): u64 {
+fn hash_val<T: Hash>(x: &T): u64 {
     x.hash()
 }
 
 test "hand-written Clone, Debug, Default, and Hash" {
     let mut root = Node { name: "root".to_string(), kids: List.new() }
     root.kids.push(Heap.new(Node { name: "child".to_string(), kids: List.new() }))
-    let copy = dup(root)
+    let copy = dup(&root)
     assert_eq("{copy:?}".as_str(), "Node(root, 1)")?
 
     let t = Tag { id: 10 }
@@ -94,9 +94,9 @@ test "hand-written Clone, Debug, Default, and Hash" {
 
     let mut m: Map<Key, i32> = Map.new()
     m.insert(Key { id: 7, ignored: 1 }, 99)
-    assert_eq(*m.get(Key { id: 7, ignored: 2 }).unwrap(), 99)?
+    assert_eq(*m.get(&Key { id: 7, ignored: 2 }).unwrap(), 99)?
 
     let a = Key { id: 7, ignored: 10 }
     let b = Key { id: 7, ignored: 20 }
-    assert_eq(hash_val(a), hash_val(b))?
+    assert_eq(hash_val(&a), hash_val(&b))?
 }

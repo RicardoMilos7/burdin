@@ -18,8 +18,10 @@ What it checks:
     status is 1 (FX6);
   * a maybe-incorrect suggestion (`.clone()` after a move) is never applied (FX1);
   * `--migrate` applies the deprecation fixes, moves the manifest to the next edition, and the result checks under
-    it; a second `--migrate` says the package is already at the newest edition; a one-file target is refused (FX10,
-    FX11);
+    it; a package at the newest edition is told so; a one-file target is refused (FX10, FX11);
+  * `--migrate` from 2026 to 2027 rewrites parameters, receivers, call sites, and the bodies the new types touch
+    (`tests/fix/migrate_2027`, spec/reference-parameters.md BP13): the result checks cleanly under 2027 and prints
+    what the 2026 program printed;
   * usage errors exit with status 2.
 """
 
@@ -184,8 +186,15 @@ with harness.temporary_dir("burdin-fix-") as raw:
     check('edition = "2026"' in harness.read_text(pkg / "burdin.toml"), "migrate: the manifest names no new edition")
     code, out, err = run(["check", "pkg"], work)
     check(code == 0 and "warning" not in err, f"migrate: the migrated package does not check cleanly:\n{err}")
+    # Edition 2026 has its own deprecations (reference parameters, spec/reference-parameters.md): this package has none
+    # of them, so the next migration only moves the manifest, and the one after that finds nothing newer.
     code, out, err = run(["fix", "pkg", "--migrate", "--allow-dirty"], work)
-    check(code == 0 and "already at edition 2026" in err, f"migrate again: {code}\n{err}")
+    check(code == 0 and "applied 0 fixes" in err, f"migrate again: {code}\n{err}")
+    check('edition = "2027"' in harness.read_text(pkg / "burdin.toml"), "migrate again: the manifest names no new edition")
+    code, out, err = run(["check", "pkg"], work)
+    check(code == 0 and "warning" not in err, f"migrate again: the package does not check cleanly under 2027:\n{err}")
+    code, out, err = run(["fix", "pkg", "--migrate", "--allow-dirty"], work)
+    check(code == 0 and "already at edition 2027" in err, f"migrate a third time: {code}\n{err}")
 
     # A one-file target has no manifest to record an edition in.
     harness.write_text(work / "one.bd", "fn main() {\n    println(\"hi\")\n}\n")
@@ -195,7 +204,39 @@ with harness.temporary_dir("burdin-fix-") as raw:
     # An unknown edition in a manifest is an error that names the known ones.
     harness.write_text(pkg / "burdin.toml", '[package]\nname = "migrate"\nedition = "1999"\n')
     code, out, err = run(["check", "pkg"], work)
-    check(code != 0 and "unknown edition `1999`" in err and "2024 and 2026" in err, f"unknown edition: {code}\n{err}")
+    check(code != 0 and "unknown edition `1999`" in err and "2024, 2026, and 2027" in err, f"unknown edition: {code}\n{err}")
+
+# ---- migrate 2026 to 2027: reference parameters (spec/reference-parameters.md, BP12 and BP13) -------------------------
+
+with harness.temporary_dir("burdin-fix-") as raw:
+    work = Path(raw)
+    pkg = copy_case("migrate_2027", work)
+    code, out, err = run(["check", "pkg"], work)
+    check(
+        code == 0 and "warning[E0301]" in err,
+        f"migrate_2027: the package should check with deprecation warnings:\n{err}",
+    )
+    code, ran_before, err = run(["run", "pkg"], work)
+    check(code == 0, f"migrate_2027: the 2026 package does not run: {code}\n{err[:1500]}")
+    shutil.rmtree(pkg / "target", ignore_errors=True)  # the fixed tree is compared with `after`, which has no build
+    code, out, err = run(["fix", "pkg", "--migrate", "--dry-run"], work)
+    check(code == 0, f"migrate_2027 --dry-run: exit status {code}\n{err}")
+    golden("migrate_2027/dry-run.golden", out)
+    code, out, err = run(["fix", "pkg", "--migrate", "--allow-dirty"], work)
+    check(code == 0, f"migrate_2027: exit status {code}\n{err}")
+    golden("migrate_2027/fix.golden", out)
+    expect_tree("migrate_2027", pkg)
+    check('edition = "2027"' in harness.read_text(pkg / "burdin.toml"), "migrate_2027: the manifest names no new edition")
+    code, out, err = run(["check", "pkg"], work)
+    check(code == 0 and "warning" not in err, f"migrate_2027: the migrated package does not check cleanly:\n{err}")
+    code, ran_after, err = run(["run", "pkg"], work)
+    check(code == 0, f"migrate_2027: the 2027 package does not run: {code}\n{err[:1500]}")
+    check(
+        ran_before == ran_after,
+        f"migrate_2027: the program's output changed:\n--- 2026\n{ran_before}\n--- 2027\n{ran_after}",
+    )
+    code, out, err = run(["fix", "pkg", "--migrate", "--allow-dirty"], work)
+    check(code == 0 and "already at edition 2027" in err, f"migrate_2027 again: {code}\n{err}")
 
 # ---- usage errors -------------------------------------------------------------------------------------------------
 

@@ -20,7 +20,7 @@ test "an option of a reference found in a slice" {
 test "an option of a reference that is none" {
     let small = [1, 2]
     match first_big(small[0..2]) {
-        Option.Some(v) => assert(false)?,
+        Option.Some(_v) => assert(false)?,
         Option.None => assert(true)?,
     }
 }

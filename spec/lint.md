@@ -157,9 +157,12 @@ the last use of `x`, no loop brings the clone around again, and the type has no 
 be observable). A borrowed parameter is never reported (it cannot be moved out). Fix: replace the call with the receiver.
 Tests: `ownership/redundant_clone.bd`, `fix/redundant_clone.bd`.
 
-**LN22. `large_copy_in_loop` (L0012).** Inside a loop, an argument of a `Copy` type that is 64 bytes or larger passed to an
-`own` parameter. No fix: the choices (a borrow, hoisting) change the signature or the structure.
-Tests: `ownership/large_copy.bd`.
+**LN22. `large_copy_in_loop` (L0012).** Inside a loop, an argument of a `Copy` type that is 64 bytes or larger passed to a
+parameter that owns a copy of it: an `own` parameter before edition 2027, and from 2027 a by-value parameter whose type
+is a type parameter (`x: T`). A by-value parameter of a concrete `Copy` type (`b: Big`) is passed by address
+(`spec/reference-parameters.md`, BP14), so it copies nothing and is not reported. No fix: the choices (a borrow,
+hoisting) change the signature or the structure.
+Tests: `ownership/large_copy` (a package at edition 2024).
 
 **LN23. `unused_mut` (L0013).** A `mut` local that is never assigned, never borrowed mutably, never passed to a `mut`
 parameter or called with a `mut self` method, and not written by a closure or through a slice. Where the analysis cannot
@@ -169,8 +172,9 @@ Tests: `ownership/unused_mut.bd`, `fix/unused_mut.bd`.
 
 **LN24. `borrow_could_own` (L0014).** A `priv` function or method whose borrowed parameter is cloned inside the body while
 every call in the package passes a temporary or the last use of a local. Reported at the parameter. No fix: it changes a
-signature and its callers.
-Tests: `ownership/borrow_could_own.bd`.
+signature and its callers. At edition 2027 the borrowed parameter is a `&T` cloned as `(*x).clone()`, and the note
+says to take it by value, `x: T` (`reference-parameters.md`, BP1-BP2); before 2027 it says `own x`.
+Tests: `ownership/borrow_could_own` (a package at edition 2024), `ownership_2027` (a package at edition 2027).
 
 **LN25. `loop_invariant_alloc` (L0015).** An immutable local initialized inside a loop with an allocation (`String.from`,
 `Heap.new`, `to_string`, ...) built only from literals and constants, so every iteration makes the same value. No fix.

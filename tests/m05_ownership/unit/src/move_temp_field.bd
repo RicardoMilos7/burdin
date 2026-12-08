@@ -14,7 +14,7 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
@@ -75,7 +75,7 @@ fn make_noisy_text(id: i32): NoisyText {
     NoisyText { n: Noisy { id } }
 }
 
-fn take(own x: Noisy, own y: Noisy) {
+fn take(x: Noisy, y: Noisy) {
     droplog.record(104)
 }
 

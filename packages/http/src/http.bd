@@ -64,8 +64,8 @@ HttpError {
     /// assert(http.HttpError.Timeout { phase: "connecting".to_string() }.is_timeout())
     /// assert(!http.HttpError.BadResponse("no status line".to_string()).is_timeout())
     /// ```
-    fn is_timeout(self): bool {
-        match self {
+    fn is_timeout(&self): bool {
+        match *self {
             HttpError.Timeout { phase: _ } => true,
             // lint: allow(else_on_local_enum)
             else => false,
@@ -80,8 +80,8 @@ HttpError {
     /// assert(http.HttpError.Tls(TlsError.Closed).is_tls())
     /// assert(!http.HttpError.ConnectionClosed.is_tls())
     /// ```
-    fn is_tls(self): bool {
-        match self {
+    fn is_tls(&self): bool {
+        match *self {
             HttpError.Tls(_) => true,
             // lint: allow(else_on_local_enum)
             else => false,
@@ -96,8 +96,8 @@ HttpError {
     /// assert(http.HttpError.Tls(TlsError.CertificateInvalid("certificate has expired".to_string())).is_verification())
     /// assert(!http.HttpError.Tls(TlsError.Closed).is_verification())
     /// ```
-    fn is_verification(self): bool {
-        match self {
+    fn is_verification(&self): bool {
+        match *self {
             HttpError.Tls(failure) => failure.is_verification(),
             // lint: allow(else_on_local_enum)
             else => false,
@@ -113,8 +113,8 @@ HttpError {
     /// assert(refused.is_connection_failure())
     /// assert(!http.HttpError.BadBody("bad chunk".to_string()).is_connection_failure())
     /// ```
-    fn is_connection_failure(self): bool {
-        match self {
+    fn is_connection_failure(&self): bool {
+        match *self {
             HttpError.Connect { addr: _, reason: _ } => true,
             HttpError.Timeout { phase: _ } => true,
             HttpError.Io { op: _, reason: _ } => true,
@@ -126,10 +126,10 @@ HttpError {
 }
 
 /// The error a failed socket call reports: a timeout is its own variant, everything else keeps the system's words.
-priv fn __io_failure(op: str, failure: IoError): HttpError {
+priv fn __io_failure(op: str, failure: &IoError): HttpError {
     match failure.kind() {
         IoErrorKind.TimedOut => HttpError.Timeout { phase: op.to_string() },
-        IoErrorKind.InvalidData => match failure {
+        IoErrorKind.InvalidData => match *failure {
             // A TLS failure after the handshake arrives through `Read` and `Write` as an `IoError` that carries the TLS
             // message in `addr` (`TlsError.to_io`): keep the message.
             IoError.Net { op: _, addr, kind: _, os_code: _ } => HttpError.Io {
@@ -242,8 +242,8 @@ Method {
     /// assert_eq(http.Method.Get.to_text().as_str(), "GET")
     /// assert_eq(http.Method.Custom("PURGE".to_string()).to_text().as_str(), "PURGE")
     /// ```
-    fn to_text(self): String {
-        match self {
+    fn to_text(&self): String {
+        match *self {
             Method.Get => "GET".to_string(),
             Method.Head => "HEAD".to_string(),
             Method.Post => "POST".to_string(),
@@ -263,8 +263,8 @@ Method {
     /// assert(http.Method.Head.is_head())
     /// assert(!http.Method.Get.is_head())
     /// ```
-    fn is_head(self): bool {
-        match self {
+    fn is_head(&self): bool {
+        match *self {
             Method.Head => true,
             // lint: allow(else_on_local_enum)
             else => false,
@@ -279,8 +279,8 @@ Method {
     /// assert(http.Method.Put.is_idempotent())
     /// assert(!http.Method.Post.is_idempotent())
     /// ```
-    fn is_idempotent(self): bool {
-        match self {
+    fn is_idempotent(&self): bool {
+        match *self {
             Method.Get => true,
             Method.Head => true,
             Method.Put => true,
@@ -294,7 +294,7 @@ Method {
 }
 
 Method : Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         f.pad_plain(self.to_text().as_str())
     }
 }
@@ -349,7 +349,7 @@ Headers {
     /// headers.add("Set-Cookie", "b=2").unwrap()
     /// assert_eq(headers.len(), 2)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.items.len()
     }
 
@@ -362,7 +362,7 @@ Headers {
     /// headers.add("Host", "example.test").unwrap()
     /// assert(!headers.is_empty())
     /// ```
-    fn is_empty(self): bool {
+    fn is_empty(&self): bool {
         self.items.len() == 0
     }
 
@@ -374,7 +374,7 @@ Headers {
     /// headers.add("content-type", "text/plain").unwrap()
     /// assert_eq(headers.name_at(0).as_str(), "content-type")
     /// ```
-    fn name_at(self, index: usize): String {
+    fn name_at(&self, index: usize): String {
         self.items[index].name.clone()
     }
 
@@ -386,7 +386,7 @@ Headers {
     /// headers.add("content-type", "text/plain").unwrap()
     /// assert_eq(headers.value_at(0).as_str(), "text/plain")
     /// ```
-    fn value_at(self, index: usize): String {
+    fn value_at(&self, index: usize): String {
         self.items[index].value.clone()
     }
 
@@ -416,7 +416,7 @@ Headers {
     /// let mut empty = http.Headers.new()
     /// assert(empty.add("Bad Name", "x").is_err())
     /// ```
-    fn add(mut self, name: str, value: str): Result<(), HttpError> {
+    fn add(&mut self, name: str, value: str): Result<(), HttpError> {
         let clean = Headers.check(name, value)?
         self.items.push(Header { name: name.to_string(), value: clean })
         Result.Ok(())
@@ -434,7 +434,7 @@ Headers {
     /// assert_eq(headers.len(), 1)
     /// assert_eq(headers.get("Accept").unwrap().as_str(), "c")
     /// ```
-    fn set(mut self, name: str, value: str): Result<(), HttpError> {
+    fn set(&mut self, name: str, value: str): Result<(), HttpError> {
         let clean = Headers.check(name, value)?
         let mut first = true
         let mut i: usize = 0
@@ -466,7 +466,7 @@ Headers {
     /// assert_eq(headers.get("content-length").unwrap().as_str(), "5")
     /// assert(headers.get("Missing").is_none())
     /// ```
-    fn get(self, name: str): Option<String> {
+    fn get(&self, name: str): Option<String> {
         for item in self.items.iter() {
             if item.name.eq_ignore_ascii_case(name) {
                 return Option.Some(item.value.clone())
@@ -486,7 +486,7 @@ Headers {
     /// assert_eq(values.len(), 2)
     /// assert_eq(values[1].as_str(), "Origin")
     /// ```
-    fn get_all(self, name: str): List<String> {
+    fn get_all(&self, name: str): List<String> {
         let mut found = List<String>.new()
         for item in self.items.iter() {
             if item.name.eq_ignore_ascii_case(name) {
@@ -505,7 +505,7 @@ Headers {
     /// assert(headers.contains("etag"))
     /// assert(!headers.contains("Date"))
     /// ```
-    fn contains(self, name: str): bool {
+    fn contains(&self, name: str): bool {
         for item in self.items.iter() {
             if item.name.eq_ignore_ascii_case(name) {
                 return true
@@ -524,7 +524,7 @@ Headers {
     /// assert_eq(headers.remove("x-trace"), 2)
     /// assert(headers.is_empty())
     /// ```
-    fn remove(mut self, name: str): usize {
+    fn remove(&mut self, name: str): usize {
         let mut removed: usize = 0
         let mut i: usize = 0
         while i < self.items.len() {
@@ -548,7 +548,7 @@ Headers {
     /// assert(headers.has_token("Connection", "Upgrade"))
     /// assert(!headers.has_token("Connection", "close"))
     /// ```
-    fn has_token(self, name: str, token: str): bool {
+    fn has_token(&self, name: str, token: str): bool {
         for item in self.items.iter() {
             if item.name.eq_ignore_ascii_case(name) && __has_list_token(item.value.as_str(), token) {
                 return true
@@ -566,7 +566,7 @@ Headers {
     /// headers.add("Accept", "*/*").unwrap()
     /// assert_eq(headers.to_wire().as_str(), "Host: example.test\r\nAccept: */*\r\n")
     /// ```
-    fn to_wire(self): String {
+    fn to_wire(&self): String {
         let mut out = String.new()
         for item in self.items.iter() {
             out.push_str(item.name.as_str())
@@ -766,7 +766,7 @@ Url {
     /// assert(http.Url.parse("https://example.test/").unwrap().is_https())
     /// assert(!http.Url.parse("http://example.test/").unwrap().is_https())
     /// ```
-    fn is_https(self): bool {
+    fn is_https(&self): bool {
         self.scheme.as_str() == "https"
     }
 
@@ -777,7 +777,7 @@ Url {
     /// assert_eq(http.Url.parse("https://example.test/").unwrap().default_port(), 443)
     /// assert_eq(http.Url.parse("http://example.test/").unwrap().default_port(), 80)
     /// ```
-    fn default_port(self): u16 {
+    fn default_port(&self): u16 {
         if self.is_https() {
             443
         } else {
@@ -792,7 +792,7 @@ Url {
     /// assert_eq(http.Url.parse("http://example.test/").unwrap().authority().as_str(), "example.test")
     /// assert_eq(http.Url.parse("http://example.test:8080/x").unwrap().authority().as_str(), "example.test:8080")
     /// ```
-    fn authority(self): String {
+    fn authority(&self): String {
         if self.port == self.default_port() {
             self.host.clone()
         } else {
@@ -806,7 +806,7 @@ Url {
     /// # use http
     /// assert_eq(http.Url.parse("http://example.test/").unwrap().address().as_str(), "example.test:80")
     /// ```
-    fn address(self): String {
+    fn address(&self): String {
         format("{}:{}", self.host, self.port)
     }
 
@@ -817,7 +817,7 @@ Url {
     /// assert_eq(http.Url.parse("http://example.test/a?b=1").unwrap().target().as_str(), "/a?b=1")
     /// assert_eq(http.Url.parse("http://example.test").unwrap().target().as_str(), "/")
     /// ```
-    fn target(self): String {
+    fn target(&self): String {
         match self.query {
             Option.Some(q) => format("{}?{}", self.path, q),
             Option.None => self.path.clone(),
@@ -830,7 +830,7 @@ Url {
     /// # use http
     /// assert_eq(http.Url.parse("http://example.test:8080/a").unwrap().origin().as_str(), "http://example.test:8080")
     /// ```
-    fn origin(self): String {
+    fn origin(&self): String {
         format("{}://{}:{}", self.scheme, self.host, self.port)
     }
 
@@ -839,10 +839,10 @@ Url {
     /// ```
     /// # use http
     /// let url = http.Url.parse("http://example.test/a").unwrap()
-    /// assert(url.same_origin(http.Url.parse("http://EXAMPLE.test:80/b").unwrap()))
-    /// assert(!url.same_origin(http.Url.parse("https://example.test/a").unwrap()))
+    /// assert(url.same_origin(&http.Url.parse("http://EXAMPLE.test:80/b").unwrap()))
+    /// assert(!url.same_origin(&http.Url.parse("https://example.test/a").unwrap()))
     /// ```
-    fn same_origin(self, other: Url): bool {
+    fn same_origin(&self, other: &Url): bool {
         self.scheme.as_str() == other.scheme.as_str()
             && self.host.as_str() == other.host.as_str()
             && self.port == other.port
@@ -855,7 +855,7 @@ Url {
     /// assert_eq(http.Url.parse("http://example.test:80/a?b=1").unwrap().to_text().as_str(), "http://example.test/a?b=1")
     /// assert_eq(http.Url.parse("https://example.test:8443/").unwrap().to_text().as_str(), "https://example.test:8443/")
     /// ```
-    fn to_text(self): String {
+    fn to_text(&self): String {
         format("{}://{}{}", self.scheme, self.authority(), self.target())
     }
 
@@ -870,11 +870,11 @@ Url {
     /// assert_eq(base.join("/top").unwrap().to_text().as_str(), "http://example.test/top")
     /// assert_eq(base.join("https://other.test/").unwrap().to_text().as_str(), "https://other.test/")
     /// ```
-    fn join(self, reference: str): Result<Url, HttpError> {
+    fn join(&self, reference: str): Result<Url, HttpError> {
         __check_url_bytes(reference)?
         let text = __without_fragment(reference)
         if text.len() == 0 {
-            return Result.Ok(self.clone())
+            return Result.Ok((*self).clone())
         }
         match text.find(':') {
             Option.Some(colon) => {
@@ -895,7 +895,7 @@ Url {
         if text.starts_with("//") {
             return Url.parse(format("{}:{}", self.scheme, text).as_str())
         }
-        let mut next = self.clone()
+        let mut next = (*self).clone()
         if text.starts_with("?") {
             next.query = Option.Some(text[1..text.len()].to_string())
             return Result.Ok(next)
@@ -916,7 +916,7 @@ Url {
 }
 
 Url : Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         f.pad_plain(self.to_text().as_str())
     }
 }
@@ -951,7 +951,7 @@ Request {
     /// assert_eq(request.method.to_text().as_str(), "POST")
     /// assert(http.Request.new(http.Method.Get, "not a url").is_err())
     /// ```
-    fn new(own method: Method, url: str): Result<Request, HttpError> {
+    fn new(method: Method, url: str): Result<Request, HttpError> {
         let parsed = Url.parse(url)?
         Result.Ok(
             Request { method: method, url: parsed, headers: Headers.new(), body: List<u8>.new(), problem: Option.None },
@@ -1016,7 +1016,7 @@ Request {
     /// let request = http.Request.get("http://example.test/").unwrap().header("Accept", "*/*")
     /// assert_eq(request.headers.get("accept").unwrap().as_str(), "*/*")
     /// ```
-    fn header(own self, name: str, value: str): Request {
+    fn header(self, name: str, value: str): Request {
         let mut request = self
         match request.headers.add(name, value) {
             Result.Ok(_) => {}
@@ -1037,7 +1037,7 @@ Request {
     /// let request = http.Request.post("http://example.test/").unwrap().body_bytes(data.as_slice())
     /// assert_eq(request.body.len(), 2)
     /// ```
-    fn body_bytes(own self, data: [u8]): Request {
+    fn body_bytes(self, data: [u8]): Request {
         let mut request = self
         request.body = List<u8>.new()
         request.body.extend_from_slice(data)
@@ -1051,7 +1051,7 @@ Request {
     /// let request = http.Request.post("http://example.test/").unwrap().body_text("name=ink")
     /// assert_eq(request.body.len(), 8)
     /// ```
-    fn body_text(own self, text: str): Request {
+    fn body_text(self, text: str): Request {
         let bytes = text.to_utf8()
         self.body_bytes(bytes[0..bytes.len()])
     }
@@ -1066,7 +1066,7 @@ Request {
     /// let request = http.Request.get("http://example.test/a?b=1").unwrap()
     /// assert(request.to_wire_head("burdin", false).starts_with("GET /a?b=1 HTTP/1.1\r\n"))
     /// ```
-    fn to_wire_head(self, user_agent: str, close: bool): String {
+    fn to_wire_head(&self, user_agent: str, close: bool): String {
         let mut fields = self.headers.clone()
         let _ = fields.remove("Content-Length")
         let _ = fields.remove("Transfer-Encoding")
@@ -1123,10 +1123,10 @@ priv fn __bad_response(reason: str): HttpError {
 ///
 /// ```
 /// # use http
-/// assert_eq(http.find_head_end("HTTP/1.1 200 OK\r\n\r\nhi".to_utf8()).unwrap(), 19)
-/// assert(http.find_head_end("HTTP/1.1 200 OK\r\n".to_utf8()).is_none())
+/// assert_eq(http.find_head_end(&"HTTP/1.1 200 OK\r\n\r\nhi".to_utf8()).unwrap(), 19)
+/// assert(http.find_head_end(&"HTTP/1.1 200 OK\r\n".to_utf8()).is_none())
 /// ```
-fn find_head_end(buffer: List<u8>): Option<usize> {
+fn find_head_end(buffer: &List<u8>): Option<usize> {
     if buffer.len() < 4 {
         return Option.None
     }
@@ -1141,12 +1141,12 @@ fn find_head_end(buffer: List<u8>): Option<usize> {
 }
 
 /// `parse_response_head` of the first `end` bytes of `buffer`.
-priv fn __head_of(buffer: List<u8>, end: usize): Result<ResponseHead, HttpError> {
+priv fn __head_of(buffer: &List<u8>, end: usize): Result<ResponseHead, HttpError> {
     parse_response_head(buffer[0..end])
 }
 
 /// The bytes of `buffer` from `from` on, as a new list.
-priv fn __tail_of(buffer: List<u8>, from: usize): List<u8> {
+priv fn __tail_of(buffer: &List<u8>, from: usize): List<u8> {
     let mut rest = List<u8>.new()
     rest.extend_from_slice(buffer[from..buffer.len()])
     rest
@@ -1290,10 +1290,10 @@ priv fn __parse_length(text: str): Result<u64, HttpError> {
 /// # use http
 /// let mut headers = http.Headers.new()
 /// headers.add("Content-Length", "5").unwrap()
-/// assert(http.framing_of(http.Method.Get, 200, headers).unwrap() == http.Framing.Length(5))
-/// assert(http.framing_of(http.Method.Head, 200, http.Headers.new()).unwrap() == http.Framing.None)
+/// assert(http.framing_of(&http.Method.Get, 200, &headers).unwrap() == http.Framing.Length(5))
+/// assert(http.framing_of(&http.Method.Head, 200, &http.Headers.new()).unwrap() == http.Framing.None)
 /// ```
-fn framing_of(method: Method, status: u16, headers: Headers): Result<Framing, HttpError> {
+fn framing_of(method: &Method, status: u16, headers: &Headers): Result<Framing, HttpError> {
     if method.is_head() || status < 200 || status == 204 || status == 304 {
         return Result.Ok(Framing.None)
     }
@@ -1335,12 +1335,12 @@ fn framing_of(method: Method, status: u16, headers: Headers): Result<Framing, Ht
 ///
 /// ```
 /// # use http
-/// assert(http.keeps_alive(1, http.Headers.new()))
+/// assert(http.keeps_alive(1, &http.Headers.new()))
 /// let mut close = http.Headers.new()
 /// close.add("Connection", "close").unwrap()
-/// assert(!http.keeps_alive(1, close))
+/// assert(!http.keeps_alive(1, &close))
 /// ```
-fn keeps_alive(minor: u8, headers: Headers): bool {
+fn keeps_alive(minor: u8, headers: &Headers): bool {
     if headers.has_token("Connection", "close") {
         return false
     }
@@ -1370,7 +1370,7 @@ priv const CHUNK_DONE: i32 = 4
 /// let source = Cursor.new(List<u8>.from([104, 105]))
 /// let mut reader = BodyReader.new(source, http.Framing.Length(2), List<u8>.new())
 /// let mut out: List<u8> = List<u8>.new()
-/// let count = reader.read_body(mut out, 10).unwrap()
+/// let count = reader.read_body(&mut out, 10).unwrap()
 /// assert_eq(count, 2)
 /// assert(reader.is_complete())
 /// ```
@@ -1398,7 +1398,7 @@ BodyReader<R> where R: Read {
     /// let reader = BodyReader.new(Cursor.new(List<u8>.new()), http.Framing.None, List<u8>.new())
     /// assert(reader.is_complete())
     /// ```
-    fn new(own source: R, framing: Framing, own leftover: List<u8>): BodyReader<R> {
+    fn new(source: R, framing: Framing, leftover: List<u8>): BodyReader<R> {
         let remaining = match framing {
             Framing.Length(n) => n,
             // lint: allow(else_on_local_enum)
@@ -1431,7 +1431,7 @@ BodyReader<R> where R: Read {
     /// let reader = BodyReader.new(Cursor.new(List<u8>.new()), http.Framing.None, List<u8>.new())
     /// assert(reader.is_complete())
     /// ```
-    fn is_complete(self): bool {
+    fn is_complete(&self): bool {
         self.complete
     }
 
@@ -1444,7 +1444,7 @@ BodyReader<R> where R: Read {
     /// let reader = BodyReader.new(Cursor.new(List<u8>.new()), http.Framing.None, List<u8>.new())
     /// assert(reader.is_clean())
     /// ```
-    fn is_clean(self): bool {
+    fn is_clean(&self): bool {
         let delimited = match self.framing {
             Framing.UntilClose => true,
             // lint: allow(else_on_local_enum)
@@ -1461,7 +1461,7 @@ BodyReader<R> where R: Read {
     /// let reader = BodyReader.new(Cursor.new(List<u8>.new()), http.Framing.None, List<u8>.new())
     /// assert(reader.trailers().is_empty())
     /// ```
-    fn trailers(self): Headers {
+    fn trailers(&self): Headers {
         self.trailers.clone()
     }
 
@@ -1473,7 +1473,7 @@ BodyReader<R> where R: Read {
     /// let reader = BodyReader.new(Cursor.new(List<u8>.new()), http.Framing.None, List<u8>.new())
     /// assert_eq(reader.delivered(), 0)
     /// ```
-    fn delivered(self): u64 {
+    fn delivered(&self): u64 {
         self.delivered
     }
 
@@ -1485,29 +1485,29 @@ BodyReader<R> where R: Read {
     /// let reader = BodyReader.new(Cursor.new(List<u8>.from([104, 105])), http.Framing.Length(2), List<u8>.new())
     /// let _source = reader.into_source()
     /// ```
-    fn into_source(own self): R {
+    fn into_source(self): R {
         self.source
     }
 
     /// Takes more bytes from the source. Everything already used is dropped first, so the buffer stays as small as
     /// the data in flight. Returns how many bytes arrived; 0 is the end of the source.
-    priv fn fill(mut self): Result<usize, HttpError> {
+    priv fn fill(&mut self): Result<usize, HttpError> {
         if self.start >= self.buffer.len() {
             self.buffer.clear()
             self.start = 0
         }
-        match self.source.read(mut self.buffer, READ_CHUNK) {
+        match self.source.read(&mut self.buffer, READ_CHUNK) {
             Result.Ok(n) => Result.Ok(n),
             Result.Err(failure) => match failure.kind() {
                 // A TLS connection that ends without a `close_notify` (HC17): the body was cut, not finished.
                 IoErrorKind.UnexpectedEof => Result.Err(HttpError.BodyTruncated),
-                else => Result.Err(__io_failure("reading the response body", failure)),
+                else => Result.Err(__io_failure("reading the response body", &failure)),
             }
         }
     }
 
     /// Moves up to `limit` unused bytes into `out`.
-    priv fn take(mut self, mut out: List<u8>, limit: usize): usize {
+    priv fn take(&mut self, out: &mut List<u8>, limit: usize): usize {
         let available = self.buffer.len() - self.start
         let n = if available < limit { available } else { limit }
         out.extend_from_slice(self.buffer[self.start..self.start + n])
@@ -1517,7 +1517,7 @@ BodyReader<R> where R: Read {
     }
 
     /// The offset of the first line feed among the unused bytes.
-    priv fn find_newline(self): Option<usize> {
+    priv fn find_newline(&self): Option<usize> {
         let mut i = self.start
         while i < self.buffer.len() {
             if self.buffer[i] == 10 {
@@ -1529,7 +1529,7 @@ BodyReader<R> where R: Read {
     }
 
     /// The unused bytes before the line feed at `newline`, as text, without the CRLF; they are used up.
-    priv fn take_line(mut self, newline: usize): Result<String, HttpError> {
+    priv fn take_line(&mut self, newline: usize): Result<String, HttpError> {
         if newline == self.start || self.buffer[newline - 1] != 13 {
             return Result.Err(HttpError.BadBody("a line in the chunked body does not end in CRLF".to_string()))
         }
@@ -1539,7 +1539,7 @@ BodyReader<R> where R: Read {
     }
 
     /// Reads one line that ends in CRLF, without the CRLF. A bare line feed and a line longer than 1024 bytes are errors.
-    priv fn read_line(mut self): Result<String, HttpError> {
+    priv fn read_line(&mut self): Result<String, HttpError> {
         loop {
             match self.find_newline() {
                 Option.Some(newline) => return self.take_line(newline),
@@ -1561,11 +1561,11 @@ BodyReader<R> where R: Read {
     /// # use http.{BodyReader}
     /// let mut reader = BodyReader.new(Cursor.new(List<u8>.from([104, 105, 106])), http.Framing.Length(3), List<u8>.new())
     /// let mut out: List<u8> = List<u8>.new()
-    /// assert_eq(reader.read_body(mut out, 2).unwrap(), 2)
-    /// assert_eq(reader.read_body(mut out, 2).unwrap(), 1)
+    /// assert_eq(reader.read_body(&mut out, 2).unwrap(), 2)
+    /// assert_eq(reader.read_body(&mut out, 2).unwrap(), 1)
     /// assert_eq(out.len(), 3)
     /// ```
-    fn read_body(mut self, mut out: List<u8>, max: usize): Result<usize, HttpError> {
+    fn read_body(&mut self, out: &mut List<u8>, max: usize): Result<usize, HttpError> {
         if max == 0 {
             return Result.Ok(0)
         }
@@ -1574,13 +1574,13 @@ BodyReader<R> where R: Read {
                 self.complete = true
                 Result.Ok(0)
             }
-            Framing.Length(_) => self.read_length(mut out, max),
-            Framing.Chunked => self.read_chunked(mut out, max),
-            Framing.UntilClose => self.read_until_close(mut out, max),
+            Framing.Length(_) => self.read_length(out, max),
+            Framing.Chunked => self.read_chunked(out, max),
+            Framing.UntilClose => self.read_until_close(out, max),
         }
     }
 
-    priv fn read_length(mut self, mut out: List<u8>, max: usize): Result<usize, HttpError> {
+    priv fn read_length(&mut self, out: &mut List<u8>, max: usize): Result<usize, HttpError> {
         if self.remaining == 0 {
             self.complete = true
             return Result.Ok(0)
@@ -1589,7 +1589,7 @@ BodyReader<R> where R: Read {
         if self.start >= self.buffer.len() && self.fill()? == 0 {
             return Result.Err(HttpError.BodyTruncated)
         }
-        let n = self.take(mut out, want)
+        let n = self.take(out, want)
         self.remaining = self.remaining - (n as u64)
         if self.remaining == 0 {
             self.complete = true
@@ -1597,15 +1597,15 @@ BodyReader<R> where R: Read {
         Result.Ok(n)
     }
 
-    priv fn read_until_close(mut self, mut out: List<u8>, max: usize): Result<usize, HttpError> {
+    priv fn read_until_close(&mut self, out: &mut List<u8>, max: usize): Result<usize, HttpError> {
         if self.start >= self.buffer.len() && self.fill()? == 0 {
             self.complete = true
             return Result.Ok(0)
         }
-        Result.Ok(self.take(mut out, max))
+        Result.Ok(self.take(out, max))
     }
 
-    priv fn read_chunked(mut self, mut out: List<u8>, max: usize): Result<usize, HttpError> {
+    priv fn read_chunked(&mut self, out: &mut List<u8>, max: usize): Result<usize, HttpError> {
         loop {
             if self.state == CHUNK_SIZE {
                 let line = self.read_line()?
@@ -1621,7 +1621,7 @@ BodyReader<R> where R: Read {
                 if self.start >= self.buffer.len() && self.fill()? == 0 {
                     return Result.Err(HttpError.BodyTruncated)
                 }
-                let n = self.take(mut out, want)
+                let n = self.take(out, want)
                 self.remaining = self.remaining - (n as u64)
                 if self.remaining == 0 {
                     self.state = CHUNK_END
@@ -1694,8 +1694,8 @@ priv fn __text_of(bytes: [u8]): String {
 }
 
 /// Maps a body failure to the `IoError` the `Read` interface can carry.
-priv fn __to_io(failure: HttpError): IoError {
-    match failure {
+priv fn __to_io(failure: &HttpError): IoError {
+    match *failure {
         HttpError.Timeout { phase: _ } => IoError.Net {
             op: "read".to_string(),
             addr: "the response body".to_string(),
@@ -1711,10 +1711,10 @@ priv fn __to_io(failure: HttpError): IoError {
 BodyReader<R> : Read where R: Read {
     /// `read_body` with the failure turned into an `IoError`: `UnexpectedEof` for a body cut short, `TimedOut` for a
     /// timeout, and `InvalidData` for malformed framing.
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
-        match self.read_body(mut buf, max) {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        match self.read_body(buf, max) {
             Result.Ok(n) => Result.Ok(n),
-            Result.Err(failure) => Result.Err(__to_io(failure)),
+            Result.Err(failure) => Result.Err(__to_io(&failure)),
         }
     }
 }
@@ -1778,31 +1778,31 @@ priv struct Transport {
 }
 
 Transport {
-    priv fn plain(own stream: TcpStream): Transport {
+    priv fn plain(stream: TcpStream): Transport {
         Transport { plain: Option.Some(stream), secure: Option.None }
     }
 
-    priv fn secure(own stream: TlsStream): Transport {
+    priv fn secure(stream: TlsStream): Transport {
         Transport { plain: Option.None, secure: Option.Some(stream) }
     }
 
-    priv fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    priv fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         match self.secure.take() {
             Option.Some(mut stream) => {
-                let result = stream.read(mut buf, max)
+                let result = stream.read(buf, max)
                 self.secure = Option.Some(stream)
                 result
             }
             Option.None => {
                 let mut stream = self.plain.take().unwrap()
-                let result = stream.read(mut buf, max)
+                let result = stream.read(buf, max)
                 self.plain = Option.Some(stream)
                 result
             }
         }
     }
 
-    priv fn write_all(mut self, data: [u8]): Result<(), IoError> {
+    priv fn write_all(&mut self, data: [u8]): Result<(), IoError> {
         match self.secure.take() {
             Option.Some(mut stream) => {
                 let result: Result<(), IoError> = match stream.send_all(data) {
@@ -1821,7 +1821,7 @@ Transport {
         }
     }
 
-    priv fn set_read_timeout(mut self, timeout: Option<Duration>) {
+    priv fn set_read_timeout(&mut self, timeout: Option<Duration>) {
         match self.secure.take() {
             Option.Some(mut stream) => {
                 stream.set_read_timeout(timeout)
@@ -1835,7 +1835,7 @@ Transport {
         }
     }
 
-    priv fn set_write_timeout(mut self, timeout: Option<Duration>) {
+    priv fn set_write_timeout(&mut self, timeout: Option<Duration>) {
         match self.secure.take() {
             Option.Some(mut stream) => {
                 stream.set_write_timeout(timeout)
@@ -1853,12 +1853,12 @@ Transport {
     /// healthy connection; the end of the stream, an error, or stray bytes mean the server closed it (or sent something
     /// it should not have), so it is not used. Over TLS the read goes through the TLS layer, so a `close_notify`, a cut
     /// connection, and data all count as closed, and session tickets the server sent are read away.
-    priv fn is_alive(mut self): bool {
+    priv fn is_alive(&mut self): bool {
         let mut scratch = List<u8>.new()
         match self.secure.take() {
             Option.Some(mut stream) => {
                 stream.set_read_timeout(Option.Some(Duration.from_nanos(1)))
-                let alive = match stream.recv(mut scratch, 1) {
+                let alive = match stream.recv(&mut scratch, 1) {
                     Result.Ok(_) => false,
                     Result.Err(failure) => failure.is_timeout(),
                 }
@@ -1868,7 +1868,7 @@ Transport {
             Option.None => {
                 let mut stream = self.plain.take().unwrap()
                 stream.set_read_timeout(Option.Some(Duration.from_nanos(1)))
-                let alive = match stream.read(mut scratch, 1) {
+                let alive = match stream.read(&mut scratch, 1) {
                     Result.Ok(_) => false,
                     Result.Err(failure) => match failure.kind() {
                         IoErrorKind.TimedOut => true,
@@ -1926,7 +1926,7 @@ struct Conn {
 Conn {
     /// Puts the connection back in the pool, unless the pool already holds `max_idle` connections to this address, in
     /// which case it is closed.
-    priv fn release(own self) {
+    priv fn release(self) {
         let me = self
         if me.max_idle == 0 {
             return
@@ -1949,9 +1949,9 @@ Conn {
 
 Conn : Read {
     /// Reads from the socket with the read timeout, cut to what is left of the total limit.
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         self.stream.set_read_timeout(self.budget.limit(self.read_timeout))
-        self.stream.read(mut buf, max)
+        self.stream.read(buf, max)
     }
 }
 
@@ -1977,7 +1977,7 @@ struct Body {
 }
 
 Body {
-    priv fn new(own reader: BodyReader<Conn>, limit: usize): Body {
+    priv fn new(reader: BodyReader<Conn>, limit: usize): Body {
         let mut body = Body { reader: Option.None, trailers: Headers.new(), failure: Option.None, limit: limit }
         if reader.is_complete() {
             body.finish(reader)
@@ -1988,7 +1988,7 @@ Body {
     }
 
     /// The body is complete: keep its trailers and give the connection back if it can be used again.
-    priv fn finish(mut self, own reader: BodyReader<Conn>) {
+    priv fn finish(&mut self, reader: BodyReader<Conn>) {
         self.trailers = reader.trailers()
         let clean = reader.is_clean()
         let conn = reader.into_source()
@@ -2004,7 +2004,7 @@ Body {
     /// let response = http.Client.new().get("http://example.test/").unwrap()
     /// assert(!response.body.is_finished())
     /// ```
-    fn is_finished(self): bool {
+    fn is_finished(&self): bool {
         self.reader.is_none() && self.failure.is_none()
     }
 
@@ -2017,7 +2017,7 @@ Body {
     /// let trailers = response.body.trailers()
     /// println("{} trailer fields", trailers.len())
     /// ```
-    fn trailers(self): Headers {
+    fn trailers(&self): Headers {
         self.trailers.clone()
     }
 
@@ -2028,10 +2028,10 @@ Body {
     /// # use http
     /// let mut response = http.Client.new().get("http://example.test/").unwrap()
     /// let mut buf: List<u8> = List<u8>.new()
-    /// let count = response.body.read_http(mut buf, 1024).unwrap()
+    /// let count = response.body.read_http(&mut buf, 1024).unwrap()
     /// println("{} bytes read into buf", count)
     /// ```
-    fn read_http(mut self, mut buf: List<u8>, max: usize): Result<usize, HttpError> {
+    fn read_http(&mut self, buf: &mut List<u8>, max: usize): Result<usize, HttpError> {
         match self.failure.clone() {
             Option.Some(failure) => return Result.Err(failure),
             Option.None => {}
@@ -2040,7 +2040,7 @@ Body {
             Option.Some(r) => r,
             Option.None => return Result.Ok(0),
         }
-        match reader.read_body(mut buf, max) {
+        match reader.read_body(buf, max) {
             Result.Ok(n) => {
                 if reader.is_complete() {
                     self.finish(reader)
@@ -2064,12 +2064,12 @@ Body {
     /// let all = response.body.bytes().unwrap()
     /// println("{} bytes", all.len())
     /// ```
-    fn bytes(mut self): Result<List<u8>, HttpError> {
+    fn bytes(&mut self): Result<List<u8>, HttpError> {
         let mut out = List<u8>.new()
         loop {
             let room = self.limit - out.len() + 1
             let ask = if room < READ_CHUNK { room } else { READ_CHUNK }
-            let n = self.read_http(mut out, ask)?
+            let n = self.read_http(&mut out, ask)?
             if n == 0 {
                 return Result.Ok(out)
             }
@@ -2091,12 +2091,12 @@ Body {
     /// let drained = response.body.discard(4096).unwrap()
     /// println("drained the whole body: {}", drained)
     /// ```
-    fn discard(mut self, limit: usize): Result<bool, HttpError> {
+    fn discard(&mut self, limit: usize): Result<bool, HttpError> {
         let mut scratch = List<u8>.new()
         let mut total: usize = 0
         loop {
             scratch.clear()
-            let n = self.read_http(mut scratch, READ_CHUNK)?
+            let n = self.read_http(&mut scratch, READ_CHUNK)?
             if n == 0 {
                 return Result.Ok(true)
             }
@@ -2112,10 +2112,10 @@ Body {
 Body : Read {
     /// `read_http` with the failure turned into an `IoError`: `UnexpectedEof` for a body cut short, `TimedOut` for a
     /// timeout, and `InvalidData` for malformed framing.
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
-        match self.read_http(mut buf, max) {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        match self.read_http(buf, max) {
             Result.Ok(n) => Result.Ok(n),
-            Result.Err(failure) => Result.Err(__to_io(failure)),
+            Result.Err(failure) => Result.Err(__to_io(&failure)),
         }
     }
 }
@@ -2149,7 +2149,7 @@ Response {
     /// let response = http.Client.new().get("http://example.test/").unwrap()
     /// assert(response.is_success())
     /// ```
-    fn is_success(self): bool {
+    fn is_success(&self): bool {
         self.status >= 200 && self.status < 300
     }
 
@@ -2160,7 +2160,7 @@ Response {
     /// let response = http.Client.new().get("http://example.test/old").unwrap()
     /// assert(response.is_redirect())
     /// ```
-    fn is_redirect(self): bool {
+    fn is_redirect(&self): bool {
         self.status == 301 || self.status == 302 || self.status == 303 || self.status == 307 || self.status == 308
     }
 
@@ -2171,7 +2171,7 @@ Response {
     /// let response = http.Client.new().get("http://example.test/").unwrap()
     /// assert_eq(response.header("content-type").unwrap().as_str(), "text/plain")
     /// ```
-    fn header(self, name: str): Option<String> {
+    fn header(&self, name: str): Option<String> {
         self.headers.get(name)
     }
 
@@ -2184,7 +2184,7 @@ Response {
     /// let trailers = response.trailers()
     /// println("{} trailer fields after {} bytes", trailers.len(), text.len())
     /// ```
-    fn trailers(self): Headers {
+    fn trailers(&self): Headers {
         self.body.trailers()
     }
 
@@ -2196,7 +2196,7 @@ Response {
     /// let body = response.bytes().unwrap()
     /// println("{} bytes from {}", body.len(), response.url.to_text())
     /// ```
-    fn bytes(mut self): Result<List<u8>, HttpError> {
+    fn bytes(&mut self): Result<List<u8>, HttpError> {
         self.body.bytes()
     }
 
@@ -2208,7 +2208,7 @@ Response {
     /// let text = response.text().unwrap()
     /// println("{}", text)
     /// ```
-    fn text(mut self): Result<String, HttpError> {
+    fn text(&mut self): Result<String, HttpError> {
         let bytes = self.body.bytes()?
         match String.from_utf8(bytes) {
             Result.Ok(text) => Result.Ok(text),
@@ -2225,7 +2225,7 @@ Response {
     /// let drained = response.discard(4096).unwrap()
     /// println("drained the whole body: {}", drained)
     /// ```
-    fn discard(mut self, limit: usize): Result<bool, HttpError> {
+    fn discard(&mut self, limit: usize): Result<bool, HttpError> {
         self.body.discard(limit)
     }
 
@@ -2236,7 +2236,7 @@ Response {
     /// let response = http.Client.new().get("http://example.test/big").unwrap()
     /// response.close()
     /// ```
-    fn close(own self) {
+    fn close(self) {
         let _ = self
     }
 }
@@ -2296,11 +2296,11 @@ struct Client : Clone {
 }
 
 /// `config` with `http/1.1` as the only ALPN protocol: this package speaks HTTP/1.1 and nothing else.
-priv fn __with_alpn(own config: ClientConfig): Result<ClientConfig, HttpError> {
+priv fn __with_alpn(config: ClientConfig): Result<ClientConfig, HttpError> {
     let mut config = config
     let mut names = List<String>.new()
     names.push("http/1.1".to_string())
-    match config.alpn(names) {
+    match config.alpn(&names) {
         Result.Ok(_) => Result.Ok(config),
         Result.Err(failure) => Result.Err(HttpError.Tls(failure)),
     }
@@ -2362,7 +2362,7 @@ Client {
     /// let mut client = http.Client.new()
     /// client.tls_config(ClientConfig.new().unwrap())
     /// ```
-    fn tls_config(mut self, own config: ClientConfig) {
+    fn tls_config(&mut self, config: ClientConfig) {
         self.tls = Option.Some(Shared.new(config))
     }
 
@@ -2372,9 +2372,9 @@ Client {
     /// # use http
     /// # use tls.{TrustStore}
     /// let mut client = http.Client.new()
-    /// client.trust(TrustStore.empty()).unwrap()
+    /// client.trust(&TrustStore.empty()).unwrap()
     /// ```
-    fn trust(mut self, store: TrustStore): Result<(), HttpError> {
+    fn trust(&mut self, store: &TrustStore): Result<(), HttpError> {
         let config = match ClientConfig.with_trust(store) {
             Result.Ok(config) => __with_alpn(config)?,
             Result.Err(failure) => return Result.Err(HttpError.Tls(failure)),
@@ -2391,7 +2391,7 @@ Client {
     /// let mut client = http.Client.new()
     /// client.insecure_skip_verify().unwrap()
     /// ```
-    fn insecure_skip_verify(mut self): Result<(), HttpError> {
+    fn insecure_skip_verify(&mut self): Result<(), HttpError> {
         let mut config = __default_tls()?
         config.insecure_skip_verify()
         self.tls = Option.Some(Shared.new(config))
@@ -2405,7 +2405,7 @@ Client {
     /// let client = http.Client.new()
     /// assert_eq(client.idle_connections(), 0)
     /// ```
-    fn idle_connections(self): usize {
+    fn idle_connections(&self): usize {
         self.pool.get().lock(|list| list.len())
     }
 
@@ -2417,7 +2417,7 @@ Client {
     /// client.close_idle()
     /// assert_eq(client.idle_connections(), 0)
     /// ```
-    fn close_idle(self) {
+    fn close_idle(&self) {
         self.pool.get().lock(|list| list.clear())
     }
 
@@ -2429,9 +2429,9 @@ Client {
     /// let response = client.get("http://example.test/").unwrap()
     /// assert(response.is_success())
     /// ```
-    fn get(self, url: str): Result<Response, HttpError> {
+    fn get(&self, url: str): Result<Response, HttpError> {
         let request = Request.get(url)?
-        self.send(request)
+        self.send(&request)
     }
 
     /// A `HEAD` of `url`: the headers of the resource, with no body.
@@ -2442,9 +2442,9 @@ Client {
     /// let response = client.head("http://example.test/").unwrap()
     /// assert(response.is_success())
     /// ```
-    fn head(self, url: str): Result<Response, HttpError> {
+    fn head(&self, url: str): Result<Response, HttpError> {
         let request = Request.head(url)?
-        self.send(request)
+        self.send(&request)
     }
 
     /// A `DELETE` of `url`.
@@ -2455,9 +2455,9 @@ Client {
     /// let response = client.delete("http://example.test/item").unwrap()
     /// assert(response.is_success())
     /// ```
-    fn delete(self, url: str): Result<Response, HttpError> {
+    fn delete(&self, url: str): Result<Response, HttpError> {
         let request = Request.delete(url)?
-        self.send(request)
+        self.send(&request)
     }
 
     /// `POST` with a text body.
@@ -2468,9 +2468,9 @@ Client {
     /// let response = client.post("http://example.test/items", "name=ink").unwrap()
     /// assert(response.is_success())
     /// ```
-    fn post(self, url: str, body: str): Result<Response, HttpError> {
+    fn post(&self, url: str, body: str): Result<Response, HttpError> {
         let request = Request.post(url)?.body_text(body)
-        self.send(request)
+        self.send(&request)
     }
 
     /// `PUT` with a text body.
@@ -2481,9 +2481,9 @@ Client {
     /// let response = client.put("http://example.test/items/1", "qty=3").unwrap()
     /// assert(response.is_success())
     /// ```
-    fn put(self, url: str, body: str): Result<Response, HttpError> {
+    fn put(&self, url: str, body: str): Result<Response, HttpError> {
         let request = Request.put(url)?.body_text(body)
-        self.send(request)
+        self.send(&request)
     }
 
     /// Sends a request and returns the response as soon as its head has arrived; the body is read from
@@ -2494,22 +2494,22 @@ Client {
     /// # use http
     /// let client = http.Client.new()
     /// let request = http.Request.get("http://example.test/").unwrap().header("Accept", "text/plain")
-    /// let response = client.send(request).unwrap()
+    /// let response = client.send(&request).unwrap()
     /// assert(response.is_success())
     /// ```
-    fn send(self, request: Request): Result<Response, HttpError> {
+    fn send(&self, request: &Request): Result<Response, HttpError> {
         match request.problem.clone() {
             Option.Some(problem) => return Result.Err(problem),
             Option.None => {}
         }
         let budget = Budget.new(self.total_timeout)
         let limit = if self.max_redirects < MAX_REDIRECT_LIMIT { self.max_redirects } else { MAX_REDIRECT_LIMIT }
-        let mut hop = request.clone()
+        let mut hop = (*request).clone()
         let mut visited = List<String>.new()
         visited.push(hop.url.to_text())
         let mut redirects: usize = 0
         loop {
-            let mut response = self.exchange(hop, budget)?
+            let mut response = self.exchange(&hop, budget)?
             response.redirects = redirects
             if !self.follow_redirects || !__is_redirect_status(response.status) {
                 return Result.Ok(response)
@@ -2526,12 +2526,12 @@ Client {
                 return Result.Err(HttpError.TooManyRedirects { limit: self.max_redirects })
             }
             let next_text = next_url.to_text()
-            if visited.contains(next_text.clone()) {
+            if visited.contains(&next_text.clone()) {
                 return Result.Err(HttpError.RedirectLoop(next_text))
             }
             visited.push(next_text)
             let _ = response.discard(DISCARD_LIMIT)
-            hop = Client.redirected(hop, response.status, next_url)
+            hop = Client.redirected(&hop, response.status, next_url)
             redirects = redirects + 1
         }
     }
@@ -2540,8 +2540,8 @@ Client {
     /// do that for a `POST`; the body and the headers that describe it are dropped then. `307` and `308` keep the
     /// method and the body. When the new URL is on another origin, the credentials (`Authorization`,
     /// `Cookie`, `Proxy-Authorization`) are not sent.
-    priv fn redirected(previous: Request, status: u16, own url: Url): Request {
-        let mut next = previous.clone()
+    priv fn redirected(previous: &Request, status: u16, url: Url): Request {
+        let mut next = (*previous).clone()
         let to_get = match previous.method {
             Method.Head => false,
             Method.Post => status == 301 || status == 302 || status == 303,
@@ -2555,7 +2555,7 @@ Client {
             let _ = next.headers.remove("Content-Encoding")
             let _ = next.headers.remove("Content-Language")
         }
-        if !previous.url.same_origin(url.clone()) {
+        if !previous.url.same_origin(&url.clone()) {
             let _ = next.headers.remove("Authorization")
             let _ = next.headers.remove("Cookie")
             let _ = next.headers.remove("Proxy-Authorization")
@@ -2566,7 +2566,7 @@ Client {
     }
 
     /// The wait before repeat number `attempt` (0 for the first): the backoff doubled each time, at most `max_backoff`.
-    priv fn backoff(self, attempt: usize): Duration {
+    priv fn backoff(&self, attempt: usize): Duration {
         let mut delay = self.retry_backoff
         let mut i: usize = 0
         while i < attempt && delay < self.max_backoff {
@@ -2582,8 +2582,8 @@ Client {
 
     /// The wait before repeating after a `503`: the seconds of its `Retry-After` when it has them, else the backoff,
     /// and never more than `max_backoff`.
-    priv fn delay_after(self, attempt: usize, retry_after: Option<String>): Duration {
-        match retry_after {
+    priv fn delay_after(&self, attempt: usize, retry_after: &Option<String>): Duration {
+        match *retry_after {
             Option.Some(text) => {
                 match u64.parse(text.as_str().trim()) {
                     Result.Ok(seconds) => {
@@ -2601,7 +2601,7 @@ Client {
     }
 
     /// Sends one request to one URL, repeating it when that is safe (HC14, HC15).
-    priv fn exchange(self, request: Request, budget: Budget): Result<Response, HttpError> {
+    priv fn exchange(&self, request: &Request, budget: Budget): Result<Response, HttpError> {
         let safe = request.method.is_idempotent()
         let mut retries: usize = 0
         let mut use_pool = self.max_idle_per_host > 0
@@ -2609,10 +2609,10 @@ Client {
             if budget.expired() {
                 return Result.Err(HttpError.Timeout { phase: "waiting for the response".to_string() })
             }
-            match self.attempt(request.clone(), budget, use_pool) {
+            match self.attempt(&(*request).clone(), budget, use_pool) {
                 Result.Ok(mut response) => {
                     if self.retry_on_503 && safe && response.status == 503 && retries < self.max_retries {
-                        let delay = self.delay_after(retries, response.headers.get("Retry-After"))
+                        let delay = self.delay_after(retries, &response.headers.get("Retry-After"))
                         if self.fits(budget, delay) {
                             let _ = response.discard(DISCARD_LIMIT)
                             time.sleep(delay)
@@ -2647,7 +2647,7 @@ Client {
     }
 
     /// Whether waiting `delay` still leaves time under the total limit.
-    priv fn fits(self, budget: Budget, delay: Duration): bool {
+    priv fn fits(&self, budget: Budget, delay: Duration): bool {
         match budget.remaining() {
             Option.Some(left) => delay < left,
             Option.None => true,
@@ -2655,7 +2655,7 @@ Client {
     }
 
     /// Opens a connection, sends the request, and reads the response head.
-    priv fn attempt(self, request: Request, budget: Budget, use_pool: bool): Result<Response, Failure> {
+    priv fn attempt(&self, request: &Request, budget: Budget, use_pool: bool): Result<Response, Failure> {
         let conn = match self.open(request.url.clone(), budget, use_pool) {
             Result.Ok(c) => c,
             Result.Err(e) => return Result.Err(Failure { cause: e, reused: false, received: false }),
@@ -2665,7 +2665,7 @@ Client {
 
     /// An idle connection to the origin, or a new one (HC15, HC13); for an `https` URL a new one has completed its TLS
     /// handshake (HC17) before it is returned.
-    priv fn open(self, own url: Url, budget: Budget, use_pool: bool): Result<Conn, HttpError> {
+    priv fn open(&self, url: Url, budget: Budget, use_pool: bool): Result<Conn, HttpError> {
         let key = url.origin()
         let address = url.address()
         if use_pool {
@@ -2692,7 +2692,7 @@ Client {
             Result.Ok(stream) => {
                 let _ = stream.set_nodelay(true)
                 let transport = if url.is_https() {
-                    self.handshake(stream, url, budget)?
+                    self.handshake(stream, &url, budget)?
                 } else {
                     Transport.plain(stream)
                 }
@@ -2717,7 +2717,7 @@ Client {
     }
 
     /// The configuration for an `https` connection: the one set on this client, or the default, built once.
-    priv fn tls_settings(self): Result<Shared<ClientConfig>, HttpError> {
+    priv fn tls_settings(&self): Result<Shared<ClientConfig>, HttpError> {
         match self.tls.clone() {
             Option.Some(config) => return Result.Ok(config),
             Option.None => {}
@@ -2747,14 +2747,14 @@ Client {
 
     /// Runs the TLS handshake over a new connection (HC17), verifying the server against the URL's host. Each wait is
     /// bounded by `connect_timeout` and the total limit. A failure is never retried in plain text: the socket is closed.
-    priv fn handshake(self, own stream: TcpStream, url: Url, budget: Budget): Result<Transport, HttpError> {
+    priv fn handshake(&self, stream: TcpStream, url: &Url, budget: Budget): Result<Transport, HttpError> {
         let config = self.tls_settings()?
         let mut stream = stream
         let wait = budget.limit(self.connect_timeout)
         stream.set_read_timeout(wait)
         stream.set_write_timeout(wait)
         let phase = format("TLS handshake with {}", url.address())
-        match TlsStream.connect(stream, url.host.as_str(), *config.get()) {
+        match TlsStream.connect(stream, url.host.as_str(), &*config.get()) {
             Result.Ok(secure) => Result.Ok(Transport.secure(secure)),
             Result.Err(failure) => match failure {
                 TlsError.Io(cause) => match cause.kind() {
@@ -2768,7 +2768,7 @@ Client {
 
     /// Takes the newest usable idle connection to `key` out of the pool. Connections idle for longer than
     /// `idle_timeout` are dropped first, and so is any that the probe finds closed by the server.
-    priv fn checkout(self, key: str): Option<Transport> {
+    priv fn checkout(&self, key: str): Option<Transport> {
         let max_age = self.idle_timeout
         loop {
             let wanted = key.to_string()
@@ -2797,7 +2797,7 @@ Client {
     }
 
     /// Writes the request on `conn` and reads the response head; the rest is left to the response's body.
-    priv fn roundtrip(self, own conn: Conn, request: Request, budget: Budget): Result<Response, Failure> {
+    priv fn roundtrip(&self, conn: Conn, request: &Request, budget: Budget): Result<Response, Failure> {
         let mut conn = conn
         let reused = conn.reused
         let close = self.max_idle_per_host == 0
@@ -2808,20 +2808,20 @@ Client {
             Result.Ok(_) => {}
             Result.Err(failure) => {
                 return Result.Err(
-                    Failure { cause: __io_failure("sending the request", failure), reused: reused, received: false },
+                    Failure { cause: __io_failure("sending the request", &failure), reused: reused, received: false },
                 )
             }
         }
         let mut buffer = List<u8>.new()
         loop {
-            let head_end = find_head_end(buffer)
+            let head_end = find_head_end(&buffer)
             match head_end {
                 Option.Some(end) => {
-                    let head = match __head_of(buffer, end) {
+                    let head = match __head_of(&buffer, end) {
                         Result.Ok(h) => h,
                         Result.Err(e) => return Result.Err(Failure { cause: e, reused: reused, received: true }),
                     }
-                    let rest = __tail_of(buffer, end)
+                    let rest = __tail_of(&buffer, end)
                     if head.status == 101 {
                         return Result.Err(Failure {
                             cause: HttpError.BadResponse("the server switched protocols".to_string()),
@@ -2847,7 +2847,7 @@ Client {
             }
             conn.stream.set_read_timeout(budget.limit(self.read_timeout))
             let received = buffer.len() > 0
-            match conn.stream.read(mut buffer, READ_CHUNK) {
+            match conn.stream.read(&mut buffer, READ_CHUNK) {
                 Result.Ok(0) => {
                     let cause = if received {
                         HttpError.BadResponse("the connection closed in the middle of the response head".to_string())
@@ -2867,7 +2867,7 @@ Client {
                         } else {
                             HttpError.ConnectionClosed
                         }
-                        else => __io_failure("waiting for the response", failure),
+                        else => __io_failure("waiting for the response", &failure),
                     }
                     return Result.Err(Failure { cause: cause, reused: reused, received: received })
                 }
@@ -2877,20 +2877,20 @@ Client {
 
     /// Builds the response from a complete head: how its body is framed, and whether the connection can be kept.
     priv fn finish_head(
-        self,
-        own conn: Conn,
-        own head: ResponseHead,
-        own rest: List<u8>,
-        request: Request,
+        &self,
+        conn: Conn,
+        head: ResponseHead,
+        rest: List<u8>,
+        request: &Request,
         reused: bool,
     ): Result<Response, Failure> {
-        let framing = match framing_of(request.method.clone(), head.status, head.headers.clone()) {
+        let framing = match framing_of(&request.method.clone(), head.status, &head.headers.clone()) {
             Result.Ok(f) => f,
             Result.Err(e) => return Result.Err(Failure { cause: e, reused: reused, received: true }),
         }
         let mut conn = conn
         conn.keep_alive =
-            keeps_alive(head.minor, head.headers.clone()) && !request.headers.has_token("Connection", "close")
+            keeps_alive(head.minor, &head.headers.clone()) && !request.headers.has_token("Connection", "close")
         let reader = BodyReader.new(conn, framing, rest)
         Result.Ok(Response {
             status: head.status,

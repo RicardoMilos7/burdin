@@ -210,12 +210,12 @@ fn call(callee: Expr, args: Vec<Arg>, span: Span) -> Expr {
 }
 
 fn arg(expr: Expr) -> Arg {
-    Arg { name: None, mut_marker: false, mut_span: None, expr }
+    Arg { name: None, mut_marker: false, synthetic: true, mut_span: None, expr }
 }
 
 fn mut_arg(expr: Expr) -> Arg {
     let span = expr.span;
-    Arg { name: None, mut_marker: true, mut_span: Some(span), expr }
+    Arg { name: None, mut_marker: true, synthetic: true, mut_span: Some(span), expr }
 }
 
 /// `recv.method(args)`.

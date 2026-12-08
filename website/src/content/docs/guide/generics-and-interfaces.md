@@ -12,8 +12,8 @@ A type parameter goes in angle brackets after the name. A bound after a colon sa
 
 ```burdin
 interface Shape {
-    fn area(self): f64
-    fn name(self): String
+    fn area(&self): f64
+    fn name(&self): String
 }
 
 struct Square {
@@ -21,23 +21,26 @@ struct Square {
 }
 
 Square: Shape {
-    fn area(self): f64 { self.side * self.side }
-    fn name(self): String { String.from("square") }
+    fn area(&self): f64 { self.side * self.side }
+    fn name(&self): String { String.from("square") }
 }
 
-fn describe<T: Shape>(shape: T) {
+fn describe<T: Shape>(shape: &T) {
     println("{shape.name()} with area {shape.area()}")
 }
 
 fn main() {
-    describe(Square { side: 2.0 })
+    describe(&Square { side: 2.0 })
 }
 ```
 
 The compiler creates a separate version of `describe` for each type it is called with, so a call does not go through a
 table of methods at run time. A call with a type that does not implement `Shape` is a compile-time error.
 
-When the compiler can work out the type from the arguments, you do not write it. `describe(Square { ... })` is enough.
+A type parameter follows the same rules as any type: `shape: &T` borrows, and `shape: T` would take the value. A type
+parameter is never assumed to be `Copy`.
+
+When the compiler can work out the type from the arguments, you do not write it. `describe(&Square { ... })` is enough.
 To name it, write the type in front of the call's name: `describe<Square>(...)`.
 
 ## Interfaces
@@ -47,7 +50,7 @@ name, and that block contains the methods:
 
 ```burdin
 interface Greeter {
-    fn name(self): String
+    fn name(&self): String
 }
 
 struct Robot {
@@ -55,7 +58,7 @@ struct Robot {
 }
 
 Robot: Greeter {
-    fn name(self): String {
+    fn name(&self): String {
         "robot {self.id}"
     }
 }
@@ -76,8 +79,8 @@ it:
 
 ```burdin
 interface Named {
-    fn name(self): String
-    fn greet(self): String {
+    fn name(&self): String
+    fn greet(&self): String {
         "hi {self.name()}"
     }
 }
@@ -87,7 +90,7 @@ struct Dog {
 }
 
 Dog: Named {
-    fn name(self): String { self.label.clone() }
+    fn name(&self): String { self.label.clone() }
 }
 
 fn main() {
@@ -108,7 +111,7 @@ struct Pair<A, B> {
 }
 
 Pair<A, B> {
-    fn swap(own self): Pair<B, A> {
+    fn swap(self): Pair<B, A> {
         Pair { first: self.second, second: self.first }
     }
 }
@@ -129,7 +132,7 @@ signature:
 
 ```burdin
 interface Named {
-    fn greet(self): String
+    fn greet(&self): String
 }
 
 struct Dog {
@@ -137,7 +140,7 @@ struct Dog {
 }
 
 Dog: Named {
-    fn greet(self): String {
+    fn greet(&self): String {
         "woof, I am {self.name}"
     }
 }
@@ -162,7 +165,7 @@ the final expression must have the same concrete type, and that type must implem
 
 ```burdin
 interface Shape {
-    fn area(self): i32
+    fn area(&self): i32
 }
 
 struct Square {
@@ -170,7 +173,7 @@ struct Square {
 }
 
 Square: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.side * self.side
     }
 }
@@ -194,7 +197,7 @@ A generic function needs one concrete type at each call. A `List` of different s
 
 ```burdin
 interface Shape {
-    fn area(self): f64
+    fn area(&self): f64
 }
 
 struct Circle {
@@ -207,11 +210,11 @@ struct Rect {
 }
 
 Circle: Shape {
-    fn area(self): f64 { 3.0 * self.radius * self.radius }
+    fn area(&self): f64 { 3.0 * self.radius * self.radius }
 }
 
 Rect: Shape {
-    fn area(self): f64 { self.w * self.h }
+    fn area(&self): f64 { self.w * self.h }
 }
 
 fn main() {

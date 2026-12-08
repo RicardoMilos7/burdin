@@ -146,7 +146,7 @@ Command {
     /// c.arg("extra")
     /// assert(c.status().unwrap().success())
     /// ```
-    fn arg(mut self, value: str) {
+    fn arg(&mut self, value: str) {
         self.arguments.push(value.to_string())
     }
 
@@ -172,7 +172,7 @@ Command {
     /// c.args(extra)
     /// assert(c.status().unwrap().success())
     /// ```
-    fn args(mut self, own values: List<String>) {
+    fn args(&mut self, values: List<String>) {
         for value in values.into_iter() {
             self.arguments.push(value)
         }
@@ -199,7 +199,7 @@ Command {
     /// c.env("BURDIN_DOC", "yes")
     /// assert(c.status().unwrap().success())
     /// ```
-    fn env(mut self, key: str, value: str) {
+    fn env(&mut self, key: str, value: str) {
         let mut entry = key.to_string()
         entry.push('=')
         entry.push_str(value)
@@ -236,7 +236,7 @@ Command {
     /// c.env_remove("BURDIN_DOC_NOT_SET")
     /// assert(c.status().unwrap().success())
     /// ```
-    fn env_remove(mut self, key: str) {
+    fn env_remove(&mut self, key: str) {
         let mut i: usize = 0
         while i < self.environment.len() && !same_env_name(entry_name(self.environment[i].as_str()), key) {
             i = i + 1
@@ -268,7 +268,7 @@ Command {
     /// c.env("BURDIN_DOC", "1")
     /// assert(c.status().unwrap().success())
     /// ```
-    fn env_clear(mut self) {
+    fn env_clear(&mut self) {
         self.clear_environment = true
     }
 
@@ -292,7 +292,7 @@ Command {
     /// c.cwd(".")
     /// assert(c.status().unwrap().success())
     /// ```
-    fn cwd(mut self, directory: str) {
+    fn cwd(&mut self, directory: str) {
         self.directory = Option.Some(directory.to_string())
     }
 
@@ -316,7 +316,7 @@ Command {
     /// c.stdin(Stdio.Null)
     /// assert(c.status().unwrap().success())
     /// ```
-    fn stdin(mut self, mode: Stdio) {
+    fn stdin(&mut self, mode: Stdio) {
         self.stdin_mode = mode
     }
 
@@ -340,7 +340,7 @@ Command {
     /// c.stdout(Stdio.Null)
     /// assert(c.status().unwrap().success())
     /// ```
-    fn stdout(mut self, mode: Stdio) {
+    fn stdout(&mut self, mode: Stdio) {
         self.stdout_mode = mode
     }
 
@@ -364,7 +364,7 @@ Command {
     /// c.stderr(Stdio.Null)
     /// assert(c.status().unwrap().success())
     /// ```
-    fn stderr(mut self, mode: Stdio) {
+    fn stderr(&mut self, mode: Stdio) {
         self.stderr_mode = mode
     }
 
@@ -388,11 +388,11 @@ Command {
     /// let mut child = shell("exit 0", "exit 0").spawn().unwrap()
     /// assert(child.wait().unwrap().success())
     /// ```
-    fn spawn(own self): Result<Child, IoError> {
+    fn spawn(self): Result<Child, IoError> {
         let stdin_mode = self.stdin_mode
         let stdout_mode = self.stdout_mode
         let stderr_mode = self.stderr_mode
-        spawn_child(self, stdin_mode, stdout_mode, stderr_mode)
+        spawn_child(&self, stdin_mode, stdout_mode, stderr_mode)
     }
 
     /// Starts the child with the command's streams, waits for it, and returns its exit status.
@@ -413,11 +413,11 @@ Command {
     /// }
     /// assert(shell("exit 0", "exit 0").status().unwrap().success())
     /// ```
-    fn status(own self): Result<ExitStatus, IoError> {
+    fn status(self): Result<ExitStatus, IoError> {
         let stdin_mode = self.stdin_mode
         let stdout_mode = self.stdout_mode
         let stderr_mode = self.stderr_mode
-        let mut child: Child = match spawn_child(self, stdin_mode, stdout_mode, stderr_mode) {
+        let mut child: Child = match spawn_child(&self, stdin_mode, stdout_mode, stderr_mode) {
             Result.Ok(child) => child,
             Result.Err(failure) => return Result.Err(failure),
         }
@@ -444,8 +444,8 @@ Command {
     /// let out = shell("echo hi", "echo hi").output().unwrap()
     /// assert(out.stdout.len() > 0)
     /// ```
-    fn output(own self): Result<Output, IoError> {
-        let mut child: Child = match spawn_child(self, Stdio.Null, Stdio.Piped, Stdio.Piped) {
+    fn output(self): Result<Output, IoError> {
+        let mut child: Child = match spawn_child(&self, Stdio.Null, Stdio.Piped, Stdio.Piped) {
             Result.Ok(child) => child,
             Result.Err(failure) => return Result.Err(failure),
         }
@@ -504,7 +504,7 @@ Child {
     /// assert(child.id() > 0)
     /// assert(child.wait().unwrap().success())
     /// ```
-    fn id(self): i32 {
+    fn id(&self): i32 {
         self.pid
     }
 
@@ -531,7 +531,7 @@ Child {
     /// assert(child.stdin().is_none())
     /// assert(child.wait().unwrap().success())
     /// ```
-    fn stdin(mut self): Option<ChildStdin> {
+    fn stdin(&mut self): Option<ChildStdin> {
         self.input.take()
     }
 
@@ -559,7 +559,7 @@ Child {
     /// assert(child.stdout().is_none())
     /// assert(child.wait().unwrap().success())
     /// ```
-    fn stdout(mut self): Option<ChildStdout> {
+    fn stdout(&mut self): Option<ChildStdout> {
         self.output.take()
     }
 
@@ -587,7 +587,7 @@ Child {
     /// assert(child.stderr().is_none())
     /// assert(child.wait().unwrap().success())
     /// ```
-    fn stderr(mut self): Option<ChildStderr> {
+    fn stderr(&mut self): Option<ChildStderr> {
         self.errors.take()
     }
 
@@ -611,7 +611,7 @@ Child {
     /// let mut child = shell("exit 3", "exit 3").spawn().unwrap()
     /// assert_eq(child.wait().unwrap().code(), Option.Some(3))
     /// ```
-    fn wait(mut self): Result<ExitStatus, IoError> {
+    fn wait(&mut self): Result<ExitStatus, IoError> {
         if self.waited {
             return Result.Err(
                 IoError.Run { command: self.command.clone(), kind: IoErrorKind.Other, os_code: Option.None },
@@ -656,7 +656,7 @@ Child {
     /// let out = child.wait_with_output().unwrap()
     /// assert(out.stdout.len() > 0)
     /// ```
-    fn wait_with_output(mut self): Result<Output, IoError> {
+    fn wait_with_output(&mut self): Result<Output, IoError> {
         // Close the child's input before reading, so a program that reads it first sees the end of the input.
         match self.input.take() {
             Option.Some(_) => {}
@@ -725,7 +725,7 @@ Child {
 }
 
 Child : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         __process_close(self.process)
     }
 }
@@ -790,7 +790,7 @@ ChildStdin {
     /// let out = child.wait_with_output().unwrap()
     /// assert(out.stdout.len() > 0)
     /// ```
-    fn write(self, text: str): Result<(), IoError> {
+    fn write(&self, text: str): Result<(), IoError> {
         if __pipe_write(self.handle, text) == 0 {
             Result.Ok(())
         } else {
@@ -799,13 +799,13 @@ ChildStdin {
     }
 
     /// Takes the raw descriptor out without closing it.
-    priv fn into_raw(mut self): usize {
-        replace(mut self.handle, 0)
+    priv fn into_raw(&mut self): usize {
+        replace(&mut self.handle, 0)
     }
 }
 
 ChildStdin : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.handle != 0 {
             __pipe_close(self.handle)
         }
@@ -863,7 +863,7 @@ ChildStdout {
     /// assert(out.read_to_string().unwrap().len() > 0)
     /// assert(child.wait().unwrap().success())
     /// ```
-    fn read_to_string(self): Result<String, IoError> {
+    fn read_to_string(&self): Result<String, IoError> {
         match __pipe_read_to_string(self.handle) {
             Result.Ok(text) => Result.Ok(text),
             Result.Err(code) => Result.Err(IoError.Read {
@@ -898,7 +898,7 @@ ChildStdout {
     /// assert(out.read_line().unwrap().is_some())
     /// assert(child.wait().unwrap().success())
     /// ```
-    fn read_line(self): Result<Option<String>, IoError> {
+    fn read_line(&self): Result<Option<String>, IoError> {
         match __pipe_read_line(self.handle) {
             Result.Ok(line) => Result.Ok(line),
             Result.Err(code) => Result.Err(IoError.Read {
@@ -910,13 +910,13 @@ ChildStdout {
     }
 
     /// Takes the raw descriptor out without closing it.
-    priv fn into_raw(mut self): usize {
-        replace(mut self.handle, 0)
+    priv fn into_raw(&mut self): usize {
+        replace(&mut self.handle, 0)
     }
 }
 
 ChildStdout : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.handle != 0 {
             __pipe_close(self.handle)
         }
@@ -974,7 +974,7 @@ ChildStderr {
     /// assert(err.read_to_string().unwrap().len() > 0)
     /// assert(child.wait().unwrap().success())
     /// ```
-    fn read_to_string(self): Result<String, IoError> {
+    fn read_to_string(&self): Result<String, IoError> {
         match __pipe_read_to_string(self.handle) {
             Result.Ok(text) => Result.Ok(text),
             Result.Err(code) => Result.Err(IoError.Read {
@@ -1008,7 +1008,7 @@ ChildStderr {
     /// assert(err.read_line().unwrap().is_some())
     /// assert(child.wait().unwrap().success())
     /// ```
-    fn read_line(self): Result<Option<String>, IoError> {
+    fn read_line(&self): Result<Option<String>, IoError> {
         match __pipe_read_line(self.handle) {
             Result.Ok(line) => Result.Ok(line),
             Result.Err(code) => Result.Err(IoError.Read {
@@ -1020,13 +1020,13 @@ ChildStderr {
     }
 
     /// Takes the raw descriptor out without closing it.
-    priv fn into_raw(mut self): usize {
-        replace(mut self.handle, 0)
+    priv fn into_raw(&mut self): usize {
+        replace(&mut self.handle, 0)
     }
 }
 
 ChildStderr : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.handle != 0 {
             __pipe_close(self.handle)
         }
@@ -1160,18 +1160,18 @@ struct Output {
 
 /// Starts `command` with the given stream modes and wraps the primitive's result.
 priv fn spawn_child(
-    command: Command,
+    command: &Command,
     stdin_mode: Stdio,
     stdout_mode: Stdio,
     stderr_mode: Stdio,
 ): Result<Child, IoError> {
-    let environment = child_environment(command.clear_environment, command.environment, command.removals)
+    let environment = child_environment(command.clear_environment, &command.environment, &command.removals)
     let directory = match command.directory {
         Option.Some(path) => path.clone(),
         Option.None => String.new(),
     }
     let command_line = if os == Os.Windows {
-        windows_command_line(command.program.as_str(), command.arguments)
+        windows_command_line(command.program.as_str(), &command.arguments)
     } else {
         String.new()
     }
@@ -1261,8 +1261,8 @@ priv fn child_stderr(handle: usize): Option<ChildStderr> {
 /// entries `env` set.
 priv fn child_environment(
     clear: bool,
-    overrides: List<String>,
-    removals: List<String>,
+    overrides: &List<String>,
+    removals: &List<String>,
 ): List<String> {
     let mut environment = List<String>.new()
     if !clear {
@@ -1274,15 +1274,15 @@ priv fn child_environment(
             environment.push(entry.clone())
         }
     }
-    for entry in overrides {
+    for entry in *overrides {
         environment.push(entry.clone())
     }
     environment
 }
 
 /// Whether `name` names one of the `NAME=VALUE` entries.
-priv fn listed(name: str, entries: List<String>): bool {
-    for entry in entries {
+priv fn listed(name: str, entries: &List<String>): bool {
+    for entry in *entries {
         if same_env_name(name, entry_name(entry.as_str())) {
             return true
         }
@@ -1321,19 +1321,19 @@ priv fn exit_status(raw: i64): ExitStatus {
 
 /// The command line `CreateProcessW` parses, with each word quoted by the C runtime's rules. Only Windows uses it;
 /// on Unix the program and each argument are passed as separate strings.
-priv fn windows_command_line(program: str, arguments: List<String>): String {
+priv fn windows_command_line(program: str, arguments: &List<String>): String {
     let mut line = String.new()
-    append_quoted(mut line, program)
-    for argument in arguments {
+    append_quoted(&mut line, program)
+    for argument in *arguments {
         line.push(' ')
-        append_quoted(mut line, argument.as_str())
+        append_quoted(&mut line, argument.as_str())
     }
     line
 }
 
 /// Appends one word, wrapped in quotes when it is empty or contains a space or a tab, and with a quote escaped by
 /// the backslashes that precede it doubled.
-priv fn append_quoted(mut out: String, argument: str) {
+priv fn append_quoted(out: &mut String, argument: str) {
     let mut quote = argument.len() == 0
     for c in argument.chars() {
         if c == ' ' || c == '\t' {
@@ -1349,23 +1349,23 @@ priv fn append_quoted(mut out: String, argument: str) {
             backslashes = backslashes + 1
         } else {
             if c == '"' {
-                push_backslashes(mut out, backslashes * 2 + 1)
+                push_backslashes(out, backslashes * 2 + 1)
             } else {
-                push_backslashes(mut out, backslashes)
+                push_backslashes(out, backslashes)
             }
             backslashes = 0
             out.push(c)
         }
     }
     if quote {
-        push_backslashes(mut out, backslashes * 2)
+        push_backslashes(out, backslashes * 2)
         out.push('"')
     } else {
-        push_backslashes(mut out, backslashes)
+        push_backslashes(out, backslashes)
     }
 }
 
-priv fn push_backslashes(mut out: String, count: i32) {
+priv fn push_backslashes(out: &mut String, count: i32) {
     let mut i: i32 = 0
     while i < count {
         out.push('\\')

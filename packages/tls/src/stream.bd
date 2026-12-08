@@ -19,7 +19,7 @@ const NET_CHUNK: usize = 16640
 /// # use tls.{ClientConfig, TlsStream}
 /// let tcp = TcpStream.connect("localhost:8443").unwrap()
 /// let config = ClientConfig.new().unwrap()
-/// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+/// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
 /// stream.send_all("GET / HTTP/1.0\r\n\r\n".to_utf8().as_slice()).unwrap()
 /// stream.close().unwrap()
 /// ```
@@ -53,9 +53,9 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("example.test:443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let stream = TlsStream.connect(tcp, "example.test", config).unwrap()
+    /// let stream = TlsStream.connect(tcp, "example.test", &config).unwrap()
     /// ```
-    fn connect(own tcp: TcpStream, server_name: str, config: ClientConfig): Result<TlsStream, TlsError> {
+    fn connect(tcp: TcpStream, server_name: str, config: &ClientConfig): Result<TlsStream, TlsError> {
         let mut engine = Engine.new(unsafe { config.ctx }, false)?
         engine.set_server_name(server_name, !config.skip_verify)?
         let mut stream = TlsStream.__make(tcp, engine)
@@ -74,17 +74,17 @@ TlsStream {
     /// let (tcp, _peer) = listener.accept().unwrap()
     /// let chain = Certificate.chain_from_pem(cert_pem).unwrap()
     /// let key = PrivateKey.from_pem(key_pem).unwrap()
-    /// let config = ServerConfig.new(chain, key).unwrap()
-    /// let stream = TlsStream.accept(tcp, config).unwrap()
+    /// let config = ServerConfig.new(&chain, &key).unwrap()
+    /// let stream = TlsStream.accept(tcp, &config).unwrap()
     /// ```
-    fn accept(own tcp: TcpStream, config: ServerConfig): Result<TlsStream, TlsError> {
+    fn accept(tcp: TcpStream, config: &ServerConfig): Result<TlsStream, TlsError> {
         let engine = Engine.new(unsafe { config.ctx }, true)?
         let mut stream = TlsStream.__make(tcp, engine)
         stream.__handshake()?
         Result.Ok(stream)
     }
 
-    priv fn __make(own tcp: TcpStream, own engine: Engine): TlsStream {
+    priv fn __make(tcp: TcpStream, engine: Engine): TlsStream {
         TlsStream {
             tcp: tcp,
             engine: engine,
@@ -105,10 +105,10 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// stream.set_read_timeout(Option.Some(Duration.from_secs(5)))
     /// ```
-    fn set_read_timeout(mut self, timeout: Option<Duration>) {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) {
         self.tcp.set_read_timeout(timeout)
     }
 
@@ -119,10 +119,10 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// stream.set_write_timeout(Option.Some(Duration.from_secs(5)))
     /// ```
-    fn set_write_timeout(mut self, timeout: Option<Duration>) {
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) {
         self.tcp.set_write_timeout(timeout)
     }
 
@@ -134,11 +134,11 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// let protocol = stream.alpn_protocol()
     /// println("{:?}", protocol)
     /// ```
-    fn alpn_protocol(self): Option<String> {
+    fn alpn_protocol(&self): Option<String> {
         self.engine.alpn_protocol()
     }
 
@@ -149,11 +149,11 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// let version = stream.tls_version()
     /// println("{}", version)
     /// ```
-    fn tls_version(self): String {
+    fn tls_version(&self): String {
         self.engine.version()
     }
 
@@ -164,11 +164,11 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// let cipher = stream.cipher()
     /// println("{}", cipher)
     /// ```
-    fn cipher(self): String {
+    fn cipher(&self): String {
         self.engine.cipher()
     }
 
@@ -179,11 +179,11 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// let peer = stream.peer_certificate()
     /// println("{:?}", peer.is_some())
     /// ```
-    fn peer_certificate(self): Option<Certificate> {
+    fn peer_certificate(&self): Option<Certificate> {
         self.engine.peer_certificate()
     }
 
@@ -198,12 +198,12 @@ TlsStream {
     /// let (tcp, _peer) = listener.accept().unwrap()
     /// let chain = Certificate.chain_from_pem(cert_pem).unwrap()
     /// let key = PrivateKey.from_pem(key_pem).unwrap()
-    /// let config = ServerConfig.new(chain, key).unwrap()
-    /// let stream = TlsStream.accept(tcp, config).unwrap()
+    /// let config = ServerConfig.new(&chain, &key).unwrap()
+    /// let stream = TlsStream.accept(tcp, &config).unwrap()
     /// let name = stream.server_name()
     /// println("{:?}", name)
     /// ```
-    fn server_name(self): Option<String> {
+    fn server_name(&self): Option<String> {
         self.engine.server_name()
     }
 
@@ -216,12 +216,12 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// let mut buf: List<u8> = List<u8>.new()
-    /// let count = stream.recv(mut buf, 1024).unwrap()
+    /// let count = stream.recv(&mut buf, 1024).unwrap()
     /// println("{} bytes", count)
     /// ```
-    fn recv(mut self, mut buf: List<u8>, max: usize): Result<usize, TlsError> {
+    fn recv(&mut self, buf: &mut List<u8>, max: usize): Result<usize, TlsError> {
         if self.closed || self.dead {
             return Result.Err(TlsError.Closed)
         }
@@ -229,7 +229,7 @@ TlsStream {
             return Result.Ok(0)
         }
         loop {
-            let step = match self.engine.read(mut buf, max) {
+            let step = match self.engine.read(buf, max) {
                 Result.Ok(step) => step,
                 Result.Err(failure) => {
                     let _ = self.__flush_out()
@@ -264,11 +264,11 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// let sent = stream.send("hello".to_utf8().as_slice()).unwrap()
     /// println("{} bytes sent", sent)
     /// ```
-    fn send(mut self, data: [u8]): Result<usize, TlsError> {
+    fn send(&mut self, data: [u8]): Result<usize, TlsError> {
         if self.closed || self.dead {
             return Result.Err(TlsError.Closed)
         }
@@ -304,10 +304,10 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// stream.send_all("hello".to_utf8().as_slice()).unwrap()
     /// ```
-    fn send_all(mut self, data: [u8]): Result<(), TlsError> {
+    fn send_all(&mut self, data: [u8]): Result<(), TlsError> {
         let mut done: usize = 0
         while done < data.len() {
             let n = self.send(data[done..data.len()])?
@@ -324,10 +324,10 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// stream.close().unwrap()
     /// ```
-    fn close(mut self): Result<(), TlsError> {
+    fn close(&mut self): Result<(), TlsError> {
         if self.closed {
             return Result.Ok(())
         }
@@ -343,11 +343,11 @@ TlsStream {
     /// Reads what the peer has already sent (a TLS 1.3 session ticket, its own close_notify) and drops it, so the
     /// socket closes with an empty receive buffer. Windows resets a connection that closes with unread data, and the
     /// peer may then lose the close_notify it was sent. The wait is short: a peer that sends nothing ends the drain.
-    priv fn __linger(mut self) {
+    priv fn __linger(&mut self) {
         self.tcp.set_read_timeout(Option.Some(Duration.from_millis(50)))
         loop {
             self.inbuf.clear()
-            match self.tcp.read(mut self.inbuf, NET_CHUNK) {
+            match self.tcp.read(&mut self.inbuf, NET_CHUNK) {
                 Result.Ok(0) => return,
                 Result.Ok(_) => {}
                 Result.Err(_) => return,
@@ -363,19 +363,19 @@ TlsStream {
     /// # use tls.{ClientConfig, TlsStream}
     /// let tcp = TcpStream.connect("localhost:8443").unwrap()
     /// let config = ClientConfig.new().unwrap()
-    /// let mut stream = TlsStream.connect(tcp, "localhost", config).unwrap()
+    /// let mut stream = TlsStream.connect(tcp, "localhost", &config).unwrap()
     /// stream.abort()
     /// ```
-    fn abort(mut self) {
+    fn abort(&mut self) {
         self.closed = true
     }
 
     // ----- the pump ---------------------------------------------------------------------------------------------
 
     /// Sends what the engine has queued.
-    priv fn __flush_out(mut self): Result<(), TlsError> {
+    priv fn __flush_out(&mut self): Result<(), TlsError> {
         self.outbuf.clear()
-        let count = self.engine.drain(mut self.outbuf)
+        let count = self.engine.drain(&mut self.outbuf)
         if count > 0 {
             self.tcp.write_all(self.outbuf[0..count])?
         }
@@ -384,9 +384,9 @@ TlsStream {
 
     /// Reads from the socket into the engine. A socket that ended is `UnexpectedEof`: this is only called when the
     /// engine needs more bytes, so no `close_notify` has completed the stream.
-    priv fn __fill(mut self): Result<(), TlsError> {
+    priv fn __fill(&mut self): Result<(), TlsError> {
         self.inbuf.clear()
-        let n = self.tcp.read(mut self.inbuf, NET_CHUNK)?
+        let n = self.tcp.read(&mut self.inbuf, NET_CHUNK)?
         if n == 0 {
             self.dead = true
             return Result.Err(TlsError.UnexpectedEof)
@@ -394,7 +394,7 @@ TlsStream {
         self.engine.feed(self.inbuf[0..n])
     }
 
-    priv fn __handshake(mut self): Result<(), TlsError> {
+    priv fn __handshake(&mut self): Result<(), TlsError> {
         loop {
             let step = match self.engine.handshake() {
                 Result.Ok(step) => step,
@@ -421,8 +421,8 @@ TlsStream {
 }
 
 TlsStream : Read {
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
-        match self.recv(mut buf, max) {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        match self.recv(buf, max) {
             Result.Ok(n) => Result.Ok(n),
             Result.Err(failure) => Result.Err(failure.to_io()),
         }
@@ -430,14 +430,14 @@ TlsStream : Read {
 }
 
 TlsStream : Write {
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         match self.send(data) {
             Result.Ok(n) => Result.Ok(n),
             Result.Err(failure) => Result.Err(failure.to_io()),
         }
     }
 
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         match self.__flush_out() {
             Result.Ok(()) => Result.Ok(()),
             Result.Err(failure) => Result.Err(failure.to_io()),
@@ -446,7 +446,7 @@ TlsStream : Write {
 }
 
 TlsStream : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.handshaken && !self.closed && !self.dead {
             self.closed = true
             self.engine.shutdown()

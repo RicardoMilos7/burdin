@@ -6,9 +6,9 @@ struct Counter {
     n: i32
 }
 
-fn take(own t: Thing) {}
+fn take(t: Thing) {}
 
-fn bump(mut c: Counter) {
+fn bump(c: &mut Counter) {
     c.n = c.n + 1
 }
 

@@ -1,0 +1,75 @@
+// BP1: a parameter `x: T` owns its argument. The caller moves the value in (a `Copy` value is copied), and the callee
+// drops it at the end of the call unless it moves it on. The binding is immutable: rebind it to change it.
+
+use droplog
+
+struct Noisy {
+    id: i32
+}
+
+Noisy: Drop {
+    fn drop(&mut self) {
+        droplog.record(self.id)
+    }
+}
+
+fn consume(n: Noisy) {
+    droplog.record(100 + n.id)
+}
+
+fn pass_on(n: Noisy): Noisy {
+    n
+}
+
+fn forward(n: Noisy) {
+    consume(n)
+    droplog.record(200)
+}
+
+fn length(s: String): usize {
+    s.len()
+}
+
+fn twice(n: i32): i32 {
+    n * 2
+}
+
+fn bumped(x: i32): i32 {
+    let mut x = x
+    x = x + 1
+    x
+}
+
+test "an owned parameter is dropped at the end of the call" {
+    consume(Noisy { id: 1 })
+    assert_eq(droplog.text().as_str(), "101 1")?
+}
+
+test "an owned parameter moved on is dropped once, by the last owner" {
+    forward(Noisy { id: 2 })
+    assert_eq(droplog.text().as_str(), "102 2 200")?
+}
+
+test "a returned owned parameter outlives the call" {
+    let n = pass_on(Noisy { id: 3 })
+    droplog.record(200)
+    assert_eq(n.id, 3)?
+    assert_eq(droplog.text().as_str(), "200")?
+}
+
+test "an owned String is moved into the call" {
+    let s = String.from("hello")
+    assert_eq(length(s), 5)?
+}
+
+test "a Copy argument is copied" {
+    let n = 21
+    assert_eq(twice(n), 42)?
+    assert_eq(n, 21)?
+}
+
+test "an owned parameter is rebound to change it" {
+    let x = 1
+    assert_eq(bumped(x), 2)?
+    assert_eq(x, 1)?
+}

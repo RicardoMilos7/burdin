@@ -7492,7 +7492,7 @@ test "from array" {
     testout.line(format("{wide:?}"))
 
     let map = Map.from([(String.from("a"), 1), (String.from("b"), 2)])
-    testout.line(format("{map.len()} {*map.get(String.from("a")).unwrap() == 1}"))
+    testout.line(format("{map.len()} {*map.get(&String.from("a")).unwrap() == 1}"))
 
     let typed = Map<i32, i32>.from([(1, 1), (2, 2), (1, 3)])
     testout.line(format("{typed.len()}"))
@@ -7677,7 +7677,7 @@ priv fn bits_i8() {
     let mut out = String.from("i8")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 8)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &8)
     }
     testout.line(format("{}", out))
 }
@@ -7687,7 +7687,7 @@ priv fn bits_i16() {
     let mut out = String.from("i16")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 16)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &16)
     }
     testout.line(format("{}", out))
 }
@@ -7697,7 +7697,7 @@ priv fn bits_i32() {
     let mut out = String.from("i32")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 32)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &32)
     }
     testout.line(format("{}", out))
 }
@@ -7707,7 +7707,7 @@ priv fn bits_i64() {
     let mut out = String.from("i64")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 64)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &64)
     }
     testout.line(format("{}", out))
 }
@@ -7727,7 +7727,7 @@ priv fn bits_i128() {
     let mut out = String.from("i128")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 128)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &128)
     }
     testout.line(format("{}", out))
 }
@@ -7737,7 +7737,7 @@ priv fn bits_isize() {
     let mut out = String.from("isize")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 64)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &64)
     }
     testout.line(format("{}", out))
 }
@@ -7747,7 +7747,7 @@ priv fn bits_u8() {
     let mut out = String.from("u8")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 8)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &8)
     }
     testout.line(format("{}", out))
 }
@@ -7757,7 +7757,7 @@ priv fn bits_u16() {
     let mut out = String.from("u16")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 16)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &16)
     }
     testout.line(format("{}", out))
 }
@@ -7767,7 +7767,7 @@ priv fn bits_u32() {
     let mut out = String.from("u32")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 32)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &32)
     }
     testout.line(format("{}", out))
 }
@@ -7777,7 +7777,7 @@ priv fn bits_u64() {
     let mut out = String.from("u64")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 64)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &64)
     }
     testout.line(format("{}", out))
 }
@@ -7797,7 +7797,7 @@ priv fn bits_u128() {
     let mut out = String.from("u128")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 128)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &128)
     }
     testout.line(format("{}", out))
 }
@@ -7807,7 +7807,7 @@ priv fn bits_usize() {
     let mut out = String.from("usize")
     for v in values {
         out.push_str(" {v.count_ones()}/{v.leading_zeros()}/{v.trailing_zeros()}")
-        testout.check_eq(v.count_ones() + v.count_zeros(), 64)
+        testout.check_eq(&(v.count_ones() + v.count_zeros()), &64)
     }
     testout.line(format("{}", out))
 }
@@ -8067,9 +8067,9 @@ priv fn check_i8() {
     while radix <= 36 {
         let lo = i8.MIN.to_string_radix(radix)
         let hi = i8.MAX.to_string_radix(radix)
-        testout.check_eq(i8.parse_radix(lo.as_str(), radix).unwrap(), i8.MIN)
-        testout.check_eq(i8.parse_radix(hi.as_str(), radix).unwrap(), i8.MAX)
-        testout.check_eq(i8.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i8.MAX)
+        testout.check_eq(&i8.parse_radix(lo.as_str(), radix).unwrap(), &i8.MIN)
+        testout.check_eq(&i8.parse_radix(hi.as_str(), radix).unwrap(), &i8.MAX)
+        testout.check_eq(&i8.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &i8.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8077,7 +8077,7 @@ priv fn check_i8() {
     )
     testout.check(i8.parse_radix("80", 16).is_err())
     testout.check(i8.parse_radix("-81", 16).is_err())
-    testout.check_eq(i8.parse_radix("-0", 10).unwrap(), 0)
+    testout.check_eq(&i8.parse_radix("-0", 10).unwrap(), &0)
     testout.check(i8.parse_radix("11111110", 2).is_err())
 }
 
@@ -8086,9 +8086,9 @@ priv fn check_i16() {
     while radix <= 36 {
         let lo = i16.MIN.to_string_radix(radix)
         let hi = i16.MAX.to_string_radix(radix)
-        testout.check_eq(i16.parse_radix(lo.as_str(), radix).unwrap(), i16.MIN)
-        testout.check_eq(i16.parse_radix(hi.as_str(), radix).unwrap(), i16.MAX)
-        testout.check_eq(i16.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i16.MAX)
+        testout.check_eq(&i16.parse_radix(lo.as_str(), radix).unwrap(), &i16.MIN)
+        testout.check_eq(&i16.parse_radix(hi.as_str(), radix).unwrap(), &i16.MAX)
+        testout.check_eq(&i16.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &i16.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8096,7 +8096,7 @@ priv fn check_i16() {
     )
     testout.check(i16.parse_radix("8000", 16).is_err())
     testout.check(i16.parse_radix("-8001", 16).is_err())
-    testout.check_eq(i16.parse_radix("-0", 10).unwrap(), 0)
+    testout.check_eq(&i16.parse_radix("-0", 10).unwrap(), &0)
     testout.check(i16.parse_radix("1111111111111110", 2).is_err())
 }
 
@@ -8105,9 +8105,9 @@ priv fn check_i32() {
     while radix <= 36 {
         let lo = i32.MIN.to_string_radix(radix)
         let hi = i32.MAX.to_string_radix(radix)
-        testout.check_eq(i32.parse_radix(lo.as_str(), radix).unwrap(), i32.MIN)
-        testout.check_eq(i32.parse_radix(hi.as_str(), radix).unwrap(), i32.MAX)
-        testout.check_eq(i32.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i32.MAX)
+        testout.check_eq(&i32.parse_radix(lo.as_str(), radix).unwrap(), &i32.MIN)
+        testout.check_eq(&i32.parse_radix(hi.as_str(), radix).unwrap(), &i32.MAX)
+        testout.check_eq(&i32.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &i32.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8115,7 +8115,7 @@ priv fn check_i32() {
     )
     testout.check(i32.parse_radix("80000000", 16).is_err())
     testout.check(i32.parse_radix("-80000001", 16).is_err())
-    testout.check_eq(i32.parse_radix("-0", 10).unwrap(), 0)
+    testout.check_eq(&i32.parse_radix("-0", 10).unwrap(), &0)
     testout.check(i32.parse_radix("11111111111111111111111111111110", 2).is_err())
 }
 
@@ -8124,9 +8124,9 @@ priv fn check_i64() {
     while radix <= 36 {
         let lo = i64.MIN.to_string_radix(radix)
         let hi = i64.MAX.to_string_radix(radix)
-        testout.check_eq(i64.parse_radix(lo.as_str(), radix).unwrap(), i64.MIN)
-        testout.check_eq(i64.parse_radix(hi.as_str(), radix).unwrap(), i64.MAX)
-        testout.check_eq(i64.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i64.MAX)
+        testout.check_eq(&i64.parse_radix(lo.as_str(), radix).unwrap(), &i64.MIN)
+        testout.check_eq(&i64.parse_radix(hi.as_str(), radix).unwrap(), &i64.MAX)
+        testout.check_eq(&i64.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &i64.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8134,7 +8134,7 @@ priv fn check_i64() {
     )
     testout.check(i64.parse_radix("8000000000000000", 16).is_err())
     testout.check(i64.parse_radix("-8000000000000001", 16).is_err())
-    testout.check_eq(i64.parse_radix("-0", 10).unwrap(), 0)
+    testout.check_eq(&i64.parse_radix("-0", 10).unwrap(), &0)
     testout.check(i64.parse_radix("1111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
 }
 
@@ -8143,9 +8143,9 @@ priv fn check_i128() {
     while radix <= 36 {
         let lo = i128.MIN.to_string_radix(radix)
         let hi = i128.MAX.to_string_radix(radix)
-        testout.check_eq(i128.parse_radix(lo.as_str(), radix).unwrap(), i128.MIN)
-        testout.check_eq(i128.parse_radix(hi.as_str(), radix).unwrap(), i128.MAX)
-        testout.check_eq(i128.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), i128.MAX)
+        testout.check_eq(&i128.parse_radix(lo.as_str(), radix).unwrap(), &i128.MIN)
+        testout.check_eq(&i128.parse_radix(hi.as_str(), radix).unwrap(), &i128.MAX)
+        testout.check_eq(&i128.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &i128.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8153,7 +8153,7 @@ priv fn check_i128() {
     )
     testout.check(i128.parse_radix("80000000000000000000000000000000", 16).is_err())
     testout.check(i128.parse_radix("-80000000000000000000000000000001", 16).is_err())
-    testout.check_eq(i128.parse_radix("-0", 10).unwrap(), 0)
+    testout.check_eq(&i128.parse_radix("-0", 10).unwrap(), &0)
     testout.check(
         i128
             .parse_radix(
@@ -8169,9 +8169,9 @@ priv fn check_isize() {
     while radix <= 36 {
         let lo = isize.MIN.to_string_radix(radix)
         let hi = isize.MAX.to_string_radix(radix)
-        testout.check_eq(isize.parse_radix(lo.as_str(), radix).unwrap(), isize.MIN)
-        testout.check_eq(isize.parse_radix(hi.as_str(), radix).unwrap(), isize.MAX)
-        testout.check_eq(isize.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), isize.MAX)
+        testout.check_eq(&isize.parse_radix(lo.as_str(), radix).unwrap(), &isize.MIN)
+        testout.check_eq(&isize.parse_radix(hi.as_str(), radix).unwrap(), &isize.MAX)
+        testout.check_eq(&isize.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &isize.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8184,7 +8184,7 @@ priv fn check_isize() {
     )
     testout.check(isize.parse_radix("8000000000000000", 16).is_err())
     testout.check(isize.parse_radix("-8000000000000001", 16).is_err())
-    testout.check_eq(isize.parse_radix("-0", 10).unwrap(), 0)
+    testout.check_eq(&isize.parse_radix("-0", 10).unwrap(), &0)
     testout.check(isize.parse_radix("1111111111111111111111111111111111111111111111111111111111111110", 2).is_err())
 }
 
@@ -8193,9 +8193,9 @@ priv fn check_u8() {
     while radix <= 36 {
         let lo = u8.MIN.to_string_radix(radix)
         let hi = u8.MAX.to_string_radix(radix)
-        testout.check_eq(u8.parse_radix(lo.as_str(), radix).unwrap(), u8.MIN)
-        testout.check_eq(u8.parse_radix(hi.as_str(), radix).unwrap(), u8.MAX)
-        testout.check_eq(u8.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u8.MAX)
+        testout.check_eq(&u8.parse_radix(lo.as_str(), radix).unwrap(), &u8.MIN)
+        testout.check_eq(&u8.parse_radix(hi.as_str(), radix).unwrap(), &u8.MAX)
+        testout.check_eq(&u8.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &u8.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8211,9 +8211,9 @@ priv fn check_u16() {
     while radix <= 36 {
         let lo = u16.MIN.to_string_radix(radix)
         let hi = u16.MAX.to_string_radix(radix)
-        testout.check_eq(u16.parse_radix(lo.as_str(), radix).unwrap(), u16.MIN)
-        testout.check_eq(u16.parse_radix(hi.as_str(), radix).unwrap(), u16.MAX)
-        testout.check_eq(u16.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u16.MAX)
+        testout.check_eq(&u16.parse_radix(lo.as_str(), radix).unwrap(), &u16.MIN)
+        testout.check_eq(&u16.parse_radix(hi.as_str(), radix).unwrap(), &u16.MAX)
+        testout.check_eq(&u16.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &u16.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8229,9 +8229,9 @@ priv fn check_u32() {
     while radix <= 36 {
         let lo = u32.MIN.to_string_radix(radix)
         let hi = u32.MAX.to_string_radix(radix)
-        testout.check_eq(u32.parse_radix(lo.as_str(), radix).unwrap(), u32.MIN)
-        testout.check_eq(u32.parse_radix(hi.as_str(), radix).unwrap(), u32.MAX)
-        testout.check_eq(u32.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u32.MAX)
+        testout.check_eq(&u32.parse_radix(lo.as_str(), radix).unwrap(), &u32.MIN)
+        testout.check_eq(&u32.parse_radix(hi.as_str(), radix).unwrap(), &u32.MAX)
+        testout.check_eq(&u32.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &u32.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8247,9 +8247,9 @@ priv fn check_u64() {
     while radix <= 36 {
         let lo = u64.MIN.to_string_radix(radix)
         let hi = u64.MAX.to_string_radix(radix)
-        testout.check_eq(u64.parse_radix(lo.as_str(), radix).unwrap(), u64.MIN)
-        testout.check_eq(u64.parse_radix(hi.as_str(), radix).unwrap(), u64.MAX)
-        testout.check_eq(u64.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u64.MAX)
+        testout.check_eq(&u64.parse_radix(lo.as_str(), radix).unwrap(), &u64.MIN)
+        testout.check_eq(&u64.parse_radix(hi.as_str(), radix).unwrap(), &u64.MAX)
+        testout.check_eq(&u64.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &u64.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8265,9 +8265,9 @@ priv fn check_u128() {
     while radix <= 36 {
         let lo = u128.MIN.to_string_radix(radix)
         let hi = u128.MAX.to_string_radix(radix)
-        testout.check_eq(u128.parse_radix(lo.as_str(), radix).unwrap(), u128.MIN)
-        testout.check_eq(u128.parse_radix(hi.as_str(), radix).unwrap(), u128.MAX)
-        testout.check_eq(u128.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), u128.MAX)
+        testout.check_eq(&u128.parse_radix(lo.as_str(), radix).unwrap(), &u128.MIN)
+        testout.check_eq(&u128.parse_radix(hi.as_str(), radix).unwrap(), &u128.MAX)
+        testout.check_eq(&u128.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &u128.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8290,9 +8290,9 @@ priv fn check_usize() {
     while radix <= 36 {
         let lo = usize.MIN.to_string_radix(radix)
         let hi = usize.MAX.to_string_radix(radix)
-        testout.check_eq(usize.parse_radix(lo.as_str(), radix).unwrap(), usize.MIN)
-        testout.check_eq(usize.parse_radix(hi.as_str(), radix).unwrap(), usize.MAX)
-        testout.check_eq(usize.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), usize.MAX)
+        testout.check_eq(&usize.parse_radix(lo.as_str(), radix).unwrap(), &usize.MIN)
+        testout.check_eq(&usize.parse_radix(hi.as_str(), radix).unwrap(), &usize.MAX)
+        testout.check_eq(&usize.parse_radix(hi.to_uppercase().as_str(), radix).unwrap(), &usize.MAX)
         radix = radix + 1
     }
     testout.line(
@@ -8363,7 +8363,7 @@ priv struct Count {
 }
 
 Count {
-    fn into(own self): i32 {
+    fn into(self): i32 {
         self.n + 2
     }
 }
@@ -8514,13 +8514,13 @@ priv struct Total {
 }
 
 Total : From<Small> {
-    fn from(s: Small): Total {
+    fn from(s: &Small): Total {
         Total { v: s.v as i64 }
     }
 }
 
 Total : From<Wide> {
-    fn from(w: Wide): Total {
+    fn from(w: &Wide): Total {
         Total { v: w.v * 2 }
     }
 }
@@ -8562,7 +8562,7 @@ priv struct Ticker {
 }
 
 Ticker {
-    fn next(mut self): i64 {
+    fn next(&mut self): i64 {
         self.n = self.n + 1
         self.n
     }

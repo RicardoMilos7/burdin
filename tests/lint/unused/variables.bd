@@ -17,7 +17,7 @@ fn assigned_only() {
     counter = 5
 }
 
-fn in_patterns(own p: Pair, o: Option<i32>) {
+fn in_patterns(p: Pair, o: Option<i32>) {
     let Pair { left, right } = p //~ L0007
     println("{}", left)
     match o {

@@ -5,6 +5,7 @@ test "assert and assert_eq in a test" {
     assert_eq(3, 3)?
 }
 
-test "unreachable aborts" [should_panic("unreachable")] {
+#[should_panic("unreachable")]
+test "unreachable aborts" {
     unreachable()
 }

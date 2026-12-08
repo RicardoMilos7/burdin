@@ -84,14 +84,14 @@ struct Grid: Debug {
 }
 
 Grid: Serialize {
-    fn serialize<S: Serializer>(self, mut s: S): Result<(), DeError> {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
         s.begin_struct("Grid", 1)?
         s.struct_field("rows")?
         s.begin_seq(self.rows.len())?
         for row in self.rows {
             s.begin_seq(row.len())?
             for cell in row {
-                serialize_i32(mut s, cell)?
+                serialize_i32(s, cell)?
             }
             s.end_seq()?
         }
@@ -101,7 +101,7 @@ Grid: Serialize {
 }
 
 Grid: Deserialize {
-    fn deserialize<D: Deserializer>(mut d: D): Result<Grid, DeError> {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<Grid, DeError> {
         d.begin_struct("Grid")?
         if !d.has_next_field()? {
             return Result.Err(missing_field("rows"))
@@ -125,7 +125,7 @@ Grid: Deserialize {
                 if !more_cell {
                     break
                 }
-                row.push(deserialize_i32(mut d)?)
+                row.push(deserialize_i32(d)?)
             }
             d.end_seq()?
             rows.push(row)
@@ -165,8 +165,8 @@ fn run_doc(text: str) {
     let read: Result<Doc, DeError> = yaml.from_str(text)
     match read {
         Result.Ok(doc) => {
-            print(yaml.to_string(doc).unwrap())
-            let back: Result<Doc, DeError> = yaml.from_str(yaml.to_string(doc).unwrap().as_str())
+            print(yaml.to_string(&doc).unwrap())
+            let back: Result<Doc, DeError> = yaml.from_str(yaml.to_string(&doc).unwrap().as_str())
             match back {
                 Result.Ok(again) => println("grid={} rows={} raw={} pair={} {}", again.grid.rows.len(), again.rows.len(), again.raw.len(), again.pair.0, again.pair.1),
                 Result.Err(e) => println("round trip failed: {}", e.to_string()),
@@ -180,7 +180,7 @@ fn run_config(text: str) {
     let read: Result<Config, DeError> = yaml.from_str(text)
     match read {
         Result.Ok(config) => {
-            print(yaml.to_string(config).unwrap())
+            print(yaml.to_string(&config).unwrap())
         }
         Result.Err(e) => println(e.to_string()),
     }

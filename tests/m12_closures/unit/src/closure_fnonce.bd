@@ -1,6 +1,6 @@
 // A closure that moves a captured value out of its record is `FnOnce` (CL5). Calling it consumes the
 // closure; the value it moved out is returned to the caller.
-fn call_once<F: FnOnce(): String>(own f: F): String {
+fn call_once<F: FnOnce(): String>(f: F): String {
     f()
 }
 

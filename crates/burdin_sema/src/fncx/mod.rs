@@ -4,6 +4,7 @@
 mod aggregate;
 mod annotations;
 mod any;
+mod borrow_args;
 mod builtin_impls;
 mod call;
 mod closure;
@@ -102,8 +103,15 @@ struct FnCx<'a> {
     self_ty: Option<Ty>,
     /// The `self` parameter of the method being checked.
     self_local: Option<LocalId>,
+    /// The locals of the function's own parameters, in order (not the captures a closure body makes of them).
+    param_locals: Vec<LocalId>,
     /// The hidden caller location parameter of a `#[track_caller]` function (#1233).
     caller_loc: Option<LocalId>,
+    /// The function is generated from a declaration, in the pre-2027 forms whatever the package's edition.
+    pub(super) generated: bool,
+    /// The parameters written in the forms before edition 2027, with how edition 2027 passes each one: a parameter
+    /// that becomes `&T` or `&mut T` is a reference there (`spec/reference-parameters.md`, BP13).
+    legacy_forms: Vec<(LocalId, tir::ArgForm)>,
     /// For a generic instance, the call that first asked for it: where an error its `str` const arguments cause is
     /// reported (RFL15).
     pub(super) origin: Option<Span>,
@@ -190,7 +198,10 @@ impl<'a> FnCx<'a> {
             loops: Vec::new(),
             self_ty,
             self_local: None,
+            param_locals: Vec::new(),
             caller_loc: None,
+            generated: false,
+            legacy_forms: Vec::new(),
             origin: None,
             subst: Vec::new(),
             bounds: Vec::new(),
@@ -630,7 +641,15 @@ impl<'a> FnCx<'a> {
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, kind: LocalKind, span: Span) -> LocalId {
         let id = LocalId(self.locals.len());
-        self.locals.push(tir::Local { name: name.to_string(), ty, mutable, by_ref: false, kind, span });
+        self.locals.push(tir::Local {
+            name: name.to_string(),
+            ty,
+            mutable,
+            by_ref: false,
+            ref_param: false,
+            kind,
+            span,
+        });
         self.scopes.last_mut().expect("a scope is open").insert(name.to_string(), id);
         id
     }
@@ -710,7 +729,9 @@ impl<'a> FnCx<'a> {
     /// A place rooted at a read-only or `mut` parameter (or a view), or reached through a reference or a slice,
     /// is only borrowed (MV8).
     pub(super) fn owns_scrutinee(&self, e: &tir::Expr) -> bool {
-        if through_view(e) {
+        // A slice is a view of elements it does not own, so a pattern on it binds views (`spec/array-patterns.md`,
+        // AP9), whatever holds it: also a by-value `[T]` parameter, which is how edition 2027 writes one.
+        if through_view(e) || matches!(e.ty, Ty::Slice(_)) {
             return false;
         }
         match place_root(e) {
@@ -732,6 +753,7 @@ impl<'a> FnCx<'a> {
 
     pub(super) fn mismatch_with(&mut self, span: Span, expected: &Ty, found: &Ty, origin: Option<(Span, &str)>) {
         let snippet = self.span_snippet(span);
+        let (generated, edition) = (self.generated, self.edition());
         let d = self.diags.error(Code::TYPE_MISMATCH, span, format!("expected `{expected}`, found `{found}`"));
         d.label(span, format!("found `{found}`"));
         if let Some((origin_span, origin_msg)) = origin
@@ -739,10 +761,13 @@ impl<'a> FnCx<'a> {
         {
             d.label(origin_span, origin_msg.to_string());
         }
-        Self::attach_type_conversion_hints(span, snippet.as_deref(), expected, found, d);
+        // From edition 2027 a reference is written and read explicitly (`spec/reference-parameters.md`, BP3, BP13), so
+        // the one name that stands for the wrong side of a `&` is the one `&` or `*` that fixes it.
+        let explicit = !generated && edition >= crate::Edition::E2027;
+        Self::attach_type_conversion_hints(span, snippet.as_deref(), expected, found, explicit, d);
     }
 
-    fn span_snippet(&self, span: Span) -> Option<String> {
+    pub(super) fn span_snippet(&self, span: Span) -> Option<String> {
         let text = &self.sources.get(span.file).text;
         let (lo, hi) = (span.lo as usize, span.hi as usize);
         (lo <= hi && hi <= text.len()).then(|| text[lo..hi].to_string())
@@ -753,11 +778,14 @@ impl<'a> FnCx<'a> {
         snippet: Option<&str>,
         expected: &Ty,
         found: &Ty,
+        explicit: bool,
         d: &mut burdin_diag::Diagnostic,
     ) {
-        use burdin_diag::Applicability::MaybeIncorrect;
+        use burdin_diag::Applicability::{MachineApplicable, MaybeIncorrect};
         let end = Span::new(span.file, span.hi, span.hi);
         let simple = snippet.is_some_and(|s| !s.is_empty() && !s.contains('\n') && !s.contains(' '));
+        // A single name: `*` or `&` written before it applies to the whole expression.
+        let name = snippet.is_some_and(is_plain_name);
         match (expected, found) {
             (Ty::Str, Ty::String) => {
                 if simple {
@@ -815,13 +843,19 @@ impl<'a> FnCx<'a> {
             (Ty::Ref { mutable: false, inner }, _) if compatible(found, inner) => {
                 if simple {
                     let start = Span::new(span.file, span.lo, span.lo);
-                    d.suggest_with(start, "borrow with `&`", "&", MaybeIncorrect);
+                    let how = if explicit && name { MachineApplicable } else { MaybeIncorrect };
+                    d.suggest_with(start, "borrow with `&`", "&", how);
                 } else {
                     d.help("borrow the value with `&`");
                 }
             }
             (_, Ty::Ref { inner, .. }) if compatible(inner, expected) => {
-                d.help("dereference with `*` or copy with `.clone()`");
+                if explicit && name {
+                    let start = Span::new(span.file, span.lo, span.lo);
+                    d.suggest_with(start, "read through the reference with `*`", "*", MachineApplicable);
+                } else {
+                    d.help("dereference with `*` or copy with `.clone()`");
+                }
             }
             _ => {}
         }
@@ -997,6 +1031,7 @@ impl<'a> FnCx<'a> {
     /// Like `expect_ty`, but a `String` argument is borrowed where a `str` is expected.
     pub(super) fn coerce_arg(&mut self, e: tir::Expr, want: &Ty) -> tir::Expr {
         if e.ty == Ty::String && *want == Ty::Str {
+            self.deprecated_str_of_param(&e);
             let span = e.span;
             return mk(tir::ExprKind::StringAsStr(Box::new(e)), Ty::Str, span);
         }
@@ -1034,6 +1069,12 @@ impl<'a> FnCx<'a> {
 }
 
 pub(super) const INFER_PREFIX: &str = "__infer_";
+
+/// Whether `text` is one name (a local or `self`), so a prefix operator written before it applies to all of it.
+pub(super) fn is_plain_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_') && chars.all(|c| c.is_alphanumeric() || c == '_')
+}
 
 pub(super) fn ast_has_infer(ty: &ast::Type) -> bool {
     match &ty.kind {

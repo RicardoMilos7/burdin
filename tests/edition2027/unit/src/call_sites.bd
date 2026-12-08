@@ -1,0 +1,83 @@
+// BP3: an argument is written as its parameter takes it. `f(x)` moves or copies, `f(&x)` borrows shared, and
+// `f(&mut x)` borrows exclusively. A reference value is passed on as it is, and reborrowed.
+
+struct Counter {
+    n: i32
+}
+
+struct Outer {
+    inner: Counter
+}
+
+fn read(c: &Counter): i32 {
+    c.n
+}
+
+fn add_to(c: &mut Counter, k: i32) {
+    c.n = c.n + k
+}
+
+fn finish(c: Counter): i32 {
+    c.n
+}
+
+fn greet(name: str): usize {
+    name.len()
+}
+
+// A `&mut` parameter passes on as `&mut` and is reborrowed for each call.
+fn add_twice(c: &mut Counter) {
+    add_to(c, 1)
+    add_to(c, 1)
+}
+
+// A `&` parameter passes on as `&`.
+fn read_again(c: &Counter): i32 {
+    read(c) + read(c)
+}
+
+// `&*c` borrows the referent of an exclusive reference shared.
+fn read_exclusive(c: &mut Counter): i32 {
+    read(&*c)
+}
+
+test "a plain argument moves and a shared borrow does not" {
+    let c = Counter { n: 3 }
+    assert_eq(read(&c), 3)?
+    assert_eq(read(&c), 3)?
+    assert_eq(finish(c), 3)?
+}
+
+test "an exclusive borrow is written with &mut" {
+    let mut c = Counter { n: 1 }
+    add_to(&mut c, 4)
+    assert_eq(c.n, 5)?
+}
+
+test "a field is borrowed as a place" {
+    let mut o = Outer { inner: Counter { n: 1 } }
+    add_to(&mut o.inner, 2)
+    assert_eq(read(&o.inner), 3)?
+}
+
+test "a &mut reference is reborrowed by each call" {
+    let mut c = Counter { n: 0 }
+    add_twice(&mut c)
+    assert_eq(c.n, 2)?
+}
+
+test "a & reference is passed on" {
+    let c = Counter { n: 5 }
+    assert_eq(read_again(&c), 10)?
+}
+
+test "an exclusive reference is borrowed shared with &*" {
+    let mut c = Counter { n: 7 }
+    assert_eq(read_exclusive(&mut c), 7)?
+}
+
+test "a String at a str parameter is not moved" {
+    let name = String.from("abc")
+    assert_eq(greet(name), 3)?
+    assert_eq(name.len(), 3)?
+}

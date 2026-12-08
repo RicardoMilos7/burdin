@@ -1,5 +1,5 @@
 interface Named {
-    fn label(self): String
+    fn label(&self): String
 }
 
 struct Rect {
@@ -8,7 +8,7 @@ struct Rect {
 }
 
 Rect: Named {
-    fn label(self): String {
+    fn label(&self): String {
         String.from("rect")
     }
 }
@@ -18,7 +18,7 @@ struct Square {
 }
 
 Square: Named {
-    fn label(self): String {
+    fn label(&self): String {
         String.from("square")
     }
 }

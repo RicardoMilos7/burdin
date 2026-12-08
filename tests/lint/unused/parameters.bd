@@ -2,7 +2,7 @@
 // and the parameters of an interface method have no body to read them in.
 
 interface Shape {
-    fn area(self, scale: i32): i32
+    fn area(&self, scale: i32): i32
 }
 
 struct Square {
@@ -10,7 +10,7 @@ struct Square {
 }
 
 Square: Shape {
-    fn area(self, scale: i32): i32 {
+    fn area(&self, scale: i32): i32 {
         self.side * scale
     }
 }
@@ -28,8 +28,8 @@ fn used_in_closure(a: i32, b: i32): i32 {
     a + f()
 }
 
-fn mut_out_param(mut out: i32) {
-    out = 42
+fn mut_out_param(out: &mut i32) {
+    *out = 42
 }
 
 fn named_arguments(width: i32, height: i32, unused_depth: i32): i32 { //~ L0008
@@ -37,7 +37,7 @@ fn named_arguments(width: i32, height: i32, unused_depth: i32): i32 { //~ L0008
 }
 
 Square {
-    fn grow(self, by: i32, extra: i32): i32 { //~ L0008
+    fn grow(&self, by: i32, extra: i32): i32 { //~ L0008
         self.side + by
     }
 }
@@ -47,6 +47,6 @@ fn main() {
     println("{} {}", s.area(3), s.grow(1, 2))
     println("{} {}", second_ignored(1, 2), underscore_ok(3, 4))
     let mut result = 0
-    mut_out_param(mut result)
+    mut_out_param(&mut result)
     println("{} {} {}", used_in_closure(1, 2), named_arguments(1, 2, 3), result)
 }

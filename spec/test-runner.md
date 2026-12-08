@@ -422,11 +422,12 @@ block starts or what its fence says.
   are the block's attributes. An untagged block writes them after a comma: <code>```,ignore</code>. Blocks nested
   in a quote or a list are doc tests like any other.
 - Every doc comment of the package's source files holds doc tests: module documentation (`//!`), items, fields,
-  variants, methods, interface methods, extension methods, and `priv` items and `main` included. A comment the
+  variants, impl blocks, methods, interface methods, extension methods, and `priv` items and `main` included. A comment the
   parser generated an item from (a `: Debug` after a type's name, an `error enum`'s impls) has none.
 - A doc test's name is `<owner> (line N)`, where `N` is the 1-based line of the block's opening fence and the owner
-  is the documented item's name as a report shows it (`Point.new`, `Shape.Circle`, `Iterator.next`), or the file's
-  stem for module documentation. Its module is the file's dotted path inside `src`, empty for the package's entry
+  is the documented item's name as a report shows it (`Point.new`, `Shape.Circle`, `Iterator.next`; an impl block is
+  named by its type and the interface as written, `List : Iterable<&T>`, or by its type alone), or the file's stem
+  for module documentation. Its module is the file's dotted path inside `src`, empty for the package's entry
   file (`src/main.bd`, or the root module a library package starts from), exactly as a `test` block's is. Its full
   path is `<module>.<owner> (line N)`, prefixed with `<package>::` when more than one package runs, and its
   `file` and `line` are the doc comment's: the original source file and the fence's line, never a generated one.
@@ -552,7 +553,7 @@ example is an ordinary program with no dispatcher to return an error.
 - **Mutation testing (#1226):** `burdin test --mutate` mutating checked TIR of user functions (excluding `#[no_mutate]`, std, and tests), with `--mutate-timeout`, `--format json`, and `--mutate-baseline` (`tests/check_mutate.py`).
 - **Scheduling (#1227):** parallel by default; `--sequential` (`-j 1`), `#[serial]` (global exclusive lock), `#[serial(within_module)]`, `--fail-fast[=N]`, and `--shuffle[=seed]`.
 - **Nested test groups (#1228):** `group "name" { ... }` with inherited annotations (tags accumulate, inner overrides outer), tree paths (`group::test`), JSON `groups` array, and JUnit `classname`. `use` is disallowed inside groups.
-- **Dynamic subtests (#1229):** `test "name" (mut t: TestContext)` with `t.run(...)`, `t.run_nested(...)`, `t.skip(...)`, `t.cleanup(...)`, and `t.log(...)`.
+- **Dynamic subtests (#1229):** `test "name" (t: &mut TestContext)` with `t.run(...)`, `t.run_nested(...)`, `t.skip(...)`, `t.cleanup(...)`, and `t.log(...)`.
 - **Skips, assumptions, and conditions (#1230):** `skip(reason)` / `t.skip(reason)`, `assume(cond)` / `assume_eq(a, b)`, compile-time `#[only_if(os/arch)]` & `#[skip_if(...)]`, runtime `#[only_if(env/command)]` & `#[skip_if(...)]`, `#[pass_env("VAR")]`, `--short` + `#[long]`, and `--fail-on-skip`.
 - **Lifecycle hooks (#1231):** `#[before_each]`, `#[after_each]` (outer-to-inner / inner-to-outer), `t.cleanup(...)` LIFO teardown, and `#[before_all]` / `#[after_all]` with `BURDIN_TEST_SHARED` / `testing.shared_file(...)`.
 - **Matchers & async helpers (#1232):** `interface Matcher<T>`, fluent extension methods (`should_be`, `should_not_be`, `should_be_between`, `should_be_positive`, `should_be_close_to`, `should_start_with`, `should_end_with`, `should_contain`, `should_have_len`, `should_be_empty`, `should_be_sorted`, `should_be_some`, `should_be_none`, `should_be_ok`, `should_be_err`), `eventually`, and `continually`.

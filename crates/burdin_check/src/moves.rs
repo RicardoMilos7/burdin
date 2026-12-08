@@ -740,7 +740,7 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Field(..) | K::Index(..) | K::Deref(_) | K::PtrDeref(_) | K::DerefRef(_) => self.place_expr(e, mode),
-            K::Ref { place, .. } => self.expr(place, Mode::Use),
+            K::Ref { place, .. } | K::AnyView { place, .. } => self.expr(place, Mode::Use),
             K::Slice { base, lo, hi, .. } => {
                 self.expr(base, Mode::Use);
                 self.expr(lo, Mode::Use);

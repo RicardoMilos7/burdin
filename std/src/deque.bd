@@ -74,11 +74,11 @@ interface DequeLen {
     /// let d = Deque<i32>.from([1])
     /// assert_eq(d.deque_len(), 1)
     /// ```
-    fn deque_len(self): usize
+    fn deque_len(&self): usize
 }
 
 Deque<T> : DequeLen {
-    fn deque_len(self): usize {
+    fn deque_len(&self): usize {
         self.front.len() + self.back.len()
     }
 }
@@ -94,12 +94,12 @@ Deque<T> : DequeLen {
 /// only elements pushed since that end was last refilled, or kept back by that refill and matched by the pops that
 /// emptied the end. So pushes and pops in any mix are amortized O(1). The two lists keep their buffers, so a deque
 /// that has grown refills without allocating.
-priv fn rebalance<T>(mut from: List<T>, mut to: List<T>, all: bool) {
+priv fn rebalance<T>(from: &mut List<T>, to: &mut List<T>, all: bool) {
     let keep: usize = if all { 0 } else { from.len() / 2 }
     if keep == 0 {
         // Everything moves: the lists trade buffers and the full one is reversed in place, with no push.
-        mem.swap(mut from, mut to)
-        reverse_in_place(mut to)
+        mem.swap(from, to)
+        reverse_in_place(to)
         return
     }
     to.reserve(keep)
@@ -113,13 +113,13 @@ priv fn rebalance<T>(mut from: List<T>, mut to: List<T>, all: bool) {
         parked = parked + 1
     }
     // Reversed, each list has the layout the other side needs, so the two trade places.
-    reverse_in_place(mut to)
-    reverse_in_place(mut from)
-    mem.swap(mut from, mut to)
+    reverse_in_place(to)
+    reverse_in_place(from)
+    mem.swap(from, to)
 }
 
 /// Reverses `xs` with swaps, which `const` evaluation runs as well as compiled code.
-priv fn reverse_in_place<T>(mut xs: List<T>) {
+priv fn reverse_in_place<T>(xs: &mut List<T>) {
     if xs.len() < 2 {
         return
     }
@@ -151,7 +151,7 @@ Deque<T> {
     /// let d = Deque<i32>.from_list(l)
     /// assert_eq(d.len(), 1)
     /// ```
-    fn from_list(own items: List<T>): Deque<T> {
+    fn from_list(items: List<T>): Deque<T> {
         // The list becomes the back half as it is: no copy and no allocation.
         Deque { front: List<T>.new(), back: items, last_refill: 0 }
     }
@@ -162,7 +162,7 @@ Deque<T> {
     /// let d = Deque<i32>.from([1, 2, 3])
     /// assert_eq(*d.front().unwrap(), 1)
     /// ```
-    fn from<const N: usize>(own items: [T; N]): Deque<T> {
+    fn from<const N: usize>(items: [T; N]): Deque<T> {
         let mut back = List<T>.with_capacity(N)
         for x in items.into_iter() {
             back.push(x)
@@ -176,7 +176,7 @@ Deque<T> {
     /// let d = Deque<i32>.from([1, 2, 3])
     /// assert_eq(d.len(), 3)
     /// ```
-    fn len(self): usize {
+    fn len(&self): usize {
         self.front.len() + self.back.len()
     }
 
@@ -186,7 +186,7 @@ Deque<T> {
     /// let d = Deque<i32>.new()
     /// assert(d.is_empty())
     /// ```
-    fn is_empty(self): bool {
+    fn is_empty(&self): bool {
         self.len() == 0
     }
 
@@ -198,7 +198,7 @@ Deque<T> {
     /// d.push_front(2)
     /// assert_eq(*d.front().unwrap(), 2)
     /// ```
-    fn push_front(mut self, own value: T) {
+    fn push_front(&mut self, value: T) {
         self.front.push(value)
     }
 
@@ -210,7 +210,7 @@ Deque<T> {
     /// d.push_back(2)
     /// assert_eq(*d.back().unwrap(), 2)
     /// ```
-    fn push_back(mut self, own value: T) {
+    fn push_back(&mut self, value: T) {
         self.back.push(value)
     }
 
@@ -221,9 +221,9 @@ Deque<T> {
     /// assert_eq(d.pop_front(), Option.Some(5))
     /// assert_eq(d.len(), 1)
     /// ```
-    fn pop_front(mut self): Option<T> {
+    fn pop_front(&mut self): Option<T> {
         if self.front.len() == 0 {
-            rebalance(mut self.back, mut self.front, self.last_refill != 2)
+            rebalance(&mut self.back, &mut self.front, self.last_refill != 2)
             self.last_refill = 1
         }
         self.front.pop()
@@ -236,9 +236,9 @@ Deque<T> {
     /// assert_eq(d.pop_back(), Option.Some(6))
     /// assert_eq(d.len(), 1)
     /// ```
-    fn pop_back(mut self): Option<T> {
+    fn pop_back(&mut self): Option<T> {
         if self.back.len() == 0 {
-            rebalance(mut self.front, mut self.back, self.last_refill != 1)
+            rebalance(&mut self.front, &mut self.back, self.last_refill != 1)
             self.last_refill = 2
         }
         self.back.pop()
@@ -250,7 +250,7 @@ Deque<T> {
     /// let d = Deque<i32>.from([5, 6])
     /// assert_eq(*d.front().unwrap(), 5)
     /// ```
-    fn front(self): Option<&T> {
+    fn front(&self): Option<&T> {
         self.get(0)
     }
 
@@ -260,7 +260,7 @@ Deque<T> {
     /// let d = Deque<i32>.from([5, 6])
     /// assert_eq(*d.back().unwrap(), 6)
     /// ```
-    fn back(self): Option<&T> {
+    fn back(&self): Option<&T> {
         if self.len() == 0 {
             return Option.None
         }
@@ -274,7 +274,7 @@ Deque<T> {
     /// assert_eq(*d.get(1).unwrap(), 6)
     /// assert(d.get(2).is_none())
     /// ```
-    fn get(self, i: usize): Option<&T> {
+    fn get(&self, i: usize): Option<&T> {
         let f = self.front.len()
         if i < f {
             Option.Some(&self.front[f - 1 - i])
@@ -292,7 +292,7 @@ Deque<T> {
     /// d.clear()
     /// assert(d.is_empty())
     /// ```
-    fn clear(mut self) {
+    fn clear(&mut self) {
         self.front.clear()
         self.back.clear()
     }
@@ -306,7 +306,7 @@ Deque<T> {
     /// d.extend(l)
     /// assert_eq(*d.front().unwrap(), 3)
     /// ```
-    fn extend(mut self, own items: List<T>) {
+    fn extend(&mut self, items: List<T>) {
         // One reserve and a bulk move.
         self.back.append(items)
     }
@@ -318,7 +318,7 @@ Deque<T> {
     /// d.extend_iter([1, 2].into_iter())
     /// assert_eq(d.len(), 2)
     /// ```
-    fn extend_iter<I: Iterator<T>>(mut self, own iter: I) {
+    fn extend_iter<I: Iterator<T>>(&mut self, iter: I) {
         let mut iter = iter
         self.back.reserve(iter.size_hint().0)
         loop {
@@ -338,7 +338,7 @@ Deque<T> {
     /// let l = d.into_list()
     /// assert_eq(l[1], 2)
     /// ```
-    fn into_list(own self): List<T> {
+    fn into_list(self): List<T> {
         let mut deque = self
         if deque.front.len() == 0 {
             // The back half already holds every element in order: it is the list, with no copy.
@@ -357,7 +357,7 @@ Deque<T> {
 }
 
 Deque<T> : Index<T> {
-    fn index(self, i: usize): &T {
+    fn index(&self, i: usize): &T {
         let f = self.front.len()
         if i >= f + self.back.len() {
             panic("Deque index out of bounds")
@@ -371,7 +371,7 @@ Deque<T> : Index<T> {
 }
 
 Deque<T> : IndexMut<T> {
-    fn index_mut(mut self, i: usize): &mut T {
+    fn index_mut(&mut self, i: usize): &mut T {
         let f = self.front.len()
         if i >= f + self.back.len() {
             panic("Deque index out of bounds")
@@ -384,7 +384,7 @@ Deque<T> : IndexMut<T> {
 }
 
 Deque<T> : FromIterator<T> {
-    fn from_iter<I: Iterator<T>>(own iter: I): Deque<T> {
+    fn from_iter<I: Iterator<T>>(iter: I): Deque<T> {
         let mut out = Deque<T>.new()
         out.extend_iter(iter)
         out
@@ -395,8 +395,8 @@ Deque<T> : Iterable<&T> {
     type Iter = DequeIter<&Deque<T>, T>
 
     /// An iterator over views of the elements, from the front to the back.
-    fn iter(self): DequeIter<&Deque<T>, T> {
-        DequeIter { source: &self, next_index: 0, end_index: self.len() }
+    fn iter(&self): DequeIter<&Deque<T>, T> {
+        DequeIter { source: &*self, next_index: 0, end_index: self.len() }
     }
 }
 
@@ -412,13 +412,13 @@ Deque<T> {
     /// }
     /// assert_eq(*d.back().unwrap(), 20)
     /// ```
-    fn iter_mut(mut self): DequeIterMut<&mut Deque<T>, T> {
-        DequeIterMut { source: &mut self, next_index: 0 }
+    fn iter_mut(&mut self): DequeIterMut<&mut Deque<T>, T> {
+        DequeIterMut { source: &mut *self, next_index: 0 }
     }
 }
 
 DequeIterMut<D, T> : Iterator<&mut T> where D: IndexMut<T> + DequeLen {
-    fn next(mut self): Option<&mut T> {
+    fn next(&mut self): Option<&mut T> {
         if self.next_index >= self.source.deque_len() {
             return Option.None
         }
@@ -429,7 +429,7 @@ DequeIterMut<D, T> : Iterator<&mut T> where D: IndexMut<T> + DequeLen {
 }
 
 DequeIter<D, T> : Iterator<&T> where D: Index<T> + DequeLen {
-    fn next(mut self): Option<&T> {
+    fn next(&mut self): Option<&T> {
         if self.next_index >= self.end_index {
             return Option.None
         }
@@ -440,7 +440,7 @@ DequeIter<D, T> : Iterator<&T> where D: Index<T> + DequeLen {
 }
 
 DequeIter<D, T> : DoubleEndedIterator<&T> where D: Index<T> + DequeLen {
-    fn next_back(mut self): Option<&T> {
+    fn next_back(&mut self): Option<&T> {
         if self.next_index >= self.end_index {
             return Option.None
         }
@@ -458,9 +458,9 @@ Deque<T> where T: Clone {
     /// let b = a.clone()
     /// assert_eq(b.len(), 1)
     /// ```
-    fn clone(self): Deque<T> {
+    fn clone(&self): Deque<T> {
         let mut back = List<T>.with_capacity(self.len())
-        for x in self {
+        for x in *self {
             back.push((*x).clone())
         }
         Deque { front: List<T>.new(), back: back, last_refill: 0 }
@@ -468,7 +468,7 @@ Deque<T> where T: Clone {
 }
 
 Deque<T> : Eq where T: Eq {
-    fn eq(self, other: Deque<T>): bool {
+    fn eq(&self, other: &Deque<T>): bool {
         if self.len() != other.len() {
             return false
         }
@@ -484,15 +484,15 @@ Deque<T> : Eq where T: Eq {
 }
 
 Deque<T> : Debug where T: Debug {
-    fn debug(self, mut f: Formatter) {
+    fn debug(&self, f: &mut Formatter) {
         f.write_str("[")
         let mut first = true
-        for x in self {
+        for x in *self {
             if !first {
                 f.write_str(", ")
             }
             first = false
-            x.debug(mut f)
+            x.debug(f)
         }
         f.write_str("]")
     }
@@ -621,7 +621,7 @@ priv struct Token {
 }
 
 Token : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         testout.line(format("drop {self.id}"))
     }
 }

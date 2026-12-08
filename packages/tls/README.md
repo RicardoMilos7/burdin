@@ -54,12 +54,12 @@ use tls.{ClientConfig, TlsStream, TrustStore}
 fn fetch(addr: str, host: str, ca_pem: str): Result<String> {
     let mut trust = TrustStore.system()
     trust.add_pem(ca_pem)?
-    let config = ClientConfig.with_trust(trust)?
+    let config = ClientConfig.with_trust(&trust)?
     let tcp = TcpStream.connect(addr)?
-    let mut stream = TlsStream.connect(tcp, host, config)?
+    let mut stream = TlsStream.connect(tcp, host, &config)?
     stream.send_all("ping".as_bytes())?
     let mut reply = List<u8>.new()
-    stream.recv(mut reply, 1024)?
+    stream.recv(&mut reply, 1024)?
     stream.close()?
     Result.Ok(String.from_utf8_lossy(reply[0..reply.len()]))
 }
@@ -76,10 +76,10 @@ fn main(): Result<()> {
 // example: server
 use tls.{Certificate, PrivateKey, ServerConfig, TlsStream}
 
-fn serve(own tcp: TcpStream, config: ServerConfig): Result<()> {
+fn serve(tcp: TcpStream, config: &ServerConfig): Result<()> {
     let mut stream = TlsStream.accept(tcp, config)?
     let mut request = List<u8>.new()
-    let n = stream.recv(mut request, 4096)?
+    let n = stream.recv(&mut request, 4096)?
     stream.send_all(request[0..n])?
     stream.close()?
     Result.Ok(())
@@ -88,10 +88,10 @@ fn serve(own tcp: TcpStream, config: ServerConfig): Result<()> {
 fn main(): Result<()> {
     let chain = Certificate.load_chain_file("chain.pem")?
     let key = PrivateKey.load_pem_file("key.pem")?
-    let config = ServerConfig.new(chain, key)?
+    let config = ServerConfig.new(&chain, &key)?
     let listener = net.TcpListener.bind("127.0.0.1:8443")?
     let (tcp, _) = listener.accept()?
-    serve(tcp, config)
+    serve(tcp, &config)
 }
 ```
 

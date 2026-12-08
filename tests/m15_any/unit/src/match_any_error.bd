@@ -8,7 +8,7 @@ error enum OtherError {
     Parse "parse failed"
 }
 
-fn classify(own err: AnyError): String {
+fn classify(err: AnyError): String {
     match err {
         c: ConfigError => "config: {c}",
         i: IoError => "io: {i}",

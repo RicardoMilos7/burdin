@@ -5,8 +5,8 @@ struct Item {
 }
 
 Item: Display {
-    fn fmt(self, mut f: Formatter) {
-        self.id.fmt(mut f)
+    fn fmt(&self, f: &mut Formatter) {
+        self.id.fmt(f)
     }
 }
 

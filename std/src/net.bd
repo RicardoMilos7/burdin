@@ -82,15 +82,15 @@ SocketAddr {
         // without a copy (issue #1037).
         let (a, b, c, d) = self.octets()
         let mut out = List<u8>.with_capacity(21)
-        push_decimal(mut out, a as u64)
+        push_decimal(&mut out, a as u64)
         out.push(46)
-        push_decimal(mut out, b as u64)
+        push_decimal(&mut out, b as u64)
         out.push(46)
-        push_decimal(mut out, c as u64)
+        push_decimal(&mut out, c as u64)
         out.push(46)
-        push_decimal(mut out, d as u64)
+        push_decimal(&mut out, d as u64)
         out.push(58)
-        push_decimal(mut out, self.port as u64)
+        push_decimal(&mut out, self.port as u64)
         // Safety: the bytes are ASCII digits, `.`, and `:`.
         unsafe { __bytes_into_string(out) }
     }
@@ -124,7 +124,7 @@ SocketAddr {
 
 /// Appends the ASCII decimal digits of `value` to `out` with no temporary `String`: they are made in a stack buffer,
 /// least significant first and dividing only by the constant 10, then pushed.
-priv fn push_decimal(mut out: List<u8>, value: u64) {
+priv fn push_decimal(out: &mut List<u8>, value: u64) {
     let mut digits: [u8; 20] = [0; 20]
     let mut len: usize = 0
     let mut rest = value
@@ -142,7 +142,7 @@ priv fn push_decimal(mut out: List<u8>, value: u64) {
 }
 
 SocketAddr : Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(self, f: &mut Formatter) {
         f.pad_plain(self.to_text().as_str())
     }
 }
@@ -358,7 +358,7 @@ TcpListener {
     /// let (conn, peer) = listener.accept().unwrap()
     /// assert(peer.port() > 0)
     /// ```
-    fn accept(self): Result<(TcpStream, SocketAddr), IoError> {
+    fn accept(&self): Result<(TcpStream, SocketAddr), IoError> {
         let addr = match self.local_addr() {
             Result.Ok(a) => a.to_text(),
             Result.Err(_) => "the listener".to_string(),
@@ -387,7 +387,7 @@ TcpListener {
     /// let listener = TcpListener.bind("127.0.0.1:0").unwrap()
     /// assert_eq(listener.local_addr().unwrap().ip(), 2130706433)
     /// ```
-    fn local_addr(self): Result<SocketAddr, IoError> {
+    fn local_addr(&self): Result<SocketAddr, IoError> {
         unsafe {
             match unpack(__net_local_addr(self.fd)) {
                 Option.Some(addr) => Result.Ok(addr),
@@ -402,7 +402,7 @@ TcpListener {
     /// let listener = TcpListener.bind("127.0.0.1:0").unwrap()
     /// listener.close().unwrap()
     /// ```
-    fn close(own self): Result<(), IoError> {
+    fn close(self): Result<(), IoError> {
         let mut me = self
         unsafe {
             if me.fd < 0 {
@@ -420,7 +420,7 @@ TcpListener {
 }
 
 TcpListener : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.fd >= 0 {
             unsafe {
                 let _ = __net_close(self.fd)
@@ -441,7 +441,7 @@ TcpListener : Drop {
 /// let mut server = accepted.0
 /// client.write("ping".as_bytes()).unwrap()
 /// let mut buf = List<u8>.new()
-/// server.read(mut buf, 16).unwrap()
+/// server.read(&mut buf, 16).unwrap()
 /// assert_eq(buf.len(), 4)
 /// ```
 struct TcpStream {
@@ -530,7 +530,7 @@ TcpStream {
     /// let client = TcpStream.connect(listener.local_addr().unwrap().to_text().as_str()).unwrap()
     /// assert_eq(client.peer_addr().unwrap().port(), port)
     /// ```
-    fn peer_addr(self): Result<SocketAddr, IoError> {
+    fn peer_addr(&self): Result<SocketAddr, IoError> {
         unsafe {
             match unpack(__net_peer_addr(self.fd)) {
                 Option.Some(addr) => Result.Ok(addr),
@@ -547,7 +547,7 @@ TcpStream {
     /// let client = TcpStream.connect(text.as_str()).unwrap()
     /// assert(client.local_addr().unwrap().port() > 0)
     /// ```
-    fn local_addr(self): Result<SocketAddr, IoError> {
+    fn local_addr(&self): Result<SocketAddr, IoError> {
         unsafe {
             match unpack(__net_local_addr(self.fd)) {
                 Option.Some(addr) => Result.Ok(addr),
@@ -565,12 +565,12 @@ TcpStream {
     /// let accepted = listener.accept().unwrap()
     /// client.set_read_timeout(Option.Some(Duration.from_millis(10)))
     /// let mut buf = List<u8>.new()
-    /// match client.read(mut buf, 4) {
+    /// match client.read(&mut buf, 4) {
     ///     Result.Ok(_) => assert(false),
     ///     Result.Err(e) => assert_eq(e.kind(), IoErrorKind.TimedOut),
     /// }
     /// ```
-    fn set_read_timeout(mut self, timeout: Option<Duration>) {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) {
         self.read_timeout = match timeout {
             Option.Some(d) => d.as_nanos(),
             Option.None => 0,
@@ -586,7 +586,7 @@ TcpStream {
     /// client.set_write_timeout(Option.Some(Duration.from_secs(1)))
     /// assert_eq(client.write("x".as_bytes()).unwrap(), 1)
     /// ```
-    fn set_write_timeout(mut self, timeout: Option<Duration>) {
+    fn set_write_timeout(&mut self, timeout: Option<Duration>) {
         self.write_timeout = match timeout {
             Option.Some(d) => d.as_nanos(),
             Option.None => 0,
@@ -601,7 +601,7 @@ TcpStream {
     /// let client = TcpStream.connect(text.as_str()).unwrap()
     /// client.set_nodelay(true).unwrap()
     /// ```
-    fn set_nodelay(self, on: bool): Result<(), IoError> {
+    fn set_nodelay(&self, on: bool): Result<(), IoError> {
         unsafe {
             if __net_set_nodelay(self.fd, if on { 1 } else { 0 }) < 0 {
                 return Result.Err(net_failure("set nodelay", "the socket"))
@@ -611,7 +611,7 @@ TcpStream {
     }
 
     /// Closes the reading side, the writing side, or both; 1, 2, or 3.
-    priv fn shutdown(mut self, how: i32, op: str): Result<(), IoError> {
+    priv fn shutdown(&mut self, how: i32, op: str): Result<(), IoError> {
         unsafe {
             if __net_shutdown(self.fd, how) < 0 {
                 return Result.Err(net_failure(op, "the socket"))
@@ -630,9 +630,9 @@ TcpStream {
     /// let mut server = accepted.0
     /// client.shutdown_write().unwrap()
     /// let mut buf = List<u8>.new()
-    /// assert_eq(server.read(mut buf, 4).unwrap(), 0)
+    /// assert_eq(server.read(&mut buf, 4).unwrap(), 0)
     /// ```
-    fn shutdown_write(mut self): Result<(), IoError> {
+    fn shutdown_write(&mut self): Result<(), IoError> {
         self.shutdown(2, "shutdown")
     }
 
@@ -644,7 +644,7 @@ TcpStream {
     /// let mut client = TcpStream.connect(text.as_str()).unwrap()
     /// client.shutdown_read().unwrap()
     /// ```
-    fn shutdown_read(mut self): Result<(), IoError> {
+    fn shutdown_read(&mut self): Result<(), IoError> {
         self.shutdown(1, "shutdown")
     }
 
@@ -656,7 +656,7 @@ TcpStream {
     /// let client = TcpStream.connect(text.as_str()).unwrap()
     /// client.close().unwrap()
     /// ```
-    fn close(own self): Result<(), IoError> {
+    fn close(self): Result<(), IoError> {
         let mut me = self
         unsafe {
             if me.fd < 0 {
@@ -675,11 +675,11 @@ TcpStream {
 
 TcpStream : Read {
     /// Appends up to `max` bytes to `buf` and returns how many. Zero is the end of the stream (§`spec/io.md`, IO5).
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         let deadline = deadline(self.read_timeout)
         loop {
             unsafe {
-                let n = __net_recv(self.fd, mut buf, max)
+                let n = __net_recv(self.fd, *buf, max)
                 if n >= 0 {
                     return Result.Ok(n as usize)
                 }
@@ -694,7 +694,7 @@ TcpStream : Read {
 
 TcpStream : Write {
     /// Writes a prefix of `data` and returns how many bytes the socket took.
-    fn write(mut self, data: [u8]): Result<usize, IoError> {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
         let deadline = deadline(self.write_timeout)
         let mut waited = false
         loop {
@@ -717,13 +717,13 @@ TcpStream : Write {
     }
 
     /// The socket writes through to the system, so there is nothing buffered to push out.
-    fn flush(mut self): Result<(), IoError> {
+    fn flush(&mut self): Result<(), IoError> {
         Result.Ok(())
     }
 }
 
 TcpStream : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.fd >= 0 {
             unsafe {
                 let _ = __net_close(self.fd)
@@ -742,7 +742,7 @@ TcpStream : Drop {
 /// let target = receiver.local_addr().unwrap().to_text()
 /// sender.send_to("hi".as_bytes(), target.as_str()).unwrap()
 /// let mut buf = List<u8>.new()
-/// let (n, from) = receiver.recv_from(mut buf, 16).unwrap()
+/// let (n, from) = receiver.recv_from(&mut buf, 16).unwrap()
 /// assert_eq(n, 2)
 /// ```
 struct UdpSocket {
@@ -781,7 +781,7 @@ UdpSocket {
     /// let s = UdpSocket.bind("127.0.0.1:0").unwrap()
     /// assert(s.local_addr().unwrap().port() > 0)
     /// ```
-    fn local_addr(self): Result<SocketAddr, IoError> {
+    fn local_addr(&self): Result<SocketAddr, IoError> {
         unsafe {
             match unpack(__net_local_addr(self.fd)) {
                 Option.Some(addr) => Result.Ok(addr),
@@ -796,12 +796,12 @@ UdpSocket {
     /// let mut s = UdpSocket.bind("127.0.0.1:0").unwrap()
     /// s.set_read_timeout(Option.Some(Duration.from_millis(10)))
     /// let mut buf = List<u8>.new()
-    /// match s.recv_from(mut buf, 8) {
+    /// match s.recv_from(&mut buf, 8) {
     ///     Result.Ok(_) => assert(false),
     ///     Result.Err(e) => assert_eq(e.kind(), IoErrorKind.TimedOut),
     /// }
     /// ```
-    fn set_read_timeout(mut self, timeout: Option<Duration>) {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) {
         self.read_timeout = match timeout {
             Option.Some(d) => d.as_nanos(),
             Option.None => 0,
@@ -816,7 +816,7 @@ UdpSocket {
     /// let target = receiver.local_addr().unwrap().to_text()
     /// assert_eq(sender.send_to("abc".as_bytes(), target.as_str()).unwrap(), 3)
     /// ```
-    fn send_to(self, data: [u8], addr: str): Result<usize, IoError> {
+    fn send_to(&self, data: [u8], addr: str): Result<usize, IoError> {
         match split_addr(addr) {
             Option.Some((host, port)) => unsafe {
                 let n = __net_send_to(self.fd, data, host, port as i32)
@@ -845,15 +845,15 @@ UdpSocket {
     /// let target = receiver.local_addr().unwrap().to_text()
     /// sender.send_to("hi".as_bytes(), target.as_str()).unwrap()
     /// let mut buf = List<u8>.new()
-    /// let (n, from) = receiver.recv_from(mut buf, 16).unwrap()
+    /// let (n, from) = receiver.recv_from(&mut buf, 16).unwrap()
     /// assert_eq(n, 2)
     /// assert_eq(buf.len(), 2)
     /// ```
-    fn recv_from(mut self, mut buf: List<u8>, max: usize): Result<(usize, SocketAddr), IoError> {
+    fn recv_from(&mut self, buf: &mut List<u8>, max: usize): Result<(usize, SocketAddr), IoError> {
         let deadline = deadline(self.read_timeout)
         loop {
             unsafe {
-                let n = __net_recv_from(self.fd, mut buf, max)
+                let n = __net_recv_from(self.fd, *buf, max)
                 if n >= 0 {
                     let peer = match unpack(__net_last_peer()) {
                         Option.Some(a) => a,
@@ -875,7 +875,7 @@ UdpSocket {
     /// let s = UdpSocket.bind("127.0.0.1:0").unwrap()
     /// s.close().unwrap()
     /// ```
-    fn close(own self): Result<(), IoError> {
+    fn close(self): Result<(), IoError> {
         let mut me = self
         unsafe {
             if me.fd < 0 {
@@ -893,7 +893,7 @@ UdpSocket {
 }
 
 UdpSocket : Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         if self.fd >= 0 {
             unsafe {
                 let _ = __net_close(self.fd)
@@ -985,7 +985,7 @@ test "lookup host parks" {
 }
 
 /// The text a client connects to for a listener on the loopback.
-priv fn loopback(listener: TcpListener): String {
+priv fn loopback(listener: &TcpListener): String {
     let port = listener.local_addr().unwrap().port()
     let mut target = "127.0.0.1:".to_string()
     target.push_str(port.to_string().as_str())
@@ -998,13 +998,13 @@ priv fn loopback(listener: TcpListener): String {
 test "scope borrows listener" {
     task.set_workers(2)
     let listener = TcpListener.bind("127.0.0.1:0").unwrap()
-    let target = loopback(listener)
+    let target = loopback(&listener)
     let mut echoed: usize = 0
     task.scope(|s| {
         s.spawn(|| {
             let (mut conn, _) = listener.accept().unwrap()
             let mut buf = List<u8>.new()
-            let n = conn.read(mut buf, 4).unwrap()
+            let n = conn.read(&mut buf, 4).unwrap()
             conn.write_all(buf[0..n]).unwrap()
             conn.close().unwrap()
         })
@@ -1013,7 +1013,7 @@ test "scope borrows listener" {
             let data = "ping".to_utf8()
             client.write_all(data[0..4]).unwrap()
             let mut buf = List<u8>.new()
-            echoed = client.read(mut buf, 4).unwrap()
+            echoed = client.read(&mut buf, 4).unwrap()
             client.close().unwrap()
         })
     })
@@ -1027,7 +1027,7 @@ test "scope borrows listener" {
 test "connect timeout" {
     task.set_workers(2)
     let listener = TcpListener.bind("127.0.0.1:0").unwrap()
-    let target = loopback(listener)
+    let target = loopback(&listener)
     let mut greeting = String.new()
     task.scope(|s| {
         s.spawn(|| {
@@ -1039,7 +1039,7 @@ test "connect timeout" {
         s.spawn(|| {
             let mut client = TcpStream.connect_timeout(target.as_str(), Duration.from_secs(5)).unwrap()
             let mut buf = List<u8>.new()
-            let n = client.read(mut buf, 16).unwrap()
+            let n = client.read(&mut buf, 16).unwrap()
             greeting = from_utf8(buf[0..n]).unwrap()
             client.close().unwrap()
         })
@@ -1064,14 +1064,14 @@ test "connect timeout" {
 test "tcp echo" {
     task.set_workers(2)
     let listener = TcpListener.bind("127.0.0.1:0").unwrap()
-    let target = loopback(listener)
+    let target = loopback(&listener)
     let mut received: usize = 0
     let mut text = String.new()
     task.scope(|s| {
         s.spawn(|| {
             let (mut conn, _peer) = listener.accept().unwrap()
             let mut buf = List<u8>.new()
-            let n = conn.read(mut buf, 5).unwrap()
+            let n = conn.read(&mut buf, 5).unwrap()
             conn.write_all(buf[0..n]).unwrap()
             conn.close().unwrap()
         })
@@ -1080,7 +1080,7 @@ test "tcp echo" {
             let data = "hello".to_utf8()
             client.write_all(data[0..data.len()]).unwrap()
             let mut reply = List<u8>.new()
-            received = client.read(mut reply, 16).unwrap()
+            received = client.read(&mut reply, 16).unwrap()
             text = from_utf8(reply[0..received]).unwrap()
             client.close().unwrap()
         })
@@ -1089,13 +1089,13 @@ test "tcp echo" {
     assert_eq(text.as_str(), "hello")?
 }
 
-priv fn echo_messages(own conn: TcpStream): i32 {
+priv fn echo_messages(conn: TcpStream): i32 {
     let mut conn = conn
     let mut i: i32 = 0
     let mut done = false
     while !done {
         let mut buf = List<u8>.new()
-        let n = conn.read(mut buf, 4).unwrap()
+        let n = conn.read(&mut buf, 4).unwrap()
         if n == 0 {
             done = true
         } else {
@@ -1114,7 +1114,7 @@ priv fn echo_messages(own conn: TcpStream): i32 {
 test "tcp messages" {
     task.set_workers(2)
     let listener = TcpListener.bind("127.0.0.1:0").unwrap()
-    let target = loopback(listener)
+    let target = loopback(&listener)
     let server_task = task.spawn(|| {
         let (conn, _) = listener.accept().unwrap()
         echo_messages(conn)
@@ -1129,7 +1129,7 @@ test "tcp messages" {
             let bytes = text_out.to_utf8()
             client.write_all(bytes[0..bytes.len()]).unwrap()
             let mut buf = List<u8>.new()
-            let n = client.read(mut buf, 4).unwrap()
+            let n = client.read(&mut buf, 4).unwrap()
             let text = from_utf8(buf[0..n]).unwrap()
             sum = sum + i32.parse(text.as_str()).unwrap()
             i = i + 1
@@ -1167,7 +1167,7 @@ test "tcp refused" {
 test "tcp read timeout" {
     task.set_workers(2)
     let listener = TcpListener.bind("127.0.0.1:0").unwrap()
-    let target = loopback(listener)
+    let target = loopback(&listener)
     let mut timed_out = false
     task.scope(|s| {
         s.spawn(|| {
@@ -1181,7 +1181,7 @@ test "tcp read timeout" {
             let mut client = TcpStream.connect(target.clone()).unwrap()
             client.set_read_timeout(Option.Some(Duration.from_millis(50)))
             let mut buf = List<u8>.new()
-            match client.read(mut buf, 16) {
+            match client.read(&mut buf, 16) {
                 Result.Ok(_) => {}
                 Result.Err(failure) => match failure.kind() {
                     IoErrorKind.TimedOut => timed_out = true,
@@ -1208,7 +1208,7 @@ test "udp exchange" {
     task.scope(|s| {
         s.spawn(|| {
             let mut buf = List<u8>.new()
-            let (n, from) = peer.recv_from(mut buf, 32).unwrap()
+            let (n, from) = peer.recv_from(&mut buf, 32).unwrap()
             received = n
             let pong = "pong".to_utf8()
             let _ = peer.send_to(pong[0..4], from.to_text().as_str()).unwrap()
@@ -1217,7 +1217,7 @@ test "udp exchange" {
             let data = "ping".to_utf8()
             sent = client.send_to(data[0..4], peer_addr.as_str()).unwrap()
             let mut buf = List<u8>.new()
-            let (n, _) = client.recv_from(mut buf, 32).unwrap()
+            let (n, _) = client.recv_from(&mut buf, 32).unwrap()
             reply = from_utf8(buf[0..n]).unwrap()
         })
     })
@@ -1227,7 +1227,7 @@ test "udp exchange" {
 }
 
 /// Sends `chunk` again and again until a send fails, and says why. The stream is closed when `client` is dropped.
-priv fn send_until_failure(mut client: TcpStream, chunk: [u8]): String {
+priv fn send_until_failure(client: &mut TcpStream, chunk: [u8]): String {
     let mut sent: usize = 0
     let mut result = "accepted everything".to_string()
     let mut going = true
@@ -1271,7 +1271,7 @@ test "write peer closed before" {
     task.set_workers(2)
     let chunk = chunk_of_sevens()
     let listener = TcpListener.bind("127.0.0.1:0").unwrap()
-    let target = loopback(listener)
+    let target = loopback(&listener)
     let mut outcome = String.new()
     task.scope(|s| {
         s.spawn(|| {
@@ -1281,7 +1281,7 @@ test "write peer closed before" {
         s.spawn(|| {
             let mut client = TcpStream.connect(target.clone()).unwrap()
             time.sleep(Duration.from_millis(100))
-            outcome = send_until_failure(mut client, chunk[0..chunk.len()])
+            outcome = send_until_failure(&mut client, chunk[0..chunk.len()])
         })
     })
     assert_eq(outcome.as_str(), "failed")?
@@ -1291,7 +1291,7 @@ test "write peer closed while waiting" {
     task.set_workers(2)
     let chunk = chunk_of_sevens()
     let listener = TcpListener.bind("127.0.0.1:0").unwrap()
-    let target = loopback(listener)
+    let target = loopback(&listener)
     let mut outcome = String.new()
     task.scope(|s| {
         s.spawn(|| {
@@ -1302,7 +1302,7 @@ test "write peer closed while waiting" {
         s.spawn(|| {
             let mut client = TcpStream.connect(target.clone()).unwrap()
             client.set_write_timeout(Option.Some(Duration.from_millis(5000)))
-            outcome = send_until_failure(mut client, chunk[0..chunk.len()])
+            outcome = send_until_failure(&mut client, chunk[0..chunk.len()])
         })
     })
     assert_eq(outcome.as_str(), "failed")?
@@ -1312,7 +1312,7 @@ test "write silent peer times out" {
     task.set_workers(2)
     let chunk = chunk_of_sevens()
     let listener = TcpListener.bind("127.0.0.1:0").unwrap()
-    let target = loopback(listener)
+    let target = loopback(&listener)
     let mut outcome = String.new()
     task.scope(|s| {
         s.spawn(|| {
@@ -1324,7 +1324,7 @@ test "write silent peer times out" {
         s.spawn(|| {
             let mut client = TcpStream.connect(target.clone()).unwrap()
             client.set_write_timeout(Option.Some(Duration.from_millis(300)))
-            outcome = send_until_failure(mut client, chunk[0..chunk.len()])
+            outcome = send_until_failure(&mut client, chunk[0..chunk.len()])
         })
     })
     assert_eq(outcome.as_str(), "timed out")?
@@ -1345,7 +1345,7 @@ test "write waits for room" {
     }
 
     let listener = TcpListener.bind("127.0.0.1:0").unwrap()
-    let target = loopback(listener)
+    let target = loopback(&listener)
     let mut read_by_peer: usize = 0
     let mut wrote = false
     task.scope(|s| {
@@ -1354,7 +1354,7 @@ test "write waits for room" {
             conn.shutdown_write().unwrap()
             time.sleep(Duration.from_millis(300))
             let mut got = List<u8>.new()
-            read_by_peer = conn.read_to_end(mut got).unwrap()
+            read_by_peer = conn.read_to_end(&mut got).unwrap()
             conn.close().unwrap()
         })
         s.spawn(|| {

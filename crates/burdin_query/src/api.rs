@@ -960,34 +960,51 @@ pub(crate) fn param_infos(sig: &burdin_tir::Signature) -> Vec<ParamInfo> {
         .collect()
 }
 
-/// `fn add(a: i32, b: i32): i32`, from a name and a checked signature.
+/// `fn add(a: i32, b: i32): i32`, from a name and a checked signature. A parameter is shown as its edition wrote it
+/// (`spec/reference-parameters.md`, BP14): `&T`, `&mut T`, or `T` from edition 2027, and with the conventions `mut`
+/// and `own` before it.
 pub(crate) fn signature_display(name: &str, sig: &burdin_tir::Signature) -> String {
+    use burdin_tir::ParamSurface as S;
     let mut out = format!("fn {}(", source_text(name));
     for (index, param) in sig.params.iter().enumerate() {
         if index > 0 {
             out.push_str(", ");
         }
+        let borrow = match param.written {
+            S::Ref => "&",
+            S::RefMut => "&mut ",
+            S::Value | S::Legacy => "",
+        };
         match (&param.name, index == 0 && sig.has_self) {
             (Some(name), _) => {
-                if param.mut_param {
-                    out.push_str("mut ");
-                }
-                if param.own {
-                    out.push_str("own ");
+                if param.written == S::Legacy {
+                    if param.mut_param {
+                        out.push_str("mut ");
+                    }
+                    if param.own {
+                        out.push_str("own ");
+                    }
                 }
                 out.push_str(name);
                 out.push_str(": ");
+                out.push_str(borrow);
                 out.push_str(&type_text(&param.ty));
             }
             (None, true) => {
-                if param.own {
-                    out.push_str("own ");
-                } else if param.exclusive {
-                    out.push_str("mut ");
+                if param.written == S::Legacy {
+                    if param.own {
+                        out.push_str("own ");
+                    } else if param.exclusive {
+                        out.push_str("mut ");
+                    }
                 }
+                out.push_str(borrow);
                 out.push_str("self");
             }
-            (None, false) => out.push_str(&type_text(&param.ty)),
+            (None, false) => {
+                out.push_str(borrow);
+                out.push_str(&type_text(&param.ty));
+            }
         }
     }
     out.push(')');

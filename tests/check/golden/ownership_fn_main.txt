@@ -13,7 +13,7 @@ fn main (ownership/moves.bd:12):
   19 |     let q = p.clone()
      | call arg `self`: read
      | clone p (derived)
-  20 |     println("{} {}", total(p, q), m)
+  20 |     println("{} {}", total(&p, &q), m)
      | call arg `s`: read
      | call arg `a`: read
      | call arg `b`: read

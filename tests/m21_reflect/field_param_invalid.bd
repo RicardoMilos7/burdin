@@ -15,14 +15,14 @@ struct Builder<T: Default> {
 Builder<T> {
     fn new(): Builder<T> { Builder { value: T.default() } }
 
-    fn set<const F: str>(own self, own v: T.field<F>): Builder<T> {
+    fn set<const F: str>(self, v: T.field<F>): Builder<T> {
         let mut b = self
         b.value.{F} = v
         b
     }
 }
 
-fn get<T, const F: str>(own x: T): T.field<F> {
+fn get<T, const F: str>(x: T): T.field<F> {
     x.{F}
 }
 
@@ -30,12 +30,12 @@ fn index<T, const F: str>(): usize {
     T.field_index<F>
 }
 
-fn concrete<T, const F: str>(own x: T): u16 {
+fn concrete<T, const F: str>(x: T): u16 {
     let v: T.field<F> = x.{F}
     v //~ E0003
 }
 
-fn add<T, const F: str>(own x: T): T.field<F> {
+fn add<T, const F: str>(x: T): T.field<F> {
     x.{F} + 1 //~ E0003
 }
 

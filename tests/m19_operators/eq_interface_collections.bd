@@ -23,7 +23,7 @@ Id: Eq {
 fn main() {
     let mut m = Map<Id, i32>.new()
     m.insert(Id { n: 1 }, 7)
-    println(m.contains_key(Id { n: 1 }).to_string())
+    println(m.contains_key(&Id { n: 1 }).to_string())
     println(m.get_or(Id { n: 1 }, 0).to_string())
     let mut s = Set<Id>.new()
     s.insert(Id { n: 4 })

@@ -290,7 +290,7 @@ types with a user `Drop` are not reported, because dropping the original is obse
 
 <!-- lint-example: L0011 -->
 ```burdin
-fn consume(own xs: List<i32>): usize {
+fn consume(xs: List<i32>): usize {
     xs.len()
 }
 
@@ -305,7 +305,8 @@ fn main() {
 
 A `Copy` value of 64 bytes or more is passed by value to a function inside a loop, so every iteration copies it.
 
-**How to fix:** change the parameter to a borrow (drop `own`), or call the function once outside the loop.
+**How to fix:** change the parameter to a borrow (`x: &T` at edition 2027; drop `own` before it), or call the function
+once outside the loop.
 
 <!-- lint-example: L0012 -->
 ```burdin
@@ -320,15 +321,15 @@ struct Big: Copy, Clone {
     h: i64
 }
 
-fn first(own b: Big): i64 {
-    b.a
+fn keep<T: Copy>(value: T): T {
+    value
 }
 
 fn main() {
     let big = Big { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }
     let mut total: i64 = 0
     for _k in 0..3 {
-        total = total + first(big) //~ L0012
+        total = total + keep(big).a //~ L0012
     }
     println("{}", total)
 }
@@ -357,18 +358,19 @@ A `priv` function takes a parameter by borrow and then clones it, while every ca
 local it never uses again. If the parameter were `own`, the callers would hand the value over and the function would use
 it without the copy.
 
-**How to fix:** declare the parameter `own` and use it directly instead of cloning. The lint only looks at `priv` functions,
+**How to fix:** take the parameter by value and use it directly instead of cloning: `x: T` instead of `x: &T` at edition
+2027, `own x: T` before it. The lint only looks at `priv` functions,
 since a public function's callers are not all known.
 
 <!-- lint-example: L0014 -->
 ```burdin
-priv fn total(items: List<i32>): usize { //~ L0014
-    let copy = items.clone()
+priv fn total(items: &List<i32>): usize { //~ L0014
+    let copy = (*items).clone()
     copy.len()
 }
 
 fn main() {
-    println("{}", total([1, 2].iter().to_list()))
+    println("{}", total(&[1, 2].iter().to_list()))
 }
 ```
 <!-- /lint-example -->

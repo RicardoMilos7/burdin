@@ -142,7 +142,7 @@ Sha256 {
     /// # use crypto.{Sha256}
     /// assert_eq(Sha256.new().block_len(), 64)
     /// ```
-    fn block_len(self): usize {
+    fn block_len(&self): usize {
         64
     }
 
@@ -153,7 +153,7 @@ Sha256 {
     /// # use crypto.{Sha256}
     /// assert_eq(Sha256.new224().output_len(), 28)
     /// ```
-    fn output_len(self): usize {
+    fn output_len(&self): usize {
         self.out_len
     }
 
@@ -167,7 +167,7 @@ Sha256 {
     /// hasher.update("bc".as_bytes())
     /// assert_eq(hasher.finish().to_hex().as_str(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     /// ```
-    fn update(mut self, data: [u8]) {
+    fn update(&mut self, data: [u8]) {
         self.total = self.total.wrapping_add(data.len() as u64)
         let mut pos: usize = 0
         if self.buf.len() > 0 {
@@ -199,7 +199,7 @@ Sha256 {
     /// let mut hasher = Sha256.new()
     /// assert_eq(hasher.finish().to_hex().as_str(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
     /// ```
-    fn finish(mut self): List<u8> {
+    fn finish(&mut self): List<u8> {
         let bits = self.total.wrapping_mul(8)
         self.update_padding(bits)
         let mut out = List<u8>.new()
@@ -216,7 +216,7 @@ Sha256 {
         out
     }
 
-    priv fn update_padding(mut self, bits: u64) {
+    priv fn update_padding(&mut self, bits: u64) {
         let mut pad = List<u8>.new()
         pad.push(0x80)
         while (self.buf.len() + pad.len()) % 64 != 56 {
@@ -236,7 +236,7 @@ Sha256 {
         self.total = keep
     }
 
-    priv fn compress(mut self, block: [u8]) {
+    priv fn compress(&mut self, block: [u8]) {
         let mut w: [u32; 64] = [0; 64]
         let mut t: usize = 0
         while t < 16 {

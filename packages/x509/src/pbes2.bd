@@ -12,7 +12,7 @@ priv const MAX_ITERATIONS: u64 = 10_000_000
 
 /// Decrypts `ciphertext` under the encryption AlgorithmIdentifier read from `r` (PBES2 or
 /// `pbeWithSHAAnd3-KeyTripleDES-CBC`) and `password`. A wrong password shows as bad padding and is `BadPassword`.
-priv fn pbes2_decrypt(mut r: DerReader, password: str, ciphertext: [u8]): Result<List<u8>, X509Error> {
+priv fn pbes2_decrypt(r: &mut DerReader, password: str, ciphertext: [u8]): Result<List<u8>, X509Error> {
     let mut alg = r.read_sequence()?
     let oid = alg.read_oid()?
     if oid.is(oids.PK12_PBE_SHA1_3DES) {
@@ -56,7 +56,7 @@ priv fn pbes2_decrypt(mut r: DerReader, password: str, ciphertext: [u8]): Result
             prf_seq.read_null()?
         }
         prf_seq.finish()?
-        prf = hmac_hash(prf_oid)?
+        prf = hmac_hash(&prf_oid)?
     }
     kdf_params.finish()?
     // encryptionScheme: AES-CBC with a 16-byte IV
@@ -116,27 +116,27 @@ priv fn pbes2_encrypt(password: [u8], plaintext: [u8], iterations: u32): Result<
     kdf_params.write_octet_string(salt.as_slice())
     kdf_params.write_u64(iterations as u64)
     let mut prf = DerWriter.new()
-    prf.write_oid(Oid.parse(oids.HMAC_SHA256).unwrap())
+    prf.write_oid(&Oid.parse(oids.HMAC_SHA256).unwrap())
     prf.write_null()
     kdf_params.write_sequence(prf)
     let mut kdf = DerWriter.new()
-    kdf.write_oid(Oid.parse(oids.PBKDF2).unwrap())
+    kdf.write_oid(&Oid.parse(oids.PBKDF2).unwrap())
     kdf.write_sequence(kdf_params)
     let mut enc = DerWriter.new()
-    enc.write_oid(Oid.parse(oids.AES256_CBC).unwrap())
+    enc.write_oid(&Oid.parse(oids.AES256_CBC).unwrap())
     enc.write_octet_string(iv.as_slice())
     let mut params = DerWriter.new()
     params.write_sequence(kdf)
     params.write_sequence(enc)
     let mut alg = DerWriter.new()
-    alg.write_oid(Oid.parse(oids.PBES2).unwrap())
+    alg.write_oid(&Oid.parse(oids.PBES2).unwrap())
     alg.write_sequence(params)
     let mut out = DerWriter.new()
     out.write_sequence(alg)
     Result.Ok((out.finish(), ciphertext))
 }
 
-priv fn hmac_hash(oid: Oid): Result<HashAlg, X509Error> {
+priv fn hmac_hash(oid: &Oid): Result<HashAlg, X509Error> {
     if oid.is(oids.HMAC_SHA1) {
         Result.Ok(HashAlg.Sha1)
     } else if oid.is(oids.HMAC_SHA224) {

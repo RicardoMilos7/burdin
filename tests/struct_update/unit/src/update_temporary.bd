@@ -8,7 +8,7 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
@@ -24,7 +24,7 @@ fn make(id: i32): Pair {
 
 // The log holds the drops, with a marker (1000) where the former program printed a line.
 priv fn run() {
-    let x = Pair { a: Noisy { id: 10 }, ..make(1) }
+    let _x = Pair { a: Noisy { id: 10 }, ..make(1) }
     droplog.record(1000)
     // end of the function: x drops its fields in declaration order
 }
