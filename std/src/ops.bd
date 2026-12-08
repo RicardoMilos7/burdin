@@ -13,7 +13,7 @@
 /// }
 ///
 /// Meters : Add {
-///     fn add(self, other: Meters): Meters {
+///     fn add(&self, other: &Meters): Meters {
 ///         Meters { value: self.value + other.value }
 ///     }
 /// }
@@ -32,7 +32,7 @@ interface Add {
     /// }
     ///
     /// Meters : Add {
-    ///     fn add(self, other: Meters): Meters {
+    ///     fn add(&self, other: &Meters): Meters {
     ///         Meters { value: self.value + other.value }
     ///     }
     /// }
@@ -53,7 +53,7 @@ interface Add {
 /// }
 ///
 /// Meters : Sub {
-///     fn sub(self, other: Meters): Meters {
+///     fn sub(&self, other: &Meters): Meters {
 ///         Meters { value: self.value - other.value }
 ///     }
 /// }
@@ -72,7 +72,7 @@ interface Sub {
     /// }
     ///
     /// Meters : Sub {
-    ///     fn sub(self, other: Meters): Meters {
+    ///     fn sub(&self, other: &Meters): Meters {
     ///         Meters { value: self.value - other.value }
     ///     }
     /// }
@@ -93,7 +93,7 @@ interface Sub {
 /// }
 ///
 /// Meters : Mul {
-///     fn mul(self, other: Meters): Meters {
+///     fn mul(&self, other: &Meters): Meters {
 ///         Meters { value: self.value * other.value }
 ///     }
 /// }
@@ -112,7 +112,7 @@ interface Mul {
     /// }
     ///
     /// Meters : Mul {
-    ///     fn mul(self, other: Meters): Meters {
+    ///     fn mul(&self, other: &Meters): Meters {
     ///         Meters { value: self.value * other.value }
     ///     }
     /// }
@@ -133,7 +133,7 @@ interface Mul {
 /// }
 ///
 /// Meters : Div {
-///     fn div(self, other: Meters): Meters {
+///     fn div(&self, other: &Meters): Meters {
 ///         Meters { value: self.value / other.value }
 ///     }
 /// }
@@ -152,7 +152,7 @@ interface Div {
     /// }
     ///
     /// Meters : Div {
-    ///     fn div(self, other: Meters): Meters {
+    ///     fn div(&self, other: &Meters): Meters {
     ///         Meters { value: self.value / other.value }
     ///     }
     /// }
@@ -173,7 +173,7 @@ interface Div {
 /// }
 ///
 /// Meters : Rem {
-///     fn rem(self, other: Meters): Meters {
+///     fn rem(&self, other: &Meters): Meters {
 ///         Meters { value: self.value % other.value }
 ///     }
 /// }
@@ -192,7 +192,7 @@ interface Rem {
     /// }
     ///
     /// Meters : Rem {
-    ///     fn rem(self, other: Meters): Meters {
+    ///     fn rem(&self, other: &Meters): Meters {
     ///         Meters { value: self.value % other.value }
     ///     }
     /// }
@@ -213,7 +213,7 @@ interface Rem {
 /// }
 ///
 /// Bits : BitAnd {
-///     fn bitand(self, other: Bits): Bits {
+///     fn bitand(&self, other: &Bits): Bits {
 ///         Bits { value: self.value & other.value }
 ///     }
 /// }
@@ -232,7 +232,7 @@ interface BitAnd {
     /// }
     ///
     /// Bits : BitAnd {
-    ///     fn bitand(self, other: Bits): Bits {
+    ///     fn bitand(&self, other: &Bits): Bits {
     ///         Bits { value: self.value & other.value }
     ///     }
     /// }
@@ -253,7 +253,7 @@ interface BitAnd {
 /// }
 ///
 /// Bits : BitOr {
-///     fn bitor(self, other: Bits): Bits {
+///     fn bitor(&self, other: &Bits): Bits {
 ///         Bits { value: self.value | other.value }
 ///     }
 /// }
@@ -272,7 +272,7 @@ interface BitOr {
     /// }
     ///
     /// Bits : BitOr {
-    ///     fn bitor(self, other: Bits): Bits {
+    ///     fn bitor(&self, other: &Bits): Bits {
     ///         Bits { value: self.value | other.value }
     ///     }
     /// }
@@ -293,7 +293,7 @@ interface BitOr {
 /// }
 ///
 /// Bits : BitXor {
-///     fn bitxor(self, other: Bits): Bits {
+///     fn bitxor(&self, other: &Bits): Bits {
 ///         Bits { value: self.value ^ other.value }
 ///     }
 /// }
@@ -312,7 +312,7 @@ interface BitXor {
     /// }
     ///
     /// Bits : BitXor {
-    ///     fn bitxor(self, other: Bits): Bits {
+    ///     fn bitxor(&self, other: &Bits): Bits {
     ///         Bits { value: self.value ^ other.value }
     ///     }
     /// }
@@ -333,7 +333,7 @@ interface BitXor {
 /// }
 ///
 /// Meters : Neg {
-///     fn neg(self): Meters {
+///     fn neg(&self): Meters {
 ///         Meters { value: -self.value }
 ///     }
 /// }
@@ -352,7 +352,7 @@ interface Neg {
     /// }
     ///
     /// Meters : Neg {
-    ///     fn neg(self): Meters {
+    ///     fn neg(&self): Meters {
     ///         Meters { value: -self.value }
     ///     }
     /// }
@@ -373,7 +373,7 @@ interface Neg {
 /// }
 ///
 /// Flag : Not {
-///     fn not(self): Flag {
+///     fn not(&self): Flag {
 ///         Flag { on: !self.on }
 ///     }
 /// }
@@ -392,7 +392,7 @@ interface Not {
     /// }
     ///
     /// Flag : Not {
-    ///     fn not(self): Flag {
+    ///     fn not(&self): Flag {
     ///         Flag { on: !self.on }
     ///     }
     /// }
@@ -413,7 +413,7 @@ interface Not {
 /// }
 ///
 /// Meters : Eq {
-///     fn eq(self, other: Meters): bool {
+///     fn eq(&self, other: &Meters): bool {
 ///         self.value == other.value
 ///     }
 /// }
@@ -432,7 +432,7 @@ interface Eq {
     /// }
     ///
     /// Meters : Eq {
-    ///     fn eq(self, other: Meters): bool {
+    ///     fn eq(&self, other: &Meters): bool {
     ///         self.value == other.value
     ///     }
     /// }
@@ -451,7 +451,7 @@ interface Eq {
     /// }
     ///
     /// Meters : Eq {
-    ///     fn eq(self, other: Meters): bool {
+    ///     fn eq(&self, other: &Meters): bool {
     ///         self.value == other.value
     ///     }
     /// }
@@ -474,7 +474,7 @@ interface Eq {
 /// }
 ///
 /// Meters : Ord {
-///     fn lt(self, other: Meters): bool {
+///     fn lt(&self, other: &Meters): bool {
 ///         self.value < other.value
 ///     }
 /// }
@@ -493,7 +493,7 @@ interface Ord {
     /// }
     ///
     /// Meters : Ord {
-    ///     fn lt(self, other: Meters): bool {
+    ///     fn lt(&self, other: &Meters): bool {
     ///         self.value < other.value
     ///     }
     /// }
@@ -513,7 +513,7 @@ interface Ord {
     /// }
     ///
     /// Meters : Ord {
-    ///     fn lt(self, other: Meters): bool {
+    ///     fn lt(&self, other: &Meters): bool {
     ///         self.value < other.value
     ///     }
     /// }
@@ -535,7 +535,7 @@ interface Ord {
     /// }
     ///
     /// Meters : Ord {
-    ///     fn lt(self, other: Meters): bool {
+    ///     fn lt(&self, other: &Meters): bool {
     ///         self.value < other.value
     ///     }
     /// }
@@ -557,7 +557,7 @@ interface Ord {
     /// }
     ///
     /// Meters : Ord {
-    ///     fn lt(self, other: Meters): bool {
+    ///     fn lt(&self, other: &Meters): bool {
     ///         self.value < other.value
     ///     }
     /// }
@@ -583,7 +583,7 @@ interface Ord {
 /// }
 ///
 /// Counter : Clone {
-///     fn clone(self): Counter {
+///     fn clone(&self): Counter {
 ///         Counter { value: self.value }
 ///     }
 /// }
@@ -602,7 +602,7 @@ interface Clone {
     /// }
     ///
     /// Counter : Clone {
-    ///     fn clone(self): Counter {
+    ///     fn clone(&self): Counter {
     ///         Counter { value: self.value }
     ///     }
     /// }
@@ -663,7 +663,7 @@ interface Default {
 ///     cells: List<i32>
 /// }
 /// Row: Index<i32> {
-///     fn index(self, i: usize): &i32 {
+///     fn index(&self, i: usize): &i32 {
 ///         &self.cells[i]
 ///     }
 /// }
@@ -679,7 +679,7 @@ interface Index<T> {
     /// }
     ///
     /// Row : Index<i32> {
-    ///     fn index(self, i: usize): &i32 {
+    ///     fn index(&self, i: usize): &i32 {
     ///         &self.items[i]
     ///     }
     /// }
@@ -701,12 +701,12 @@ interface Index<T> {
 ///     cells: List<i32>
 /// }
 /// Row: Index<i32> {
-///     fn index(self, i: usize): &i32 {
+///     fn index(&self, i: usize): &i32 {
 ///         &self.cells[i]
 ///     }
 /// }
 /// Row: IndexMut<i32> {
-///     fn index_mut(mut self, i: usize): &mut i32 {
+///     fn index_mut(&mut self, i: usize): &mut i32 {
 ///         &mut self.cells[i]
 ///     }
 /// }
@@ -723,7 +723,7 @@ interface IndexMut<T> {
     /// }
     ///
     /// Row : IndexMut<i32> {
-    ///     fn index_mut(mut self, i: usize): &mut i32 {
+    ///     fn index_mut(&mut self, i: usize): &mut i32 {
     ///         &mut self.items[i]
     ///     }
     /// }

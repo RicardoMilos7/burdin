@@ -201,7 +201,7 @@ struct Stderr {}
 ///
 /// ```
 /// let mut buf = List<u8>.new()
-/// assert_eq(stdin().read(mut buf, 0).unwrap(), 0)
+/// assert_eq(stdin().read(&mut buf, 0).unwrap(), 0)
 /// ```
 struct Stdin {}
 
@@ -230,7 +230,7 @@ fn stderr(): Stderr {
 ///
 /// ```
 /// let mut buf = List<u8>.new()
-/// assert_eq(stdin().read(mut buf, 0).unwrap(), 0)
+/// assert_eq(stdin().read(&mut buf, 0).unwrap(), 0)
 /// ```
 fn stdin(): Stdin {
     Stdin {}

@@ -4,9 +4,9 @@ fn main() {
     let mut buf = List<u8>.new()
     task.scope(|s| {
         s.spawn(|| {
-            let _ = stream.read(mut buf, 1)
+            let _ = stream.read(&mut buf, 1)
         })
-        let _ = stream.read(mut buf, 1) //~ E0111
+        let _ = stream.read(&mut buf, 1) //~ E0111
     })
 }
 

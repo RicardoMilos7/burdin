@@ -2,7 +2,8 @@
 
 // Without the `Add` bound the type parameter has no `+`, so `x += y` is E0141 (spec/compound-assignment.md, CA5).
 
-fn bump<T>(mut x: T, y: T): T {
+fn bump<T>(x: T, y: T): T {
+    let mut x = x
     x += y //~ E0141
     x
 }

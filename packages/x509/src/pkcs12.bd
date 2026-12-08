@@ -189,8 +189,8 @@ fn pkcs12_import(der: [u8], password: str): Result<Pkcs12, X509Error> {
 /// # use x509.{PrivateKey, CertificateBuilder, Name, pkcs12_export, pkcs12_import}
 /// # let key = PrivateKey.generate_ed25519()
 /// # let mut b = CertificateBuilder.new(Name.parse("CN=Example").unwrap(), key.public_key())
-/// # let cert = b.self_signed(key.clone()).unwrap()
-/// let der = pkcs12_export(key, cert, [], "secret", 2048).unwrap()
+/// # let cert = b.self_signed(&key).unwrap()
+/// let der = pkcs12_export(&key, &cert, [], "secret", 2048).unwrap()
 /// let bundle = pkcs12_import(der.as_slice(), "secret").unwrap()
 /// assert(bundle.private_key.is_some())
 /// ```

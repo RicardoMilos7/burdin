@@ -8,15 +8,15 @@
 struct Pool: Clone { }
 
 Pool: Allocator {
-    fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
+    fn allocate(&mut self, size: usize, align: usize): CPtr<u8> {
         unsafe { __alloc(size, align) }
     }
 
-    fn reallocate(mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
+    fn reallocate(&mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
         unsafe { __realloc(ptr, old_size, new_size, align) }
     }
 
-    fn deallocate(mut self, ptr: CPtr<u8>, size: usize, align: usize) {
+    fn deallocate(&mut self, ptr: CPtr<u8>, size: usize, align: usize) {
         unsafe { __dealloc(ptr, size, align) }
     }
 }
@@ -37,11 +37,11 @@ test "clone and drop through the allocator" {
     m.insert("a".to_string(), 1)
     m.insert("b".to_string(), 2)
     let n = m.clone()
-    m.remove("a".to_string())
+    m.remove(&"a".to_string())
     assert_eq(m.len(), 1)?
     assert_eq(n.len(), 2)?
-    assert_eq(n.contains_key("a".to_string()), true)?
-    assert_eq(*n.get("b".to_string()).unwrap(), 2)?
+    assert_eq(n.contains_key(&"a".to_string()), true)?
+    assert_eq(*n.get(&"b".to_string()).unwrap(), 2)?
 
     // A cloned heap deep-copies the pointee and keeps its own allocator value.
     let mut h = Heap.new_in(Pool { }, 4)
@@ -62,17 +62,17 @@ test "temporary lookup arguments are dropped" {
     // still drop at the end of the statement that created it. A leaked temporary fails the test.
     let mut xs = List<String>.new()
     xs.push("x".to_string())
-    assert_eq(xs.contains("x".to_string()), true)?
+    assert_eq(xs.contains(&"x".to_string()), true)?
     let needle = "x".to_string()
-    assert_eq(xs.contains(needle), true)?
+    assert_eq(xs.contains(&needle), true)?
     assert_eq(needle.len(), 1)?
 
     let mut m = Map<String, i32>.new()
     m.insert("a".to_string(), 1)
-    assert_eq(m.contains_key("a".to_string()), true)?
+    assert_eq(m.contains_key(&"a".to_string()), true)?
     let lookup = "a".to_string()
-    assert_eq(*m.get(lookup).unwrap(), 1)?
+    assert_eq(*m.get(&lookup).unwrap(), 1)?
     assert_eq(lookup.len(), 1)?
-    assert_eq(m.contains_key(lookup), true)?
-    assert_eq(m.remove("a".to_string()).unwrap(), 1)?
+    assert_eq(m.contains_key(&lookup), true)?
+    assert_eq(m.remove(&"a".to_string()).unwrap(), 1)?
 }

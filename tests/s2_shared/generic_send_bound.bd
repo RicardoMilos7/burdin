@@ -8,11 +8,11 @@ struct Raw {
     ptr: CPtr<u8>
 }
 
-fn forgot<T>(own value: T): T {
+fn forgot<T>(value: T): T {
     task.spawn(|| value).join() //~ E0280
 }
 
-fn asks<T: Send>(own value: T): T {
+fn asks<T: Send>(value: T): T {
     task.spawn(|| value).join()
 }
 

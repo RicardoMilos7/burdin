@@ -4,7 +4,7 @@ fn make (ownership/temporaries.bd:1):
    3 | }
 
 fn read (ownership/temporaries.bd:5):
-   5 | fn read(s: String): usize {
+   5 | fn read(s: &String): usize {
    6 |     s.len()
      | call arg `self`: read
    7 | }
@@ -15,7 +15,7 @@ fn main (ownership/temporaries.bd:9):
      | drop temporary
   11 |     make()
      | drop temporary
-  12 |     let n = read(String.from("temporary"))
+  12 |     let n = read(&String.from("temporary"))
      | call arg `s`: read
   13 |     println(n.to_string())
      | call arg `self`: read

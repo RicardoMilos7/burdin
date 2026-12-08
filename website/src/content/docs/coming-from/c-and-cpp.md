@@ -44,7 +44,7 @@ struct Logger {
 }
 
 Logger: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         println("closing {self.name}")
     }
 }
@@ -65,8 +65,8 @@ fn main() {
 ```
 
 The destructor becomes `Drop`, and it runs when `log` goes out of scope, at the end of `main`. The `const std::vector<int>&`
-parameter becomes a plain read-only slice, which is the default. The `int&` parameter in C++ has no direct copy here:
-Burdin returns the result instead, and a parameter that must change is marked `mut` at both ends, as the
+parameter becomes a slice, `[i32]`, which is a read-only view. The `int&` parameter has no copy here: Burdin returns the
+result instead. A function that must change the caller's value takes `&mut T`, and the call writes `&mut`, as the
 [ownership chapter](/guide/ownership/) shows.
 
 ## Vocabulary
@@ -78,9 +78,9 @@ Burdin returns the result instead, and a parameter that must change is marked `m
 | `const int N = 5;` | `const N: i32 = 5` | Compile-time constant. |
 | `int n = 0;` at file scope | `static mut N: i32 = 0` | Written only in `unsafe`. See [global variables](/guide/globals/). |
 | `int& r = x;` (a reference) | `let r = &x` (read-only) or `let m = &mut x` | Read through `*r`. |
-| `void f(int& x)` | `fn f(mut x: i32)`, called as `f(mut x)` | The call site shows the mutation. |
-| `void f(const T& x)` | `fn f(x: T)` | Read-only parameters are the default. |
-| `void f(T x)` (by value) | `fn f(own x: T)` | Consumes the value. |
+| `void f(int& x)` | `fn f(x: &mut i32)`, called as `f(&mut x)` | The call site shows the mutation. |
+| `void f(const T& x)` | `fn f(x: &T)`, called as `f(&x)` | A shared borrow. |
+| `void f(T x)` (by value) | `fn f(x: T)`, called as `f(x)` | Moves the value, or copies a `Copy` one. |
 | `T* p = new T(...)` | `let p = Heap.new(value)` | A `Heap<T>` frees itself. |
 | `delete p;` | nothing | The box is freed when its owner goes out of scope. |
 | `std::unique_ptr<T>` | `Heap<T>` | |
@@ -90,7 +90,7 @@ Burdin returns the result instead, and a parameter that must change is marked `m
 | `std::string_view` | `str` | |
 | `std::map<K, V>` | `Map<K, V>` | Order is unspecified. |
 | `std::unordered_set<T>` | `Set<T>` | |
-| `~T()` destructor | `Drop` impl | `T: Drop { fn drop(mut self) { ... } }` |
+| `~T()` destructor | `Drop` impl | `T: Drop { fn drop(&mut self) { ... } }` |
 | RAII guard | a value with `Drop` | Cleanup runs at the end of its scope. |
 | `class`, `struct` | `struct`, with a block of methods | Fields and methods are public by default. |
 | `private:` | `priv` on the item | Private to the package. |

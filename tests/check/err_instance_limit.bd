@@ -18,15 +18,15 @@ struct C<I> {
 }
 
 interface Chain {
-    fn a(own self): A<Self> {
+    fn a(self): A<Self> {
         A { inner: self }
     }
 
-    fn b(own self): B<Self> {
+    fn b(self): B<Self> {
         B { inner: self }
     }
 
-    fn c(own self): C<Self> {
+    fn c(self): C<Self> {
         C { inner: self }
     }
 }

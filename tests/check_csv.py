@@ -143,7 +143,7 @@ fn typed(mode: str, text: str) {
         let next: Result<Option<Person>, DeError> = reader.read()
         match next {
             Result.Ok(Option.Some(person)) => {
-                match writer.write(person) {
+                match writer.write(&person) {
                     Result.Ok(_) => {}
                     Result.Err(e) => {
                         println("error: {}", e.to_string())
@@ -164,7 +164,7 @@ fn typed(mode: str, text: str) {
     }
     println("records={}", all.len())
     if mode != "crlf" {
-        match csv.to_string_with(all, delimiter, headers) {
+        match csv.to_string_with(&all, delimiter, headers) {
             Result.Ok(whole) => println("same={}", whole == streamed),
             Result.Err(e) => println("error: {}", e.to_string()),
         }

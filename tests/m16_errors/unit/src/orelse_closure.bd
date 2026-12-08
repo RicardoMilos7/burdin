@@ -6,8 +6,8 @@ fn parse(n: i32): Result<i32, ParseIntError> {
 }
 
 test "orelse with a closure on a Result" {
-    assert_eq(parse(3) orelse |e| 0, 3)?
-    assert_eq(parse(-1) orelse |e| 7, 7)?
+    assert_eq(parse(3) orelse |_e| 0, 3)?
+    assert_eq(parse(-1) orelse |_e| 7, 7)?
 }
 
 test "orelse with a closure on an Option" {
@@ -19,5 +19,5 @@ test "orelse with a closure on an Option" {
 test "the handler closure reads a variable of its scope" {
     let mut bonus = 10
     bonus = bonus + 1
-    assert_eq(parse(-1) orelse |e| bonus, 11)?
+    assert_eq(parse(-1) orelse |_e| bonus, 11)?
 }

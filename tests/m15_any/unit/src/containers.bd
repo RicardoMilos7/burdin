@@ -1,6 +1,6 @@
 interface Shape {
-    fn area(self): i32
-    fn name(self): String
+    fn area(&self): i32
+    fn name(&self): String
 }
 
 struct Rect {
@@ -9,10 +9,10 @@ struct Rect {
 }
 
 Rect: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.w * self.h
     }
-    fn name(self): String {
+    fn name(&self): String {
         String.from("rect")
     }
 }
@@ -22,15 +22,15 @@ struct Circle {
 }
 
 Circle: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.r * self.r
     }
-    fn name(self): String {
+    fn name(&self): String {
         String.from("circle")
     }
 }
 
-fn show(shape: any Shape): String {
+fn show(shape: &any Shape): String {
     "{shape.name()} {shape.area()}"
 }
 
@@ -38,14 +38,14 @@ test "a map holds boxes" {
     let mut map: Map<String, any Shape> = Map<String, any Shape>.new()
     map.insert(String.from("r"), Rect { w: 2, h: 3 })
     map.insert(String.from("c"), Circle { r: 3 })
-    match map.get(String.from("r")) {
-        Option.Some(shape) => assert_eq(show(*shape).as_str(), "rect 6")?,
+    match map.get(&String.from("r")) {
+        Option.Some(shape) => assert_eq(show(&*shape).as_str(), "rect 6")?,
         Option.None => assert(false)?,
     }
     let mut shown = String.new()
     for (key, shape) in map {
         if key.as_str() == "c" {
-            shown = show(shape)
+            shown = show(&shape)
         }
     }
     assert_eq(shown.as_str(), "circle 9")?

@@ -14,7 +14,7 @@
 /// }
 ///
 /// Name : Display {
-///     fn fmt(self, mut f: Formatter) {
+///     fn fmt(&self, f: &mut Formatter) {
 ///         f.pad(self.text)
 ///     }
 /// }
@@ -33,7 +33,7 @@ interface Display {
     /// }
     ///
     /// Name : Display {
-    ///     fn fmt(self, mut f: Formatter) {
+    ///     fn fmt(&self, f: &mut Formatter) {
     ///         f.pad(self.text)
     ///     }
     /// }
@@ -55,7 +55,7 @@ interface Display {
 /// }
 ///
 /// Name : Debug {
-///     fn debug(self, mut f: Formatter) {
+///     fn debug(&self, f: &mut Formatter) {
 ///         f.write_str("Name(")
 ///         f.write_str(self.text)
 ///         f.write_str(")")
@@ -76,7 +76,7 @@ interface Debug {
     /// }
     ///
     /// Name : Debug {
-    ///     fn debug(self, mut f: Formatter) {
+    ///     fn debug(&self, f: &mut Formatter) {
     ///         f.write_str("Name(")
     ///         f.write_str(self.text)
     ///         f.write_str(")")
@@ -99,7 +99,7 @@ interface Debug {
 /// }
 ///
 /// Tag : Display {
-///     fn fmt(self, mut f: Formatter) {
+///     fn fmt(&self, f: &mut Formatter) {
 ///         f.write_str("<")
 ///         f.write_str(self.name)
 ///         f.write_str(">")

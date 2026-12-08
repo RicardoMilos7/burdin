@@ -21,7 +21,7 @@ fn main() {
     println(describe(scaled(5)))
 }
 
-fn consume(own s: Square) {
+fn consume(s: Square) {
     let side = s.side
     println(describe(side))
 }

@@ -17,7 +17,7 @@ use set.Set
 /// ```
 /// let mut m = Map<String, i32>.new()
 /// m.insert("a".to_string(), 1)
-/// assert_eq(*m.get("a".to_string()).unwrap(), 1)
+/// assert_eq(*m.get(&"a".to_string()).unwrap(), 1)
 /// ```
 struct Map<K, V, A: Allocator = Global> {
     ptr: CPtr<(K, V, u64)>,
@@ -125,7 +125,7 @@ MapEntries<&Map<K, V, A>> : Iterator<(&K, &V)> where A: Allocator {
 /// let mut it = m.iter_mut()
 /// let (_, v) = it.next().unwrap()
 /// *v = 5
-/// assert_eq(*m.get(1).unwrap(), 5)
+/// assert_eq(*m.get(&1).unwrap(), 5)
 /// ```
 struct MapEntriesMut<S> {
     priv source: S,
@@ -140,7 +140,7 @@ unsafe MapEntriesMut<&mut Map<K, V, A>> : Iterator<(&K, &mut V)> where A: Alloca
     /// m.insert(3, 4)
     /// let (_, v) = m.iter_mut().next().unwrap()
     /// *v = 0
-    /// assert_eq(m.get(3), Option.Some(&0))
+    /// assert_eq(m.get(&3), Option.Some(&0))
     /// ```
     fn next(&mut self): Option<(&K, &mut V)> {
         while self.pos < self.source.cap {
@@ -234,7 +234,7 @@ Map<K, V> where K: Eq {
     /// ```
     /// let m = Map.from([(1, 10), (2, 20), (1, 30)])
     /// assert_eq(m.len(), 2)
-    /// assert_eq(*m.get(1).unwrap(), 30)
+    /// assert_eq(*m.get(&1).unwrap(), 30)
     /// ```
     fn from<const N: usize>(items: [(K, V); N]): Map<K, V> {
         let mut out = Map<K, V>.with_capacity(N)
@@ -268,7 +268,7 @@ Map<K, V, A> {
     /// for (_, v) in m.iter_mut() {
     ///     *v = *v + 1
     /// }
-    /// assert_eq(*m.get("a".to_string()).unwrap(), 2)
+    /// assert_eq(*m.get(&"a".to_string()).unwrap(), 2)
     /// ```
     fn iter_mut(&mut self): MapEntriesMut<&mut Map<K, V, A>> {
         MapEntriesMut { source: &mut *self, pos: 0 }
@@ -493,7 +493,7 @@ Map<K, V, A> {
     /// m.insert("b".to_string(), 2)
     /// m.retain(|k, v| *v > 1)
     /// assert_eq(m.len(), 1)
-    /// assert(m.contains_key("b".to_string()))
+    /// assert(m.contains_key(&"b".to_string()))
     /// ```
     fn retain<F: FnMut(&K, &V): bool>(&mut self, keep: F) {
         // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
@@ -624,7 +624,7 @@ where
     /// let mut m = Map<String, i32>.new()
     /// m.insert("a".to_string(), 1)
     /// m.insert("a".to_string(), 2)
-    /// assert_eq(*m.get("a".to_string()).unwrap(), 2)
+    /// assert_eq(*m.get(&"a".to_string()).unwrap(), 2)
     /// ```
     fn insert(&mut self, key: K, value: V) {
         let _ = self.put(key, value, true)
@@ -636,7 +636,7 @@ where
     /// ```
     /// let mut m = Map<String, i32>.new()
     /// *m.get_or_insert("a".to_string(), 1) = 5
-    /// assert_eq(*m.get("a".to_string()).unwrap(), 5)
+    /// assert_eq(*m.get(&"a".to_string()).unwrap(), 5)
     /// ```
     fn get_or_insert(&mut self, key: K, value: V): &mut V {
         let at = self.put(key, value, false)
@@ -660,8 +660,8 @@ where
     /// ```
     /// let mut m = Map<String, i32>.new()
     /// m.insert("a".to_string(), 1)
-    /// assert_eq(*m.get("a".to_string()).unwrap(), 1)
-    /// assert(m.get("b".to_string()).is_none())
+    /// assert_eq(*m.get(&"a".to_string()).unwrap(), 1)
+    /// assert(m.get(&"b".to_string()).is_none())
     /// ```
     fn get(&self, key: &K): Option<&V> {
         if self.cap == 0 {
@@ -681,11 +681,11 @@ where
     /// ```
     /// let mut m = Map<String, i32>.new()
     /// m.insert("a".to_string(), 1)
-    /// match m.get_mut("a".to_string()) {
+    /// match m.get_mut(&"a".to_string()) {
     ///     Option.Some(v) => *v = 2,
     ///     Option.None => {}
     /// }
-    /// assert_eq(*m.get("a".to_string()).unwrap(), 2)
+    /// assert_eq(*m.get(&"a".to_string()).unwrap(), 2)
     /// ```
     fn get_mut(&mut self, key: &K): Option<&mut V> {
         if self.cap == 0 {
@@ -705,8 +705,8 @@ where
     /// ```
     /// let mut m = Map<String, i32>.new()
     /// m.insert("a".to_string(), 1)
-    /// assert(m.contains_key("a".to_string()))
-    /// assert(!m.contains_key("b".to_string()))
+    /// assert(m.contains_key(&"a".to_string()))
+    /// assert(!m.contains_key(&"b".to_string()))
     /// ```
     fn contains_key(&self, key: &K): bool {
         if self.cap == 0 {
@@ -722,7 +722,7 @@ where
     /// ```
     /// let mut m = Map<String, i32>.new()
     /// m.insert("a".to_string(), 1)
-    /// assert_eq(m.remove_entry("a".to_string()), Option.Some(("a".to_string(), 1)))
+    /// assert_eq(m.remove_entry(&"a".to_string()), Option.Some(("a".to_string(), 1)))
     /// assert_eq(m.len(), 0)
     /// ```
     fn remove_entry(&mut self, key: &K): Option<(K, V)> {
@@ -745,8 +745,8 @@ where
     /// ```
     /// let mut m = Map<String, i32>.new()
     /// m.insert("a".to_string(), 1)
-    /// assert_eq(m.remove("a".to_string()), Option.Some(1))
-    /// assert_eq(m.remove("a".to_string()), Option.None)
+    /// assert_eq(m.remove(&"a".to_string()), Option.Some(1))
+    /// assert_eq(m.remove(&"a".to_string()), Option.None)
     /// ```
     fn remove(&mut self, key: &K): Option<V> {
         match self.remove_entry(key) {
@@ -1077,7 +1077,7 @@ fn Map<K, V>.extend<I: Iterator<(K, V)>>(&mut self, items: I) where K: Eq {
 /// let mut m = Map<i32, i32>.new()
 /// let v = m.get_or_insert_with(1, || 7)
 /// *v = *v + 1
-/// match m.get(1) {
+/// match m.get(&1) {
 ///     Option.Some(x) => assert_eq(*x, 8),
 ///     Option.None => panic("missing"),
 /// }
@@ -1092,8 +1092,8 @@ fn Map<K, V>.get_or_insert_with<F: FnOnce(): V>(&mut self, key: K, make: F): &mu
 /// ```
 /// let mut m = Map<i32, i32>.new()
 /// m.insert(1, 5)
-/// assert(m.update(1, |v| *v = 9))
-/// assert(!m.update(2, |v| *v = 9))
+/// assert(m.update(&1, |v| *v = 9))
+/// assert(!m.update(&2, |v| *v = 9))
 /// ```
 fn Map<K, V>.update<F: FnOnce(&mut V)>(&mut self, key: &K, change: F): bool where K: Eq {
     match self.get_mut(key) {
@@ -1135,7 +1135,7 @@ where
 /// let mut m = Map<i32, i32>.new()
 /// m.upsert(1, 10, |v| *v = *v + 1)
 /// m.upsert(1, 10, |v| *v = *v + 1)
-/// match m.get(1) {
+/// match m.get(&1) {
 ///     Option.Some(v) => assert_eq(*v, 11),
 ///     Option.None => panic("missing"),
 /// }

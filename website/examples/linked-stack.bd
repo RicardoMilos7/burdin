@@ -1,5 +1,5 @@
 // A persistent stack. Each node holds its rest of the stack in a Heap<T>. push and pop take the
-// stack by value (own self), so the old stack cannot be used after the change.
+// stack by value (self), so the old stack cannot be used after the change.
 
 enum Stack<T> {
     Empty
@@ -11,18 +11,18 @@ Stack<T> {
         Stack.Empty
     }
 
-    fn push(own self, own value: T): Stack<T> {
+    fn push(self, value: T): Stack<T> {
         Stack.Node(value, Heap.new(self))
     }
 
-    fn len(self): i32 {
-        match self {
+    fn len(&self): i32 {
+        match *self {
             Stack.Empty => 0,
             Stack.Node(_, rest) => 1 + (*rest).len(),
         }
     }
 
-    fn pop(own self): Option<(T, Stack<T>)> {
+    fn pop(self): Option<(T, Stack<T>)> {
         match self {
             Stack.Empty => Option.None,
             Stack.Node(value, rest) => Option.Some((value, *rest)),

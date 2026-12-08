@@ -2,27 +2,27 @@
 // receives, so the `mut` is not unneeded even when every instance is given a closure that changes nothing (issue
 // #1158). Removing it is E0113.
 
-fn apply<F: FnMut(i32): i32>(own f: F): i32 {
+fn apply<F: FnMut(i32): i32>(f: F): i32 {
     let mut f = f
     f(1)
 }
 
 // The same through a `where` clause, and through a closure that captures the parameter.
-fn twice<F>(own f: F): i32 where F: FnMut(i32): i32 {
+fn twice<F>(f: F): i32 where F: FnMut(i32): i32 {
     let mut f = f
     let mut g = |x: i32| f(x) + 1
     g(2)
 }
 
 // Other `mut` bindings of such a function are still checked.
-fn spare<F: FnMut(i32): i32>(own f: F): i32 {
+fn spare<F: FnMut(i32): i32>(f: F): i32 {
     let mut f = f
     let mut n = 3 //~ L0013
     f(n)
 }
 
 // An `Fn` bound needs no mutable place, so the `mut` is unneeded.
-fn shared<F: Fn(i32): i32>(own f: F): i32 {
+fn shared<F: Fn(i32): i32>(f: F): i32 {
     let mut f = f //~ L0013
     f(1)
 }

@@ -9,17 +9,17 @@ struct Shown {
 }
 
 Shown: Display {
-    fn fmt(self, mut f: Formatter) {
-        self.id.fmt(mut f)
+    fn fmt(&self, f: &mut Formatter) {
+        self.id.fmt(f)
     }
 }
 
-fn generic<T>(value: T) {
+fn generic<T>(value: &T) {
     println("{value}") //~ E0193
     println("{value:?}") //~ E0193
 }
 
-fn bounded<T: Display>(value: T) {
+fn bounded<T: Display>(value: &T) {
     println("{value:?}") //~ E0193
     println("{value}")
 }

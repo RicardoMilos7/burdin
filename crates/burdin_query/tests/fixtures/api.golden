@@ -34,7 +34,7 @@ signature math.bd:5:4
   param b i32 Read default=false
   ret i32
 signature geometry/shapes.bd:11:5
-  fn area(self): i32
+  fn area(&self): i32
   name geometry.shapes.Square.area
   param self Square Read default=false
   ret i32
@@ -71,6 +71,8 @@ ownership main.bd:24:1
   origins []
 ownership math.bd:1:1
   function math.add
+  owned a i32 parameter=true
+  owned b i32 parameter=true
   origins []
 type math.bd:1:1
   nothing

@@ -5,7 +5,7 @@ struct Bad: Copy, Clone { //~ E0130
 }
 
 Bad: Drop {
-    fn drop(mut self) {}
+    fn drop(&mut self) {}
 }
 
 fn main() {

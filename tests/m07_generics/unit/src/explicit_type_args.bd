@@ -8,11 +8,11 @@ struct Holder {
 }
 
 Holder {
-    fn wrap<U>(self, own u: U): U {
+    fn wrap<U>(&self, u: U): U {
         u
     }
 
-    fn make<U>(own u: U): U {
+    fn make<U>(u: U): U {
         u
     }
 }
@@ -22,24 +22,24 @@ struct Box<A> {
 }
 
 Box<A> {
-    fn tag<U>(own u: U): U {
+    fn tag<U>(u: U): U {
         u
     }
 }
 
-fn id<T>(own x: T): T {
+fn id<T>(x: T): T {
     x
 }
 
-fn Pick<T>(own x: T): T {
+fn Pick<T>(x: T): T {
     x
 }
 
-fn pair<A, B>(own a: A, own b: B): B {
+fn pair<A, B>(a: A, b: B): B {
     b
 }
 
-fn forward<T>(own x: T): T {
+fn forward<T>(x: T): T {
     id<T>(x)
 }
 

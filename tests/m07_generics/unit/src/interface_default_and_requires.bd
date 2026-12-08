@@ -1,10 +1,10 @@
 interface Named {
-    fn name(self): str
+    fn name(&self): str
 }
 
 // Greeter requires Named, so its default method can call name().
 interface Greeter requires Named {
-    fn greeting(self): String {
+    fn greeting(&self): String {
         let mut s = String.from("hello, ")
         s.push_str(self.name())
         s
@@ -20,32 +20,32 @@ struct Robot {
 }
 
 Person: Named {
-    fn name(self): str { "ann" }
+    fn name(&self): str { "ann" }
 }
 
 Person: Greeter {}                // uses the default method
 
 Robot: Named {
-    fn name(self): str { "r2" }
+    fn name(&self): str { "r2" }
 }
 
 Robot: Greeter {
-    fn greeting(self): String { String.from("beep") }   // overrides the default
+    fn greeting(&self): String { String.from("beep") }   // overrides the default
 }
 
 // A Greeter bound also provides the methods of Named.
-fn greeting_and_name<T: Greeter>(t: T): (String, str) {
+fn greeting_and_name<T: Greeter>(t: &T): (String, str) {
     (t.greeting(), t.name())
 }
 
 test "a default method calls a required interface's method" {
-    let (greeting, name) = greeting_and_name(Person { id: 1 })
+    let (greeting, name) = greeting_and_name(&Person { id: 1 })
     assert_eq(greeting.as_str(), "hello, ann")?
     assert_eq(name, "ann")?
 }
 
 test "an impl overrides a default method" {
-    let (greeting, name) = greeting_and_name(Robot { id: 2 })
+    let (greeting, name) = greeting_and_name(&Robot { id: 2 })
     assert_eq(greeting.as_str(), "beep")?
     assert_eq(name, "r2")?
 }

@@ -449,9 +449,16 @@ impl FileIndex {
         if self.tokens.get(binding + 1)?.kind != Tk::Colon {
             return None;
         }
-        let ty = self.tokens.get(binding + 2)?.ident()?;
+        let mut at_ty = binding + 2;
+        if self.tokens.get(at_ty)?.kind == Tk::Other {
+            at_ty += 1;
+            if self.tokens.get(at_ty)?.kind == Tk::Keyword("mut") {
+                at_ty += 1;
+            }
+        }
+        let ty = self.tokens.get(at_ty)?.ident()?;
         // `x: T` alone, not `x: T.Item` or `x: Wrapper<T>`.
-        if self.tokens.get(binding + 3).is_some_and(|t| matches!(t.kind, Tk::Dot | Tk::Lt)) {
+        if self.tokens.get(at_ty + 1).is_some_and(|t| matches!(t.kind, Tk::Dot | Tk::Lt)) {
             return None;
         }
         self.generic_param(at, ty)

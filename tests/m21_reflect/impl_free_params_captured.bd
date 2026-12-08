@@ -5,19 +5,19 @@
 // parameter is also `T`. The block is checked on the instance whose arguments are its pattern (`Option<C>`), so `C`
 // is not renamed to `T` and the call infers `helper`'s `C` from the return type (spec/impls.md, IM11).
 interface Build<T> {
-    fn build<I: Iterator<T>>(own iter: I): Self
+    fn build<I: Iterator<T>>(iter: I): Self
 }
 
 struct Count { n: i32 }
 
 Count: Build<i32> {
-    fn build<I: Iterator<i32>>(own iter: I): Count {
+    fn build<I: Iterator<i32>>(iter: I): Count {
         let mut it = iter
         Count { n: it.count() as i32 }
     }
 }
 
-fn helper<T, C: Build<T>, I: Iterator<Option<T>>>(own iter: I): Option<C> {
+fn helper<T, C: Build<T>, I: Iterator<Option<T>>>(iter: I): Option<C> {
     let mut items = List<T>.new()
     for x in iter {
         match x {
@@ -29,7 +29,7 @@ fn helper<T, C: Build<T>, I: Iterator<Option<T>>>(own iter: I): Option<C> {
 }
 
 Option<C>: Build<Option<T>> where C: Build<T> {
-    fn build<I: Iterator<Option<T>>>(own iter: I): Option<C> {
+    fn build<I: Iterator<Option<T>>>(iter: I): Option<C> {
         helper(iter)
     }
 }

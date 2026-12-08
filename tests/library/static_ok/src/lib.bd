@@ -8,7 +8,7 @@ extern "C" fn greet_base(): i32 {
     BASE + helper()
 }
 
-extern "C" fn greet_print(own n: i32) {
+extern "C" fn greet_print(n: i32) {
     println(n.to_string())
 }
 

@@ -30,7 +30,7 @@ use support.{
 }
 
 /// `#connection METHOD target` of the Nth request the server recorded.
-fn short(server: Server, n: usize): String {
+fn short(server: &Server, n: usize): String {
     let raw = server.request(n)
     let line = request_line(raw.as_str())
     let first = raw.split("\r\n").next().unwrap()
@@ -39,7 +39,7 @@ fn short(server: Server, n: usize): String {
 }
 
 /// The status, body, redirect count, and URL of a response, or the failure, on one line.
-fn landed(client: http.Client, request: http.Request): String {
+fn landed(client: &http.Client, request: &http.Request): String {
     match client.send(request) {
         Result.Ok(response) => {
             let mut response = response
@@ -67,7 +67,7 @@ fn get() {
             .write(reply("200 OK", "X-One: 1\r\nX-One: 2\r\nContent-Type: text/plain\r\n", "hello").as_str()),
     )
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
             match client.get(server.url("/greet?name=burdin").as_str()) {
@@ -114,7 +114,7 @@ fn post() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(reply("201 Created", "", "stored").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
             let request = http.Request
@@ -123,7 +123,7 @@ fn post() {
                 .header("Content-Type", "text/plain")
                 .header("X-Token", "abc")
                 .body_text("name=burdin")
-            match client.send(request) {
+            match client.send(&request) {
                 Result.Ok(response) => {
                     let mut response = response
                     let reason = response.reason.clone()
@@ -154,10 +154,10 @@ fn server_name() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(ok("named").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
-            println("server name: {}", fetch(client.clone(), server.named_url("/").as_str()))
+            println("server name: {}", fetch(&client.clone(), server.named_url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -190,7 +190,7 @@ fn bodies() {
             .close(),
     )
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
             match client.get(server.url("/big").as_str()) {
@@ -209,7 +209,7 @@ fn bodies() {
                 }
                 Result.Err(e) => println("chunked: error {}", e),
             }
-            println("close-delimited: {}", fetch(client.clone(), server.url("/rest").as_str()))
+            println("close-delimited: {}", fetch(&client.clone(), server.url("/rest").as_str()))
             println("close-delimited: idle {}", client.idle_connections())
             server.settle()
         })
@@ -234,13 +234,13 @@ fn keep_alive() {
             .wait_close(),
     )
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
-            println("keep-alive: {}", fetch(client.clone(), server.url("/1").as_str()))
+            println("keep-alive: {}", fetch(&client.clone(), server.url("/1").as_str()))
             println("idle after the first: {}", client.idle_connections())
-            println("keep-alive: {}", fetch(client.clone(), server.url("/2").as_str()))
-            println("keep-alive: {}", fetch(client.clone(), server.url("/3").as_str()))
+            println("keep-alive: {}", fetch(&client.clone(), server.url("/2").as_str()))
+            println("keep-alive: {}", fetch(&client.clone(), server.url("/3").as_str()))
             println("idle after three: {}", client.idle_connections())
             client.close_idle()
             println("idle after close_idle: {}", client.idle_connections())
@@ -258,7 +258,7 @@ fn unread_body() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc").wait_close())
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
             match client.get(server.url("/").as_str()) {
@@ -286,19 +286,19 @@ fn pool_keys() {
     )
     scripts.push(Script.new().plain().read().write(ok("bare").as_str()).wait_close())
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
-            println("https: {}", fetch(client.clone(), server.secure_url("/a").as_str()))
-            println("http: {}", fetch(client.clone(), server.plain_url("/b").as_str()))
+            println("https: {}", fetch(&client.clone(), server.secure_url("/a").as_str()))
+            println("http: {}", fetch(&client.clone(), server.plain_url("/b").as_str()))
             println("idle: {}", client.idle_connections())
-            println("https again: {}", fetch(client.clone(), server.secure_url("/c").as_str()))
+            println("https again: {}", fetch(&client.clone(), server.secure_url("/c").as_str()))
             client.close_idle()
             server.settle()
         })
     })
     println("pool keys: accepted {}", server.accepted())
-    println("pool keys: {} | {} | {}", short(server, 0), short(server, 1), short(server, 2))
+    println("pool keys: {} | {} | {}", short(&server, 0), short(&server, 1), short(&server, 2))
     println("pool keys: handshakes {:?}", server.handshakes())
 }
 
@@ -311,8 +311,8 @@ fn redirect_to_https() {
     let mut far_scripts = List<Script>.new()
     far_scripts.push(Script.new().read().write(ok("landed").as_str()))
     task.scope(|s| {
-        s.spawn(|| near.serve(near_scripts))
-        s.spawn(|| far.serve(far_scripts))
+        s.spawn(|| near.serve(&near_scripts))
+        s.spawn(|| far.serve(&far_scripts))
         s.spawn(|| {
             let client = trusting_client()
             let request = http.Request
@@ -321,7 +321,7 @@ fn redirect_to_https() {
                 .header("Authorization", "Bearer secret")
                 .header("Cookie", "session=1")
                 .header("X-Custom", "kept")
-            println("http -> https: {}", far.mask(landed(client.clone(), request).as_str()))
+            println("http -> https: {}", far.mask(landed(&client.clone(), &request).as_str()))
             client.close_idle()
             near.settle()
             far.settle()
@@ -345,14 +345,14 @@ fn redirect_same_origin() {
         Script.new().read().write(redirect("302 Found", "/second").as_str()).read().write(ok("second").as_str()),
     )
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
             let request = http.Request
                 .get(server.url("/first").as_str())
                 .unwrap()
                 .header("Authorization", "Bearer secret")
-            println("https -> https (same origin): {}", server.mask(landed(client.clone(), request).as_str()))
+            println("https -> https (same origin): {}", server.mask(landed(&client.clone(), &request).as_str()))
             client.close_idle()
             server.settle()
         })
@@ -377,8 +377,8 @@ fn redirect_other_origin() {
     let mut second_scripts = List<Script>.new()
     second_scripts.push(Script.new().read().write(ok("there").as_str()))
     task.scope(|s| {
-        s.spawn(|| first.serve(first_scripts))
-        s.spawn(|| second.serve(second_scripts))
+        s.spawn(|| first.serve(&first_scripts))
+        s.spawn(|| second.serve(&second_scripts))
         s.spawn(|| {
             let client = trusting_client()
             let request = http.Request
@@ -386,7 +386,7 @@ fn redirect_other_origin() {
                 .unwrap()
                 .header("Authorization", "Bearer secret")
                 .header("X-Custom", "kept")
-            println("https -> https (other origin): {}", second.mask(landed(client.clone(), request).as_str()))
+            println("https -> https (other origin): {}", second.mask(landed(&client.clone(), &request).as_str()))
             client.close_idle()
             first.settle()
             second.settle()
@@ -413,8 +413,8 @@ fn redirect_downgrade() {
     let mut bare_scripts = List<Script>.new()
     bare_scripts.push(Script.new().read().write(ok("plain").as_str()))
     task.scope(|s| {
-        s.spawn(|| secure.serve(secure_scripts))
-        s.spawn(|| bare.serve(bare_scripts))
+        s.spawn(|| secure.serve(&secure_scripts))
+        s.spawn(|| bare.serve(&bare_scripts))
         s.spawn(|| {
             let client = trusting_client()
             let request = http.Request
@@ -423,7 +423,7 @@ fn redirect_downgrade() {
                 .header("Authorization", "Bearer secret")
                 .header("Cookie", "session=1")
                 .header("X-Custom", "kept")
-            println("https -> http: {}", bare.mask(landed(client.clone(), request).as_str()))
+            println("https -> http: {}", bare.mask(landed(&client.clone(), &request).as_str()))
             client.close_idle()
             secure.settle()
             bare.settle()
@@ -442,7 +442,7 @@ fn redirect_downgrade() {
     let mut refusing_scripts = List<Script>.new()
     refusing_scripts.push(Script.new().read().write(redirect("302 Found", "http://127.0.0.1:1/downgraded").as_str()))
     task.scope(|s| {
-        s.spawn(|| refusing.serve(refusing_scripts))
+        s.spawn(|| refusing.serve(&refusing_scripts))
         s.spawn(|| {
             let mut client = trusting_client()
             client.follow_redirects = false
@@ -465,16 +465,16 @@ fn redirect_downgrade() {
 /// A certificate the client rejects: the handshake fails with a TLS error that says why, the request is never sent
 /// (the server's handshake fails too, so it could not have read one), and the client does not try again, with TLS or
 /// without it, although `GET` is a safe method and the default allows two retries (HC14, HC17).
-fn rejected(label: str, chain: str, key: str, client: http.Client) {
+fn rejected(label: str, chain: str, key: str, client: &http.Client) {
     let server = Server.start_tls(1, server_config(chain, key))
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(ok("never sent").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             match client.get(server.url("/secret").as_str()) {
                 Result.Ok(_) => println("{}: a response arrived", label),
-                Result.Err(e) => println("{}: {}", label, describe(e, true)),
+                Result.Err(e) => println("{}: {}", label, describe(&e, true)),
             }
             server.settle()
         })
@@ -496,11 +496,11 @@ fn skipped(label: str, chain: str, key: str) {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(ok("served anyway").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = trusting_client()
             client.insecure_skip_verify().unwrap()
-            println("{}: {}", label, fetch(client.clone(), server.url("/").as_str()))
+            println("{}: {}", label, fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -509,10 +509,10 @@ fn skipped(label: str, chain: str, key: str) {
 
 fn verification() {
     // The default client trusts the system's authorities, which do not include the test root.
-    rejected("unknown authority", CHAIN, SERVER_KEY, http.Client.new())
-    rejected("wrong host", WRONG_HOST, WRONG_HOST_KEY, trusting_client())
-    rejected("expired", EXPIRED, EXPIRED_KEY, trusting_client())
-    rejected("self-signed", SELF_SIGNED, SELF_SIGNED_KEY, trusting_client())
+    rejected("unknown authority", CHAIN, SERVER_KEY, &http.Client.new())
+    rejected("wrong host", WRONG_HOST, WRONG_HOST_KEY, &trusting_client())
+    rejected("expired", EXPIRED, EXPIRED_KEY, &trusting_client())
+    rejected("self-signed", SELF_SIGNED, SELF_SIGNED_KEY, &trusting_client())
     skipped("skip verify, unknown authority", CHAIN, SERVER_KEY)
     skipped("skip verify, wrong host", WRONG_HOST, WRONG_HOST_KEY)
     skipped("skip verify, expired", EXPIRED, EXPIRED_KEY)
@@ -529,43 +529,43 @@ fn configuration() {
         scripts.push(Script.new().read().write(ok("served").as_str()))
     }
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut pinned = TrustStore.empty()
             pinned.add_pem(SELF_SIGNED).unwrap()
             let mut client = http.Client.new()
-            client.trust(pinned).unwrap()
-            println("trust: {}", fetch(client.clone(), server.url("/").as_str()))
+            client.trust(&pinned).unwrap()
+            println("trust: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
 
             let mut again = TrustStore.empty()
             again.add_pem(SELF_SIGNED).unwrap()
-            let mut config = ClientConfig.with_trust(again).unwrap()
+            let mut config = ClientConfig.with_trust(&again).unwrap()
             config.min_version(TlsVersion.Tls13).unwrap()
             let mut custom = http.Client.new()
             custom.tls_config(config)
-            println("tls_config: {}", fetch(custom.clone(), server.url("/").as_str()))
+            println("tls_config: {}", fetch(&custom.clone(), server.url("/").as_str()))
             custom.close_idle()
 
             // Trusting the test root says nothing about the self-signed certificate.
             let mut other = http.Client.new()
-            other.trust(root_store()).unwrap()
+            other.trust(&root_store()).unwrap()
             match other.get(server.url("/").as_str()) {
                 Result.Ok(_) => println("other store: a response arrived"),
-                Result.Err(e) => println("other store: {}", describe(e, false)),
+                Result.Err(e) => println("other store: {}", describe(&e, false)),
             }
 
             let mut inherited = client.clone()
             inherited.follow_redirects = false
-            println("clone: {}", fetch(inherited.clone(), server.url("/").as_str()))
+            println("clone: {}", fetch(&inherited.clone(), server.url("/").as_str()))
             client.close_idle()
             let mut changed = client.clone()
-            changed.trust(root_store()).unwrap()
+            changed.trust(&root_store()).unwrap()
             match changed.get(server.url("/").as_str()) {
                 Result.Ok(_) => println("clone with its own store: a response arrived"),
-                Result.Err(e) => println("clone with its own store: {}", describe(e, false)),
+                Result.Err(e) => println("clone with its own store: {}", describe(&e, false)),
             }
-            println("original after the clone changed: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("original after the clone changed: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -586,13 +586,13 @@ fn truncated() {
     scripts.push(Script.new().read().write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuntil the ").abort())
     scripts.push(Script.new().read().write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuntil the end").close())
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
-            println("truncated length: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("truncated chunked: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("truncated close-delimited: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("close-delimited with close_notify: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("truncated length: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("truncated chunked: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("truncated close-delimited: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("close-delimited with close_notify: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -609,10 +609,10 @@ fn retries() {
     scripts.push(Script.new().read().abort())
     scripts.push(Script.new().read().write(ok("second try").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
-            println("get retried: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("get retried: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -628,11 +628,11 @@ fn retries() {
     let mut once_scripts = List<Script>.new()
     once_scripts.push(Script.new().read().abort())
     task.scope(|s| {
-        s.spawn(|| once.serve(once_scripts))
+        s.spawn(|| once.serve(&once_scripts))
         s.spawn(|| {
             let client = trusting_client()
             let request = http.Request.post(once.url("/").as_str()).unwrap().body_text("payload")
-            println("post not retried: {}", error_of(client.send(request)))
+            println("post not retried: {}", error_of(&client.send(&request)))
             client.close_idle()
             once.settle()
         })
@@ -643,8 +643,8 @@ fn retries() {
     stale("cut", false)
 }
 
-fn error_of(result: Result<http.Response, http.HttpError>): String {
-    match result {
+fn error_of(result: &Result<http.Response, http.HttpError>): String {
+    match *result {
         Result.Ok(_) => "no error".to_string(),
         Result.Err(e) => e.to_string(),
     }
@@ -662,12 +662,12 @@ fn stale(how: str, notify: bool) {
     }
     scripts.push(Script.new().read().write(ok("two").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
-            println("stale ({}): {}", how, fetch(client.clone(), server.url("/1").as_str()))
+            println("stale ({}): {}", how, fetch(&client.clone(), server.url("/1").as_str()))
             server.wait_closed(1)
-            println("stale ({}): {}", how, fetch(client.clone(), server.url("/2").as_str()))
+            println("stale ({}): {}", how, fetch(&client.clone(), server.url("/2").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -682,7 +682,7 @@ fn handshake_timeout() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().sleep(1500))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = trusting_client()
             client.connect_timeout = Option.Some(Duration.from_millis(150))
@@ -716,16 +716,16 @@ fn plain_port() {
     scripts.push(Script.new().drain().write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").sleep(50))
     scripts.push(Script.new().drain().sleep(20).close())
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = trusting_client()
             match client.get(server.secure_url("/").as_str()) {
                 Result.Ok(_) => println("plain port: a response arrived"),
-                Result.Err(e) => println("plain port: {}", describe(e, false)),
+                Result.Err(e) => println("plain port: {}", describe(&e, false)),
             }
             match client.get(server.secure_url("/").as_str()) {
                 Result.Ok(_) => println("silent close: a response arrived"),
-                Result.Err(e) => println("silent close: {}", describe(e, false)),
+                Result.Err(e) => println("silent close: {}", describe(&e, false)),
             }
             server.settle()
         })

@@ -32,8 +32,8 @@ fn [T].first(self): Option<&T> {
 /// Whether some element equals `value`.
 ///
 /// ```
-/// assert([1, 2].contains(2))
-/// assert(![1, 2].contains(3))
+/// assert([1, 2].contains(&2))
+/// assert(![1, 2].contains(&3))
 /// ```
 fn [T].contains(self, value: &T): bool where T: Eq {
     let mut i: usize = 0
@@ -150,8 +150,8 @@ fn [T].split_last(self): Option<(&T, [T])> {
 /// checked by comparisons with `<`, so a slice that is not sorted gives an unspecified result.
 ///
 /// ```
-/// assert_eq([1, 3, 5].binary_search(5), Result.Ok(2))
-/// assert_eq([1, 3, 5].binary_search(0), Result.Err(0))
+/// assert_eq([1, 3, 5].binary_search(&5), Result.Ok(2))
+/// assert_eq([1, 3, 5].binary_search(&0), Result.Err(0))
 /// ```
 fn [T].binary_search(self, value: &T): Result<usize, usize> where T: Ord {
     self.binary_search_by(|x: &T| x.cmp(&*value))
@@ -161,7 +161,7 @@ fn [T].binary_search(self, value: &T): Result<usize, usize> where T: Ord {
 ///
 /// ```
 /// let xs = [1, 3, 5]
-/// assert_eq(xs.binary_search_by(|x| (*x).cmp(3)), Result.Ok(1))
+/// assert_eq(xs.binary_search_by(|x| (*x).cmp(&3)), Result.Ok(1))
 /// ```
 fn [T].binary_search_by<F: FnMut(&T): Ordering>(self, compare: F): Result<usize, usize> {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
@@ -183,8 +183,8 @@ fn [T].binary_search_by<F: FnMut(&T): Ordering>(self, compare: F): Result<usize,
 ///
 /// ```
 /// let xs = [1, 3, 5]
-/// assert_eq(xs.binary_search_by_key(3, |x| *x), Result.Ok(1))
-/// assert_eq(xs.binary_search_by_key(4, |x| *x), Result.Err(2))
+/// assert_eq(xs.binary_search_by_key(&3, |x| *x), Result.Ok(1))
+/// assert_eq(xs.binary_search_by_key(&4, |x| *x), Result.Err(2))
 /// ```
 fn [T].binary_search_by_key<K: Ord, F: FnMut(&T): K>(self, key: &K, key_of: F): Result<usize, usize> {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
@@ -352,7 +352,7 @@ fn [T].sort(&mut self) where T: Ord {
 ///
 /// ```
 /// let mut xs = [1, 3, 2]
-/// xs.sort_by(|a, b| (*b).cmp(*a))
+/// xs.sort_by(|a, b| (*b).cmp(&*a))
 /// assert_eq(xs[0], 3)
 /// assert_eq(xs[2], 1)
 /// ```
@@ -382,7 +382,7 @@ fn [T].sort_by_key<K: Ord, F: FnMut(&T): K>(&mut self, key: F) {
 ///
 /// ```
 /// let xs = [1, 2, 2]
-/// assert(xs.is_sorted_by(|a, b| (*a).cmp(*b)))
+/// assert(xs.is_sorted_by(|a, b| (*a).cmp(&*b)))
 /// ```
 fn [T].is_sorted_by<F: FnMut(&T, &T): Ordering>(self, f: F): bool {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)

@@ -9,7 +9,7 @@ struct P: Clone, Eq {
 }
 
 P: Add {
-    fn add(self, other: P): P {
+    fn add(&self, other: &P): P {
         P { x: self.x + other.x, y: self.y + other.y }
     }
 }

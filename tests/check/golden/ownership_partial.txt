@@ -1,5 +1,5 @@
 fn consume (ownership/partial.bd:10):
-  10 | fn consume(own n: Inner) {}
+  10 | fn consume(n: Inner) {}
 
 fn main (ownership/partial.bd:12):
   12 | fn main() {

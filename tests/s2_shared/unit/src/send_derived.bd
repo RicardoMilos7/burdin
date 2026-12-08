@@ -20,13 +20,13 @@ struct Node {
     next: Option<Heap<Node>>
 }
 
-fn bounce<T: Send>(own value: T): T {
+fn bounce<T: Send>(value: T): T {
     task.spawn(|| value).join()
 }
 
-fn count(node: Node): i32 {
+fn count(node: &Node): i32 {
     match node.next {
-        Option.Some(rest) => 1 + count(*rest),
+        Option.Some(rest) => 1 + count(&*rest),
         Option.None => 1,
     }
 }
@@ -50,6 +50,6 @@ test "a record, an enum, a recursive list, and a closure cross to a task" {
     let ok = task.spawn(|| ch.recv().is_some() && sum == 42).join()
     assert_eq(back.id, 6)?
     assert_eq(kind, 2)?
-    assert_eq(count(n), 3)?
+    assert_eq(count(&n), 3)?
     assert(ok)?
 }

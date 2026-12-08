@@ -11,7 +11,7 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
@@ -24,7 +24,7 @@ fn take(): Noisy {
     }
 }
 
-fn id_of(n: Noisy): i32 {
+fn id_of(n: &Noisy): i32 {
     n.id
 }
 
@@ -33,7 +33,7 @@ fn run(): i32 {
     droplog.record(200)
     // The read-only parameter borrows the loop's value, which is a temporary of this statement: it drops when the
     // `let` finishes, then `n` is printed.
-    let n = id_of(loop { break Noisy { id: 3 } })
+    let n = id_of(&(loop { break Noisy { id: 3 } }))
     droplog.record(100 + n)
     n
 }

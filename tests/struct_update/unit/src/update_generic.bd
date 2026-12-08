@@ -12,8 +12,8 @@ struct Counter {
 }
 
 Counter {
-    fn reset(self): Counter {
-        Self { n: 7, ..self }
+    fn reset(&self): Counter {
+        Self { n: 7, ..*self }
     }
 }
 

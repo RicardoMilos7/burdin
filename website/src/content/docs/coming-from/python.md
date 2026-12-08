@@ -72,7 +72,7 @@ string literal with braces is interpolated.
 | `"".join(xs)` | build a `String` with `push_str` | |
 | `int("12")` | `i32.parse("12")` | Returns a `Result`. |
 | `class C:` | `struct C { ... }` and `C { fn ... }` | No inheritance. |
-| `self` | `self`, `mut self`, or `own self` | Read-only unless marked. |
+| `self` | `&self`, `&mut self`, or `self` | Reads, changes, or consumes the value. |
 | `try: ... except E:` | `match` on a `Result`, or `?` | |
 | `raise E("msg")` | `Result.Err(E.Variant)` | Errors are returned, not raised. |
 | `assert x == y` | `assert_eq(x, y)?` in a `test` | |
@@ -140,11 +140,11 @@ struct Account {
 }
 
 Account {
-    fn deposit(mut self, amount: i32) {
+    fn deposit(&mut self, amount: i32) {
         self.balance = self.balance + amount
     }
 
-    fn report(self): String {
+    fn report(&self): String {
         "{self.owner}: {self.balance}"
     }
 }
@@ -156,12 +156,15 @@ fn main() {
 }
 ```
 
-Notice that `deposit` is marked `mut self`, and the call `a.deposit(50)` is on a `let mut` binding. Python lets you change
+Notice that `deposit` takes `&mut self`, and the call `a.deposit(50)` is on a `let mut` binding. Python lets you change
 anything anywhere. Burdin asks you to say, in two places, where a value changes.
 
 ## Things to expect
 
 - **A list is a fixed-type collection.** Every element of a `List<i32>` is an `i32`. Mixed types need `any` or an enum.
+- **Passing a value can move it.** A function with a parameter `xs: List<i32>` takes the list, and the caller cannot use
+  it afterwards. To lend it, declare `xs: &List<i32>` and call `f(&xs)`. The [ownership chapter](/guide/ownership/) has
+  the rules.
 - **Types are inferred inside a function**, so `let x = 1` is an `i32` and you rarely write types inside a body. The
   signature is where types are written.
 - **No REPL habits carry over directly.** Use `burdin repl` for quick experiments, or a test block.

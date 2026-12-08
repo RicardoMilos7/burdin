@@ -1,4 +1,4 @@
-fn consume(own s: String) {
+fn consume(s: String) {
     println(s)
 }
 

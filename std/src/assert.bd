@@ -429,7 +429,7 @@ fn check(cond: bool, message: str = "") {
 /// Soft equality assertion (#1218): records a failure when `a != b` and keeps running.
 ///
 /// ```
-/// check_eq(2 + 2, 4)
+/// check_eq(&(2 + 2), &4)
 /// ```
 fn check_eq<T: Eq + Debug>(a: &T, b: &T, message: str = "") {
     if *a != *b {
@@ -632,7 +632,7 @@ fn assume(cond: bool, reason: str = "assumption failed"): Result<(), AssertError
 /// Skips the current test when `a != b` (#1230).
 ///
 /// ```
-/// assert(assume_eq(2, 2).is_ok())
+/// assert(assume_eq(&2, &2).is_ok())
 /// ```
 fn assume_eq<T: Eq + Debug>(a: &T, b: &T): Result<(), AssertError> {
     if *a != *b {
@@ -710,7 +710,10 @@ fn todo(): ! {
 
 /// Panics with `not implemented`, for a function that is declared but not supported.
 ///
-/// ```
+/// Edition 2024 deprecates it and edition 2026 removes it, so the example, a program at the default edition, does
+/// not compile (E0002); `burdin fix` rewrites a call to `panic("not implemented")`.
+///
+/// ```compile_fail E0002
 /// fn pending(flag: bool): i32 {
 ///     if flag {
 ///         1

@@ -168,7 +168,7 @@ String : FromArg {
 ///     #[Arg(default: "4")]
 ///     jobs: u32
 /// }
-/// let m = Cli.command().try_parse(split_args("")).unwrap()
+/// let m = Cli.command().try_parse(&split_args("")).unwrap()
 /// assert_eq(m.source("jobs"), Option.Some(Source.Default))
 /// ```
 enum Source : Copy, Clone, Eq, Debug {
@@ -187,7 +187,7 @@ enum Source : Copy, Clone, Eq, Debug {
 /// struct Cli : Args, Deserialize {
 ///     tag: List<String>
 /// }
-/// let m = Cli.command().try_parse(split_args("--tag a --tag b")).unwrap()
+/// let m = Cli.command().try_parse(&split_args("--tag a --tag b")).unwrap()
 /// let e = m.entry("tag").unwrap()
 /// assert_eq(e.occurrences, 2)
 /// assert_eq(e.values.len(), 2)
@@ -214,8 +214,8 @@ Entry {
     /// struct Cli : Deserialize, Args {
     ///     quiet: bool
     /// }
-    /// let on = Cli.command().try_parse(split_args("--quiet")).unwrap().entry("quiet").unwrap()
-    /// let off = Cli.command().try_parse(split_args("")).unwrap().entry("quiet").unwrap()
+    /// let on = Cli.command().try_parse(&split_args("--quiet")).unwrap().entry("quiet").unwrap()
+    /// let off = Cli.command().try_parse(&split_args("")).unwrap().entry("quiet").unwrap()
     /// assert(on.present())
     /// assert(!off.present())
     /// ```
@@ -237,7 +237,7 @@ Entry {
 ///     #[Arg(default: "4")]
 ///     jobs: u32
 /// }
-/// let m = Cli.command().try_parse(split_args("")).unwrap()
+/// let m = Cli.command().try_parse(&split_args("")).unwrap()
 /// assert_eq(m.value("jobs"), Option.Some("4".to_string()))
 /// ```
 struct Matches {
@@ -282,7 +282,7 @@ Matches {
     /// struct Cli : Deserialize, Args {
     ///     jobs: Option<u32>
     /// }
-    /// let m = Cli.command().try_parse(split_args("--jobs 2")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--jobs 2")).unwrap()
     /// assert(m.entry("jobs").is_some())
     /// assert(m.entry("nope").is_none())
     /// ```
@@ -305,7 +305,7 @@ Matches {
     ///     verbose: bool
     ///     quiet: bool
     /// }
-    /// let m = Cli.command().try_parse(split_args("--verbose")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--verbose")).unwrap()
     /// assert(m.is_present("verbose"))
     /// assert(!m.is_present("quiet"))
     /// ```
@@ -324,7 +324,7 @@ Matches {
     ///     #[Arg(short: 'v'), Count]
     ///     verbose: u8
     /// }
-    /// let m = Cli.command().try_parse(split_args("-vvv")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("-vvv")).unwrap()
     /// assert_eq(m.count("verbose"), 3)
     /// ```
     fn count(&self, id: str): u32 {
@@ -341,7 +341,7 @@ Matches {
     /// struct Cli : Deserialize, Args {
     ///     jobs: Option<u32>
     /// }
-    /// let m = Cli.command().try_parse(split_args("--jobs 2")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--jobs 2")).unwrap()
     /// assert_eq(m.value("jobs"), Option.Some("2".to_string()))
     /// ```
     fn value(&self, id: str): Option<String> {
@@ -364,7 +364,7 @@ Matches {
     /// struct Cli : Deserialize, Args {
     ///     tag: List<String>
     /// }
-    /// let m = Cli.command().try_parse(split_args("--tag a --tag b")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--tag a --tag b")).unwrap()
     /// assert_eq(m.values("tag").len(), 2)
     /// ```
     fn values(&self, id: str): List<String> {
@@ -381,7 +381,7 @@ Matches {
     /// struct Cli : Deserialize, Args {
     ///     jobs: Option<u32>
     /// }
-    /// let m = Cli.command().try_parse(split_args("--jobs 2")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--jobs 2")).unwrap()
     /// assert_eq(m.source("jobs"), Option.Some(Source.Cli))
     /// ```
     fn source(&self, id: str): Option<Source> {
@@ -406,7 +406,7 @@ Matches {
     ///     #[Subcommand]
     ///     cmd: Option<Sub>
     /// }
-    /// let m = Cli.command().try_parse(split_args("add")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("add")).unwrap()
     /// let (name, _) = m.subcommand().unwrap()
     /// assert_eq(name.as_str(), "add")
     /// ```

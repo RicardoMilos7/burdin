@@ -4,7 +4,7 @@ struct Counter {
     n: i32,
 }
 
-fn Counter.step(mut self) {
+fn Counter.step(&mut self) {
     self.n = self.n + 1
 }
 

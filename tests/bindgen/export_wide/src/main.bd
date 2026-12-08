@@ -7,7 +7,7 @@ struct Wide repr(C) {
     high: u128
 }
 
-extern "C" fn wide_sum(own w: CPtr<Wide>): i32 {
+extern "C" fn wide_sum(w: CPtr<Wide>): i32 {
     0
 }
 

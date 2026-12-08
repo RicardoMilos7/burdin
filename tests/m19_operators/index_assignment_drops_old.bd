@@ -12,7 +12,7 @@ struct Loud {
 }
 
 Loud: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         println("drop {self.id}")
     }
 }
@@ -22,13 +22,13 @@ struct Boxes {
 }
 
 Boxes: Index<Loud> {
-    fn index(self, i: usize): &Loud {
+    fn index(&self, i: usize): &Loud {
         &self.items[i]
     }
 }
 
 Boxes: IndexMut<Loud> {
-    fn index_mut(mut self, i: usize): &mut Loud {
+    fn index_mut(&mut self, i: usize): &mut Loud {
         &mut self.items[i]
     }
 }

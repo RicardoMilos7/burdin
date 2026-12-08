@@ -182,7 +182,7 @@ fn clamp<T: Ord>(value: T, low: T, high: T): T {
 /// The smaller of two values by `compare`; `a` when it reports `Equal`.
 ///
 /// ```
-/// assert_eq(min_by(3, 9, |x, y| (*x).cmp(*y)), 3)
+/// assert_eq(min_by(3, 9, |x, y| (*x).cmp(&*y)), 3)
 /// ```
 fn min_by<T, F: FnMut(&T, &T): Ordering>(a: T, b: T, compare: F): T {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
@@ -196,7 +196,7 @@ fn min_by<T, F: FnMut(&T, &T): Ordering>(a: T, b: T, compare: F): T {
 /// The larger of two values by `compare`; `b` when it reports `Equal`.
 ///
 /// ```
-/// assert_eq(max_by(3, 9, |x, y| (*x).cmp(*y)), 9)
+/// assert_eq(max_by(3, 9, |x, y| (*x).cmp(&*y)), 9)
 /// ```
 fn max_by<T, F: FnMut(&T, &T): Ordering>(a: T, b: T, compare: F): T {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
@@ -268,7 +268,7 @@ Reverse<T> : Ord where T: Ord {
 /// ```
 /// let a: Option<i32> = Option.None
 /// let b: Option<i32> = Option.Some(1)
-/// assert_eq(a.cmp(b), Ordering.Less)
+/// assert_eq(a.cmp(&b), Ordering.Less)
 /// ```
 fn Option<T>.cmp(&self, other: &Option<T>): Ordering where T: Ord {
     match *self {
@@ -288,7 +288,7 @@ fn Option<T>.cmp(&self, other: &Option<T>): Ordering where T: Ord {
 /// ```
 /// let a: Result<i32, i32> = Result.Ok(1)
 /// let b: Result<i32, i32> = Result.Err(0)
-/// assert_eq(a.cmp(b), Ordering.Less)
+/// assert_eq(a.cmp(&b), Ordering.Less)
 /// ```
 fn Result<T, E>.cmp(&self, other: &Result<T, E>): Ordering
 where

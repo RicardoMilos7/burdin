@@ -236,10 +236,11 @@ pub(crate) fn check_impl_signatures(
                     } else {
                         "a parameter type differs"
                     });
-                } else if g.by_ref != w.by_ref
+                } else if (g.by_ref != w.by_ref
                     || g.own != w.own
                     || g.mut_param != w.mut_param
-                    || g.exclusive != w.exclusive
+                    || g.exclusive != w.exclusive)
+                    && !same_by_value(g, w)
                 {
                     what.push(if i == 0 && got.has_self {
                         "the receiver convention differs"
@@ -276,6 +277,16 @@ pub(crate) fn check_impl_signatures(
             *slot = true;
         }
     }
+}
+
+/// Two parameters written by value at edition 2027 (`self`, `x: T`) where one maps to the read-only convention, as a
+/// `Copy` type's does, and the other to `own`, as a type parameter's does (BP14): a copy is a move of a `Copy` value,
+/// so an impl for a `Copy` type matches an interface whose `Self` or parameter is generic.
+fn same_by_value(g: &burdin_tir::ParamSig, w: &burdin_tir::ParamSig) -> bool {
+    use burdin_tir::ParamSurface as S;
+    let read = |p: &burdin_tir::ParamSig| p.by_ref && !p.own && !p.mut_param && !p.exclusive;
+    let own = |p: &burdin_tir::ParamSig| !p.by_ref && p.own && !p.mut_param;
+    g.written == S::Value && w.written == S::Value && ((read(g) && own(w)) || (own(g) && read(w)))
 }
 
 /// E0150: a public function's signature and a public struct's fields may not name a package-private type; another

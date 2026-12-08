@@ -441,7 +441,7 @@ TcpListener : Drop {
 /// let mut server = accepted.0
 /// client.write("ping".as_bytes()).unwrap()
 /// let mut buf = List<u8>.new()
-/// server.read(mut buf, 16).unwrap()
+/// server.read(&mut buf, 16).unwrap()
 /// assert_eq(buf.len(), 4)
 /// ```
 struct TcpStream {
@@ -565,7 +565,7 @@ TcpStream {
     /// let accepted = listener.accept().unwrap()
     /// client.set_read_timeout(Option.Some(Duration.from_millis(10)))
     /// let mut buf = List<u8>.new()
-    /// match client.read(mut buf, 4) {
+    /// match client.read(&mut buf, 4) {
     ///     Result.Ok(_) => assert(false),
     ///     Result.Err(e) => assert_eq(e.kind(), IoErrorKind.TimedOut),
     /// }
@@ -630,7 +630,7 @@ TcpStream {
     /// let mut server = accepted.0
     /// client.shutdown_write().unwrap()
     /// let mut buf = List<u8>.new()
-    /// assert_eq(server.read(mut buf, 4).unwrap(), 0)
+    /// assert_eq(server.read(&mut buf, 4).unwrap(), 0)
     /// ```
     fn shutdown_write(&mut self): Result<(), IoError> {
         self.shutdown(2, "shutdown")
@@ -742,7 +742,7 @@ TcpStream : Drop {
 /// let target = receiver.local_addr().unwrap().to_text()
 /// sender.send_to("hi".as_bytes(), target.as_str()).unwrap()
 /// let mut buf = List<u8>.new()
-/// let (n, from) = receiver.recv_from(mut buf, 16).unwrap()
+/// let (n, from) = receiver.recv_from(&mut buf, 16).unwrap()
 /// assert_eq(n, 2)
 /// ```
 struct UdpSocket {
@@ -796,7 +796,7 @@ UdpSocket {
     /// let mut s = UdpSocket.bind("127.0.0.1:0").unwrap()
     /// s.set_read_timeout(Option.Some(Duration.from_millis(10)))
     /// let mut buf = List<u8>.new()
-    /// match s.recv_from(mut buf, 8) {
+    /// match s.recv_from(&mut buf, 8) {
     ///     Result.Ok(_) => assert(false),
     ///     Result.Err(e) => assert_eq(e.kind(), IoErrorKind.TimedOut),
     /// }
@@ -845,7 +845,7 @@ UdpSocket {
     /// let target = receiver.local_addr().unwrap().to_text()
     /// sender.send_to("hi".as_bytes(), target.as_str()).unwrap()
     /// let mut buf = List<u8>.new()
-    /// let (n, from) = receiver.recv_from(mut buf, 16).unwrap()
+    /// let (n, from) = receiver.recv_from(&mut buf, 16).unwrap()
     /// assert_eq(n, 2)
     /// assert_eq(buf.len(), 2)
     /// ```

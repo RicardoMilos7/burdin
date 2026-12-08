@@ -4,9 +4,9 @@
 // still how a type overrides a default (spec/derives.md, issue #825).
 
 interface Describe {
-    fn label(self): String { String.from("unnamed") }
-    fn weight(self): i32 { 0 }
-    fn line(self): String { "{self.label()} {self.weight()}" }
+    fn label(&self): String { String.from("unnamed") }
+    fn weight(&self): i32 { 0 }
+    fn line(&self): String { "{self.label()} {self.weight()}" }
 }
 
 interface Marker {}
@@ -31,21 +31,21 @@ struct Pair<T>: Clone, Describe {
     b: T
 }
 
-fn show<T: Describe>(what: str, value: T): String {
+fn show<T: Describe>(what: str, value: &T): String {
     "{what}: {value.line()}"
 }
 
-fn tagged<T: Marker>(value: T): bool {
+fn tagged<T: Marker>(value: &T): bool {
     true
 }
 
 test "a derive-listed interface implements its defaults" {
-    assert_eq(show("plain", Plain {}).as_str(), "plain: unnamed 0")?
+    assert_eq(show("plain", &Plain {}).as_str(), "plain: unnamed 0")?
     let sq = Square { side: 2 }
     assert_eq("square: {sq.label()} {sq.side * sq.side}".as_str(), "square: unnamed 4")?
     let c = Shape.Circle
     assert_eq("circle: {if c == Shape.Circle { "shape" } else { "dot" }} 1".as_str(), "circle: shape 1")?
-    assert_eq(show("err", Failure.Broken).as_str(), "err: unnamed 0")?
-    assert_eq(show("pair", Pair { a: Plain {}, b: Plain {} }).as_str(), "pair: unnamed 0")?
-    assert_eq(tagged(Plain {}), true)?
+    assert_eq(show("err", &Failure.Broken).as_str(), "err: unnamed 0")?
+    assert_eq(show("pair", &Pair { a: Plain {}, b: Plain {} }).as_str(), "pair: unnamed 0")?
+    assert_eq(tagged(&Plain {}), true)?
 }

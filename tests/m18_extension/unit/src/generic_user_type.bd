@@ -5,11 +5,11 @@ struct Pair<T> {
     right: T,
 }
 
-fn Pair<T>.first(self): T where T: Copy {
+fn Pair<T>.first(&self): T where T: Copy {
     self.left
 }
 
-fn Pair<T>.second_label(self): String where T: Copy + Display {
+fn Pair<T>.second_label(&self): String where T: Copy + Display {
     let mut out = String.from("right ")
     out.push_str(self.right.to_string())
     out

@@ -1,0 +1,4 @@
+[package]
+name = "mut_needs_mut_binding"
+version = "0.1.0"
+edition = "2026"

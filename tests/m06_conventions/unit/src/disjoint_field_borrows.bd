@@ -11,33 +11,33 @@ struct Outer {
     extra: i32
 }
 
-fn swap_vals(mut x: i32, mut y: i32) {
-    let t = x
-    x = y
-    y = t
+fn swap_vals(x: &mut i32, y: &mut i32) {
+    let t = *x
+    *x = *y
+    *y = t
 }
 
-fn swap_fields(mut p: Pair) {
-    swap_vals(mut p.a, mut p.b)     // a parameter works the same way
+fn swap_fields(p: &mut Pair) {
+    swap_vals(&mut p.a, &mut p.b)     // a parameter works the same way
 }
 
 test "two fields of a local are passed as mut" {
     let mut p = Pair { a: 1, b: 2 }
-    swap_vals(mut p.a, mut p.b)
+    swap_vals(&mut p.a, &mut p.b)
     assert_eq(p.a, 2)?
     assert_eq(p.b, 1)?
 }
 
 test "two nested fields are passed as mut" {
     let mut o = Outer { inner: Pair { a: 10, b: 20 }, extra: 0 }
-    swap_vals(mut o.inner.a, mut o.inner.b)
+    swap_vals(&mut o.inner.a, &mut o.inner.b)
     assert_eq(o.inner.a, 20)?
     assert_eq(o.inner.b, 10)?
 }
 
 test "two fields of a parameter are passed as mut" {
     let mut q = Pair { a: 5, b: 6 }
-    swap_fields(mut q)
+    swap_fields(&mut q)
     assert_eq(q.a, 6)?
     assert_eq(q.b, 5)?
 }

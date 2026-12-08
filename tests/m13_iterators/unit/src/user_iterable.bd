@@ -6,13 +6,13 @@ struct Countdown {
 Countdown: Iterable<i32> {
     type Iter = Countdown
 
-    fn iter(self): Countdown {
+    fn iter(&self): Countdown {
         Countdown { from: self.from }
     }
 }
 
 Countdown: Iterator<i32> {
-    fn next(mut self): Option<i32> {
+    fn next(&mut self): Option<i32> {
         if self.from <= 0 {
             return Option.None
         }

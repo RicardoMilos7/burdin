@@ -11,8 +11,8 @@ struct Pair {
     right: i32
 }
 
-fn size(s: Shape): i32 {
-    match s {
+fn size(s: &Shape): i32 {
+    match *s {
         Shape.Rect { w, .. } => w
         Shape.Circle(..) => 1
         Shape.Dot => 0
@@ -21,9 +21,9 @@ fn size(s: Shape): i32 {
 
 test "arms with a rest cover every variant" {
     let rect = Shape.Rect { w: 5, h: 2 }
-    assert_eq(size(rect), 5)?
-    assert_eq(size(Shape.Circle(9)), 1)?
-    assert_eq(size(Shape.Dot), 0)?
+    assert_eq(size(&rect), 5)?
+    assert_eq(size(&Shape.Circle(9)), 1)?
+    assert_eq(size(&Shape.Dot), 0)?
 }
 
 test "a struct pattern of only a rest covers every value" {

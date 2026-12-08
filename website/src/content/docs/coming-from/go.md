@@ -56,11 +56,11 @@ Stack {
         Stack { items: List<i32>.new() }
     }
 
-    fn push(mut self, v: i32) {
+    fn push(&mut self, v: i32) {
         self.items.push(v)
     }
 
-    fn pop(mut self): Option<i32> {
+    fn pop(&mut self): Option<i32> {
         self.items.pop()
     }
 }
@@ -76,8 +76,8 @@ fn main() {
 }
 ```
 
-A pointer receiver `(s *Stack)` becomes `mut self`, and the call site stays the same: `s.Push(1)` is `s.push(1)`. The
-value is still a value; Burdin does not need a `&` or a pointer to mutate it.
+A pointer receiver `(s *Stack)` becomes `&mut self`, and the call site stays the same: `s.Push(1)` is `s.push(1)`. The
+value is still a value; a method call borrows it as the receiver says, so no `&` is written there.
 
 ## Vocabulary
 
@@ -91,8 +91,8 @@ value is still a value; Burdin does not need a `&` or a pointer to mutate it.
 | `[3]int` | `[i32; 3]` | |
 | `map[string]int` | `Map<String, i32>` | |
 | `struct` | `struct` | Same idea. Fields are public by default. |
-| `func (p Point) M()` | `Point { fn m(self) }` | Methods go in a block that names the type. |
-| `func (p *Point) M()` | `Point { fn m(mut self) }` | A pointer receiver becomes `mut self`. |
+| `func (p Point) M()` | `Point { fn m(&self) }` | Methods go in a block that names the type. |
+| `func (p *Point) M()` | `Point { fn m(&mut self) }` | A pointer receiver becomes `&mut self`. |
 | `type I interface { ... }` | `interface I { ... }` | |
 | implicit interface satisfaction | `Point: I { ... }` | The type states it implements the interface. |
 | `nil` | `Option.None` (`Option<T>`) | There is no nil in ordinary code. |
@@ -150,7 +150,7 @@ In Go, a type satisfies an interface just by having its methods. In Burdin, the 
 
 ```burdin
 interface Speaker {
-    fn speak(self): String
+    fn speak(&self): String
 }
 
 struct Dog {
@@ -158,17 +158,17 @@ struct Dog {
 }
 
 Dog: Speaker {
-    fn speak(self): String {
+    fn speak(&self): String {
         "{self.name} says woof"
     }
 }
 
-fn announce<T: Speaker>(s: T) {
+fn announce<T: Speaker>(s: &T) {
     println(s.speak())
 }
 
 fn main() {
-    announce(Dog { name: String.from("rex") })
+    announce(&Dog { name: String.from("rex") })
 }
 ```
 
@@ -181,6 +181,8 @@ The explicit form costs one line per pair, and it makes "what can this type do" 
 Go allocates on the heap whenever a value escapes, and the collector frees it later. Burdin decides at compile time:
 
 - A value lives in the scope that declares it, and it is freed when that scope ends.
+- Passing a value to a function moves it there, unless its type is `Copy`. To lend it instead, the parameter is `&T` or
+  `&mut T`, and the call writes `&x` or `&mut x`.
 - Heap memory is explicit: `Heap<T>`, and the collections (`List`, `Map`) allocate for you.
 - A reference to a local cannot leave the function. Returning `&local` is a compile error, where Go would move the local to
   the heap silently.

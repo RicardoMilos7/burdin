@@ -19,11 +19,11 @@ use text.replace
 /// A source of bytes.
 ///
 /// ```
-/// fn take_all<R: Read>(mut r: R): Result<String, IoError> {
+/// fn take_all<R: Read>(r: &mut R): Result<String, IoError> {
 ///     r.read_to_string()
 /// }
 /// let mut src = Cursor.from_text("all of it")
-/// assert_eq(take_all(mut src).unwrap(), String.from("all of it"))
+/// assert_eq(take_all(&mut src).unwrap(), String.from("all of it"))
 /// ```
 interface Read {
     /// Appends up to `max` bytes to `buf` and returns how many it appended. `Ok(0)` means the end of the input, or
@@ -32,7 +32,7 @@ interface Read {
     /// ```
     /// let mut src = Cursor.from_text("hello")
     /// let mut buf = List<u8>.new()
-    /// assert_eq(src.read(mut buf, 3).unwrap(), 3)
+    /// assert_eq(src.read(&mut buf, 3).unwrap(), 3)
     /// assert_eq(buf.len(), 3)
     /// ```
     fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError>
@@ -43,7 +43,7 @@ interface Read {
     /// ```
     /// let mut src = Cursor.from_text("hello")
     /// let mut buf = List<u8>.new()
-    /// src.read_exact(mut buf, 2).unwrap()
+    /// src.read_exact(&mut buf, 2).unwrap()
     /// assert_eq(buf.len(), 2)
     /// ```
     fn read_exact(&mut self, buf: &mut List<u8>, count: usize): Result<(), IoError> {
@@ -66,7 +66,7 @@ interface Read {
     /// ```
     /// let mut src = Cursor.from_text("abc")
     /// let mut buf = List<u8>.new()
-    /// assert_eq(src.read_to_end(mut buf).unwrap(), 3)
+    /// assert_eq(src.read_to_end(&mut buf).unwrap(), 3)
     /// ```
     fn read_to_end(&mut self, buf: &mut List<u8>): Result<usize, IoError> {
         let mut total: usize = 0
@@ -107,11 +107,11 @@ interface Read {
 /// A sink of bytes.
 ///
 /// ```
-/// fn say_hello<W: Write>(mut w: W): Result<(), IoError> {
+/// fn say_hello<W: Write>(w: &mut W): Result<(), IoError> {
 ///     w.write_all("hello".as_bytes())
 /// }
 /// let mut sink = Cursor.empty()
-/// say_hello(mut sink).unwrap()
+/// say_hello(&mut sink).unwrap()
 /// assert_eq(sink.get_ref().len(), 5)
 /// ```
 interface Write {
@@ -248,7 +248,7 @@ interface BufRead requires Read {
     /// ```
     /// let mut r = Cursor.from_text("ab,cd")
     /// let mut buf = List<u8>.new()
-    /// assert_eq(r.read_until(44, mut buf).unwrap(), 3)
+    /// assert_eq(r.read_until(44, &mut buf).unwrap(), 3)
     /// assert_eq(buf.len(), 3)
     /// ```
     fn read_until(&mut self, delim: u8, buf: &mut List<u8>): Result<usize, IoError>
@@ -344,7 +344,7 @@ priv const READ_CHUNK_MIN: usize = 4096
 /// ```
 /// let mut from = Cursor.from_text("copy me")
 /// let mut to = Cursor.empty()
-/// assert_eq(copy(mut from, mut to).unwrap(), 7)
+/// assert_eq(copy(&mut from, &mut to).unwrap(), 7)
 /// assert_eq(to.get_ref().len(), 7)
 /// ```
 fn copy<R: Read, W: Write>(from: &mut R, to: &mut W): Result<u64, IoError> {
@@ -369,7 +369,7 @@ fn copy<R: Read, W: Write>(from: &mut R, to: &mut W): Result<u64, IoError> {
 /// ```
 /// let mut c = Cursor.from_text("hi")
 /// let mut buf = List<u8>.new()
-/// c.read(mut buf, 10).unwrap()
+/// c.read(&mut buf, 10).unwrap()
 /// assert_eq(buf.len(), 2)
 /// ```
 struct Cursor {
@@ -600,7 +600,7 @@ BufReader<R> where R: Read {
     /// ```
     /// let mut r = BufReader.new(Cursor.from_text("hi"))
     /// let mut buf = List<u8>.new()
-    /// r.read(mut buf, 1).unwrap()
+    /// r.read(&mut buf, 1).unwrap()
     /// assert_eq(r.buffered(), 1)
     /// ```
     fn buffered(&self): usize {

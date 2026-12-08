@@ -1,4 +1,4 @@
-fn apply<F: Fn(i32): String>(f: F, n: i32): String {
+fn apply<F: Fn(i32): String>(f: &F, n: i32): String {
     f(n)
 }
 
@@ -6,8 +6,8 @@ test "interpolation inside closures" {
     let prefix = String.from("n=")
     let show = |n: i32| format("{prefix}{n}")
     assert_eq(show(5).as_str(), "n=5")?
-    assert_eq(apply(|k: i32| "k is {k}", 9).as_str(), "k is 9")?
-    let width = 6
+    assert_eq(apply(&(|k: i32| "k is {k}"), 9).as_str(), "k is 9")?
+    let _width = 6
     let pad = |n: i32| "[{n:>6}]"
     assert_eq(pad(42).as_str(), "[    42]")?
     let mut total = 0

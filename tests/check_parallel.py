@@ -138,7 +138,7 @@ fn kind{n}(value: K{n}): i64 {{
     }}
 }}
 
-fn maxv{n}<T: Ord>(own a: T, own b: T): T {{
+fn maxv{n}<T: Ord>(a: T, b: T): T {{
     if a > b {{ a }} else {{ b }}
 }}
 

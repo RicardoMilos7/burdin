@@ -10,7 +10,7 @@ struct P : Clone, Eq {
 // Clone, Eq: built in; the compiler implements them structurally, so there is no source form
 
 P : Add {
-    fn add(self, other: P): P {
+    fn add(&self, other: &P): P {
         P { x: self.x + other.x, y: self.y + other.y }
     }
 }
@@ -31,7 +31,7 @@ fn main() {
     let table = SIZE + 1
     let a = P { x: 1, y: 2 }
     let b = P { x: 3, y: 4 }
-    let c = a.add(b)
+    let c = a.add(&b)
     println("{}", greet("world", 5))
     println("{}", scaled(table as i32))
     println("{}", "hi".shout())

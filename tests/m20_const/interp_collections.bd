@@ -31,7 +31,7 @@ fn lookups(): i32 {
     m.insert(String.from("a"), 1)
     m.insert(String.from("b"), 2)
     m.insert(String.from("a"), 3)
-    match m.get(String.from("a")) {
+    match m.get(&String.from("a")) {
         Option.Some(v) => *v,
         Option.None => 0,
     }
@@ -42,7 +42,7 @@ fn removed(): usize {
     m.insert(1, 10)
     m.insert(2, 20)
     m.insert(3, 30)
-    m.remove(2)
+    m.remove(&2)
     m.len()
 }
 

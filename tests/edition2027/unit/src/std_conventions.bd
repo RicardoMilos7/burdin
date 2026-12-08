@@ -62,3 +62,19 @@ test "the items of an unsafe iterator live together when next takes &mut self" {
     *a = *a + *b
     assert_eq(l[0], 3)?
 }
+
+struct Name {
+    text: String
+}
+
+fn checked_sum(a: i32, b: i32, name: &Name): i32 {
+    // `assert_eq` compares values outside a `test` too, where std declares it over `&T`.
+    assert_eq(a + b, 5)
+    assert_ne(name.text, String.from(""))
+    a + b
+}
+
+test "assert_eq and assert_ne take values outside a test" {
+    let n = Name { text: String.from("n") }
+    assert_eq(checked_sum(2, 3, &n), 5)?
+}

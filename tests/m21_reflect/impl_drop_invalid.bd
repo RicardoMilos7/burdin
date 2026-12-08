@@ -8,7 +8,7 @@ struct Guard<T> {
 }
 
 Guard<i32>: Drop { //~ E0131
-    fn drop(mut self) {}
+    fn drop(&mut self) {}
 }
 
 struct Tag<T> {
@@ -16,7 +16,7 @@ struct Tag<T> {
 }
 
 Tag<T>: Drop where T: Copy { //~ E0131
-    fn drop(mut self) {}
+    fn drop(&mut self) {}
 }
 
 struct Twice<T> {
@@ -24,11 +24,11 @@ struct Twice<T> {
 }
 
 Twice<T>: Drop {
-    fn drop(mut self) {}
+    fn drop(&mut self) {}
 }
 
 Twice<T>: Drop {
-    fn drop(mut self) {} //~ E0007
+    fn drop(&mut self) {} //~ E0007
 }
 
 fn main() {}

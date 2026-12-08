@@ -9,17 +9,17 @@ Counter {
         Self { n }
     }
 
-    fn bump(mut self) {
+    fn bump(&mut self) {
         self.n = self.n + 1
     }
 
-    fn value(self): i32 {
-        match self {
+    fn value(&self): i32 {
+        match *self {
             Self { n } => n
         }
     }
 
-    fn twin(self): Self {
+    fn twin(&self): Self {
         Self { n: self.n }
     }
 }
@@ -34,8 +34,8 @@ Flag {
         Self.On
     }
 
-    fn is_on(self): bool {
-        match self {
+    fn is_on(&self): bool {
+        match *self {
             Self.On => true
             Self.Off => false
         }

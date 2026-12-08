@@ -12,7 +12,7 @@ struct Probe {
 }
 
 Probe: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         let _ = self.drops.get().fetch_add(1)
     }
 }

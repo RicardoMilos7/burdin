@@ -42,7 +42,7 @@ Reach `std` modules by name (no `burdin.toml` entry required):
 
 ```burdin
 interface Describable {
-    fn describe(self): String
+    fn describe(&self): String
 }
 
 struct Item {
@@ -50,10 +50,10 @@ struct Item {
 }
 
 Item: Describable {
-    fn describe(self): String { self.label.clone() }
+    fn describe(&self): String { self.label.clone() }
 }
 
-fn make_item(own label: String): impl Describable {
+fn make_item(label: String): impl Describable {
     Item { label: label }
 }
 
@@ -76,8 +76,10 @@ fn main() {
 }
 ```
 
-- Use generics (`fn f<T: I>(x: T)`) or `impl I` for static dispatch (one
+- Use generics (`fn f<T: I>(x: &T)`) or `impl I` for static dispatch (one
   concrete type).
+- Many `std` and package readers borrow: `map.get(&key)`, `list.contains(&x)`,
+  `json.to_string(&value)`.
 - Use `any I` for heterogeneous collections or branches returning different
   concrete types.
 

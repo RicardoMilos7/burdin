@@ -30,7 +30,7 @@ priv struct Frame {
 ///     qty: u32,
 /// }
 /// let mut writer = json.Writer.new()
-/// Item { name: "Ink".to_string(), qty: 12 }.serialize(mut writer).unwrap()
+/// Item { name: "Ink".to_string(), qty: 12 }.serialize(&mut writer).unwrap()
 /// assert_eq(writer.finish().as_str(), "{{\"name\":\"Ink\",\"qty\":12}}")
 /// ```
 struct Writer {
@@ -45,7 +45,7 @@ Writer {
     /// ```
     /// # use json
     /// let mut writer = json.Writer.new()
-    /// serialize_bool(mut writer, true).unwrap()
+    /// serialize_bool(&mut writer, true).unwrap()
     /// assert_eq(writer.finish().as_str(), "true")
     /// ```
     fn new(): Writer {
@@ -60,7 +60,7 @@ Writer {
     ///     qty: u32,
     /// }
     /// let mut writer = json.Writer.new_pretty()
-    /// Item { qty: 3 }.serialize(mut writer).unwrap()
+    /// Item { qty: 3 }.serialize(&mut writer).unwrap()
     /// assert_eq(writer.finish().as_str(), "{{\n  \"qty\": 3\n}}")
     /// ```
     fn new_pretty(): Writer {
@@ -72,7 +72,7 @@ Writer {
     /// ```
     /// # use json
     /// let mut writer = json.Writer.new()
-    /// serialize_str(mut writer, "hi").unwrap()
+    /// serialize_str(&mut writer, "hi").unwrap()
     /// let text = writer.finish()
     /// assert_eq(text.as_str(), "\"hi\"")
     /// ```
@@ -442,7 +442,7 @@ priv struct EnumFrame {
 /// ```
 /// # use json
 /// let mut parser = json.Parser.new("42")
-/// let first = deserialize_i32(mut parser).unwrap()
+/// let first = deserialize_i32(&mut parser).unwrap()
 /// assert_eq(first, 42)
 /// ```
 struct Parser {
@@ -458,7 +458,7 @@ Parser {
     /// ```
     /// # use json
     /// let mut parser = json.Parser.new("true")
-    /// let flag = deserialize_bool(mut parser).unwrap()
+    /// let flag = deserialize_bool(&mut parser).unwrap()
     /// assert_eq(flag, true)
     /// parser.end().unwrap()
     /// ```
@@ -476,7 +476,7 @@ Parser {
     /// ```
     /// # use json
     /// let mut parser = json.Parser.new("1 2")
-    /// let one = deserialize_i32(mut parser).unwrap()
+    /// let one = deserialize_i32(&mut parser).unwrap()
     /// assert_eq(one, 1)
     /// assert(parser.end().is_err())
     /// ```
@@ -1204,7 +1204,7 @@ Parser : Deserializer {
 ///     name: String,
 ///     qty: u32,
 /// }
-/// let text = json.to_string(Item { name: "Ink".to_string(), qty: 12 }).unwrap()
+/// let text = json.to_string(&Item { name: "Ink".to_string(), qty: 12 }).unwrap()
 /// assert_eq(text.as_str(), "{{\"name\":\"Ink\",\"qty\":12}}")
 /// ```
 fn to_string<T: Serialize>(value: &T): Result<String, DeError> {
@@ -1221,7 +1221,7 @@ fn to_string<T: Serialize>(value: &T): Result<String, DeError> {
 ///     name: String,
 ///     qty: u32,
 /// }
-/// let text = json.to_string_pretty(Item { name: "Ink".to_string(), qty: 12 }).unwrap()
+/// let text = json.to_string_pretty(&Item { name: "Ink".to_string(), qty: 12 }).unwrap()
 /// assert_eq(text.as_str(), "{{\n  \"name\": \"Ink\",\n  \"qty\": 12\n}}\n")
 /// ```
 fn to_string_pretty<T: Serialize>(value: &T): Result<String, DeError> {

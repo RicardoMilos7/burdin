@@ -19,12 +19,12 @@ Ledger {
         Ledger { names: List<String>.new(), balances: List<i32>.new() }
     }
 
-    fn open(mut self, name: str, amount: i32) {
+    fn open(&mut self, name: str, amount: i32) {
         self.names.push(String.from(name))
         self.balances.push(amount)
     }
 
-    fn index_of(self, name: str): Result<usize, BankError> {
+    fn index_of(&self, name: str): Result<usize, BankError> {
         for i in 0..self.names.len() {
             if self.names[i].as_str() == name {
                 return Result.Ok(i)
@@ -33,7 +33,7 @@ Ledger {
         Result.Err(BankError.UnknownAccount(String.from(name)))
     }
 
-    fn withdraw(mut self, name: str, amount: i32): Result<i32, BankError> {
+    fn withdraw(&mut self, name: str, amount: i32): Result<i32, BankError> {
         if amount <= 0 {
             return Result.Err(BankError.BadAmount(amount))
         }
@@ -46,7 +46,7 @@ Ledger {
         Result.Ok(self.balances[i])
     }
 
-    fn transfer(mut self, from: str, to: str, text: str): Result<(), BankError> {
+    fn transfer(&mut self, from: str, to: str, text: str): Result<(), BankError> {
         let amount = i32.parse(text)?
         self.withdraw(from, amount)?
         let j = self.index_of(to)?

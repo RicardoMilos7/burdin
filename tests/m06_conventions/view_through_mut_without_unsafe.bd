@@ -9,7 +9,7 @@ struct Cursor<S> {
 }
 
 Cursor<&mut List<T>>: Iterator<&mut T> {
-    fn next(mut self): Option<&mut T> {
+    fn next(&mut self): Option<&mut T> {
         let k = self.pos
         self.pos = k + 1
         self.source.get_mut(k)

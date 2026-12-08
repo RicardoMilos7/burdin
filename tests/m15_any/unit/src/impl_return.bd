@@ -1,5 +1,5 @@
 interface Shape {
-    fn area(self): i32
+    fn area(&self): i32
 }
 
 struct Rect {
@@ -8,7 +8,7 @@ struct Rect {
 }
 
 Rect: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.w * self.h
     }
 }
@@ -18,7 +18,7 @@ struct Sq {
 }
 
 Sq: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.s * self.s
     }
 }
@@ -34,7 +34,7 @@ fn make_sq(n: i32): impl Shape {
     Sq { s: 1 }
 }
 
-fn total(s: impl Shape): i32 {
+fn total(s: &impl Shape): i32 {
     s.area()
 }
 
@@ -45,7 +45,7 @@ fn chain(): impl Shape {
 test "a function returns an impl type" {
     let s = make()
     assert_eq(s.area(), 6)?
-    assert_eq(total(make()), 6)?
+    assert_eq(total(&make()), 6)?
 }
 
 test "every return path of an impl type has one type" {

@@ -32,8 +32,8 @@ not updated and may disagree with the repository.
    `x.{name}`, and user `derive` declarations, `spec/const-generics.md` is const parameters, const arguments, and array
    lengths, `spec/type-aliases.md` is generic type aliases, `spec/impls.md` is impl blocks for specific instances,
    `Drop` on a generic type, and the built-in interfaces on one, `spec/reference-parameters.md` is the move to
-   reference parameters and owned-by-default parameters at edition 2027 (issue #1250, BP1-BP14; the compiler part is
-   implemented, the migration of `std`, the packages, and the tests is in progress), `spec/associated-types.md` is associated types
+   reference parameters and owned-by-default parameters at edition 2027 (issue #1250, BP1-BP14; edition 2027 is the
+   default, and `std`, the packages, the tests, and the website are migrated), `spec/associated-types.md` is associated types
    (`type Name`, `type Name = Ty`, projections, monomorphization, and object safety), `spec/allocators.md` is allocator parameters,
    default type parameters, `Arena`, `Shared<T>`, and the checking allocator in `burdin test`, `spec/test-runner.md`
    is the behavior of `burdin test`, `spec/bench.md` is the behavior of `burdin bench` (bench items, the harness,

@@ -2,27 +2,27 @@
 // A word is a run of letters, and capital letters count as lowercase.
 // Try it with a file: burdin run word-count.bd < some-file.txt
 
-// Add one to a word's count. The word is passed by value (own), so the map can keep it.
-fn bump(mut counts: Map<String, i32>, own word: String) {
-    let current = match counts.get(word.clone()) {
+// Add one to a word's count. The word is passed by value, so the map can keep it.
+fn bump(counts: &mut Map<String, i32>, word: String) {
+    let current = match counts.get(&word) {
         Option.Some(n) => *n,
         Option.None => 0,
     }
     counts.insert(word, current + 1)
 }
 
-fn count_line(mut counts: Map<String, i32>, line: str) {
+fn count_line(counts: &mut Map<String, i32>, line: str) {
     let mut word = String.new()
     for c in line.chars() {
         if c.is_alphabetic() {
             word.push(c.to_ascii_lowercase())
         } else if word.len() > 0 {
-            bump(mut counts, word)
+            bump(counts, word)
             word = String.new()
         }
     }
     if word.len() > 0 {
-        bump(mut counts, word)
+        bump(counts, word)
     }
 }
 
@@ -31,7 +31,7 @@ fn main() {
     let mut input = stdin()
     loop {
         match input.read_line() {
-            Result.Ok(Option.Some(line)) => count_line(mut counts, line),
+            Result.Ok(Option.Some(line)) => count_line(&mut counts, line),
             Result.Ok(Option.None) => break,
             Result.Err(_) => {
                 println("could not read the input")
@@ -47,7 +47,7 @@ fn main() {
     }
     words.sort()
     for word in words {
-        let n = match counts.get(word.clone()) {
+        let n = match counts.get(&word) {
             Option.Some(n) => *n,
             Option.None => 0,
         }

@@ -4,12 +4,12 @@ struct Body {
 
 Body {
     /// Reads the whole body.
-    fn read_to_string(self): Option<String> {
+    fn read_to_string(&self): Option<String> {
         Option.Some(self.text.clone())
     }
 
     /// The length of the body in bytes.
-    fn size(self): usize {
+    fn size(&self): usize {
         self.text.len()
     }
 }
@@ -20,7 +20,7 @@ struct Response {
 }
 
 Response {
-    fn read_to_string(self): Option<String> {
+    fn read_to_string(&self): Option<String> {
         self.body.read_to_string()
     }
 }
@@ -30,7 +30,7 @@ struct Client {
 }
 
 Client {
-    fn send(self, path: String): Response {
+    fn send(&self, path: str): Response {
         Response { status: 200, body: Body { text: format("{}{}", self.base, path) } }
     }
 }

@@ -1,14 +1,14 @@
 // An extension method on a built-in type is called with dot syntax, exactly like a method of the type
 // (spec/extensions.md, EX1 and EX3). `str` and `String` are distinct receiver types.
 
-fn String.shout(self): String {
+fn String.shout(&self): String {
     let mut out = String.new()
-    out.push_str(self)
+    out.push_str(*self)
     out.push_str("!")
     out
 }
 
-fn String.shout_len(self): usize {
+fn String.shout_len(&self): usize {
     self.len() + 1
 }
 
@@ -16,12 +16,12 @@ fn str.odd_len(self): usize {
     self.len() + 1
 }
 
-fn String.append_bang(mut self) {
+fn String.append_bang(&mut self) {
     self.push_str("!")
 }
 
 // An extension body calls another visible extension the same way any other body does.
-fn String.shout_twice(self): String {
+fn String.shout_twice(&self): String {
     let mut out = self.shout()
     out.push_str("!")
     out

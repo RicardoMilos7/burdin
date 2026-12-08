@@ -78,7 +78,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
         "    n: i32\n"
         "}\n"
         "\n"
-        "fn bump(mut c: Counter) {\n"
+        "fn bump(c: &mut Counter) {\n"
         "    c.n = c.n + 1\n"
         "}\n"
         "\n"
@@ -93,7 +93,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
         "    id: i32\n"
         "}\n"
         "\n"
-        "fn take(own t: Thing) {}\n"
+        "fn take(t: Thing) {}\n"
         "\n"
         "fn main() {\n"
         "    let t = Thing { id: 1 }\n"
@@ -260,12 +260,12 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
     drive("build", "suggestion.bd", "--diagnostic-format=json")
     expect_status("json suggestion", 1)
     expect_contains(
-        "json suggestion", '"suggestions":[{"message":"add `mut` before this argument"', stderr
+        "json suggestion", '"suggestions":[{"message":"borrow the argument exclusively"', stderr
     )
-    expect_contains("json suggestion", '"replacement":"mut "', stderr)
+    expect_contains("json suggestion", '"replacement":"&mut "', stderr)
 
     drive("build", "suggestion.bd", "--no-color")
-    expect_contains("human suggestion", "help: add `mut` before this argument", stderr)
+    expect_contains("human suggestion", "help: borrow the argument exclusively", stderr)
 
     drive("build", "note.bd", "--diagnostic-format=json")
     expect_status("json note", 1)
@@ -434,7 +434,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
                 "docs/diagnostics.md and the schema, then run with BURDIN_UPDATE_GOLDEN=1"
             )
 
-    # The fixture has a multi-span diagnostic (a note that points at the move), a suggestion (the missing `mut`),
+    # The fixture has a multi-span diagnostic (a note that points at the move), a suggestion (the missing `&mut`),
     # and a column after non-ASCII text.
     code, err, _ = fixture("build", "multi.bd", "--diagnostic-format=json")
     check()
@@ -448,17 +448,17 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
     if kinds != ["diagnostic", "diagnostic", "diagnostic", "summary"]:
         add_problem(f"multi.bd json: object types are {kinds}")
     else:
-        moved, mut_marker, mismatch, _summary = multi
+        moved, borrow, mismatch, _summary = multi
         check()
         if not (moved["code"] == "E0100" and len(moved["notes"]) >= 2 and len(moved["related"]) >= 2):
             add_problem("multi.bd json: the move error has no note with a span")
         check()
         if not (
-            mut_marker["code"] == "E0114"
-            and mut_marker["suggestions"][0]["applicability"] == "machine"
-            and mut_marker["suggestions"][0]["edits"][0]["replacement"] == "mut "
+            borrow["code"] == "E0003"
+            and borrow["suggestions"][0]["applicability"] == "machine"
+            and borrow["suggestions"][0]["edits"][0]["replacement"] == "&mut "
         ):
-            add_problem("multi.bd json: the missing `mut` marker has no machine fix")
+            add_problem("multi.bd json: the missing `&mut` has no machine fix")
         span = mismatch["span"]
         check()
         # `"añ𝄞"` is 1 + 1 + 2 + 4 + 1 characters wide but 9 bytes and 6 UTF-16 units wide.
@@ -585,7 +585,7 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
             add_problem("sarif multi.bd: a failed build must say executionSuccessful false")
         results = run["results"]
         check()
-        if [r["ruleId"] for r in results] != ["E0100", "E0114", "E0003"]:
+        if [r["ruleId"] for r in results] != ["E0100", "E0003", "E0003"]:
             add_problem(f"sarif multi.bd: results are {[r['ruleId'] for r in results]}")
         else:
             check()
@@ -594,8 +594,8 @@ with harness.temporary_dir("burdin-diagnostics-") as work:
             fix_text = results[1].get("fixes", [{}])[0]
             replacement = fix_text.get("artifactChanges", [{}])[0].get("replacements", [{}])[0]
             check()
-            if replacement.get("insertedContent", {}).get("text") != "mut " or replacement.get("deletedRegion", {}).get("byteLength") != 0:
-                add_problem(f"sarif multi.bd: the `mut` fix is not an insertion of `mut `: {fix_text}")
+            if replacement.get("insertedContent", {}).get("text") != "&mut " or replacement.get("deletedRegion", {}).get("byteLength") != 0:
+                add_problem(f"sarif multi.bd: the `&mut` fix is not an insertion of `&mut `: {fix_text}")
             region = results[2]["locations"][0]["physicalLocation"]["region"]
             check()
             if (region["startColumn"], region["endColumn"], region["byteLength"]) != (18, 23, 9):

@@ -1,7 +1,7 @@
 // The default allocator is `Global`: `List<T>` and `List<T, Global>` are the same type, and `Global` is
 // zero-sized (`spec/allocators.md`, AL2-AL3).
 
-fn total(xs: List<i32>): i32 {
+fn total(xs: &List<i32>): i32 {
     let mut sum = 0
     for x in xs.iter() {
         sum = sum + x
@@ -14,13 +14,13 @@ test "List<T> and List<T, Global> are the same type and Global is zero-sized" {
     xs.push(1)
     xs.push(2)
     xs.push(3)
-    assert_eq(total(xs), 6)?
+    assert_eq(total(&xs), 6)?
 
     let mut ys: List<i32, Global> = List<i32, Global>.new()
     ys.push(4)
     ys.push(5)
     ys.push(6)
-    assert_eq(total(ys), 15)?
+    assert_eq(total(&ys), 15)?
 
     let h = Heap.new(2)
     assert_eq(*h, 2)?

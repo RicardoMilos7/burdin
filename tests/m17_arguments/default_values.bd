@@ -16,7 +16,7 @@ fn add(a: i32, b: i32 = 10): i32 { a + b }
 
 fn finish(n: i32, extra: i32 = BASE + 2): i32 { n + extra }
 
-fn twice(own n: i32 = 7): i32 { n * 2 }
+fn twice(n: i32 = 7): i32 { n * 2 }
 
 fn greet(name: str = "world") {
     println("hello {name}")
@@ -25,7 +25,7 @@ fn greet(name: str = "world") {
 struct Counter { value: i32 }
 
 Counter {
-    fn bump(mut self, by: i32 = 1): i32 {
+    fn bump(&mut self, by: i32 = 1): i32 {
         self.value = self.value + by
         self.value
     }

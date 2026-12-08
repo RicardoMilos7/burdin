@@ -111,7 +111,7 @@ def check_expand_goldens() -> None:
     golden("expand/expand_mix.golden", out, "expand expand_mix.bd")
     # The rewrites the fixture exists to show (INS2, INS3, INS5).
     for needle, why in [
-        ("a.add(b)", "an operator is the interface method call (INS3)"),
+        ("a.add(&b)", "an operator is the interface method call (INS3)"),
         ('greet("world", 5)', "named and default arguments are listed in parameter order (INS3)"),
         ("SIZE + 1", "a `const` initializer stays a constant (INS2)"),
         ("n * 2", "an `if` with a compile-time condition is the branch it chose (INS2)"),
@@ -188,7 +188,7 @@ def check_expand_item_and_instances() -> None:
     for name in ["largest<i32>", "largest<i64>", "twice<i32>", "twice<i64>"]:
         check(f"// instance {name}\n" in out, f"expand --instances: `{name}` is missing")
     out, _, code = driver(["expand", "expand_mix.bd", "--no-format"])
-    check(code == 0 and "a.add(b)" in out, "expand --no-format prints the expansion unformatted")
+    check(code == 0 and "a.add(&b)" in out, "expand --no-format prints the expansion unformatted")
 
 
 def check_expand_package() -> None:

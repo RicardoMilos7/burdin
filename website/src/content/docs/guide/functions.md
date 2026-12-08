@@ -30,37 +30,38 @@ fn first_negative(xs: [i32]): Option<i32> {
 
 A function without a return type returns nothing, and calling it gives `()`, the empty value.
 
-## Parameters are read-only by default
+## Owned and borrowed parameters
 
-A parameter is a read-only view of the caller's value. The function can read it, and the caller keeps it afterwards:
+A parameter written `x: T` owns its argument: the value moves into the function, or is copied when its type is `Copy`, as
+numbers are. A parameter written `x: &T` borrows it. The function can read it, and the caller keeps it afterwards:
 
 ```burdin
 struct Counter {
     n: i32
 }
 
-fn peek(c: Counter): i32 {
+fn peek(c: &Counter): i32 {
     c.n
 }
 
 fn main() {
     let c = Counter { n: 1 }
-    println("{peek(c)}")
-    println("{peek(c)}")
+    println("{peek(&c)}")
+    println("{peek(&c)}")
 }
 ```
 
-To let a function change a parameter, mark the parameter `mut` and mark the argument `mut` at the call site. To take
-ownership, mark the parameter `own`. Those rules are the subject of the [ownership](/guide/ownership/) chapter.
+To let a function change the caller's value, take it as `&mut T` and pass it as `&mut x`. Write through the reference
+with `*`. Those rules are the subject of the [ownership](/guide/ownership/) chapter.
 
 ```burdin
-fn bump(mut n: i32) {
-    n = n + 1
+fn bump(n: &mut i32) {
+    *n = *n + 1
 }
 
 fn main() {
     let mut count = 10
-    bump(mut count)
+    bump(&mut count)
     println("{count}")
 }
 ```
@@ -128,5 +129,5 @@ chapter explains `Result` and `?`.
 
 ## Methods
 
-A function declared inside a type's block is a method, and it is called with a dot. The first parameter is `self`. The
-[structs and methods](/guide/structs-and-methods/) chapter covers them.
+A function declared inside a type's block is a method, and it is called with a dot. The first parameter is `&self`,
+`&mut self`, or `self`. The [structs and methods](/guide/structs-and-methods/) chapter covers them.

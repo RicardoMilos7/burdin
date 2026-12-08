@@ -73,7 +73,7 @@ struct Config: Serialize, Deserialize, Debug {
 
 // One line per element, then its attributes and children, indented by depth: every node kind is shown by its
 // kind, so a CDATA section is told apart from text and a namespace is the one the parser resolved.
-fn dump(element: Element, depth: usize) {
+fn dump(element: &Element, depth: usize) {
     let pad = "  ".repeat(depth)
     println("{}{} ns=[{}] at {}:{}", pad, element.name, element.namespace, element.line, element.column)
     let mut a: usize = 0
@@ -85,7 +85,7 @@ fn dump(element: Element, depth: usize) {
     let mut i: usize = 0
     while i < element.children.len() {
         match element.children[i] {
-            Node.Element(child) => dump((*child).copy(), depth + 1),
+            Node.Element(child) => dump(&(*child).copy(), depth + 1),
             Node.Text(text) => println("{}  text {:?}", pad, text),
             Node.CData(text) => println("{}  cdata {:?}", pad, text),
             Node.Comment(text) => println("{}  comment {:?}", pad, text),
@@ -122,7 +122,7 @@ fn main() {
                     Option.None => println("declaration none"),
                 }
                 println("before={} after={}", document.before.len(), document.after.len())
-                dump(document.root.copy(), 0)
+                dump(&document.root.copy(), 0)
             }
             Result.Err(e) => println(e.to_string()),
         }
@@ -172,9 +172,9 @@ fn main() {
     match read {
         Result.Ok(config) => {
             if mode.as_str() == "pretty" {
-                print(xml.to_string_pretty(config).unwrap())
+                print(xml.to_string_pretty(&config).unwrap())
             } else {
-                println(xml.to_string(config).unwrap())
+                println(xml.to_string(&config).unwrap())
             }
         }
         Result.Err(e) => println(e.to_string()),
@@ -194,7 +194,7 @@ fn main() {
                 Option.None => println("backup=none"),
             }
             println("weights={}", config.weights.len())
-            match config.weights.get("a".to_string()) {
+            match config.weights.get(&"a".to_string()) {
                 Option.Some(weight) => println("a={weight}"),
                 Option.None => println("a=none"),
             }

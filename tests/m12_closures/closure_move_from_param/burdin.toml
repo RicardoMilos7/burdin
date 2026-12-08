@@ -1,0 +1,4 @@
+[package]
+name = "closure_move_from_param"
+version = "0.1.0"
+edition = "2026"

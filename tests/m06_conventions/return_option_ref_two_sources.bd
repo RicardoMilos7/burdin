@@ -6,7 +6,7 @@ struct Counter {
     n: i32
 }
 
-fn pick(a: Counter, b: Counter, first: bool): Option<&i32> { //~ E0121
+fn pick(a: &Counter, b: &Counter, first: bool): Option<&i32> { //~ E0121
     if first { Option.Some(&a.n) } else { Option.Some(&b.n) }
 }
 

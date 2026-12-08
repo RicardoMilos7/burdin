@@ -201,9 +201,11 @@ impl Globals {
                     m.name
                 ));
             }
-            if m.sig.params.first().is_some_and(|p| p.own) {
+            if let Some(p) = m.sig.params.first().filter(|p| p.own) {
+                // Edition 2027 writes the consuming receiver as `self` (`spec/reference-parameters.md`, BP4).
+                let receiver = if p.written == burdin_tir::ParamSurface::Value { "self" } else { "own self" };
                 return Some(format!(
-                    "the method `{}` of interface `{name}` takes `own self`, so the interface cannot be used as `any`",
+                    "the method `{}` of interface `{name}` takes `{receiver}`, so the interface cannot be used as `any`",
                     m.name
                 ));
             }

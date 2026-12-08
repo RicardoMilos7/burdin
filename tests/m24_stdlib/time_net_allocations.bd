@@ -41,7 +41,7 @@ test "DateTime Display allocates its text once" {
     let dt = DateTime.new(2026, 11, 17, 9, 41, 7, 250_000_000).unwrap()
     let mut f = Formatter.new()
     let before = __alloc_count()
-    dt.fmt(mut f)
+    dt.fmt(&mut f)
     // The text, then the formatter's output buffer.
     assert_eq(__alloc_count() - before, 2)?
     assert_eq(f.finish().as_str(), "2026-11-17T09:41:07.25Z")?
@@ -62,7 +62,7 @@ test "Duration Display allocates its text once" {
     while i < 5 {
         let mut f = Formatter.new()
         let before = __alloc_count()
-        durations[i].fmt(mut f)
+        durations[i].fmt(&mut f)
         // The text, then the formatter's output buffer.
         assert_eq(__alloc_count() - before, 2)?
         assert_eq(f.finish().as_str(), expected[i])?

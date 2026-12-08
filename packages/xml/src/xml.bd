@@ -1953,7 +1953,7 @@ priv struct WriterFrame {
 ///     id: u32,
 /// }
 /// let mut writer = xml.Writer.with_root("item")
-/// Item { id: 1 }.serialize(mut writer).unwrap()
+/// Item { id: 1 }.serialize(&mut writer).unwrap()
 /// let root = writer.finish().unwrap()
 /// assert_eq(root.name.as_str(), "item")
 /// ```
@@ -1972,7 +1972,7 @@ Writer {
     ///     id: u32,
     /// }
     /// let mut writer = xml.Writer.new()
-    /// Item { id: 1 }.serialize(mut writer).unwrap()
+    /// Item { id: 1 }.serialize(&mut writer).unwrap()
     /// let root = writer.finish().unwrap()
     /// assert_eq(root.name.as_str(), "Item")
     /// ```
@@ -1985,7 +1985,7 @@ Writer {
     /// ```
     /// # use xml
     /// let mut writer = xml.Writer.with_root("n")
-    /// serialize_i32(mut writer, 5).unwrap()
+    /// serialize_i32(&mut writer, 5).unwrap()
     /// let root = writer.finish().unwrap()
     /// assert_eq(root.text().as_str(), "5")
     /// ```
@@ -1998,7 +1998,7 @@ Writer {
     /// ```
     /// # use xml
     /// let mut writer = xml.Writer.with_root("n")
-    /// serialize_bool(mut writer, true).unwrap()
+    /// serialize_bool(&mut writer, true).unwrap()
     /// let root = writer.finish().unwrap()
     /// assert_eq(root.to_xml().unwrap().as_str(), "<n>true</n>")
     /// ```
@@ -2313,7 +2313,7 @@ priv struct VariantFrame {
 /// ```
 /// # use xml
 /// let mut reader = xml.Reader.new("<n>5</n>").unwrap()
-/// assert_eq(deserialize_i32(mut reader).unwrap(), 5)
+/// assert_eq(deserialize_i32(&mut reader).unwrap(), 5)
 /// ```
 struct Reader {
     priv slots: List<Slot>,
@@ -2329,7 +2329,7 @@ Reader {
     /// ```
     /// # use xml
     /// let mut reader = xml.Reader.new("<n>true</n>").unwrap()
-    /// assert_eq(deserialize_bool(mut reader).unwrap(), true)
+    /// assert_eq(deserialize_bool(&mut reader).unwrap(), true)
     /// ```
     fn new(text: str): Result<Reader, DeError> {
         let document = parse(text)?
@@ -2341,8 +2341,8 @@ Reader {
     /// ```
     /// # use xml
     /// let doc = xml.parse("<n>7</n>").unwrap()
-    /// let mut reader = xml.Reader.from_document(doc).unwrap()
-    /// assert_eq(deserialize_i32(mut reader).unwrap(), 7)
+    /// let mut reader = xml.Reader.from_document(&doc).unwrap()
+    /// assert_eq(deserialize_i32(&mut reader).unwrap(), 7)
     /// ```
     fn from_document(document: &Document): Result<Reader, DeError> {
         let mut slots = List<Slot>.new()
@@ -2826,7 +2826,7 @@ fn parse(text: str): Result<Document, DeError> {
 /// struct Item: Serialize {
 ///     id: u32,
 /// }
-/// let doc = xml.to_document(Item { id: 1 }).unwrap()
+/// let doc = xml.to_document(&Item { id: 1 }).unwrap()
 /// assert_eq(doc.root.name.as_str(), "Item")
 /// ```
 fn to_document<T: Serialize>(value: &T): Result<Document, DeError> {
@@ -2843,7 +2843,7 @@ fn to_document<T: Serialize>(value: &T): Result<Document, DeError> {
 /// struct Item: Serialize {
 ///     id: u32,
 /// }
-/// let doc = xml.to_document_root(Item { id: 1 }, "row").unwrap()
+/// let doc = xml.to_document_root(&Item { id: 1 }, "row").unwrap()
 /// assert_eq(doc.root.name.as_str(), "row")
 /// ```
 fn to_document_root<T: Serialize>(value: &T, root: str): Result<Document, DeError> {
@@ -2860,7 +2860,7 @@ fn to_document_root<T: Serialize>(value: &T, root: str): Result<Document, DeErro
 /// struct Item: Serialize {
 ///     id: u32,
 /// }
-/// assert_eq(xml.to_string(Item { id: 1 }).unwrap().as_str(), "<Item><id>1</id></Item>")
+/// assert_eq(xml.to_string(&Item { id: 1 }).unwrap().as_str(), "<Item><id>1</id></Item>")
 /// ```
 fn to_string<T: Serialize>(value: &T): Result<String, DeError> {
     let document = to_document(value)?
@@ -2874,7 +2874,7 @@ fn to_string<T: Serialize>(value: &T): Result<String, DeError> {
 /// struct Item: Serialize {
 ///     id: u32,
 /// }
-/// assert_eq(xml.to_string_pretty(Item { id: 1 }).unwrap().as_str(), "<Item>\n  <id>1</id>\n</Item>\n")
+/// assert_eq(xml.to_string_pretty(&Item { id: 1 }).unwrap().as_str(), "<Item>\n  <id>1</id>\n</Item>\n")
 /// ```
 fn to_string_pretty<T: Serialize>(value: &T): Result<String, DeError> {
     let document = to_document(value)?
@@ -2904,7 +2904,7 @@ fn from_str<T: Deserialize>(text: str): Result<T, DeError> {
 ///     id: u32,
 /// }
 /// let doc = xml.parse("<Item><id>2</id></Item>").unwrap()
-/// let item: Result<Item, DeError> = xml.from_document(doc)
+/// let item: Result<Item, DeError> = xml.from_document(&doc)
 /// assert_eq(item.unwrap().id, 2)
 /// ```
 fn from_document<T: Deserialize>(document: &Document): Result<T, DeError> {

@@ -19,7 +19,7 @@ use pem.{pem_decode, pem_encode}
 /// # let key = PrivateKey.generate_ed25519()
 /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
 /// # builder.dns_name("example.test")
-/// # let cert = builder.self_signed(key).unwrap()
+/// # let cert = builder.self_signed(&key).unwrap()
 ///
 /// let san = cert.extension("2.5.29.17").unwrap()
 /// assert(!san.critical)
@@ -39,7 +39,7 @@ struct Extension : Clone, Eq, Debug {
 /// # let ca_key = PrivateKey.generate_ed25519()
 /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
 /// # ca_builder.ca(Option.None)
-/// # let ca = ca_builder.self_signed(ca_key).unwrap()
+/// # let ca = ca_builder.self_signed(&ca_key).unwrap()
 ///
 /// let bc = ca.basic_constraints.unwrap()
 /// assert(bc.ca)
@@ -199,7 +199,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let back = Certificate.from_der(cert.to_der().as_slice()).unwrap()
     /// assert_eq(back, cert)
@@ -381,7 +381,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let back = Certificate.from_pem(cert.to_pem().as_str()).unwrap()
     /// assert_eq(back.subject.to_string().as_str(), "CN=example.test")
@@ -404,7 +404,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let der = cert.to_der()
     /// assert_eq(der[0], 0x30)
@@ -421,7 +421,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert(cert.to_pem().starts_with("-----BEGIN CERTIFICATE-----\n"))
     /// ```
@@ -437,7 +437,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let tbs = cert.tbs_der()
     /// cert.public_key().unwrap().verify(cert.signature_algorithm, tbs.as_slice(), cert.signature.as_slice()).unwrap()
@@ -454,7 +454,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert_eq(cert.spki_der(), cert.public_key().unwrap().to_spki_der())
     /// ```
@@ -470,7 +470,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert_eq(cert.public_key().unwrap().describe().as_str(), "Ed25519")
     /// ```
@@ -486,7 +486,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert_eq(cert.serial_hex().len(), 32)
     /// ```
@@ -505,7 +505,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert_eq(cert.fingerprint(HashAlg.Sha256).len(), 32)
     /// ```
@@ -521,7 +521,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert(cert.extension("2.5.29.17").is_some())
     /// assert(cert.extension("2.5.29.30").is_none())
@@ -543,7 +543,7 @@ Certificate {
     /// # let ca_key = PrivateKey.generate_ed25519()
     /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
     /// # ca_builder.ca(Option.None)
-    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let ca = ca_builder.self_signed(&ca_key).unwrap()
     ///
     /// assert(ca.is_ca())
     /// ```
@@ -562,7 +562,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert(cert.is_self_issued())
     /// ```
@@ -578,7 +578,7 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// assert(cert.valid_at(DateTime.now()))
     /// assert(!cert.valid_at(DateTime.now().add_seconds(400 * 86400)))
@@ -595,11 +595,11 @@ Certificate {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
-    /// cert.verify_signature(cert.public_key().unwrap()).unwrap()
+    /// cert.verify_signature(&cert.public_key().unwrap()).unwrap()
     /// let other = PrivateKey.generate_ed25519().public_key()
-    /// assert(cert.verify_signature(other).is_err())
+    /// assert(cert.verify_signature(&other).is_err())
     /// ```
     fn verify_signature(&self, key: &PublicKey): Result<(), X509Error> {
         key.verify(self.signature_algorithm, self.tbs.as_slice(), self.signature.as_slice())
@@ -614,12 +614,12 @@ Certificate {
     /// # let ca_key = PrivateKey.generate_ed25519()
     /// # let mut ca_builder = CertificateBuilder.new(Name.parse("CN=Example CA").unwrap(), ca_key.public_key())
     /// # ca_builder.ca(Option.None)
-    /// # let ca = ca_builder.self_signed(ca_key).unwrap()
+    /// # let ca = ca_builder.self_signed(&ca_key).unwrap()
     ///
     /// let key = PrivateKey.generate_ed25519()
-    /// let cert = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key()).sign(ca, ca_key).unwrap()
-    /// cert.verify_signed_by(ca).unwrap()
-    /// assert(ca.verify_signed_by(cert).is_err())
+    /// let cert = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key()).sign(&ca, &ca_key).unwrap()
+    /// cert.verify_signed_by(&ca).unwrap()
+    /// assert(ca.verify_signed_by(&cert).is_err())
     /// ```
     fn verify_signed_by(&self, issuer: &Certificate): Result<(), X509Error> {
         if !issuer.subject.matches(&self.issuer) {
@@ -639,7 +639,7 @@ Certificate {
     /// let key = PrivateKey.generate_ed25519()
     /// let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// builder.dns_name("*.example.test")
-    /// let cert = builder.self_signed(key).unwrap()
+    /// let cert = builder.self_signed(&key).unwrap()
     /// assert(cert.matches_hostname("www.example.test"))
     /// assert(!cert.matches_hostname("a.b.example.test"))
     /// assert(!cert.matches_hostname("example.test"))

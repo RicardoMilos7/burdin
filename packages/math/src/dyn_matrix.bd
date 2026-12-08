@@ -318,7 +318,7 @@ DynMatrix {
     /// # use math
     /// # use math.{DynMatrix, Matrix, Vector}
     /// let a = DynMatrix.from_list(2, 2, List.from([1.0, 2.0, 3.0, 4.0]))
-    /// let p = a.times(DynMatrix.identity(2))
+    /// let p = a.times(&DynMatrix.identity(2))
     /// assert_eq(p.get(1, 0), 3.0)
     /// ```
     fn times(&self, other: &DynMatrix): DynMatrix {
@@ -438,7 +438,7 @@ DynMatrix {
     /// # use math.{DynMatrix, Matrix, Vector}
     /// let a = DynMatrix.from_list(2, 2, List.from([2.0, 0.0, 0.0, 4.0]))
     /// let b = DynMatrix.from_list(2, 1, List.from([2.0, 8.0]))
-    /// let x = a.solve(b).unwrap()
+    /// let x = a.solve(&b).unwrap()
     /// assert_eq(x.get(0, 0), 1.0)
     /// assert_eq(x.get(1, 0), 2.0)
     /// ```

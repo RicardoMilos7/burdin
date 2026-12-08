@@ -1531,7 +1531,7 @@ fn parse(text: str): Result<Value, DeError> {
 /// ```
 /// # use toml
 /// let doc = toml.parse("name = \"Ink\"\nqty = 12\n").unwrap()
-/// assert_eq(toml.render(doc).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
+/// assert_eq(toml.render(&doc).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
 /// ```
 fn render(value: &Value): Result<String, DeError> {
     match *value {
@@ -1877,8 +1877,8 @@ priv struct WFrame {
 ///     qty: u32,
 /// }
 /// let mut writer = toml.Writer.new()
-/// Setting { name: "Ink".to_string(), qty: 12 }.serialize(mut writer).unwrap()
-/// assert_eq(toml.render(writer.document()).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
+/// Setting { name: "Ink".to_string(), qty: 12 }.serialize(&mut writer).unwrap()
+/// assert_eq(toml.render(&writer.document()).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
 /// ```
 struct Writer {
     priv nodes: List<Node>,
@@ -1894,8 +1894,8 @@ Writer {
     ///     qty: u32,
     /// }
     /// let mut writer = toml.Writer.new()
-    /// Setting { qty: 3 }.serialize(mut writer).unwrap()
-    /// assert_eq(toml.render(writer.document()).unwrap().as_str(), "qty = 3\n")
+    /// Setting { qty: 3 }.serialize(&mut writer).unwrap()
+    /// assert_eq(toml.render(&writer.document()).unwrap().as_str(), "qty = 3\n")
     /// ```
     fn new(): Writer {
         let mut nodes = List<Node>.new()
@@ -1957,7 +1957,7 @@ Writer {
     ///     name: String,
     /// }
     /// let mut writer = toml.Writer.new()
-    /// Setting { name: "Ink".to_string() }.serialize(mut writer).unwrap()
+    /// Setting { name: "Ink".to_string() }.serialize(&mut writer).unwrap()
     /// match writer.document() {
     ///     toml.Value.Table(entries) => assert_eq(entries[0].key.as_str(), "name"),
     ///     _ => assert(false),
@@ -2208,8 +2208,8 @@ Writer : Serializer {
 ///     name: String,
 ///     qty: u32,
 /// }
-/// let value = toml.to_value(Setting { name: "Ink".to_string(), qty: 12 }).unwrap()
-/// assert_eq(toml.render(value).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
+/// let value = toml.to_value(&Setting { name: "Ink".to_string(), qty: 12 }).unwrap()
+/// assert_eq(toml.render(&value).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
 /// ```
 fn to_value<T: Serialize>(value: &T): Result<Value, DeError> {
     let mut writer = Writer.new()
@@ -2225,7 +2225,7 @@ fn to_value<T: Serialize>(value: &T): Result<Value, DeError> {
 ///     name: String,
 ///     qty: u32,
 /// }
-/// assert_eq(toml.to_string(Setting { name: "Ink".to_string(), qty: 12 }).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
+/// assert_eq(toml.to_string(&Setting { name: "Ink".to_string(), qty: 12 }).unwrap().as_str(), "name = \"Ink\"\nqty = 12\n")
 /// ```
 fn to_string<T: Serialize>(value: &T): Result<String, DeError> {
     let document = to_value(value)?
@@ -2364,7 +2364,7 @@ priv struct EFrame {
 ///     qty: u32,
 /// }
 /// let doc = toml.parse("name = \"Ink\"\nqty = 12\n").unwrap()
-/// let setting: Result<Setting, DeError> = toml.from_value(doc)
+/// let setting: Result<Setting, DeError> = toml.from_value(&doc)
 /// assert_eq(setting.unwrap().qty, 12)
 /// ```
 struct Reader {
@@ -2724,7 +2724,7 @@ Reader : Deserializer {
 ///     qty: u32,
 /// }
 /// let doc = toml.parse("name = \"Ink\"\nqty = 12\n").unwrap()
-/// let setting: Setting = toml.from_value<Setting>(doc).unwrap()
+/// let setting: Setting = toml.from_value<Setting>(&doc).unwrap()
 /// assert_eq(setting.name.as_str(), "Ink")
 /// ```
 fn from_value<T: Deserialize>(value: &Value): Result<T, DeError> {

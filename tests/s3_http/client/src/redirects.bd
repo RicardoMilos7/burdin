@@ -1,10 +1,10 @@
 // Redirects against the scripted server (spec/http-client.md, HC11 and HC12).
 
 use http
-use support.{Script, Server, body_of, error_text, fetch, header_of, ok, redirect, reply, request_line}
+use support.{Script, Server, body_of, fetch, header_of, ok, redirect, reply, request_line}
 
 /// The request line of the Nth recorded request, as a short `METHOD target`.
-fn short_line(server: Server, n: usize): String {
+fn short_line(server: &Server, n: usize): String {
     let raw = server.request(n)
     let line = request_line(raw.as_str())
     match line.find_str(" HTTP/") {
@@ -24,7 +24,7 @@ fn statuses_for_get() {
     let mut scripts = List<Script>.new()
     scripts.push(script)
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             for name in names {
@@ -45,7 +45,7 @@ fn statuses_for_get() {
         })
     })
     println("redirects shared one connection: accepted {}", server.accepted())
-    println("second request of the last: {}", short_line(server, 9))
+    println("second request of the last: {}", short_line(&server, 9))
 }
 
 /// What a redirect does to the method and the body: `POST` becomes `GET` on 301, 302, and 303 and loses its body; 307
@@ -71,7 +71,7 @@ fn method_matrix() {
     let mut scripts = List<Script>.new()
     scripts.push(script)
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             for (method, status) in cases {
@@ -79,7 +79,7 @@ fn method_matrix() {
                     .unwrap()
                     .header("Content-Type", "text/plain")
                     .body_text("payload")
-                match client.send(request) {
+                match client.send(&request) {
                     Result.Ok(response) => {
                         let mut response = response
                         let _ = response.text()
@@ -99,7 +99,7 @@ fn method_matrix() {
             "{} {} -> {} length={} type={} body={:?}",
             method,
             status.as_str()[0..3].to_string(),
-            short_line(server, n * 2 + 1),
+            short_line(&server, n * 2 + 1),
             header_of(second.as_str(), "content-length"),
             header_of(second.as_str(), "content-type"),
             body_of(second.as_str()),
@@ -120,7 +120,7 @@ fn locations() {
     let mut scripts = List<Script>.new()
     scripts.push(script)
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             for value in values {
@@ -150,11 +150,11 @@ fn limit() {
     let mut scripts = List<Script>.new()
     scripts.push(script)
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = http.Client.new()
             client.max_redirects = 3
-            println("limit: {}", fetch(client.clone(), server.url("/0").as_str()))
+            println("limit: {}", fetch(&client.clone(), server.url("/0").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -169,12 +169,12 @@ fn loops() {
     first.push(Script.new().read().write(redirect("302 Found", "/b").as_str()).read().write(redirect("302 Found", "/a").as_str()))
     first.push(Script.new().read().write(redirect("302 Found", "/x").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(first))
+        s.spawn(|| server.serve(&first))
         s.spawn(|| {
             let client = http.Client.new()
-            println("loop: {}", server.mask(fetch(client.clone(), server.url("/a").as_str()).as_str()))
+            println("loop: {}", server.mask(fetch(&client.clone(), server.url("/a").as_str()).as_str()))
             client.close_idle()
-            println("self loop: {}", server.mask(fetch(client.clone(), server.url("/x").as_str()).as_str()))
+            println("self loop: {}", server.mask(fetch(&client.clone(), server.url("/x").as_str()).as_str()))
             client.close_idle()
             server.settle()
         })
@@ -192,8 +192,8 @@ fn cross_origin() {
     home_scripts.push(Script.new().read().write(redirect("307", other.url("/landed").as_str()).as_str()))
     home_scripts.push(Script.new().read().write(redirect("307", "/local").as_str()).read().write(ok("near").as_str()))
     task.scope(|s| {
-        s.spawn(|| other.serve(other_scripts))
-        s.spawn(|| home.serve(home_scripts))
+        s.spawn(|| other.serve(&other_scripts))
+        s.spawn(|| home.serve(&home_scripts))
         s.spawn(|| {
             let client = http.Client.new()
             let away = http.Request.get(home.url("/start").as_str())
@@ -202,7 +202,7 @@ fn cross_origin() {
                 .header("Cookie", "session=1")
                 .header("Proxy-Authorization", "Basic abc")
                 .header("X-Custom", "kept")
-            match client.send(away) {
+            match client.send(&away) {
                 Result.Ok(response) => {
                     let mut response = response
                     let text = response.text().unwrap()
@@ -215,7 +215,7 @@ fn cross_origin() {
                 .header("Authorization", "Bearer secret")
                 .header("Cookie", "session=1")
                 .header("X-Custom", "kept")
-            match client.send(near) {
+            match client.send(&near) {
                 Result.Ok(response) => {
                     let mut response = response
                     let text = response.text().unwrap()
@@ -231,7 +231,7 @@ fn cross_origin() {
     let landed = other.request(0)
     println(
         "other origin got: {} authorization={} cookie={} proxy={} x-custom={}",
-        short_line(other, 0),
+        short_line(&other, 0),
         header_of(landed.as_str(), "authorization"),
         header_of(landed.as_str(), "cookie"),
         header_of(landed.as_str(), "proxy-authorization"),
@@ -240,7 +240,7 @@ fn cross_origin() {
     let local = home.request(2)
     println(
         "same origin got: {} authorization={} cookie={} x-custom={}",
-        short_line(home, 2),
+        short_line(&home, 2),
         header_of(local.as_str(), "authorization"),
         header_of(local.as_str(), "cookie"),
         header_of(local.as_str(), "x-custom"),
@@ -254,7 +254,7 @@ fn not_followed() {
     scripts.push(Script.new().read().write(reply("302 Found", "Location: /elsewhere\r\n", "moved").as_str()))
     scripts.push(Script.new().read().write(reply("302 Found", "", "no location").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = http.Client.new()
             client.follow_redirects = false
@@ -271,7 +271,7 @@ fn not_followed() {
             }
             client.close_idle()
             let following = http.Client.new()
-            println("no location: {}", fetch(following.clone(), server.url("/").as_str()))
+            println("no location: {}", fetch(&following.clone(), server.url("/").as_str()))
             following.close_idle()
             server.settle()
         })
@@ -286,12 +286,12 @@ fn bad_locations() {
     scripts.push(Script.new().read().write(redirect("302 Found", "ftp://example.test/").as_str()))
     scripts.push(Script.new().read().write(redirect("302 Found", "https://127.0.0.1:1/secure").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
-            println("bad location: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("other scheme: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("to https: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("bad location: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("other scheme: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("to https: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -310,10 +310,10 @@ fn redirect_with_body() {
             .write(ok("landed").as_str()),
     )
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
-            println("redirect with body: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("redirect with body: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })

@@ -10,7 +10,7 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
@@ -98,9 +98,9 @@ fn classify_all(): i32 {
 fn drops(): i32 {
     let mut reached = 0
     'outer: for i in 0..3 {
-        let a = Noisy { id: i }
+        let _a = Noisy { id: i }
         for j in 0..3 {
-            let b = Noisy { id: 10 + j }
+            let _b = Noisy { id: 10 + j }
             if j == 1 {
                 break 'outer
             }
@@ -112,9 +112,9 @@ fn drops(): i32 {
 
 fn drops_continue() {
     'outer: for i in 0..2 {
-        let a = Noisy { id: i }
+        let _a = Noisy { id: i }
         for j in 0..2 {
-            let b = Noisy { id: 20 + j }
+            let _b = Noisy { id: 20 + j }
             continue 'outer
         }
     }

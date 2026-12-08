@@ -7,7 +7,7 @@ import { Code } from '@astrojs/starlight/components';
 import source from '../../../../examples/binary-tree.bd?raw';
 import output from '../../../../examples/binary-tree.out?raw';
 
-Arithmetic expressions stored as a tree. Each child is a `Heap<Expr>`, so the tree owns its nodes. Evaluating and printing both consume the tree.
+Arithmetic expressions stored as a tree. Each child is a `Heap<Expr>`, so the tree owns its nodes. Evaluating and printing both borrow the tree.
 
 <Code code={source} lang="burdin" title="binary-tree.bd" />
 
@@ -24,7 +24,7 @@ $ burdin run binary-tree.bd
 ## What to notice
 
 - `enum Expr` refers to itself through `Heap<Expr>`. Each child is its own box, and the whole tree is freed when its root is dropped.
-- `eval(*a)` reads a child out of its box. The `*` is needed because the box holds the child.
+- `eval` takes `&Expr`, so `eval(&*a)` borrows the child inside its box: `*a` is the child, and `&` borrows it.
 - `show` builds a `String` with interpolation, and it calls itself for each child. See [enums and match](/guide/enums-and-match/).
 
 The source is in the repository at [`website/examples/binary-tree.bd`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/binary-tree.bd). The checker compares its output with the compiler every time the site is checked.

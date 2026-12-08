@@ -10,11 +10,11 @@ struct Square {
 
 Square {
     /// The area of a square.
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.side * self.side
     }
 
-    fn grow(mut self, by: i32) {
+    fn grow(&mut self, by: i32) {
         self.side = self.side + by
     }
 }

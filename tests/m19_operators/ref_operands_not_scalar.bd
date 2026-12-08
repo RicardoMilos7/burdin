@@ -9,7 +9,7 @@ struct Meter {
 }
 
 Meter: Add {
-    fn add(self, other: Meter): Meter {
+    fn add(&self, other: &Meter): Meter {
         Meter { v: self.v + other.v }
     }
 }

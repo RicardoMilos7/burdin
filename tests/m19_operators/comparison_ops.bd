@@ -21,13 +21,13 @@ struct Meter {
 }
 
 Meter: Eq {
-    fn eq(self, other: Meter): bool {
+    fn eq(&self, other: &Meter): bool {
         self.v == other.v
     }
 }
 
 Meter: Ord {
-    fn lt(self, other: Meter): bool {
+    fn lt(&self, other: &Meter): bool {
         self.v < other.v
     }
 }
@@ -39,7 +39,7 @@ struct Rank {
 }
 
 Rank: Ord {
-    fn lt(self, other: Rank): bool {
+    fn lt(&self, other: &Rank): bool {
         self.level < other.level
     }
 }
@@ -49,7 +49,7 @@ struct Key {
 }
 
 Key: Eq {
-    fn eq(self, other: Key): bool {
+    fn eq(&self, other: &Key): bool {
         self.id == other.id
     }
 }

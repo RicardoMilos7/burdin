@@ -361,7 +361,7 @@ Matches {
     ///     #[Positional]
     ///     files: List<String>
     /// }
-    /// let m = Cli.command().try_parse(split_args("--verbose --jobs 3 a b")).unwrap()
+    /// let m = Cli.command().try_parse(&split_args("--verbose --jobs 3 a b")).unwrap()
     /// let cli: Cli = m.deserialize<Cli>().unwrap()
     /// assert(cli.verbose)
     /// assert_eq(cli.jobs, Option.Some(3))

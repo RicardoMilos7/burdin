@@ -42,7 +42,7 @@ Combined with `implements<T, I>()` and `if` on compile-time conditions, a generi
 the interfaces a field implements. Only the taken branch is generated:
 
 ```burdin
-fn show<T>(x: T) {
+fn show<T>(x: &T) {
     for f in T.fields {
         if implements<f.Type, Display>() {
             println("{} = {}", f.name, x.{f.name})
@@ -58,7 +58,7 @@ struct Entry {
 }
 
 fn main() {
-    show(Entry { id: 1, label: String.from("ok") })
+    show(&Entry { id: 1, label: String.from("ok") })
 }
 ```
 
@@ -126,13 +126,13 @@ struct Config {
     port: u16
 }
 
-fn read_field<T, const F: str>(x: T): &T.field<F> {
+fn read_field<T, const F: str>(x: &T): &T.field<F> {
     &x.{F}
 }
 
 fn main() {
     let cfg = Config { host: String.from("localhost"), port: 8080 }
-    println("{} at index {}", read_field<Config, "host">(cfg), Config.field_index<"host">)
+    println("{} at index {}", read_field<Config, "host">(&cfg), Config.field_index<"host">)
 }
 ```
 

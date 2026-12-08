@@ -48,7 +48,7 @@ struct Tally {
 }
 
 Tally {
-    fn check(mut self, name: str, ok: bool, detail: str) {
+    fn check(&mut self, name: str, ok: bool, detail: str) {
         self.cases = self.cases + 1
         if ok {
             println("{}: ok", name)
@@ -58,7 +58,7 @@ Tally {
         }
     }
 
-    fn same(mut self, name: str, what: str, got: str, want: str): bool {
+    fn same(&mut self, name: str, what: str, got: str, want: str): bool {
         if got == want {
             return true
         }
@@ -70,8 +70,8 @@ Tally {
 }
 
 // The variant name of an error, as the fixtures spell it.
-fn error_name(e: X509Error): str {
-    match e {
+fn error_name(e: &X509Error): str {
+    match *e {
         X509Error.Der { offset: _, what: _ } => "Der",
         X509Error.Pem { what: _ } => "Pem",
         X509Error.Malformed { what: _ } => "Malformed",
@@ -139,7 +139,7 @@ fn split_list(field: str): List<String> {
     out
 }
 
-fn join(items: List<String>): String {
+fn join(items: &List<String>): String {
     if items.is_empty() {
         return "-".to_string()
     }
@@ -163,13 +163,13 @@ fn signature_algorithm(name: str): SignatureAlgorithm {
 // ----- der --------------------------------------------------------------------------------------------------------
 
 // Re-encodes every element of a tree with the writer: constructed elements recursively.
-fn reencode(mut r: DerReader, mut w: DerWriter): Result<(), X509Error> {
+fn reencode(r: &mut DerReader, w: &mut DerWriter): Result<(), X509Error> {
     while !r.is_empty() {
         let tlv = r.read_tlv()?
         if tlv.tag & 0x20 != 0 {
             let mut inner_r = DerReader.new(tlv.content.as_slice())
             let mut inner_w = DerWriter.new()
-            reencode(mut inner_r, mut inner_w)?
+            reencode(&mut inner_r, &mut inner_w)?
             w.write_constructed_full(tlv.tag, tlv.tag_number, inner_w)
         } else {
             w.write_tlv_full(tlv.tag, tlv.tag_number, tlv.content.as_slice())
@@ -195,7 +195,7 @@ fn der_value(kind: str, data: [u8]): Result<String, X509Error> {
         }
         "tree" => {
             let mut w = DerWriter.new()
-            reencode(mut r, mut w)?
+            reencode(&mut r, &mut w)?
             if w.finish() == data.to_list() {
                 "roundtrip".to_string()
             } else {
@@ -208,7 +208,7 @@ fn der_value(kind: str, data: [u8]): Result<String, X509Error> {
     Result.Ok(value)
 }
 
-fn run_der(mut t: Tally, p: List<String>) {
+fn run_der(t: &mut Tally, p: &List<String>) {
     let name = p[0].as_str()
     let data = hex_decode(p[2].as_str()).unwrap()
     let want = p[3].as_str()
@@ -247,15 +247,15 @@ fn load_public(path: str): Result<PublicKey, X509Error> {
 }
 
 // The re-encoding of a key in the form of the file's first block, or None for a form not re-encoded here.
-fn reencoded_private(key: PrivateKey, label: str): Option<List<u8>> {
+fn reencoded_private(key: &PrivateKey, label: str): Option<List<u8>> {
     match label {
         "PRIVATE KEY" => Option.Some(key.to_pkcs8_der()),
-        "RSA PRIVATE KEY" => match key {
+        "RSA PRIVATE KEY" => match *key {
             PrivateKey.Rsa(k) => Option.Some(k.to_pkcs1_der()),
             // lint: allow(else_on_local_enum)
             else => Option.None,
         }
-        "EC PRIVATE KEY" => match key {
+        "EC PRIVATE KEY" => match *key {
             PrivateKey.Ec(k) => Option.Some(k.to_sec1_der()),
             // lint: allow(else_on_local_enum)
             else => Option.None,
@@ -264,7 +264,7 @@ fn reencoded_private(key: PrivateKey, label: str): Option<List<u8>> {
     }
 }
 
-fn run_key(mut t: Tally, dir: str, p: List<String>) {
+fn run_key(t: &mut Tally, dir: str, p: &List<String>) {
     let name = p[0].as_str()
     let path = path_in(dir, "keys", p[1].as_str())
     let form = p[2].as_str()
@@ -290,7 +290,7 @@ fn run_key(mut t: Tally, dir: str, p: List<String>) {
                 let wrong = PrivateKey.from_pem_encrypted(sealed.as_str(), "other")
                 let wrong_name = match wrong {
                     Result.Ok(_) => "ok",
-                    Result.Err(e) => error_name(e),
+                    Result.Err(e) => error_name(&e),
                 }
                 if !t.same(name, "wrong password", wrong_name, "BadPassword") {
                     return
@@ -299,7 +299,7 @@ fn run_key(mut t: Tally, dir: str, p: List<String>) {
                 if password == "-" && path.ends_with(".pem") {
                     let blocks = pem_decode(read_text(path.as_str()).as_str()).unwrap()
                     let last = blocks[blocks.len() - 1].clone()
-                    match reencoded_private(k, last.label.as_str()) {
+                    match reencoded_private(&k, last.label.as_str()) {
                         Option.Some(der) => {
                             if !t.same(name, "re-encoding", der.to_hex().as_str(), last.data.to_hex().as_str()) {
                                 return
@@ -337,7 +337,7 @@ fn run_key(mut t: Tally, dir: str, p: List<String>) {
                 pk
             }
             Result.Err(e) => {
-                t.check(name, kind == format("error:{}", error_name(e)).as_str(), format("{}", e).as_str())
+                t.check(name, kind == format("error:{}", error_name(&e)).as_str(), format("{}", e).as_str())
                 return
             }
         }
@@ -378,7 +378,7 @@ fn run_key(mut t: Tally, dir: str, p: List<String>) {
                 k
             }
             Result.Err(e) => {
-                t.check(name, kind == format("error:{}", error_name(e)).as_str(), format("{}", e).as_str())
+                t.check(name, kind == format("error:{}", error_name(&e)).as_str(), format("{}", e).as_str())
                 return
             }
         }
@@ -418,7 +418,7 @@ fn load_cert(dir: str, name: str): Certificate {
     }
 }
 
-fn describe_bc(c: Certificate): String {
+fn describe_bc(c: &Certificate): String {
     match c.basic_constraints.clone() {
         Option.Some(bc) => {
             if !bc.ca {
@@ -433,7 +433,7 @@ fn describe_bc(c: Certificate): String {
     }
 }
 
-fn run_cert(mut t: Tally, dir: str, p: List<String>) {
+fn run_cert(t: &mut Tally, dir: str, p: &List<String>) {
     let name = p[0].as_str()
     let text = read_text(path_in(dir, "certs", p[1].as_str()).as_str())
     let c = match Certificate.from_pem(text.as_str()) {
@@ -470,7 +470,7 @@ fn run_cert(mut t: Tally, dir: str, p: List<String>) {
     }
     let key = match c.public_key() {
         Result.Ok(k) => k.describe(),
-        Result.Err(e) => format("error:{}", error_name(e)),
+        Result.Err(e) => format("error:{}", error_name(&e)),
     }
     let fields = [
         ("version", c.version.to_string(), 2 as usize),
@@ -481,10 +481,10 @@ fn run_cert(mut t: Tally, dir: str, p: List<String>) {
         ("not_after", c.not_after.to_string(), 7),
         ("signature", c.signature_algorithm.name(), 8),
         ("key", key, 9),
-        ("sans", join(sans), 10),
-        ("basic_constraints", describe_bc(c), 11),
-        ("key_usage", join(ku), 12),
-        ("ext_key_usage", join(eku), 13),
+        ("sans", join(&sans), 10),
+        ("basic_constraints", describe_bc(&c), 11),
+        ("key_usage", join(&ku), 12),
+        ("ext_key_usage", join(&eku), 13),
         ("subject_key_id", ski, 14),
         ("authority_key_id", aki, 15),
         ("sha256", c.fingerprint(HashAlg.Sha256).to_hex(), 16),
@@ -502,7 +502,7 @@ fn run_cert(mut t: Tally, dir: str, p: List<String>) {
 
 // ----- CRLs -------------------------------------------------------------------------------------------------------
 
-fn run_crl(mut t: Tally, dir: str, p: List<String>) {
+fn run_crl(t: &mut Tally, dir: str, p: &List<String>) {
     let name = p[0].as_str()
     let crl = match Crl.from_pem(read_text(path_in(dir, "crl", p[1].as_str()).as_str()).as_str()) {
         Result.Ok(c) => c,
@@ -532,12 +532,12 @@ fn run_crl(mut t: Tally, dir: str, p: List<String>) {
         || !t.same(name, "this_update", crl.this_update.to_string().as_str(), p[3].as_str())
         || !t.same(name, "next_update", next.as_str(), p[4].as_str())
         || !t.same(name, "number", number.as_str(), p[5].as_str())
-        || !t.same(name, "revoked", join(revoked).as_str(), p[6].as_str()) {
+        || !t.same(name, "revoked", join(&revoked).as_str(), p[6].as_str()) {
         return
     }
-    let signed = crl.verify_signature(issuer.public_key().unwrap()).is_ok()
+    let signed = crl.verify_signature(&issuer.public_key().unwrap()).is_ok()
     let other = Certificate.from_pem(read_text(path_in(dir, "certs", "untrusted_root.pem").as_str()).as_str()).unwrap()
-    let wrong = crl.verify_signature(other.public_key().unwrap()).is_ok()
+    let wrong = crl.verify_signature(&other.public_key().unwrap()).is_ok()
     let again = Crl.from_pem(crl.to_pem().as_str()).unwrap() == crl
     t.check(
         name,
@@ -548,7 +548,7 @@ fn run_crl(mut t: Tally, dir: str, p: List<String>) {
 
 // ----- CSRs -------------------------------------------------------------------------------------------------------
 
-fn run_csr(mut t: Tally, dir: str, p: List<String>) {
+fn run_csr(t: &mut Tally, dir: str, p: &List<String>) {
     let name = p[0].as_str()
     let csr = match Csr.from_pem(read_text(path_in(dir, "csr", p[1].as_str()).as_str()).as_str()) {
         Result.Ok(c) => c,
@@ -563,19 +563,19 @@ fn run_csr(mut t: Tally, dir: str, p: List<String>) {
     }
     if !t.same(name, "subject", csr.subject.to_string().as_str(), p[2].as_str())
         || !t.same(name, "key", csr.public_key().unwrap().describe().as_str(), p[3].as_str())
-        || !t.same(name, "sans", join(sans).as_str(), p[4].as_str()) {
+        || !t.same(name, "sans", join(&sans).as_str(), p[4].as_str()) {
         return
     }
     let verdict = match csr.verify() {
         Result.Ok(()) => "ok".to_string(),
-        Result.Err(e) => format("error:{}", error_name(e)),
+        Result.Err(e) => format("error:{}", error_name(&e)),
     }
     t.check(name, verdict.as_str() == p[5].as_str(), format("verify: got {} want {}", verdict, p[5]).as_str())
 }
 
 // ----- PKCS#12 ----------------------------------------------------------------------------------------------------
 
-fn run_p12(mut t: Tally, dir: str, p: List<String>) {
+fn run_p12(t: &mut Tally, dir: str, p: &List<String>) {
     let name = p[0].as_str()
     let data = read_bytes(path_in(dir, "p12", p[1].as_str()).as_str())
     let password = if p[2].as_str() == "-" { "" } else { p[2].as_str() }
@@ -605,7 +605,7 @@ fn run_p12(mut t: Tally, dir: str, p: List<String>) {
             )
         }
         Result.Err(e) => {
-            let got = format("error:{}", error_name(e))
+            let got = format("error:{}", error_name(&e))
             t.check(name, got.as_str() == p[3].as_str(), format("got {} ({}) want {}", got, e, p[3]).as_str())
         }
     }
@@ -613,7 +613,7 @@ fn run_p12(mut t: Tally, dir: str, p: List<String>) {
 
 // ----- path validation --------------------------------------------------------------------------------------------
 
-fn run_verify(mut t: Tally, dir: str, p: List<String>) {
+fn run_verify(t: &mut Tally, dir: str, p: &List<String>) {
     let name = p[0].as_str()
     let leaf = load_cert(dir, p[1].as_str())
     let mut intermediates = List<Certificate>.new()
@@ -653,16 +653,16 @@ fn run_verify(mut t: Tally, dir: str, p: List<String>) {
             }
         }
     }
-    let got = match verify_chain(leaf, intermediates.as_slice(), store, options) {
+    let got = match verify_chain(&leaf, intermediates.as_slice(), &store, &options) {
         Result.Ok(path) => format("ok:{}", path.len()),
-        Result.Err(e) => error_name(e).to_string(),
+        Result.Err(e) => error_name(&e).to_string(),
     }
     t.check(name, got.as_str() == p[8].as_str(), format("got {} want {}", got, p[8]).as_str())
 }
 
 // ----- generate ---------------------------------------------------------------------------------------------------
 
-fn write_out(dir: str, file: str, text: String) {
+fn write_out(dir: str, file: str, text: &String) {
     write_file(format("{}/{}", dir, file).as_str(), text.as_str()).unwrap()
 }
 
@@ -679,7 +679,7 @@ fn generate(dir: str, rsa_key_path: str) {
     rb.validity(start, end)
     rb.ca(Option.None)
     rb.key_usage([KU_KEY_CERT_SIGN, KU_CRL_SIGN])
-    let root = rb.self_signed(root_key).unwrap()
+    let root = rb.self_signed(&root_key).unwrap()
 
     let inter_key = PrivateKey.generate_ec(Curve.P384)
     let mut ib = CertificateBuilder.new(
@@ -689,7 +689,7 @@ fn generate(dir: str, rsa_key_path: str) {
     ib.validity(start, end)
     ib.ca(Option.Some(0))
     ib.key_usage([KU_KEY_CERT_SIGN, KU_CRL_SIGN])
-    let inter = ib.sign(root, root_key).unwrap()
+    let inter = ib.sign(&root, &root_key).unwrap()
 
     let leaf_key = PrivateKey.generate_ec(Curve.P256)
     let mut lb = CertificateBuilder.new(Name.parse("CN=generated.example.test").unwrap(), leaf_key.public_key())
@@ -699,50 +699,50 @@ fn generate(dir: str, rsa_key_path: str) {
     lb.extended_key_usage(EKU_SERVER_AUTH)
     lb.dns_name("generated.example.test")
     lb.dns_name("192.0.2.77")
-    let leaf = lb.sign(inter, inter_key).unwrap()
+    let leaf = lb.sign(&inter, &inter_key).unwrap()
 
     let rsa_key = PrivateKey.from_pem(read_text(rsa_key_path).as_str()).unwrap()
     let mut rsab = CertificateBuilder.new(Name.parse("CN=Generated RSA Root").unwrap(), rsa_key.public_key())
     rsab.validity(start, end)
     rsab.ca(Option.None)
-    let rsa_root = rsab.self_signed(rsa_key).unwrap()
+    let rsa_root = rsab.self_signed(&rsa_key).unwrap()
     let mut pssb = CertificateBuilder.new(Name.parse("CN=Generated RSA-PSS").unwrap(), rsa_key.public_key())
     pssb.validity(start, end)
     pssb.signature_algorithm = Option.Some(SignatureAlgorithm.RsaPss { hash: HashAlg.Sha256, salt_len: 32 })
-    let pss = pssb.self_signed(rsa_key).unwrap()
+    let pss = pssb.self_signed(&rsa_key).unwrap()
 
     let (self_signed, _) = generate_self_signed(["localhost", "127.0.0.1", "::1"], 30).unwrap()
 
     let mut cb = CsrBuilder.new(Name.parse("CN=csr.example.test,O=Burdin").unwrap())
     cb.add_san(GeneralName.Dns("csr.example.test".to_string()))
-    let csr = cb.sign(leaf_key).unwrap()
+    let csr = cb.sign(&leaf_key).unwrap()
 
     let mut crlb = CrlBuilder.new(DateTime.new(2025, 6, 1, 0, 0, 0).unwrap(), end)
     crlb.number(42)
     crlb.revoke(leaf.serial.as_slice(), DateTime.new(2025, 6, 1, 0, 0, 0).unwrap(), Option.Some(1))
-    let crl = crlb.sign(inter, inter_key).unwrap()
+    let crl = crlb.sign(&inter, &inter_key).unwrap()
 
-    write_out(dir, "root.pem", root.to_pem())
-    write_out(dir, "inter.pem", inter.to_pem())
-    write_out(dir, "leaf.pem", leaf.to_pem())
-    write_out(dir, "rsa_root.pem", rsa_root.to_pem())
-    write_out(dir, "pss.pem", pss.to_pem())
-    write_out(dir, "self_signed.pem", self_signed.to_pem())
-    write_out(dir, "csr.pem", csr.to_pem())
-    write_out(dir, "crl.pem", crl.to_pem())
-    write_out(dir, "leaf.key", leaf_key.to_pem())
-    write_out(dir, "leaf_encrypted.key", leaf_key.to_pem_encrypted("generated", 2048).unwrap())
-    write_out(dir, "ed25519.key", root_key.to_pem())
-    write_out(dir, "p384.key", inter_key.to_pem())
+    write_out(dir, "root.pem", &root.to_pem())
+    write_out(dir, "inter.pem", &inter.to_pem())
+    write_out(dir, "leaf.pem", &leaf.to_pem())
+    write_out(dir, "rsa_root.pem", &rsa_root.to_pem())
+    write_out(dir, "pss.pem", &pss.to_pem())
+    write_out(dir, "self_signed.pem", &self_signed.to_pem())
+    write_out(dir, "csr.pem", &csr.to_pem())
+    write_out(dir, "crl.pem", &crl.to_pem())
+    write_out(dir, "leaf.key", &leaf_key.to_pem())
+    write_out(dir, "leaf_encrypted.key", &leaf_key.to_pem_encrypted("generated", 2048).unwrap())
+    write_out(dir, "ed25519.key", &root_key.to_pem())
+    write_out(dir, "p384.key", &inter_key.to_pem())
     match inter_key {
-        PrivateKey.Ec(k) => write_out(dir, "p384_sec1.key", pem_encode("EC PRIVATE KEY", k.to_sec1_der().as_slice())),
+        PrivateKey.Ec(k) => write_out(dir, "p384_sec1.key", &pem_encode("EC PRIVATE KEY", k.to_sec1_der().as_slice())),
         // lint: allow(else_on_local_enum)
         else => {}
     }
     let rsa_gen = PrivateKey.generate_rsa(2048).unwrap()
-    write_out(dir, "rsa_generated.key", rsa_gen.to_pem())
+    write_out(dir, "rsa_generated.key", &rsa_gen.to_pem())
     let cas = [inter.clone(), root.clone()]
-    let p12 = pkcs12_export(leaf_key.clone(), leaf.clone(), cas[0..2], "generated", 2048).unwrap()
+    let p12 = pkcs12_export(&leaf_key.clone(), &leaf.clone(), cas[0..2], "generated", 2048).unwrap()
     write(format("{}/bundle.p12", dir).as_str(), p12.as_slice()).unwrap()
     // The package accepts its own chain, and sees the leaf revoked by its own CRL.
     let mut store = TrustStore.new()
@@ -751,11 +751,11 @@ fn generate(dir: str, rsa_key_path: str) {
     ints.push(inter.clone())
     let mut options = VerifyOptions.at(DateTime.new(2030, 1, 1, 0, 0, 0).unwrap())
     options.hostname = Option.Some("192.0.2.77".to_string())
-    let ok = verify_chain(leaf, ints.as_slice(), store, options).is_ok()
+    let ok = verify_chain(&leaf, ints.as_slice(), &store, &options).is_ok()
     options.crls.push(crl)
-    let revoked = match verify_chain(leaf, ints.as_slice(), store, options) {
+    let revoked = match verify_chain(&leaf, ints.as_slice(), &store, &options) {
         Result.Ok(_) => "ok",
-        Result.Err(e) => error_name(e),
+        Result.Err(e) => error_name(&e),
     }
     println("generated: chain {} revoked {}", ok, revoked)
 }
@@ -781,13 +781,13 @@ fn main() {
         }
         let p: List<String> = trimmed.split("|").collect()
         match mode.as_str() {
-            "der" => run_der(mut t, p),
-            "key" => run_key(mut t, dir.as_str(), p),
-            "cert" => run_cert(mut t, dir.as_str(), p),
-            "crl" => run_crl(mut t, dir.as_str(), p),
-            "csr" => run_csr(mut t, dir.as_str(), p),
-            "p12" => run_p12(mut t, dir.as_str(), p),
-            "verify" => run_verify(mut t, dir.as_str(), p),
+            "der" => run_der(&mut t, &p),
+            "key" => run_key(&mut t, dir.as_str(), &p),
+            "cert" => run_cert(&mut t, dir.as_str(), &p),
+            "crl" => run_crl(&mut t, dir.as_str(), &p),
+            "csr" => run_csr(&mut t, dir.as_str(), &p),
+            "p12" => run_p12(&mut t, dir.as_str(), &p),
+            "verify" => run_verify(&mut t, dir.as_str(), &p),
             _ => panic("unknown mode {mode}"),
         }
     }

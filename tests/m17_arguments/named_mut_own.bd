@@ -11,18 +11,18 @@
 struct Counter { value: i32 }
 
 Counter {
-    fn add(mut self, amount: i32): i32 {
+    fn add(&mut self, amount: i32): i32 {
         self.value = self.value + amount
         self.value
     }
 }
 
-fn fill(mut list: List<i32>, first: i32, second: i32) {
+fn fill(list: &mut List<i32>, first: i32, second: i32) {
     list.push(first)
     list.push(second)
 }
 
-fn take(own s: String, extra: i32 = 1): i32 {
+fn take(s: String, extra: i32 = 1): i32 {
     s.len() as i32 + extra
 }
 
@@ -30,7 +30,7 @@ fn main() {
     let mut c = Counter { value: 1 }
     println("{}", c.add(amount: 5))
     let mut xs = List<i32>.new()
-    fill(mut xs, second: 2, first: 1)
+    fill(&mut xs, second: 2, first: 1)
     println("{}", xs.len())
     println("{}", xs[1])
     println("{}", take(s: String.from("abc")))

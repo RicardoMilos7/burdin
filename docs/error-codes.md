@@ -352,7 +352,7 @@ struct Thing {
     id: i32
 }
 
-fn take(own t: Thing) {}
+fn take(t: Thing) {}
 
 fn main() {
     let t = Thing { id: 1 }
@@ -362,31 +362,31 @@ fn main() {
 ```
 <!-- /error-example -->
 
-**How to fix:** do not use the value after moving it. Pass it by reference (a read-only or `mut` parameter) if the
+**How to fix:** do not use the value after moving it. Pass it by reference (a `&T` or `&mut T` parameter) if the
 callee only needs to look at it, clone it first, or reorder the statements so the move is the last use.
 
 ## E0101: Move out of borrowed content
 
-The value is only borrowed here: a read-only parameter, a `mut` parameter, a `self` receiver, a binding from a
+The value is only borrowed here: a `&T` or `&mut T` parameter, a `&self` receiver, a binding from a
 borrowed `match` scrutinee, a view, or an element read through a user type's `Index` implementation (which returns
 a borrowed reference). The callee does not own it, so it cannot give it away.
 
 <!-- error-example: E0101 -->
 ```burdin
-fn eat(own s: String) {}
+fn eat(s: String) {}
 
-fn touch(s: String) {
-    eat(s) //~ E0101
+fn touch(s: &String) {
+    eat(*s) //~ E0101
 }
 
 fn main() {
-    touch(String.from("x"))
+    touch(&String.from("x"))
 }
 ```
 <!-- /error-example -->
 
-**How to fix:** take the parameter as `own` if the function is supposed to consume it, or clone the value before
-moving the clone.
+**How to fix:** take the parameter by value (`s: String`) if the function is supposed to consume it, or clone the
+value before moving the clone.
 
 ## E0103: Partial move out of a type that implements `Drop`
 
@@ -404,7 +404,7 @@ struct Outer {
 }
 
 Outer: Drop {
-    fn drop(mut self) {}
+    fn drop(&mut self) {}
 }
 
 fn main() {
@@ -428,7 +428,7 @@ struct Thing {
     id: i32
 }
 
-fn take(own t: Thing) {}
+fn take(t: Thing) {}
 
 fn main() {
     let t = Thing { id: 1 }
@@ -444,8 +444,8 @@ instead of inside it.
 
 ## E0110: Exclusivity violation in a call
 
-Two arguments of the same call mention overlapping places, and one of them is borrowed exclusively (`mut`, `own`,
-or a `mut self` receiver). The other argument's span is attached as a note.
+Two arguments of the same call mention overlapping places, and one of them is moved or borrowed exclusively (`&mut`
+or a `&mut self` receiver). The other argument's span is attached as a note.
 
 <!-- error-example: E0110 -->
 ```burdin
@@ -453,13 +453,13 @@ struct Counter {
     n: i32
 }
 
-fn add_to(mut c: Counter, amount: i32) {
+fn add_to(c: &mut Counter, amount: i32) {
     c.n = c.n + amount
 }
 
 fn main() {
     let mut c = Counter { n: 1 }
-    add_to(mut c, c.n) //~ E0110
+    add_to(&mut c, c.n) //~ E0110
 }
 ```
 <!-- /error-example -->
@@ -478,13 +478,13 @@ struct Pair {
     b: i32
 }
 
-fn first_of(p: Pair): &i32 {
+fn first_of(p: &Pair): &i32 {
     &p.a
 }
 
 fn main() {
     let mut p = Pair { a: 1, b: 2 }
-    let r = first_of(p)
+    let r = first_of(&p)
     p.a = 5 //~ E0111
     println((*r).to_string())
 }
@@ -502,8 +502,8 @@ above the assignment, or by copying the value out instead of holding a view.
 ## E0113: Mutable use of an immutable place
 
 An operation needs to mutate a place, but the place cannot be mutated: the binding is not `mut`, the place is a
-read-only parameter or pattern binding, a `&mut` is taken from an immutable place, or an index assignment needs the
-user type's `IndexMut` implementation and the receiver is not mutable.
+`&T` parameter or a read-only pattern binding, a `&mut` is taken from an immutable place, or an index assignment
+needs the user type's `IndexMut` implementation and the receiver is not mutable.
 
 <!-- error-example: E0113 -->
 ```burdin
@@ -511,27 +511,34 @@ struct Counter {
     n: i32
 }
 
-fn bump(mut c: Counter) {
+fn bump(c: &mut Counter) {
     c.n = c.n + 1
 }
 
 fn main() {
     let c = Counter { n: 0 }
-    bump(mut c) //~ E0113
+    bump(&mut c) //~ E0113
 }
 ```
 <!-- /error-example -->
 
-**How to fix:** declare the binding with `let mut`, or make the root of the place mutable. A `mut` argument at the
+**How to fix:** declare the binding with `let mut`, or make the root of the place mutable. A `&mut` argument at the
 call site only says the callee may mutate; the binding itself must still be mutable.
 
 ## E0114: Missing `mut` marker
 
 The parameter is declared `mut`, so every call must mark the argument with `mut` as well (CV2). The call is passed
-plainly here.
+plainly here. Only editions before 2027 have the marker: edition 2027 writes the borrow, `bump(&mut c)`, and a plain
+argument there is E0003.
 
-<!-- error-example: E0114 -->
+<!-- error-example: E0114 target=. -->
 ```burdin
+// --- burdin.toml ---
+[package]
+name = "app"
+edition = "2024"
+
+// --- src/main.bd ---
 struct Counter {
     n: i32
 }
@@ -553,10 +560,16 @@ of `mut ` at the argument's position.
 ## E0115: `mut` marker on a non-`mut` parameter
 
 The argument is marked `mut`, but the parameter is read-only or `own`, and only a named `mut` parameter takes the
-marker at the call site (CV3).
+marker at the call site (CV3). Only editions before 2027 have the marker: at edition 2027 it is E0001.
 
-<!-- error-example: E0115 -->
+<!-- error-example: E0115 target=. -->
 ```burdin
+// --- burdin.toml ---
+[package]
+name = "app"
+edition = "2024"
+
+// --- src/main.bd ---
 struct P {
     id: i32
 }
@@ -604,7 +617,7 @@ struct Counter {
     n: i32
 }
 
-fn pick(a: Counter, b: Counter, first: bool): &i32 { //~ E0121
+fn pick(a: &Counter, b: &Counter, first: bool): &i32 { //~ E0121
     if first { &a.n } else { &b.n }
 }
 
@@ -617,7 +630,7 @@ string literal is the one result that needs no parameter.
 
 ## E0122: Returned reference points to a local
 
-A returned reference or view points at storage that dies when the function returns: a local, an `own` parameter
+A returned reference or view points at storage that dies when the function returns: a local, a by-value parameter
 (which is dropped), or a temporary.
 
 <!-- error-example: E0122 -->
@@ -626,13 +639,13 @@ struct Counter {
     n: i32
 }
 
-fn make(own c: Counter): &i32 { &c.n } //~ E0122
+fn make(c: Counter): &i32 { &c.n } //~ E0122
 
 fn main() {}
 ```
 <!-- /error-example -->
 
-**How to fix:** return an owned value, or return a view derived from a read-only or `mut` parameter, whose storage
+**How to fix:** return an owned value, or return a view derived from a `&T` or `&mut T` parameter, whose storage
 belongs to the caller.
 
 ## E0123: View outlives the storage it borrows from
@@ -647,18 +660,18 @@ struct Pair {
     b: i32
 }
 
-fn first_of(p: Pair): &i32 {
+fn first_of(p: &Pair): &i32 {
     &p.a
 }
 
 fn main() {
-    let r = first_of(Pair { a: 1, b: 2 }) //~ E0123
+    let r = first_of(&Pair { a: 1, b: 2 }) //~ E0123
 }
 ```
 <!-- /error-example -->
 
 **How to fix:** keep the source in a local that outlives the view (`let pair = Pair { a: 1, b: 2 }` and then
-`first_of(pair)`), or store an owned value instead of a view.
+`first_of(&pair)`), or store an owned value instead of a view.
 
 ## E0130: Derive requirement not met
 
@@ -672,7 +685,7 @@ struct Bad: Copy, Clone { //~ E0130
 }
 
 Bad: Drop {
-    fn drop(mut self) {}
+    fn drop(&mut self) {}
 }
 
 fn main() {}
@@ -1117,7 +1130,7 @@ struct W<T> {
     v: T,
 }
 
-fn deep<T>(own x: T, n: i32): i32 {
+fn deep<T>(x: T, n: i32): i32 {
     if n == 0 {
         0
     } else {
@@ -1199,7 +1212,7 @@ fn main() {
 `{}` needs the value's type to implement `Display`, and `{:?}` needs `Debug`. Integers, floats, `bool`, `char`,
 `str`, and `String` implement both; `()` and the compound types (tuples of 2 to 4, `Option`, `Result`, `List`,
 `Heap`) implement `Debug` when their parts do; a struct or enum implements them with an impl block or, for `Debug`
-only, with `struct T: Debug`. A type parameter needs the interface as a bound (`fn show<T: Display>(value: T)`).
+only, with `struct T: Debug`. A type parameter needs the interface as a bound (`fn show<T: Display>(value: &T)`).
 
 <!-- error-example: E0193 -->
 ```burdin
@@ -1212,8 +1225,8 @@ struct Shown {
 }
 
 Shown: Display {
-    fn fmt(self, mut f: Formatter) {
-        self.id.fmt(mut f)
+    fn fmt(&self, f: &mut Formatter) {
+        self.id.fmt(f)
     }
 }
 
@@ -1228,7 +1241,7 @@ fn main() {
 ```
 <!-- /error-example -->
 
-**How to fix:** write `Type: Display { fn fmt(self, mut f: Formatter) { ... } }`, or add `Debug` to the
+**How to fix:** write `Type: Display { fn fmt(&self, f: &mut Formatter) { ... } }`, or add `Debug` to the
 interfaces after the type's name, or use `{:?}` when the type only implements `Debug`. A generic function adds the bound
 (`<T: Display>`). When the message says the type implements `Debug`, `{:?}` formats it.
 
@@ -1456,22 +1469,22 @@ fn main() {}
 A parameter written `name: Type = expr` declares a value the call may omit. The default is checked and evaluated once
 at compile time at the declaration against the parameter's type, with the same rules as `const`, and the function's
 parameters and `self` are not in scope in it. A default may not depend on a type parameter, may not be declared on a
-`mut` parameter (which is the caller's place, not a value), may not appear in an interface method signature (shared by
+`&mut` parameter (which is the caller's place, not a value), may not appear in an interface method signature (shared by
 every implementation), and may not appear in an `extern "C"` declaration. The parameters with defaults must be the
 trailing ones: a default before a required parameter would make a positional call ambiguous. `spec/arguments.md`
 AG1-AG3 and AG5.
 
 <!-- error-example: E0213 -->
 ```burdin
-fn update(mut total: i32 = 0) { //~ E0213
-    total = total + 1
+fn update(total: &mut i32 = 0) { //~ E0213
+    *total = *total + 1
 }
 
 fn main() {}
 ```
 <!-- /error-example -->
 
-**How to fix:** write the value at the call site, declare the parameter without `mut` if it does not need to
+**How to fix:** write the value at the call site, declare the parameter without `&mut` if it does not need to
 write back, move the parameters with defaults to the end of the list, and use only constants from the enclosing
 module in the default.
 
@@ -2068,11 +2081,11 @@ struct Holder repr(C) {
     loose: Loose
 }
 
-extern "C" fn holder_value(own h: CPtr<Holder>): i32 { //~ E0263
+extern "C" fn holder_value(h: CPtr<Holder>): i32 { //~ E0263
     0
 }
 
-extern "C" fn int(own x: i32): i32 { //~ E0263
+extern "C" fn int(x: i32): i32 { //~ E0263
     x
 }
 
@@ -2287,14 +2300,20 @@ the line is never a comment: a shebang below the first line is almost always a p
 
 A warning. The package's edition still accepts the form, but the next edition removes it (`spec/fix.md`, FX11). A
 package names its edition in `burdin.toml` (`[package] edition = "2024"`; a package that names none, and a one-file
-target, is edition 2024). The warning carries a machine-applicable fix that writes the form every edition accepts,
+target, is edition 2027). The warning carries a machine-applicable fix that writes the form every edition accepts,
 with the same behavior. Edition 2024 deprecates `unimplemented()`; edition 2026 removes it, and a call there is
 E0002 with the same fix. Edition 2026 deprecates the parameter forms edition 2027 replaces with reference parameters
 (`own`, `mut` parameters and receivers, the `mut` argument marker, and a bare parameter or receiver that edition 2027
 makes owned); edition 2027 removes them (`spec/reference-parameters.md`), and `burdin fix --migrate` rewrites a package.
 
-<!-- warning-example: E0301 -->
+<!-- warning-example: E0301 target=. -->
 ```burdin
+// --- burdin.toml ---
+[package]
+name = "app"
+edition = "2024"
+
+// --- src/main.bd ---
 fn later(): i32 {
     unimplemented() //~ E0301
 }

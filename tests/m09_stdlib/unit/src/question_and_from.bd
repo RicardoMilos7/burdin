@@ -20,7 +20,7 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.id)
     }
 }
@@ -39,8 +39,8 @@ fn checked_num(s: str): Result<i32, AppError> {
     Result.Ok(n)
 }
 
-fn describe(r: Result<i32, AppError>): str {
-    match r {
+fn describe(r: &Result<i32, AppError>): str {
+    match *r {
         Result.Ok(_) => "ok",
         Result.Err(AppError.Parse(ParseError.Empty)) => "empty",
         Result.Err(AppError.Parse(ParseError.NotNumber)) => "not a number",
@@ -62,10 +62,10 @@ fn with_cleanup(fail: bool): Result<i32, ParseError> {
 }
 
 test "? converts the error through From" {
-    assert_eq(describe(checked_num("42")), "ok")?
-    assert_eq(describe(checked_num("")), "empty")?
-    assert_eq(describe(checked_num("abc")), "not a number")?
-    assert_eq(describe(checked_num("500")), "too big")?
+    assert_eq(describe(&checked_num("42")), "ok")?
+    assert_eq(describe(&checked_num("")), "empty")?
+    assert_eq(describe(&checked_num("abc")), "not a number")?
+    assert_eq(describe(&checked_num("500")), "too big")?
 }
 
 test "? on Option" {

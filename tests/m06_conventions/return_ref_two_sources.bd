@@ -4,7 +4,7 @@ struct Counter {
     n: i32
 }
 
-fn pick(a: Counter, b: Counter, first: bool): &i32 { //~ E0121
+fn pick(a: &Counter, b: &Counter, first: bool): &i32 { //~ E0121
     if first { &a.n } else { &b.n }
 }
 

@@ -16,7 +16,7 @@ struct Key : Hash {
 }
 
 Key : Eq {
-    fn eq(self, other: Key): bool {
+    fn eq(&self, other: &Key): bool {
         unsafe { EQ_CALLS = EQ_CALLS + 1 }
         self.id == other.id
     }
@@ -27,7 +27,7 @@ struct Lonely : Hash {
 }
 
 Lonely : Eq {
-    fn eq(self, other: Lonely): bool {
+    fn eq(&self, other: &Lonely): bool {
         unsafe { EQ_CALLS = EQ_CALLS + 1 }
         false
     }
@@ -47,13 +47,13 @@ test "upsert probes once on both paths" {
     m.upsert(Key { id: 1 }, 10, bump)
     // A miss in an empty slot compares nothing; the old upsert compared nothing here either, but probed twice.
     assert_eq(eq_calls() - before_miss, 0)?
-    assert_eq(*m.get(Key { id: 1 }).unwrap(), 10)?
+    assert_eq(*m.get(&Key { id: 1 }).unwrap(), 10)?
 
     let before_hit = eq_calls()
     m.upsert(Key { id: 1 }, 99, bump)
     assert_eq(eq_calls() - before_hit, 1)?
     assert_eq(m.len(), 1)?
-    assert_eq(*m.get(Key { id: 1 }).unwrap(), 11)?
+    assert_eq(*m.get(&Key { id: 1 }).unwrap(), 11)?
 
     let mut lonely = Map<Lonely, i32>.new()
     lonely.upsert(Lonely { id: 1 }, 1, bump)
@@ -95,9 +95,9 @@ test "upsert counts words" {
         counts.upsert(w.to_string(), 1, |n| { *n = *n + 1 })
     }
     assert_eq(counts.len(), 3)?
-    assert_eq(*counts.get("a".to_string()).unwrap(), 3)?
-    assert_eq(*counts.get("b".to_string()).unwrap(), 2)?
-    assert_eq(*counts.get("c".to_string()).unwrap(), 1)?
+    assert_eq(*counts.get(&"a".to_string()).unwrap(), 3)?
+    assert_eq(*counts.get(&"b".to_string()).unwrap(), 2)?
+    assert_eq(*counts.get(&"c".to_string()).unwrap(), 1)?
 }
 
 test "construction sizes the table once" {

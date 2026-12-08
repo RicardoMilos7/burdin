@@ -116,7 +116,7 @@ Command {
     /// struct Cli : Deserialize, Args {
     ///     verbose: bool
     /// }
-    /// let e = Cli.command().try_parse(split_args("--version")).unwrap_err()
+    /// let e = Cli.command().try_parse(&split_args("--version")).unwrap_err()
     /// assert_eq(e.kind, ErrorKind.Version)
     /// assert_eq(e.message.as_str(), "tool 1.0")
     /// ```
@@ -754,7 +754,7 @@ fn split_args(text: str): List<String> {
 /// let e = ArgsError.new(ErrorKind.Help, "Usage: tool")
 /// // `exit_with` prints the help text and exits with status 0; the guard keeps this example running.
 /// if !e.is_info() {
-///     exit_with(e)
+///     exit_with(&e)
 /// }
 /// ```
 fn exit_with(e: &ArgsError): ! {

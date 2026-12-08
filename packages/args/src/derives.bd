@@ -30,7 +30,7 @@ annotation Command on struct, enum, variant {
 ///     #[Arg(short: 'j', default: "4", help: "Parallel jobs")]
 ///     jobs: u32
 /// }
-/// let cli = Cli.try_parse(split_args("")).unwrap()
+/// let cli = Cli.try_parse(&split_args("")).unwrap()
 /// assert_eq(cli.jobs, 4)
 /// ```
 annotation Arg on field conflicts Positional, Subcommand {
@@ -54,7 +54,7 @@ annotation Arg on field conflicts Positional, Subcommand {
 ///     #[Arg(short: 'v'), Count]
 ///     verbose: u8
 /// }
-/// let cli = Cli.try_parse(split_args("-vvv")).unwrap()
+/// let cli = Cli.try_parse(&split_args("-vvv")).unwrap()
 /// assert_eq(cli.verbose, 3)
 /// ```
 annotation Count on field conflicts Positional, Subcommand
@@ -67,7 +67,7 @@ annotation Count on field conflicts Positional, Subcommand
 ///     #[Positional(help: "Input files")]
 ///     files: List<String>
 /// }
-/// let cli = Cli.try_parse(split_args("a.txt b.txt")).unwrap()
+/// let cli = Cli.try_parse(&split_args("a.txt b.txt")).unwrap()
 /// assert_eq(cli.files.len(), 2)
 /// ```
 annotation Positional on field conflicts Arg, Count, Subcommand {
@@ -95,7 +95,7 @@ annotation Positional on field conflicts Arg, Count, Subcommand {
 ///     #[Subcommand]
 ///     cmd: Option<Sub>
 /// }
-/// let cli = Cli.try_parse(split_args("add --name x")).unwrap()
+/// let cli = Cli.try_parse(&split_args("add --name x")).unwrap()
 /// assert(cli.cmd.is_some())
 /// ```
 annotation Subcommand on field conflicts Arg, Count, Positional
@@ -110,7 +110,7 @@ annotation Subcommand on field conflicts Arg, Count, Positional
 ///     jobs: Option<u32>
 ///     files: List<String>
 /// }
-/// let cli = Cli.try_parse(split_args("--verbose --jobs 3 --files a --files b")).unwrap()
+/// let cli = Cli.try_parse(&split_args("--verbose --jobs 3 --files a --files b")).unwrap()
 /// assert(cli.verbose)
 /// assert_eq(cli.jobs, Option.Some(3))
 /// assert_eq(cli.files.len(), 2)

@@ -24,25 +24,25 @@ struct Builder<T: Default> {
 Builder<T> {
     fn new(): Builder<T> { Builder { value: T.default(), set: 0 } }
 
-    fn set<const F: str>(own self, own v: T.field<F>): Builder<T> {
+    fn set<const F: str>(self, v: T.field<F>): Builder<T> {
         let mut b = self
         b.value.{F} = v
         b.set |= 1 << T.field_index<F>
         b
     }
 
-    fn build(own self): T { self.value }
+    fn build(self): T { self.value }
 }
 
-fn get<T, const F: str>(own x: T): T.field<F> {
+fn get<T, const F: str>(x: T): T.field<F> {
     x.{F}
 }
 
-fn read<T, const F: str>(x: T): &T.field<F> {
+fn read<T, const F: str>(x: &T): &T.field<F> {
     &x.{F}
 }
 
-fn assign<T, const F: str>(mut x: T, own v: T.field<F>) {
+fn assign<T, const F: str>(x: &mut T, v: T.field<F>) {
     x.{F} = v
 }
 
@@ -57,11 +57,11 @@ fn main() {
     println("{:?}", cfg)
     println("{}", get<Config, "port">(cfg))
     let other = Config { host: String.from("example.com"), port: 1, verbose: false }
-    println("{}", read<Config, "host">(other))
+    println("{}", read<Config, "host">(&other))
     println("{} {} {}", index<Config, "host">(), index<Config, "port">(), index<Config, "verbose">())
     let mut c = Config { host: String.from("a"), port: 0, verbose: false }
-    assign<Config, "port">(mut c, 1)
-    assign<Config, "verbose">(mut c, true)
+    assign<Config, "port">(&mut c, 1)
+    assign<Config, "verbose">(&mut c, true)
     println("{:?}", c)
     let pair = (7, true)
     println("{} {}", get<(i32, bool), "0">(pair), get<(i32, bool), "1">(pair))

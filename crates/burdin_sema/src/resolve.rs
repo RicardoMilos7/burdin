@@ -424,6 +424,28 @@ impl Sema<'_> {
                 p.own = true;
                 p.exclusive = true;
                 p.call_form = tir::ArgForm::Value;
+                // The parameter takes its value at every edition, so it is already written as edition 2027 writes
+                // it: the deprecation that would make it a reference does not apply (BP13).
+                if let Some(param) =
+                    self.fn_items[i].decl.params.iter().find(|p| !matches!(p.kind, ast::ParamKind::SelfParam))
+                {
+                    let at = param.span;
+                    let kept: Vec<burdin_diag::Diagnostic> = diags
+                        .iter()
+                        .skip(diags_before)
+                        .filter(|d| {
+                            !(d.code == Code::DEPRECATED
+                                && d.span.file == at.file
+                                && d.span.lo >= at.lo
+                                && d.span.hi <= at.hi)
+                        })
+                        .cloned()
+                        .collect();
+                    diags.truncate(diags_before);
+                    for d in kept {
+                        diags.push(d);
+                    }
+                }
             }
             let clean = opaque.is_none()
                 && diags.len() == diags_before

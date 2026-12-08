@@ -1616,7 +1616,7 @@ DerWriter {
     /// # use x509
     /// # use x509.{DerWriter, Oid}
     /// let mut w = DerWriter.new()
-    /// w.write_oid(Oid.parse("2.5.4.3").unwrap())
+    /// w.write_oid(&Oid.parse("2.5.4.3").unwrap())
     /// assert_eq(w.finish().to_hex().as_str(), "0603550403")
     /// ```
     fn write_oid(&mut self, oid: &Oid) {
@@ -1642,7 +1642,7 @@ DerWriter {
     /// # use x509
     /// # use x509.{BitString, DerWriter, context_tag}
     /// let mut w = DerWriter.new()
-    /// w.write_bit_string_tagged(context_tag(1, false), BitString.from_bytes(hex_decode("80").unwrap().as_slice()))
+    /// w.write_bit_string_tagged(context_tag(1, false), &BitString.from_bytes(hex_decode("80").unwrap().as_slice()))
     /// assert_eq(w.finish().to_hex().as_str(), "81020080")
     /// ```
     fn write_bit_string_tagged(&mut self, tag: u8, bits: &BitString) {
@@ -1659,7 +1659,7 @@ DerWriter {
     /// # use x509.{BitString, DerWriter}
     /// let named = List<usize>.from([0])
     /// let mut w = DerWriter.new()
-    /// w.write_bit_string(BitString.from_named_bits(named.as_slice()))
+    /// w.write_bit_string(&BitString.from_named_bits(named.as_slice()))
     /// assert_eq(w.finish().to_hex().as_str(), "03020780")
     /// ```
     fn write_bit_string(&mut self, bits: &BitString) {

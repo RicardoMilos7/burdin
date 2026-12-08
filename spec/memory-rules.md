@@ -132,10 +132,12 @@ Tests: `std/src/slice.bd`, `m24_stdlib/slice_reverse_immutable` (E0113), `m24_st
 
 ## 3. Parameter conventions (CV)
 
-Issue #1250 decided to replace these conventions with reference parameters and owned-by-default parameters
-(`x: T` moves, `x: &T` and `x: &mut T` borrow, receivers `self`/`&self`/`&mut self`, no `own`, call sites `f(&x)` and
-`f(&mut x)`), at edition 2027. The compiler implements it (issue #1268); the rules below hold until a package is at edition 2027, and `std`, the
-packages, and the tests move to it step by step. The decision, its rules (BP1-BP14), and the migration plan are in [`reference-parameters.md`](reference-parameters.md).
+At edition 2027, the default (issue #1273), parameters are reference parameters and owned-by-default parameters
+(issue #1250): `x: T` moves (or copies) its argument, `x: &T` and `x: &mut T` borrow it, receivers are
+`self`/`&self`/`&mut self`, there is no `own`, and call sites write `f(x)`, `f(&x)`, and `f(&mut x)`. Those rules are
+normative and are stated in [`reference-parameters.md`](reference-parameters.md) (BP1-BP14), which also maps each
+2027 parameter onto the conventions below (BP14). The conventions CV1-CV4 are the rules of a package that names an
+earlier edition (`edition = "2024"` or `"2026"`), and the internal model the checks run on at every edition.
 
 **CV1 Read-only (default).** The callee may read the argument and pass it on to other read-only parameters. It may not mutate
 (E0005), move out of it (E0101), or pass it on as `mut`/`own`. The caller's place is borrowed for the duration of the call.

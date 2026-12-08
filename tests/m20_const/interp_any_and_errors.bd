@@ -7,7 +7,7 @@
 // CE1).
 
 interface Area {
-    fn area(self): i32
+    fn area(&self): i32
 }
 
 struct Square {
@@ -15,7 +15,7 @@ struct Square {
 }
 
 Square: Area {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.side * self.side
     }
 }
@@ -25,7 +25,7 @@ struct Line {
 }
 
 Line: Area {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         0 * self.len
     }
 }

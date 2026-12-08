@@ -21,7 +21,7 @@ use unicode.{eq_ignore_ascii_case, to_ascii_lowercase}
 /// }
 ///
 /// CaseKey : Hash {
-///     fn hash_from(self, state: u64): u64 {
+///     fn hash_from(&self, state: u64): u64 {
 ///         self.id.hash_from(state)
 ///     }
 /// }
@@ -41,7 +41,7 @@ interface Hash {
     /// }
     ///
     /// Id : Hash {
-    ///     fn hash_from(self, state: u64): u64 {
+    ///     fn hash_from(&self, state: u64): u64 {
     ///         self.value.hash_from(state)
     ///     }
     /// }
@@ -61,7 +61,7 @@ interface Hash {
     /// }
     ///
     /// Id : Hash {
-    ///     fn hash_from(self, state: u64): u64 {
+    ///     fn hash_from(&self, state: u64): u64 {
     ///         self.value.hash_from(state)
     ///     }
     /// }
@@ -177,9 +177,9 @@ Hasher {
     ///
     /// ```
     /// let mut h = Hasher.new()
-    /// h.write(7)
+    /// h.write(&7)
     /// let mut other = Hasher.new()
-    /// other.write(8)
+    /// other.write(&8)
     /// assert(h.finish() != other.finish())
     /// ```
     fn write<T: Hash>(&mut self, value: &T) {
@@ -203,7 +203,7 @@ Hasher {
 /// The hash of `value`: the same `u64` as `value.hash()`.
 ///
 /// ```
-/// assert_eq(hash_of(7), hash_of(7))
+/// assert_eq(hash_of(&7), hash_of(&7))
 /// ```
 fn hash_of<T: Hash>(value: &T): u64 {
     value.hash()
@@ -212,8 +212,8 @@ fn hash_of<T: Hash>(value: &T): u64 {
 /// The hash of `value` under `seed`: `Hasher.with_seed(seed)`, then `write(value)`, then `finish()`.
 ///
 /// ```
-/// assert(hash_seeded(1, 7) != hash_seeded(2, 7))
-/// assert_eq(hash_seeded(1, 7), hash_seeded(1, 7))
+/// assert(hash_seeded(1, &7) != hash_seeded(2, &7))
+/// assert_eq(hash_seeded(1, &7), hash_seeded(1, &7))
 /// ```
 fn hash_seeded<T: Hash>(seed: u64, value: &T): u64 {
     let mut h = Hasher.with_seed(seed)

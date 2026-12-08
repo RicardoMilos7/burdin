@@ -9,12 +9,12 @@ interface Gather<T> {
 }
 
 interface Piece {
-    fn add_to(self, mut out: String)
+    fn add_to(&self, out: &mut String)
 }
 
 char: Piece {
-    fn add_to(self, mut out: String) {
-        out.push(self)
+    fn add_to(&self, out: &mut String) {
+        out.push(*self)
     }
 }
 
@@ -22,7 +22,7 @@ String: Gather<T> where T: Piece + Copy {
     fn gather(items: [T]): String {
         let mut out = String.new()
         for x in items {
-            x.add_to(mut out)
+            x.add_to(&mut out)
         }
         out
     }

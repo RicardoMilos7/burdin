@@ -3,7 +3,7 @@
 // parameter types, and return type (issue #68).
 
 interface Describe {
-    fn describe(self): String
+    fn describe(&self): String
 }
 
 struct Gadget {
@@ -11,13 +11,13 @@ struct Gadget {
 }
 
 Gadget: Describe {
-    fn describe(self): i32 { //~ E0003
+    fn describe(&self): i32 { //~ E0003
         self.n
     }
 }
 
 interface Bump {
-    fn bump(mut self, delta: i32)
+    fn bump(&mut self, delta: i32)
 }
 
 struct Counter {
@@ -25,7 +25,7 @@ struct Counter {
 }
 
 Counter: Bump {
-    fn bump(self, delta: i32) { //~ E0003
+    fn bump(&self, delta: i32) { //~ E0003
     }
 }
 

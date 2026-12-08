@@ -34,16 +34,16 @@ fn client_trusting(extra: str): ClientConfig {
     let mut trust = TrustStore.empty()
     trust.add_pem(ROOT).unwrap()
     trust.add_pem(extra).unwrap()
-    ClientConfig.with_trust(trust).unwrap()
+    ClientConfig.with_trust(&trust).unwrap()
 }
 
 /// Connects, reports the outcome under `label`, and (when it connected) returns nothing; the server's log follows.
-fn attempt(label: str, name: str, client: ClientConfig, server: ServerConfig, behavior: Behavior) {
+fn attempt(label: str, name: str, client: &ClientConfig, server: &ServerConfig, behavior: &Behavior) {
     let peer = Peer.start()
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, behavior))
+        s.spawn(|| peer.serve_tls(&*server, &*behavior))
         s.spawn(|| {
-            match TlsStream.connect(peer.dial(), name, client) {
+            match TlsStream.connect(peer.dial(), name, &*client) {
                 Result.Ok(stream) => {
                     let mut stream = stream
                     println(
@@ -60,9 +60,9 @@ fn attempt(label: str, name: str, client: ClientConfig, server: ServerConfig, be
                 Result.Err(failure) => {
                     // OpenSSL's wording of a handshake failure differs between versions; a verification result does not.
                     if failure.is_verification() {
-                        println("{}: {} ({})", label, kind_of(failure), failure)
+                        println("{}: {} ({})", label, kind_of(&failure), failure)
                     } else {
-                        println("{}: {}", label, kind_of(failure))
+                        println("{}: {}", label, kind_of(&failure))
                     }
                 }
             }
@@ -75,18 +75,18 @@ fn echo_and_info() {
     let peer = Peer.start()
     let server = server_config(CHAIN, SERVER_KEY)
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Echo))
+        s.spawn(|| peer.serve_tls(&server, &Behavior.Echo))
         s.spawn(|| {
             let config = client_config()
-            match TlsStream.connect(peer.dial(), "localhost", config) {
+            match TlsStream.connect(peer.dial(), "localhost", &config) {
                 Result.Ok(stream) => {
                     let mut stream = stream
                     println("echo: version={} cipher known={}", stream.tls_version(), stream.cipher().len() > 0)
-                    match round_trip(mut stream, "hello tls") {
+                    match round_trip(&mut stream, "hello tls") {
                         Result.Ok(text) => println("echo: reply={:?}", text),
                         Result.Err(failure) => println("echo: {}", failure),
                     }
-                    match round_trip(mut stream, "second message") {
+                    match round_trip(&mut stream, "second message") {
                         Result.Ok(text) => println("echo: reply={:?}", text),
                         Result.Err(failure) => println("echo: {}", failure),
                     }
@@ -108,13 +108,13 @@ fn large_echo() {
     let peer = Peer.start()
     let server = server_config(CHAIN, SERVER_KEY)
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Echo))
+        s.spawn(|| peer.serve_tls(&server, &Behavior.Echo))
         s.spawn(|| {
             let config = client_config()
-            let mut stream = TlsStream.connect(peer.dial(), "localhost", config).unwrap()
+            let mut stream = TlsStream.connect(peer.dial(), "localhost", &config).unwrap()
             let data = pattern(204800, 9)
             stream.send_all(data[0..data.len()]).unwrap()
-            let back = read_exact_tls(mut stream, data.len()).unwrap()
+            let back = read_exact_tls(&mut stream, data.len()).unwrap()
             println(
                 "large echo: sent {} bytes, got {} back, equal={}",
                 data.len(),
@@ -125,7 +125,7 @@ fn large_echo() {
             let mut ok = true
             for i in 0..50 {
                 let text = format("message {}", i)
-                match round_trip(mut stream, text.as_str()) {
+                match round_trip(&mut stream, text.as_str()) {
                     Result.Ok(reply) => {
                         if reply != text {
                             ok = false
@@ -144,21 +144,21 @@ fn large_push() {
     let peer = Peer.start()
     let server = server_config(CHAIN, SERVER_KEY)
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Push(300000)))
+        s.spawn(|| peer.serve_tls(&server, &Behavior.Push(300000)))
         s.spawn(|| {
             let config = client_config()
-            let mut stream = TlsStream.connect(peer.dial(), "localhost", config).unwrap()
+            let mut stream = TlsStream.connect(peer.dial(), "localhost", &config).unwrap()
             let mut data = List<u8>.new()
             let mut ended = "no end".to_string()
             loop {
-                match stream.recv(mut data, 4096) {
+                match stream.recv(&mut data, 4096) {
                     Result.Ok(0) => {
                         ended = "clean end".to_string()
                         break
                     }
                     Result.Ok(_) => {}
                     Result.Err(failure) => {
-                        ended = kind_of(failure)
+                        ended = kind_of(&failure)
                         break
                     }
                 }
@@ -170,9 +170,9 @@ fn large_push() {
                 checksum(data[0..data.len()]) == checksum(expected[0..expected.len()]),
                 ended,
             )
-            match stream.recv(mut data, 10) {
+            match stream.recv(&mut data, 10) {
                 Result.Ok(n) => println("push: another read after the end: {} bytes", n),
-                Result.Err(failure) => println("push: another read after the end: {}", kind_of(failure)),
+                Result.Err(failure) => println("push: another read after the end: {}", kind_of(&failure)),
             }
         })
     })
@@ -182,20 +182,20 @@ fn large_push() {
 fn names_and_protocols() {
     // SNI reaches the server, and an IP address is not sent as a name.
     let server = server_config(CHAIN, SERVER_KEY)
-    attempt("sni", "example.test", client_config(), server_config(CHAIN, SERVER_KEY), Behavior.Drain)
-    attempt("ip address", "127.0.0.1", client_config(), server_config(CHAIN, SERVER_KEY), Behavior.Drain)
+    attempt("sni", "example.test", &client_config(), &server_config(CHAIN, SERVER_KEY), &Behavior.Drain)
+    attempt("ip address", "127.0.0.1", &client_config(), &server_config(CHAIN, SERVER_KEY), &Behavior.Drain)
 
     // ALPN: the client offers, the server cannot choose (TLS8), and the handshake still succeeds.
     let peer = Peer.start()
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Drain))
+        s.spawn(|| peer.serve_tls(&server, &Behavior.Drain))
         s.spawn(|| {
             let mut config = client_config()
             let mut protocols = List<String>.new()
             protocols.push("h2".to_string())
             protocols.push("http/1.1".to_string())
-            config.alpn(protocols).unwrap()
-            match TlsStream.connect(peer.dial(), "localhost", config) {
+            config.alpn(&protocols).unwrap()
+            match TlsStream.connect(peer.dial(), "localhost", &config) {
                 Result.Ok(stream) => println("alpn: connected, chosen protocol={:?}", stream.alpn_protocol()),
                 Result.Err(failure) => println("alpn: {}", failure),
             }
@@ -204,79 +204,79 @@ fn names_and_protocols() {
     peer.print_log()
 
     // Other key types.
-    attempt("rsa leaf", "localhost", client_config(), server_config(RSA, RSA_KEY), Behavior.Drain)
+    attempt("rsa leaf", "localhost", &client_config(), &server_config(RSA, RSA_KEY), &Behavior.Drain)
 }
 
 fn verification() {
     // Every one of these must fail: the default is to verify.
-    attempt("expired", "localhost", client_config(), server_config(EXPIRED, EXPIRED_KEY), Behavior.Drain)
+    attempt("expired", "localhost", &client_config(), &server_config(EXPIRED, EXPIRED_KEY), &Behavior.Drain)
     attempt(
         "unknown authority",
         "localhost",
-        ClientConfig.with_trust(TrustStore.empty()).unwrap(),
-        server_config(CHAIN, SERVER_KEY),
-        Behavior.Drain,
+        &ClientConfig.with_trust(&TrustStore.empty()).unwrap(),
+        &server_config(CHAIN, SERVER_KEY),
+        &Behavior.Drain,
     )
     attempt(
         "system trust store",
         "localhost",
-        ClientConfig.new().unwrap(),
-        server_config(CHAIN, SERVER_KEY),
-        Behavior.Drain,
+        &ClientConfig.new().unwrap(),
+        &server_config(CHAIN, SERVER_KEY),
+        &Behavior.Drain,
     )
-    attempt("self-signed", "localhost", client_config(), server_config(SELF_SIGNED, SELF_SIGNED_KEY), Behavior.Drain)
+    attempt("self-signed", "localhost", &client_config(), &server_config(SELF_SIGNED, SELF_SIGNED_KEY), &Behavior.Drain)
     attempt(
         "wrong host (certificate for another name)",
         "localhost",
-        client_config(),
-        server_config(WRONG_HOST, WRONG_HOST_KEY),
-        Behavior.Drain,
+        &client_config(),
+        &server_config(WRONG_HOST, WRONG_HOST_KEY),
+        &Behavior.Drain,
     )
     attempt(
         "wrong host (connecting to another name)",
         "other.example",
-        client_config(),
-        server_config(CHAIN, SERVER_KEY),
-        Behavior.Drain,
+        &client_config(),
+        &server_config(CHAIN, SERVER_KEY),
+        &Behavior.Drain,
     )
-    attempt("wrong address", "127.0.0.2", client_config(), server_config(CHAIN, SERVER_KEY), Behavior.Drain)
+    attempt("wrong address", "127.0.0.2", &client_config(), &server_config(CHAIN, SERVER_KEY), &Behavior.Drain)
     attempt(
         "intermediate missing from the chain",
         "localhost",
-        client_config(),
-        server_config(SERVER, SERVER_KEY),
-        Behavior.Drain,
+        &client_config(),
+        &server_config(SERVER, SERVER_KEY),
+        &Behavior.Drain,
     )
 
     // And the ways to make them pass.
     attempt(
         "self-signed, trusted by name",
         "localhost",
-        client_trusting(SELF_SIGNED),
-        server_config(SELF_SIGNED, SELF_SIGNED_KEY),
-        Behavior.Drain,
+        &client_trusting(SELF_SIGNED),
+        &server_config(SELF_SIGNED, SELF_SIGNED_KEY),
+        &Behavior.Drain,
     )
-    let mut skipping = ClientConfig.with_trust(TrustStore.empty()).unwrap()
+    let mut skipping = ClientConfig.with_trust(&TrustStore.empty()).unwrap()
     skipping.insecure_skip_verify()
     attempt(
         "insecure_skip_verify, unknown authority",
         "localhost",
-        skipping,
-        server_config(CHAIN, SERVER_KEY),
-        Behavior.Drain,
+        &skipping,
+        &server_config(CHAIN, SERVER_KEY),
+        &Behavior.Drain,
     )
-    let mut skipping = ClientConfig.with_trust(TrustStore.empty()).unwrap()
+    let mut skipping = ClientConfig.with_trust(&TrustStore.empty()).unwrap()
     skipping.insecure_skip_verify()
     attempt(
         "insecure_skip_verify, wrong name",
         "nonsense.invalid",
-        skipping,
-        server_config(CHAIN, SERVER_KEY),
-        Behavior.Drain,
+        &skipping,
+        &server_config(CHAIN, SERVER_KEY),
+        &Behavior.Drain,
     )
-    let mut skipping = ClientConfig.with_trust(TrustStore.empty()).unwrap()
+    let mut skipping = ClientConfig.with_trust(&TrustStore.empty()).unwrap()
     skipping.insecure_skip_verify()
-    attempt("insecure_skip_verify, expired", "localhost", skipping, server_config(EXPIRED, EXPIRED_KEY), Behavior.Drain)
+    attempt("insecure_skip_verify, expired", "localhost", &skipping, &server_config(EXPIRED, EXPIRED_KEY), &Behavior.Drain)
 }
 
 fn versions() {
@@ -284,45 +284,45 @@ fn versions() {
     old_server.max_version(TlsVersion.Tls12).unwrap()
     let mut strict = client_config()
     strict.min_version(TlsVersion.Tls13).unwrap()
-    attempt("TLS 1.2 server, client needs 1.3", "localhost", strict, old_server, Behavior.Drain)
+    attempt("TLS 1.2 server, client needs 1.3", "localhost", &strict, &old_server, &Behavior.Drain)
 
     let mut old_server = server_config(CHAIN, SERVER_KEY)
     old_server.max_version(TlsVersion.Tls12).unwrap()
-    attempt("TLS 1.2 server, default client", "localhost", client_config(), old_server, Behavior.Drain)
+    attempt("TLS 1.2 server, default client", "localhost", &client_config(), &old_server, &Behavior.Drain)
 
     let mut new_server = server_config(CHAIN, SERVER_KEY)
     new_server.min_version(TlsVersion.Tls13).unwrap()
     let mut old_client = client_config()
     old_client.max_version(TlsVersion.Tls12).unwrap()
-    attempt("TLS 1.3 server, client limited to 1.2", "localhost", old_client, new_server, Behavior.Drain)
+    attempt("TLS 1.3 server, client limited to 1.2", "localhost", &old_client, &new_server, &Behavior.Drain)
 
-    attempt("defaults", "localhost", client_config(), server_config(CHAIN, SERVER_KEY), Behavior.Drain)
+    attempt("defaults", "localhost", &client_config(), &server_config(CHAIN, SERVER_KEY), &Behavior.Drain)
 }
 
 fn mutual() {
     let mut roots = TrustStore.empty()
     roots.add_pem(ROOT).unwrap()
     let mut server = server_config(CHAIN, SERVER_KEY)
-    server.require_client_certificate(roots).unwrap()
+    server.require_client_certificate(&roots).unwrap()
 
     // A client with a certificate the server trusts.
     let peer = Peer.start()
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Echo))
+        s.spawn(|| peer.serve_tls(&server, &Behavior.Echo))
         s.spawn(|| {
             let mut config = client_config()
             config
                 .client_certificate(
-                    Certificate.chain_from_pem(CLIENT).unwrap(),
-                    PrivateKey.from_pem(CLIENT_KEY).unwrap(),
+                    &Certificate.chain_from_pem(CLIENT).unwrap(),
+                    &PrivateKey.from_pem(CLIENT_KEY).unwrap(),
                 )
                 .unwrap()
-            match TlsStream.connect(peer.dial(), "localhost", config) {
+            match TlsStream.connect(peer.dial(), "localhost", &config) {
                 Result.Ok(stream) => {
                     let mut stream = stream
-                    match round_trip(mut stream, "mutual") {
+                    match round_trip(&mut stream, "mutual") {
                         Result.Ok(text) => println("mutual with a certificate: echo={:?}", text),
-                        Result.Err(failure) => println("mutual with a certificate: {}", kind_of(failure)),
+                        Result.Err(failure) => println("mutual with a certificate: {}", kind_of(&failure)),
                     }
                 }
                 Result.Err(failure) => println("mutual with a certificate: {}", failure),
@@ -336,34 +336,34 @@ fn mutual() {
     let mut roots = TrustStore.empty()
     roots.add_pem(ROOT).unwrap()
     let mut server = server_config(CHAIN, SERVER_KEY)
-    server.require_client_certificate(roots).unwrap()
-    rejected("mutual without a certificate", client_config(), server)
+    server.require_client_certificate(&roots).unwrap()
+    rejected("mutual without a certificate", &client_config(), &server)
 
     let mut roots = TrustStore.empty()
     roots.add_pem(ROOT).unwrap()
     let mut server = server_config(CHAIN, SERVER_KEY)
-    server.require_client_certificate(roots).unwrap()
+    server.require_client_certificate(&roots).unwrap()
     let mut config = client_config()
     config
         .client_certificate(
-            Certificate.chain_from_pem(SELF_SIGNED).unwrap(),
-            PrivateKey.from_pem(SELF_SIGNED_KEY).unwrap(),
+            &Certificate.chain_from_pem(SELF_SIGNED).unwrap(),
+            &PrivateKey.from_pem(SELF_SIGNED_KEY).unwrap(),
         )
         .unwrap()
-    rejected("mutual with an untrusted certificate", config, server)
+    rejected("mutual with an untrusted certificate", &config, &server)
 }
 
 /// A connection the server turns away: the connect or the first read must fail, and the server must not see a handshake.
-fn rejected(label: str, client: ClientConfig, server: ServerConfig) {
+fn rejected(label: str, client: &ClientConfig, server: &ServerConfig) {
     let peer = Peer.start()
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Echo))
+        s.spawn(|| peer.serve_tls(&*server, &Behavior.Echo))
         s.spawn(|| {
-            let outcome = match TlsStream.connect(peer.dial(), "localhost", client) {
+            let outcome = match TlsStream.connect(peer.dial(), "localhost", &*client) {
                 Result.Ok(stream) => {
                     let mut stream = stream
                     let mut data = List<u8>.new()
-                    match stream.recv(mut data, 16) {
+                    match stream.recv(&mut data, 16) {
                         Result.Ok(_) => "the first read succeeded",
                         Result.Err(_) => "rejected",
                     }
@@ -381,13 +381,13 @@ fn endings() {
     let peer = Peer.start()
     let server = server_config(CHAIN, SERVER_KEY)
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Greet("goodbye".to_string())))
+        s.spawn(|| peer.serve_tls(&server, &Behavior.Greet("goodbye".to_string())))
         s.spawn(|| {
-            let mut stream = TlsStream.connect(peer.dial(), "localhost", client_config()).unwrap()
+            let mut stream = TlsStream.connect(peer.dial(), "localhost", &client_config()).unwrap()
             let mut data = List<u8>.new()
-            let first = stream.recv(mut data, 100).unwrap()
-            let end = stream.recv(mut data, 100).unwrap()
-            let again = stream.recv(mut data, 100).unwrap()
+            let first = stream.recv(&mut data, 100).unwrap()
+            let end = stream.recv(&mut data, 100).unwrap()
+            let again = stream.recv(&mut data, 100).unwrap()
             println(
                 "close_notify: read {} bytes {:?}, then {} and {}",
                 first,
@@ -403,19 +403,19 @@ fn endings() {
     let peer = Peer.start()
     let server = server_config(CHAIN, SERVER_KEY)
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Truncate("partial".to_string())))
+        s.spawn(|| peer.serve_tls(&server, &Behavior.Truncate("partial".to_string())))
         s.spawn(|| {
-            let mut stream = TlsStream.connect(peer.dial(), "localhost", client_config()).unwrap()
+            let mut stream = TlsStream.connect(peer.dial(), "localhost", &client_config()).unwrap()
             let mut data = List<u8>.new()
-            let first = stream.recv(mut data, 100).unwrap()
+            let first = stream.recv(&mut data, 100).unwrap()
             println("truncation: read {} bytes {:?}", first, String.from_utf8_lossy(data[0..data.len()]))
-            match stream.recv(mut data, 100) {
+            match stream.recv(&mut data, 100) {
                 Result.Ok(n) => println("truncation: then {} bytes", n),
-                Result.Err(failure) => println("truncation: then {} ({})", kind_of(failure), failure),
+                Result.Err(failure) => println("truncation: then {} ({})", kind_of(&failure), failure),
             }
-            match stream.recv(mut data, 100) {
+            match stream.recv(&mut data, 100) {
                 Result.Ok(n) => println("truncation: and then {} bytes", n),
-                Result.Err(failure) => println("truncation: and then {}", kind_of(failure)),
+                Result.Err(failure) => println("truncation: and then {}", kind_of(&failure)),
             }
         })
     })
@@ -425,24 +425,24 @@ fn endings() {
     let peer = Peer.start()
     let server = server_config(CHAIN, SERVER_KEY)
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Echo))
+        s.spawn(|| peer.serve_tls(&server, &Behavior.Echo))
         s.spawn(|| {
-            let mut stream = TlsStream.connect(peer.dial(), "localhost", client_config()).unwrap()
+            let mut stream = TlsStream.connect(peer.dial(), "localhost", &client_config()).unwrap()
             println(
                 "close: {}",
                 match stream.close() {
                     Result.Ok(()) => "ok".to_string(),
-                    Result.Err(failure) => kind_of(failure),
+                    Result.Err(failure) => kind_of(&failure),
                 },
             )
             match stream.send("late".as_bytes()) {
                 Result.Ok(_) => println("write after close: accepted"),
-                Result.Err(failure) => println("write after close: {}", kind_of(failure)),
+                Result.Err(failure) => println("write after close: {}", kind_of(&failure)),
             }
             let mut data = List<u8>.new()
-            match stream.recv(mut data, 10) {
+            match stream.recv(&mut data, 10) {
                 Result.Ok(_) => println("read after close: accepted"),
-                Result.Err(failure) => println("read after close: {}", kind_of(failure)),
+                Result.Err(failure) => println("read after close: {}", kind_of(&failure)),
             }
             println("close twice: {}", stream.close().is_ok())
         })
@@ -456,9 +456,9 @@ fn bad_peers() {
     task.scope(|s| {
         s.spawn(|| peer.serve_plain("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".as_bytes(), 0))
         s.spawn(|| {
-            match TlsStream.connect(peer.dial(), "localhost", client_config()) {
+            match TlsStream.connect(peer.dial(), "localhost", &client_config()) {
                 Result.Ok(_) => println("plain-text peer with a reply: connected"),
-                Result.Err(failure) => println("plain-text peer with a reply: {}", kind_of(failure)),
+                Result.Err(failure) => println("plain-text peer with a reply: {}", kind_of(&failure)),
             }
         })
     })
@@ -468,9 +468,9 @@ fn bad_peers() {
     task.scope(|s| {
         s.spawn(|| peer.serve_plain("".as_bytes(), 0))
         s.spawn(|| {
-            match TlsStream.connect(peer.dial(), "localhost", client_config()) {
+            match TlsStream.connect(peer.dial(), "localhost", &client_config()) {
                 Result.Ok(_) => println("plain peer that closes: connected"),
-                Result.Err(failure) => println("plain peer that closes: {} ({})", kind_of(failure), failure),
+                Result.Err(failure) => println("plain peer that closes: {} ({})", kind_of(&failure), failure),
             }
         })
     })
@@ -484,9 +484,9 @@ fn bad_peers() {
     task.scope(|s| {
         s.spawn(|| peer.serve_plain(record[0..record.len()], 0))
         s.spawn(|| {
-            match TlsStream.connect(peer.dial(), "localhost", client_config()) {
+            match TlsStream.connect(peer.dial(), "localhost", &client_config()) {
                 Result.Ok(_) => println("garbage record: connected"),
-                Result.Err(failure) => println("garbage record: {}", kind_of(failure)),
+                Result.Err(failure) => println("garbage record: {}", kind_of(&failure)),
             }
         })
     })
@@ -498,9 +498,9 @@ fn bad_peers() {
         s.spawn(|| {
             let mut tcp = peer.dial()
             tcp.set_read_timeout(Option.Some(Duration.from_millis(100)))
-            match TlsStream.connect(tcp, "localhost", client_config()) {
+            match TlsStream.connect(tcp, "localhost", &client_config()) {
                 Result.Ok(_) => println("silent peer: connected"),
-                Result.Err(failure) => println("silent peer: {} timeout={}", kind_of(failure), failure.is_timeout()),
+                Result.Err(failure) => println("silent peer: {} timeout={}", kind_of(&failure), failure.is_timeout()),
             }
         })
     })
@@ -509,23 +509,23 @@ fn bad_peers() {
     let peer = Peer.start()
     let server = server_config(CHAIN, SERVER_KEY)
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Idle(400)))
+        s.spawn(|| peer.serve_tls(&server, &Behavior.Idle(400)))
         s.spawn(|| {
-            let mut stream = TlsStream.connect(peer.dial(), "localhost", client_config()).unwrap()
+            let mut stream = TlsStream.connect(peer.dial(), "localhost", &client_config()).unwrap()
             stream.set_read_timeout(Option.Some(Duration.from_millis(100)))
             let mut data = List<u8>.new()
-            match stream.recv(mut data, 10) {
+            match stream.recv(&mut data, 10) {
                 Result.Ok(n) => println("read timeout: read {} bytes", n),
-                Result.Err(failure) => println("read timeout: {} timeout={}", kind_of(failure), failure.is_timeout()),
+                Result.Err(failure) => println("read timeout: {} timeout={}", kind_of(&failure), failure.is_timeout()),
             }
             stream.set_read_timeout(Option.None)
-            match stream.recv(mut data, 10) {
+            match stream.recv(&mut data, 10) {
                 Result.Ok(n) => println(
                     "after the timeout: read {} bytes {:?}",
                     n,
                     String.from_utf8_lossy(data[0..data.len()]),
                 ),
-                Result.Err(failure) => println("after the timeout: {}", kind_of(failure)),
+                Result.Err(failure) => println("after the timeout: {}", kind_of(&failure)),
             }
         })
     })
@@ -534,12 +534,12 @@ fn bad_peers() {
     let peer = Peer.start()
     let server = server_config(CHAIN, SERVER_KEY)
     task.scope(|s| {
-        s.spawn(|| peer.serve_tls(server, Behavior.Truncate("abc".to_string())))
+        s.spawn(|| peer.serve_tls(&server, &Behavior.Truncate("abc".to_string())))
         s.spawn(|| {
-            let mut stream = TlsStream.connect(peer.dial(), "localhost", client_config()).unwrap()
+            let mut stream = TlsStream.connect(peer.dial(), "localhost", &client_config()).unwrap()
             let mut data = List<u8>.new()
-            let first = stream.read(mut data, 10).unwrap()
-            match stream.read(mut data, 10) {
+            let first = stream.read(&mut data, 10).unwrap()
+            match stream.read(&mut data, 10) {
                 Result.Ok(n) => println("Read: {} then {} bytes", first, n),
                 Result.Err(failure) => println("Read: {} bytes, then {:?}", first, failure.kind()),
             }
@@ -548,12 +548,12 @@ fn bad_peers() {
     peer.print_log()
 }
 
-fn two_client(peer: Peer, results: Mutex<List<String>>, client: usize) {
-    let mut stream = TlsStream.connect(peer.dial(), "localhost", client_config()).unwrap()
+fn two_client(peer: &Peer, results: &Mutex<List<String>>, client: usize) {
+    let mut stream = TlsStream.connect(peer.dial(), "localhost", &client_config()).unwrap()
     let mut ok = true
     for i in 0..30 {
         let text = format("client {} message {}", client, i)
-        match round_trip(mut stream, text.as_str()) {
+        match round_trip(&mut stream, text.as_str()) {
             Result.Ok(reply) => {
                 if reply != text {
                     ok = false
@@ -572,9 +572,9 @@ fn two_streams() {
     let second_server = server_config(RSA, RSA_KEY)
     let results = Mutex.new(List<String>.new())
     task.scope(|s| {
-        s.spawn(|| peer.serve_two(first_server, second_server))
-        s.spawn(|| two_client(peer, results, 0))
-        s.spawn(|| two_client(peer, results, 1))
+        s.spawn(|| peer.serve_two(&first_server, &second_server))
+        s.spawn(|| two_client(&peer, &results, 0))
+        s.spawn(|| two_client(&peer, &results, 1))
     })
     let lines = results.lock(|list| {
         let mut copy = List<String>.new()

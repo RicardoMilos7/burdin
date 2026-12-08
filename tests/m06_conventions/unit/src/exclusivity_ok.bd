@@ -5,24 +5,24 @@ struct Counter {
     n: i32
 }
 
-fn swap_vals(mut a: i32, mut b: i32) {
-    let t = a
-    a = b
-    b = t
+fn swap_vals(a: &mut i32, b: &mut i32) {
+    let t = *a
+    *a = *b
+    *b = t
 }
 
-fn add_to(mut c: Counter, amount: i32) {
+fn add_to(c: &mut Counter, amount: i32) {
     c.n = c.n + amount
 }
 
-fn sum2(a: Counter, b: Counter): i32 {
+fn sum2(a: &Counter, b: &Counter): i32 {
     a.n + b.n
 }
 
 test "two different values can both be passed as mut" {
     let mut x = 1
     let mut y = 2
-    swap_vals(mut x, mut y)
+    swap_vals(&mut x, &mut y)
     assert_eq(x, 2)?
     assert_eq(y, 1)?
 }
@@ -30,13 +30,13 @@ test "two different values can both be passed as mut" {
 test "reading into a local first avoids the overlap" {
     let mut c = Counter { n: 3 }
     let before = c.n
-    add_to(mut c, before)
+    add_to(&mut c, before)
     assert_eq(c.n, 6)?
 }
 
 test "the same value may be passed to several read-only parameters" {
     let mut c = Counter { n: 3 }
     let before = c.n
-    add_to(mut c, before)
-    assert_eq(sum2(c, c), 12)?
+    add_to(&mut c, before)
+    assert_eq(sum2(&c, &c), 12)?
 }

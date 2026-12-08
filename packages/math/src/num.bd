@@ -217,7 +217,7 @@ fn poly_eval(coefficients: [f64], x: f64): f64 {
 ///
 /// ```
 /// # use math
-/// let root = math.bisect(|x: f64| x * x - 2.0, 0.0, 2.0, 0.000001).unwrap()
+/// let root = math.bisect(&(|x: f64| x * x - 2.0), 0.0, 2.0, 0.000001).unwrap()
 /// assert(math.approx_eq(root, 1.41421356, 0.00001, 0.0))
 /// ```
 fn bisect<F: Fn(f64): f64>(f: &F, low: f64, high: f64, tolerance: f64): Option<f64> {
@@ -261,7 +261,7 @@ fn bisect<F: Fn(f64): f64>(f: &F, low: f64, high: f64, tolerance: f64): Option<f
 ///
 /// ```
 /// # use math
-/// let area = math.simpson(|x: f64| x * x, 0.0, 3.0, 10)
+/// let area = math.simpson(&(|x: f64| x * x), 0.0, 3.0, 10)
 /// assert(math.approx_eq(area, 9.0, 0.000001, 0.0))
 /// ```
 fn simpson<F: Fn(f64): f64>(f: &F, a: f64, b: f64, intervals: usize): f64 {

@@ -1,4 +1,4 @@
-fn apply_pair(f: Fn((i32, i32)): i32, p: (i32, i32)): i32 {
+fn apply_pair(f: &Fn((i32, i32)): i32, p: (i32, i32)): i32 {
     f(p)
 }
 
@@ -6,7 +6,7 @@ test "closure parameters destructure tuples, nested tuples, wildcards, and mut b
     let add = |(a, b): (i32, i32)| a + b
     assert_eq(add((10, 20)), 30)?
 
-    assert_eq(apply_pair(|(a, b)| a + b, (10, 20)), 30)?
+    assert_eq(apply_pair(&(|(a, b)| a + b), (10, 20)), 30)?
 
     let nested: Fn(((i32, i32), i32)): i32 = |((a, b), c)| a + b + c
     assert_eq(nested(((10, 20), 30)), 60)?

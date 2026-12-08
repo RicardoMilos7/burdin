@@ -67,7 +67,7 @@ Tests run in parallel by default. Use `-j 1` to run them one at a time when they
 
 ## Attributes
 
-A test can carry attributes in square brackets after its name:
+A test can carry attributes, written as `#[...]` before the `test`:
 
 ```burdin
 fn checked_divide(a: i32, b: i32): i32 {
@@ -77,11 +77,13 @@ fn checked_divide(a: i32, b: i32): i32 {
     a / b
 }
 
-test "dividing by zero panics" [should_panic("division by zero")] {
+#[should_panic("division by zero")]
+test "dividing by zero panics" {
     checked_divide(1, 0)
 }
 
-test "a slow check" [ignore] {
+#[ignore]
+test "a slow check" {
     assert(checked_divide(10, 2) == 5)?
 }
 ```
@@ -131,7 +133,7 @@ chapter shows. A test that leaves tasks running may see them finish or not, depe
 
 ## Test annotations, groups, and parameterized tests
 
-Test attributes are written as `#[...]` annotations before `test` or `group` items:
+Test attributes are annotations, and a `group` takes them as well as a `test`:
 
 ```burdin fragment
 #[tag("math"), timeout(500)]
@@ -160,7 +162,7 @@ Use `#[values(...)]` on parameters for Cartesian matrices, `#[cases_from("cases.
   `assert_unordered_eq` cover floats and collections.
 - **Helper locations (`#[track_caller]`):** annotate assertion helpers with `#[track_caller]` so failures report
   the caller's line, and read it with `testing.caller()`.
-- **Dynamic subtests & hooks:** take `mut t: TestContext` for `t.run(...)`, `t.skip(...)`, `t.cleanup(...)`, and
+- **Dynamic subtests & hooks:** take `t: &mut TestContext` for `t.run(...)`, `t.skip(...)`, `t.cleanup(...)`, and
   `t.log(...)`; use `#[before_each]` / `#[after_each]` for per-test lifecycle hooks.
 - **Matchers & test doubles:** `std.testing` provides fluent matcher methods (`should_be`, `should_contain`,
   `should_be_some`, `Matcher<T>`, `eventually`, `continually`) and `Calls<Args>` / `Answers<Args, Ret>` for

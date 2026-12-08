@@ -75,14 +75,15 @@ pub struct Module<'a> {
 /// source is being checked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Edition {
-    /// The first edition, and the default of a package whose manifest names none (and of a one-file target).
-    #[default]
+    /// The first edition.
     E2024,
     /// Removes the forms edition 2024 deprecates (`spec/fix.md`, FX11).
     E2026,
     /// Reference parameters and owned-by-default parameters (`spec/reference-parameters.md`, BP12): `x: T` owns its
     /// argument, `x: &T` and `x: &mut T` borrow it, receivers are `self`, `&self`, and `&mut self`, and `own`, the
-    /// `mut` parameter and receiver conventions, and the `mut` argument marker are errors.
+    /// `mut` parameter and receiver conventions, and the `mut` argument marker are errors. The default of a package
+    /// whose manifest names none, and of a one-file target (`spec/reference-parameters.md`, step 6; issue #1273).
+    #[default]
     E2027,
 }
 
@@ -218,7 +219,7 @@ mod edition_tests {
     fn editions_are_ordered_and_2027_is_the_newest() {
         assert_eq!(Edition::ALL, [Edition::E2024, Edition::E2026, Edition::E2027]);
         assert_eq!(Edition::LATEST, Edition::E2027);
-        assert_eq!(Edition::default(), Edition::E2024);
+        assert_eq!(Edition::default(), Edition::E2027);
         assert!(Edition::E2026 < Edition::E2027);
         assert_eq!(Edition::E2026.next(), Some(Edition::E2027));
         assert_eq!(Edition::E2027.next(), None);

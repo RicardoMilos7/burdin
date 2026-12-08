@@ -45,17 +45,28 @@ fixed pkg/src/main.bd:169: [E0301] borrow the argument
 fixed pkg/src/main.bd:169: [E0301] borrow the argument
 fixed pkg/src/main.bd:176: [E0301] borrow the argument exclusively with `&mut`
 fixed pkg/src/main.bd:177: [E0301] copy what the parameter points to
-fixed pkg/src/main.bd:187: [E0301] borrow with `&mut`
-fixed pkg/src/main.bd:191: [E0301] borrow with `&mut`
-fixed pkg/src/main.bd:192: [E0301] borrow with `&mut`
-fixed pkg/src/main.bd:193: [E0301] borrow the argument
-fixed pkg/src/main.bd:194: [E0301] borrow the argument
-fixed pkg/src/main.bd:200: [E0301] borrow the argument
-fixed pkg/src/main.bd:201: [E0301] borrow the argument
+fixed pkg/src/main.bd:190: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:190: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:201: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:213: [E0301] borrow the argument with `&`
+fixed pkg/src/main.bd:214: [E0301] read through the reference
+fixed pkg/src/main.bd:221: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:225: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:226: [E0301] borrow with `&mut`
+fixed pkg/src/main.bd:227: [E0301] borrow the argument
+fixed pkg/src/main.bd:228: [E0301] borrow the argument
+fixed pkg/src/main.bd:234: [E0301] borrow the argument
+fixed pkg/src/main.bd:235: [E0301] borrow the argument
+fixed pkg/src/main.bd:240: [E0301] borrow the argument
+fixed pkg/src/main.bd:243: [E0301] borrow the argument
+fixed pkg/src/main.bd:243: [E0301] borrow the argument
 fixed pkg/src/main.bd:60: [E0003] iterate over the referent with `*`
 fixed pkg/src/main.bd:81: [E0003] read the operands through their references with `*`
 fixed pkg/src/main.bd:89: [E0003] match on the value the reference points to with `*`
 fixed pkg/src/main.bd:89: [E0003] match on the value the reference points to with `*`
 fixed pkg/src/main.bd:96: [E0005] write through the reference with `*`
 fixed pkg/src/main.bd:96: [E0003] write through the reference with `*`
+fixed pkg/src/main.bd:191: [E0003] read through the reference with `*`
+fixed pkg/src/main.bd:191: [E0003] read through the reference with `*`
+fixed pkg/src/main.bd:202: [E0003] match on the value the reference points to with `*`
 migrated the package to edition 2027

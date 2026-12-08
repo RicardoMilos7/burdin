@@ -16,7 +16,7 @@ priv struct Item {
 }
 
 Item : Ord {
-    fn lt(self, other: Item): bool {
+    fn lt(&self, other: &Item): bool {
         unsafe { COMPARISONS = COMPARISONS + 1 }
         self.key < other.key
     }
@@ -43,7 +43,7 @@ priv fn shuffled(n: i64): List<Item> {
 }
 
 // Pops must come out greatest key first, and among equal keys in push order (lowest id first).
-priv fn drain_in_order(mut h: PriorityHeap<Item>, n: i64): Result<()> {
+priv fn drain_in_order(h: &mut PriorityHeap<Item>, n: i64): Result<()> {
     let mut last_key: i64 = 1 << 40
     let mut last_id: i64 = -1
     let mut count: i64 = 0
@@ -65,7 +65,8 @@ priv fn drain_in_order(mut h: PriorityHeap<Item>, n: i64): Result<()> {
     Result.Ok(())
 }
 
-test "100k pushes and pops in sorted order" [timeout(10000)] {
+#[timeout(10000)]
+test "100k pushes and pops in sorted order" {
     let n: i64 = 100000
     let mut h = PriorityHeap<Item>.new()
     reset()
@@ -76,12 +77,13 @@ test "100k pushes and pops in sorted order" [timeout(10000)] {
     let pushes = comparisons()
     assert(pushes <= 2 * 17 * n as u64)?
     reset()
-    drain_in_order(mut h, n)?
+    drain_in_order(&mut h, n)?
     // Each `pop` sifts down at most 17 levels with at most four `lt` calls per level.
     assert(comparisons() <= 4 * 17 * n as u64)?
 }
 
-test "building from a list takes linear comparisons" [timeout(10000)] {
+#[timeout(10000)]
+test "building from a list takes linear comparisons" {
     let n: i64 = 100000
     let items = shuffled(n)
     reset()
@@ -89,10 +91,11 @@ test "building from a list takes linear comparisons" [timeout(10000)] {
     // The bottom-up rebuild sifts each parent down; the levels it walks add up to at most n, with at most four `lt`
     // calls per level. Pushing one at a time needs about n log n.
     assert(comparisons() <= 4 * n as u64)?
-    drain_in_order(mut h, n)?
+    drain_in_order(&mut h, n)?
 }
 
-test "extending a large heap with a large batch rebuilds it" [timeout(10000)] {
+#[timeout(10000)]
+test "extending a large heap with a large batch rebuilds it" {
     let n: i64 = 100000
     let mut items = shuffled(n)
     let mut h = PriorityHeap<Item>.new()

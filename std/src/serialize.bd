@@ -643,7 +643,7 @@ interface Deserializer {
 /// ```
 /// let mut s = TextSerializer.new()
 /// let n: i32 = 5
-/// n.serialize(mut s).unwrap()
+/// n.serialize(&mut s).unwrap()
 /// assert_eq(s.finish(), String.from("5"))
 /// ```
 interface Serialize {
@@ -652,7 +652,7 @@ interface Serialize {
     /// ```
     /// let mut s = TextSerializer.new()
     /// let n: i32 = 5
-    /// n.serialize(mut s).unwrap()
+    /// n.serialize(&mut s).unwrap()
     /// assert_eq(s.finish(), String.from("5"))
     /// ```
     fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError>
@@ -665,14 +665,14 @@ interface Serialize {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("9")
-/// assert_eq(i32.deserialize(mut d).unwrap(), 9)
+/// assert_eq(i32.deserialize(&mut d).unwrap(), 9)
 /// ```
 interface Deserialize {
     /// Reads the value with `d`.
     ///
     /// ```
     /// let mut d = TextDeserializer.new("9")
-    /// assert_eq(i32.deserialize(mut d).unwrap(), 9)
+    /// assert_eq(i32.deserialize(&mut d).unwrap(), 9)
     /// ```
     fn deserialize<D: Deserializer>(d: &mut D): Result<Self, DeError>
 }
@@ -839,7 +839,7 @@ priv fn key_segment(key: str): String {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_unit(mut s).unwrap()
+/// serialize_unit(&mut s).unwrap()
 /// assert_eq(s.finish(), String.from("()"))
 /// ```
 fn serialize_unit<S: Serializer>(s: &mut S): Result<(), DeError> {
@@ -850,7 +850,7 @@ fn serialize_unit<S: Serializer>(s: &mut S): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_bool(mut s, true).unwrap()
+/// serialize_bool(&mut s, true).unwrap()
 /// assert_eq(s.finish(), String.from("true"))
 /// ```
 fn serialize_bool<S: Serializer>(s: &mut S, value: bool): Result<(), DeError> {
@@ -861,7 +861,7 @@ fn serialize_bool<S: Serializer>(s: &mut S, value: bool): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_i8(mut s, -1).unwrap()
+/// serialize_i8(&mut s, -1).unwrap()
 /// assert_eq(s.finish(), String.from("-1"))
 /// ```
 fn serialize_i8<S: Serializer>(s: &mut S, value: i8): Result<(), DeError> {
@@ -872,7 +872,7 @@ fn serialize_i8<S: Serializer>(s: &mut S, value: i8): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_i16(mut s, -2).unwrap()
+/// serialize_i16(&mut s, -2).unwrap()
 /// assert_eq(s.finish(), String.from("-2"))
 /// ```
 fn serialize_i16<S: Serializer>(s: &mut S, value: i16): Result<(), DeError> {
@@ -883,7 +883,7 @@ fn serialize_i16<S: Serializer>(s: &mut S, value: i16): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_i32(mut s, -5).unwrap()
+/// serialize_i32(&mut s, -5).unwrap()
 /// assert_eq(s.finish(), String.from("-5"))
 /// ```
 fn serialize_i32<S: Serializer>(s: &mut S, value: i32): Result<(), DeError> {
@@ -894,7 +894,7 @@ fn serialize_i32<S: Serializer>(s: &mut S, value: i32): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_i64(mut s, -3).unwrap()
+/// serialize_i64(&mut s, -3).unwrap()
 /// assert_eq(s.finish(), String.from("-3"))
 /// ```
 fn serialize_i64<S: Serializer>(s: &mut S, value: i64): Result<(), DeError> {
@@ -905,7 +905,7 @@ fn serialize_i64<S: Serializer>(s: &mut S, value: i64): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_isize(mut s, -4).unwrap()
+/// serialize_isize(&mut s, -4).unwrap()
 /// assert_eq(s.finish(), String.from("-4"))
 /// ```
 fn serialize_isize<S: Serializer>(s: &mut S, value: isize): Result<(), DeError> {
@@ -916,7 +916,7 @@ fn serialize_isize<S: Serializer>(s: &mut S, value: isize): Result<(), DeError> 
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_u8(mut s, 7).unwrap()
+/// serialize_u8(&mut s, 7).unwrap()
 /// assert_eq(s.finish(), String.from("7"))
 /// ```
 fn serialize_u8<S: Serializer>(s: &mut S, value: u8): Result<(), DeError> {
@@ -927,7 +927,7 @@ fn serialize_u8<S: Serializer>(s: &mut S, value: u8): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_u16(mut s, 8).unwrap()
+/// serialize_u16(&mut s, 8).unwrap()
 /// assert_eq(s.finish(), String.from("8"))
 /// ```
 fn serialize_u16<S: Serializer>(s: &mut S, value: u16): Result<(), DeError> {
@@ -938,7 +938,7 @@ fn serialize_u16<S: Serializer>(s: &mut S, value: u16): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_u32(mut s, 9).unwrap()
+/// serialize_u32(&mut s, 9).unwrap()
 /// assert_eq(s.finish(), String.from("9"))
 /// ```
 fn serialize_u32<S: Serializer>(s: &mut S, value: u32): Result<(), DeError> {
@@ -949,7 +949,7 @@ fn serialize_u32<S: Serializer>(s: &mut S, value: u32): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_u64(mut s, 10).unwrap()
+/// serialize_u64(&mut s, 10).unwrap()
 /// assert_eq(s.finish(), String.from("10"))
 /// ```
 fn serialize_u64<S: Serializer>(s: &mut S, value: u64): Result<(), DeError> {
@@ -960,7 +960,7 @@ fn serialize_u64<S: Serializer>(s: &mut S, value: u64): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_usize(mut s, 11).unwrap()
+/// serialize_usize(&mut s, 11).unwrap()
 /// assert_eq(s.finish(), String.from("11"))
 /// ```
 fn serialize_usize<S: Serializer>(s: &mut S, value: usize): Result<(), DeError> {
@@ -971,7 +971,7 @@ fn serialize_usize<S: Serializer>(s: &mut S, value: usize): Result<(), DeError> 
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_f32(mut s, 1.5).unwrap()
+/// serialize_f32(&mut s, 1.5).unwrap()
 /// assert_eq(s.finish(), String.from("1.5"))
 /// ```
 fn serialize_f32<S: Serializer>(s: &mut S, value: f32): Result<(), DeError> {
@@ -982,7 +982,7 @@ fn serialize_f32<S: Serializer>(s: &mut S, value: f32): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_f64(mut s, 1.5).unwrap()
+/// serialize_f64(&mut s, 1.5).unwrap()
 /// assert_eq(s.finish(), String.from("1.5"))
 /// ```
 fn serialize_f64<S: Serializer>(s: &mut S, value: f64): Result<(), DeError> {
@@ -993,7 +993,7 @@ fn serialize_f64<S: Serializer>(s: &mut S, value: f64): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_char(mut s, 'a').unwrap()
+/// serialize_char(&mut s, 'a').unwrap()
 /// assert_eq(s.finish(), String.from("'a'"))
 /// ```
 fn serialize_char<S: Serializer>(s: &mut S, value: char): Result<(), DeError> {
@@ -1004,7 +1004,7 @@ fn serialize_char<S: Serializer>(s: &mut S, value: char): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_str(mut s, "hi\n").unwrap()
+/// serialize_str(&mut s, "hi\n").unwrap()
 /// assert_eq(s.finish(), String.from("\"hi\\n\""))
 /// ```
 fn serialize_str<S: Serializer>(s: &mut S, value: str): Result<(), DeError> {
@@ -1015,7 +1015,7 @@ fn serialize_str<S: Serializer>(s: &mut S, value: str): Result<(), DeError> {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_bytes(mut s, "ab".as_bytes()).unwrap()
+/// serialize_bytes(&mut s, "ab".as_bytes()).unwrap()
 /// assert_eq(s.finish(), String.from("[97, 98]"))
 /// ```
 fn serialize_bytes<S: Serializer>(s: &mut S, value: [u8]): Result<(), DeError> {
@@ -1026,7 +1026,7 @@ fn serialize_bytes<S: Serializer>(s: &mut S, value: [u8]): Result<(), DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("()")
-/// assert(deserialize_unit(mut d).is_ok())
+/// assert(deserialize_unit(&mut d).is_ok())
 /// ```
 fn deserialize_unit<D: Deserializer>(d: &mut D): Result<(), DeError> {
     d.deserialize_unit()
@@ -1036,7 +1036,7 @@ fn deserialize_unit<D: Deserializer>(d: &mut D): Result<(), DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("true")
-/// assert_eq(deserialize_bool(mut d).unwrap(), true)
+/// assert_eq(deserialize_bool(&mut d).unwrap(), true)
 /// ```
 fn deserialize_bool<D: Deserializer>(d: &mut D): Result<bool, DeError> {
     d.deserialize_bool()
@@ -1046,7 +1046,7 @@ fn deserialize_bool<D: Deserializer>(d: &mut D): Result<bool, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("-1")
-/// assert_eq(deserialize_i8(mut d).unwrap(), -1)
+/// assert_eq(deserialize_i8(&mut d).unwrap(), -1)
 /// ```
 fn deserialize_i8<D: Deserializer>(d: &mut D): Result<i8, DeError> {
     d.deserialize_i8()
@@ -1056,7 +1056,7 @@ fn deserialize_i8<D: Deserializer>(d: &mut D): Result<i8, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("-2")
-/// assert_eq(deserialize_i16(mut d).unwrap(), -2)
+/// assert_eq(deserialize_i16(&mut d).unwrap(), -2)
 /// ```
 fn deserialize_i16<D: Deserializer>(d: &mut D): Result<i16, DeError> {
     d.deserialize_i16()
@@ -1066,7 +1066,7 @@ fn deserialize_i16<D: Deserializer>(d: &mut D): Result<i16, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("-5")
-/// assert_eq(deserialize_i32(mut d).unwrap(), -5)
+/// assert_eq(deserialize_i32(&mut d).unwrap(), -5)
 /// ```
 fn deserialize_i32<D: Deserializer>(d: &mut D): Result<i32, DeError> {
     d.deserialize_i32()
@@ -1076,7 +1076,7 @@ fn deserialize_i32<D: Deserializer>(d: &mut D): Result<i32, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("-3")
-/// assert_eq(deserialize_i64(mut d).unwrap(), -3)
+/// assert_eq(deserialize_i64(&mut d).unwrap(), -3)
 /// ```
 fn deserialize_i64<D: Deserializer>(d: &mut D): Result<i64, DeError> {
     d.deserialize_i64()
@@ -1086,7 +1086,7 @@ fn deserialize_i64<D: Deserializer>(d: &mut D): Result<i64, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("-4")
-/// assert_eq(deserialize_isize(mut d).unwrap(), -4)
+/// assert_eq(deserialize_isize(&mut d).unwrap(), -4)
 /// ```
 fn deserialize_isize<D: Deserializer>(d: &mut D): Result<isize, DeError> {
     d.deserialize_isize()
@@ -1096,7 +1096,7 @@ fn deserialize_isize<D: Deserializer>(d: &mut D): Result<isize, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("7")
-/// assert_eq(deserialize_u8(mut d).unwrap(), 7)
+/// assert_eq(deserialize_u8(&mut d).unwrap(), 7)
 /// ```
 fn deserialize_u8<D: Deserializer>(d: &mut D): Result<u8, DeError> {
     d.deserialize_u8()
@@ -1106,7 +1106,7 @@ fn deserialize_u8<D: Deserializer>(d: &mut D): Result<u8, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("8")
-/// assert_eq(deserialize_u16(mut d).unwrap(), 8)
+/// assert_eq(deserialize_u16(&mut d).unwrap(), 8)
 /// ```
 fn deserialize_u16<D: Deserializer>(d: &mut D): Result<u16, DeError> {
     d.deserialize_u16()
@@ -1116,7 +1116,7 @@ fn deserialize_u16<D: Deserializer>(d: &mut D): Result<u16, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("9")
-/// assert_eq(deserialize_u32(mut d).unwrap(), 9)
+/// assert_eq(deserialize_u32(&mut d).unwrap(), 9)
 /// ```
 fn deserialize_u32<D: Deserializer>(d: &mut D): Result<u32, DeError> {
     d.deserialize_u32()
@@ -1126,7 +1126,7 @@ fn deserialize_u32<D: Deserializer>(d: &mut D): Result<u32, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("10")
-/// assert_eq(deserialize_u64(mut d).unwrap(), 10)
+/// assert_eq(deserialize_u64(&mut d).unwrap(), 10)
 /// ```
 fn deserialize_u64<D: Deserializer>(d: &mut D): Result<u64, DeError> {
     d.deserialize_u64()
@@ -1136,7 +1136,7 @@ fn deserialize_u64<D: Deserializer>(d: &mut D): Result<u64, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("11")
-/// assert_eq(deserialize_usize(mut d).unwrap(), 11)
+/// assert_eq(deserialize_usize(&mut d).unwrap(), 11)
 /// ```
 fn deserialize_usize<D: Deserializer>(d: &mut D): Result<usize, DeError> {
     d.deserialize_usize()
@@ -1146,7 +1146,7 @@ fn deserialize_usize<D: Deserializer>(d: &mut D): Result<usize, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("1.5")
-/// assert(deserialize_f32(mut d).unwrap() == 1.5)
+/// assert(deserialize_f32(&mut d).unwrap() == 1.5)
 /// ```
 fn deserialize_f32<D: Deserializer>(d: &mut D): Result<f32, DeError> {
     d.deserialize_f32()
@@ -1156,7 +1156,7 @@ fn deserialize_f32<D: Deserializer>(d: &mut D): Result<f32, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("1.5")
-/// assert(deserialize_f64(mut d).unwrap() == 1.5)
+/// assert(deserialize_f64(&mut d).unwrap() == 1.5)
 /// ```
 fn deserialize_f64<D: Deserializer>(d: &mut D): Result<f64, DeError> {
     d.deserialize_f64()
@@ -1166,7 +1166,7 @@ fn deserialize_f64<D: Deserializer>(d: &mut D): Result<f64, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("'a'")
-/// assert_eq(deserialize_char(mut d).unwrap(), 'a')
+/// assert_eq(deserialize_char(&mut d).unwrap(), 'a')
 /// ```
 fn deserialize_char<D: Deserializer>(d: &mut D): Result<char, DeError> {
     d.deserialize_char()
@@ -1176,7 +1176,7 @@ fn deserialize_char<D: Deserializer>(d: &mut D): Result<char, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("\"hi\"")
-/// assert_eq(deserialize_str(mut d).unwrap(), String.from("hi"))
+/// assert_eq(deserialize_str(&mut d).unwrap(), String.from("hi"))
 /// ```
 fn deserialize_str<D: Deserializer>(d: &mut D): Result<String, DeError> {
     d.deserialize_str()
@@ -1186,7 +1186,7 @@ fn deserialize_str<D: Deserializer>(d: &mut D): Result<String, DeError> {
 ///
 /// ```
 /// let mut d = TextDeserializer.new("[97, 98]")
-/// assert_eq(deserialize_bytes(mut d).unwrap().len(), 2)
+/// assert_eq(deserialize_bytes(&mut d).unwrap().len(), 2)
 /// ```
 fn deserialize_bytes<D: Deserializer>(d: &mut D): Result<List<u8>, DeError> {
     d.deserialize_bytes()
@@ -1201,7 +1201,7 @@ fn deserialize_bytes<D: Deserializer>(d: &mut D): Result<List<u8>, DeError> {
 /// let mut xs = List<i32>.new()
 /// xs.push(5)
 /// xs.push(6)
-/// serialize_list(mut s, xs).unwrap()
+/// serialize_list(&mut s, &xs).unwrap()
 /// assert_eq(s.finish(), String.from("[5, 6]"))
 /// ```
 fn serialize_list<T: Serialize, S: Serializer>(s: &mut S, value: &List<T>): Result<(), DeError> {
@@ -1216,7 +1216,7 @@ fn serialize_list<T: Serialize, S: Serializer>(s: &mut S, value: &List<T>): Resu
 ///
 /// ```
 /// let mut d = TextDeserializer.new("[5, 6]")
-/// let xs: Result<List<i32>, DeError> = deserialize_list(mut d)
+/// let xs: Result<List<i32>, DeError> = deserialize_list(&mut d)
 /// assert_eq(xs.unwrap().len(), 2)
 /// ```
 fn deserialize_list<T: Deserialize, D: Deserializer>(d: &mut D): Result<List<T>, DeError> {
@@ -1241,7 +1241,7 @@ fn deserialize_list<T: Deserialize, D: Deserializer>(d: &mut D): Result<List<T>,
 /// let mut s = TextSerializer.new()
 /// let mut m = Map<String, i32>.new()
 /// m.insert(String.from("a"), 1)
-/// serialize_map(mut s, m).unwrap()
+/// serialize_map(&mut s, &m).unwrap()
 /// assert_eq(s.finish(), String.from("{{ \"a\": 1 }}"))
 /// ```
 fn serialize_map<V: Serialize, A: Allocator, S: Serializer>(s: &mut S, value: &Map<String, V, A>): Result<(), DeError> {
@@ -1257,7 +1257,7 @@ fn serialize_map<V: Serialize, A: Allocator, S: Serializer>(s: &mut S, value: &M
 ///
 /// ```
 /// let mut d = TextDeserializer.new("{{ \"a\": 1 }}")
-/// let m: Result<Map<String, i32>, DeError> = deserialize_map(mut d)
+/// let m: Result<Map<String, i32>, DeError> = deserialize_map(&mut d)
 /// assert_eq(m.unwrap().len(), 1)
 /// ```
 fn deserialize_map<V: Deserialize, D: Deserializer>(d: &mut D): Result<Map<String, V>, DeError> {
@@ -1281,7 +1281,7 @@ fn deserialize_map<V: Deserialize, D: Deserializer>(d: &mut D): Result<Map<Strin
 /// ```
 /// let mut s = TextSerializer.new()
 /// let v: Option<i32> = Option.Some(3)
-/// serialize_option(mut s, v).unwrap()
+/// serialize_option(&mut s, &v).unwrap()
 /// assert_eq(s.finish(), String.from("Option.Some(3)"))
 /// ```
 fn serialize_option<T: Serialize, S: Serializer>(s: &mut S, value: &Option<T>): Result<(), DeError> {
@@ -1302,7 +1302,7 @@ fn serialize_option<T: Serialize, S: Serializer>(s: &mut S, value: &Option<T>): 
 ///
 /// ```
 /// let mut d = TextDeserializer.new("Option.Some(3)")
-/// let o: Result<Option<i32>, DeError> = deserialize_option(mut d)
+/// let o: Result<Option<i32>, DeError> = deserialize_option(&mut d)
 /// assert_eq(o.unwrap(), Option.Some(3))
 /// ```
 fn deserialize_option<T: Deserialize, D: Deserializer>(d: &mut D): Result<Option<T>, DeError> {
@@ -1332,7 +1332,7 @@ fn deserialize_option<T: Deserialize, D: Deserializer>(d: &mut D): Result<Option
 /// ```
 /// let mut s = TextSerializer.new()
 /// let r: Result<i32, String> = Result.Ok(4)
-/// serialize_result(mut s, r).unwrap()
+/// serialize_result(&mut s, &r).unwrap()
 /// assert_eq(s.finish(), String.from("Result.Ok(4)"))
 /// ```
 fn serialize_result<T: Serialize, E: Serialize, S: Serializer>(s: &mut S, value: &Result<T, E>): Result<(), DeError> {
@@ -1354,7 +1354,7 @@ fn serialize_result<T: Serialize, E: Serialize, S: Serializer>(s: &mut S, value:
 ///
 /// ```
 /// let mut d = TextDeserializer.new("Result.Ok(4)")
-/// let r: Result<Result<i32, String>, DeError> = deserialize_result(mut d)
+/// let r: Result<Result<i32, String>, DeError> = deserialize_result(&mut d)
 /// assert_eq(r.unwrap().unwrap(), 4)
 /// ```
 fn deserialize_result<T: Deserialize, E: Deserialize, D: Deserializer>(d: &mut D): Result<Result<T, E>, DeError> {
@@ -1393,7 +1393,7 @@ priv fn tuple_short(arity: usize): DeError {
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_tuple2(mut s, (1, true)).unwrap()
+/// serialize_tuple2(&mut s, &(1, true)).unwrap()
 /// assert_eq(s.finish(), String.from("[1, true]"))
 /// ```
 fn serialize_tuple2<A: Serialize, B: Serialize, S: Serializer>(s: &mut S, value: &(A, B)): Result<(), DeError> {
@@ -1408,7 +1408,7 @@ fn serialize_tuple2<A: Serialize, B: Serialize, S: Serializer>(s: &mut S, value:
 ///
 /// ```
 /// let mut d = TextDeserializer.new("[1, true]")
-/// let t: Result<(i32, bool), DeError> = deserialize_tuple2(mut d)
+/// let t: Result<(i32, bool), DeError> = deserialize_tuple2(&mut d)
 /// assert(t.unwrap().1)
 /// ```
 fn deserialize_tuple2<A: Deserialize, B: Deserialize, D: Deserializer>(d: &mut D): Result<(A, B), DeError> {
@@ -1429,7 +1429,7 @@ fn deserialize_tuple2<A: Deserialize, B: Deserialize, D: Deserializer>(d: &mut D
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_tuple3(mut s, (1, 2, 3)).unwrap()
+/// serialize_tuple3(&mut s, &(1, 2, 3)).unwrap()
 /// assert_eq(s.finish(), String.from("[1, 2, 3]"))
 /// ```
 fn serialize_tuple3<A: Serialize, B: Serialize, C: Serialize, S: Serializer>(
@@ -1447,7 +1447,7 @@ fn serialize_tuple3<A: Serialize, B: Serialize, C: Serialize, S: Serializer>(
 ///
 /// ```
 /// let mut d = TextDeserializer.new("[1, 2, 3]")
-/// let t: Result<(i32, i32, i32), DeError> = deserialize_tuple3(mut d)
+/// let t: Result<(i32, i32, i32), DeError> = deserialize_tuple3(&mut d)
 /// assert_eq(t.unwrap().2, 3)
 /// ```
 fn deserialize_tuple3<A: Deserialize, B: Deserialize, C: Deserialize, D: Deserializer>(
@@ -1474,7 +1474,7 @@ fn deserialize_tuple3<A: Deserialize, B: Deserialize, C: Deserialize, D: Deseria
 ///
 /// ```
 /// let mut s = TextSerializer.new()
-/// serialize_tuple4(mut s, (1, 2, 3, 4)).unwrap()
+/// serialize_tuple4(&mut s, &(1, 2, 3, 4)).unwrap()
 /// assert_eq(s.finish(), String.from("[1, 2, 3, 4]"))
 /// ```
 fn serialize_tuple4<A: Serialize, B: Serialize, C: Serialize, D: Serialize, S: Serializer>(
@@ -1493,7 +1493,7 @@ fn serialize_tuple4<A: Serialize, B: Serialize, C: Serialize, D: Serialize, S: S
 ///
 /// ```
 /// let mut d = TextDeserializer.new("[1, 2, 3, 4]")
-/// let t: Result<(i32, i32, i32, i32), DeError> = deserialize_tuple4(mut d)
+/// let t: Result<(i32, i32, i32, i32), DeError> = deserialize_tuple4(&mut d)
 /// assert_eq(t.unwrap().3, 4)
 /// ```
 fn deserialize_tuple4<A: Deserialize, B: Deserialize, C: Deserialize, E: Deserialize, X: Deserializer>(
@@ -2471,7 +2471,7 @@ TextDeserializer : Deserializer {
 /// Writes `value` with the test format and returns the text (spec/serialization.md, SER13).
 ///
 /// ```
-/// assert_eq(to_text(42).unwrap(), String.from("42"))
+/// assert_eq(to_text(&42).unwrap(), String.from("42"))
 /// ```
 fn to_text<T: Serialize>(value: &T): Result<String, DeError> {
     let mut s = TextSerializer.new()

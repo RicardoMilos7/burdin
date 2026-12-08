@@ -4,7 +4,7 @@
 // implement `FromIterator<T>` for the items, a closure value (which is not an iterator, so takes no type arguments),
 // and a type parameter receiver whose bound does not allow the target. Each refused call is reported on its line.
 
-fn bad<I: Iterator<i32>>(own it: I): i32 {
+fn bad<I: Iterator<i32>>(it: I): i32 {
     let total = it.collect<i32>() //~ E0141
     total
 }

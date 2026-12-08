@@ -209,7 +209,7 @@ Random {
     /// ```
     /// let mut r = Random.seeded(5)
     /// let mut items: List<i32> = [1, 2, 3].into_iter().collect()
-    /// r.shuffle(mut items)
+    /// r.shuffle(&mut items)
     /// assert_eq(items.len(), 3)
     /// assert_eq(items[0] + items[1] + items[2], 6)
     /// ```

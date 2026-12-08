@@ -3,9 +3,9 @@ struct Tag {
 }
 
 Tag: Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         f.write_str("tag ")
-        self.v.fmt(mut f)
+        self.v.fmt(f)
     }
 }
 

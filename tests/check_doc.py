@@ -254,7 +254,7 @@ with harness.temporary_dir("burdin-doc-site-") as work:
     error = page(site, "shapes/error.GeometryError.html")
     check("NegativeRadius(f64) &quot;radius {0} must not be negative&quot;" in error, "error page: the variant shows its message")
     extras = page(site, "extras/index.html")
-    check("fn String.shout(self): String" in extras, "module page: an extension on a type of the standard library")
+    check("fn String.shout(&amp;self): String" in extras, "module page: an extension on a type of the standard library")
     # --- Re-exports and the root module (issue #469) ---
     root = page(site, "lib/index.html")
     check("use <a href=\"../shapes/struct.Circle.html\">shapes.Circle</a>" in root, "re-exports: a root `use` of an item links to it")

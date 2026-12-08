@@ -5,4 +5,4 @@ trace for explain/E0123.bd:2:13: error[E0123]: this view borrows from a local of
   rule: spec/memory-rules.md RT5
   note: spec/memory-rules.md, RT5: a view cannot outlive the value it borrows from
   fails here: explain/E0123.bd:2:13
-  fix: keep the source in a local that outlives the view (`let pair = Pair { a: 1, b: 2 }` and then `first_of(pair)`), or store an owned value instead of a view.
+  fix: keep the source in a local that outlives the view (`let pair = Pair { a: 1, b: 2 }` and then `first_of(&pair)`), or store an owned value instead of a view.

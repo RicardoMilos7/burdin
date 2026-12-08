@@ -7,13 +7,13 @@ struct Loud {
 }
 
 Loud: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         droplog.record(self.value)
     }
 }
 
 Loud {
-    fn clone_value(self): i32 {
+    fn clone_value(&self): i32 {
         self.value
     }
 }

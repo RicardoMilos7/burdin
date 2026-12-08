@@ -14,13 +14,13 @@ struct Countdown {
 Countdown: Iterable<i32> {
     type Iter = Countdown
 
-    fn iter(self): Countdown {
+    fn iter(&self): Countdown {
         Countdown { n: self.n }
     }
 }
 
 Countdown: Iterator<i32> {
-    fn next(mut self): Option<i32> {
+    fn next(&mut self): Option<i32> {
         if self.n == 0 {
             Option.None
         } else {

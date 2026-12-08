@@ -1,17 +1,21 @@
 //@ run
 //@ stderr: warning[E0301]
 //@ suggest: E0301 machine-applicable: borrow the argument with `&`
+//@ suggest: E0301 machine-applicable: borrow the argument with `&`
 //@ suggest: E0301 machine-applicable: borrow the argument exclusively with `&mut`
 //@ suggest: E0301 machine-applicable: delete `own`
 //@ suggest: E0301 machine-applicable: borrow with `&mut`
 //@ suggest: E0301 machine-applicable: borrow with `&mut`
 //@ suggest: E0301 machine-applicable: borrow the argument
 //@ suggest: E0301 machine-applicable: borrow the argument
-//> 7 3 1
+//@ suggest: E0301 machine-applicable: borrow the argument
+//@ suggest: E0301 machine-applicable: read through the reference
+//> 7 3 1 2
 
 // Edition 2026 deprecates the forms edition 2027 changes (BP12, item 2): `own` (delete it), a `mut` parameter
 // (`&mut T`), a read-only parameter of a type that is not `Copy` (`&T`), and the call sites that go with them: the
-// `mut` marker (`&mut x`) and an argument for a parameter that becomes `&T` (`&x`). The package still compiles, and
+// `mut` marker (`&mut x`), an argument for a parameter that becomes `&T` (`&x`), and a `str` argument made from a
+// `String` parameter that becomes `&String` (`*x`). The package still compiles, and
 // `burdin fix --migrate` applies every fix and moves it to edition 2027 (`tests/fix/migrate_2027`).
 
 struct Counter {
@@ -30,10 +34,20 @@ fn eat(own s: String): usize {
     s.len()
 }
 
+fn count(t: str): usize {
+    t.len()
+}
+
+// A `str` borrows a `String`, not a reference to one, so the parameter that becomes `&String` is read through.
+fn name_len(s: String): usize {
+    count(s)
+}
+
 fn main() {
     let mut c = Counter { n: 1 }
     add_to(mut c, 2)
     add_to(mut c, 4)
     let total = read(c)
-    println("{total} {eat(String.from("abc"))} {read(c) - 6}")
+    let name = String.from("ab")
+    println("{total} {eat(String.from("abc"))} {read(c) - 6} {name_len(name)}")
 }

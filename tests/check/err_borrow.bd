@@ -6,7 +6,7 @@ struct Counter {
     n: i32
 }
 
-fn take(own c: Counter) {}
+fn take(c: Counter) {}
 
 fn show(n: i32) {
     println(n.to_string())

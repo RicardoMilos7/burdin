@@ -3,13 +3,13 @@ struct Tag {
 }
 
 Tag: Display {
-    fn fmt(self, mut f: Formatter) {
+    fn fmt(&self, f: &mut Formatter) {
         f.write_str("tag ")
-        self.v.fmt(mut f)
+        self.v.fmt(f)
     }
 }
 
-fn show(x: any Display): String {
+fn show(x: &any Display): String {
     "{x}!"
 }
 
@@ -50,5 +50,5 @@ test "boxes of different built-in types in one list" {
 }
 
 test "a String is passed as any Display" {
-    assert_eq(show(String.from("[1, 2]")).as_str(), "[1, 2]!")?
+    assert_eq(show(&String.from("[1, 2]")).as_str(), "[1, 2]!")?
 }

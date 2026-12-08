@@ -20,7 +20,7 @@ use map.MapEntries
 /// ```
 /// let mut s = Set<i32>.new()
 /// s.insert(3)
-/// assert(s.contains(3))
+/// assert(s.contains(&3))
 /// ```
 struct Set<T: Eq, A: Allocator = Global> {
     map: Map<T, bool, A>,
@@ -58,7 +58,7 @@ Set<T> where T: Eq {
     /// let mut l = List<i32>.new()
     /// l.push(4)
     /// let s = Set<i32>.from_list(l)
-    /// assert(s.contains(4))
+    /// assert(s.contains(&4))
     /// ```
     fn from_list(items: List<T>): Set<T> {
         let mut set = Set<T>.new()
@@ -132,8 +132,8 @@ where
     ///
     /// ```
     /// let s = Set<i32>.from([1])
-    /// assert(s.contains(1))
-    /// assert(!s.contains(2))
+    /// assert(s.contains(&1))
+    /// assert(!s.contains(&2))
     /// ```
     fn contains(&self, value: &T): bool {
         self.map.contains_key(value)
@@ -158,8 +158,8 @@ where
     ///
     /// ```
     /// let mut s = Set<i32>.from([1])
-    /// assert(s.remove(1))
-    /// assert(!s.remove(1))
+    /// assert(s.remove(&1))
+    /// assert(!s.remove(&1))
     /// ```
     fn remove(&mut self, value: &T): bool {
         match self.map.remove(value) {
@@ -292,7 +292,7 @@ Set<T> where T: Eq + Clone {
     /// let a = Set<i32>.from([1])
     /// let b = a.clone()
     /// assert_eq(b.len(), 1)
-    /// assert(b.contains(1))
+    /// assert(b.contains(&1))
     /// ```
     fn clone(&self): Set<T> {
         let mut out = Set<T>.with_room(self.map.len())
@@ -307,7 +307,7 @@ Set<T> where T: Eq + Clone {
     /// ```
     /// let a = Set<i32>.from([1, 2])
     /// let b = Set<i32>.from([2, 3])
-    /// assert_eq(a.union(b).len(), 3)
+    /// assert_eq(a.union(&b).len(), 3)
     /// ```
     fn union(&self, other: &Set<T>): Set<T> {
         let mut out = Set<T>.with_room(self.map.len() + other.map.len())
@@ -328,9 +328,9 @@ Set<T> where T: Eq + Clone {
     /// ```
     /// let a = Set<i32>.from([1, 2])
     /// let b = Set<i32>.from([2, 3])
-    /// let both = a.intersection(b)
+    /// let both = a.intersection(&b)
     /// assert_eq(both.len(), 1)
-    /// assert(both.contains(2))
+    /// assert(both.contains(&2))
     /// ```
     fn intersection(&self, other: &Set<T>): Set<T> {
         // Walk the smaller set and look each element up in the larger one.
@@ -351,9 +351,9 @@ Set<T> where T: Eq + Clone {
     /// ```
     /// let a = Set<i32>.from([1, 2])
     /// let b = Set<i32>.from([2, 3])
-    /// let d = a.difference(b)
+    /// let d = a.difference(&b)
     /// assert_eq(d.len(), 1)
-    /// assert(d.contains(1))
+    /// assert(d.contains(&1))
     /// ```
     fn difference(&self, other: &Set<T>): Set<T> {
         let mut out = Set<T>.with_room(self.map.len())
@@ -370,9 +370,9 @@ Set<T> where T: Eq + Clone {
     /// ```
     /// let a = Set<i32>.from([1, 2])
     /// let b = Set<i32>.from([2, 3])
-    /// let d = a.symmetric_difference(b)
+    /// let d = a.symmetric_difference(&b)
     /// assert_eq(d.len(), 2)
-    /// assert(d.contains(1) && d.contains(3))
+    /// assert(d.contains(&1) && d.contains(&3))
     /// ```
     fn symmetric_difference(&self, other: &Set<T>): Set<T> {
         let mut out = Set<T>.with_room(self.map.len() + other.map.len())
@@ -396,7 +396,7 @@ Set<T> where T: Eq {
     /// ```
     /// let a = Set<i32>.from([2])
     /// let b = Set<i32>.from([1, 2])
-    /// assert(a.is_subset(b))
+    /// assert(a.is_subset(&b))
     /// ```
     fn is_subset(&self, other: &Set<T>): bool {
         if self.map.len() > other.map.len() {
@@ -415,7 +415,7 @@ Set<T> where T: Eq {
     /// ```
     /// let a = Set<i32>.from([1, 2, 3])
     /// let b = Set<i32>.from([2, 3])
-    /// assert(a.is_superset(b))
+    /// assert(a.is_superset(&b))
     /// ```
     fn is_superset(&self, other: &Set<T>): bool {
         other.is_subset(self)
@@ -426,7 +426,7 @@ Set<T> where T: Eq {
     /// ```
     /// let a = Set<i32>.from([1, 2])
     /// let b = Set<i32>.from([3, 4])
-    /// assert(a.is_disjoint(b))
+    /// assert(a.is_disjoint(&b))
     /// ```
     fn is_disjoint(&self, other: &Set<T>): bool {
         // Walk the smaller set.

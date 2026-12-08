@@ -11,7 +11,7 @@ fn badName(unused_param: i32): i32 {
 
 priv fn never_called() {}
 
-fn consume(own xs: List<i32>): usize {
+fn consume(xs: List<i32>): usize {
     xs.len()
 }
 

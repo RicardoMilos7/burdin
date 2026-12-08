@@ -839,8 +839,8 @@ Url {
     /// ```
     /// # use http
     /// let url = http.Url.parse("http://example.test/a").unwrap()
-    /// assert(url.same_origin(http.Url.parse("http://EXAMPLE.test:80/b").unwrap()))
-    /// assert(!url.same_origin(http.Url.parse("https://example.test/a").unwrap()))
+    /// assert(url.same_origin(&http.Url.parse("http://EXAMPLE.test:80/b").unwrap()))
+    /// assert(!url.same_origin(&http.Url.parse("https://example.test/a").unwrap()))
     /// ```
     fn same_origin(&self, other: &Url): bool {
         self.scheme.as_str() == other.scheme.as_str()
@@ -1123,8 +1123,8 @@ priv fn __bad_response(reason: str): HttpError {
 ///
 /// ```
 /// # use http
-/// assert_eq(http.find_head_end("HTTP/1.1 200 OK\r\n\r\nhi".to_utf8()).unwrap(), 19)
-/// assert(http.find_head_end("HTTP/1.1 200 OK\r\n".to_utf8()).is_none())
+/// assert_eq(http.find_head_end(&"HTTP/1.1 200 OK\r\n\r\nhi".to_utf8()).unwrap(), 19)
+/// assert(http.find_head_end(&"HTTP/1.1 200 OK\r\n".to_utf8()).is_none())
 /// ```
 fn find_head_end(buffer: &List<u8>): Option<usize> {
     if buffer.len() < 4 {
@@ -1290,8 +1290,8 @@ priv fn __parse_length(text: str): Result<u64, HttpError> {
 /// # use http
 /// let mut headers = http.Headers.new()
 /// headers.add("Content-Length", "5").unwrap()
-/// assert(http.framing_of(http.Method.Get, 200, headers).unwrap() == http.Framing.Length(5))
-/// assert(http.framing_of(http.Method.Head, 200, http.Headers.new()).unwrap() == http.Framing.None)
+/// assert(http.framing_of(&http.Method.Get, 200, &headers).unwrap() == http.Framing.Length(5))
+/// assert(http.framing_of(&http.Method.Head, 200, &http.Headers.new()).unwrap() == http.Framing.None)
 /// ```
 fn framing_of(method: &Method, status: u16, headers: &Headers): Result<Framing, HttpError> {
     if method.is_head() || status < 200 || status == 204 || status == 304 {
@@ -1335,10 +1335,10 @@ fn framing_of(method: &Method, status: u16, headers: &Headers): Result<Framing, 
 ///
 /// ```
 /// # use http
-/// assert(http.keeps_alive(1, http.Headers.new()))
+/// assert(http.keeps_alive(1, &http.Headers.new()))
 /// let mut close = http.Headers.new()
 /// close.add("Connection", "close").unwrap()
-/// assert(!http.keeps_alive(1, close))
+/// assert(!http.keeps_alive(1, &close))
 /// ```
 fn keeps_alive(minor: u8, headers: &Headers): bool {
     if headers.has_token("Connection", "close") {
@@ -1370,7 +1370,7 @@ priv const CHUNK_DONE: i32 = 4
 /// let source = Cursor.new(List<u8>.from([104, 105]))
 /// let mut reader = BodyReader.new(source, http.Framing.Length(2), List<u8>.new())
 /// let mut out: List<u8> = List<u8>.new()
-/// let count = reader.read_body(mut out, 10).unwrap()
+/// let count = reader.read_body(&mut out, 10).unwrap()
 /// assert_eq(count, 2)
 /// assert(reader.is_complete())
 /// ```
@@ -1561,8 +1561,8 @@ BodyReader<R> where R: Read {
     /// # use http.{BodyReader}
     /// let mut reader = BodyReader.new(Cursor.new(List<u8>.from([104, 105, 106])), http.Framing.Length(3), List<u8>.new())
     /// let mut out: List<u8> = List<u8>.new()
-    /// assert_eq(reader.read_body(mut out, 2).unwrap(), 2)
-    /// assert_eq(reader.read_body(mut out, 2).unwrap(), 1)
+    /// assert_eq(reader.read_body(&mut out, 2).unwrap(), 2)
+    /// assert_eq(reader.read_body(&mut out, 2).unwrap(), 1)
     /// assert_eq(out.len(), 3)
     /// ```
     fn read_body(&mut self, out: &mut List<u8>, max: usize): Result<usize, HttpError> {
@@ -2028,7 +2028,7 @@ Body {
     /// # use http
     /// let mut response = http.Client.new().get("http://example.test/").unwrap()
     /// let mut buf: List<u8> = List<u8>.new()
-    /// let count = response.body.read_http(mut buf, 1024).unwrap()
+    /// let count = response.body.read_http(&mut buf, 1024).unwrap()
     /// println("{} bytes read into buf", count)
     /// ```
     fn read_http(&mut self, buf: &mut List<u8>, max: usize): Result<usize, HttpError> {
@@ -2372,7 +2372,7 @@ Client {
     /// # use http
     /// # use tls.{TrustStore}
     /// let mut client = http.Client.new()
-    /// client.trust(TrustStore.empty()).unwrap()
+    /// client.trust(&TrustStore.empty()).unwrap()
     /// ```
     fn trust(&mut self, store: &TrustStore): Result<(), HttpError> {
         let config = match ClientConfig.with_trust(store) {
@@ -2494,7 +2494,7 @@ Client {
     /// # use http
     /// let client = http.Client.new()
     /// let request = http.Request.get("http://example.test/").unwrap().header("Accept", "text/plain")
-    /// let response = client.send(request).unwrap()
+    /// let response = client.send(&request).unwrap()
     /// assert(response.is_success())
     /// ```
     fn send(&self, request: &Request): Result<Response, HttpError> {

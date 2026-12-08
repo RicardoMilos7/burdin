@@ -5,6 +5,6 @@ struct Counter {
 }
 
 // An owned parameter is dropped when the function returns, so nothing can borrow from it.
-fn make(own c: Counter): &i32 { &c.n } //~ E0122
+fn make(c: Counter): &i32 { &c.n } //~ E0122
 
 fn main() {}

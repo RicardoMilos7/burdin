@@ -37,6 +37,9 @@ pub struct SourceFile<'a> {
     /// `--item`.
     pub package: &'a str,
     pub module: &'a str,
+    /// Whether a call in this file writes its borrows (`&x`, `&mut x`), as edition 2027 does
+    /// (`spec/reference-parameters.md`, BP3); before 2027 a call writes the plain argument.
+    pub explicit_borrows: bool,
 }
 
 /// What to print.
@@ -839,7 +842,18 @@ impl<'a> Expander<'a> {
             return None;
         }
         match &e.kind {
-            K::Binary(_, l, r) => Some(format!("{}.{method}({})", self.receiver_text(l, cx), self.expr_text(r, cx))),
+            K::Binary(_, l, r) => {
+                // The operand goes to the method's parameter as a call writes it: `a.add(&b)` for a `&T` parameter
+                // in an edition 2027 file (BP3).
+                let modern = self.files.get(&e.span.file.0).is_some_and(|f| f.explicit_borrows);
+                let borrow = match self.program.signatures[fid.0].params.get(1).map(|p| p.written) {
+                    Some(burdin_tir::ParamSurface::Ref) if modern => "&",
+                    Some(burdin_tir::ParamSurface::RefMut) if modern => "&mut ",
+                    _ => "",
+                };
+                let operand = if borrow.is_empty() { self.expr_text(r, cx) } else { self.receiver_text(r, cx) };
+                Some(format!("{}.{method}({borrow}{operand})", self.receiver_text(l, cx)))
+            }
             K::Unary(ast::UnOp::Neg | ast::UnOp::Not, x) => Some(format!("{}.{method}()", self.receiver_text(x, cx))),
             // `index` returns a reference to the element; the operator reads through it.
             K::Index(base, idx) if method == "index" && matches!(typed?.kind, T::DerefRef(_)) => {
@@ -1392,7 +1406,15 @@ mod tests {
     #[test]
     fn a_unit_matches_by_name_module_or_package() {
         let ast = ast::File::default();
-        let file = SourceFile { id: FileId(0), path: "a.bd", text: "", ast: &ast, package: "app", module: "shapes" };
+        let file = SourceFile {
+            id: FileId(0),
+            path: "a.bd",
+            text: "",
+            ast: &ast,
+            package: "app",
+            module: "shapes",
+            explicit_borrows: true,
+        };
         assert!(unit_matches(&file, "area", "area"));
         assert!(unit_matches(&file, "area", "shapes.area"));
         assert!(unit_matches(&file, "area", "app.shapes.area"));

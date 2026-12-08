@@ -22,10 +22,10 @@ error enum GeometryError {
 /// Something with an area.
 interface Shape {
     /// The area of the shape.
-    fn area(self): f64
+    fn area(&self): f64
 
     /// A short description, `shape` unless overridden.
-    fn describe(self): String {
+    fn describe(&self): String {
         String.from("shape")
     }
 }
@@ -52,13 +52,13 @@ Circle {
         Result.Ok(Circle { radius })
     }
 
-    priv fn secret(self): f64 {
+    priv fn secret(&self): f64 {
         self.radius
     }
 }
 
 Circle: Shape {
-    fn area(self): f64 {
+    fn area(&self): f64 {
         3.14159 * self.radius * self.radius
     }
 }

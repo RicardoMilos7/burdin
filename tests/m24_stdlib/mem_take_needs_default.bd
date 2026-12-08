@@ -8,5 +8,5 @@ struct Plain {
 
 fn main() {
     let mut value = Plain { a: 1 }
-    let _ = mem.take(mut value) //~ E0141
+    let _ = mem.take(&mut value) //~ E0141
 }

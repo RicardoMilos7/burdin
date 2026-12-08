@@ -236,7 +236,49 @@
      s[0] = t[1]
      s[1] = t[2]
      s[2] = t[0]
-@@ -184,21 +182,21 @@
+@@ -183,23 +181,23 @@
+ // A shorthand field of a parameter that becomes `&T` keeps its name: `Self { value: *value }`. The impl's `T` is
+ // inferred through the `&` its call is given.
+ struct Holder<T: Copy> {
+-    value: T
++    value: T,
+ }
+ 
+ Holder<T> {
+-    fn new(value: T): Self {
+-        Self { value }
++    fn new(value: &T): Self {
++        Self { value: *value }
+     }
+ }
+ 
+ enum Shape {
+-    Circle(i32)
+-    Square(i32)
++    Circle(i32),
++    Square(i32),
+ }
+ 
+ // A `match` with `.Variant` patterns on a parameter that becomes a reference matches on `*s`.
+-fn is_circle(s: Shape): bool {
+-    match s {
++fn is_circle(s: &Shape): bool {
++    match *s {
+         .Circle(_) => true,
+         _ => false,
+     }
+@@ -210,8 +208,8 @@
+ }
+ 
+ // A `str` borrows a `String`, not a `&String`, so the argument reads through the parameter: `count(*s)`.
+-fn name_len(s: String): usize {
+-    count(s)
++fn name_len(s: &String): usize {
++    count(*s)
+ }
+ 
+ fn main() {
+@@ -218,27 +216,27 @@
      more()
      println("{mix(1)} {twice(2)}")
      let mut r = [1, 2, 3]
@@ -265,3 +307,11 @@
      let p = Point { x: 1, y: 2 }
      println(p.sum().to_string())
      let c2 = keep(c)
+     println(c2.finish())
+-    let h = Holder.new(5)
++    let h = Holder.new(&5)
+     let shape = Shape.Square(2)
+     let name = "ab".to_string()
+-    println("{h.value} {is_circle(shape)} {name_len(name)}")
++    println("{h.value} {is_circle(&shape)} {name_len(&name)}")
+ }

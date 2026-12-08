@@ -18,7 +18,7 @@ fn main() {
 
     let mut set = Set<i32>.from([1, 2])
     set.extend_iter(list.into_iter())
-    println("{set.len() - 2} {set.contains(50)}")
+    println("{set.len() - 2} {set.contains(&50)}")
 
     let mut deque = Deque<i32>.new()
     deque.extend_iter([10, 20].into_iter())
@@ -41,5 +41,5 @@ fn main() {
     map.insert(1, String.from("a"))
     map.extend_iter([(2, String.from("b")), (1, String.from("c"))].into_iter())
     map.extend_iter([(1, String.from("d"))].into_iter().skip(1))
-    println("{map.len()} {map.get(2).unwrap()}")
+    println("{map.len()} {map.get(&2).unwrap()}")
 }

@@ -44,11 +44,11 @@ TrustStore {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let store = TrustStore.from_pem(cert.to_pem().as_str()).unwrap()
     /// assert_eq(store.len(), 1)
-    /// assert(store.contains(cert))
+    /// assert(store.contains(&cert))
     /// ```
     fn from_pem(text: str): Result<TrustStore, X509Error> {
         let mut store = TrustStore.new()
@@ -69,7 +69,7 @@ TrustStore {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let mut store = TrustStore.new()
     /// store.add(cert.clone())
@@ -90,12 +90,12 @@ TrustStore {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let mut store = TrustStore.new()
-    /// assert(!store.contains(cert))
+    /// assert(!store.contains(&cert))
     /// store.add(cert.clone())
-    /// assert(store.contains(cert))
+    /// assert(store.contains(&cert))
     /// ```
     fn contains(&self, cert: &Certificate): bool {
         for r in self.roots.as_slice() {
@@ -114,7 +114,7 @@ TrustStore {
     /// # let key = PrivateKey.generate_ed25519()
     /// # let mut builder = CertificateBuilder.new(Name.parse("CN=example.test").unwrap(), key.public_key())
     /// # builder.dns_name("example.test")
-    /// # let cert = builder.self_signed(key).unwrap()
+    /// # let cert = builder.self_signed(&key).unwrap()
     ///
     /// let mut store = TrustStore.new()
     /// store.add(cert.clone())
@@ -223,22 +223,22 @@ VerifyOptions {
 /// let root_key = PrivateKey.generate_ed25519()
 /// let mut root_builder = CertificateBuilder.new(Name.parse("CN=Example Root").unwrap(), root_key.public_key())
 /// root_builder.ca(Option.None)
-/// let root = root_builder.self_signed(root_key).unwrap()
+/// let root = root_builder.self_signed(&root_key).unwrap()
 ///
 /// let leaf_key = PrivateKey.generate_ec(Curve.P256)
 /// let mut leaf_builder = CertificateBuilder.new(Name.parse("CN=www.example.test").unwrap(), leaf_key.public_key())
 /// leaf_builder.dns_name("www.example.test")
-/// let leaf = leaf_builder.sign(root, root_key).unwrap()
+/// let leaf = leaf_builder.sign(&root, &root_key).unwrap()
 ///
 /// let mut store = TrustStore.new()
 /// store.add(root.clone())
 /// let mut options = VerifyOptions.new()
 /// options.hostname = Option.Some("www.example.test".to_string())
-/// let path = verify_chain(leaf, List<Certificate>.new().as_slice(), store, options).unwrap()
+/// let path = verify_chain(&leaf, List<Certificate>.new().as_slice(), &store, &options).unwrap()
 /// assert_eq(path.len(), 2)
 ///
 /// options.hostname = Option.Some("mail.example.test".to_string())
-/// assert(verify_chain(leaf, List<Certificate>.new().as_slice(), store, options).is_err())
+/// assert(verify_chain(&leaf, List<Certificate>.new().as_slice(), &store, &options).is_err())
 /// ```
 fn verify_chain(leaf: &Certificate, intermediates: [Certificate], store: &TrustStore, options: &VerifyOptions): Result<
     List<Certificate>,
@@ -256,10 +256,10 @@ fn verify_chain(leaf: &Certificate, intermediates: [Certificate], store: &TrustS
 /// # use x509.{Certificate, CertificateBuilder, Name, PrivateKey, TrustStore, VerifyOptions, verify_chain_policies}
 /// # let key = PrivateKey.generate_ed25519()
 /// # let mut b = CertificateBuilder.new(Name.parse("CN=Example").unwrap(), key.public_key())
-/// # let cert = b.self_signed(key).unwrap()
+/// # let cert = b.self_signed(&key).unwrap()
 /// # let mut store = TrustStore.new()
 /// # store.add(cert.clone())
-/// let (path, policies) = verify_chain_policies(cert, List<Certificate>.new().as_slice(), store, VerifyOptions.new()).unwrap()
+/// let (path, policies) = verify_chain_policies(&cert, List<Certificate>.new().as_slice(), &store, &VerifyOptions.new()).unwrap()
 /// assert_eq(path.len(), 1)
 /// assert(policies.is_empty())
 /// ```

@@ -654,10 +654,13 @@ impl<'t> Sema<'t> {
             let receiver = sig.params.first();
             let mut_self = receiver.is_some_and(|p| p.by_ref && p.exclusive);
             if !(sig.has_self && sig.params.len() == 1 && mut_self && sig.ret == Ty::Unit) {
+                // Each edition spells the exclusive receiver its own way (`spec/reference-parameters.md`, BP4).
+                let modern = self.globals.edition_of(self.fn_items[id.0].module) >= crate::Edition::E2027;
+                let receiver = if modern { "&mut self" } else { "mut self" };
                 diags.error(
                     Code::TYPE_MISMATCH,
                     span,
-                    "`drop` must be declared as `fn drop(mut self)` and return nothing",
+                    format!("`drop` must be declared as `fn drop({receiver})` and return nothing"),
                 );
             }
         }

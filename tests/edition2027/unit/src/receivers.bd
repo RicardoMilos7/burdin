@@ -151,3 +151,44 @@ test "an interface method takes &self and &mut self" {
     grow_twice(&mut s)
     assert_eq(describe(&s), 16)?
 }
+
+interface Piece {
+    fn value(self): i32
+    fn joined(self, other: Self): i32
+}
+
+char: Piece {
+    fn value(self): i32 {
+        self as i32
+    }
+
+    fn joined(self, other: char): i32 {
+        self as i32 + other as i32
+    }
+}
+
+Point: Piece {
+    fn value(self): i32 {
+        self.x + self.y
+    }
+
+    fn joined(self, other: Point): i32 {
+        self.x + other.y
+    }
+}
+
+fn value_twice<T: Piece + Copy>(x: T): i32 {
+    let y = x
+    x.value() + x.joined(y)
+}
+
+test "a Copy type implements an interface whose self and Self are by value" {
+    let c = 'a'
+    let p = Point { x: 3, y: 4 }
+    assert_eq(c.value(), 97)?
+    assert_eq(c.joined('b'), 195)?
+    assert_eq(p.joined(p), 7)?
+    assert_eq(value_twice(c), 291)?
+    assert_eq(value_twice(p), 14)?
+    assert_eq(c, 'a')?
+}

@@ -7,33 +7,33 @@
 // package's to implement for it (E0142).
 
 interface Describe {
-    fn describe(self): String
+    fn describe(&self): String
 }
 
 interface Label {
-    fn describe(self): String
+    fn describe(&self): String
 }
 
 [T]: Describe {
-    fn describe(self): String {
+    fn describe(&self): String {
         "any slice".to_string()
     }
 }
 
 [i32]: Describe { //~ E0143
-    fn describe(self): String {
+    fn describe(&self): String {
         "ints".to_string()
     }
 }
 
 [T]: Label {
-    fn describe(self): String { //~ E0007
+    fn describe(&self): String { //~ E0007
         "label".to_string()
     }
 }
 
 (T, T): Describe { //~ E0007
-    fn describe(self): String {
+    fn describe(&self): String {
         "twins".to_string()
     }
 }
@@ -42,7 +42,7 @@ bool: Describe { //~ E0140
 }
 
 char: Describe {
-    fn describe(self): i32 { //~ E0003
+    fn describe(&self): i32 { //~ E0003
         1
     }
 }
@@ -54,7 +54,7 @@ u8 { //~ E0003
 }
 
 String: Display { //~ E0142
-    fn fmt(self, mut f: Formatter) {}
+    fn fmt(&self, f: &mut Formatter) {}
 }
 
 fn main() {}

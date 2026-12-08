@@ -13,7 +13,8 @@ test "division truncates toward zero" {
     assert_eq(a % b, 1)?
 }
 
-test "division by zero aborts" [should_panic("division by zero")] {
+#[should_panic("division by zero")]
+test "division by zero aborts" {
     let r = 10 / zero()
     let _ = r
 }

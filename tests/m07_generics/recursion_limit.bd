@@ -7,7 +7,7 @@ struct W<T> {
     v: T,
 }
 
-fn deep<T>(own x: T, n: i32): i32 {
+fn deep<T>(x: T, n: i32): i32 {
     if n == 0 {
         0
     } else {

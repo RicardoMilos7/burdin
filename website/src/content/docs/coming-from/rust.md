@@ -31,8 +31,8 @@ fn main() {
 Burdin, with a `Map` and a `bump` helper that takes the key by value:
 
 ```burdin
-fn bump(mut counts: Map<String, i32>, own word: String) {
-    let current = match counts.get(word.clone()) {
+fn bump(counts: &mut Map<String, i32>, word: String) {
+    let current = match counts.get(&word) {
         Option.Some(n) => *n,
         Option.None => 0,
     }
@@ -42,18 +42,17 @@ fn bump(mut counts: Map<String, i32>, own word: String) {
 fn main() {
     let mut counts = Map<String, i32>.new()
     for w in ["a", "b", "a"] {
-        bump(mut counts, String.from(w))
+        bump(&mut counts, String.from(w))
     }
-    match counts.get(String.from("a")) {
+    match counts.get(&String.from("a")) {
         Option.Some(n) => println("a = {n}"),
         Option.None => println("a is missing"),
     }
 }
 ```
 
-The shape is familiar. The differences are the ones to learn: there is no `&` in the signature for a read-only
-argument, the mutable one is marked at the call site (`bump(mut counts, ...)`), and `+=` does not exist, so the update is
-written out.
+The shape is familiar, down to the `&` and `&mut` in the signature and at the call site. The differences are the ones to
+learn: a text view is written `str`, not `&str`, and `+=` does not exist, so the update is written out.
 
 ## Vocabulary
 
@@ -61,11 +60,8 @@ written out.
 | --- | --- | --- |
 | `println!("{}", x)` | `println("{x}")` | No macro. The braces hold the expression. |
 | `let mut x` | `let mut x` | Same. |
-| `&x` in an argument | `x` | A parameter is a read-only borrow by default. |
-| `&mut x` in an argument | `mut x` at the call site, `mut x: T` in the signature | The call site shows the mutation. |
-| `self` / `&self` | `self` | Read-only. |
-| `&mut self` | `mut self` | Can change the value. |
-| `self` (by value) | `own self` | Consumes the value. |
+| `x: T`, `x: &T`, `x: &mut T` | same | The call writes `x`, `&x`, or `&mut x`. |
+| `&self`, `&mut self`, `self` | same | A method call borrows its receiver for you. |
 | `Vec<T>` | `List<T>` | `List<T>.new()`, `push`, `pop`, `len`. |
 | `&[T]` | `[T]` | A slice view. |
 | `&str` | `str` | A text view. |
@@ -109,19 +105,20 @@ fn main() {
 }
 ```
 
-The rule that replaces lifetimes is simple: a function may return a view only of **one** parameter, and never of a local.
-If a result could come from two parameters, the compiler refuses and asks you to return an owned `String` instead. This is
-less flexible than Rust's lifetimes, and it keeps every function checkable from its own signature.
+The rule that replaces lifetimes is simple: a function may return a view or a reference only of **one** borrowed
+parameter, and never of a local. If a result could come from two parameters, the compiler refuses and asks you to return
+an owned `String` instead. This is less flexible than Rust's lifetimes, and it keeps every function checkable from its
+own signature. For the same reason, a struct field or an enum payload cannot be a reference.
 
 ## Ownership, side by side
 
-Moves work as in Rust. Assigning a non-`Copy` value moves it. Two differences matter in practice:
+Moves work as in Rust. Assigning or passing a non-`Copy` value moves it, `&T` and `&mut T` borrow, and a method's
+receiver says what a call does with the value. Two differences matter in practice:
 
-- A **parameter** is read-only by default, so passing a value does not move it. Rust passes a value by moving it; Burdin
-  passes it by borrowing it. To move it in, write `own`.
-- A **method** receiver works the same way. `self` is a read-only borrow, `own self` consumes.
+- A **`String`** passed where a `str` is expected is borrowed without a `&`, and `str` and `[T]` are the view types on
+  their own: there is no need for `&str` or `&[T]`.
+- A **parameter binding** is never mutable. There is no `mut x: T`; rebind it with `let mut x = x` to change it.
 
-This means that a function taking a `Counter` by name leaves the caller's `Counter` alone, and the caller can keep using it.
 The [ownership chapter](/guide/ownership/) has the full rules.
 
 ## Things that are simpler

@@ -28,7 +28,7 @@ fn main() {
     }
 
     let mut src = Cursor.from_text("hello world")
-    let copied = copy(mut src, mut out).unwrap()
+    let copied = copy(&mut src, &mut out).unwrap()
     out.write_line("").unwrap()
     println("copied {} bytes", copied)
 }

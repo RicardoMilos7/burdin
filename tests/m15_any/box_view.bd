@@ -1,7 +1,7 @@
 //@ compile-fail
 
 interface Shown {
-    fn show(self): String
+    fn show(&self): String
 }
 
 struct Item {
@@ -9,7 +9,7 @@ struct Item {
 }
 
 Item: Shown {
-    fn show(self): String {
+    fn show(&self): String {
         String.from("item")
     }
 }

@@ -77,7 +77,7 @@ export const examples: Example[] = [
 		slug: 'linked-stack',
 		title: 'A persistent stack',
 		description: 'A generic stack in which each node holds the rest of the stack in a Heap, and push and pop consume the old stack.',
-		features: ['generics', 'Heap', 'own'],
+		features: ['generics', 'Heap', 'moves'],
 		file: 'linked-stack.bd',
 		source: stackSource,
 		output: stackOutput,

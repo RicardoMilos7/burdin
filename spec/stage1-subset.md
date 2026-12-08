@@ -438,7 +438,7 @@ written down.
 | Move the owning and range iterators into `std` | open | `stdlib.md`, "Compiler-known types" | #1075 |
 | Move `Option` and `Result` into `std` | open | `stdlib.md`, "Compiler-known types" | #1076 |
 | Move `List`, `Map`, `Heap`, `Shared`, and `CString` into `std`, and delete the LSP method table | open | `stdlib.md`, "Compiler-known types" | #1077 |
-| Reference parameters and owned-by-default parameters, replacing `own` and the `mut`/read-only conventions, at edition 2027 | decided; the compiler part (#1268) is implemented, the migration is open | `reference-parameters.md`, BP1-BP13 | #1250 |
+| Reference parameters and owned-by-default parameters, replacing `own` and the `mut`/read-only conventions, at edition 2027 | decided; the compiler (#1268), the migration (#1269), `std` (#1270), the packages (#1271), the tools (#1272), the default edition with the conformance suite (#1273), and the website (#1274) are implemented; the next edition (#1275) is open | `reference-parameters.md`, BP1-BP13 | #1250 |
 | Built-in operators read through references to scalars (`&i32 + i32`) | landed | `operators.md`, OP15 | #1249 |
 
 ## Working on stage 1

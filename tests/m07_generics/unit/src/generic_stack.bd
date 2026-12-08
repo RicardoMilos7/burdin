@@ -7,25 +7,25 @@ enum Stack<T> {
 Stack<T> {
     fn new(): Stack<T> { Stack.Empty }
 
-    fn push(own self, value: T): Stack<T> {
+    fn push(self, value: T): Stack<T> {
         Stack.Node(value, Heap.new(self))
     }
 
-    fn is_empty(self): bool {
-        match self {
+    fn is_empty(&self): bool {
+        match *self {
             Stack.Empty => true,
             Stack.Node(_, _) => false,
         }
     }
 
-    fn len(self): i32 {
-        match self {
+    fn len(&self): i32 {
+        match *self {
             Stack.Empty => 0,
             Stack.Node(_, rest) => 1 + (*rest).len(),
         }
     }
 
-    fn pop(own self): Option<(T, Stack<T>)> {
+    fn pop(self): Option<(T, Stack<T>)> {
         match self {
             Stack.Empty => Option.None,
             Stack.Node(v, rest) => Option.Some((v, *rest)),

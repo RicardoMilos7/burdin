@@ -7,7 +7,7 @@ struct Thing {
     id: i32
 }
 
-fn take(own t: Thing) {}
+fn take(t: Thing) {}
 
 fn main() {
     let a = Thing { id: 1 }

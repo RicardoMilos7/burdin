@@ -4,7 +4,7 @@
 //! as the place or the reference its parameter takes, and handed on in that internal form: the place itself for a
 //! borrowed parameter (the callee receives its address), and the value for an owned one.
 
-use super::{FnCx, error_expr, mk};
+use super::{FnCx, error_expr, is_plain_name, mk};
 use burdin_diag::{Applicability, Code, Span};
 use burdin_syntax::ast;
 use burdin_tir::place::is_place_expr;
@@ -179,6 +179,32 @@ impl FnCx<'_> {
             .suggest_safe(
                 Span::new(written.span.file, written.span.lo, written.span.lo),
                 "copy what the parameter points to",
+                "*",
+            )
+            .note_without_span("`burdin fix --migrate` applies the fix and moves the package to the next edition");
+    }
+
+    /// Edition 2026 deprecates a `String` parameter borrowed as a `str` (IC1) when edition 2027 makes it a `&String`:
+    /// IC1 borrows a `String`, not a reference to one, so the fix reads through it first, `*x`, which IC1 then
+    /// borrows (`spec/reference-parameters.md`, BP6 and BP13).
+    pub(super) fn deprecated_str_of_param(&mut self, value: &tir::Expr) {
+        if !self.deprecates() {
+            return;
+        }
+        let tir::ExprKind::Local(id) = &value.kind else { return };
+        if self.migrating_param(*id).is_none() || !self.span_snippet(value.span).is_some_and(|t| is_plain_name(&t)) {
+            return;
+        }
+        self.diags
+            .warning(
+                Code::DEPRECATED,
+                value.span,
+                "edition 2027 makes this parameter `&String`, and a `str` borrows a `String`, not a reference to one: write `*x`",
+            )
+            .label(value.span, "a parameter that becomes a reference, used as a `str`")
+            .suggest_safe(
+                Span::new(value.span.file, value.span.lo, value.span.lo),
+                "read through the reference",
                 "*",
             )
             .note_without_span("`burdin fix --migrate` applies the fix and moves the package to the next edition");

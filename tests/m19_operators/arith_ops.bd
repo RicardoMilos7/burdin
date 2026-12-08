@@ -12,31 +12,31 @@ struct Num {
 }
 
 Num: Add {
-    fn add(self, other: Num): Num {
+    fn add(&self, other: &Num): Num {
         Num { v: self.v + other.v }
     }
 }
 
 Num: Sub {
-    fn sub(self, other: Num): Num {
+    fn sub(&self, other: &Num): Num {
         Num { v: self.v - other.v }
     }
 }
 
 Num: Mul {
-    fn mul(self, other: Num): Num {
+    fn mul(&self, other: &Num): Num {
         Num { v: self.v * other.v }
     }
 }
 
 Num: Div {
-    fn div(self, other: Num): Num {
+    fn div(&self, other: &Num): Num {
         Num { v: self.v / other.v }
     }
 }
 
 Num: Rem {
-    fn rem(self, other: Num): Num {
+    fn rem(&self, other: &Num): Num {
         Num { v: self.v % other.v }
     }
 }

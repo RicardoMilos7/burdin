@@ -36,7 +36,7 @@
                   "startColumn": 13,
                   "endLine": 18,
                   "endColumn": 14,
-                  "byteOffset": 198,
+                  "byteOffset": 195,
                   "byteLength": 1
                 }
               }
@@ -54,7 +54,7 @@
                   "startColumn": 13,
                   "endLine": 18,
                   "endColumn": 14,
-                  "byteOffset": 198,
+                  "byteOffset": 195,
                   "byteLength": 1
                 }
               },
@@ -74,7 +74,7 @@
                   "startColumn": 9,
                   "endLine": 16,
                   "endColumn": 10,
-                  "byteOffset": 154,
+                  "byteOffset": 151,
                   "byteLength": 1
                 }
               },
@@ -94,7 +94,7 @@
                   "startColumn": 10,
                   "endLine": 17,
                   "endColumn": 11,
-                  "byteOffset": 183,
+                  "byteOffset": 180,
                   "byteLength": 1
                 }
               },
@@ -114,10 +114,10 @@
           }
         },
         {
-          "ruleId": "E0114",
+          "ruleId": "E0003",
           "level": "error",
           "message": {
-            "text": "this parameter of `bump` is `mut`; pass the argument as `mut ...`"
+            "text": "this parameter of `bump` borrows its argument exclusively: expected `&mut Counter`, found `Counter`"
           },
           "locations": [
             {
@@ -131,16 +131,38 @@
                   "startColumn": 10,
                   "endLine": 20,
                   "endColumn": 11,
-                  "byteOffset": 242,
+                  "byteOffset": 239,
                   "byteLength": 1
                 }
+              }
+            }
+          ],
+          "relatedLocations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "multi.bd",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 20,
+                  "startColumn": 10,
+                  "endLine": 20,
+                  "endColumn": 11,
+                  "byteOffset": 239,
+                  "byteLength": 1
+                }
+              },
+              "id": 0,
+              "message": {
+                "text": "write `&mut` to borrow it"
               }
             }
           ],
           "fixes": [
             {
               "description": {
-                "text": "add `mut` before this argument"
+                "text": "borrow the argument exclusively"
               },
               "artifactChanges": [
                 {
@@ -155,11 +177,11 @@
                         "startColumn": 10,
                         "endLine": 20,
                         "endColumn": 10,
-                        "byteOffset": 242,
+                        "byteOffset": 239,
                         "byteLength": 0
                       },
                       "insertedContent": {
-                        "text": "mut "
+                        "text": "&mut "
                       }
                     }
                   ]
@@ -191,7 +213,7 @@
                   "startColumn": 18,
                   "endLine": 21,
                   "endColumn": 23,
-                  "byteOffset": 262,
+                  "byteOffset": 259,
                   "byteLength": 9
                 }
               }
@@ -209,7 +231,7 @@
                   "startColumn": 18,
                   "endLine": 21,
                   "endColumn": 23,
-                  "byteOffset": 262,
+                  "byteOffset": 259,
                   "byteLength": 9
                 }
               },

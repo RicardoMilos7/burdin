@@ -1,5 +1,5 @@
-// A returned closure captures by move: `own n` is moved into the closure's record, which the caller owns.
-fn make(own n: i32): Fn(i32): i32 {
+// A returned closure captures by move: `n` is moved into the closure's record, which the caller owns.
+fn make(n: i32): Fn(i32): i32 {
     |x| x + n
 }
 

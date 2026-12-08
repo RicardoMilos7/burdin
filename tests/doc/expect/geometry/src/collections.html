@@ -89,14 +89,14 @@
 <div class="src-line" id="L12"><a class="src-num" href="#L12">12</a><span class="src-code">    }</span></div>
 <div class="src-line" id="L13"><a class="src-num" href="#L13">13</a><span class="src-code"></span></div>
 <div class="src-line" id="L14"><a class="src-num" href="#L14">14</a><span class="src-code">    <span class="hl-doc">/// Puts a value on top.</span></span></div>
-<div class="src-line" id="L15"><a class="src-num" href="#L15">15</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">push</span>(<span class="hl-kw">mut</span> <span class="hl-kw">self</span>, own item: <span class="hl-type">T</span>) {</span></div>
+<div class="src-line" id="L15"><a class="src-num" href="#L15">15</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">push</span>(&amp;<span class="hl-kw">mut</span> <span class="hl-kw">self</span>, item: <span class="hl-type">T</span>) {</span></div>
 <div class="src-line" id="L16"><a class="src-num" href="#L16">16</a><span class="src-code">        <span class="hl-kw">self</span>.items.<span class="hl-fn">push</span>(item)</span></div>
 <div class="src-line" id="L17"><a class="src-num" href="#L17">17</a><span class="src-code">    }</span></div>
 <div class="src-line" id="L18"><a class="src-num" href="#L18">18</a><span class="src-code">}</span></div>
 <div class="src-line" id="L19"><a class="src-num" href="#L19">19</a><span class="src-code"></span></div>
 <div class="src-line" id="L20"><a class="src-num" href="#L20">20</a><span class="src-code"><span class="hl-type">Stack</span>&lt;<span class="hl-type">i32</span>&gt; {</span></div>
 <div class="src-line" id="L21"><a class="src-num" href="#L21">21</a><span class="src-code">    <span class="hl-doc">/// The sum of the values, for a stack of integers.</span></span></div>
-<div class="src-line" id="L22"><a class="src-num" href="#L22">22</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">total</span>(<span class="hl-kw">self</span>): <span class="hl-type">i32</span> {</span></div>
+<div class="src-line" id="L22"><a class="src-num" href="#L22">22</a><span class="src-code">    <span class="hl-kw">fn</span> <span class="hl-fn">total</span>(&amp;<span class="hl-kw">self</span>): <span class="hl-type">i32</span> {</span></div>
 <div class="src-line" id="L23"><a class="src-num" href="#L23">23</a><span class="src-code">        <span class="hl-kw">let</span> <span class="hl-kw">mut</span> sum = <span class="hl-num">0</span></span></div>
 <div class="src-line" id="L24"><a class="src-num" href="#L24">24</a><span class="src-code">        <span class="hl-kw">for</span> x <span class="hl-kw">in</span> <span class="hl-kw">self</span>.items.<span class="hl-fn">iter</span>() {</span></div>
 <div class="src-line" id="L25"><a class="src-num" href="#L25">25</a><span class="src-code">            sum = sum + x</span></div>

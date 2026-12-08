@@ -41,8 +41,8 @@ fn tokenize(src: str): Result<List<Token>, i32> {
     Result.Ok(tokens)
 }
 
-fn token_text(t: Token): String {
-    match t {
+fn token_text(t: &Token): String {
+    match *t {
         Token.Num(n) => n.to_string(),
         Token.Plus => String.from("+"),
         Token.Minus => String.from("-"),
@@ -57,7 +57,7 @@ test "tokenizing an expression" {
     assert_eq(tokens.len(), 9)?
     let mut out = String.new()
     for t in tokens {
-        out.push_str(token_text(t))
+        out.push_str(token_text(&t))
         out.push_str("|")
     }
     assert_eq(out.as_str(), "12|+|(|3|*|45|)|-|6|")?

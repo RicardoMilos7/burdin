@@ -38,7 +38,7 @@ use errors.X509Error
 ///     note: Option<Explicit<0, OctetString>>
 /// }
 /// let e = Entry { id: 7, name: "seven".to_string(), note: Option.None }
-/// let der = asn1_encode(e)
+/// let der = asn1_encode(&e)
 /// assert_eq(der.to_hex().as_str(), "300a0201070c05736576656e")
 /// assert_eq(asn1_decode<Entry>(der.as_slice()).unwrap(), e)
 /// ```
@@ -73,7 +73,7 @@ interface Asn1 {
 /// ```
 /// # use x509
 /// # use x509.{OctetString, asn1_encode}
-/// assert_eq(asn1_encode(OctetString { bytes: hex_decode("abcd").unwrap() }).to_hex().as_str(), "0402abcd")
+/// assert_eq(asn1_encode(&OctetString { bytes: hex_decode("abcd").unwrap() }).to_hex().as_str(), "0402abcd")
 /// ```
 fn asn1_encode<T: Asn1>(value: &T): List<u8> {
     let mut w = DerWriter.new()
@@ -243,7 +243,7 @@ DateTime : Asn1 {
 /// # use x509
 /// # use x509.{OctetString, asn1_encode}
 /// let value = OctetString { bytes: "hi".to_utf8() }
-/// assert_eq(asn1_encode(value).to_hex().as_str(), "04026869")
+/// assert_eq(asn1_encode(&value).to_hex().as_str(), "04026869")
 /// ```
 struct OctetString : Clone, Eq, Debug, Default {
     bytes: List<u8>,
@@ -274,7 +274,7 @@ OctetString : Asn1 {
 /// # use x509
 /// # use x509.{Unsigned, asn1_encode}
 /// let value = Unsigned { magnitude: hex_decode("80").unwrap() }
-/// assert_eq(asn1_encode(value).to_hex().as_str(), "02020080")
+/// assert_eq(asn1_encode(&value).to_hex().as_str(), "02020080")
 /// ```
 struct Unsigned : Clone, Eq, Debug, Default {
     magnitude: List<u8>,
@@ -304,7 +304,7 @@ Unsigned : Asn1 {
 /// ```
 /// # use x509
 /// # use x509.{Null, asn1_encode}
-/// assert_eq(asn1_encode(Null {}).to_hex().as_str(), "0500")
+/// assert_eq(asn1_encode(&Null {}).to_hex().as_str(), "0500")
 /// ```
 struct Null : Copy, Clone, Eq, Debug, Default {}
 
@@ -441,7 +441,7 @@ where
 ///     version: Explicit<0, u64>
 /// }
 /// let v = Versioned { version: Explicit<0, u64> { value: 2 } }
-/// let der = asn1_encode(v)
+/// let der = asn1_encode(&v)
 /// assert_eq(der.to_hex().as_str(), "3005a003020102")
 /// assert_eq(asn1_decode<Versioned>(der.as_slice()).unwrap(), v)
 /// ```
@@ -497,7 +497,7 @@ where
 ///     count: Implicit<1, u64>
 /// }
 /// let t = Tagged { count: Implicit<1, u64> { value: 5 } }
-/// let der = asn1_encode(t)
+/// let der = asn1_encode(&t)
 /// assert_eq(der.to_hex().as_str(), "3003810105")
 /// assert_eq(asn1_decode<Tagged>(der.as_slice()).unwrap(), t)
 /// ```

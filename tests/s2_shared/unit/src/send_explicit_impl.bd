@@ -27,7 +27,7 @@ fn make(n: i32): Handle {
 }
 
 // Reads the number and frees it: the test runs under the checking allocator, which reports a block left behind.
-fn read(h: Handle): i32 {
+fn read(h: &Handle): i32 {
     unsafe {
         let n = *h.cell
         __dealloc(h.cell as CPtr<u8>, 4, 4)
@@ -37,7 +37,7 @@ fn read(h: Handle): i32 {
 
 test "an unsafe Send impl moves a handle to another task, and an unsafe Sync impl lets a scope borrow it" {
     let h = make(7)
-    let moved = task.spawn(|| read(h)).join()
+    let moved = task.spawn(|| read(&h)).join()
     let k = make(7)
     let mut borrowed = 0
     task.scope(|s| {

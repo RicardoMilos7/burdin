@@ -266,7 +266,7 @@ priv fn introsort_rec<T, F: FnMut(&T, &T): Ordering>(
 /// l.push(1)
 /// l.push(3)
 /// l.push(2)
-/// l.sort_by(|a, b| (*b).cmp(*a))
+/// l.sort_by(|a, b| (*b).cmp(&*a))
 /// assert_eq(l[0], 3)
 /// assert_eq(l[2], 1)
 /// ```
@@ -357,7 +357,7 @@ fn List<T>.sort_by_cached_key<K: Ord, F: FnMut(&T): K>(&mut self, key: F) {
 /// l.push(1)
 /// l.push(3)
 /// l.push(2)
-/// l.sort_unstable_by(|a, b| (*b).cmp(*a))
+/// l.sort_unstable_by(|a, b| (*b).cmp(&*a))
 /// assert_eq(l[0], 3)
 /// assert_eq(l[2], 1)
 /// ```
@@ -395,9 +395,9 @@ fn List<T>.sort_unstable_by_key<K: Ord, F: FnMut(&T): K>(&mut self, key: F) {
 /// l.push(1)
 /// l.push(2)
 /// l.push(2)
-/// assert(l.is_sorted_by(|a, b| (*a).cmp(*b)))
+/// assert(l.is_sorted_by(|a, b| (*a).cmp(&*b)))
 /// l.push(0)
-/// assert(!l.is_sorted_by(|a, b| (*a).cmp(*b)))
+/// assert(!l.is_sorted_by(|a, b| (*a).cmp(&*b)))
 /// ```
 fn List<T>.is_sorted_by<F: FnMut(&T, &T): Ordering>(&self, f: F): bool {
     // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)

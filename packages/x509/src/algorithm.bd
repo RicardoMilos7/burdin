@@ -70,7 +70,7 @@ SignatureAlgorithm {
     /// # use x509.{DerReader, SignatureAlgorithm}
     /// let der = hex_decode("300506032b6570").unwrap()
     /// let mut r = DerReader.new(der.as_slice())
-    /// assert_eq(SignatureAlgorithm.read(mut r).unwrap(), SignatureAlgorithm.Ed25519)
+    /// assert_eq(SignatureAlgorithm.read(&mut r).unwrap(), SignatureAlgorithm.Ed25519)
     /// ```
     fn read(r: &mut DerReader): Result<SignatureAlgorithm, X509Error> {
         let mut seq = r.read_sequence()?
@@ -130,7 +130,7 @@ SignatureAlgorithm {
     /// # use x509
     /// # use x509.{DerWriter, SignatureAlgorithm}
     /// let mut w = DerWriter.new()
-    /// SignatureAlgorithm.Ed25519.write(mut w)
+    /// SignatureAlgorithm.Ed25519.write(&mut w)
     /// assert_eq(w.finish().to_hex().as_str(), "300506032b6570")
     /// ```
     fn write(self, w: &mut DerWriter) {

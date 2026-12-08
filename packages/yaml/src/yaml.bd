@@ -104,7 +104,7 @@ priv struct Props {
 /// let mut loader = yaml.Loader.new("42\n")
 /// let root = loader.load().unwrap()
 /// let mut reader = loader.finish(root)
-/// assert_eq(deserialize_i32(mut reader).unwrap(), 42)
+/// assert_eq(deserialize_i32(&mut reader).unwrap(), 42)
 /// ```
 struct Loader {
     priv text: String,
@@ -184,7 +184,7 @@ Loader {
     /// let mut loader = yaml.Loader.new("42\n")
     /// let root = loader.load().unwrap()
     /// let mut reader = loader.finish(root)
-    /// assert_eq(deserialize_i32(mut reader).unwrap(), 42)
+    /// assert_eq(deserialize_i32(&mut reader).unwrap(), 42)
     /// ```
     fn finish(self, root: usize): Reader {
         let mut nodes = self.nodes
@@ -1302,7 +1302,7 @@ priv struct REnum {
 /// let mut loader = yaml.Loader.new("42\n")
 /// let root = loader.load().unwrap()
 /// let mut reader = loader.finish(root)
-/// assert_eq(deserialize_i32(mut reader).unwrap(), 42)
+/// assert_eq(deserialize_i32(&mut reader).unwrap(), 42)
 /// ```
 struct Reader {
     priv nodes: List<Node>,
@@ -1815,7 +1815,7 @@ priv struct FloatText {
 /// ```
 /// # use yaml
 /// let mut writer = yaml.Writer.new()
-/// serialize_i32(mut writer, 42).unwrap()
+/// serialize_i32(&mut writer, 42).unwrap()
 /// assert_eq(writer.finish().unwrap().as_str(), "42\n")
 /// ```
 struct Writer {
@@ -1835,7 +1835,7 @@ Writer {
     /// ```
     /// # use yaml
     /// let mut writer = yaml.Writer.new()
-    /// serialize_str(mut writer, "hi").unwrap()
+    /// serialize_str(&mut writer, "hi").unwrap()
     /// assert_eq(writer.finish().unwrap().as_str(), "hi\n")
     /// ```
     fn new(): Writer {
@@ -1853,7 +1853,7 @@ Writer {
     /// ```
     /// # use yaml
     /// let mut writer = yaml.Writer.new()
-    /// serialize_bool(mut writer, true).unwrap()
+    /// serialize_bool(&mut writer, true).unwrap()
     /// assert_eq(writer.finish().unwrap().as_str(), "true\n")
     /// ```
     fn finish(self): Result<String, DeError> {
@@ -2113,7 +2113,7 @@ Writer : Serializer {
 ///     name: String,
 ///     qty: u32,
 /// }
-/// let text = yaml.to_string(Item { name: "Ink".to_string(), qty: 12 }).unwrap()
+/// let text = yaml.to_string(&Item { name: "Ink".to_string(), qty: 12 }).unwrap()
 /// assert_eq(text.as_str(), "name: Ink\nqty: 12\n")
 /// ```
 fn to_string<T: Serialize>(value: &T): Result<String, DeError> {

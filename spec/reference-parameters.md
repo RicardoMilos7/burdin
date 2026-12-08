@@ -1,14 +1,15 @@
 # Reference parameters and owned-by-default (issue #1250)
 
-**Status: decided; the compiler part (#1268), the migration (#1269), `std` (#1270), and the official packages
-(#1271), and the tools (#1272) are implemented, and the migration of the tests and the website is in progress.** This file records the
-decision of issue #1250 and the plan that carries it out. The compiler accepts edition `2027` (BP12): a package that
-names it follows the rules below, and a package at an earlier edition keeps the rules in `memory-rules.md` (CV1-CV4,
-RF6) and `grammar.md` (`Convention`): a parameter without a convention is a read-only borrow, `mut` is an exclusive
-borrow passed with the `mut` marker, and `own` moves. `std` is written at edition 2027 (`std/burdin.toml`, and the
-copy embedded in the driver); the official packages and the conformance suite are still at their old editions, each
-step of the plan below names the issue that moves one of them, and `burdin fix --migrate` (#1269) rewrites a package
-from 2026 to 2027.
+**Status: decided; the compiler part (#1268), the migration (#1269), `std` (#1270), the official packages (#1271),
+the tools (#1272), the default edition and the conformance suite (#1273), and the website and the guides (#1274) are
+implemented; the next edition (#1275) is the one step left.** This file records the decision of issue #1250 and the plan that carries it out.
+Edition `2027` is the default (BP12): a one-file program, a script, and a package whose manifest names no edition
+follow the rules below, and `burdin new` writes `edition = "2027"`. A package at an earlier edition keeps the rules in
+`memory-rules.md` (CV1-CV4, RF6) and `grammar.md` (`Convention`): a parameter without a convention is a read-only
+borrow, `mut` is an exclusive borrow passed with the `mut` marker, and `own` moves. `std`, the official packages, and
+the conformance suite are written at edition 2027, except the tests whose subject is a rule before 2027 (the
+conventions as such, the `mut` marker, the deprecations, and the edition bridge), which name their edition in a
+`burdin.toml`; `burdin fix --migrate` (#1269) rewrites a package from 2026 to 2027.
 
 ## Why
 
@@ -174,9 +175,9 @@ the migration of `std` added to the rules above:
   through the reference, and the template, checked against the bound, is where the written form is judged.
 - Code the compiler generates for a derive, an `error` declaration, or a `derives` clause is written in the forms
   before 2027 whatever the package's edition and is never deprecated (BP12).
-- The doc comments of `std` keep the 2024 spelling in their examples: a doc test is a one-file package with no
-  edition, so it is edition 2024 and reaches `std` through the bridge, and `burdin doc` shows the signature as
-  written at 2027.
+- The examples in the doc comments of `std` and the official packages are written at edition 2027: a doc test is a
+  one-file program with no manifest, so it follows the default edition (#1273), and `burdin doc` shows the signature
+  as written at 2027.
 
 ## Diagnostics
 
@@ -209,9 +210,17 @@ Each step is one issue, with a `## Verification` section, and they land in this 
    writes into (`Db::edition_of`). The formatter, hover, signature help, `burdin doc`, `burdin expand`, and change
    signature print the declarations as they are written, and the Rust interop module passes Rust references as
    `CPtr<T>`, so none of them depends on the edition. The REPL runs at the default edition and moves with it (#1273).
-6. **The conformance suite and the default edition.** (#1273) `burdin new` writes edition 2027; the milestone tests are
-   migrated folder by folder, keeping the pre-2027 tests that pin the edition bridge and the deprecations.
-7. **The website and the guides** (#1274) (`website/`, `bun run check:examples`), `README.md`, and the burdin skill.
+6. **The conformance suite and the default edition.** (#1273): done. Edition 2027 is the default, `burdin new` writes
+   it, and the suite is migrated by `burdin fix --migrate` and by hand where the tool stops (a function value whose
+   annotated type names the old spelling, a test runner's fixture parameter); the tests that pin the edition bridge,
+   the conventions before 2027, and the deprecations name edition 2026 or 2024. The gaps the suite found are fixed in
+   the compiler: a `str` argument made from a parameter that becomes `&String` is deprecated with the fix `*x` (IC1
+   converts only a `String`), a `match` on a slice parameter binds views (AP9), `From.from`'s parameter is the
+   interface's and is not deprecated in an impl, `assert_eq`/`assert_ne` compare values at every edition, an impl for a
+   `Copy` type matches an interface whose `self` or `Self` parameter is by value (BP14), and a compile-time
+   `drop(&mut self)` runs through its reference.
+7. **The website and the guides** (#1274) (`website/`, `bun run check:examples`), `README.md`, and the burdin skill:
+   done, every guide, example, and snippet is written at edition 2027.
 8. **The next edition** (#1275) removes the bridge and the reservation (BP12, item 5).
 
 The decision of `str` (BP6) needs no step of its own: `str` already is the borrowed string type.

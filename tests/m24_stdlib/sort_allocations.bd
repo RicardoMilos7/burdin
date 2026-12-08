@@ -15,47 +15,47 @@ fn make_reversed(n: usize): List<i32> {
 
 test "sort_by makes constant allocations independent of n" {
     let mut empty = make_reversed(0)
-    let cmp_empty = |a: &i32, b: &i32| a.cmp(*b)
+    let cmp_empty = |a: &i32, b: &i32| a.cmp(&*b)
     let mut before = __alloc_count()
     empty.sort_by(cmp_empty)
     assert_eq(__alloc_count() - before, 0)?
 
     let mut small = make_reversed(20)
-    let cmp_small = |a: &i32, b: &i32| a.cmp(*b)
+    let cmp_small = |a: &i32, b: &i32| a.cmp(&*b)
     before = __alloc_count()
     small.sort_by(cmp_small)
     assert_eq(__alloc_count() - before, 0)?
-    assert(small.is_sorted_by(|a, b| a.cmp(*b)))?
+    assert(small.is_sorted_by(|a, b| a.cmp(&*b)))?
 
     let mut medium = make_reversed(50)
-    let cmp_medium = |a: &i32, b: &i32| a.cmp(*b)
+    let cmp_medium = |a: &i32, b: &i32| a.cmp(&*b)
     before = __alloc_count()
     medium.sort_by(cmp_medium)
     assert_eq(__alloc_count() - before, 1)?
-    assert(medium.is_sorted_by(|a, b| a.cmp(*b)))?
+    assert(medium.is_sorted_by(|a, b| a.cmp(&*b)))?
 
     let mut large = make_reversed(500)
-    let cmp_large = |a: &i32, b: &i32| a.cmp(*b)
+    let cmp_large = |a: &i32, b: &i32| a.cmp(&*b)
     before = __alloc_count()
     large.sort_by(cmp_large)
     assert_eq(__alloc_count() - before, 1)?
-    assert(large.is_sorted_by(|a, b| a.cmp(*b)))?
+    assert(large.is_sorted_by(|a, b| a.cmp(&*b)))?
 }
 
 test "sort_unstable_by makes zero allocations" {
     let mut small = make_reversed(20)
-    let cmp_small = |a: &i32, b: &i32| a.cmp(*b)
+    let cmp_small = |a: &i32, b: &i32| a.cmp(&*b)
     let mut before = __alloc_count()
     small.sort_unstable_by(cmp_small)
     assert_eq(__alloc_count() - before, 0)?
-    assert(small.is_sorted_by(|a, b| a.cmp(*b)))?
+    assert(small.is_sorted_by(|a, b| a.cmp(&*b)))?
 
     let mut large = make_reversed(500)
-    let cmp_large = |a: &i32, b: &i32| a.cmp(*b)
+    let cmp_large = |a: &i32, b: &i32| a.cmp(&*b)
     before = __alloc_count()
     large.sort_unstable_by(cmp_large)
     assert_eq(__alloc_count() - before, 0)?
-    assert(large.is_sorted_by(|a, b| a.cmp(*b)))?
+    assert(large.is_sorted_by(|a, b| a.cmp(&*b)))?
 }
 
 test "sort_by_cached_key computes each key once and is stable" {

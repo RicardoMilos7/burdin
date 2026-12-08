@@ -2,8 +2,8 @@
 // holds shapes of different types side by side.
 
 interface Shape {
-    fn area(self): f64
-    fn name(self): String
+    fn area(&self): f64
+    fn name(&self): String
 }
 
 struct Circle {
@@ -16,22 +16,22 @@ struct Rect {
 }
 
 Circle: Shape {
-    fn area(self): f64 { 3.14159 * self.radius * self.radius }
-    fn name(self): String { String.from("circle") }
+    fn area(&self): f64 { 3.14159 * self.radius * self.radius }
+    fn name(&self): String { String.from("circle") }
 }
 
 Rect: Shape {
-    fn area(self): f64 { self.w * self.h }
-    fn name(self): String { String.from("rect") }
+    fn area(&self): f64 { self.w * self.h }
+    fn name(&self): String { String.from("rect") }
 }
 
-fn describe<T: Shape>(shape: T) {
+fn describe<T: Shape>(shape: &T) {
     println("{shape.name()} with area {shape.area():.2}")
 }
 
 fn main() {
-    describe(Circle { radius: 2.0 })
-    describe(Rect { w: 3.0, h: 4.5 })
+    describe(&Circle { radius: 2.0 })
+    describe(&Rect { w: 3.0, h: 4.5 })
 
     let mut shapes = List<any Shape>.new()
     shapes.push(Circle { radius: 1.0 })

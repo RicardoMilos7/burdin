@@ -7,20 +7,20 @@ struct Cursor<S> {
 }
 
 unsafe Cursor<&mut List<T>>: Iterator<&mut T> {
-    fn next(mut self): Option<&mut T> {
+    fn next(&mut self): Option<&mut T> {
         let k = self.pos
         self.pos = k + 1
         self.source.get_mut(k)
     }
 }
 
-fn cursor<T>(mut items: List<T>): Cursor<&mut List<T>> {
-    Cursor { source: &mut items, pos: 0 }
+fn cursor<T>(items: &mut List<T>): Cursor<&mut List<T>> {
+    Cursor { source: &mut *items, pos: 0 }
 }
 
 test "two mutable items are live together" {
     let mut xs = List.from([1, 2, 3])
-    let mut it = cursor(mut xs)
+    let mut it = cursor(&mut xs)
     let a = it.next().unwrap()
     let b = it.next().unwrap()
     *a = 10
@@ -30,7 +30,7 @@ test "two mutable items are live together" {
 
 test "two mutable items are swapped" {
     let mut ys = List.from([1, 2])
-    let mut cur = cursor(mut ys)
+    let mut cur = cursor(&mut ys)
     let first = cur.next().unwrap()
     let second = cur.next().unwrap()
     let saved = *first

@@ -13,7 +13,7 @@ struct Guard<T> {
 }
 
 Guard<T>: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         println("dropped a guard")
     }
 }
@@ -24,17 +24,17 @@ enum Slot<T> {
 }
 
 Slot<T>: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         println("dropped a guard")
     }
 }
 
 fn main() {
-    let a = Guard { value: 5 }
+    let _a = Guard { value: 5 }
     {
-        let b = Guard { value: true }
+        let _b = Guard { value: true }
         println("inner")
     }
     println("outer")
-    let c: Slot<i32> = Slot.Full(1)
+    let _c: Slot<i32> = Slot.Full(1)
 }

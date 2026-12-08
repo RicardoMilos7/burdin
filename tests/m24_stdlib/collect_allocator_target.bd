@@ -8,15 +8,15 @@ struct Counter {
 }
 
 Counter: Allocator {
-    fn allocate(mut self, size: usize, align: usize): CPtr<u8> {
+    fn allocate(&mut self, size: usize, align: usize): CPtr<u8> {
         unsafe { __alloc(size, align) }
     }
 
-    fn reallocate(mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
+    fn reallocate(&mut self, ptr: CPtr<u8>, old_size: usize, new_size: usize, align: usize): CPtr<u8> {
         unsafe { __realloc(ptr, old_size, new_size, align) }
     }
 
-    fn deallocate(mut self, ptr: CPtr<u8>, size: usize, align: usize) {
+    fn deallocate(&mut self, ptr: CPtr<u8>, size: usize, align: usize) {
         unsafe { __dealloc(ptr, size, align) }
     }
 }

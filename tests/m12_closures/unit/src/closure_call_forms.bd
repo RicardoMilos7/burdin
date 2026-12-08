@@ -3,7 +3,7 @@ struct Holder {
     f: Fn(i32): i32
 }
 
-fn make(own n: i32): Fn(i32): i32 {
+fn make(n: i32): Fn(i32): i32 {
     |x| x + n
 }
 

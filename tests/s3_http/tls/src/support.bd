@@ -46,7 +46,7 @@ fn trusting_client(): http.Client {
     let mut client = http.Client.new()
     client.retry_backoff = Duration.from_millis(1)
     client.max_backoff = Duration.from_millis(5)
-    client.trust(root_store()).unwrap()
+    client.trust(&root_store()).unwrap()
     client
 }
 
@@ -80,49 +80,49 @@ Script {
         Script { steps: List<Step>.new(), bare: false }
     }
 
-    fn plain(own self): Script {
+    fn plain(self): Script {
         let mut script = self
         script.bare = true
         script
     }
 
-    fn read(own self): Script {
+    fn read(self): Script {
         let mut script = self
         script.steps.push(Step.Read)
         script
     }
 
-    fn drain(own self): Script {
+    fn drain(self): Script {
         let mut script = self
         script.steps.push(Step.Drain)
         script
     }
 
-    fn write(own self, text: str): Script {
+    fn write(self, text: str): Script {
         let mut script = self
         script.steps.push(Step.Write(text.to_string()))
         script
     }
 
-    fn sleep(own self, millis: u64): Script {
+    fn sleep(self, millis: u64): Script {
         let mut script = self
         script.steps.push(Step.Sleep(millis))
         script
     }
 
-    fn close(own self): Script {
+    fn close(self): Script {
         let mut script = self
         script.steps.push(Step.Close)
         script
     }
 
-    fn abort(own self): Script {
+    fn abort(self): Script {
         let mut script = self
         script.steps.push(Step.Abort)
         script
     }
 
-    fn wait_close(own self): Script {
+    fn wait_close(self): Script {
         let mut script = self
         script.steps.push(Step.WaitClose)
         script
@@ -163,31 +163,31 @@ struct Wire {
 }
 
 Wire {
-    fn bare(own stream: net.TcpStream): Wire {
+    fn bare(stream: net.TcpStream): Wire {
         Wire { plain: Option.Some(stream), secure: Option.None }
     }
 
-    fn tls(own stream: TlsStream): Wire {
+    fn tls(stream: TlsStream): Wire {
         Wire { plain: Option.None, secure: Option.Some(stream) }
     }
 
-    fn read(mut self, mut buf: List<u8>, max: usize): Result<usize, IoError> {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
         match self.secure.take() {
             Option.Some(mut stream) => {
-                let result = stream.read(mut buf, max)
+                let result = stream.read(buf, max)
                 self.secure = Option.Some(stream)
                 result
             }
             Option.None => {
                 let mut stream = self.plain.take().unwrap()
-                let result = stream.read(mut buf, max)
+                let result = stream.read(buf, max)
                 self.plain = Option.Some(stream)
                 result
             }
         }
     }
 
-    fn write_all(mut self, data: [u8]): Result<(), IoError> {
+    fn write_all(&mut self, data: [u8]): Result<(), IoError> {
         match self.secure.take() {
             Option.Some(mut stream) => {
                 let result: Result<(), IoError> = match stream.send_all(data) {
@@ -206,12 +206,12 @@ Wire {
         }
     }
 
-    fn is_tls(self): bool {
+    fn is_tls(&self): bool {
         self.secure.is_some()
     }
 
     /// Ends the connection: with a `close_notify` when `notify`, and without when not. A bare socket just closes.
-    fn finish(own self, notify: bool) {
+    fn finish(self, notify: bool) {
         let mut me = self
         match me.secure.take() {
             Option.Some(mut stream) => {
@@ -255,11 +255,11 @@ Server {
     }
 
     /// A server that runs a TLS handshake with `config` on every connection (but those of `plain` scripts).
-    fn start_tls(total: usize, own config: ServerConfig): Server {
+    fn start_tls(total: usize, config: ServerConfig): Server {
         Server.open(total, Option.Some(config))
     }
 
-    priv fn open(total: usize, own config: Option<ServerConfig>): Server {
+    priv fn open(total: usize, config: Option<ServerConfig>): Server {
         let listener = net.TcpListener.bind("127.0.0.1:0").unwrap()
         let port = listener.local_addr().unwrap().port()
         Server {
@@ -277,27 +277,27 @@ Server {
     }
 
     /// `https://127.0.0.1:PORT` (`http` for a server without a certificate) followed by `path`.
-    fn url(self, path: str): String {
+    fn url(&self, path: str): String {
         format("{}://127.0.0.1:{}{}", if self.config.is_some() { "https" } else { "http" }, self.port, path)
     }
 
     /// `http://127.0.0.1:PORT` followed by `path`, whether or not the server has a certificate.
-    fn plain_url(self, path: str): String {
+    fn plain_url(&self, path: str): String {
         format("http://127.0.0.1:{}{}", self.port, path)
     }
 
     /// `https://127.0.0.1:PORT` followed by `path`, whether or not the server has a certificate.
-    fn secure_url(self, path: str): String {
+    fn secure_url(&self, path: str): String {
         format("https://127.0.0.1:{}{}", self.port, path)
     }
 
     /// `https://localhost:PORT` followed by `path`: a host name, so the client sends SNI.
-    fn named_url(self, path: str): String {
+    fn named_url(&self, path: str): String {
         format("https://localhost:{}{}", self.port, path)
     }
 
     /// `text` with this server's port number replaced by `PORT`, so output does not depend on the port.
-    fn mask(self, text: str): String {
+    fn mask(&self, text: str): String {
         text.replace(self.port.to_string().as_str(), "PORT")
     }
 
@@ -305,14 +305,14 @@ Server {
     /// task (the handshake runs on it), so a script that waits does not keep the next connection from being served. A
     /// task can only borrow what outlives the scope, so the accepted connections reach the tasks through a channel
     /// made before it, and only one task accepts.
-    fn serve(self, scripts: List<Script>) {
+    fn serve(&self, scripts: &List<Script>) {
         let count = if scripts.len() < self.total { scripts.len() } else { self.total }
         let work = Channel<(usize, net.TcpStream)>.bounded(1)
         task.scope(|s| {
             for _ in 0..count {
                 s.spawn(|| {
                     match work.recv() {
-                        Option.Some((index, conn)) => self.play(conn, scripts[index].clone(), index),
+                        Option.Some((index, conn)) => self.play(conn, &scripts[index].clone(), index),
                         Option.None => {}
                     }
                 })
@@ -327,7 +327,7 @@ Server {
 
     /// The server is done when it has played `total` scripts. A client that made fewer connections would leave the
     /// server waiting in `accept`; this connects (and drops) as many times as it takes, so a test that went wrong ends.
-    fn settle(self) {
+    fn settle(&self) {
         let mut spins: usize = 0
         while self.finished.load() < self.total && spins < 3000 {
             if self.accepts.load() < self.total {
@@ -344,7 +344,7 @@ Server {
     }
 
     /// Waits until `count` scripts have ended their connection with a `Close` or `Abort` step.
-    fn wait_closed(self, count: usize) {
+    fn wait_closed(&self, count: usize) {
         let mut spins: usize = 0
         while self.closed.load() < count && spins < 3000 {
             time.sleep(Duration.from_millis(2))
@@ -352,16 +352,16 @@ Server {
         }
     }
 
-    fn accepted(self): usize {
+    fn accepted(&self): usize {
         self.accepts.load()
     }
 
     /// How many TLS handshakes failed on this server (the client rejected the certificate, or was not speaking TLS).
-    fn failed_handshakes(self): usize {
+    fn failed_handshakes(&self): usize {
         self.failed.load()
     }
 
-    fn copy_of(entries: Mutex<List<String>>): List<String> {
+    fn copy_of(entries: &Mutex<List<String>>): List<String> {
         entries.lock(|list| {
             let mut copy = List<String>.new()
             for item in list.iter() {
@@ -372,12 +372,12 @@ Server {
     }
 
     /// Every recorded request, in the order they were read, each as `#connection raw-request`.
-    fn requests(self): List<String> {
-        Server.copy_of(self.log)
+    fn requests(&self): List<String> {
+        Server.copy_of(&self.log)
     }
 
     /// The raw text of the Nth recorded request (from 0).
-    fn request(self, n: usize): String {
+    fn request(&self, n: usize): String {
         let all = self.requests()
         if n < all.len() {
             all[n].clone()
@@ -387,12 +387,12 @@ Server {
     }
 
     /// The handshakes that completed, in the order they finished, each as `#connection version sni`.
-    fn handshakes(self): List<String> {
-        Server.copy_of(self.hellos)
+    fn handshakes(&self): List<String> {
+        Server.copy_of(&self.hellos)
     }
 
     /// Whether some record of the server says `text`.
-    fn saw(self, text: str): bool {
+    fn saw(&self, text: str): bool {
         for entry in self.requests().iter() {
             if entry.contains(text) {
                 return true
@@ -401,19 +401,19 @@ Server {
         false
     }
 
-    priv fn record(self, own text: String) {
+    priv fn record(&self, text: String) {
         self.log.lock(|list| list.push(text))
     }
 
     /// The connection of script `index`: after the handshake when the server has a certificate and the script is not
     /// `plain`. `None` when the handshake failed.
-    priv fn wire_for(self, own conn: net.TcpStream, bare: bool, index: usize): Option<Wire> {
+    priv fn wire_for(&self, conn: net.TcpStream, bare: bool, index: usize): Option<Wire> {
         match self.config {
             Option.Some(config) => {
                 if bare {
                     Option.Some(Wire.bare(conn))
                 } else {
-                    match TlsStream.accept(conn, config) {
+                    match TlsStream.accept(conn, &config) {
                         Result.Ok(stream) => {
                             let name = match stream.server_name() {
                                 Option.Some(text) => text,
@@ -435,7 +435,7 @@ Server {
     }
 
     /// Plays one script on one connection.
-    priv fn play(self, own conn: net.TcpStream, script: Script, index: usize) {
+    priv fn play(&self, conn: net.TcpStream, script: &Script, index: usize) {
         let mut conn = conn
         // A client that gave up leaves a write with nowhere to go, and one that never speaks leaves a read waiting:
         // neither may hold a test up for long.
@@ -453,14 +453,14 @@ Server {
         for step in script.steps.iter() {
             match step {
                 Step.Read => {
-                    match read_request(mut wire, mut pending) {
+                    match read_request(&mut wire, &mut pending) {
                         Option.Some(raw) => self.record(format("#{}\n{}", index + 1, raw)),
                         Option.None => self.record(format("#{}\n(no request)", index + 1)),
                     }
                 }
                 Step.Drain => {
                     let mut scratch = List<u8>.new()
-                    let _ = wire.read(mut scratch, 4096)
+                    let _ = wire.read(&mut scratch, 4096)
                 }
                 Step.Write(text) => {
                     let bytes = text.to_utf8()
@@ -476,7 +476,7 @@ Server {
                     let mut scratch = List<u8>.new()
                     let mut how = "(client closed)".to_string()
                     loop {
-                        match wire.read(mut scratch, 1024) {
+                        match wire.read(&mut scratch, 1024) {
                             Result.Ok(0) => break,
                             Result.Ok(_) => {}
                             Result.Err(failure) => {
@@ -505,7 +505,7 @@ Server {
 
 Script {
     /// Whether the script ends the connection itself (a `Close` or `Abort` step).
-    fn ends_in_close(self): bool {
+    fn ends_in_close(&self): bool {
         for step in self.steps.iter() {
             match step {
                 Step.Close => return true,
@@ -519,49 +519,49 @@ Script {
 }
 
 /// The bytes of `bytes` from `from` on.
-fn tail_of(bytes: List<u8>, from: usize): List<u8> {
+fn tail_of(bytes: &List<u8>, from: usize): List<u8> {
     let mut rest = List<u8>.new()
     rest.extend_from_slice(bytes[from..bytes.len()])
     rest
 }
 
-fn text_of(bytes: List<u8>, end: usize): String {
+fn text_of(bytes: &List<u8>, end: usize): String {
     String.from_utf8_lossy(bytes[0..end])
 }
 
 /// Reads one request: up to the blank line, and then `Content-Length` more bytes. `pending` holds bytes already read
 /// from the connection and not used yet. `None` when the client closed first.
-fn read_request(mut conn: Wire, mut pending: List<u8>): Option<String> {
+fn read_request(conn: &mut Wire, pending: &mut List<u8>): Option<String> {
     let mut end: usize = 0
     loop {
-        match http.find_head_end(pending) {
+        match http.find_head_end(&*pending) {
             Option.Some(at) => {
                 end = at
                 break
             }
             Option.None => {}
         }
-        match conn.read(mut pending, 4096) {
+        match conn.read(pending, 4096) {
             Result.Ok(0) => return Option.None,
             Result.Ok(_) => {}
             Result.Err(_) => return Option.None,
         }
     }
-    let head = text_of(pending, end)
+    let head = text_of(&*pending, end)
     let length = match u64.parse(header_of(head.as_str(), "content-length").as_str()) {
         Result.Ok(n) => n as usize,
         Result.Err(_) => 0,
     }
     while pending.len() < end + length {
-        match conn.read(mut pending, 4096) {
+        match conn.read(pending, 4096) {
             Result.Ok(0) => return Option.None,
             Result.Ok(_) => {}
             Result.Err(_) => return Option.None,
         }
     }
-    let raw = text_of(pending, end + length)
-    let rest = tail_of(pending, end + length)
-    pending = rest
+    let raw = text_of(&*pending, end + length)
+    let rest = tail_of(&*pending, end + length)
+    *pending = rest
     Option.Some(raw)
 }
 
@@ -602,14 +602,14 @@ fn body_of(recorded: str): String {
 // ----- helpers for the scenarios ---------------------------------------------------------------------------------
 
 /// The status and text of a response, or the failure, on one line.
-fn fetch(client: http.Client, url: str): String {
+fn fetch(client: &http.Client, url: str): String {
     match client.get(url) {
         Result.Ok(response) => finish(response),
         Result.Err(e) => format("error: {}", e),
     }
 }
 
-fn finish(own response: http.Response): String {
+fn finish(response: http.Response): String {
     let mut response = response
     let status = response.status
     match response.text() {
@@ -619,8 +619,8 @@ fn finish(own response: http.Response): String {
 }
 
 /// The variant of a TLS failure, which does not depend on OpenSSL's wording; `-` for an error that is not one.
-fn tls_kind(failure: http.HttpError): String {
-    match failure {
+fn tls_kind(failure: &http.HttpError): String {
+    match *failure {
         http.HttpError.Tls(inner) => {
             let name = match inner {
                 tls.TlsError.Io(_) => "Io",
@@ -644,13 +644,13 @@ fn tls_kind(failure: http.HttpError): String {
 
 /// What a failed request says on one line: the message (when `with_message`), whether it is a TLS and a verification
 /// failure, and the TLS variant.
-fn describe(failure: http.HttpError, with_message: bool): String {
+fn describe(failure: &http.HttpError, with_message: bool): String {
     let text = if with_message { format("{} ", failure) } else { String.new() }
     format(
         "{}tls={} verification={} kind={}",
         text,
         failure.is_tls(),
         failure.is_verification(),
-        tls_kind(failure.clone()),
+        tls_kind(&(*failure).clone()),
     )
 }

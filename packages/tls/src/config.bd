@@ -271,7 +271,7 @@ ClientConfig {
     /// # let cert_pem = "-----BEGIN CERTIFICATE-----\nMIIBczCCARigAwIBAgIBCDAKBggqhkjOPQQDAjAUMRIwEAYDVQQDDAlsb2NhbGhv\nc3QwIBcNMjUxMTIxMTYwMDQ1WhgPMjEyNjEwMjgxNjAwNDVaMBQxEjAQBgNVBAMM\nCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABLNTRhI9deSqQkH/\nNiFLg+Fe/zaKJC7lI8UTOi2V68Uc3izmbXb5WUJ8AqS+A6igo5a2sQwa94QknXaZ\n83d2N1+jWTBXMAwGA1UdEwEB/wQCMAAwHQYDVR0OBBYEFOcIZAeKeTy0tqIDOlRa\nDO1kZAnzMCgGA1UdEQQhMB+CCWxvY2FsaG9zdIIMZXhhbXBsZS50ZXN0hwR/AAAB\nMAoGCCqGSM49BAMCA0kAMEYCIQDEfYToC6DvEmFBBk0+z914XNS5Vl0O/qrhwl5I\nOvX3UAIhAM64DLHDSAdQc1r4kNgrRuoIGxh+XzAM8JpUn60qQ4DQ\n-----END CERTIFICATE-----\n"
     /// let mut trust = TrustStore.empty()
     /// trust.add_pem(cert_pem).unwrap()
-    /// let config = ClientConfig.with_trust(trust).unwrap()
+    /// let config = ClientConfig.with_trust(&trust).unwrap()
     /// assert(!config.skips_verification())
     /// ```
     fn with_trust(trust: &TrustStore): Result<ClientConfig, TlsError> {
@@ -339,7 +339,7 @@ ClientConfig {
     /// let mut protocols = List<String>.new()
     /// protocols.push("h2".to_string())
     /// protocols.push("http/1.1".to_string())
-    /// config.alpn(protocols).unwrap()
+    /// config.alpn(&protocols).unwrap()
     /// ```
     fn alpn(&mut self, protocols: &List<String>): Result<(), TlsError> {
         unsafe { set_alpn(self.ctx, protocols) }
@@ -355,7 +355,7 @@ ClientConfig {
     /// let mut config = ClientConfig.new().unwrap()
     /// let chain = Certificate.chain_from_pem(cert_pem).unwrap()
     /// let key = PrivateKey.from_pem(key_pem).unwrap()
-    /// config.client_certificate(chain, key).unwrap()
+    /// config.client_certificate(&chain, &key).unwrap()
     /// ```
     fn client_certificate(&mut self, chain: &List<Certificate>, key: &PrivateKey): Result<(), TlsError> {
         unsafe { use_identity(self.ctx, chain, key) }
@@ -419,7 +419,7 @@ ClientConfig : Drop {
 /// # let key_pem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg1tyNCLqQEA/R2tKM\n+KnOalrrIjLeUShT6y4KcwRTObehRANCAASzU0YSPXXkqkJB/zYhS4PhXv82iiQu\n5SPFEzotlevFHN4s5m12+VlCfAKkvgOooKOWtrEMGveEJJ12mfN3djdf\n-----END PRIVATE KEY-----\n"
 /// let chain = Certificate.chain_from_pem(cert_pem).unwrap()
 /// let key = PrivateKey.from_pem(key_pem).unwrap()
-/// let _config = ServerConfig.new(chain, key).unwrap()
+/// let _config = ServerConfig.new(&chain, &key).unwrap()
 /// ```
 struct ServerConfig {
     priv ctx: CPtr<SslCtx>,
@@ -439,7 +439,7 @@ ServerConfig {
     /// # let key_pem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg1tyNCLqQEA/R2tKM\n+KnOalrrIjLeUShT6y4KcwRTObehRANCAASzU0YSPXXkqkJB/zYhS4PhXv82iiQu\n5SPFEzotlevFHN4s5m12+VlCfAKkvgOooKOWtrEMGveEJJ12mfN3djdf\n-----END PRIVATE KEY-----\n"
     /// let chain = Certificate.chain_from_pem(cert_pem).unwrap()
     /// let key = PrivateKey.from_pem(key_pem).unwrap()
-    /// let _config = ServerConfig.new(chain, key).unwrap()
+    /// let _config = ServerConfig.new(&chain, &key).unwrap()
     /// ```
     fn new(chain: &List<Certificate>, key: &PrivateKey): Result<ServerConfig, TlsError> {
         if target.os == target.Os.Windows {
@@ -524,7 +524,7 @@ ServerConfig {
     /// let mut config = ServerConfig.from_pem(cert_pem, key_pem).unwrap()
     /// let mut roots = TrustStore.empty()
     /// roots.add_pem(cert_pem).unwrap()
-    /// config.require_client_certificate(roots).unwrap()
+    /// config.require_client_certificate(&roots).unwrap()
     /// ```
     fn require_client_certificate(&mut self, roots: &TrustStore): Result<(), TlsError> {
         if target.os == target.Os.Windows {

@@ -5,21 +5,21 @@
 // An interface method may be the implementing type's own method of the same name and signature, so the impl block
 // need not repeat it (spec/impls.md, IM12). A missing method is still E0140 (impl_own_method_missing.bd).
 interface Sized2 {
-    fn size(self): i32
+    fn size(&self): i32
 }
 
 struct Box2 { n: i32 }
 
 Box2 {
-    fn size(self): i32 { self.n }
+    fn size(&self): i32 { self.n }
 }
 
 Box2: Sized2 {}
 
-fn measure<T: Sized2>(t: T): i32 { t.size() }
+fn measure<T: Sized2>(t: &T): i32 { t.size() }
 
 fn main() {
     let b = Box2 { n: 5 }
     println("{}", b.size())
-    println("{}", measure(b))
+    println("{}", measure(&b))
 }

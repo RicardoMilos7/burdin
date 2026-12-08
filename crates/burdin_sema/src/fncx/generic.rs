@@ -793,7 +793,13 @@ impl FnCx<'_> {
             } else {
                 Some(p.ty.clone())
             };
-            checked.push(self.expr(&a.expr, hint.as_ref()));
+            // From edition 2027 the argument is checked against its parameter's written form, so `&x` reaches a
+            // `&T` parameter as the `T` the inference reads (BP3); the values fill the call below as they are.
+            checked.push(if self.explicit_borrows() {
+                self.call_arg(&name.name, p, a, hint.as_ref())
+            } else {
+                self.expr(&a.expr, hint.as_ref())
+            });
         }
         let mut bindings = Vec::new();
         for (e, p) in checked.iter().zip(&pattern.params) {

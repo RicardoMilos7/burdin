@@ -7,7 +7,7 @@ struct Counter {
 }
 
 Counter: Add {
-    fn add(self, other: Counter): Counter {
+    fn add(&self, other: &Counter): Counter {
         Counter { n: self.n + other.n }
     }
 }

@@ -9,13 +9,13 @@ struct Noisy {
 }
 
 Noisy: Drop {
-    fn drop(mut self) {
+    fn drop(&mut self) {
         println("drop")
     }
 }
 
 fn main() {
-    let n = Noisy { id: 1 }
+    let _n = Noisy { id: 1 }
     println("before")
     panic("boom")
 }

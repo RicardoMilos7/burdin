@@ -235,7 +235,7 @@ with harness.temporary_dir("burdin-dbg-") as work:
     # bytes, and a conditional move keeps its location.
     harness.write_text(
         work / "dbgkill.bd",
-        "fn consume(own s: String) {\n"
+        "fn consume(s: String) {\n"
         "    println(s.len().to_string())\n"
         "}\n"
         "\n"

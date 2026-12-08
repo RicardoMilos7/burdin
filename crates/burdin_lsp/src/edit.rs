@@ -66,7 +66,11 @@ pub fn hover(server: &mut Server, params: &Json) -> Reply {
                     .flatten()
                     .and_then(|ix| ix.declared_generic(symbol.def.hi, &symbol.name));
                 let ty = match &generic {
-                    Some(param) => param.name.clone(),
+                    Some(param) => {
+                        let seen = symbol.ty.as_deref().unwrap_or_default();
+                        let borrow = ["&mut ", "&"].into_iter().find(|b| seen.starts_with(b)).unwrap_or("");
+                        format!("{borrow}{}", param.name)
+                    }
                     None => symbol.ty.clone().unwrap_or_default(),
                 };
                 // A local the checker could not type (its initializer has an error) has the type its initializer's

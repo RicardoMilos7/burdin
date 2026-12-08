@@ -1599,6 +1599,13 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     let ty = args[0].ty.clone();
                     let l = self.expr_mode(&args[0], Mode::Use)?;
                     let r = self.expr_mode(&args[1], Mode::Use)?;
+                    // The assertion reads its values without consuming them, so a value that is not a place (a
+                    // `String` built for the comparison) is a temporary of the statement, as for `==` (DR5).
+                    for (operand, value) in [(&args[0], l), (&args[1], r)] {
+                        if !is_lvalue(operand) && operand.ty != Ty::Never {
+                            self.add_temp_value(value, &operand.ty)?;
+                        }
+                    }
                     let lp = self.spill(l, &ty)?;
                     let rp = self.spill(r, &ty)?;
                     let (Some(lp), Some(rp)) = (lp, rp) else { return Ok(None) };

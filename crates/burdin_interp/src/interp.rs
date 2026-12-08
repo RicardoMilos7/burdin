@@ -484,11 +484,16 @@ impl<'p, 'c> Interp<'p, 'c> {
                 p.path.push(Step::Deref);
                 Ok(p)
             }
-            K::DerefRef(r) => match self.eval(r, Mode::Use)? {
-                Value::Ref(p) => Ok(p),
-                Value::Borrow(v) => Ok(self.temp(*v, &e.ty)),
-                v => Ok(self.temp(v, &e.ty)),
-            },
+            // A shared reference holds a copy of what it points to: the temporary that copy waits in is a view of
+            // the referent, which its owner drops, so the temporary is typed as the reference and never dropped.
+            K::DerefRef(r) => {
+                let view = Ty::Ref { mutable: false, inner: Box::new(e.ty.clone()) };
+                match self.eval(r, Mode::Use)? {
+                    Value::Ref(p) => Ok(p),
+                    Value::Borrow(v) => Ok(self.temp(*v, &view)),
+                    v => Ok(self.temp(v, &view)),
+                }
+            }
             // A store through `*p` is handled by the assignment itself; a field or an index of it reads the
             // pointee into a temporary, so `(*p).field` works (`spec/test-runner.md`, IN2).
             K::PtrDeref(_) => {
@@ -1453,6 +1458,19 @@ impl<'p, 'c> Interp<'p, 'c> {
         let func = &self.p.functions[f.0];
         let mut slots: Vec<Slot> = func.locals.iter().map(|_| Slot::Val(Value::Moved)).collect();
         let this = func.params[0].0;
+        if func.locals[this].ref_param
+            && !self.frames.is_empty()
+            && let Ty::Ref { inner, .. } = &func.locals[this].ty
+        {
+            // An edition 2027 `drop(&mut self)` takes a reference: the value waits in a temporary of the current
+            // frame while the body runs through the reference, then leaves it for the field drops.
+            let place = self.temp(v, inner);
+            let Root::Temp(temp) = place.root else { unreachable!("a temporary") };
+            slots[this] = Slot::Val(Value::Ref(place.clone()));
+            self.run(&func.name, func.locals.as_slice(), &func.body, slots, span)?;
+            let (v, _) = self.frames[place.frame].temps.remove(temp);
+            return Ok(v);
+        }
         slots[this] = Slot::Val(v);
         let (_, mut slots) = self.run(&func.name, func.locals.as_slice(), &func.body, slots, span)?;
         Ok(match std::mem::replace(&mut slots[this], Slot::Val(Value::Moved)) {

@@ -59,6 +59,16 @@ pub(crate) fn type_text(ty: &ast::Type) -> String {
     }
 }
 
+/// The text of a parameter's type for matching a fixture or `TestContext`: a reference parameter (`t: &mut
+/// TestContext`, `s: &Seeded`, edition 2027) matches by the type it points to, as the parameter conventions before 2027
+/// did; the wrapper passes the value with the call forms before 2027, which reach either signature (BP12).
+fn param_type_text(ty: &ast::Type) -> String {
+    match &ty.kind {
+        ast::TypeKind::Ref { ty: inner, .. } => type_text(inner),
+        _ => type_text(ty),
+    }
+}
+
 /// Collects `#[fixture]`, `#[before_each]`, and `#[after_each]` items from an item list.
 pub(crate) fn collect_scope_hooks(items: &[ast::Item], scope: &mut HookScope) {
     for item in items {
@@ -94,7 +104,7 @@ pub(crate) fn collect_scope_hooks(items: &[ast::Item], scope: &mut HookScope) {
                                     _ => None,
                                 })
                             });
-                            Some((name.name.clone(), type_text(ty), use_alias))
+                            Some((name.name.clone(), param_type_text(ty), use_alias))
                         })
                         .collect();
                     scope.fixtures.push(FixtureInfo {
@@ -367,7 +377,10 @@ fn parse_wrapper(src: &str, file_id: FileId) -> Option<&'static ast::FnDecl> {
     let mut dummy = Diagnostics::default();
     let parsed = burdin_syntax::parse(file_id, src, &mut dummy);
     for item in parsed.items {
-        if let ast::Item::Fn(f) = item {
+        if let ast::Item::Fn(mut f) = item {
+            // The wrapper is the compiler's code, written in the forms before 2027 (`mut __t` at a call) whatever
+            // the package's edition: marking it generated checks it that way and never deprecates it (BP12).
+            f.name.span = f.body.span;
             return Some(Box::leak(Box::new(f)));
         }
     }
@@ -433,7 +446,7 @@ impl<'t> Sema<'t> {
         let mut roles = Vec::new();
         for p in &test.params {
             let ast::ParamKind::Named { name, ty } = &p.kind else { continue };
-            let ttxt = type_text(ty);
+            let ttxt = param_type_text(ty);
             if ttxt == "TestContext" || ttxt == "testing.TestContext" {
                 roles.push(ParamRole::Context);
                 continue;

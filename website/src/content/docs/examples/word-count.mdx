@@ -29,7 +29,7 @@ The input file is:
 ## What to notice
 
 - `read_line()` returns `Result.Ok(Option.Some(line))` for each line, `Result.Ok(Option.None)` at the end, and an error if reading fails. The loop handles all three.
-- `bump(mut counts, word)` takes the word with `own`, so the map can keep it. A borrowed word could not be stored.
+- `bump` borrows the map as `&mut` to change it and takes the word by value, so the map can keep it. A borrowed word could not be stored.
 - A map has no order, so the program copies the keys into a `List`, sorts it, and then looks each count up.
 
 The source is in the repository at [`website/examples/word-count.bd`](https://github.com/RicardoMilos7/burdin/blob/main/website/examples/word-count.bd). The checker compares its output with the compiler every time the site is checked.

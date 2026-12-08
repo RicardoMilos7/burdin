@@ -20,7 +20,7 @@ fn finish(n: i32, extra: i32 = BASE + 2): i32 {
     n + extra
 }
 
-fn twice(own n: i32 = 7): i32 {
+fn twice(n: i32 = 7): i32 {
     n * 2
 }
 
@@ -33,7 +33,7 @@ struct Counter {
 }
 
 Counter {
-    fn bump(mut self, by: i32 = 1): i32 {
+    fn bump(&mut self, by: i32 = 1): i32 {
         self.value = self.value + by
         self.value
     }

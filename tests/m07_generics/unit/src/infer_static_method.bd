@@ -5,11 +5,11 @@ struct Holder<T> {
 }
 
 Holder<T> {
-    fn make(own value: T): Holder<T> {
+    fn make(value: T): Holder<T> {
         Holder { value }
     }
 
-    fn get(own self): T {
+    fn get(self): T {
         self.value
     }
 }

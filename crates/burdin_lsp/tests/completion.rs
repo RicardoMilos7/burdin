@@ -193,22 +193,40 @@ fn builtins_and_the_standard_library_answer_definition_hover_signatures_and_comp
 fn self_is_offered_only_as_the_first_parameter_of_a_method() {
     let mut s = open(false);
     let original = s.text.clone();
-    let method = original.replace("    fn sum(self)", "    fn scale(\n\n    fn sum(self)");
+    let method = original.replace("    fn sum(&self)", "    fn scale(\n\n    fn sum(&self)");
     s.edit(&method);
     let first = s.complete("fn scale(", 9);
-    for name in ["self", "mut self", "own self"] {
+    for name in ["self", "&self", "&mut self"] {
         assert!(has(&first, name), "{name}: {:?}", labels(&first));
     }
     // A later parameter of a method.
-    let later = original.replace("    fn sum(self)", "    fn scale(a: i32, \n\n    fn sum(self)");
+    let later = original.replace("    fn sum(&self)", "    fn scale(a: i32, \n\n    fn sum(&self)");
     s.edit(&later);
     let second = s.complete("fn scale(a: i32, ", 17);
-    assert!(!has(&second, "self") && !has(&second, "mut self"), "{:?}", labels(&second));
+    assert!(!has(&second, "self") && !has(&second, "&self"), "{:?}", labels(&second));
     // The first parameter of a free function.
     let free = format!("{original}\nfn helper(\n");
     s.edit(&free);
     let items = s.complete("fn helper(", 10);
-    assert!(!has(&items, "self") && !has(&items, "mut self"), "{:?}", labels(&items));
+    assert!(!has(&items, "self") && !has(&items, "&self"), "{:?}", labels(&items));
+    assert_eq!(s.client.shutdown(), 0);
+}
+
+/// Before edition 2027 the receivers offered are the conventions: `self`, `mut self`, and `own self`.
+#[test]
+fn the_receivers_offered_before_edition_2027_are_conventions() {
+    let root = fixture("edition2027");
+    std::fs::write(root.join("burdin.toml"), "[package]\nname = \"edition2027\"\nedition = \"2026\"\n").unwrap();
+    let mut client = Client::with(&[&root], default_caps(), Json::Null);
+    let (uri, text) = client.open(&root.join("src/main.bd"));
+    client.diagnostics(&uri, |_| true);
+    let mut s = Session { client, uri, text, version: 1 };
+    let edited = format!("struct S {{\n    n: i32,\n}}\n\nS {{\n    fn scale(\n}}\n\n{}", s.text);
+    s.edit(&edited);
+    let first = s.complete("fn scale(", 9);
+    for name in ["self", "mut self", "own self"] {
+        assert!(has(&first, name), "{name}: {:?}", labels(&first));
+    }
     assert_eq!(s.client.shutdown(), 0);
 }
 
@@ -265,7 +283,7 @@ fn snippets_follow_the_position_and_the_client() {
     assert_eq!(item(&items, "main").get("kind").as_i64(), Some(3), "the function, not the snippet");
     assert!(!has(&items, "impl interface"));
     // In an impl block: a method snippet.
-    let block = original.replace("    fn sum(self)", "    f\n\n    fn sum(self)");
+    let block = original.replace("    fn sum(&self)", "    f\n\n    fn sum(&self)");
     s.edit(&block);
     let items = s.complete("    f\n", 5);
     assert_eq!(item(&items, "fn").get("insertText").as_str(), Some("fn ${1:name}(${2:self}): ${3:Type} {\n    $0\n}"));

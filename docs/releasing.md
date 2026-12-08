@@ -18,11 +18,13 @@ Burdin uses [SemVer](https://semver.org/) for the compiler: `MAJOR.MINOR.PATCH`.
 - A prerelease is a SemVer prerelease such as `0.1.0-nightly.20261118`. It sorts before the stable version and is
   never reported as the latest stable release.
 
-**Language editions are versioned separately from the compiler.** An edition is named by year (`2024` is the current
+**Language editions are versioned separately from the compiler.** An edition is named by year (`2027` is the current
 one) and defines the meaning of the language; the compiler version defines the implementation. A compiler release
-supports one or more editions and has a default, and a new edition is opt-in, so upgrading the compiler does not
-silently change what an existing program means. The `burdin.toml` field that selects an edition is not implemented
-yet (it arrives with the stage 3 manifest work), so every package currently uses the `2024` edition.
+supports one or more editions and has a default. A package pins its edition with `[package] edition` in
+`burdin.toml` (`burdin new` always writes it), so upgrading the compiler does not change what a pinned package means.
+A manifest without the line, and a one-file target, follow the compiler's default, which moved from 2024 to 2027
+with the reference parameters (issue #1273): such code is migrated by naming its old edition and running
+`burdin fix --migrate`.
 
 The channel is reported on the second line of `burdin --version` (`channel: dev|nightly|stable`). `BURDIN_VERSION`
 overrides the version printed (nightly builds use it), and `BURDIN_COMMIT` overrides the commit, so a binary built
@@ -48,7 +50,8 @@ outside a git checkout still reports where it came from.
 ## Editions and migration
 
 `[package] edition` in `burdin.toml` names the language edition new code is written in; a manifest without the line,
-and a one-file target, is the 2024 edition. The compiler knows 2024, 2026, and 2027.
+and a one-file target, is the 2027 edition (the default, since issue #1273; before it, 2024). The compiler knows
+2024, 2026, and 2027.
 
 A breaking change to the language does not reach every package at once:
 

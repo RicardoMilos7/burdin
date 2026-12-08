@@ -3,12 +3,12 @@
 use shapes.Circle
 
 /// The diameter of a circle.
-fn Circle.diameter(self): f64 {
+fn Circle.diameter(&self): f64 {
     self.radius * 2.0
 }
 
-fn String.shout(self): String {
-    let mut out = String.from(self)
+fn String.shout(&self): String {
+    let mut out = String.from(*self)
     out.push_str("!")
     out
 }

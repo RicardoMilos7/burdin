@@ -7,7 +7,7 @@ struct Pair {
     second: Inner
 }
 
-fn consume(own n: Inner) {}
+fn consume(n: Inner) {}
 
 fn main() {
     let p = Pair { first: Inner { n: 1 }, second: Inner { n: 2 } }

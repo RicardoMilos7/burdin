@@ -13,7 +13,7 @@ struct IntVec {
 }
 
 IntVec: Add {
-    fn add(self, other: IntVec): IntVec {
+    fn add(&self, other: &IntVec): IntVec {
         let mut out = IntVec { items: self.items.clone() }
         let mut i: usize = 0
         while i < other.items.len() {
@@ -25,13 +25,13 @@ IntVec: Add {
 }
 
 IntVec: Index<i32> {
-    fn index(self, i: usize): &i32 {
+    fn index(&self, i: usize): &i32 {
         &self.items[i]
     }
 }
 
 IntVec: IndexMut<i32> {
-    fn index_mut(mut self, i: usize): &mut i32 {
+    fn index_mut(&mut self, i: usize): &mut i32 {
         &mut self.items[i]
     }
 }

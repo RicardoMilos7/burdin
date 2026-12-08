@@ -43,7 +43,9 @@ impl FnCx<'_> {
             && matches!(ty, Ty::Ref { .. })
             && super::borrow_args::prefix_safe(written)
             && let Some(d) = self.diags.get_mut(before)
-            && ((d.code == Code::TYPE_MISMATCH && d.message.starts_with(&format!("expected `{ty}`, found")))
+            && ((d.code == Code::TYPE_MISMATCH
+                && (d.message.starts_with(&format!("expected `{ty}`, found"))
+                    || d.message.contains(&format!("needs a scrutinee that is an enum, but this one is `{ty}`"))))
                 || (d.code == Code::UNKNOWN_NAME && d.message.ends_with("is not an enum variant")))
         {
             let mut depth = 0;

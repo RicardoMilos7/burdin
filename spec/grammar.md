@@ -135,13 +135,16 @@ MemberName    = IDENT | "any" | "impl" | "error" ;
 ExtensionItem = [ "unsafe" ] "fn" ( TypePath | "[" Type "]" ) "." MemberName [ GenericParams ] "(" [ ParamList ] ")" [ ":" Type ] [ WhereClause ] ( Block | ) ;
                                                         (* without a Block, the declaration of a compiler-provided method, written for the tools in `std/src/builtins.bd`; in a program it is E0001. A free `fn` may omit its Block the same way. *)
 ParamList     = Param { "," Param } [ "," ] ;
-Param         = SelfParam | [ Convention ] IDENT ":" Type [ "=" Expr ] ;
-SelfParam     = [ Convention ] "self" ;                 (* only as the first parameter, only inside impl/interface *)
-Convention    = "mut" | "own" ;                         (* no convention = read-only *)
-(* Decided (issue #1250) and implemented in the compiler (issue #1268): at edition 2027 `Convention` is removed. A parameter is
-   `IDENT ":" Type` and owns its argument; `&T`/`&mut T` borrow; `SelfParam` becomes `[ "&" [ "mut" ] ] "self"`;
-   and the `mut` argument marker (rule 8.4) is replaced by `&x`/`&mut x`. `reference-parameters.md`, BP1-BP4, BP12. The parser accepts `&self` and `&mut self` in every edition; before
-   edition 2027 they are E0001, and from edition 2027 on `mut`, `own`, and the `mut` marker are. *)
+Param         = SelfParam | IDENT ":" Type [ "=" Expr ] ;  (* owns its argument; `&T`/`&mut T` borrow it *)
+SelfParam     = [ "&" [ "mut" ] ] "self" ;             (* only as the first parameter, only inside impl/interface *)
+(* Edition 2027, the default (issues #1250, #1273; `reference-parameters.md`, BP1-BP4, BP12): a call passes `&x` or
+   `&mut x` to a reference parameter, and the `mut` argument marker of rule 8.4 does not exist. A package that names an
+   earlier edition (`edition = "2024"` or `"2026"`) has the conventions instead:
+     Param      = SelfParam | [ Convention ] IDENT ":" Type [ "=" Expr ] ;
+     SelfParam  = [ Convention ] "self" ;
+     Convention = "mut" | "own" ;                      (* no convention = read-only *)
+   The parser accepts both forms in every edition; before edition 2027 `&self` and `&mut self` are E0001, and from
+   edition 2027 on `mut`, `own`, and the `mut` marker are. *)
 
 GenericParams = "<" GenericParam { "," GenericParam } [ "," ] ">" ;
 GenericParam  = IDENT [ ":" Bounds ] [ "=" Type ]   (* a default: only on a struct's or enum's trailing type
@@ -408,7 +411,7 @@ UnaryExpr     = ( "-" | "!" | "*" | "&" [ "mut" ] ) UnaryExpr | PostfixExpr ;
 PostfixExpr   = Primary { "?" | "." IDENT [ GenericArgs ] | "." "{" Expr "}" | "." INT | "(" [ ArgList ] ")" | "[" Expr "]" } ;
                                                         (* `x.{name}`: a field chosen by a compile-time string, `spec/reflection.md` RFL5 *)
 ArgList       = Arg { "," Arg } [ "," ] ;
-Arg           = [ "mut" ] [ IDENT ":" ] Expr ;          (* `IDENT ":"` names the parameter; "mut" marks an argument passed to a mut parameter; `own` and read-only parameters take no marker *)
+Arg           = [ "mut" ] [ IDENT ":" ] Expr ;          (* `IDENT ":"` names the parameter; "mut" marks an argument passed to a mut parameter before edition 2027 (rule 8.4); at 2027 a borrow is the expression `&x` or `&mut x` *)
 
 Primary       = Literal | PathExpr | "self" | "Self" | "(" ")" | "(" Expr ")" | TupleExpr
               | ArrayExpr | StructLiteral | ReflectLiteral | Block | ClosureExpr | IfExpr | MatchExpr | LoopExpr | WhileExpr
@@ -540,9 +543,11 @@ for byte; the domain of `str` is open, so it never makes a `match` exhaustive wi
    that reads as a list by mistake is `f(a < b, c > (d))`: parenthesize the first comparison (`arguments.md`, TA6).
 3. **Paths in expressions** are parsed as an identifier followed by field accesses. Whether `a.b.c` is a module path,
    an associated function, a variant, or a field access is decided during name resolution, not parsing.
-4. **Call-site markers.** A named `mut` parameter is passed with `mut` before the argument (`add_to(mut c, 4)`);
-   with a named argument the marker still comes first (`add_to(mut c: value)`). An `own` parameter and every
-   read-only parameter are passed plainly. Receivers of `mut self` methods are borrowed mutably implicitly
+4. **Call-site markers.** At edition 2027, the default, an argument is written as its parameter takes it: `x` for
+   `x: T`, `&x` for `x: &T`, `&mut x` for `x: &mut T` (`reference-parameters.md`, BP3); a receiver takes no marker,
+   and the `mut` marker below is E0001. Before edition 2027, a named `mut` parameter is passed with `mut` before the
+   argument (`add_to(mut c, 4)`); with a named argument the marker still comes first (`add_to(mut c: value)`). An
+   `own` parameter and every read-only parameter are passed plainly. Receivers of `mut self` methods are borrowed mutably implicitly
    (`c.bump()`); a `mut` marker in receiver position is a syntax error. A missing marker for a `mut` parameter is
    E0114; a `mut` marker on an argument whose parameter is not `mut` (including `own`) is E0115.
 5. **Closures** (`|x| ...`) are primary expressions (§6, `ClosureExpr`). At the start of an expression `||` is the

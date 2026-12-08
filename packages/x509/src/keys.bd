@@ -207,7 +207,7 @@ PublicKey {
     /// # use x509.{DerReader, PrivateKey, PublicKey}
     /// let der = PrivateKey.generate_ed25519().public_key().to_spki_der()
     /// let mut r = DerReader.new(der.as_slice())
-    /// assert_eq(PublicKey.read_spki(mut r).unwrap().describe().as_str(), "Ed25519")
+    /// assert_eq(PublicKey.read_spki(&mut r).unwrap().describe().as_str(), "Ed25519")
     /// ```
     fn read_spki(r: &mut DerReader): Result<PublicKey, X509Error> {
         let mut spki = r.read_sequence()?

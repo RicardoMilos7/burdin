@@ -729,7 +729,9 @@ impl<'a> FnCx<'a> {
     /// A place rooted at a read-only or `mut` parameter (or a view), or reached through a reference or a slice,
     /// is only borrowed (MV8).
     pub(super) fn owns_scrutinee(&self, e: &tir::Expr) -> bool {
-        if through_view(e) {
+        // A slice is a view of elements it does not own, so a pattern on it binds views (`spec/array-patterns.md`,
+        // AP9), whatever holds it: also a by-value `[T]` parameter, which is how edition 2027 writes one.
+        if through_view(e) || matches!(e.ty, Ty::Slice(_)) {
             return false;
         }
         match place_root(e) {
@@ -765,7 +767,7 @@ impl<'a> FnCx<'a> {
         Self::attach_type_conversion_hints(span, snippet.as_deref(), expected, found, explicit, d);
     }
 
-    fn span_snippet(&self, span: Span) -> Option<String> {
+    pub(super) fn span_snippet(&self, span: Span) -> Option<String> {
         let text = &self.sources.get(span.file).text;
         let (lo, hi) = (span.lo as usize, span.hi as usize);
         (lo <= hi && hi <= text.len()).then(|| text[lo..hi].to_string())
@@ -1029,6 +1031,7 @@ impl<'a> FnCx<'a> {
     /// Like `expect_ty`, but a `String` argument is borrowed where a `str` is expected.
     pub(super) fn coerce_arg(&mut self, e: tir::Expr, want: &Ty) -> tir::Expr {
         if e.ty == Ty::String && *want == Ty::Str {
+            self.deprecated_str_of_param(&e);
             let span = e.span;
             return mk(tir::ExprKind::StringAsStr(Box::new(e)), Ty::Str, span);
         }
@@ -1068,7 +1071,7 @@ impl<'a> FnCx<'a> {
 pub(super) const INFER_PREFIX: &str = "__infer_";
 
 /// Whether `text` is one name (a local or `self`), so a prefix operator written before it applies to all of it.
-fn is_plain_name(text: &str) -> bool {
+pub(super) fn is_plain_name(text: &str) -> bool {
     let mut chars = text.chars();
     chars.next().is_some_and(|c| c.is_alphabetic() || c == '_') && chars.all(|c| c.is_alphanumeric() || c == '_')
 }

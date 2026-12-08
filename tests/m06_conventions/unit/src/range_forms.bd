@@ -30,7 +30,7 @@ test "a range with a nonzero start" {
 
 test "an inclusive range ending at the maximum runs once" {
     let mut last = 0
-    for i in 2147483647..=2147483647 {
+    for _i in 2147483647..=2147483647 {
         last = last + 1
     }
     assert_eq(last, 1)?

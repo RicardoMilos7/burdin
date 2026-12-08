@@ -541,7 +541,7 @@ CleanupFn<F> : Cleanup where F: Fn() {
     }
 }
 
-/// Per-test context passed to `test "name" (mut t: TestContext) { ... }`.
+/// Per-test context passed to `test "name" (t: &mut TestContext) { ... }`.
 /// Carries dynamic subtests (`t.run`), runtime skips (`t.skip`), LIFO teardown (`t.cleanup`), and logs (`t.log`).
 ///
 /// ```burdin,no_run

@@ -5,23 +5,23 @@ struct Counter {
 }
 
 Counter {
-    fn bump(mut self) {
+    fn bump(&mut self) {
         self.n = self.n + 1
     }
-    fn finish(own self): i32 {
+    fn finish(self): i32 {
         self.n
     }
 }
 
-fn add(mut x: i32, amount: i32) {
-    x = x + amount
+fn add(x: &mut i32, amount: i32) {
+    *x = x + amount
 }
 
-fn length(s: String): usize {
+fn length(s: &String): usize {
     s.len()
 }
 
-fn eat(own s: String): usize {
+fn eat(s: String): usize {
     s.len()
 }
 
@@ -34,13 +34,13 @@ test "a mut receiver takes no marker" {
 
 test "a mut parameter takes a marker" {
     let mut v = 1
-    add(mut v, 5)
+    add(&mut v, 5)
     assert_eq(v, 6)?
 }
 
 test "an own parameter and an own receiver take no marker" {
     let s = String.from("hello")
-    assert_eq(length(s), 5)?
+    assert_eq(length(&s), 5)?
     assert_eq(eat(s), 5)?
     let mut c = Counter { n: 0 }
     c.bump()

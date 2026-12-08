@@ -129,7 +129,7 @@ impl FnCx<'_> {
                             if self.can_propagate_assert_error() {
                                 return self.test_assert_eq_call(g, id, args, span, expect);
                             }
-                            if args.len() > 2 {
+                            if args.len() >= 2 {
                                 return self.assert_compare_msg_call(args, span, AssertKind::Eq);
                             }
                             let panic_gen = self.globals.assert_eq_gen.unwrap_or(g);
@@ -139,7 +139,7 @@ impl FnCx<'_> {
                             if self.can_propagate_assert_error() {
                                 return self.test_assert_ne_call(g, id, args, span, expect);
                             }
-                            if args.len() > 2 {
+                            if args.len() >= 2 {
                                 return self.assert_compare_msg_call(args, span, AssertKind::Ne);
                             }
                             let panic_gen = self.globals.assert_ne_gen.unwrap_or(g);
@@ -154,10 +154,10 @@ impl FnCx<'_> {
                         if self.globals.debug_assert_ne_gen == Some(g) {
                             return self.debug_compare_call(args, span, AssertKind::DebugAssertNe);
                         }
-                        if args.len() > 2 && self.globals.assert_eq_gen == Some(g) {
+                        if args.len() >= 2 && self.globals.assert_eq_gen == Some(g) {
                             return self.assert_compare_msg_call(args, span, AssertKind::Eq);
                         }
-                        if args.len() > 2 && self.globals.assert_ne_gen == Some(g) {
+                        if args.len() >= 2 && self.globals.assert_ne_gen == Some(g) {
                             return self.assert_compare_msg_call(args, span, AssertKind::Ne);
                         }
                         return self.generic_call(g, id, args, type_args, span, expect);
@@ -852,14 +852,18 @@ impl FnCx<'_> {
         mk(tir::ExprKind::Builtin(Builtin::Assertion(AssertKind::Assert), vec![cond, message]), Ty::Unit, span)
     }
 
-    /// The message forms of `assert_eq` and `assert_ne`: the two values must have the same `Eq` type, and the
-    /// message (from the third argument on) is formatted and reported by the panic.
+    /// `assert_eq` and `assert_ne` outside a test: the two values must have the same `Eq` type and are compared
+    /// here, so each is written as a value at every edition (`assert_eq(x, 3)`, as in a test; `spec/stdlib.md`),
+    /// and the message, when there is one (from the third argument on), is formatted and reported by the panic.
     fn assert_compare_msg_call(&mut self, args: &[ast::Arg], span: Span, kind: AssertKind) -> tir::Expr {
         let name = if kind == AssertKind::Ne { "assert_ne" } else { "assert_eq" };
         self.reject_named_args(name, args);
         let (l, r) = self.comparison_args(args, name, span);
-        let message = self.assertion_message(&args[2..], span);
-        mk(tir::ExprKind::Builtin(Builtin::Assertion(kind), vec![l, r, message]), Ty::Unit, span)
+        let mut values = vec![l, r];
+        if args.len() > 2 {
+            values.push(self.assertion_message(&args[2..], span));
+        }
+        mk(tir::ExprKind::Builtin(Builtin::Assertion(kind), values), Ty::Unit, span)
     }
 
     /// `debug_assert(cond[, message])`: the compiler keeps the check in a debug build and drops it from a
@@ -902,11 +906,21 @@ impl FnCx<'_> {
     /// The two values of a comparison assertion (`assert_eq`, `assert_ne`, and their `debug_` forms): the left
     /// value fixes the type, the right one takes it, and both must support `==` (`spec/stdlib.md`).
     fn comparison_args(&mut self, args: &[ast::Arg], name: &str, span: Span) -> (tir::Expr, tir::Expr) {
+        fn operand(e: &ast::Expr) -> &ast::Expr {
+            match &e.kind {
+                ast::ExprKind::Unary(ast::UnOp::Ref | ast::UnOp::RefMut, inner) => inner,
+                _ => e,
+            }
+        }
         // Check the left value first; the right one takes its type, so a literal right side fits a typed left
         // side, exactly as the ordinary `assert_eq` call does.
-        let l = self.expr(&args[0].expr, None);
+        // The comparison reads its values in place and never moves them, so a written borrow (`&x`, `&"ok"`, the
+        // edition 2027 spelling of a call that borrows) compares the value under it, temporaries included.
+        let l = self.expr(operand(&args[0].expr), None);
         let l = self.auto_deref(l);
-        let r = self.expr(&args[1].expr, Some(&l.ty));
+        let r = self.expr(operand(&args[1].expr), Some(&l.ty));
+        // A reference reads through on either side, so `assert_eq(&a, &b)` compares the values too.
+        let r = if matches!(r.ty, Ty::Ref { .. }) && !matches!(l.ty, Ty::Ref { .. }) { self.auto_deref(r) } else { r };
         let r = self.coerce_arg(r, &l.ty);
         if !self.globals.has_eq_in(&l.ty, &self.bounds) && !self.param_has(&l.ty, crate::generics::Bound::Eq) {
             self.diags.error(
@@ -1515,9 +1529,9 @@ impl FnCx<'_> {
                     );
                     d.label(span, "conflicts with another argument");
                     d.label(other, "this argument touches the same place");
-                    d.note_without_span(
-                        "spec/memory-rules.md, EX1: a `mut` argument requires exclusive access for the call",
-                    );
+                    d.note_without_span(format!(
+                        "spec/memory-rules.md, EX1: a `{exclusive}` argument requires exclusive access for the call"
+                    ));
                     d.help(EXCLUSIVITY_HELP);
                     return;
                 }

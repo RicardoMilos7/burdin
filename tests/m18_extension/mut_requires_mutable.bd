@@ -1,12 +1,12 @@
 //@ compile-fail
 
-// `mut self` borrows the receiver exclusively, so it needs a mutable place (EX6; spec/memory-rules.md EX1).
+// `&mut self` borrows the receiver exclusively, so it needs a mutable place (EX6; spec/memory-rules.md EX1).
 
 struct Counter {
     n: i32,
 }
 
-fn Counter.step(mut self) {
+fn Counter.step(&mut self) {
     self.n = self.n + 1
 }
 

@@ -6,8 +6,8 @@ enum Entry {
     Anonymous(i32)
 }
 
-fn describe(e: Entry): str {
-    match e {
+fn describe(e: &Entry): str {
+    match *e {
         Entry.Named(name) => name.as_str(),
         Entry.Anonymous(_) => "anonymous",
     }
@@ -16,6 +16,6 @@ fn describe(e: Entry): str {
 test "a match binding of a borrowed parameter is a view" {
     let a = Entry.Named(String.from("ann"))
     let b = Entry.Anonymous(7)
-    assert_eq(describe(a), "ann")?
-    assert_eq(describe(b), "anonymous")?
+    assert_eq(describe(&a), "ann")?
+    assert_eq(describe(&b), "anonymous")?
 }

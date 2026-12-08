@@ -1,5 +1,5 @@
 interface Describe {
-    fn describe(self): String
+    fn describe(&self): String
 }
 
 struct Wrapper<T> {
@@ -11,11 +11,11 @@ struct Num {
 }
 
 Num: Describe {
-    fn describe(self): String { self.n.to_string() }
+    fn describe(&self): String { self.n.to_string() }
 }
 
 Wrapper<T>: Describe where T: Describe {
-    fn describe(self): String {
+    fn describe(&self): String {
         let mut s = String.from("wrapper(")
         s.push_str(self.inner.describe())
         s.push_str(")")

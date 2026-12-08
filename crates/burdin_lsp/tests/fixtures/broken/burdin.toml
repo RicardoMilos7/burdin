@@ -1,2 +1,3 @@
 [package]
 name = "broken"
+edition = "2024"

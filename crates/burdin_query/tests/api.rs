@@ -63,7 +63,7 @@ const PROBES: &[Probe] = &[
     // Declarations in other files.
     Probe::Signature("math.bd", "fn add", 0),
     Probe::Signature("math.bd", "fn mul", 3),
-    Probe::Signature("geometry/shapes.bd", "fn area(self)", 0),
+    Probe::Signature("geometry/shapes.bd", "fn area(&self)", 0),
     Probe::Signature("geometry/shapes.bd", "fn new", 0),
     Probe::Signature("report.bd", "fn describe", 0),
     // A parameter and a local in a string interpolation.
@@ -268,15 +268,16 @@ fn a_signature_reports_the_parameters_a_call_site_writes() {
     assert!(!signature.params[0].has_default);
     assert_eq!(signature.ret, "Rect");
     assert_eq!(signature.display, "fn new(w: i32, h: i32): Rect");
-    // A receiver is written `self` and borrows.
-    let method = analysis.signature_of("geometry/shapes.bd", at(SHAPES, "fn area(self)", 0)).expect("a method");
+    // A receiver written `&self` borrows, and the display spells it as written (BP14).
+    let method = analysis.signature_of("geometry/shapes.bd", at(SHAPES, "fn area(&self)", 0)).expect("a method");
     assert_eq!(method.params[0].name, "self");
-    assert_eq!(method.display, "fn area(self): i32");
+    assert_eq!(method.params[0].convention, burdin_query::Convention::Read);
+    assert_eq!(method.display, "fn area(&self): i32");
 }
 
 #[test]
 fn ownership_reports_a_move_out_of_a_local() {
-    let text = "struct Pair {\n    value: i32\n}\n\nfn consume(own p: Pair) {\n    let v = p.value\n    println(\"ok\")\n}\n\nfn main() {\n    let p = Pair { value: 1 }\n    consume(p)\n}\n";
+    let text = "struct Pair {\n    value: i32\n}\n\nfn consume(p: Pair) {\n    let v = p.value\n    println(\"ok\")\n}\n\nfn main() {\n    let p = Pair { value: 1 }\n    consume(p)\n}\n";
     let mut db = Db::from_files(&[("main.bd", text)], Default::default()).unwrap();
     let analysis = db.analyze().unwrap();
     assert_eq!(render(&db, &analysis), "");

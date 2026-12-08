@@ -39,7 +39,7 @@ struct NameAttribute : Clone, Eq, Debug {
 /// assert_eq(name.to_string().as_str(), "CN=example.com,O=Example\\, Inc.,C=US")
 /// assert_eq(name.common_name().unwrap().as_str(), "example.com")
 /// let again = Name.from_der(name.to_der().as_slice()).unwrap()
-/// assert(again.matches(name))
+/// assert(again.matches(&name))
 /// ```
 struct Name : Clone, Eq, Debug, Default {
     rdns: List<List<NameAttribute>>,
@@ -122,7 +122,7 @@ Name {
     /// # use x509.{DerReader, Name}
     /// let der = Name.parse("CN=a").unwrap().to_der()
     /// let mut r = DerReader.new(der.as_slice())
-    /// assert_eq(Name.read(mut r).unwrap().to_string().as_str(), "CN=a")
+    /// assert_eq(Name.read(&mut r).unwrap().to_string().as_str(), "CN=a")
     /// ```
     fn read(r: &mut DerReader): Result<Name, X509Error> {
         let der = r.read_raw()?
@@ -336,8 +336,8 @@ Name {
     /// # use x509
     /// # use x509.{Name}
     /// let a = Name.parse("CN=Example  CA").unwrap()
-    /// assert(a.matches(Name.parse("CN=example ca").unwrap()))
-    /// assert(!a.matches(Name.parse("CN=other").unwrap()))
+    /// assert(a.matches(&Name.parse("CN=example ca").unwrap()))
+    /// assert(!a.matches(&Name.parse("CN=other").unwrap()))
     /// ```
     fn matches(&self, other: &Name): bool {
         if self.der == other.der {
@@ -669,7 +669,7 @@ GeneralName {
     /// # use x509.{DerReader, GeneralName}
     /// let der = hex_decode("820161").unwrap()
     /// let mut r = DerReader.new(der.as_slice())
-    /// assert_eq(GeneralName.read(mut r).unwrap(), GeneralName.Dns("a".to_string()))
+    /// assert_eq(GeneralName.read(&mut r).unwrap(), GeneralName.Dns("a".to_string()))
     /// ```
     fn read(r: &mut DerReader): Result<GeneralName, X509Error> {
         let at = r.offset()
@@ -723,7 +723,7 @@ GeneralName {
     /// # use x509
     /// # use x509.{DerWriter, GeneralName}
     /// let mut w = DerWriter.new()
-    /// GeneralName.Email("a@b".to_string()).write(mut w)
+    /// GeneralName.Email("a@b".to_string()).write(&mut w)
     /// assert_eq(w.finish().to_hex().as_str(), "8103614062")
     /// ```
     fn write(&self, w: &mut DerWriter) {

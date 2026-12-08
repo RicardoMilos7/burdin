@@ -196,4 +196,4 @@ i32.doubled(21)
 | EX6 calls and conventions | `m18_extension/unit/src/mut_receiver.bd`, `unit/src/own_receiver_drop.bd`, `mut_requires_mutable.bd`, `unit/src/view_of_self.bd`, `view_of_temporary.bd`, `unit/src/generic_body_calls_extension.bd`, `unit/src/unsafe_extension.bd`, `unsafe_extension_outside.bd` |
 | EX7 code generation | `m18_extension/unit/src/own_receiver_drop.bd`, `unit/src/generic_receiver.bd`, `unit/src/generic_user_type.bd` |
 | EX8 not a function value | `m18_extension/not_callable_by_name.bd` |
-| EX9 associated form | `m18_extension/unit/src/assoc_call.bd`, `assoc_call_shadowed.bd`, `assoc_call_no_receiver.bd`, `assoc_call_wrong_receiver.bd`, `assoc_call_marker.bd`, `assoc_call_not_mutable.bd`, `assoc_call_not_visible/` |
+| EX9 associated form | `m18_extension/unit/src/assoc_call.bd`, `assoc_call_shadowed.bd`, `assoc_call_no_receiver.bd`, `assoc_call_wrong_receiver.bd`, `assoc_call_marker/`, `assoc_call_not_mutable.bd`, `assoc_call_not_visible/` |

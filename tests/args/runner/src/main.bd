@@ -96,7 +96,7 @@ fn command_named(name: str): Command {
     }
 }
 
-fn dump(m: Matches, indent: str) {
+fn dump(m: &Matches, indent: str) {
     println("{indent}command: {}", m.command)
     for e in m.entries {
         println(
@@ -111,13 +111,13 @@ fn dump(m: Matches, indent: str) {
     match m.subcommand() {
         Option.Some((name, inner)) => {
             println("{indent}subcommand: {name}")
-            dump(inner, format("{indent}  ").as_str())
+            dump(&inner, format("{indent}  ").as_str())
         }
         Option.None => {}
     }
 }
 
-fn show_error(e: ArgsError) {
+fn show_error(e: &ArgsError) {
     println("error kind: {:?}", e.kind)
     println("{}", e)
 }
@@ -178,10 +178,10 @@ struct Cli : Deserialize, Args, Debug {
     #[Subcommand] cmd: Option<Cmd>,
 }
 
-fn show_cli(r: Result<Cli, ArgsError>) {
-    match r {
+fn show_cli(r: &Result<Cli, ArgsError>) {
+    match *r {
         Result.Ok(cli) => println("{:?}", cli),
-        Result.Err(e) => show_error(e),
+        Result.Err(e) => show_error(&e),
     }
 }
 
@@ -193,7 +193,7 @@ fn text(name: str) {
     } else if name == "help-git" {
         println("{}", git().help())
     } else if name == "help-git-add" {
-        match git().try_parse(split_args("add --help")) {
+        match git().try_parse(&split_args("add --help")) {
             Result.Ok(_) => println("no help"),
             Result.Err(e) => println("{}", e.message),
         }
@@ -225,13 +225,13 @@ fn main() {
     match env.get("ARGSKAT_MODE") {
         Option.Some(mode) => {
             if mode == "env" {
-                let m = tool().try_parse(env_tail())
+                let m = tool().try_parse(&env_tail())
                 match m {
                     Result.Ok(matched) => {
                         println("parsed")
-                        dump(matched, "")
+                        dump(&matched, "")
                     }
-                    Result.Err(e) => args.exit_with(e),
+                    Result.Err(e) => args.exit_with(&e),
                 }
             } else {
                 let cli = Cli.parse_env()
@@ -245,15 +245,15 @@ fn main() {
     let mode = all[1].as_str()
     if mode == "parse" {
         let cmd = command_named(all[2].as_str())
-        match cmd.try_parse(lines_of(all[3].as_str())) {
+        match cmd.try_parse(&lines_of(all[3].as_str())) {
             Result.Ok(m) => {
                 println("ok")
-                dump(m, "")
+                dump(&m, "")
             }
-            Result.Err(e) => show_error(e),
+            Result.Err(e) => show_error(&e),
         }
     } else if mode == "into" {
-        show_cli(Cli.try_parse(lines_of(all[2].as_str())))
+        show_cli(&Cli.try_parse(&lines_of(all[2].as_str())))
     } else if mode == "text" {
         text(all[2].as_str())
     }

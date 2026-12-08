@@ -1,7 +1,7 @@
 //@ compile-fail
 
 interface Shape {
-    fn area(self): i32
+    fn area(&self): i32
 }
 
 struct Circle {
@@ -13,12 +13,12 @@ struct Plain {
 }
 
 Circle: Shape {
-    fn area(self): i32 {
+    fn area(&self): i32 {
         self.r
     }
 }
 
-fn describe(own shape: any Shape): i32 {
+fn describe(shape: any Shape): i32 {
     match shape {
         p: Plain => p.x, //~ E0141
         c: Circle => c.r,

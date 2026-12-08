@@ -5,7 +5,7 @@ fn call_borrowed<F: Fn(): i32 + Sync>(f: &F): i32 {
     f()
 }
 
-fn call_owned<F: Fn(): i32 + Sync>(own f: F): i32 {
+fn call_owned<F: Fn(): i32 + Sync>(f: F): i32 {
     f()
 }
 

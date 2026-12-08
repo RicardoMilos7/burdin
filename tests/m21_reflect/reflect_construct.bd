@@ -13,9 +13,9 @@ interface Zero {
 }
 
 interface Dup {
-    fn dup(self): Self {
+    fn dup(&self): Self {
         for v in Self.variants {
-            if let Self.{v.name}(p) = self {
+            if let Self.{v.name}(p) = *self {
                 return Self.{v.name} { for f in v.fields { .{f.name}: p.{f.name}.clone() } }
             }
         }
@@ -24,16 +24,16 @@ interface Dup {
 }
 
 interface Copy2 {
-    fn copy2(self): Self {
+    fn copy2(&self): Self {
         Self { for f in Self.fields { .{f.name}: self.{f.name}.clone() } }
     }
 }
 
 interface Describe {
-    fn describe(self): String {
+    fn describe(&self): String {
         let mut out = String.from(Self.name)
         for v in Self.variants {
-            if let Self.{v.name}(p) = self {
+            if let Self.{v.name}(p) = *self {
                 out.push_str(".")
                 out.push_str(v.name)
                 if v.arity > 0 {
@@ -53,10 +53,10 @@ interface Describe {
 }
 
 interface Same {
-    fn same(self, other: Self): bool {
+    fn same(&self, other: &Self): bool {
         for v in Self.variants {
-            if let Self.{v.name}(a) = self {
-                if let Self.{v.name}(b) = other {
+            if let Self.{v.name}(a) = *self {
+                if let Self.{v.name}(b) = *other {
                     for f in v.fields {
                         if a.{f.name} != b.{f.name} {
                             return false
@@ -101,10 +101,10 @@ fn main() {
         println("{}", sh.describe())
         println("{:?}", sh.dup())
     }
-    println("{}", shapes[1].same(Shape.Rect { w: 2, h: 3 }))
-    println("{}", shapes[1].same(Shape.Rect { w: 2, h: 4 }))
-    println("{}", shapes[2].same(Shape.Empty))
-    println("{}", shapes[3].same(Shape.Empty))
+    println("{}", shapes[1].same(&Shape.Rect { w: 2, h: 3 }))
+    println("{}", shapes[1].same(&Shape.Rect { w: 2, h: 4 }))
+    println("{}", shapes[2].same(&Shape.Empty))
+    println("{}", shapes[3].same(&Shape.Empty))
 }
 
 //> Settings { width: 0, name: "", scale: 0.0, on: false }

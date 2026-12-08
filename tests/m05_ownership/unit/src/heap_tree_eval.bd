@@ -8,12 +8,12 @@ enum Expr {
     Neg(Heap<Expr>)
 }
 
-fn eval(e: Expr): i32 {
-    match e {
+fn eval(e: &Expr): i32 {
+    match *e {
         Expr.Num(n) => n,
-        Expr.Add(a, b) => eval(*a) + eval(*b),
-        Expr.Mul(a, b) => eval(*a) * eval(*b),
-        Expr.Neg(a) => -eval(*a),
+        Expr.Add(a, b) => eval(&*a) + eval(&*b),
+        Expr.Mul(a, b) => eval(&*a) * eval(&*b),
+        Expr.Neg(a) => -eval(&*a),
     }
 }
 
@@ -26,7 +26,7 @@ test "a tree of heap nodes evaluates" {
             Heap.new(Expr.Neg(Heap.new(Expr.Num(4))))
         ))
     )
-    assert_eq(eval(e), -10)?
+    assert_eq(eval(&e), -10)?
 }
 
 test "a deep chain built in a loop evaluates" {
@@ -35,5 +35,5 @@ test "a deep chain built in a loop evaluates" {
     for _ in 0..1000 {
         acc = Expr.Add(Heap.new(acc), Heap.new(Expr.Num(1)))
     }
-    assert_eq(eval(acc), 1000)?
+    assert_eq(eval(&acc), 1000)?
 }

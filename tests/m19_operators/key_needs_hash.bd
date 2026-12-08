@@ -8,7 +8,7 @@ struct Loose {
 }
 
 Loose: Eq {
-    fn eq(self, other: Loose): bool {
+    fn eq(&self, other: &Loose): bool {
         self.n == other.n
     }
 }
@@ -18,7 +18,7 @@ struct Tight: Hash {
 }
 
 Tight: Eq {
-    fn eq(self, other: Tight): bool {
+    fn eq(&self, other: &Tight): bool {
         self.n == other.n
     }
 }

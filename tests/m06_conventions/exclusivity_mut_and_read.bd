@@ -4,11 +4,11 @@ struct Counter {
     n: i32
 }
 
-fn merge(mut a: Counter, b: Counter) {
+fn merge(a: &mut Counter, b: &Counter) {
     a.n = a.n + b.n
 }
 
 fn main() {
     let mut c = Counter { n: 1 }
-    merge(mut c, c) //~ E0110
+    merge(&mut c, &c) //~ E0110
 }

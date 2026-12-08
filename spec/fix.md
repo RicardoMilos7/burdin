@@ -83,8 +83,9 @@ with status 2. The command applies the package's fixes (FX3), then:
 
 ## FX11 — Editions
 
-`[package] edition` in `burdin.toml` names the language edition. The compiler knows `2024` (the default, for a manifest
-without the line and for a one-file target), `2026`, and `2027` (the newest). An unknown edition is an error naming the
+`[package] edition` in `burdin.toml` names the language edition. The compiler knows `2024`, `2026`, and `2027` (the newest,
+and the default for a manifest without the line and for a one-file target; issue #1273). `burdin new` writes the
+newest edition into the manifest it creates. An unknown edition is an error naming the
 known ones.
 
 An edition is how a language change reaches code one release later:

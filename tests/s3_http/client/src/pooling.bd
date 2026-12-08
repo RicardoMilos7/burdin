@@ -1,7 +1,7 @@
 // Connection reuse and closing against the scripted server (spec/http-client.md, HC15 and HC16).
 
 use http
-use support.{Script, Server, body_of, error_text, fetch, header_of, ok, quick_client, reply, request_line}
+use support.{Script, Server, fetch, header_of, ok, reply}
 
 /// Three requests, one connection: the pool hands back the connection a finished response returned (HC15).
 fn reuse() {
@@ -9,13 +9,13 @@ fn reuse() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(ok("one").as_str()).read().write(ok("two").as_str()).read().write(ok("three").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
-            println("reuse: {}", fetch(client.clone(), server.url("/1").as_str()))
+            println("reuse: {}", fetch(&client.clone(), server.url("/1").as_str()))
             println("idle after the first: {}", client.idle_connections())
-            println("reuse: {}", fetch(client.clone(), server.url("/2").as_str()))
-            println("reuse: {}", fetch(client.clone(), server.url("/3").as_str()))
+            println("reuse: {}", fetch(&client.clone(), server.url("/2").as_str()))
+            println("reuse: {}", fetch(&client.clone(), server.url("/3").as_str()))
             println("idle after three: {}", client.idle_connections())
             client.close_idle()
             println("idle after close_idle: {}", client.idle_connections())
@@ -32,7 +32,7 @@ fn unread_body() {
     scripts.push(Script.new().read().write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc").wait_close())
     scripts.push(Script.new().read().write(ok("fresh").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             match client.get(server.url("/").as_str()) {
@@ -43,7 +43,7 @@ fn unread_body() {
                 }
                 Result.Err(e) => println("unread: error {}", e),
             }
-            println("unread: next {}", fetch(client.clone(), server.url("/").as_str()))
+            println("unread: next {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -63,20 +63,20 @@ fn partial_then_discard() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(ok("0123456789").as_str()).read().write(ok("next").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             match client.get(server.url("/").as_str()) {
                 Result.Ok(response) => {
                     let mut response = response
                     let mut part = List<u8>.new()
-                    let n = response.body.read(mut part, 3).unwrap()
+                    let n = response.body.read(&mut part, 3).unwrap()
                     let reached = response.discard(100).unwrap()
                     println("partial: read {} bytes, discarded the rest: {}", n, reached)
                 }
                 Result.Err(e) => println("partial: error {}", e),
             }
-            println("partial: next {}", fetch(client.clone(), server.url("/").as_str()))
+            println("partial: next {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -91,11 +91,11 @@ fn connection_close() {
     scripts.push(Script.new().read().write(reply("200 OK", "Connection: close\r\n", "one").as_str()))
     scripts.push(Script.new().read().write(ok("two").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
-            println("server close: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("server close: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("server close: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("server close: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -107,12 +107,12 @@ fn connection_close() {
     other_scripts.push(Script.new().read().write(ok("one").as_str()))
     other_scripts.push(Script.new().read().write(ok("two").as_str()))
     task.scope(|s| {
-        s.spawn(|| other.serve(other_scripts))
+        s.spawn(|| other.serve(&other_scripts))
         s.spawn(|| {
             let client = http.Client.new()
             for _ in 0..2 {
                 let request = http.Request.get(other.url("/").as_str()).unwrap().header("Connection", "close")
-                match client.send(request) {
+                match client.send(&request) {
                     Result.Ok(response) => {
                         let mut response = response
                         let _ = response.text()
@@ -135,11 +135,11 @@ fn http_10() {
     scripts.push(Script.new().read().write("HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\none"))
     scripts.push(Script.new().read().write(ok("two").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
-            println("http/1.0: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("http/1.0: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("http/1.0: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("http/1.0: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -156,11 +156,11 @@ fn http_10() {
             .write(ok("two").as_str()),
     )
     task.scope(|s| {
-        s.spawn(|| alive.serve(alive_scripts))
+        s.spawn(|| alive.serve(&alive_scripts))
         s.spawn(|| {
             let client = http.Client.new()
-            println("http/1.0 keep-alive: {}", fetch(client.clone(), alive.url("/").as_str()))
-            println("http/1.0 keep-alive: {}", fetch(client.clone(), alive.url("/").as_str()))
+            println("http/1.0 keep-alive: {}", fetch(&client.clone(), alive.url("/").as_str()))
+            println("http/1.0 keep-alive: {}", fetch(&client.clone(), alive.url("/").as_str()))
             client.close_idle()
             alive.settle()
         })
@@ -177,14 +177,14 @@ fn per_host() {
     let mut b_scripts = List<Script>.new()
     b_scripts.push(Script.new().read().write(ok("b1").as_str()).read().write(ok("b2").as_str()))
     task.scope(|s| {
-        s.spawn(|| a.serve(a_scripts))
-        s.spawn(|| b.serve(b_scripts))
+        s.spawn(|| a.serve(&a_scripts))
+        s.spawn(|| b.serve(&b_scripts))
         s.spawn(|| {
             let client = http.Client.new()
-            println("per host: {}", fetch(client.clone(), a.url("/").as_str()))
-            println("per host: {}", fetch(client.clone(), b.url("/").as_str()))
-            println("per host: {}", fetch(client.clone(), a.url("/").as_str()))
-            println("per host: {}", fetch(client.clone(), b.url("/").as_str()))
+            println("per host: {}", fetch(&client.clone(), a.url("/").as_str()))
+            println("per host: {}", fetch(&client.clone(), b.url("/").as_str()))
+            println("per host: {}", fetch(&client.clone(), a.url("/").as_str()))
+            println("per host: {}", fetch(&client.clone(), b.url("/").as_str()))
             println("per host: idle {}", client.idle_connections())
             client.close_idle()
             a.settle()
@@ -201,7 +201,7 @@ fn max_idle() {
     scripts.push(Script.new().read().write(ok("one").as_str()).wait_close())
     scripts.push(Script.new().read().write(ok("two").as_str()).wait_close())
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = http.Client.new()
             client.max_idle_per_host = 1
@@ -227,12 +227,12 @@ fn no_pool() {
     scripts.push(Script.new().read().write(ok("one").as_str()))
     scripts.push(Script.new().read().write(ok("two").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = http.Client.new()
             client.max_idle_per_host = 0
-            println("no pool: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("no pool: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("no pool: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("no pool: {}", fetch(&client.clone(), server.url("/").as_str()))
             println("no pool: idle {}", client.idle_connections())
             server.settle()
         })
@@ -248,13 +248,13 @@ fn stale_probe() {
     scripts.push(Script.new().read().write(ok("one").as_str()).close())
     scripts.push(Script.new().read().write(ok("two").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = http.Client.new()
             client.max_retries = 0
-            println("stale: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("stale: {}", fetch(&client.clone(), server.url("/").as_str()))
             server.wait_closed(1)
-            println("stale: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("stale: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -271,12 +271,12 @@ fn stale_race() {
     scripts.push(Script.new().read().write(ok("two").as_str()))
     scripts.push(Script.new().read().write(ok("three").as_str()).read().close())
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = http.Client.new()
             client.max_retries = 0
-            println("race get: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("race get: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("race get: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("race get: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             match client.post(server.url("/").as_str(), "first") {
                 Result.Ok(response) => {
@@ -303,13 +303,13 @@ fn idle_timeout() {
     scripts.push(Script.new().read().write(ok("one").as_str()).wait_close())
     scripts.push(Script.new().read().write(ok("two").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let mut client = http.Client.new()
             client.idle_timeout = Duration.from_millis(30)
-            println("idle timeout: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("idle timeout: {}", fetch(&client.clone(), server.url("/").as_str()))
             time.sleep(Duration.from_millis(120))
-            println("idle timeout: {}", fetch(client.clone(), server.url("/").as_str()))
+            println("idle timeout: {}", fetch(&client.clone(), server.url("/").as_str()))
             client.close_idle()
             server.settle()
         })
@@ -323,12 +323,12 @@ fn clones_share() {
     let mut scripts = List<Script>.new()
     scripts.push(Script.new().read().write(ok("one").as_str()).read().write(ok("two").as_str()))
     task.scope(|s| {
-        s.spawn(|| server.serve(scripts))
+        s.spawn(|| server.serve(&scripts))
         s.spawn(|| {
             let client = http.Client.new()
             let copy = client.clone()
-            println("clones: {}", fetch(client.clone(), server.url("/").as_str()))
-            println("clones: {} idle {}", fetch(copy.clone(), server.url("/").as_str()), copy.idle_connections())
+            println("clones: {}", fetch(&client.clone(), server.url("/").as_str()))
+            println("clones: {} idle {}", fetch(&copy.clone(), server.url("/").as_str()), copy.idle_connections())
             client.close_idle()
             server.settle()
         })

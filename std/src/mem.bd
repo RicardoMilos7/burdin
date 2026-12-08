@@ -7,7 +7,7 @@ use int.swap_bytes
 /// ```
 /// let mut a: i32 = 1
 /// let mut b: i32 = 2
-/// swap(mut a, mut b)
+/// swap(&mut a, &mut b)
 /// assert_eq(a, 2)
 /// assert_eq(b, 1)
 /// ```
@@ -19,7 +19,7 @@ fn swap<T>(a: &mut T, b: &mut T) {
 ///
 /// ```
 /// let mut n: i32 = 5
-/// let old = replace(mut n, 8)
+/// let old = replace(&mut n, 8)
 /// assert_eq(old, 5)
 /// assert_eq(n, 8)
 /// ```
@@ -31,7 +31,7 @@ fn replace<T>(place: &mut T, value: T): T {
 ///
 /// ```
 /// let mut n: i32 = 5
-/// let old = take(mut n)
+/// let old = take(&mut n)
 /// assert_eq(old, 5)
 /// assert_eq(n, 0)
 /// ```

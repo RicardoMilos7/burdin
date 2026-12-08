@@ -13,7 +13,7 @@ struct Signed {
 }
 
 Signed: Neg {
-    fn neg(self): Signed {
+    fn neg(&self): Signed {
         Signed { v: -self.v }
     }
 }
@@ -23,7 +23,7 @@ struct Flag {
 }
 
 Flag: Not {
-    fn not(self): Flag {
+    fn not(&self): Flag {
         Flag { v: !self.v }
     }
 }

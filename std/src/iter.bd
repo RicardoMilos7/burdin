@@ -306,11 +306,11 @@ FormatDisplay : Display {
 /// A stateful iterator. `next` borrows the iterator exclusively and advances it.
 ///
 /// ```
-/// fn sum_all<I: Iterator<i32>>(mut iter: I): i32 {
+/// fn sum_all<I: Iterator<i32>>(iter: &mut I): i32 {
 ///     iter.fold(0, |acc, x| acc + x)
 /// }
 /// let mut it = [1, 2, 3].into_iter()
-/// assert_eq(sum_all(mut it), 6)
+/// assert_eq(sum_all(&mut it), 6)
 /// ```
 interface Iterator<T> {
     /// The next item, or `None` when the iterator is exhausted.
@@ -674,7 +674,7 @@ interface Iterator<T> {
     /// The least item under the comparator `f`; the first of equal items. `None` when the iterator is empty.
     ///
     /// ```
-    /// assert_eq([1, 3, 2].into_iter().min_by(|a, b| (*a).cmp(*b)), Option.Some(1))
+    /// assert_eq([1, 3, 2].into_iter().min_by(|a, b| (*a).cmp(&*b)), Option.Some(1))
     /// ```
     fn min_by<F: FnMut(&T, &T): Ordering>(&mut self, f: F): Option<T> {
         let mut f = f
@@ -699,7 +699,7 @@ interface Iterator<T> {
     /// The greatest item under the comparator `f`; the last of equal items. `None` when the iterator is empty.
     ///
     /// ```
-    /// assert_eq([1, 3, 2].into_iter().max_by(|a, b| (*a).cmp(*b)), Option.Some(3))
+    /// assert_eq([1, 3, 2].into_iter().max_by(|a, b| (*a).cmp(&*b)), Option.Some(3))
     /// ```
     fn max_by<F: FnMut(&T, &T): Ordering>(&mut self, f: F): Option<T> {
         let mut f = f
@@ -1020,7 +1020,7 @@ interface Iterator<T> {
     /// Lexicographically compares the items of `self` and `other` using `f`.
     ///
     /// ```
-    /// assert_eq([1, 2].into_iter().cmp_by([1, 3].into_iter(), |a, b| a.cmp(b)), Ordering.Less)
+    /// assert_eq([1, 2].into_iter().cmp_by([1, 3].into_iter(), |a, b| a.cmp(&b)), Ordering.Less)
     /// ```
     fn cmp_by<U, J: Iterator<U>, F: FnMut(T, U): Ordering>(&mut self, other: J, f: F): Ordering {
         let mut other = other
@@ -1053,7 +1053,7 @@ interface Iterator<T> {
     ///
     /// ```
     /// assert_eq(
-    ///     [1, 2].into_iter().partial_cmp_by([1, 2].into_iter(), |a, b| Option.Some(a.cmp(b))),
+    ///     [1, 2].into_iter().partial_cmp_by([1, 2].into_iter(), |a, b| Option.Some(a.cmp(&b))),
     ///     Option.Some(Ordering.Equal),
     /// )
     /// ```
@@ -1121,8 +1121,8 @@ interface Iterator<T> {
     /// Whether every item is not greater than the next one under the comparator `f`.
     ///
     /// ```
-    /// assert([1, 2, 2, 3].into_iter().is_sorted_by(|a, b| (*a).cmp(*b)))
-    /// assert(![1, 3, 2].into_iter().is_sorted_by(|a, b| (*a).cmp(*b)))
+    /// assert([1, 2, 2, 3].into_iter().is_sorted_by(|a, b| (*a).cmp(&*b)))
+    /// assert(![1, 3, 2].into_iter().is_sorted_by(|a, b| (*a).cmp(&*b)))
     /// ```
     fn is_sorted_by<F: FnMut(&T, &T): Ordering>(&mut self, f: F): bool {
         let mut f = f
@@ -1414,7 +1414,7 @@ interface Iterator<T> {
     /// A lazy chain merging two sorted iterators into `EitherOrBoth<T, U>` according to `cmp`.
     ///
     /// ```
-    /// let out = [1, 2].into_iter().merge_join_by([2, 3].into_iter(), |a, b| (*a).cmp(*b)).to_list()
+    /// let out = [1, 2].into_iter().merge_join_by([2, 3].into_iter(), |a, b| (*a).cmp(&*b)).to_list()
     /// assert_eq(out[1], EitherOrBoth.Both(2, 2))
     /// ```
     fn merge_join_by<U, J: Iterator<U>, F: FnMut(&T, &U): Ordering>(
@@ -1430,7 +1430,7 @@ interface Iterator<T> {
     /// Collects and stably sorts the items using `cmp`, returning an iterator over the sorted items.
     ///
     /// ```
-    /// let out = [3, 1, 2].into_iter().sorted_by(|a, b| (*a).cmp(*b)).to_list()
+    /// let out = [3, 1, 2].into_iter().sorted_by(|a, b| (*a).cmp(&*b)).to_list()
     /// assert_eq(out[0], 1)
     /// ```
     fn sorted_by<F: FnMut(&T, &T): Ordering>(self, cmp: F): ListIntoIter<T> {
@@ -1458,7 +1458,7 @@ interface Iterator<T> {
     /// Collects and unstably sorts the items using `cmp`, returning an iterator over the sorted items.
     ///
     /// ```
-    /// let out = [3, 1, 2].into_iter().sorted_unstable_by(|a, b| (*a).cmp(*b)).to_list()
+    /// let out = [3, 1, 2].into_iter().sorted_unstable_by(|a, b| (*a).cmp(&*b)).to_list()
     /// assert_eq(out[2], 3)
     /// ```
     fn sorted_unstable_by<F: FnMut(&T, &T): Ordering>(self, cmp: F): ListIntoIter<T> {
@@ -1486,7 +1486,7 @@ interface Iterator<T> {
     /// Both the least and greatest items under `cmp` in one pass.
     ///
     /// ```
-    /// assert_eq([3, 1, 2].into_iter().minmax_by(|a, b| (*a).cmp(*b)), MinMaxResult.MinMax(1, 3))
+    /// assert_eq([3, 1, 2].into_iter().minmax_by(|a, b| (*a).cmp(&*b)), MinMaxResult.MinMax(1, 3))
     /// ```
     fn minmax_by<F: FnMut(&T, &T): Ordering>(&mut self, cmp: F): MinMaxResult<T> {
         let mut cmp = cmp
@@ -1571,7 +1571,7 @@ interface Iterator<T> {
     /// The index of the least item under `cmp`; the first of equal items.
     ///
     /// ```
-    /// assert_eq([3, 1, 2].into_iter().position_min_by(|a, b| (*a).cmp(*b)), Option.Some(1))
+    /// assert_eq([3, 1, 2].into_iter().position_min_by(|a, b| (*a).cmp(&*b)), Option.Some(1))
     /// ```
     fn position_min_by<F: FnMut(&T, &T): Ordering>(&mut self, cmp: F): Option<usize> {
         let mut cmp = cmp
@@ -1600,7 +1600,7 @@ interface Iterator<T> {
     /// The index of the greatest item under `cmp`; the last of equal items.
     ///
     /// ```
-    /// assert_eq([1, 3, 2].into_iter().position_max_by(|a, b| (*a).cmp(*b)), Option.Some(1))
+    /// assert_eq([1, 3, 2].into_iter().position_max_by(|a, b| (*a).cmp(&*b)), Option.Some(1))
     /// ```
     fn position_max_by<F: FnMut(&T, &T): Ordering>(&mut self, cmp: F): Option<usize> {
         let mut cmp = cmp
@@ -1691,7 +1691,7 @@ interface Iterator<T> {
     /// The `k` smallest items under `cmp`, in ascending order.
     ///
     /// ```
-    /// let out = [5, 2, 4, 1, 3].into_iter().k_smallest_by(2, |a, b| (*a).cmp(*b)).to_list()
+    /// let out = [5, 2, 4, 1, 3].into_iter().k_smallest_by(2, |a, b| (*a).cmp(&*b)).to_list()
     /// assert_eq(out[0], 1)
     /// assert_eq(out[1], 2)
     /// ```
@@ -1726,7 +1726,7 @@ interface Iterator<T> {
     /// The `k` largest items under `cmp`, in descending order.
     ///
     /// ```
-    /// let out = [5, 2, 4, 1, 3].into_iter().k_largest_by(2, |a, b| (*a).cmp(*b)).to_list()
+    /// let out = [5, 2, 4, 1, 3].into_iter().k_largest_by(2, |a, b| (*a).cmp(&*b)).to_list()
     /// assert_eq(out[0], 5)
     /// assert_eq(out[1], 4)
     /// ```
@@ -1816,7 +1816,7 @@ interface Iterator<T> {
     ///
     /// ```
     /// let sums = [1, 2, 3, 4].into_iter().into_grouping_map_by(|x| *x % 2).fold(0, |acc, _k, x| acc + x)
-    /// assert_eq(*sums.get(0).unwrap(), 6)
+    /// assert_eq(*sums.get(&0).unwrap(), 6)
     /// ```
     fn into_grouping_map_by<K: Eq, F: FnMut(&T): K>(self, f: F): GroupingMapBy<Self, T, K, F> {
         GroupingMapBy { inner: self, f: f }
@@ -1826,7 +1826,7 @@ interface Iterator<T> {
     ///
     /// ```
     /// let c = [1, 2, 3, 4, 5].into_iter().counts_by(|x| *x % 2)
-    /// assert_eq(*c.get(1).unwrap(), 3)
+    /// assert_eq(*c.get(&1).unwrap(), 3)
     /// ```
     fn counts_by<K: Eq, F: FnMut(&T): K>(&mut self, f: F): Map<K, usize> {
         // lint: allow(unused_mut): calling an `FnMut` needs a mutable place, whatever closure an instance gets (#1158)
@@ -4995,7 +4995,7 @@ where
 /// The lazy `merge_join_by` chain.
 ///
 /// ```
-/// assert_eq([1, 2].into_iter().merge_join_by([2, 3].into_iter(), |a, b| (*a).cmp(*b)).count(), 3)
+/// assert_eq([1, 2].into_iter().merge_join_by([2, 3].into_iter(), |a, b| (*a).cmp(&*b)).count(), 3)
 /// ```
 struct MergeJoinByIter<I, T, J, U, F: FnMut(&T, &U): Ordering> {
     first: I,
@@ -5270,7 +5270,7 @@ PowersetIter<T> : Iterator<List<T>> where T: Clone {
 ///
 /// ```
 /// let sums = [(1, 10), (1, 20)].into_iter().into_grouping_map().fold(0, |acc, _k, v| acc + v)
-/// assert_eq(*sums.get(1).unwrap(), 30)
+/// assert_eq(*sums.get(&1).unwrap(), 30)
 /// ```
 struct GroupingMap<I, K: Eq, V> {
     inner: I,
@@ -5285,7 +5285,7 @@ where
     ///
     /// ```
     /// let sums = [(1, 10), (1, 20)].into_iter().into_grouping_map().fold(0, |acc, _k, v| acc + v)
-    /// assert_eq(*sums.get(1).unwrap(), 30)
+    /// assert_eq(*sums.get(&1).unwrap(), 30)
     /// ```
     fn fold<A: Clone, F: FnMut(A, &K, V): A>(self, init: A, f: F): Map<K, A> {
         let mut it = self.inner
@@ -5311,7 +5311,7 @@ where
     ///
     /// ```
     /// let sums = [(1, 10), (1, 5)].into_iter().into_grouping_map().reduce(|a, _k, b| a + b)
-    /// assert_eq(*sums.get(1).unwrap(), 15)
+    /// assert_eq(*sums.get(&1).unwrap(), 15)
     /// ```
     fn reduce<F: FnMut(V, &K, V): V>(self, f: F): Map<K, V> {
         let mut it = self.inner
@@ -5338,7 +5338,7 @@ where
     ///
     /// ```
     /// let cnt = [(1, 'a'), (1, 'b')].into_iter().into_grouping_map().count()
-    /// assert_eq(*cnt.get(1).unwrap(), 2)
+    /// assert_eq(*cnt.get(&1).unwrap(), 2)
     /// ```
     fn count(self): Map<K, usize> {
         let mut it = self.inner
@@ -5355,7 +5355,7 @@ where
     ///
     /// ```
     /// let groups = [(1, 'a'), (1, 'b')].into_iter().into_grouping_map().collect_list()
-    /// assert_eq((*groups.get(1).unwrap()).len(), 2)
+    /// assert_eq((*groups.get(&1).unwrap()).len(), 2)
     /// ```
     fn collect_list(self): Map<K, List<V>> {
         iter_into_group_map(self.inner)
@@ -5366,7 +5366,7 @@ where
 ///
 /// ```
 /// let sums = [1, 2, 3, 4].into_iter().into_grouping_map_by(|x| *x % 2).fold(0, |acc, _k, v| acc + v)
-/// assert_eq(*sums.get(0).unwrap(), 6)
+/// assert_eq(*sums.get(&0).unwrap(), 6)
 /// ```
 struct GroupingMapBy<I, T, K: Eq, F: FnMut(&T): K> {
     inner: I,
@@ -5383,7 +5383,7 @@ where
     ///
     /// ```
     /// let sums = [1, 2, 3, 4].into_iter().into_grouping_map_by(|x| *x % 2).fold(0, |acc, _k, v| acc + v)
-    /// assert_eq(*sums.get(0).unwrap(), 6)
+    /// assert_eq(*sums.get(&0).unwrap(), 6)
     /// ```
     fn fold<A: Clone, G: FnMut(A, &K, T): A>(self, init: A, g: G): Map<K, A> {
         let mut it = self.inner
@@ -5412,7 +5412,7 @@ where
     ///
     /// ```
     /// let sums = [1, 2, 3, 4].into_iter().into_grouping_map_by(|x| *x % 2).reduce(|a, _k, b| a + b)
-    /// assert_eq(*sums.get(0).unwrap(), 6)
+    /// assert_eq(*sums.get(&0).unwrap(), 6)
     /// ```
     fn reduce<G: FnMut(T, &K, T): T>(self, g: G): Map<K, T> {
         let mut it = self.inner
@@ -5440,7 +5440,7 @@ where
     ///
     /// ```
     /// let cnt = [1, 2, 3].into_iter().into_grouping_map_by(|x| *x % 2).count()
-    /// assert_eq(*cnt.get(1).unwrap(), 2)
+    /// assert_eq(*cnt.get(&1).unwrap(), 2)
     /// ```
     fn count(self): Map<K, usize> {
         let mut it = self.inner
@@ -5451,7 +5451,7 @@ where
     ///
     /// ```
     /// let groups = [1, 2, 3].into_iter().into_grouping_map_by(|x| *x % 2).collect_list()
-    /// assert_eq((*groups.get(1).unwrap()).len(), 2)
+    /// assert_eq((*groups.get(&1).unwrap()).len(), 2)
     /// ```
     fn collect_list(self): Map<K, List<T>> {
         let mut it = self.inner
@@ -6284,8 +6284,8 @@ interface TextPiece {
     ///
     /// ```
     /// let mut out = String.new()
-    /// 'x'.push_onto(mut out)
-    /// "yz".push_onto(mut out)
+    /// 'x'.push_onto(&mut out)
+    /// "yz".push_onto(&mut out)
     /// assert_eq(out.as_str(), "xyz")
     /// ```
     fn push_onto(&self, out: &mut String)
