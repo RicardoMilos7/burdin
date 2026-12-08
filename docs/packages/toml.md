@@ -39,20 +39,20 @@ Every public item and public method, in source order. Names are shown as `burdin
 
 | Item | Signature | Summary |
 | --- | --- | --- |
-| `toml.Span` | `struct Span: Copy` | A position in the input: `line` and `column` are 1-based (a column counts Unicode scalar values), and `start` and `end` are byte offsets. |
-| `toml.Date` | `struct Date: Copy` | A calendar date: a four-digit year, a month from 1 to 12, and a day that exists in its month. |
-| `toml.Time` | `struct Time: Copy` | A time of day. |
-| `toml.Datetime` | `enum Datetime: Copy` | One of the four TOML datetime forms (TOML9). |
+| `toml.Span` | `struct Span : Copy` | A position in the input: `line` and `column` are 1-based (a column counts Unicode scalar values), and `start` and `end` are byte offsets. |
+| `toml.Date` | `struct Date : Copy` | A calendar date: a four-digit year, a month from 1 to 12, and a day that exists in its month. |
+| `toml.Time` | `struct Time : Copy` | A time of day. |
+| `toml.Datetime` | `enum Datetime : Copy` | One of the four TOML datetime forms (TOML9). |
 | `toml.Value` | `enum Value` | A TOML value. |
 | `toml.Item` | `struct Item` | A value and the place it starts. |
 | `toml.Entry` | `struct Entry` | A key of a table, the place the key starts, and the item it names. |
 | `toml.parse` | `fn parse(text: str): Result<Value, DeError>` | Reads a TOML document into a `Value` tree (TOML2-TOML11). |
-| `toml.render` | `fn render(value: Value): Result<String, DeError>` | Writes `value` in the canonical form (TOML13): the scalars of each table first, then its tables as sections. |
+| `toml.render` | `fn render(value: &Value): Result<String, DeError>` | Writes `value` in the canonical form (TOML13): the scalars of each table first, then its tables as sections. |
 | `toml.Writer` | `struct Writer` | The TOML writer. |
 | `toml.Writer.new` | `fn new(): Writer` | A writer with an empty root table. |
-| `toml.Writer.document` | `fn document(self): Value` | The value written, as a `Value` tree. |
-| `toml.to_value` | `fn to_value<T: Serialize>(value: T): Result<Value, DeError>` | Writes `value` as a `Value` tree: the framework's writes, arranged as TOML (TOML14). |
-| `toml.to_string` | `fn to_string<T: Serialize>(value: T): Result<String, DeError>` | Writes `value` as canonical TOML text (TOML13). |
+| `toml.Writer.document` | `fn document(&self): Value` | The value written, as a `Value` tree. |
+| `toml.to_value` | `fn to_value<T: Serialize>(value: &T): Result<Value, DeError>` | Writes `value` as a `Value` tree: the framework's writes, arranged as TOML (TOML14). |
+| `toml.to_string` | `fn to_string<T: Serialize>(value: &T): Result<String, DeError>` | Writes `value` as canonical TOML text (TOML13). |
 | `toml.Reader` | `struct Reader` | The TOML reader. |
-| `toml.from_value` | `fn from_value<T: Deserialize>(value: Value): Result<T, DeError>` | Reads a `Value` tree as a `T` (the framework's reads, arranged as TOML; TOML15). |
+| `toml.from_value` | `fn from_value<T: Deserialize>(value: &Value): Result<T, DeError>` | Reads a `Value` tree as a `T` (the framework's reads, arranged as TOML; TOML15). |
 | `toml.from_str` | `fn from_str<T: Deserialize>(text: str): Result<T, DeError>` | Reads a `T` from TOML text (TOML2-TOML15). |

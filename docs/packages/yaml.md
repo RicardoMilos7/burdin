@@ -41,11 +41,11 @@ Every public item and public method, in source order. Names are shown as `burdin
 | --- | --- | --- |
 | `yaml.Loader` | `struct Loader` | The YAML parser: a normalized copy of the input, the byte offset of the next unread byte, the nodes built so far, and the anchors seen so far. |
 | `yaml.Loader.new` | `fn new(text: str): Loader` | A loader over `text`. |
-| `yaml.Loader.load` | `fn load(mut self): Result<usize, DeError>` | Loads the whole text as one document and returns the index of its root node. |
-| `yaml.Loader.finish` | `fn finish(own self, root: usize): Reader` | Ends the loader, handing its tree and its text to a reader. |
+| `yaml.Loader.load` | `fn load(&mut self): Result<usize, DeError>` | Loads the whole text as one document and returns the index of its root node. |
+| `yaml.Loader.finish` | `fn finish(self, root: usize): Reader` | Ends the loader, handing its tree and its text to a reader. |
 | `yaml.Reader` | `struct Reader` | The YAML reader: a loaded tree, and the node the next value is read from. |
 | `yaml.Writer` | `struct Writer` | The YAML writer: it builds a tree from the framework's calls, and `finish` prints it in block style. |
 | `yaml.Writer.new` | `fn new(): Writer` | A writer with no value yet. |
-| `yaml.Writer.finish` | `fn finish(own self): Result<String, DeError>` | The text of the value written, ending the writer. |
-| `yaml.to_string` | `fn to_string<T: Serialize>(value: T): Result<String, DeError>` | Writes `value` as a YAML document in block style, ending in a line feed. |
+| `yaml.Writer.finish` | `fn finish(self): Result<String, DeError>` | The text of the value written, ending the writer. |
+| `yaml.to_string` | `fn to_string<T: Serialize>(value: &T): Result<String, DeError>` | Writes `value` as a YAML document in block style, ending in a line feed. |
 | `yaml.from_str` | `fn from_str<T: Deserialize>(text: str): Result<T, DeError>` | Reads a value of type `T` from `text`, a single YAML document. |
