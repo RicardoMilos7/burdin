@@ -46,7 +46,7 @@ impl Fixture {
             .collect();
         Input {
             sources: &self.sources,
-            packages: vec![PackageInput { name: "pkg", deps: &[], modules, is_std: false }],
+            packages: vec![PackageInput { name: "pkg", deps: &[], modules, is_std: false, readme: None }],
             entry: 0,
             private,
         }
@@ -348,4 +348,19 @@ struct User {
     assert!(user.signature.starts_with("#[Rename(\"users\")] struct User"), "{}", user.signature);
     assert_eq!(user.members[0].signature, "#[Rename(\"id\")] id: u64");
     assert_eq!(user.members[1].signature, "#[Skip] cache: i64");
+}
+
+#[test]
+fn overview_renders_readme_and_top_of_file_comments() {
+    let f = Fixture::new(&[("lib", "// Root module summary.\n\nfn hello() {}\n")]);
+    let mut input = f.input(false);
+    input.packages[0].modules[0].is_root = true;
+    input.packages[0].readme = Some("# Overview\n\nPackage README body.\n".to_string());
+    let (api, _) = build(&input);
+    let pages = html::render(&api);
+    let index = &pages.iter().find(|p| p.path == "index.html").unwrap().text;
+    assert!(index.contains("Root module summary."), "{index}");
+    assert!(index.contains("Package README body."), "{index}");
+    assert!(index.contains("doc-divider"), "{index}");
+    assert!(index.contains("href=\"#doc-overview\""), "{index}");
 }

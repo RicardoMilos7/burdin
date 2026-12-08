@@ -74,7 +74,26 @@ pub fn doc_before(file: FileId, text: &str, offset: u32) -> Option<DocComment> {
     Some(DocComment { text, span, lines })
 }
 
-/// The documentation of the file's module: the `//!` lines at the top of the file, after any blank lines.
+/// The text of one leading `//` module-header comment line (excluding `///`, `////`, `//!`, `// lint:`, and test
+/// directives `//@`, `//%`, `//~`, `//>`).
+fn header_comment_line(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix("//")?;
+    if rest.starts_with('/')
+        || rest.starts_with('!')
+        || rest.starts_with('@')
+        || rest.starts_with('%')
+        || rest.starts_with('~')
+        || rest.starts_with('>')
+        || is_lint_comment(trimmed)
+    {
+        return None;
+    }
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// The documentation of the file's module: the `//!` lines at the top of the file, after any blank lines. If there
+/// are no `//!` lines, a leading run of plain `//` lines separated from the first declaration by a blank line (or
+/// reaching EOF) is used instead.
 pub fn module_docs(file: FileId, text: &str) -> Option<DocComment> {
     let mut lines: Vec<(usize, usize, &str)> = Vec::new();
     let mut at = 0usize;
@@ -89,6 +108,29 @@ pub fn module_docs(file: FileId, text: &str) -> Option<DocComment> {
         match trimmed.strip_prefix("//!") {
             Some(rest) => lines.push((lo, at - (raw.len() - line.len()), rest.strip_prefix(' ').unwrap_or(rest))),
             None => break,
+        }
+    }
+    if lines.is_empty() {
+        let mut at = 0usize;
+        let mut followed_by_blank_or_eof = true;
+        for raw in text.split_inclusive('\n') {
+            let line = raw.trim_end_matches(['\n', '\r']);
+            let trimmed = line.trim_start();
+            let lo = at + (line.len() - trimmed.len());
+            at += raw.len();
+            if lines.is_empty() && trimmed.is_empty() {
+                continue;
+            }
+            match header_comment_line(trimmed) {
+                Some(body) => lines.push((lo, at - (raw.len() - line.len()), body)),
+                None => {
+                    followed_by_blank_or_eof = trimmed.is_empty();
+                    break;
+                }
+            }
+        }
+        if !followed_by_blank_or_eof {
+            lines.clear();
         }
     }
     let (first, last) = (lines.first()?, lines.last()?);
@@ -258,6 +300,20 @@ mod tests {
         let t = "\n//! The module.\n//!\n//! More.\n\n/// Not this.\nfn f() {}\n";
         assert_eq!(module_docs(F, t).map(|d| d.text).as_deref(), Some("The module.\n\nMore."));
         assert!(module_docs(F, "fn f() {}\n//! late\n").is_none());
+    }
+
+    #[test]
+    fn module_docs_fall_back_to_leading_slash_header_comments() {
+        let t = "// Command-line argument parsing.\n//\n// A pure-Burdin package.\n\nuse util.kebab\n";
+        assert_eq!(
+            module_docs(F, t).map(|d| d.text).as_deref(),
+            Some("Command-line argument parsing.\n\nA pure-Burdin package.")
+        );
+        // Directly above a declaration with no blank line is not module docs.
+        assert!(module_docs(F, "// Helper.\nfn f() {}\n").is_none());
+        // Directives and lint comments are not module docs.
+        assert!(module_docs(F, "//@ run\n\nfn main() {}\n").is_none());
+        assert!(module_docs(F, "// lint: allow(dead_code)\n\nfn f() {}\n").is_none());
     }
 
     #[test]

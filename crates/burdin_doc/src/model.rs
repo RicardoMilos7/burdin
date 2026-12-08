@@ -274,6 +274,8 @@ pub struct Api {
     pub package: String,
     /// Whether `priv` items and members are included.
     pub private: bool,
+    /// The package's `README.md` text, when present.
+    pub readme: Option<String>,
     /// In path order.
     pub modules: Vec<Module>,
 }

@@ -49,6 +49,8 @@ pub struct PackageInput<'a> {
     pub modules: Vec<ModuleInput<'a>>,
     /// The embedded standard library: its names resolve, and nothing in it is documented.
     pub is_std: bool,
+    /// The package's `README.md` text, when present in the package directory.
+    pub readme: Option<String>,
 }
 
 pub struct Input<'a> {
