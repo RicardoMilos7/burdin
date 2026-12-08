@@ -75,6 +75,10 @@ with harness.temporary_dir("burdin-install-") as work:
     # 2. `burdin install --path <dir>` into BURDIN_HOME/bin (and PATH warning when not on PATH).
     inst = run_burdin("install", "--path", str(pkg), "--bin", "alpha", "--version", "0.2.0", cwd=work, env=env)
     check(inst.returncode == 0, f"`burdin install --path` failed: {stderr(inst)[:500]}")
+    check(
+        "Compiling alpha (release)..." in stdout(inst) and "Installed alpha ->" in stdout(inst),
+        f"expected progress messages in stdout, got:\n{stdout(inst)}",
+    )
     alpha_installed = home / "bin" / f"alpha{EXE}"
     check(alpha_installed.is_file(), "installed binary missing in BURDIN_HOME/bin")
     check("be sure to add" in stderr(inst), f"expected PATH warning in stderr, got:\n{stderr(inst)}")
@@ -90,6 +94,10 @@ with harness.temporary_dir("burdin-install-") as work:
 
     forced = run_burdin("install", "--path", str(pkg), "--bin", "alpha", "--force", cwd=work, env=env)
     check(forced.returncode == 0, f"`burdin install --force` failed: {stderr(forced)}")
+
+    quiet_inst = run_burdin("install", "--path", str(pkg), "--bin", "alpha", "--force", "--quiet", cwd=work, env=env)
+    check(quiet_inst.returncode == 0, f"`burdin install --quiet` failed: {stderr(quiet_inst)}")
+    check(stdout(quiet_inst).strip() == "", f"expected empty stdout with --quiet, got:\n{stdout(quiet_inst)}")
 
     # 4. --version mismatch fails.
     bad_ver = run_burdin("install", "--path", str(pkg), "--version", "9.9.9", "--force", cwd=work, env=env)
@@ -121,6 +129,12 @@ with harness.temporary_dir("burdin-install-") as work:
     git_url = git_src.as_uri()
     inst_git = run_burdin("install", "--git", git_url, "--tag", "v0.1.0", cwd=work, env=env)
     check(inst_git.returncode == 0, f"`burdin install --git` failed: {stderr(inst_git)[:500]}")
+    check(
+        f"Fetching {git_url}..." in stdout(inst_git)
+        and "Compiling git_tool (release)..." in stdout(inst_git)
+        and "Installed git_tool ->" in stdout(inst_git),
+        f"expected git progress messages in stdout, got:\n{stdout(inst_git)}",
+    )
     git_exe = home / "bin" / f"git_tool{EXE}"
     check(git_exe.is_file(), "git_tool binary missing in BURDIN_HOME/bin")
     if git_exe.is_file():
