@@ -141,12 +141,47 @@ fn doc_html(api: &Api, root: &str, doc: &Option<Doc>) -> String {
     format!("<div class=\"docs\">\n{rendered}</div>\n")
 }
 
+/// Leaves bracketed non-URL links as plain text when rendering a standalone Markdown document such as `README.md`.
+struct PlainLinks;
+
+impl LinkRender for PlainLinks {
+    fn link(&mut self, text_html: String) -> String {
+        text_html
+    }
+}
+
+/// Renders raw Markdown (such as a package's `README.md`) with Burdin code blocks syntax-highlighted.
+fn readme_html(readme: &str) -> String {
+    let blocks = markdown::parse(readme);
+    let mut links = PlainLinks;
+    let rendered = highlight::highlight_doc_code_blocks(&markdown::render_blocks(&blocks, &mut links));
+    if rendered.is_empty() { String::new() } else { format!("<div class=\"docs\">\n{rendered}</div>\n") }
+}
+
 /// Renders a top-level (package / module / item) doc comment inside a rustdoc-style collapsible `<details open>`.
 fn top_doc_html(api: &Api, root: &str, doc: &Option<Doc>) -> String {
     let inner = doc_html(api, root, doc);
     if inner.is_empty() {
         return String::new();
     }
+    format!(
+        "<details open class=\"toggle top-doc\">\n\
+         <summary class=\"hideme\"><span>Expand description</span></summary>\n\
+         {inner}</details>\n"
+    )
+}
+
+/// Renders the package overview's top documentation: the root module's top-of-file docs and/or the package's
+/// `README.md`, inside a single collapsible `<details open class="toggle top-doc">` block.
+fn overview_doc_html(api: &Api, root_docs: &Option<Doc>) -> String {
+    let mod_inner = doc_html(api, "", root_docs);
+    let readme_inner = api.readme.as_deref().map(readme_html).unwrap_or_default();
+    let inner = match (mod_inner.is_empty(), readme_inner.is_empty()) {
+        (true, true) => return String::new(),
+        (false, true) => mod_inner,
+        (true, false) => readme_inner,
+        (false, false) => format!("{mod_inner}<hr class=\"doc-divider\">\n{readme_inner}"),
+    };
     format!(
         "<details open class=\"toggle top-doc\">\n\
          <summary class=\"hideme\"><span>Expand description</span></summary>\n\
@@ -385,7 +420,8 @@ impl Site<'_> {
             copy_path_btn(&api.package),
             toolbar_html(true)
         );
-        let rendered_docs = root_mod.map(|r| top_doc_html(api, "", &r.docs)).unwrap_or_default();
+        let root_docs = root_mod.and_then(|r| r.docs.clone());
+        let rendered_docs = overview_doc_html(api, &root_docs);
         let headings = doc_headings(&rendered_docs);
         if !headings.is_empty() {
             sidebar_extra.push_str("<div class=\"sidebar-section\">\n<h2>Sections</h2>\n<ul class=\"sections\">\n");

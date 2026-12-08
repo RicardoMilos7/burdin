@@ -35,10 +35,16 @@ above it (modifiers such as `priv` may come before it), so in `x: i32, y: i32` o
 above an impl block, an interface method, a field, a variant, or an extension method documents that member.
 Tests: `docs.rs` (`only_the_first_declaration_of_a_line_has_docs`), `tests/doc/geometry`.
 
-**DC3. Module documentation.** The `//!` lines at the top of a file, after any blank lines, document the module the
-file declares. The first line that is not `//!` ends the run. A one-file target's module is the package, and its
-documentation is the package's overview page.
-Tests: `docs.rs` (`module_docs_are_the_leading_bang_lines`), `tests/doc/geometry` (the root module and `index.html`).
+**DC3. Module documentation and package README.** The `//!` lines at the top of a file, after any blank lines, document
+the module the file declares. The first line that is not `//!` ends the run. When a file has no leading `//!` lines, a
+leading run of plain `//` lines separated from the first declaration by a blank line (excluding `///`, `////`,
+`// lint:`, and test directives) documents the module instead. A one-file target's module is the package, and its
+documentation is the package's overview page. When a package directory contains a `README.md` (or `readme.md`), `burdin
+doc` renders it on the package's overview page (`index.html`), below the root module's documentation when both are
+present.
+Tests: `docs.rs` (`module_docs_are_the_leading_bang_lines`, `module_docs_fall_back_to_leading_slash_header_comments`),
+`crates/burdin_doc/src/tests.rs` (`overview_renders_readme_and_top_of_file_comments`), `tests/doc/geometry` (the root
+module and `index.html`).
 
 **DC4. `///` and `//!` are the only sources.** A comment that the lexer drops for code is read back from the source
 text by `burdin_syntax::docs`, which `burdin doc` and the `missing_docs` lint share (DC19), so the two always agree

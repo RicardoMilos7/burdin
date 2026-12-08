@@ -401,6 +401,19 @@ fn default_out(target: &Path, std: bool) -> PathBuf {
     base.join("target").join("doc")
 }
 
+/// Reads `README.md` (or `readme.md`) from a package directory, when present.
+fn read_package_readme(dir: &Path) -> Option<String> {
+    for name in ["README.md", "readme.md"] {
+        let path = dir.join(name);
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && !text.trim().is_empty()
+        {
+            return Some(text);
+        }
+    }
+    None
+}
+
 /// The loaded packages in the form `burdin_doc` reads. The entry package's modules leave out what a build script
 /// generated under its `target` directory; the file paths are relative to the package directory.
 fn packages_of(front: &FrontEnd) -> Vec<burdin_doc::PackageInput<'_>> {
@@ -436,11 +449,13 @@ fn packages_of(front: &FrontEnd) -> Vec<burdin_doc::PackageInput<'_>> {
                 is_root,
             });
         }
+        let readme = package.dir.as_deref().and_then(read_package_readme);
         out.push(burdin_doc::PackageInput {
             name: &package.name,
             deps: &package.deps,
             modules,
             is_std: !package.modules.is_empty() && package.modules.iter().all(|m| m.text.is_some()),
+            readme,
         });
         first += package.modules.len();
     }
