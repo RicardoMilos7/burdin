@@ -139,6 +139,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         profile: if args.debug_profile { Profile::dev() } else { Profile::release() },
         // The line table is what the source lines come from; the IR is clearer without the metadata.
         debug: !args.llvm,
+        profile_alloc: false,
         strip: false,
         lto: false,
         pgo_generate: false,

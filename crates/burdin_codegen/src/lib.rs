@@ -149,6 +149,8 @@ pub struct Options {
     /// runs when the object is loaded, every function that is not an exported `extern "C" fn` is local, and the
     /// plain allocator is used, as in a program.
     pub library: bool,
+    /// Install the allocation-profiling tracking allocator as the default allocator (`burdin run --profile-alloc`).
+    pub profile_alloc: bool,
 }
 
 impl Default for Options {
@@ -160,6 +162,7 @@ impl Default for Options {
             overflow_checks: true,
             package_flags: Vec::new(),
             library: false,
+            profile_alloc: false,
             emit_ir: None,
             pgo_ir: None,
             debug: false,
@@ -334,6 +337,7 @@ pub fn emit_object_timed(
             overflow_checks: opts.overflow_checks,
             packages: opts.package_flags.clone(),
             library: opts.library,
+            profile_alloc: opts.profile_alloc,
         },
         debug,
     )?;

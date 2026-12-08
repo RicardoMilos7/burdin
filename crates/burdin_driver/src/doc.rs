@@ -212,6 +212,7 @@ fn document(target: &Path, args: &DocArgs) -> ExitCode {
     let options = CompileOptions {
         profile: crate::profile::Profile::dev(),
         debug: false,
+        profile_alloc: false,
         strip: false,
         lto: false,
         pgo_generate: false,

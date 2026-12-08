@@ -280,6 +280,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
     let options = CompileOptions {
         profile: args.profile.clone(),
         debug: args.debug,
+        profile_alloc: false,
         strip: args.strip,
         lto: args.lto,
         pgo_generate: args.pgo_generate,
@@ -709,6 +710,7 @@ fn run_interpreted(args: &Args) -> ExitCode {
     let options = CompileOptions {
         profile: args.profile.clone(),
         debug: false,
+        profile_alloc: false,
         strip: false,
         lto: false,
         pgo_generate: false,

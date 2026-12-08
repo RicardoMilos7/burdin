@@ -1,0 +1,23 @@
+=== allocation profile ===
+total allocations: 8 (512 bytes)
+total frees: 7
+peak live memory: 256 bytes (1 live allocations) at allocation #1
+  at tests/profile_alloc/known_sites.bd:8:17
+  stack: main -> make_large
+
+top call sites (by bytes):
+  1. 256 bytes (1 allocs) at tests/profile_alloc/known_sites.bd:8:17
+     stack: main -> make_large
+  2. 192 bytes (6 allocs) at tests/profile_alloc/known_sites.bd:17:21
+     stack: main -> short_lived_loop
+  3. 64 bytes (1 allocs) at tests/profile_alloc/known_sites.bd:26:23
+     stack: main -> make_leak
+
+short-lived allocations in loops:
+  6 short-lived allocs (192 bytes, avg lifetime 0 allocs) at tests/profile_alloc/known_sites.bd:17:21
+     stack: main -> short_lived_loop
+
+leaks:
+  1 leaked allocation(s), 64 bytes
+  1 alloc(s), 64 bytes at tests/profile_alloc/known_sites.bd:26:23
+     stack: main -> make_leak

@@ -90,6 +90,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
     let options = CompileOptions {
         profile: if args.debug_profile { Profile::dev() } else { Profile::release() },
         debug: false,
+        profile_alloc: false,
         strip: false,
         lto: false,
         pgo_generate: false,

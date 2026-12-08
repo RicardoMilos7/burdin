@@ -293,6 +293,25 @@ set, and the error type is `AllocError`.
 
 Tests: `std/src/alloc.bd`, and `m24_stdlib/try_alloc_test_no_leak`.
 
+## AL12. Allocation profiling (`burdin run --profile-alloc`)
+
+`burdin run --profile-alloc` installs a tracking allocator as the default allocator, enables debug information (`-g`)
+so call stacks are symbolized through the frame table (`spec/debug.md`, DBG2), and prints an allocation profile report
+to standard error when the program exits:
+
+- total allocations, total bytes allocated, and total frees;
+- peak live memory (bytes and live block count), the allocation sequence number at which it occurred, and the call site
+  and symbolized Burdin stack that reached it;
+- top call sites sorted by total bytes allocated, with allocation counts and symbolized stacks;
+- short-lived allocations in loops (call sites that repeatedly allocate and free blocks within a few allocation events);
+- leaks (blocks still live at exit, with counts, bytes, and symbolized stacks).
+
+`--profile-alloc-flamegraph <path>` (which implies `--profile-alloc`) also writes the allocation profile in the folded
+stacks format (`frame1;frame2;... (<site>) <bytes>`) read by flame-graph viewers such as `flamegraph.pl`, `inferno`,
+and `speedscope`.
+
+Tests: `tests/profile_alloc/known_sites.bd` and `tests/check_profile_alloc.py`.
+
 ## The error codes
 
 `E0270` (not an allocator), `E0271` (invalid type parameter default), and `E0272` (a stored-allocator container

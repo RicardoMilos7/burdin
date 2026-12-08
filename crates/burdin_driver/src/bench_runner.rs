@@ -205,6 +205,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
     let options = CompileOptions {
         profile: args.profile.clone(),
         debug: args.debug,
+        profile_alloc: false,
         strip: args.strip,
         lto: args.lto,
         pgo_generate: args.pgo_generate,

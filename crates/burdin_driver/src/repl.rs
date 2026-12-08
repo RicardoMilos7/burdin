@@ -55,6 +55,7 @@ fn session_options<'a>(args: &'a ReplArgs, jobs: usize, emit_ir: Option<&'a Path
     CompileOptions {
         profile: if args.release { crate::profile::Profile::release() } else { crate::profile::Profile::dev() },
         debug: false,
+        profile_alloc: false,
         strip: false,
         lto: false,
         pgo_generate: false,
