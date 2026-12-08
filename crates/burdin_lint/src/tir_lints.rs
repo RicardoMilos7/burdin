@@ -531,7 +531,7 @@ impl An<'_> {
             | K::ArrayRepeat(inner, _)
             | K::ConstCond(inner)
             | K::ConstAssert { cond: inner, .. } => self.expr(inner, false),
-            K::Ref { place, mutable } => {
+            K::Ref { place, mutable } | K::AnyView { place, mutable, .. } => {
                 self.expr(place, false);
                 if *mutable {
                     self.mark_mut(place);
@@ -746,7 +746,8 @@ fn root_of(e: &Expr) -> Option<LocalId> {
         | K::PtrDeref(b)
         | K::DerefRef(b)
         | K::StringAsStr(b)
-        | K::Ref { place: b, .. } => root_of(b),
+        | K::Ref { place: b, .. }
+        | K::AnyView { place: b, .. } => root_of(b),
         K::Slice { base, .. } => root_of(base),
         _ => None,
     }

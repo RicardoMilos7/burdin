@@ -1,0 +1,62 @@
+// BP3 and spec/existentials.md, AN3: `&place` and `&mut place` of a concrete type where `&any I` or `&mut any I` is
+// expected view the place as an `any I` instead of moving it into a box, so the place stays usable after the call. A
+// temporary is still boxed, and the box is dropped at the end of the statement.
+
+interface Tally {
+    fn bump(&mut self)
+    fn count(&self): i32
+}
+
+struct Clicks {
+    n: i32
+    label: String
+}
+
+Clicks: Tally {
+    fn bump(&mut self) {
+        self.n = self.n + 1
+    }
+
+    fn count(&self): i32 {
+        self.n
+    }
+}
+
+struct Panel {
+    clicks: Clicks
+    title: String
+}
+
+fn read(t: &any Tally): i32 {
+    t.count()
+}
+
+fn bump_twice(t: &mut any Tally) {
+    t.bump()
+    t.bump()
+}
+
+test "a borrowed place is viewed as an any and stays usable" {
+    let c = Clicks { n: 1, label: String.from("c") }
+    assert_eq(read(&c), 1)?
+    assert_eq(read(&c), 1)?
+    assert_eq(c.label.as_str(), "c")?
+}
+
+test "an exclusive view writes through to the place" {
+    let mut c = Clicks { n: 1, label: String.from("c") }
+    bump_twice(&mut c)
+    assert_eq(c.n, 3)?
+    assert_eq(read(&c), 3)?
+}
+
+test "a field is viewed in place" {
+    let mut p = Panel { clicks: Clicks { n: 0, label: String.from("f") }, title: String.from("t") }
+    bump_twice(&mut p.clicks)
+    assert_eq(read(&p.clicks), 2)?
+    assert_eq(p.title.as_str(), "t")?
+}
+
+test "a temporary is boxed for the call" {
+    assert_eq(read(&Clicks { n: 7, label: String.from("temp") }), 7)?
+}

@@ -422,11 +422,12 @@ block starts or what its fence says.
   are the block's attributes. An untagged block writes them after a comma: <code>```,ignore</code>. Blocks nested
   in a quote or a list are doc tests like any other.
 - Every doc comment of the package's source files holds doc tests: module documentation (`//!`), items, fields,
-  variants, methods, interface methods, extension methods, and `priv` items and `main` included. A comment the
+  variants, impl blocks, methods, interface methods, extension methods, and `priv` items and `main` included. A comment the
   parser generated an item from (a `: Debug` after a type's name, an `error enum`'s impls) has none.
 - A doc test's name is `<owner> (line N)`, where `N` is the 1-based line of the block's opening fence and the owner
-  is the documented item's name as a report shows it (`Point.new`, `Shape.Circle`, `Iterator.next`), or the file's
-  stem for module documentation. Its module is the file's dotted path inside `src`, empty for the package's entry
+  is the documented item's name as a report shows it (`Point.new`, `Shape.Circle`, `Iterator.next`; an impl block is
+  named by its type and the interface as written, `List : Iterable<&T>`, or by its type alone), or the file's stem
+  for module documentation. Its module is the file's dotted path inside `src`, empty for the package's entry
   file (`src/main.bd`, or the root module a library package starts from), exactly as a `test` block's is. Its full
   path is `<module>.<owner> (line N)`, prefixed with `<package>::` when more than one package runs, and its
   `file` and `line` are the doc comment's: the original source file and the fence's line, never a generated one.

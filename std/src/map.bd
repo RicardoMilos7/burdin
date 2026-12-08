@@ -811,7 +811,7 @@ where
 ///
 /// ```
 /// let m = Map.from([(1, 10)])
-/// assert_eq("{m:?}", "{{1: 10}}")
+/// assert_eq("{m:?}".as_str(), "{{1: 10}}")
 /// ```
 Map<K, V, A> : Debug
 where

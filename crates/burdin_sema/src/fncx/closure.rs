@@ -619,7 +619,7 @@ fn walk(e: &tir::Expr, captures: &[tir::Capture], globals: &Globals, usage: &mut
             walk(base, captures, globals, usage, Mode::Use);
             walk(index, captures, globals, usage, Mode::Use);
         }
-        K::Ref { place, mutable } => {
+        K::Ref { place, mutable } | K::AnyView { place, mutable, .. } => {
             if *mutable {
                 mutated_place(place, usage);
             }

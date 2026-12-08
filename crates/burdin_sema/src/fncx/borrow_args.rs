@@ -53,6 +53,12 @@ fn borrow_edits(expr: &ast::Expr) -> Vec<burdin_diag::Edit> {
 
 /// `&inner` or `&mut inner`: whether it is mutable, the operand, and the span of the operator and the whitespace
 /// after it.
+/// The expected type of a borrowed argument's place, without an `any I`: an expected `any I` boxes the value as it
+/// is checked, and a borrow of a place is a view of it instead (`FnCx::any_view_arg`).
+fn any_free(hint: Option<&Ty>) -> Option<&Ty> {
+    hint.filter(|t| !matches!(t, Ty::Any(_)))
+}
+
 fn peel(e: &ast::Expr) -> Option<(bool, &ast::Expr, Span)> {
     match &e.kind {
         ast::ExprKind::Unary(op @ (ast::UnOp::Ref | ast::UnOp::RefMut), inner) => {
@@ -308,7 +314,7 @@ impl FnCx<'_> {
         match form {
             tir::ArgForm::Value => self.value_arg(p, a, peeled, hint),
             tir::ArgForm::Ref => self.ref_arg(name, p, a, peeled, hint),
-            tir::ArgForm::RefMut => self.ref_mut_arg(name, a, peeled, hint),
+            tir::ArgForm::RefMut => self.ref_mut_arg(name, p, a, peeled, hint),
         }
     }
 
@@ -321,10 +327,18 @@ impl FnCx<'_> {
         peeled: Option<(bool, &ast::Expr, Span)>,
         hint: Option<&Ty>,
     ) -> tir::Expr {
-        let Some((_, inner, op)) = peeled.filter(|_| !a.mut_marker) else {
+        let Some((written_mut, inner, op)) = peeled.filter(|_| !a.mut_marker) else {
             let e = self.expr_arg(&a.expr, hint, false);
             return self.instance_value_arg(e, p);
         };
+        // A parameter whose type is a reference (a function value's `fn(&String)`, say) takes the borrow as its
+        // value, of a place or of a temporary, as a direct call's parameter that borrows does.
+        if let Ty::Ref { mutable, inner: referent } = &p.ty
+            && *mutable == written_mut
+        {
+            let referent = (**referent).clone();
+            return self.borrow_expr(inner, written_mut, Some(&referent), true, a.expr.span);
+        }
         if matches!(
             p.ty,
             Ty::Ref { .. } | Ty::Param(_) | Ty::Projection { .. } | Ty::Error | Ty::Any(_) | Ty::Fn { .. }
@@ -368,6 +382,22 @@ impl FnCx<'_> {
         }
     }
 
+    /// `&place` or `&mut place` of a concrete type where the parameter is `&any I` or `&mut any I`: the argument views
+    /// the place as an `any I` instead of moving it into a box, so the place stays usable after the call (AN3). A
+    /// value that is not a place (a temporary) is boxed as before, and the box is dropped at the statement's end.
+    fn any_view_arg(&mut self, e: tir::Expr, p: &ParamSig, mutable: bool) -> tir::Expr {
+        if !matches!(p.ty, Ty::Any(_)) {
+            return e;
+        }
+        let boxed = self.coerce_any(e, &p.ty);
+        match boxed.kind {
+            tir::ExprKind::BoxAny { value, vtable } if is_place_expr(&value) => {
+                mk(tir::ExprKind::AnyView { place: value, vtable, mutable }, boxed.ty, boxed.span)
+            }
+            kind => tir::Expr { kind, ..boxed },
+        }
+    }
+
     /// The argument of a parameter that borrows shared: `&place`, or a `&T` value, which is reborrowed.
     fn ref_arg(
         &mut self,
@@ -388,7 +418,8 @@ impl FnCx<'_> {
                 d.label(expr.span, "an exclusive borrow where a shared one is expected");
                 d.suggest_safe(op, "borrow the argument shared", "&");
             }
-            return self.expr_arg(inner, hint, false);
+            let e = self.expr_arg(inner, any_free(hint), false);
+            return self.any_view_arg(e, p, false);
         }
         let e = self.expr(expr, None);
         match &e.ty {
@@ -425,6 +456,7 @@ impl FnCx<'_> {
     fn ref_mut_arg(
         &mut self,
         name: &str,
+        p: &ParamSig,
         a: &ast::Arg,
         peeled: Option<(bool, &ast::Expr, Span)>,
         hint: Option<&Ty>,
@@ -440,7 +472,8 @@ impl FnCx<'_> {
                 d.label(expr.span, "a shared borrow where an exclusive one is expected");
                 d.suggest_safe(op, "borrow the argument exclusively", "&mut ");
             }
-            return self.expr_arg(inner, hint, true);
+            let e = self.expr_arg(inner, any_free(hint), true);
+            return self.any_view_arg(e, p, true);
         }
         let e = self.expr_arg(expr, None, true);
         match &e.ty {

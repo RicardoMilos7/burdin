@@ -245,7 +245,7 @@ impl FnCx<'_> {
             | K::Field(value, _)
             | K::ConstCond(value)
             | K::ConstAssert { cond: value, .. } => self.check_expr_discarded(value, false),
-            K::Ref { place, .. } => self.check_expr_discarded(place, false),
+            K::Ref { place, .. } | K::AnyView { place, .. } => self.check_expr_discarded(place, false),
             K::Break { value: Some(v), .. } | K::Return(Some(v)) => self.check_expr_discarded(v, false),
             K::Assign(a, b) | K::CompoundAssign(_, a, b) | K::Binary(_, a, b) | K::Index(a, b) => {
                 self.check_expr_discarded(a, false);

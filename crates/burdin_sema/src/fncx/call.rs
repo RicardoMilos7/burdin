@@ -1337,20 +1337,26 @@ impl FnCx<'_> {
                 self.deprecated_call_arg(p, &args[ai], &arg);
             }
             // A parameter that borrows its argument may not borrow a `static mut` (spec/globals.md, GL4).
+            // A view of a place as an `any` (AN3) borrows that place, so the checks below look at it.
+            let borrowed = match &arg.kind {
+                tir::ExprKind::AnyView { place, .. } => (**place).clone(),
+                _ => arg.clone(),
+            };
             if !p.own {
-                self.static_mut_borrowed(&arg, arg.span);
+                self.static_mut_borrowed(&borrowed, arg.span);
             }
             let arg = self.coerce_arg(arg, &p.ty);
             if p.mut_param && !matches!(arg.ty, Ty::Error) {
-                if !is_place_expr(&arg) {
+                let arg = &borrowed;
+                if !is_place_expr(arg) {
                     let exclusive = if self.explicit_borrows() { "&mut" } else { "mut" };
                     self.diags.error(
                         Code::MUT_OF_IMMUTABLE,
                         arg.span,
                         format!("the argument of a `{exclusive}` parameter must be a place"),
                     );
-                } else if !self.place_mutable(&arg) {
-                    let fix = self.mut_binding_fix(&arg);
+                } else if !self.place_mutable(arg) {
+                    let fix = self.mut_binding_fix(arg);
                     let exclusive = if self.explicit_borrows() {
                         "borrow this place with `&mut`"
                     } else {

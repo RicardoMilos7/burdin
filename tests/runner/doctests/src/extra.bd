@@ -12,3 +12,29 @@
 /// assert_eq(double(-1), -2)
 /// ```
 fn extra_double() {}
+
+struct Meters {
+    value: i32
+}
+
+/// An impl block's own doc comment holds doc tests too: `Meters` compare by value.
+///
+/// ```
+/// assert(1 + 1 == 2)
+/// ```
+Meters : Eq {
+    fn eq(&self, other: &Meters): bool {
+        self.value == other.value
+    }
+}
+
+/// And so does an impl block without an interface.
+///
+/// ```
+/// assert_eq(2 * 2, 4)
+/// ```
+Meters {
+    fn zero(): Meters {
+        Meters { value: 0 }
+    }
+}

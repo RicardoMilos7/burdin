@@ -1447,6 +1447,14 @@ DerWriter {
     }
 
     /// Appends an element with `first_byte` (class/constructed bits) and `tag_number` (supporting tags >= 31).
+    ///
+    /// ```
+    /// # use x509.{DerWriter}
+    /// let mut w = DerWriter.new()
+    /// w.write_tlv_full(0x80, 2, List<u8>.from([1]).as_slice())
+    /// w.write_tlv_full(0x80, 31, List<u8>.from([5]).as_slice())
+    /// assert_eq(w.finish().to_hex().as_str(), "8201019f1f0105")
+    /// ```
     fn write_tlv_full(&mut self, first_byte: u8, tag_number: u64, content: [u8]) {
         if tag_number < 31 {
             let tag = (first_byte & 0xe0) | (tag_number as u8)
@@ -1460,6 +1468,15 @@ DerWriter {
     }
 
     /// Appends a constructed element with `first_byte` and `tag_number` (supporting tags >= 31).
+    ///
+    /// ```
+    /// # use x509.{DerWriter}
+    /// let mut inner = DerWriter.new()
+    /// inner.write_u64(2)
+    /// let mut w = DerWriter.new()
+    /// w.write_constructed_full(0x80, 40, inner)
+    /// assert_eq(w.finish().to_hex().as_str(), "bf2803020102")
+    /// ```
     fn write_constructed_full(&mut self, first_byte: u8, tag_number: u64, inner: DerWriter) {
         let bytes = inner.finish()
         self.write_tlv_full(first_byte | 0x20, tag_number, bytes.as_slice())

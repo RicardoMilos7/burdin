@@ -667,37 +667,51 @@ impl FnCx<'_> {
                     }
                 }
             }
-            ast::UnOp::Ref | ast::UnOp::RefMut => {
-                let mutable = op == ast::UnOp::RefMut;
-                // `&mut place` writes through its place, so an index on a user type lowers to `index_mut`.
-                let saved = self.write_place;
-                self.write_place = mutable;
-                let place = self.expr(operand, None);
-                self.write_place = saved;
-                if place.ty == Ty::Error {
-                    return error_expr(span);
-                }
-                if !is_place_expr(&place) {
-                    self.diags.error(Code::TYPE_MISMATCH, span, "`&` needs a place to borrow");
-                    return error_expr(span);
-                }
-                self.deprecated_borrow_of_param(&place, operand, mutable, span);
-                if self.static_mut_borrowed(&place, span) {
-                    return error_expr(span);
-                }
-                if mutable && !self.place_mutable(&place) {
-                    let fix = self.mut_binding_fix(&place);
-                    let d = self.diags.error(
-                        Code::MUT_OF_IMMUTABLE,
-                        span,
-                        "cannot take a mutable reference to a place that is not mutable",
-                    );
-                    Self::attach_mut_fix(fix, d);
-                }
-                let ty = Ty::Ref { mutable, inner: Box::new(place.ty.clone()) };
-                mk(tir::ExprKind::Ref { place: Box::new(place), mutable }, ty, span)
+            ast::UnOp::Ref | ast::UnOp::RefMut => self.borrow_expr(operand, op == ast::UnOp::RefMut, None, false, span),
+        }
+    }
+
+    /// `&operand` or `&mut operand`. The operand must be a place, except for an argument whose parameter's type is a
+    /// reference (`temporary`): there a value is a temporary of the statement, borrowed for the call and dropped at
+    /// the statement's end (DR5), as the argument of a parameter that borrows is in a direct call.
+    pub(super) fn borrow_expr(
+        &mut self,
+        operand: &ast::Expr,
+        mutable: bool,
+        hint: Option<&Ty>,
+        temporary: bool,
+        span: Span,
+    ) -> tir::Expr {
+        // `&mut place` writes through its place, so an index on a user type lowers to `index_mut`.
+        let saved = self.write_place;
+        self.write_place = mutable;
+        let place = self.expr(operand, hint);
+        self.write_place = saved;
+        if place.ty == Ty::Error {
+            return error_expr(span);
+        }
+        if !is_place_expr(&place) {
+            if !temporary {
+                self.diags.error(Code::TYPE_MISMATCH, span, "`&` needs a place to borrow");
+                return error_expr(span);
+            }
+        } else {
+            self.deprecated_borrow_of_param(&place, operand, mutable, span);
+            if self.static_mut_borrowed(&place, span) {
+                return error_expr(span);
+            }
+            if mutable && !self.place_mutable(&place) {
+                let fix = self.mut_binding_fix(&place);
+                let d = self.diags.error(
+                    Code::MUT_OF_IMMUTABLE,
+                    span,
+                    "cannot take a mutable reference to a place that is not mutable",
+                );
+                Self::attach_mut_fix(fix, d);
             }
         }
+        let ty = Ty::Ref { mutable, inner: Box::new(place.ty.clone()) };
+        mk(tir::ExprKind::Ref { place: Box::new(place), mutable }, ty, span)
     }
 }
 

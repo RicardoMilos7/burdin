@@ -455,7 +455,7 @@ unusual place is found through the linker's variables (`LIBRARY_PATH`, `LIB`) or
 A build links the libraries of **every package in its graph** (the entry package, dependencies, and what they reach, as
 loaded by PKG25-PKG27 and PKG30, so an inactive optional or target dependency contributes nothing). They are merged,
 without duplicates, into the list `--link-lib` makes, after the command line's and in dependency order, and the program
-links them in `burdin build`, `run`, `test`, `bench`, and `fuzz`. They are part of the build's cache fingerprint, so
+links them in `burdin build`, `run`, `test` (its doc tests and `--mutate`'s mutants included), `bench`, and `fuzz`. They are part of the build's cache fingerprint, so
 changing a list relinks. `burdin check` and the other commands that do not link ignore the table. A package with no
 `[link]` table is unchanged. A missing library is the linker's error, which names it. Tests: the loader's unit tests
 (`link_tables_select_libraries_by_host`), `tests/check_link.py` (a dependency's libraries reach the link and fail it by

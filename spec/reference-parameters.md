@@ -39,6 +39,10 @@ reference to a scalar (`operators.md`, OP15), and a write is spelled `*x = v`.
 E0114 and E0115 are not reported at edition 2027: a plain place where `&T` is expected, or a `&x` where `T` is
 expected, is a type mismatch (E0003) with a machine-applicable suggestion that adds or removes the `&`. The exclusivity
 rule (EX1-EX3) is unchanged and applies to `&mut` arguments where it applied to `mut` ones: `f(&mut c, c.n)` is E0110.
+A borrow of a value that is not a place (`f(&String.from("x"))`) borrows a temporary for the call, which is dropped at
+the end of the statement; this holds for a function value or closure whose parameter type is a reference
+(`Fn(&String): usize`) as for a declared function. `&place` passed to a `&any I` parameter views the place instead of
+boxing it, so it is not moved (`existentials.md`, AN3).
 
 **BP4 Receivers.** A method declares its receiver as `self` (owned, moves the receiver: today's `own self`), `&self`
 (shared borrow: today's `self`), or `&mut self` (exclusive borrow: today's `mut self`). A method call auto-borrows its
@@ -138,7 +142,7 @@ registry) and in the conformance steps of `.github/workflows/ci.yml`.
 | Rules | Tests |
 | --- | --- |
 | BP1 owned parameters, BP2 borrowed parameters | `unit/src/owned_params.bd`, `unit/src/borrowed_params.bd`; `reference_bodies` (E0005: writing through `&T`, assigning a parameter binding) |
-| BP3 call sites | `unit/src/call_sites.bd`; `call_site_errors` (E0003 and E0001 with their suggestions, each applied and the result checked); `exclusive_args` (E0113, E0110) |
+| BP3 call sites | `unit/src/call_sites.bd`; `call_site_errors` (E0003 and E0001 with their suggestions, each applied and the result checked); `exclusive_args` (E0113, E0110); `unit/src/generics_and_closures.bd` (a temporary borrowed through a function value and a closure); `unit/src/any_views.bd` and `any_view_errors` (a borrowed place viewed as an `any`) |
 | BP4 receivers | `unit/src/receivers.bd` (`self`, `&self`, `&mut self`, extension and interface methods, reborrowed receivers); `receiver_before_2027` (`&self` before 2027 is E0001) |
 | BP7 returned references | `unit/src/returned_refs.bd`; `owned_view` (E0122) |
 | BP8 generic code, BP10 closures and function values | `unit/src/generics_and_closures.bd` (`|x: &T|`, `Fn(&T): U`, the method value `Point.sum`) |

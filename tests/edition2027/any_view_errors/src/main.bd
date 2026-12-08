@@ -1,0 +1,36 @@
+//@ compile-fail
+//@ suggest: E0113 machine-applicable: make `t` mutable
+//@ fixed-error: E0110
+
+// BP3 and spec/existentials.md, AN3: a view of a place as an `any` borrows that place, so `&mut t` needs a mutable
+// place (E0113, MU3), and a place viewed exclusively may not be read by another argument of the call (E0110, EX1).
+
+interface Tally {
+    fn bump(&mut self)
+}
+
+struct Clicks {
+    n: i32
+}
+
+Clicks: Tally {
+    fn bump(&mut self) {
+        self.n = self.n + 1
+    }
+}
+
+fn bump_one(t: &mut any Tally) {
+    t.bump()
+}
+
+fn bump_and_read(t: &mut any Tally, other: &any Tally) {
+    t.bump()
+    let _ = other
+}
+
+fn main() {
+    let t = Clicks { n: 1 }
+    bump_one(&mut t) //~ E0113
+    let mut u = Clicks { n: 2 }
+    bump_and_read(&mut u, &u) //~ E0110
+}

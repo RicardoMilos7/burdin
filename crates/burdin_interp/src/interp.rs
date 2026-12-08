@@ -571,15 +571,24 @@ impl<'p, 'c> Interp<'p, 'c> {
             }
             K::ClosureCall { callee, args, kind } => self.closure_call(callee, args, *kind, span)?,
             K::BoxAny { value, vtable } => Value::Any(*vtable, Box::new(self.eval(value, Mode::Move)?)),
+            // A view holds the place it borrows, not a copy, so a call through it reads and writes the place (AN3).
+            K::AnyView { place, vtable, .. } => Value::Any(*vtable, Box::new(Value::Ref(self.eval_place(place)?))),
             K::AnyCall { recv, slot, args, eval_order, .. } => {
                 let p = self.eval_place(recv)?;
-                let vt = match self.place_mut(&p, span)?.clone().deref() {
-                    Value::Any(vt, _) => vt,
+                let (vt, viewed) = match self.place_mut(&p, span)?.clone().deref() {
+                    Value::Any(vt, inner) => match *inner {
+                        Value::Ref(viewed) => (vt, Some(viewed)),
+                        _ => (vt, None),
+                    },
                     _ => return Err(Fault::Internal("a dynamic call on a value that is not boxed".into(), span).into()),
                 };
                 let func = self.p.any_vtables[vt].entries[*slot];
-                let mut recv_place = p;
-                recv_place.path.push(Step::Deref);
+                // The receiver is the boxed value, or, for a view, the place it borrows.
+                let recv_place = viewed.unwrap_or_else(|| {
+                    let mut boxed = p;
+                    boxed.path.push(Step::Deref);
+                    boxed
+                });
                 self.call(func, Some(recv_place), args, eval_order, span)?
             }
             K::AnyUpcast { value, slot, .. } => match self.eval(value, Mode::Move)? {
@@ -1432,6 +1441,8 @@ impl<'p, 'c> Interp<'p, 'c> {
                 }
             }
             (Ty::Heap(t, _), Value::Heap(b)) => self.drop_value(*b, t, span)?,
+            // A view borrows its place, which still owns the value.
+            (Ty::Any(_), Value::Any(_, inner)) if matches!(*inner, Value::Ref(_)) => {}
             (Ty::Any(_), Value::Any(vt, inner)) => {
                 let concrete = self.p.any_vtables[vt].concrete.clone();
                 self.drop_value(*inner, &concrete, span)?;

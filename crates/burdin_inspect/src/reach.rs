@@ -96,7 +96,7 @@ impl Visit for Refs<'_> {
         self.note_ty(&e.ty, e.span);
         match &e.kind {
             ExprKind::Call(id, _, _) if id.0 < self.program.functions.len() => self.calls.push((*id, e.span)),
-            ExprKind::BoxAny { vtable, .. } => {
+            ExprKind::BoxAny { vtable, .. } | ExprKind::AnyView { vtable, .. } => {
                 for entry in &self.program.any_vtables[*vtable].entries {
                     if entry.0 < self.program.functions.len() {
                         self.calls.push((*entry, e.span));

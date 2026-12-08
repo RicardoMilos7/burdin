@@ -68,6 +68,7 @@ pub fn walk_expr<V: Visit + ?Sized>(v: &mut V, e: &Expr) {
             args.iter().for_each(|a| v.expr(a));
         }
         K::BoxAny { value: inner, .. }
+        | K::AnyView { place: inner, .. }
         | K::AnyIs { value: inner, .. }
         | K::AnyDowncast { value: inner, .. }
         | K::AnyUpcast { value: inner, .. }
@@ -206,6 +207,7 @@ pub fn walk_expr_mut<V: VisitMut + ?Sized>(v: &mut V, e: &mut Expr) {
             args.iter_mut().for_each(|a| v.expr(a));
         }
         K::BoxAny { value: inner, .. }
+        | K::AnyView { place: inner, .. }
         | K::AnyIs { value: inner, .. }
         | K::AnyDowncast { value: inner, .. }
         | K::AnyUpcast { value: inner, .. }

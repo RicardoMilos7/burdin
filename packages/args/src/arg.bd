@@ -4,6 +4,16 @@ use util.kebab
 
 /// What an argument is: a flag (present or not), a count (a flag that may repeat, `-vvv`), an option (`--name value`),
 /// or a positional value.
+///
+/// ```
+/// # use args.{Arg, Args, ArgKind, Command, Count}
+/// struct Cli : Deserialize, Args {
+///     #[Arg(short: 'v'), Count]
+///     verbose: u8
+/// }
+/// let command = Cli.command()
+/// assert_eq(command.args[0].kind, ArgKind.Count)
+/// ```
 enum ArgKind : Copy, Clone, Eq, Debug {
     Flag,
     Count,
@@ -12,6 +22,17 @@ enum ArgKind : Copy, Clone, Eq, Debug {
 }
 
 /// One argument of a command (internal model built by `derive Args`).
+///
+/// ```
+/// # use args.{Arg, Args, Command}
+/// struct Cli : Deserialize, Args {
+///     #[Arg(short: 'j', default: "4")]
+///     jobs: u32
+/// }
+/// let command = Cli.command()
+/// assert_eq(command.args[0].id.as_str(), "jobs")
+/// assert_eq(command.args[0].short, Option.Some('j'))
+/// ```
 struct Arg : Clone, Debug {
     /// The name the value is read by (`Matches.get("jobs")`), and the long name unless `long` changes it.
     id: String,

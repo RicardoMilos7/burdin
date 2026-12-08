@@ -102,7 +102,7 @@ pub fn place_mentions(e: &Expr, out: &mut Vec<Place>) {
                 place_mentions(base, out);
             }
         }
-        K::Ref { place, .. } => {
+        K::Ref { place, .. } | K::AnyView { place, .. } => {
             record(place, out);
             if tir_place(place).is_none() {
                 place_mentions(place, out);

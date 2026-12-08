@@ -126,6 +126,21 @@ TrustStore {
 }
 
 /// Fetches missing intermediate certificates (AIA `caIssuers`) or CRLs (`cRLDistributionPoints`) by URL.
+///
+/// ```
+/// # use x509.{ChainFetcher}
+/// struct Offline {}
+///
+/// Offline : ChainFetcher {
+///     fn fetch(&self, url: str): Option<List<u8>> {
+///         let _ = url
+///         Option.None
+///     }
+/// }
+///
+/// let offline = Offline {}
+/// assert(offline.fetch("http://example.test/ca.der").is_none())
+/// ```
 interface ChainFetcher {
     fn fetch(&self, url: str): Option<List<u8>>
 }
@@ -274,6 +289,30 @@ fn verify_chain_policies(
 
 /// Validates a path like `verify_chain_policies`, calling `fetcher` for missing intermediates (AIA `caIssuers`)
 /// and CRLs (`cRLDistributionPoints`).
+///
+/// ```
+/// # use x509.{Certificate, CertificateBuilder, ChainFetcher, Name, PrivateKey, TrustStore, VerifyOptions}
+/// # use x509.{verify_chain_with_fetcher}
+/// struct Offline {}
+///
+/// Offline : ChainFetcher {
+///     fn fetch(&self, url: str): Option<List<u8>> {
+///         let _ = url
+///         Option.None
+///     }
+/// }
+///
+/// # let key = PrivateKey.generate_ed25519()
+/// # let mut b = CertificateBuilder.new(Name.parse("CN=Example").unwrap(), key.public_key())
+/// # let cert = b.self_signed(&key).unwrap()
+/// # let mut store = TrustStore.new()
+/// # store.add(cert.clone())
+/// let offline = Offline {}
+/// let no_intermediates = List<Certificate>.new()
+/// let (path, _) =
+///     verify_chain_with_fetcher(&cert, no_intermediates.as_slice(), &store, &VerifyOptions.new(), &offline).unwrap()
+/// assert_eq(path.len(), 1)
+/// ```
 fn verify_chain_with_fetcher(
     leaf: &Certificate,
     intermediates: [Certificate],

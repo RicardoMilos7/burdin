@@ -680,7 +680,7 @@ impl<'a> DemandWalker<'a> {
                 self.expr(lo);
                 self.expr(hi);
             }
-            K::Ref { place, .. } => self.expr(place),
+            K::Ref { place, .. } | K::AnyView { place, .. } => self.expr(place),
             K::Slice { base, lo, hi, .. } => {
                 self.expr(base);
                 self.expr(lo);

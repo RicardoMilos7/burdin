@@ -221,6 +221,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             K::Closure { closure, captures } => self.closure_value(*closure, captures, e.span)?,
             K::ClosureCall { callee, args, kind } => self.closure_call(callee, args, *kind)?,
             K::BoxAny { value, vtable } => self.box_any(value, *vtable)?,
+            K::AnyView { place, vtable, .. } => Some(self.any_view(place, *vtable)?.into()),
             K::AnyCall { recv, iface, slot, params, args, eval_order } => {
                 self.any_call(recv, *iface, *slot, params, args, eval_order, &e.ty)?
             }

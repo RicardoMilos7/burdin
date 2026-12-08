@@ -552,7 +552,7 @@ impl<'a> Analyzer<'a> {
                 self.expr(index);
                 self.expr(base)
             }
-            K::Ref { place, .. } => self.place_origin(place),
+            K::Ref { place, .. } | K::AnyView { place, .. } => self.place_origin(place),
             K::Slice { base, lo, hi, .. } => {
                 self.expr(lo);
                 self.expr(hi);
