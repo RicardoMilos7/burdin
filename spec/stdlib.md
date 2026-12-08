@@ -1555,9 +1555,12 @@ in the error. `remove_dir_all` on a path that is not a directory has kind `NotAD
   `Dir`, and `Symlink`, and the permission bits are the system's. `modified` and `accessed` are seconds since the
   Unix epoch. On Windows the CRT's `_stat64` follows a link, so a link's size and times may describe its target,
   while `kind` is still `Symlink` when the entry is a reparse point.
-- `canonicalize` returns an absolute path with `.` and `..` resolved, using the system's separators. The path must
-  exist. On Unix it is `realpath`, which also resolves symbolic links; on Windows it is `_fullpath`, which only
-  normalizes the text and keeps a link's name.
+- `canonicalize` returns an absolute path with `.`, `..`, and every symbolic link resolved, using the system's
+  separators. The path must exist. On Unix it is `realpath`. On Windows the path is opened without access rights,
+  following symbolic links and junctions (`CreateFileW` with `FILE_FLAG_BACKUP_SEMANTICS`, so a directory opens too),
+  and the result is the open file's final path (`GetFinalPathNameByHandleW`) without its `\\?\` prefix: `C:\dir`
+  for a drive, `\\server\share\dir` for a share (issue #1289). So a link's target is the canonical path on every
+  system, and `metadata(canonicalize(p)?)` describes what `p` points to, while `metadata(p)` describes `p` itself.
 - `walk` returns every file and directory under `root`, recursively, as a path relative to `root` with the system's
   separator, sorted, without `root` itself. A symbolic link is listed but not followed. A directory that cannot be
   read makes the whole walk fail.
