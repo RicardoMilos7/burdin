@@ -124,6 +124,7 @@ python3 tests/check_e9000.py             check the E9000 audit against the compi
 python3 tests/check_unit_tests.py        check the front-end unit tests and their CI coverage (no compiler needed)
 python3 tests/check_deps.py              audit the dependency pins and licenses (no compiler needed)
 python3 tests/check_docs.py              check documentation links and the driver contract (needs a built driver)
+python3 tests/check_skill.py             check every code block in the agent skill (skills/burdin) against the compiler
 python3 tests/check_debug_info.py        check -g, the line table, and a gdb breakpoint (needs a built driver)
 python3 tests/check_debug_printers.py    check the panic hook, symbolized frames, the gdb/lldb printers, the Natvis file, and `burdin debug`
 python3 tests/check_dap.py               check `burdin dap` against a stub backend

@@ -211,7 +211,7 @@ All compilation and checking commands accept `--diagnostic-format <human|short|j
 
 ## AI agent skill
 
-An official [Agent Skills](https://agentskills.io) package lives in [`skills/burdin/`](skills/burdin/SKILL.md) with concise guidance on Burdin's syntax, ownership and borrowing rules, CLI workflow, standard library, official packages, and C FFI.
+An official [Agent Skills](https://agentskills.io) package lives in [`skills/burdin/`](skills/burdin/SKILL.md) with concise guidance on Burdin's syntax, ownership and borrowing rules, strings, collections and iteration, command-line programs (the `args` package, stdin, environment, exit codes), testing with fixtures, the CLI workflow, the standard library, official packages, and C FFI. It links the [standard library API](https://ricardomilos7.github.io/burdin/api/) and the [language docs](https://ricardomilos7.github.io/burdin/), and every code block in it is compiled and run by `tests/check_skill.py`.
 
 Install it with the `skills` CLI:
 
