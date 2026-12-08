@@ -1,4 +1,4 @@
-//@ burdin-test passed=60 failed=0
+//@ burdin-test passed=62 failed=0
 
 // The run-and-compare programs of m13_iterators as `test` items (issue #1145): one module per former program, with
 // `assert_eq` in place of each expected output line. `tests/README.md` ("Unit packages") describes the layout.

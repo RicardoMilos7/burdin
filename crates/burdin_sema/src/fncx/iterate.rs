@@ -374,6 +374,7 @@ impl FnCx<'_> {
         self.loops.pop();
         self.scopes.pop();
         let next = self.iterator_next_call(mk(tir::ExprKind::Local(it), iter_ty.clone(), span), &item, span);
+        let (scrutinee, owned_temp) = self.own_scrutinee_temp(next);
         let arms = vec![
             tir::Arm {
                 pat: Pat::Variant(1, vec![pat]),
@@ -386,7 +387,8 @@ impl FnCx<'_> {
                 body: mk(tir::ExprKind::Break { label: None, value: None }, Ty::Never, span),
             },
         ];
-        let matched = mk(tir::ExprKind::Match(Box::new(next), arms), Ty::Unit, span);
+        let matched = mk(tir::ExprKind::Match(Box::new(scrutinee), arms), Ty::Unit, span);
+        let matched = self.wrap_scrutinee(matched, owned_temp, span);
         // The label goes on the generated `loop`, the node the user's `break 'label`/`continue 'label` target;
         // wrapping the whole block would leave codegen and the move checker without a loop to attach it to.
         let looped = Self::with_label(

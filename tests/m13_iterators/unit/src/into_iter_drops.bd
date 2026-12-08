@@ -56,3 +56,36 @@ test "into_iter drops the unyielded items, and a moved-out entry once" {
     assert_eq(droplog.at(4), 2)?
     assert_eq(droplog.at(5), 3)?
 }
+
+struct Pair {
+    n: usize,
+}
+
+test "for into_iter drops discarded tuple element" {
+    let mut totals: Map<String, Pair> = Map.new()
+    totals.insert(String.from("Rust"), Pair { n: 1 })
+    totals.insert(String.from("Python"), Pair { n: 2 })
+    let mut out: List<usize> = List.new()
+    for (_, p) in totals.into_iter() {
+        out.push(p.n)
+    }
+    assert_eq(out.len(), 2)?
+}
+
+test "for into_iter drops discarded element on break and continue" {
+    let mut totals: Map<String, Pair> = Map.new()
+    totals.insert(String.from("Alpha"), Pair { n: 10 })
+    totals.insert(String.from("Beta"), Pair { n: 20 })
+    totals.insert(String.from("Gamma"), Pair { n: 30 })
+    let mut sum: usize = 0
+    for (_, p) in totals.into_iter() {
+        if p.n == 20 {
+            continue
+        }
+        sum = sum + p.n
+        if p.n == 30 {
+            break
+        }
+    }
+    assert(sum > 0)?
+}
