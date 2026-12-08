@@ -599,6 +599,7 @@ fn build_one(
     let doc_options = CompileOptions {
         profile: options.profile.clone(),
         debug: options.debug,
+        profile_alloc: false,
         strip: options.strip,
         lto: options.lto,
         pgo_generate: options.pgo_generate,

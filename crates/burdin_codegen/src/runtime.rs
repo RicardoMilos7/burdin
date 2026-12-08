@@ -389,8 +389,9 @@ pub(crate) fn generate<'ctx>(
     darwin: bool,
     aarch64: bool,
     checking: bool,
+    profile_alloc: bool,
 ) -> GenResult<Runtime<'ctx>> {
-    let mut g = Gen::new(cx, module, usize_ty, string_ty, windows, darwin, aarch64, checking);
+    let mut g = Gen::new(cx, module, usize_ty, string_ty, windows, darwin, aarch64, checking, profile_alloc);
     g.generate()
 }
 
@@ -1223,6 +1224,10 @@ fn prepare_process<'ctx>(
         let atexit = libc(module, "atexit", i32_ty.fn_type(&[ptr_ty.into()], false));
         b.build_call(atexit, &[flush.as_global_value().as_pointer_value().into()], "").map_err(llvm_err)?;
     }
+    if let Some(prof_flush) = module.get_function("burdin_rt_prof_flush") {
+        let atexit = libc(module, "atexit", i32_ty.fn_type(&[ptr_ty.into()], false));
+        b.build_call(atexit, &[prof_flush.as_global_value().as_pointer_value().into()], "").map_err(llvm_err)?;
+    }
     // The stack guard installs a `SIGSEGV` handler on an alternate stack. A sanitizer runtime does the same for its
     // own reporting, so a sanitized program keeps the sanitizer's handler: replacing it can turn a sanitizer report
     // into a second fault on a stack it does not own (`spec/sanitizers.md`, SAN6).
@@ -1254,6 +1259,12 @@ struct Gen<'ctx, 'a> {
     globals: usize,
     /// A `burdin test` build: the checking allocator records live allocations and reports leaks.
     checking: bool,
+    /// A `burdin run --profile-alloc` build: the tracking allocator records every allocation event and stack.
+    profile_alloc: bool,
+    /// The profiling hooks, created when `profile_alloc` is enabled.
+    prof_alloc: Option<FunctionValue<'ctx>>,
+    prof_realloc: Option<FunctionValue<'ctx>>,
+    prof_free: Option<FunctionValue<'ctx>>,
     /// The allocator functions, created before the helpers that allocate (a `String` buffer, for example).
     fn_alloc: Option<FunctionValue<'ctx>>,
     fn_free: Option<FunctionValue<'ctx>>,
@@ -1315,6 +1326,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         darwin: bool,
         aarch64: bool,
         checking: bool,
+        profile_alloc: bool,
     ) -> Self {
         Gen {
             cx,
@@ -1330,6 +1342,10 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             noreturn: cx.create_enum_attribute(Attribute::get_named_enum_kind_id("noreturn"), 0),
             globals: 0,
             checking,
+            profile_alloc,
+            prof_alloc: None,
+            prof_realloc: None,
+            prof_free: None,
             fn_alloc: None,
             fn_free: None,
             fn_realloc: None,
@@ -1354,6 +1370,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         out_lock.set_linkage(Linkage::Internal);
         self.spin = Some(self.spin_functions()?);
         let h0 = self.base_helpers()?;
+        if self.profile_alloc {
+            self.init_alloc_profiler()?;
+        }
         let alloc = self.heap_alloc(&h0)?;
         let free = self.heap_free(&h0)?;
         let realloc = self.heap_realloc(&h0, alloc, free, false)?;
@@ -3388,6 +3407,432 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(call.expect("realloc returns a pointer").into_pointer_value())
     }
 
+    // ----- allocation profiler (`burdin run --profile-alloc`, issue #633) ---------------
+
+    /// Creates the globals and functions for the tracking allocation profiler:
+    /// `burdin_rt_prof_alloc`, `burdin_rt_prof_realloc`, `burdin_rt_prof_free`, and `burdin_rt_prof_flush`.
+    fn init_alloc_profiler(&mut self) -> GenResult<()> {
+        let (i32_ty, ptr_ty) = (self.i32(), self.ptr_ty);
+        let lock = self.module.add_global(i32_ty, None, "burdin_rt_prof_lock");
+        lock.set_initializer(&i32_ty.const_zero());
+        lock.set_linkage(Linkage::Internal);
+        let init = self.module.add_global(i32_ty, None, "burdin_rt_prof_init");
+        init.set_initializer(&i32_ty.const_zero());
+        init.set_linkage(Linkage::Internal);
+        let fp = self.module.add_global(ptr_ty, None, "burdin_rt_prof_fp");
+        fp.set_initializer(&ptr_ty.const_null());
+        fp.set_linkage(Linkage::Internal);
+
+        let prof_open = self.prof_open_fn()?;
+        let prof_write_frames = self.prof_write_frames_fn()?;
+        let _prof_flush = self.prof_flush_fn()?;
+        self.prof_alloc = Some(self.prof_alloc_fn(prof_open, prof_write_frames)?);
+        self.prof_realloc = Some(self.prof_realloc_fn(prof_open, prof_write_frames)?);
+        self.prof_free = Some(self.prof_free_fn(prof_open)?);
+        Ok(())
+    }
+
+    fn prof_fwrite_u8(&self, fwrite: FunctionValue<'ctx>, fp: PointerValue<'ctx>, val: u8) -> GenResult<()> {
+        let slot = self.b.build_alloca(self.i8(), "prof.u8").map_err(llvm_err)?;
+        self.b.build_store(slot, self.i8().const_int(u64::from(val), false)).map_err(llvm_err)?;
+        self.call(
+            fwrite,
+            &[
+                slot.into(),
+                self.usize_ty.const_int(1, false).into(),
+                self.usize_ty.const_int(1, false).into(),
+                fp.into(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn prof_fwrite_u32(
+        &self,
+        fwrite: FunctionValue<'ctx>,
+        fp: PointerValue<'ctx>,
+        val: IntValue<'ctx>,
+    ) -> GenResult<()> {
+        let slot = self.b.build_alloca(self.i32(), "prof.u32").map_err(llvm_err)?;
+        self.b.build_store(slot, val).map_err(llvm_err)?;
+        self.call(
+            fwrite,
+            &[
+                slot.into(),
+                self.usize_ty.const_int(1, false).into(),
+                self.usize_ty.const_int(4, false).into(),
+                fp.into(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn prof_fwrite_u64(
+        &self,
+        fwrite: FunctionValue<'ctx>,
+        fp: PointerValue<'ctx>,
+        val: IntValue<'ctx>,
+    ) -> GenResult<()> {
+        let slot = self.b.build_alloca(self.i64(), "prof.u64").map_err(llvm_err)?;
+        self.b.build_store(slot, val).map_err(llvm_err)?;
+        self.call(
+            fwrite,
+            &[
+                slot.into(),
+                self.usize_ty.const_int(1, false).into(),
+                self.usize_ty.const_int(8, false).into(),
+                fp.into(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn prof_open_fn(&mut self) -> GenResult<FunctionValue<'ctx>> {
+        let (i32_ty, ptr_ty) = (self.i32(), self.ptr_ty);
+        let getenv = libc(self.module, "getenv", ptr_ty.fn_type(&[ptr_ty.into()], false));
+        let fopen = libc(self.module, "fopen", ptr_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false));
+        let f = self.function("burdin_rt_prof_open", ptr_ty.fn_type(&[], false));
+        let init_g = self.module.get_global("burdin_rt_prof_init").expect("prof_init").as_pointer_value();
+        let fp_g = self.module.get_global("burdin_rt_prof_fp").expect("prof_fp").as_pointer_value();
+        let initialized = self.b.build_load(i32_ty, init_g, "init").map_err(llvm_err)?.into_int_value();
+        let is_init =
+            self.b.build_int_compare(IntPredicate::NE, initialized, i32_ty.const_zero(), "").map_err(llvm_err)?;
+        let ret_existing = self.block(f, "ret.existing");
+        let do_open = self.block(f, "do.open");
+        let open_file = self.block(f, "open.file");
+        self.b.build_conditional_branch(is_init, ret_existing, do_open).map_err(llvm_err)?;
+
+        self.b.position_at_end(ret_existing);
+        let cur = self.b.build_load(ptr_ty, fp_g, "fp").map_err(llvm_err)?.into_pointer_value();
+        self.b.build_return(Some(&cur)).map_err(llvm_err)?;
+
+        self.b.position_at_end(do_open);
+        self.b.build_store(init_g, i32_ty.const_int(1, false)).map_err(llvm_err)?;
+        let env_name = self
+            .b
+            .build_global_string_ptr("BURDIN_ALLOC_PROFILE_OUT", "prof.env")
+            .map_err(llvm_err)?
+            .as_pointer_value();
+        let path = self.call(getenv, &[env_name.into()])?.expect("getenv returns ptr").into_pointer_value();
+        let null = self.b.build_is_null(path, "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(null, ret_existing, open_file).map_err(llvm_err)?;
+
+        self.b.position_at_end(open_file);
+        let mode = self.b.build_global_string_ptr("wb", "prof.mode").map_err(llvm_err)?.as_pointer_value();
+        let opened = self.call(fopen, &[path.into(), mode.into()])?.expect("fopen returns ptr").into_pointer_value();
+        self.b.build_store(fp_g, opened).map_err(llvm_err)?;
+        self.b.build_return(Some(&opened)).map_err(llvm_err)?;
+        Ok(f)
+    }
+
+    fn prof_flush_fn(&mut self) -> GenResult<FunctionValue<'ctx>> {
+        let (i32_ty, ptr_ty) = (self.i32(), self.ptr_ty);
+        let fclose = libc(self.module, "fclose", i32_ty.fn_type(&[ptr_ty.into()], false));
+        let f = self.function("burdin_rt_prof_flush", self.cx.void_type().fn_type(&[], false));
+        let fp_g = self.module.get_global("burdin_rt_prof_fp").expect("prof_fp").as_pointer_value();
+        self.lock_global("burdin_rt_prof_lock")?;
+        let fp = self.b.build_load(ptr_ty, fp_g, "fp").map_err(llvm_err)?.into_pointer_value();
+        let null = self.b.build_is_null(fp, "").map_err(llvm_err)?;
+        let close = self.block(f, "close");
+        let done = self.block(f, "done");
+        self.b.build_conditional_branch(null, done, close).map_err(llvm_err)?;
+
+        self.b.position_at_end(close);
+        self.call(fclose, &[fp.into()])?;
+        self.b.build_store(fp_g, ptr_ty.const_null()).map_err(llvm_err)?;
+        self.b.build_unconditional_branch(done).map_err(llvm_err)?;
+
+        self.b.position_at_end(done);
+        self.unlock_global("burdin_rt_prof_lock")?;
+        self.b.build_return(None).map_err(llvm_err)?;
+        Ok(f)
+    }
+
+    fn prof_write_frames_fn(&mut self) -> GenResult<FunctionValue<'ctx>> {
+        let (i32_ty, i64_ty, usize_ty, ptr_ty) = (self.i32(), self.i64(), self.usize_ty, self.ptr_ty);
+        let fwrite = libc(
+            self.module,
+            "fwrite",
+            usize_ty.fn_type(&[ptr_ty.into(), usize_ty.into(), usize_ty.into(), ptr_ty.into()], false),
+        );
+        let frame_info = self.module.get_function("burdin_rt_frame_info").unwrap_or_else(|| {
+            self.module.add_function(
+                "burdin_rt_frame_info",
+                ptr_ty.fn_type(&[i64_ty.into()], false),
+                Some(Linkage::External),
+            )
+        });
+        let f = self.function(
+            "burdin_rt_prof_write_frames",
+            self.cx.void_type().fn_type(&[ptr_ty.into(), ptr_ty.into(), usize_ty.into()], false),
+        );
+        let (fp, site, site_len) = (Self::ptr_param(f, 0), Self::ptr_param(f, 1), Self::int_param(f, 2));
+
+        // Write `site_len: u32` and `site` bytes.
+        let site_len_u32 = self.b.build_int_truncate(site_len, i32_ty, "site.len32").map_err(llvm_err)?;
+        self.prof_fwrite_u32(fwrite, fp, site_len_u32)?;
+        let site_nonempty =
+            self.b.build_int_compare(IntPredicate::NE, site_len, usize_ty.const_zero(), "").map_err(llvm_err)?;
+        let write_site = self.block(f, "write.site");
+        let after_site = self.block(f, "after.site");
+        self.b.build_conditional_branch(site_nonempty, write_site, after_site).map_err(llvm_err)?;
+        self.b.position_at_end(write_site);
+        self.call(fwrite, &[site.into(), usize_ty.const_int(1, false).into(), site_len.into(), fp.into()])?;
+        self.b.build_unconditional_branch(after_site).map_err(llvm_err)?;
+        self.b.position_at_end(after_site);
+
+        // Capture raw stack frames.
+        let buf = self.b.build_alloca(ptr_ty.array_type(BACKTRACE_FRAMES), "frames").map_err(llvm_err)?;
+        let n = if self.windows {
+            let capture = libc(
+                self.module,
+                "RtlCaptureStackBackTrace",
+                self.cx.i16_type().fn_type(&[i32_ty.into(), i32_ty.into(), ptr_ty.into(), ptr_ty.into()], false),
+            );
+            let raw = self
+                .call(
+                    capture,
+                    &[
+                        i32_ty.const_int(3, false).into(),
+                        i32_ty.const_int(u64::from(BACKTRACE_FRAMES), false).into(),
+                        buf.into(),
+                        ptr_ty.const_null().into(),
+                    ],
+                )?
+                .expect("RtlCaptureStackBackTrace returns count")
+                .into_int_value();
+            self.b.build_int_z_extend(raw, i32_ty, "n").map_err(llvm_err)?
+        } else {
+            let backtrace = libc(self.module, "backtrace", i32_ty.fn_type(&[ptr_ty.into(), i32_ty.into()], false));
+            self.call(backtrace, &[buf.into(), i32_ty.const_int(u64::from(BACKTRACE_FRAMES), false).into()])?
+                .expect("backtrace returns count")
+                .into_int_value()
+        };
+
+        // Pass 1: symbolize via `burdin_rt_frame_info` and collect non-null entries into `entries`.
+        let entries = self.b.build_alloca(ptr_ty.array_type(BACKTRACE_FRAMES), "entries").map_err(llvm_err)?;
+        let idx = self.b.build_alloca(i32_ty, "idx").map_err(llvm_err)?;
+        let count = self.b.build_alloca(i32_ty, "count").map_err(llvm_err)?;
+        let start_idx = if self.windows { i32_ty.const_zero() } else { i32_ty.const_int(3, false) };
+        self.b.build_store(idx, start_idx).map_err(llvm_err)?;
+        self.b.build_store(count, i32_ty.const_zero()).map_err(llvm_err)?;
+
+        let p1_hdr = self.block(f, "p1.hdr");
+        let p1_body = self.block(f, "p1.body");
+        let p1_known = self.block(f, "p1.known");
+        let p1_next = self.block(f, "p1.next");
+        let p2_start = self.block(f, "p2.start");
+        self.b.build_unconditional_branch(p1_hdr).map_err(llvm_err)?;
+
+        self.b.position_at_end(p1_hdr);
+        let i = self.b.build_load(i32_ty, idx, "i").map_err(llvm_err)?.into_int_value();
+        let more = self.b.build_int_compare(IntPredicate::SLT, i, n, "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(more, p1_body, p2_start).map_err(llvm_err)?;
+
+        self.b.position_at_end(p1_body);
+        let slot = unsafe { self.b.build_in_bounds_gep(ptr_ty, buf, &[i], "") }.map_err(llvm_err)?;
+        let frame = self.b.build_load(ptr_ty, slot, "").map_err(llvm_err)?.into_pointer_value();
+        let addr = self.b.build_ptr_to_int(frame, i64_ty, "addr").map_err(llvm_err)?;
+        let info = self.call(frame_info, &[addr.into()])?.expect("frame_info returns ptr").into_pointer_value();
+        let is_null = self.b.build_is_null(info, "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(is_null, p1_next, p1_known).map_err(llvm_err)?;
+
+        self.b.position_at_end(p1_known);
+        let c = self.b.build_load(i32_ty, count, "c").map_err(llvm_err)?.into_int_value();
+        let dst = unsafe { self.b.build_in_bounds_gep(ptr_ty, entries, &[c], "") }.map_err(llvm_err)?;
+        self.b.build_store(dst, info).map_err(llvm_err)?;
+        let c1 = self.b.build_int_add(c, i32_ty.const_int(1, false), "").map_err(llvm_err)?;
+        self.b.build_store(count, c1).map_err(llvm_err)?;
+        let entry_ty = self.frame_entry_ty();
+        let stop_ptr = self.b.build_struct_gep(entry_ty, info, 6, "stop.ptr").map_err(llvm_err)?;
+        let stop = self.b.build_load(self.cx.bool_type(), stop_ptr, "stop").map_err(llvm_err)?.into_int_value();
+        self.b.build_conditional_branch(stop, p2_start, p1_next).map_err(llvm_err)?;
+
+        self.b.position_at_end(p1_next);
+        let i1 = self.b.build_int_add(i, i32_ty.const_int(1, false), "").map_err(llvm_err)?;
+        self.b.build_store(idx, i1).map_err(llvm_err)?;
+        self.b.build_unconditional_branch(p1_hdr).map_err(llvm_err)?;
+
+        // Pass 2: write `count: u32` and each entry's `(name, file, line)`.
+        self.b.position_at_end(p2_start);
+        let total = self.b.build_load(i32_ty, count, "total").map_err(llvm_err)?.into_int_value();
+        self.prof_fwrite_u32(fwrite, fp, total)?;
+        self.b.build_store(idx, i32_ty.const_zero()).map_err(llvm_err)?;
+        let p2_hdr = self.block(f, "p2.hdr");
+        let p2_body = self.block(f, "p2.body");
+        let p2_file = self.block(f, "p2.file");
+        let p2_after_file = self.block(f, "p2.after_file");
+        let done = self.block(f, "done");
+        self.b.build_unconditional_branch(p2_hdr).map_err(llvm_err)?;
+
+        self.b.position_at_end(p2_hdr);
+        let j = self.b.build_load(i32_ty, idx, "j").map_err(llvm_err)?.into_int_value();
+        let more2 = self.b.build_int_compare(IntPredicate::SLT, j, total, "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(more2, p2_body, done).map_err(llvm_err)?;
+
+        self.b.position_at_end(p2_body);
+        let eslot = unsafe { self.b.build_in_bounds_gep(ptr_ty, entries, &[j], "") }.map_err(llvm_err)?;
+        let info = self.b.build_load(ptr_ty, eslot, "info").map_err(llvm_err)?.into_pointer_value();
+        let name_ptr_p = self.b.build_struct_gep(entry_ty, info, 1, "").map_err(llvm_err)?;
+        let name_len_p = self.b.build_struct_gep(entry_ty, info, 2, "").map_err(llvm_err)?;
+        let file_ptr_p = self.b.build_struct_gep(entry_ty, info, 3, "").map_err(llvm_err)?;
+        let file_len_p = self.b.build_struct_gep(entry_ty, info, 4, "").map_err(llvm_err)?;
+        let line_p = self.b.build_struct_gep(entry_ty, info, 5, "").map_err(llvm_err)?;
+        let name_ptr = self.b.build_load(ptr_ty, name_ptr_p, "").map_err(llvm_err)?.into_pointer_value();
+        let name_len = self.b.build_load(usize_ty, name_len_p, "").map_err(llvm_err)?.into_int_value();
+        let file_ptr = self.b.build_load(ptr_ty, file_ptr_p, "").map_err(llvm_err)?.into_pointer_value();
+        let file_len = self.b.build_load(usize_ty, file_len_p, "").map_err(llvm_err)?.into_int_value();
+        let line = self.b.build_load(i32_ty, line_p, "").map_err(llvm_err)?.into_int_value();
+
+        let name_len32 = self.b.build_int_truncate(name_len, i32_ty, "").map_err(llvm_err)?;
+        self.prof_fwrite_u32(fwrite, fp, name_len32)?;
+        self.call(fwrite, &[name_ptr.into(), usize_ty.const_int(1, false).into(), name_len.into(), fp.into()])?;
+
+        let file_len32 = self.b.build_int_truncate(file_len, i32_ty, "").map_err(llvm_err)?;
+        self.prof_fwrite_u32(fwrite, fp, file_len32)?;
+        let has_file =
+            self.b.build_int_compare(IntPredicate::NE, file_len, usize_ty.const_zero(), "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(has_file, p2_file, p2_after_file).map_err(llvm_err)?;
+
+        self.b.position_at_end(p2_file);
+        self.call(fwrite, &[file_ptr.into(), usize_ty.const_int(1, false).into(), file_len.into(), fp.into()])?;
+        self.b.build_unconditional_branch(p2_after_file).map_err(llvm_err)?;
+
+        self.b.position_at_end(p2_after_file);
+        self.prof_fwrite_u32(fwrite, fp, line)?;
+        let j1 = self.b.build_int_add(j, i32_ty.const_int(1, false), "").map_err(llvm_err)?;
+        self.b.build_store(idx, j1).map_err(llvm_err)?;
+        self.b.build_unconditional_branch(p2_hdr).map_err(llvm_err)?;
+
+        self.b.position_at_end(done);
+        self.b.build_return(None).map_err(llvm_err)?;
+        Ok(f)
+    }
+
+    fn prof_alloc_fn(
+        &mut self,
+        prof_open: FunctionValue<'ctx>,
+        prof_write_frames: FunctionValue<'ctx>,
+    ) -> GenResult<FunctionValue<'ctx>> {
+        let (usize_ty, i64_ty, ptr_ty) = (self.usize_ty, self.i64(), self.ptr_ty);
+        let fwrite = libc(
+            self.module,
+            "fwrite",
+            usize_ty.fn_type(&[ptr_ty.into(), usize_ty.into(), usize_ty.into(), ptr_ty.into()], false),
+        );
+        let f = self.function(
+            "burdin_rt_prof_alloc",
+            self.cx.void_type().fn_type(&[ptr_ty.into(), usize_ty.into(), ptr_ty.into(), usize_ty.into()], false),
+        );
+        let (ptr, size, site, site_len) =
+            (Self::ptr_param(f, 0), Self::int_param(f, 1), Self::ptr_param(f, 2), Self::int_param(f, 3));
+        self.lock_global("burdin_rt_prof_lock")?;
+        let fp = self.call(prof_open, &[])?.expect("prof_open returns ptr").into_pointer_value();
+        let null = self.b.build_is_null(fp, "").map_err(llvm_err)?;
+        let record = self.block(f, "record");
+        let done = self.block(f, "done");
+        self.b.build_conditional_branch(null, done, record).map_err(llvm_err)?;
+
+        self.b.position_at_end(record);
+        self.prof_fwrite_u8(fwrite, fp, 1)?;
+        let ptr_u64 = self.b.build_ptr_to_int(ptr, i64_ty, "").map_err(llvm_err)?;
+        let size_u64 = self.b.build_int_z_extend(size, i64_ty, "").map_err(llvm_err)?;
+        self.prof_fwrite_u64(fwrite, fp, ptr_u64)?;
+        self.prof_fwrite_u64(fwrite, fp, size_u64)?;
+        self.call(prof_write_frames, &[fp.into(), site.into(), site_len.into()])?;
+        self.b.build_unconditional_branch(done).map_err(llvm_err)?;
+
+        self.b.position_at_end(done);
+        self.unlock_global("burdin_rt_prof_lock")?;
+        self.b.build_return(None).map_err(llvm_err)?;
+        Ok(f)
+    }
+
+    fn prof_realloc_fn(
+        &mut self,
+        prof_open: FunctionValue<'ctx>,
+        prof_write_frames: FunctionValue<'ctx>,
+    ) -> GenResult<FunctionValue<'ctx>> {
+        let (usize_ty, i64_ty, ptr_ty) = (self.usize_ty, self.i64(), self.ptr_ty);
+        let fwrite = libc(
+            self.module,
+            "fwrite",
+            usize_ty.fn_type(&[ptr_ty.into(), usize_ty.into(), usize_ty.into(), ptr_ty.into()], false),
+        );
+        let f = self.function(
+            "burdin_rt_prof_realloc",
+            self.cx
+                .void_type()
+                .fn_type(&[ptr_ty.into(), ptr_ty.into(), usize_ty.into(), ptr_ty.into(), usize_ty.into()], false),
+        );
+        let (old_ptr, new_ptr, size, site, site_len) = (
+            Self::ptr_param(f, 0),
+            Self::ptr_param(f, 1),
+            Self::int_param(f, 2),
+            Self::ptr_param(f, 3),
+            Self::int_param(f, 4),
+        );
+        self.lock_global("burdin_rt_prof_lock")?;
+        let fp = self.call(prof_open, &[])?.expect("prof_open returns ptr").into_pointer_value();
+        let null = self.b.build_is_null(fp, "").map_err(llvm_err)?;
+        let record = self.block(f, "record");
+        let done = self.block(f, "done");
+        self.b.build_conditional_branch(null, done, record).map_err(llvm_err)?;
+
+        self.b.position_at_end(record);
+        self.prof_fwrite_u8(fwrite, fp, 2)?;
+        let old_u64 = self.b.build_ptr_to_int(old_ptr, i64_ty, "").map_err(llvm_err)?;
+        let new_u64 = self.b.build_ptr_to_int(new_ptr, i64_ty, "").map_err(llvm_err)?;
+        let size_u64 = self.b.build_int_z_extend(size, i64_ty, "").map_err(llvm_err)?;
+        self.prof_fwrite_u64(fwrite, fp, old_u64)?;
+        self.prof_fwrite_u64(fwrite, fp, new_u64)?;
+        self.prof_fwrite_u64(fwrite, fp, size_u64)?;
+        self.call(prof_write_frames, &[fp.into(), site.into(), site_len.into()])?;
+        self.b.build_unconditional_branch(done).map_err(llvm_err)?;
+
+        self.b.position_at_end(done);
+        self.unlock_global("burdin_rt_prof_lock")?;
+        self.b.build_return(None).map_err(llvm_err)?;
+        Ok(f)
+    }
+
+    fn prof_free_fn(&mut self, prof_open: FunctionValue<'ctx>) -> GenResult<FunctionValue<'ctx>> {
+        let (usize_ty, i64_ty, ptr_ty) = (self.usize_ty, self.i64(), self.ptr_ty);
+        let fwrite = libc(
+            self.module,
+            "fwrite",
+            usize_ty.fn_type(&[ptr_ty.into(), usize_ty.into(), usize_ty.into(), ptr_ty.into()], false),
+        );
+        let f = self.function("burdin_rt_prof_free", self.cx.void_type().fn_type(&[ptr_ty.into()], false));
+        let ptr = Self::ptr_param(f, 0);
+        let ptr_null = self.b.build_is_null(ptr, "").map_err(llvm_err)?;
+        let ret_null = self.block(f, "ret.null");
+        let work = self.block(f, "work");
+        let record = self.block(f, "record");
+        let done = self.block(f, "done");
+        self.b.build_conditional_branch(ptr_null, ret_null, work).map_err(llvm_err)?;
+
+        self.b.position_at_end(ret_null);
+        self.b.build_return(None).map_err(llvm_err)?;
+
+        self.b.position_at_end(work);
+        self.lock_global("burdin_rt_prof_lock")?;
+        let fp = self.call(prof_open, &[])?.expect("prof_open returns ptr").into_pointer_value();
+        let null = self.b.build_is_null(fp, "").map_err(llvm_err)?;
+        self.b.build_conditional_branch(null, done, record).map_err(llvm_err)?;
+
+        self.b.position_at_end(record);
+        self.prof_fwrite_u8(fwrite, fp, 3)?;
+        let ptr_u64 = self.b.build_ptr_to_int(ptr, i64_ty, "").map_err(llvm_err)?;
+        self.prof_fwrite_u64(fwrite, fp, ptr_u64)?;
+        self.b.build_unconditional_branch(done).map_err(llvm_err)?;
+
+        self.b.position_at_end(done);
+        self.unlock_global("burdin_rt_prof_lock")?;
+        self.b.build_return(None).map_err(llvm_err)?;
+        Ok(f)
+    }
+
     /// `alloc(size, site, site_len)`: a block of at least one byte for `Heap<T>`, a container, a `Shared<T>`, a
     /// box, or a `String`, or a panic. In a test build the checking allocator records the block and its source
     /// site, so `free` can detect a double free and the test can report a leak (`spec/allocators.md`, AL9).
@@ -3459,6 +3904,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             self.unlock_global("burdin_rt_live_lock")?;
             self.offset(p, usize_ty.const_int(HEADER, false))?
         } else {
+            if let Some(prof) = self.prof_alloc {
+                self.call(prof, &[p.into(), size.into(), site.into(), site_len.into()])?;
+            }
             p
         };
         self.b.build_unconditional_branch(done).map_err(llvm_err)?;
@@ -3485,6 +3933,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let f = self.function("burdin_rt_free", void.fn_type(&[ptr_ty.into()], false));
         let ptr = Self::ptr_param(f, 0);
         if !self.checking {
+            if let Some(prof) = self.prof_free {
+                self.call(prof, &[ptr.into()])?;
+            }
             self.call(libc_free, &[ptr.into()])?;
             self.b.build_return(None).map_err(llvm_err)?;
             return Ok(f);
@@ -3654,6 +4105,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
                 self.b.build_unreachable().map_err(llvm_err)?;
             }
             self.b.position_at_end(done);
+            if let Some(prof) = self.prof_realloc {
+                self.call(prof, &[ptr.into(), p.into(), size.into(), site.into(), site_len.into()])?;
+            }
             self.b.build_return(Some(&p)).map_err(llvm_err)?;
             return Ok(f);
         }
@@ -9615,7 +10069,7 @@ mod tests {
             let ptr = cx.ptr_type(AddressSpace::default());
             let usize_ty = cx.i64_type();
             let string_ty = cx.struct_type(&[ptr.into(), usize_ty.into(), usize_ty.into()], false);
-            generate(&cx, &module, usize_ty, string_ty, windows, false, false, false)
+            generate(&cx, &module, usize_ty, string_ty, windows, false, false, false, false)
                 .expect("the runtime is generated");
             let symbol = if windows { "_open" } else { "open" };
             let open = module.get_function(symbol).unwrap_or_else(|| panic!("{symbol} is declared"));
@@ -9743,7 +10197,7 @@ mod tests {
                 let ptr = cx.ptr_type(AddressSpace::default());
                 let usize_ty = cx.i64_type();
                 let string_ty = cx.struct_type(&[ptr.into(), usize_ty.into(), usize_ty.into()], false);
-                generate(&cx, &module, usize_ty, string_ty, windows, false, false, checking)
+                generate(&cx, &module, usize_ty, string_ty, windows, false, false, checking, false)
                     .unwrap_or_else(|e| panic!("generating the runtime (windows={windows}) failed: {e}"));
                 module.verify().unwrap_or_else(|e| {
                     panic!("the runtime (windows={windows}, checking={checking}) does not verify: {e}")
@@ -9888,7 +10342,7 @@ mod tests {
         let ptr_ty = cx.ptr_type(AddressSpace::default());
         let usize_ty = cx.i64_type();
         let string_ty = cx.struct_type(&[ptr_ty.into(), usize_ty.into(), usize_ty.into()], false);
-        generate(&cx, &module, usize_ty, string_ty, true, false, false, false).expect("the runtime generates");
+        generate(&cx, &module, usize_ty, string_ty, true, false, false, false, false).expect("the runtime generates");
         let ir = module.print_to_string().to_string();
         let guarantee =
             ir.find("call i32 @SetThreadStackGuarantee").expect("the Windows guard reserves a stack guarantee");

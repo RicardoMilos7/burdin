@@ -5,6 +5,7 @@
 //! top of tests/run_tests.py.
 
 mod add;
+mod alloc_profile;
 mod artifact;
 mod asm;
 mod bench_runner;
@@ -225,6 +226,10 @@ pub(crate) struct Args {
     pub(crate) sample_count: Option<u32>,
     /// `--sample-time <ms>`: the target duration of one sample.
     pub(crate) sample_time_ms: Option<u64>,
+    /// `--profile-alloc`: install the tracking allocation profiler and print a report at exit (`burdin run`).
+    pub(crate) profile_alloc: bool,
+    /// `--profile-alloc-flamegraph <path>`: also write the folded flame-graph stacks to this file.
+    pub(crate) profile_alloc_flamegraph: Option<PathBuf>,
 }
 
 /// The report format of `burdin test` (`--format`).
@@ -503,6 +508,14 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                 }
                 args.profile_time = Some(seconds);
             }
+            "--profile-alloc" => {
+                args.profile_alloc = flag_without_value(a, inline)?;
+            }
+            "--profile-alloc-flamegraph" => {
+                let value = option_value(&mut it, inline, a, "a file path")?;
+                args.profile_alloc = true;
+                args.profile_alloc_flamegraph = Some(PathBuf::from(value));
+            }
             "--warmup" => {
                 let value = option_value(&mut it, inline, a, "a number of milliseconds")?;
                 let ms: u64 =
@@ -633,6 +646,9 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     }
     let tests = args.command == "test";
     let benches = args.command == "bench";
+    if (args.profile_alloc || args.profile_alloc_flamegraph.is_some()) && args.command != "run" {
+        return Err("`--profile-alloc` and `--profile-alloc-flamegraph` are only valid for `burdin run`".to_string());
+    }
     if args.diagnostics.quiet && !matches!(args.command.as_str(), "build" | "run") {
         return Err("`--quiet` is only valid for `burdin build`, `burdin run`, and `burdin check`".to_string());
     }
@@ -999,7 +1015,8 @@ fn driver_main() -> ExitCode {
     });
     let options = CompileOptions {
         profile: args.profile.clone(),
-        debug: args.debug,
+        debug: args.debug || args.profile_alloc,
+        profile_alloc: args.profile_alloc,
         strip: args.strip,
         lto: args.lto,
         pgo_generate: args.pgo_generate,
@@ -1214,13 +1231,25 @@ fn run(args: &Args, options: &CompileOptions) -> ExitCode {
         Ok(compiled) => compiled.exe,
         Err(code) => return code,
     };
-    let status = match Command::new(&exe).args(&args.program_args).status() {
+    let trace_path = args.profile_alloc.then(|| dir.path.join("alloc_profile.bin"));
+    let mut cmd = Command::new(&exe);
+    cmd.args(&args.program_args);
+    if let Some(ref trace) = trace_path {
+        cmd.env("BURDIN_ALLOC_PROFILE_OUT", trace);
+    }
+    let status = match cmd.status() {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: cannot run {}: {e}", exe.display());
             return ExitCode::from(2);
         }
     };
+    if let Some(ref trace) = trace_path
+        && let Err(e) = alloc_profile::finish(trace, args.profile_alloc_flamegraph.as_deref())
+    {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     ExitCode::from(exit_code_of(status))
 }
 
@@ -1248,6 +1277,8 @@ pub(crate) struct CompileOptions<'a> {
     pub(crate) profile: profile::Profile,
     /// Emit source-level debug information.
     pub(crate) debug: bool,
+    /// Install the allocation-profiling tracking allocator (`burdin run --profile-alloc`).
+    pub(crate) profile_alloc: bool,
     /// Strip the executable.
     pub(crate) strip: bool,
     /// Emit bitcode and link with `-flto`.
@@ -1988,6 +2019,7 @@ fn emit_program_cached(
         sanitize: options.sanitize,
         object_cache,
         library: matches!(product, Product::Library(_)),
+        profile_alloc: options.profile_alloc,
     };
     // A large program is split into codegen units compiled on several threads, one object each (issue #334).
     let started = std::time::Instant::now();

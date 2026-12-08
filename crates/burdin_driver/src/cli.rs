@@ -622,6 +622,12 @@ fn run() -> Command {
                 offline(),
                 link_lib(),
                 sanitize(),
+                flag("profile-alloc", "Profile heap allocations and print a report at exit (implies -g)"),
+                option(
+                    "profile-alloc-flamegraph",
+                    "path",
+                    "Write the allocation profile in folded flame-graph format to this file (implies --profile-alloc)",
+                ),
                 compile_jobs(),
                 const_steps(),
             ])

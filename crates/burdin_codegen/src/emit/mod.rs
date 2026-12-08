@@ -228,6 +228,8 @@ pub(crate) struct ProfileFlags {
     pub(crate) packages: Vec<crate::PackageFlags>,
     /// A library rather than a program (`spec/library.md`).
     pub(crate) library: bool,
+    /// Install the allocation-profiling tracking allocator (`burdin run --profile-alloc`).
+    pub(crate) profile_alloc: bool,
 }
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
@@ -256,7 +258,17 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         // A library has no test entry point either, so it is not a `burdin test` build (`spec/library.md`, LB6).
         let checking =
             !flags.library && program.main.is_none() && program.benches.is_empty() && program.fuzz_target.is_none();
-        let rt = runtime::generate(cx, module, usize_ty, string_ty, windows, darwin, aarch64, checking)?;
+        let rt = runtime::generate(
+            cx,
+            module,
+            usize_ty,
+            string_ty,
+            windows,
+            darwin,
+            aarch64,
+            checking,
+            flags.profile_alloc && !checking,
+        )?;
         Ok(Codegen {
             cx,
             module,

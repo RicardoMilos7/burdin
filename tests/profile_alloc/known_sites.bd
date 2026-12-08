@@ -1,0 +1,35 @@
+// Fixture for `burdin run --profile-alloc` (issue #633):
+// - `make_large` allocates one 256-byte block and frees it (peak live memory).
+// - `short_lived_loop` performs 6 short-lived allocations in a loop (detected as short-lived loop churn).
+// - `make_leak` allocates one 64-byte block and intentionally leaks it.
+
+fn make_large() {
+    unsafe {
+        let p = __alloc(256, 8)
+        __dealloc(p, 256, 8)
+    }
+}
+
+fn short_lived_loop() {
+    let mut i = 0
+    while i < 6 {
+        unsafe {
+            let p = __alloc(32, 8)
+            __dealloc(p, 32, 8)
+        }
+        i = i + 1
+    }
+}
+
+fn make_leak() {
+    unsafe {
+        let _leaked = __alloc(64, 8)
+    }
+}
+
+fn main() {
+    make_large()
+    short_lived_loop()
+    make_leak()
+    println("ok")
+}

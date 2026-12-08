@@ -267,6 +267,7 @@ fn run_script(
     let nested = CompileOptions {
         profile: profile.clone(),
         debug: false,
+        profile_alloc: false,
         strip: false,
         lto: false,
         pgo_generate: false,

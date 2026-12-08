@@ -28,9 +28,19 @@ order.
 
 ```console
 $ burdin run hello.bd
+$ burdin run --profile-alloc hello.bd
+$ burdin run --profile-alloc-flamegraph alloc.folded hello.bd
 $ burdin build -o hello hello.bd
 $ burdin check .
 ```
+
+### Profiling allocations
+
+`burdin run --profile-alloc` installs the tracking allocation profiler as the default allocator (implying `-g` for
+symbolized Burdin call stacks) and prints a report to standard error at exit: total allocations and bytes, peak live
+memory and when it occurred, top call sites by bytes, short-lived allocations in loops, and leaks. Pass
+`--profile-alloc-flamegraph <path>` to also write folded stacks (`frame1;frame2;... <bytes>`) for flame-graph viewers
+such as `flamegraph.pl`, `inferno`, or `speedscope`.
 
 ### Building for another platform
 

@@ -1,0 +1,3 @@
+main;make_large (tests/profile_alloc/known_sites.bd:8:17) 256
+main;make_leak (tests/profile_alloc/known_sites.bd:26:23) 64
+main;short_lived_loop (tests/profile_alloc/known_sites.bd:17:21) 192

@@ -24,6 +24,7 @@ pub(crate) fn run(target: &Path, out: &Path, guard: Option<&str>, diagnostics: &
     let options = CompileOptions {
         profile: crate::profile::Profile::dev(),
         debug: false,
+        profile_alloc: false,
         strip: false,
         lto: false,
         pgo_generate: false,
