@@ -216,10 +216,12 @@ Tests: `write_while_borrowed`, `two_mut_refs`, `shared_and_mut_ref`, `move_while
 (all in `m06_conventions`).
 
 **RF4 Copying.** `&T`, `str`, `[T]`, and `CPtr<T>` are Copy without deriving anything: reading one copies it, and it
-stays usable. `&mut T` is not: assigning it to another local, returning it, or storing it in a struct moves it, and
-using the moved value is E0100. Passing it where a `&mut T` is expected, or dereferencing it with `*`, reborrows it,
-so it stays usable afterwards (`*m = *m + 5` then `x`; passing `m` to another `&mut` parameter).
-Tests: `m06_conventions/unit/src/references_basic`, `m06_conventions/unit/src/views_are_copy`, `mut_ref_move_then_use`, `m06_conventions/unit/src/str_views`, `m06_conventions/unit/src/slice_views`.
+stays usable. `&mut T` is not: assigning it to another local without a type (`let b = a`), returning it, or storing
+it in a struct moves it, and using the moved value is E0100. Passing it where a `&mut T` is expected, or dereferencing
+it with `*`, reborrows it, so it stays usable afterwards (`*m = *m + 5` then `x`; passing `m` to another `&mut`
+parameter). A place of type `&mut T` passed to a closure or function value whose parameter is `&mut T`, or bound by a
+`let` annotated `&mut T`, is reborrowed the same way, as `&mut *m` for that use (`reference-parameters.md`, BP10).
+Tests: `m06_conventions/unit/src/references_basic`, `m06_conventions/unit/src/views_are_copy`, `mut_ref_move_then_use`, `m06_conventions/unit/src/str_views`, `m06_conventions/unit/src/slice_views`, `edition2027/unit/src/generics_and_closures`, `edition2027/reborrow_errors`.
 
 **RF5 Borrows through a call.** An argument is borrowed for the duration of the call (shared for a read-only parameter,
 mutable for a `mut` parameter). If the result type is second-class and the callee's signature derives it from that parameter (RT),

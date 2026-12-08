@@ -57,6 +57,8 @@ impl FnCx<'_> {
                     let init = match &declared {
                         Some(d) => {
                             let init = self.coerce_arg(init, d);
+                            // `let q: &mut T = p` reborrows a `&mut` place instead of moving it (BP10).
+                            let init = self.reborrow_mut(init, d);
                             let origin_msg = format!("expected `{d}` due to this type annotation");
                             let origin = ty.as_ref().map(|t| (t.span, origin_msg.as_str()));
                             self.expect_ty_from(init, d, origin)

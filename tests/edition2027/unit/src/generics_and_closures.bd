@@ -83,6 +83,65 @@ test "a function value borrows a temporary argument for the call" {
     assert_eq(g(&mut String.from("hey")), 4)?
 }
 
+// BP10 (issue #1277): a `&mut` place passed where a value of type `&mut T` is expected is reborrowed for that use,
+// not moved, so the parameter is usable after the call.
+
+fn bump(p: &mut Point) {
+    p.x += 1
+}
+
+fn twice(p: &mut Point, f: FnMut(&mut Point)) {
+    let mut f = f
+    f(p)
+    f(p)
+    bump(p)
+    p.y += 100
+}
+
+fn through_value(p: &mut Point): i32 {
+    let g = bump
+    g(p)
+    g(p)
+    p.x
+}
+
+fn through_let(p: &mut Point) {
+    let q: &mut Point = p
+    q.x += 5
+    p.y += 1
+}
+
+test "a `&mut` parameter is reborrowed by a closure call" {
+    let mut p = Point { x: 0, y: 0 }
+    twice(&mut p, |q: &mut Point| { q.y += 1 })
+    assert_eq(p.x, 1)?
+    assert_eq(p.y, 102)?
+}
+
+test "a `&mut` parameter is reborrowed by a function-value call" {
+    let mut p = Point { x: 0, y: 0 }
+    assert_eq(through_value(&mut p), 2)?
+    assert_eq(p.x, 2)?
+}
+
+test "a `&mut` parameter is reborrowed by an annotated `let`" {
+    let mut p = Point { x: 0, y: 0 }
+    through_let(&mut p)
+    assert_eq(p.x, 5)?
+    assert_eq(p.y, 1)?
+}
+
+test "a `&mut` local is reborrowed by a closure call" {
+    let mut p = Point { x: 0, y: 0 }
+    let r = &mut p
+    let mut f = |q: &mut Point| { q.x += 3 }
+    f(r)
+    f(r)
+    r.y = 7
+    assert_eq(p.x, 6)?
+    assert_eq(p.y, 7)?
+}
+
 test "a closure borrows a temporary argument for the call" {
     let h = |s: &String| s.len()
     assert_eq(h(&String.from("hello")), 5)?

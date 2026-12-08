@@ -80,7 +80,13 @@ so `for x in xs` and `for x in mut xs` keep IT1-IT15.
 
 **BP10 Closures and function values.** A closure's parameters are already owned (CL rules); a closure that borrows
 declares `|x: &T|`. A function value's type spells its parameters as written: `Fn(&T): U`, `FnMut(&mut T)`. The method
-value `Point.double` has type `Fn(&Point): i32` when `double` takes `&self`.
+value `Point.double` has type `Fn(&Point): i32` when `double` takes `&self`. A `&mut T` place (a `&mut` parameter, or a
+local or other place that holds a `&mut T`) used where a value of type `&mut T` is expected, as the argument of a
+closure or function value whose parameter is `&mut T` or the initializer of a `let` annotated `&mut T`, is reborrowed
+as `&mut *p` for that use instead of being moved, so `f(p)` with `f: FnMut(&mut T)` leaves `p` usable after the call
+(issue #1277). The reborrow is an ordinary exclusive borrow: the place is unusable while it is live, so another
+argument of the same call that reaches it is a conflict (`f(c, c.n)`). A temporary `&mut T` still moves, and a `&T`
+is `Copy`.
 
 **BP11 C and Rust interop.** An `extern` function's parameters are by value as in C; pointers stay `CPtr<T>`.
 `burdin bindgen` output does not change, and the Rust interop shim maps a Rust `&T`/`&mut T` parameter to a Burdin
@@ -145,16 +151,14 @@ registry) and in the conformance steps of `.github/workflows/ci.yml`.
 | BP3 call sites | `unit/src/call_sites.bd`; `call_site_errors` (E0003 and E0001 with their suggestions, each applied and the result checked); `exclusive_args` (E0113, E0110); `unit/src/generics_and_closures.bd` (a temporary borrowed through a function value and a closure); `unit/src/any_views.bd` and `any_view_errors` (a borrowed place viewed as an `any`) |
 | BP4 receivers | `unit/src/receivers.bd` (`self`, `&self`, `&mut self`, extension and interface methods, reborrowed receivers); `receiver_before_2027` (`&self` before 2027 is E0001) |
 | BP7 returned references | `unit/src/returned_refs.bd`; `owned_view` (E0122) |
-| BP8 generic code, BP10 closures and function values | `unit/src/generics_and_closures.bd` (`|x: &T|`, `Fn(&T): U`, the method value `Point.sum`) |
+| BP8 generic code, BP10 closures and function values | `unit/src/generics_and_closures.bd` (`|x: &T|`, `Fn(&T): U`, the method value `Point.sum`, a `&mut` parameter or local reborrowed by a closure call, a function-value call, and an annotated `let`); `reborrow_errors` (another argument of the call reaching the reborrowed place) |
 | BP12 the `own`, `mut`, and marker errors | `convention_errors` (E0001 and E0002 with their suggestions) |
 | BP12 item 2, the 2026 deprecations | `deprecated_2026` (parameters and call sites, every suggestion applied and the result checked), `deprecated_2026_receivers` |
 | BP12 item 4, the bridge | `bridge/old_calls_new` (a 2026 package calls a 2027 one), `bridge/new_calls_old` (a 2027 package calls a 2026 one); each also implements the other edition's interface |
 | BP12 item 3, BP13 the mechanical rewrite | `tests/fix/migrate_2027` and `tests/check_fix.py`: the migrated package equals `after`, checks cleanly under 2027, and prints what the 2026 package printed; it covers a derive, `clone`, `==`, `match`, an assignment through a `&mut` parameter, `mem.swap`, a formatter, a `Heap` parameter, a raw pointer, an owned chain over a view, and a generic call that borrows |
 | BP13, BP14 as `std` needs them | `unit/src/std_conventions.bd`: a generic call that borrows reaches a `Copy` impl, an owned chain over a view is moved once (`collect` into a `Set` and a `Map`), a `Heap` parameter is read through its reference |
 
-Known limits of the compiler part: a `&mut` parameter is a reference that stays in its parameter, so passing it where
-a *value* of type `&mut T` is moved (for example `f(p)` to a closure that takes `&mut T`) is E0101, and the reborrow is
-written `f(&mut *p)`. The official packages in `packages/` are at edition 2027 (#1271); the fixture copies in
+The official packages in `packages/` are at edition 2027 (#1271); the fixture copies in
 `tests/packages/official` stay at their editions and reach `std` through the bridge.
 
 **What the move of `std` (#1270) settled.** `std` is at edition 2027 (`std/burdin.toml`, `std_package()` in
