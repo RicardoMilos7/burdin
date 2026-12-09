@@ -1,0 +1,7 @@
+# Zed builds this extension for wasm32-wasip2 with whichever toolchain `cargo` resolves here. Without this file that is
+# the compiler's pinned toolchain (../../rust-toolchain.toml), which has no wasm target, so the build fails and the
+# extension's grammar and queries go stale. Keep `channel` equal to the compiler's pin.
+[toolchain]
+channel = "1.100.0"
+targets = ["wasm32-wasip2"]
+profile = "minimal"
