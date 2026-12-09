@@ -1,0 +1,126 @@
+// IEEE 754 binary16 (half-precision float) conversion for CBOR (RFC 8949).
+//
+// Supports exact decode to f32/f64, round-to-nearest-even encode from f32/f64,
+// and lossless shortest-representation checks for Core Deterministic Encoding
+// (RFC 8949 section 4.2.1).
+
+/// Converts an IEEE 754 binary16 bit pattern to `f32`.
+fn f16_to_f32(bits: u16): f32 {
+    let sign: u32 = ((bits >> 15) as u32) << 31
+    let exp: u32 = ((bits >> 10) & 0x1f) as u32
+    let mant: u32 = (bits & 0x03ff) as u32
+
+    if exp == 0 {
+        if mant == 0 {
+            return f32.from_bits(sign)
+        }
+        // Subnormal binary16 -> normal binary32
+        let mut m = mant
+        let mut e: u32 = 127 - 14
+        while (m & 0x0400) == 0 {
+            m = m << 1
+            e = e - 1
+        }
+        m = m & 0x03ff
+        return f32.from_bits(sign | (e << 23) | (m << 13))
+    }
+
+    if exp == 31 {
+        if mant == 0 {
+            return f32.from_bits(sign | 0x7f800000)
+        }
+        // Preserve NaN payload (quiet NaN)
+        return f32.from_bits(sign | 0x7fc00000 | (mant << 13))
+    }
+
+    let f32_exp: u32 = exp + (127 - 15)
+    f32.from_bits(sign | (f32_exp << 23) | (mant << 13))
+}
+
+/// Converts an IEEE 754 binary16 bit pattern to `f64`.
+fn f16_to_f64(bits: u16): f64 {
+    f16_to_f32(bits) as f64
+}
+
+/// Converts an `f32` to IEEE 754 binary16 bits using round-to-nearest-even.
+fn f32_to_f16(v: f32): u16 {
+    let bits = v.to_bits()
+    let sign: u16 = ((bits >> 16) & 0x8000) as u16
+    let exp: i32 = (((bits >> 23) & 0xff) as i32) - 127
+    let mant: u32 = bits & 0x007fffff
+
+    if exp == 128 {
+        if mant == 0 {
+            return sign | 0x7c00
+        }
+        // Canonical quiet NaN
+        return 0x7e00
+    }
+
+    if exp > 15 {
+        // Overflow to infinity
+        return sign | 0x7c00
+    }
+
+    if exp < -14 {
+        // Subnormal or underflow to zero
+        if exp < -25 {
+            return sign
+        }
+        let full_mant: u32 = mant | 0x00800000
+        let shift: u32 = (-14 - exp) as u32 + 13
+        let half_bit: u32 = (1 as u32) << (shift - 1)
+        let mask: u32 = ((1 as u32) << shift) - 1
+        let rem: u32 = full_mant & mask
+        let mut shifted: u32 = full_mant >> shift
+        if rem > half_bit || (rem == half_bit && (shifted & 1) != 0) {
+            shifted = shifted + 1
+        }
+        return sign | (shifted as u16)
+    }
+
+    // Normal binary16
+    let h_exp: u16 = ((exp + 15) as u16) << 10
+    let rem: u32 = mant & 0x1fff
+    let mut h_mant: u32 = mant >> 13
+    if rem > 0x1000 || (rem == 0x1000 && (h_mant & 1) != 0) {
+        h_mant = h_mant + 1
+        if h_mant == 0x0400 {
+            return sign | (h_exp + 0x0400)
+        }
+    }
+    sign | h_exp | (h_mant as u16)
+}
+
+/// Returns `Option.Some(bits)` if `v` can be represented losslessly as IEEE 754 binary16.
+/// Any NaN maps to the canonical quiet NaN `0x7e00` (RFC 8949 section 4.2.1).
+fn f64_to_f16_exact(v: f64): Option<u16> {
+    if v != v {
+        return Option.Some(0x7e00)
+    }
+    let f = v as f32
+    if (f as f64) != v {
+        return Option.None
+    }
+    let h = f32_to_f16(f)
+    let back = f16_to_f64(h)
+    if back.to_bits() == v.to_bits() {
+        Option.Some(h)
+    } else {
+        Option.None
+    }
+}
+
+/// Returns `Option.Some(f)` if `v` can be represented losslessly as IEEE 754 binary32.
+fn f64_to_f32_exact(v: f64): Option<f32> {
+    if v != v {
+        return Option.None
+    }
+    let f = v as f32
+    let back = f as f64
+    if back.to_bits() == v.to_bits() {
+        Option.Some(f)
+    } else {
+        Option.None
+    }
+}

@@ -420,6 +420,11 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_msgpack.py
 
+      # The `cbor` official package (issue #538): inline tests in debug/release and the RFC 8949 Appendix A fixtures.
+      - name: Check the cbor package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_cbor.py
+
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
       # writing), `burdin add toml`, and the official pin that `--locked` enforces.
@@ -959,6 +964,11 @@ jobs:
       - name: Check the msgpack package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_msgpack.py
+
+      # The `cbor` official package (issue #538): inline tests in debug/release and the RFC 8949 Appendix A fixtures.
+      - name: Check the cbor package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_cbor.py
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
@@ -1571,6 +1581,11 @@ jobs:
       - name: Check the msgpack package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_msgpack.py
+
+      # The `cbor` official package (issue #538): inline tests in debug/release and the RFC 8949 Appendix A fixtures.
+      - name: Check the cbor package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_cbor.py
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and

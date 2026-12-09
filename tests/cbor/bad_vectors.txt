@@ -1,0 +1,21 @@
+# Malformed / not-well-formed CBOR vectors (each must fail with a byte offset error)
+# Reserved additional info 28, 29, 30
+1c
+1d
+1e
+# Indefinite-length integer (major type 0 with ai=31)
+1f
+# Unexpected break stop code
+ff
+# Simple value < 32 in 1-byte form (0xf8 0x18)
+f818
+# Truncated u16 / text string / indefinite array
+1901
+646162
+9f0102
+# Invalid UTF-8 in text string
+62c328
+# Mixed chunk type in indefinite byte string (text chunk inside byte string)
+5f6161ff
+# Trailing bytes after valid value
+0102

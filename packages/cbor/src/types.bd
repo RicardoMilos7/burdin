@@ -1,0 +1,227 @@
+// CBOR data types, well-known tags, encoding modes, and safety limits (RFC 8949, issue #538).
+
+use float16.f16_to_f64
+
+/// Well-known CBOR semantic tags (RFC 8949 section 3.4).
+const TAG_DATETIME_STRING: u64 = 0
+const TAG_EPOCH_DATETIME: u64 = 1
+const TAG_UNSIGNED_BIGNUM: u64 = 2
+const TAG_NEGATIVE_BIGNUM: u64 = 3
+const TAG_DECIMAL_FRACTION: u64 = 4
+const TAG_URI: u64 = 32
+const TAG_SELF_DESCRIBE: u64 = 55799
+
+/// Controls how CBOR values are encoded on the wire.
+///
+/// - `Standard` (default): shortest integer and length encodings; floats keep
+///   their declared precision; map/struct entries are written in iteration order.
+/// - `Deterministic`: RFC 8949 section 4.2 Core Deterministic Encoding:
+///   shortest integers/lengths/tags, shortest lossless IEEE 754 float
+///   (binary16 -> binary32 -> binary64, canonical NaN `0xf97e00`), no
+///   indefinite-length items, and map/struct keys sorted in bytewise
+///   lexicographic order of their deterministic CBOR encodings.
+enum EncodeMode : Copy, Clone, Eq, Debug {
+    Standard,
+    Deterministic,
+}
+
+/// Resource limits enforced while decoding untrusted CBOR input.
+struct Limits : Copy, Clone, Eq, Debug {
+    /// Maximum nesting depth of arrays, maps, tags, structs, and enum payloads.
+    max_depth: usize,
+    /// Maximum length of a single byte string, text string, array, or map.
+    max_length: usize,
+    /// Maximum cumulative bytes/elements allocated across a single decode.
+    max_alloc: usize,
+}
+
+Limits {
+    /// Default limits: depth 128, max length 16 MiB, max alloc 64 MiB.
+    fn default(): Limits {
+        Limits {
+            max_depth: 128,
+            max_length: 16 * 1024 * 1024,
+            max_alloc: 64 * 1024 * 1024,
+        }
+    }
+
+    /// Creates custom limits.
+    fn new(max_depth: usize, max_length: usize, max_alloc: usize): Limits {
+        Limits { max_depth, max_length, max_alloc }
+    }
+}
+
+/// A dynamic CBOR value representing all major types 0-7 (RFC 8949).
+enum Value : Clone, Eq, Debug {
+    /// Major type 0: unsigned integer `0..=2^64-1`.
+    Unsigned(u64),
+    /// Major type 1: negative integer `-1 - n`, covering `-1..-2^64`.
+    Negative(u64),
+    /// Major type 2: byte string.
+    Bytes(List<u8>),
+    /// Major type 3: UTF-8 text string.
+    Text(String),
+    /// Major type 4: array of CBOR values.
+    Array(List<Value>),
+    /// Major type 5: map of `(key, value)` CBOR pairs.
+    Map(List<(Value, Value)>),
+    /// Major type 6: semantic tag wrapping a single inner value (stored in a 1-element list).
+    Tag(u64, List<Value>),
+    /// Major type 7, simple values 20 (`false`) and 21 (`true`).
+    Bool(bool),
+    /// Major type 7, simple value 22 (`null`).
+    Null,
+    /// Major type 7, simple value 23 (`undefined`).
+    Undefined,
+    /// Major type 7, unassigned simple value (`0..=19` or `32..=255`).
+    Simple(u8),
+    /// Major type 7, IEEE 754 binary16 stored as raw 16-bit pattern.
+    Float16(u16),
+    /// Major type 7, IEEE 754 binary32.
+    Float32(f32),
+    /// Major type 7, IEEE 754 binary64.
+    Float64(f64),
+}
+
+Value {
+    /// Constructs a `Value.Unsigned` or `Value.Negative` from a signed `i64`.
+    fn int(v: i64): Value {
+        if v >= 0 {
+            Value.Unsigned(v as u64)
+        } else {
+            // Avoid overflow for i64::MIN (-9223372036854775808):
+            // -1 - v == (-(v + 1)) as u64
+            let n: u64 = (-(v + 1)) as u64
+            Value.Negative(n)
+        }
+    }
+
+    /// Constructs a `Value.Tag` wrapping `inner`.
+    fn tagged(tag: u64, inner: Value): Value {
+        let mut items = List<Value>.with_capacity(1)
+        items.push(inner)
+        Value.Tag(tag, items)
+    }
+
+    /// Tag 0: standard RFC 3339 date/time string.
+    fn datetime_string(s: String): Value {
+        Value.tagged(TAG_DATETIME_STRING, Value.Text(s))
+    }
+
+    /// Tag 1: epoch-based date/time as integer seconds.
+    fn epoch_datetime(seconds: i64): Value {
+        Value.tagged(TAG_EPOCH_DATETIME, Value.int(seconds))
+    }
+
+    /// Tag 1: epoch-based date/time as floating-point seconds.
+    fn epoch_datetime_f64(seconds: f64): Value {
+        Value.tagged(TAG_EPOCH_DATETIME, Value.Float64(seconds))
+    }
+
+    /// Tag 2: unsigned bignum (big-endian magnitude bytes).
+    fn unsigned_bignum(bytes: List<u8>): Value {
+        Value.tagged(TAG_UNSIGNED_BIGNUM, Value.Bytes(bytes))
+    }
+
+    /// Tag 3: negative bignum (`-1 - n`, big-endian magnitude bytes).
+    fn negative_bignum(bytes: List<u8>): Value {
+        Value.tagged(TAG_NEGATIVE_BIGNUM, Value.Bytes(bytes))
+    }
+
+    /// Tag 4: decimal fraction `mantissa * 10^exponent`.
+    fn decimal_fraction(exponent: i64, mantissa: i64): Value {
+        let mut pair = List<Value>.with_capacity(2)
+        pair.push(Value.int(exponent))
+        pair.push(Value.int(mantissa))
+        Value.tagged(TAG_DECIMAL_FRACTION, Value.Array(pair))
+    }
+
+    /// Tag 32: URI text string.
+    fn uri(s: String): Value {
+        Value.tagged(TAG_URI, Value.Text(s))
+    }
+
+    /// Tag 55799: self-describe CBOR magic tag (`0xd9d9f7`).
+    fn self_describe(inner: Value): Value {
+        Value.tagged(TAG_SELF_DESCRIBE, inner)
+    }
+
+    fn is_null(&self): bool {
+        match *self {
+            Value.Null => true,
+            _ => false,
+        }
+    }
+
+    fn is_undefined(&self): bool {
+        match *self {
+            Value.Undefined => true,
+            _ => false,
+        }
+    }
+
+    fn as_bool(&self): Option<bool> {
+        match *self {
+            Value.Bool(v) => Option.Some(v),
+            _ => Option.None,
+        }
+    }
+
+    fn as_u64(&self): Option<u64> {
+        match *self {
+            Value.Unsigned(v) => Option.Some(v),
+            _ => Option.None,
+        }
+    }
+
+    fn as_i64(&self): Option<i64> {
+        let max_i64: u64 = 9223372036854775807
+        match *self {
+            Value.Unsigned(v) => {
+                if v <= max_i64 {
+                    Option.Some(v as i64)
+                } else {
+                    Option.None
+                }
+            }
+            Value.Negative(n) => {
+                if n <= max_i64 {
+                    Option.Some(-1 - (n as i64))
+                } else {
+                    Option.None
+                }
+            }
+            _ => Option.None,
+        }
+    }
+
+    fn as_f64(&self): Option<f64> {
+        match *self {
+            Value.Float16(bits) => Option.Some(f16_to_f64(bits)),
+            Value.Float32(v) => Option.Some(v as f64),
+            Value.Float64(v) => Option.Some(v),
+            _ => Option.None,
+        }
+    }
+
+    fn as_str(&self): Option<str> {
+        match *self {
+            Value.Text(s) => Option.Some(s.as_str()),
+            _ => Option.None,
+        }
+    }
+
+    fn as_bytes(&self): Option<[u8]> {
+        match *self {
+            Value.Bytes(b) => Option.Some(b.as_slice()),
+            _ => Option.None,
+        }
+    }
+
+    fn tag_number(&self): Option<u64> {
+        match *self {
+            Value.Tag(t, _) => Option.Some(t),
+            _ => Option.None,
+        }
+    }
+}
