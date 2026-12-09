@@ -9,15 +9,16 @@ Runs:
 """
 
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+import harness
+
+ROOT = harness.ROOT
 PACKAGES = ROOT / "packages"
-FIXTURES = ROOT / "tests" / "msgpack"
+FIXTURES = harness.TESTS / "msgpack"
 
 problems = []
 checks = 0
@@ -28,21 +29,6 @@ def check(condition: bool, message: str) -> None:
     checks += 1
     if not condition:
         problems.append(message)
-
-
-def find_burdin() -> str:
-    env_bin = os.environ.get("BURDIN")
-    if env_bin:
-        return env_bin
-    for candidate in [
-        ROOT / "target" / "release" / "burdin",
-        ROOT / "target" / "debug" / "burdin",
-        ROOT / "target" / "release" / "burdin.exe",
-        ROOT / "target" / "debug" / "burdin.exe",
-    ]:
-        if candidate.is_file():
-            return str(candidate)
-    return "burdin"
 
 
 PROGRAM = """\
@@ -126,7 +112,7 @@ fn main() {
 
 
 def main() -> int:
-    burdin = find_burdin()
+    burdin = str(harness.require_burdin())
     env = os.environ.copy()
     env["BURDIN_PACKAGES"] = str(PACKAGES)
 
@@ -142,7 +128,7 @@ def main() -> int:
         (pkg_dir / "burdin.toml").write_text('[package]\nname = "msgpackcheck"\nversion = "0.1.0"\n', encoding="utf-8")
         (pkg_dir / "src" / "main.bd").write_text(PROGRAM, encoding="utf-8")
 
-        build = subprocess.run([burdin, "build", str(pkg_dir)], env=env, text=True, capture_output=True)
+        build = subprocess.run([burdin, "build", str(pkg_dir)], cwd=str(pkg_dir), env=env, text=True, capture_output=True)
         check(build.returncode == 0, f"build fixture driver failed:\n{build.stdout}\n{build.stderr}")
 
         lock_path = pkg_dir / "burdin.lock"
@@ -162,6 +148,7 @@ def main() -> int:
                     expected = expected_file.read_text(encoding="utf-8")
                     run = subprocess.run(
                         [burdin, "run", str(pkg_dir), "--", mode, str(hex_file)],
+                        cwd=str(pkg_dir),
                         env=env,
                         text=True,
                         capture_output=True,

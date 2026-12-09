@@ -8,13 +8,13 @@
 /// - `PreserveWidth`: writes each integer and float using its exact MessagePack
 ///   width tag (`int8`/`int16`/`int32`/`int64`, `uint8`/`uint16`/`uint32`/`uint64`,
 ///   `float32`/`float64`) so typed round-trips preserve wire widths.
-enum EncodeMode: Copy, Clone, Eq, Debug {
+enum EncodeMode : Copy, Clone, Eq, Debug {
     Compact,
     PreserveWidth,
 }
 
 /// Resource limits enforced while decoding untrusted MessagePack input.
-struct Limits: Copy, Clone, Eq, Debug {
+struct Limits : Copy, Clone, Eq, Debug {
     /// Maximum nesting depth of arrays, maps, structs, and enum payloads.
     max_depth: usize,
     /// Maximum total bytes a single decoded string, binary blob, ext payload,
@@ -41,7 +41,7 @@ Limits {
 ///
 /// Extension type codes `-128..-1` are reserved by the MessagePack specification
 /// (`-1` is `Timestamp`); `0..=127` are application-defined.
-struct Ext: Clone, Eq, Debug {
+struct Ext : Clone, Eq, Debug {
     tag: i8,
     data: List<u8>,
 }
@@ -60,7 +60,7 @@ Ext {
 ///
 /// Represents a UTC instant as whole `seconds` since the Unix epoch
 /// (`1970-01-01T00:00:00Z`) plus `nanoseconds` in `0..=999_999_999`.
-struct Timestamp: Copy, Clone, Eq, Debug {
+struct Timestamp : Copy, Clone, Eq, Debug {
     seconds: i64,
     nanoseconds: u32,
 }
@@ -76,7 +76,7 @@ Timestamp {
 }
 
 /// A dynamic MessagePack value representing every type in the MessagePack spec.
-enum Value: Clone, Eq, Debug {
+enum Value : Clone, Eq, Debug {
     Nil,
     Bool(bool),
     Int(i64),

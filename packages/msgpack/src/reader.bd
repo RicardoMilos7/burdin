@@ -21,13 +21,11 @@ priv fn err_at(offset: usize, msg: str): DeError {
 priv fn decode_timestamp_ext(offset: usize, data: [u8]): Result<Timestamp, DeError> {
     let len = data.len()
     if len == 4 {
-        let secs: u32 = ((data[0] as u32) << 24) |
-            ((data[1] as u32) << 16) |
-            ((data[2] as u32) << 8) |
-            (data[3] as u32)
+        let secs: u32 = ((data[0] as u32) << 24) | ((data[1] as u32) << 16) | ((data[2] as u32) << 8) | (data[3] as u32)
         Result.Ok(Timestamp { seconds: secs as i64, nanoseconds: 0 })
     } else if len == 8 {
-        let raw: u64 = ((data[0] as u64) << 56) |
+        let raw: u64 =
+            ((data[0] as u64) << 56) |
             ((data[1] as u64) << 48) |
             ((data[2] as u64) << 40) |
             ((data[3] as u64) << 32) |
@@ -42,11 +40,9 @@ priv fn decode_timestamp_ext(offset: usize, data: [u8]): Result<Timestamp, DeErr
         }
         Result.Ok(Timestamp { seconds: secs, nanoseconds: nsec })
     } else if len == 12 {
-        let nsec: u32 = ((data[0] as u32) << 24) |
-            ((data[1] as u32) << 16) |
-            ((data[2] as u32) << 8) |
-            (data[3] as u32)
-        let secs_u: u64 = ((data[4] as u64) << 56) |
+        let nsec: u32 = ((data[0] as u32) << 24) | ((data[1] as u32) << 16) | ((data[2] as u32) << 8) | (data[3] as u32)
+        let secs_u: u64 =
+            ((data[4] as u64) << 56) |
             ((data[5] as u64) << 48) |
             ((data[6] as u64) << 40) |
             ((data[7] as u64) << 32) |
@@ -157,7 +153,8 @@ Reader {
         if self.pos + 4 > self.buf.len() {
             return Result.Err(err_at(start, "unexpected end of input"))
         }
-        let v: u32 = ((self.buf[self.pos] as u32) << 24) |
+        let v: u32 =
+            ((self.buf[self.pos] as u32) << 24) |
             ((self.buf[self.pos + 1] as u32) << 16) |
             ((self.buf[self.pos + 2] as u32) << 8) |
             (self.buf[self.pos + 3] as u32)
@@ -170,7 +167,8 @@ Reader {
         if self.pos + 8 > self.buf.len() {
             return Result.Err(err_at(start, "unexpected end of input"))
         }
-        let v: u64 = ((self.buf[self.pos] as u64) << 56) |
+        let v: u64 =
+            ((self.buf[self.pos] as u64) << 56) |
             ((self.buf[self.pos + 1] as u64) << 48) |
             ((self.buf[self.pos + 2] as u64) << 40) |
             ((self.buf[self.pos + 3] as u64) << 32) |
@@ -528,7 +526,7 @@ Reader {
     }
 }
 
-Reader: Deserializer {
+Reader : Deserializer {
     fn deserialize_unit(&mut self): Result<(), DeError> {
         let start = self.pos
         let b = self.read_u8()?
@@ -1202,7 +1200,7 @@ StreamReader<R> where R: Read {
     }
 }
 
-StreamReader<R>: Deserializer where R: Read {
+StreamReader<R> : Deserializer where R: Read {
     fn deserialize_unit(&mut self): Result<(), DeError> {
         let start = self.pos
         let b = self.read_u8()?

@@ -101,20 +101,20 @@ fn decode_value_from_reader<R: Read>(reader: R, limits: Limits): Result<Value, D
 
 // ----- inline tests --------------------------------------------------------------------------------------------
 
-priv struct SampleServer: Serialize, Deserialize, Eq, Debug {
+priv struct SampleServer : Serialize, Deserialize, Eq, Debug {
     host: String,
     port: u16,
     tls: bool,
     ratio: f64,
 }
 
-priv enum SampleProto: Serialize, Deserialize, Eq, Debug {
+priv enum SampleProto : Serialize, Deserialize, Eq, Debug {
     Http,
     Https(u16),
     Both(u16, u16),
 }
 
-priv struct SampleConfig: Serialize, Deserialize, Eq, Debug {
+priv struct SampleConfig : Serialize, Deserialize, Eq, Debug {
     name: String,
     servers: List<SampleServer>,
     proto: SampleProto,
@@ -124,7 +124,7 @@ priv struct SampleConfig: Serialize, Deserialize, Eq, Debug {
     payload: List<u8>,
 }
 
-priv struct AllInts: Serialize, Deserialize, Eq, Debug {
+priv struct AllInts : Serialize, Deserialize, Eq, Debug {
     a: i8,
     b: i16,
     c: i32,

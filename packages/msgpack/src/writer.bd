@@ -314,7 +314,7 @@ Writer {
     }
 }
 
-Writer: Serializer {
+Writer : Serializer {
     fn serialize_unit(&mut self): Result<(), DeError> {
         self.out.push(0xc0)
         Result.Ok(())
@@ -613,7 +613,7 @@ StreamWriter<W> where W: Write {
     }
 }
 
-StreamWriter<W>: Serializer where W: Write {
+StreamWriter<W> : Serializer where W: Write {
     fn serialize_unit(&mut self): Result<(), DeError> {
         let buf = [0xc0 as u8]
         self.write_chunk(buf[0..1])
