@@ -1,0 +1,564 @@
+// Canonical Proto3 JSON mapping helpers (issue #539).
+//
+// Uses the official `json` package (#255) for JSON string encoding/decoding
+// while enforcing Proto3 JSON rules: lowerCamelCase field names, 64-bit integers
+// encoded as quoted strings (accepted as strings or numbers on input), `bytes`
+// as standard base64 (URL-safe accepted on input), special floats `"NaN"`,
+// `"Infinity"`, `"-Infinity"`, and omission of default proto3 values.
+
+use json
+
+use wire.ProtoError
+
+// ----- Base64 ----------------------------------------------------------------
+
+const B64_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Encodes `data` as standard base64 with `=` padding.
+fn base64_encode(data: [u8]): String {
+    let table = B64_ALPHABET.as_bytes()
+    let mut out = String.new()
+    let mut i: usize = 0
+    while i < data.len() {
+        let b0 = data[i] as u32
+        let has1 = i + 1 < data.len()
+        let has2 = i + 2 < data.len()
+        let b1: u32 = if has1 { data[i + 1] as u32 } else { 0 }
+        let b2: u32 = if has2 { data[i + 2] as u32 } else { 0 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        out.push(table[((triple >> 18) & 0x3F) as usize] as char)
+        out.push(table[((triple >> 12) & 0x3F) as usize] as char)
+        if has1 {
+            out.push(table[((triple >> 6) & 0x3F) as usize] as char)
+        } else {
+            out.push('=')
+        }
+        if has2 {
+            out.push(table[(triple & 0x3F) as usize] as char)
+        } else {
+            out.push('=')
+        }
+        i = i + 3
+    }
+    out
+}
+
+priv fn b64_val(b: u8): i32 {
+    if b >= 65 && b <= 90 {
+        (b - 65) as i32
+    } else if b >= 97 && b <= 122 {
+        (b - 97 + 26) as i32
+    } else if b >= 48 && b <= 57 {
+        (b - 48 + 52) as i32
+    } else if b == 43 || b == 45 {
+        62
+    } else if b == 47 || b == 95 {
+        63
+    } else {
+        -1
+    }
+}
+
+/// Decodes standard or URL-safe base64 (with or without `=` padding).
+fn base64_decode(text: str): Result<List<u8>, ProtoError> {
+    let raw = text.as_bytes()
+    let mut vals = List<u32>.new()
+    let mut i: usize = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b == 61 || b == 32 || b == 10 || b == 13 || b == 9 {
+            i = i + 1
+            continue
+        }
+        let v = b64_val(b)
+        if v < 0 {
+            return Result.Err(ProtoError.at(i, "invalid base64 character".to_string()))
+        }
+        vals.push(v as u32)
+        i = i + 1
+    }
+    let mut out = List<u8>.new()
+    let mut j: usize = 0
+    while j < vals.len() {
+        let rem = vals.len() - j
+        if rem == 1 {
+            return Result.Err(ProtoError.new("invalid base64 length".to_string()))
+        }
+        let v0 = vals[j]
+        let v1 = vals[j + 1]
+        out.push(((v0 << 2) | (v1 >> 4)) as u8)
+        if rem >= 3 {
+            let v2 = vals[j + 2]
+            out.push((((v1 & 0x0F) << 4) | (v2 >> 2)) as u8)
+            if rem >= 4 {
+                let v3 = vals[j + 3]
+                out.push((((v2 & 0x03) << 6) | v3) as u8)
+            }
+        }
+        j = j + 4
+    }
+    Result.Ok(out)
+}
+
+// ----- Name conversion -------------------------------------------------------
+
+/// Converts a `snake_case` protobuf field name to canonical `lowerCamelCase`.
+fn snake_to_lower_camel(name: str): String {
+    let b = name.as_bytes()
+    let mut out = String.new()
+    let mut upper_next = false
+    let mut i: usize = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 95 {
+            upper_next = true
+        } else if upper_next && c >= 97 && c <= 122 {
+            out.push((c - 32) as char)
+            upper_next = false
+        } else {
+            out.push(c as char)
+            upper_next = false
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Converts a `snake_case` name to `UpperCamelCase` (PascalCase).
+fn snake_to_pascal(name: str): String {
+    let b = name.as_bytes()
+    let mut out = String.new()
+    let mut upper_next = true
+    let mut i: usize = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 95 {
+            upper_next = true
+        } else if upper_next && c >= 97 && c <= 122 {
+            out.push((c - 32) as char)
+            upper_next = false
+        } else {
+            out.push(c as char)
+            upper_next = false
+        }
+        i = i + 1
+    }
+    out
+}
+
+// ----- JSON writer -----------------------------------------------------------
+
+/// Formats a string as a JSON string literal using the official `json` package.
+fn quote_json_string(value: str): String {
+    let owned = value.to_string()
+    match json.to_string(&owned) {
+        Result.Ok(s) => s,
+        Result.Err(_) => "\"\"".to_string(),
+    }
+}
+
+/// Canonical Proto3 JSON writer.
+struct JsonWriter {
+    priv out: String,
+}
+
+JsonWriter {
+    fn new(): JsonWriter {
+        JsonWriter { out: String.new() }
+    }
+
+    fn finish(self): String {
+        self.out
+    }
+
+    fn write_raw(&mut self, s: str) {
+        self.out.push_str(s)
+    }
+
+    fn write_string(&mut self, value: str) {
+        self.out.push_str(quote_json_string(value).as_str())
+    }
+
+    fn write_bool(&mut self, value: bool) {
+        if value {
+            self.out.push_str("true")
+        } else {
+            self.out.push_str("false")
+        }
+    }
+
+    fn write_i32(&mut self, value: i32) {
+        self.out.push_str(format("{value}").as_str())
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.out.push_str(format("{value}").as_str())
+    }
+
+    /// Proto3 canonical JSON encodes 64-bit integers as quoted decimal strings.
+    fn write_i64(&mut self, value: i64) {
+        self.out.push('"')
+        self.out.push_str(format("{value}").as_str())
+        self.out.push('"')
+    }
+
+    /// Proto3 canonical JSON encodes 64-bit unsigned integers as quoted decimal strings.
+    fn write_u64(&mut self, value: u64) {
+        self.out.push('"')
+        self.out.push_str(format("{value}").as_str())
+        self.out.push('"')
+    }
+
+    fn write_f32(&mut self, value: f32) {
+        if value != value {
+            self.out.push_str("\"NaN\"")
+        } else if value > 3.4028234e38 {
+            self.out.push_str("\"Infinity\"")
+        } else if value < -3.4028234e38 {
+            self.out.push_str("\"-Infinity\"")
+        } else {
+            self.out.push_str(format("{value}").as_str())
+        }
+    }
+
+    fn write_f64(&mut self, value: f64) {
+        if value != value {
+            self.out.push_str("\"NaN\"")
+        } else if value > 1.7976931348623157e308 {
+            self.out.push_str("\"Infinity\"")
+        } else if value < -1.7976931348623157e308 {
+            self.out.push_str("\"-Infinity\"")
+        } else {
+            self.out.push_str(format("{value}").as_str())
+        }
+    }
+
+    fn write_bytes(&mut self, data: [u8]) {
+        self.out.push('"')
+        self.out.push_str(base64_encode(data).as_str())
+        self.out.push('"')
+    }
+}
+
+// ----- JSON reader -----------------------------------------------------------
+
+/// Lightweight JSON cursor for canonical Proto3 JSON decoding.
+struct JsonReader {
+    priv src: String,
+    priv pos: usize,
+}
+
+JsonReader {
+    fn new(text: str): JsonReader {
+        JsonReader { src: text.to_string(), pos: 0 }
+    }
+
+    fn skip_ws(&mut self) {
+        let b = self.src.as_bytes()
+        while self.pos < b.len() {
+            let c = b[self.pos]
+            if c == 32 || c == 9 || c == 10 || c == 13 {
+                self.pos = self.pos + 1
+            } else {
+                break
+            }
+        }
+    }
+
+    fn is_eof(&mut self): bool {
+        self.skip_ws()
+        self.pos >= self.src.len()
+    }
+
+    fn peek(&mut self): Option<u8> {
+        self.skip_ws()
+        let b = self.src.as_bytes()
+        if self.pos < b.len() {
+            Option.Some(b[self.pos])
+        } else {
+            Option.None
+        }
+    }
+
+    fn expect_byte(&mut self, expected: u8): Result<(), ProtoError> {
+        self.skip_ws()
+        let b = self.src.as_bytes()
+        if self.pos >= b.len() || b[self.pos] != expected {
+            return Result.Err(ProtoError.at(self.pos, format("expected '{}'", expected as char)))
+        }
+        self.pos = self.pos + 1
+        Result.Ok(())
+    }
+
+    fn try_consume_null(&mut self): bool {
+        self.skip_ws()
+        let b = self.src.as_bytes()
+        if self.pos + 4 <= b.len()
+            && b[self.pos] == 110
+            && b[self.pos + 1] == 117
+            && b[self.pos + 2] == 108
+            && b[self.pos + 3] == 108 {
+            self.pos = self.pos + 4
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reads a JSON string literal, delegating unescaping to `json.from_str<String>`.
+    fn read_string(&mut self): Result<String, ProtoError> {
+        self.skip_ws()
+        let start = self.pos
+        let b = self.src.as_bytes()
+        if self.pos >= b.len() || b[self.pos] != 34 {
+            return Result.Err(ProtoError.at(start, "expected JSON string".to_string()))
+        }
+        self.pos = self.pos + 1
+        while self.pos < b.len() {
+            let c = b[self.pos]
+            if c == 92 {
+                self.pos = self.pos + 2
+            } else if c == 34 {
+                self.pos = self.pos + 1
+                let slice = self.slice_string(start, self.pos)
+                match json.from_str<String>(slice.as_str()) {
+                    Result.Ok(s) => return Result.Ok(s),
+                    Result.Err(e) => return Result.Err(ProtoError.at(start, e.to_string())),
+                }
+            } else {
+                self.pos = self.pos + 1
+            }
+        }
+        Result.Err(ProtoError.at(start, "unterminated JSON string".to_string()))
+    }
+
+    fn read_bool(&mut self): Result<bool, ProtoError> {
+        self.skip_ws()
+        let start = self.pos
+        let b = self.src.as_bytes()
+        if self.pos + 4 <= b.len()
+            && b[self.pos] == 116
+            && b[self.pos + 1] == 114
+            && b[self.pos + 2] == 117
+            && b[self.pos + 3] == 101 {
+            self.pos = self.pos + 4
+            return Result.Ok(true)
+        }
+        if self.pos + 5 <= b.len()
+            && b[self.pos] == 102
+            && b[self.pos + 1] == 97
+            && b[self.pos + 2] == 108
+            && b[self.pos + 3] == 115
+            && b[self.pos + 4] == 101 {
+            self.pos = self.pos + 5
+            return Result.Ok(false)
+        }
+        Result.Err(ProtoError.at(start, "expected JSON boolean".to_string()))
+    }
+
+    priv fn read_raw_number(&mut self): Result<String, ProtoError> {
+        self.skip_ws()
+        let start = self.pos
+        let b = self.src.as_bytes()
+        while self.pos < b.len() {
+            let c = b[self.pos]
+            if (c >= 48 && c <= 57) || c == 45 || c == 43 || c == 46 || c == 101 || c == 69 {
+                self.pos = self.pos + 1
+            } else {
+                break
+            }
+        }
+        if self.pos == start {
+            return Result.Err(ProtoError.at(start, "expected JSON number".to_string()))
+        }
+        Result.Ok(self.slice_string(start, self.pos))
+    }
+
+    /// Reads an integer (accepts both JSON numbers and quoted decimal strings per Proto3 JSON).
+    fn read_i64(&mut self): Result<i64, ProtoError> {
+        let start = self.pos
+        let raw = match self.peek() {
+            Option.Some(34) => self.read_string()?,
+            _ => self.read_raw_number()?,
+        }
+        parse_i64(raw.as_str(), start)
+    }
+
+    fn read_i32(&mut self): Result<i32, ProtoError> {
+        let v = self.read_i64()?
+        Result.Ok(v as i32)
+    }
+
+    fn read_u64(&mut self): Result<u64, ProtoError> {
+        let start = self.pos
+        let raw = match self.peek() {
+            Option.Some(34) => self.read_string()?,
+            _ => self.read_raw_number()?,
+        }
+        parse_u64(raw.as_str(), start)
+    }
+
+    fn read_u32(&mut self): Result<u32, ProtoError> {
+        let v = self.read_u64()?
+        Result.Ok(v as u32)
+    }
+
+    fn read_f64(&mut self): Result<f64, ProtoError> {
+        let start = self.pos
+        let raw = match self.peek() {
+            Option.Some(34) => {
+                let s = self.read_string()?
+                if s.as_str() == "NaN" {
+                    return Result.Ok(0.0 / 0.0)
+                } else if s.as_str() == "Infinity" {
+                    return Result.Ok(1.0 / 0.0)
+                } else if s.as_str() == "-Infinity" {
+                    return Result.Ok(-1.0 / 0.0)
+                }
+                s
+            }
+            _ => self.read_raw_number()?,
+        }
+        match json.from_str<f64>(raw.as_str()) {
+            Result.Ok(v) => Result.Ok(v),
+            Result.Err(e) => Result.Err(ProtoError.at(start, e.to_string())),
+        }
+    }
+
+    fn read_f32(&mut self): Result<f32, ProtoError> {
+        let v = self.read_f64()?
+        Result.Ok(v as f32)
+    }
+
+    fn read_bytes(&mut self): Result<List<u8>, ProtoError> {
+        let s = self.read_string()?
+        base64_decode(s.as_str())
+    }
+
+    /// Skips any valid JSON value (used for unknown fields in JSON input).
+    fn skip_value(&mut self): Result<(), ProtoError> {
+        match self.peek() {
+            Option.None => Result.Err(ProtoError.at(self.pos, "unexpected EOF in JSON".to_string())),
+            Option.Some(34) => {
+                let _ = self.read_string()?
+                Result.Ok(())
+            }
+            Option.Some(123) => {
+                self.expect_byte(123)?
+                if self.peek() == Option.Some(125 as u8) {
+                    self.expect_byte(125)?
+                    return Result.Ok(())
+                }
+                loop {
+                    let _ = self.read_string()?
+                    self.expect_byte(58)?
+                    self.skip_value()?
+                    if self.peek() == Option.Some(44 as u8) {
+                        self.expect_byte(44)?
+                    } else {
+                        self.expect_byte(125)?
+                        return Result.Ok(())
+                    }
+                }
+            }
+            Option.Some(91) => {
+                self.expect_byte(91)?
+                if self.peek() == Option.Some(93 as u8) {
+                    self.expect_byte(93)?
+                    return Result.Ok(())
+                }
+                loop {
+                    self.skip_value()?
+                    if self.peek() == Option.Some(44 as u8) {
+                        self.expect_byte(44)?
+                    } else {
+                        self.expect_byte(93)?
+                        return Result.Ok(())
+                    }
+                }
+            }
+            Option.Some(116) | Option.Some(102) => {
+                let _ = self.read_bool()?
+                Result.Ok(())
+            }
+            Option.Some(110) => {
+                if self.try_consume_null() {
+                    Result.Ok(())
+                } else {
+                    Result.Err(ProtoError.at(self.pos, "invalid literal in JSON".to_string()))
+                }
+            }
+            _ => {
+                let _ = self.read_raw_number()?
+                Result.Ok(())
+            }
+        }
+    }
+
+    priv fn slice_string(&self, start: usize, end: usize): String {
+        let b = self.src.as_bytes()
+        let mut bytes = List<u8>.new()
+        let mut i = start
+        while i < end {
+            bytes.push(b[i])
+            i = i + 1
+        }
+        match String.from_utf8(bytes) {
+            Result.Ok(s) => s,
+            Result.Err(_) => String.new(),
+        }
+    }
+}
+
+priv fn parse_i64(text: str, offset: usize): Result<i64, ProtoError> {
+    let b = text.as_bytes()
+    if b.len() == 0 {
+        return Result.Err(ProtoError.at(offset, "empty integer".to_string()))
+    }
+    let mut pos: usize = 0
+    let mut neg = false
+    if b[pos] == 45 {
+        neg = true
+        pos = pos + 1
+    } else if b[pos] == 43 {
+        pos = pos + 1
+    }
+    if pos >= b.len() {
+        return Result.Err(ProtoError.at(offset, "invalid integer".to_string()))
+    }
+    let mut acc: u64 = 0
+    while pos < b.len() {
+        let c = b[pos]
+        if c < 48 || c > 57 {
+            return Result.Err(ProtoError.at(offset, format("invalid integer: {text}")))
+        }
+        acc = acc * 10 + ((c - 48) as u64)
+        pos = pos + 1
+    }
+    if neg {
+        Result.Ok(0 - (acc as i64))
+    } else {
+        Result.Ok(acc as i64)
+    }
+}
+
+priv fn parse_u64(text: str, offset: usize): Result<u64, ProtoError> {
+    let b = text.as_bytes()
+    if b.len() == 0 {
+        return Result.Err(ProtoError.at(offset, "empty unsigned integer".to_string()))
+    }
+    let mut pos: usize = 0
+    if b[pos] == 43 {
+        pos = pos + 1
+    }
+    let mut acc: u64 = 0
+    while pos < b.len() {
+        let c = b[pos]
+        if c < 48 || c > 57 {
+            return Result.Err(ProtoError.at(offset, format("invalid unsigned integer: {text}")))
+        }
+        acc = acc * 10 + ((c - 48) as u64)
+        pos = pos + 1
+    }
+    Result.Ok(acc)
+}

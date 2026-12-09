@@ -53,6 +53,9 @@ Official packages today:
 - `msgpack` — MessagePack reader and writer on the serialization framework: all MessagePack types including `ext` and
   `Timestamp`, compact and width-preserving encoding, zero-copy `str`/`bin` views, streaming with depth and size limits,
   and byte-offset + field-path errors (issue #537; `packages/msgpack/README.md`).
+- `protobuf` — Protocol Buffers wire-format runtime (varints, zigzag, fixed32/64, length-delimited, packed/unpacked
+  repeated, unknown-field preservation, merge semantics), well-known types, canonical Proto3 JSON mapping on `json`,
+  a proto2/proto3 `.proto` parser, and a deterministic `build.bd` code generator (issue #539; `packages/protobuf/README.md`).
 
 Later libraries are added here, one folder each, as they are written.
 
