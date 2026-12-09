@@ -456,6 +456,7 @@ fn load_impl(
                 .map(|(name, relative)| Dependency {
                     name,
                     source: DepSource::Path(relative),
+                    version: None,
                     optional: false,
                     default_features: true,
                     features: Vec::new(),
@@ -770,6 +771,7 @@ fn official_dependency(name: String) -> Dependency {
     Dependency {
         name,
         source: DepSource::Official,
+        version: None,
         optional: false,
         default_features: true,
         features: Vec::new(),
@@ -1171,6 +1173,8 @@ pub struct Dependency {
     /// The name `use` reaches the package by.
     pub name: String,
     pub source: DepSource,
+    /// Optional SemVer version requirement (`version = "^1.2"`), checked during resolution (PKG38).
+    pub version: Option<crate::semver::VersionReq>,
     /// `optional = true`: loaded only when a feature enables it (PKG28).
     pub optional: bool,
     /// `default-features`: whether the dependency's `default` feature is requested (PKG25).
@@ -1989,6 +1993,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
                 deps.push(Dependency {
                     name: key.to_string(),
                     source,
+                    version: None,
                     optional: false,
                     default_features: true,
                     features: Vec::new(),
@@ -2013,6 +2018,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
             let dependency = Dependency {
                 name: key.to_string(),
                 source: spec.source,
+                version: spec.version,
                 optional: spec.optional,
                 default_features: spec.default_features,
                 features: spec.features,
@@ -2344,6 +2350,7 @@ pub fn parse_string(value: &str) -> Result<String, String> {
 /// What a dependency value says: its source and the keys that shape the dependency (PKG25).
 pub(crate) struct DependencySpec {
     pub(crate) source: DepSource,
+    pub(crate) version: Option<crate::semver::VersionReq>,
     pub(crate) optional: bool,
     pub(crate) default_features: bool,
     pub(crate) features: Vec<String>,
@@ -2351,11 +2358,16 @@ pub(crate) struct DependencySpec {
 
 /// `{ path = "../lib" }` (or a bare `"../lib"` as a shorthand), or `{ git = "<url>" }` with at most one of `branch`,
 /// `tag`, and `rev` (`spec/packages.md`, PKG1-PKG2), with the keys of PKG25: `optional`, `default-features`, and
-/// `features`. Other keys are ignored, so a newer manifest loads. An official package is not declared here: `use
-/// <name>` loads it (PKG15).
+/// `features`, and optional SemVer `version` requirement (PKG38). Other keys are ignored, so a newer manifest loads. An
+/// official package is not declared here: `use <name>` loads it (PKG15).
 fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
-    let plain =
-        |source: DepSource| DependencySpec { source, optional: false, default_features: true, features: Vec::new() };
+    let plain = |source: DepSource| DependencySpec {
+        source,
+        version: None,
+        optional: false,
+        default_features: true,
+        features: Vec::new(),
+    };
     if value.starts_with('"') {
         return parse_string(value).map(|path| plain(DepSource::Path(path)));
     }
@@ -2369,7 +2381,7 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
     let mut path = None;
     let mut git = None;
     let mut references: Vec<GitRef> = Vec::new();
-    let mut has_version = false;
+    let mut version: Option<crate::semver::VersionReq> = None;
     let mut optional = false;
     let mut default_features = true;
     let mut features = Vec::new();
@@ -2384,7 +2396,10 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
             "branch" => references.push(GitRef::Branch(parse_string(value)?)),
             "tag" => references.push(GitRef::Tag(parse_string(value)?)),
             "rev" => references.push(GitRef::Rev(parse_string(value)?)),
-            "version" => has_version = true,
+            "version" => {
+                let raw = parse_string(value)?;
+                version = Some(crate::semver::VersionReq::parse(&raw)?);
+            }
             "official" => {
                 return Err("official packages are not declared in `burdin.toml`: `use <name>` loads one".to_string());
             }
@@ -2412,7 +2427,7 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
         (None, None) if !references.is_empty() => {
             return Err("`branch`, `tag`, and `rev` apply only to a `git` dependency".to_string());
         }
-        (None, None) if has_version => {
+        (None, None) if version.is_some() => {
             return Err("a dependency needs a `path` or a `git` repository: there is no package registry yet, so a \
                         `version` alone cannot be resolved"
                 .to_string());
@@ -2421,7 +2436,7 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
             return Err("a dependency needs a `path` or a `git` repository".to_string());
         }
     };
-    Ok(DependencySpec { source, optional, default_features, features })
+    Ok(DependencySpec { source, version, optional, default_features, features })
 }
 
 /// The source of a dependency that takes only a path, as a script's inline manifest and `[rust.crates]` do (PKG2): the

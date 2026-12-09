@@ -487,9 +487,36 @@ binaries are self-contained with respect to `std`: the standard library (`std`, 
 official packages are compiled statically into the executable, so no runtime `std` directory is needed. Tests:
 `tests/check_install.py` and `crates/burdin_driver/src/install.rs` unit tests.
 
+## SemVer version requirements and solving
+
+A dependency table (`path` or `git`) may include a `version = "<req>"` key specifying a Cargo-compatible SemVer 2.0.0
+requirement (issue #344). A `version` alone without `path` or `git` remains an error until a package registry exists
+(PKG2).
+
+**PKG38. Requirement syntax.** `version` accepts comma-separated comparators (logical AND) using caret (`^1.2.3`, or
+bare `1.2.3`), tilde (`~1.2.3`), wildcard (`*`, `1.*`, `1.2.*`), exact (`=1.2.3`), and comparison (`>`, `>=`, `<`,
+`<=`) operators with full or partial versions. Pre-release versions match only when at least one comparator explicitly
+names a pre-release tag on the same `major.minor.patch`. Malformed requirement syntax is a manifest error naming the
+line. Tests: `crates/burdin_query/src/semver.rs`, `crates/burdin_driver/tests/version_solving.rs`.
+
+**PKG39. Version solving, unification, and minimal-version selection.** The version solver (`crates/burdin_pkg/src/solver.rs`)
+uses a deterministic backtracking constraint solver rather than a pure greedy pass (which fails on diamond constraints)
+or a full CDCL SAT solver. Every package name in the graph is unified to a single version. When multiple candidate
+versions satisfy all requirements, **minimal-version selection (MVS)** picks the lowest matching version by default.
+Tests: `crates/burdin_pkg/src/solver.rs`.
+
+**PKG40. Source precedence.** When the same package is available from multiple sources, precedence is
+`path > git > official > registry`. Higher-precedence sources win before version selection runs. Tests:
+`crates/burdin_pkg/src/solver.rs` (`source_precedence_prefers_path_over_git_over_registry`).
+
+**PKG41. Conflict diagnostics.** When no version satisfies every requirement on a package (or a resolved `path`/`git`
+package's `[package] version` is missing, invalid SemVer, or fails any dependent's requirement), resolution fails with
+exit status 1 and a structured diagnostic naming the package, every dependent and its requirement, and the available
+version(s). Tests: `crates/burdin_pkg/src/solver.rs`, `crates/burdin_driver/tests/version_solving.rs`.
+
 ## Not yet
 
-- Official packages in a script's inline manifest, a package registry, version requirements, and `burdin update` (re-resolving one dependency without deleting the
+- Official packages in a script's inline manifest, a package registry, and `burdin update` (re-resolving one dependency without deleting the
   lockfile).
 - `burdin add --dev`, `--optional`, and `--target`: the manifest edit for the tables of PKG25 is by hand for now.
 - Weak features (`dep?/feature`), and a resolver that does not unify features across the graph. Moving a branch dependency forward today means `burdin add` with the same branch again, or removing

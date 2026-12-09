@@ -21,6 +21,7 @@ mod memory;
 pub mod navigate;
 pub mod package;
 mod reparse;
+pub mod semver;
 mod stats;
 pub mod workspace;
 
