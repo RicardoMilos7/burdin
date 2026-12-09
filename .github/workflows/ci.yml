@@ -242,6 +242,11 @@ jobs:
         if: matrix.part == 'unit'
         run: python3 tests/check_docs.py
 
+      # The agent skill's code blocks compile, run, and fail where they say they do (issue #1288).
+      - name: Check the agent skill's examples
+        if: matrix.part == 'unit'
+        run: python3 tests/check_skill.py
+
       # Diagnostics presentation (issues #434-#436): color, wrapping, notes and suggestions, the JSON and short
       # formats, the error limit, and deterministic ordering.
       - name: Check diagnostics behavior
@@ -771,6 +776,11 @@ jobs:
       - name: Check documentation
         if: matrix.part == 'unit'
         run: python3 tests/check_docs.py
+
+      # The agent skill's code blocks compile, run, and fail where they say they do (issue #1288).
+      - name: Check the agent skill's examples
+        if: matrix.part == 'unit'
+        run: python3 tests/check_skill.py
 
       # Diagnostics presentation (issues #434-#436): color, wrapping, notes and suggestions, the JSON and short
       # formats, the error limit, and deterministic ordering.
@@ -1381,6 +1391,11 @@ jobs:
       - name: Check documentation
         if: matrix.part == 'unit'
         run: python tests/check_docs.py
+
+      # The agent skill's code blocks compile, run, and fail where they say they do (issue #1288).
+      - name: Check the agent skill's examples
+        if: matrix.part == 'unit'
+        run: python tests/check_skill.py
 
       # Diagnostics presentation (issues #434-#436): color, wrapping, notes and suggestions, the JSON and short
       # formats, the error limit, and deterministic ordering.

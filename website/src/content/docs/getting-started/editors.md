@@ -99,7 +99,7 @@ of its own above it, and a long one breaks only its arguments, between `#[Name(`
 
 ## AI agent skill
 
-The repository includes an official [Agent Skills](https://agentskills.io) package in `skills/burdin/` (`SKILL.md` and `references/`) covering Burdin's syntax, ownership and borrowing rules, CLI workflow, standard library, official packages, and C FFI.
+The repository includes an official [Agent Skills](https://agentskills.io) package in `skills/burdin/` (`SKILL.md` and `references/`) covering Burdin's syntax, ownership and borrowing rules, strings, collections and iteration, command-line programs, testing with fixtures, the CLI workflow, the standard library, official packages, and C FFI. It points agents at the [standard library API](/api/) and these docs before they guess a signature.
 
 Install it with:
 

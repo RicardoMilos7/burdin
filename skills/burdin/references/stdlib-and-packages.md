@@ -1,11 +1,15 @@
 # Standard Library, Official Packages, and C FFI
 
+Look up exact signatures in the [standard library API](https://ricardomilos7.github.io/burdin/api/)
+(or offline with `burdin std`) instead of guessing them.
+
 ## Prelude and Core Types
 
 Available everywhere without imports:
 - `Option<T>`, `Result<T, E>`, `Result<T>` (`AnyError`)
 - `String`, `str`, `List<T>`, `Map<K, V>`, `Set<T>`, `Deque<T>`
 - `Heap<T>`, `Shared<T>`
+- `Ordering`, `Reverse<T>`
 - `print`, `println`, `eprint`, `eprintln`, `format`, `panic`
 - `assert`, `assert_eq`, `assert_ne`
 
@@ -15,12 +19,12 @@ Reach `std` modules by name (no `burdin.toml` entry required):
 
 | Module | Key Items |
 | --- | --- |
-| `io` | `read_to_string`, `write_file`, `stdin()`, `stdout()`, `stderr()` |
+| `io` | `read_to_string(path)`, `write_file(path, text)`, `stdin()` (`read_to_string()`, `read_line()`, `is_terminal()`), `stdout()`, `stderr()` |
 | `rw` | `Read`, `Write`, `Seek`, `BufRead`, `BufReader`, `BufWriter`, `Cursor`, `copy` |
 | `fs` | `File`, `OpenOptions`, `read`, `write`, `append`, `exists`, `read_dir`, `read_dir_entries` (`DirEntry`), `create_dir_all`, `walk`, `metadata` |
 | `time` | `Duration`, `Instant`, `SystemTime`, `DateTime`, `sleep` |
 | `random` | `Random.seeded(seed)`, `Random.from_entropy()` |
-| `env` | `args()`, `get`, `set`, `remove`, `current_dir`, `set_current_dir` |
+| `env` | `args()` (program name first), `get(name)` (an `Option<String>`), `set`, `remove`, `current_dir`, `set_current_dir` |
 | `process` | `exit`, `run`, `Command`, `Stdio`, `Output` |
 | `mem` | `swap`, `replace` |
 | `iter` | `Iterator<T>`, `Iterable<T>`, `FromIterator<T>`, `collect` |
@@ -34,8 +38,12 @@ Reach `std` modules by name (no `burdin.toml` entry required):
 
 ## Closures, Iterators, and Existentials
 
-- Closure parameters always carry explicit types: `|x: i32| x * 2`, or
-  `|x: i32|: i32 { x * 2 }`.
+- A closure passed where a function type is expected (an adapter, `sort_by`,
+  a `Fn` parameter) infers its parameter and result types: `|x| x * 2`. A
+  closure stored in a plain `let` needs them written: `|x: i32| x * 2`, or
+  `|x: i32|: i32 { x * 2 }`. See
+  [Collections, Iteration, and Sorting](./collections-and-iteration.md) for
+  the item types an adapter passes.
 - `Iterable` collections (`List`, slices, arrays, `Map`, ranges) support lazy
   adapters directly (`map`, `filter`, `take`, `enumerate`, `rev`, `fold`,
   `sum`, `any`, `all`) and materialize with `.to_list()` or `.collect<List<T>>()`.
@@ -95,6 +103,8 @@ Load any bundled official package with `use <name>`—do **not** add it to
 - `regex` — linear-time Pike VM regular expressions
 - `crypto` — hashes, HMAC, HKDF, PBKDF2, ChaCha20-Poly1305, AES-GCM, X25519, Ed25519
 - `math` — numeric utilities, statistics, `Vector<N>`, matrices
+- `args` — command-line parsing: `derive Args`, flags, options, positionals,
+  subcommands, help, completions (see [Command-Line Programs](./cli-programs.md))
 
 ## C FFI (`extern "C"`)
 

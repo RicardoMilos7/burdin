@@ -236,6 +236,7 @@ python3 tests/check_ci.py                 # check the CI workflow and the Rust t
 python3 tests/check_platform.py           # check the host triple and 64-bit isize/usize (needs a built driver)
 python3 tests/check_platform_support.py   # check the platform support page against CI and binary-safe output (needs a built driver)
 python3 tests/check_docs.py               # check documentation links and the driver contract (needs a built driver)
+python3 tests/check_skill.py              # check the agent skill's code blocks against the compiler (needs a built driver)
 python3 tests/check_deps.py               # dependency, pin, and license audit (no compiler needed)
 python3 tests/check_debug_info.py         # -g: DWARF, line table, and a gdb breakpoint when gdb is installed
 python3 tests/check_codegen_opt.py        # drop-flag elimination, bounds-check elision, shared glue
