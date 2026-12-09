@@ -1,0 +1,136 @@
+use std.time.Instant
+
+use bincode
+use json
+
+enum Role : Copy, Clone, Eq, Debug, Serialize, Deserialize {
+    Viewer,
+    Editor,
+    Admin,
+}
+
+struct User : Clone, Eq, Debug, Serialize, Deserialize {
+    id: u64,
+    name: String,
+    email: String,
+    active: bool,
+    score: f64,
+    role: Role,
+    tags: List<String>,
+}
+
+struct Snapshot : Clone, Eq, Debug, Serialize, Deserialize {
+    version: u32,
+    timestamp: i64,
+    users: List<User>,
+}
+
+fn make_snapshot(count: usize): Snapshot {
+    let mut users: List<User> = List.with_capacity(count)
+    let mut i: usize = 0
+    while i < count {
+        let mut tags: List<String> = List.new()
+        tags.push(String.from("rust"))
+        tags.push(String.from("burdin"))
+        tags.push(String.from("systems"))
+        let role = if i % 3 == 0 { Role.Admin } else if i % 3 == 1 { Role.Editor } else { Role.Viewer }
+        users.push(User {
+            id: (1000 + i) as u64,
+            name: format("user_{i}"),
+            email: format("user_{i}@example.com"),
+            active: i % 2 == 0,
+            score: (i as f64) * 1.25 + 10.5,
+            role: role,
+            tags: tags,
+        })
+        i = i + 1
+    }
+    Snapshot {
+        version: 1,
+        timestamp: 1700000000,
+        users: users,
+    }
+}
+
+fn main() {
+    let snap = make_snapshot(100)
+    let iters: usize = 500
+
+    let bin_var = bincode.to_bytes(&snap).unwrap()
+    let bin_fix = bincode.to_bytes_with(&snap, bincode.Config.legacy()).unwrap()
+    let json_text = json.to_string(&snap).unwrap()
+
+    println("Payload: Snapshot with 100 User records ({iters} iterations)")
+    println("  bincode (varint): {} bytes", bin_var.len())
+    println("  bincode (fixint): {} bytes", bin_fix.len())
+    println("  json (compact):   {} bytes", json_text.as_bytes().len())
+
+    // Encode benchmarks
+    let t0 = Instant.now()
+    let mut acc: usize = 0
+    let mut i: usize = 0
+    while i < iters {
+        let b = bincode.to_bytes(&snap).unwrap()
+        acc = acc + b.len()
+        i = i + 1
+    }
+    let enc_var_us = t0.elapsed().as_micros()
+
+    let t1 = Instant.now()
+    i = 0
+    while i < iters {
+        let b = bincode.to_bytes_with(&snap, bincode.Config.legacy()).unwrap()
+        acc = acc + b.len()
+        i = i + 1
+    }
+    let enc_fix_us = t1.elapsed().as_micros()
+
+    let t2 = Instant.now()
+    i = 0
+    while i < iters {
+        let s = json.to_string(&snap).unwrap()
+        acc = acc + s.as_bytes().len()
+        i = i + 1
+    }
+    let enc_json_us = t2.elapsed().as_micros()
+
+    // Decode benchmarks
+    let t3 = Instant.now()
+    i = 0
+    while i < iters {
+        let v = bincode.from_bytes<Snapshot>(bin_var.as_slice()).unwrap()
+        acc = acc + v.users.len()
+        i = i + 1
+    }
+    let dec_var_us = t3.elapsed().as_micros()
+
+    let t4 = Instant.now()
+    i = 0
+    while i < iters {
+        let v = bincode.from_bytes_with<Snapshot>(bin_fix.as_slice(), bincode.Config.legacy()).unwrap()
+        acc = acc + v.users.len()
+        i = i + 1
+    }
+    let dec_fix_us = t4.elapsed().as_micros()
+
+    let t5 = Instant.now()
+    i = 0
+    while i < iters {
+        let v = json.from_str<Snapshot>(json_text.as_str()).unwrap()
+        acc = acc + v.users.len()
+        i = i + 1
+    }
+    let dec_json_us = t5.elapsed().as_micros()
+
+    println("Encode (us/op):")
+    println("  bincode (varint): {}", enc_var_us / (iters as u64))
+    println("  bincode (fixint): {}", enc_fix_us / (iters as u64))
+    println("  json (compact):   {}", enc_json_us / (iters as u64))
+    println("Decode (us/op):")
+    println("  bincode (varint): {}", dec_var_us / (iters as u64))
+    println("  bincode (fixint): {}", dec_fix_us / (iters as u64))
+    println("  json (compact):   {}", dec_json_us / (iters as u64))
+    if acc == 0 {
+        println("unreachable")
+    }
+}
