@@ -420,6 +420,10 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_msgpack.py
 
+      # The `protobuf` official package (issue #539): inline tests in debug/release, build.bd codegen, and tests/protobuf fixtures.
+      - name: Check the protobuf package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_protobuf.py
       # The `cbor` official package (issue #538): inline tests in debug/release and the RFC 8949 Appendix A fixtures.
       - name: Check the cbor package
         if: matrix.part == 'tools-pkg'
@@ -971,6 +975,11 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_msgpack.py
 
+      # The `protobuf` official package (issue #539): inline tests in debug/release, build.bd codegen, and tests/protobuf fixtures.
+      - name: Check the protobuf package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_protobuf.py
+        
       # The `cbor` official package (issue #538): inline tests in debug/release and the RFC 8949 Appendix A fixtures.
       - name: Check the cbor package
         if: matrix.part == 'tools-pkg'
@@ -1594,6 +1603,11 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python tests/check_msgpack.py
 
+      # The `protobuf` official package (issue #539): inline tests in debug/release, build.bd codegen, and tests/protobuf fixtures.
+      - name: Check the protobuf package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_protobuf.py
+        
       # The `cbor` official package (issue #538): inline tests in debug/release and the RFC 8949 Appendix A fixtures.
       - name: Check the cbor package
         if: matrix.part == 'tools-pkg'

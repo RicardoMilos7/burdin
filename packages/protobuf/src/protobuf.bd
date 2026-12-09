@@ -1,0 +1,152 @@
+// Protocol Buffers runtime, `.proto` parser, and code generator (issue #539).
+//
+// Provides:
+// - Wire-format `Encoder` and `Decoder` (varints, zigzag, fixed32/64,
+//   length-delimited, packed repeated, unknown-field preservation, merge semantics).
+// - Well-known types (`Timestamp`, `Duration`, `Empty`, `FieldMask`, and wrapper types).
+// - Canonical Proto3 JSON helpers built on the official `json` package (#255).
+// - `.proto` parser (`parse_proto`) for proto2 and proto3.
+// - Deterministic Burdin code generator (`generate_module`, `compile_proto`,
+//   `compile_protos`) for use from `build.bd` build scripts.
+
+use codegen
+use codegen.{compile_proto, compile_protos, generate_module}
+use parser
+use parser.{EnumDef, EnumValue, FieldDef, FieldLabel, MessageDef, OneofDef, ProtoFile, ProtoOption, Syntax, parse_proto}
+use proto_json
+use proto_json.{JsonReader, JsonWriter, base64_decode, base64_encode, snake_to_lower_camel, snake_to_pascal}
+use wire
+use wire.{
+    DEFAULT_MAX_DEPTH,
+    Decoder,
+    Encoder,
+    ProtoError,
+    Tag,
+    UnknownField,
+    UnknownValue,
+    WireType,
+    decode_zigzag_32,
+    decode_zigzag_64,
+    encode_zigzag_32,
+    encode_zigzag_64,
+}
+use wkt
+use wkt.{
+    BoolValue,
+    BytesValue,
+    DoubleValue,
+    Duration,
+    Empty,
+    FieldMask,
+    FloatValue,
+    Int32Value,
+    Int64Value,
+    StringValue,
+    Timestamp,
+    UInt32Value,
+    UInt64Value,
+}
+
+// ----- Inline unit tests -----------------------------------------------------
+
+test "varint and zigzag round-trip" {
+    assert_eq(encode_zigzag_32(0), 0)?
+    assert_eq(encode_zigzag_32(-1), 1)?
+    assert_eq(encode_zigzag_32(1), 2)?
+    assert_eq(encode_zigzag_32(-2), 3)?
+    assert_eq(decode_zigzag_32(encode_zigzag_32(-123456)), -123456)?
+    assert_eq(decode_zigzag_64(encode_zigzag_64(-9876543210)), -9876543210)?
+
+    let mut enc = Encoder.new()
+    enc.write_varint_u64(0)
+    enc.write_varint_u64(150)
+    enc.write_varint_i32(-1)
+    enc.write_sint32(-42)
+    enc.write_fixed32(0x12345678)
+    enc.write_fixed64(0x0102030405060708)
+    enc.write_string("hello")
+    let bytes = enc.finish()
+
+    let mut dec = Decoder.new(bytes.as_slice())
+    assert_eq(dec.read_varint_u64().unwrap(), 0)?
+    assert_eq(dec.read_varint_u64().unwrap(), 150)?
+    assert_eq(dec.read_varint_i32().unwrap(), -1)?
+    assert_eq(dec.read_sint32().unwrap(), -42)?
+    assert_eq(dec.read_fixed32().unwrap(), 0x12345678)?
+    assert_eq(dec.read_fixed64().unwrap(), 0x0102030405060708)?
+    assert_eq(dec.read_string().unwrap().as_str(), "hello")?
+    assert(dec.is_eof())?
+}
+
+test "unknown fields round-trip" {
+    let mut enc = Encoder.new()
+    enc.write_tag(99, WireType.Varint)
+    enc.write_varint_u64(777)
+    enc.write_tag(100, WireType.LengthDelimited)
+    enc.write_string("opaque")
+    let raw = enc.finish()
+
+    let mut dec = Decoder.new(raw.as_slice())
+    let mut unknowns = List<UnknownField>.new()
+    loop {
+        match dec.read_tag().unwrap() {
+            Option.None => break,
+            Option.Some(tag) => unknowns.push(dec.read_unknown_field(tag.field_number, tag.wire_type).unwrap()),
+        }
+    }
+    assert_eq(unknowns.len(), 2)?
+
+    let mut enc2 = Encoder.new()
+    enc2.write_unknown_fields(unknowns.as_slice())
+    assert_eq(enc2.finish(), raw)?
+}
+
+test "well-known types wire and JSON" {
+    let ts = Timestamp { seconds: 1700000000, nanos: 500000000 }
+    let ts_bytes = ts.encode()
+    assert_eq(Timestamp.decode(ts_bytes.as_slice()).unwrap(), ts)?
+    let rfc = ts.to_rfc3339()
+    assert_eq(rfc.as_str(), "2023-11-14T22:13:20.500Z")?
+    assert_eq(Timestamp.from_rfc3339(rfc.as_str()).unwrap(), ts)?
+
+    let dur = Duration { seconds: -3, nanos: -250000000 }
+    let dur_bytes = dur.encode()
+    assert_eq(Duration.decode(dur_bytes.as_slice()).unwrap(), dur)?
+    assert_eq(dur.to_proto_string().as_str(), "-3.250s")?
+    assert_eq(Duration.from_proto_string("-3.250s").unwrap(), dur)?
+
+    let sv = StringValue { value: "hi".to_string() }
+    assert_eq(StringValue.decode(sv.encode().as_slice()).unwrap(), sv)?
+}
+
+test "base64 and camelCase helpers" {
+    let b64 = base64_encode("hello".as_bytes())
+    assert_eq(b64.as_str(), "aGVsbG8=")?
+    let decoded = base64_decode(b64.as_str()).unwrap()
+    assert_eq(decoded.len(), 5)?
+    assert_eq(decoded[0], 104)?
+    assert_eq(decoded[4], 111)?
+
+    assert_eq(snake_to_lower_camel("first_name").as_str(), "firstName")?
+    assert_eq(snake_to_pascal("contact_info").as_str(), "ContactInfo")?
+}
+
+test "parse proto3 and proto2 schemas and generate deterministic code" {
+    let schema = "syntax = \"proto3\";\npackage demo.v1;\nimport \"google/protobuf/timestamp.proto\";\nenum Status {{ UNKNOWN = 0; ACTIVE = 1; }}\nmessage Person {{\n  string full_name = 1;\n  int64 id = 2;\n  repeated int32 scores = 3;\n  map<string, int32> labels = 4;\n  Status status = 5;\n  google.protobuf.Timestamp created_at = 6;\n  oneof contact {{\n    string email = 7;\n    string phone = 8;\n  }}\n}}\n"
+    let parsed = parse_proto(schema).unwrap()
+    assert_eq(parsed.syntax, Syntax.Proto3)?
+    assert_eq(parsed.package_name.as_str(), "demo.v1")?
+    assert_eq(parsed.imports.len(), 1)?
+    assert_eq(parsed.enums.len(), 1)?
+    assert_eq(parsed.messages.len(), 1)?
+    assert_eq(parsed.messages[0].fields.len(), 6)?
+    assert_eq(parsed.messages[0].oneofs.len(), 1)?
+
+    let gen1 = generate_module(&parsed)
+    let gen2 = generate_module(&parsed)
+    assert_eq(gen1, gen2)?
+    assert(gen1.contains("struct Person"))?
+    assert(gen1.contains("enum PersonContact"))?
+    assert(gen1.contains("fn to_json"))?
+    assert(gen1.contains("fn from_json"))?
+}

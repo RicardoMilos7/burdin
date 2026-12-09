@@ -1,0 +1,1203 @@
+// Deterministic Burdin code generator for `.proto` schemas (issue #539).
+//
+// Turns a parsed `ProtoFile` (or `.proto` files from a `build.bd` build script)
+// into a self-contained Burdin module with wire encoding/decoding, unknown-field
+// preservation, merge semantics, and canonical Proto3 JSON mapping.
+//
+// Design decisions (recorded in `packages/protobuf/README.md`):
+// - Generated messages stay protobuf-only (no `derive Serialize, Deserialize`)
+//   so Proto3 canonical JSON rules are never confused with Burdin's generic
+//   JSON mapping.
+// - Each `oneof <name>` in message `Msg` generates a sibling enum
+//   `<Msg><PascalName>` with one tuple variant per field, and the message
+//   struct holds `<name>: Option<<Msg><PascalName>>`.
+
+use parser.{EnumDef, FieldDef, FieldLabel, MessageDef, ProtoFile, Syntax, parse_proto}
+use proto_json.{snake_to_lower_camel, snake_to_pascal}
+use wire.ProtoError
+
+/// Generates a complete, deterministic Burdin module from a parsed `ProtoFile`.
+fn generate_module(file: &ProtoFile): String {
+    let mut ctx = GenCtx.new(file)
+    ctx.collect_types(file)
+    ctx.emit_header(file)
+    let mut i: usize = 0
+    while i < file.enums.len() {
+        ctx.emit_enum("", &file.enums[i])
+        i = i + 1
+    }
+    let mut j: usize = 0
+    while j < file.messages.len() {
+        ctx.emit_message("", &file.messages[j])
+        j = j + 1
+    }
+    ctx.out
+}
+
+/// Compiles a single `.proto` file into `<out_dir>/src/<module_name>.bd` and
+/// records the `.proto` file in `<out_dir>/inputs` for `build.bd` caching.
+fn compile_proto(proto_path: str, out_dir: str, module_name: str): Result<(), ProtoError> {
+    let src = match read_to_string(proto_path) {
+        Result.Ok(s) => s,
+        Result.Err(e) => return Result.Err(ProtoError.new(format("cannot read {proto_path}: {e}"))),
+    }
+    let parsed = parse_proto(src.as_str())?
+    let code = generate_module(&parsed)
+    let out_file = format("{out_dir}/src/{module_name}.bd")
+    match write_file(out_file.as_str(), code.as_str()) {
+        Result.Ok(_) => {}
+        Result.Err(e) => return Result.Err(ProtoError.new(format("cannot write {out_file}: {e}"))),
+    }
+    let inputs_file = format("{out_dir}/inputs")
+    match write_file(inputs_file.as_str(), format("{proto_path}\n").as_str()) {
+        Result.Ok(_) => Result.Ok(()),
+        Result.Err(e) => Result.Err(ProtoError.new(format("cannot write {inputs_file}: {e}"))),
+    }
+}
+
+/// Compiles multiple `.proto` files (resolving imports from `include_dirs`)
+/// into `<out_dir>/src/<stem>.bd` and records all inputs in `<out_dir>/inputs`.
+fn compile_protos(proto_paths: [str], include_dirs: [str], out_dir: str): Result<(), ProtoError> {
+    let mut inputs = String.new()
+    let mut i: usize = 0
+    while i < proto_paths.len() {
+        let p = proto_paths[i]
+        let src = match read_to_string(p) {
+            Result.Ok(s) => s,
+            Result.Err(e) => return Result.Err(ProtoError.new(format("cannot read {p}: {e}"))),
+        }
+        let mut parsed = parse_proto(src.as_str())?
+        inputs.push_str(p)
+        inputs.push('\n')
+        // Merge non-WKT imported definitions into the generated module when found in include_dirs.
+        let mut k: usize = 0
+        while k < parsed.imports.len() {
+            let imp = parsed.imports[k].clone()
+            if !imp.as_str().starts_with("google/protobuf/") {
+                match find_import(imp.as_str(), include_dirs) {
+                    Option.Some(imp_path) => {
+                        inputs.push_str(imp_path.as_str())
+                        inputs.push('\n')
+                        let imp_src = match read_to_string(imp_path.as_str()) {
+                            Result.Ok(s) => s,
+                            Result.Err(e) => return Result.Err(
+                                ProtoError.new(format("cannot read import {imp_path}: {e}")),
+                            ),
+                        }
+                        let mut imp_parsed = parse_proto(imp_src.as_str())?
+                        while imp_parsed.enums.len() > 0 {
+                            parsed.enums.push(imp_parsed.enums.remove(0))
+                        }
+                        while imp_parsed.messages.len() > 0 {
+                            parsed.messages.push(imp_parsed.messages.remove(0))
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+            k = k + 1
+        }
+        let stem = path_stem(p)
+        let code = generate_module(&parsed)
+        let out_file = format("{out_dir}/src/{stem}.bd")
+        match write_file(out_file.as_str(), code.as_str()) {
+            Result.Ok(_) => {}
+            Result.Err(e) => return Result.Err(ProtoError.new(format("cannot write {out_file}: {e}"))),
+        }
+        i = i + 1
+    }
+    let inputs_file = format("{out_dir}/inputs")
+    match write_file(inputs_file.as_str(), inputs.as_str()) {
+        Result.Ok(_) => Result.Ok(()),
+        Result.Err(e) => Result.Err(ProtoError.new(format("cannot write {inputs_file}: {e}"))),
+    }
+}
+
+priv fn find_import(imp: str, include_dirs: [str]): Option<String> {
+    let mut i: usize = 0
+    while i < include_dirs.len() {
+        let candidate = format("{}/{imp}", include_dirs[i])
+        match read_to_string(candidate.as_str()) {
+            Result.Ok(_) => return Option.Some(candidate),
+            Result.Err(_) => {}
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+priv fn path_stem(p: str): String {
+    let b = p.as_bytes()
+    let mut start: usize = 0
+    let mut i: usize = 0
+    while i < b.len() {
+        if b[i] == 47 || b[i] == 92 {
+            start = i + 1
+        }
+        i = i + 1
+    }
+    let mut end = b.len()
+    let mut j = start
+    while j < b.len() {
+        if b[j] == 46 {
+            end = j
+        }
+        j = j + 1
+    }
+    let mut out = String.new()
+    let mut k = start
+    while k < end {
+        out.push(b[k] as char)
+        k = k + 1
+    }
+    out
+}
+
+// ----- Code generation context -----------------------------------------------
+
+priv struct GenCtx {
+    out: String,
+    syntax: Syntax,
+    enum_names: List<String>,
+}
+
+GenCtx {
+    priv fn new(file: &ProtoFile): GenCtx {
+        GenCtx {
+            out: String.new(),
+            syntax: file.syntax,
+            enum_names: List<String>.new(),
+        }
+    }
+
+    priv fn line(&mut self, s: str) {
+        self.out.push_str(s)
+        self.out.push('\n')
+    }
+
+    priv fn collect_types(&mut self, file: &ProtoFile) {
+        let mut i: usize = 0
+        while i < file.enums.len() {
+            self.enum_names.push(file.enums[i].name.clone())
+            i = i + 1
+        }
+        let mut j: usize = 0
+        while j < file.messages.len() {
+            self.collect_msg_enums("", &file.messages[j])
+            j = j + 1
+        }
+    }
+
+    priv fn collect_msg_enums(&mut self, prefix: str, msg: &MessageDef) {
+        let full = format("{prefix}{}", msg.name)
+        let mut i: usize = 0
+        while i < msg.nested_enums.len() {
+            self.enum_names.push(format("{full}{}", msg.nested_enums[i].name))
+            self.enum_names.push(msg.nested_enums[i].name.clone())
+            i = i + 1
+        }
+        let mut j: usize = 0
+        while j < msg.nested_messages.len() {
+            self.collect_msg_enums(full.as_str(), &msg.nested_messages[j])
+            j = j + 1
+        }
+    }
+
+    priv fn is_enum_type(&self, type_name: str): bool {
+        let short = strip_pkg(type_name)
+        let mut i: usize = 0
+        while i < self.enum_names.len() {
+            if self.enum_names[i].as_str() == short.as_str() {
+                return true
+            }
+            i = i + 1
+        }
+        false
+    }
+
+    priv fn emit_header(&mut self, file: &ProtoFile) {
+        self.line("// Generated by `protobuf.codegen`. Do not edit by hand.")
+        if file.package_name.len() > 0 {
+            self.line(format("// Protobuf package: {}", file.package_name).as_str())
+        }
+        self.line("")
+        self.line("use protobuf")
+        self.line("")
+    }
+
+    priv fn emit_enum(&mut self, prefix: str, en: &EnumDef) {
+        let full = format("{prefix}{}", en.name)
+        self.line(format("enum {full}: Eq, Debug, Copy {{").as_str())
+        let mut i: usize = 0
+        while i < en.values.len() {
+            self.line(format("    {},", en.values[i].name).as_str())
+            i = i + 1
+        }
+        self.line("}}")
+        self.line("")
+        self.line(format("{full} {{").as_str())
+        if en.values.len() > 0 {
+            self.line(format("    fn default(): {full} {{").as_str())
+            self.line(format("        {full}.{}", en.values[0].name).as_str())
+            self.line("    }}")
+            self.line("")
+        }
+        self.line("    fn to_i32(self): i32 {{")
+        self.line("        match self {{")
+        let mut j: usize = 0
+        while j < en.values.len() {
+            self.line(format("            {full}.{} => {},", en.values[j].name, en.values[j].number).as_str())
+            j = j + 1
+        }
+        self.line("        }}")
+        self.line("    }}")
+        self.line("")
+        self.line(format("    fn from_i32(v: i32): {full} {{").as_str())
+        self.line("        match v {{")
+        let mut k: usize = 0
+        while k < en.values.len() {
+            self.line(format("            {} => {full}.{},", en.values[k].number, en.values[k].name).as_str())
+            k = k + 1
+        }
+        if en.values.len() > 0 {
+            self.line(format("            _ => {full}.{},", en.values[0].name).as_str())
+        }
+        self.line("        }}")
+        self.line("    }}")
+        self.line("")
+        self.line("    fn to_name(self): str {{")
+        self.line("        match self {{")
+        let mut m: usize = 0
+        while m < en.values.len() {
+            self.line(format("            {full}.{} => \"{}\",", en.values[m].name, en.values[m].name).as_str())
+            m = m + 1
+        }
+        self.line("        }}")
+        self.line("    }}")
+        self.line("")
+        self.line(format("    fn from_name(s: str): Option<{full}> {{").as_str())
+        let mut n: usize = 0
+        while n < en.values.len() {
+            let cond = if n == 0 { "if" } else { "}} else if" }
+            self.line(format("        {cond} s == \"{}\" {{", en.values[n].name).as_str())
+            self.line(format("            Option.Some({full}.{})", en.values[n].name).as_str())
+            n = n + 1
+        }
+        if en.values.len() > 0 {
+            self.line("        }} else {{")
+            self.line("            Option.None")
+            self.line("        }}")
+        } else {
+            self.line("        Option.None")
+        }
+        self.line("    }}")
+        self.line("}}")
+        self.line("")
+    }
+
+    priv fn emit_message(&mut self, prefix: str, msg: &MessageDef) {
+        let full = format("{prefix}{}", msg.name)
+
+        // Emit nested enums and messages first.
+        let mut ei: usize = 0
+        while ei < msg.nested_enums.len() {
+            self.emit_enum(full.as_str(), &msg.nested_enums[ei])
+            ei = ei + 1
+        }
+        let mut mi: usize = 0
+        while mi < msg.nested_messages.len() {
+            self.emit_message(full.as_str(), &msg.nested_messages[mi])
+            mi = mi + 1
+        }
+
+        // Emit sibling oneof enums.
+        let mut oi: usize = 0
+        while oi < msg.oneofs.len() {
+            let oo = &msg.oneofs[oi]
+            let oo_type = format("{full}{}", snake_to_pascal(oo.name.as_str()))
+            self.line(format("enum {oo_type}: Eq, Debug {{").as_str())
+            let mut fi: usize = 0
+            while fi < oo.fields.len() {
+                let f = &oo.fields[fi]
+                let vname = snake_to_pascal(f.name.as_str())
+                let bty = self.burdin_scalar_or_msg_type(full.as_str(), f.type_name.as_str())
+                self.line(format("    {vname}({bty}),").as_str())
+                fi = fi + 1
+            }
+            self.line("}}")
+            self.line("")
+            oi = oi + 1
+        }
+
+        // Emit struct definition.
+        self.line(format("struct {full}: Eq, Debug {{").as_str())
+        let mut fi: usize = 0
+        while fi < msg.fields.len() {
+            let f = &msg.fields[fi]
+            let fty = self.burdin_field_type(full.as_str(), f)
+            self.line(format("    {}: {fty},", f.name).as_str())
+            fi = fi + 1
+        }
+        let mut oi2: usize = 0
+        while oi2 < msg.oneofs.len() {
+            let oo = &msg.oneofs[oi2]
+            let oo_type = format("{full}{}", snake_to_pascal(oo.name.as_str()))
+            self.line(format("    {}: Option<{oo_type}>,", oo.name).as_str())
+            oi2 = oi2 + 1
+        }
+        self.line("    unknown_fields: List<protobuf.UnknownField>,")
+        self.line("}}")
+        self.line("")
+
+        // Emit impl block.
+        self.line(format("{full} {{").as_str())
+        self.emit_default(full.as_str(), msg)
+        self.emit_encode_to(full.as_str(), msg)
+        self.emit_encode(full.as_str())
+        self.emit_merge_from(full.as_str(), msg)
+        self.emit_decode(full.as_str())
+        self.emit_to_json(full.as_str(), msg)
+        self.emit_from_json(full.as_str(), msg)
+        self.line("}}")
+        self.line("")
+    }
+
+    priv fn emit_default(&mut self, full: str, msg: &MessageDef) {
+        self.line(format("    fn default(): {full} {{").as_str())
+        self.line(format("        {full} {{").as_str())
+        let mut i: usize = 0
+        while i < msg.fields.len() {
+            let f = &msg.fields[i]
+            let expr = self.default_expr(full, f)
+            self.line(format("            {}: {expr},", f.name).as_str())
+            i = i + 1
+        }
+        let mut j: usize = 0
+        while j < msg.oneofs.len() {
+            self.line(format("            {}: Option.None,", msg.oneofs[j].name).as_str())
+            j = j + 1
+        }
+        self.line("            unknown_fields: List<protobuf.UnknownField>.new(),")
+        self.line("        }}")
+        self.line("    }}")
+        self.line("")
+    }
+
+    priv fn emit_encode(&mut self, _full: str) {
+        self.line("    fn encode(&self): List<u8> {{")
+        self.line("        let mut enc = protobuf.Encoder.new()")
+        self.line("        self.encode_to(&mut enc)")
+        self.line("        enc.finish()")
+        self.line("    }}")
+        self.line("")
+    }
+
+    priv fn emit_decode(&mut self, full: str) {
+        self.line(format("    fn decode(bytes: [u8]): Result<{full}, protobuf.ProtoError> {{").as_str())
+        self.line("        let mut dec = protobuf.Decoder.new(bytes)")
+        self.line(format("        let mut out = {full}.default()").as_str())
+        self.line("        out.merge_from(&mut dec)?")
+        self.line("        Result.Ok(out)")
+        self.line("    }}")
+        self.line("")
+    }
+
+    priv fn emit_encode_to(&mut self, full: str, msg: &MessageDef) {
+        self.line("    fn encode_to(&self, enc: &mut protobuf.Encoder) {{")
+        let mut i: usize = 0
+        while i < msg.fields.len() {
+            self.emit_encode_field(full, &msg.fields[i])
+            i = i + 1
+        }
+        let mut j: usize = 0
+        while j < msg.oneofs.len() {
+            let oo = &msg.oneofs[j]
+            let oo_type = format("{full}{}", snake_to_pascal(oo.name.as_str()))
+            self.line(format("        match self.{} {{", oo.name).as_str())
+            self.line("            Option.None => {{}}")
+            self.line("            Option.Some(v) => match v {{")
+            let mut k: usize = 0
+            while k < oo.fields.len() {
+                let f = &oo.fields[k]
+                let vname = snake_to_pascal(f.name.as_str())
+                self.line(format("                {oo_type}.{vname}(val) => {{").as_str())
+                self.emit_encode_single_value(f.number, f.type_name.as_str(), "val", true)
+                self.line("                }}")
+                k = k + 1
+            }
+            self.line("            }}")
+            self.line("        }}")
+            j = j + 1
+        }
+        self.line("        enc.write_unknown_fields(self.unknown_fields.as_slice())")
+        self.line("    }}")
+        self.line("")
+    }
+
+    priv fn emit_encode_field(&mut self, _full: str, f: &FieldDef) {
+        if f.is_map {
+            self.line(format("        for (k, v) in self.{} {{", f.name).as_str())
+            self.line("            let mut entry = protobuf.Encoder.new()")
+            self.emit_encode_entry_part(1, f.map_key_type.as_str(), "k", "entry")
+            self.emit_encode_entry_part(2, f.map_value_type.as_str(), "v", "entry")
+            self.line(format("            enc.write_length_delimited_field({}, entry.as_slice())", f.number).as_str())
+            self.line("        }}")
+            return
+        }
+        if f.label == FieldLabel.Repeated {
+            let use_packed = match f.packed {
+                Option.Some(p) => p,
+                Option.None =>
+                    self.syntax == Syntax.Proto3
+                    && is_packable(f.type_name.as_str(), self.is_enum_type(f.type_name.as_str())),
+            }
+            if use_packed {
+                self.line(format("        if self.{}.len() > 0 {{", f.name).as_str())
+                self.line("            let mut packed = protobuf.Encoder.new()")
+                self.line("            let mut i: usize = 0")
+                self.line(format("            while i < self.{}.len() {{", f.name).as_str())
+                self.emit_write_raw_scalar(f.type_name.as_str(), format("self.{}[i]", f.name).as_str(), "packed")
+                self.line("                i = i + 1")
+                self.line("            }}")
+                self.line(
+                    format("            enc.write_length_delimited_field({}, packed.as_slice())", f.number).as_str(),
+                )
+                self.line("        }}")
+            } else {
+                self.line("        let mut i: usize = 0")
+                self.line(format("        while i < self.{}.len() {{", f.name).as_str())
+                self.emit_encode_single_value(
+                    f.number,
+                    f.type_name.as_str(),
+                    format("&self.{}[i]", f.name).as_str(),
+                    false,
+                )
+                self.line("            i = i + 1")
+                self.line("        }}")
+            }
+            return
+        }
+        if is_scalar_type(f.type_name.as_str()) {
+            let cond = non_default_cond(f.name.as_str(), f.type_name.as_str())
+            self.line(format("        if {cond} {{").as_str())
+            self.emit_encode_single_value(f.number, f.type_name.as_str(), format("&self.{}", f.name).as_str(), false)
+            self.line("        }}")
+        } else if self.is_enum_type(f.type_name.as_str()) {
+            self.line(format("        if self.{}.to_i32() != 0 {{", f.name).as_str())
+            self.line(format("            enc.write_tag({}, protobuf.WireType.Varint)", f.number).as_str())
+            self.line(format("            enc.write_varint_i32(self.{}.to_i32())", f.name).as_str())
+            self.line("        }}")
+        } else {
+            self.line(format("        match self.{} {{", f.name).as_str())
+            self.line("            Option.None => {{}}")
+            self.line("            Option.Some(sub) => {{")
+            self.line("                let sub_bytes = sub.encode()")
+            self.line(
+                format("                enc.write_length_delimited_field({}, sub_bytes.as_slice())", f.number).as_str(),
+            )
+            self.line("            }}")
+            self.line("        }}")
+        }
+    }
+
+    priv fn emit_encode_entry_part(&mut self, num: u32, ty: str, var: str, enc_name: str) {
+        if ty == "string" {
+            self.line(format("            {enc_name}.write_tag({num}, protobuf.WireType.LengthDelimited)").as_str())
+            self.line(format("            {enc_name}.write_string({var}.as_str())").as_str())
+        } else if ty == "bytes" {
+            self.line(format("            {enc_name}.write_tag({num}, protobuf.WireType.LengthDelimited)").as_str())
+            self.line(format("            {enc_name}.write_bytes({var}.as_slice())").as_str())
+        } else if is_scalar_type(ty) {
+            let wt = wire_type_expr(ty)
+            self.line(format("            {enc_name}.write_tag({num}, {wt})").as_str())
+            self.emit_write_raw_scalar(ty, var, enc_name)
+        } else if self.is_enum_type(ty) {
+            self.line(format("            {enc_name}.write_tag({num}, protobuf.WireType.Varint)").as_str())
+            self.line(format("            {enc_name}.write_varint_i32({var}.to_i32())").as_str())
+        } else {
+            self.line(format("            let sub_b = {var}.encode()").as_str())
+            self.line(format("            {enc_name}.write_length_delimited_field({num}, sub_b.as_slice())").as_str())
+        }
+    }
+
+    priv fn emit_encode_single_value(&mut self, num: u32, ty: str, expr: str, is_ref: bool) {
+        let indent = if is_ref { "                    " } else { "            " }
+        if ty == "string" {
+            self.line(format("{indent}enc.write_tag({num}, protobuf.WireType.LengthDelimited)").as_str())
+            self.line(format("{indent}enc.write_string(({expr}).as_str())").as_str())
+        } else if ty == "bytes" {
+            self.line(format("{indent}enc.write_tag({num}, protobuf.WireType.LengthDelimited)").as_str())
+            self.line(format("{indent}enc.write_bytes(({expr}).as_slice())").as_str())
+        } else if is_scalar_type(ty) {
+            let wt = wire_type_expr(ty)
+            self.line(format("{indent}enc.write_tag({num}, {wt})").as_str())
+            self.emit_write_raw_scalar(ty, format("*({expr})").as_str(), "enc")
+        } else if self.is_enum_type(ty) {
+            self.line(format("{indent}enc.write_tag({num}, protobuf.WireType.Varint)").as_str())
+            self.line(format("{indent}enc.write_varint_i32(({expr}).to_i32())").as_str())
+        } else {
+            self.line(format("{indent}let sub_b = ({expr}).encode()").as_str())
+            self.line(format("{indent}enc.write_length_delimited_field({num}, sub_b.as_slice())").as_str())
+        }
+    }
+
+    priv fn emit_write_raw_scalar(&mut self, ty: str, expr: str, enc_name: str) {
+        if ty == "int32" {
+            self.line(format("                {enc_name}.write_varint_i32({expr})").as_str())
+        } else if ty == "int64" {
+            self.line(format("                {enc_name}.write_varint_i64({expr})").as_str())
+        } else if ty == "uint32" {
+            self.line(format("                {enc_name}.write_varint_u32({expr})").as_str())
+        } else if ty == "uint64" {
+            self.line(format("                {enc_name}.write_varint_u64({expr})").as_str())
+        } else if ty == "sint32" {
+            self.line(format("                {enc_name}.write_sint32({expr})").as_str())
+        } else if ty == "sint64" {
+            self.line(format("                {enc_name}.write_sint64({expr})").as_str())
+        } else if ty == "bool" {
+            self.line(format("                {enc_name}.write_bool({expr})").as_str())
+        } else if ty == "fixed32" {
+            self.line(format("                {enc_name}.write_fixed32({expr})").as_str())
+        } else if ty == "sfixed32" {
+            self.line(format("                {enc_name}.write_sfixed32({expr})").as_str())
+        } else if ty == "fixed64" {
+            self.line(format("                {enc_name}.write_fixed64({expr})").as_str())
+        } else if ty == "sfixed64" {
+            self.line(format("                {enc_name}.write_sfixed64({expr})").as_str())
+        } else if ty == "float" {
+            self.line(format("                {enc_name}.write_float({expr})").as_str())
+        } else if ty == "double" {
+            self.line(format("                {enc_name}.write_double({expr})").as_str())
+        } else if self.is_enum_type(ty) {
+            self.line(format("                {enc_name}.write_varint_i32(({expr}).to_i32())").as_str())
+        }
+    }
+
+    priv fn emit_merge_from(&mut self, full: str, msg: &MessageDef) {
+        self.line("    fn merge_from(&mut self, dec: &mut protobuf.Decoder): Result<(), protobuf.ProtoError> {{")
+        self.line("        loop {{")
+        self.line("            match dec.read_tag()? {{")
+        self.line("                Option.None => break,")
+        self.line("                Option.Some(tag) => {{")
+        let mut first = true
+        let mut i: usize = 0
+        while i < msg.fields.len() {
+            let f = &msg.fields[i]
+            let kw = if first { "if" } else { "}} else if" }
+            first = false
+            self.line(format("                    {kw} tag.field_number == {} {{", f.number).as_str())
+            self.emit_decode_field(full, f)
+            i = i + 1
+        }
+        let mut oi: usize = 0
+        while oi < msg.oneofs.len() {
+            let oo = &msg.oneofs[oi]
+            let oo_type = format("{full}{}", snake_to_pascal(oo.name.as_str()))
+            let mut fi: usize = 0
+            while fi < oo.fields.len() {
+                let f = &oo.fields[fi]
+                let kw = if first { "if" } else { "}} else if" }
+                first = false
+                let vname = snake_to_pascal(f.name.as_str())
+                self.line(format("                    {kw} tag.field_number == {} {{", f.number).as_str())
+                let read_expr = self.read_value_expr(full, f.type_name.as_str(), "dec")
+                self.line(format("                        let v = {read_expr}").as_str())
+                self.line(
+                    format("                        self.{} = Option.Some({oo_type}.{vname}(v))", oo.name).as_str(),
+                )
+                fi = fi + 1
+            }
+            oi = oi + 1
+        }
+        if !first {
+            self.line("                    }} else {{")
+            self.line(
+                "                        self.unknown_fields.push(dec.read_unknown_field(tag.field_number, tag.wire_type)?)",
+            )
+            self.line("                    }}")
+        } else {
+            self.line(
+                "                    self.unknown_fields.push(dec.read_unknown_field(tag.field_number, tag.wire_type)?)",
+            )
+        }
+        self.line("                }}")
+        self.line("            }}")
+        self.line("        }}")
+        self.line("        Result.Ok(())")
+        self.line("    }}")
+        self.line("")
+    }
+
+    priv fn emit_decode_field(&mut self, full: str, f: &FieldDef) {
+        if f.is_map {
+            let kdef = self.scalar_default_expr(f.map_key_type.as_str())
+            let vdef = self.type_default_expr(full, f.map_value_type.as_str())
+            let kread = self.read_value_expr(full, f.map_key_type.as_str(), "sub")
+            let vread = self.read_value_expr(full, f.map_value_type.as_str(), "sub")
+            self.line("                        let mut sub = dec.read_sub_decoder()?")
+            self.line(format("                        let mut k = {kdef}").as_str())
+            self.line(format("                        let mut v = {vdef}").as_str())
+            self.line("                        loop {{")
+            self.line("                            match sub.read_tag()? {{")
+            self.line("                                Option.None => break,")
+            self.line("                                Option.Some(et) => {{")
+            self.line("                                    if et.field_number == 1 {{")
+            self.line(format("                                        k = {kread}").as_str())
+            self.line("                                    }} else if et.field_number == 2 {{")
+            self.line(format("                                        v = {vread}").as_str())
+            self.line("                                    }} else {{")
+            self.line("                                        sub.skip_field(et.field_number, et.wire_type)?")
+            self.line("                                    }}")
+            self.line("                                }}")
+            self.line("                            }}")
+            self.line("                        }}")
+            self.line(format("                        self.{}.insert(k, v)", f.name).as_str())
+            return
+        }
+        if f.label == FieldLabel.Repeated {
+            if is_packable(f.type_name.as_str(), self.is_enum_type(f.type_name.as_str())) {
+                let read_sub = self.read_value_expr(full, f.type_name.as_str(), "sub")
+                let read_dec = self.read_value_expr(full, f.type_name.as_str(), "dec")
+                self.line("                        if tag.wire_type == protobuf.WireType.LengthDelimited {{")
+                self.line("                            let mut sub = dec.read_sub_decoder()?")
+                self.line("                            while !sub.is_eof() {{")
+                self.line(format("                                self.{}.push({read_sub})", f.name).as_str())
+                self.line("                            }}")
+                self.line("                        }} else {{")
+                self.line(format("                            self.{}.push({read_dec})", f.name).as_str())
+                self.line("                        }}")
+            } else {
+                let read_dec = self.read_value_expr(full, f.type_name.as_str(), "dec")
+                self.line(format("                        self.{}.push({read_dec})", f.name).as_str())
+            }
+            return
+        }
+        if is_scalar_type(f.type_name.as_str()) || self.is_enum_type(f.type_name.as_str()) {
+            let read_dec = self.read_value_expr(full, f.type_name.as_str(), "dec")
+            self.line(format("                        self.{} = {read_dec}", f.name).as_str())
+        } else {
+            let sub_ty = self.burdin_scalar_or_msg_type(full, f.type_name.as_str())
+            self.line("                        let mut sub_dec = dec.read_sub_decoder()?")
+            self.line(format("                        let mut cur = match self.{}.take() {{", f.name).as_str())
+            self.line("                            Option.Some(existing) => existing,")
+            self.line(format("                            Option.None => {sub_ty}.default(),").as_str())
+            self.line("                        }}")
+            self.line("                        cur.merge_from(&mut sub_dec)?")
+            self.line(format("                        self.{} = Option.Some(cur)", f.name).as_str())
+        }
+    }
+
+    priv fn emit_to_json(&mut self, full: str, msg: &MessageDef) {
+        self.line("    fn to_json(&self): String {{")
+        self.line("        let mut w = protobuf.JsonWriter.new()")
+        self.line("        w.write_raw(\"{{{{\")")
+        self.line("        let mut first = true")
+        let mut i: usize = 0
+        while i < msg.fields.len() {
+            let f = &msg.fields[i]
+            let jname = match f.json_name {
+                Option.Some(s) => s.clone(),
+                Option.None => snake_to_lower_camel(f.name.as_str()),
+            }
+            if f.is_map {
+                self.line(format("        if self.{}.len() > 0 {{", f.name).as_str())
+                self.line("            if !first {{ w.write_raw(\",\") }}")
+                self.line("            first = false")
+                self.line(format("            w.write_raw(\"\\\"{jname}\\\":{{{{\")").as_str())
+                self.line("            let mut mf = true")
+                self.line(format("            for (k, v) in self.{} {{", f.name).as_str())
+                self.line("                if !mf {{ w.write_raw(\",\") }}")
+                self.line("                mf = false")
+                self.line("                w.write_string(format(\"{{k}}\").as_str())")
+                self.line("                w.write_raw(\":\")")
+                self.emit_json_write_val(f.map_value_type.as_str(), "&v", true)
+                self.line("            }}")
+                self.line("            w.write_raw(\"}}}}\")")
+                self.line("        }}")
+            } else if f.label == FieldLabel.Repeated {
+                self.line(format("        if self.{}.len() > 0 {{", f.name).as_str())
+                self.line("            if !first {{ w.write_raw(\",\") }}")
+                self.line("            first = false")
+                self.line(format("            w.write_raw(\"\\\"{jname}\\\":[\")").as_str())
+                self.line("            let mut idx: usize = 0")
+                self.line(format("            while idx < self.{}.len() {{", f.name).as_str())
+                self.line("                if idx > 0 {{ w.write_raw(\",\") }}")
+                self.emit_json_write_val(f.type_name.as_str(), format("&self.{}[idx]", f.name).as_str(), true)
+                self.line("                idx = idx + 1")
+                self.line("            }}")
+                self.line("            w.write_raw(\"]\")")
+                self.line("        }}")
+            } else if is_scalar_type(f.type_name.as_str()) {
+                let cond = non_default_cond(f.name.as_str(), f.type_name.as_str())
+                self.line(format("        if {cond} {{").as_str())
+                self.line("            if !first {{ w.write_raw(\",\") }}")
+                self.line("            first = false")
+                self.line(format("            w.write_raw(\"\\\"{jname}\\\":\")").as_str())
+                self.emit_json_write_val(f.type_name.as_str(), format("&self.{}", f.name).as_str(), true)
+                self.line("        }}")
+            } else if self.is_enum_type(f.type_name.as_str()) {
+                self.line(format("        if self.{}.to_i32() != 0 {{", f.name).as_str())
+                self.line("            if !first {{ w.write_raw(\",\") }}")
+                self.line("            first = false")
+                self.line(format("            w.write_raw(\"\\\"{jname}\\\":\")").as_str())
+                self.line(format("            w.write_string(self.{}.to_name())", f.name).as_str())
+                self.line("        }}")
+            } else {
+                self.line(format("        match self.{} {{", f.name).as_str())
+                self.line("            Option.None => {{}}")
+                self.line("            Option.Some(sub) => {{")
+                self.line("                if !first {{ w.write_raw(\",\") }}")
+                self.line("                first = false")
+                self.line(format("                w.write_raw(\"\\\"{jname}\\\":\")").as_str())
+                self.emit_json_write_val(f.type_name.as_str(), "sub", true)
+                self.line("            }}")
+                self.line("        }}")
+            }
+            i = i + 1
+        }
+        let mut oi: usize = 0
+        while oi < msg.oneofs.len() {
+            let oo = &msg.oneofs[oi]
+            let oo_type = format("{full}{}", snake_to_pascal(oo.name.as_str()))
+            self.line(format("        match self.{} {{", oo.name).as_str())
+            self.line("            Option.None => {{}}")
+            self.line("            Option.Some(v) => match v {{")
+            let mut fi: usize = 0
+            while fi < oo.fields.len() {
+                let f = &oo.fields[fi]
+                let vname = snake_to_pascal(f.name.as_str())
+                let jname = match f.json_name {
+                    Option.Some(s) => s.clone(),
+                    Option.None => snake_to_lower_camel(f.name.as_str()),
+                }
+                self.line(format("                {oo_type}.{vname}(val) => {{").as_str())
+                self.line("                    if !first {{ w.write_raw(\",\") }}")
+                self.line("                    first = false")
+                self.line(format("                    w.write_raw(\"\\\"{jname}\\\":\")").as_str())
+                self.emit_json_write_val(f.type_name.as_str(), "val", true)
+                self.line("                }}")
+                fi = fi + 1
+            }
+            self.line("            }}")
+            self.line("        }}")
+            oi = oi + 1
+        }
+        self.line("        w.write_raw(\"}}}}\")")
+        self.line("        w.finish()")
+        self.line("    }}")
+        self.line("")
+    }
+
+    priv fn emit_json_write_val(&mut self, ty: str, expr: str, _is_ref: bool) {
+        if ty == "string" {
+            self.line(format("                w.write_string(({expr}).as_str())").as_str())
+        } else if ty == "bytes" {
+            self.line(format("                w.write_bytes(({expr}).as_slice())").as_str())
+        } else if ty == "bool" {
+            self.line(format("                w.write_bool(*({expr}))").as_str())
+        } else if ty == "int32" || ty == "sint32" || ty == "sfixed32" {
+            self.line(format("                w.write_i32(*({expr}))").as_str())
+        } else if ty == "uint32" || ty == "fixed32" {
+            self.line(format("                w.write_u32(*({expr}))").as_str())
+        } else if ty == "int64" || ty == "sint64" || ty == "sfixed64" {
+            self.line(format("                w.write_i64(*({expr}))").as_str())
+        } else if ty == "uint64" || ty == "fixed64" {
+            self.line(format("                w.write_u64(*({expr}))").as_str())
+        } else if ty == "float" {
+            self.line(format("                w.write_f32(*({expr}))").as_str())
+        } else if ty == "double" {
+            self.line(format("                w.write_f64(*({expr}))").as_str())
+        } else if self.is_enum_type(ty) {
+            self.line(format("                w.write_string(({expr}).to_name())").as_str())
+        } else if ty == "google.protobuf.Timestamp" {
+            self.line(format("                w.write_string(({expr}).to_rfc3339().as_str())").as_str())
+        } else if ty == "google.protobuf.Duration" {
+            self.line(format("                w.write_string(({expr}).to_proto_string().as_str())").as_str())
+        } else if ty == "google.protobuf.Empty" {
+            self.line("                w.write_raw(\"{{{{}}}}\")")
+        } else {
+            self.line(format("                w.write_raw(({expr}).to_json().as_str())").as_str())
+        }
+    }
+
+    priv fn emit_from_json(&mut self, full: str, msg: &MessageDef) {
+        self.line(format("    fn from_json(text: str): Result<{full}, protobuf.ProtoError> {{").as_str())
+        self.line("        let mut r = protobuf.JsonReader.new(text)")
+        self.line(format("        {full}.from_json_reader(&mut r)").as_str())
+        self.line("    }}")
+        self.line("")
+        self.line(
+            format(
+                "    fn from_json_reader(r: &mut protobuf.JsonReader): Result<{full}, protobuf.ProtoError> {{",
+            ).as_str(),
+        )
+        self.line(format("        let mut out = {full}.default()").as_str())
+        self.line("        if r.try_consume_null() {{ return Result.Ok(out) }}")
+        self.line("        r.expect_byte(123)?")
+        self.line("        if r.peek() == Option.Some(125 as u8) {{")
+        self.line("            r.expect_byte(125)?")
+        self.line("            return Result.Ok(out)")
+        self.line("        }}")
+        self.line("        loop {{")
+        self.line("            let key = r.read_string()?")
+        self.line("            r.expect_byte(58)?")
+        let mut first = true
+        let mut i: usize = 0
+        while i < msg.fields.len() {
+            let f = &msg.fields[i]
+            let jname = match f.json_name {
+                Option.Some(s) => s.clone(),
+                Option.None => snake_to_lower_camel(f.name.as_str()),
+            }
+            let kw = if first { "if" } else { "}} else if" }
+            first = false
+            self.line(
+                format("            {kw} key.as_str() == \"{jname}\" || key.as_str() == \"{}\" {{", f.name).as_str(),
+            )
+            self.line("                if !r.try_consume_null() {{")
+            if f.is_map {
+                self.line("                    r.expect_byte(123)?")
+                self.line("                    if r.peek() != Option.Some(125 as u8) {{")
+                self.line("                        loop {{")
+                self.line("                            let mk_str = r.read_string()?")
+                self.line("                            r.expect_byte(58)?")
+                let mv_read = self.json_read_expr(full, f.map_value_type.as_str())
+                self.line(format("                            let mv = {mv_read}").as_str())
+                let mk_expr = map_key_from_str(f.map_key_type.as_str(), "mk_str")
+                self.line(format("                            out.{}.insert({mk_expr}, mv)", f.name).as_str())
+                self.line(
+                    "                            if r.peek() == Option.Some(44 as u8) {{ r.expect_byte(44)? }} else {{ break }}",
+                )
+                self.line("                        }}")
+                self.line("                    }}")
+                self.line("                    r.expect_byte(125)?")
+            } else if f.label == FieldLabel.Repeated {
+                self.line("                    r.expect_byte(91)?")
+                self.line("                    if r.peek() != Option.Some(93 as u8) {{")
+                self.line("                        loop {{")
+                let elem_read = self.json_read_expr(full, f.type_name.as_str())
+                self.line(format("                            out.{}.push({elem_read})", f.name).as_str())
+                self.line(
+                    "                            if r.peek() == Option.Some(44 as u8) {{ r.expect_byte(44)? }} else {{ break }}",
+                )
+                self.line("                        }}")
+                self.line("                    }}")
+                self.line("                    r.expect_byte(93)?")
+            } else if is_scalar_type(f.type_name.as_str()) || self.is_enum_type(f.type_name.as_str()) {
+                let v_read = self.json_read_expr(full, f.type_name.as_str())
+                self.line(format("                    out.{} = {v_read}", f.name).as_str())
+            } else {
+                let v_read = self.json_read_expr(full, f.type_name.as_str())
+                self.line(format("                    out.{} = Option.Some({v_read})", f.name).as_str())
+            }
+            self.line("                }}")
+            i = i + 1
+        }
+        let mut oi: usize = 0
+        while oi < msg.oneofs.len() {
+            let oo = &msg.oneofs[oi]
+            let oo_type = format("{full}{}", snake_to_pascal(oo.name.as_str()))
+            let mut fi: usize = 0
+            while fi < oo.fields.len() {
+                let f = &oo.fields[fi]
+                let vname = snake_to_pascal(f.name.as_str())
+                let jname = match f.json_name {
+                    Option.Some(s) => s.clone(),
+                    Option.None => snake_to_lower_camel(f.name.as_str()),
+                }
+                let kw = if first { "if" } else { "}} else if" }
+                first = false
+                self.line(
+                    format(
+                        "            {kw} key.as_str() == \"{jname}\" || key.as_str() == \"{}\" {{",
+                        f.name,
+                    ).as_str(),
+                )
+                self.line("                if !r.try_consume_null() {{")
+                let v_read = self.json_read_expr(full, f.type_name.as_str())
+                self.line(
+                    format("                    out.{} = Option.Some({oo_type}.{vname}({v_read}))", oo.name).as_str(),
+                )
+                self.line("                }}")
+                fi = fi + 1
+            }
+            oi = oi + 1
+        }
+        if !first {
+            self.line("            }} else {{")
+            self.line("                r.skip_value()?")
+            self.line("            }}")
+        } else {
+            self.line("            r.skip_value()?")
+        }
+        self.line("            if r.peek() == Option.Some(44 as u8) {{")
+        self.line("                r.expect_byte(44)?")
+        self.line("            }} else {{")
+        self.line("                r.expect_byte(125)?")
+        self.line("                break")
+        self.line("            }}")
+        self.line("        }}")
+        self.line("        Result.Ok(out)")
+        self.line("    }}")
+    }
+
+    priv fn json_read_expr(&self, full: str, ty: str): String {
+        if ty == "string" {
+            "r.read_string()?".to_string()
+        } else if ty == "bytes" {
+            "r.read_bytes()?".to_string()
+        } else if ty == "bool" {
+            "r.read_bool()?".to_string()
+        } else if ty == "int32" || ty == "sint32" || ty == "sfixed32" {
+            "r.read_i32()?".to_string()
+        } else if ty == "uint32" || ty == "fixed32" {
+            "r.read_u32()?".to_string()
+        } else if ty == "int64" || ty == "sint64" || ty == "sfixed64" {
+            "r.read_i64()?".to_string()
+        } else if ty == "uint64" || ty == "fixed64" {
+            "r.read_u64()?".to_string()
+        } else if ty == "float" {
+            "r.read_f32()?".to_string()
+        } else if ty == "double" {
+            "r.read_f64()?".to_string()
+        } else if self.is_enum_type(ty) {
+            let ety = self.burdin_scalar_or_msg_type(full, ty)
+            format(
+                "match r.peek() {{ Option.Some(34) => {{ let s = r.read_string()?; match {ety}.from_name(s.as_str()) {{ Option.Some(e) => e, Option.None => {ety}.default() }} }} _ => {ety}.from_i32(r.read_i32()?) }}",
+            )
+        } else if ty == "google.protobuf.Timestamp" {
+            "{{ let s = r.read_string()?; protobuf.Timestamp.from_rfc3339(s.as_str())? }}".to_string()
+        } else if ty == "google.protobuf.Duration" {
+            "{{ let s = r.read_string()?; protobuf.Duration.from_proto_string(s.as_str())? }}".to_string()
+        } else if ty == "google.protobuf.Empty" {
+            "{{ r.skip_value()?; protobuf.Empty.default() }}".to_string()
+        } else {
+            let mty = self.burdin_scalar_or_msg_type(full, ty)
+            format("{mty}.from_json_reader(r)?")
+        }
+    }
+
+    priv fn read_value_expr(&self, full: str, ty: str, dec_name: str): String {
+        if ty == "int32" {
+            format("{dec_name}.read_varint_i32()?")
+        } else if ty == "int64" {
+            format("{dec_name}.read_varint_i64()?")
+        } else if ty == "uint32" {
+            format("{dec_name}.read_varint_u32()?")
+        } else if ty == "uint64" {
+            format("{dec_name}.read_varint_u64()?")
+        } else if ty == "sint32" {
+            format("{dec_name}.read_sint32()?")
+        } else if ty == "sint64" {
+            format("{dec_name}.read_sint64()?")
+        } else if ty == "bool" {
+            format("{dec_name}.read_bool()?")
+        } else if ty == "fixed32" {
+            format("{dec_name}.read_fixed32()?")
+        } else if ty == "sfixed32" {
+            format("{dec_name}.read_sfixed32()?")
+        } else if ty == "fixed64" {
+            format("{dec_name}.read_fixed64()?")
+        } else if ty == "sfixed64" {
+            format("{dec_name}.read_sfixed64()?")
+        } else if ty == "float" {
+            format("{dec_name}.read_float()?")
+        } else if ty == "double" {
+            format("{dec_name}.read_double()?")
+        } else if ty == "string" {
+            format("{dec_name}.read_string()?")
+        } else if ty == "bytes" {
+            format("{dec_name}.read_bytes()?")
+        } else if self.is_enum_type(ty) {
+            let ety = self.burdin_scalar_or_msg_type(full, ty)
+            format("{ety}.from_i32({dec_name}.read_varint_i32()?)")
+        } else {
+            let mty = self.burdin_scalar_or_msg_type(full, ty)
+            format(
+                "{{ let mut sd = {dec_name}.read_sub_decoder()?; let mut m = {mty}.default(); m.merge_from(&mut sd)?; m }}",
+            )
+        }
+    }
+
+    priv fn burdin_field_type(&self, full: str, f: &FieldDef): String {
+        if f.is_map {
+            let kt = self.burdin_scalar_or_msg_type(full, f.map_key_type.as_str())
+            let vt = self.burdin_scalar_or_msg_type(full, f.map_value_type.as_str())
+            return format("Map<{kt}, {vt}>")
+        }
+        let inner = self.burdin_scalar_or_msg_type(full, f.type_name.as_str())
+        if f.label == FieldLabel.Repeated {
+            format("List<{inner}>")
+        } else if is_scalar_type(f.type_name.as_str()) || self.is_enum_type(f.type_name.as_str()) {
+            inner
+        } else {
+            format("Option<{inner}>")
+        }
+    }
+
+    priv fn burdin_scalar_or_msg_type(&self, _full: str, ty: str): String {
+        if ty == "int32" || ty == "sint32" || ty == "sfixed32" {
+            "i32".to_string()
+        } else if ty == "int64" || ty == "sint64" || ty == "sfixed64" {
+            "i64".to_string()
+        } else if ty == "uint32" || ty == "fixed32" {
+            "u32".to_string()
+        } else if ty == "uint64" || ty == "fixed64" {
+            "u64".to_string()
+        } else if ty == "float" {
+            "f32".to_string()
+        } else if ty == "double" {
+            "f64".to_string()
+        } else if ty == "bool" {
+            "bool".to_string()
+        } else if ty == "string" {
+            "String".to_string()
+        } else if ty == "bytes" {
+            "List<u8>".to_string()
+        } else if ty == "google.protobuf.Timestamp" {
+            "protobuf.Timestamp".to_string()
+        } else if ty == "google.protobuf.Duration" {
+            "protobuf.Duration".to_string()
+        } else if ty == "google.protobuf.Empty" {
+            "protobuf.Empty".to_string()
+        } else if ty == "google.protobuf.FieldMask" {
+            "protobuf.FieldMask".to_string()
+        } else {
+            strip_pkg(ty)
+        }
+    }
+
+    priv fn default_expr(&self, full: str, f: &FieldDef): String {
+        if f.is_map {
+            let kt = self.burdin_scalar_or_msg_type(full, f.map_key_type.as_str())
+            let vt = self.burdin_scalar_or_msg_type(full, f.map_value_type.as_str())
+            return format("Map<{kt}, {vt}>.new()")
+        }
+        if f.label == FieldLabel.Repeated {
+            let inner = self.burdin_scalar_or_msg_type(full, f.type_name.as_str())
+            return format("List<{inner}>.new()")
+        }
+        match f.default_value {
+            Option.Some(dv) => {
+                if f.type_name.as_str() == "string" {
+                    return format("\"{dv}\".to_string()")
+                } else if is_scalar_type(f.type_name.as_str()) {
+                    return dv.clone()
+                } else if self.is_enum_type(f.type_name.as_str()) {
+                    let ety = self.burdin_scalar_or_msg_type(full, f.type_name.as_str())
+                    return format("{ety}.{dv}")
+                }
+            }
+            Option.None => {}
+        }
+        if is_scalar_type(f.type_name.as_str()) {
+            self.scalar_default_expr(f.type_name.as_str())
+        } else if self.is_enum_type(f.type_name.as_str()) {
+            let ety = self.burdin_scalar_or_msg_type(full, f.type_name.as_str())
+            format("{ety}.default()")
+        } else {
+            "Option.None".to_string()
+        }
+    }
+
+    priv fn scalar_default_expr(&self, ty: str): String {
+        if ty == "bool" {
+            "false".to_string()
+        } else if ty == "float" || ty == "double" {
+            "0.0".to_string()
+        } else if ty == "string" {
+            "String.new()".to_string()
+        } else if ty == "bytes" {
+            "List<u8>.new()".to_string()
+        } else {
+            "0".to_string()
+        }
+    }
+
+    priv fn type_default_expr(&self, full: str, ty: str): String {
+        if is_scalar_type(ty) {
+            self.scalar_default_expr(ty)
+        } else {
+            let bty = self.burdin_scalar_or_msg_type(full, ty)
+            format("{bty}.default()")
+        }
+    }
+}
+
+priv fn is_scalar_type(ty: str): bool {
+    ty == "int32"
+        || ty == "int64"
+        || ty == "uint32"
+        || ty == "uint64"
+        || ty == "sint32"
+        || ty == "sint64"
+        || ty == "fixed32"
+        || ty == "fixed64"
+        || ty == "sfixed32"
+        || ty == "sfixed64"
+        || ty == "float"
+        || ty == "double"
+        || ty == "bool"
+        || ty == "string"
+        || ty == "bytes"
+}
+
+priv fn is_packable(ty: str, is_enum: bool): bool {
+    is_enum || (is_scalar_type(ty) && ty != "string" && ty != "bytes")
+}
+
+priv fn wire_type_expr(ty: str): str {
+    if ty == "fixed32" || ty == "sfixed32" || ty == "float" {
+        "protobuf.WireType.Fixed32"
+    } else if ty == "fixed64" || ty == "sfixed64" || ty == "double" {
+        "protobuf.WireType.Fixed64"
+    } else if ty == "string" || ty == "bytes" {
+        "protobuf.WireType.LengthDelimited"
+    } else {
+        "protobuf.WireType.Varint"
+    }
+}
+
+priv fn non_default_cond(name: str, ty: str): String {
+    if ty == "bool" {
+        format("self.{name}")
+    } else if ty == "float" || ty == "double" {
+        format("self.{name} != 0.0")
+    } else if ty == "string" || ty == "bytes" {
+        format("self.{name}.len() > 0")
+    } else {
+        format("self.{name} != 0")
+    }
+}
+
+priv fn map_key_from_str(key_ty: str, var: str): String {
+    if key_ty == "string" {
+        var.to_string()
+    } else {
+        format("{var}")
+    }
+}
+
+priv fn strip_pkg(ty: str): String {
+    let b = ty.as_bytes()
+    let mut last_dot: usize = 0
+    let mut found = false
+    let mut i: usize = 0
+    while i < b.len() {
+        if b[i] == 46 {
+            last_dot = i
+            found = true
+        }
+        i = i + 1
+    }
+    if !found {
+        return ty.to_string()
+    }
+    let mut out = String.new()
+    let mut j = last_dot + 1
+    while j < b.len() {
+        out.push(b[j] as char)
+        j = j + 1
+    }
+    out
+}

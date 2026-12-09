@@ -1,0 +1,559 @@
+// Protocol Buffers wire-format runtime (issue #539).
+//
+// Implements varints, zigzag encoding, fixed32/fixed64, length-delimited fields,
+// packed repeated values, unknown-field preservation, and recursion-depth limits.
+
+/// Maximum recursion depth for nested messages and groups.
+const DEFAULT_MAX_DEPTH: u32 = 100
+
+/// Wire types defined by the Protocol Buffers binary encoding.
+enum WireType : Eq, Debug, Copy {
+    Varint,
+    Fixed64,
+    LengthDelimited,
+    StartGroup,
+    EndGroup,
+    Fixed32,
+}
+
+WireType {
+    /// Converts a wire type to its 3-bit integer code.
+    fn to_u32(self): u32 {
+        match self {
+            WireType.Varint => 0,
+            WireType.Fixed64 => 1,
+            WireType.LengthDelimited => 2,
+            WireType.StartGroup => 3,
+            WireType.EndGroup => 4,
+            WireType.Fixed32 => 5,
+        }
+    }
+
+    /// Parses a 3-bit wire type code.
+    fn from_u32(code: u32): Result<WireType, ProtoError> {
+        match code {
+            0 => Result.Ok(WireType.Varint),
+            1 => Result.Ok(WireType.Fixed64),
+            2 => Result.Ok(WireType.LengthDelimited),
+            3 => Result.Ok(WireType.StartGroup),
+            4 => Result.Ok(WireType.EndGroup),
+            5 => Result.Ok(WireType.Fixed32),
+            _ => Result.Err(ProtoError.new(format("invalid wire type: {code}"))),
+        }
+    }
+}
+
+/// Error returned by protobuf wire encoding/decoding, JSON mapping, or `.proto` parsing.
+struct ProtoError : Eq, Debug {
+    message: String,
+    offset: usize,
+}
+
+ProtoError {
+    fn new(message: String): ProtoError {
+        ProtoError { message, offset: 0 }
+    }
+
+    fn at(offset: usize, message: String): ProtoError {
+        ProtoError { message, offset }
+    }
+
+    fn to_string(&self): String {
+        if self.offset > 0 {
+            format("offset {}: {}", self.offset, self.message)
+        } else {
+            self.message.clone()
+        }
+    }
+}
+
+/// A decoded wire tag: `(field_number, wire_type)`.
+struct Tag : Eq, Debug, Copy {
+    field_number: u32,
+    wire_type: WireType,
+}
+
+/// Value of an unrecognized field preserved for round-trip fidelity.
+enum UnknownValue : Eq, Debug {
+    Varint(u64),
+    Fixed64(u64),
+    LengthDelimited(List<u8>),
+    Fixed32(u32),
+}
+
+/// An unrecognized field preserved during decoding and re-emitted on encoding.
+struct UnknownField : Eq, Debug {
+    field_number: u32,
+    value: UnknownValue,
+}
+
+/// ZigZag-encodes a signed 32-bit integer (`sint32`).
+fn encode_zigzag_32(n: i32): u32 {
+    ((n << 1) ^ (n >> 31)) as u32
+}
+
+/// ZigZag-decodes an unsigned 32-bit integer into `sint32`.
+fn decode_zigzag_32(n: u32): i32 {
+    ((n >> 1) as i32) ^ (-((n & 1) as i32))
+}
+
+/// ZigZag-encodes a signed 64-bit integer (`sint64`).
+fn encode_zigzag_64(n: i64): u64 {
+    ((n << 1) ^ (n >> 63)) as u64
+}
+
+/// ZigZag-decodes an unsigned 64-bit integer into `sint64`.
+fn decode_zigzag_64(n: u64): i64 {
+    ((n >> 1) as i64) ^ (-((n & 1) as i64))
+}
+
+/// Binary wire-format encoder.
+struct Encoder {
+    priv buf: List<u8>,
+}
+
+Encoder {
+    fn new(): Encoder {
+        Encoder { buf: List<u8>.new() }
+    }
+
+    fn len(&self): usize {
+        self.buf.len()
+    }
+
+    fn finish(self): List<u8> {
+        self.buf
+    }
+
+    fn as_slice(&self): [u8] {
+        self.buf.as_slice()
+    }
+
+    /// Writes a field tag `(field_number << 3) | wire_type`.
+    fn write_tag(&mut self, field_number: u32, wire_type: WireType) {
+        let tag = ((field_number as u64) << 3) | (wire_type.to_u32() as u64)
+        self.write_varint_u64(tag)
+    }
+
+    /// Writes an unsigned 64-bit base-128 varint.
+    fn write_varint_u64(&mut self, value_in: u64) {
+        let mut value = value_in
+        loop {
+            if value < 0x80 {
+                self.buf.push(value as u8)
+                break
+            }
+            self.buf.push(((value & 0x7F) | 0x80) as u8)
+            value = value >> 7
+        }
+    }
+
+    /// Writes an unsigned 32-bit varint.
+    fn write_varint_u32(&mut self, value: u32) {
+        self.write_varint_u64(value as u64)
+    }
+
+    /// Writes a signed 32-bit varint (sign-extended to 64 bits per protobuf spec).
+    fn write_varint_i32(&mut self, value: i32) {
+        self.write_varint_u64((value as i64) as u64)
+    }
+
+    /// Writes a signed 64-bit varint.
+    fn write_varint_i64(&mut self, value: i64) {
+        self.write_varint_u64(value as u64)
+    }
+
+    /// Writes a zigzag-encoded `sint32`.
+    fn write_sint32(&mut self, value: i32) {
+        self.write_varint_u32(encode_zigzag_32(value))
+    }
+
+    /// Writes a zigzag-encoded `sint64`.
+    fn write_sint64(&mut self, value: i64) {
+        self.write_varint_u64(encode_zigzag_64(value))
+    }
+
+    /// Writes a boolean as a 1-byte varint (`0` or `1`).
+    fn write_bool(&mut self, value: bool) {
+        if value {
+            self.buf.push(1)
+        } else {
+            self.buf.push(0)
+        }
+    }
+
+    /// Writes a little-endian 32-bit unsigned integer (`fixed32`).
+    fn write_fixed32(&mut self, value: u32) {
+        self.buf.push((value & 0xFF) as u8)
+        self.buf.push(((value >> 8) & 0xFF) as u8)
+        self.buf.push(((value >> 16) & 0xFF) as u8)
+        self.buf.push(((value >> 24) & 0xFF) as u8)
+    }
+
+    /// Writes a little-endian 32-bit signed integer (`sfixed32`).
+    fn write_sfixed32(&mut self, value: i32) {
+        self.write_fixed32(value as u32)
+    }
+
+    /// Writes a little-endian 64-bit unsigned integer (`fixed64`).
+    fn write_fixed64(&mut self, value: u64) {
+        self.buf.push((value & 0xFF) as u8)
+        self.buf.push(((value >> 8) & 0xFF) as u8)
+        self.buf.push(((value >> 16) & 0xFF) as u8)
+        self.buf.push(((value >> 24) & 0xFF) as u8)
+        self.buf.push(((value >> 32) & 0xFF) as u8)
+        self.buf.push(((value >> 40) & 0xFF) as u8)
+        self.buf.push(((value >> 48) & 0xFF) as u8)
+        self.buf.push(((value >> 56) & 0xFF) as u8)
+    }
+
+    /// Writes a little-endian 64-bit signed integer (`sfixed64`).
+    fn write_sfixed64(&mut self, value: i64) {
+        self.write_fixed64(value as u64)
+    }
+
+    /// Writes an IEEE-754 32-bit float in little-endian order.
+    fn write_float(&mut self, value: f32) {
+        self.write_fixed32(value.to_bits())
+    }
+
+    /// Writes an IEEE-754 64-bit float in little-endian order.
+    fn write_double(&mut self, value: f64) {
+        self.write_fixed64(value.to_bits())
+    }
+
+    /// Writes raw bytes without a length prefix.
+    fn write_raw_bytes(&mut self, data: [u8]) {
+        let mut i: usize = 0
+        while i < data.len() {
+            self.buf.push(data[i])
+            i = i + 1
+        }
+    }
+
+    /// Writes a length-prefixed byte slice.
+    fn write_bytes(&mut self, data: [u8]) {
+        self.write_varint_u64(data.len() as u64)
+        self.write_raw_bytes(data)
+    }
+
+    /// Writes a length-prefixed UTF-8 string.
+    fn write_string(&mut self, value: str) {
+        self.write_bytes(value.as_bytes())
+    }
+
+    /// Writes a length-delimited field (tag + length + payload).
+    fn write_length_delimited_field(&mut self, field_number: u32, payload: [u8]) {
+        self.write_tag(field_number, WireType.LengthDelimited)
+        self.write_bytes(payload)
+    }
+
+    /// Re-emits preserved unknown fields in their original order.
+    fn write_unknown_fields(&mut self, fields: [UnknownField]) {
+        let mut i: usize = 0
+        while i < fields.len() {
+            let f = &fields[i]
+            match f.value {
+                UnknownValue.Varint(v) => {
+                    self.write_tag(f.field_number, WireType.Varint)
+                    self.write_varint_u64(v)
+                }
+                UnknownValue.Fixed64(v) => {
+                    self.write_tag(f.field_number, WireType.Fixed64)
+                    self.write_fixed64(v)
+                }
+                UnknownValue.LengthDelimited(bytes) => {
+                    self.write_tag(f.field_number, WireType.LengthDelimited)
+                    self.write_bytes(bytes.as_slice())
+                }
+                UnknownValue.Fixed32(v) => {
+                    self.write_tag(f.field_number, WireType.Fixed32)
+                    self.write_fixed32(v)
+                }
+            }
+            i = i + 1
+        }
+    }
+}
+
+/// Binary wire-format decoder.
+struct Decoder {
+    priv data: List<u8>,
+    priv pos: usize,
+    priv depth: u32,
+    priv max_depth: u32,
+}
+
+Decoder {
+    fn new(data: [u8]): Decoder {
+        let mut copy = List<u8>.new()
+        let mut i: usize = 0
+        while i < data.len() {
+            copy.push(data[i])
+            i = i + 1
+        }
+        Decoder { data: copy, pos: 0, depth: 0, max_depth: DEFAULT_MAX_DEPTH }
+    }
+
+    fn with_depth(data: [u8], depth: u32, max_depth: u32): Decoder {
+        let mut copy = List<u8>.new()
+        let mut i: usize = 0
+        while i < data.len() {
+            copy.push(data[i])
+            i = i + 1
+        }
+        Decoder { data: copy, pos: 0, depth, max_depth }
+    }
+
+    fn is_eof(&self): bool {
+        self.pos >= self.data.len()
+    }
+
+    fn offset(&self): usize {
+        self.pos
+    }
+
+    fn remaining(&self): usize {
+        if self.pos >= self.data.len() {
+            0
+        } else {
+            self.data.len() - self.pos
+        }
+    }
+
+    /// Reads the next field tag, or `Option.None` at EOF.
+    fn read_tag(&mut self): Result<Option<Tag>, ProtoError> {
+        if self.is_eof() {
+            return Result.Ok(Option.None)
+        }
+        let start = self.pos
+        let raw = self.read_varint_u64()?
+        let field_number = (raw >> 3) as u32
+        if field_number == 0 {
+            return Result.Err(ProtoError.at(start, "invalid field number 0".to_string()))
+        }
+        let wire_type = WireType.from_u32((raw & 0x7) as u32)?
+        Result.Ok(Option.Some(Tag { field_number, wire_type }))
+    }
+
+    /// Reads an unsigned 64-bit base-128 varint (at most 10 bytes).
+    fn read_varint_u64(&mut self): Result<u64, ProtoError> {
+        let start = self.pos
+        let mut result: u64 = 0
+        let mut shift: u32 = 0
+        while shift < 64 {
+            if self.pos >= self.data.len() {
+                return Result.Err(ProtoError.at(start, "unexpected EOF while reading varint".to_string()))
+            }
+            let b = self.data[self.pos]
+            self.pos = self.pos + 1
+            if shift == 63 && b > 1 {
+                return Result.Err(ProtoError.at(start, "varint overflow".to_string()))
+            }
+            result = result | (((b & 0x7F) as u64) << (shift as u64))
+            if (b & 0x80) == 0 {
+                return Result.Ok(result)
+            }
+            shift = shift + 7
+        }
+        Result.Err(ProtoError.at(start, "varint exceeded 10 bytes".to_string()))
+    }
+
+    fn read_varint_u32(&mut self): Result<u32, ProtoError> {
+        let v = self.read_varint_u64()?
+        Result.Ok(v as u32)
+    }
+
+    fn read_varint_i32(&mut self): Result<i32, ProtoError> {
+        let v = self.read_varint_u64()?
+        Result.Ok(v as i32)
+    }
+
+    fn read_varint_i64(&mut self): Result<i64, ProtoError> {
+        let v = self.read_varint_u64()?
+        Result.Ok(v as i64)
+    }
+
+    fn read_sint32(&mut self): Result<i32, ProtoError> {
+        let v = self.read_varint_u32()?
+        Result.Ok(decode_zigzag_32(v))
+    }
+
+    fn read_sint64(&mut self): Result<i64, ProtoError> {
+        let v = self.read_varint_u64()?
+        Result.Ok(decode_zigzag_64(v))
+    }
+
+    fn read_bool(&mut self): Result<bool, ProtoError> {
+        let v = self.read_varint_u64()?
+        Result.Ok(v != 0)
+    }
+
+    fn read_fixed32(&mut self): Result<u32, ProtoError> {
+        let start = self.pos
+        if self.remaining() < 4 {
+            return Result.Err(ProtoError.at(start, "unexpected EOF while reading fixed32".to_string()))
+        }
+        let b0 = self.data[self.pos] as u32
+        let b1 = self.data[self.pos + 1] as u32
+        let b2 = self.data[self.pos + 2] as u32
+        let b3 = self.data[self.pos + 3] as u32
+        self.pos = self.pos + 4
+        Result.Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+    }
+
+    fn read_sfixed32(&mut self): Result<i32, ProtoError> {
+        let v = self.read_fixed32()?
+        Result.Ok(v as i32)
+    }
+
+    fn read_fixed64(&mut self): Result<u64, ProtoError> {
+        let start = self.pos
+        if self.remaining() < 8 {
+            return Result.Err(ProtoError.at(start, "unexpected EOF while reading fixed64".to_string()))
+        }
+        let b0 = self.data[self.pos] as u64
+        let b1 = self.data[self.pos + 1] as u64
+        let b2 = self.data[self.pos + 2] as u64
+        let b3 = self.data[self.pos + 3] as u64
+        let b4 = self.data[self.pos + 4] as u64
+        let b5 = self.data[self.pos + 5] as u64
+        let b6 = self.data[self.pos + 6] as u64
+        let b7 = self.data[self.pos + 7] as u64
+        self.pos = self.pos + 8
+        Result.Ok(
+            b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56),
+        )
+    }
+
+    fn read_sfixed64(&mut self): Result<i64, ProtoError> {
+        let v = self.read_fixed64()?
+        Result.Ok(v as i64)
+    }
+
+    fn read_float(&mut self): Result<f32, ProtoError> {
+        let bits = self.read_fixed32()?
+        Result.Ok(f32.from_bits(bits))
+    }
+
+    fn read_double(&mut self): Result<f64, ProtoError> {
+        let bits = self.read_fixed64()?
+        Result.Ok(f64.from_bits(bits))
+    }
+
+    /// Reads a length-prefixed byte buffer.
+    fn read_bytes(&mut self): Result<List<u8>, ProtoError> {
+        let start = self.pos
+        let len_u64 = self.read_varint_u64()?
+        if len_u64 > (self.remaining() as u64) {
+            return Result.Err(ProtoError.at(start, "length-delimited field exceeds input".to_string()))
+        }
+        let len = len_u64 as usize
+        let mut out = List<u8>.new()
+        let mut i: usize = 0
+        while i < len {
+            out.push(self.data[self.pos + i])
+            i = i + 1
+        }
+        self.pos = self.pos + len
+        Result.Ok(out)
+    }
+
+    /// Reads a length-prefixed UTF-8 string.
+    fn read_string(&mut self): Result<String, ProtoError> {
+        let start = self.pos
+        let bytes = self.read_bytes()?
+        match String.from_utf8(bytes) {
+            Result.Ok(s) => Result.Ok(s),
+            Result.Err(_) => Result.Err(ProtoError.at(start, "invalid UTF-8 in string field".to_string())),
+        }
+    }
+
+    /// Reads a length-delimited sub-message into a child `Decoder`, enforcing recursion depth.
+    fn read_sub_decoder(&mut self): Result<Decoder, ProtoError> {
+        if self.depth >= self.max_depth {
+            return Result.Err(ProtoError.at(self.pos, "maximum recursion depth exceeded".to_string()))
+        }
+        let bytes = self.read_bytes()?
+        Result.Ok(Decoder.with_depth(bytes.as_slice(), self.depth + 1, self.max_depth))
+    }
+
+    /// Reads an unknown field value so it can be preserved on round-trip.
+    fn read_unknown_field(&mut self, field_number: u32, wire_type: WireType): Result<UnknownField, ProtoError> {
+        match wire_type {
+            WireType.Varint => {
+                let v = self.read_varint_u64()?
+                Result.Ok(UnknownField { field_number, value: UnknownValue.Varint(v) })
+            }
+            WireType.Fixed64 => {
+                let v = self.read_fixed64()?
+                Result.Ok(UnknownField { field_number, value: UnknownValue.Fixed64(v) })
+            }
+            WireType.LengthDelimited => {
+                let v = self.read_bytes()?
+                Result.Ok(UnknownField { field_number, value: UnknownValue.LengthDelimited(v) })
+            }
+            WireType.Fixed32 => {
+                let v = self.read_fixed32()?
+                Result.Ok(UnknownField { field_number, value: UnknownValue.Fixed32(v) })
+            }
+            WireType.StartGroup => {
+                self.skip_group(field_number)?
+                Result.Ok(UnknownField {
+                    field_number,
+                    value: UnknownValue.LengthDelimited(List<u8>.new()),
+                })
+            }
+            WireType.EndGroup => { Result.Err(ProtoError.at(self.pos, "unexpected end-group wire type".to_string())) }
+        }
+    }
+
+    /// Skips a single field of the given wire type.
+    fn skip_field(&mut self, field_number: u32, wire_type: WireType): Result<(), ProtoError> {
+        match wire_type {
+            WireType.Varint => {
+                let _ = self.read_varint_u64()?
+                Result.Ok(())
+            }
+            WireType.Fixed64 => {
+                let _ = self.read_fixed64()?
+                Result.Ok(())
+            }
+            WireType.LengthDelimited => {
+                let _ = self.read_bytes()?
+                Result.Ok(())
+            }
+            WireType.Fixed32 => {
+                let _ = self.read_fixed32()?
+                Result.Ok(())
+            }
+            WireType.StartGroup => self.skip_group(field_number),
+            WireType.EndGroup => { Result.Err(ProtoError.at(self.pos, "unexpected end-group wire type".to_string())) }
+        }
+    }
+
+    priv fn skip_group(&mut self, group_field: u32): Result<(), ProtoError> {
+        if self.depth >= self.max_depth {
+            return Result.Err(ProtoError.at(self.pos, "maximum recursion depth exceeded".to_string()))
+        }
+        self.depth = self.depth + 1
+        loop {
+            match self.read_tag()? {
+                Option.None => {
+                    self.depth = self.depth - 1
+                    return Result.Err(ProtoError.at(self.pos, "unterminated group".to_string()))
+                }
+                Option.Some(tag) => {
+                    if tag.wire_type == WireType.EndGroup {
+                        self.depth = self.depth - 1
+                        if tag.field_number != group_field {
+                            return Result.Err(ProtoError.at(self.pos, "mismatched end-group field number".to_string()))
+                        }
+                        return Result.Ok(())
+                    }
+                    self.skip_field(tag.field_number, tag.wire_type)?
+                }
+            }
+        }
+    }
+}
