@@ -452,7 +452,8 @@ fn a_use_offers_every_official_package() {
     let edited = format!("use \n{}", s.text);
     s.edit(&edited);
     let labels = labels(&s.complete("use \n", "use ".len()));
-    for name in ["json", "toml", "csv", "yaml", "xml", "http", "regex", "crypto", "math", "compress", "archive", "tls"] {
+    for name in ["json", "toml", "csv", "yaml", "xml", "http", "regex", "crypto", "math", "compress", "archive", "tls"]
+    {
         assert!(labels.iter().any(|label| label == name), "`use` does not offer `{name}`: {labels:?}");
     }
 }

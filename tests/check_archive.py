@@ -80,6 +80,19 @@ def write(path: Path, content: str) -> None:
     harness.write_text(path, content)
 
 
+# On Windows a path reaches the CRT's ANSI API as bytes (docs/platform-support.md), so the fixture's non-ASCII name is
+# written under another name there and cannot be passed as an argument: the comparisons of files on disk leave the
+# non-ASCII paths out on Windows. The listings, which are bytes on standard output, still compare every path.
+ASCII_PATHS_ONLY = sys.platform == "win32"
+
+
+def on_disk(members):
+    """`members` without the paths the file system cannot be relied on to hold here."""
+    if not ASCII_PATHS_ONLY:
+        return members
+    return {path: value for path, value in members.items() if path.isascii()}
+
+
 def files_under(root: Path):
     """relative path -> (size, sha256) of every regular file under `root`."""
     out = {}
@@ -162,8 +175,9 @@ with harness.temporary_dir("burdin-archive-") as work:
             password = [passwords[name]] if name in passwords else []
             result = runner("x", ARCHIVES / name, target, *password)
             check(result.returncode == 0 and out(result).strip() == "ok", f"{name}: unpacking failed: {out(result).strip()[:300]} {err(result)[:200]}")
-            got = files_under(target)
-            check(got == members, f"{name}: unpacked files differ: {sorted(set(got) ^ set(members))[:5] or [p for p in got if got[p] != members.get(p)][:5]}")
+            got = on_disk(files_under(target))
+            want = on_disk(members)
+            check(got == want, f"{name}: unpacked files differ: {sorted(set(got) ^ set(want))[:5] or [p for p in got if got[p] != want.get(p)][:5]}")
             if name.endswith(".tar.gz"):
                 continue
             listing = runner("l", ARCHIVES / name, *password)
@@ -195,7 +209,7 @@ with harness.temporary_dir("burdin-archive-") as work:
 
         # The writers: Python reads what they write, and so does the package.
         source = work / "unpacked" / "py-deflate.zip"
-        members = files["py-deflate.zip"]
+        members = on_disk(files["py-deflate.zip"])
         paths = sorted(members)
         methods = ["stored", "deflate", "bzip2"] + (["zstd"] if hasattr(zipfile, "ZIP_ZSTANDARD") else [])
         for method in methods:
