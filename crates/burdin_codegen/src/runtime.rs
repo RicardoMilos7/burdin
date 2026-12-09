@@ -115,6 +115,16 @@ const MOVEFILE_REPLACE_EXISTING: u64 = 1;
 const ERROR_GEN_FAILURE: u32 = 31;
 /// `ERROR_NO_MORE_FILES`: `FindNextFileA`'s normal end of a listing, not a failure.
 const ERROR_NO_MORE_FILES: u32 = 18;
+/// `ERROR_INVALID_NAME`: what `canonicalize` reports on Windows for a path that is not valid UTF-8.
+const ERROR_INVALID_NAME: u32 = 123;
+/// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`: opening a path to resolve it never blocks others.
+const FILE_SHARE_ALL: u64 = 7;
+/// `OPEN_EXISTING`, `CreateFileW`'s disposition that never creates a file.
+const OPEN_EXISTING: u64 = 3;
+/// `FILE_FLAG_BACKUP_SEMANTICS`, which lets `CreateFileW` open a directory.
+const FILE_FLAG_BACKUP_SEMANTICS: u64 = 0x0200_0000;
+/// The UTF-16 buffer `GetFinalPathNameByHandleW` fills: the longest path Windows has, in code units.
+const FINAL_PATH_UNITS: u64 = 32768;
 /// The `S_IFMT` mask and the file, directory, and link kinds it selects (`_S_IFMT` and the `_S_IF*` values on
 /// Windows agree with the POSIX ones for these three kinds).
 const S_IFMT: u64 = 0o170000;
@@ -6133,9 +6143,10 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(f)
     }
 
-    /// `canonicalize(path, path_len, out: *String) -> i32`: the absolute, normalized path, or -1. On Windows the
-    /// result is lexical (`_fullpath`), and the path must exist; elsewhere it is `realpath`, which also resolves
-    /// links.
+    /// `canonicalize(path, path_len, out: *String) -> i32`: the absolute, normalized path with every symbolic
+    /// link resolved, or the system's error code. The path must exist. On Unix it is `realpath`; on Windows the
+    /// path is opened (`CreateFileW`, which follows links and junctions) and the open file's final path is read
+    /// (`GetFinalPathNameByHandleW`). That path keeps its `\\?\` prefix; `std.fs.canonicalize` removes it.
     fn canonicalize(&mut self, h: &Helpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
         let (usize_ty, ptr_ty, i32_ty) = (self.usize_ty, self.ptr_ty, self.i32());
         let malloc = libc(self.module, "malloc", ptr_ty.fn_type(&[usize_ty.into()], false));
@@ -6145,37 +6156,16 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let (path, plen, out) = (Self::ptr_param(f, 0), Self::int_param(f, 1), Self::ptr_param(f, 2));
         // Every failure leaves an empty, valid `String` behind.
         self.call(h.alloc_string, &[out.into(), ptr_ty.const_null().into(), usize_ty.const_zero().into()])?;
-        let cpath = self.cstring_of(path, plen, malloc)?;
         if self.windows {
-            // `_fullpath` succeeds even for a path that does not exist; `canonicalize` must not.
-            let access = libc(self.module, "_access", i32_ty.fn_type(&[ptr_ty.into(), i32_ty.into()], false));
-            let status = self
-                .call(access, &[cpath.into(), i32_ty.const_zero().into()])?
-                .expect("_access returns an int")
-                .into_int_value();
-            let missing =
-                self.b.build_int_compare(IntPredicate::NE, status, i32_ty.const_zero(), "").map_err(llvm_err)?;
-            let resolve = self.block(f, "canon.resolve");
-            let fail = self.block(f, "canon.fail");
-            self.b.build_conditional_branch(missing, fail, resolve).map_err(llvm_err)?;
-            self.b.position_at_end(fail);
-            let code = self.last_error(true)?;
-            self.call(free, &[cpath.into()])?;
-            self.b.build_return(Some(&code)).map_err(llvm_err)?;
-            self.b.position_at_end(resolve);
+            self.canonicalize_windows(f, h, path, plen, out)?;
+            return Ok(f);
         }
-        let resolved = if self.windows {
-            let full_path =
-                libc(self.module, "_fullpath", ptr_ty.fn_type(&[ptr_ty.into(), ptr_ty.into(), usize_ty.into()], false));
-            self.call(full_path, &[ptr_ty.const_null().into(), cpath.into(), usize_ty.const_zero().into()])?
-                .expect("_fullpath returns a pointer")
-                .into_pointer_value()
-        } else {
-            let realpath = libc(self.module, "realpath", ptr_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false));
-            self.call(realpath, &[cpath.into(), ptr_ty.const_null().into()])?
-                .expect("realpath returns a pointer")
-                .into_pointer_value()
-        };
+        let cpath = self.cstring_of(path, plen, malloc)?;
+        let realpath = libc(self.module, "realpath", ptr_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false));
+        let resolved = self
+            .call(realpath, &[cpath.into(), ptr_ty.const_null().into()])?
+            .expect("realpath returns a pointer")
+            .into_pointer_value();
         let missing = self.b.build_is_null(resolved, "").map_err(llvm_err)?;
         let ok = self.block(f, "canon.ok");
         let fail = self.block(f, "canon.fail");
@@ -6193,6 +6183,121 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.call(free, &[cpath.into()])?;
         self.b.build_return(Some(&i32_ty.const_zero())).map_err(llvm_err)?;
         Ok(f)
+    }
+
+    /// The Windows body of `canonicalize`: open the path without access rights, following links, and ask for the
+    /// open file's final path. `FILE_FLAG_BACKUP_SEMANTICS` lets a directory be opened. Each failure returns the
+    /// Win32 code of the call that failed.
+    fn canonicalize_windows(
+        &mut self,
+        f: FunctionValue<'ctx>,
+        h: &Helpers<'ctx>,
+        path: PointerValue<'ctx>,
+        plen: IntValue<'ctx>,
+        out: PointerValue<'ctx>,
+    ) -> GenResult<()> {
+        let (usize_ty, ptr_ty, i32_ty, i64_ty) = (self.usize_ty, self.ptr_ty, self.i32(), self.i64());
+        let malloc = libc(self.module, "malloc", ptr_ty.fn_type(&[usize_ty.into()], false));
+        let free = libc(self.module, "free", self.cx.void_type().fn_type(&[ptr_ty.into()], false));
+        let create_file = libc(
+            self.module,
+            "CreateFileW",
+            i64_ty.fn_type(
+                &[
+                    ptr_ty.into(),
+                    i32_ty.into(),
+                    i32_ty.into(),
+                    ptr_ty.into(),
+                    i32_ty.into(),
+                    i32_ty.into(),
+                    i64_ty.into(),
+                ],
+                false,
+            ),
+        );
+        let final_path = libc(
+            self.module,
+            "GetFinalPathNameByHandleW",
+            i32_ty.fn_type(&[i64_ty.into(), ptr_ty.into(), i32_ty.into(), i32_ty.into()], false),
+        );
+        let close_handle = libc(self.module, "CloseHandle", i32_ty.fn_type(&[i64_ty.into()], false));
+
+        let units = self.b.build_alloca(usize_ty, "canon.units").map_err(llvm_err)?;
+        let bytes = self.b.build_alloca(usize_ty, "canon.bytes").map_err(llvm_err)?;
+        let wide = self.utf8_to_wide(path, plen, units)?;
+        let bad_name = self.b.build_is_null(wide, "").map_err(llvm_err)?;
+        let open = self.block(f, "canon.open");
+        let invalid_name = self.block(f, "canon.badname");
+        self.b.build_conditional_branch(bad_name, invalid_name, open).map_err(llvm_err)?;
+        self.b.position_at_end(invalid_name);
+        self.b.build_return(Some(&i32_ty.const_int(u64::from(ERROR_INVALID_NAME), false))).map_err(llvm_err)?;
+
+        self.b.position_at_end(open);
+        let handle = self
+            .call(
+                create_file,
+                &[
+                    wide.into(),
+                    i32_ty.const_zero().into(),
+                    i32_ty.const_int(FILE_SHARE_ALL, false).into(),
+                    ptr_ty.const_null().into(),
+                    i32_ty.const_int(OPEN_EXISTING, false).into(),
+                    i32_ty.const_int(FILE_FLAG_BACKUP_SEMANTICS, false).into(),
+                    i64_ty.const_zero().into(),
+                ],
+            )?
+            .expect("CreateFileW returns a handle")
+            .into_int_value();
+        // Read the code before `free` can disturb it.
+        let open_code = self.last_error(false)?;
+        self.call(free, &[wide.into()])?;
+        let unopened =
+            self.b.build_int_compare(IntPredicate::EQ, handle, i64_ty.const_all_ones(), "").map_err(llvm_err)?;
+        let opened = self.block(f, "canon.opened");
+        let open_fail = self.block(f, "canon.openfail");
+        self.b.build_conditional_branch(unopened, open_fail, opened).map_err(llvm_err)?;
+        self.b.position_at_end(open_fail);
+        self.b.build_return(Some(&open_code)).map_err(llvm_err)?;
+
+        self.b.position_at_end(opened);
+        let size = usize_ty.const_int(FINAL_PATH_UNITS * 2, false);
+        let buf = self.call(malloc, &[size.into()])?.expect("malloc returns a pointer").into_pointer_value();
+        let capacity = i32_ty.const_int(FINAL_PATH_UNITS, false);
+        // `FILE_NAME_NORMALIZED | VOLUME_NAME_DOS` is 0: a drive-letter path such as `\\?\C:\dir`.
+        let written = self
+            .call(final_path, &[handle.into(), buf.into(), capacity.into(), i32_ty.const_zero().into()])?
+            .expect("GetFinalPathNameByHandleW returns a count")
+            .into_int_value();
+        let final_code = self.last_error(false)?;
+        self.call(close_handle, &[handle.into()])?;
+        // Zero is a failure; a count at or above the capacity is the size the path would need.
+        let empty = self.b.build_int_compare(IntPredicate::EQ, written, i32_ty.const_zero(), "").map_err(llvm_err)?;
+        let too_long = self.b.build_int_compare(IntPredicate::UGE, written, capacity, "").map_err(llvm_err)?;
+        let failed = self.b.build_or(empty, too_long, "").map_err(llvm_err)?;
+        let convert = self.block(f, "canon.convert");
+        let final_fail = self.block(f, "canon.finalfail");
+        self.b.build_conditional_branch(failed, final_fail, convert).map_err(llvm_err)?;
+        self.b.position_at_end(final_fail);
+        self.call(free, &[buf.into()])?;
+        self.b.build_return(Some(&final_code)).map_err(llvm_err)?;
+
+        self.b.position_at_end(convert);
+        let count = self.b.build_int_z_extend(written, usize_ty, "").map_err(llvm_err)?;
+        let text = self.wide_to_utf8(buf, count, bytes)?;
+        self.call(free, &[buf.into()])?;
+        let unconverted = self.b.build_is_null(text, "").map_err(llvm_err)?;
+        let store = self.block(f, "canon.store");
+        let convert_fail = self.block(f, "canon.convertfail");
+        self.b.build_conditional_branch(unconverted, convert_fail, store).map_err(llvm_err)?;
+        self.b.position_at_end(convert_fail);
+        self.b.build_return(Some(&i32_ty.const_int(u64::from(ERROR_INVALID_NAME), false))).map_err(llvm_err)?;
+
+        self.b.position_at_end(store);
+        let len = self.b.build_load(usize_ty, bytes, "canon.len").map_err(llvm_err)?.into_int_value();
+        self.call(h.alloc_string, &[out.into(), text.into(), len.into()])?;
+        self.call(free, &[text.into()])?;
+        self.b.build_return(Some(&i32_ty.const_zero())).map_err(llvm_err)?;
+        Ok(())
     }
 
     /// The path bytes copied into a `malloc`ed buffer with a terminating NUL.

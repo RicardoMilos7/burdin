@@ -1,0 +1,56 @@
+//@ run
+//@ skip-platform: linux macos
+//> dir link resolved true
+//> dir link own kind Symlink
+//> dir target kind Dir true
+//> through dir link true
+//> file link resolved true
+//> file target kind File true
+//> drive form true
+
+// The Windows twin of canonicalize_symlink.bd (issue #1289): `canonicalize` follows a directory symbolic link and a
+// file symbolic link (what `mklink /D` and `mklink` make) to their targets, and the result is the ordinary drive
+// form, without the `\\?\` prefix the system's final path carries.
+
+extern "C" {
+    fn CreateSymbolicLinkA(path: CPtr<CChar>, target: CPtr<CChar>, flags: u32): u8
+}
+
+// `SYMBOLIC_LINK_FLAG_DIRECTORY` and `SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE`.
+const DIRECTORY: u32 = 1
+const UNPRIVILEGED: u32 = 2
+
+fn link(target: str, path: str, flags: u32) {
+    let target = CString.from(target)
+    let path = CString.from(path)
+    if unsafe { CreateSymbolicLinkA(path.as_ptr(), target.as_ptr(), flags | UNPRIVILEGED) } == 0 {
+        panic("CreateSymbolicLinkA failed: run as an administrator or enable Developer Mode")
+    }
+}
+
+fn main() {
+    create_dir_all("canon/real_dir").unwrap()
+    write_file("canon/real_dir/f.txt", "x").unwrap()
+    link("real_dir", "canon\\link_dir", DIRECTORY)
+    link("real_dir\\f.txt", "canon\\link_file", 0)
+
+    let real_dir = canonicalize("canon/real_dir").unwrap()
+    let via_dir = canonicalize("canon/link_dir").unwrap()
+    println("dir link resolved {}", via_dir == real_dir)
+    println("dir link own kind {:?}", metadata("canon/link_dir").unwrap().kind)
+    let target = metadata(via_dir.as_str()).unwrap()
+    println("dir target kind {:?} {}", target.kind, target.is_dir())
+
+    let real_file = canonicalize("canon/real_dir/f.txt").unwrap()
+    println("through dir link {}", canonicalize("canon/link_dir/f.txt").unwrap() == real_file)
+    let via_file = canonicalize("canon/link_file").unwrap()
+    println("file link resolved {}", via_file == real_file)
+    let target = metadata(via_file.as_str()).unwrap()
+    println("file target kind {:?} {}", target.kind, target.is_file())
+
+    // `C:\...`: absolute with a drive, and no `\\?\` in front.
+    let full = Path.new(real_dir.as_str())
+    println("drive form {}", full.is_absolute() && full.drive().is_some() && !real_dir.starts_with("\\\\"))
+
+    remove_dir_all("canon").unwrap()
+}

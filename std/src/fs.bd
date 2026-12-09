@@ -15,7 +15,7 @@ use reactor.offload
 use rw.{BufReader, BufWriter, COPY_CHUNK, Read, Seek, SeekFrom, Write}
 use sort.sort_by
 use target.{Os, os}
-use text.{ends_with, replace, truncate}
+use text.{ends_with, replace, strip_prefix, truncate}
 
 /// The kind of entry a path names.
 ///
@@ -307,9 +307,10 @@ priv fn file_kind(flags: u64): FileKind {
     }
 }
 
-/// The absolute path that names `path`, with `.` and `..` resolved and the system's separators. The path must
-/// exist. On Unix this is `realpath`, which also resolves symbolic links; on Windows it is `_fullpath`, which
-/// only normalizes the text and keeps a link's name.
+/// The absolute path that names `path`, with `.`, `..`, and every symbolic link resolved, and the system's
+/// separators. The path must exist. On Unix this is `realpath`. On Windows the path is opened, following links and
+/// junctions, and the open file's final path is returned with its drive (`C:\dir`) or share (`\\server\share\dir`),
+/// without the `\\?\` prefix.
 ///
 /// ```
 /// let p = canonicalize(".").unwrap()
@@ -317,13 +318,25 @@ priv fn file_kind(flags: u64): FileKind {
 /// ```
 fn canonicalize(path: str): Result<String, IoError> {
     match offload(|| __canonicalize(path)) {
-        Result.Ok(text) => Result.Ok(text),
+        Result.Ok(text) => Result.Ok(without_verbatim_prefix(text)),
         Result.Err(code) => Result.Err(IoError.Read {
             path: path.to_string(),
             kind: __io_kind(code),
             os_code: Option.Some(code),
         }),
     }
+}
+
+/// `text` without the verbatim prefix Windows gives a final path: `\\?\C:\dir` becomes `C:\dir`, and
+/// `\\?\UNC\server\share` becomes `\\server\share`. Other text, every Unix path among it, is returned unchanged.
+priv fn without_verbatim_prefix(text: String): String {
+    if text.starts_with("\\\\?\\UNC\\") {
+        return format("\\\\{}", text.as_str().strip_prefix("\\\\?\\UNC\\").unwrap())
+    }
+    if text.starts_with("\\\\?\\") {
+        return text.as_str().strip_prefix("\\\\?\\").unwrap().to_string()
+    }
+    text
 }
 
 /// Every file and directory under `root`, recursively, as a path relative to `root` with the system's separator.
@@ -1571,6 +1584,21 @@ test "dir basic" {
 
 priv fn norm(path: str): String {
     canonicalize(path).unwrap().replace("\\", "/")
+}
+
+// On Windows the final path of an open file comes back in its verbatim form; `canonicalize` gives the ordinary one.
+
+test "dir canonicalize verbatim prefix" {
+    testout.line(without_verbatim_prefix(String.from("\\\\?\\C:\\repro\\real_dir")))
+    testout.line(without_verbatim_prefix(String.from("\\\\?\\UNC\\server\\share\\dir")))
+    testout.line(without_verbatim_prefix(String.from("C:\\plain")))
+    testout.line(without_verbatim_prefix(String.from("/usr/lib")))
+    assert_eq(testout.taken(), testout.lines([
+            "C:\\repro\\real_dir",
+            "\\\\server\\share\\dir",
+            "C:\\plain",
+            "/usr/lib",
+        ]))?
 }
 
 test "dir canonicalize" {

@@ -1,0 +1,47 @@
+//@ run
+//@ skip-platform: windows
+//> dir link resolved true
+//> dir link own kind Symlink
+//> dir target kind Dir true
+//> through dir link true
+//> file link resolved true
+//> file target kind File true
+
+// `canonicalize` resolves a symbolic link to its target (issue #1289), so the metadata of the canonical path
+// describes what the link points to, while `metadata` of the link itself still reports `Symlink`. The Windows twin
+// of this test is canonicalize_symlink_windows.bd.
+
+extern "C" {
+    fn symlink(target: CPtr<CChar>, path: CPtr<CChar>): i32
+}
+
+fn link(target: str, path: str) {
+    let target = CString.from(target)
+    let path = CString.from(path)
+    if unsafe { symlink(target.as_ptr(), path.as_ptr()) } != 0 {
+        panic("symlink failed")
+    }
+}
+
+fn main() {
+    create_dir_all("canon/real_dir").unwrap()
+    write_file("canon/real_dir/f.txt", "x").unwrap()
+    link("real_dir", "canon/link_dir")
+    link("real_dir/f.txt", "canon/link_file")
+
+    let real_dir = canonicalize("canon/real_dir").unwrap()
+    let via_dir = canonicalize("canon/link_dir").unwrap()
+    println("dir link resolved {}", via_dir == real_dir)
+    println("dir link own kind {:?}", metadata("canon/link_dir").unwrap().kind)
+    let target = metadata(via_dir.as_str()).unwrap()
+    println("dir target kind {:?} {}", target.kind, target.is_dir())
+
+    let real_file = canonicalize("canon/real_dir/f.txt").unwrap()
+    println("through dir link {}", canonicalize("canon/link_dir/f.txt").unwrap() == real_file)
+    let via_file = canonicalize("canon/link_file").unwrap()
+    println("file link resolved {}", via_file == real_file)
+    let target = metadata(via_file.as_str()).unwrap()
+    println("file target kind {:?} {}", target.kind, target.is_file())
+
+    remove_dir_all("canon").unwrap()
+}
