@@ -1,0 +1,25 @@
+use images
+use images.{GifAnimation, GifFrame, Image, Limits, Rgba}
+
+fn main() {
+    let mut f1 = Image.filled(8, 8, Rgba.rgb(220, 40, 40)).unwrap()
+    images.fill_rect(&mut f1, 0, 0, 4, 4, Rgba.transparent())
+
+    let f2 = Image.filled(8, 8, Rgba.rgb(40, 180, 90)).unwrap()
+
+    let mut frames = List<GifFrame>.new()
+    frames.push(GifFrame { image: f1, delay_cs: 15 })
+    frames.push(GifFrame { image: f2, delay_cs: 20 })
+
+    let anim = GifAnimation { width: 8, height: 8, loop_count: 0, frames: frames }
+    let bytes = images.encode_gif_animation(&anim).unwrap()
+    let decoded = images.decode_gif_animation(bytes.as_slice(), Limits.default()).unwrap()
+
+    println(
+        "gif: {} bytes, {} frames, delays=[{}, {}]",
+        bytes.len(),
+        decoded.frames.len(),
+        decoded.frames[0].delay_cs,
+        decoded.frames[1].delay_cs,
+    )
+}

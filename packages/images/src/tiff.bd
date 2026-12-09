@@ -1,0 +1,368 @@
+use color.ColorType
+use errors.ImageError
+use image.{Image, Limits}
+use zlib.zlib_decompress
+
+priv fn read_u16(data: [u8], pos: usize, le: bool): u16 {
+    if le {
+        (data[pos] as u16) | ((data[pos + 1] as u16) << 8)
+    } else {
+        ((data[pos] as u16) << 8) | (data[pos + 1] as u16)
+    }
+}
+
+priv fn read_u32(data: [u8], pos: usize, le: bool): u32 {
+    if le {
+        (data[pos] as u32) |
+            ((data[pos + 1] as u32) << 8) |
+            ((data[pos + 2] as u32) << 16) |
+            ((data[pos + 3] as u32) << 24)
+    } else {
+        ((data[pos] as u32) << 24) |
+            ((data[pos + 1] as u32) << 16) |
+            ((data[pos + 2] as u32) << 8) |
+            (data[pos + 3] as u32)
+    }
+}
+
+priv fn push_u16_le(out: &mut List<u8>, v: u16) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+}
+
+priv fn push_u32_le(out: &mut List<u8>, v: u32) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 24) & 0xFF) as u8)
+}
+
+priv fn read_ifd_values(
+    data: [u8],
+    typ: u16,
+    count: usize,
+    val_off_pos: usize,
+    le: bool,
+): Result<List<u32>, ImageError> {
+    let elem_size: usize = if typ == 1 || typ == 2 {
+        1
+    } else if typ == 3 {
+        2
+    } else if typ == 4 {
+        4
+    } else {
+        return Result.Ok(List<u32>.new())
+    }
+    let total_bytes = count * elem_size
+    let start: usize = if total_bytes <= 4 { val_off_pos } else { read_u32(data, val_off_pos, le) as usize }
+    if start + total_bytes > data.len() {
+        return Result.Err(ImageError.UnexpectedEof(String.from("truncated TIFF tag values")))
+    }
+    let mut out = List<u32>.with_capacity(count)
+    let mut i: usize = 0
+    while i < count {
+        if elem_size == 1 {
+            out.push(data[start + i] as u32)
+        } else if elem_size == 2 {
+            out.push(read_u16(data, start + i * 2, le) as u32)
+        } else {
+            out.push(read_u32(data, start + i * 4, le))
+        }
+        i = i + 1
+    }
+    Result.Ok(out)
+}
+
+priv fn decode_packbits(src: [u8], max_out: usize): Result<List<u8>, ImageError> {
+    let mut out = List<u8>.new()
+    let mut i: usize = 0
+    while i < src.len() {
+        let header = src[i] as i8
+        i = i + 1
+        if header >= 0 {
+            let count = (header as usize) + 1
+            if i + count > src.len() {
+                return Result.Err(ImageError.UnexpectedEof(String.from("truncated PackBits literal run")))
+            }
+            if out.len() + count > max_out {
+                return Result.Err(ImageError.LimitExceeded(String.from("PackBits output exceeds limit")))
+            }
+            let mut k: usize = 0
+            while k < count {
+                out.push(src[i + k])
+                k = k + 1
+            }
+            i = i + count
+        } else if header != -128 {
+            let count = ((1 - (header as i32)) as usize)
+            if i >= src.len() {
+                return Result.Err(ImageError.UnexpectedEof(String.from("truncated PackBits repeat run")))
+            }
+            let val = src[i]
+            i = i + 1
+            if out.len() + count > max_out {
+                return Result.Err(ImageError.LimitExceeded(String.from("PackBits output exceeds limit")))
+            }
+            let mut k: usize = 0
+            while k < count {
+                out.push(val)
+                k = k + 1
+            }
+        }
+    }
+    Result.Ok(out)
+}
+
+/// Decode a baseline TIFF image (little-endian `II` or big-endian `MM`; uncompressed, PackBits, or Deflate) with `limits`.
+fn decode_tiff(data: [u8], limits: Limits): Result<Image, ImageError> {
+    if data.len() < 8 {
+        return Result.Err(ImageError.UnexpectedEof(String.from("TIFF too short")))
+    }
+    let le = if data[0] == 73 && data[1] == 73 {
+        true
+    } else if data[0] == 77 && data[1] == 77 {
+        false
+    } else {
+        return Result.Err(ImageError.InvalidData(String.from("invalid TIFF byte-order mark")))
+    }
+    let magic = read_u16(data, 2, le)
+    if magic != 42 {
+        return Result.Err(ImageError.InvalidData(String.from("invalid TIFF magic (expected 42)")))
+    }
+    let ifd_offset = read_u32(data, 4, le) as usize
+    if ifd_offset + 2 > data.len() {
+        return Result.Err(ImageError.UnexpectedEof(String.from("truncated TIFF IFD")))
+    }
+    let num_entries = read_u16(data, ifd_offset, le) as usize
+    if ifd_offset + 2 + num_entries * 12 > data.len() {
+        return Result.Err(ImageError.UnexpectedEof(String.from("truncated TIFF IFD entries")))
+    }
+
+    let mut width: u32 = 0
+    let mut height: u32 = 0
+    let mut compression: u32 = 1
+    let mut photometric: u32 = 2
+    let mut samples_per_pixel: u32 = 1
+    let mut bits_per_sample: u32 = 8
+    let mut strip_offsets = List<u32>.new()
+    let mut strip_byte_counts = List<u32>.new()
+    let mut color_map = List<u32>.new()
+    let mut predictor: u32 = 1
+
+    let mut i: usize = 0
+    while i < num_entries {
+        let e = ifd_offset + 2 + i * 12
+        let tag = read_u16(data, e, le)
+        let typ = read_u16(data, e + 2, le)
+        let count = read_u32(data, e + 4, le) as usize
+        let vals = read_ifd_values(data, typ, count, e + 8, le)?
+        if tag == 256 && vals.len() > 0 {
+            width = vals[0]
+        } else if tag == 257 && vals.len() > 0 {
+            height = vals[0]
+        } else if tag == 258 && vals.len() > 0 {
+            bits_per_sample = vals[0]
+        } else if tag == 259 && vals.len() > 0 {
+            compression = vals[0]
+        } else if tag == 262 && vals.len() > 0 {
+            photometric = vals[0]
+        } else if tag == 273 {
+            strip_offsets = vals
+        } else if tag == 277 && vals.len() > 0 {
+            samples_per_pixel = vals[0]
+        } else if tag == 279 {
+            strip_byte_counts = vals
+        } else if tag == 317 && vals.len() > 0 {
+            predictor = vals[0]
+        } else if tag == 320 {
+            color_map = vals
+        }
+        i = i + 1
+    }
+
+    if bits_per_sample != 8 {
+        return Result.Err(ImageError.Unsupported(format("unsupported TIFF bits_per_sample {}", bits_per_sample)))
+    }
+    let out_ct = if photometric == 3 {
+        ColorType.Rgb8
+    } else if photometric == 0 || photometric == 1 {
+        if samples_per_pixel == 2 {
+            ColorType.GrayAlpha8
+        } else {
+            ColorType.Gray8
+        }
+    } else if photometric == 2 {
+        if samples_per_pixel == 4 {
+            ColorType.Rgba8
+        } else {
+            ColorType.Rgb8
+        }
+    } else {
+        return Result.Err(ImageError.Unsupported(format("unsupported TIFF photometric {}", photometric)))
+    }
+
+    limits.check(width, height, out_ct.bytes_per_pixel())?
+
+    let expected_raw = (width as usize) * (height as usize) * (samples_per_pixel as usize)
+    let mut raw = List<u8>.with_capacity(expected_raw)
+
+    let mut si: usize = 0
+    while si < strip_offsets.len() {
+        let off = strip_offsets[si] as usize
+        let cnt = if si < strip_byte_counts.len() { strip_byte_counts[si] as usize } else { expected_raw - raw.len() }
+        if off + cnt > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated TIFF strip")))
+        }
+        let strip = data[off..off + cnt]
+        if compression == 1 {
+            let mut k: usize = 0
+            while k < strip.len() {
+                raw.push(strip[k])
+                k = k + 1
+            }
+        } else if compression == 32773 {
+            let dec = decode_packbits(strip, expected_raw - raw.len() + 1024)?
+            let mut k: usize = 0
+            while k < dec.len() {
+                raw.push(dec[k])
+                k = k + 1
+            }
+        } else if compression == 8 || compression == 32946 {
+            let dec = zlib_decompress(strip, expected_raw - raw.len() + 1024)?
+            let mut k: usize = 0
+            while k < dec.len() {
+                raw.push(dec[k])
+                k = k + 1
+            }
+        } else {
+            return Result.Err(ImageError.Unsupported(format("unsupported TIFF compression {}", compression)))
+        }
+        si = si + 1
+    }
+
+    if raw.len() < expected_raw {
+        return Result.Err(ImageError.UnexpectedEof(String.from("TIFF strips shorter than image size")))
+    }
+
+    if predictor == 2 {
+        // Horizontal differencing predictor (TIFF Tag 317 = 2)
+        let row_bytes = (width as usize) * (samples_per_pixel as usize)
+        let spp = samples_per_pixel as usize
+        let mut y: usize = 0
+        while y < (height as usize) {
+            let base = y * row_bytes
+            let mut x = spp
+            while x < row_bytes {
+                raw[base + x] = (((raw[base + x] as u32) + (raw[base + x - spp] as u32)) & 0xFF) as u8
+                x = x + 1
+            }
+            y = y + 1
+        }
+    }
+
+    if photometric == 3 {
+        // Palette color (color_map has 3 * 256 u16 entries: R[0..256], G[0..256], B[0..256])
+        let n = color_map.len() / 3
+        let pixels = (width as usize) * (height as usize)
+        let mut out = List<u8>.with_capacity(pixels * 3)
+        let mut p: usize = 0
+        while p < pixels {
+            let idx = raw[p] as usize
+            if idx >= n {
+                return Result.Err(ImageError.InvalidData(String.from("TIFF palette index out of range")))
+            }
+            out.push((color_map[idx] >> 8) as u8)
+            out.push((color_map[n + idx] >> 8) as u8)
+            out.push((color_map[2 * n + idx] >> 8) as u8)
+            p = p + 1
+        }
+        return Result.Ok(Image { width: width, height: height, color_type: ColorType.Rgb8, data: out })
+    }
+
+    if photometric == 0 {
+        // WhiteIsZero: invert grayscale sample
+        let mut p: usize = 0
+        while p < expected_raw {
+            raw[p] = 255 - raw[p]
+            p = p + (samples_per_pixel as usize)
+        }
+    }
+
+    let mut trimmed = List<u8>.with_capacity(expected_raw)
+    let mut k: usize = 0
+    while k < expected_raw {
+        trimmed.push(raw[k])
+        k = k + 1
+    }
+    Result.Ok(Image { width: width, height: height, color_type: out_ct, data: trimmed })
+}
+
+priv fn write_ifd_entry(out: &mut List<u8>, tag: u16, typ: u16, count: u32, val_or_off: u32) {
+    push_u16_le(out, tag)
+    push_u16_le(out, typ)
+    push_u32_le(out, count)
+    push_u32_le(out, val_or_off)
+}
+
+/// Encode `img` as an uncompressed little-endian baseline TIFF.
+fn encode_tiff(img: &Image): Result<List<u8>, ImageError> {
+    let spp = img.color_type.channels() as u32
+    let photometric: u32 = match img.color_type {
+        ColorType.Gray8 => 1,
+        ColorType.GrayAlpha8 => 1,
+        ColorType.Rgb8 => 2,
+        ColorType.Rgba8 => 2,
+    }
+    let has_extra = img.color_type.has_alpha()
+    let num_entries: u16 = if has_extra { 10 } else { 9 }
+    let ifd_offset: u32 = 8
+    let ifd_size: u32 = 2 + (num_entries as u32) * 12 + 4
+    let bps_offset: u32 = ifd_offset + ifd_size
+    let bps_size: u32 = if spp > 2 { spp * 2 } else { 0 }
+    let pixel_offset: u32 = bps_offset + bps_size
+
+    let mut out = List<u8>.with_capacity((pixel_offset as usize) + img.data.len())
+    // Header: "II", 42, ifd_offset
+    out.push(73)
+    out.push(73)
+    push_u16_le(&mut out, 42)
+    push_u32_le(&mut out, ifd_offset)
+
+    // IFD entries (must be sorted by ascending tag ID)
+    push_u16_le(&mut out, num_entries)
+    write_ifd_entry(&mut out, 256, 4, 1, img.width) // ImageWidth
+    write_ifd_entry(&mut out, 257, 4, 1, img.height) // ImageLength
+    if spp == 1 {
+        write_ifd_entry(&mut out, 258, 3, 1, 8)
+    } else if spp == 2 {
+        write_ifd_entry(&mut out, 258, 3, 2, 8 | (8 << 16))
+    } else {
+        write_ifd_entry(&mut out, 258, 3, spp, bps_offset)
+    }
+    write_ifd_entry(&mut out, 259, 3, 1, 1) // Compression = Uncompressed
+    write_ifd_entry(&mut out, 262, 3, 1, photometric) // PhotometricInterpretation
+    write_ifd_entry(&mut out, 273, 4, 1, pixel_offset) // StripOffsets
+    write_ifd_entry(&mut out, 277, 3, 1, spp) // SamplesPerPixel
+    write_ifd_entry(&mut out, 278, 4, 1, img.height) // RowsPerStrip
+    write_ifd_entry(&mut out, 279, 4, 1, img.data.len() as u32) // StripByteCounts
+    if has_extra {
+        write_ifd_entry(&mut out, 338, 3, 1, 2) // ExtraSamples = Unassociated alpha
+    }
+    push_u32_le(&mut out, 0) // Next IFD = 0
+
+    if spp > 2 {
+        let mut s: u32 = 0
+        while s < spp {
+            push_u16_le(&mut out, 8)
+            s = s + 1
+        }
+    }
+
+    let mut i: usize = 0
+    while i < img.data.len() {
+        out.push(img.data[i])
+        i = i + 1
+    }
+
+    Result.Ok(out)
+}

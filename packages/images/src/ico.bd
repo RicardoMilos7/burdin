@@ -1,0 +1,145 @@
+use color.ColorType
+use errors.ImageError
+use image.{Image, Limits}
+use png.{decode_png, encode_png}
+
+priv fn read_u16_le(data: [u8], pos: usize): u16 {
+    (data[pos] as u16) | ((data[pos + 1] as u16) << 8)
+}
+
+priv fn read_u32_le(data: [u8], pos: usize): u32 {
+    (data[pos] as u32) | ((data[pos + 1] as u32) << 8) | ((data[pos + 2] as u32) << 16) | ((data[pos + 3] as u32) << 24)
+}
+
+priv fn push_u16_le(out: &mut List<u8>, v: u16) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+}
+
+priv fn push_u32_le(out: &mut List<u8>, v: u32) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 24) & 0xFF) as u8)
+}
+
+/// An entry in an ICO or CUR icon directory.
+struct IcoEntry : Clone, Eq, Debug {
+    image: Image,
+    hotspot_x: u16,
+    hotspot_y: u16,
+}
+
+/// Decode all entries from an ICO or CUR file with `limits`.
+fn decode_ico_entries(data: [u8], limits: Limits): Result<List<IcoEntry>, ImageError> {
+    if data.len() < 6 {
+        return Result.Err(ImageError.UnexpectedEof(String.from("ICO/CUR too short")))
+    }
+    let reserved = read_u16_le(data, 0)
+    let kind = read_u16_le(data, 2)
+    let count = read_u16_le(data, 4) as usize
+    if reserved != 0 || (kind != 1 && kind != 2) || count == 0 {
+        return Result.Err(ImageError.InvalidData(String.from("invalid ICO/CUR header")))
+    }
+    if 6 + count * 16 > data.len() {
+        return Result.Err(ImageError.UnexpectedEof(String.from("truncated ICO/CUR directory")))
+    }
+
+    let mut entries = List<IcoEntry>.with_capacity(count)
+    let mut i: usize = 0
+    while i < count {
+        let dir = 6 + i * 16
+        let ew = if data[dir] == 0 { 256 as u32 } else { data[dir] as u32 }
+        let eh = if data[dir + 1] == 0 { 256 as u32 } else { data[dir + 1] as u32 }
+        let hotspot_x = if kind == 2 { read_u16_le(data, dir + 4) } else { 0 }
+        let hotspot_y = if kind == 2 { read_u16_le(data, dir + 6) } else { 0 }
+        let size = read_u32_le(data, dir + 8) as usize
+        let offset = read_u32_le(data, dir + 12) as usize
+        if offset + size > data.len() || size < 8 {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated ICO/CUR entry payload")))
+        }
+        let payload = data[offset..offset + size]
+        // Check if payload is PNG
+        if payload[0] == 137 && payload[1] == 80 && payload[2] == 78 && payload[3] == 71 {
+            let img = decode_png(payload, limits)?
+            entries.push(IcoEntry { image: img, hotspot_x: hotspot_x, hotspot_y: hotspot_y })
+        } else {
+            // DIB (BITMAPINFOHEADER, height is 2x for XOR + AND mask)
+            if payload.len() < 40 {
+                return Result.Err(ImageError.InvalidData(String.from("truncated ICO DIB header")))
+            }
+            let dib_size = read_u32_le(payload, 0) as usize
+            let bpp_bits = read_u16_le(payload, 14)
+            limits.check(ew, eh, 4)?
+            let w = ew as usize
+            let h = eh as usize
+            if bpp_bits == 32 {
+                let mut out = List<u8>.with_capacity(w * h * 4)
+                let mut y: usize = 0
+                while y < h {
+                    let sy = h - 1 - y
+                    let row = dib_size + sy * w * 4
+                    let mut x: usize = 0
+                    while x < w {
+                        let p = row + x * 4
+                        if p + 4 > payload.len() {
+                            return Result.Err(ImageError.UnexpectedEof(String.from("truncated ICO 32-bit DIB")))
+                        }
+                        out.push(payload[p + 2])
+                        out.push(payload[p + 1])
+                        out.push(payload[p])
+                        out.push(payload[p + 3])
+                        x = x + 1
+                    }
+                    y = y + 1
+                }
+                entries.push(
+                    IcoEntry {
+                        image: Image { width: ew, height: eh, color_type: ColorType.Rgba8, data: out },
+                        hotspot_x: hotspot_x,
+                        hotspot_y: hotspot_y,
+                    },
+                )
+            } else {
+                return Result.Err(ImageError.Unsupported(format("unsupported ICO DIB bit depth {}", bpp_bits)))
+            }
+        }
+        i = i + 1
+    }
+
+    Result.Ok(entries)
+}
+
+/// Decode the first (or largest) image from an ICO/CUR file with `limits`.
+fn decode_ico(data: [u8], limits: Limits): Result<Image, ImageError> {
+    let entries = decode_ico_entries(data, limits)?
+    Result.Ok(entries[0].image.clone())
+}
+
+/// Encode `img` as a single-entry PNG-backed ICO file.
+fn encode_ico(img: &Image): Result<List<u8>, ImageError> {
+    if img.width > 256 || img.height > 256 {
+        return Result.Err(ImageError.InvalidParameter(String.from("ICO dimensions must be <= 256x256")))
+    }
+    let png_bytes = encode_png(img)?
+    let mut out = List<u8>.with_capacity(22 + png_bytes.len())
+    // ICONDIR
+    push_u16_le(&mut out, 0)
+    push_u16_le(&mut out, 1) // ICO
+    push_u16_le(&mut out, 1) // 1 entry
+    // ICONDIRENTRY
+    out.push(if img.width == 256 { 0 } else { img.width as u8 })
+    out.push(if img.height == 256 { 0 } else { img.height as u8 })
+    out.push(0) // color count
+    out.push(0) // reserved
+    push_u16_le(&mut out, 1) // color planes
+    push_u16_le(&mut out, 32) // bpp
+    push_u32_le(&mut out, png_bytes.len() as u32)
+    push_u32_le(&mut out, 22) // offset
+    let mut i: usize = 0
+    while i < png_bytes.len() {
+        out.push(png_bytes[i])
+        i = i + 1
+    }
+    Result.Ok(out)
+}

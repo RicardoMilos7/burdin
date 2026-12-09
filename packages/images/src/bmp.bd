@@ -1,0 +1,207 @@
+use color.ColorType
+use errors.ImageError
+use image.{Image, Limits}
+
+priv fn read_u16_le(data: [u8], pos: usize): u16 {
+    (data[pos] as u16) | ((data[pos + 1] as u16) << 8)
+}
+
+priv fn read_u32_le(data: [u8], pos: usize): u32 {
+    (data[pos] as u32) | ((data[pos + 1] as u32) << 8) | ((data[pos + 2] as u32) << 16) | ((data[pos + 3] as u32) << 24)
+}
+
+priv fn read_i32_le(data: [u8], pos: usize): i32 {
+    read_u32_le(data, pos) as i32
+}
+
+priv fn push_u16_le(out: &mut List<u8>, v: u16) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+}
+
+priv fn push_u32_le(out: &mut List<u8>, v: u32) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 24) & 0xFF) as u8)
+}
+
+/// Decode a Windows BMP image (24-bit RGB, 32-bit BGRA, or 8-bit paletted) with `limits`.
+fn decode_bmp(data: [u8], limits: Limits): Result<Image, ImageError> {
+    if data.len() < 54 {
+        return Result.Err(ImageError.UnexpectedEof(String.from("BMP too short")))
+    }
+    if data[0] != 66 || data[1] != 77 {
+        return Result.Err(ImageError.InvalidData(String.from("invalid BMP signature (expected 'BM')")))
+    }
+    let pixel_offset = read_u32_le(data, 10) as usize
+    let dib_size = read_u32_le(data, 14) as usize
+    if dib_size < 40 || 14 + dib_size > data.len() {
+        return Result.Err(ImageError.Unsupported(format("unsupported BMP DIB header size {}", dib_size)))
+    }
+    let raw_w = read_i32_le(data, 18)
+    let raw_h = read_i32_le(data, 22)
+    if raw_w <= 0 || raw_h == 0 {
+        return Result.Err(ImageError.InvalidData(String.from("invalid BMP dimensions")))
+    }
+    let width = raw_w as u32
+    let top_down = raw_h < 0
+    let height = (if top_down { -raw_h } else { raw_h }) as u32
+    let bpp_bits = read_u16_le(data, 28)
+    let compression = read_u32_le(data, 30)
+    if compression != 0 && compression != 3 {
+        return Result.Err(ImageError.Unsupported(format("unsupported BMP compression {}", compression)))
+    }
+
+    let ct = if bpp_bits == 32 { ColorType.Rgba8 } else { ColorType.Rgb8 }
+    limits.check(width, height, ct.bytes_per_pixel())?
+
+    let w = width as usize
+    let h = height as usize
+
+    if bpp_bits == 24 {
+        let row_stride = ((w * 3 + 3) / 4) * 4
+        if pixel_offset + row_stride * h > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated 24-bit BMP pixel data")))
+        }
+        let mut out = List<u8>.with_capacity(w * h * 3)
+        let mut y: usize = 0
+        while y < h {
+            let sy = if top_down { y } else { h - 1 - y }
+            let row = pixel_offset + sy * row_stride
+            let mut x: usize = 0
+            while x < w {
+                let p = row + x * 3
+                out.push(data[p + 2])
+                out.push(data[p + 1])
+                out.push(data[p])
+                x = x + 1
+            }
+            y = y + 1
+        }
+        return Result.Ok(Image { width: width, height: height, color_type: ColorType.Rgb8, data: out })
+    } else if bpp_bits == 32 {
+        let row_stride = w * 4
+        if pixel_offset + row_stride * h > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated 32-bit BMP pixel data")))
+        }
+        let mut out = List<u8>.with_capacity(w * h * 4)
+        let mut y: usize = 0
+        while y < h {
+            let sy = if top_down { y } else { h - 1 - y }
+            let row = pixel_offset + sy * row_stride
+            let mut x: usize = 0
+            while x < w {
+                let p = row + x * 4
+                out.push(data[p + 2])
+                out.push(data[p + 1])
+                out.push(data[p])
+                out.push(data[p + 3])
+                x = x + 1
+            }
+            y = y + 1
+        }
+        return Result.Ok(Image { width: width, height: height, color_type: ColorType.Rgba8, data: out })
+    } else if bpp_bits == 8 {
+        let pal_offset = 14 + dib_size
+        let colors_used = read_u32_le(data, 46) as usize
+        let pal_entries: usize = if colors_used == 0 { 256 as usize } else { colors_used }
+        if pal_offset + pal_entries * 4 > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated 8-bit BMP palette")))
+        }
+        let row_stride = ((w + 3) / 4) * 4
+        if pixel_offset + row_stride * h > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated 8-bit BMP pixel data")))
+        }
+        let mut out = List<u8>.with_capacity(w * h * 3)
+        let mut y: usize = 0
+        while y < h {
+            let sy = if top_down { y } else { h - 1 - y }
+            let row = pixel_offset + sy * row_stride
+            let mut x: usize = 0
+            while x < w {
+                let idx = data[row + x] as usize
+                if idx >= pal_entries {
+                    return Result.Err(ImageError.InvalidData(String.from("BMP palette index out of range")))
+                }
+                let p = pal_offset + idx * 4
+                out.push(data[p + 2])
+                out.push(data[p + 1])
+                out.push(data[p])
+                x = x + 1
+            }
+            y = y + 1
+        }
+        return Result.Ok(Image { width: width, height: height, color_type: ColorType.Rgb8, data: out })
+    }
+
+    Result.Err(ImageError.Unsupported(format("unsupported BMP bit depth {}", bpp_bits)))
+}
+
+/// Encode `img` as a Windows BMP (32-bit BGRA if alpha is present, otherwise 24-bit BGR).
+fn encode_bmp(img: &Image): Result<List<u8>, ImageError> {
+    let has_alpha = img.color_type.has_alpha()
+    let src = if has_alpha { img.to_rgba8() } else { img.to_rgb8() }
+    let w = src.width as usize
+    let h = src.height as usize
+    let bpp_bits: u16 = if has_alpha { 32 } else { 24 }
+    let row_stride = if has_alpha { w * 4 } else { ((w * 3 + 3) / 4) * 4 }
+    let pixel_bytes = row_stride * h
+    let file_size = 54 + pixel_bytes
+
+    let mut out = List<u8>.with_capacity(file_size)
+    // BITMAPFILEHEADER (14 bytes)
+    out.push(66) // 'B'
+    out.push(77) // 'M'
+    push_u32_le(&mut out, file_size as u32)
+    push_u16_le(&mut out, 0)
+    push_u16_le(&mut out, 0)
+    push_u32_le(&mut out, 54)
+
+    // BITMAPINFOHEADER (40 bytes)
+    push_u32_le(&mut out, 40)
+    push_u32_le(&mut out, src.width)
+    push_u32_le(&mut out, src.height) // positive = bottom-up
+    push_u16_le(&mut out, 1) // planes
+    push_u16_le(&mut out, bpp_bits)
+    push_u32_le(&mut out, 0) // BI_RGB
+    push_u32_le(&mut out, pixel_bytes as u32)
+    push_u32_le(&mut out, 2835) // 72 DPI
+    push_u32_le(&mut out, 2835)
+    push_u32_le(&mut out, 0)
+    push_u32_le(&mut out, 0)
+
+    let mut y: usize = 0
+    while y < h {
+        let sy = h - 1 - y
+        if has_alpha {
+            let mut x: usize = 0
+            while x < w {
+                let p = (sy * w + x) * 4
+                out.push(src.data[p + 2])
+                out.push(src.data[p + 1])
+                out.push(src.data[p])
+                out.push(src.data[p + 3])
+                x = x + 1
+            }
+        } else {
+            let mut x: usize = 0
+            while x < w {
+                let p = (sy * w + x) * 3
+                out.push(src.data[p + 2])
+                out.push(src.data[p + 1])
+                out.push(src.data[p])
+                x = x + 1
+            }
+            let pad = row_stride - w * 3
+            let mut k: usize = 0
+            while k < pad {
+                out.push(0)
+                k = k + 1
+            }
+        }
+        y = y + 1
+    }
+
+    Result.Ok(out)
+}

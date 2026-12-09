@@ -1,0 +1,614 @@
+use color.{ColorType, Rgba}
+use errors.ImageError
+use image.{Image, Limits}
+
+priv fn read_u16_le(data: [u8], pos: usize): u16 {
+    (data[pos] as u16) | ((data[pos + 1] as u16) << 8)
+}
+
+priv fn push_u16_le(out: &mut List<u8>, v: u16) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+}
+
+/// A single frame in an animated GIF.
+struct GifFrame : Clone, Eq, Debug {
+    /// Decoded RGBA8 image for this frame (full canvas size).
+    image: Image,
+    /// Frame delay in centiseconds (1/100th of a second).
+    delay_cs: u16,
+}
+
+/// A decoded or constructed animated GIF.
+struct GifAnimation : Clone, Eq, Debug {
+    width: u32,
+    height: u32,
+    /// Loop count (`0` means loop forever).
+    loop_count: u16,
+    frames: List<GifFrame>,
+}
+
+priv fn lzw_decode(min_code_size: u8, data: [u8], expected_len: usize): Result<List<u8>, ImageError> {
+    if min_code_size < 2 || min_code_size > 8 {
+        return Result.Err(ImageError.InvalidData(format("invalid GIF LZW min_code_size {}", min_code_size)))
+    }
+    let clear_code: u32 = (1 as u32) << (min_code_size as u32)
+    let eoi_code: u32 = clear_code + 1
+
+    let mut prefix = List<u16>.with_capacity(4096)
+    let mut suffix = List<u8>.with_capacity(4096)
+    let mut i: u32 = 0
+    while i < 4096 {
+        prefix.push(0)
+        suffix.push(if i < 256 { i as u8 } else { 0 })
+        i = i + 1
+    }
+
+    let mut code_size: u32 = (min_code_size as u32) + 1
+    let mut next_code: u32 = eoi_code + 1
+    let mut prev_code: i32 = -1
+    let mut first_char: u8 = 0
+
+    let mut bit_buf: u64 = 0
+    let mut bit_count: u32 = 0
+    let mut pos: usize = 0
+    let mut out = List<u8>.with_capacity(expected_len)
+    let mut stack = List<u8>.new()
+
+    while out.len() < expected_len {
+        while bit_count < code_size {
+            if pos >= data.len() {
+                break
+            }
+            bit_buf = bit_buf | ((data[pos] as u64) << (bit_count as u64))
+            bit_count = bit_count + 8
+            pos = pos + 1
+        }
+        if bit_count < code_size {
+            break
+        }
+        let mask = ((1 as u64) << (code_size as u64)) - 1
+        let code = (bit_buf & mask) as u32
+        bit_buf = bit_buf >> (code_size as u64)
+        bit_count = bit_count - code_size
+
+        if code == clear_code {
+            code_size = (min_code_size as u32) + 1
+            next_code = eoi_code + 1
+            prev_code = -1
+            continue
+        }
+        if code == eoi_code {
+            break
+        }
+
+        let mut cur = code
+        stack = List<u8>.new()
+        if cur >= next_code {
+            if prev_code < 0 {
+                return Result.Err(ImageError.InvalidData(String.from("invalid initial GIF LZW code")))
+            }
+            stack.push(first_char)
+            cur = prev_code as u32
+        }
+        let mut guard: usize = 0
+        while cur >= clear_code {
+            if cur >= 4096 || guard > 4096 {
+                return Result.Err(ImageError.InvalidData(String.from("corrupt GIF LZW table")))
+            }
+            stack.push(suffix[cur as usize])
+            cur = prefix[cur as usize] as u32
+            guard = guard + 1
+        }
+        first_char = suffix[cur as usize]
+        stack.push(first_char)
+
+        let mut si = stack.len()
+        while si > 0 {
+            si = si - 1
+            if out.len() < expected_len {
+                out.push(stack[si])
+            }
+        }
+
+        if prev_code >= 0 && next_code < 4096 {
+            prefix[next_code as usize] = prev_code as u16
+            suffix[next_code as usize] = first_char
+            next_code = next_code + 1
+            if next_code == ((1 as u32) << code_size) && code_size < 12 {
+                code_size = code_size + 1
+            }
+        }
+        prev_code = code as i32
+    }
+
+    Result.Ok(out)
+}
+
+/// Decode a GIF87a/GIF89a animation (all frames) with `limits`.
+fn decode_gif_animation(data: [u8], limits: Limits): Result<GifAnimation, ImageError> {
+    if data.len() < 13 {
+        return Result.Err(ImageError.UnexpectedEof(String.from("GIF too short")))
+    }
+    if data[0] != 71
+        || data[1] != 73
+        || data[2] != 70
+        || data[3] != 56
+        || (data[4] != 55 && data[4] != 57)
+        || data[5] != 97 {
+        return Result.Err(ImageError.InvalidData(String.from("invalid GIF signature")))
+    }
+
+    let width = read_u16_le(data, 6) as u32
+    let height = read_u16_le(data, 8) as u32
+    limits.check(width, height, 4)?
+
+    let packed = data[10]
+    let has_gct = (packed & 0x80) != 0
+    let gct_size: usize = if has_gct { (1 as usize) << (((packed & 0x07) as usize) + 1) } else { 0 }
+    let mut pos: usize = 13
+
+    let mut gct = List<u8>.new()
+    if has_gct {
+        if pos + gct_size * 3 > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated GIF global color table")))
+        }
+        let mut i: usize = 0
+        while i < gct_size * 3 {
+            gct.push(data[pos + i])
+            i = i + 1
+        }
+        pos = pos + gct_size * 3
+    }
+
+    let w = width as usize
+    let h = height as usize
+    let mut canvas = List<u8>.with_capacity(w * h * 4)
+    let mut ci: usize = 0
+    while ci < w * h * 4 {
+        canvas.push(0)
+        ci = ci + 1
+    }
+
+    let mut frames = List<GifFrame>.new()
+    let mut delay_cs: u16 = 0
+    let mut disposal: u8 = 0
+    let mut has_trans = false
+    let mut trans_idx: u8 = 0
+    let mut loop_count: u16 = 0
+
+    while pos < data.len() {
+        let intro = data[pos]
+        pos = pos + 1
+        if intro == 0x3B {
+            // Trailer
+            break
+        } else if intro == 0x21 {
+            // Extension
+            if pos >= data.len() {
+                break
+            }
+            let label = data[pos]
+            pos = pos + 1
+            if label == 0xF9 {
+                // Graphic Control Extension
+                if pos + 5 <= data.len() && data[pos] == 4 {
+                    let gce_packed = data[pos + 1]
+                    disposal = (gce_packed >> 2) & 0x07
+                    has_trans = (gce_packed & 0x01) != 0
+                    delay_cs = read_u16_le(data, pos + 2)
+                    trans_idx = data[pos + 4]
+                }
+            } else if label == 0xFF {
+                // Application Extension (check NETSCAPE2.0 loop count)
+                if pos + 16 <= data.len() && data[pos] == 11 && data[pos + 12] == 3 && data[pos + 13] == 1 {
+                    loop_count = read_u16_le(data, pos + 14)
+                }
+            }
+            // Skip sub-blocks
+            while pos < data.len() {
+                let sz = data[pos] as usize
+                pos = pos + 1
+                if sz == 0 {
+                    break
+                }
+                pos = pos + sz
+            }
+        } else if intro == 0x2C {
+            // Image Descriptor
+            if pos + 9 > data.len() {
+                return Result.Err(ImageError.UnexpectedEof(String.from("truncated GIF image descriptor")))
+            }
+            let fx = read_u16_le(data, pos) as usize
+            let fy = read_u16_le(data, pos + 2) as usize
+            let fw = read_u16_le(data, pos + 4) as usize
+            let fh = read_u16_le(data, pos + 6) as usize
+            let fpacked = data[pos + 8]
+            pos = pos + 9
+
+            let has_lct = (fpacked & 0x80) != 0
+            let interlaced = (fpacked & 0x40) != 0
+            let lct_size: usize = if has_lct { (1 as usize) << (((fpacked & 0x07) as usize) + 1) } else { 0 }
+
+            let mut lct = List<u8>.new()
+            if has_lct {
+                if pos + lct_size * 3 > data.len() {
+                    return Result.Err(ImageError.UnexpectedEof(String.from("truncated GIF local color table")))
+                }
+                let mut i: usize = 0
+                while i < lct_size * 3 {
+                    lct.push(data[pos + i])
+                    i = i + 1
+                }
+                pos = pos + lct_size * 3
+            }
+
+            if pos >= data.len() {
+                return Result.Err(ImageError.UnexpectedEof(String.from("truncated GIF LZW min code size")))
+            }
+            let min_code_size = data[pos]
+            pos = pos + 1
+
+            let mut compressed = List<u8>.new()
+            while pos < data.len() {
+                let sz = data[pos] as usize
+                pos = pos + 1
+                if sz == 0 {
+                    break
+                }
+                if pos + sz > data.len() {
+                    return Result.Err(ImageError.UnexpectedEof(String.from("truncated GIF image data sub-block")))
+                }
+                let mut k: usize = 0
+                while k < sz {
+                    compressed.push(data[pos + k])
+                    k = k + 1
+                }
+                pos = pos + sz
+            }
+
+            let indices = lzw_decode(min_code_size, compressed.as_slice(), fw * fh)?
+            let pal = if has_lct { lct.as_slice() } else { gct.as_slice() }
+
+            let saved_canvas = if disposal == 3 { canvas.clone() } else { List<u8>.new() }
+
+            let mut row_map = List<usize>.with_capacity(fh)
+            if interlaced {
+                let starts: [usize; 4] = [0, 4, 2, 1]
+                let steps: [usize; 4] = [8, 8, 4, 2]
+                let mut p: usize = 0
+                while p < 4 {
+                    let mut r = starts[p]
+                    while r < fh {
+                        row_map.push(r)
+                        r = r + steps[p]
+                    }
+                    p = p + 1
+                }
+            } else {
+                let mut r: usize = 0
+                while r < fh {
+                    row_map.push(r)
+                    r = r + 1
+                }
+            }
+
+            let mut row_i: usize = 0
+            while row_i < fh {
+                let dy = fy + row_map[row_i]
+                if dy < h {
+                    let mut col: usize = 0
+                    while col < fw {
+                        let dx = fx + col
+                        if dx < w {
+                            let idx_pos = row_i * fw + col
+                            if idx_pos < indices.len() {
+                                let idx = indices[idx_pos]
+                                if !has_trans || idx != trans_idx {
+                                    let pbase = (idx as usize) * 3
+                                    if pbase + 2 < pal.len() {
+                                        let dst = (dy * w + dx) * 4
+                                        canvas[dst] = pal[pbase]
+                                        canvas[dst + 1] = pal[pbase + 1]
+                                        canvas[dst + 2] = pal[pbase + 2]
+                                        canvas[dst + 3] = 255
+                                    }
+                                }
+                            }
+                        }
+                        col = col + 1
+                    }
+                }
+                row_i = row_i + 1
+            }
+
+            frames.push(
+                GifFrame {
+                    image: Image { width: width, height: height, color_type: ColorType.Rgba8, data: canvas.clone() },
+                    delay_cs: delay_cs,
+                },
+            )
+
+            if disposal == 2 {
+                // Restore to background (transparent)
+                let mut r: usize = 0
+                while r < fh {
+                    let dy = fy + r
+                    if dy < h {
+                        let mut c: usize = 0
+                        while c < fw {
+                            let dx = fx + c
+                            if dx < w {
+                                let dst = (dy * w + dx) * 4
+                                canvas[dst] = 0
+                                canvas[dst + 1] = 0
+                                canvas[dst + 2] = 0
+                                canvas[dst + 3] = 0
+                            }
+                            c = c + 1
+                        }
+                    }
+                    r = r + 1
+                }
+            } else if disposal == 3 {
+                canvas = saved_canvas
+            }
+
+            delay_cs = 0
+            disposal = 0
+            has_trans = false
+            trans_idx = 0
+        }
+    }
+
+    if frames.len() == 0 {
+        return Result.Err(ImageError.InvalidData(String.from("GIF contains no image frames")))
+    }
+
+    Result.Ok(GifAnimation { width: width, height: height, loop_count: loop_count, frames: frames })
+}
+
+/// Decode the first frame of a GIF image with `limits`.
+fn decode_gif(data: [u8], limits: Limits): Result<Image, ImageError> {
+    let anim = decode_gif_animation(data, limits)?
+    Result.Ok(anim.frames[0].image.clone())
+}
+
+// --- GIF Encoder (exact 256-entry palette or 6x6x6 web-safe + transparency, uncompressed-safe LZW with clear codes) ---
+
+priv fn lzw_encode_indices(indices: [u8], min_code_size: u8): List<u8> {
+    let clear_code: u32 = (1 as u32) << (min_code_size as u32)
+    let eoi_code: u32 = clear_code + 1
+    let code_size: u32 = (min_code_size as u32) + 1
+
+    let mut out = List<u8>.new()
+    let mut bit_buf: u64 = 0
+    let mut bit_count: u32 = 0
+
+    let push_code = |out: &mut List<u8>, bit_buf: &mut u64, bit_count: &mut u32, code: u32, bits: u32| {
+        *bit_buf = *bit_buf | ((code as u64) << (*bit_count as u64))
+        *bit_count = *bit_count + bits
+        while *bit_count >= 8 {
+            out.push((*bit_buf & 0xFF) as u8)
+            *bit_buf = *bit_buf >> 8
+            *bit_count = *bit_count - 8
+        }
+    }
+
+    push_code(&mut out, &mut bit_buf, &mut bit_count, clear_code, code_size)
+    // Emit clear code periodically so code_size never needs to grow past initial code_size
+    let max_before_clear = ((1 as u32) << code_size) - eoi_code - 2
+    let mut since_clear: u32 = 0
+    let mut i: usize = 0
+    while i < indices.len() {
+        push_code(&mut out, &mut bit_buf, &mut bit_count, indices[i] as u32, code_size)
+        since_clear = since_clear + 1
+        if since_clear >= max_before_clear {
+            push_code(&mut out, &mut bit_buf, &mut bit_count, clear_code, code_size)
+            since_clear = 0
+        }
+        i = i + 1
+    }
+    push_code(&mut out, &mut bit_buf, &mut bit_count, eoi_code, code_size)
+    if bit_count > 0 {
+        out.push((bit_buf & 0xFF) as u8)
+    }
+    out
+}
+
+priv fn quantize_frame_to_palette(img: &Image): (List<u8>, List<u8>, bool, u8) {
+    let rgba = img.to_rgba8()
+    let pixels = (rgba.width as usize) * (rgba.height as usize)
+    let mut palette = List<u8>.new()
+    let mut indices = List<u8>.with_capacity(pixels)
+    let mut has_trans = false
+    let trans_idx: u8 = 255
+
+    // Try exact palette up to 255 opaque colors (+ index 255 for transparent)
+    let mut exact = true
+    let mut i: usize = 0
+    while i < pixels {
+        let p = i * 4
+        let a = rgba.data[p + 3]
+        if a < 128 {
+            has_trans = true
+            indices.push(trans_idx)
+        } else {
+            let r = rgba.data[p]
+            let g = rgba.data[p + 1]
+            let b = rgba.data[p + 2]
+            let mut found: i32 = -1
+            let ncolors = palette.len() / 3
+            let mut k: usize = 0
+            while k < ncolors {
+                if palette[k * 3] == r && palette[k * 3 + 1] == g && palette[k * 3 + 2] == b {
+                    found = k as i32
+                    break
+                }
+                k = k + 1
+            }
+            if found >= 0 {
+                indices.push(found as u8)
+            } else if ncolors < 255 {
+                palette.push(r)
+                palette.push(g)
+                palette.push(b)
+                indices.push(ncolors as u8)
+            } else {
+                exact = false
+                break
+            }
+        }
+        i = i + 1
+    }
+
+    if exact {
+        while palette.len() < 256 * 3 {
+            palette.push(0)
+        }
+        return (palette, indices, has_trans, trans_idx)
+    }
+
+    // Fallback: 6x6x6 color cube (216 colors) + index 255 transparent
+    palette = List<u8>.with_capacity(256 * 3)
+    let mut r_i: u32 = 0
+    while r_i < 6 {
+        let mut g_i: u32 = 0
+        while g_i < 6 {
+            let mut b_i: u32 = 0
+            while b_i < 6 {
+                palette.push((r_i * 51) as u8)
+                palette.push((g_i * 51) as u8)
+                palette.push((b_i * 51) as u8)
+                b_i = b_i + 1
+            }
+            g_i = g_i + 1
+        }
+        r_i = r_i + 1
+    }
+    while palette.len() < 256 * 3 {
+        palette.push(0)
+    }
+
+    indices = List<u8>.with_capacity(pixels)
+    has_trans = false
+    i = 0
+    while i < pixels {
+        let p = i * 4
+        if rgba.data[p + 3] < 128 {
+            has_trans = true
+            indices.push(trans_idx)
+        } else {
+            let ri = ((rgba.data[p] as u32) * 5 + 127) / 255
+            let gi = ((rgba.data[p + 1] as u32) * 5 + 127) / 255
+            let bi = ((rgba.data[p + 2] as u32) * 5 + 127) / 255
+            indices.push((ri * 36 + gi * 6 + bi) as u8)
+        }
+        i = i + 1
+    }
+    (palette, indices, has_trans, trans_idx)
+}
+
+/// Encode a `GifAnimation` as a GIF89a byte stream.
+fn encode_gif_animation(anim: &GifAnimation): Result<List<u8>, ImageError> {
+    if anim.frames.len() == 0 {
+        return Result.Err(ImageError.InvalidParameter(String.from("GIF animation must have at least one frame")))
+    }
+    if anim.width == 0 || anim.height == 0 || anim.width > 65535 || anim.height > 65535 {
+        return Result.Err(ImageError.InvalidParameter(String.from("invalid GIF canvas dimensions")))
+    }
+
+    let mut out = List<u8>.new()
+    // Header "GIF89a"
+    out.push(71)
+    out.push(73)
+    out.push(70)
+    out.push(56)
+    out.push(57)
+    out.push(97)
+
+    // Logical Screen Descriptor (no GCT; each frame carries its own 256-color LCT)
+    push_u16_le(&mut out, anim.width as u16)
+    push_u16_le(&mut out, anim.height as u16)
+    out.push(0x70) // 8-bit color resolution, no GCT
+    out.push(0)
+    out.push(0)
+
+    // NETSCAPE2.0 looping extension if animated
+    if anim.frames.len() > 1 {
+        out.push(0x21)
+        out.push(0xFF)
+        out.push(11)
+        let ns = "NETSCAPE2.0".as_bytes()
+        let mut ni: usize = 0
+        while ni < ns.len() {
+            out.push(ns[ni])
+            ni = ni + 1
+        }
+        out.push(3)
+        out.push(1)
+        push_u16_le(&mut out, anim.loop_count)
+        out.push(0)
+    }
+
+    let mut fi: usize = 0
+    while fi < anim.frames.len() {
+        let frame = &anim.frames[fi]
+        let (palette, indices, has_trans, trans_idx) = quantize_frame_to_palette(&frame.image)
+
+        // Graphic Control Extension
+        out.push(0x21)
+        out.push(0xF9)
+        out.push(4)
+        let gce_flags: u8 = (2 << 2) | (if has_trans { 1 } else { 0 })
+        out.push(gce_flags)
+        push_u16_le(&mut out, frame.delay_cs)
+        out.push(trans_idx)
+        out.push(0)
+
+        // Image Descriptor
+        out.push(0x2C)
+        push_u16_le(&mut out, 0)
+        push_u16_le(&mut out, 0)
+        push_u16_le(&mut out, frame.image.width as u16)
+        push_u16_le(&mut out, frame.image.height as u16)
+        out.push(0x87) // LCT present, 256 entries
+
+        // Local Color Table
+        let mut pi: usize = 0
+        while pi < palette.len() {
+            out.push(palette[pi])
+            pi = pi + 1
+        }
+
+        // LZW Image Data
+        out.push(8) // min code size = 8
+        let lzw = lzw_encode_indices(indices.as_slice(), 8)
+        let mut pos: usize = 0
+        while pos < lzw.len() {
+            let rem = lzw.len() - pos
+            let chunk: usize = if rem > 255 { 255 as usize } else { rem }
+            out.push(chunk as u8)
+            let mut k: usize = 0
+            while k < chunk {
+                out.push(lzw[pos + k])
+                k = k + 1
+            }
+            pos = pos + chunk
+        }
+        out.push(0) // block terminator
+        fi = fi + 1
+    }
+
+    // Trailer
+    out.push(0x3B)
+    Result.Ok(out)
+}
+
+/// Encode a single `Image` as a GIF89a byte stream.
+fn encode_gif(img: &Image): Result<List<u8>, ImageError> {
+    let mut frames = List<GifFrame>.new()
+    frames.push(GifFrame { image: (*img).clone(), delay_cs: 0 })
+    let anim = GifAnimation { width: img.width, height: img.height, loop_count: 0, frames: frames }
+    encode_gif_animation(&anim)
+}

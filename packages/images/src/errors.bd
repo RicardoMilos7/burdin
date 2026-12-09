@@ -1,0 +1,15 @@
+/// Errors returned by image decoding, encoding, and processing operations.
+error enum ImageError : Clone, Eq, Debug {
+    /// Input bytes did not match any supported image format or were malformed.
+    InvalidData(String) "invalid image data: {0}",
+    /// Input ended before the image header or pixel payload finished.
+    UnexpectedEof(String) "unexpected end of image data: {0}",
+    /// A valid image variant or feature is not supported (for example progressive JPEG).
+    Unsupported(String) "unsupported image feature: {0}",
+    /// Image dimensions or decoded byte count exceeded the configured `Limits`.
+    LimitExceeded(String) "image limit exceeded: {0}",
+    /// An operation received invalid parameters (for example an out-of-bounds crop or zero dimensions).
+    InvalidParameter(String) "invalid parameter: {0}",
+    /// Reading or writing an image file failed.
+    Io(String) "image I/O error: {0}",
+}

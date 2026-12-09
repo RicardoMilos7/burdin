@@ -1,0 +1,26 @@
+use images
+use images.{Filter, Format, Image, Rgba}
+
+fn main() {
+    let mut canvas = Image.filled(16, 16, Rgba.rgb(24, 48, 96)).unwrap()
+    images.fill_rect(&mut canvas, 4, 4, 8, 8, Rgba.rgb(240, 180, 40))
+
+    let cropped = images.crop(&canvas, 2, 2, 12, 12).unwrap()
+    let scaled = images.resize(&cropped, 24, 24, Filter.Bilinear).unwrap()
+    let gray = scaled.to_gray8()
+
+    let png = images.encode(&scaled, Format.Png).unwrap()
+    let jpg = images.encode_jpeg(&scaled, 90).unwrap()
+
+    let back = images.decode(png.as_slice()).unwrap()
+    println(
+        "scaled={}x{} gray={}x{} png={}B jpg={}B ok={}",
+        back.width(),
+        back.height(),
+        gray.width(),
+        gray.height(),
+        png.len(),
+        jpg.len(),
+        back == scaled,
+    )
+}

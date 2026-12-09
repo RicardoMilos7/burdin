@@ -1,0 +1,1114 @@
+use color.ColorType
+use errors.ImageError
+use image.{Image, Limits}
+
+priv fn read_u32_le(data: [u8], pos: usize): u32 {
+    (data[pos] as u32) | ((data[pos + 1] as u32) << 8) | ((data[pos + 2] as u32) << 16) | ((data[pos + 3] as u32) << 24)
+}
+
+priv fn push_u32_le(out: &mut List<u8>, v: u32) {
+    out.push((v & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 24) & 0xFF) as u8)
+}
+
+priv fn div_ceil(a: usize, b: usize): usize {
+    (a + b - 1) / b
+}
+
+priv fn argb_pack(a: u8, r: u8, g: u8, b: u8): u32 {
+    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+priv fn argb_a(p: u32): u8 {
+    ((p >> 24) & 0xFF) as u8
+}
+priv fn argb_r(p: u32): u8 {
+    ((p >> 16) & 0xFF) as u8
+}
+priv fn argb_g(p: u32): u8 {
+    ((p >> 8) & 0xFF) as u8
+}
+priv fn argb_b(p: u32): u8 {
+    (p & 0xFF) as u8
+}
+
+priv fn add_pixels(a: u32, b: u32): u32 {
+    let aa = ((argb_a(a) as u32) + (argb_a(b) as u32)) & 0xFF
+    let rr = ((argb_r(a) as u32) + (argb_r(b) as u32)) & 0xFF
+    let gg = ((argb_g(a) as u32) + (argb_g(b) as u32)) & 0xFF
+    let bb = ((argb_b(a) as u32) + (argb_b(b) as u32)) & 0xFF
+    (aa << 24) | (rr << 16) | (gg << 8) | bb
+}
+
+priv fn avg2(a: u32, b: u32): u32 {
+    let aa = ((argb_a(a) as u32) + (argb_a(b) as u32)) >> 1
+    let rr = ((argb_r(a) as u32) + (argb_r(b) as u32)) >> 1
+    let gg = ((argb_g(a) as u32) + (argb_g(b) as u32)) >> 1
+    let bb = ((argb_b(a) as u32) + (argb_b(b) as u32)) >> 1
+    (aa << 24) | (rr << 16) | (gg << 8) | bb
+}
+
+priv fn clamp_i32_u8(v: i32): u32 {
+    if v < 0 {
+        0
+    } else if v > 255 {
+        255
+    } else {
+        v as u32
+    }
+}
+
+priv fn clamp_add_sub_full(a: u32, b: u32, c: u32): u32 {
+    let aa = clamp_i32_u8((argb_a(a) as i32) + (argb_a(b) as i32) - (argb_a(c) as i32))
+    let rr = clamp_i32_u8((argb_r(a) as i32) + (argb_r(b) as i32) - (argb_r(c) as i32))
+    let gg = clamp_i32_u8((argb_g(a) as i32) + (argb_g(b) as i32) - (argb_g(c) as i32))
+    let bb = clamp_i32_u8((argb_b(a) as i32) + (argb_b(b) as i32) - (argb_b(c) as i32))
+    (aa << 24) | (rr << 16) | (gg << 8) | bb
+}
+
+priv fn clamp_add_sub_half(a: u32, b: u32): u32 {
+    let aa = clamp_i32_u8((argb_a(a) as i32) + (((argb_a(a) as i32) - (argb_a(b) as i32)) / 2))
+    let rr = clamp_i32_u8((argb_r(a) as i32) + (((argb_r(a) as i32) - (argb_r(b) as i32)) / 2))
+    let gg = clamp_i32_u8((argb_g(a) as i32) + (((argb_g(a) as i32) - (argb_g(b) as i32)) / 2))
+    let bb = clamp_i32_u8((argb_b(a) as i32) + (((argb_b(a) as i32) - (argb_b(b) as i32)) / 2))
+    (aa << 24) | (rr << 16) | (gg << 8) | bb
+}
+
+priv fn abs_diff(a: i32, b: i32): i32 {
+    if a >= b {
+        a - b
+    } else {
+        b - a
+    }
+}
+
+priv fn select_pred(l: u32, t: u32, tl: u32): u32 {
+    let pa = (argb_a(l) as i32) + (argb_a(t) as i32) - (argb_a(tl) as i32)
+    let pr = (argb_r(l) as i32) + (argb_r(t) as i32) - (argb_r(tl) as i32)
+    let pg = (argb_g(l) as i32) + (argb_g(t) as i32) - (argb_g(tl) as i32)
+    let pb = (argb_b(l) as i32) + (argb_b(t) as i32) - (argb_b(tl) as i32)
+    let pl =
+        abs_diff(pa, argb_a(l) as i32) +
+        abs_diff(pr, argb_r(l) as i32) +
+        abs_diff(pg, argb_g(l) as i32) +
+        abs_diff(pb, argb_b(l) as i32)
+    let pt =
+        abs_diff(pa, argb_a(t) as i32) +
+        abs_diff(pr, argb_r(t) as i32) +
+        abs_diff(pg, argb_g(t) as i32) +
+        abs_diff(pb, argb_b(t) as i32)
+    if pl < pt {
+        l
+    } else {
+        t
+    }
+}
+
+priv struct WebpBitReader {
+    data: List<u8>,
+    pos: usize,
+    bit_buf: u64,
+    bit_count: u32,
+}
+
+WebpBitReader {
+    fn from_slice(src: [u8]): WebpBitReader {
+        let mut copy = List<u8>.with_capacity(src.len())
+        let mut i: usize = 0
+        while i < src.len() {
+            copy.push(src[i])
+            i = i + 1
+        }
+        WebpBitReader { data: copy, pos: 0, bit_buf: 0, bit_count: 0 }
+    }
+
+    fn ensure(&mut self, n: u32): Result<(), ImageError> {
+        while self.bit_count < n {
+            if self.pos >= self.data.len() {
+                return Result.Err(ImageError.UnexpectedEof(String.from("unexpected EOF in WebP VP8L stream")))
+            }
+            self.bit_buf = self.bit_buf | ((self.data[self.pos] as u64) << (self.bit_count as u64))
+            self.bit_count = self.bit_count + 8
+            self.pos = self.pos + 1
+        }
+        Result.Ok(())
+    }
+
+    fn read_bits(&mut self, n: u32): Result<u32, ImageError> {
+        if n == 0 {
+            return Result.Ok(0)
+        }
+        self.ensure(n)?
+        let mask = ((1 as u64) << (n as u64)) - 1
+        let val = (self.bit_buf & mask) as u32
+        self.bit_buf = self.bit_buf >> (n as u64)
+        self.bit_count = self.bit_count - n
+        Result.Ok(val)
+    }
+}
+
+priv struct WebpBitWriter {
+    out: List<u8>,
+    bit_buf: u64,
+    bit_count: u32,
+}
+
+WebpBitWriter {
+    fn new(): WebpBitWriter {
+        WebpBitWriter { out: List<u8>.new(), bit_buf: 0, bit_count: 0 }
+    }
+
+    fn write_bits(&mut self, val: u32, n: u32) {
+        self.bit_buf = self.bit_buf | ((val as u64) << (self.bit_count as u64))
+        self.bit_count = self.bit_count + n
+        while self.bit_count >= 8 {
+            self.out.push((self.bit_buf & 0xFF) as u8)
+            self.bit_buf = self.bit_buf >> 8
+            self.bit_count = self.bit_count - 8
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.bit_count > 0 {
+            self.out.push((self.bit_buf & 0xFF) as u8)
+            self.bit_buf = 0
+            self.bit_count = 0
+        }
+    }
+}
+
+priv struct Vp8lHuff {
+    single_sym: i32,
+    counts: List<u32>,
+    symbols: List<u16>,
+    max_bits: u32,
+}
+
+Vp8lHuff {
+    fn single(sym: u16): Vp8lHuff {
+        Vp8lHuff { single_sym: sym as i32, counts: List<u32>.new(), symbols: List<u16>.new(), max_bits: 0 }
+    }
+
+    fn build(lengths: [u8]): Result<Vp8lHuff, ImageError> {
+        let mut nonzero: usize = 0
+        let mut last_sym: u16 = 0
+        let mut counts = List<u32>.with_capacity(16)
+        let mut i: usize = 0
+        while i < 16 {
+            counts.push(0)
+            i = i + 1
+        }
+        let mut max_bits: u32 = 0
+        let mut s: usize = 0
+        while s < lengths.len() {
+            let l = lengths[s] as usize
+            if l > 15 {
+                return Result.Err(ImageError.InvalidData(String.from("VP8L Huffman code length > 15")))
+            }
+            if l > 0 {
+                nonzero = nonzero + 1
+                last_sym = s as u16
+                counts[l] = counts[l] + 1
+                if (l as u32) > max_bits {
+                    max_bits = l as u32
+                }
+            }
+            s = s + 1
+        }
+        if nonzero == 0 {
+            return Result.Ok(Vp8lHuff.single(0))
+        }
+        if nonzero == 1 {
+            return Result.Ok(Vp8lHuff.single(last_sym))
+        }
+
+        let mut offsets = List<u32>.with_capacity(16)
+        let mut oi: usize = 0
+        while oi < 16 {
+            offsets.push(0)
+            oi = oi + 1
+        }
+        let mut total: u32 = 0
+        let mut bits: usize = 1
+        while bits <= 15 {
+            offsets[bits] = total
+            total = total + counts[bits]
+            bits = bits + 1
+        }
+        let mut symbols = List<u16>.with_capacity(total as usize)
+        let mut si: u32 = 0
+        while si < total {
+            symbols.push(0)
+            si = si + 1
+        }
+        s = 0
+        while s < lengths.len() {
+            let l = lengths[s] as usize
+            if l > 0 {
+                let idx = offsets[l] as usize
+                symbols[idx] = s as u16
+                offsets[l] = offsets[l] + 1
+            }
+            s = s + 1
+        }
+        Result.Ok(Vp8lHuff { single_sym: -1, counts: counts, symbols: symbols, max_bits: max_bits })
+    }
+
+    fn decode(&self, br: &mut WebpBitReader): Result<u16, ImageError> {
+        if self.single_sym >= 0 {
+            return Result.Ok(self.single_sym as u16)
+        }
+        let mut code: i32 = 0
+        let mut first: i32 = 0
+        let mut index: i32 = 0
+        let mut len: usize = 1
+        while len <= (self.max_bits as usize) {
+            let bit = br.read_bits(1)? as i32
+            code = (code << 1) | bit
+            let count = self.counts[len] as i32
+            if code - count < first {
+                return Result.Ok(self.symbols[(index + (code - first)) as usize])
+            }
+            index = index + count
+            first = (first + count) << 1
+            len = len + 1
+        }
+        Result.Err(ImageError.InvalidData(String.from("invalid VP8L Huffman code")))
+    }
+}
+
+priv struct HuffGroup {
+    green: Vp8lHuff,
+    red: Vp8lHuff,
+    blue: Vp8lHuff,
+    alpha: Vp8lHuff,
+    dist: Vp8lHuff,
+}
+
+priv fn read_vp8l_huff(br: &mut WebpBitReader, alphabet_size: usize): Result<Vp8lHuff, ImageError> {
+    let simple = br.read_bits(1)?
+    if simple == 1 {
+        let num_symbols = (br.read_bits(1)? as usize) + 1
+        let is_first_8bits = br.read_bits(1)?
+        let sym0 = br.read_bits(if is_first_8bits == 1 { 8 } else { 1 })? as u16
+        if num_symbols == 1 {
+            return Result.Ok(Vp8lHuff.single(sym0))
+        }
+        let sym1 = br.read_bits(8)? as u16
+        let mut lens = List<u8>.with_capacity(alphabet_size)
+        let mut i: usize = 0
+        while i < alphabet_size {
+            lens.push(0)
+            i = i + 1
+        }
+        if (sym0 as usize) < alphabet_size {
+            lens[sym0 as usize] = 1
+        }
+        if (sym1 as usize) < alphabet_size {
+            lens[sym1 as usize] = 1
+        }
+        return Vp8lHuff.build(lens.as_slice())
+    }
+
+    let order: [usize; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let num_cl = (br.read_bits(4)? as usize) + 4
+    let mut cl_lens = List<u8>.with_capacity(19)
+    let mut ci: usize = 0
+    while ci < 19 {
+        cl_lens.push(0)
+        ci = ci + 1
+    }
+    let mut i: usize = 0
+    while i < num_cl {
+        cl_lens[order[i]] = br.read_bits(3)? as u8
+        i = i + 1
+    }
+    let cl_huff = Vp8lHuff.build(cl_lens.as_slice())?
+
+    let use_max_sym = br.read_bits(1)?
+    let mut max_sym = alphabet_size
+    if use_max_sym == 1 {
+        let len_nbits = 2 + 2 * br.read_bits(3)?
+        max_sym = (br.read_bits(len_nbits)? as usize) + 2
+        if max_sym > alphabet_size {
+            max_sym = alphabet_size
+        }
+    }
+
+    let mut lens = List<u8>.with_capacity(alphabet_size)
+    let mut li: usize = 0
+    while li < alphabet_size {
+        lens.push(0)
+        li = li + 1
+    }
+    let mut sym: usize = 0
+    let mut prev_len: u8 = 8
+    while sym < max_sym {
+        let code = cl_huff.decode(br)?
+        if code < 16 {
+            lens[sym] = code as u8
+            if code != 0 {
+                prev_len = code as u8
+            }
+            sym = sym + 1
+        } else if code == 16 {
+            let repeat = (br.read_bits(2)? as usize) + 3
+            let mut r: usize = 0
+            while r < repeat && sym < max_sym {
+                lens[sym] = prev_len
+                sym = sym + 1
+                r = r + 1
+            }
+        } else if code == 17 {
+            let repeat = (br.read_bits(3)? as usize) + 3
+            sym = sym + repeat
+        } else if code == 18 {
+            let repeat = (br.read_bits(7)? as usize) + 11
+            sym = sym + repeat
+        } else {
+            return Result.Err(ImageError.InvalidData(String.from("invalid VP8L code-length symbol")))
+        }
+    }
+    Vp8lHuff.build(lens.as_slice())
+}
+
+priv fn vp8l_prefix_code(br: &mut WebpBitReader, sym: u32): Result<usize, ImageError> {
+    if sym < 4 {
+        return Result.Ok((sym as usize) + 1)
+    }
+    let extra_bits = (sym - 2) >> 1
+    let offset = (2 + (sym & 1)) << extra_bits
+    let extra = br.read_bits(extra_bits)?
+    Result.Ok((offset + extra + 1) as usize)
+}
+
+priv fn vp8l_distance_to_plane(width: usize, dist_code: usize): usize {
+    if dist_code > 120 {
+        return dist_code - 120
+    }
+    let dx_tbl: [i32; 120] = [
+        0,
+        1,
+        1,
+        -1,
+        0,
+        2,
+        1,
+        -1,
+        2,
+        -2,
+        2,
+        -2,
+        0,
+        3,
+        1,
+        -1,
+        3,
+        -3,
+        2,
+        -2,
+        3,
+        -3,
+        0,
+        4,
+        1,
+        -1,
+        4,
+        -4,
+        3,
+        -3,
+        2,
+        -2,
+        4,
+        -4,
+        0,
+        1,
+        -1,
+        5,
+        5,
+        -5,
+        3,
+        -3,
+        4,
+        -4,
+        2,
+        -2,
+        5,
+        -5,
+        4,
+        -4,
+        0,
+        1,
+        -1,
+        6,
+        3,
+        -3,
+        6,
+        -6,
+        2,
+        -2,
+        5,
+        -5,
+        6,
+        -6,
+        4,
+        -4,
+        5,
+        -5,
+        0,
+        1,
+        -1,
+        7,
+        3,
+        -3,
+        7,
+        -7,
+        2,
+        -2,
+        6,
+        -6,
+        7,
+        -7,
+        4,
+        -4,
+        6,
+        -6,
+        5,
+        -5,
+        7,
+        -7,
+        0,
+        1,
+        -1,
+        3,
+        -3,
+        2,
+        -2,
+        7,
+        -7,
+        4,
+        -4,
+        6,
+        -6,
+        5,
+        -5,
+        7,
+        -7,
+        6,
+        -6,
+        5,
+        -5,
+        7,
+        -7,
+        6,
+        -6,
+        7,
+        -7,
+        7,
+        -7,
+        7,
+    ]
+    let dy_tbl: [i32; 120] = [
+        1,
+        0,
+        1,
+        1,
+        2,
+        0,
+        2,
+        2,
+        1,
+        1,
+        2,
+        2,
+        3,
+        0,
+        3,
+        3,
+        1,
+        1,
+        3,
+        3,
+        2,
+        2,
+        4,
+        0,
+        4,
+        4,
+        1,
+        1,
+        3,
+        3,
+        4,
+        4,
+        2,
+        2,
+        5,
+        5,
+        5,
+        0,
+        1,
+        1,
+        4,
+        4,
+        3,
+        3,
+        5,
+        5,
+        2,
+        2,
+        4,
+        4,
+        6,
+        6,
+        6,
+        0,
+        5,
+        5,
+        1,
+        1,
+        6,
+        6,
+        3,
+        3,
+        2,
+        2,
+        5,
+        5,
+        4,
+        4,
+        7,
+        7,
+        7,
+        0,
+        6,
+        6,
+        1,
+        1,
+        7,
+        7,
+        3,
+        3,
+        2,
+        2,
+        6,
+        6,
+        4,
+        4,
+        5,
+        5,
+        3,
+        3,
+        8,
+        8,
+        8,
+        7,
+        7,
+        8,
+        8,
+        4,
+        4,
+        7,
+        7,
+        5,
+        5,
+        6,
+        6,
+        5,
+        5,
+        6,
+        6,
+        7,
+        7,
+        6,
+        6,
+        7,
+        7,
+        7,
+        7,
+        8,
+        8,
+        8,
+    ]
+    let idx = dist_code - 1
+    let d = (dy_tbl[idx] * (width as i32)) + dx_tbl[idx]
+    if d < 1 {
+        1
+    } else {
+        d as usize
+    }
+}
+
+priv fn decode_vp8l_image_data(
+    br: &mut WebpBitReader,
+    width: usize,
+    height: usize,
+    is_top_level: bool,
+): Result<List<u32>, ImageError> {
+    let use_cache = br.read_bits(1)?
+    let cache_bits = if use_cache == 1 { br.read_bits(4)? } else { 0 }
+    if cache_bits > 11 {
+        return Result.Err(ImageError.InvalidData(String.from("VP8L color cache bits > 11")))
+    }
+    let cache_size: usize = if cache_bits > 0 { (1 as usize) << (cache_bits as usize) } else { 0 }
+    let mut color_cache = List<u32>.with_capacity(cache_size)
+    let mut cci: usize = 0
+    while cci < cache_size {
+        color_cache.push(0)
+        cci = cci + 1
+    }
+
+    let mut huff_bits: u32 = 0
+    let mut huff_w: usize = 1
+    let mut huff_img = List<u32>.new()
+    let mut num_groups: usize = 1
+
+    if is_top_level {
+        let use_meta = br.read_bits(1)?
+        if use_meta == 1 {
+            huff_bits = br.read_bits(3)? + 2
+            huff_w = div_ceil(width, (1 as usize) << (huff_bits as usize))
+            let huff_h = div_ceil(height, (1 as usize) << (huff_bits as usize))
+            huff_img = decode_vp8l_image_data(br, huff_w, huff_h, false)?
+            let mut max_g: usize = 0
+            let mut hi: usize = 0
+            while hi < huff_img.len() {
+                let g = ((huff_img[hi] >> 8) & 0xFFFF) as usize
+                if g > max_g {
+                    max_g = g
+                }
+                hi = hi + 1
+            }
+            num_groups = max_g + 1
+        }
+    }
+
+    let mut groups = List<HuffGroup>.with_capacity(num_groups)
+    let mut gi: usize = 0
+    while gi < num_groups {
+        let green = read_vp8l_huff(br, 256 + 24 + cache_size)?
+        let red = read_vp8l_huff(br, 256)?
+        let blue = read_vp8l_huff(br, 256)?
+        let alpha = read_vp8l_huff(br, 256)?
+        let dist = read_vp8l_huff(br, 40)?
+        groups.push(HuffGroup { green: green, red: red, blue: blue, alpha: alpha, dist: dist })
+        gi = gi + 1
+    }
+
+    let total_pixels = width * height
+    let mut out = List<u32>.with_capacity(total_pixels)
+    let mut pos: usize = 0
+
+    while pos < total_pixels {
+        let g_idx: usize = if huff_img.len() > 0 {
+            let x = pos % width
+            let y = pos / width
+            let hx = x >> (huff_bits as usize)
+            let hy = y >> (huff_bits as usize)
+            ((huff_img[hy * huff_w + hx] >> 8) & 0xFFFF) as usize
+        } else {
+            0
+        }
+        let grp = &groups[g_idx]
+        let sym = grp.green.decode(br)? as u32
+        if sym < 256 {
+            let g = sym as u8
+            let r = grp.red.decode(br)? as u8
+            let b = grp.blue.decode(br)? as u8
+            let a = grp.alpha.decode(br)? as u8
+            let px = argb_pack(a, r, g, b)
+            out.push(px)
+            if cache_bits > 0 {
+                let h = (((px as u64) * 0x1e35a7bd) & 0xFFFFFFFF) >> ((32 - cache_bits) as u64)
+                color_cache[h as usize] = px
+            }
+            pos = pos + 1
+        } else if sym < 280 {
+            let length = vp8l_prefix_code(br, sym - 256)?
+            let dsym = grp.dist.decode(br)? as u32
+            let dist_code = vp8l_prefix_code(br, dsym)?
+            let dist = vp8l_distance_to_plane(width, dist_code)
+            if dist == 0 || dist > pos {
+                return Result.Err(ImageError.InvalidData(String.from("invalid VP8L LZ77 back-reference")))
+            }
+            let mut k: usize = 0
+            while k < length && pos < total_pixels {
+                let px = out[pos - dist]
+                out.push(px)
+                if cache_bits > 0 {
+                    let h = (((px as u64) * 0x1e35a7bd) & 0xFFFFFFFF) >> ((32 - cache_bits) as u64)
+                    color_cache[h as usize] = px
+                }
+                pos = pos + 1
+                k = k + 1
+            }
+        } else {
+            let cidx = (sym - 280) as usize
+            if cidx >= color_cache.len() {
+                return Result.Err(ImageError.InvalidData(String.from("VP8L color cache index out of range")))
+            }
+            let px = color_cache[cidx]
+            out.push(px)
+            pos = pos + 1
+        }
+    }
+
+    Result.Ok(out)
+}
+
+priv struct Vp8lTransform {
+    kind: u32,
+    size_bits: u32,
+    width: usize,
+    data: List<u32>,
+}
+
+priv fn color_transform_delta(t: u8, c: u8): i32 {
+    let ti = (t as i8) as i32
+    let ci = (c as i8) as i32
+    (ti * ci) >> 5
+}
+
+priv fn apply_inverse_transforms(
+    pixels: &mut List<u32>,
+    orig_width: usize,
+    height: usize,
+    transforms: &List<Vp8lTransform>,
+) {
+    let mut ti = transforms.len()
+    let mut cur_w = pixels.len() / height
+    while ti > 0 {
+        ti = ti - 1
+        let tr = &transforms[ti]
+        if tr.kind == 2 {
+            // SubtractGreen
+            let mut i: usize = 0
+            while i < pixels.len() {
+                let p = pixels[i]
+                let g = argb_g(p) as u32
+                let r = ((argb_r(p) as u32) + g) & 0xFF
+                let b = ((argb_b(p) as u32) + g) & 0xFF
+                pixels[i] = ((argb_a(p) as u32) << 24) | (r << 16) | (g << 8) | b
+                i = i + 1
+            }
+        } else if tr.kind == 0 {
+            // Predictor
+            let sb = tr.size_bits as usize
+            let tw = tr.width
+            // Top-left pixel (0, 0) adds 0xFF000000
+            pixels[0] = add_pixels(pixels[0], 0xFF000000)
+            // First row (y = 0, x > 0) uses Left
+            let mut x: usize = 1
+            while x < cur_w {
+                pixels[x] = add_pixels(pixels[x], pixels[x - 1])
+                x = x + 1
+            }
+            let mut y: usize = 1
+            while y < height {
+                // First column (x = 0) uses Top
+                pixels[y * cur_w] = add_pixels(pixels[y * cur_w], pixels[(y - 1) * cur_w])
+                let mut x2: usize = 1
+                while x2 < cur_w {
+                    let idx = y * cur_w + x2
+                    let mode = argb_g(tr.data[(y >> sb) * tw + (x2 >> sb)])
+                    let l = pixels[idx - 1]
+                    let t = pixels[idx - cur_w]
+                    let tl = pixels[idx - cur_w - 1]
+                    let tr_px = if x2 + 1 < cur_w { pixels[idx - cur_w + 1] } else { pixels[y * cur_w] }
+                    let pred: u32 = if mode == 0 {
+                        0xFF000000
+                    } else if mode == 1 {
+                        l
+                    } else if mode == 2 {
+                        t
+                    } else if mode == 3 {
+                        tr_px
+                    } else if mode == 4 {
+                        tl
+                    } else if mode == 5 {
+                        avg2(avg2(l, tr_px), t)
+                    } else if mode == 6 {
+                        avg2(l, tl)
+                    } else if mode == 7 {
+                        avg2(l, t)
+                    } else if mode == 8 {
+                        avg2(tl, t)
+                    } else if mode == 9 {
+                        avg2(t, tr_px)
+                    } else if mode == 10 {
+                        avg2(avg2(l, tl), avg2(t, tr_px))
+                    } else if mode == 11 {
+                        select_pred(l, t, tl)
+                    } else if mode == 12 {
+                        clamp_add_sub_full(l, t, tl)
+                    } else {
+                        clamp_add_sub_half(avg2(l, t), tl)
+                    }
+                    pixels[idx] = add_pixels(pixels[idx], pred)
+                    x2 = x2 + 1
+                }
+                y = y + 1
+            }
+        } else if tr.kind == 1 {
+            // Color transform
+            let sb = tr.size_bits as usize
+            let tw = tr.width
+            let mut y: usize = 0
+            while y < height {
+                let mut x: usize = 0
+                while x < cur_w {
+                    let idx = y * cur_w + x
+                    let ct = tr.data[(y >> sb) * tw + (x >> sb)]
+                    let g2r = argb_b(ct)
+                    let g2b = argb_g(ct)
+                    let r2b = argb_r(ct)
+                    let p = pixels[idx]
+                    let a = argb_a(p)
+                    let g = argb_g(p)
+                    let mut r = argb_r(p) as i32
+                    let mut b = argb_b(p) as i32
+                    r = (r + color_transform_delta(g2r, g)) & 0xFF
+                    b = (b + color_transform_delta(g2b, g)) & 0xFF
+                    b = (b + color_transform_delta(r2b, r as u8)) & 0xFF
+                    pixels[idx] = argb_pack(a, r as u8, g, b as u8)
+                    x = x + 1
+                }
+                y = y + 1
+            }
+        } else if tr.kind == 3 {
+            // ColorIndexing
+            let bits = tr.size_bits as usize
+            let pal_len = tr.data.len()
+            let target_w = if ti == 0 { orig_width } else { cur_w << bits }
+            let mut unpacked = List<u32>.with_capacity(target_w * height)
+            let pixels_per_entry = (1 as usize) << bits
+            let shift_step = 8 / pixels_per_entry
+            let mask = ((1 as u32) << (shift_step as u32)) - 1
+            let mut y: usize = 0
+            while y < height {
+                let mut x: usize = 0
+                while x < target_w {
+                    let packed_x = x >> bits
+                    let sub = x & (pixels_per_entry - 1)
+                    let g = argb_g(pixels[y * cur_w + packed_x]) as u32
+                    let cidx = ((g >> ((sub * shift_step) as u32)) & mask) as usize
+                    let px = if cidx < pal_len { tr.data[cidx] } else { 0 }
+                    unpacked.push(px)
+                    x = x + 1
+                }
+                y = y + 1
+            }
+            *pixels = unpacked
+            cur_w = target_w
+        }
+    }
+}
+
+priv fn decode_vp8l(payload: [u8], limits: Limits): Result<Image, ImageError> {
+    if payload.len() < 5 || payload[0] != 0x2F {
+        return Result.Err(ImageError.InvalidData(String.from("invalid VP8L signature")))
+    }
+    let mut br = WebpBitReader.from_slice(payload[1..payload.len()])
+    let width = br.read_bits(14)? + 1
+    let height = br.read_bits(14)? + 1
+    let _alpha_used = br.read_bits(1)?
+    let version = br.read_bits(3)?
+    if version != 0 {
+        return Result.Err(ImageError.Unsupported(format("unsupported VP8L version {}", version)))
+    }
+    limits.check(width, height, 4)?
+
+    let mut cur_w = width as usize
+    let h = height as usize
+    let mut transforms = List<Vp8lTransform>.new()
+
+    loop {
+        let has_transform = br.read_bits(1)?
+        if has_transform == 0 {
+            break
+        }
+        let ttype = br.read_bits(2)?
+        if ttype == 0 || ttype == 1 {
+            let sb = br.read_bits(3)? + 2
+            let tw = div_ceil(cur_w, (1 as usize) << (sb as usize))
+            let th = div_ceil(h, (1 as usize) << (sb as usize))
+            let tdata = decode_vp8l_image_data(&mut br, tw, th, false)?
+            transforms.push(Vp8lTransform { kind: ttype, size_bits: sb, width: tw, data: tdata })
+        } else if ttype == 2 {
+            transforms.push(Vp8lTransform { kind: 2, size_bits: 0, width: 0, data: List<u32>.new() })
+        } else if ttype == 3 {
+            let pal_size = (br.read_bits(8)? as usize) + 1
+            let mut pal = decode_vp8l_image_data(&mut br, pal_size, 1, false)?
+            let mut pi: usize = 1
+            while pi < pal.len() {
+                pal[pi] = add_pixels(pal[pi], pal[pi - 1])
+                pi = pi + 1
+            }
+            let width_bits: u32 = if pal_size <= 2 {
+                3
+            } else if pal_size <= 4 {
+                2
+            } else if pal_size <= 16 {
+                1
+            } else {
+                0
+            }
+            transforms.push(Vp8lTransform { kind: 3, size_bits: width_bits, width: pal_size, data: pal })
+            cur_w = div_ceil(cur_w, (1 as usize) << (width_bits as usize))
+        }
+    }
+
+    let mut pixels = decode_vp8l_image_data(&mut br, cur_w, h, true)?
+    apply_inverse_transforms(&mut pixels, width as usize, h, &transforms)
+
+    let total = (width as usize) * h
+    let mut out = List<u8>.with_capacity(total * 4)
+    let mut i: usize = 0
+    while i < total {
+        let p = pixels[i]
+        out.push(argb_r(p))
+        out.push(argb_g(p))
+        out.push(argb_b(p))
+        out.push(argb_a(p))
+        i = i + 1
+    }
+
+    Result.Ok(Image { width: width, height: height, color_type: ColorType.Rgba8, data: out })
+}
+
+/// Decode a WebP image (RIFF/WEBP container, VP8L lossless with all 4 transforms, color cache, and meta-Huffman) with `limits`.
+fn decode_webp(data: [u8], limits: Limits): Result<Image, ImageError> {
+    if data.len() < 12 {
+        return Result.Err(ImageError.UnexpectedEof(String.from("WebP too short")))
+    }
+    if data[0] != 82
+        || data[1] != 73
+        || data[2] != 70
+        || data[3] != 70
+        || data[8] != 87
+        || data[9] != 69
+        || data[10] != 66
+        || data[11] != 80 {
+        return Result.Err(ImageError.InvalidData(String.from("invalid WebP RIFF/WEBP signature")))
+    }
+
+    let mut pos: usize = 12
+    while pos + 8 <= data.len() {
+        let c0 = data[pos]
+        let c1 = data[pos + 1]
+        let c2 = data[pos + 2]
+        let c3 = data[pos + 3]
+        let chunk_size = read_u32_le(data, pos + 4) as usize
+        let start = pos + 8
+        let end = start + chunk_size
+        if end > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated WebP chunk")))
+        }
+        if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 76 {
+            return decode_vp8l(data[start..end], limits)
+        } else if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 32 {
+            return Result.Err(ImageError.Unsupported(String.from("lossy VP8 WebP decoding is not yet supported")))
+        }
+        pos = end + (chunk_size & 1)
+    }
+
+    Result.Err(ImageError.InvalidData(String.from("WebP container has no VP8L or VP8 chunk")))
+}
+
+priv fn write_fixed_8bit_huff(bw: &mut WebpBitWriter) {
+    bw.write_bits(0, 1)
+    bw.write_bits(12 - 4, 4)
+    let mut i: usize = 0
+    while i < 11 {
+        bw.write_bits(0, 3)
+        i = i + 1
+    }
+    bw.write_bits(1, 3)
+    bw.write_bits(1, 1)
+    bw.write_bits(3, 3)
+    bw.write_bits(256 - 2, 8)
+}
+
+/// Encode `img` as a lossless WebP (RIFF/WEBP + VP8L) byte stream.
+fn encode_webp(img: &Image): Result<List<u8>, ImageError> {
+    if img.width == 0 || img.height == 0 || img.width > 16384 || img.height > 16384 {
+        return Result.Err(ImageError.InvalidParameter(String.from("WebP dimensions must be 1..=16384")))
+    }
+    let rgba = img.to_rgba8()
+    let mut bw = WebpBitWriter.new()
+
+    bw.write_bits(rgba.width - 1, 14)
+    bw.write_bits(rgba.height - 1, 14)
+    bw.write_bits(if img.color_type.has_alpha() { 1 } else { 0 }, 1)
+    bw.write_bits(0, 3)
+
+    bw.write_bits(0, 1)
+    bw.write_bits(0, 1)
+    bw.write_bits(0, 1)
+
+    write_fixed_8bit_huff(&mut bw)
+    write_fixed_8bit_huff(&mut bw)
+    write_fixed_8bit_huff(&mut bw)
+    write_fixed_8bit_huff(&mut bw)
+    bw.write_bits(1, 1)
+    bw.write_bits(0, 1)
+    bw.write_bits(0, 1)
+    bw.write_bits(0, 1)
+
+    let rev8 = |v: u8|: u32 {
+        let mut x = v as u32
+        let mut r: u32 = 0
+        let mut b: u32 = 0
+        while b < 8 {
+            r = (r << 1) | (x & 1)
+            x = x >> 1
+            b = b + 1
+        }
+        r
+    }
+
+    let pixels = (rgba.width as usize) * (rgba.height as usize)
+    let mut i: usize = 0
+    while i < pixels {
+        let p = i * 4
+        bw.write_bits(rev8(rgba.data[p + 1]), 8)
+        bw.write_bits(rev8(rgba.data[p]), 8)
+        bw.write_bits(rev8(rgba.data[p + 2]), 8)
+        bw.write_bits(rev8(rgba.data[p + 3]), 8)
+        i = i + 1
+    }
+    bw.flush()
+
+    let vp8l_len = 1 + bw.out.len()
+    let padded_len = vp8l_len + (vp8l_len & 1)
+    let riff_size = 4 + 8 + padded_len
+
+    let mut out = List<u8>.with_capacity(8 + riff_size)
+    out.push(82)
+    out.push(73)
+    out.push(70)
+    out.push(70)
+    push_u32_le(&mut out, riff_size as u32)
+    out.push(87)
+    out.push(69)
+    out.push(66)
+    out.push(80)
+    out.push(86)
+    out.push(80)
+    out.push(56)
+    out.push(76)
+    push_u32_le(&mut out, vp8l_len as u32)
+    out.push(0x2F)
+    let mut k: usize = 0
+    while k < bw.out.len() {
+        out.push(bw.out[k])
+        k = k + 1
+    }
+    if (vp8l_len & 1) != 0 {
+        out.push(0)
+    }
+
+    Result.Ok(out)
+}
