@@ -6,8 +6,9 @@ conventions, code that can never run, values that are cloned or copied for no re
 pass `--fix`.
 
 Every lint has a name (`unused_variables`), a code (`L0007`), and a default level. This page has one section per lint:
-what it means, how to fix it, and a checked example. `burdin lint --list` prints the table, and `burdin lint --explain
-<lint>` prints the section of one lint by name or by code. The behavior is specified in [`spec/lint.md`](../spec/lint.md).
+what it means, how to fix it, and a checked example. `burdin lint --list` prints the table, and `burdin explain <lint>`
+(or `burdin lint --explain <lint>`) prints the section of one lint by name or by code. The behavior is specified in
+[`spec/lint.md`](../spec/lint.md).
 
 ```
 burdin lint <file.bd | package directory> [-A <lint>]... [-W <lint>]... [-D <lint>]... [--deny-warnings]

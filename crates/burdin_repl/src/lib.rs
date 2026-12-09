@@ -455,13 +455,13 @@ impl<'a, 'n> Repl<'a, 'n> {
         match burdin_diag::explain_section(code) {
             Some(section) => {
                 println!("{section}");
-                if let Some(url) = burdin_diag::code_url(&code.to_ascii_uppercase()) {
+                if let Some(url) = burdin_diag::explain_url(code) {
                     println!("\nOnline: {url}");
                 }
                 Outcome::Ok
             }
             None => {
-                eprintln!("error: unknown error code `{code}`");
+                eprintln!("error: unknown error code or lint `{code}`");
                 Outcome::Failed
             }
         }

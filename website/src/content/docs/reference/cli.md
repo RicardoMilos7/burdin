@@ -110,7 +110,7 @@ $ burdin test --list .
 | --- | --- |
 | `doc` | Generate the documentation of a package as a site (including `README.md` and top-of-file module comments), with search, JSON, and a coverage report. `burdin doc . --serve` also serves the site on `127.0.0.1` (`--port <n>` picks the port, otherwise a free one; `--open` opens a browser). |
 | `std` | Serve the standard library's documentation on `127.0.0.1` for offline lookup: `burdin std --open`. |
-| `explain` | Print the reference entry for an error code, such as `burdin explain E0100`. |
+| `explain` | Print the reference entry for an error code or lint, such as `burdin explain E0100` or `burdin explain unused_variables`. |
 | `expand` | Print the source after compile-time evaluation, derives, default arguments, and operators. |
 | `asm` | Print the assembly or LLVM IR of one function, next to its source. |
 | `bloat` | Report the size of each function, module, package, and generic in the executable. |

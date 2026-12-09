@@ -299,6 +299,18 @@ with harness.temporary_dir("burdin-lint-docs-") as work:
     if state != "idle":
         add_problem("docs/lints.md: unterminated example")
 
+URL_BASE = "https://ricardomilos7.github.io/burdin"
+
+checks += 1
+explain_list = harness.run([burdin, "explain"], cwd=harness.ROOT, merge=True)
+explain_list_out = harness.text(harness.normalize(explain_list.stdout))
+if explain_list.returncode != 0:
+    add_problem(f"burdin explain (list) failed: {explain_list_out.strip()}")
+else:
+    for code, name in LINT_NAMES.items():
+        if f"{code}: {name}" not in explain_list_out:
+            add_problem(f"burdin explain (list) omits {code}: {name}")
+
 for code, name in LINT_NAMES.items():
     for spelling in (code, name, code.lower()):
         checks += 1
@@ -307,6 +319,23 @@ for code, name in LINT_NAMES.items():
             add_problem(f"burdin lint --explain {spelling} failed: {output.strip()}")
         elif f"## {code}: {name}" not in output or f"//~ {code}" not in output and code != "L0000":
             add_problem(f"burdin lint --explain {spelling} does not print the section of {code}")
+        elif "<!--" in output:
+            add_problem(f"burdin lint --explain {spelling} leaks HTML comment markers")
+        elif f"Online: {URL_BASE}/lints/{code}" not in output:
+            add_problem(f"burdin lint --explain {spelling} does not print its link {URL_BASE}/lints/{code}")
+
+        checks += 1
+        explained = harness.run([burdin, "explain", spelling], cwd=harness.ROOT, merge=True)
+        explained_out = harness.text(harness.normalize(explained.stdout))
+        if explained.returncode != 0:
+            add_problem(f"burdin explain {spelling} failed: {explained_out.strip()}")
+        elif explained_out != output:
+            add_problem(f"burdin explain {spelling} disagrees with `burdin lint --explain {spelling}`")
+
+checks += 1
+unknown_explain = harness.run([burdin, "explain", "no_such_lint"], cwd=harness.ROOT, merge=True)
+if unknown_explain.returncode != 2:
+    add_problem(f"burdin explain no_such_lint: exit status {unknown_explain.returncode}, expected 2")
 
 # --- Fixtures -----------------------------------------------------------------------------------------------------
 

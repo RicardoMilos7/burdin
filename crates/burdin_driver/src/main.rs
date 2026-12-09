@@ -1047,8 +1047,8 @@ fn driver_main() -> ExitCode {
     }
 }
 
-/// `burdin explain`: prints the reference entry for one code, or lists the codes. The text comes from the same
-/// page `tests/check_error_docs.py` compiles examples from (issue #437).
+/// `burdin explain`: prints the reference entry for one error code or lint, or lists them. The text comes from the
+/// same pages `tests/check_error_docs.py` and `tests/check_lint.py` compile examples from (issues #437, #781).
 fn explain(args: &[String]) -> ExitCode {
     match args {
         [] => {
@@ -1058,14 +1058,14 @@ fn explain(args: &[String]) -> ExitCode {
         [code] => match explain_section(code) {
             Some(section) => {
                 println!("{section}");
-                if let Some(url) = burdin_diag::code_url(&code.to_ascii_uppercase()) {
+                if let Some(url) = burdin_diag::explain_url(code) {
                     println!("\nOnline: {url}");
                 }
                 ExitCode::SUCCESS
             }
-            None => cli::usage_error("explain", &format!("unknown error code `{code}`")),
+            None => cli::usage_error("explain", &format!("unknown error code or lint `{code}`")),
         },
-        _ => cli::usage_error("explain", "`explain` takes one error code"),
+        _ => cli::usage_error("explain", "`explain` takes one error code or lint"),
     }
 }
 
@@ -3501,8 +3501,24 @@ mod tests {
         }
         let listing = code_list();
         let listed: Vec<&str> = listing.lines().filter_map(|line| line.split(':').next()).collect();
-        assert_eq!(listed, codes, "the reference must list exactly the registry codes");
+        let listed_errors: Vec<&str> = listed.iter().copied().filter(|c| c.starts_with('E')).collect();
+        assert_eq!(listed_errors, codes, "the reference must list exactly the registry codes");
+        let mut expected_lints: Vec<&str> =
+            std::iter::once(lint::UNKNOWN_LINT_CODE).chain(burdin_lint::Lint::ALL.iter().map(|l| l.code())).collect();
+        expected_lints.sort_unstable();
+        let listed_lints: Vec<&str> = listed.iter().copied().filter(|c| c.starts_with('L')).collect();
+        assert_eq!(listed_lints, expected_lints, "the reference must list exactly the registered lints");
         assert!(explain_section("E9999").is_none());
         assert!(explain_section("e0003").is_some(), "codes are accepted in lower case");
+        assert!(explain_section("L0007").is_some(), "lint codes are explained");
+        assert!(explain_section("l0007").is_some(), "lint codes are accepted in lower case");
+        assert!(explain_section("unused_variables").is_some(), "lint names are explained");
+        assert!(explain_section("L0000").is_some(), "unknown_lint is explained by code");
+        assert!(explain_section("unknown_lint").is_some(), "unknown_lint is explained by name");
+        assert_eq!(
+            burdin_diag::explain_url("unused_variables").as_deref(),
+            Some("https://ricardomilos7.github.io/burdin/lints/L0007")
+        );
+        assert!(explain_section("no_such_lint").is_none());
     }
 }

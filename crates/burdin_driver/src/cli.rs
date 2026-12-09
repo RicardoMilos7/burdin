@@ -1383,12 +1383,12 @@ fn bloat() -> Command {
 
 fn explain() -> Command {
     Command::new("explain")
-        .about("Print the reference entry for an error code")
-        .override_usage("burdin explain [<error code>]")
+        .about("Print the reference entry for an error code or lint")
+        .override_usage("burdin explain [<code or lint>]")
         .arg(
             Arg::new("code")
-                .value_name("error code")
-                .help("The code to explain, for example E0003; without it, every code is listed"),
+                .value_name("code or lint")
+                .help("The error code or lint to explain, for example E0003, L0007, or unused_variables; without it, every entry is listed"),
         )
 }
 
