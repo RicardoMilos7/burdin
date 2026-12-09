@@ -153,12 +153,12 @@ fn encode_qoi(img: &Image): Result<List<u8>, ImageError> {
         if px == prev {
             run = run + 1
             if run == 62 || i + 1 == total_pixels {
-                out.push((0xC0 | ((run - 1) as u8)))
+                out.push(0xC0 | ((run - 1) as u8))
                 run = 0
             }
         } else {
             if run > 0 {
-                out.push((0xC0 | ((run - 1) as u8)))
+                out.push(0xC0 | ((run - 1) as u8))
                 run = 0
             }
             let h = qoi_hash(px)

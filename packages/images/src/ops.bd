@@ -1,4 +1,4 @@
-use color.{ColorType, Rgba, clamp_u8}
+use color.{Rgba, clamp_u8}
 use errors.ImageError
 use image.Image
 

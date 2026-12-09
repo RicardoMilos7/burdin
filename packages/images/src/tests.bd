@@ -1,18 +1,11 @@
 use ops.{Filter, crop, fill_rect, flip_horizontal, flip_vertical, overlay, resize, rotate180, rotate270, rotate90}
 
-use bmp.{decode_bmp, encode_bmp}
 use color.{ColorType, Rgba, linear_to_srgb, rgb_to_luma_bt601, rgb_to_luma_bt709, srgb_to_linear}
-use errors.ImageError
 use gif.{GifAnimation, GifFrame, decode_gif_animation, encode_gif_animation}
-use ico.{decode_ico_entries, encode_ico}
+use ico.{decode_ico_entries}
 use image.{Image, Limits}
 use images.{Format, decode, decode_with_limits, detect_format, encode, open, save}
 use jpeg.{decode_jpeg, encode_jpeg}
-use png.{decode_png, encode_png}
-use pnm.{decode_pnm, encode_pnm}
-use qoi.{decode_qoi, encode_qoi}
-use tiff.{decode_tiff, encode_tiff}
-use webp.{decode_webp, encode_webp}
 
 priv fn make_test_rgba(w: u32, h: u32): Image {
     let mut img = Image.new(w, h, ColorType.Rgba8).unwrap()
@@ -247,8 +240,8 @@ test "gif single frame and animation roundtrip" {
     f2.set_pixel(2, 2, Rgba.transparent())
 
     let mut frames = List<GifFrame>.new()
-    frames.push(GifFrame { image: f1.clone(), delay_cs: 10 })
-    frames.push(GifFrame { image: f2.clone(), delay_cs: 25 })
+    frames.push(GifFrame { image: f1, delay_cs: 10 })
+    frames.push(GifFrame { image: f2, delay_cs: 25 })
     let anim = GifAnimation { width: 6, height: 6, loop_count: 0, frames: frames }
 
     let encoded = encode_gif_animation(&anim).unwrap()

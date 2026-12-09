@@ -1,4 +1,4 @@
-use color.{ColorType, Rgba}
+use color.{ColorType}
 use errors.ImageError
 use image.{Image, Limits}
 

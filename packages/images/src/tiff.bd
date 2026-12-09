@@ -94,7 +94,7 @@ priv fn decode_packbits(src: [u8], max_out: usize): Result<List<u8>, ImageError>
             }
             i = i + count
         } else if header != -128 {
-            let count = ((1 - (header as i32)) as usize)
+            let count = (1 - (header as i32)) as usize
             if i >= src.len() {
                 return Result.Err(ImageError.UnexpectedEof(String.from("truncated PackBits repeat run")))
             }

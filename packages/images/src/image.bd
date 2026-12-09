@@ -1,4 +1,4 @@
-use color.{ColorType, Rgba, clamp_u8, rgb_to_luma_bt709}
+use color.{ColorType, Rgba, rgb_to_luma_bt709}
 use errors.ImageError
 
 /// Dimension and memory limits enforced by all image decoders before allocating pixel buffers.

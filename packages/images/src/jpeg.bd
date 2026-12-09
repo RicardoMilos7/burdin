@@ -1427,7 +1427,7 @@ fn encode_jpeg(img: &Image, quality: u8): Result<List<u8>, ImageError> {
             }
             if idx <= last_nz {
                 let (ac_bits, ac_enc) = bit_category(zz[idx])
-                let sym = ((run << 4) | (ac_bits as usize))
+                let sym = (run << 4) | (ac_bits as usize)
                 bw.write_bits(ac_c[sym], ac_l[sym])
                 bw.write_bits(ac_enc, ac_bits)
                 idx = idx + 1
