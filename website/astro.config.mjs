@@ -134,6 +134,7 @@ export default defineConfig({
 						'examples/bank-errors',
 						'examples/word-count',
 						'examples/tasks-and-channels',
+						'examples/http-server',
 					],
 				},
 				{

@@ -1,0 +1,346 @@
+// HTTP and HTTPS URL parsing and reference resolution.
+
+priv use errors.{HttpError, __bad_url}
+
+// ----- URLs ----------------------------------------------------------------------------------------------------
+
+/// A parsed `http` or `https` URL. The scheme and host are lower case; the port is the explicit one or the scheme's
+/// default; the path always starts with `/`; the fragment is dropped (it is never sent).
+///
+/// ```
+/// # use http
+/// let url = http.Url.parse("https://Example.test:8443/a/b?x=1").unwrap()
+/// assert_eq(url.host.as_str(), "example.test")
+/// assert_eq(url.port, 8443)
+/// assert_eq(url.path.as_str(), "/a/b")
+/// ```
+struct Url : Clone, Eq, Debug {
+    scheme: String,
+    host: String,
+    port: u16,
+    path: String,
+    query: Option<String>,
+}
+
+/// Whether `text` is a scheme: a letter and then letters, digits, `+`, `-`, and `.`.
+priv fn __is_scheme(text: str): bool {
+    if text.len() == 0 {
+        return false
+    }
+    let mut first = true
+    for b in text.bytes() {
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        let other = (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46
+        if first && !letter {
+            return false
+        }
+        if !letter && !other {
+            return false
+        }
+        first = false
+    }
+    true
+}
+
+/// The URL with a user-visible fault, or `Ok` when every byte is printable ASCII: a space, a control character, or a
+/// non-ASCII byte must be percent-encoded, so none of them can reach a request line.
+priv fn __check_url_bytes(text: str): Result<(), HttpError> {
+    for b in text.bytes() {
+        if b <= 32 || b == 127 {
+            return Result.Err(__bad_url("a space or control character must be percent-encoded", text))
+        }
+        if b >= 128 {
+            return Result.Err(__bad_url("a non-ASCII character must be percent-encoded", text))
+        }
+    }
+    Result.Ok(())
+}
+
+/// The path and query of the part of a URL that follows the authority (or of a reference), as `(path, query)`.
+priv fn __split_query(text: str): (String, Option<String>) {
+    match text.find('?') {
+        Option.Some(at) => (text[0..at].to_string(), Option.Some(text[at + 1..text.len()].to_string())),
+        Option.None => (text.to_string(), Option.None),
+    }
+}
+
+/// The URL text without its fragment.
+priv fn __without_fragment(text: str): str {
+    match text.find('#') {
+        Option.Some(at) => text[0..at],
+        Option.None => text,
+    }
+}
+
+/// RFC 3986, 5.2.4: the path with its `.` and `..` segments resolved. The path starts with `/`.
+priv fn __remove_dot_segments(path: str): String {
+    let segments: List<String> = path.split_char('/').collect()
+    let mut out = List<String>.new()
+    let last = segments.len() - 1
+    let mut i: usize = 0
+    while i < segments.len() {
+        let segment = segments[i].as_str()
+        if segment == "." {
+            if i == last {
+                out.push(String.new())
+            }
+        } else if segment == ".." {
+            if out.len() > 1 {
+                let _ = out.pop()
+            }
+            if i == last {
+                out.push(String.new())
+            }
+        } else {
+            out.push(segment.to_string())
+        }
+        i = i + 1
+    }
+    out.join("/")
+}
+
+Url {
+    /// Reads an absolute `http` or `https` URL (HC1). The userinfo (`user:password@`), an IPv6 literal, a space, a
+    /// control character, and a non-ASCII byte are rejected; an empty path becomes `/`.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Url.parse("HTTP://Example.TEST/a/c").unwrap().to_text().as_str(), "http://example.test/a/c")
+    /// assert(http.Url.parse("ftp://example.test/").is_err())
+    /// ```
+    fn parse(text: str): Result<Url, HttpError> {
+        __check_url_bytes(text)?
+        let whole = __without_fragment(text)
+        let sep = match whole.find_str("://") {
+            Option.Some(at) => at,
+            Option.None => return Result.Err(__bad_url("the scheme is missing", text)),
+        }
+        let scheme = whole[0..sep].to_ascii_lowercase()
+        if !__is_scheme(scheme.as_str()) {
+            return Result.Err(__bad_url("the scheme is not valid", text))
+        }
+        if scheme.as_str() != "http" && scheme.as_str() != "https" {
+            return Result.Err(HttpError.UnsupportedScheme(scheme.clone()))
+        }
+        let rest = whole[sep + 3..whole.len()]
+        let mut authority_end = rest.len()
+        let mut k: usize = 0
+        let rest_bytes = rest.as_bytes()
+        while k < rest_bytes.len() {
+            if rest_bytes[k] == 47 || rest_bytes[k] == 63 {
+                authority_end = k
+                break
+            }
+            k = k + 1
+        }
+        let authority = rest[0..authority_end]
+        let tail = rest[authority_end..rest.len()]
+        if authority.find('@').is_some() {
+            return Result.Err(__bad_url("a user name and password in the URL are not supported", text))
+        }
+        if authority.starts_with("[") {
+            return Result.Err(__bad_url("IPv6 addresses are not supported", text))
+        }
+        let default_port: u16 = if scheme.as_str() == "https" { 443 } else { 80 }
+        let mut host_text = authority
+        let mut port = default_port
+        match authority.rfind(':') {
+            Option.Some(colon) => {
+                host_text = authority[0..colon]
+                let digits = authority[colon + 1..authority.len()]
+                if digits.len() > 0 {
+                    port = Url.parse_port(digits, text)?
+                }
+            }
+            Option.None => {}
+        }
+        if host_text.len() == 0 {
+            return Result.Err(__bad_url("the host is missing", text))
+        }
+        for b in host_text.bytes() {
+            let ok =
+                (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95
+            if !ok {
+                return Result.Err(__bad_url("the host has a character a host name cannot have", text))
+            }
+        }
+        let (raw_path, query) = __split_query(tail)
+        let path = if raw_path.len() == 0 { "/".to_string() } else { raw_path }
+        Result.Ok(Url { scheme: scheme, host: host_text.to_ascii_lowercase(), port: port, path: path, query: query })
+    }
+
+    priv fn parse_port(digits: str, text: str): Result<u16, HttpError> {
+        let mut value: u32 = 0
+        for b in digits.bytes() {
+            if b < 48 || b > 57 || value > 65535 {
+                return Result.Err(__bad_url("the port is not a number from 1 to 65535", text))
+            }
+            value = value * 10 + ((b - 48) as u32)
+        }
+        if value == 0 || value > 65535 {
+            return Result.Err(__bad_url("the port is not a number from 1 to 65535", text))
+        }
+        Result.Ok(value as u16)
+    }
+
+    /// Whether the scheme is `https`.
+    ///
+    /// ```
+    /// # use http
+    /// assert(http.Url.parse("https://example.test/").unwrap().is_https())
+    /// assert(!http.Url.parse("http://example.test/").unwrap().is_https())
+    /// ```
+    fn is_https(&self): bool {
+        self.scheme.as_str() == "https"
+    }
+
+    /// The port a connection to this URL uses when the URL names none: 443 for `https`, 80 for `http`.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Url.parse("https://example.test/").unwrap().default_port(), 443)
+    /// assert_eq(http.Url.parse("http://example.test/").unwrap().default_port(), 80)
+    /// ```
+    fn default_port(&self): u16 {
+        if self.is_https() {
+            443
+        } else {
+            80
+        }
+    }
+
+    /// `host`, or `host:port` when the port is not the scheme's default: the value of the `Host` header.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Url.parse("http://example.test/").unwrap().authority().as_str(), "example.test")
+    /// assert_eq(http.Url.parse("http://example.test:8080/x").unwrap().authority().as_str(), "example.test:8080")
+    /// ```
+    fn authority(&self): String {
+        if self.port == self.default_port() {
+            self.host.clone()
+        } else {
+            format("{}:{}", self.host, self.port)
+        }
+    }
+
+    /// `host:port`, the address a connection is made to.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Url.parse("http://example.test/").unwrap().address().as_str(), "example.test:80")
+    /// ```
+    fn address(&self): String {
+        format("{}:{}", self.host, self.port)
+    }
+
+    /// The path and query: the target of the request line.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Url.parse("http://example.test/a?b=1").unwrap().target().as_str(), "/a?b=1")
+    /// assert_eq(http.Url.parse("http://example.test").unwrap().target().as_str(), "/")
+    /// ```
+    fn target(&self): String {
+        match self.query {
+            Option.Some(q) => format("{}?{}", self.path, q),
+            Option.None => self.path.clone(),
+        }
+    }
+
+    /// The scheme, host, and port: what two URLs share when a redirect stays on the same origin (HC12).
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Url.parse("http://example.test:8080/a").unwrap().origin().as_str(), "http://example.test:8080")
+    /// ```
+    fn origin(&self): String {
+        format("{}://{}:{}", self.scheme, self.host, self.port)
+    }
+
+    /// Whether `other` has the same scheme, host, and port: the test a redirect makes before it keeps credentials.
+    ///
+    /// ```
+    /// # use http
+    /// let url = http.Url.parse("http://example.test/a").unwrap()
+    /// assert(url.same_origin(&http.Url.parse("http://EXAMPLE.test:80/b").unwrap()))
+    /// assert(!url.same_origin(&http.Url.parse("https://example.test/a").unwrap()))
+    /// ```
+    fn same_origin(&self, other: &Url): bool {
+        self.scheme.as_str() == other.scheme.as_str()
+            && self.host.as_str() == other.host.as_str()
+            && self.port == other.port
+    }
+
+    /// The URL as text. The default port is left out.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Url.parse("http://example.test:80/a?b=1").unwrap().to_text().as_str(), "http://example.test/a?b=1")
+    /// assert_eq(http.Url.parse("https://example.test:8443/").unwrap().to_text().as_str(), "https://example.test:8443/")
+    /// ```
+    fn to_text(&self): String {
+        format("{}://{}{}", self.scheme, self.authority(), self.target())
+    }
+
+    /// Resolves `reference` against this URL, as a browser resolves a `Location` header (HC2, RFC 3986, 5): an absolute
+    /// URL replaces this one, `//host/path` keeps the scheme, `/path` keeps the origin, `?query` keeps the path, and a
+    /// relative path replaces the last segment. The fragment is dropped. A reference with another scheme is an error.
+    ///
+    /// ```
+    /// # use http
+    /// let base = http.Url.parse("http://example.test/a/b").unwrap()
+    /// assert_eq(base.join("c").unwrap().to_text().as_str(), "http://example.test/a/c")
+    /// assert_eq(base.join("/top").unwrap().to_text().as_str(), "http://example.test/top")
+    /// assert_eq(base.join("https://other.test/").unwrap().to_text().as_str(), "https://other.test/")
+    /// ```
+    fn join(&self, reference: str): Result<Url, HttpError> {
+        __check_url_bytes(reference)?
+        let text = __without_fragment(reference)
+        if text.len() == 0 {
+            return Result.Ok((*self).clone())
+        }
+        match text.find(':') {
+            Option.Some(colon) => {
+                let before_slash = match text.find('/') {
+                    Option.Some(slash) => colon < slash,
+                    Option.None => true,
+                }
+                let before_query = match text.find('?') {
+                    Option.Some(q) => colon < q,
+                    Option.None => true,
+                }
+                if before_slash && before_query && __is_scheme(text[0..colon]) {
+                    return Url.parse(text)
+                }
+            }
+            Option.None => {}
+        }
+        if text.starts_with("//") {
+            return Url.parse(format("{}:{}", self.scheme, text).as_str())
+        }
+        let mut next = (*self).clone()
+        if text.starts_with("?") {
+            next.query = Option.Some(text[1..text.len()].to_string())
+            return Result.Ok(next)
+        }
+        let (raw_path, query) = __split_query(text)
+        next.query = query
+        if raw_path.starts_with("/") {
+            next.path = __remove_dot_segments(raw_path.as_str())
+        } else {
+            let directory = match self.path.rfind('/') {
+                Option.Some(slash) => self.path[0..slash + 1].to_string(),
+                Option.None => "/".to_string(),
+            }
+            next.path = __remove_dot_segments(format("{}{}", directory, raw_path).as_str())
+        }
+        Result.Ok(next)
+    }
+}
+
+Url : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad_plain(self.to_text().as_str())
+    }
+}

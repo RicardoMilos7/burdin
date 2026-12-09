@@ -1,0 +1,226 @@
+// Composable HTTP server middleware wrappers (spec/http-server.md, HS2, HS9; issue #316).
+
+priv use errors.{HttpError}
+priv use handler.{Handler, ServerRequest, ServerResponse}
+priv use method.{Method}
+
+// ----- error handling middleware -------------------------------------------------------------------------------
+
+/// Wraps a `Handler` and maps `HttpError` results into consistent HTTP error responses (HS9).
+struct ErrorHandler<H> {
+    inner: H,
+}
+
+ErrorHandler<H> where H: Handler {
+    fn new(inner: H): ErrorHandler<H> {
+        ErrorHandler { inner: inner }
+    }
+}
+
+ErrorHandler<H> : Handler where H: Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        match self.inner.handle(req) {
+            Result.Ok(resp) => Result.Ok(resp),
+            Result.Err(err) => Result.Ok(error_to_response(&err)),
+        }
+    }
+}
+
+/// Maps an `HttpError` to a standard HTTP error response.
+fn error_to_response(err: &HttpError): ServerResponse {
+    match *err {
+        HttpError.InvalidRequest(msg) => ServerResponse.error(400, msg.as_str()),
+        HttpError.InvalidMethod(msg) => ServerResponse.error(400, msg.as_str()),
+        HttpError.InvalidHeader(msg) => ServerResponse.error(400, msg.as_str()),
+        HttpError.BadBody(msg) => ServerResponse.error(400, msg.as_str()),
+        HttpError.BodyTooLarge { limit } => {
+            ServerResponse.error(413, format("payload too large (limit: {} bytes)", limit).as_str())
+        }
+        HttpError.Timeout { phase } => { ServerResponse.error(408, format("request timeout while {}", phase).as_str()) }
+        // lint: allow(else_on_local_enum)
+        else => ServerResponse.error(500, format("internal server error: {}", err).as_str()),
+    }
+}
+
+// ----- CORS middleware -----------------------------------------------------------------------------------------
+
+/// Wraps a `Handler` to attach CORS headers and handle `OPTIONS` preflight requests (HS9).
+struct Cors<H> {
+    inner: H,
+    allow_origin: String,
+    allow_methods: String,
+    allow_headers: String,
+}
+
+Cors<H> where H: Handler {
+    fn new(inner: H): Cors<H> {
+        Cors {
+            inner: inner,
+            allow_origin: "*".to_string(),
+            allow_methods: "GET, POST, PUT, DELETE, PATCH, OPTIONS".to_string(),
+            allow_headers: "Content-Type, Authorization".to_string(),
+        }
+    }
+
+    fn origin(self, origin: str): Cors<H> {
+        let mut out = self
+        out.allow_origin = origin.to_string()
+        out
+    }
+
+    fn methods(self, methods: str): Cors<H> {
+        let mut out = self
+        out.allow_methods = methods.to_string()
+        out
+    }
+
+    fn headers(self, headers: str): Cors<H> {
+        let mut out = self
+        out.allow_headers = headers.to_string()
+        out
+    }
+}
+
+Cors<H> : Handler where H: Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        if req.method == Method.Options {
+            let resp = ServerResponse
+                .empty(204)
+                .with_header("Access-Control-Allow-Origin", self.allow_origin.as_str())
+                .with_header("Access-Control-Allow-Methods", self.allow_methods.as_str())
+                .with_header("Access-Control-Allow-Headers", self.allow_headers.as_str())
+            return Result.Ok(resp)
+        }
+        let resp = self.inner.handle(req)?
+        Result.Ok(
+            resp
+                .with_header("Access-Control-Allow-Origin", self.allow_origin.as_str())
+                .with_header("Access-Control-Allow-Methods", self.allow_methods.as_str())
+                .with_header("Access-Control-Allow-Headers", self.allow_headers.as_str()),
+        )
+    }
+}
+
+// ----- request logging middleware ------------------------------------------------------------------------------
+
+/// Wraps a `Handler` and appends `"METHOD /path STATUS"` log lines into a shared `Mutex<List<String>>` (HS9).
+struct RequestLogger<H> {
+    inner: H,
+    sink: Shared<Mutex<List<String>>>,
+}
+
+RequestLogger<H> where H: Handler {
+    fn new(inner: H, sink: Shared<Mutex<List<String>>>): RequestLogger<H> {
+        RequestLogger { inner: inner, sink: sink }
+    }
+}
+
+RequestLogger<H> : Handler where H: Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let method_text = req.method.to_string()
+        let path = req.path.clone()
+        let result = self.inner.handle(req)
+        match result {
+            Result.Ok(resp) => {
+                let entry = format("{} {} {}", method_text, path, resp.status)
+                self.sink.get().lock(|logs: &mut List<String>| { logs.push(entry) })
+                Result.Ok(resp)
+            }
+            Result.Err(err) => {
+                let entry = format("{} {} ERR", method_text, path)
+                self.sink.get().lock(|logs: &mut List<String>| { logs.push(entry) })
+                Result.Err(err)
+            }
+        }
+    }
+}
+
+// ----- timeout middleware --------------------------------------------------------------------------------------
+
+/// Wraps a `Handler` and fails with `408 Request Timeout` if handling exceeds `limit` (HS9).
+struct Timeout<H> {
+    inner: H,
+    limit: Duration,
+}
+
+Timeout<H> where H: Handler {
+    fn new(inner: H, limit: Duration): Timeout<H> {
+        Timeout { inner: inner, limit: limit }
+    }
+}
+
+Timeout<H> : Handler where H: Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let started = Instant.now()
+        let resp = self.inner.handle(req)?
+        if started.elapsed() > self.limit {
+            return Result.Ok(ServerResponse.error(408, "request timeout"))
+        }
+        Result.Ok(resp)
+    }
+}
+
+// ----- unit tests ----------------------------------------------------------------------------------------------
+
+priv use headers.{Headers}
+priv use wire.{RequestHead}
+
+priv struct OkHandler {}
+OkHandler : Handler {
+    fn handle(&self, _req: ServerRequest): Result<ServerResponse, HttpError> {
+        Result.Ok(ServerResponse.ok("fine"))
+    }
+}
+
+priv struct ErrHandler {}
+ErrHandler : Handler {
+    fn handle(&self, _req: ServerRequest): Result<ServerResponse, HttpError> {
+        Result.Err(HttpError.BodyTooLarge { limit: 10 })
+    }
+}
+
+test "error_handler maps http errors to status codes" {
+    let h = ErrorHandler.new(ErrHandler {})
+    let req = ServerRequest.from_head(
+        RequestHead { method: Method.Get, target: "/".to_string(), minor: 1, headers: Headers.new() },
+        List<u8>.new(),
+        "127.0.0.1:1",
+    )
+    let resp = h.handle(req).unwrap()
+    assert(resp.status == 413)?
+}
+
+test "cors preflight and response headers" {
+    let h = Cors.new(OkHandler {}).origin("https://burdin.dev")
+    let preflight_req = ServerRequest.from_head(
+        RequestHead { method: Method.Options, target: "/api".to_string(), minor: 1, headers: Headers.new() },
+        List<u8>.new(),
+        "127.0.0.1:1",
+    )
+    let preflight = h.handle(preflight_req).unwrap()
+    assert(preflight.status == 204)?
+    assert(preflight.headers.get("Access-Control-Allow-Origin").unwrap() == "https://burdin.dev")?
+
+    let get_req = ServerRequest.from_head(
+        RequestHead { method: Method.Get, target: "/api".to_string(), minor: 1, headers: Headers.new() },
+        List<u8>.new(),
+        "127.0.0.1:1",
+    )
+    let resp = h.handle(get_req).unwrap()
+    assert(resp.status == 200)?
+    assert(resp.headers.get("Access-Control-Allow-Origin").unwrap() == "https://burdin.dev")?
+}
+
+test "request_logger and timeout middleware" {
+    let logs = Shared.new(Mutex.new(List<String>.new()))
+    let h = Timeout.new(RequestLogger.new(OkHandler {}, logs.clone()), Duration.from_secs(5))
+    let req = ServerRequest.from_head(
+        RequestHead { method: Method.Get, target: "/ping".to_string(), minor: 1, headers: Headers.new() },
+        List<u8>.new(),
+        "127.0.0.1:1",
+    )
+    let resp = h.handle(req).unwrap()
+    assert(resp.status == 200)?
+    let logged = logs.get().lock(|entries: &mut List<String>| entries.len())
+    assert(logged == 1)?
+}

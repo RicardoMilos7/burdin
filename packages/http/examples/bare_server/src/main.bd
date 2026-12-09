@@ -1,0 +1,46 @@
+// Barebones HTTP/1.1 server example: Handler, ServerConfig, keep-alive, and graceful shutdown.
+//
+// Starts a server on 127.0.0.1:0, sends requests using `http.Client`, and shuts down cleanly.
+
+use http
+use http.{Client, Handler, HttpError, IntoResponse, Server, ServerConfig, ServerRequest, ServerResponse}
+
+struct Greeter {}
+
+Greeter : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let agent = req.header("User-Agent").unwrap_or("unknown".to_string())
+        let body = format("hello from burdin! path={} agent={}", req.path, agent)
+        Result.Ok(body.into_response().with_header("X-Server", "burdin-bare"))
+    }
+}
+
+fn main() {
+    let config = ServerConfig.new().max_header_bytes(16384).max_body_bytes(65536).max_requests_per_conn(10)
+
+    let server = Server.with_config("127.0.0.1:0", config).unwrap()
+    let addr = server.local_addr()
+    let shutdown = server.shutdown_handle()
+
+    let handle = spawn(|| { server.serve(Greeter {}).unwrap() })
+
+    let client = Client.new()
+    let url1 = format("http://{}/hello", addr)
+    let mut r1 = client.get(url1.as_str()).unwrap()
+    println(
+        "1: {} {} [X-Server={}]",
+        r1.status,
+        r1.text().unwrap(),
+        r1.headers.get("X-Server").unwrap_or("-".to_string()),
+    )
+
+    // Second request reuses the keep-alive connection.
+    let url2 = format("http://{}/again", addr)
+    let mut r2 = client.get(url2.as_str()).unwrap()
+    println("2: {} {}", r2.status, r2.text().unwrap())
+
+    shutdown.shutdown()
+    let drained = shutdown.wait_drained(Duration.from_secs(2))
+    let _ = handle.join()
+    println("shutdown drained={}", drained)
+}

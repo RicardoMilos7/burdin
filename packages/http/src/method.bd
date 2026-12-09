@@ -1,0 +1,156 @@
+// HTTP token character checks and request methods.
+
+priv use errors.{HttpError}
+
+// ----- characters ----------------------------------------------------------------------------------------------
+
+/// A byte that may appear in a token (RFC 9110, 5.6.2): a method or a header field name.
+priv fn __is_token_byte(b: u8): bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+        return true
+    }
+    match b {
+        33 | 35 | 36 | 37 | 38 | 39 | 42 | 43 | 45 | 46 | 94 | 95 | 96 | 124 | 126 => true,
+        else => false,
+    }
+}
+
+fn __is_token(text: str): bool {
+    if text.len() == 0 {
+        return false
+    }
+    for b in text.bytes() {
+        if !__is_token_byte(b) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether `text` has a comma-separated element equal to `token`, ignoring case: how `Connection: close, TE` and
+/// `Transfer-Encoding: gzip, chunked` are read.
+fn __has_list_token(text: str, token: str): bool {
+    for piece in text.split_char(',') {
+        if piece.trim().eq_ignore_ascii_case(token) {
+            return true
+        }
+    }
+    false
+}
+
+// ----- methods -------------------------------------------------------------------------------------------------
+
+/// A request method. `Custom` holds any other valid method token; it is never treated as safe to repeat.
+///
+/// ```
+/// # use http
+/// assert_eq(http.Method.parse("POST").unwrap().to_text().as_str(), "POST")
+/// match http.Method.parse("PURGE") {
+///     Result.Ok(http.Method.Custom(name)) => assert_eq(name.as_str(), "PURGE"),
+///     _ => assert(false),
+/// }
+/// ```
+enum Method : Clone, Eq, Debug {
+    Get,
+    Head,
+    Post,
+    Put,
+    Delete,
+    Options,
+    Patch,
+    Trace,
+    Custom(String),
+}
+
+Method {
+    /// Reads a method name. The standard names are matched exactly (methods are case-sensitive); any other token is
+    /// a `Custom` method.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Method.parse("PATCH").unwrap().to_text().as_str(), "PATCH")
+    /// assert(http.Method.parse("bad method").is_err())
+    /// ```
+    fn parse(text: str): Result<Method, HttpError> {
+        match text {
+            "GET" => Result.Ok(Method.Get),
+            "HEAD" => Result.Ok(Method.Head),
+            "POST" => Result.Ok(Method.Post),
+            "PUT" => Result.Ok(Method.Put),
+            "DELETE" => Result.Ok(Method.Delete),
+            "OPTIONS" => Result.Ok(Method.Options),
+            "PATCH" => Result.Ok(Method.Patch),
+            "TRACE" => Result.Ok(Method.Trace),
+            else => {
+                if __is_token(text) {
+                    Result.Ok(Method.Custom(text.to_string()))
+                } else {
+                    Result.Err(HttpError.InvalidMethod(text.to_string()))
+                }
+            }
+        }
+    }
+
+    /// The method as written on the request line.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Method.Get.to_text().as_str(), "GET")
+    /// assert_eq(http.Method.Custom("PURGE".to_string()).to_text().as_str(), "PURGE")
+    /// ```
+    fn to_text(&self): String {
+        match *self {
+            Method.Get => "GET".to_string(),
+            Method.Head => "HEAD".to_string(),
+            Method.Post => "POST".to_string(),
+            Method.Put => "PUT".to_string(),
+            Method.Delete => "DELETE".to_string(),
+            Method.Options => "OPTIONS".to_string(),
+            Method.Patch => "PATCH".to_string(),
+            Method.Trace => "TRACE".to_string(),
+            Method.Custom(name) => name.clone(),
+        }
+    }
+
+    /// Whether the method is `HEAD`, whose response has no body.
+    ///
+    /// ```
+    /// # use http
+    /// assert(http.Method.Head.is_head())
+    /// assert(!http.Method.Get.is_head())
+    /// ```
+    fn is_head(&self): bool {
+        match *self {
+            Method.Head => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+
+    /// Whether repeating the request has the same effect as sending it once (RFC 9110, 9.2.2): the methods a client
+    /// may retry on its own. `POST`, `PATCH`, and every custom method are not idempotent.
+    ///
+    /// ```
+    /// # use http
+    /// assert(http.Method.Put.is_idempotent())
+    /// assert(!http.Method.Post.is_idempotent())
+    /// ```
+    fn is_idempotent(&self): bool {
+        match *self {
+            Method.Get => true,
+            Method.Head => true,
+            Method.Put => true,
+            Method.Delete => true,
+            Method.Options => true,
+            Method.Trace => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+}
+
+Method : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.pad_plain(self.to_text().as_str())
+    }
+}

@@ -414,7 +414,11 @@ with harness.temporary_dir("burdin-http-") as work:
     # (tests/s3_http/client) and over TLS (tests/s3_http/tls, which links OpenSSL through the `tls` package). Each is built
     # from a copy, so its `burdin.lock` and `target` stay out of the tree, and its output is the `//>` lines of its main
     # file.
-    for folder, program, minimum in (("client", "http_conformance", 100), ("tls", "http_tls_conformance", 70)):
+    for folder, program, minimum in (
+        ("client", "http_conformance", 100),
+        ("tls", "http_tls_conformance", 70),
+        ("server", "s3_http_server", 20),
+    ):
         conformance = work / f"conformance_{folder}"
         shutil.copytree(harness.TESTS / "s3_http" / folder, conformance)
         wanted_lines = [

@@ -1,0 +1,605 @@
+// Barebones HTTP server types: Handler, IntoResponse, ServerRequest, ServerResponse, ServerBody, Extensions,
+// and a minimal Router (spec/http-server.md, HS1-HS3, HS7-HS8; issues #665, #314, #315).
+
+priv use errors.{HttpError}
+priv use headers.{Headers}
+priv use method.{Method}
+priv use wire.{RequestHead, encode_chunked, reason_phrase}
+
+// ----- extensions ----------------------------------------------------------------------------------------------
+
+/// Per-request key-value metadata attached by middleware and read by handlers (HS3).
+struct Extensions : Clone, Debug {
+    priv entries: Map<String, String>,
+}
+
+Extensions {
+    fn new(): Extensions {
+        Extensions { entries: Map<String, String>.new() }
+    }
+
+    fn insert(&mut self, key: str, value: str) {
+        self.entries.insert(key.to_string(), value.to_string())
+    }
+
+    fn get(&self, key: str): Option<String> {
+        match self.entries.get(&key.to_string()) {
+            Option.Some(v) => Option.Some((*v).clone()),
+            Option.None => Option.None,
+        }
+    }
+
+    fn contains(&self, key: str): bool {
+        self.entries.contains_key(&key.to_string())
+    }
+
+    fn len(&self): usize {
+        self.entries.len()
+    }
+}
+
+// ----- server body ---------------------------------------------------------------------------------------------
+
+/// The body of a server response: empty, buffered bytes, or chunked with optional trailers (HS3).
+enum ServerBody : Clone, Debug {
+    Empty,
+    Bytes(List<u8>),
+    Chunked { chunks: List<List<u8>>, trailers: Headers },
+}
+
+ServerBody {
+    fn from_text(text: str): ServerBody {
+        let mut out = List<u8>.new()
+        out.extend_from_slice(text.as_bytes())
+        ServerBody.Bytes(out)
+    }
+
+    fn from_bytes(bytes: List<u8>): ServerBody {
+        if bytes.len() == 0 {
+            ServerBody.Empty
+        } else {
+            ServerBody.Bytes(bytes)
+        }
+    }
+
+    fn chunked(chunks: List<List<u8>>): ServerBody {
+        ServerBody.Chunked { chunks: chunks, trailers: Headers.new() }
+    }
+
+    fn chunked_with_trailers(chunks: List<List<u8>>, trailers: Headers): ServerBody {
+        ServerBody.Chunked { chunks: chunks, trailers: trailers }
+    }
+}
+
+// ----- server request ------------------------------------------------------------------------------------------
+
+/// An incoming HTTP/1.x request passed to a `Handler` (HS1, HS7).
+struct ServerRequest : Clone, Debug {
+    method: Method,
+    target: String,
+    path: String,
+    query: Option<String>,
+    minor: u8,
+    headers: Headers,
+    body: List<u8>,
+    params: Map<String, String>,
+    extensions: Extensions,
+    remote_addr: String,
+}
+
+ServerRequest {
+    /// Builds a `ServerRequest` from a parsed `RequestHead`, body bytes, and peer address.
+    fn from_head(head: RequestHead, body: List<u8>, remote_addr: str): ServerRequest {
+        let (path, query) = split_target(head.target.as_str())
+        ServerRequest {
+            method: head.method,
+            target: head.target,
+            path: path,
+            query: query,
+            minor: head.minor,
+            headers: head.headers,
+            body: body,
+            params: Map<String, String>.new(),
+            extensions: Extensions.new(),
+            remote_addr: remote_addr.to_string(),
+        }
+    }
+
+    /// Returns the first value of a request header (case-insensitive).
+    fn header(&self, name: str): Option<String> {
+        self.headers.get(name)
+    }
+
+    /// Returns a matched path parameter (e.g. `id` for `/users/:id`).
+    fn param(&self, name: str): Option<String> {
+        match self.params.get(&name.to_string()) {
+            Option.Some(v) => Option.Some((*v).clone()),
+            Option.None => Option.None,
+        }
+    }
+
+    /// Parses the query string into key-value pairs (`a=1&b=2`).
+    fn query_params(&self): List<(String, String)> {
+        let mut out = List<(String, String)>.new()
+        match self.query {
+            Option.None => return out,
+            Option.Some(q) => {
+                if q.len() == 0 {
+                    return out
+                }
+                for pair in q.split("&") {
+                    if pair.len() == 0 {
+                        continue
+                    }
+                    match pair.find('=') {
+                        Option.Some(eq) => {
+                            let k = percent_decode(pair[0..eq])
+                            let v = percent_decode(pair[eq + 1..pair.len()])
+                            out.push((k, v))
+                        }
+                        Option.None => { out.push((percent_decode(pair), "".to_string())) }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns the first query parameter with the given key.
+    fn query_param(&self, key: str): Option<String> {
+        for (k, v) in self.query_params() {
+            if k == key {
+                return Option.Some(v.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// Returns the request body bytes.
+    fn body_bytes(&self): List<u8> {
+        self.body.clone()
+    }
+
+    /// Decodes the request body as UTF-8 text.
+    fn body_text(&self): Result<String, HttpError> {
+        match from_utf8(self.body.as_slice()) {
+            Result.Ok(s) => Result.Ok(s),
+            Result.Err(_) => Result.Err(HttpError.BadBody("request body is not valid UTF-8".to_string())),
+        }
+    }
+}
+
+priv fn split_target(target: str): (String, Option<String>) {
+    match target.find('?') {
+        Option.Some(pos) => (target[0..pos].to_string(), Option.Some(target[pos + 1..target.len()].to_string())),
+        Option.None => (target.to_string(), Option.None),
+    }
+}
+
+priv fn hex_val(b: u8): Option<u8> {
+    if b >= 48 && b <= 57 {
+        Option.Some(b - 48)
+    } else if b >= 65 && b <= 70 {
+        Option.Some(b - 55)
+    } else if b >= 97 && b <= 102 {
+        Option.Some(b - 87)
+    } else {
+        Option.None
+    }
+}
+
+priv fn percent_decode(text: str): String {
+    let bytes = text.as_bytes()
+    let mut out = List<u8>.new()
+    let mut i: usize = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 43 {
+            // '+' -> space in query strings
+            out.push(32)
+            i = i + 1
+        } else if b == 37 && i + 2 < bytes.len() {
+            match (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                (Option.Some(hi), Option.Some(lo)) => {
+                    out.push((hi << 4) | lo)
+                    i = i + 3
+                }
+                else => {
+                    out.push(b)
+                    i = i + 1
+                }
+            }
+        } else {
+            out.push(b)
+            i = i + 1
+        }
+    }
+    match from_utf8(out.as_slice()) {
+        Result.Ok(s) => s,
+        Result.Err(_) => text.to_string(),
+    }
+}
+
+// ----- server response -----------------------------------------------------------------------------------------
+
+/// An HTTP/1.1 response produced by a `Handler` (HS1, HS3, HS8).
+struct ServerResponse : Clone, Debug {
+    status: u16,
+    reason: String,
+    headers: Headers,
+    body: ServerBody,
+}
+
+ServerResponse {
+    fn new(status: u16, body: ServerBody): ServerResponse {
+        ServerResponse {
+            status: status,
+            reason: reason_phrase(status).to_string(),
+            headers: Headers.new(),
+            body: body,
+        }
+    }
+
+    fn ok(body: str): ServerResponse {
+        ServerResponse.text(200, body)
+    }
+
+    fn text(status: u16, body: str): ServerResponse {
+        let mut resp = ServerResponse.new(status, ServerBody.from_text(body))
+        let _ = resp.headers.set("Content-Type", "text/plain; charset=utf-8")
+        resp
+    }
+
+    fn bytes(status: u16, content_type: str, body: List<u8>): ServerResponse {
+        let mut resp = ServerResponse.new(status, ServerBody.from_bytes(body))
+        let _ = resp.headers.set("Content-Type", content_type)
+        resp
+    }
+
+    fn json(status: u16, body: str): ServerResponse {
+        let mut resp = ServerResponse.new(status, ServerBody.from_text(body))
+        let _ = resp.headers.set("Content-Type", "application/json; charset=utf-8")
+        resp
+    }
+
+    fn empty(status: u16): ServerResponse {
+        ServerResponse.new(status, ServerBody.Empty)
+    }
+
+    fn error(status: u16, message: str): ServerResponse {
+        ServerResponse.text(status, message)
+    }
+
+    fn chunked(status: u16, chunks: List<List<u8>>, trailers: Headers): ServerResponse {
+        ServerResponse.new(status, ServerBody.chunked_with_trailers(chunks, trailers))
+    }
+
+    /// Builds a `101 Switching Protocols` response for protocol upgrade handoff (HS6).
+    fn upgrade(protocol: str): ServerResponse {
+        let mut resp = ServerResponse.empty(101)
+        let _ = resp.headers.set("Connection", "Upgrade")
+        let _ = resp.headers.set("Upgrade", protocol)
+        resp
+    }
+
+    fn with_header(self, name: str, value: str): ServerResponse {
+        let mut out = self
+        let _ = out.headers.set(name, value)
+        out
+    }
+
+    /// Serializes the response into HTTP/1.1 wire bytes.
+    fn to_wire_bytes(&self, is_head: bool, keep_alive: bool): List<u8> {
+        let mut out = List<u8>.new()
+        let status_line = format("HTTP/1.1 {} {}\r\n", self.status, self.reason)
+        out.extend_from_slice(status_line.as_bytes())
+
+        let mut headers = self.headers.clone()
+        if self.status != 101 {
+            if !headers.contains("Connection") {
+                if keep_alive {
+                    let _ = headers.set("Connection", "keep-alive")
+                } else {
+                    let _ = headers.set("Connection", "close")
+                }
+            }
+        }
+
+        let no_body_status = (self.status >= 100 && self.status < 200) || self.status == 204 || self.status == 304
+        match self.body {
+            ServerBody.Empty => {
+                if !no_body_status && !headers.contains("Content-Length") && !headers.contains("Transfer-Encoding") {
+                    let _ = headers.set("Content-Length", "0")
+                }
+                out.extend_from_slice(headers.to_wire().as_bytes())
+                out.extend_from_slice("\r\n".as_bytes())
+            }
+            ServerBody.Bytes(data) => {
+                if !no_body_status && !headers.contains("Content-Length") && !headers.contains("Transfer-Encoding") {
+                    let _ = headers.set("Content-Length", format("{}", data.len()))
+                }
+                out.extend_from_slice(headers.to_wire().as_bytes())
+                out.extend_from_slice("\r\n".as_bytes())
+                if !is_head && !no_body_status {
+                    out.extend_from_slice(data.as_slice())
+                }
+            }
+            ServerBody.Chunked { chunks, trailers } => {
+                if !no_body_status {
+                    let _ = headers.set("Transfer-Encoding", "chunked")
+                    headers.remove("Content-Length")
+                }
+                out.extend_from_slice(headers.to_wire().as_bytes())
+                out.extend_from_slice("\r\n".as_bytes())
+                if !is_head && !no_body_status {
+                    let encoded = encode_chunked(&chunks, &trailers)
+                    out.extend_from_slice(encoded.as_slice())
+                }
+            }
+        }
+        out
+    }
+}
+
+// ----- response conversion (HS8) -------------------------------------------------------------------------------
+
+/// Converts a handler return value into a `ServerResponse` (HS8, #315).
+interface IntoResponse {
+    fn into_response(self): ServerResponse
+}
+
+ServerResponse : IntoResponse {
+    fn into_response(self): ServerResponse {
+        self
+    }
+}
+
+String : IntoResponse {
+    fn into_response(self): ServerResponse {
+        ServerResponse.ok(self.as_str())
+    }
+}
+
+str : IntoResponse {
+    fn into_response(self): ServerResponse {
+        ServerResponse.ok(self)
+    }
+}
+
+// ----- handler interface (HS2) ---------------------------------------------------------------------------------
+
+/// The core HTTP server handler interface (HS2, #665).
+interface Handler requires Send + Sync {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError>
+}
+
+// ----- minimal router (HS7) ------------------------------------------------------------------------------------
+
+priv struct RouteEntry {
+    method: Method,
+    pattern: String,
+    handler: any Handler,
+}
+
+/// A barebones method/path router implementing `Handler` (HS7, #314).
+///
+/// Supports exact segments (`/health`), named parameters (`/users/:id`), and trailing wildcards (`/files/*rest`).
+struct Router {
+    priv routes: List<RouteEntry>,
+}
+
+Router {
+    fn new(): Router {
+        Router { routes: List<RouteEntry>.new() }
+    }
+
+    fn route(&mut self, method: Method, pattern: str, handler: any Handler) {
+        self.routes.push(RouteEntry {
+            method: method,
+            pattern: pattern.to_string(),
+            handler: handler,
+        })
+    }
+
+    fn get(&mut self, pattern: str, handler: any Handler) {
+        self.route(Method.Get, pattern, handler)
+    }
+
+    fn post(&mut self, pattern: str, handler: any Handler) {
+        self.route(Method.Post, pattern, handler)
+    }
+
+    fn put(&mut self, pattern: str, handler: any Handler) {
+        self.route(Method.Put, pattern, handler)
+    }
+
+    fn delete(&mut self, pattern: str, handler: any Handler) {
+        self.route(Method.Delete, pattern, handler)
+    }
+
+    fn patch(&mut self, pattern: str, handler: any Handler) {
+        self.route(Method.Patch, pattern, handler)
+    }
+
+    fn head(&mut self, pattern: str, handler: any Handler) {
+        self.route(Method.Head, pattern, handler)
+    }
+
+    fn options(&mut self, pattern: str, handler: any Handler) {
+        self.route(Method.Options, pattern, handler)
+    }
+}
+
+unsafe Router : Send {}
+unsafe Router : Sync {}
+
+Router : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let mut path_matched = false
+        for entry in self.routes.iter() {
+            match match_pattern(entry.pattern.as_str(), req.path.as_str()) {
+                Option.Some(params) => {
+                    path_matched = true
+                    if entry.method == req.method {
+                        let mut matched_req = req
+                        matched_req.params = params
+                        return entry.handler.handle(matched_req)
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        if path_matched {
+            Result.Ok(ServerResponse.error(405, "method not allowed"))
+        } else {
+            Result.Ok(ServerResponse.error(404, "not found"))
+        }
+    }
+}
+
+priv fn split_segments(path: str): List<String> {
+    let mut out = List<String>.new()
+    for seg in path.split("/") {
+        if seg.len() > 0 {
+            out.push(seg.to_string())
+        }
+    }
+    out
+}
+
+priv fn match_pattern(pattern: str, path: str): Option<Map<String, String>> {
+    let pat_segs = split_segments(pattern)
+    let path_segs = split_segments(path)
+    let mut params = Map<String, String>.new()
+
+    let mut i: usize = 0
+    while i < pat_segs.len() {
+        let pat = pat_segs[i].as_str()
+        if pat.starts_with("*") {
+            let name = pat[1..pat.len()]
+            let mut rest = String.new()
+            let mut j = i
+            while j < path_segs.len() {
+                if j > i {
+                    rest.push('/')
+                }
+                rest.push_str(path_segs[j].as_str())
+                j = j + 1
+            }
+            if name.len() > 0 {
+                params.insert(name.to_string(), rest)
+            }
+            return Option.Some(params)
+        }
+        if i >= path_segs.len() {
+            return Option.None
+        }
+        if pat.starts_with(":") {
+            let name = pat[1..pat.len()]
+            params.insert(name.to_string(), path_segs[i].clone())
+        } else if pat != path_segs[i].as_str() {
+            return Option.None
+        }
+        i = i + 1
+    }
+    if i != path_segs.len() {
+        return Option.None
+    }
+    Option.Some(params)
+}
+
+// ----- unit tests ----------------------------------------------------------------------------------------------
+
+priv struct TestEchoParam {}
+TestEchoParam : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let id = req.param("id").unwrap_or("none".to_string())
+        Result.Ok(format("id={}", id).into_response())
+    }
+}
+
+priv struct TestWildcard {}
+TestWildcard : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let rest = req.param("rest").unwrap_or("".to_string())
+        Result.Ok(format("rest={}", rest).into_response())
+    }
+}
+
+test "extensions insert and get" {
+    let mut ext = Extensions.new()
+    assert(!ext.contains("user"))?
+    ext.insert("user", "alice")
+    assert(ext.contains("user"))?
+    assert(ext.get("user").unwrap() == "alice")?
+    assert(ext.len() == 1)?
+}
+
+test "server request query params and percent decoding" {
+    let head = RequestHead {
+        method: Method.Get,
+        target: "/search?q=hello+world&tag=a%2Fb".to_string(),
+        minor: 1,
+        headers: Headers.new(),
+    }
+    let req = ServerRequest.from_head(head, List<u8>.new(), "127.0.0.1:1234")
+    assert(req.path == "/search")?
+    assert(req.query_param("q").unwrap() == "hello world")?
+    assert(req.query_param("tag").unwrap() == "a/b")?
+    assert(req.query_param("missing").is_none())?
+}
+
+test "router exact param wildcard 404 405" {
+    let mut router = Router.new()
+    router.get("/users/:id", TestEchoParam {})
+    router.get("/files/*rest", TestWildcard {})
+
+    let r1 = router
+        .handle(
+            ServerRequest.from_head(
+                RequestHead { method: Method.Get, target: "/users/99".to_string(), minor: 1, headers: Headers.new() },
+                List<u8>.new(),
+                "127.0.0.1:1",
+            ),
+        )
+        .unwrap()
+    assert(r1.status == 200)?
+
+    let r2 = router
+        .handle(
+            ServerRequest.from_head(
+                RequestHead {
+                    method: Method.Get,
+                    target: "/files/a/b.txt".to_string(),
+                    minor: 1,
+                    headers: Headers.new(),
+                },
+                List<u8>.new(),
+                "127.0.0.1:1",
+            ),
+        )
+        .unwrap()
+    assert(r2.status == 200)?
+
+    let r404 = router
+        .handle(
+            ServerRequest.from_head(
+                RequestHead { method: Method.Get, target: "/unknown".to_string(), minor: 1, headers: Headers.new() },
+                List<u8>.new(),
+                "127.0.0.1:1",
+            ),
+        )
+        .unwrap()
+    assert(r404.status == 404)?
+
+    let r405 = router
+        .handle(
+            ServerRequest.from_head(
+                RequestHead { method: Method.Post, target: "/users/99".to_string(), minor: 1, headers: Headers.new() },
+                List<u8>.new(),
+                "127.0.0.1:1",
+            ),
+        )
+        .unwrap()
+    assert(r405.status == 405)?
+}

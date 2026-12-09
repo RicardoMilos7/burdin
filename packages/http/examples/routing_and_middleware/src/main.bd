@@ -1,0 +1,125 @@
+// Routing, extractors, response conversion, middleware stack, and limits example.
+//
+// Demonstrates Router (:param, *wildcard, query_param, 404/405), Extensions, Cors, ErrorHandler,
+// RequestLogger, Timeout, POST body reading, and 413 Payload Too Large.
+
+use http
+use http.{
+    Client,
+    Cors,
+    ErrorHandler,
+    Handler,
+    HttpError,
+    IntoResponse,
+    Method,
+    Request,
+    RequestLogger,
+    Router,
+    Server,
+    ServerConfig,
+    ServerRequest,
+    ServerResponse,
+    Timeout,
+}
+
+struct UserHandler {}
+UserHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let id = req.param("id").unwrap_or("0".to_string())
+        let detail = req.query_param("detail").unwrap_or("summary".to_string())
+        let json = format("{{\"id\":\"{}\",\"detail\":\"{}\"}}", id, detail)
+        Result.Ok(ServerResponse.json(200, json.as_str()))
+    }
+}
+
+struct FileHandler {}
+FileHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let path = req.param("path").unwrap_or("".to_string())
+        Result.Ok(format("serving {}", path).into_response())
+    }
+}
+
+struct EchoHandler {}
+EchoHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let text = req.body_text()?
+        if text == "bad" {
+            return Result.Err(HttpError.InvalidRequest("rejected 'bad' payload".to_string()))
+        }
+        Result.Ok(format("echo: {}", text).into_response())
+    }
+}
+
+fn main() {
+    let logs = Shared.new(Mutex.new(List<String>.new()))
+
+    let mut router = Router.new()
+    router.get("/users/:id", UserHandler {})
+    router.get("/files/*path", FileHandler {})
+    router.post("/echo", EchoHandler {})
+
+    // Zero-boxing generic middleware stack: ErrorHandler -> Timeout -> Cors -> RequestLogger -> Router
+    let app = ErrorHandler.new(
+        Timeout.new(
+            Cors.new(RequestLogger.new(router, logs.clone())).origin("https://example.com"),
+            Duration.from_secs(5),
+        ),
+    )
+
+    let server = Server.with_config("127.0.0.1:0", ServerConfig.new().max_body_bytes(64)).unwrap()
+    let addr = server.local_addr()
+    let shutdown = server.shutdown_handle()
+    let handle = spawn(|| { server.serve(app).unwrap() })
+
+    let client = Client.new()
+    let base = format("http://{}", addr)
+
+    let mut r1 = client.get(format("{}/users/7?detail=full", base).as_str()).unwrap()
+    println(
+        "user: {} {} cors={}",
+        r1.status,
+        r1.text().unwrap(),
+        r1.headers.get("Access-Control-Allow-Origin").unwrap_or("-".to_string()),
+    )
+
+    let mut r2 = client.get(format("{}/files/docs/readme.md", base).as_str()).unwrap()
+    println("file: {} {}", r2.status, r2.text().unwrap())
+
+    let req3 = Request.post(format("{}/echo", base).as_str()).unwrap().body_text("hello burdin")
+    let mut r3 = client.send(&req3).unwrap()
+    println("echo: {} {}", r3.status, r3.text().unwrap())
+
+    let req4 = Request.post(format("{}/echo", base).as_str()).unwrap().body_text("bad")
+    let mut r4 = client.send(&req4).unwrap()
+    println("error: {} {}", r4.status, r4.text().unwrap())
+
+    let req5 = Request.new(Method.Options, format("{}/users/7", base).as_str()).unwrap()
+    let mut r5 = client.send(&req5).unwrap()
+    let _ = r5.text()
+    println("preflight: {}", r5.status)
+
+    let mut r6 = client.get(format("{}/nope", base).as_str()).unwrap()
+    let _ = r6.text()
+    println("404: {}", r6.status)
+
+    let req7 = Request.delete(format("{}/users/7", base).as_str()).unwrap()
+    let mut r7 = client.send(&req7).unwrap()
+    let _ = r7.text()
+    println("405: {}", r7.status)
+
+    let big = Request
+        .post(format("{}/echo", base).as_str())
+        .unwrap()
+        .body_text("0123456789012345678901234567890123456789012345678901234567890123456789")
+    let mut r8 = client.send(&big).unwrap()
+    let _ = r8.text()
+    println("413: {}", r8.status)
+
+    let count = logs.get().lock(|entries: &mut List<String>| entries.len())
+    println("logged {} requests", count)
+
+    shutdown.shutdown()
+    let _ = shutdown.wait_drained(Duration.from_secs(2))
+    let _ = handle.join()
+}
