@@ -1,0 +1,333 @@
+// MessagePack reader and writer on the serialization framework (issue #537).
+//
+// Supports every MessagePack type (nil, bool, all integer widths, float32/64,
+// str, bin, array, map, ext, and the timestamp extension), smallest-encoding
+// output by default with a `PreserveWidth` mode, zero-copy `str`/`[u8]` views
+// on `Reader` and `Value`, streaming encode/decode with depth and size limits,
+// and byte-offset + field-path errors.
+
+use reader
+use reader.{Reader, StreamReader}
+use types
+use types.{EncodeMode, Ext, Limits, Timestamp, Value}
+use writer
+use writer.{StreamWriter, Writer}
+
+/// Encodes `value` to MessagePack bytes using `EncodeMode.Compact` (smallest encoding).
+fn to_bytes<T: Serialize>(value: &T): Result<List<u8>, DeError> {
+    to_bytes_with_mode(value, EncodeMode.Compact)
+}
+
+/// Encodes `value` to MessagePack bytes using the given `EncodeMode`.
+fn to_bytes_with_mode<T: Serialize>(value: &T, mode: EncodeMode): Result<List<u8>, DeError> {
+    let mut w = Writer.with_mode(mode)
+    value.serialize(&mut w)?
+    Result.Ok(w.finish())
+}
+
+/// Streams `value` as MessagePack directly into `writer` using `EncodeMode.Compact`.
+fn to_writer<T: Serialize, W: Write>(writer: &mut W, value: &T): Result<(), DeError> {
+    to_writer_with_mode(writer, value, EncodeMode.Compact)
+}
+
+/// Streams `value` as MessagePack directly into `writer` using the given `EncodeMode`.
+fn to_writer_with_mode<T: Serialize, W: Write>(
+    writer: &mut W,
+    value: &T,
+    mode: EncodeMode,
+): Result<(), DeError> {
+    let mut w = Writer.with_mode(mode)
+    value.serialize(&mut w)?
+    let bytes = w.finish()
+    match writer.write_all(bytes.as_slice()) {
+        Result.Ok(_) => Result.Ok(()),
+        Result.Err(e) => Result.Err(DeError.new(format("io write error: {e}"))),
+    }
+}
+
+/// Decodes a `T` from MessagePack bytes using default `Limits`, rejecting trailing bytes.
+fn from_bytes<T: Deserialize>(data: [u8]): Result<T, DeError> {
+    from_bytes_with_limits(data, Limits.default())
+}
+
+/// Decodes a `T` from MessagePack bytes using custom `Limits`, rejecting trailing bytes.
+fn from_bytes_with_limits<T: Deserialize>(data: [u8], limits: Limits): Result<T, DeError> {
+    let mut r = Reader.with_limits(data, limits)
+    let value = T.deserialize(&mut r)?
+    if !r.is_eof() {
+        return Result.Err(DeError.new(format("byte offset {}: trailing bytes after value", r.offset())))
+    }
+    Result.Ok(value)
+}
+
+/// Streams a `T` from any `R: Read` using default `Limits`.
+fn from_reader<T: Deserialize, R: Read>(reader: R): Result<T, DeError> {
+    from_reader_with_limits(reader, Limits.default())
+}
+
+/// Streams a `T` from any `R: Read` using custom `Limits`.
+fn from_reader_with_limits<T: Deserialize, R: Read>(reader: R, limits: Limits): Result<T, DeError> {
+    let mut r = StreamReader<R>.with_limits(reader, limits)
+    T.deserialize(&mut r)
+}
+
+/// Encodes a dynamic `Value` (including `Ext` and `Timestamp`) to MessagePack bytes.
+fn encode_value(value: &Value): Result<List<u8>, DeError> {
+    let mut w = Writer.new()
+    w.write_value(value)?
+    Result.Ok(w.finish())
+}
+
+/// Decodes a dynamic `Value` from MessagePack bytes using default `Limits`, rejecting trailing bytes.
+fn decode_value(data: [u8]): Result<Value, DeError> {
+    decode_value_with_limits(data, Limits.default())
+}
+
+/// Decodes a dynamic `Value` from MessagePack bytes using custom `Limits`, rejecting trailing bytes.
+fn decode_value_with_limits(data: [u8], limits: Limits): Result<Value, DeError> {
+    let mut r = Reader.with_limits(data, limits)
+    let value = r.read_value()?
+    if !r.is_eof() {
+        return Result.Err(DeError.new(format("byte offset {}: trailing bytes after value", r.offset())))
+    }
+    Result.Ok(value)
+}
+
+/// Streams a dynamic `Value` from any `R: Read` using custom `Limits`.
+fn decode_value_from_reader<R: Read>(reader: R, limits: Limits): Result<Value, DeError> {
+    let mut r = StreamReader<R>.with_limits(reader, limits)
+    r.read_value()
+}
+
+// ----- inline tests --------------------------------------------------------------------------------------------
+
+priv struct SampleServer : Serialize, Deserialize, Eq, Debug {
+    host: String,
+    port: u16,
+    tls: bool,
+    ratio: f64,
+}
+
+priv enum SampleProto : Serialize, Deserialize, Eq, Debug {
+    Http,
+    Https(u16),
+    Both(u16, u16),
+}
+
+priv struct SampleConfig : Serialize, Deserialize, Eq, Debug {
+    name: String,
+    servers: List<SampleServer>,
+    proto: SampleProto,
+    backup: Option<SampleServer>,
+    weights: Map<String, i32>,
+    note: char,
+    payload: List<u8>,
+}
+
+priv struct AllInts : Serialize, Deserialize, Eq, Debug {
+    a: i8,
+    b: i16,
+    c: i32,
+    d: i64,
+    e: u8,
+    f: u16,
+    g: u32,
+    h: u64,
+}
+
+test "compact vs preserve width integers" {
+    let v = AllInts { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }
+    let compact = to_bytes(&v).unwrap()
+    let preserved = to_bytes_with_mode(&v, EncodeMode.PreserveWidth).unwrap()
+    // Compact encodes 1..8 as 1-byte positive fixints; PreserveWidth uses typed tags (1+1, 1+2, 1+4, 1+8 each).
+    assert(compact.len() < preserved.len())?
+    let back_c = from_bytes<AllInts>(compact.as_slice()).unwrap()
+    let back_p = from_bytes<AllInts>(preserved.as_slice()).unwrap()
+    assert_eq(back_c, v)?
+    assert_eq(back_p, v)?
+
+    // Direct wire check: 42 in Compact is [0x2a]; in PreserveWidth as u32 is [0xce, 0, 0, 0, 42]
+    let mut wc = Writer.new()
+    wc.serialize_u32(42).unwrap()
+    let bc = wc.finish()
+    assert_eq(bc.len(), 1)?
+    assert_eq(bc[0], 0x2a)?
+
+    let mut wp = Writer.with_mode(EncodeMode.PreserveWidth)
+    wp.serialize_u32(42).unwrap()
+    let bp = wp.finish()
+    assert_eq(bp.len(), 5)?
+    assert_eq(bp[0], 0xce)?
+    assert_eq(bp[4], 42)?
+}
+
+test "negative fixint and signed widths" {
+    let mut w = Writer.new()
+    w.serialize_i8(-1).unwrap()
+    w.serialize_i8(-32).unwrap()
+    w.serialize_i8(-33).unwrap()
+    w.serialize_i16(-1000).unwrap()
+    w.serialize_i32(-100000).unwrap()
+    w.serialize_i64(-5000000000).unwrap()
+    let bytes = w.finish()
+    // -1 -> 0xff (1 byte), -32 -> 0xe0 (1 byte), -33 -> 0xd0 0xdf (2 bytes)
+    assert_eq(bytes[0], 0xff)?
+    assert_eq(bytes[1], 0xe0)?
+    assert_eq(bytes[2], 0xd0)?
+    assert_eq(bytes[3], 0xdf)?
+
+    let mut r = Reader.new(bytes.as_slice())
+    assert_eq(r.deserialize_i8().unwrap(), -1)?
+    assert_eq(r.deserialize_i8().unwrap(), -32)?
+    assert_eq(r.deserialize_i8().unwrap(), -33)?
+    assert_eq(r.deserialize_i16().unwrap(), -1000)?
+    assert_eq(r.deserialize_i32().unwrap(), -100000)?
+    assert_eq(r.deserialize_i64().unwrap(), -5000000000)?
+    assert(r.is_eof())?
+}
+
+test "struct, enum, option, map, list, bytes, char, floats round-trip" {
+    let mut weights = Map<String, i32>.new()
+    weights.insert(String.from("a"), 10)
+    weights.insert(String.from("b"), -20)
+    let mut payload = List<u8>.new()
+    payload.push(0xde)
+    payload.push(0xad)
+    payload.push(0xbe)
+    payload.push(0xef)
+    let mut servers = List<SampleServer>.new()
+    servers.push(SampleServer { host: String.from("alpha"), port: 8080, tls: true, ratio: 0.75 })
+    servers.push(SampleServer { host: String.from("beta"), port: 80, tls: false, ratio: 1.5 })
+    let cfg = SampleConfig {
+        name: String.from("prod"),
+        servers,
+        proto: SampleProto.Both(80, 443),
+        backup: Option.Some(SampleServer { host: String.from("bak"), port: 9000, tls: true, ratio: 0.25 }),
+        weights,
+        note: '✓',
+        payload,
+    }
+    let bytes = to_bytes(&cfg).unwrap()
+    let decoded = from_bytes<SampleConfig>(bytes.as_slice()).unwrap()
+    assert_eq(decoded, cfg)?
+}
+
+test "ext and timestamp 32, 64, 96" {
+    let mut w = Writer.new()
+    // fixext 1
+    let e1 = [0x42 as u8]
+    w.write_ext(7, e1[0..1]).unwrap()
+    // ext 8 (3 bytes)
+    let e3 = [1 as u8, 2 as u8, 3 as u8]
+    w.write_ext(12, e3[0..3]).unwrap()
+    // timestamp 32 (sec fits u32, nsec == 0)
+    let ts32 = Timestamp.new(1700000000, 0).unwrap()
+    w.write_timestamp(ts32).unwrap()
+    // timestamp 64 (sec fits 34 bits, nsec > 0)
+    let ts64 = Timestamp.new(1700000000, 123456789).unwrap()
+    w.write_timestamp(ts64).unwrap()
+    // timestamp 96 (negative pre-1970)
+    let ts96 = Timestamp.new(-86400, 500000000).unwrap()
+    w.write_timestamp(ts96).unwrap()
+
+    let bytes = w.finish()
+    let mut r = Reader.new(bytes.as_slice())
+    match r.read_value().unwrap() {
+        Value.Ext(ext) => {
+            assert_eq(ext.tag, 7)?
+            assert_eq(ext.data.len(), 1)?
+            assert_eq(ext.data[0], 0x42)?
+        }
+        _ => assert(false)?,
+    }
+    match r.read_value().unwrap() {
+        Value.Ext(ext) => {
+            assert_eq(ext.tag, 12)?
+            assert_eq(ext.data.len(), 3)?
+            assert_eq(ext.data[2], 3)?
+        }
+        _ => assert(false)?,
+    }
+    assert_eq(r.read_value().unwrap(), Value.Timestamp(ts32))?
+    assert_eq(r.read_value().unwrap(), Value.Timestamp(ts64))?
+    assert_eq(r.read_value().unwrap(), Value.Timestamp(ts96))?
+    assert(r.is_eof())?
+}
+
+test "zero-copy str and bin views on Reader" {
+    let mut w = Writer.new()
+    w.serialize_str("hello msgpack").unwrap()
+    let raw = [10 as u8, 20 as u8, 30 as u8]
+    w.serialize_bytes(raw[0..3]).unwrap()
+    w.serialize_u8(99).unwrap()
+    let bytes = w.finish()
+
+    let mut r = Reader.new(bytes.as_slice())
+    let s_view = r.read_str_view().unwrap()
+    assert_eq(s_view, "hello msgpack")?
+    let b_view = r.read_bin_view().unwrap()
+    assert_eq(b_view.len(), 3)?
+    assert_eq(b_view[1], 20)?
+    let rem = r.remaining()
+    assert_eq(rem.len(), 1)?
+    assert_eq(rem[0], 99)?
+}
+
+test "streaming encode and decode via Cursor" {
+    let srv = SampleServer { host: String.from("stream.local"), port: 443, tls: true, ratio: 2.5 }
+    let mut out = Cursor.new(List<u8>.new())
+    to_writer(&mut out, &srv).unwrap()
+    let encoded = out.into_inner()
+
+    let src = Cursor.new(encoded)
+    let decoded = from_reader<SampleServer, Cursor>(src).unwrap()
+    assert_eq(decoded, srv)?
+}
+
+test "depth and size limits reject hostile input" {
+    // 5 nested arrays: [ [ [ [ [ ] ] ] ] ] -> 0x91 0x91 0x91 0x91 0x91 0x90
+    let deep = [0x91 as u8, 0x91 as u8, 0x91 as u8, 0x91 as u8, 0x91 as u8, 0x90 as u8]
+    let res_deep = decode_value_with_limits(deep[0..6], Limits.new(3, 1024))
+    assert(res_deep.is_err())?
+
+    // Claimed 1,000,000-byte bin32 header with max_size = 64
+    let huge = [0xc6 as u8, 0x00 as u8, 0x0f as u8, 0x42 as u8, 0x40 as u8]
+    let res_huge = decode_value_with_limits(huge[0..5], Limits.new(16, 64))
+    assert(res_huge.is_err())?
+}
+
+test "errors carry byte offset and field path" {
+    // Encode SampleServer with `port` as a string instead of u16:
+    // { "host": "ok", "port": "bad", "tls": true, "ratio": 1.0 }
+    let mut w = Writer.new()
+    w.begin_map(4).unwrap()
+    w.map_key("host").unwrap()
+    w.serialize_str("ok").unwrap()
+    w.map_key("port").unwrap()
+    w.serialize_str("bad").unwrap()
+    w.map_key("tls").unwrap()
+    w.serialize_bool(true).unwrap()
+    w.map_key("ratio").unwrap()
+    w.serialize_f64(1.0).unwrap()
+    w.end_map().unwrap()
+    let bytes = w.finish()
+
+    let res: Result<SampleServer, DeError> = from_bytes(bytes.as_slice())
+    match res {
+        Result.Ok(_) => assert(false)?,
+        Result.Err(e) => {
+            let msg = e.to_string()
+            assert(msg.as_str().contains("byte offset "))?
+            assert(msg.as_str().contains("at port"))?
+        }
+    }
+}
+
+test "rejects never-used 0xc1 tag and invalid UTF-8" {
+    let bad_tag = [0xc1 as u8]
+    assert(decode_value(bad_tag[0..1]).is_err())?
+
+    // fixstr len 2 with invalid UTF-8 bytes 0xff 0xfe
+    let bad_utf8 = [0xa2 as u8, 0xff as u8, 0xfe as u8]
+    assert(decode_value(bad_utf8[0..3]).is_err())?
+}

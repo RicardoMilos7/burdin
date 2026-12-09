@@ -46,7 +46,14 @@ impl Fixture {
             .collect();
         Input {
             sources: &self.sources,
-            packages: vec![PackageInput { name: "pkg", deps: &[], modules, is_std: false, readme: None }],
+            packages: vec![PackageInput {
+                name: "pkg",
+                deps: &[],
+                modules,
+                is_std: false,
+                readme: None,
+                examples: Vec::new(),
+            }],
             entry: 0,
             private,
         }
@@ -363,4 +370,46 @@ fn overview_renders_readme_and_top_of_file_comments() {
     assert!(index.contains("Package README body."), "{index}");
     assert!(index.contains("doc-divider"), "{index}");
     assert!(index.contains("href=\"#doc-overview\""), "{index}");
+}
+
+#[test]
+fn examples_page_lists_each_example_with_its_sources() {
+    let f = Fixture::new(&[("lib", "fn hello() {}\n")]);
+    let mut input = f.input(false);
+    let file = |path: &str, source: &str| ExampleFile { path: path.to_string(), source: source.to_string() };
+    input.packages[0].examples = vec![
+        Example {
+            name: "zeta".to_string(),
+            readme: Some("# Zeta\n\nFrom the README.\n".to_string()),
+            files: vec![file("src/main.bd", "// Ignored comment.\nfn main() {}\n")],
+        },
+        Example {
+            name: "alpha".to_string(),
+            readme: None,
+            files: vec![file("src/main.bd", "// Says <hi> & more.\n//\n// Second line.\nfn main() {}\n")],
+        },
+    ];
+    let (api, _) = build(&input);
+    assert_eq!(api.examples.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["alpha", "zeta"]);
+    assert_eq!(api.examples[0].description().as_deref(), Some("Says <hi> & more.\n\nSecond line."));
+    assert_eq!(api.examples[1].description().as_deref(), Some("# Zeta\n\nFrom the README.\n"));
+    let pages = html::render(&api);
+    let page = &pages.iter().find(|p| p.path == "examples.html").expect("an examples page").text;
+    assert!(page.contains("id=\"example-alpha\"") && page.contains("id=\"example-zeta\""), "{page}");
+    assert!(page.find("example-alpha").unwrap() < page.find("example-zeta").unwrap(), "{page}");
+    assert!(page.contains("Says &lt;hi&gt; &amp; more."), "{page}");
+    assert!(!page.contains("Says <hi>"), "{page}");
+    let index = &pages.iter().find(|p| p.path == "index.html").unwrap().text;
+    assert!(index.contains("href=\"examples.html#example-alpha\""), "{index}");
+    let search = &pages.iter().find(|p| p.path == html::INDEX_PATH).unwrap().text;
+    assert!(search.contains("\"k\":\"example\""), "{search}");
+}
+
+#[test]
+fn no_examples_means_no_page() {
+    let f = Fixture::new(&[("lib", "fn hello() {}\n")]);
+    let (api, _) = f.api(false);
+    let pages = html::render(&api);
+    assert!(pages.iter().all(|p| p.path != "examples.html"));
+    assert!(!pages.iter().find(|p| p.path == "index.html").unwrap().text.contains("id=\"examples\""));
 }

@@ -401,6 +401,70 @@ fn default_out(target: &Path, std: bool) -> PathBuf {
     base.join("target").join("doc")
 }
 
+/// Reads the programs under a package's `examples/` directory (`spec/doc.md`, DC28): each subdirectory is one example
+/// (its `.bd` files under `src/`, or in the directory itself when it has no `src/`), and each `.bd` file directly in
+/// `examples/` is one. A directory without a `.bd` file is not an example. The entry file (`main.bd`) comes first,
+/// then the others by path. A package directory is one with a `burdin.toml`, so a single file's folder has none.
+fn read_examples(package_dir: &Path) -> Vec<burdin_doc::Example> {
+    let root = package_dir.join("examples");
+    if !package_dir.join("burdin.toml").is_file() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(&root) else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+        if file_name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            let base = if path.join("src").is_dir() { path.join("src") } else { path.clone() };
+            let mut files = Vec::new();
+            collect_bd_files(&base, &path, &mut files);
+            if files.is_empty() {
+                continue;
+            }
+            files.sort_by(|a, b| {
+                let entry = |f: &burdin_doc::ExampleFile| !f.path.rsplit('/').next().is_some_and(|n| n == "main.bd");
+                (entry(a), &a.path).cmp(&(entry(b), &b.path))
+            });
+            out.push(burdin_doc::Example { name: file_name, readme: read_package_readme(&path), files });
+        } else if let Some(name) = file_name.strip_suffix(".bd")
+            && let Ok(source) = std::fs::read_to_string(&path)
+        {
+            out.push(burdin_doc::Example {
+                name: name.to_string(),
+                readme: None,
+                files: vec![burdin_doc::ExampleFile { path: file_name.clone(), source }],
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Collects the `.bd` files under `dir` (skipping hidden entries and `target`), naming each relative to `rel_to`.
+fn collect_bd_files(dir: &Path, rel_to: &Path, out: &mut Vec<burdin_doc::ExampleFile>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name == "target" {
+            continue;
+        }
+        if path.is_dir() {
+            collect_bd_files(&path, rel_to, out);
+        } else if name.ends_with(".bd")
+            && let Ok(source) = std::fs::read_to_string(&path)
+        {
+            let rel = path.strip_prefix(rel_to).unwrap_or(&path);
+            out.push(burdin_doc::ExampleFile { path: crate::source_path_text(rel).replace('\\', "/"), source });
+        }
+    }
+}
+
 /// Reads `README.md` (or `readme.md`) from a package directory, when present.
 fn read_package_readme(dir: &Path) -> Option<String> {
     for name in ["README.md", "readme.md"] {
@@ -450,12 +514,15 @@ fn packages_of(front: &FrontEnd) -> Vec<burdin_doc::PackageInput<'_>> {
             });
         }
         let readme = package.dir.as_deref().and_then(read_package_readme);
+        let examples =
+            if is_entry { package.dir.as_deref().map(read_examples).unwrap_or_default() } else { Vec::new() };
         out.push(burdin_doc::PackageInput {
             name: &package.name,
             deps: &package.deps,
             modules,
             is_std: !package.modules.is_empty() && package.modules.iter().all(|m| m.text.is_some()),
             readme,
+            examples,
         });
         first += package.modules.len();
     }

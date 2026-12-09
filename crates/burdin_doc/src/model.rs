@@ -268,6 +268,46 @@ impl Module {
     }
 }
 
+/// One source file of an example, shown on the examples page.
+#[derive(Clone, Debug)]
+pub struct ExampleFile {
+    /// The path relative to the example's directory, with `/` separators: `src/main.bd`.
+    pub path: String,
+    pub source: String,
+}
+
+/// A program under the package's `examples/` directory (`spec/doc.md`, DC28).
+#[derive(Clone, Debug)]
+pub struct Example {
+    /// The directory's name, or the file's name without `.bd`.
+    pub name: String,
+    /// The example's `README.md`, when it has one.
+    pub readme: Option<String>,
+    /// Its `.bd` files, entry file first, then by path.
+    pub files: Vec<ExampleFile>,
+}
+
+impl Example {
+    /// What the example says about itself: its `README.md`, else the leading `//` comment of its first file (the
+    /// comment text with the `//` and one space removed).
+    pub fn description(&self) -> Option<String> {
+        if let Some(readme) = &self.readme {
+            return Some(readme.clone());
+        }
+        let source = &self.files.first()?.source;
+        let mut lines = Vec::new();
+        for line in source.lines() {
+            let Some(rest) = line.trim_start().strip_prefix("//") else { break };
+            if rest.starts_with('/') || rest.starts_with('!') {
+                break;
+            }
+            lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+        }
+        let text = lines.join("\n");
+        if text.trim().is_empty() { None } else { Some(text) }
+    }
+}
+
 /// Everything `burdin doc` documents.
 #[derive(Clone, Debug)]
 pub struct Api {
@@ -278,6 +318,8 @@ pub struct Api {
     pub readme: Option<String>,
     /// In path order.
     pub modules: Vec<Module>,
+    /// The programs under `examples/`, by name.
+    pub examples: Vec<Example>,
 }
 
 impl Api {

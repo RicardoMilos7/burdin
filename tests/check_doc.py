@@ -5,7 +5,7 @@ Usage: tests/check_doc.py [--update]
 BURDIN selects the driver, like tests/run_tests.py; otherwise target/{debug,release}/burdin is used. `--update` rewrites
 the golden files under tests/doc/expect/ from the current output (review the diff before committing it).
 
-What it checks (spec/doc.md has the rules, DC1-DC22, and names the checks that cover each):
+What it checks (spec/doc.md has the rules, DC1-DC28, and names the checks that cover each):
   * the command line: usage errors exit with status 2, a package that does not compile is not documented;
   * the site of the fixture package tests/doc/geometry: the exact set of files, every page against its golden file, and the
     integrity of the whole site (every `href` and `src` leads to a file, every `#fragment` to an `id`, nothing leaves
@@ -18,6 +18,8 @@ What it checks (spec/doc.md has the rules, DC1-DC22, and names the checks that c
     `--deny-warnings` turns them into a failure;
   * the search index (issue #467) parses and names the items, their members, and the modules;
   * the JSON output (issue #656): the golden file, the schema version, determinism, and the same facts as the site;
+  * examples (DC28): the programs under a package's `examples/` directory get one page, an overview section, search
+    entries, and JSON entries; a package without them gets none;
   * the coverage report and the `missing_docs` lint (issue #657): the golden report, and the lint and the report list
     the same undocumented items;
   * markup in a doc comment stays text; the output directory is never an unrelated directory, and a second run removes
@@ -420,6 +422,46 @@ with harness.temporary_dir("burdin-doc-json-") as work:
     names = {i["name"] for m in private_data["modules"] for i in m["items"]}
     check("helper" in names, "json: --private includes the private function")
     check("helper" not in {i["name"] for m in data["modules"] for i in m["items"]}, "json: the private function is left out by default")
+
+# --- Examples (DC28) --------------------------------------------------------------------------------------------------
+
+SHOWCASE = DOC / "showcase"
+with harness.temporary_dir("burdin-doc-examples-") as work:
+    site = work / "site"
+    out, err, status = doc([str(SHOWCASE), "-o", str(site), *COMMON])
+    check(status == 0 and err.strip() == "doc: wrote 8 files to " + str(site), f"examples: site: {status} {err.strip()[:300]}")
+    files = site_files(site)
+    check("examples.html" in files, "examples: the site has an examples page")
+    for relative in ("examples.html", "index.html", "search-index.js"):
+        golden(EXPECT / "showcase" / relative, page(site, relative), f"examples/{relative}")
+    check_site_integrity(site, "examples")
+    examples_page = page(site, "examples.html")
+    # In name order, the dot directory and the directory with no `.bd` file are not examples.
+    ids = re.findall(r'<h2 id="example-([^"]+)"', examples_page)
+    check(ids == ["hello", "quick", "tour"], f"examples: the examples are {ids}")
+    check("<p>Prints a greeting.</p>" in examples_page, "examples: the leading comment describes an example with no README")
+    check("A guided tour" in examples_page and "This comment is not the description" in examples_page
+          and examples_page.count("<p>This comment is not the description") == 0, "examples: a README is the description")
+    check("&lt;escaped&gt;" in examples_page and "<escaped>" not in examples_page, "examples: markup in an example stays text")
+    check(examples_page.index("src/main.bd") < examples_page.index("src/util.bd"), "examples: main.bd comes first, then the other files")
+    check('href="examples.html#example-tour"' in page(site, "index.html"), "examples: the overview links to each example")
+    check('href="../examples.html"' in page(site, "lib/index.html"), "examples: the sidebar of a module page links to the page")
+    index_js = page(site, "search-index.js")
+    check('"k":"example"' in index_js and '"u":"examples.html#example-hello"' in index_js, "examples: the search index lists them")
+    out, err, status = doc([str(SHOWCASE), "--output-format", "json", *COMMON])
+    data = json.loads(out)
+    check([e["name"] for e in data["examples"]] == ["hello", "quick", "tour"], "examples: json lists them")
+    tour = data["examples"][2]
+    check([f["path"] for f in tour["files"]] == ["src/main.bd", "src/util.bd"] and tour["description"].startswith("# A guided tour"),
+          f"examples: json files and description: {tour['files']}")
+    again, _, _ = doc([str(SHOWCASE), "--output-format", "json", *COMMON])
+    check(again == out, "examples: json: two runs give the same text")
+    # A package with no `examples/` directory gets no page and no entry anywhere.
+    geometry_site = work / "geometry"
+    doc([str(GEOMETRY), "-o", str(geometry_site), *COMMON])
+    check("examples.html" not in site_files(geometry_site), "examples: no examples directory, no page")
+    check('id="examples"' not in page(geometry_site, "index.html"), "examples: no examples directory, no overview section")
+    check('"examples": []' in doc([str(GEOMETRY), "--output-format", "json", *COMMON])[0], "examples: json has an empty list without them")
 
 # --- Coverage and the lint --------------------------------------------------------------------------------------------
 
