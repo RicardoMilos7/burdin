@@ -1,0 +1,76 @@
+// The one error type of the package (spec/archive.md, ARC2).
+
+use compress.CompressError
+
+/// The error every fallible function of this package reports.
+///
+/// ```
+/// # use archive
+/// # use archive.{ArchiveError, ZipArchive}
+/// let failure = ZipArchive.new(Cursor.new("not a zip".as_bytes().to_list())).unwrap_err()
+/// assert(failure.to_string().starts_with("corrupt zip archive"))
+/// ```
+error enum ArchiveError : Clone, Eq, Debug {
+    Corrupt { format: String, detail: String } "corrupt {format} archive: {detail}",
+    Truncated { format: String } "truncated {format} archive: the input ended early",
+    Checksum { format: String, name: String } "corrupt {format} archive: the checksum of `{name}` does not match",
+    Unsupported { format: String, feature: String } "unsupported {format} feature: {feature}",
+    UnsafePath { path: String } "unsafe path in archive: `{path}` would land outside the destination",
+    TooLarge { what: String } "too large for this format: {what}",
+    NotFound { name: String } "no entry named `{name}`",
+    PasswordNeeded { format: String, name: String } "encrypted {format} archive: `{name}` needs a password",
+    WrongPassword { format: String, name: String } "encrypted {format} archive: the password does not open `{name}`",
+    Compress(CompressError) from "{0}",
+    Io(IoError) from "{0}",
+}
+
+ArchiveError {
+    /// The error as an `IoError`, which is what `Read` reports: an I/O failure keeps its own value, a truncated
+    /// archive is `IoError.UnexpectedEof`, and every other failure is an `IoError.Read` whose path names the problem
+    /// and whose kind is `InvalidData`.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ArchiveError}
+    /// let io = ArchiveError.Truncated { format: "tar".to_string() }.to_io()
+    /// assert(io == IoError.UnexpectedEof)
+    /// ```
+    fn to_io(self): IoError {
+        match self {
+            ArchiveError.Io(failure) => failure,
+            ArchiveError.Truncated { format: _ } => IoError.UnexpectedEof,
+            ArchiveError.Compress(inner) => inner.to_io(),
+            other => IoError.Read { path: other.to_string(), kind: IoErrorKind.InvalidData, os_code: Option.None },
+        }
+    }
+}
+
+/// `Corrupt` for `format` with `detail`.
+priv fn corrupt(format: str, detail: str): ArchiveError {
+    ArchiveError.Corrupt { format: format.to_string(), detail: detail.to_string() }
+}
+
+/// `Truncated` for `format`.
+priv fn truncated(format: str): ArchiveError {
+    ArchiveError.Truncated { format: format.to_string() }
+}
+
+/// `Unsupported` for `format` and `feature`.
+priv fn unsupported(format: str, feature: str): ArchiveError {
+    ArchiveError.Unsupported { format: format.to_string(), feature: feature.to_string() }
+}
+
+/// `Checksum` for `format` and entry `name`.
+priv fn bad_checksum(format: str, name: str): ArchiveError {
+    ArchiveError.Checksum { format: format.to_string(), name: name.to_string() }
+}
+
+/// `PasswordNeeded` for `format` and entry `name`.
+priv fn password_needed(format: str, name: str): ArchiveError {
+    ArchiveError.PasswordNeeded { format: format.to_string(), name: name.to_string() }
+}
+
+/// `WrongPassword` for `format` and entry `name`.
+priv fn wrong_password(format: str, name: str): ArchiveError {
+    ArchiveError.WrongPassword { format: format.to_string(), name: name.to_string() }
+}

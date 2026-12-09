@@ -1,0 +1,327 @@
+// CBOR (RFC 8949) reader and writer on the serialization framework (issue #538).
+//
+// Supports major types 0-7, indefinite-length strings/arrays/maps, semantic tags
+// (date/time, bignum, decimal fraction, URI, self-describe), half-precision
+// IEEE 754 binary16 floats on decode and encode, Core Deterministic Encoding
+// (RFC 8949 section 4.2) with sorted map keys and shortest forms, and
+// depth/length/allocation limits with byte-offset and field-path errors.
+
+use float16
+use float16.{f16_to_f32, f16_to_f64, f32_to_f16, f64_to_f16_exact, f64_to_f32_exact}
+use reader
+use reader.Reader
+use types
+use types.{
+    EncodeMode,
+    Limits,
+    TAG_DATETIME_STRING,
+    TAG_DECIMAL_FRACTION,
+    TAG_EPOCH_DATETIME,
+    TAG_NEGATIVE_BIGNUM,
+    TAG_SELF_DESCRIBE,
+    TAG_UNSIGNED_BIGNUM,
+    TAG_URI,
+    Value,
+}
+use writer
+use writer.{Writer, compare_bytes_lex}
+
+/// Encodes `value` to CBOR bytes using `EncodeMode.Standard`.
+fn to_bytes<T: Serialize>(value: &T): Result<List<u8>, DeError> {
+    to_bytes_with_mode(value, EncodeMode.Standard)
+}
+
+/// Encodes `value` to CBOR bytes using Core Deterministic Encoding (RFC 8949 section 4.2).
+fn to_bytes_deterministic<T: Serialize>(value: &T): Result<List<u8>, DeError> {
+    to_bytes_with_mode(value, EncodeMode.Deterministic)
+}
+
+/// Encodes `value` to CBOR bytes using the given `EncodeMode`.
+fn to_bytes_with_mode<T: Serialize>(value: &T, mode: EncodeMode): Result<List<u8>, DeError> {
+    let mut w = Writer.with_mode(mode)
+    value.serialize(&mut w)?
+    Result.Ok(w.finish())
+}
+
+/// Writes `value` as CBOR into `writer` using `EncodeMode.Standard`.
+fn to_writer<T: Serialize, W: Write>(writer: &mut W, value: &T): Result<(), DeError> {
+    to_writer_with_mode(writer, value, EncodeMode.Standard)
+}
+
+/// Writes `value` as deterministic CBOR (RFC 8949 section 4.2) into `writer`.
+fn to_writer_deterministic<T: Serialize, W: Write>(writer: &mut W, value: &T): Result<(), DeError> {
+    to_writer_with_mode(writer, value, EncodeMode.Deterministic)
+}
+
+/// Writes `value` as CBOR into `writer` using the given `EncodeMode`.
+fn to_writer_with_mode<T: Serialize, W: Write>(
+    writer: &mut W,
+    value: &T,
+    mode: EncodeMode,
+): Result<(), DeError> {
+    let bytes = to_bytes_with_mode(value, mode)?
+    match writer.write_all(bytes.as_slice()) {
+        Result.Ok(_) => Result.Ok(()),
+        Result.Err(e) => Result.Err(DeError.new(format("io write error: {e}"))),
+    }
+}
+
+/// Decodes a `T` from CBOR bytes using default `Limits`, rejecting trailing bytes.
+fn from_bytes<T: Deserialize>(data: [u8]): Result<T, DeError> {
+    from_bytes_with_limits(data, Limits.default())
+}
+
+/// Decodes a `T` from CBOR bytes using custom `Limits`, rejecting trailing bytes.
+fn from_bytes_with_limits<T: Deserialize>(data: [u8], limits: Limits): Result<T, DeError> {
+    let mut r = Reader.with_limits(data, limits)
+    let value = T.deserialize(&mut r)?
+    if !r.is_eof() {
+        return Result.Err(DeError.new(format("byte offset {}: trailing bytes after value", r.offset())))
+    }
+    Result.Ok(value)
+}
+
+/// Encodes a dynamic `Value` using `EncodeMode.Standard`.
+fn encode_value(value: &Value): Result<List<u8>, DeError> {
+    encode_value_with_mode(value, EncodeMode.Standard)
+}
+
+/// Encodes a dynamic `Value` using Core Deterministic Encoding (RFC 8949 section 4.2).
+fn encode_value_deterministic(value: &Value): Result<List<u8>, DeError> {
+    encode_value_with_mode(value, EncodeMode.Deterministic)
+}
+
+/// Encodes a dynamic `Value` using the given `EncodeMode`.
+fn encode_value_with_mode(value: &Value, mode: EncodeMode): Result<List<u8>, DeError> {
+    let mut w = Writer.with_mode(mode)
+    w.write_value(value)?
+    Result.Ok(w.finish())
+}
+
+/// Decodes a dynamic `Value` from CBOR bytes using default `Limits`, rejecting trailing bytes.
+fn decode_value(data: [u8]): Result<Value, DeError> {
+    decode_value_with_limits(data, Limits.default())
+}
+
+/// Decodes a dynamic `Value` from CBOR bytes using custom `Limits`, rejecting trailing bytes.
+fn decode_value_with_limits(data: [u8], limits: Limits): Result<Value, DeError> {
+    let mut r = Reader.with_limits(data, limits)
+    let value = r.read_value()?
+    if !r.is_eof() {
+        return Result.Err(DeError.new(format("byte offset {}: trailing bytes after value", r.offset())))
+    }
+    Result.Ok(value)
+}
+
+// ----- inline tests --------------------------------------------------------------------------------------------
+
+priv struct SampleItem : Serialize, Deserialize, Eq, Debug {
+    zeta: String,
+    a: u16,
+    bb: bool,
+    score: f64,
+}
+
+priv enum SampleMode : Serialize, Deserialize, Eq, Debug {
+    Idle,
+    Active(u32),
+    Range(i32, i32),
+}
+
+priv struct SampleEnvelope : Serialize, Deserialize, Eq, Debug {
+    id: u64,
+    mode: SampleMode,
+    note: Option<String>,
+    tags: List<String>,
+    raw: List<u8>,
+}
+
+test "half-precision float16 decode and encode" {
+    // 0.0 -> 0x0000, -0.0 -> 0x8000, 1.0 -> 0x3c00, 1.5 -> 0x3e00, -4.0 -> 0xc400, 65504.0 -> 0x7bff
+    assert_eq(f16_to_f64(0x0000), 0.0)?
+    assert_eq(f16_to_f64(0x8000).to_bits(), (-0.0 as f64).to_bits())?
+    assert_eq(f16_to_f64(0x3c00), 1.0)?
+    assert_eq(f16_to_f64(0x3e00), 1.5)?
+    assert_eq(f16_to_f64(0xc400), -4.0)?
+    assert_eq(f16_to_f64(0x7bff), 65504.0)?
+    // Smallest positive subnormal: 2^-24 = 5.960464477539063e-8 (0x0001)
+    assert_eq(f16_to_f64(0x0001), 5.960464477539063e-8)?
+    // Smallest positive normal: 2^-14 = 0.00006103515625 (0x0400)
+    assert_eq(f16_to_f64(0x0400), 0.00006103515625)?
+    // Infinity, -Infinity, NaN
+    let pos_inf = f16_to_f64(0x7c00)
+    let neg_inf = f16_to_f64(0xfc00)
+    let nan_val = f16_to_f64(0x7e00)
+    assert(pos_inf > 1.0e300)?
+    assert(neg_inf < -1.0e300)?
+    assert(nan_val != nan_val)?
+
+    // Exact shortest-float selection
+    assert_eq(f64_to_f16_exact(1.5), Option.Some(0x3e00 as u16))?
+    assert_eq(f64_to_f16_exact(-0.0), Option.Some(0x8000 as u16))?
+    assert_eq(f64_to_f16_exact(1.1), Option.None)?
+    assert_eq(f64_to_f32_exact(100000.0), Option.Some(100000.0 as f32))?
+    assert_eq(f64_to_f32_exact(1.1), Option.None)?
+}
+
+test "deterministic encoding sorts struct and map keys and uses shortest floats" {
+    let item = SampleItem {
+        zeta: String.from("hi"),
+        a: 1,
+        bb: true,
+        score: 1.5,
+    }
+    let det = to_bytes_deterministic(&item).unwrap()
+    // Keys in CBOR deterministic order (RFC 8949 4.2.1):
+    // "a" (0x61 61) < "bb" (0x62 62 62) < "zeta" (0x64 7a ...) < "score" (0x65 73 ...)
+    // Notice shorter text strings have smaller initial byte (0x61 < 0x62 < 0x64 < 0x65)!
+    let val = decode_value(det.as_slice()).unwrap()
+    match val {
+        Value.Map(entries) => {
+            assert_eq(entries.len(), 4)?
+            assert_eq(entries[0].0.as_str(), Option.Some("a"))?
+            assert_eq(entries[1].0.as_str(), Option.Some("bb"))?
+            assert_eq(entries[2].0.as_str(), Option.Some("zeta"))?
+            assert_eq(entries[3].0.as_str(), Option.Some("score"))?
+            // score = 1.5 must be encoded as Float16(0x3e00) in deterministic mode!
+            assert_eq(entries[3].1, Value.Float16(0x3e00))?
+        }
+        _ => assert(false)?,
+    }
+    let back = from_bytes<SampleItem>(det.as_slice()).unwrap()
+    assert_eq(back, item)?
+}
+
+test "struct, enum, option, list, bytes round-trip" {
+    let mut tags = List<String>.new()
+    tags.push(String.from("cose"))
+    tags.push(String.from("webauthn"))
+    let mut raw = List<u8>.new()
+    raw.push(0xca)
+    raw.push(0xfe)
+    let env = SampleEnvelope {
+        id: 42,
+        mode: SampleMode.Range(-10, 20),
+        note: Option.Some(String.from("ok")),
+        tags,
+        raw,
+    }
+    let bytes = to_bytes(&env).unwrap()
+    let back = from_bytes<SampleEnvelope>(bytes.as_slice()).unwrap()
+    assert_eq(back, env)?
+
+    let det = to_bytes_deterministic(&env).unwrap()
+    let back_det = from_bytes<SampleEnvelope>(det.as_slice()).unwrap()
+    assert_eq(back_det, env)?
+}
+
+test "semantic tags: datetime, epoch, bignum, decimal fraction, uri, self-describe" {
+    let dt = Value.datetime_string(String.from("2013-03-21T20:04:00Z"))
+    let dt_bytes = encode_value(&dt).unwrap()
+    assert_eq(decode_value(dt_bytes.as_slice()).unwrap(), dt)?
+
+    let ep = Value.epoch_datetime(1363896240)
+    let ep_bytes = encode_value(&ep).unwrap()
+    assert_eq(decode_value(ep_bytes.as_slice()).unwrap(), ep)?
+
+    let mut bn_raw = List<u8>.new()
+    bn_raw.push(0x01)
+    let mut k: usize = 0
+    while k < 8 {
+        bn_raw.push(0x00)
+        k = k + 1
+    }
+    let ubn = Value.unsigned_bignum(bn_raw.clone())
+    assert_eq(decode_value(encode_value(&ubn).unwrap().as_slice()).unwrap(), ubn)?
+    let nbn = Value.negative_bignum(bn_raw)
+    assert_eq(decode_value(encode_value(&nbn).unwrap().as_slice()).unwrap(), nbn)?
+
+    let dec = Value.decimal_fraction(-2, 27315)
+    assert_eq(decode_value(encode_value(&dec).unwrap().as_slice()).unwrap(), dec)?
+
+    let uri = Value.uri(String.from("http://www.example.com"))
+    assert_eq(decode_value(encode_value(&uri).unwrap().as_slice()).unwrap(), uri)?
+
+    // Self-describe tag 55799 (0xd9d9f7)
+    let sd = Value.self_describe(Value.Unsigned(7))
+    let sd_bytes = encode_value(&sd).unwrap()
+    assert_eq(sd_bytes.len(), 4)?
+    assert_eq(sd_bytes[0], 0xd9)?
+    assert_eq(sd_bytes[1], 0xd9)?
+    assert_eq(sd_bytes[2], 0xf7)?
+    assert_eq(sd_bytes[3], 0x07)?
+    // Typed decode transparently unwraps Tag 55799
+    assert_eq(from_bytes<u64>(sd_bytes.as_slice()).unwrap(), 7)?
+}
+
+test "indefinite-length strings, arrays, and maps" {
+    // (_ "strea", "ming") -> 7f 65 7374726561 64 6d696e67 ff
+    let mut w = Writer.new()
+    w.begin_indef_text().unwrap()
+    w.write_text("strea")
+    w.write_text("ming")
+    w.write_break().unwrap()
+    let tbytes = w.finish()
+    assert_eq(decode_value(tbytes.as_slice()).unwrap(), Value.Text(String.from("streaming")))?
+    assert_eq(from_bytes<String>(tbytes.as_slice()).unwrap(), String.from("streaming"))?
+
+    // (_ h'0102', h'030405')
+    let mut wb = Writer.new()
+    wb.begin_indef_bytes().unwrap()
+    let c1 = [1 as u8, 2 as u8]
+    let c2 = [3 as u8, 4 as u8, 5 as u8]
+    wb.write_bytes(c1[0..2])
+    wb.write_bytes(c2[0..3])
+    wb.write_break().unwrap()
+    let bbytes = wb.finish()
+    let decoded_b = decode_value(bbytes.as_slice()).unwrap()
+    assert_eq(decoded_b.as_bytes().unwrap().len(), 5)?
+
+    // Indefinite array [_ 1, 2, 3]
+    let mut wa = Writer.new()
+    wa.begin_indef_array().unwrap()
+    wa.write_unsigned(1)
+    wa.write_unsigned(2)
+    wa.write_unsigned(3)
+    wa.write_break().unwrap()
+    let abytes = wa.finish()
+    let list = from_bytes<List<u64>>(abytes.as_slice()).unwrap()
+    assert_eq(list.len(), 3)?
+    assert_eq(list[2], 3)?
+
+    // Deterministic writer forbids indefinite-length items
+    let mut wd = Writer.deterministic()
+    assert(wd.begin_indef_array().is_err())?
+}
+
+test "depth, length, and allocation limits" {
+    // Depth limit: 4 nested arrays with max_depth = 2
+    let nested = [0x81 as u8, 0x81 as u8, 0x81 as u8, 0x80 as u8]
+    let lim_depth = Limits.new(2, 1024, 1024)
+    assert(decode_value_with_limits(nested[0..4], lim_depth).is_err())?
+
+    // Length limit: 10-byte text string with max_length = 4
+    let mut w = Writer.new()
+    w.write_text("0123456789")
+    let sbytes = w.finish()
+    let lim_len = Limits.new(16, 4, 1024)
+    assert(decode_value_with_limits(sbytes.as_slice(), lim_len).is_err())?
+
+    // Allocation limit: array of 3 strings totaling 12 bytes with max_alloc = 8
+    let mut wa = Writer.new()
+    wa.write_array_header(3)
+    wa.write_text("aaaa")
+    wa.write_text("bbbb")
+    wa.write_text("cccc")
+    let abytes = wa.finish()
+    let lim_alloc = Limits.new(16, 1024, 8)
+    assert(decode_value_with_limits(abytes.as_slice(), lim_alloc).is_err())?
+}
+
+test "duplicate map keys rejected in deterministic mode" {
+    let mut entries = List<(Value, Value)>.new()
+    entries.push((Value.Unsigned(1), Value.Text(String.from("a"))))
+    entries.push((Value.Unsigned(1), Value.Text(String.from("b"))))
+    let m = Value.Map(entries)
+    assert(encode_value_deterministic(&m).is_err())?
+}

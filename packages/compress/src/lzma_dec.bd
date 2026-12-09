@@ -1,0 +1,515 @@
+// The LZMA decoder and the LZMA2 chunk layer (spec/compress.md, CMP14), shared by `.xz` and `.lzma`. The decoder works
+// on a slice of compressed bytes with a range coder; reads past the slice give zero bytes and are counted, so a caller
+// knows the input was short. It writes into a `Window`, whose history is the dictionary.
+
+use errors.{CompressError, corrupt, truncated}
+use stream.{Input, Window}
+
+priv const FORMAT: str = "lzma"
+
+// The layout of the probability array.
+priv const IS_MATCH: usize = 0
+priv const IS_REP: usize = 192
+priv const IS_REP_G0: usize = 204
+priv const IS_REP_G1: usize = 216
+priv const IS_REP_G2: usize = 228
+priv const IS_REP0_LONG: usize = 240
+priv const POS_SLOT: usize = 432
+priv const SPEC_POS: usize = 688
+priv const ALIGN: usize = 803
+priv const LEN: usize = 819
+priv const REP_LEN: usize = 1333
+priv const LITERAL: usize = 1847
+
+// The state after a literal, from the state before it.
+priv static LIT_NEXT: [usize; 12] = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 4, 5]
+
+/// The range decoder: its range and code, and the position in the input slice.
+priv struct Rc {
+    range: u32,
+    code: u32,
+    pos: usize,
+}
+
+Rc {
+    /// The next input byte, or 0 past the end (the position still counts it).
+    fn byte(&mut self, src: [u8]): u32 {
+        let p = self.pos
+        self.pos = p + 1
+        if p < src.len() {
+            src[p] as u32
+        } else {
+            0
+        }
+    }
+
+    /// Starts decoding at `src[pos]`: a zero byte, then the code.
+    fn init(&mut self, src: [u8], pos: usize): Result<(), CompressError> {
+        self.pos = pos
+        if self.byte(src) != 0 {
+            return Result.Err(corrupt(FORMAT, "the range coder does not start with a zero byte"))
+        }
+        let mut code: u32 = 0
+        let mut k: u32 = 0
+        while k < 4 {
+            code = (code << 8) | self.byte(src)
+            k = k + 1
+        }
+        self.code = code
+        self.range = 0xFFFFFFFF
+        if code == 0xFFFFFFFF {
+            return Result.Err(corrupt(FORMAT, "the range coder starts with an invalid code"))
+        }
+        Result.Ok(())
+    }
+
+    /// Decodes one bit with probability `probs[i]`, and adapts it.
+    fn bit(&mut self, probs: &mut List<u16>, i: usize, src: [u8]): u32 {
+        let p = probs[i] as u32
+        let bound = (self.range >> 11) * p
+        let mut b: u32 = 0
+        if self.code < bound {
+            self.range = bound
+            probs[i] = (p + ((2048 - p) >> 5)) as u16
+        } else {
+            self.range = self.range - bound
+            self.code = self.code - bound
+            probs[i] = (p - (p >> 5)) as u16
+            b = 1
+        }
+        if self.range < 0x1000000 {
+            self.range = self.range << 8
+            self.code = (self.code << 8) | self.byte(src)
+        }
+        b
+    }
+
+    /// Decodes a `bits`-bit symbol with the bit tree at `base`, high bit first.
+    fn tree(&mut self, probs: &mut List<u16>, base: usize, bits: u32, src: [u8]): u32 {
+        let mut m: u32 = 1
+        let mut k: u32 = 0
+        while k < bits {
+            m = (m << 1) | self.bit(probs, base + (m as usize), src)
+            k = k + 1
+        }
+        m - (1 << bits)
+    }
+
+    /// Decodes a `bits`-bit symbol with the bit tree at `base`, low bit first.
+    fn reverse(&mut self, probs: &mut List<u16>, base: usize, bits: u32, src: [u8]): u32 {
+        let mut m: u32 = 1
+        let mut sym: u32 = 0
+        let mut k: u32 = 0
+        while k < bits {
+            let b = self.bit(probs, base + (m as usize), src)
+            m = (m << 1) | b
+            sym = sym | (b << k)
+            k = k + 1
+        }
+        sym
+    }
+
+    /// Decodes `n` bits with fixed probability one half.
+    fn direct(&mut self, n: u32, src: [u8]): u32 {
+        let mut res: u32 = 0
+        let mut k: u32 = 0
+        while k < n {
+            self.range = self.range >> 1
+            if self.code >= self.range {
+                self.code = self.code - self.range
+                res = (res << 1) | 1
+            } else {
+                res = res << 1
+            }
+            if self.range < 0x1000000 {
+                self.range = self.range << 8
+                self.code = (self.code << 8) | self.byte(src)
+            }
+            k = k + 1
+        }
+        res
+    }
+}
+
+/// What `Lzma.decode` stopped at.
+priv const STOP_SOFT: u8 = 0
+priv const STOP_INPUT: u8 = 1
+priv const STOP_END: u8 = 2
+priv const STOP_MARKER: u8 = 3
+
+/// The LZMA decoder's model: the literal and position parameters, the probabilities, the state and the last four
+/// distances, and the range decoder.
+priv struct Lzma {
+    probs: List<u16>,
+    lc: u32,
+    lp: u32,
+    pb: u32,
+    state: usize,
+    rep0: u32,
+    rep1: u32,
+    rep2: u32,
+    rep3: u32,
+    rc: Rc,
+}
+
+/// Splits an LZMA properties byte into `lc`, `lp`, and `pb`.
+priv fn split_props(props: u32): Result<(u32, u32, u32), CompressError> {
+    if props >= 225 {
+        return Result.Err(corrupt(FORMAT, "invalid LZMA properties"))
+    }
+    Result.Ok((props % 9, (props / 9) % 5, props / 45))
+}
+
+Lzma {
+    fn new(): Lzma {
+        Lzma {
+            probs: List<u16>.new(),
+            lc: 0,
+            lp: 0,
+            pb: 0,
+            state: 0,
+            rep0: 0,
+            rep1: 0,
+            rep2: 0,
+            rep3: 0,
+            rc: Rc { range: 0, code: 0, pos: 0 },
+        }
+    }
+
+    /// Sets the literal and position parameters.
+    fn set_props(&mut self, lc: u32, lp: u32, pb: u32) {
+        self.lc = lc
+        self.lp = lp
+        self.pb = pb
+    }
+
+    /// Resets the probabilities, the state, and the distances.
+    fn reset(&mut self) {
+        let n = LITERAL + (0x300 << ((self.lc + self.lp) as usize))
+        self.probs.clear()
+        self.probs.reserve(n)
+        let mut i: usize = 0
+        while i < n {
+            self.probs.push(1024)
+            i = i + 1
+        }
+        self.state = 0
+        self.rep0 = 0
+        self.rep1 = 0
+        self.rep2 = 0
+        self.rep3 = 0
+    }
+
+    /// Whether the range decoder ended cleanly (its code is zero).
+    fn finished_cleanly(&self): bool {
+        self.rc.code == 0
+    }
+
+    /// Decodes a length with the length coder at `base`.
+    priv fn length(&mut self, base: usize, ps: usize, src: [u8]): u32 {
+        if self.rc.bit(&mut self.probs, base, src) == 0 {
+            return self.rc.tree(&mut self.probs, base + 2 + ps * 8, 3, src)
+        }
+        if self.rc.bit(&mut self.probs, base + 1, src) == 0 {
+            return 8 + self.rc.tree(&mut self.probs, base + 130 + ps * 8, 3, src)
+        }
+        16 + self.rc.tree(&mut self.probs, base + 258, 8, src)
+    }
+
+    /// Decodes a match distance (minus one) for a match of (zero-based) length `len`.
+    priv fn distance(&mut self, len: u32, src: [u8]): u32 {
+        let ls: usize = if len > 3 { 3 } else { len as usize }
+        let slot = self.rc.tree(&mut self.probs, POS_SLOT + ls * 64, 6, src)
+        if slot < 4 {
+            return slot
+        }
+        let nd = (slot >> 1) - 1
+        let mut dist = (2 | (slot & 1)) << nd
+        if slot < 14 {
+            dist = dist + self.rc.reverse(&mut self.probs, SPEC_POS + ((dist - slot) as usize), nd, src)
+        } else {
+            dist = dist + (self.rc.direct(nd - 4, src) << 4)
+            dist = dist + self.rc.reverse(&mut self.probs, ALIGN, 4, src)
+        }
+        dist
+    }
+
+    /// Decodes packets from `src` (at `self.rc.pos`) into `win`. It stops when the output reaches `soft` (at a packet
+    /// boundary), when the input position passes `in_stop`, when the output reaches `hard` exactly, or at the end
+    /// marker. A match may not reach before `dict_start` (the last dictionary reset) or beyond `dict_size`, and may
+    /// not run past `hard`.
+    fn decode(
+        &mut self,
+        src: [u8],
+        win: &mut Window,
+        dict_start: u64,
+        dict_size: u32,
+        soft: u64,
+        hard: u64,
+        in_stop: usize,
+    ): Result<u8, CompressError> {
+        let pb_mask: u64 = (1 << (self.pb as u64)) - 1
+        let lp_mask: u64 = (1 << (self.lp as u64)) - 1
+        let lc = self.lc
+        let mut total = win.total()
+        loop {
+            if total >= hard {
+                return Result.Ok(STOP_END)
+            }
+            if total >= soft {
+                return Result.Ok(STOP_SOFT)
+            }
+            if self.rc.pos > in_stop {
+                return Result.Ok(STOP_INPUT)
+            }
+            let ps = (total & pb_mask) as usize
+            let state = self.state
+            if self.rc.bit(&mut self.probs, IS_MATCH + (state << 4) + ps, src) == 0 {
+                // A literal.
+                let n = win.buf.len()
+                let prev: u32 = if total > dict_start { win.buf[n - 1] as u32 } else { 0 }
+                let lit_state = ((((total & lp_mask) as u32) << lc) + (prev >> (8 - lc))) as usize
+                let base = LITERAL + 0x300 * lit_state
+                let mut sym: u32 = 1
+                if state >= 7 {
+                    let back = (self.rep0 as usize) + 1
+                    if back > n {
+                        return Result.Err(corrupt(FORMAT, "a distance reaches before the start of the output"))
+                    }
+                    let mut mb = win.buf[n - back] as u32
+                    while sym < 0x100 {
+                        let match_bit = (mb >> 7) & 1
+                        mb = mb << 1
+                        let b = self.rc.bit(&mut self.probs, base + (((1 + match_bit) << 8) + sym) as usize, src)
+                        sym = (sym << 1) | b
+                        if match_bit != b {
+                            break
+                        }
+                    }
+                }
+                while sym < 0x100 {
+                    sym = (sym << 1) | self.rc.bit(&mut self.probs, base + (sym as usize), src)
+                }
+                win.buf.push((sym - 0x100) as u8)
+                self.state = LIT_NEXT[state]
+                total = total + 1
+                continue
+            }
+            let mut len: u32 = 0
+            if self.rc.bit(&mut self.probs, IS_REP + state, src) != 0 {
+                if total == dict_start {
+                    return Result.Err(corrupt(FORMAT, "a repeated match before any output"))
+                }
+                if self.rc.bit(&mut self.probs, IS_REP_G0 + state, src) == 0 {
+                    if self.rc.bit(&mut self.probs, IS_REP0_LONG + (state << 4) + ps, src) == 0 {
+                        // A one-byte repeat of the last distance.
+                        self.state = if state < 7 { 9 } else { 11 }
+                        if (self.rep0 as u64) >= total - dict_start {
+                            return Result.Err(corrupt(FORMAT, "a distance reaches before the start of the output"))
+                        }
+                        let n = win.buf.len()
+                        let v = win.buf[n - (self.rep0 as usize) - 1]
+                        win.buf.push(v)
+                        total = total + 1
+                        continue
+                    }
+                } else {
+                    let mut dist: u32 = 0
+                    if self.rc.bit(&mut self.probs, IS_REP_G1 + state, src) == 0 {
+                        dist = self.rep1
+                    } else {
+                        if self.rc.bit(&mut self.probs, IS_REP_G2 + state, src) == 0 {
+                            dist = self.rep2
+                        } else {
+                            dist = self.rep3
+                            self.rep3 = self.rep2
+                        }
+                        self.rep2 = self.rep1
+                    }
+                    self.rep1 = self.rep0
+                    self.rep0 = dist
+                }
+                len = self.length(REP_LEN, ps, src)
+                self.state = if state < 7 { 8 } else { 11 }
+            } else {
+                self.rep3 = self.rep2
+                self.rep2 = self.rep1
+                self.rep1 = self.rep0
+                len = self.length(LEN, ps, src)
+                self.state = if state < 7 { 7 } else { 10 }
+                self.rep0 = self.distance(len, src)
+                if self.rep0 == 0xFFFFFFFF {
+                    return Result.Ok(STOP_MARKER)
+                }
+                if self.rep0 >= dict_size {
+                    return Result.Err(corrupt(FORMAT, "a distance is beyond the dictionary size"))
+                }
+            }
+            if (self.rep0 as u64) >= total - dict_start {
+                return Result.Err(corrupt(FORMAT, "a distance reaches before the start of the output"))
+            }
+            let count = (len + 2) as u64
+            if total + count > hard {
+                return Result.Err(corrupt(FORMAT, "a match runs past the end of the data"))
+            }
+            let count = count as usize
+            let from = win.buf.len() - (self.rep0 as usize) - 1
+            win.buf.reserve(count)
+            let mut k: usize = 0
+            while k < count {
+                let v = win.buf[from + k]
+                win.buf.push(v)
+                k = k + 1
+            }
+            total = total + (count as u64)
+        }
+    }
+}
+
+/// The dictionary size an LZMA2 properties byte names.
+priv fn lzma2_dict_size(b: u8): Result<u32, CompressError> {
+    if b > 40 {
+        return Result.Err(corrupt("xz", "invalid LZMA2 dictionary size"))
+    }
+    if b == 40 {
+        return Result.Ok(0xFFFFFFFF)
+    }
+    Result.Ok((2 | ((b as u32) & 1)) << ((b as u32) / 2 + 11))
+}
+
+// What `Lzma2.run` does next.
+priv const L2_CONTROL: u8 = 0
+priv const L2_RAW: u8 = 1
+priv const L2_LZMA: u8 = 2
+priv const L2_DONE: u8 = 3
+
+/// An LZMA2 stream (a sequence of chunks) being decoded.
+priv struct Lzma2 {
+    lz: Lzma,
+    dict_size: u32,
+    state: u8,
+    chunk: List<u8>,
+    // The current chunk: what is left of an uncompressed one, or where a compressed one's output ends.
+    raw_left: usize,
+    end: u64,
+    dict_start: u64,
+    need_dict_reset: bool,
+    need_props: bool,
+}
+
+Lzma2 {
+    fn new(dict_size: u32): Lzma2 {
+        Lzma2 {
+            lz: Lzma.new(),
+            dict_size: dict_size,
+            state: L2_CONTROL,
+            chunk: List<u8>.new(),
+            raw_left: 0,
+            end: 0,
+            dict_start: 0,
+            need_dict_reset: true,
+            need_props: true,
+        }
+    }
+
+    fn done(&self): bool {
+        self.state == L2_DONE
+    }
+
+    /// Decodes chunks from `inp` into `win` until at least `target` bytes are pending or the stream's end.
+    fn run<R: Read>(&mut self, inp: &mut Input<R>, win: &mut Window, target: usize): Result<(), CompressError> {
+        loop {
+            if self.state == L2_DONE || win.pending() >= target {
+                return Result.Ok(())
+            }
+            if self.state == L2_CONTROL {
+                self.control(inp, win)?
+            } else if self.state == L2_RAW {
+                let want = target - win.pending()
+                let n = if self.raw_left < want { self.raw_left } else { want }
+                inp.read_into(&mut win.buf, n, "xz")?
+                self.raw_left = self.raw_left - n
+                if self.raw_left == 0 {
+                    self.state = L2_CONTROL
+                }
+            } else {
+                let total = win.total()
+                let want = (target - win.pending()) as u64
+                let soft = if want > self.end - total { self.end } else { total + want }
+                let stop = self.lz.decode(
+                    self.chunk.as_slice(),
+                    win,
+                    self.dict_start,
+                    self.dict_size,
+                    soft,
+                    self.end,
+                    usize.MAX,
+                )?
+                if self.lz.rc.pos > self.chunk.len() {
+                    return Result.Err(truncated("xz"))
+                }
+                if stop == STOP_MARKER {
+                    return Result.Err(corrupt("xz", "an LZMA2 chunk has an end marker"))
+                }
+                if stop == STOP_END {
+                    if self.lz.rc.pos != self.chunk.len() || !self.lz.finished_cleanly() {
+                        return Result.Err(corrupt("xz", "an LZMA2 chunk's sizes do not match its data"))
+                    }
+                    self.state = L2_CONTROL
+                }
+            }
+        }
+    }
+
+    /// Reads a chunk's control byte and header (and a compressed chunk's data).
+    priv fn control<R: Read>(&mut self, inp: &mut Input<R>, win: &mut Window): Result<(), CompressError> {
+        let c = inp.byte("xz")? as u32
+        if c == 0 {
+            self.state = L2_DONE
+            return Result.Ok(())
+        }
+        if c == 1 || c == 2 {
+            if c == 1 {
+                self.dict_start = win.total()
+                self.need_dict_reset = false
+            } else if self.need_dict_reset {
+                return Result.Err(corrupt("xz", "the first LZMA2 chunk does not reset the dictionary"))
+            }
+            let size = (inp.u16_be("xz")? as usize) + 1
+            self.raw_left = size
+            self.state = L2_RAW
+            return Result.Ok(())
+        }
+        if c < 0x80 {
+            return Result.Err(corrupt("xz", "invalid LZMA2 control byte"))
+        }
+        let reset = (c >> 5) & 3
+        if reset == 3 {
+            self.dict_start = win.total()
+            self.need_dict_reset = false
+        } else if self.need_dict_reset {
+            return Result.Err(corrupt("xz", "the first LZMA2 chunk does not reset the dictionary"))
+        }
+        let unpacked = (((c & 0x1F) as u64) << 16) + (inp.u16_be("xz")? as u64) + 1
+        let packed = (inp.u16_be("xz")? as usize) + 1
+        if reset >= 2 {
+            let (lc, lp, pb) = split_props(inp.byte("xz")? as u32)?
+            if lc + lp > 4 {
+                return Result.Err(corrupt("xz", "LZMA2 properties with lc + lp above 4"))
+            }
+            self.lz.set_props(lc, lp, pb)
+            self.need_props = false
+        } else if self.need_props {
+            return Result.Err(corrupt("xz", "an LZMA2 chunk lacks its properties"))
+        }
+        if reset >= 1 {
+            self.lz.reset()
+        }
+        self.chunk.clear()
+        inp.read_into(&mut self.chunk, packed, "xz")?
+        self.lz.rc.init(self.chunk.as_slice(), 0)?
+        self.end = win.total() + unpacked
+        self.state = L2_LZMA
+        Result.Ok(())
+    }
+}

@@ -1,0 +1,536 @@
+// The bzip2 decoder (spec/compress.md, CMP16): an MSB-first bit reader, the block's Huffman tables, the MTF and
+// run-length stages, the inverse Burrows-Wheeler transform, and the final run-length stage, with the block and stream
+// CRCs. Streams may be concatenated (as pbzip2 writes them).
+
+use errors.{CompressError, bad_checksum, corrupt, truncated, unsupported}
+use huffman.Table
+use stream.{Input, Window}
+
+priv const FORMAT: str = "bzip2"
+
+priv const BLOCK_MAGIC: u64 = 0x314159265359
+priv const END_MAGIC: u64 = 0x177245385090
+
+priv fn make_crc_msb_table(): [u32; 256] {
+    let mut t: [u32; 256] = [0; 256]
+    let mut i: usize = 0
+    while i < 256 {
+        let mut c = (i as u32) << 24
+        let mut k = 0
+        while k < 8 {
+            if (c & 0x80000000) != 0 {
+                c = (c << 1) ^ 0x04C11DB7
+            } else {
+                c = c << 1
+            }
+            k = k + 1
+        }
+        t[i] = c
+        i = i + 1
+    }
+    t
+}
+
+priv const CRC_MSB_DATA: [u32; 256] = make_crc_msb_table()
+// The MSB-first CRC-32 bzip2 uses (polynomial 0x04C11DB7, not reflected).
+priv static CRC_MSB: [u32; 256] = CRC_MSB_DATA
+
+/// Adds `data` to the bzip2 CRC `crc` (before its final inversion).
+priv fn crc_msb_update(crc: u32, data: [u8]): u32 {
+    let mut c = crc
+    let mut i: usize = 0
+    while i < data.len() {
+        c = (c << 8) ^ CRC_MSB[((c >> 24) ^ (data[i] as u32)) as usize]
+        i = i + 1
+    }
+    c
+}
+
+/// An MSB-first bit reader: bits come from the high end of each byte first.
+priv struct MsbBits<R: Read> {
+    inp: Input<R>,
+    acc: u64,
+    n: u32,
+}
+
+MsbBits<R> where R: Read {
+    fn new(inp: Input<R>): MsbBits<R> {
+        MsbBits { inp: inp, acc: 0, n: 0 }
+    }
+
+    /// Loads bytes until at least 57 bits are held or the input ends.
+    fn refill(&mut self): Result<(), CompressError> {
+        while self.n <= 56 {
+            let pos = self.inp.pos
+            if pos < self.inp.buf.len() {
+                self.acc = (self.acc << 8) | (self.inp.buf[pos] as u64)
+                self.inp.pos = pos + 1
+                self.n = self.n + 8
+            } else {
+                match self.inp.next_byte()? {
+                    Option.Some(b) => {
+                        self.acc = (self.acc << 8) | (b as u64)
+                        self.n = self.n + 8
+                    }
+                    Option.None => { return Result.Ok(()) }
+                }
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// Takes `k` bits (at most 32).
+    fn bits(&mut self, k: u32): Result<u32, CompressError> {
+        if self.n < k {
+            self.refill()?
+            if self.n < k {
+                return Result.Err(truncated(FORMAT))
+            }
+        }
+        self.n = self.n - k
+        Result.Ok(((self.acc >> (self.n as u64)) & ((1 << (k as u64)) - 1)) as u32)
+    }
+
+    fn bit(&mut self): Result<bool, CompressError> {
+        Result.Ok(self.bits(1)? == 1)
+    }
+
+    /// Decodes a symbol with an MSB-first table from `build_msb_table`.
+    fn symbol(&mut self, table: &Table, max_len: u32): Result<u32, CompressError> {
+        if self.n < max_len {
+            self.refill()?
+        }
+        // Peek `max_len` bits, padding with zeros past the end of the input.
+        let have = if self.n < max_len { self.n } else { max_len }
+        let peek = ((self.acc >> ((self.n - have) as u64)) & ((1 << (have as u64)) - 1)) << ((max_len - have) as u64)
+        let t = table.entries.as_slice()
+        let p = table.primary
+        let mut e = t[(peek >> ((max_len - p) as u64)) as usize]
+        if (e & 0x100) != 0 {
+            let sub = e & 0xff
+            let idx = (peek >> ((max_len - p - sub) as u64)) & ((1 << (sub as u64)) - 1)
+            e = t[((e >> 16) as usize) + (idx as usize)]
+        }
+        let len = e & 0xff
+        if len == 0 {
+            return Result.Err(corrupt(FORMAT, "invalid Huffman code"))
+        }
+        if len > self.n {
+            return Result.Err(truncated(FORMAT))
+        }
+        self.n = self.n - len
+        Result.Ok(e >> 16)
+    }
+
+    /// Drops the bits up to the next byte boundary and gives the whole bytes held back to the input.
+    fn align(&mut self) {
+        self.n = self.n - (self.n & 7)
+        let whole = (self.n >> 3) as usize
+        self.inp.unread(whole)
+        self.acc = 0
+        self.n = 0
+    }
+}
+
+/// A decode table for MSB-first canonical codes with lengths `lengths` (1 to 20, 0 unused). The first level is
+/// indexed by the next `primary` bits; longer codes link to second-level tables. Oversubscribed lengths are `None`.
+priv fn build_msb_table(lengths: [u8], primary: u32): Option<(Table, u32)> {
+    let mut count: [u32; 21] = [0; 21]
+    let mut max_len: u32 = 0
+    let mut i: usize = 0
+    while i < lengths.len() {
+        let l = lengths[i] as u32
+        if l > 20 {
+            return Option.None
+        }
+        count[l as usize] = count[l as usize] + 1
+        if l > max_len {
+            max_len = l
+        }
+        i = i + 1
+    }
+    count[0] = 0
+    let mut left: i64 = 1
+    let mut l: usize = 1
+    while l <= 20 {
+        left = left * 2 - (count[l] as i64)
+        if left < 0 {
+            return Option.None
+        }
+        l = l + 1
+    }
+    let mut next: [u32; 21] = [0; 21]
+    let mut code: u32 = 0
+    l = 1
+    while l <= 20 {
+        code = (code + count[l - 1]) << 1
+        next[l] = code
+        l = l + 1
+    }
+    let prim = if max_len < primary { max_len } else { primary }
+    let size: usize = 1 << (prim as usize)
+    let mut entries = List<u32>.with_capacity(size)
+    i = 0
+    while i < size {
+        entries.push(0)
+        i = i + 1
+    }
+    let sub_bits = max_len - prim
+    let mut sym: usize = 0
+    while sym < lengths.len() {
+        let len = lengths[sym] as u32
+        if len == 0 {
+            sym = sym + 1
+            continue
+        }
+        let c = next[len as usize]
+        next[len as usize] = c + 1
+        let entry = ((sym as u32) << 16) | len
+        if len <= prim {
+            let start = (c << (prim - len)) as usize
+            let span: usize = 1 << ((prim - len) as usize)
+            let mut k: usize = 0
+            while k < span {
+                entries[start + k] = entry
+                k = k + 1
+            }
+        } else {
+            let rest = len - prim
+            let prefix = (c >> rest) as usize
+            let mut link = entries[prefix]
+            if (link & 0x100) == 0 {
+                let offset = entries.len() as u32
+                let mut j: usize = 0
+                while j < (1 << (sub_bits as usize)) {
+                    entries.push(0)
+                    j = j + 1
+                }
+                link = (offset << 16) | 0x100 | sub_bits
+                entries[prefix] = link
+            }
+            let base = (link >> 16) as usize
+            let start = ((c & ((1 << rest) - 1)) << (sub_bits - rest)) as usize
+            let span: usize = 1 << ((sub_bits - rest) as usize)
+            let mut k: usize = 0
+            while k < span {
+                entries[base + start + k] = entry
+                k = k + 1
+            }
+        }
+        sym = sym + 1
+    }
+    Option.Some((Table { entries: entries, primary: prim }, max_len))
+}
+
+/// A bzip2 stream (or several, concatenated) being decoded from an input into a window.
+priv struct Bzip2Decoder<R: Read> {
+    bits: MsbBits<R>,
+    win: Window,
+    // The block size limit of the current stream (its level times 100,000), or 0 before a stream header.
+    max_block: usize,
+    combined: u32,
+    streams: u32,
+    done: bool,
+    tt: List<u32>,
+}
+
+Bzip2Decoder<R> where R: Read {
+    fn new(inp: Input<R>, one_shot: bool): Bzip2Decoder<R> {
+        Bzip2Decoder {
+            bits: MsbBits.new(inp),
+            win: Window.new(0, one_shot),
+            max_block: 0,
+            combined: 0,
+            streams: 0,
+            done: false,
+            tt: List<u32>.new(),
+        }
+    }
+
+    /// Decodes whole blocks until at least `target` bytes are pending or the input ends.
+    fn run(&mut self, target: usize): Result<(), CompressError> {
+        while !self.done && self.win.pending() < target {
+            if self.max_block == 0 {
+                self.stream_header()?
+            } else {
+                self.block()?
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn stream_header(&mut self): Result<(), CompressError> {
+        if self.streams > 0 {
+            // Another stream may follow; the end of the input ends the data.
+            if self.bits.inp.at_end()? {
+                self.done = true
+                return Result.Ok(())
+            }
+        }
+        let b = self.bits.bits(8)?
+        let z = self.bits.bits(8)?
+        let h = self.bits.bits(8)?
+        if b != 0x42 || z != 0x5A || h != 0x68 {
+            return Result.Err(corrupt(FORMAT, "not bzip2 data (bad magic bytes)"))
+        }
+        let level = self.bits.bits(8)?
+        if level < 0x31 || level > 0x39 {
+            return Result.Err(corrupt(FORMAT, "invalid block size in the stream header"))
+        }
+        self.max_block = ((level - 0x30) as usize) * 100000
+        self.combined = 0
+        self.streams = self.streams + 1
+        Result.Ok(())
+    }
+
+    priv fn block(&mut self): Result<(), CompressError> {
+        let magic = ((self.bits.bits(24)? as u64) << 24) | (self.bits.bits(24)? as u64)
+        if magic == END_MAGIC {
+            let stored = self.bits.bits(32)?
+            if stored != self.combined {
+                return Result.Err(bad_checksum(FORMAT))
+            }
+            self.bits.align()
+            self.max_block = 0
+            return Result.Ok(())
+        }
+        if magic != BLOCK_MAGIC {
+            return Result.Err(corrupt(FORMAT, "bad block magic bytes"))
+        }
+        let stored_crc = self.bits.bits(32)?
+        if self.bits.bit()? {
+            return Result.Err(unsupported(FORMAT, "randomised blocks"))
+        }
+        let orig = self.bits.bits(24)? as usize
+        // The bytes in use.
+        let mut seq = List<u8>.new()
+        let used = self.bits.bits(16)?
+        let mut i: u32 = 0
+        while i < 16 {
+            if (used & (0x8000 >> i)) != 0 {
+                let group = self.bits.bits(16)?
+                let mut j: u32 = 0
+                while j < 16 {
+                    if (group & (0x8000 >> j)) != 0 {
+                        seq.push((i * 16 + j) as u8)
+                    }
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+        if seq.len() == 0 {
+            return Result.Err(corrupt(FORMAT, "a block uses no bytes"))
+        }
+        let alpha = seq.len() + 2
+        let groups = self.bits.bits(3)? as usize
+        if groups < 2 || groups > 6 {
+            return Result.Err(corrupt(FORMAT, "invalid number of Huffman tables"))
+        }
+        let nsel = self.bits.bits(15)? as usize
+        if nsel == 0 {
+            return Result.Err(corrupt(FORMAT, "a block has no selectors"))
+        }
+        let mut order = List<u8>.new()
+        let mut g: usize = 0
+        while g < groups {
+            order.push(g as u8)
+            g = g + 1
+        }
+        let mut selectors = List<u8>.with_capacity(nsel)
+        let mut s: usize = 0
+        while s < nsel {
+            let mut j: usize = 0
+            while self.bits.bit()? {
+                j = j + 1
+                if j >= groups {
+                    return Result.Err(corrupt(FORMAT, "an invalid selector"))
+                }
+            }
+            // Undo the move-to-front coding of the selectors.
+            let v = order[j]
+            let mut m = j
+            while m > 0 {
+                order[m] = order[m - 1]
+                m = m - 1
+            }
+            order[0] = v
+            // bzip2 1.0.8 reads at most 18002 selectors and ignores the rest.
+            if s < 18002 {
+                selectors.push(v)
+            }
+            s = s + 1
+        }
+        let mut tables = List<Table>.new()
+        let mut maxes = List<u32>.new()
+        g = 0
+        while g < groups {
+            let mut lens = List<u8>.with_capacity(alpha)
+            let mut cur = self.bits.bits(5)? as i32
+            let mut k: usize = 0
+            while k < alpha {
+                loop {
+                    if cur < 1 || cur > 20 {
+                        return Result.Err(corrupt(FORMAT, "an invalid code length"))
+                    }
+                    if !self.bits.bit()? {
+                        break
+                    }
+                    if self.bits.bit()? {
+                        cur = cur - 1
+                    } else {
+                        cur = cur + 1
+                    }
+                }
+                lens.push(cur as u8)
+                k = k + 1
+            }
+            match build_msb_table(lens.as_slice(), 10) {
+                Option.Some((t, m)) => {
+                    tables.push(t)
+                    maxes.push(m)
+                }
+                Option.None => { return Result.Err(corrupt(FORMAT, "an oversubscribed Huffman table")) }
+            }
+            g = g + 1
+        }
+        self.symbols(seq.as_slice(), selectors.as_slice(), tables.as_slice(), maxes.as_slice())?
+        let n = self.tt.len()
+        if orig >= n {
+            return Result.Err(corrupt(FORMAT, "the BWT origin is outside the block"))
+        }
+        let start = self.win.buf.len()
+        unbwt(&mut self.tt, &mut self.win.buf, orig)
+        let crc = !crc_msb_update(0xFFFFFFFF, self.win.buf[start..self.win.buf.len()])
+        if crc != stored_crc {
+            return Result.Err(bad_checksum(FORMAT))
+        }
+        self.combined = ((self.combined << 1) | (self.combined >> 31)) ^ crc
+        Result.Ok(())
+    }
+
+    /// Decodes the block's symbols, undoing the MTF and zero-run stages, into `tt` (one byte per entry).
+    priv fn symbols(&mut self, seq: [u8], selectors: [u8], tables: [Table], maxes: [u32]): Result<(), CompressError> {
+        let eob = (seq.len() + 1) as u32
+        let mut mtf = List<u8>.with_capacity(256)
+        let mut k: usize = 0
+        while k < 256 {
+            mtf.push(k as u8)
+            k = k + 1
+        }
+        self.tt.clear()
+        let max = self.max_block
+        let mut sel: usize = 0
+        let mut left: u32 = 0
+        let mut table: usize = 0
+        let mut run: usize = 0
+        let mut weight: usize = 0
+        loop {
+            if left == 0 {
+                if sel >= selectors.len() {
+                    return Result.Err(corrupt(FORMAT, "a block runs out of selectors"))
+                }
+                table = selectors[sel] as usize
+                sel = sel + 1
+                left = 50
+            }
+            left = left - 1
+            let sym = self.bits.symbol(&tables[table], maxes[table])?
+            if sym <= 1 {
+                if weight == 0 {
+                    weight = 1
+                }
+                run = run + (((sym + 1) as usize) * weight)
+                weight = weight << 1
+                if run > max {
+                    return Result.Err(corrupt(FORMAT, "a block is larger than its stream allows"))
+                }
+                continue
+            }
+            if weight > 0 {
+                let b = seq[mtf[0] as usize] as u32
+                if self.tt.len() + run > max {
+                    return Result.Err(corrupt(FORMAT, "a block is larger than its stream allows"))
+                }
+                let mut r: usize = 0
+                while r < run {
+                    self.tt.push(b)
+                    r = r + 1
+                }
+                run = 0
+                weight = 0
+            }
+            if sym == eob {
+                return Result.Ok(())
+            }
+            if sym > eob {
+                return Result.Err(corrupt(FORMAT, "an invalid symbol"))
+            }
+            let idx = (sym - 1) as usize
+            let v = mtf[idx]
+            let mut m = idx
+            while m > 0 {
+                mtf[m] = mtf[m - 1]
+                m = m - 1
+            }
+            mtf[0] = v
+            if self.tt.len() >= max {
+                return Result.Err(corrupt(FORMAT, "a block is larger than its stream allows"))
+            }
+            self.tt.push(seq[v as usize] as u32)
+        }
+    }
+}
+
+/// Inverts the Burrows-Wheeler transform of `tt` from row `orig`, undoing the first run-length stage into `out`.
+priv fn unbwt(tt: &mut List<u32>, out: &mut List<u8>, orig: usize) {
+    let n = tt.len()
+    let mut cf: [u32; 257] = [0; 257]
+    let mut i: usize = 0
+    while i < n {
+        let b = (tt[i] & 0xff) as usize
+        cf[b + 1] = cf[b + 1] + 1
+        i = i + 1
+    }
+    let mut b: usize = 1
+    while b <= 256 {
+        cf[b] = cf[b] + cf[b - 1]
+        b = b + 1
+    }
+    i = 0
+    while i < n {
+        let c = (tt[i] & 0xff) as usize
+        let at = cf[c] as usize
+        tt[at] = tt[at] | ((i as u32) << 8)
+        cf[c] = cf[c] + 1
+        i = i + 1
+    }
+    out.reserve(n)
+    let mut pos = tt[orig] >> 8
+    let mut last: u32 = 256
+    let mut same: u32 = 0
+    let mut k: usize = 0
+    while k < n {
+        let e = tt[pos as usize]
+        let byte = e & 0xff
+        pos = e >> 8
+        if same == 4 {
+            let mut r: u32 = 0
+            while r < byte {
+                out.push(last as u8)
+                r = r + 1
+            }
+            same = 0
+            last = 256
+        } else {
+            out.push(byte as u8)
+            if byte == last {
+                same = same + 1
+            } else {
+                last = byte
+                same = 1
+            }
+        }
+        k = k + 1
+    }
+}

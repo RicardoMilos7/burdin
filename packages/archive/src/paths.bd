@@ -1,0 +1,45 @@
+// Where an entry lands when an archive is unpacked (spec/archive.md, ARC3): the entry's path, split on `/` (and `\`,
+// which no archive should use as a name character), must stay inside the destination.
+
+use errors.ArchiveError
+
+/// The path under `dir` that entry `name` unpacks to. An absolute name, a drive letter, or a `..` component is
+/// `UnsafePath`; empty and `.` components are dropped.
+///
+/// ```
+/// # use archive
+/// # use archive.{safe_join}
+/// assert_eq(safe_join("out", "a/./b.txt").unwrap(), String.from("out/a/b.txt"))
+/// assert(safe_join("out", "../etc/passwd").is_err())
+/// assert(safe_join("out", "/etc/passwd").is_err())
+/// ```
+fn safe_join(dir: str, name: str): Result<String, ArchiveError> {
+    let unsafe_path = ArchiveError.UnsafePath { path: name.to_string() }
+    if name.starts_with("/") || name.starts_with("\\") {
+        return Result.Err(unsafe_path)
+    }
+    let mut out = dir.to_string()
+    for part in name.split("/") {
+        for piece in part.split("\\") {
+            if piece == "" || piece == "." {
+                continue
+            }
+            if piece == ".." || piece.contains(":") {
+                return Result.Err(unsafe_path)
+            }
+            if !out.ends_with("/") && out.len() > 0 {
+                out.push_str("/")
+            }
+            out.push_str(piece)
+        }
+    }
+    Result.Ok(out)
+}
+
+/// The directory part of `path` (everything before its last `/`), or "" when it has none.
+priv fn parent_of(path: str): String {
+    match path.rfind('/') {
+        Option.Some(i) => path[0..i].to_string(),
+        Option.None => String.new(),
+    }
+}

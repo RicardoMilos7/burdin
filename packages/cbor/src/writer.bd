@@ -1,0 +1,702 @@
+// CBOR encoder (RFC 8949): `Writer` implementing `std.serialize.Serializer`
+// with `EncodeMode.Standard` and `EncodeMode.Deterministic` (RFC 8949 section 4.2).
+
+use float16.{f64_to_f16_exact, f64_to_f32_exact}
+use types.{EncodeMode, Limits, Value}
+
+priv fn push_u16_be(out: &mut List<u8>, v: u16) {
+    out.push(((v >> 8) & 0xff) as u8)
+    out.push((v & 0xff) as u8)
+}
+
+priv fn push_u32_be(out: &mut List<u8>, v: u32) {
+    out.push(((v >> 24) & 0xff) as u8)
+    out.push(((v >> 16) & 0xff) as u8)
+    out.push(((v >> 8) & 0xff) as u8)
+    out.push((v & 0xff) as u8)
+}
+
+priv fn push_u64_be(out: &mut List<u8>, v: u64) {
+    out.push(((v >> 56) & 0xff) as u8)
+    out.push(((v >> 48) & 0xff) as u8)
+    out.push(((v >> 40) & 0xff) as u8)
+    out.push(((v >> 32) & 0xff) as u8)
+    out.push(((v >> 24) & 0xff) as u8)
+    out.push(((v >> 16) & 0xff) as u8)
+    out.push(((v >> 8) & 0xff) as u8)
+    out.push((v & 0xff) as u8)
+}
+
+priv fn push_bytes(out: &mut List<u8>, data: [u8]) {
+    let mut i: usize = 0
+    while i < data.len() {
+        out.push(data[i])
+        i = i + 1
+    }
+}
+
+/// Writes a CBOR head `(major << 5) | additional_info` using the shortest argument encoding.
+priv fn write_head(out: &mut List<u8>, major: u8, arg: u64) {
+    let m: u8 = major << 5
+    if arg <= 23 {
+        out.push(m | (arg as u8))
+    } else if arg <= 0xff {
+        out.push(m | 24)
+        out.push(arg as u8)
+    } else if arg <= 0xffff {
+        out.push(m | 25)
+        push_u16_be(out, arg as u16)
+    } else if arg <= 0xffffffff {
+        out.push(m | 26)
+        push_u32_be(out, arg as u32)
+    } else {
+        out.push(m | 27)
+        push_u64_be(out, arg)
+    }
+}
+
+/// Bytewise lexicographic comparison for RFC 8949 section 4.2.1 deterministic map key sorting.
+fn compare_bytes_lex(a: [u8], b: [u8]): i32 {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    let mut i: usize = 0
+    while i < min_len {
+        if a[i] < b[i] {
+            return -1
+        }
+        if a[i] > b[i] {
+            return 1
+        }
+        i = i + 1
+    }
+    if a.len() < b.len() {
+        -1
+    } else if a.len() > b.len() {
+        1
+    } else {
+        0
+    }
+}
+
+/// In-place insertion sort of `(key_bytes, val_bytes)` pairs by bytewise lexicographic key order.
+priv fn sort_encoded_entries(entries: &mut List<(List<u8>, List<u8>)>) {
+    let n = entries.len()
+    let mut i: usize = 1
+    while i < n {
+        let mut j = i
+        while j > 0 {
+            let cmp = compare_bytes_lex(entries[j - 1].0.as_slice(), entries[j].0.as_slice())
+            if cmp > 0 {
+                entries.swap(j - 1, j)
+                j = j - 1
+            } else {
+                break
+            }
+        }
+        i = i + 1
+    }
+}
+
+priv fn check_no_duplicate_keys(entries: &List<(List<u8>, List<u8>)>): Result<(), DeError> {
+    let mut i: usize = 1
+    while i < entries.len() {
+        if compare_bytes_lex(entries[i - 1].0.as_slice(), entries[i].0.as_slice()) == 0 {
+            return Result.Err(DeError.new("duplicate map key in deterministic CBOR"))
+        }
+        i = i + 1
+    }
+    Result.Ok(())
+}
+
+priv struct DetMapFrame {
+    entries: List<(List<u8>, List<u8>)>,
+    current_key: List<u8>,
+    has_key: bool,
+}
+
+/// In-memory CBOR encoder.
+struct Writer {
+    priv bufs: List<List<u8>>,
+    priv det_maps: List<DetMapFrame>,
+    priv mode: EncodeMode,
+    priv max_depth: usize,
+    priv depth: usize,
+}
+
+Writer {
+    /// Creates a `Writer` with `EncodeMode.Standard`.
+    fn new(): Writer {
+        Writer.with_mode(EncodeMode.Standard)
+    }
+
+    /// Creates a `Writer` with `EncodeMode.Deterministic` (RFC 8949 section 4.2).
+    fn deterministic(): Writer {
+        Writer.with_mode(EncodeMode.Deterministic)
+    }
+
+    /// Creates a `Writer` with the given `EncodeMode`.
+    fn with_mode(mode: EncodeMode): Writer {
+        let mut bufs = List<List<u8>>.with_capacity(4)
+        bufs.push(List<u8>.new())
+        Writer {
+            bufs,
+            det_maps: List<DetMapFrame>.new(),
+            mode,
+            max_depth: Limits.default().max_depth,
+            depth: 0,
+        }
+    }
+
+    /// Consumes the writer and returns the encoded CBOR bytes.
+    fn finish(self): List<u8> {
+        let mut bufs = self.bufs
+        bufs.pop().unwrap()
+    }
+
+    priv fn is_deterministic(&self): bool {
+        match self.mode {
+            EncodeMode.Deterministic => true,
+            EncodeMode.Standard => false,
+        }
+    }
+
+    priv fn cur_buf(&mut self): &mut List<u8> {
+        let idx = self.bufs.len() - 1
+        &mut self.bufs[idx]
+    }
+
+    priv fn push_slice(&mut self, data: [u8]) {
+        let idx = self.bufs.len() - 1
+        push_bytes(&mut self.bufs[idx], data)
+    }
+
+    priv fn enter_container(&mut self): Result<(), DeError> {
+        if self.depth >= self.max_depth {
+            return Result.Err(DeError.new(format("maximum nesting depth {} exceeded", self.max_depth)))
+        }
+        self.depth = self.depth + 1
+        Result.Ok(())
+    }
+
+    priv fn leave_container(&mut self) {
+        if self.depth > 0 {
+            self.depth = self.depth - 1
+        }
+    }
+
+    /// Writes major type 0 (unsigned integer).
+    fn write_unsigned(&mut self, v: u64) {
+        write_head(self.cur_buf(), 0, v)
+    }
+
+    /// Writes major type 1 (negative integer `-1 - n`).
+    fn write_negative(&mut self, n: u64) {
+        write_head(self.cur_buf(), 1, n)
+    }
+
+    /// Writes a signed `i64` as major type 0 (non-negative) or major type 1 (negative).
+    fn write_i64(&mut self, v: i64) {
+        if v >= 0 {
+            self.write_unsigned(v as u64)
+        } else {
+            let n: u64 = (-(v + 1)) as u64
+            self.write_negative(n)
+        }
+    }
+
+    /// Writes major type 2 (definite-length byte string).
+    fn write_bytes(&mut self, data: [u8]) {
+        let out = self.cur_buf()
+        write_head(out, 2, data.len() as u64)
+        push_bytes(out, data)
+    }
+
+    /// Writes major type 3 (definite-length UTF-8 text string).
+    fn write_text(&mut self, s: str) {
+        let bytes = s.as_bytes()
+        let out = self.cur_buf()
+        write_head(out, 3, bytes.len() as u64)
+        push_bytes(out, bytes)
+    }
+
+    /// Writes major type 4 (definite-length array header).
+    fn write_array_header(&mut self, len: usize) {
+        write_head(self.cur_buf(), 4, len as u64)
+    }
+
+    /// Writes major type 5 (definite-length map header).
+    fn write_map_header(&mut self, len: usize) {
+        write_head(self.cur_buf(), 5, len as u64)
+    }
+
+    /// Writes major type 6 (semantic tag header).
+    fn write_tag(&mut self, tag: u64) {
+        write_head(self.cur_buf(), 6, tag)
+    }
+
+    /// Writes major type 7, simple value `false` (20) or `true` (21).
+    fn write_bool(&mut self, v: bool) {
+        if v {
+            self.cur_buf().push(0xf5)
+        } else {
+            self.cur_buf().push(0xf4)
+        }
+    }
+
+    /// Writes major type 7, simple value `null` (22).
+    fn write_null(&mut self) {
+        self.cur_buf().push(0xf6)
+    }
+
+    /// Writes major type 7, simple value `undefined` (23).
+    fn write_undefined(&mut self) {
+        self.cur_buf().push(0xf7)
+    }
+
+    /// Writes major type 7, simple value (`0..=19` or `32..=255`).
+    fn write_simple(&mut self, simple: u8): Result<(), DeError> {
+        if simple >= 24 && simple <= 31 {
+            return Result.Err(DeError.new(format("reserved CBOR simple value: {simple}")))
+        }
+        let out = self.cur_buf()
+        if simple <= 23 {
+            out.push(0xe0 | simple)
+        } else {
+            out.push(0xf8)
+            out.push(simple)
+        }
+        Result.Ok(())
+    }
+
+    /// Writes an IEEE 754 binary16 float (`0xf9` + 2 bytes).
+    fn write_f16(&mut self, bits: u16) {
+        let out = self.cur_buf()
+        out.push(0xf9)
+        push_u16_be(out, bits)
+    }
+
+    /// Writes an IEEE 754 binary32 float (`0xfa` + 4 bytes).
+    fn write_f32(&mut self, v: f32) {
+        let out = self.cur_buf()
+        out.push(0xfa)
+        push_u32_be(out, v.to_bits())
+    }
+
+    /// Writes an IEEE 754 binary64 float (`0xfb` + 8 bytes).
+    fn write_f64(&mut self, v: f64) {
+        let out = self.cur_buf()
+        out.push(0xfb)
+        push_u64_be(out, v.to_bits())
+    }
+
+    /// Writes `v` using the shortest lossless IEEE 754 representation (f16 -> f32 -> f64).
+    /// Any NaN is encoded as canonical quiet f16 NaN `0xf97e00` (RFC 8949 section 4.2.1).
+    fn write_float_shortest(&mut self, v: f64) {
+        match f64_to_f16_exact(v) {
+            Option.Some(bits) => {
+                self.write_f16(bits)
+                return
+            }
+            Option.None => {}
+        }
+        match f64_to_f32_exact(v) {
+            Option.Some(f) => {
+                self.write_f32(f)
+                return
+            }
+            Option.None => {}
+        }
+        self.write_f64(v)
+    }
+
+    /// Starts an indefinite-length byte string (`0x5f`). Rejected in `Deterministic` mode.
+    fn begin_indef_bytes(&mut self): Result<(), DeError> {
+        if self.is_deterministic() {
+            return Result.Err(DeError.new("indefinite-length byte string forbidden in deterministic CBOR"))
+        }
+        self.cur_buf().push(0x5f)
+        Result.Ok(())
+    }
+
+    /// Starts an indefinite-length text string (`0x7f`). Rejected in `Deterministic` mode.
+    fn begin_indef_text(&mut self): Result<(), DeError> {
+        if self.is_deterministic() {
+            return Result.Err(DeError.new("indefinite-length text string forbidden in deterministic CBOR"))
+        }
+        self.cur_buf().push(0x7f)
+        Result.Ok(())
+    }
+
+    /// Starts an indefinite-length array (`0x9f`). Rejected in `Deterministic` mode.
+    fn begin_indef_array(&mut self): Result<(), DeError> {
+        if self.is_deterministic() {
+            return Result.Err(DeError.new("indefinite-length array forbidden in deterministic CBOR"))
+        }
+        self.enter_container()?
+        self.cur_buf().push(0x9f)
+        Result.Ok(())
+    }
+
+    /// Starts an indefinite-length map (`0xbf`). Rejected in `Deterministic` mode.
+    fn begin_indef_map(&mut self): Result<(), DeError> {
+        if self.is_deterministic() {
+            return Result.Err(DeError.new("indefinite-length map forbidden in deterministic CBOR"))
+        }
+        self.enter_container()?
+        self.cur_buf().push(0xbf)
+        Result.Ok(())
+    }
+
+    /// Writes the break stop code (`0xff`). Rejected in `Deterministic` mode.
+    fn write_break(&mut self): Result<(), DeError> {
+        if self.is_deterministic() {
+            return Result.Err(DeError.new("break stop code forbidden in deterministic CBOR"))
+        }
+        self.cur_buf().push(0xff)
+        Result.Ok(())
+    }
+
+    /// Writes a dynamic `Value` (all major types 0-7).
+    fn write_value(&mut self, value: &Value): Result<(), DeError> {
+        match *value {
+            Value.Unsigned(v) => {
+                self.write_unsigned(v)
+                Result.Ok(())
+            }
+            Value.Negative(n) => {
+                self.write_negative(n)
+                Result.Ok(())
+            }
+            Value.Bytes(b) => {
+                self.write_bytes(b.as_slice())
+                Result.Ok(())
+            }
+            Value.Text(s) => {
+                self.write_text(s.as_str())
+                Result.Ok(())
+            }
+            Value.Array(items) => {
+                self.enter_container()?
+                self.write_array_header(items.len())
+                let mut i: usize = 0
+                while i < items.len() {
+                    self.write_value(&items[i])?
+                    i = i + 1
+                }
+                self.leave_container()
+                Result.Ok(())
+            }
+            Value.Map(entries) => {
+                self.enter_container()?
+                if self.is_deterministic() {
+                    let mut encoded = List<(List<u8>, List<u8>)>.with_capacity(entries.len())
+                    let mut i: usize = 0
+                    while i < entries.len() {
+                        let mut kw = Writer.with_mode(self.mode)
+                        kw.max_depth = self.max_depth
+                        kw.depth = self.depth
+                        kw.write_value(&entries[i].0)?
+                        let kbytes = kw.finish()
+
+                        let mut vw = Writer.with_mode(self.mode)
+                        vw.max_depth = self.max_depth
+                        vw.depth = self.depth
+                        vw.write_value(&entries[i].1)?
+                        let vbytes = vw.finish()
+
+                        encoded.push((kbytes, vbytes))
+                        i = i + 1
+                    }
+                    sort_encoded_entries(&mut encoded)
+                    check_no_duplicate_keys(&encoded)?
+                    self.write_map_header(encoded.len())
+                    let mut j: usize = 0
+                    while j < encoded.len() {
+                        self.push_slice(encoded[j].0.as_slice())
+                        self.push_slice(encoded[j].1.as_slice())
+                        j = j + 1
+                    }
+                } else {
+                    self.write_map_header(entries.len())
+                    let mut i: usize = 0
+                    while i < entries.len() {
+                        self.write_value(&entries[i].0)?
+                        self.write_value(&entries[i].1)?
+                        i = i + 1
+                    }
+                }
+                self.leave_container()
+                Result.Ok(())
+            }
+            Value.Tag(tag, inner) => {
+                if inner.len() != 1 {
+                    return Result.Err(DeError.new("CBOR Tag value must wrap exactly one inner item"))
+                }
+                self.enter_container()?
+                self.write_tag(tag)
+                self.write_value(&inner[0])?
+                self.leave_container()
+                Result.Ok(())
+            }
+            Value.Bool(v) => {
+                self.write_bool(v)
+                Result.Ok(())
+            }
+            Value.Null => {
+                self.write_null()
+                Result.Ok(())
+            }
+            Value.Undefined => {
+                self.write_undefined()
+                Result.Ok(())
+            }
+            Value.Simple(s) => self.write_simple(s),
+            Value.Float16(bits) => {
+                if self.is_deterministic() {
+                    let v = float16.f16_to_f64(bits)
+                    self.write_float_shortest(v)
+                } else {
+                    self.write_f16(bits)
+                }
+                Result.Ok(())
+            }
+            Value.Float32(v) => {
+                if self.is_deterministic() {
+                    self.write_float_shortest(v as f64)
+                } else {
+                    self.write_f32(v)
+                }
+                Result.Ok(())
+            }
+            Value.Float64(v) => {
+                if self.is_deterministic() {
+                    self.write_float_shortest(v)
+                } else {
+                    self.write_f64(v)
+                }
+                Result.Ok(())
+            }
+        }
+    }
+
+    priv fn begin_det_map(&mut self, len: usize): Result<(), DeError> {
+        self.enter_container()?
+        if self.is_deterministic() {
+            self.det_maps.push(DetMapFrame {
+                entries: List<(List<u8>, List<u8>)>.with_capacity(len),
+                current_key: List<u8>.new(),
+                has_key: false,
+            })
+        } else {
+            self.write_map_header(len)
+        }
+        Result.Ok(())
+    }
+
+    priv fn det_map_key(&mut self, key: str): Result<(), DeError> {
+        if self.is_deterministic() {
+            let fidx = self.det_maps.len() - 1
+            if self.det_maps[fidx].has_key {
+                let val_bytes = self.bufs.pop().unwrap()
+                let prev_key = self.det_maps[fidx].current_key.clone()
+                self.det_maps[fidx].entries.push((prev_key, val_bytes))
+            }
+            let mut key_bytes = List<u8>.new()
+            let raw = key.as_bytes()
+            write_head(&mut key_bytes, 3, raw.len() as u64)
+            push_bytes(&mut key_bytes, raw)
+            self.det_maps[fidx].current_key = key_bytes
+            self.det_maps[fidx].has_key = true
+            self.bufs.push(List<u8>.new())
+        } else {
+            self.write_text(key)
+        }
+        Result.Ok(())
+    }
+
+    priv fn end_det_map(&mut self): Result<(), DeError> {
+        if self.is_deterministic() {
+            let mut frame = self.det_maps.pop().unwrap()
+            if frame.has_key {
+                let val_bytes = self.bufs.pop().unwrap()
+                frame.entries.push((frame.current_key, val_bytes))
+            }
+            sort_encoded_entries(&mut frame.entries)
+            check_no_duplicate_keys(&frame.entries)?
+            self.write_map_header(frame.entries.len())
+            let mut i: usize = 0
+            while i < frame.entries.len() {
+                self.push_slice(frame.entries[i].0.as_slice())
+                self.push_slice(frame.entries[i].1.as_slice())
+                i = i + 1
+            }
+        }
+        self.leave_container()
+        Result.Ok(())
+    }
+}
+
+Writer : Serializer {
+    fn serialize_unit(&mut self): Result<(), DeError> {
+        self.write_null()
+        Result.Ok(())
+    }
+
+    fn serialize_bool(&mut self, value: bool): Result<(), DeError> {
+        self.write_bool(value)
+        Result.Ok(())
+    }
+
+    fn serialize_i8(&mut self, value: i8): Result<(), DeError> {
+        self.write_i64(value as i64)
+        Result.Ok(())
+    }
+
+    fn serialize_i16(&mut self, value: i16): Result<(), DeError> {
+        self.write_i64(value as i64)
+        Result.Ok(())
+    }
+
+    fn serialize_i32(&mut self, value: i32): Result<(), DeError> {
+        self.write_i64(value as i64)
+        Result.Ok(())
+    }
+
+    fn serialize_i64(&mut self, value: i64): Result<(), DeError> {
+        self.write_i64(value)
+        Result.Ok(())
+    }
+
+    fn serialize_isize(&mut self, value: isize): Result<(), DeError> {
+        self.write_i64(value as i64)
+        Result.Ok(())
+    }
+
+    fn serialize_u8(&mut self, value: u8): Result<(), DeError> {
+        self.write_unsigned(value as u64)
+        Result.Ok(())
+    }
+
+    fn serialize_u16(&mut self, value: u16): Result<(), DeError> {
+        self.write_unsigned(value as u64)
+        Result.Ok(())
+    }
+
+    fn serialize_u32(&mut self, value: u32): Result<(), DeError> {
+        self.write_unsigned(value as u64)
+        Result.Ok(())
+    }
+
+    fn serialize_u64(&mut self, value: u64): Result<(), DeError> {
+        self.write_unsigned(value)
+        Result.Ok(())
+    }
+
+    fn serialize_usize(&mut self, value: usize): Result<(), DeError> {
+        self.write_unsigned(value as u64)
+        Result.Ok(())
+    }
+
+    fn serialize_f32(&mut self, value: f32): Result<(), DeError> {
+        if self.is_deterministic() {
+            self.write_float_shortest(value as f64)
+        } else {
+            self.write_f32(value)
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_f64(&mut self, value: f64): Result<(), DeError> {
+        if self.is_deterministic() {
+            self.write_float_shortest(value)
+        } else {
+            self.write_f64(value)
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_char(&mut self, value: char): Result<(), DeError> {
+        let mut s = String.new()
+        s.push(value)
+        self.write_text(s.as_str())
+        Result.Ok(())
+    }
+
+    fn serialize_str(&mut self, value: str): Result<(), DeError> {
+        self.write_text(value)
+        Result.Ok(())
+    }
+
+    fn serialize_bytes(&mut self, value: [u8]): Result<(), DeError> {
+        self.write_bytes(value)
+        Result.Ok(())
+    }
+
+    fn begin_seq(&mut self, len: usize): Result<(), DeError> {
+        self.enter_container()?
+        self.write_array_header(len)
+        Result.Ok(())
+    }
+
+    fn end_seq(&mut self): Result<(), DeError> {
+        self.leave_container()
+        Result.Ok(())
+    }
+
+    fn begin_map(&mut self, len: usize): Result<(), DeError> {
+        self.begin_det_map(len)
+    }
+
+    fn map_key(&mut self, key: str): Result<(), DeError> {
+        self.det_map_key(key)
+    }
+
+    fn end_map(&mut self): Result<(), DeError> {
+        self.end_det_map()
+    }
+
+    fn begin_struct(&mut self, _name: str, len: usize): Result<(), DeError> {
+        self.begin_det_map(len)
+    }
+
+    fn struct_field(&mut self, name: str): Result<(), DeError> {
+        self.det_map_key(name)
+    }
+
+    fn end_struct(&mut self): Result<(), DeError> {
+        self.end_det_map()
+    }
+
+    fn begin_variant(
+        &mut self,
+        type_name: str,
+        variant: str,
+        _index: usize,
+        arity: usize,
+    ): Result<(), DeError> {
+        if type_name == "Option" {
+            if variant == "None" {
+                self.write_null()
+            }
+            return Result.Ok(())
+        }
+        if arity == 0 {
+            self.write_text(variant)
+            Result.Ok(())
+        } else {
+            self.enter_container()?
+            self.write_map_header(1)
+            self.write_text(variant)
+            if arity > 1 {
+                self.write_array_header(arity)
+            }
+            Result.Ok(())
+        }
+    }
+
+    fn end_variant(&mut self, arity: usize): Result<(), DeError> {
+        if arity > 0 {
+            self.leave_container()
+        }
+        Result.Ok(())
+    }
+}

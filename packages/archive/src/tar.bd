@@ -1,0 +1,946 @@
+// tar (spec/archive.md, ARC4 to ARC6): reading v7, ustar, GNU (long names), and PAX archives as a stream of entries,
+// writing ustar with PAX extended headers when a field does not fit, and unpacking into a directory. A compressed
+// tar is a tar reader over a decompressing reader (`TarReader.new(GzipReader.new(file))`).
+
+use std.fs
+use std.fs.File
+
+use errors.{ArchiveError, corrupt, truncated}
+use paths.{parent_of, safe_join}
+
+priv const FORMAT: str = "tar"
+priv const BLOCK: usize = 512
+
+/// What a tar entry is.
+///
+/// ```
+/// # use archive
+/// # use archive.{EntryKind, TarEntry}
+/// assert_eq(TarEntry.dir("docs").kind, EntryKind.Directory)
+/// ```
+enum EntryKind : Clone, Copy, Eq, Debug {
+    /// A regular file, with data.
+    File,
+    /// A directory.
+    Directory,
+    /// A symbolic link to `link`.
+    Symlink,
+    /// A hard link to the earlier entry `link`.
+    Hardlink,
+    /// A character device.
+    CharDevice,
+    /// A block device.
+    BlockDevice,
+    /// A named pipe.
+    Fifo,
+    /// A type this package does not know (its data, if any, is still readable).
+    Other,
+}
+
+/// The header of a tar entry: its path, what it is, its size, and its metadata.
+///
+/// ```
+/// # use archive
+/// # use archive.{TarEntry}
+/// let e = TarEntry.file("notes.txt", 12)
+/// assert_eq(e.size, 12)
+/// assert_eq(e.mode, 0o644)
+/// ```
+struct TarEntry : Clone, Eq, Debug {
+    /// The path, with `/` separators (a directory's has no trailing `/`).
+    path: String,
+    kind: EntryKind,
+    /// The size of the data (0 for everything but files).
+    size: u64,
+    /// The permission bits.
+    mode: u32,
+    uid: u64,
+    gid: u64,
+    /// The modification time, in seconds since the Unix epoch.
+    mtime: i64,
+    /// The target of a link.
+    link: String,
+    /// The owner's user and group names.
+    uname: String,
+    gname: String,
+}
+
+TarEntry {
+    /// A regular file at `path` with `size` bytes of data, mode 0o644, owned by root, modified at the epoch.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{EntryKind, TarEntry}
+    /// assert_eq(TarEntry.file("a.txt", 3).kind, EntryKind.File)
+    /// ```
+    fn file(path: str, size: u64): TarEntry {
+        TarEntry {
+            path: path.to_string(),
+            kind: EntryKind.File,
+            size: size,
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+            mtime: 0,
+            link: String.new(),
+            uname: String.new(),
+            gname: String.new(),
+        }
+    }
+
+    /// A directory at `path`, mode 0o755.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarEntry}
+    /// assert_eq(TarEntry.dir("src").mode, 0o755)
+    /// ```
+    fn dir(path: str): TarEntry {
+        let mut e = TarEntry.file(path, 0)
+        e.kind = EntryKind.Directory
+        e.mode = 0o755
+        e
+    }
+
+    /// A symbolic link at `path` pointing to `target`.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarEntry}
+    /// assert_eq(TarEntry.symlink("latest", "v2").link, String.from("v2"))
+    /// ```
+    fn symlink(path: str, target: str): TarEntry {
+        let mut e = TarEntry.file(path, 0)
+        e.kind = EntryKind.Symlink
+        e.mode = 0o777
+        e.link = target.to_string()
+        e
+    }
+}
+
+/// Parses an octal or base-256 number field.
+priv fn parse_number(field: [u8]): Result<u64, ArchiveError> {
+    if field.len() > 0 && (field[0] & 0x80) != 0 {
+        // GNU base-256: big-endian, the first byte's high bit set.
+        let mut v: u64 = (field[0] & 0x3F) as u64
+        let mut i: usize = 1
+        while i < field.len() {
+            if v > (u64.MAX >> 8) {
+                return Result.Err(corrupt(FORMAT, "a number field overflows"))
+            }
+            v = (v << 8) | (field[i] as u64)
+            i = i + 1
+        }
+        return Result.Ok(v)
+    }
+    let mut v: u64 = 0
+    let mut i: usize = 0
+    while i < field.len() && (field[i] == 0x20 || field[i] == 0) {
+        i = i + 1
+    }
+    while i < field.len() {
+        let c = field[i]
+        if c == 0 || c == 0x20 {
+            break
+        }
+        if c < 0x30 || c > 0x37 {
+            return Result.Err(corrupt(FORMAT, "a number field is not octal"))
+        }
+        if v > (u64.MAX >> 3) {
+            return Result.Err(corrupt(FORMAT, "a number field overflows"))
+        }
+        v = (v << 3) | ((c - 0x30) as u64)
+        i = i + 1
+    }
+    Result.Ok(v)
+}
+
+/// The text of a NUL-terminated field.
+priv fn parse_text(field: [u8]): String {
+    let mut end: usize = 0
+    while end < field.len() && field[end] != 0 {
+        end = end + 1
+    }
+    String.from_utf8_lossy(field[0..end])
+}
+
+/// `n` zero bytes.
+priv fn zeros(n: usize): List<u8> {
+    let mut z = List<u8>.with_capacity(n)
+    let mut i: usize = 0
+    while i < n {
+        z.push(0)
+        i = i + 1
+    }
+    z
+}
+
+/// Whether the 512-byte block is all zeros.
+priv fn all_zero(block: [u8]): bool {
+    let mut i: usize = 0
+    while i < block.len() {
+        if block[i] != 0 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// PAX header values that override the next entry's fields (or every later entry's, for a global header).
+priv struct Overrides : Clone {
+    path: Option<String>,
+    link: Option<String>,
+    size: Option<u64>,
+    uid: Option<u64>,
+    gid: Option<u64>,
+    mtime: Option<i64>,
+    uname: Option<String>,
+    gname: Option<String>,
+}
+
+priv fn no_overrides(): Overrides {
+    Overrides {
+        path: Option.None,
+        link: Option.None,
+        size: Option.None,
+        uid: Option.None,
+        gid: Option.None,
+        mtime: Option.None,
+        uname: Option.None,
+        gname: Option.None,
+    }
+}
+
+/// Parses PAX records (`"<length> <key>=<value>\n"`) into `ov`.
+priv fn parse_pax(data: [u8], ov: &mut Overrides): Result<(), ArchiveError> {
+    let mut pos: usize = 0
+    while pos < data.len() {
+        if data[pos] == 0 {
+            break
+        }
+        let mut len: usize = 0
+        let mut i = pos
+        while i < data.len() && data[i] != 0x20 {
+            let c = data[i]
+            if c < 0x30 || c > 0x39 {
+                return Result.Err(corrupt(FORMAT, "a PAX record has a bad length"))
+            }
+            len = len * 10 + ((c - 0x30) as usize)
+            i = i + 1
+        }
+        if len == 0 || pos + len > data.len() || i >= pos + len {
+            return Result.Err(corrupt(FORMAT, "a PAX record has a bad length"))
+        }
+        let rec = data[i + 1..pos + len - 1]
+        let mut eq: usize = 0
+        while eq < rec.len() && rec[eq] != 0x3D {
+            eq = eq + 1
+        }
+        if eq < rec.len() {
+            let key = String.from_utf8_lossy(rec[0..eq])
+            let value = String.from_utf8_lossy(rec[eq + 1..rec.len()])
+            let k = key.as_str()
+            if k == "path" {
+                ov.path = Option.Some(value)
+            } else if k == "linkpath" {
+                ov.link = Option.Some(value)
+            } else if k == "uname" {
+                ov.uname = Option.Some(value)
+            } else if k == "gname" {
+                ov.gname = Option.Some(value)
+            } else if k == "size" || k == "uid" || k == "gid" || k == "mtime" {
+                // Seconds may have a fraction (mtime); the whole part is what is kept.
+                let whole = match value.as_str().find('.') {
+                    Option.Some(dot) => value.as_str()[0..dot].to_string(),
+                    Option.None => value,
+                }
+                let negative = whole.starts_with("-")
+                let digits = if negative { whole.as_str()[1..whole.len()].to_string() } else { whole }
+                let n = match u64.parse(digits.as_str()) {
+                    Result.Ok(n) => n,
+                    Result.Err(_) => { return Result.Err(corrupt(FORMAT, "a PAX number is not a number")) }
+                }
+                if k == "size" {
+                    ov.size = Option.Some(n)
+                } else if k == "uid" {
+                    ov.uid = Option.Some(n)
+                } else if k == "gid" {
+                    ov.gid = Option.Some(n)
+                } else {
+                    ov.mtime = Option.Some(if negative { -(n as i64) } else { n as i64 })
+                }
+            }
+        }
+        pos = pos + len
+    }
+    Result.Ok(())
+}
+
+/// Applies `ov` to `e`.
+priv fn apply(e: &mut TarEntry, ov: &Overrides) {
+    if let Option.Some(v) = ov.path.clone() {
+        e.path = v
+    }
+    if let Option.Some(v) = ov.link.clone() {
+        e.link = v
+    }
+    if let Option.Some(v) = ov.size {
+        e.size = v
+    }
+    if let Option.Some(v) = ov.uid {
+        e.uid = v
+    }
+    if let Option.Some(v) = ov.gid {
+        e.gid = v
+    }
+    if let Option.Some(v) = ov.mtime {
+        e.mtime = v
+    }
+    if let Option.Some(v) = ov.uname.clone() {
+        e.uname = v
+    }
+    if let Option.Some(v) = ov.gname.clone() {
+        e.gname = v
+    }
+}
+
+/// A reader of the entries of a tar archive read from `inner`. `next` moves to the next entry and returns its
+/// header; reading the `TarReader` then reads that entry's data.
+///
+/// ```
+/// # use archive
+/// # use archive.{TarEntry, TarReader, TarWriter}
+/// let mut w = TarWriter.new(Cursor.empty())
+/// w.append_file("hello.txt", "hi there".as_bytes()).unwrap()
+/// let bytes = w.finish().unwrap().into_inner()
+/// let mut r = TarReader.new(Cursor.new(bytes))
+/// let entry = r.next().unwrap().unwrap()
+/// assert_eq(entry.path, String.from("hello.txt"))
+/// assert_eq(r.read_to_string().unwrap(), String.from("hi there"))
+/// assert(r.next().unwrap().is_none())
+/// ```
+struct TarReader<R: Read> {
+    priv inner: R,
+    priv left: u64,
+    priv pad: u64,
+    priv done: bool,
+    priv global: Overrides,
+}
+
+TarReader<R> where R: Read {
+    /// A reader of the tar archive in `inner`.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarReader}
+    /// let mut r = TarReader.new(Cursor.empty())
+    /// assert(r.next().unwrap().is_none())
+    /// ```
+    fn new(inner: R): TarReader<R> {
+        TarReader { inner: inner, left: 0, pad: 0, done: false, global: no_overrides() }
+    }
+
+    /// Skips `n` bytes of the archive.
+    priv fn skip(&mut self, n: u64): Result<(), ArchiveError> {
+        let mut rest = n
+        let mut scratch = List<u8>.with_capacity(65536)
+        while rest > 0 {
+            scratch.clear()
+            let want: usize = if rest > 65536 { 65536 } else { rest as usize }
+            let got = self.inner.read(&mut scratch, want)?
+            if got == 0 {
+                return Result.Err(truncated(FORMAT))
+            }
+            rest = rest - (got as u64)
+        }
+        Result.Ok(())
+    }
+
+    /// Reads exactly `n` bytes, or `None` when the archive ends before the first one.
+    priv fn block(&mut self, n: usize): Result<Option<List<u8>>, ArchiveError> {
+        let mut buf = List<u8>.with_capacity(n)
+        while buf.len() < n {
+            let want = n - buf.len()
+            let got = self.inner.read(&mut buf, want)?
+            if got == 0 {
+                if buf.len() == 0 {
+                    return Result.Ok(Option.None)
+                }
+                return Result.Err(truncated(FORMAT))
+            }
+        }
+        Result.Ok(Option.Some(buf))
+    }
+
+    /// Reads an entry's data (a PAX or GNU header's), with its padding.
+    priv fn data(&mut self, size: u64): Result<List<u8>, ArchiveError> {
+        if size > 16777216 {
+            return Result.Err(corrupt(FORMAT, "an extended header is larger than 16 MiB"))
+        }
+        let n = size as usize
+        let data = match self.block(n)? {
+            Option.Some(d) => d,
+            Option.None => {
+                if n == 0 {
+                    List<u8>.new()
+                } else {
+                    return Result.Err(truncated(FORMAT))
+                }
+            }
+        }
+        self.skip(((BLOCK - n % BLOCK) % BLOCK) as u64)?
+        Result.Ok(data)
+    }
+
+    /// Moves to the next entry, skipping what is left of the current one, and returns its header; `None` at the end
+    /// of the archive.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarReader, TarWriter}
+    /// let mut w = TarWriter.new(Cursor.empty())
+    /// w.append_dir("docs").unwrap()
+    /// w.append_file("docs/a.txt", "a".as_bytes()).unwrap()
+    /// let mut r = TarReader.new(Cursor.new(w.finish().unwrap().into_inner()))
+    /// assert_eq(r.next().unwrap().unwrap().path, String.from("docs"))
+    /// assert_eq(r.next().unwrap().unwrap().path, String.from("docs/a.txt"))
+    /// assert(r.next().unwrap().is_none())
+    /// ```
+    fn next(&mut self): Result<Option<TarEntry>, ArchiveError> {
+        if self.done {
+            return Result.Ok(Option.None)
+        }
+        let rest = self.left + self.pad
+        self.skip(rest)?
+        self.left = 0
+        self.pad = 0
+        let mut local = no_overrides()
+        loop {
+            let header = match self.block(BLOCK)? {
+                Option.Some(h) => h,
+                Option.None => {
+                    self.done = true
+                    return Result.Ok(Option.None)
+                }
+            }
+            let h = header.as_slice()
+            if all_zero(h) {
+                self.done = true
+                return Result.Ok(Option.None)
+            }
+            let stored = parse_number(h[148..156])?
+            let mut sum: u64 = 0
+            let mut signed: i64 = 0
+            let mut i: usize = 0
+            while i < BLOCK {
+                let b: u8 = if i >= 148 && i < 156 { 0x20 } else { h[i] }
+                sum = sum + (b as u64)
+                signed = signed + ((b as i8) as i64)
+                i = i + 1
+            }
+            if stored != sum && (stored as i64) != signed {
+                return Result.Err(corrupt(FORMAT, "a header checksum does not match"))
+            }
+            let flag = h[156]
+            let size = parse_number(h[124..136])?
+            if flag == 0x78 {
+                // 'x': PAX extended header for the next entry.
+                let data = self.data(size)?
+                parse_pax(data.as_slice(), &mut local)?
+                continue
+            }
+            if flag == 0x67 {
+                // 'g': PAX global header.
+                let data = self.data(size)?
+                let mut g = self.global.clone()
+                parse_pax(data.as_slice(), &mut g)?
+                self.global = g
+                continue
+            }
+            if flag == 0x4C || flag == 0x4B {
+                // 'L' / 'K': GNU long name or long link name.
+                let data = self.data(size)?
+                let text = parse_text(data.as_slice())
+                if flag == 0x4C {
+                    if local.path.is_none() {
+                        local.path = Option.Some(text)
+                    }
+                } else if local.link.is_none() {
+                    local.link = Option.Some(text)
+                }
+                continue
+            }
+            let mut path = parse_text(h[0..100])
+            let ustar = h[257] == 0x75 && h[258] == 0x73 && h[259] == 0x74 && h[260] == 0x61 && h[261] == 0x72
+            if ustar && h[262] == 0 && h[345] != 0 {
+                // POSIX ustar: a prefix before the name.
+                let prefix = parse_text(h[345..500])
+                path = format("{prefix}/{path}")
+            }
+            let kind = if flag == 0x30 || flag == 0 || flag == 0x37 {
+                EntryKind.File
+            } else if flag == 0x31 {
+                EntryKind.Hardlink
+            } else if flag == 0x32 {
+                EntryKind.Symlink
+            } else if flag == 0x33 {
+                EntryKind.CharDevice
+            } else if flag == 0x34 {
+                EntryKind.BlockDevice
+            } else if flag == 0x35 {
+                EntryKind.Directory
+            } else if flag == 0x36 {
+                EntryKind.Fifo
+            } else {
+                EntryKind.Other
+            }
+            let mut e = TarEntry {
+                path: path,
+                kind: kind,
+                size: size,
+                mode: (parse_number(h[100..108])? & 0o7777) as u32,
+                uid: parse_number(h[108..116])?,
+                gid: parse_number(h[116..124])?,
+                mtime: parse_number(h[136..148])? as i64,
+                link: parse_text(h[157..257]),
+                uname: if ustar { parse_text(h[265..297]) } else { String.new() },
+                gname: if ustar { parse_text(h[297..329]) } else { String.new() },
+            }
+            if kind == EntryKind.File && e.path.ends_with("/") {
+                // Old archives mark directories with a trailing slash only.
+                e.kind = EntryKind.Directory
+            }
+            let global = self.global.clone()
+            apply(&mut e, &global)
+            apply(&mut e, &local)
+            while e.path.len() > 1 && e.path.ends_with("/") {
+                e.path.pop()
+            }
+            let has_data = e.kind == EntryKind.File || e.kind == EntryKind.Other
+            if has_data {
+                self.left = e.size
+                self.pad = ((BLOCK as u64) - e.size % (BLOCK as u64)) % (BLOCK as u64)
+            } else {
+                e.size = 0
+            }
+            return Result.Ok(Option.Some(e))
+        }
+    }
+
+    /// Unpacks every remaining entry under directory `dir`: directories and files are created (files with their
+    /// data), and a hard link becomes a copy of the file it names, which must come earlier in the archive. Symbolic
+    /// links, devices, and pipes are skipped, since the standard library cannot create them. An entry whose path
+    /// would leave `dir` is `UnsafePath`, and nothing after it is unpacked.
+    ///
+    /// ```
+    /// # use std.fs
+    /// # use archive
+    /// # use archive.{TarReader, TarWriter}
+    /// let mut w = TarWriter.new(Cursor.empty())
+    /// w.append_file("sub/a.txt", "alpha".as_bytes()).unwrap()
+    /// let mut r = TarReader.new(Cursor.new(w.finish().unwrap().into_inner()))
+    /// r.unpack("out").unwrap()
+    /// assert_eq(fs.read("out/sub/a.txt").unwrap(), "alpha".as_bytes().to_list())
+    /// ```
+    fn unpack(&mut self, dir: str): Result<(), ArchiveError> {
+        fs.create_dir_all(dir)?
+        loop {
+            let entry = match self.next()? {
+                Option.Some(e) => e,
+                Option.None => { return Result.Ok(()) }
+            }
+            let target = safe_join(dir, entry.path.as_str())?
+            if entry.kind == EntryKind.Directory {
+                fs.create_dir_all(target.as_str())?
+            } else if entry.kind == EntryKind.File {
+                let parent = parent_of(target.as_str())
+                if parent.len() > 0 {
+                    fs.create_dir_all(parent.as_str())?
+                }
+                let mut file = File.create(target.as_str())?
+                let mut buf = List<u8>.with_capacity(65536)
+                loop {
+                    buf.clear()
+                    let n = match self.read(&mut buf, 65536) {
+                        Result.Ok(n) => n,
+                        // The archive ended inside the entry's data.
+                        Result.Err(IoError.UnexpectedEof) => { return Result.Err(truncated(FORMAT)) }
+                        Result.Err(failure) => { return Result.Err(ArchiveError.Io(failure)) }
+                    }
+                    if n == 0 {
+                        break
+                    }
+                    file.write_all(buf.as_slice())?
+                }
+                file.flush()?
+            } else if entry.kind == EntryKind.Hardlink {
+                let source = safe_join(dir, entry.link.as_str())?
+                let data = fs.read(source.as_str())?
+                fs.write(target.as_str(), data.as_slice())?
+            }
+        }
+    }
+
+    /// The inner reader.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarReader}
+    /// let r = TarReader.new(Cursor.new("x".as_bytes().to_list()))
+    /// assert_eq(r.into_inner().into_inner().len(), 1)
+    /// ```
+    fn into_inner(self): R {
+        self.inner
+    }
+}
+
+TarReader<R> : Read where R: Read {
+    /// Reads the current entry's data; 0 at its end.
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if self.left == 0 || max == 0 {
+            return Result.Ok(0)
+        }
+        let want = if (max as u64) < self.left { max } else { self.left as usize }
+        let got = self.inner.read(buf, want)?
+        if got == 0 {
+            return Result.Err(IoError.UnexpectedEof)
+        }
+        self.left = self.left - (got as u64)
+        Result.Ok(got)
+    }
+}
+
+/// Writes `v` as a zero-padded octal field of `width` bytes ending in NUL; false when it does not fit.
+priv fn put_octal(h: &mut List<u8>, at: usize, width: usize, v: u64): bool {
+    let digits = width - 1
+    if digits < 22 && v >= (1 << (3 * (digits as u64))) {
+        return false
+    }
+    let mut x = v
+    let mut i = digits
+    while i > 0 {
+        i = i - 1
+        h[at + i] = 0x30 + ((x & 7) as u8)
+        x = x >> 3
+    }
+    h[at + digits] = 0
+    true
+}
+
+/// Writes `text` into a field of `width` bytes; false when it does not fit or is not plain ASCII.
+priv fn put_text(h: &mut List<u8>, at: usize, width: usize, text: str): bool {
+    let b = text.as_bytes()
+    if b.len() > width {
+        return false
+    }
+    let mut i: usize = 0
+    while i < b.len() {
+        if b[i] >= 0x80 || b[i] == 0 {
+            return false
+        }
+        h[at + i] = b[i]
+        i = i + 1
+    }
+    true
+}
+
+/// Appends one PAX record.
+priv fn pax_record(out: &mut String, key: str, value: str) {
+    let body = key.len() + value.len() + 3
+    // The length counts its own digits.
+    let mut len = body + 1
+    while format("{len}").len() + body > len {
+        len = len + 1
+    }
+    out.push_str(format("{len} {key}={value}\n").as_str())
+}
+
+/// Splits a path that is too long for the name field into a ustar prefix and name, if one `/` allows it.
+priv fn split_ustar(path: str): Option<(String, String)> {
+    let b = path.as_bytes()
+    if b.len() > 256 {
+        return Option.None
+    }
+    let mut i = b.len()
+    while i > 0 {
+        i = i - 1
+        if b[i] == 0x2F && i <= 155 && b.len() - i - 1 <= 100 && b.len() - i - 1 > 0 {
+            return Option.Some((path[0..i].to_string(), path[i + 1..path.len()].to_string()))
+        }
+    }
+    Option.None
+}
+
+/// A writer of a tar archive onto `inner`: ustar headers, with a PAX extended header before an entry whose path,
+/// link, size, owner, or time does not fit one. Call `finish` at the end.
+///
+/// ```
+/// # use archive
+/// # use archive.{TarReader, TarWriter}
+/// let mut w = TarWriter.new(Cursor.empty())
+/// w.append_file("readme.md", "# hi".as_bytes()).unwrap()
+/// let bytes = w.finish().unwrap().into_inner()
+/// assert_eq(bytes.len() % 512, 0)
+/// ```
+struct TarWriter<W: Write> {
+    priv inner: W,
+}
+
+TarWriter<W> where W: Write {
+    /// A writer onto `inner`.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarWriter}
+    /// let w = TarWriter.new(Cursor.empty())
+    /// assert_eq(w.finish().unwrap().into_inner().len(), 1024)
+    /// ```
+    fn new(inner: W): TarWriter<W> {
+        TarWriter { inner: inner }
+    }
+
+    /// Builds the ustar header of `e`, or the PAX records it needs instead.
+    priv fn header(e: &TarEntry, path: str): (List<u8>, String) {
+        let mut h = List<u8>.with_capacity(BLOCK)
+        let mut i: usize = 0
+        while i < BLOCK {
+            h.push(0)
+            i = i + 1
+        }
+        let mut pax = String.new()
+        if !put_text(&mut h, 0, 100, path) {
+            let mut done = false
+            if path.is_ascii() {
+                if let Option.Some((prefix, name)) = split_ustar(path) {
+                    put_text(&mut h, 0, 100, name.as_str())
+                    put_text(&mut h, 345, 155, prefix.as_str())
+                    done = true
+                }
+            }
+            if !done {
+                pax_record(&mut pax, "path", path)
+                let mut cut = path.to_string()
+                cut.retain(|c: char|: bool { c.is_ascii() })
+                if cut.len() > 99 {
+                    cut.truncate(99)
+                }
+                put_text(&mut h, 0, 100, cut.as_str())
+            }
+        }
+        put_octal(&mut h, 100, 8, (e.mode & 0o7777) as u64)
+        if !put_octal(&mut h, 108, 8, e.uid) {
+            pax_record(&mut pax, "uid", format("{e.uid}").as_str())
+            put_octal(&mut h, 108, 8, 0)
+        }
+        if !put_octal(&mut h, 116, 8, e.gid) {
+            pax_record(&mut pax, "gid", format("{e.gid}").as_str())
+            put_octal(&mut h, 116, 8, 0)
+        }
+        if !put_octal(&mut h, 124, 12, e.size) {
+            pax_record(&mut pax, "size", format("{e.size}").as_str())
+            put_octal(&mut h, 124, 12, 0)
+        }
+        if e.mtime < 0 || !put_octal(&mut h, 136, 12, e.mtime as u64) {
+            pax_record(&mut pax, "mtime", format("{e.mtime}").as_str())
+            put_octal(&mut h, 136, 12, 0)
+        }
+        h[156] = match e.kind {
+            EntryKind.File => 0x30,
+            EntryKind.Hardlink => 0x31,
+            EntryKind.Symlink => 0x32,
+            EntryKind.CharDevice => 0x33,
+            EntryKind.BlockDevice => 0x34,
+            EntryKind.Directory => 0x35,
+            EntryKind.Fifo => 0x36,
+            EntryKind.Other => 0x30,
+        }
+        if !put_text(&mut h, 157, 100, e.link.as_str()) {
+            pax_record(&mut pax, "linkpath", e.link.as_str())
+        }
+        put_text(&mut h, 257, 6, "ustar")
+        h[263] = 0x30
+        h[264] = 0x30
+        if !put_text(&mut h, 265, 32, e.uname.as_str()) {
+            pax_record(&mut pax, "uname", e.uname.as_str())
+        }
+        if !put_text(&mut h, 297, 32, e.gname.as_str()) {
+            pax_record(&mut pax, "gname", e.gname.as_str())
+        }
+        put_octal(&mut h, 329, 8, 0)
+        put_octal(&mut h, 337, 8, 0)
+        (h, pax)
+    }
+
+    /// Fills in the checksum of a header and writes it.
+    priv fn write_header(&mut self, h: &mut List<u8>): Result<(), ArchiveError> {
+        let mut i: usize = 148
+        while i < 156 {
+            h[i] = 0x20
+            i = i + 1
+        }
+        let mut sum: u64 = 0
+        i = 0
+        while i < BLOCK {
+            sum = sum + (h[i] as u64)
+            i = i + 1
+        }
+        let mut x = sum
+        let mut k: usize = 6
+        while k > 0 {
+            k = k - 1
+            h[148 + k] = 0x30 + ((x & 7) as u8)
+            x = x >> 3
+        }
+        h[154] = 0
+        h[155] = 0x20
+        self.inner.write_all(h.as_slice())?
+        Result.Ok(())
+    }
+
+    /// Writes `data` and the zero padding to the next block.
+    priv fn write_data(&mut self, data: [u8]): Result<(), ArchiveError> {
+        self.inner.write_all(data)?
+        let pad = (BLOCK - data.len() % BLOCK) % BLOCK
+        if pad > 0 {
+            let zeros = zeros(pad)
+            self.inner.write_all(zeros.as_slice())?
+        }
+        Result.Ok(())
+    }
+
+    /// Writes the header of `entry` (with a PAX header first if it needs one).
+    priv fn put_header(&mut self, entry: &TarEntry): Result<(), ArchiveError> {
+        let mut path = entry.path.clone()
+        if entry.kind == EntryKind.Directory && !path.ends_with("/") {
+            path.push_str("/")
+        }
+        let (mut h, pax) = TarWriter<W>.header(entry, path.as_str())
+        if pax.len() > 0 {
+            let records = pax.as_bytes().to_list()
+            let mut px = TarEntry.file("", records.len() as u64)
+            px.mode = 0o644
+            let base = match path.rfind('/') {
+                Option.Some(i) => if i + 1 < path.len() {
+                    path[i + 1..path.len()].to_string()
+                } else {
+                    String.from("dir")
+                }
+                Option.None => path.clone(),
+            }
+            let mut name = String.from("PaxHeaders/")
+            name.push_str(base.as_str())
+            name.retain(|c: char|: bool { c.is_ascii() })
+            if name.len() > 99 {
+                name.truncate(99)
+            }
+            let (mut ph, _) = TarWriter<W>.header(&px, name.as_str())
+            ph[156] = 0x78
+            self.write_header(&mut ph)?
+            self.write_data(records.as_slice())?
+        }
+        self.write_header(&mut h)
+    }
+
+    /// Appends `entry` with its data `data` (whose length becomes the entry's size; it must be empty for anything
+    /// but a file).
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarEntry, TarReader, TarWriter}
+    /// let mut w = TarWriter.new(Cursor.empty())
+    /// let mut e = TarEntry.file("run.sh", 0)
+    /// e.mode = 0o755
+    /// e.mtime = 1700000000
+    /// w.append(&e, "echo hi".as_bytes()).unwrap()
+    /// let mut r = TarReader.new(Cursor.new(w.finish().unwrap().into_inner()))
+    /// let got = r.next().unwrap().unwrap()
+    /// assert_eq(got.mode, 0o755)
+    /// assert_eq(got.mtime, 1700000000)
+    /// ```
+    fn append(&mut self, entry: &TarEntry, data: [u8]): Result<(), ArchiveError> {
+        let mut e = (*entry).clone()
+        e.size = data.len() as u64
+        if e.kind != EntryKind.File && e.kind != EntryKind.Other && data.len() > 0 {
+            return Result.Err(corrupt(FORMAT, "only a file entry has data"))
+        }
+        self.put_header(&e)?
+        self.write_data(data)
+    }
+
+    /// Appends `entry` with exactly `entry.size` bytes of data read from `src`.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarEntry, TarReader, TarWriter}
+    /// let mut w = TarWriter.new(Cursor.empty())
+    /// let mut src = Cursor.new("streamed".as_bytes().to_list())
+    /// w.append_from(&TarEntry.file("s.txt", 8), &mut src).unwrap()
+    /// let mut r = TarReader.new(Cursor.new(w.finish().unwrap().into_inner()))
+    /// r.next().unwrap()
+    /// assert_eq(r.read_to_string().unwrap(), String.from("streamed"))
+    /// ```
+    fn append_from<S: Read>(&mut self, entry: &TarEntry, src: &mut S): Result<(), ArchiveError> {
+        self.put_header(entry)?
+        let mut left = entry.size
+        let mut buf = List<u8>.with_capacity(65536)
+        while left > 0 {
+            buf.clear()
+            let want: usize = if left > 65536 { 65536 } else { left as usize }
+            let got = src.read(&mut buf, want)?
+            if got == 0 {
+                return Result.Err(ArchiveError.Io(IoError.UnexpectedEof))
+            }
+            self.inner.write_all(buf.as_slice())?
+            left = left - (got as u64)
+        }
+        let pad = ((BLOCK as u64) - entry.size % (BLOCK as u64)) % (BLOCK as u64)
+        if pad > 0 {
+            let zeros = zeros(pad as usize)
+            self.inner.write_all(zeros.as_slice())?
+        }
+        Result.Ok(())
+    }
+
+    /// Appends a regular file `path` with `data`, mode 0o644.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarWriter}
+    /// let mut w = TarWriter.new(Cursor.empty())
+    /// w.append_file("a.txt", "abc".as_bytes()).unwrap()
+    /// assert_eq(w.finish().unwrap().into_inner().len(), 2048)
+    /// ```
+    fn append_file(&mut self, path: str, data: [u8]): Result<(), ArchiveError> {
+        self.append(&TarEntry.file(path, data.len() as u64), data)
+    }
+
+    /// Appends a directory `path`, mode 0o755.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarWriter}
+    /// let mut w = TarWriter.new(Cursor.empty())
+    /// w.append_dir("empty").unwrap()
+    /// assert_eq(w.finish().unwrap().into_inner().len(), 1536)
+    /// ```
+    fn append_dir(&mut self, path: str): Result<(), ArchiveError> {
+        self.append(&TarEntry.dir(path), "".as_bytes())
+    }
+
+    /// Writes the two zero blocks that end an archive, flushes, and returns the inner writer.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{TarWriter}
+    /// let bytes = TarWriter.new(Cursor.empty()).finish().unwrap().into_inner()
+    /// assert_eq(bytes.len(), 1024)
+    /// ```
+    fn finish(self): Result<W, ArchiveError> {
+        let mut me = self
+        let zeros = zeros(2 * BLOCK)
+        me.inner.write_all(zeros.as_slice())?
+        me.inner.flush()?
+        Result.Ok(me.inner)
+    }
+}

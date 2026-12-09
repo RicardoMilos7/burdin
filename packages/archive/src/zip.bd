@@ -1,0 +1,1294 @@
+// zip (spec/archive.md, ARC7 to ARC10): reading an archive through its central directory (with ZIP64, UTF-8 and
+// CP437 names, and the extended timestamp), entries stored or compressed with deflate, bzip2, LZMA, Zstandard, or
+// xz, each checked against its CRC-32; and writing archives with stored, deflate, bzip2, or Zstandard entries, with
+// ZIP64 records when sizes, offsets, or the entry count need them. Entries encrypted with the traditional PKWARE
+// cipher or WinZip's AES are read with a password (`set_password`); PKWARE's strong encryption is not supported.
+
+use std.fs
+use std.fs.File
+
+use compress.{Bzip2Reader, Crc32, Deflate64Reader, DeflateReader, LzmaReader, XzReader, ZstdReader, crc32}
+use compress.bzip2
+use compress.deflate
+use compress.zstd
+use crypto.{Aes, HashAlg, Hmac, pbkdf2}
+
+use errors.{ArchiveError, bad_checksum, corrupt, password_needed, truncated, unsupported, wrong_password}
+use paths.{parent_of, safe_join}
+use ppmd8.ppmd8_zip
+use times.{dos_to_unix, unix_to_dos}
+
+priv const FORMAT: str = "zip"
+
+priv const LOCAL_SIG: u32 = 0x04034b50
+priv const CENTRAL_SIG: u32 = 0x02014b50
+priv const END_SIG: u32 = 0x06054b50
+priv const END64_SIG: u32 = 0x06064b50
+priv const LOCATOR_SIG: u32 = 0x07064b50
+
+priv static CP437: [u32; 128] = [
+    0x00C7,
+    0x00FC,
+    0x00E9,
+    0x00E2,
+    0x00E4,
+    0x00E0,
+    0x00E5,
+    0x00E7,
+    0x00EA,
+    0x00EB,
+    0x00E8,
+    0x00EF,
+    0x00EE,
+    0x00EC,
+    0x00C4,
+    0x00C5,
+    0x00C9,
+    0x00E6,
+    0x00C6,
+    0x00F4,
+    0x00F6,
+    0x00F2,
+    0x00FB,
+    0x00F9,
+    0x00FF,
+    0x00D6,
+    0x00DC,
+    0x00A2,
+    0x00A3,
+    0x00A5,
+    0x20A7,
+    0x0192,
+    0x00E1,
+    0x00ED,
+    0x00F3,
+    0x00FA,
+    0x00F1,
+    0x00D1,
+    0x00AA,
+    0x00BA,
+    0x00BF,
+    0x2310,
+    0x00AC,
+    0x00BD,
+    0x00BC,
+    0x00A1,
+    0x00AB,
+    0x00BB,
+    0x2591,
+    0x2592,
+    0x2593,
+    0x2502,
+    0x2524,
+    0x2561,
+    0x2562,
+    0x2556,
+    0x2555,
+    0x2563,
+    0x2551,
+    0x2557,
+    0x255D,
+    0x255C,
+    0x255B,
+    0x2510,
+    0x2514,
+    0x2534,
+    0x252C,
+    0x251C,
+    0x2500,
+    0x253C,
+    0x255E,
+    0x255F,
+    0x255A,
+    0x2554,
+    0x2569,
+    0x2566,
+    0x2560,
+    0x2550,
+    0x256C,
+    0x2567,
+    0x2568,
+    0x2564,
+    0x2565,
+    0x2559,
+    0x2558,
+    0x2552,
+    0x2553,
+    0x256B,
+    0x256A,
+    0x2518,
+    0x250C,
+    0x2588,
+    0x2584,
+    0x258C,
+    0x2590,
+    0x2580,
+    0x03B1,
+    0x00DF,
+    0x0393,
+    0x03C0,
+    0x03A3,
+    0x03C3,
+    0x00B5,
+    0x03C4,
+    0x03A6,
+    0x0398,
+    0x03A9,
+    0x03B4,
+    0x221E,
+    0x03C6,
+    0x03B5,
+    0x2229,
+    0x2261,
+    0x00B1,
+    0x2265,
+    0x2264,
+    0x2320,
+    0x2321,
+    0x00F7,
+    0x2248,
+    0x00B0,
+    0x2219,
+    0x00B7,
+    0x221A,
+    0x207F,
+    0x00B2,
+    0x25A0,
+    0x00A0,
+]
+
+/// How a zip entry's data is stored.
+///
+/// ```
+/// # use archive
+/// # use archive.{ZipMethod}
+/// assert_eq(ZipMethod.from_code(8), ZipMethod.Deflate)
+/// assert_eq(ZipMethod.Zstd.code(), 93)
+/// ```
+enum ZipMethod : Clone, Copy, Eq, Debug {
+    Stored,
+    Deflate,
+    /// Deflate64, "enhanced deflate" (method 9): read only.
+    Deflate64,
+    Bzip2,
+    Lzma,
+    Zstd,
+    Xz,
+    /// PPMd variant I, revision 1 (method 98): read only.
+    Ppmd,
+    /// A method this package cannot decompress, by its number.
+    Other(u16),
+}
+
+ZipMethod {
+    /// The method with number `code` in the zip format.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipMethod}
+    /// assert_eq(ZipMethod.from_code(9), ZipMethod.Deflate64)
+    /// assert_eq(ZipMethod.from_code(6), ZipMethod.Other(6))
+    /// ```
+    fn from_code(code: u16): ZipMethod {
+        if code == 0 {
+            ZipMethod.Stored
+        } else if code == 8 {
+            ZipMethod.Deflate
+        } else if code == 9 {
+            ZipMethod.Deflate64
+        } else if code == 12 {
+            ZipMethod.Bzip2
+        } else if code == 14 {
+            ZipMethod.Lzma
+        } else if code == 93 {
+            ZipMethod.Zstd
+        } else if code == 95 {
+            ZipMethod.Xz
+        } else if code == 98 {
+            ZipMethod.Ppmd
+        } else {
+            ZipMethod.Other(code)
+        }
+    }
+
+    /// The method's number in the zip format.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipMethod}
+    /// assert_eq(ZipMethod.Bzip2.code(), 12)
+    /// ```
+    fn code(self): u16 {
+        match self {
+            ZipMethod.Stored => 0,
+            ZipMethod.Deflate => 8,
+            ZipMethod.Deflate64 => 9,
+            ZipMethod.Bzip2 => 12,
+            ZipMethod.Lzma => 14,
+            ZipMethod.Zstd => 93,
+            ZipMethod.Xz => 95,
+            ZipMethod.Ppmd => 98,
+            ZipMethod.Other(c) => c,
+        }
+    }
+}
+
+/// One entry of a zip archive, as its central directory describes it.
+///
+/// ```
+/// # use archive
+/// # use archive.{ZipArchive, ZipWriter}
+/// let mut w = ZipWriter.new(Cursor.empty())
+/// w.add_file("a.txt", "aaaa".as_bytes()).unwrap()
+/// let zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+/// let e = zip.entries()[0].clone()
+/// assert_eq(e.name, String.from("a.txt"))
+/// assert_eq(e.size, 4)
+/// assert(!e.is_dir)
+/// ```
+struct ZipEntry : Clone, Eq, Debug {
+    /// The path, with `/` separators; a directory's ends with `/`.
+    name: String,
+    method: ZipMethod,
+    /// The sizes of the stored data and of the file.
+    compressed_size: u64,
+    size: u64,
+    crc32: u32,
+    /// The modification time in Unix seconds: the extended timestamp when there is one, else the DOS time read as
+    /// UTC.
+    mtime: i64,
+    is_dir: bool,
+    /// The Unix permission and type bits, when a Unix tool wrote the entry.
+    unix_mode: Option<u32>,
+    /// Whether the entry's data is encrypted (it is read with the password given to `set_password`).
+    encrypted: bool,
+    comment: String,
+    priv offset: u64,
+    /// WinZip AES: the key strength (1, 2, or 3 for 128, 192, or 256 bits), or 0 for the traditional cipher; and
+    /// whether the entry is AE-2, whose CRC-32 is not stored.
+    priv aes: u32,
+    priv ae2: bool,
+    /// The byte the traditional cipher's header ends with: the CRC-32's high byte, or the DOS time's when the sizes
+    /// follow the data.
+    priv check: u32,
+    priv strong: bool,
+}
+
+/// Little-endian readers over a byte slice.
+priv fn le16(b: [u8], at: usize): u32 {
+    (b[at] as u32) | ((b[at + 1] as u32) << 8)
+}
+
+priv fn le32(b: [u8], at: usize): u32 {
+    le16(b, at) | (le16(b, at + 2) << 16)
+}
+
+priv fn le64(b: [u8], at: usize): u64 {
+    (le32(b, at) as u64) | ((le32(b, at + 4) as u64) << 32)
+}
+
+/// A name or comment: UTF-8 when the entry says so, else code page 437.
+priv fn decode_name(b: [u8], utf8: bool): String {
+    if utf8 {
+        return String.from_utf8_lossy(b)
+    }
+    let mut s = String.new()
+    let mut i: usize = 0
+    while i < b.len() {
+        let c = b[i] as u32
+        let cp = if c < 128 { c } else { CP437[(c - 128) as usize] }
+        s.push(cp.to_char() orelse '?')
+        i = i + 1
+    }
+    s
+}
+
+/// A zip archive read from `inner`, which must be seekable (a `Cursor` over the bytes, for example). `new` reads
+/// the central directory; `read` and `read_into` decompress one entry and check its CRC-32.
+///
+/// ```
+/// # use archive
+/// # use archive.{ZipArchive, ZipWriter}
+/// let mut w = ZipWriter.new(Cursor.empty())
+/// w.add_file("greeting.txt", "hello, zip".as_bytes()).unwrap()
+/// let mut zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+/// let i = zip.find("greeting.txt").unwrap()
+/// assert_eq(zip.read(i).unwrap(), "hello, zip".as_bytes().to_list())
+/// ```
+struct ZipArchive<R: Read + Seek> {
+    priv inner: R,
+    priv list: List<ZipEntry>,
+    priv note: String,
+    priv password: Option<List<u8>>,
+}
+
+ZipArchive<R> where R: Read + Seek {
+    /// Opens the archive in `inner`, reading its central directory.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive}
+    /// assert(ZipArchive.new(Cursor.new("PK".as_bytes().to_list())).is_err())
+    /// ```
+    fn new(inner: R): Result<ZipArchive<R>, ArchiveError> {
+        let mut me = ZipArchive { inner: inner, list: List<ZipEntry>.new(), note: String.new(), password: Option.None }
+        me.read_directory()?
+        Result.Ok(me)
+    }
+
+    /// Reads exactly `n` bytes at offset `at`.
+    priv fn read_at(&mut self, at: u64, n: usize): Result<List<u8>, ArchiveError> {
+        self.inner.seek(SeekFrom.Start(at))?
+        let mut buf = List<u8>.with_capacity(n)
+        while buf.len() < n {
+            let want = n - buf.len()
+            if self.inner.read(&mut buf, want)? == 0 {
+                return Result.Err(truncated(FORMAT))
+            }
+        }
+        Result.Ok(buf)
+    }
+
+    priv fn read_directory(&mut self): Result<(), ArchiveError> {
+        let size = self.inner.seek(SeekFrom.End(0))?
+        if size < 22 {
+            return Result.Err(corrupt(FORMAT, "too short to be a zip archive"))
+        }
+        let tail_len = if size < 65557 { size } else { 65557 }
+        let tail_at = size - tail_len
+        let tail = self.read_at(tail_at, tail_len as usize)?
+        let t = tail.as_slice()
+        // The end record is the last signature whose comment length reaches the end exactly (or, failing that, the
+        // last signature at all).
+        let mut found: Option<usize> = Option.None
+        let mut i = t.len() - 22 + 1
+        while i > 0 {
+            i = i - 1
+            if le32(t, i) == END_SIG {
+                let clen = le16(t, i + 20) as usize
+                if i + 22 + clen == t.len() {
+                    found = Option.Some(i)
+                    break
+                }
+                if found.is_none() {
+                    found = Option.Some(i)
+                }
+            }
+        }
+        let e = match found {
+            Option.Some(e) => e,
+            Option.None => { return Result.Err(corrupt(FORMAT, "no end of central directory record")) }
+        }
+        let disk = le16(t, e + 4)
+        let cd_disk = le16(t, e + 6)
+        let mut count = le16(t, e + 10) as u64
+        let mut cd_size = le32(t, e + 12) as u64
+        let mut cd_at = le32(t, e + 16) as u64
+        let clen = le16(t, e + 20) as usize
+        let cend = if e + 22 + clen <= t.len() { e + 22 + clen } else { t.len() }
+        self.note = decode_name(t[e + 22..cend], true)
+        let end_at = tail_at + (e as u64)
+        if count == 0xFFFF || cd_size == 0xFFFFFFFF || cd_at == 0xFFFFFFFF {
+            // ZIP64: the locator sits just before the end record.
+            if end_at >= 20 {
+                let loc = self.read_at(end_at - 20, 20)?
+                if le32(loc.as_slice(), 0) == LOCATOR_SIG {
+                    let rec_at = le64(loc.as_slice(), 8)
+                    let rec = self.read_at(rec_at, 56)?
+                    let r = rec.as_slice()
+                    if le32(r, 0) != END64_SIG {
+                        return Result.Err(corrupt(FORMAT, "the ZIP64 end record is missing"))
+                    }
+                    count = le64(r, 32)
+                    cd_size = le64(r, 40)
+                    cd_at = le64(r, 48)
+                }
+            }
+        } else if disk != 0 || cd_disk != 0 {
+            return Result.Err(unsupported(FORMAT, "archives split over several disks"))
+        }
+        if cd_size > size || cd_at > size - cd_size {
+            return Result.Err(corrupt(FORMAT, "the central directory lies outside the file"))
+        }
+        let cd = self.read_at(cd_at, cd_size as usize)?
+        let c = cd.as_slice()
+        let mut pos: usize = 0
+        let mut n: u64 = 0
+        while n < count {
+            if pos + 46 > c.len() || le32(c, pos) != CENTRAL_SIG {
+                return Result.Err(corrupt(FORMAT, "a central directory record is damaged"))
+            }
+            let made_by = le16(c, pos + 4)
+            let flags = le16(c, pos + 8)
+            let method = le16(c, pos + 10) as u16
+            let time = le16(c, pos + 12)
+            let date = le16(c, pos + 14)
+            let crc = le32(c, pos + 16)
+            let mut csize = le32(c, pos + 20) as u64
+            let mut usize_ = le32(c, pos + 24) as u64
+            let nlen = le16(c, pos + 28) as usize
+            let xlen = le16(c, pos + 30) as usize
+            let klen = le16(c, pos + 32) as usize
+            let external = le32(c, pos + 38)
+            let mut offset = le32(c, pos + 42) as u64
+            let body = pos + 46
+            if body + nlen + xlen + klen > c.len() {
+                return Result.Err(corrupt(FORMAT, "a central directory record runs past the directory"))
+            }
+            let utf8 = (flags & 0x800) != 0
+            let name = decode_name(c[body..body + nlen], utf8)
+            let comment = decode_name(c[body + nlen + xlen..body + nlen + xlen + klen], utf8)
+            // The DOS time has no time zone and is read as UTC; an extra field with a real time replaces it, the
+            // extended timestamp first, then NTFS, then the Unix fields (`time_rank` says which was seen).
+            let mut mtime = dos_to_unix(date, time)
+            let mut time_rank: u32 = 0
+            let mut method_code = method
+            let mut aes: u32 = 0
+            let mut ae2 = false
+            // Extra fields.
+            let x = c[body + nlen..body + nlen + xlen]
+            let mut xp: usize = 0
+            while xp + 4 <= x.len() {
+                let id = le16(x, xp)
+                let len = le16(x, xp + 2) as usize
+                let d = xp + 4
+                if d + len > x.len() {
+                    break
+                }
+                if id == 0x0001 {
+                    let mut q = d
+                    if usize_ == 0xFFFFFFFF && q + 8 <= d + len {
+                        usize_ = le64(x, q)
+                        q = q + 8
+                    }
+                    if csize == 0xFFFFFFFF && q + 8 <= d + len {
+                        csize = le64(x, q)
+                        q = q + 8
+                    }
+                    if offset == 0xFFFFFFFF && q + 8 <= d + len {
+                        offset = le64(x, q)
+                    }
+                } else if id == 0x5455 && len >= 5 && (x[d] & 1) != 0 {
+                    // Info-ZIP's extended timestamp: flags, then the modification time in Unix seconds.
+                    mtime = (le32(x, d + 1) as i32) as i64
+                    time_rank = 3
+                } else if id == 0x9901 && len >= 7 {
+                    // WinZip AES: the vendor version (1 or 2), "AE", the key strength, and the real method.
+                    ae2 = le16(x, d) == 2
+                    aes = x[d + 4] as u32
+                    method_code = le16(x, d + 5) as u16
+                } else if id == 0x000A && time_rank < 2 {
+                    // NTFS: four reserved bytes, then tagged attributes; tag 1 holds the modification, access, and
+                    // creation times in 100 ns units since 1601.
+                    let mut q = d + 4
+                    while q + 4 <= d + len {
+                        let tag = le16(x, q)
+                        let size = le16(x, q + 2) as usize
+                        if tag == 1 && size >= 8 && q + 12 <= d + len {
+                            mtime = ((le64(x, q + 4) / 10000000) as i64) - 11644473600
+                            time_rank = 2
+                        }
+                        q = q + 4 + size
+                    }
+                } else if (id == 0x000D || id == 0x5855) && len >= 8 && time_rank < 1 {
+                    // PKWARE's and Info-ZIP's old Unix fields: the access time, then the modification time.
+                    mtime = (le32(x, d + 4) as i32) as i64
+                    time_rank = 1
+                }
+                xp = d + len
+            }
+            let host = made_by >> 8
+            let unix_mode = if host == 3 && (external >> 16) != 0 { Option.Some(external >> 16) } else { Option.None }
+            let is_dir = name.ends_with("/") || (external & 0x10) != 0
+            self.list.push(ZipEntry {
+                name: name,
+                method: ZipMethod.from_code(if method == 99 { method_code } else { method }),
+                compressed_size: csize,
+                size: usize_,
+                crc32: crc,
+                mtime: mtime,
+                is_dir: is_dir,
+                unix_mode: unix_mode,
+                encrypted: (flags & 1) != 0,
+                comment: comment,
+                offset: offset,
+                aes: if method == 99 {
+                    if aes == 0 {
+                        4
+                    } else {
+                        aes
+                    }
+                } else {
+                    0
+                },
+                ae2: method == 99 && ae2,
+                check: if (flags & 8) != 0 { (time >> 8) & 0xFF } else { crc >> 24 },
+                strong: (flags & 0x40) != 0,
+            })
+            pos = body + nlen + xlen + klen
+            n = n + 1
+        }
+        Result.Ok(())
+    }
+
+    /// The entries, in central directory order.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.add_dir("d").unwrap()
+    /// w.add_file("d/x", "x".as_bytes()).unwrap()
+    /// let zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// assert_eq(zip.entries().len(), 2)
+    /// assert(zip.entries()[0].is_dir)
+    /// ```
+    fn entries(&self): [ZipEntry] {
+        self.list.as_slice()
+    }
+
+    /// The number of entries.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipWriter}
+    /// let zip = ZipArchive.new(Cursor.new(ZipWriter.new(Cursor.empty()).finish().unwrap().into_inner())).unwrap()
+    /// assert_eq(zip.len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.list.len()
+    }
+
+    /// The archive's comment.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.set_comment("built by burdin")
+    /// let zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// assert_eq(zip.comment(), "built by burdin")
+    /// ```
+    fn comment(&self): str {
+        self.note.as_str()
+    }
+
+    /// The index of the entry named `name`.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.add_file("one", "1".as_bytes()).unwrap()
+    /// let zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// assert_eq(zip.find("one"), Option.Some(0))
+    /// assert_eq(zip.find("two"), Option.None)
+    /// ```
+    fn find(&self, name: str): Option<usize> {
+        let mut i: usize = 0
+        while i < self.list.len() {
+            if self.list[i].name.as_str() == name {
+                return Option.Some(i)
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    /// Sets the password that encrypted entries are read with. Its UTF-8 bytes are the key material, as in Info-ZIP
+    /// and 7-Zip.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ArchiveError, ZipArchive, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.add_file("plain.txt", "not encrypted".as_bytes()).unwrap()
+    /// let mut zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// zip.set_password("ignored for plain entries")
+    /// assert_eq(zip.read(0).unwrap(), "not encrypted".as_bytes().to_list())
+    /// ```
+    fn set_password(&mut self, password: str) {
+        self.password = Option.Some(password.as_bytes().to_list())
+    }
+
+    /// The stored (still compressed) bytes of entry `index`, decrypted when the entry is encrypted.
+    priv fn raw(&mut self, index: usize): Result<List<u8>, ArchiveError> {
+        let e = self.list[index].clone()
+        if e.strong {
+            return Result.Err(unsupported(FORMAT, "PKWARE strong encryption"))
+        }
+        let local = self.read_at(e.offset, 30)?
+        if le32(local.as_slice(), 0) != LOCAL_SIG {
+            return Result.Err(corrupt(FORMAT, "a local file header is missing"))
+        }
+        let skip = 30 + (le16(local.as_slice(), 26) as u64) + (le16(local.as_slice(), 28) as u64)
+        let data = self.read_at(e.offset + skip, e.compressed_size as usize)?
+        if !e.encrypted {
+            return Result.Ok(data)
+        }
+        let password = match self.password.clone() {
+            Option.Some(p) => p,
+            Option.None => return Result.Err(password_needed(FORMAT, e.name.as_str())),
+        }
+        if e.aes != 0 {
+            aes_decrypt(&e, password.as_slice(), data.as_slice())
+        } else {
+            zipcrypto_decrypt(&e, password.as_slice(), data.as_slice())
+        }
+    }
+
+    /// Decompresses entry `index` into `out`, checking its size and CRC-32.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipMethod, ZipOptions, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.add_file_with("b.txt", "bzip2 bzip2 bzip2".as_bytes(), ZipOptions.new(ZipMethod.Bzip2)).unwrap()
+    /// let mut zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// let mut out = Cursor.empty()
+    /// zip.read_into(0, &mut out).unwrap()
+    /// assert_eq(out.into_inner(), "bzip2 bzip2 bzip2".as_bytes().to_list())
+    /// ```
+    fn read_into<W: Write>(&mut self, index: usize, out: &mut W): Result<(), ArchiveError> {
+        if index >= self.list.len() {
+            return Result.Err(ArchiveError.NotFound { name: format("#{index}") })
+        }
+        let e = self.list[index].clone()
+        let raw = self.raw(index)?
+        let mut sum = Sum { crc: Crc32.new(), count: 0 }
+        match e.method {
+            ZipMethod.Stored => { sum.pass(out, raw.as_slice())? }
+            ZipMethod.Deflate => { copy(DeflateReader.new(Cursor.new(raw)), out, &mut sum)? }
+            ZipMethod.Deflate64 => { copy(Deflate64Reader.new(Cursor.new(raw)), out, &mut sum)? }
+            ZipMethod.Ppmd => {
+                let data = ppmd_zip(raw.as_slice(), e.size)?
+                sum.pass(out, data.as_slice())?
+            }
+            ZipMethod.Bzip2 => { copy(Bzip2Reader.new(Cursor.new(raw)), out, &mut sum)? }
+            ZipMethod.Zstd => { copy(ZstdReader.new(Cursor.new(raw)), out, &mut sum)? }
+            ZipMethod.Xz => { copy(XzReader.new(Cursor.new(raw)), out, &mut sum)? }
+            ZipMethod.Lzma => {
+                // A 4-byte zip LZMA header (version, properties size), the 5 properties bytes, then the stream: given
+                // the `.lzma` header the stream would have, with the size the directory states.
+                let r = raw.as_slice()
+                if r.len() < 9 || le16(r, 2) != 5 {
+                    return Result.Err(corrupt(FORMAT, "an LZMA entry has a bad header"))
+                }
+                let mut alone = List<u8>.with_capacity(r.len() + 4)
+                alone.extend_from_slice(r[4..9])
+                let mut k: u64 = 0
+                while k < 8 {
+                    alone.push((e.size >> (8 * k)) as u8)
+                    k = k + 1
+                }
+                alone.extend_from_slice(r[9..r.len()])
+                copy(LzmaReader.new(Cursor.new(alone)), out, &mut sum)?
+            }
+            ZipMethod.Other(code) => {
+                return Result.Err(unsupported(FORMAT, format("compression method {code}").as_str()))
+            }
+        }
+        // AE-2 stores no CRC-32: its authentication code, checked when the data was decrypted, stands in for it.
+        if sum.count != e.size || (!e.ae2 && sum.crc.value() != e.crc32) {
+            return Result.Err(bad_checksum(FORMAT, e.name.as_str()))
+        }
+        Result.Ok(())
+    }
+
+    /// Decompresses entry `index`, checking its size and CRC-32.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.add_file("n.txt", "numbers 123123123123".as_bytes()).unwrap()
+    /// let mut zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// assert_eq(zip.read(0).unwrap(), "numbers 123123123123".as_bytes().to_list())
+    /// ```
+    fn read(&mut self, index: usize): Result<List<u8>, ArchiveError> {
+        let mut out = Cursor.empty()
+        self.read_into(index, &mut out)?
+        Result.Ok(out.into_inner())
+    }
+
+    /// Unpacks every entry under directory `dir`. An entry whose path would leave `dir` is `UnsafePath`, and nothing
+    /// after it is unpacked.
+    ///
+    /// ```
+    /// # use std.fs
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.add_file("deep/er/f.txt", "found".as_bytes()).unwrap()
+    /// let mut zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// zip.unpack("out").unwrap()
+    /// assert_eq(fs.read("out/deep/er/f.txt").unwrap(), "found".as_bytes().to_list())
+    /// ```
+    fn unpack(&mut self, dir: str): Result<(), ArchiveError> {
+        fs.create_dir_all(dir)?
+        let mut i: usize = 0
+        while i < self.list.len() {
+            let name = self.list[i].name.clone()
+            let target = safe_join(dir, name.as_str())?
+            if self.list[i].is_dir {
+                fs.create_dir_all(target.as_str())?
+            } else {
+                let parent = parent_of(target.as_str())
+                if parent.len() > 0 {
+                    fs.create_dir_all(parent.as_str())?
+                }
+                let mut file = File.create(target.as_str())?
+                self.read_into(i, &mut file)?
+                file.flush()?
+            }
+            i = i + 1
+        }
+        Result.Ok(())
+    }
+
+    /// The inner reader.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipWriter}
+    /// let bytes = ZipWriter.new(Cursor.empty()).finish().unwrap().into_inner()
+    /// let zip = ZipArchive.new(Cursor.new(bytes.clone())).unwrap()
+    /// assert_eq(zip.into_inner().into_inner(), bytes)
+    /// ```
+    fn into_inner(self): R {
+        self.inner
+    }
+}
+
+/// The CRC-32 and length of what an entry decompressed to.
+priv struct Sum {
+    crc: Crc32,
+    count: u64,
+}
+
+Sum {
+    /// Counts and checksums `data`, then writes it to `out`.
+    fn pass<W: Write>(&mut self, out: &mut W, data: [u8]): Result<(), ArchiveError> {
+        self.crc.update(data)
+        self.count = self.count + (data.len() as u64)
+        out.write_all(data)?
+        Result.Ok(())
+    }
+}
+
+/// Copies everything `src` reads into `out`, through `sum`.
+priv fn copy<S: Read, W: Write>(src: S, out: &mut W, sum: &mut Sum): Result<(), ArchiveError> {
+    let mut s = src
+    let mut buf = List<u8>.with_capacity(65536)
+    loop {
+        buf.clear()
+        let n = s.read(&mut buf, 65536)?
+        if n == 0 {
+            return Result.Ok(())
+        }
+        sum.pass(out, buf.as_slice())?
+    }
+}
+
+/// How `ZipWriter.add_file_with` stores an entry: the method and level, the Unix permission bits, and the
+/// modification time in Unix seconds.
+///
+/// ```
+/// # use archive
+/// # use archive.{ZipMethod, ZipOptions}
+/// let o = ZipOptions.new(ZipMethod.Stored)
+/// assert_eq(o.mode, 0o644)
+/// ```
+struct ZipOptions : Clone, Eq, Debug {
+    method: ZipMethod,
+    /// The compression level, in the method's own scale (deflate 0 to 9, bzip2 1 to 9, Zstandard 1 to 19).
+    level: u32,
+    mode: u32,
+    mtime: i64,
+}
+
+ZipOptions {
+    /// Options for `method` at its default level, mode 0o644, and time 1980-01-01.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipMethod, ZipOptions}
+    /// assert_eq(ZipOptions.new(ZipMethod.Zstd).level, 3)
+    /// ```
+    fn new(method: ZipMethod): ZipOptions {
+        let level: u32 = match method {
+            ZipMethod.Deflate => 6,
+            ZipMethod.Bzip2 => 9,
+            ZipMethod.Zstd => 3,
+            _ => 0,
+        }
+        ZipOptions { method: method, level: level, mode: 0o644, mtime: 315532800 }
+    }
+}
+
+/// What the central directory needs about an entry already written.
+priv struct Record {
+    name: List<u8>,
+    flags: u32,
+    method: u16,
+    date: u32,
+    time: u32,
+    crc: u32,
+    csize: u64,
+    size: u64,
+    offset: u64,
+    external: u32,
+    mtime: i64,
+}
+
+/// A writer of a zip archive onto `inner`. Each entry is compressed in memory and written with its sizes in the
+/// local header; `finish` writes the central directory.
+///
+/// ```
+/// # use archive
+/// # use archive.{ZipArchive, ZipWriter}
+/// let mut w = ZipWriter.new(Cursor.empty())
+/// w.add_file("x.txt", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx".as_bytes()).unwrap()
+/// let bytes = w.finish().unwrap().into_inner()
+/// let mut zip = ZipArchive.new(Cursor.new(bytes)).unwrap()
+/// assert_eq(zip.read(0).unwrap().len(), 32)
+/// ```
+struct ZipWriter<W: Write> {
+    priv inner: W,
+    priv offset: u64,
+    priv records: List<Record>,
+    priv note: String,
+}
+
+priv fn put16(b: &mut List<u8>, v: u32) {
+    b.push(v as u8)
+    b.push((v >> 8) as u8)
+}
+
+priv fn put32(b: &mut List<u8>, v: u32) {
+    put16(b, v & 0xFFFF)
+    put16(b, v >> 16)
+}
+
+priv fn put64(b: &mut List<u8>, v: u64) {
+    put32(b, (v & 0xFFFFFFFF) as u32)
+    put32(b, (v >> 32) as u32)
+}
+
+priv const MAX32: u64 = 0xFFFFFFFF
+
+ZipWriter<W> where W: Write {
+    /// A writer onto `inner`.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipWriter}
+    /// let bytes = ZipWriter.new(Cursor.empty()).finish().unwrap().into_inner()
+    /// assert_eq(bytes.len(), 22)
+    /// ```
+    fn new(inner: W): ZipWriter<W> {
+        ZipWriter { inner: inner, offset: 0, records: List<Record>.new(), note: String.new() }
+    }
+
+    /// Sets the archive comment `finish` writes.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.set_comment("hi")
+    /// assert_eq(w.finish().unwrap().into_inner().len(), 24)
+    /// ```
+    fn set_comment(&mut self, text: str) {
+        self.note = text.to_string()
+    }
+
+    priv fn emit(&mut self, data: [u8]): Result<(), ArchiveError> {
+        self.inner.write_all(data)?
+        self.offset = self.offset + (data.len() as u64)
+        Result.Ok(())
+    }
+
+    /// Adds file `name` with `data`, compressed with deflate at level 6.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipMethod, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.add_file("t.txt", "text text text text text text".as_bytes()).unwrap()
+    /// let zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// assert_eq(zip.entries()[0].method, ZipMethod.Deflate)
+    /// ```
+    fn add_file(&mut self, name: str, data: [u8]): Result<(), ArchiveError> {
+        self.add_file_with(name, data, ZipOptions.new(ZipMethod.Deflate))
+    }
+
+    /// Adds file `name` with `data`, stored as `options` say. Compressed data that is no smaller than `data` is
+    /// stored instead.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipMethod, ZipOptions, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// let mut o = ZipOptions.new(ZipMethod.Zstd)
+    /// o.mode = 0o755
+    /// w.add_file_with("run", "#!/bin/sh\necho zstd zstd zstd zstd\n".as_bytes(), o).unwrap()
+    /// let mut zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// assert_eq(zip.entries()[0].unix_mode, Option.Some(0o100755))
+    /// assert_eq(zip.read(0).unwrap().len(), 35)
+    /// ```
+    fn add_file_with(&mut self, name: str, data: [u8], options: ZipOptions): Result<(), ArchiveError> {
+        let packed: Option<List<u8>> = match options.method {
+            ZipMethod.Stored => Option.None,
+            ZipMethod.Deflate => Option.Some(deflate.compress(data, options.level)),
+            ZipMethod.Bzip2 => Option.Some(bzip2.compress(data, options.level)),
+            ZipMethod.Zstd => Option.Some(zstd.compress(data, options.level)),
+            other => { return Result.Err(unsupported(FORMAT, format("writing method {other.code()}").as_str())) }
+        }
+        let crc = crc32(data)
+        match packed {
+            Option.Some(p) => {
+                if p.len() < data.len() {
+                    return self.add_raw(
+                        name,
+                        p.as_slice(),
+                        data.len() as u64,
+                        crc,
+                        options.method.code(),
+                        0o100000 | (options.mode & 0o7777),
+                        options.mtime,
+                    )
+                }
+                self.add_raw(name, data, data.len() as u64, crc, 0, 0o100000 | (options.mode & 0o7777), options.mtime)
+            }
+            Option.None => self.add_raw(
+                name,
+                data,
+                data.len() as u64,
+                crc,
+                0,
+                0o100000 | (options.mode & 0o7777),
+                options.mtime,
+            ),
+        }
+    }
+
+    /// Adds directory `name` (a `/` is appended if it has none).
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.add_dir("assets").unwrap()
+    /// let zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// assert_eq(zip.entries()[0].name, String.from("assets/"))
+    /// ```
+    fn add_dir(&mut self, name: str): Result<(), ArchiveError> {
+        let mut n = name.to_string()
+        if !n.ends_with("/") {
+            n.push_str("/")
+        }
+        self.add_raw(n.as_str(), "".as_bytes(), 0, 0, 0, 0o40755, 315532800)
+    }
+
+    priv fn add_raw(
+        &mut self,
+        name: str,
+        stored: [u8],
+        size: u64,
+        crc: u32,
+        method: u16,
+        mode: u32,
+        mtime: i64,
+    ): Result<(), ArchiveError> {
+        let nb = name.as_bytes().to_list()
+        if nb.len() > 0xFFFF {
+            return Result.Err(ArchiveError.TooLarge { what: "an entry name longer than 65535 bytes".to_string() })
+        }
+        let csize = stored.len() as u64
+        let big = size >= MAX32 || csize >= MAX32
+        let (date, time) = unix_to_dos(mtime)
+        let flags: u32 = if name.is_ascii() { 0 } else { 0x800 }
+        let mut h = List<u8>.with_capacity(30 + nb.len() + 20)
+        put32(&mut h, LOCAL_SIG)
+        put16(&mut h, if big { 45 } else if method == 0 { 10 } else { 20 })
+        put16(&mut h, flags)
+        put16(&mut h, method as u32)
+        put16(&mut h, time)
+        put16(&mut h, date)
+        put32(&mut h, crc)
+        put32(&mut h, if big { 0xFFFFFFFF } else { csize as u32 })
+        put32(&mut h, if big { 0xFFFFFFFF } else { size as u32 })
+        put16(&mut h, nb.len() as u32)
+        put16(&mut h, if big { 20 } else { 0 })
+        h.extend_from_slice(nb.as_slice())
+        if big {
+            put16(&mut h, 0x0001)
+            put16(&mut h, 16)
+            put64(&mut h, size)
+            put64(&mut h, csize)
+        }
+        let offset = self.offset
+        self.emit(h.as_slice())?
+        self.emit(stored)?
+        self.records.push(Record {
+            name: nb,
+            flags: flags,
+            method: method,
+            date: date,
+            time: time,
+            crc: crc,
+            csize: csize,
+            size: size,
+            offset: offset,
+            external: (mode << 16) | (if (mode & 0o40000) != 0 { 0x10 } else { 0 }),
+            mtime: mtime,
+        })
+        Result.Ok(())
+    }
+
+    /// Writes the central directory and the end records, flushes, and returns the inner writer.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{ZipArchive, ZipWriter}
+    /// let mut w = ZipWriter.new(Cursor.empty())
+    /// w.add_file("f", "data".as_bytes()).unwrap()
+    /// let zip = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    /// assert_eq(zip.len(), 1)
+    /// ```
+    fn finish(self): Result<W, ArchiveError> {
+        let mut me = self
+        let cd_at = me.offset
+        let mut cd = List<u8>.new()
+        let mut i: usize = 0
+        while i < me.records.len() {
+            let r = &me.records[i]
+            let need64 = r.size >= MAX32 || r.csize >= MAX32 || r.offset >= MAX32
+            let mut extra = List<u8>.new()
+            if need64 {
+                put16(&mut extra, 0x0001)
+                let mut body = List<u8>.new()
+                if r.size >= MAX32 {
+                    put64(&mut body, r.size)
+                }
+                if r.csize >= MAX32 {
+                    put64(&mut body, r.csize)
+                }
+                if r.offset >= MAX32 {
+                    put64(&mut body, r.offset)
+                }
+                put16(&mut extra, body.len() as u32)
+                extra.extend_from_slice(body.as_slice())
+            }
+            put16(&mut extra, 0x5455)
+            put16(&mut extra, 5)
+            extra.push(1)
+            put32(&mut extra, r.mtime as u32)
+            put32(&mut cd, CENTRAL_SIG)
+            put16(&mut cd, 0x031E)
+            put16(&mut cd, if need64 { 45 } else if r.method == 0 { 10 } else { 20 })
+            put16(&mut cd, r.flags)
+            put16(&mut cd, r.method as u32)
+            put16(&mut cd, r.time)
+            put16(&mut cd, r.date)
+            put32(&mut cd, r.crc)
+            put32(&mut cd, if r.csize >= MAX32 { 0xFFFFFFFF } else { r.csize as u32 })
+            put32(&mut cd, if r.size >= MAX32 { 0xFFFFFFFF } else { r.size as u32 })
+            put16(&mut cd, r.name.len() as u32)
+            put16(&mut cd, extra.len() as u32)
+            put16(&mut cd, 0)
+            put16(&mut cd, 0)
+            put16(&mut cd, 0)
+            put32(&mut cd, r.external)
+            put32(&mut cd, if r.offset >= MAX32 { 0xFFFFFFFF } else { r.offset as u32 })
+            cd.extend_from_slice(r.name.as_slice())
+            cd.extend_from_slice(extra.as_slice())
+            i = i + 1
+        }
+        me.emit(cd.as_slice())?
+        let count = me.records.len() as u64
+        let cd_size = cd.len() as u64
+        let mut end = List<u8>.new()
+        if count >= 0xFFFF || cd_size >= MAX32 || cd_at >= MAX32 {
+            let rec_at = me.offset
+            put32(&mut end, END64_SIG)
+            put64(&mut end, 44)
+            put16(&mut end, 0x031E)
+            put16(&mut end, 45)
+            put32(&mut end, 0)
+            put32(&mut end, 0)
+            put64(&mut end, count)
+            put64(&mut end, count)
+            put64(&mut end, cd_size)
+            put64(&mut end, cd_at)
+            put32(&mut end, LOCATOR_SIG)
+            put32(&mut end, 0)
+            put64(&mut end, rec_at)
+            put32(&mut end, 1)
+        }
+        let comment = me.note.as_bytes().to_list()
+        put32(&mut end, END_SIG)
+        put16(&mut end, 0)
+        put16(&mut end, 0)
+        put16(&mut end, if count >= 0xFFFF { 0xFFFF } else { count as u32 })
+        put16(&mut end, if count >= 0xFFFF { 0xFFFF } else { count as u32 })
+        put32(&mut end, if cd_size >= MAX32 { 0xFFFFFFFF } else { cd_size as u32 })
+        put32(&mut end, if cd_at >= MAX32 { 0xFFFFFFFF } else { cd_at as u32 })
+        put16(&mut end, if comment.len() > 0xFFFF { 0xFFFF } else { comment.len() as u32 })
+        let clen: usize = if comment.len() > 0xFFFF { 0xFFFF } else { comment.len() }
+        end.extend_from_slice(comment[0..clen])
+        me.emit(end.as_slice())?
+        me.inner.flush()?
+        Result.Ok(me.inner)
+    }
+}
+
+/// Decompresses a PPMd (variant I, revision 1) entry: a two-byte header, then the model's range-coded stream.
+priv fn ppmd_zip(raw: [u8], size: u64): Result<List<u8>, ArchiveError> {
+    match ppmd8_zip(raw, size) {
+        Result.Ok(data) => Result.Ok(data),
+        Result.Err(detail) => Result.Err(corrupt(FORMAT, detail.as_str())),
+    }
+}
+
+/// The CRC-32 table the traditional cipher updates its keys with.
+priv fn crc_table(): List<u32> {
+    let mut t = List<u32>.with_capacity(256)
+    let mut n: u32 = 0
+    while n < 256 {
+        let mut c = n
+        let mut k: u32 = 0
+        while k < 8 {
+            c = if (c & 1) != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 }
+            k = k + 1
+        }
+        t.push(c)
+        n = n + 1
+    }
+    t
+}
+
+/// The three keys of PKWARE's traditional cipher ("ZipCrypto"), APPNOTE 6.1.
+priv struct ZipCrypto {
+    k0: u32,
+    k1: u32,
+    k2: u32,
+    table: List<u32>,
+}
+
+ZipCrypto {
+    fn new(password: [u8]): ZipCrypto {
+        let mut z = ZipCrypto { k0: 0x12345678, k1: 0x23456789, k2: 0x34567890, table: crc_table() }
+        let mut i: usize = 0
+        while i < password.len() {
+            z.update(password[i] as u32)
+            i = i + 1
+        }
+        z
+    }
+
+    fn crc(&self, c: u32, b: u32): u32 {
+        self.table[((c ^ b) & 0xFF) as usize] ^ (c >> 8)
+    }
+
+    fn update(&mut self, b: u32) {
+        self.k0 = self.crc(self.k0, b)
+        self.k1 = (self.k1.wrapping_add(self.k0 & 0xFF)).wrapping_mul(134775813).wrapping_add(1)
+        self.k2 = self.crc(self.k2, self.k1 >> 24)
+    }
+
+    /// Decrypts one byte.
+    fn decrypt(&mut self, c: u32): u32 {
+        let t = (self.k2 | 2) & 0xFFFF
+        let p = (c ^ ((t.wrapping_mul(t ^ 1)) >> 8)) & 0xFF
+        self.update(p)
+        p
+    }
+}
+
+/// Decrypts a traditionally encrypted entry: a 12-byte header whose last byte must be the entry's check byte, then
+/// the data.
+priv fn zipcrypto_decrypt(e: &ZipEntry, password: [u8], data: [u8]): Result<List<u8>, ArchiveError> {
+    if data.len() < 12 {
+        return Result.Err(corrupt(FORMAT, "an encrypted entry is shorter than its header"))
+    }
+    let mut z = ZipCrypto.new(password)
+    let mut i: usize = 0
+    let mut last: u32 = 0
+    while i < 12 {
+        last = z.decrypt(data[i] as u32)
+        i = i + 1
+    }
+    if last != e.check {
+        return Result.Err(wrong_password(FORMAT, e.name.as_str()))
+    }
+    let mut out = List<u8>.with_capacity(data.len() - 12)
+    while i < data.len() {
+        out.push(z.decrypt(data[i] as u32) as u8)
+        i = i + 1
+    }
+    Result.Ok(out)
+}
+
+/// Decrypts a WinZip AES entry: a salt (8, 12, or 16 bytes), a two-byte password check, the data in AES-CTR with a
+/// little-endian counter from 1, and the first 10 bytes of an HMAC-SHA1 of the encrypted data. The keys come from
+/// PBKDF2-HMAC-SHA1 over 1000 rounds.
+priv fn aes_decrypt(e: &ZipEntry, password: [u8], data: [u8]): Result<List<u8>, ArchiveError> {
+    if e.aes > 3 {
+        return Result.Err(corrupt(FORMAT, "an AES entry has no AES extra field"))
+    }
+    let key_len = 8 + 8 * (e.aes as usize)
+    let salt_len = 4 + 4 * (e.aes as usize)
+    if data.len() < salt_len + 2 + 10 {
+        return Result.Err(corrupt(FORMAT, "an AES entry is shorter than its header"))
+    }
+    let derived = match pbkdf2(HashAlg.Sha1, password, data[0..salt_len], 1000, 2 * key_len + 2) {
+        Result.Ok(d) => d,
+        Result.Err(_) => return Result.Err(corrupt(FORMAT, "an AES entry's key cannot be derived")),
+    }
+    if derived[2 * key_len] != data[salt_len] || derived[2 * key_len + 1] != data[salt_len + 1] {
+        return Result.Err(wrong_password(FORMAT, e.name.as_str()))
+    }
+    let body = data[salt_len + 2..data.len() - 10]
+    let mut mac = Hmac.new(HashAlg.Sha1, derived[key_len..2 * key_len])
+    mac.update(body)
+    let tag = mac.finish()
+    let stored = data[data.len() - 10..data.len()]
+    let mut k: usize = 0
+    while k < 10 {
+        if tag[k] != stored[k] {
+            return Result.Err(bad_checksum(FORMAT, e.name.as_str()))
+        }
+        k = k + 1
+    }
+    let cipher = match Aes.new(derived[0..key_len]) {
+        Result.Ok(a) => a,
+        Result.Err(_) => return Result.Err(corrupt(FORMAT, "an AES entry's key cannot be used")),
+    }
+    let mut out = List<u8>.with_capacity(body.len())
+    let mut counter = List<u8>.with_capacity(16)
+    while counter.len() < 16 {
+        counter.push(0)
+    }
+    let mut pos: usize = 0
+    while pos < body.len() {
+        // Increment the little-endian counter, then XOR its encryption into the next block.
+        let mut j: usize = 0
+        loop {
+            counter[j] = counter[j].wrapping_add(1)
+            if counter[j] != 0 || j == 15 {
+                break
+            }
+            j = j + 1
+        }
+        let stream = cipher.encrypt_block(counter.as_slice())
+        let mut b: usize = 0
+        while b < 16 && pos < body.len() {
+            out.push(body[pos] ^ stream[b])
+            pos = pos + 1
+            b = b + 1
+        }
+    }
+    Result.Ok(out)
+}

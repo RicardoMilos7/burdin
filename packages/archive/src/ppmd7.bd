@@ -1,0 +1,1099 @@
+// PPMd variant H (spec/archive.md, ARC13), the text model of RAR 2.9, with RAR's range decoder. A port of the public
+// domain Ppmd7 by Igor Pavlov (after Dmitry Shkarin's PPMd var.H). The model lives in one byte heap addressed by
+// 32-bit offsets, exactly as the original lays it out, since when the heap fills up decides when the model restarts,
+// and the encoder and decoder must agree on that.
+//
+// Layouts in the heap: a context is 12 bytes (symbol count u16, frequency sum u16, states u32, suffix u32), and a
+// context with one state holds it in place at offset 2. A state is 6 bytes (symbol u8, frequency u8, successor u32 in
+// two u16 halves). A free block is 12 bytes (stamp u16, units u16, next u32, previous u32), and the free lists link
+// blocks through their first u32.
+
+use rar5.BitBuf
+
+priv const UNIT: u32 = 12
+priv const MAX_FREQ: u32 = 124
+priv const BIN_SCALE: u32 = 16384
+priv const INDEXES: usize = 38
+priv const TOP: u32 = 16777216
+priv const DUMMY: usize = 400
+
+priv static INIT_BIN_ESC: [u32; 8] = [0x3CDD, 0x1F3F, 0x59BF, 0x48F3, 0x64A1, 0x5ABC, 0x6632, 0x6051]
+priv static EXP_ESCAPE: [u32; 16] = [25, 14, 9, 7, 5, 5, 4, 4, 4, 3, 3, 3, 2, 2, 2, 2]
+
+/// A secondary escape estimate.
+priv struct See : Clone {
+    summ: u32,
+    shift: u32,
+    count: u32,
+}
+
+/// A state held outside the heap.
+priv struct State : Clone, Copy {
+    sym: u32,
+    freq: u32,
+    succ: u32,
+}
+
+priv struct Ppmd7 {
+    mem: List<u8>,
+    size: u32,
+    align: u32,
+    min_ctx: u32,
+    max_ctx: u32,
+    found: u32,
+    order_fall: u32,
+    init_esc: u32,
+    prev_success: u32,
+    max_order: u32,
+    hi_bits_flag: u32,
+    run_length: i32,
+    init_rl: i32,
+    glue_count: u32,
+    lo_unit: u32,
+    hi_unit: u32,
+    text: u32,
+    units_start: u32,
+    indx2units: List<u32>,
+    units2indx: List<u32>,
+    free_list: List<u32>,
+    ns2indx: List<u32>,
+    ns2bsindx: List<u32>,
+    hb2flag: List<u32>,
+    see: List<See>,
+    bin_summ: List<u32>,
+    /// A symbol is masked when its entry equals `gen`; a new generation unmasks every symbol at once.
+    mask: List<u32>,
+    gen: u32,
+    ps: List<u32>,
+    /// The unmasked states of the context being decoded.
+    found_list: List<u32>,
+    range: u32,
+    code: u32,
+    low: u32,
+}
+
+/// `n` zero bytes.
+priv fn zeroed(n: usize): List<u8> {
+    let mut chunk = List<u8>.with_capacity(65536)
+    while chunk.len() < 65536 {
+        chunk.push(0)
+    }
+    let mut out = List<u8>.with_capacity(n)
+    while out.len() + 65536 <= n {
+        out.extend_from_slice(chunk.as_slice())
+    }
+    while out.len() < n {
+        out.push(0)
+    }
+    out
+}
+
+Ppmd7 {
+    fn new(): Ppmd7 {
+        let mut indx2units = List<u32>.new()
+        let mut units2indx = List<u32>.new()
+        let mut i: u32 = 0
+        while (i as usize) < INDEXES {
+            let mut step: u32 = if i >= 12 { 4 } else { (i >> 2) + 1 }
+            while step > 0 {
+                units2indx.push(i)
+                step = step - 1
+            }
+            indx2units.push(units2indx.len() as u32)
+            i = i + 1
+        }
+        let mut ns2bsindx = List<u32>.new()
+        let mut ns2indx = List<u32>.new()
+        let mut hb2flag = List<u32>.new()
+        let mut k: u32 = 0
+        while k < 256 {
+            ns2bsindx.push(if k == 0 { 0 } else if k == 1 { 2 } else if k < 11 { 4 } else { 6 })
+            hb2flag.push(if k < 0x40 { 0 } else { 8 })
+            k = k + 1
+        }
+        ns2indx.push(0)
+        ns2indx.push(1)
+        ns2indx.push(2)
+        let mut m: u32 = 3
+        let mut left: u32 = 1
+        k = 3
+        while k < 256 {
+            ns2indx.push(m)
+            left = left - 1
+            if left == 0 {
+                m = m + 1
+                left = m - 2
+            }
+            k = k + 1
+        }
+        let mut free_list = List<u32>.new()
+        while free_list.len() < INDEXES {
+            free_list.push(0)
+        }
+        let mut see = List<See>.new()
+        while see.len() <= DUMMY {
+            see.push(See { summ: 0, shift: 7, count: 64 })
+        }
+        let mut bin_summ = List<u32>.with_capacity(8192)
+        while bin_summ.len() < 8192 {
+            bin_summ.push(0)
+        }
+        let mut mask = List<u32>.with_capacity(256)
+        let mut found_list = List<u32>.with_capacity(256)
+        while mask.len() < 256 {
+            mask.push(0)
+            found_list.push(0)
+        }
+        Ppmd7 {
+            mem: List<u8>.new(),
+            size: 0,
+            align: 0,
+            min_ctx: 0,
+            max_ctx: 0,
+            found: 0,
+            order_fall: 0,
+            init_esc: 0,
+            prev_success: 0,
+            max_order: 0,
+            hi_bits_flag: 0,
+            run_length: 0,
+            init_rl: 0,
+            glue_count: 0,
+            lo_unit: 0,
+            hi_unit: 0,
+            text: 0,
+            units_start: 0,
+            indx2units: indx2units,
+            units2indx: units2indx,
+            free_list: free_list,
+            ns2indx: ns2indx,
+            ns2bsindx: ns2bsindx,
+            hb2flag: hb2flag,
+            see: see,
+            bin_summ: bin_summ,
+            mask: mask,
+            gen: 0,
+            ps: List<u32>.with_capacity(256),
+            found_list: found_list,
+            range: 0,
+            code: 0,
+            low: 0,
+        }
+    }
+
+    /// Starts a new model of `order` in `size` bytes of memory.
+    fn init_model(&mut self, order: u32, size: usize) {
+        let size32 = size as u32
+        if self.mem.len() == 0 || self.size != size32 {
+            self.align = 4 - (size32 & 3)
+            self.mem = zeroed((self.align + size32 + UNIT) as usize)
+            self.size = size32
+        }
+        self.max_order = order
+        self.restart()
+        self.see[DUMMY] = See { summ: 0, shift: 7, count: 64 }
+    }
+
+    /// Starts the range decoder with its first four bytes.
+    fn init_decoder(&mut self, code: u32) {
+        self.code = code
+        self.low = 0
+        self.range = 0xFFFFFFFF
+    }
+
+    // ---- The heap ----
+
+    priv fn u16_at(&self, at: u32): u32 {
+        let i = at as usize
+        (self.mem[i] as u32) | ((self.mem[i + 1] as u32) << 8)
+    }
+
+    priv fn set_u16(&mut self, at: u32, v: u32) {
+        let i = at as usize
+        self.mem[i] = v as u8
+        self.mem[i + 1] = (v >> 8) as u8
+    }
+
+    priv fn u32_at(&self, at: u32): u32 {
+        self.u16_at(at) | (self.u16_at(at + 2) << 16)
+    }
+
+    priv fn set_u32(&mut self, at: u32, v: u32) {
+        self.set_u16(at, v & 0xFFFF)
+        self.set_u16(at + 2, v >> 16)
+    }
+
+    priv fn ns(&self, c: u32): u32 {
+        self.u16_at(c)
+    }
+
+    priv fn set_ns(&mut self, c: u32, v: u32) {
+        self.set_u16(c, v & 0xFFFF)
+    }
+
+    priv fn summ(&self, c: u32): u32 {
+        self.u16_at(c + 2)
+    }
+
+    priv fn set_summ(&mut self, c: u32, v: u32) {
+        self.set_u16(c + 2, v & 0xFFFF)
+    }
+
+    priv fn stats(&self, c: u32): u32 {
+        self.u32_at(c + 4)
+    }
+
+    priv fn set_stats(&mut self, c: u32, v: u32) {
+        self.set_u32(c + 4, v)
+    }
+
+    priv fn suffix(&self, c: u32): u32 {
+        self.u32_at(c + 8)
+    }
+
+    priv fn set_suffix(&mut self, c: u32, v: u32) {
+        self.set_u32(c + 8, v)
+    }
+
+    priv fn sym(&self, s: u32): u32 {
+        self.mem[s as usize] as u32
+    }
+
+    priv fn freq(&self, s: u32): u32 {
+        self.mem[(s + 1) as usize] as u32
+    }
+
+    priv fn set_freq(&mut self, s: u32, v: u32) {
+        self.mem[(s + 1) as usize] = (v & 0xFF) as u8
+    }
+
+    priv fn succ(&self, s: u32): u32 {
+        self.u32_at(s + 2)
+    }
+
+    priv fn set_succ(&mut self, s: u32, v: u32) {
+        self.set_u32(s + 2, v)
+    }
+
+    priv fn get_state(&self, s: u32): State {
+        State { sym: self.sym(s), freq: self.freq(s), succ: self.succ(s) }
+    }
+
+    priv fn put_state(&mut self, s: u32, st: State) {
+        self.mem[s as usize] = st.sym as u8
+        self.mem[(s + 1) as usize] = (st.freq & 0xFF) as u8
+        self.set_succ(s, st.succ)
+    }
+
+    priv fn swap_states(&mut self, a: u32, b: u32) {
+        let x = self.get_state(a)
+        let y = self.get_state(b)
+        self.put_state(a, y)
+        self.put_state(b, x)
+    }
+
+    priv fn copy_units(&mut self, dst: u32, src: u32, units: u32) {
+        let n = (units * UNIT) as usize
+        let mut k: usize = 0
+        while k < n {
+            let b = self.mem[(src as usize) + k]
+            self.mem[(dst as usize) + k] = b
+            k = k + 1
+        }
+    }
+
+    priv fn i2u(&self, i: u32): u32 {
+        self.indx2units[i as usize]
+    }
+
+    priv fn u2i(&self, nu: u32): u32 {
+        self.units2indx[(nu - 1) as usize]
+    }
+
+    // ---- The allocator ----
+
+    priv fn insert_node(&mut self, node: u32, indx: u32) {
+        let head = self.free_list[indx as usize]
+        self.set_u32(node, head)
+        self.free_list[indx as usize] = node
+    }
+
+    priv fn remove_node(&mut self, indx: u32): u32 {
+        let node = self.free_list[indx as usize]
+        self.free_list[indx as usize] = self.u32_at(node)
+        node
+    }
+
+    priv fn split_block(&mut self, ptr: u32, old_indx: u32, new_indx: u32) {
+        let nu = self.i2u(old_indx) - self.i2u(new_indx)
+        let p = ptr + self.i2u(new_indx) * UNIT
+        let mut i = self.u2i(nu)
+        if self.i2u(i) != nu {
+            i = i - 1
+            let k = self.i2u(i)
+            self.insert_node(p + k * UNIT, nu - k - 1)
+        }
+        self.insert_node(p, i)
+    }
+
+    priv fn glue_free_blocks(&mut self) {
+        let head = self.align + self.size
+        let mut n = head
+        self.glue_count = 255
+        let mut i: u32 = 0
+        while (i as usize) < INDEXES {
+            let nu = self.i2u(i)
+            let mut next = self.free_list[i as usize]
+            self.free_list[i as usize] = 0
+            while next != 0 {
+                let node = next
+                self.set_u32(node + 4, n)
+                self.set_u32(n + 8, node)
+                n = node
+                next = self.u32_at(node)
+                self.set_u16(node, 0)
+                self.set_u16(node + 2, nu)
+            }
+            i = i + 1
+        }
+        self.set_u16(head, 1)
+        self.set_u32(head + 4, n)
+        self.set_u32(n + 8, head)
+        if self.lo_unit != self.hi_unit {
+            let lo = self.lo_unit
+            self.set_u16(lo, 1)
+        }
+        while n != head {
+            let node = n
+            let mut nu = self.u16_at(node + 2)
+            loop {
+                let node2 = node + nu * UNIT
+                nu = nu + self.u16_at(node2 + 2)
+                if self.u16_at(node2) != 0 || nu >= 0x10000 {
+                    break
+                }
+                let prev2 = self.u32_at(node2 + 8)
+                let next2 = self.u32_at(node2 + 4)
+                self.set_u32(prev2 + 4, next2)
+                self.set_u32(next2 + 8, prev2)
+                self.set_u16(node + 2, nu)
+            }
+            n = self.u32_at(node + 4)
+        }
+        n = self.u32_at(head + 4)
+        while n != head {
+            let mut node = n
+            let next = self.u32_at(node + 4)
+            let mut nu = self.u16_at(node + 2)
+            while nu > 128 {
+                self.insert_node(node, (INDEXES - 1) as u32)
+                nu = nu - 128
+                node = node + 128 * UNIT
+            }
+            let mut idx = self.u2i(nu)
+            if self.i2u(idx) != nu {
+                idx = idx - 1
+                let k = self.i2u(idx)
+                self.insert_node(node + k * UNIT, nu - k - 1)
+            }
+            self.insert_node(node, idx)
+            n = next
+        }
+    }
+
+    priv fn alloc_units_rare(&mut self, indx: u32): u32 {
+        if self.glue_count == 0 {
+            self.glue_free_blocks()
+            if self.free_list[indx as usize] != 0 {
+                return self.remove_node(indx)
+            }
+        }
+        let mut i = indx
+        loop {
+            i = i + 1
+            if (i as usize) == INDEXES {
+                let bytes = self.i2u(indx) * UNIT
+                self.glue_count = self.glue_count - 1
+                if self.units_start - self.text > bytes {
+                    self.units_start = self.units_start - bytes
+                    return self.units_start
+                }
+                return 0
+            }
+            if self.free_list[i as usize] != 0 {
+                break
+            }
+        }
+        let r = self.remove_node(i)
+        self.split_block(r, i, indx)
+        r
+    }
+
+    priv fn alloc_units(&mut self, indx: u32): u32 {
+        if self.free_list[indx as usize] != 0 {
+            return self.remove_node(indx)
+        }
+        let bytes = self.i2u(indx) * UNIT
+        if bytes <= self.hi_unit - self.lo_unit {
+            let r = self.lo_unit
+            self.lo_unit = self.lo_unit + bytes
+            return r
+        }
+        self.alloc_units_rare(indx)
+    }
+
+    priv fn shrink_units(&mut self, old: u32, old_nu: u32, new_nu: u32): u32 {
+        let i0 = self.u2i(old_nu)
+        let i1 = self.u2i(new_nu)
+        if i0 == i1 {
+            return old
+        }
+        if self.free_list[i1 as usize] != 0 {
+            let ptr = self.remove_node(i1)
+            self.copy_units(ptr, old, new_nu)
+            self.insert_node(old, i0)
+            return ptr
+        }
+        self.split_block(old, i0, i1)
+        old
+    }
+
+    // ---- The model ----
+
+    priv fn restart(&mut self) {
+        let mut k: usize = 0
+        while k < INDEXES {
+            self.free_list[k] = 0
+            k = k + 1
+        }
+        self.text = self.align
+        self.hi_unit = self.text + self.size
+        self.lo_unit = self.hi_unit - self.size / 8 / UNIT * 7 * UNIT
+        self.units_start = self.lo_unit
+        self.glue_count = 0
+        self.order_fall = self.max_order
+        let rl: u32 = if self.max_order < 12 { self.max_order } else { 12 }
+        self.init_rl = 0 - (rl as i32) - 1
+        self.run_length = self.init_rl
+        self.prev_success = 0
+        self.hi_unit = self.hi_unit - UNIT
+        self.min_ctx = self.hi_unit
+        self.max_ctx = self.hi_unit
+        let c = self.min_ctx
+        self.set_suffix(c, 0)
+        self.set_ns(c, 256)
+        self.set_summ(c, 257)
+        self.found = self.lo_unit
+        self.lo_unit = self.lo_unit + 128 * UNIT
+        let f = self.found
+        self.set_stats(c, f)
+        let mut i: u32 = 0
+        while i < 256 {
+            let s = self.found + i * 6
+            self.put_state(s, State { sym: i, freq: 1, succ: 0 })
+            i = i + 1
+        }
+        i = 0
+        while i < 128 {
+            let mut j: u32 = 0
+            while j < 8 {
+                let v = BIN_SCALE - INIT_BIN_ESC[j as usize] / (i + 2)
+                let mut m: u32 = 0
+                while m < 64 {
+                    self.bin_summ[(i * 64 + j + m) as usize] = v
+                    m = m + 8
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < 25 {
+            let mut j: u32 = 0
+            while j < 16 {
+                self.see[(i * 16 + j) as usize] = See { summ: (5 * i + 10) << 3, shift: 3, count: 4 }
+                j = j + 1
+            }
+            i = i + 1
+        }
+    }
+
+    priv fn create_successors(&mut self, skip: bool): u32 {
+        let mut c = self.min_ctx
+        let up_branch = self.succ(self.found)
+        let fsym = self.sym(self.found)
+        self.ps.clear()
+        if !skip {
+            let f = self.found
+            self.ps.push(f)
+        }
+        while self.suffix(c) != 0 {
+            c = self.suffix(c)
+            let mut s: u32 = 0
+            if self.ns(c) != 1 {
+                s = self.stats(c)
+                while self.sym(s) != fsym {
+                    s = s + 6
+                }
+            } else {
+                s = c + 2
+            }
+            let successor = self.succ(s)
+            if successor != up_branch {
+                c = successor
+                if self.ps.len() == 0 {
+                    return c
+                }
+                break
+            }
+            self.ps.push(s)
+        }
+        let up_sym = self.mem[up_branch as usize] as u32
+        let up_succ = up_branch + 1
+        let mut up_freq: u32 = 0
+        if self.ns(c) == 1 {
+            up_freq = self.freq(c + 2)
+        } else {
+            let mut s = self.stats(c)
+            while self.sym(s) != up_sym {
+                s = s + 6
+            }
+            let cf = self.freq(s) - 1
+            let s0 = self.summ(c) - self.ns(c) - cf
+            let add: u32 = if 2 * cf <= s0 {
+                if 5 * cf > s0 {
+                    1
+                } else {
+                    0
+                }
+            } else {
+                (2 * cf + 3 * s0 - 1) / (2 * s0)
+            }
+            up_freq = (1 + add) & 0xFF
+        }
+        while self.ps.len() > 0 {
+            let mut c1: u32 = 0
+            if self.hi_unit != self.lo_unit {
+                self.hi_unit = self.hi_unit - UNIT
+                c1 = self.hi_unit
+            } else if self.free_list[0] != 0 {
+                c1 = self.remove_node(0)
+            } else {
+                c1 = self.alloc_units_rare(0)
+                if c1 == 0 {
+                    return 0
+                }
+            }
+            self.set_ns(c1, 1)
+            self.put_state(c1 + 2, State { sym: up_sym, freq: up_freq, succ: up_succ })
+            self.set_suffix(c1, c)
+            let p = self.ps.pop().unwrap()
+            self.set_succ(p, c1)
+            c = c1
+        }
+        c
+    }
+
+    priv fn update_model(&mut self) {
+        let mut f_succ = self.succ(self.found)
+        let fsym = self.sym(self.found)
+        if self.freq(self.found) < MAX_FREQ / 4 && self.suffix(self.min_ctx) != 0 {
+            let c = self.suffix(self.min_ctx)
+            if self.ns(c) == 1 {
+                let s = c + 2
+                if self.freq(s) < 32 {
+                    let v = self.freq(s) + 1
+                    self.set_freq(s, v)
+                }
+            } else {
+                let mut s = self.stats(c)
+                if self.sym(s) != fsym {
+                    loop {
+                        s = s + 6
+                        if self.sym(s) == fsym {
+                            break
+                        }
+                    }
+                    if self.freq(s) >= self.freq(s - 6) {
+                        self.swap_states(s, s - 6)
+                        s = s - 6
+                    }
+                }
+                if self.freq(s) < MAX_FREQ - 9 {
+                    let v = self.freq(s) + 2
+                    self.set_freq(s, v)
+                    let v = self.summ(c) + 2
+                    self.set_summ(c, v)
+                }
+            }
+        }
+        if self.order_fall == 0 {
+            let c = self.create_successors(true)
+            self.min_ctx = c
+            self.max_ctx = c
+            if c == 0 {
+                self.restart()
+                return
+            }
+            let f = self.found
+            self.set_succ(f, c)
+            return
+        }
+        self.mem[self.text as usize] = fsym as u8
+        self.text = self.text + 1
+        let mut successor = self.text
+        if self.text >= self.units_start {
+            self.restart()
+            return
+        }
+        if f_succ != 0 {
+            if f_succ <= successor {
+                let cs = self.create_successors(false)
+                if cs == 0 {
+                    self.restart()
+                    return
+                }
+                f_succ = cs
+            }
+            self.order_fall = self.order_fall - 1
+            if self.order_fall == 0 {
+                successor = f_succ
+                if self.max_ctx != self.min_ctx {
+                    self.text = self.text - 1
+                }
+            }
+        } else {
+            let f = self.found
+            self.set_succ(f, successor)
+            f_succ = self.min_ctx
+        }
+        let ns = self.ns(self.min_ctx)
+        let ffreq = self.freq(self.found)
+        let s0 = self.summ(self.min_ctx) - ns - (ffreq - 1)
+        let mut c = self.max_ctx
+        while c != self.min_ctx {
+            let ns1 = self.ns(c)
+            if ns1 != 1 {
+                if (ns1 & 1) == 0 {
+                    let old_nu = ns1 >> 1
+                    let i = self.u2i(old_nu)
+                    if i != self.u2i(old_nu + 1) {
+                        let ptr = self.alloc_units(i + 1)
+                        if ptr == 0 {
+                            self.restart()
+                            return
+                        }
+                        let old = self.stats(c)
+                        self.copy_units(ptr, old, old_nu)
+                        self.insert_node(old, i)
+                        self.set_stats(c, ptr)
+                    }
+                }
+                let sf = self.summ(c)
+                let a: u32 = if 2 * ns1 < ns { 1 } else { 0 }
+                let b: u32 = if 4 * ns1 <= ns && sf <= 8 * ns1 { 1 } else { 0 }
+                self.set_summ(c, sf + a + 2 * b)
+            } else {
+                let s = self.alloc_units(0)
+                if s == 0 {
+                    self.restart()
+                    return
+                }
+                let one = self.get_state(c + 2)
+                self.put_state(s, one)
+                self.set_stats(c, s)
+                if self.freq(s) < MAX_FREQ / 4 - 1 {
+                    let v = self.freq(s) << 1
+                    self.set_freq(s, v)
+                } else {
+                    self.set_freq(s, MAX_FREQ - 4)
+                }
+                let more: u32 = if ns > 3 { 1 } else { 0 }
+                let v = self.freq(s) + self.init_esc + more
+                self.set_summ(c, v)
+            }
+            let mut cf = 2 * ffreq * (self.summ(c) + 6)
+            let sf = s0 + self.summ(c)
+            if cf < 6 * sf {
+                let x: u32 = if cf > sf { 1 } else { 0 }
+                let y: u32 = if cf >= 4 * sf { 1 } else { 0 }
+                cf = 1 + x + y
+                let v = self.summ(c) + 3
+                self.set_summ(c, v)
+            } else {
+                let x: u32 = if cf >= 9 * sf { 1 } else { 0 }
+                let y: u32 = if cf >= 12 * sf { 1 } else { 0 }
+                let z: u32 = if cf >= 15 * sf { 1 } else { 0 }
+                cf = 4 + x + y + z
+                let v = self.summ(c) + cf
+                self.set_summ(c, v)
+            }
+            let s = self.stats(c) + ns1 * 6
+            self.put_state(s, State { sym: fsym, freq: cf, succ: successor })
+            self.set_ns(c, ns1 + 1)
+            c = self.suffix(c)
+        }
+        self.max_ctx = f_succ
+        self.min_ctx = f_succ
+    }
+
+    priv fn rescale(&mut self) {
+        let mc = self.min_ctx
+        let stats = self.stats(mc)
+        let mut s = self.found
+        let first = self.get_state(s)
+        while s != stats {
+            let prev = self.get_state(s - 6)
+            self.put_state(s, prev)
+            s = s - 6
+        }
+        self.put_state(s, first)
+        let mut esc = self.summ(mc) - self.freq(s)
+        let v = self.freq(s) + 4
+        self.set_freq(s, v)
+        let adder: u32 = if self.order_fall != 0 { 1 } else { 0 }
+        let v = (self.freq(s) + adder) >> 1
+        self.set_freq(s, v)
+        let mut sum = self.freq(s)
+        let mut i = self.ns(mc) - 1
+        loop {
+            s = s + 6
+            esc = esc - self.freq(s)
+            let v = (self.freq(s) + adder) >> 1
+            self.set_freq(s, v)
+            sum = sum + self.freq(s)
+            if self.freq(s) > self.freq(s - 6) {
+                let mut s1 = s
+                let tmp = self.get_state(s1)
+                loop {
+                    let prev = self.get_state(s1 - 6)
+                    self.put_state(s1, prev)
+                    s1 = s1 - 6
+                    if s1 == stats || tmp.freq <= self.freq(s1 - 6) {
+                        break
+                    }
+                }
+                self.put_state(s1, tmp)
+            }
+            i = i - 1
+            if i == 0 {
+                break
+            }
+        }
+        if self.freq(s) == 0 {
+            let num_stats = self.ns(mc)
+            loop {
+                i = i + 1
+                s = s - 6
+                if self.freq(s) != 0 {
+                    break
+                }
+            }
+            esc = esc + i
+            self.set_ns(mc, num_stats - i)
+            if self.ns(mc) == 1 {
+                let mut tmp = self.get_state(stats)
+                loop {
+                    tmp.freq = tmp.freq - (tmp.freq >> 1)
+                    esc = esc >> 1
+                    if esc <= 1 {
+                        break
+                    }
+                }
+                let idx = self.u2i((num_stats + 1) >> 1)
+                self.insert_node(stats, idx)
+                self.found = mc + 2
+                self.put_state(mc + 2, tmp)
+                return
+            }
+            let n0 = (num_stats + 1) >> 1
+            let n1 = (self.ns(mc) + 1) >> 1
+            if n0 != n1 {
+                let moved = self.shrink_units(stats, n0, n1)
+                self.set_stats(mc, moved)
+            }
+        }
+        self.set_summ(mc, sum + esc - (esc >> 1))
+        self.found = self.stats(mc)
+    }
+
+    priv fn next_context(&mut self) {
+        let c = self.succ(self.found)
+        if self.order_fall == 0 && c > self.text {
+            self.min_ctx = c
+            self.max_ctx = c
+        } else {
+            self.update_model()
+        }
+    }
+
+    priv fn update1(&mut self) {
+        let mut s = self.found
+        let v = self.freq(s) + 4
+        self.set_freq(s, v)
+        let mc = self.min_ctx
+        let v = self.summ(mc) + 4
+        self.set_summ(mc, v)
+        if self.freq(s) > self.freq(s - 6) {
+            self.swap_states(s, s - 6)
+            s = s - 6
+            self.found = s
+            if self.freq(s) > MAX_FREQ {
+                self.rescale()
+            }
+        }
+        self.next_context()
+    }
+
+    priv fn update1_0(&mut self) {
+        let mc = self.min_ctx
+        self.prev_success = if 2 * self.freq(self.found) > self.summ(mc) { 1 } else { 0 }
+        self.run_length = self.run_length + (self.prev_success as i32)
+        let v = self.summ(mc) + 4
+        self.set_summ(mc, v)
+        let f = self.found
+        let v = self.freq(f) + 4
+        self.set_freq(f, v)
+        if self.freq(f) > MAX_FREQ {
+            self.rescale()
+        }
+        self.next_context()
+    }
+
+    priv fn update_bin(&mut self) {
+        let f = self.found
+        if self.freq(f) < 128 {
+            let v = self.freq(f) + 1
+            self.set_freq(f, v)
+        }
+        self.prev_success = 1
+        self.run_length = self.run_length + 1
+        self.next_context()
+    }
+
+    priv fn update2(&mut self) {
+        let mc = self.min_ctx
+        let v = self.summ(mc) + 4
+        self.set_summ(mc, v)
+        let f = self.found
+        let v = self.freq(f) + 4
+        self.set_freq(f, v)
+        if self.freq(f) > MAX_FREQ {
+            self.rescale()
+        }
+        self.run_length = self.init_rl
+        self.update_model()
+    }
+
+    /// The SEE context for an escape with `masked` symbols masked, and the escape frequency it gives.
+    priv fn make_esc_freq(&mut self, masked: u32): (usize, u32) {
+        let mc = self.min_ctx
+        let ns = self.ns(mc)
+        let non = ns - masked
+        if ns == 256 {
+            return (DUMMY, 1)
+        }
+        let suffix_ns = self.ns(self.suffix(mc))
+        let a: u32 = if non < suffix_ns.wrapping_sub(ns) { 1 } else { 0 }
+        let b: u32 = if self.summ(mc) < 11 * ns { 1 } else { 0 }
+        let d: u32 = if masked > non { 1 } else { 0 }
+        let idx = (self.ns2indx[(non - 1) as usize] * 16 + a + 2 * b + 4 * d + self.hi_bits_flag) as usize
+        let r = self.see[idx].summ >> self.see[idx].shift
+        self.see[idx].summ = (self.see[idx].summ - r) & 0xFFFF
+        (idx, if r == 0 { 1 } else { r })
+    }
+
+    priv fn see_update(&mut self, idx: usize) {
+        if self.see[idx].shift < 7 {
+            self.see[idx].count = (self.see[idx].count + 255) & 0xFF
+            if self.see[idx].count == 0 {
+                self.see[idx].summ = (self.see[idx].summ << 1) & 0xFFFF
+                self.see[idx].count = (3 << self.see[idx].shift) & 0xFF
+                self.see[idx].shift = self.see[idx].shift + 1
+            }
+        }
+    }
+
+    /// Unmasks every symbol.
+    priv fn unmask_all(&mut self) {
+        self.gen = self.gen + 1
+        if self.gen == 0 {
+            let mut k: usize = 0
+            while k < 256 {
+                self.mask[k] = 0
+                k = k + 1
+            }
+            self.gen = 1
+        }
+    }
+
+    // ---- RAR's range decoder ----
+
+    priv fn threshold(&mut self, total: u32): u32 {
+        self.range = self.range / total
+        (self.code.wrapping_sub(self.low)) / self.range
+    }
+
+    priv fn rc_decode(&mut self, inp: &mut BitBuf, start: u32, size: u32) {
+        self.low = self.low.wrapping_add(start.wrapping_mul(self.range))
+        self.range = self.range.wrapping_mul(size)
+        loop {
+            if (self.low ^ self.low.wrapping_add(self.range)) >= TOP {
+                if self.range >= 0x8000 {
+                    break
+                }
+                self.range = (0 as u32).wrapping_sub(self.low) & 0x7FFF
+            }
+            self.code = (self.code << 8) | inp.bits(8)
+            self.range = self.range << 8
+            self.low = self.low << 8
+        }
+    }
+
+    /// Decodes one symbol, or `None` when the data is damaged.
+    fn decode_symbol(&mut self, inp: &mut BitBuf): Option<u32> {
+        let mc = self.min_ctx
+        if self.ns(mc) != 1 {
+            let mut s = self.stats(mc)
+            let total0 = self.summ(mc)
+            let count = self.threshold(total0)
+            let mut hi = self.freq(s)
+            if count < hi {
+                let f = self.freq(s)
+                self.rc_decode(inp, 0, f)
+                self.found = s
+                let sym = self.sym(s)
+                self.update1_0()
+                return Option.Some(sym)
+            }
+            self.prev_success = 0
+            let mut i = self.ns(mc) - 1
+            loop {
+                s = s + 6
+                hi = hi + self.freq(s)
+                if hi > count {
+                    let f = self.freq(s)
+                    self.rc_decode(inp, hi - f, f)
+                    self.found = s
+                    let sym = self.sym(s)
+                    self.update1()
+                    return Option.Some(sym)
+                }
+                i = i - 1
+                if i == 0 {
+                    break
+                }
+            }
+            if count >= self.summ(mc) {
+                return Option.None
+            }
+            self.hi_bits_flag = self.hb2flag[self.sym(self.found) as usize]
+            let total = self.summ(mc)
+            self.rc_decode(inp, hi, total - hi)
+            self.unmask_all()
+            let g = self.gen
+            self.mask[self.sym(s) as usize] = g
+            i = self.ns(mc) - 1
+            loop {
+                s = s - 6
+                self.mask[self.sym(s) as usize] = g
+                i = i - 1
+                if i == 0 {
+                    break
+                }
+            }
+        } else {
+            let one = mc + 2
+            let row = self.freq(one) - 1
+            let suffix_ns = self.ns(self.suffix(mc))
+            self.hi_bits_flag = self.hb2flag[self.sym(self.found) as usize]
+            let run_bit = ((self.run_length >> 26) & 0x20) as u32
+            let col =
+                self.prev_success +
+                self.ns2bsindx[(suffix_ns - 1) as usize] +
+                self.hi_bits_flag +
+                2 * self.hb2flag[self.sym(one) as usize] +
+                run_bit
+            let at = (row * 64 + col) as usize
+            let prob = self.bin_summ[at]
+            let value = self.threshold(BIN_SCALE)
+            if value < prob {
+                self.rc_decode(inp, 0, prob)
+                self.bin_summ[at] = (prob + 128 - ((prob + 32) >> 7)) & 0xFFFF
+                self.found = one
+                let sym = self.sym(one)
+                self.update_bin()
+                return Option.Some(sym)
+            }
+            self.rc_decode(inp, prob, BIN_SCALE - prob)
+            let p2 = (prob - ((prob + 32) >> 7)) & 0xFFFF
+            self.bin_summ[at] = p2
+            self.init_esc = EXP_ESCAPE[(p2 >> 10) as usize]
+            self.unmask_all()
+            let g = self.gen
+            self.mask[self.sym(one) as usize] = g
+            self.prev_success = 0
+        }
+        loop {
+            let masked = self.ns(self.min_ctx)
+            loop {
+                self.order_fall = self.order_fall + 1
+                let sfx = self.suffix(self.min_ctx)
+                if sfx == 0 {
+                    return Option.None
+                }
+                self.min_ctx = sfx
+                if self.ns(sfx) != masked {
+                    break
+                }
+            }
+            let mc2 = self.min_ctx
+            let mut hi: u32 = 0
+            let mut s = self.stats(mc2)
+            let num = (self.ns(mc2) - masked) as usize
+            let g = self.gen
+            let mut got: usize = 0
+            while got < num {
+                if self.mask[self.sym(s) as usize] != g {
+                    hi = hi + self.freq(s)
+                    self.found_list[got] = s
+                    got = got + 1
+                }
+                s = s + 6
+            }
+            let (see, esc) = self.make_esc_freq(masked)
+            let freq_sum = esc + hi
+            let count = self.threshold(freq_sum)
+            if count < hi {
+                let mut h: u32 = 0
+                let mut k: usize = 0
+                loop {
+                    h = h + self.freq(self.found_list[k])
+                    if h > count {
+                        break
+                    }
+                    k = k + 1
+                }
+                let st = self.found_list[k]
+                let f = self.freq(st)
+                self.rc_decode(inp, h - f, f)
+                self.see_update(see)
+                self.found = st
+                let sym = self.sym(st)
+                self.update2()
+                return Option.Some(sym)
+            }
+            if count >= freq_sum {
+                return Option.None
+            }
+            self.rc_decode(inp, hi, freq_sum - hi)
+            self.see[see].summ = (self.see[see].summ + freq_sum) & 0xFFFF
+            let mut k: usize = 0
+            while k < got {
+                let st = self.found_list[k]
+                self.mask[self.sym(st) as usize] = g
+                k = k + 1
+            }
+        }
+    }
+}

@@ -1,0 +1,502 @@
+// The `.xz` decoder (spec/compress.md, CMP15): streams, blocks with their filter chains (LZMA2 last, delta and the
+// branch converters before it), the CRC32, CRC64, and SHA-256 checks, the index, and stream padding. There is no
+// encoder.
+
+use std.mem
+
+use bcj.{Filter, new_filter}
+use checksum.{Crc32, Sha256, crc32, crc64_update}
+use errors.{CompressError, bad_checksum, corrupt, truncated}
+use lzma_dec.{Lzma2, lzma2_dict_size}
+use stream.{Input, Window, to_list}
+
+priv const FORMAT: str = "xz"
+
+// What `run` does next.
+priv const AT_STREAM: u8 = 0
+priv const AT_BLOCK: u8 = 1
+priv const IN_BLOCK: u8 = 2
+priv const AT_PADDING: u8 = 3
+priv const DONE: u8 = 4
+
+priv const LZMA2: u64 = 0x21
+
+/// Decompresses `.xz` data: every stream in it (concatenated, with stream padding between), checking each block's
+/// check and each stream's index.
+///
+/// ```
+/// # use compress
+/// # use compress.xz
+/// // "hi\n" as `xz -9` writes it, with a CRC64 check.
+/// let packed: [u8; 68] = [
+///     253, 55, 122, 88, 90, 0, 0, 4, 230, 214, 180, 70, 4, 192, 7, 3, 33, 1, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 43, 99,
+///     121, 27, 1, 0, 2, 104, 105, 10, 0, 0, 251, 123, 232, 232, 42, 88, 67, 79, 0, 1, 35, 3, 240, 147, 38, 7, 31, 182,
+///     243, 125, 1, 0, 0, 0, 0, 4, 89, 90,
+/// ]
+/// assert_eq(xz.decompress(packed[0..68]).unwrap(), "hi\n".as_bytes().to_list())
+/// ```
+fn decompress(data: [u8]): Result<List<u8>, CompressError> {
+    let mut dec = XzDecoder.new(Input.whole(to_list(data), Cursor.empty()), true)
+    dec.run(usize.MAX)?
+    Result.Ok(dec.win.into_list())
+}
+
+/// A reader that decompresses `.xz` data read from `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.{XzReader}
+/// let packed: [u8; 68] = [
+///     253, 55, 122, 88, 90, 0, 0, 4, 230, 214, 180, 70, 4, 192, 7, 3, 33, 1, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 43, 99,
+///     121, 27, 1, 0, 2, 104, 105, 10, 0, 0, 251, 123, 232, 232, 42, 88, 67, 79, 0, 1, 35, 3, 240, 147, 38, 7, 31, 182,
+///     243, 125, 1, 0, 0, 0, 0, 4, 89, 90,
+/// ]
+/// let mut reader = XzReader.new(Cursor.new(packed[0..68].to_list()))
+/// assert_eq(reader.read_to_string().unwrap(), String.from("hi\n"))
+/// ```
+struct XzReader<R: Read> {
+    priv dec: XzDecoder<R>,
+}
+
+XzReader<R> where R: Read {
+    /// A reader of the `.xz` data in `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{XzReader}
+    /// let mut reader = XzReader.new(Cursor.new("not xz".as_bytes().to_list()))
+    /// assert(reader.read_to_string().is_err())
+    /// ```
+    fn new(inner: R): XzReader<R> {
+        XzReader { dec: XzDecoder.new(Input.new(inner), false) }
+    }
+}
+
+XzReader<R> : Read where R: Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        while self.dec.win.pending() == 0 && self.dec.state != DONE {
+            match self.dec.run(65536) {
+                Result.Ok(()) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        Result.Ok(self.dec.win.take(buf, max))
+    }
+}
+
+/// The size of a check of type `kind`.
+priv fn check_size(kind: u32): usize {
+    if kind == 0 {
+        0
+    } else if kind <= 3 {
+        4
+    } else if kind <= 6 {
+        8
+    } else if kind <= 9 {
+        16
+    } else if kind <= 12 {
+        32
+    } else {
+        64
+    }
+}
+
+/// Reads a multibyte integer at `src[*pos]` (xz file format, 1.2).
+priv fn varint(src: [u8], pos: &mut usize, end: usize): Result<u64, CompressError> {
+    let mut v: u64 = 0
+    let mut k: u64 = 0
+    loop {
+        if *pos >= end || k >= 9 {
+            return Result.Err(corrupt(FORMAT, "an invalid multibyte integer"))
+        }
+        let b = src[*pos]
+        *pos = *pos + 1
+        v = v | (((b & 0x7F) as u64) << (7 * k))
+        if (b & 0x80) == 0 {
+            if b == 0 && k > 0 {
+                return Result.Err(corrupt(FORMAT, "a multibyte integer has a needless zero byte"))
+            }
+            return Result.Ok(v)
+        }
+        k = k + 1
+    }
+}
+
+/// An `.xz` stream being decoded from an input into a window.
+priv struct XzDecoder<R: Read> {
+    inp: Input<R>,
+    win: Window,
+    state: u8,
+    flags: u32,
+    check: u32,
+    crc: Crc32,
+    crc64: u64,
+    sha: Sha256,
+    // How much of the output the check has covered, as an offset in the whole output.
+    checked: u64,
+    lzma2: Lzma2,
+    filters: List<Filter>,
+    // The LZMA2 output before the filters, when the block has any.
+    lz: Window,
+    block_in: u64,
+    header_size: u64,
+    want_packed: Option<u64>,
+    want_unpacked: Option<u64>,
+    block_out: u64,
+    // The blocks of the current stream, for the index: unpadded and uncompressed sizes.
+    unpadded: List<u64>,
+    unpacked: List<u64>,
+    streams: u32,
+}
+
+XzDecoder<R> where R: Read {
+    fn new(inp: Input<R>, one_shot: bool): XzDecoder<R> {
+        XzDecoder {
+            inp: inp,
+            win: Window.new(0, one_shot),
+            state: AT_STREAM,
+            flags: 0,
+            check: 0,
+            crc: Crc32.new(),
+            crc64: 0,
+            sha: Sha256.new(),
+            checked: 0,
+            lzma2: Lzma2.new(0),
+            filters: List<Filter>.new(),
+            lz: Window.new(0, false),
+            block_in: 0,
+            header_size: 0,
+            want_packed: Option.None,
+            want_unpacked: Option.None,
+            block_out: 0,
+            unpadded: List<u64>.new(),
+            unpacked: List<u64>.new(),
+            streams: 0,
+        }
+    }
+
+    /// Decodes until at least `target` bytes are pending or the input ends.
+    fn run(&mut self, target: usize): Result<(), CompressError> {
+        loop {
+            if self.state == DONE || self.win.pending() >= target {
+                return Result.Ok(())
+            }
+            if self.state == AT_STREAM {
+                self.stream_header()?
+            } else if self.state == AT_BLOCK {
+                let b = self.inp.byte(FORMAT)?
+                if b == 0 {
+                    self.index()?
+                } else {
+                    self.block_header(b)?
+                }
+            } else if self.state == IN_BLOCK {
+                self.block(target)?
+            } else {
+                self.padding()?
+            }
+        }
+    }
+
+    priv fn stream_header(&mut self): Result<(), CompressError> {
+        let head = self.inp.bytes(12, FORMAT)?
+        let magic: [u8; 6] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0]
+        let mut k: usize = 0
+        while k < 6 {
+            if head[k] != magic[k] {
+                return Result.Err(corrupt(FORMAT, "not xz data (bad magic bytes)"))
+            }
+            k = k + 1
+        }
+        if head[6] != 0 || (head[7] & 0xF0) != 0 {
+            return Result.Err(corrupt(FORMAT, "unsupported stream flags"))
+        }
+        let stored = (head[8] as u32) | ((head[9] as u32) << 8) | ((head[10] as u32) << 16) | ((head[11] as u32) << 24)
+        if crc32(head[6..8]) != stored {
+            return Result.Err(bad_checksum(FORMAT))
+        }
+        self.flags = head[7] as u32
+        self.check = (head[7] & 0x0F) as u32
+        self.unpadded.clear()
+        self.unpacked.clear()
+        self.streams = self.streams + 1
+        self.state = AT_BLOCK
+        Result.Ok(())
+    }
+
+    priv fn block_header(&mut self, first: u8): Result<(), CompressError> {
+        self.block_in = self.inp.offset() - 1
+        let size = ((first as usize) + 1) * 4
+        let mut hdr = List<u8>.with_capacity(size)
+        hdr.push(first)
+        self.inp.read_into(&mut hdr, size - 1, FORMAT)?
+        let body = size - 4
+        let stored =
+            (hdr[body] as u32) |
+            ((hdr[body + 1] as u32) << 8) |
+            ((hdr[body + 2] as u32) << 16) |
+            ((hdr[body + 3] as u32) << 24)
+        if crc32(hdr[0..body]) != stored {
+            return Result.Err(bad_checksum(FORMAT))
+        }
+        let flags = hdr[1]
+        if (flags & 0x3C) != 0 {
+            return Result.Err(corrupt(FORMAT, "a block header has reserved flags set"))
+        }
+        let src = hdr.as_slice()
+        let mut pos: usize = 2
+        self.want_packed = Option.None
+        self.want_unpacked = Option.None
+        if (flags & 0x40) != 0 {
+            self.want_packed = Option.Some(varint(src, &mut pos, body)?)
+        }
+        if (flags & 0x80) != 0 {
+            self.want_unpacked = Option.Some(varint(src, &mut pos, body)?)
+        }
+        let count = ((flags & 3) as usize) + 1
+        self.filters.clear()
+        let mut dict_size: u32 = 0
+        let mut k: usize = 0
+        while k < count {
+            let id = varint(src, &mut pos, body)?
+            let psize = varint(src, &mut pos, body)? as usize
+            if pos + psize > body {
+                return Result.Err(corrupt(FORMAT, "a filter's properties run past the block header"))
+            }
+            let props = src[pos..pos + psize]
+            pos = pos + psize
+            if k + 1 == count {
+                if id != LZMA2 || psize != 1 {
+                    return Result.Err(corrupt(FORMAT, "a filter chain that does not end in LZMA2"))
+                }
+                dict_size = lzma2_dict_size(props[0])?
+            } else {
+                if id == LZMA2 {
+                    return Result.Err(corrupt(FORMAT, "LZMA2 before the end of a filter chain"))
+                }
+                self.filters.push(new_filter(id, props)?)
+            }
+            k = k + 1
+        }
+        while pos < body {
+            if src[pos] != 0 {
+                return Result.Err(corrupt(FORMAT, "a block header's padding is not zero"))
+            }
+            pos = pos + 1
+        }
+        self.header_size = size as u64
+        self.lzma2 = Lzma2.new(dict_size)
+        self.lz = Window.new(dict_size as usize, false)
+        if (dict_size as usize) > self.win.keep {
+            self.win.keep = dict_size as usize
+        }
+        self.block_out = self.win.total()
+        self.checked = self.block_out
+        self.crc = Crc32.new()
+        self.crc64 = 0
+        self.sha = Sha256.new()
+        self.state = IN_BLOCK
+        Result.Ok(())
+    }
+
+    priv fn block(&mut self, target: usize): Result<(), CompressError> {
+        if self.filters.len() == 0 {
+            self.lzma2.run(&mut self.inp, &mut self.win, target)?
+        } else {
+            self.lzma2.run(&mut self.inp, &mut self.lz, 65536)?
+            let mut data = List<u8>.new()
+            self.lz.take(&mut data, usize.MAX)
+            let mut k = self.filters.len()
+            while k > 0 {
+                k = k - 1
+                let mut out = List<u8>.with_capacity(data.len())
+                self.filters[k].feed(data.as_slice(), &mut out)
+                data = out
+            }
+            if self.lzma2.done() {
+                // Flush the chain from the filter nearest LZMA2 outwards.
+                let mut j = self.filters.len()
+                while j > 0 {
+                    j = j - 1
+                    let mut rest = List<u8>.new()
+                    self.filters[j].flush(&mut rest)
+                    let mut m = j
+                    while m > 0 {
+                        m = m - 1
+                        let mut out = List<u8>.new()
+                        self.filters[m].feed(rest.as_slice(), &mut out)
+                        rest = out
+                    }
+                    data.extend_from_slice(rest.as_slice())
+                }
+            }
+            self.win.buf.extend_from_slice(data.as_slice())
+        }
+        self.update_check()
+        if let Option.Some(want) = self.want_unpacked {
+            if self.win.total() - self.block_out > want {
+                return Result.Err(corrupt(FORMAT, "a block holds more data than its header says"))
+            }
+        }
+        if self.lzma2.done() {
+            self.end_block()?
+        }
+        Result.Ok(())
+    }
+
+    priv fn update_check(&mut self) {
+        let from = self.checked
+        let fresh = self.win.since(from)
+        if self.check == 1 {
+            self.crc.update(fresh)
+        } else if self.check == 4 {
+            self.crc64 = crc64_update(self.crc64, fresh)
+        } else if self.check == 10 {
+            self.sha.update(fresh)
+        }
+        self.checked = self.win.total()
+    }
+
+    priv fn end_block(&mut self): Result<(), CompressError> {
+        let unpacked = self.win.total() - self.block_out
+        let packed = self.inp.offset() - self.block_in - self.header_size
+        if let Option.Some(want) = self.want_unpacked {
+            if want != unpacked {
+                return Result.Err(corrupt(FORMAT, "a block's uncompressed size does not match its header"))
+            }
+        }
+        if let Option.Some(want) = self.want_packed {
+            if want != packed {
+                return Result.Err(corrupt(FORMAT, "a block's compressed size does not match its header"))
+            }
+        }
+        let mut pad = packed
+        while (pad & 3) != 0 {
+            if self.inp.byte(FORMAT)? != 0 {
+                return Result.Err(corrupt(FORMAT, "a block's padding is not zero"))
+            }
+            pad = pad + 1
+        }
+        let size = check_size(self.check)
+        let stored = self.inp.bytes(size, FORMAT)?
+        let mut computed = List<u8>.new()
+        if self.check == 1 {
+            let v = self.crc.value()
+            let mut k: u32 = 0
+            while k < 4 {
+                computed.push((v >> (8 * k)) as u8)
+                k = k + 1
+            }
+        } else if self.check == 4 {
+            let v = self.crc64
+            let mut k: u64 = 0
+            while k < 8 {
+                computed.push((v >> (8 * k)) as u8)
+                k = k + 1
+            }
+        } else if self.check == 10 {
+            let sha = mem.replace(&mut self.sha, Sha256.new())
+            computed = sha.digest()
+        }
+        if computed.len() > 0 && computed != stored {
+            return Result.Err(bad_checksum(FORMAT))
+        }
+        self.unpadded.push(self.header_size + packed + (size as u64))
+        self.unpacked.push(unpacked)
+        self.state = AT_BLOCK
+        Result.Ok(())
+    }
+
+    /// Reads and checks the index (its indicator byte already read) and the stream footer.
+    priv fn index(&mut self): Result<(), CompressError> {
+        // The index is read into `raw` for its CRC32.
+        let mut raw = List<u8>.new()
+        raw.push(0)
+        let count = self.index_varint(&mut raw)?
+        if count != (self.unpadded.len() as u64) {
+            return Result.Err(corrupt(FORMAT, "the index lists a different number of blocks"))
+        }
+        let mut k: usize = 0
+        while (k as u64) < count {
+            let unpadded = self.index_varint(&mut raw)?
+            let unpacked = self.index_varint(&mut raw)?
+            if unpadded != self.unpadded[k] || unpacked != self.unpacked[k] {
+                return Result.Err(corrupt(FORMAT, "the index does not match the blocks"))
+            }
+            k = k + 1
+        }
+        while (raw.len() & 3) != 0 {
+            let b = self.inp.byte(FORMAT)?
+            if b != 0 {
+                return Result.Err(corrupt(FORMAT, "the index padding is not zero"))
+            }
+            raw.push(b)
+        }
+        let stored = self.inp.u32_le(FORMAT)?
+        if crc32(raw.as_slice()) != stored {
+            return Result.Err(bad_checksum(FORMAT))
+        }
+        let index_size = (raw.len() as u64) + 4
+        let foot = self.inp.bytes(12, FORMAT)?
+        let stored = (foot[0] as u32) | ((foot[1] as u32) << 8) | ((foot[2] as u32) << 16) | ((foot[3] as u32) << 24)
+        if crc32(foot[4..10]) != stored {
+            return Result.Err(bad_checksum(FORMAT))
+        }
+        let stored_size =
+            (foot[4] as u64) | ((foot[5] as u64) << 8) | ((foot[6] as u64) << 16) | ((foot[7] as u64) << 24)
+        let backward = (stored_size + 1) * 4
+        if backward != index_size {
+            return Result.Err(corrupt(FORMAT, "the stream footer's index size does not match the index"))
+        }
+        if foot[8] != 0 || (foot[9] as u32) != self.flags {
+            return Result.Err(corrupt(FORMAT, "the stream footer's flags do not match the header"))
+        }
+        if foot[10] != 0x59 || foot[11] != 0x5A {
+            return Result.Err(corrupt(FORMAT, "bad stream footer magic bytes"))
+        }
+        self.state = AT_PADDING
+        Result.Ok(())
+    }
+
+    priv fn index_varint(&mut self, raw: &mut List<u8>): Result<u64, CompressError> {
+        let mut v: u64 = 0
+        let mut k: u64 = 0
+        loop {
+            if k >= 9 {
+                return Result.Err(corrupt(FORMAT, "an invalid multibyte integer"))
+            }
+            let b = self.inp.byte(FORMAT)?
+            raw.push(b)
+            v = v | (((b & 0x7F) as u64) << (7 * k))
+            if (b & 0x80) == 0 {
+                if b == 0 && k > 0 {
+                    return Result.Err(corrupt(FORMAT, "a multibyte integer has a needless zero byte"))
+                }
+                return Result.Ok(v)
+            }
+            k = k + 1
+        }
+    }
+
+    /// After a stream: zero padding in groups of four, then the input's end or another stream.
+    priv fn padding(&mut self): Result<(), CompressError> {
+        if self.inp.at_end()? {
+            self.state = DONE
+            return Result.Ok(())
+        }
+        if !self.inp.ensure(4)? {
+            return Result.Err(truncated(FORMAT))
+        }
+        let at = self.inp.pos
+        let b = self.inp.buf.as_slice()
+        if b[at] == 0 && b[at + 1] == 0 && b[at + 2] == 0 && b[at + 3] == 0 {
+            self.inp.pos = at + 4
+            return Result.Ok(())
+        }
+        self.state = AT_STREAM
+        Result.Ok(())
+    }
+}

@@ -1,0 +1,14 @@
+// Archives (spec/archive.md): tar, zip, and RAR to read and write (RAR entries are written stored). Each format is
+// a module; its main types are re-exported here.
+
+use errors
+use errors.ArchiveError
+use paths.safe_join
+use rar
+use rar.{RarEntry, RarKind, RarReader, RarVolumes}
+use rar_writer
+use rar_writer.{RarOptions, RarWriter}
+use tar
+use tar.{EntryKind, TarEntry, TarReader, TarWriter}
+use zip
+use zip.{ZipArchive, ZipEntry, ZipMethod, ZipOptions, ZipWriter}

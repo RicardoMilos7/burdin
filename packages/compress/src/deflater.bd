@@ -1,0 +1,704 @@
+// The deflate encoder (RFC 1951; spec/compress.md, CMP6). Matches are found with hash chains over a 32 KiB window,
+// greedily at levels 1-3 and lazily at 4-9, with zlib's search limits per level. Each block is written as stored,
+// fixed, or dynamic, whichever is smallest. Input is fed in pieces; the encoder keeps the window and a lookahead of
+// 258 bytes until `finish`.
+
+use huffman.{code_lengths, reversed_codes}
+use inflate.{CL_ORDER, DIST_BASE, DIST_EXTRA, LEN_BASE, LEN_BASE_DATA, LEN_EXTRA, LEN_EXTRA_DATA}
+
+priv const WSIZE: usize = 32768
+priv const WMASK: usize = 32767
+priv const HASH_BITS: u32 = 15
+priv const MIN_MATCH: usize = 3
+priv const MAX_MATCH: usize = 258
+priv const LOOKAHEAD: usize = 262
+// The most symbols one block holds before it is written.
+priv const BLOCK_SYMBOLS: usize = 16384
+// A match bit in a stored symbol; the low 16 bits are the distance and bits 16-24 the length.
+priv const MATCH_FLAG: u32 = 0x80000000
+
+/// An LSB-first bit writer.
+priv struct BitWriter {
+    out: List<u8>,
+    acc: u64,
+    n: u32,
+}
+
+BitWriter {
+    fn new(): BitWriter {
+        BitWriter { out: List<u8>.new(), acc: 0, n: 0 }
+    }
+
+    /// Writes the low `k` bits (at most 32) of `v`.
+    fn put(&mut self, v: u32, k: u32) {
+        self.acc = self.acc | ((v as u64) << (self.n as u64))
+        self.n = self.n + k
+        if self.n >= 32 {
+            let a = self.acc
+            self.out.push(a as u8)
+            self.out.push((a >> 8) as u8)
+            self.out.push((a >> 16) as u8)
+            self.out.push((a >> 24) as u8)
+            self.acc = a >> 32
+            self.n = self.n - 32
+        }
+    }
+
+    /// Pads with zero bits to a byte boundary and writes out every whole byte.
+    fn align(&mut self) {
+        while self.n > 0 {
+            self.out.push(self.acc as u8)
+            self.acc = self.acc >> 8
+            if self.n >= 8 {
+                self.n = self.n - 8
+            } else {
+                self.n = 0
+            }
+        }
+        self.acc = 0
+    }
+
+    /// Writes whole bytes; the writer must be aligned.
+    fn bytes(&mut self, data: [u8]) {
+        self.out.extend_from_slice(data)
+    }
+}
+
+priv fn make_len_code(): [u8; 259] {
+    let mut t: [u8; 259] = [0; 259]
+    let mut code: usize = 0
+    while code < 29 {
+        let base = LEN_BASE_DATA[code] as usize
+        let span: usize = 1 << (LEN_EXTRA_DATA[code] as usize)
+        let mut k: usize = 0
+        while k < span && base + k <= 258 {
+            t[base + k] = code as u8
+            k = k + 1
+        }
+        code = code + 1
+    }
+    // 258 has its own code (28), although 227 + 31 would reach it with code 27.
+    t[258] = 28
+    t
+}
+
+// The length code (0-28) of each match length 3-258.
+priv static LEN_CODE: [u8; 259] = make_len_code()
+
+/// The distance code (0-29) of a distance 1-32768.
+priv fn dist_code(d: u32): usize {
+    if d <= 4 {
+        return (d - 1) as usize
+    }
+    let v = d - 1
+    let top = 31 - v.leading_zeros()
+    ((top * 2) + ((v >> (top - 1)) & 1)) as usize
+}
+
+/// zlib's search parameters per level: (good length, lazy length, nice length, chain), and whether it is lazy.
+priv fn level_params(level: u32): (usize, usize, usize, usize, bool) {
+    if level <= 1 {
+        (4, 4, 8, 4, false)
+    } else if level == 2 {
+        (4, 5, 16, 8, false)
+    } else if level == 3 {
+        (4, 6, 32, 32, false)
+    } else if level == 4 {
+        (4, 4, 16, 16, true)
+    } else if level == 5 {
+        (8, 16, 32, 32, true)
+    } else if level == 6 {
+        (8, 16, 128, 128, true)
+    } else if level == 7 {
+        (8, 32, 128, 256, true)
+    } else if level == 8 {
+        (32, 128, 258, 1024, true)
+    } else {
+        (32, 258, 258, 4096, true)
+    }
+}
+
+/// A deflate encoder.
+priv struct Deflater {
+    level: u32,
+    good: usize,
+    lazy_len: usize,
+    nice: usize,
+    chain: usize,
+    lazy: bool,
+    // The history and the input not yet encoded; `win[0]` is at offset `base` of the whole input.
+    win: List<u8>,
+    pos: usize,
+    // The hash chains: head[h] and prev[p & WMASK] hold a position + 1, or 0 for none.
+    head: List<u32>,
+    prev: List<u32>,
+    // Where hashing has reached; every position before it is in the chains.
+    hashed: usize,
+    // The lazy matcher's pending match.
+    prev_len: usize,
+    prev_dist: usize,
+    have_prev_lit: bool,
+    // The symbols of the block being collected, and where its input starts.
+    syms: List<u32>,
+    lit_freq: List<u32>,
+    dist_freq: List<u32>,
+    block_start: usize,
+    bw: BitWriter,
+}
+
+priv fn zeros(n: usize): List<u32> {
+    let mut v = List<u32>.with_capacity(n)
+    let mut i: usize = 0
+    while i < n {
+        v.push(0)
+        i = i + 1
+    }
+    v
+}
+
+Deflater {
+    fn new(level: u32): Deflater {
+        let lv: u32 = if level > 9 { 9 } else { level }
+        let (good, lazy_len, nice, chain, lazy) = level_params(lv)
+        let table: usize = if lv == 0 { 0 } else { 1 << (HASH_BITS as usize) }
+        let prev_size: usize = if lv == 0 { 0 } else { WSIZE }
+        Deflater {
+            level: lv,
+            good: good,
+            lazy_len: lazy_len,
+            nice: nice,
+            chain: chain,
+            lazy: lazy,
+            win: List<u8>.new(),
+            pos: 0,
+            head: zeros(table),
+            prev: zeros(prev_size),
+            hashed: 0,
+            prev_len: 0,
+            prev_dist: 0,
+            have_prev_lit: false,
+            syms: List<u32>.with_capacity(BLOCK_SYMBOLS + 2),
+            lit_freq: zeros(286),
+            dist_freq: zeros(30),
+            block_start: 0,
+            bw: BitWriter.new(),
+        }
+    }
+
+    /// Adds input and encodes as much of it as the lookahead allows.
+    fn feed(&mut self, data: [u8]) {
+        self.win.extend_from_slice(data)
+        self.encode(false)
+    }
+
+    /// Encodes the rest and writes the final block.
+    fn finish(&mut self) {
+        self.encode(true)
+        self.flush_block(true)
+        self.bw.align()
+    }
+
+    /// Encodes everything fed so far and ends on a byte boundary with an empty stored block (zlib's sync flush), so
+    /// a decoder can produce all of it.
+    fn sync(&mut self) {
+        self.encode(true)
+        self.flush_block(false)
+        self.bw.put(0, 3)
+        self.bw.align()
+        self.bw.put(0, 16)
+        self.bw.put(0xffff, 16)
+    }
+
+    /// Takes the compressed bytes written so far.
+    fn take_output(&mut self, dst: &mut List<u8>) {
+        dst.extend_from_slice(self.bw.out.as_slice())
+        self.bw.out.clear()
+    }
+
+    priv fn encode(&mut self, last: bool) {
+        if self.level == 0 {
+            while self.win.len() - self.block_start >= 65535 {
+                self.pos = self.block_start + 65535
+                self.write_stored(false)
+                self.slide()
+            }
+            if last {
+                self.pos = self.win.len()
+            }
+            return
+        }
+        // Sliding moves positions, so it happens here and never inside the loops below.
+        self.slide()
+        let end = self.win.len()
+        let limit = if last { end } else if end >= LOOKAHEAD { end - LOOKAHEAD } else { 0 }
+        if self.lazy {
+            self.encode_lazy(limit, end, last)
+        } else {
+            self.encode_greedy(limit, end)
+        }
+    }
+
+    priv fn hash_at(&self, p: usize): usize {
+        let w = self.win.as_slice()
+        let v = (w[p] as u32) | ((w[p + 1] as u32) << 8) | ((w[p + 2] as u32) << 16)
+        (v.wrapping_mul(0x9E3779B1) >> (32 - HASH_BITS)) as usize
+    }
+
+    /// Puts every position before `upto` into the hash chains.
+    priv fn insert_upto(&mut self, upto: usize) {
+        let stop = if upto + 2 < self.win.len() { upto } else if self.win.len() >= 2 { self.win.len() - 2 } else { 0 }
+        while self.hashed < stop {
+            let p = self.hashed
+            let h = self.hash_at(p)
+            self.prev[p & WMASK] = self.head[h]
+            self.head[h] = (p + 1) as u32
+            self.hashed = p + 1
+        }
+        if self.hashed < upto {
+            self.hashed = upto
+        }
+    }
+
+    /// The longest match for position `cur` that beats `best`, as (length, distance); length 0 for none.
+    priv fn longest_match(&self, cur: usize, best: usize, end: usize): (usize, usize) {
+        let w = self.win.as_slice()
+        let mut max_len = end - cur
+        if max_len > MAX_MATCH {
+            max_len = MAX_MATCH
+        }
+        if max_len < MIN_MATCH || cur + 2 >= w.len() {
+            return (0, 0)
+        }
+        let mut best_len = best
+        let mut best_dist: usize = 0
+        let mut chain = self.chain
+        if best >= self.good {
+            chain = chain >> 2
+        }
+        let floor = if cur > WSIZE { cur - WSIZE } else { 0 }
+        let mut cand = self.head[self.hash_at(cur)] as usize
+        while cand > 0 && chain > 0 {
+            let c = cand - 1
+            if c < floor || c >= cur {
+                break
+            }
+            if best_len < max_len && w[c + best_len] == w[cur + best_len] && w[c] == w[cur] && w[c + 1] == w[cur + 1] {
+                let mut l: usize = 2
+                while l < max_len && w[c + l] == w[cur + l] {
+                    l = l + 1
+                }
+                if l > best_len {
+                    best_len = l
+                    best_dist = cur - c
+                    if l >= self.nice || l >= max_len {
+                        break
+                    }
+                }
+            }
+            cand = self.prev[c & WMASK] as usize
+            chain = chain - 1
+        }
+        if best_dist == 0 {
+            return (0, 0)
+        }
+        (best_len, best_dist)
+    }
+
+    priv fn emit_literal(&mut self, b: u8) {
+        self.syms.push(b as u32)
+        self.lit_freq[b as usize] = self.lit_freq[b as usize] + 1
+    }
+
+    priv fn emit_match(&mut self, len: usize, dist: usize) {
+        self.syms.push(MATCH_FLAG | ((len as u32) << 16) | (dist as u32))
+        let lc = LEN_CODE[len] as usize
+        self.lit_freq[257 + lc] = self.lit_freq[257 + lc] + 1
+        let dc = dist_code(dist as u32)
+        self.dist_freq[dc] = self.dist_freq[dc] + 1
+    }
+
+    priv fn after_symbol(&mut self) {
+        if self.syms.len() >= BLOCK_SYMBOLS {
+            self.flush_block(false)
+        }
+    }
+
+    priv fn encode_greedy(&mut self, limit: usize, end: usize) {
+        while self.pos < limit {
+            let cur = self.pos
+            self.insert_upto(cur)
+            let (len, dist) = self.longest_match(cur, MIN_MATCH - 1, end)
+            if len >= MIN_MATCH && !(len == MIN_MATCH && dist > 4096) {
+                self.emit_match(len, dist)
+                self.pos = cur + len
+                // Only short matches put their inner positions in the chains (zlib's max_insert_length).
+                if len <= self.lazy_len {
+                    let upto = self.pos
+                    self.insert_upto(upto)
+                } else {
+                    self.insert_upto(cur + 1)
+                    self.hashed = self.pos
+                }
+            } else {
+                let b = self.win[cur]
+                self.emit_literal(b)
+                self.pos = cur + 1
+            }
+            self.after_symbol()
+        }
+    }
+
+    priv fn encode_lazy(&mut self, limit: usize, end: usize, last: bool) {
+        while self.pos < limit {
+            let cur = self.pos
+            self.insert_upto(cur)
+            let mut len: usize = 0
+            let mut dist: usize = 0
+            if self.prev_len < self.lazy_len {
+                let found = self.longest_match(
+                    cur,
+                    if self.prev_len > MIN_MATCH - 1 { self.prev_len } else { MIN_MATCH - 1 },
+                    end,
+                )
+                len = found.0
+                dist = found.1
+                if len == MIN_MATCH && dist > 4096 {
+                    len = 0
+                }
+            }
+            if self.prev_len >= MIN_MATCH && len <= self.prev_len {
+                // The match at the previous position wins: it covers cur - 1 .. cur - 1 + prev_len.
+                let plen = self.prev_len
+                let pdist = self.prev_dist
+                self.emit_match(plen, pdist)
+                let next = cur - 1 + plen
+                self.insert_upto(next)
+                self.pos = next
+                self.prev_len = 0
+                self.have_prev_lit = false
+                self.after_symbol()
+            } else {
+                if self.have_prev_lit {
+                    self.have_prev_lit = false
+                    let b = self.win[cur - 1]
+                    self.emit_literal(b)
+                    self.after_symbol()
+                }
+                self.prev_len = len
+                self.prev_dist = dist
+                self.have_prev_lit = true
+                self.pos = cur + 1
+            }
+        }
+        if last {
+            if self.prev_len >= MIN_MATCH {
+                // A match was pending when the input ran out; it was found inside the input, so it is valid.
+                let plen = self.prev_len
+                let start = self.pos - 1
+                let pdist = self.prev_dist
+                self.emit_match(plen, pdist)
+                self.pos = start + plen
+                self.prev_len = 0
+                self.have_prev_lit = false
+                while self.pos < end {
+                    let b = self.win[self.pos]
+                    self.emit_literal(b)
+                    self.pos = self.pos + 1
+                }
+            } else if self.have_prev_lit {
+                let b = self.win[self.pos - 1]
+                self.emit_literal(b)
+                self.have_prev_lit = false
+            }
+        }
+    }
+
+    /// Writes the collected symbols as one block, in the smallest of the three forms.
+    priv fn flush_block(&mut self, last: bool) {
+        if self.level == 0 {
+            self.write_stored(last)
+            return
+        }
+        // The input this block covers ends where the next symbol starts; a lazy literal still pending belongs to
+        // the next block.
+        let mut stop = self.pos
+        if self.have_prev_lit {
+            stop = stop - 1
+        }
+        self.lit_freq[256] = 1
+        let lit_lens = code_lengths(self.lit_freq.as_slice(), 15)
+        let mut dist_lens = code_lengths(self.dist_freq.as_slice(), 15)
+        let mut any_dist = false
+        let mut i: usize = 0
+        while i < 30 {
+            if dist_lens[i] != 0 {
+                any_dist = true
+            }
+            i = i + 1
+        }
+        if !any_dist {
+            dist_lens[0] = 1
+        }
+        // Dynamic header: trim the trailing unused codes, then run-length encode the lengths.
+        let mut hlit: usize = 286
+        while hlit > 257 && lit_lens[hlit - 1] == 0 {
+            hlit = hlit - 1
+        }
+        let mut hdist: usize = 30
+        while hdist > 1 && dist_lens[hdist - 1] == 0 {
+            hdist = hdist - 1
+        }
+        let mut all = List<u8>.with_capacity(hlit + hdist)
+        all.extend_from_slice(lit_lens[0..hlit])
+        all.extend_from_slice(dist_lens[0..hdist])
+        let rle = rle_lengths(all.as_slice())
+        let mut cl_freq = zeros(19)
+        i = 0
+        while i < rle.len() {
+            let s = (rle[i] & 0xff) as usize
+            cl_freq[s] = cl_freq[s] + 1
+            i = i + 1
+        }
+        let cl_lens = code_lengths(cl_freq.as_slice(), 7)
+        let mut hclen: usize = 19
+        while hclen > 4 && cl_lens[CL_ORDER[hclen - 1]] == 0 {
+            hclen = hclen - 1
+        }
+        // Costs in bits.
+        let mut dyn_bits: u64 = 14 + 3 * (hclen as u64)
+        i = 0
+        while i < rle.len() {
+            let s = (rle[i] & 0xff) as usize
+            dyn_bits = dyn_bits + (cl_lens[s] as u64)
+            if s == 16 {
+                dyn_bits = dyn_bits + 2
+            } else if s == 17 {
+                dyn_bits = dyn_bits + 3
+            } else if s == 18 {
+                dyn_bits = dyn_bits + 7
+            }
+            i = i + 1
+        }
+        let mut fixed_bits: u64 = 0
+        i = 0
+        while i < 286 {
+            let f = self.lit_freq[i] as u64
+            if f > 0 {
+                let extra: u64 = if i > 256 { LEN_EXTRA[i - 257] as u64 } else { 0 }
+                dyn_bits = dyn_bits + f * ((lit_lens[i] as u64) + extra)
+                let fl: u64 = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }
+                fixed_bits = fixed_bits + f * (fl + extra)
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < 30 {
+            let f = self.dist_freq[i] as u64
+            if f > 0 {
+                let extra = DIST_EXTRA[i] as u64
+                dyn_bits = dyn_bits + f * ((dist_lens[i] as u64) + extra)
+                fixed_bits = fixed_bits + f * (5 + extra)
+            }
+            i = i + 1
+        }
+        let raw = (stop - self.block_start) as u64
+        // A stored block: alignment of up to 7 bits plus 4 bytes of length per 65535 bytes.
+        let stored_bits: u64 = 3 + 7 + ((raw + 65534) / 65535 + 1) * 32 + raw * 8
+        if stored_bits <= dyn_bits && stored_bits <= fixed_bits {
+            self.pos = stop
+            self.write_stored(last)
+            self.pos = if self.have_prev_lit { stop + 1 } else { stop }
+        } else if fixed_bits <= dyn_bits {
+            self.bw.put(if last { 1 } else { 0 }, 1)
+            self.bw.put(1, 2)
+            self.write_fixed_symbols()
+        } else {
+            self.bw.put(if last { 1 } else { 0 }, 1)
+            self.bw.put(2, 2)
+            self.bw.put((hlit - 257) as u32, 5)
+            self.bw.put((hdist - 1) as u32, 5)
+            self.bw.put((hclen - 4) as u32, 4)
+            i = 0
+            while i < hclen {
+                self.bw.put(cl_lens[CL_ORDER[i]] as u32, 3)
+                i = i + 1
+            }
+            let cl_codes = reversed_codes(cl_lens.as_slice())
+            i = 0
+            while i < rle.len() {
+                let s = (rle[i] & 0xff) as usize
+                self.bw.put(cl_codes[s] as u32, cl_lens[s] as u32)
+                let extra = rle[i] >> 8
+                if s == 16 {
+                    self.bw.put(extra, 2)
+                } else if s == 17 {
+                    self.bw.put(extra, 3)
+                } else if s == 18 {
+                    self.bw.put(extra, 7)
+                }
+                i = i + 1
+            }
+            let lit_codes = reversed_codes(lit_lens.as_slice())
+            let dist_codes = reversed_codes(dist_lens.as_slice())
+            self.write_symbols(lit_codes.as_slice(), lit_lens.as_slice(), dist_codes.as_slice(), dist_lens.as_slice())
+        }
+        self.reset_block(stop)
+    }
+
+    priv fn reset_block(&mut self, stop: usize) {
+        self.syms.clear()
+        let mut i: usize = 0
+        while i < 286 {
+            self.lit_freq[i] = 0
+            i = i + 1
+        }
+        i = 0
+        while i < 30 {
+            self.dist_freq[i] = 0
+            i = i + 1
+        }
+        self.block_start = stop
+    }
+
+    priv fn write_fixed_symbols(&mut self) {
+        let mut lens = List<u8>.with_capacity(288)
+        let mut i: usize = 0
+        while i < 288 {
+            let l: u8 = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }
+            lens.push(l)
+            i = i + 1
+        }
+        let mut dl = List<u8>.with_capacity(30)
+        i = 0
+        while i < 30 {
+            dl.push(5)
+            i = i + 1
+        }
+        let lc = reversed_codes(lens.as_slice())
+        let dc = reversed_codes(dl.as_slice())
+        self.write_symbols(lc.as_slice(), lens.as_slice(), dc.as_slice(), dl.as_slice())
+    }
+
+    priv fn write_symbols(&mut self, lc: [u16], ll: [u8], dc: [u16], dl: [u8]) {
+        let mut i: usize = 0
+        let n = self.syms.len()
+        while i < n {
+            let s = self.syms[i]
+            if (s & MATCH_FLAG) == 0 {
+                self.bw.put(lc[s as usize] as u32, ll[s as usize] as u32)
+            } else {
+                let len = ((s >> 16) & 0x1ff) as usize
+                let dist = s & 0xffff
+                let code = LEN_CODE[len] as usize
+                self.bw.put(lc[257 + code] as u32, ll[257 + code] as u32)
+                let le = LEN_EXTRA[code]
+                if le > 0 {
+                    self.bw.put((len as u32) - LEN_BASE[code], le)
+                }
+                let d = dist_code(dist)
+                self.bw.put(dc[d] as u32, dl[d] as u32)
+                let de = DIST_EXTRA[d]
+                if de > 0 {
+                    self.bw.put(dist - DIST_BASE[d], de)
+                }
+            }
+            i = i + 1
+        }
+        self.bw.put(lc[256] as u32, ll[256] as u32)
+    }
+
+    /// Writes the input from `block_start` to `pos` as stored blocks.
+    priv fn write_stored(&mut self, last: bool) {
+        let mut start = self.block_start
+        let end = self.pos
+        loop {
+            let n: usize = if end - start > 65535 { 65535 } else { end - start }
+            let final_one = last && start + n == end
+            self.bw.put(if final_one { 1 } else { 0 }, 1)
+            self.bw.put(0, 2)
+            self.bw.align()
+            self.bw.put(n as u32, 16)
+            self.bw.put((n as u32) ^ 0xffff, 16)
+            self.bw.bytes(self.win[start..start + n])
+            start = start + n
+            if start >= end {
+                break
+            }
+        }
+        self.block_start = end
+    }
+
+    /// Drops history that no match can reach any more, shifting the positions in the chains.
+    priv fn slide(&mut self) {
+        let keep_from = if self.block_start > WSIZE { self.block_start - WSIZE } else { 0 }
+        let low = if self.have_prev_lit && self.pos > 0 && self.pos - 1 < keep_from { self.pos - 1 } else { keep_from }
+        // Only when at least half of the buffer goes, so the copying stays linear in the input.
+        if low < 4 * WSIZE || low * 2 < self.win.len() {
+            return
+        }
+        // A multiple of the window, so `prev`'s slots (position modulo the window) stay where they are.
+        let cut = low & !WMASK
+        let tail = self.win.split_off(cut)
+        self.win = tail
+        self.pos = self.pos - cut
+        self.block_start = self.block_start - cut
+        self.hashed = if self.hashed > cut { self.hashed - cut } else { 0 }
+        let c = cut as u32
+        let mut i: usize = 0
+        while i < self.head.len() {
+            let v = self.head[i]
+            self.head[i] = if v > c { v - c } else { 0 }
+            i = i + 1
+        }
+        i = 0
+        while i < self.prev.len() {
+            let v = self.prev[i]
+            self.prev[i] = if v > c { v - c } else { 0 }
+            i = i + 1
+        }
+    }
+}
+
+/// The code-length symbols of `lens` (RFC 1951, 3.2.7), each as `symbol | extra << 8`.
+priv fn rle_lengths(lens: [u8]): List<u32> {
+    let mut out = List<u32>.new()
+    let n = lens.len()
+    let mut i: usize = 0
+    while i < n {
+        let v = lens[i]
+        let mut run: usize = 1
+        while i + run < n && lens[i + run] == v {
+            run = run + 1
+        }
+        if v == 0 {
+            let mut left = run
+            while left >= 11 {
+                let take: usize = if left > 138 { 138 } else { left }
+                out.push(18 | (((take - 11) as u32) << 8))
+                left = left - take
+            }
+            if left >= 3 {
+                out.push(17 | (((left - 3) as u32) << 8))
+                left = 0
+            }
+            while left > 0 {
+                out.push(0)
+                left = left - 1
+            }
+        } else {
+            out.push(v as u32)
+            let mut left = run - 1
+            while left >= 3 {
+                let take: usize = if left > 6 { 6 } else { left }
+                out.push(16 | (((take - 3) as u32) << 8))
+                left = left - take
+            }
+            while left > 0 {
+                out.push(v as u32)
+                left = left - 1
+            }
+        }
+        i = i + run
+    }
+    out
+}

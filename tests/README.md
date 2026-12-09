@@ -55,6 +55,14 @@ tests/
   s3_math/             stage 3: the `math` package (spec/math.md): `compile_shape` (E0003 for mismatched matrix
                        shapes); its end-to-end and panic cases are `test` items in `packages/math/src/math.bd`, and its
                        about 2,400 known-answer cases are in `tests/math/` and run by `tests/check_math.py`
+  s3_compress/         stage 3: the `compress` package (spec/compress.md): `streams` (vectors from the reference
+                       encoders, every encoder and streaming writer, the checksums' published answers, and damage)
+                       and `decode_only` (E0002 for an encoder a decode-only format does not have); its fixtures are in
+                       `tests/compress/` and run by `tests/check_compress.py`
+  s3_archive/          stage 3: the `archive` package (spec/archive.md): `roundtrip` (ZIP and tar written and read,
+                       a `.tar.gz` through compress, a RAR 5 archive, and unsafe paths refused) and `read_only` (E0002:
+                       RAR is written stored, so its options have no compression level); its archives from the reference tools are in `tests/archive/` and run
+                       by `tests/check_archive.py`
   s3_tls/              stage 3: the `tls` package (spec/tls.md): `s3_tls/link` (the package's manifest links the system
                        OpenSSL 3 and a client runs over memory BIOs) and `s3_tls/conformance` (certificates, keys, and
                        configurations, then clients and servers in one process over 127.0.0.1: verification, versions,

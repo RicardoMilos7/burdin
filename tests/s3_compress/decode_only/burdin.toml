@@ -1,0 +1,3 @@
+[package]
+name = "decode_only"
+version = "0.1.0"
