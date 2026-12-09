@@ -638,8 +638,6 @@ BodyReader<R> : Read where R: Read {
     }
 }
 
-
-
 // ----- server wire protocol (spec/http-server.md, HS4-HS6) -----------------------------------------------------
 
 /// Strictness mode for parsing incoming HTTP/1.1 request heads (HS4).
@@ -714,11 +712,7 @@ fn parse_request_head(head: [u8], mode: ParseMode): Result<RequestHead, HttpErro
         }
     } else {
         for raw in text.split("\n") {
-            let cleaned = if raw.ends_with("\r") {
-                raw[0..raw.len() - 1].to_string()
-            } else {
-                raw.to_string()
-            }
+            let cleaned = if raw.ends_with("\r") { raw[0..raw.len() - 1].to_string() } else { raw.to_string() }
             lines.push(cleaned)
         }
     }
@@ -728,11 +722,7 @@ fn parse_request_head(head: [u8], mode: ParseMode): Result<RequestHead, HttpErro
     }
 
     // Parse request line: METHOD SP target SP HTTP/1.x
-    let req_line = if mode == ParseMode.Lenient {
-        lines[0].trim().to_string()
-    } else {
-        lines[0].clone()
-    }
+    let req_line = if mode == ParseMode.Lenient { lines[0].trim().to_string() } else { lines[0].clone() }
     let mut parts = List<String>.new()
     for part in req_line.split(" ") {
         if mode == ParseMode.Lenient && part.len() == 0 {
@@ -849,9 +839,7 @@ fn request_framing_of(headers: &Headers): Result<Framing, HttpError> {
             for part in raw.split(",") {
                 let n = __parse_length(part.trim())?
                 match expected {
-                    Option.None => {
-                        expected = Option.Some(n)
-                    }
+                    Option.None => { expected = Option.Some(n) }
                     Option.Some(prev) => {
                         if prev != n {
                             return Result.Err(
@@ -937,7 +925,6 @@ fn encode_chunked(chunks: &List<List<u8>>, trailers: &Headers): List<u8> {
     out.extend_from_slice("\r\n".as_bytes())
     out
 }
-
 
 // ----- unit tests ----------------------------------------------------------------------------------------------
 

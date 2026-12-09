@@ -137,9 +137,7 @@ ServerRequest {
                             let v = percent_decode(pair[eq + 1..pair.len()])
                             out.push((k, v))
                         }
-                        Option.None => {
-                            out.push((percent_decode(pair), "".to_string()))
-                        }
+                        Option.None => { out.push((percent_decode(pair), "".to_string())) }
                     }
                 }
             }
@@ -510,7 +508,6 @@ priv fn match_pattern(pattern: str, path: str): Option<Map<String, String>> {
     Option.Some(params)
 }
 
-
 // ----- unit tests ----------------------------------------------------------------------------------------------
 
 priv struct TestEchoParam {}
@@ -557,31 +554,52 @@ test "router exact param wildcard 404 405" {
     router.get("/users/:id", TestEchoParam {})
     router.get("/files/*rest", TestWildcard {})
 
-    let r1 = router.handle(ServerRequest.from_head(
-        RequestHead { method: Method.Get, target: "/users/99".to_string(), minor: 1, headers: Headers.new() },
-        List<u8>.new(),
-        "127.0.0.1:1",
-    )).unwrap()
+    let r1 = router
+        .handle(
+            ServerRequest.from_head(
+                RequestHead { method: Method.Get, target: "/users/99".to_string(), minor: 1, headers: Headers.new() },
+                List<u8>.new(),
+                "127.0.0.1:1",
+            ),
+        )
+        .unwrap()
     assert(r1.status == 200)?
 
-    let r2 = router.handle(ServerRequest.from_head(
-        RequestHead { method: Method.Get, target: "/files/a/b.txt".to_string(), minor: 1, headers: Headers.new() },
-        List<u8>.new(),
-        "127.0.0.1:1",
-    )).unwrap()
+    let r2 = router
+        .handle(
+            ServerRequest.from_head(
+                RequestHead {
+                    method: Method.Get,
+                    target: "/files/a/b.txt".to_string(),
+                    minor: 1,
+                    headers: Headers.new(),
+                },
+                List<u8>.new(),
+                "127.0.0.1:1",
+            ),
+        )
+        .unwrap()
     assert(r2.status == 200)?
 
-    let r404 = router.handle(ServerRequest.from_head(
-        RequestHead { method: Method.Get, target: "/unknown".to_string(), minor: 1, headers: Headers.new() },
-        List<u8>.new(),
-        "127.0.0.1:1",
-    )).unwrap()
+    let r404 = router
+        .handle(
+            ServerRequest.from_head(
+                RequestHead { method: Method.Get, target: "/unknown".to_string(), minor: 1, headers: Headers.new() },
+                List<u8>.new(),
+                "127.0.0.1:1",
+            ),
+        )
+        .unwrap()
     assert(r404.status == 404)?
 
-    let r405 = router.handle(ServerRequest.from_head(
-        RequestHead { method: Method.Post, target: "/users/99".to_string(), minor: 1, headers: Headers.new() },
-        List<u8>.new(),
-        "127.0.0.1:1",
-    )).unwrap()
+    let r405 = router
+        .handle(
+            ServerRequest.from_head(
+                RequestHead { method: Method.Post, target: "/users/99".to_string(), minor: 1, headers: Headers.new() },
+                List<u8>.new(),
+                "127.0.0.1:1",
+            ),
+        )
+        .unwrap()
     assert(r405.status == 405)?
 }

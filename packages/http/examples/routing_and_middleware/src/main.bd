@@ -70,15 +70,18 @@ fn main() {
     let server = Server.with_config("127.0.0.1:0", ServerConfig.new().max_body_bytes(64)).unwrap()
     let addr = server.local_addr()
     let shutdown = server.shutdown_handle()
-    let handle = spawn(|| {
-        server.serve(app).unwrap()
-    })
+    let handle = spawn(|| { server.serve(app).unwrap() })
 
     let client = Client.new()
     let base = format("http://{}", addr)
 
     let mut r1 = client.get(format("{}/users/7?detail=full", base).as_str()).unwrap()
-    println("user: {} {} cors={}", r1.status, r1.text().unwrap(), r1.headers.get("Access-Control-Allow-Origin").unwrap_or("-".to_string()))
+    println(
+        "user: {} {} cors={}",
+        r1.status,
+        r1.text().unwrap(),
+        r1.headers.get("Access-Control-Allow-Origin").unwrap_or("-".to_string()),
+    )
 
     let mut r2 = client.get(format("{}/files/docs/readme.md", base).as_str()).unwrap()
     println("file: {} {}", r2.status, r2.text().unwrap())
@@ -105,7 +108,8 @@ fn main() {
     let _ = r7.text()
     println("405: {}", r7.status)
 
-    let big = Request.post(format("{}/echo", base).as_str())
+    let big = Request
+        .post(format("{}/echo", base).as_str())
         .unwrap()
         .body_text("0123456789012345678901234567890123456789012345678901234567890123456789")
     let mut r8 = client.send(&big).unwrap()

@@ -1,3 +1,6 @@
+priv use tls
+priv use tls.{TlsStream}
+
 // Barebones HTTP/1.1 server: connection handling, limits, TLS, and graceful shutdown
 // (spec/http-server.md, HS4-HS6, HS10; issues #261, #666, #317).
 
@@ -6,8 +9,6 @@ priv use handler.{Handler, ServerRequest, ServerResponse}
 priv use method.{Method}
 priv use middleware.{error_to_response}
 priv use response.{Transport}
-priv use tls
-priv use tls.{TlsStream}
 priv use wire.{
     BodyReader,
     Framing,
@@ -221,9 +222,7 @@ Server {
             let stop = self.stop.clone()
             let active = self.active.clone()
             let peer_str = peer.to_string()
-            let handle = spawn(|| {
-                serve_connection(tcp, peer_str, &cfg, &h, &stop, &active)
-            })
+            let handle = spawn(|| { serve_connection(tcp, peer_str, &cfg, &h, &stop, &active) })
             workers.push(handle)
         }
         while workers.len() > 0 {
@@ -260,11 +259,7 @@ priv fn serve_connection<H>(
     let mut handled: usize = 0
 
     while !stop.get().load() && handled < config.max_requests_per_conn {
-        let timeout = if handled == 0 {
-            config.header_read_timeout
-        } else {
-            config.idle_timeout
-        }
+        let timeout = if handled == 0 { config.header_read_timeout } else { config.idle_timeout }
         let _ = transport.set_read_timeout(timeout)
         let _ = transport.set_write_timeout(config.write_timeout)
 
@@ -372,7 +367,8 @@ priv fn serve_connection<H>(
 
         // 7. Write response.
         let is_upgrade = resp.status == 101
-        let keep = !is_upgrade
+        let keep =
+            !is_upgrade
             && !stop.get().load()
             && handled < config.max_requests_per_conn
             && server_keeps_alive(req_minor, &req_headers, &resp.headers)
@@ -487,7 +483,6 @@ priv fn write_all_transport(transport: &mut Transport, bytes: [u8]): Result<(), 
     transport.write_all(bytes)
 }
 
-
 // ----- unit tests ----------------------------------------------------------------------------------------------
 
 priv use client.{Client}
@@ -504,9 +499,7 @@ test "server end to end with keep alive and graceful shutdown" {
     let addr = server.local_addr()
     let shutdown = server.shutdown_handle()
 
-    let handle = spawn(|| {
-        server.serve(PingHandler {}).unwrap()
-    })
+    let handle = spawn(|| { server.serve(PingHandler {}).unwrap() })
 
     let client = Client.new()
     let mut r1 = client.get(format("http://{}/one", addr).as_str()).unwrap()

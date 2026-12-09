@@ -122,4 +122,3 @@ fn __io_failure(op: str, failure: &IoError): HttpError {
 fn __bad_url(reason: str, text: str): HttpError {
     HttpError.InvalidUrl(format("{}: {}", reason, text))
 }
-

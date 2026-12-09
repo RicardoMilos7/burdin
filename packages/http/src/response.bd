@@ -1,8 +1,9 @@
+priv use tls.{TlsStream}
+
 // HTTP connections, connection pool, response body, and Response.
 
 priv use errors.{HttpError, __io_failure}
 priv use headers.{Headers}
-priv use tls.{TlsStream}
 priv use url.{Url}
 priv use wire.{BodyReader, READ_CHUNK, __to_io}
 
@@ -529,4 +530,3 @@ Response {
         let _ = self
     }
 }
-

@@ -16,23 +16,23 @@ Greeter : Handler {
 }
 
 fn main() {
-    let config = ServerConfig.new()
-        .max_header_bytes(16384)
-        .max_body_bytes(65536)
-        .max_requests_per_conn(10)
+    let config = ServerConfig.new().max_header_bytes(16384).max_body_bytes(65536).max_requests_per_conn(10)
 
     let server = Server.with_config("127.0.0.1:0", config).unwrap()
     let addr = server.local_addr()
     let shutdown = server.shutdown_handle()
 
-    let handle = spawn(|| {
-        server.serve(Greeter {}).unwrap()
-    })
+    let handle = spawn(|| { server.serve(Greeter {}).unwrap() })
 
     let client = Client.new()
     let url1 = format("http://{}/hello", addr)
     let mut r1 = client.get(url1.as_str()).unwrap()
-    println("1: {} {} [X-Server={}]", r1.status, r1.text().unwrap(), r1.headers.get("X-Server").unwrap_or("-".to_string()))
+    println(
+        "1: {} {} [X-Server={}]",
+        r1.status,
+        r1.text().unwrap(),
+        r1.headers.get("X-Server").unwrap_or("-".to_string()),
+    )
 
     // Second request reuses the keep-alive connection.
     let url2 = format("http://{}/again", addr)

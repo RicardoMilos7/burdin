@@ -344,4 +344,3 @@ Url : Display {
         f.pad_plain(self.to_text().as_str())
     }
 }
-

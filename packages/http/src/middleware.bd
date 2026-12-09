@@ -36,9 +36,7 @@ fn error_to_response(err: &HttpError): ServerResponse {
         HttpError.BodyTooLarge { limit } => {
             ServerResponse.error(413, format("payload too large (limit: {} bytes)", limit).as_str())
         }
-        HttpError.Timeout { phase } => {
-            ServerResponse.error(408, format("request timeout while {}", phase).as_str())
-        }
+        HttpError.Timeout { phase } => { ServerResponse.error(408, format("request timeout while {}", phase).as_str()) }
         // lint: allow(else_on_local_enum)
         else => ServerResponse.error(500, format("internal server error: {}", err).as_str()),
     }
@@ -86,7 +84,8 @@ Cors<H> where H: Handler {
 Cors<H> : Handler where H: Handler {
     fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
         if req.method == Method.Options {
-            let resp = ServerResponse.empty(204)
+            let resp = ServerResponse
+                .empty(204)
                 .with_header("Access-Control-Allow-Origin", self.allow_origin.as_str())
                 .with_header("Access-Control-Allow-Methods", self.allow_methods.as_str())
                 .with_header("Access-Control-Allow-Headers", self.allow_headers.as_str())
@@ -94,7 +93,8 @@ Cors<H> : Handler where H: Handler {
         }
         let resp = self.inner.handle(req)?
         Result.Ok(
-            resp.with_header("Access-Control-Allow-Origin", self.allow_origin.as_str())
+            resp
+                .with_header("Access-Control-Allow-Origin", self.allow_origin.as_str())
                 .with_header("Access-Control-Allow-Methods", self.allow_methods.as_str())
                 .with_header("Access-Control-Allow-Headers", self.allow_headers.as_str()),
         )
@@ -123,16 +123,12 @@ RequestLogger<H> : Handler where H: Handler {
         match result {
             Result.Ok(resp) => {
                 let entry = format("{} {} {}", method_text, path, resp.status)
-                self.sink.get().lock(|logs: &mut List<String>| {
-                    logs.push(entry)
-                })
+                self.sink.get().lock(|logs: &mut List<String>| { logs.push(entry) })
                 Result.Ok(resp)
             }
             Result.Err(err) => {
                 let entry = format("{} {} ERR", method_text, path)
-                self.sink.get().lock(|logs: &mut List<String>| {
-                    logs.push(entry)
-                })
+                self.sink.get().lock(|logs: &mut List<String>| { logs.push(entry) })
                 Result.Err(err)
             }
         }
@@ -163,7 +159,6 @@ Timeout<H> : Handler where H: Handler {
         Result.Ok(resp)
     }
 }
-
 
 // ----- unit tests ----------------------------------------------------------------------------------------------
 

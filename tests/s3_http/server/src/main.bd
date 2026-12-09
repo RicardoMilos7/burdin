@@ -190,9 +190,7 @@ fn main() {
     let addr = server.local_addr()
     let shutdown = server.shutdown_handle()
 
-    let server_thread = spawn(|| {
-        server.serve(app).unwrap()
-    })
+    let server_thread = spawn(|| { server.serve(app).unwrap() })
 
     let client = Client.new()
     let base = format("http://{}", addr)
@@ -236,7 +234,8 @@ fn main() {
     println("cors preflight: {} origin={}", r10.status, origin)
 
     // Body size limit (max_body_bytes = 32)
-    let big_req = Request.post(format("{}/echo", base).as_str())
+    let big_req = Request
+        .post(format("{}/echo", base).as_str())
         .unwrap()
         .body_text("0123456789012345678901234567890123456789")
     let mut r11 = client.send(&big_req).unwrap()

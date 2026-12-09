@@ -68,9 +68,7 @@ fn main() {
     let server = Server.bind("127.0.0.1:0").unwrap()
     let addr = server.local_addr()
     let shutdown = server.shutdown_handle()
-    let handle = spawn(|| {
-        server.serve(router).unwrap()
-    })
+    let handle = spawn(|| { server.serve(router).unwrap() })
 
     let client = Client.new()
     let mut r1 = client.get(format("http://{}/stream", addr).as_str()).unwrap()
@@ -79,9 +77,11 @@ fn main() {
     // Raw socket for Expect: 100-continue
     let mut s1 = TcpStream.connect(addr.as_str()).unwrap()
     s1.set_read_timeout(Option.Some(Duration.from_secs(2)))
-    s1.write_all(
-        "POST /upload HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".as_bytes(),
-    ).unwrap()
+    s1
+        .write_all(
+            "POST /upload HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".as_bytes(),
+        )
+        .unwrap()
     let mut buf1 = List<u8>.new()
     let _ = s1.read(&mut buf1, 4096)
     let text1 = from_utf8(buf1.as_slice()).unwrap_or("".to_string())
@@ -90,7 +90,10 @@ fn main() {
     // Raw socket for 101 Switching Protocols
     let mut s2 = TcpStream.connect(addr.as_str()).unwrap()
     s2.set_read_timeout(Option.Some(Duration.from_secs(2)))
-    s2.write_all("GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".as_bytes())
+    s2
+        .write_all(
+            "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".as_bytes(),
+        )
         .unwrap()
     let mut buf2 = List<u8>.new()
     let _ = s2.read(&mut buf2, 4096)

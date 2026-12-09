@@ -1,12 +1,23 @@
+priv use tls.{ClientConfig, TlsError, TlsStream, TrustStore}
+
 // HTTP/1.1 client: timeouts, redirects, retries, TLS, and connection reuse.
 
 priv use errors.{HttpError, __io_failure}
 priv use method.{Method}
 priv use request.{Request}
 priv use response.{Body, Budget, Conn, Idle, Pool, Response, Transport}
-priv use tls.{ClientConfig, TlsError, TlsStream, TrustStore}
 priv use url.{Url}
-priv use wire.{BodyReader, MAX_HEAD_BYTES, READ_CHUNK, ResponseHead, __head_of, __tail_of, find_head_end, framing_of, keeps_alive}
+priv use wire.{
+    BodyReader,
+    MAX_HEAD_BYTES,
+    READ_CHUNK,
+    ResponseHead,
+    __head_of,
+    __tail_of,
+    find_head_end,
+    framing_of,
+    keeps_alive,
+}
 
 priv const MAX_REDIRECT_LIMIT: usize = 64
 
