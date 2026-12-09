@@ -1,0 +1,5 @@
+// A single file example, with an `<escaped>` & "quoted" comment.
+
+fn main() {
+    println("quick")
+}

@@ -1,0 +1,9 @@
+// Prints a greeting.
+//
+// The leading comment is the example's description when it has no README.
+
+use showcase
+
+fn main() {
+    println("hello, {}", showcase.add(1, 2))
+}

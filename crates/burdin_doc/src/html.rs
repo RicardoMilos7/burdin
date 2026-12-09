@@ -18,6 +18,13 @@ const SEARCH_JS: &str = include_str!("assets/search.js");
 pub const CSS_PATH: &str = "static/doc.css";
 pub const SEARCH_PATH: &str = "static/search.js";
 pub const INDEX_PATH: &str = "search-index.js";
+/// The page that shows the package's `examples/` programs (DC28).
+pub const EXAMPLES_PATH: &str = "examples.html";
+
+/// The anchor of one example on the examples page.
+fn example_anchor(name: &str) -> String {
+    format!("example-{name}")
+}
 
 /// A generated file: its path inside the output directory and its text.
 pub struct Page {
@@ -71,6 +78,9 @@ pub fn render(api: &Api) -> Vec<Page> {
         for item in &m.items {
             pages.push(Page { path: item_page(&m.path, item.kind, &item.name), text: site.item(m, item) });
         }
+    }
+    if !api.examples.is_empty() {
+        pages.push(Page { path: EXAMPLES_PATH.to_string(), text: site.examples() });
     }
     pages.push(Page { path: CSS_PATH.to_string(), text: CSS.to_string() });
     pages.push(Page { path: SEARCH_PATH.to_string(), text: SEARCH_JS.to_string() });
@@ -229,6 +239,12 @@ fn summary_html(doc: &Option<Doc>) -> String {
     escape(&markdown::summary_text(&markdown::parse(&doc.text)))
 }
 
+/// The first line of an example's description, for the overview table and the search index.
+fn example_summary_plain(e: &Example) -> String {
+    let text = e.description().unwrap_or_default();
+    text.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("").to_string()
+}
+
 fn summary_plain(doc: &Option<Doc>) -> String {
     doc.as_ref().map(|d| markdown::summary_text(&markdown::parse(&d.text))).unwrap_or_default()
 }
@@ -334,6 +350,14 @@ impl Site<'_> {
                 );
             }
             out.push_str("</ul>\n</div>\n");
+            if !self.api.examples.is_empty() {
+                let class = if page_path == EXAMPLES_PATH { " class=\"current\"" } else { "" };
+                let _ = writeln!(
+                    out,
+                    "<div class=\"sidebar-section\">\n<h3>Examples</h3>\n<ul class=\"modules\">\n\
+                     <li{class}><a class=\"item-kind-example\" href=\"{root}{EXAMPLES_PATH}\">All examples</a></li>\n</ul>\n</div>"
+                );
+            }
             if let Some(m) = current {
                 let mut items: Vec<&Item> = m.items.iter().collect();
                 if !items.is_empty() {
@@ -435,7 +459,11 @@ impl Site<'_> {
         if has_reexports {
             sidebar_extra.push_str("<li><a href=\"#reexports\">Re-exports</a></li>\n");
         }
-        sidebar_extra.push_str("<li><a href=\"#modules\">Modules</a></li>\n</ul>\n</div>\n");
+        sidebar_extra.push_str("<li><a href=\"#modules\">Modules</a></li>\n");
+        if !api.examples.is_empty() {
+            sidebar_extra.push_str("<li><a href=\"#examples\">Examples</a></li>\n");
+        }
+        sidebar_extra.push_str("</ul>\n</div>\n");
 
         body.push_str(&rendered_docs);
         if let Some(root_m) = root_mod
@@ -463,7 +491,58 @@ impl Site<'_> {
             );
         }
         body.push_str("</table>\n");
+        if !api.examples.is_empty() {
+            body.push_str("<h2 id=\"examples\">Examples</h2>\n<table class=\"items\">\n");
+            for e in &api.examples {
+                let _ = writeln!(
+                    body,
+                    "<tr><td><a class=\"item-kind-example\" href=\"{EXAMPLES_PATH}#{}\">{}</a></td><td>{}</td></tr>",
+                    escape(&example_anchor(&e.name)),
+                    escape(&e.name),
+                    escape(&example_summary_plain(e))
+                );
+            }
+            body.push_str("</table>\n");
+        }
         self.layout("index.html", &api.package, None, &sidebar_extra, &body, false)
+    }
+
+    /// The examples page: one section per program under `examples/`, with its description and every source file.
+    fn examples(&self) -> String {
+        let api = self.api;
+        let mut body = String::new();
+        let _ = writeln!(
+            body,
+            "<div class=\"main-heading\">\n\
+             <div class=\"heading-title\">\n\
+             <div class=\"breadcrumb\"><a href=\"index.html\">{}</a></div>\n\
+             <div class=\"title-row\"><h1><span class=\"kind\">Package</span> <span class=\"name\">Examples</span></h1></div>\n\
+             </div>\n\
+             {}\n\
+             </div>",
+            escape(&api.package),
+            toolbar_html(false)
+        );
+        let mut sidebar_extra =
+            String::from("<div class=\"sidebar-section\">\n<h2>Examples</h2>\n<ul class=\"sections\">\n");
+        for e in &api.examples {
+            let id = example_anchor(&e.name);
+            let _ = writeln!(sidebar_extra, "<li><a href=\"#{}\">{}</a></li>", escape(&id), escape(&e.name));
+            let _ = writeln!(body, "<h2 id=\"{}\">{}</h2>", escape(&id), escape(&e.name));
+            if let Some(text) = e.description() {
+                body.push_str(&readme_html(&text));
+            }
+            for f in &e.files {
+                let _ = writeln!(
+                    body,
+                    "<h3 class=\"example-file\">{}</h3>\n<pre><code class=\"language-burdin\">{}</code></pre>",
+                    escape(&f.path),
+                    highlight::burdin(f.source.trim_end_matches(['\n', '\r']))
+                );
+            }
+        }
+        sidebar_extra.push_str("</ul>\n</div>\n");
+        self.layout(EXAMPLES_PATH, "Examples", None, &sidebar_extra, &body, false)
     }
 
     fn reexport_link(&self, root: &str, r: &Reexport) -> String {
@@ -997,6 +1076,16 @@ fn search_index(api: &Api) -> String {
                 );
             }
         }
+    }
+    for e in &api.examples {
+        push(
+            &mut entries,
+            &e.name,
+            &format!("examples.{}", e.name),
+            "example",
+            &format!("{EXAMPLES_PATH}#{}", example_anchor(&e.name)),
+            &example_summary_plain(e),
+        );
     }
     format!("window.BURDIN_DOC_INDEX = [\n{}\n];\n", entries.join(",\n"))
 }

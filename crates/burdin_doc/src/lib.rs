@@ -51,6 +51,8 @@ pub struct PackageInput<'a> {
     pub is_std: bool,
     /// The package's `README.md` text, when present in the package directory.
     pub readme: Option<String>,
+    /// The programs in the package's `examples/` directory, read by the driver.
+    pub examples: Vec<Example>,
 }
 
 pub struct Input<'a> {
