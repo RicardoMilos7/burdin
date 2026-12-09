@@ -1,0 +1,161 @@
+// MessagePack data types, encoding modes, and safety limits (issue #537).
+
+/// Controls how integers and floats are encoded on the wire.
+///
+/// - `Compact` (default): writes the smallest MessagePack representation that
+///   preserves the value (e.g. `0..=127` as positive fixint, `-32..=-1` as
+///   negative fixint, small unsigned values as `uint8`/`uint16`/`uint32`, etc.).
+/// - `PreserveWidth`: writes each integer and float using its exact MessagePack
+///   width tag (`int8`/`int16`/`int32`/`int64`, `uint8`/`uint16`/`uint32`/`uint64`,
+///   `float32`/`float64`) so typed round-trips preserve wire widths.
+enum EncodeMode: Copy, Clone, Eq, Debug {
+    Compact,
+    PreserveWidth,
+}
+
+/// Resource limits enforced while decoding untrusted MessagePack input.
+struct Limits: Copy, Clone, Eq, Debug {
+    /// Maximum nesting depth of arrays, maps, structs, and enum payloads.
+    max_depth: usize,
+    /// Maximum total bytes a single decoded string, binary blob, ext payload,
+    /// or container element count may allocate/consume.
+    max_size: usize,
+}
+
+Limits {
+    /// Default limits: depth 128, max size 16 MiB.
+    fn default(): Limits {
+        Limits {
+            max_depth: 128,
+            max_size: 16 * 1024 * 1024,
+        }
+    }
+
+    /// Creates custom limits.
+    fn new(max_depth: usize, max_size: usize): Limits {
+        Limits { max_depth, max_size }
+    }
+}
+
+/// A MessagePack extension value (`fixext 1/2/4/8/16`, `ext 8/16/32`).
+///
+/// Extension type codes `-128..-1` are reserved by the MessagePack specification
+/// (`-1` is `Timestamp`); `0..=127` are application-defined.
+struct Ext: Clone, Eq, Debug {
+    tag: i8,
+    data: List<u8>,
+}
+
+Ext {
+    fn new(tag: i8, data: List<u8>): Ext {
+        Ext { tag, data }
+    }
+
+    fn as_bytes(&self): [u8] {
+        self.data.as_slice()
+    }
+}
+
+/// A MessagePack timestamp extension (ext type `-1`).
+///
+/// Represents a UTC instant as whole `seconds` since the Unix epoch
+/// (`1970-01-01T00:00:00Z`) plus `nanoseconds` in `0..=999_999_999`.
+struct Timestamp: Copy, Clone, Eq, Debug {
+    seconds: i64,
+    nanoseconds: u32,
+}
+
+Timestamp {
+    /// Creates a `Timestamp`, returning an error if `nanoseconds > 999_999_999`.
+    fn new(seconds: i64, nanoseconds: u32): Result<Timestamp, DeError> {
+        if nanoseconds > 999_999_999 {
+            return Result.Err(DeError.new(format("invalid timestamp nanoseconds: {nanoseconds}")))
+        }
+        Result.Ok(Timestamp { seconds, nanoseconds })
+    }
+}
+
+/// A dynamic MessagePack value representing every type in the MessagePack spec.
+enum Value: Clone, Eq, Debug {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Uint(u64),
+    Float32(f32),
+    Float64(f64),
+    Str(String),
+    Bin(List<u8>),
+    Array(List<Value>),
+    Map(List<(Value, Value)>),
+    Ext(Ext),
+    Timestamp(Timestamp),
+}
+
+Value {
+    fn is_nil(&self): bool {
+        match *self {
+            Value.Nil => true,
+            _ => false,
+        }
+    }
+
+    fn as_bool(&self): Option<bool> {
+        match *self {
+            Value.Bool(v) => Option.Some(v),
+            _ => Option.None,
+        }
+    }
+
+    fn as_i64(&self): Option<i64> {
+        let max_i64: u64 = 9223372036854775807
+        match *self {
+            Value.Int(v) => Option.Some(v),
+            Value.Uint(v) => {
+                if v <= max_i64 {
+                    Option.Some(v as i64)
+                } else {
+                    Option.None
+                }
+            }
+            _ => Option.None,
+        }
+    }
+
+    fn as_u64(&self): Option<u64> {
+        match *self {
+            Value.Uint(v) => Option.Some(v),
+            Value.Int(v) => {
+                if v >= 0 {
+                    Option.Some(v as u64)
+                } else {
+                    Option.None
+                }
+            }
+            _ => Option.None,
+        }
+    }
+
+    fn as_f64(&self): Option<f64> {
+        match *self {
+            Value.Float64(v) => Option.Some(v),
+            Value.Float32(v) => Option.Some(v as f64),
+            _ => Option.None,
+        }
+    }
+
+    /// Zero-copy `str` view when this value is `Value.Str`.
+    fn as_str(&self): Option<str> {
+        match *self {
+            Value.Str(s) => Option.Some(s.as_str()),
+            _ => Option.None,
+        }
+    }
+
+    /// Zero-copy `[u8]` view when this value is `Value.Bin`.
+    fn as_bytes(&self): Option<[u8]> {
+        match *self {
+            Value.Bin(b) => Option.Some(b.as_slice()),
+            _ => Option.None,
+        }
+    }
+}
