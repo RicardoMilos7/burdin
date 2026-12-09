@@ -195,6 +195,15 @@ fn collect_mutants_in_expr(
             collect_mutants_in_expr(program, func_idx, l, false, ordinal, out);
             collect_mutants_in_expr(program, func_idx, r, false, ordinal, out);
         }
+        // `place op= value` on a user type: the call's first argument is the place again, and only `place` runs.
+        tir::ExprKind::OpAssign(_, place, call) => {
+            collect_mutants_in_expr(program, func_idx, place, false, ordinal, out);
+            if let tir::ExprKind::Call(_, args, _) = &call.kind {
+                for a in args.iter().skip(1) {
+                    collect_mutants_in_expr(program, func_idx, a, false, ordinal, out);
+                }
+            }
+        }
         tir::ExprKind::Match(scrut, arms) => {
             collect_mutants_in_expr(program, func_idx, scrut, false, ordinal, out);
             for arm in arms {
@@ -225,7 +234,13 @@ fn collect_mutants_in_block(
             }
             tir::Stmt::Expr(e) => {
                 if e.ty == tir::Ty::Unit
-                    && matches!(e.kind, tir::ExprKind::Call(..) | tir::ExprKind::Method(..) | tir::ExprKind::Assign(..))
+                    && matches!(
+                        e.kind,
+                        tir::ExprKind::Call(..)
+                            | tir::ExprKind::Method(..)
+                            | tir::ExprKind::Assign(..)
+                            | tir::ExprKind::OpAssign(..)
+                    )
                 {
                     let ord = *ordinal;
                     *ordinal += 1;
@@ -344,6 +359,16 @@ fn mutate_expr(
             mutate_expr(option_ids, l, false, target, ordinal, apply, kind, saved)
                 || mutate_expr(option_ids, r, false, target, ordinal, apply, kind, saved)
         }
+        tir::ExprKind::OpAssign(_, place, call) => {
+            mutate_expr(option_ids, place, false, target, ordinal, apply, kind, saved)
+                || match &mut call.kind {
+                    tir::ExprKind::Call(_, args, _) => args
+                        .iter_mut()
+                        .skip(1)
+                        .any(|a| mutate_expr(option_ids, a, false, target, ordinal, apply, kind, saved)),
+                    _ => false,
+                }
+        }
         tir::ExprKind::Match(scrut, arms) => {
             mutate_expr(option_ids, scrut, false, target, ordinal, apply, kind, saved)
                 || arms.iter_mut().any(|arm| {
@@ -378,7 +403,10 @@ fn mutate_block(
                 let removable = e.ty == tir::Ty::Unit
                     && (matches!(
                         e.kind,
-                        tir::ExprKind::Call(..) | tir::ExprKind::Method(..) | tir::ExprKind::Assign(..)
+                        tir::ExprKind::Call(..)
+                            | tir::ExprKind::Method(..)
+                            | tir::ExprKind::Assign(..)
+                            | tir::ExprKind::OpAssign(..)
                     ) || (!apply
                         && matches!(kind, MutationKind::RemoveStmt)
                         && matches!(e.kind, tir::ExprKind::Unit)));

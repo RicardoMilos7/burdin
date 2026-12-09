@@ -661,6 +661,13 @@ impl<'p, 'c> Interp<'p, 'c> {
                 *self.place_mut(&p, span)? = new;
                 Value::Unit
             }
+            K::OpAssign(_, lhs, call) => {
+                let K::Call(f, args, _) = &call.kind else {
+                    return Err(Fault::Internal("a compound assignment without its operator".into(), span).into());
+                };
+                self.op_assign(*f, lhs, args, span)?;
+                Value::Unit
+            }
             K::Assign(lhs, rhs) => {
                 if let K::PtrDeref(ptr) = &lhs.kind {
                     let v = self.eval(rhs, Mode::Move)?;
@@ -1141,17 +1148,7 @@ impl<'p, 'c> Interp<'p, 'c> {
         let mut slots: Vec<Slot> = func.locals.iter().map(|_| Slot::Val(Value::Moved)).collect();
         let param_offset = if let Some(recv) = recv {
             let first = func.params.first().expect("a method has a receiver");
-            let local = &func.locals[first.0];
-            slots[first.0] = if local.ref_param {
-                // An edition 2027 `&self` or `&mut self` holds a reference to the receiver's place (BP14).
-                if matches!(local.ty, Ty::Ref { mutable: true, .. }) {
-                    Slot::Val(Value::Ref(recv))
-                } else {
-                    Slot::Val(Value::Borrow(Box::new(self.place_mut(&recv, span)?.clone().deref())))
-                }
-            } else {
-                Slot::Alias(recv)
-            };
+            slots[first.0] = self.recv_slot(&func.locals[first.0], recv, span)?;
             1
         } else {
             0
@@ -1159,25 +1156,72 @@ impl<'p, 'c> Interp<'p, 'c> {
         let mut borrowed_temps: Vec<usize> = Vec::new();
         for i in burdin_tir::eval_order(args.len(), order) {
             let Some(param) = func.params.get(param_offset + i) else { continue };
-            let arg = &args[i];
-            let local = &func.locals[param.0];
-            slots[param.0] = if local.ref_param {
-                // An edition 2027 `&T` or `&mut T` parameter holds a reference to the argument's place (BP14).
-                if matches!(local.ty, Ty::Ref { mutable: true, .. }) {
-                    Slot::Val(Value::Ref(self.eval_place(arg)?))
-                } else {
-                    Slot::Val(Value::Borrow(Box::new(self.eval(arg, Mode::Use)?.deref())))
-                }
-            } else if local.by_ref && Self::is_place(arg) {
-                Slot::Alias(self.eval_place(arg)?)
-            } else {
-                if local.by_ref {
-                    borrowed_temps.push(param.0);
-                }
-                let v = self.eval(arg, Mode::Move)?;
-                Slot::Val(v)
-            };
+            slots[param.0] = self.arg_slot(&func.locals[param.0], param.0, &args[i], &mut borrowed_temps)?;
         }
+        self.finish_call(f, slots, borrowed_temps, span)
+    }
+
+    /// The slot of a receiver passed by address, whose place is `recv`.
+    fn recv_slot(&mut self, local: &Local, recv: Place, span: Span) -> R<Slot> {
+        Ok(if local.ref_param {
+            // An edition 2027 `&self` or `&mut self` holds a reference to the receiver's place (BP14).
+            if matches!(local.ty, Ty::Ref { mutable: true, .. }) {
+                Slot::Val(Value::Ref(recv))
+            } else {
+                Slot::Val(Value::Borrow(Box::new(self.place_mut(&recv, span)?.clone().deref())))
+            }
+        } else {
+            Slot::Alias(recv)
+        })
+    }
+
+    /// The slot of the parameter `local` (local `id` of the callee) for the argument `arg`, by its convention. A
+    /// temporary passed by address is recorded in `borrowed_temps`: it belongs to the caller's statement.
+    fn arg_slot(&mut self, local: &Local, id: usize, arg: &'p Expr, borrowed_temps: &mut Vec<usize>) -> R<Slot> {
+        Ok(if local.ref_param {
+            // An edition 2027 `&T` or `&mut T` parameter holds a reference to the argument's place (BP14).
+            if matches!(local.ty, Ty::Ref { mutable: true, .. }) {
+                Slot::Val(Value::Ref(self.eval_place(arg)?))
+            } else {
+                Slot::Val(Value::Borrow(Box::new(self.eval(arg, Mode::Use)?.deref())))
+            }
+        } else if local.by_ref && Self::is_place(arg) {
+            Slot::Alias(self.eval_place(arg)?)
+        } else {
+            if local.by_ref {
+                borrowed_temps.push(id);
+            }
+            let v = self.eval(arg, Mode::Move)?;
+            Slot::Val(v)
+        })
+    }
+
+    /// `place op= value` on a user type (`spec/compound-assignment.md`, CA5), in the order of CA2: the operator's
+    /// other operands first, then the place once. The place is the operator's receiver, and the result replaces it
+    /// after the old value is dropped. `args` are the operator call's arguments; the first is the place again.
+    fn op_assign(&mut self, f: FuncId, place: &'p Expr, args: &'p [Expr], span: Span) -> R<()> {
+        let func = &self.p.functions[f.0];
+        if func.symbolic {
+            return Err(Fault::Internal(format!("`{}` has no body", func.name), span).into());
+        }
+        let mut slots: Vec<Slot> = func.locals.iter().map(|_| Slot::Val(Value::Moved)).collect();
+        let mut borrowed_temps: Vec<usize> = Vec::new();
+        for (i, arg) in args.iter().enumerate().skip(1) {
+            let Some(param) = func.params.get(i) else { continue };
+            slots[param.0] = self.arg_slot(&func.locals[param.0], param.0, arg, &mut borrowed_temps)?;
+        }
+        let p = self.eval_place(place)?;
+        if let Some(first) = func.params.first() {
+            slots[first.0] = self.recv_slot(&func.locals[first.0], p.clone(), span)?;
+        }
+        let new = self.finish_call(f, slots, borrowed_temps, span)?;
+        let old = std::mem::replace(self.place_mut(&p, span)?, new);
+        self.drop_value(old, &place.ty, span)
+    }
+
+    /// Runs `f` with its parameter slots filled.
+    fn finish_call(&mut self, f: FuncId, slots: Vec<Slot>, borrowed_temps: Vec<usize>, span: Span) -> R<Value> {
+        let func = &self.p.functions[f.0];
         if let Some(op) = self.shared_model(f) {
             let first = match func.params.first().map(|p| &slots[p.0]) {
                 Some(Slot::Val(v)) => v.clone(),

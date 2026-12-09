@@ -33,8 +33,9 @@ These operators resolve to an interface method for a user type:
 These are not overloadable and keep their stage 0 meaning: `&&`, `||`, `=` (the design document says so), `as`, `?`,
 unary `&`/`&mut`, and `<<`/`>>` (shifts remain integer-only). Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`,
 `&=`, `|=`, `^=`, `<<=`, `>>=`) is part of the language (issue #277, `spec/compound-assignment.md`). On a built-in type it
-is the built-in operator. On a user type, `a op= b` means `a = a op b` through the operator's interface, so it needs no
-interface of its own (CA5); the shifts are not overloaded and stay integer-only.
+is the built-in operator, and on a raw C pointer `+=` and `-=` are the pointer offset (CA3). On a user type, `a op= b`
+stores `a op b` in `a` through the operator's interface, so it needs no interface of its own (CA5); the shifts are not
+overloaded and stay integer-only. On every type the value is evaluated first and the place once (CA2).
 
 ## OP2: The interface set
 
@@ -166,6 +167,10 @@ the operands do not have the same type, which is E0003. To write a value of `V`,
 their operands, so an operator expression does not move either one; a temporary operand drops at the end of the
 statement like any other temporary. The result is an ordinary owned value: it drops at the end of its scope or
 statement, and it can itself be the operand of another operator.
+
+`a op= b` on a user type is the one exception to the left-first order: as on a built-in type, `b` is evaluated first
+and then the place `a`, once; the operator reads `a` through that address, and its result replaces the old value there
+(`spec/compound-assignment.md`, CA2 and CA5).
 
 ## OP9: Reading `x[i]`
 

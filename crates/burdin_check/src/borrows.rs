@@ -624,7 +624,7 @@ impl<'a> Checker<'a> {
                 // conflict with code that only runs when this branch was not taken.
                 self.loans.truncate(start);
             }
-            K::Assign(place, value) => {
+            K::Assign(place, value) | K::OpAssign(_, place, value) => {
                 let start = self.loans.len();
                 self.expr(value, Mode::Move);
                 if let Some((root, path, _)) = burdin_tir::place::tir_place(place)
@@ -923,7 +923,7 @@ fn locals_used(e: &tir::Expr, out: &mut Vec<LocalId>) {
             locals_used(callee, out);
             args.iter().for_each(|x| locals_used(x, out));
         }
-        K::Binary(_, l, r) | K::Assign(l, r) | K::CompoundAssign(_, l, r) => {
+        K::Binary(_, l, r) | K::Assign(l, r) | K::CompoundAssign(_, l, r) | K::OpAssign(_, l, r) => {
             locals_used(l, out);
             locals_used(r, out);
         }
@@ -1055,7 +1055,7 @@ fn uses_expr(e: &tir::Expr, stmt: usize, last: &mut [Option<usize>]) {
             uses_expr(callee, stmt, last);
             args.iter().for_each(|x| uses_expr(x, stmt, last));
         }
-        K::Binary(_, l, r) | K::Assign(l, r) | K::CompoundAssign(_, l, r) => {
+        K::Binary(_, l, r) | K::Assign(l, r) | K::CompoundAssign(_, l, r) | K::OpAssign(_, l, r) => {
             uses_expr(l, stmt, last);
             uses_expr(r, stmt, last);
         }

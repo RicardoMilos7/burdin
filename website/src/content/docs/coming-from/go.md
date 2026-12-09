@@ -109,7 +109,7 @@ value is still a value; a method call borrows it as the receiver says, so no `&`
 | `switch` | `match` | Must cover every case. |
 | `for i, v := range xs` | `for (i, v) in xs.iter().enumerate()` | |
 | `for i := 0; i < n; i++` | `for i in 0..n` | No `++`. |
-| `x++`, `x += 1` | `x = x + 1` | No compound assignment. |
+| `x++`, `x += 1` | `x += 1` | No `++`. Compound assignment works on numbers and on types that implement the operator. |
 | `len(xs)` | `xs.len()` | |
 | `os.Args` | `env.args()` | |
 | `os.Exit(1)` | `process.exit(1)` | |

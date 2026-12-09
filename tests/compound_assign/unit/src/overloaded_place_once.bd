@@ -1,0 +1,83 @@
+// On a user type the place is evaluated once, after the value, as on a built-in type (spec/compound-assignment.md,
+// CA5 and CA2): the index of the place runs once, the operator reads the element through that one address, and the
+// result replaces the element there. The old value and the temporary operand each drop exactly once.
+
+struct Cell {
+    n: i64
+}
+
+Cell: Add {
+    fn add(&self, other: &Cell): Cell {
+        Cell { n: self.n + other.n }
+    }
+}
+
+static mut PICKS: i32 = 0
+
+fn pick(i: usize): usize {
+    unsafe { PICKS = PICKS + 1 }
+    i
+}
+
+fn picks(): i32 {
+    unsafe { PICKS }
+}
+
+test "the index of a place of a user type is evaluated once" {
+    let mut cells = [Cell { n: 1 }, Cell { n: 10 }]
+    cells[pick(1)] += Cell { n: 5 }
+    assert_eq(picks(), 1)?
+    assert_eq(cells[0].n, 1)?
+    assert_eq(cells[1].n, 15)?
+    let mut list = List<Cell>.new()
+    list.push(Cell { n: 2 })
+    list.push(Cell { n: 20 })
+    list[pick(0)] += Cell { n: 3 }
+    assert_eq(picks(), 2)?
+    assert_eq(list[0].n, 5)?
+    assert_eq(list[1].n, 20)?
+}
+
+// Each value records its `id` when it drops.
+struct Tracked {
+    id: i32
+    n: i64
+}
+
+static mut DROPS: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+static mut DROP_COUNT: usize = 0
+
+Tracked: Drop {
+    fn drop(&mut self) {
+        unsafe {
+            DROPS[DROP_COUNT] = self.id
+            DROP_COUNT = DROP_COUNT + 1
+        }
+    }
+}
+
+Tracked: Add {
+    fn add(&self, other: &Tracked): Tracked {
+        Tracked { id: self.id + other.id, n: self.n + other.n }
+    }
+}
+
+fn drop_count(): usize {
+    unsafe { DROP_COUNT }
+}
+
+fn dropped(i: usize): i32 {
+    unsafe { DROPS[i] }
+}
+
+test "the old value and a temporary operand drop once each" {
+    let mut ts = [Tracked { id: 1, n: 1 }, Tracked { id: 2, n: 2 }]
+    ts[pick(0)] += Tracked { id: 10, n: 5 }
+    // The old element (1) drops when the result replaces it; the temporary (10) at the end of the statement.
+    assert_eq(drop_count(), 2)?
+    assert_eq(dropped(0), 1)?
+    assert_eq(dropped(1), 10)?
+    assert_eq(ts[0].id, 11)?
+    assert_eq(ts[0].n, 6)?
+    assert_eq(ts[1].id, 2)?
+}

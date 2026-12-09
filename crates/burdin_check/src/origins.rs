@@ -866,7 +866,7 @@ impl<'a> Analyzer<'a> {
                 }
                 Origin::default()
             }
-            K::Assign(place, value) => {
+            K::Assign(place, value) | K::OpAssign(_, place, value) => {
                 let origin = self.expr(value);
                 if let K::Local(id) = &place.kind
                     && self.f.locals[id.0].ty.is_second_class()

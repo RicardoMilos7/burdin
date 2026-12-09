@@ -7,8 +7,9 @@ holds the conformance programs. The stage 0 and stage 1 pages listed compound as
 
 Every rule below is witnessed by the tests named in it. A rule without a witness is not a rule.
 
-**Scope.** The built-in types (the integers, the floats, and `bool`) follow CA2 and CA3. A user type, and a type
-parameter, follow CA5: their compound assignment is the binary operator's overloaded form, written out as `a = a op b`.
+**Scope.** The built-in types (the integers, the floats, and `bool`) follow CA2 and CA3, and a raw C pointer takes `+=`
+and `-=` (CA3). A user type, and a type parameter, follow CA5: the operator is the binary operator's overloaded form.
+Every type has the one order of CA2: the value first, then the place once (issue #920).
 
 ## CA1. Forms and placement
 
@@ -31,8 +32,10 @@ shift by the bit width or more panics in a debug build.
 The order of evaluation matches `=`. The value is evaluated first, then the place, so `v[i] += f()` calls `f` before the
 index is computed. The place's address is computed once, so `v[next()] += 1` calls `next` exactly once.
 
+This order is the same on every type: a raw C pointer (CA3) and a user type or a type parameter (CA5) follow it too.
+
 Witnesses: `tests/compound_assign/unit/src/all_operators.bd` (results), `tests/compound_assign/unit/src/evaluation_order.bd` (the order and
-the single evaluation of the place), `tests/compound_assign/overflow_aborts.bd` and `tests/compound_assign/unit/src/divide_by_zero_aborts.bd` (the
+the single evaluation of the place, on a built-in element, a user type, and a raw C pointer), `tests/compound_assign/overflow_aborts.bd` and `tests/compound_assign/unit/src/divide_by_zero_aborts.bd` (the
 panics), `tests/compound_assign/unit/src/shift_aborts.bd` (the shift panic), `tests/compound_assign/unit/src/shifts.bd` (shift amounts of
 several integer types and an arithmetic `>>=` on a signed value), `tests/compound_assign/overflow_wraps_release.bd`
 (the release wrap).
@@ -46,11 +49,16 @@ The place and the value are checked as the binary operator checks its operands:
 - `<<=`, `>>=`: the place is an integer, and the value is an integer of any integer type (as `<<` and `>>` accept).
 
 A mismatch is E0003 at the value, or at the place for a place of the wrong kind. A literal on the right takes the type of
-the place (`x += 1` with `x: u8` is a `u8` addition). A raw C pointer is not numeric, so `p += n` is E0003: the binary
-form `p = p + n` is the pointer offset, and this page does not extend the compound forms to it.
+the place (`x += 1` with `x: u8` is a `u8` addition).
 
-Witnesses: `tests/compound_assign/type_errors.bd` (E0003 for each kind of mismatch) and
-`tests/compound_assign/raw_pointer_type.bd` (a raw C pointer, E0003).
+A raw C pointer takes the pointer offset of its binary form (issue #72, `tests/m08_modules/unit/src/cptr_operations.bd`):
+`p += n` and `p -= n`, with `n` an integer of any integer type, store `p + n` and `p - n`, the address `n` elements on
+or back. Any other operator, an offset that is not an integer, and a pointer on the right (`p - q` is an `isize`, not
+a pointer) are E0003.
+
+Witnesses: `tests/compound_assign/type_errors.bd` (E0003 for each kind of mismatch),
+`tests/compound_assign/unit/src/raw_pointer.bd` (test: `+=` and `-=` with offsets of several integer types), and
+`tests/compound_assign/raw_pointer_type.bd` (E0003 for a float offset, `*=`, and a pointer on the right).
 
 ## CA4. Places
 
@@ -62,26 +70,28 @@ conflicts with it (E0111).
 Witnesses: `tests/compound_assign/immutable_place.bd` (E0005 for a `let` binding and a parameter that is not `mut`),
 `tests/compound_assign/borrow_conflict.bd` (E0111).
 
-## CA5. User types and type parameters: `a op= b` is `a = a op b`
+## CA5. User types and type parameters: the operator's interface
 
 A place of a user type (a struct or an enum) or of a type parameter takes the operator from its interface, exactly as
-the binary operator does (`spec/operators.md`, OP1-OP3): `a op= b` means `a = a op b`, where `op` is the binary
+the binary operator does (`spec/operators.md`, OP1-OP3): `a op= b` stores `a op b` in `a`, where `op` is the binary
 operator with the interface it names (`Add` for `+=`, `Sub` for `-=`, `Mul` for `*=`, `Div` for `/=`, `Rem` for `%=`,
 `BitAnd` for `&=`, `BitOr` for `|=`, `BitXor` for `^=`). No new interface is needed.
 
+- The order is the order of CA2: the value is evaluated first, then the place's address once. That one address is
+  the operator's first operand and is where the result is stored, so an index or a base with side effects runs once,
+  as on a built-in type.
 - The operator borrows both operands and returns a new value (OP1), so the value is not moved and stays usable. The
-  result replaces the place, and the old value is dropped (`spec/memory-rules.md`, DR4).
+  result replaces the place, and the old value is dropped (`spec/memory-rules.md`, DR4). The memory checks see the
+  same reads, borrows, and write as `a = a op b`.
 - A place whose type has no such operator is E0141, as the binary operator reports it; the message names `+=`.
 - `<<=` and `>>=` stay integer-only (OP1), so on a user type they are E0003.
-- The desugaring is literal, so the place is evaluated twice: once to read it for the operator, and once to write the
-  result. An index or a base with side effects runs them twice on a user type. This differs from CA2, where the place is
-  evaluated once, and it is a known gap rather than a design choice; removing it needs the compiler to keep the place's
-  address, which the desugaring does not do yet.
 - A type parameter follows the same rule through its bounds: `T: Add` makes `x += y` valid in a generic body, and a
   type parameter without the bound is E0141.
 
 Witnesses: `tests/compound_assign/unit/src/overloaded.bd` (test: the operator, `a += a`, the value is not moved, and the result
-replaces the place), `tests/compound_assign/unit/src/overloaded_twice.bd` (test: the place's index runs twice, as above),
+replaces the place), `tests/compound_assign/unit/src/overloaded_place_once.bd` (test: the place's index runs once, and
+the old value and a temporary operand drop once each), `tests/compound_assign/unit/src/evaluation_order.bd` (test: the
+order of CA2 on a user type),
 `tests/compound_assign/overloaded_errors.bd` (E0005 on an immutable place, E0003 for `<<=`, E0003 for a value of another
 type), `tests/m19_operators/compound_assignment.bd` (a struct without `Add`, E0141),
 `tests/compound_assign/unit/src/generic_overloaded.bd` (test: `T: Add`), `tests/compound_assign/generic_no_bound.bd` (E0141).
@@ -102,7 +112,7 @@ Witness: `tests/compound_assign/unit/src/const.bd`.
 | --- | --- |
 | CA1 | `all_operators`, `newline_before_operator` |
 | CA2 | `all_operators`, `evaluation_order`, `overflow_aborts`, `overflow_wraps_release`, `divide_by_zero_aborts`, `shift_aborts`, `shifts` |
-| CA3 | `type_errors`, `raw_pointer_type` |
+| CA3 | `type_errors`, `raw_pointer`, `raw_pointer_type`, `evaluation_order` |
 | CA4 | `immutable_place`, `borrow_conflict` |
-| CA5 | `overloaded`, `overloaded_twice`, `overloaded_errors`, `generic_overloaded`, `generic_no_bound`, `../m19_operators/compound_assignment` |
+| CA5 | `overloaded`, `overloaded_place_once`, `evaluation_order`, `overloaded_errors`, `generic_overloaded`, `generic_no_bound`, `../m19_operators/compound_assignment` |
 | CA6 | constant evaluation |

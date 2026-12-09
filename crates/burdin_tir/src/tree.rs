@@ -381,9 +381,14 @@ pub enum ExprKind {
     Return(Option<Box<Expr>>),
     /// The left side is a place: a local, or an index into a place.
     Assign(Box<Expr>, Box<Expr>),
-    /// `place op= value` on a built-in type: the value is evaluated first, then the place once, and the place is
-    /// updated with the binary operator (`spec/compound-assignment.md`, CA2). The type is `()`.
+    /// `place op= value` on a built-in type or a raw C pointer: the value is evaluated first, then the place once, and
+    /// the place is updated with the binary operator (`spec/compound-assignment.md`, CA2, CA3). The type is `()`.
     CompoundAssign(BinOp, Box<Expr>, Box<Expr>),
+    /// `place op= value` on a user type (`spec/compound-assignment.md`, CA5): the place, and the operator's call
+    /// `Call(f, [place, value], [1, 0])`, whose first argument is the same place. The memory checks read it as
+    /// `place = call`. It runs in the order of CA2: the value first, then the place's address once, which is both the
+    /// operator's first operand and where the result is stored after the old value is dropped. The type is `()`.
+    OpAssign(BinOp, Box<Expr>, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Unary(UnOp, Box<Expr>),
     /// Converts the operand to this expression's type.

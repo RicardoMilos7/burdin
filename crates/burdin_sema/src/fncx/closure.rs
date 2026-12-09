@@ -778,7 +778,7 @@ fn walk(e: &tir::Expr, captures: &[tir::Capture], globals: &Globals, usage: &mut
                 walk(v, captures, globals, usage, Mode::Move);
             }
         }
-        K::Assign(place, value) | K::CompoundAssign(_, place, value) => {
+        K::Assign(place, value) | K::CompoundAssign(_, place, value) | K::OpAssign(_, place, value) => {
             walk(value, captures, globals, usage, Mode::Move);
             mutated_place(place, usage);
             walk(place, captures, globals, usage, Mode::Use);
