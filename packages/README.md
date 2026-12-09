@@ -43,6 +43,8 @@ Official packages today:
 - `tls` — TLS 1.2 and 1.3 over OpenSSL 3 through the C bridge: certificates and keys, verified client connections, servers,
   and a `Read`/`Write` stream over `TcpStream` (issue #262; `packages/tls/README.md`, `spec/tls.md`). It links a system
   OpenSSL; an experiment, not a security claim.
+- `websocket` — RFC 6455 WebSocket handshake and frame protocol on top of `http`, `crypto`, and tasks, with ping/pong
+  and close handling (issue #263; `packages/websocket/README.md`).
 
 Later libraries are added here, one folder each, as they are written.
 

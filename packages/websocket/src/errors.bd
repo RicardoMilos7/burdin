@@ -1,0 +1,43 @@
+// WebSocket error types (RFC 6455).
+
+/// Every way a WebSocket handshake, frame, or connection operation can fail.
+error enum WsError : Clone, Debug {
+    InvalidUrl(String) "invalid WebSocket URL: {0}",
+    UnsupportedScheme(String) "unsupported WebSocket scheme '{0}': only ws is supported",
+    HandshakeFailed(String) "WebSocket handshake failed: {0}",
+    InvalidFrame(String) "invalid WebSocket frame: {0}",
+    Protocol(String) "WebSocket protocol error: {0}",
+    InvalidUtf8(String) "invalid UTF-8 in WebSocket text payload: {0}",
+    MessageTooLarge { size: usize, limit: usize } "WebSocket message size {size} exceeds limit {limit}",
+    ConnectionClosed "WebSocket connection closed",
+    Io { op: String, reason: String } "I/O error while {op}: {reason}",
+}
+
+WsError {
+    /// Whether this error indicates the connection has closed.
+    fn is_closed(&self): bool {
+        match *self {
+            WsError.ConnectionClosed => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+
+    /// Whether this error is a protocol or framing violation.
+    fn is_protocol(&self): bool {
+        match *self {
+            WsError.InvalidFrame(_) | WsError.Protocol(_) | WsError.InvalidUtf8(_) => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+}
+
+test "WsError classification helpers" {
+    assert(WsError.ConnectionClosed.is_closed())?
+    assert(!WsError.Protocol("bad opcode".to_string()).is_closed())?
+    assert(WsError.Protocol("bad opcode".to_string()).is_protocol())?
+    assert(WsError.InvalidFrame("truncated".to_string()).is_protocol())?
+    assert(WsError.InvalidUtf8("bad byte".to_string()).is_protocol())?
+    assert(!WsError.HandshakeFailed("400".to_string()).is_protocol())?
+}

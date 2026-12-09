@@ -1,0 +1,61 @@
+// Concurrent multi-client WebSocket example using `spawn` tasks.
+//
+// Accepts two clients concurrently, negotiates the `"chat.v1"` subprotocol,
+// and handles each client in its own task.
+
+use websocket
+use websocket.{CloseCode, Message, WsConfig, WsServer, connect_with_config}
+
+fn main() {
+    let server = WsServer.bind("127.0.0.1:0").unwrap()
+    let addr = server.local_addr()
+
+    let server_task = spawn(|| {
+        let mut handles = List<JoinHandle<()>>.new()
+        let mut i: usize = 0
+        while i < 2 {
+            let mut cfg = WsConfig.default()
+            cfg.protocols.push("chat.v1".to_string())
+            let mut ws = server.accept_with_config(cfg).unwrap()
+            let h = spawn(|| {
+                match ws.recv() {
+                    Result.Ok(Message.Text(msg)) => { ws.send_text(format("[ack] {}", msg).as_str()).unwrap() }
+                    else => {}
+                }
+                let _ = ws.recv()
+            })
+            handles.push(h)
+            i = i + 1
+        }
+        for h in handles.into_iter() {
+            let _ = h.join()
+        }
+    })
+
+    let mut cfg1 = WsConfig.default()
+    cfg1.protocols.push("chat.v1".to_string())
+    let mut c1 = connect_with_config(format("ws://{}/room", addr).as_str(), cfg1).unwrap()
+
+    let mut cfg2 = WsConfig.default()
+    cfg2.protocols.push("chat.v1".to_string())
+    let mut c2 = connect_with_config(format("ws://{}/room", addr).as_str(), cfg2).unwrap()
+
+    println("client1 protocol: {}", c1.protocol().unwrap())
+    println("client2 protocol: {}", c2.protocol().unwrap())
+
+    c1.send_text("alice: hi").unwrap()
+    c2.send_text("bob: hello").unwrap()
+
+    match c1.recv().unwrap() {
+        Message.Text(t) => println("client1 got: {}", t),
+        else => panic("expected text"),
+    }
+    match c2.recv().unwrap() {
+        Message.Text(t) => println("client2 got: {}", t),
+        else => panic("expected text"),
+    }
+
+    c1.close(CloseCode.Normal, "bye").unwrap()
+    c2.close(CloseCode.Normal, "bye").unwrap()
+    let _ = server_task.join()
+}

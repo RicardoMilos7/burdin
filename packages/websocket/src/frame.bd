@@ -1,0 +1,397 @@
+// RFC 6455 WebSocket frame encoding, decoding, masking, and close codes.
+
+priv use errors.{WsError}
+
+/// RFC 6455 Section 5.2 frame opcodes.
+enum Opcode : Copy, Clone, Eq, Debug {
+    Continuation,
+    Text,
+    Binary,
+    Close,
+    Ping,
+    Pong,
+}
+
+Opcode {
+    /// Converts a 4-bit wire opcode to an `Opcode`.
+    fn from_u8(raw: u8): Result<Opcode, WsError> {
+        match raw {
+            0 => Result.Ok(Opcode.Continuation),
+            1 => Result.Ok(Opcode.Text),
+            2 => Result.Ok(Opcode.Binary),
+            8 => Result.Ok(Opcode.Close),
+            9 => Result.Ok(Opcode.Ping),
+            10 => Result.Ok(Opcode.Pong),
+            else => Result.Err(WsError.Protocol(format("unknown opcode {}", raw))),
+        }
+    }
+
+    /// Converts an `Opcode` to its 4-bit wire value.
+    fn to_u8(&self): u8 {
+        match *self {
+            Opcode.Continuation => 0,
+            Opcode.Text => 1,
+            Opcode.Binary => 2,
+            Opcode.Close => 8,
+            Opcode.Ping => 9,
+            Opcode.Pong => 10,
+        }
+    }
+
+    /// Whether this opcode is a control frame (Close, Ping, or Pong).
+    fn is_control(&self): bool {
+        match *self {
+            Opcode.Close | Opcode.Ping | Opcode.Pong => true,
+            Opcode.Continuation | Opcode.Text | Opcode.Binary => false,
+        }
+    }
+}
+
+/// Standard RFC 6455 Section 7.4.1 WebSocket close status codes.
+enum CloseCode : Copy, Clone, Eq, Debug {
+    Normal,
+    GoingAway,
+    ProtocolError,
+    UnsupportedData,
+    InvalidPayload,
+    PolicyViolation,
+    MessageTooBig,
+    MandatoryExtension,
+    InternalError,
+    Other(u16),
+}
+
+CloseCode {
+    fn to_u16(&self): u16 {
+        match *self {
+            CloseCode.Normal => 1000,
+            CloseCode.GoingAway => 1001,
+            CloseCode.ProtocolError => 1002,
+            CloseCode.UnsupportedData => 1003,
+            CloseCode.InvalidPayload => 1007,
+            CloseCode.PolicyViolation => 1008,
+            CloseCode.MessageTooBig => 1009,
+            CloseCode.MandatoryExtension => 1010,
+            CloseCode.InternalError => 1011,
+            CloseCode.Other(code) => code,
+        }
+    }
+
+    fn from_u16(code: u16): CloseCode {
+        match code {
+            1000 => CloseCode.Normal,
+            1001 => CloseCode.GoingAway,
+            1002 => CloseCode.ProtocolError,
+            1003 => CloseCode.UnsupportedData,
+            1007 => CloseCode.InvalidPayload,
+            1008 => CloseCode.PolicyViolation,
+            1009 => CloseCode.MessageTooBig,
+            1010 => CloseCode.MandatoryExtension,
+            1011 => CloseCode.InternalError,
+            else => CloseCode.Other(code),
+        }
+    }
+}
+
+/// Returns whether a 16-bit close status code is valid on the wire per RFC 6455 Section 7.4.
+fn is_valid_close_code(code: u16): bool {
+    if code < 1000 {
+        return false
+    }
+    if code == 1004 || code == 1005 || code == 1006 || code == 1015 {
+        return false
+    }
+    if code >= 1016 && code < 3000 {
+        return false
+    }
+    code <= 4999
+}
+
+/// A decoded Close frame payload: status code and optional UTF-8 reason.
+struct CloseFrame : Clone, Eq, Debug {
+    code: CloseCode,
+    reason: String,
+}
+
+CloseFrame {
+    /// Encodes this close frame into a wire payload (2-byte big-endian code + UTF-8 reason).
+    fn to_bytes(&self): List<u8> {
+        let code = self.code.to_u16()
+        let mut out = List<u8>.new()
+        out.push(((code >> 8) & 0xFF) as u8)
+        out.push((code & 0xFF) as u8)
+        out.extend_from_slice(self.reason.as_bytes())
+        out
+    }
+
+    /// Parses a Close frame payload. An empty payload returns `Option.None`; a 1-byte payload is a protocol error.
+    fn from_bytes(payload: [u8]): Result<Option<CloseFrame>, WsError> {
+        if payload.is_empty() {
+            return Result.Ok(Option.None)
+        }
+        if payload.len() == 1 {
+            return Result.Err(WsError.Protocol("close frame payload cannot be 1 byte".to_string()))
+        }
+        let code_u16 = ((payload[0] as u16) << 8) | (payload[1] as u16)
+        if !is_valid_close_code(code_u16) {
+            return Result.Err(WsError.Protocol(format("invalid close code {}", code_u16)))
+        }
+        let reason = match from_utf8(payload[2..payload.len()]) {
+            Result.Ok(s) => s,
+            Result.Err(e) => return Result.Err(WsError.InvalidUtf8(format("{}", e))),
+        }
+        Result.Ok(Option.Some(CloseFrame {
+                code: CloseCode.from_u16(code_u16),
+                reason,
+            }))
+    }
+}
+
+/// A single RFC 6455 WebSocket frame.
+struct Frame : Clone, Eq {
+    fin: bool,
+    opcode: Opcode,
+    mask: Option<[u8; 4]>,
+    payload: List<u8>,
+}
+
+/// Applies the RFC 6455 Section 5.3 XOR mask in place (masking and unmasking are identical).
+fn apply_mask(payload: &mut List<u8>, mask: [u8; 4]) {
+    let mut i: usize = 0
+    let n = payload.len()
+    while i < n {
+        let b = payload[i] ^ mask[i % 4]
+        payload[i] = b
+        i = i + 1
+    }
+}
+
+/// Encodes a `Frame` into its RFC 6455 wire representation.
+fn encode_frame(frame: &Frame): List<u8> {
+    let mut out = List<u8>.new()
+    let b0 = (if frame.fin { 0x80 as u8 } else { 0x00 as u8 }) | (frame.opcode.to_u8() & 0x0F)
+    out.push(b0)
+
+    let mask_bit: u8 = match frame.mask {
+        Option.Some(_) => 0x80,
+        Option.None => 0x00,
+    }
+    let len = frame.payload.len()
+    if len < 126 {
+        out.push(mask_bit | (len as u8))
+    } else if len <= 65535 {
+        out.push(mask_bit | 126)
+        out.push(((len >> 8) & 0xFF) as u8)
+        out.push((len & 0xFF) as u8)
+    } else {
+        out.push(mask_bit | 127)
+        let len64 = len as u64
+        out.push(((len64 >> 56) & 0xFF) as u8)
+        out.push(((len64 >> 48) & 0xFF) as u8)
+        out.push(((len64 >> 40) & 0xFF) as u8)
+        out.push(((len64 >> 32) & 0xFF) as u8)
+        out.push(((len64 >> 24) & 0xFF) as u8)
+        out.push(((len64 >> 16) & 0xFF) as u8)
+        out.push(((len64 >> 8) & 0xFF) as u8)
+        out.push((len64 & 0xFF) as u8)
+    }
+
+    match frame.mask {
+        Option.Some(m) => {
+            out.push(m[0])
+            out.push(m[1])
+            out.push(m[2])
+            out.push(m[3])
+            let mut masked = frame.payload.clone()
+            apply_mask(&mut masked, m)
+            out.extend_from_slice(masked.as_slice())
+        }
+        Option.None => { out.extend_from_slice(frame.payload.as_slice()) }
+    }
+    out
+}
+
+/// Decodes a single frame from `buf`. Returns `Option.None` if `buf` does not yet contain a complete frame,
+/// or `Option.Some((frame, bytes_consumed))` when a complete frame is decoded.
+fn decode_frame(buf: [u8], max_frame_size: usize): Result<Option<(Frame, usize)>, WsError> {
+    if buf.len() < 2 {
+        return Result.Ok(Option.None)
+    }
+    let b0 = buf[0]
+    let b1 = buf[1]
+
+    if (b0 & 0x70) != 0 {
+        return Result.Err(
+            WsError.Protocol("non-zero reserved bits (RSV1-RSV3) without negotiated extension".to_string()),
+        )
+    }
+    let fin = (b0 & 0x80) != 0
+    let opcode = Opcode.from_u8(b0 & 0x0F)?
+    let masked = (b1 & 0x80) != 0
+    let len7 = (b1 & 0x7F) as usize
+
+    let mut pos: usize = 2
+    let payload_len: usize = if len7 < 126 {
+        len7
+    } else if len7 == 126 {
+        if buf.len() < pos + 2 {
+            return Result.Ok(Option.None)
+        }
+        let n = ((buf[pos] as usize) << 8) | (buf[pos + 1] as usize)
+        pos = pos + 2
+        n
+    } else {
+        if buf.len() < pos + 8 {
+            return Result.Ok(Option.None)
+        }
+        if (buf[pos] & 0x80) != 0 {
+            return Result.Err(WsError.Protocol("64-bit payload length has most significant bit set".to_string()))
+        }
+        let mut n: u64 = 0
+        let mut i: usize = 0
+        while i < 8 {
+            n = (n << 8) | (buf[pos + i] as u64)
+            i = i + 1
+        }
+        pos = pos + 8
+        n as usize
+    }
+
+    if opcode.is_control() {
+        if !fin {
+            return Result.Err(WsError.Protocol("control frames must not be fragmented".to_string()))
+        }
+        if payload_len > 125 {
+            return Result.Err(WsError.Protocol("control frame payload must be <= 125 bytes".to_string()))
+        }
+    }
+
+    if payload_len > max_frame_size {
+        return Result.Err(WsError.MessageTooLarge { size: payload_len, limit: max_frame_size })
+    }
+
+    let mask: Option<[u8; 4]> = if masked {
+        if buf.len() < pos + 4 {
+            return Result.Ok(Option.None)
+        }
+        let m: [u8; 4] = [buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]
+        pos = pos + 4
+        Option.Some(m)
+    } else {
+        Option.None
+    }
+
+    if buf.len() < pos + payload_len {
+        return Result.Ok(Option.None)
+    }
+
+    let mut payload = List<u8>.new()
+    payload.extend_from_slice(buf[pos..pos + payload_len])
+    match mask {
+        Option.Some(m) => apply_mask(&mut payload, m),
+        Option.None => {}
+    }
+
+    let frame = Frame { fin, opcode, mask, payload }
+    Result.Ok(Option.Some((frame, pos + payload_len)))
+}
+
+test "RFC 6455 Section 5.7 unmasked and masked Hello text frames" {
+    // Unmasked "Hello": 0x81 0x05 0x48 0x65 0x6c 0x6c 0x6f
+    let mut payload = List<u8>.new()
+    payload.extend_from_slice("Hello".as_bytes())
+    let f = Frame { fin: true, opcode: Opcode.Text, mask: Option.None, payload: payload.clone() }
+    let wire = encode_frame(&f)
+    assert_eq(wire.len(), 7 as usize)?
+    assert_eq(wire[0], 0x81 as u8)?
+    assert_eq(wire[1], 0x05 as u8)?
+
+    let (decoded, consumed) = decode_frame(wire.as_slice(), 1024).unwrap().unwrap()
+    assert_eq(consumed, 7 as usize)?
+    assert_eq(decoded.fin, true)?
+    assert_eq(decoded.opcode, Opcode.Text)?
+    assert_eq(from_utf8(decoded.payload.as_slice()).unwrap().as_str(), "Hello")?
+
+    // Masked "Hello" with mask [0x37, 0xfa, 0x21, 0x3d]
+    let m: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d]
+    let fm = Frame { fin: true, opcode: Opcode.Text, mask: Option.Some(m), payload }
+    let wire_m = encode_frame(&fm)
+    assert_eq(wire_m.len(), 11 as usize)?
+    assert_eq(wire_m[0], 0x81 as u8)?
+    assert_eq(wire_m[1], 0x85 as u8)?
+    assert_eq(wire_m[6], 0x7f as u8)?
+    assert_eq(wire_m[7], 0x9f as u8)?
+    assert_eq(wire_m[8], 0x4d as u8)?
+    assert_eq(wire_m[9], 0x51 as u8)?
+    assert_eq(wire_m[10], 0x58 as u8)?
+
+    let (decoded_m, consumed_m) = decode_frame(wire_m.as_slice(), 1024).unwrap().unwrap()
+    assert_eq(consumed_m, 11 as usize)?
+    assert_eq(from_utf8(decoded_m.payload.as_slice()).unwrap().as_str(), "Hello")?
+}
+
+test "16-bit extended payload length (256 bytes)" {
+    let mut payload = List<u8>.new()
+    let mut i: usize = 0
+    while i < 256 {
+        payload.push((i & 0xFF) as u8)
+        i = i + 1
+    }
+    let f = Frame { fin: true, opcode: Opcode.Binary, mask: Option.None, payload }
+    let wire = encode_frame(&f)
+    assert_eq(wire[0], 0x82 as u8)?
+    assert_eq(wire[1], 126 as u8)?
+    assert_eq(wire[2], 0x01 as u8)?
+    assert_eq(wire[3], 0x00 as u8)?
+    assert_eq(wire.len(), 260 as usize)?
+
+    let (decoded, consumed) = decode_frame(wire.as_slice(), 1024).unwrap().unwrap()
+    assert_eq(consumed, 260 as usize)?
+    assert_eq(decoded.payload.len(), 256 as usize)?
+}
+
+test "frame decoder rejects invalid RSV bits and fragmented or oversized control frames" {
+    // RSV1 set
+    let mut bad_rsv = List<u8>.new()
+    bad_rsv.push(0xC1)
+    bad_rsv.push(0x00)
+    assert(decode_frame(bad_rsv.as_slice(), 1024).is_err())?
+
+    // Fragmented Ping (FIN=0, opcode=9)
+    let mut frag_ping = List<u8>.new()
+    frag_ping.push(0x09)
+    frag_ping.push(0x00)
+    assert(decode_frame(frag_ping.as_slice(), 1024).is_err())?
+
+    // Oversized Ping (len=126)
+    let mut big_ping = List<u8>.new()
+    big_ping.push(0x89)
+    big_ping.push(126)
+    big_ping.push(0)
+    big_ping.push(126)
+    assert(decode_frame(big_ping.as_slice(), 1024).is_err())?
+}
+
+test "close code validation and CloseFrame round-trip" {
+    assert(is_valid_close_code(1000))?
+    assert(is_valid_close_code(1001))?
+    assert(is_valid_close_code(3000))?
+    assert(is_valid_close_code(4999))?
+    assert(!is_valid_close_code(999))?
+    assert(!is_valid_close_code(1005))?
+    assert(!is_valid_close_code(1006))?
+    assert(!is_valid_close_code(2000))?
+    assert(!is_valid_close_code(5000))?
+
+    let cf = CloseFrame { code: CloseCode.Normal, reason: "goodbye".to_string() }
+    let bytes = cf.to_bytes()
+    let parsed = CloseFrame.from_bytes(bytes.as_slice()).unwrap().unwrap()
+    assert_eq(parsed, cf)?
+
+    let empty = List<u8>.new()
+    assert(CloseFrame.from_bytes(empty.as_slice()).unwrap().is_none())?
+
+    let mut one_byte = List<u8>.new()
+    one_byte.push(0x03)
+    assert(CloseFrame.from_bytes(one_byte.as_slice()).is_err())?
+}
