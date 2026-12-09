@@ -1,0 +1,695 @@
+// The Zstandard decoder (RFC 8878; spec/compress.md, CMP11): frames, blocks, Huffman-coded literals, and FSE-coded
+// sequences. Dictionaries are not supported. A decoder pulls blocks from an `Input` and decodes into a `Window`
+// that keeps the frame's window of history.
+
+use checksum.Xxh64
+use errors.{CompressError, bad_checksum, corrupt, truncated, unsupported}
+use stream.{Input, Window}
+use zstd_tables.{
+    FseTable,
+    LL_BASE,
+    LL_BITS,
+    ML_BASE,
+    ML_BITS,
+    build_fse,
+    high_bit,
+    predefined,
+    read_fse_description,
+    rev_bits,
+    rle_fse,
+}
+
+priv const FORMAT: str = "zstd"
+priv const MAGIC: u32 = 0xFD2FB528
+priv const BLOCK_MAX: usize = 131072
+// The largest window accepted: 2 GiB (window log 31).
+priv const WINDOW_MAX: u64 = 2147483648
+
+/// A Huffman decoding table for literals: indexed by the next `max_bits` bits.
+priv struct HufTable : Clone {
+    sym: List<u8>,
+    bits: List<u8>,
+    max_bits: u32,
+}
+
+/// Builds the literal decoding table from the weights of symbols 0..n-1; the last symbol's weight is implied.
+priv fn build_huffman(weights: List<u8>): Result<HufTable, CompressError> {
+    let mut w = weights
+    if w.len() > 255 {
+        return Result.Err(corrupt(FORMAT, "too many Huffman weights"))
+    }
+    let mut total: u32 = 0
+    let mut i: usize = 0
+    while i < w.len() {
+        let x = w[i] as u32
+        if x > 11 {
+            return Result.Err(corrupt(FORMAT, "a Huffman weight is too large"))
+        }
+        if x > 0 {
+            total = total + (1 << (x - 1))
+        }
+        i = i + 1
+    }
+    if total == 0 {
+        return Result.Err(corrupt(FORMAT, "a Huffman table has no symbols"))
+    }
+    let max_bits = high_bit(total) + 1
+    let one: u32 = 1
+    let left = (one << max_bits) - total
+    if left == 0 || (left & (left - 1)) != 0 {
+        return Result.Err(corrupt(FORMAT, "Huffman weights do not form a complete code"))
+    }
+    let last = high_bit(left) + 1
+    w.push(last as u8)
+    if max_bits > 11 {
+        return Result.Err(corrupt(FORMAT, "a Huffman code is longer than 11 bits"))
+    }
+    let mut count: [u32; 13] = [0; 13]
+    i = 0
+    while i < w.len() {
+        count[w[i] as usize] = count[w[i] as usize] + 1
+        i = i + 1
+    }
+    let mut start: [u32; 13] = [0; 13]
+    let mut next: u32 = 0
+    let mut k: usize = 1
+    while k <= 12 {
+        start[k] = next
+        next = next + (count[k] << ((k - 1) as u32))
+        k = k + 1
+    }
+    let size: usize = 1 << (max_bits as usize)
+    let mut sym = List<u8>.with_capacity(size)
+    let mut bits = List<u8>.with_capacity(size)
+    i = 0
+    while i < size {
+        sym.push(0)
+        bits.push(0)
+        i = i + 1
+    }
+    i = 0
+    while i < w.len() {
+        let x = w[i] as usize
+        if x > 0 {
+            let len: u32 = 1 << ((x - 1) as u32)
+            let nb = (max_bits + 1 - (x as u32)) as u8
+            let mut j = start[x]
+            while j < start[x] + len {
+                sym[j as usize] = i as u8
+                bits[j as usize] = nb
+                j = j + 1
+            }
+            start[x] = start[x] + len
+        }
+        i = i + 1
+    }
+    Result.Ok(HufTable { sym: sym, bits: bits, max_bits: max_bits })
+}
+
+/// Reads a Huffman tree description at `src[start..end]`; returns the table and the bytes it took.
+priv fn read_huffman(src: [u8], start: usize, end: usize): Result<(HufTable, usize), CompressError> {
+    if start >= end {
+        return Result.Err(truncated(FORMAT))
+    }
+    let header = src[start] as usize
+    let mut weights = List<u8>.new()
+    if header >= 128 {
+        let n = header - 127
+        let bytes = (n + 1) / 2
+        if start + 1 + bytes > end {
+            return Result.Err(truncated(FORMAT))
+        }
+        let mut i: usize = 0
+        while i < n {
+            let b = src[start + 1 + i / 2]
+            weights.push(if (i & 1) == 0 { b >> 4 } else { b & 15 })
+            i = i + 1
+        }
+        let table = build_huffman(weights)?
+        return Result.Ok((table, 1 + bytes))
+    }
+    let size = header
+    if start + 1 + size > end {
+        return Result.Err(truncated(FORMAT))
+    }
+    let body_end = start + 1 + size
+    let (norm, log, used) = read_fse_description(src, start + 1, body_end, 255, 6)?
+    let table = build_fse(norm.as_slice(), log)?
+    let mut bits = rev_bits(src, start + 1 + used, body_end)?
+    let mut s1 = bits.read(src, log) as usize
+    let mut s2 = bits.read(src, log) as usize
+    loop {
+        if weights.len() > 255 {
+            return Result.Err(corrupt(FORMAT, "too many Huffman weights"))
+        }
+        weights.push(table.symbol[s1])
+        s1 = (table.base[s1] as usize) + (bits.read(src, table.bits[s1] as u32) as usize)
+        if bits.rem < 0 {
+            weights.push(table.symbol[s2])
+            break
+        }
+        weights.push(table.symbol[s2])
+        s2 = (table.base[s2] as usize) + (bits.read(src, table.bits[s2] as u32) as usize)
+        if bits.rem < 0 {
+            weights.push(table.symbol[s1])
+            break
+        }
+    }
+    let table = build_huffman(weights)?
+    Result.Ok((table, 1 + size))
+}
+
+/// Decodes one Huffman stream `src[start..end]` into `count` bytes appended to `out`.
+priv fn huffman_stream(src: [u8], start: usize, end: usize, table: &HufTable, count: usize, out: &mut List<u8>): Result<
+    (),
+    CompressError,
+> {
+    let mut bits = rev_bits(src, start, end)?
+    let mb = table.max_bits
+    let sym = table.sym.as_slice()
+    let nbits = table.bits.as_slice()
+    let mut i: usize = 0
+    while i < count {
+        let idx = bits.peek(src, mb) as usize
+        out.push(sym[idx])
+        bits.skip(nbits[idx] as u32)
+        i = i + 1
+    }
+    if bits.rem != 0 {
+        return Result.Err(corrupt(FORMAT, "a literal stream's size does not match its contents"))
+    }
+    Result.Ok(())
+}
+
+/// The decoding state that lasts across the blocks of one frame.
+priv struct FrameState {
+    huf: Option<HufTable>,
+    ll: Option<FseTable>,
+    ml: Option<FseTable>,
+    of: Option<FseTable>,
+    reps: [u64; 3],
+}
+
+priv fn fresh_state(): FrameState {
+    FrameState { huf: Option.None, ll: Option.None, ml: Option.None, of: Option.None, reps: [1, 4, 8] }
+}
+
+/// Reads the table for one sequence field: `mode` 0 predefined, 1 RLE, 2 described, 3 the previous one.
+priv fn read_seq_table(src: [u8], pos: usize, end: usize, mode: u32, kind: usize, prev: &Option<FseTable>): Result<
+    (FseTable, usize),
+    CompressError,
+> {
+    let max_symbol: usize = if kind == 0 { 35 } else if kind == 1 { 52 } else { 31 }
+    let max_log: u32 = if kind == 2 { 8 } else { 9 }
+    if mode == 0 {
+        return Result.Ok((predefined(kind), 0))
+    }
+    if mode == 1 {
+        if pos >= end {
+            return Result.Err(truncated(FORMAT))
+        }
+        let s = src[pos]
+        if (s as usize) > max_symbol {
+            return Result.Err(corrupt(FORMAT, "an RLE sequence code is out of range"))
+        }
+        return Result.Ok((rle_fse(s), 1))
+    }
+    if mode == 2 {
+        let (norm, log, used) = read_fse_description(src, pos, end, max_symbol, max_log)?
+        let table = build_fse(norm.as_slice(), log)?
+        return Result.Ok((table, used))
+    }
+    match *prev {
+        Option.Some(t) => Result.Ok((t.clone(), 0)),
+        Option.None => Result.Err(corrupt(FORMAT, "a repeated sequence table with no previous table")),
+    }
+}
+
+/// Decodes the compressed block `src` onto `out` (whose history may be referenced back to the frame's start,
+/// `floor`).
+priv fn decode_block(src: [u8], st: &mut FrameState, out: &mut List<u8>, floor: usize): Result<(), CompressError> {
+    let n = src.len()
+    if n == 0 {
+        return Result.Err(truncated(FORMAT))
+    }
+    // The literals section.
+    let b0 = src[0] as usize
+    let ltype = b0 & 3
+    let sf = (b0 >> 2) & 3
+    let mut literals = List<u8>.new()
+    let mut pos: usize = 0
+    if ltype == 0 || ltype == 1 {
+        let mut size: usize = 0
+        if sf == 0 || sf == 2 {
+            size = b0 >> 3
+            pos = 1
+        } else if sf == 1 {
+            if n < 2 {
+                return Result.Err(truncated(FORMAT))
+            }
+            size = (b0 >> 4) | ((src[1] as usize) << 4)
+            pos = 2
+        } else {
+            if n < 3 {
+                return Result.Err(truncated(FORMAT))
+            }
+            size = (b0 >> 4) | ((src[1] as usize) << 4) | ((src[2] as usize) << 12)
+            pos = 3
+        }
+        if size > BLOCK_MAX {
+            return Result.Err(corrupt(FORMAT, "a literals section is larger than a block"))
+        }
+        if ltype == 0 {
+            if pos + size > n {
+                return Result.Err(truncated(FORMAT))
+            }
+            literals.extend_from_slice(src[pos..pos + size])
+            pos = pos + size
+        } else {
+            if pos >= n {
+                return Result.Err(truncated(FORMAT))
+            }
+            let b = src[pos]
+            literals.reserve(size)
+            let mut i: usize = 0
+            while i < size {
+                literals.push(b)
+                i = i + 1
+            }
+            pos = pos + 1
+        }
+    } else {
+        let mut regen: usize = 0
+        let mut comp: usize = 0
+        let mut streams: usize = 4
+        if sf == 0 || sf == 1 {
+            if n < 3 {
+                return Result.Err(truncated(FORMAT))
+            }
+            let v = (src[0] as usize) | ((src[1] as usize) << 8) | ((src[2] as usize) << 16)
+            regen = (v >> 4) & 0x3ff
+            comp = (v >> 14) & 0x3ff
+            pos = 3
+            if sf == 0 {
+                streams = 1
+            }
+        } else if sf == 2 {
+            if n < 4 {
+                return Result.Err(truncated(FORMAT))
+            }
+            let v = (src[0] as usize) | ((src[1] as usize) << 8) | ((src[2] as usize) << 16) | ((src[3] as usize) << 24)
+            regen = (v >> 4) & 0x3fff
+            comp = (v >> 18) & 0x3fff
+            pos = 4
+        } else {
+            if n < 5 {
+                return Result.Err(truncated(FORMAT))
+            }
+            let v =
+                (src[0] as u64) |
+                ((src[1] as u64) << 8) |
+                ((src[2] as u64) << 16) |
+                ((src[3] as u64) << 24) |
+                ((src[4] as u64) << 32)
+            regen = ((v >> 4) & 0x3ffff) as usize
+            comp = ((v >> 22) & 0x3ffff) as usize
+            pos = 5
+        }
+        if regen > BLOCK_MAX {
+            return Result.Err(corrupt(FORMAT, "a literals section is larger than a block"))
+        }
+        if pos + comp > n {
+            return Result.Err(truncated(FORMAT))
+        }
+        let lit_end = pos + comp
+        let mut p = pos
+        if ltype == 2 {
+            let (table, used) = read_huffman(src, p, lit_end)?
+            st.huf = Option.Some(table)
+            p = p + used
+        }
+        let table = match st.huf {
+            Option.Some(t) => t.clone(),
+            Option.None => { return Result.Err(corrupt(FORMAT, "treeless literals with no previous Huffman table")) }
+        }
+        literals.reserve(regen)
+        if streams == 1 {
+            huffman_stream(src, p, lit_end, &table, regen, &mut literals)?
+        } else {
+            if p + 6 > lit_end {
+                return Result.Err(truncated(FORMAT))
+            }
+            let s1 = (src[p] as usize) | ((src[p + 1] as usize) << 8)
+            let s2 = (src[p + 2] as usize) | ((src[p + 3] as usize) << 8)
+            let s3 = (src[p + 4] as usize) | ((src[p + 5] as usize) << 8)
+            let a = p + 6
+            let b = a + s1
+            let c = b + s2
+            let d = c + s3
+            if d > lit_end {
+                return Result.Err(corrupt(FORMAT, "a literal jump table runs past its section"))
+            }
+            let seg = (regen + 3) / 4
+            if 3 * seg > regen {
+                return Result.Err(corrupt(FORMAT, "too few literals for four streams"))
+            }
+            huffman_stream(src, a, b, &table, seg, &mut literals)?
+            huffman_stream(src, b, c, &table, seg, &mut literals)?
+            huffman_stream(src, c, d, &table, seg, &mut literals)?
+            huffman_stream(src, d, lit_end, &table, regen - 3 * seg, &mut literals)?
+        }
+        pos = lit_end
+    }
+    // The sequences section.
+    if pos >= n {
+        return Result.Err(truncated(FORMAT))
+    }
+    let c0 = src[pos] as usize
+    let mut nseq: usize = 0
+    if c0 < 128 {
+        nseq = c0
+        pos = pos + 1
+    } else if c0 < 255 {
+        if pos + 2 > n {
+            return Result.Err(truncated(FORMAT))
+        }
+        nseq = ((c0 - 128) << 8) + (src[pos + 1] as usize)
+        pos = pos + 2
+    } else {
+        if pos + 3 > n {
+            return Result.Err(truncated(FORMAT))
+        }
+        nseq = (src[pos + 1] as usize) + ((src[pos + 2] as usize) << 8) + 0x7f00
+        pos = pos + 3
+    }
+    if nseq == 0 {
+        if pos != n {
+            return Result.Err(corrupt(FORMAT, "bytes after a block's literals"))
+        }
+        out.extend_from_slice(literals.as_slice())
+        return Result.Ok(())
+    }
+    if pos >= n {
+        return Result.Err(truncated(FORMAT))
+    }
+    let modes = src[pos] as u32
+    pos = pos + 1
+    if (modes & 3) != 0 {
+        return Result.Err(corrupt(FORMAT, "reserved bits of the compression modes are set"))
+    }
+    let (ll, u1) = read_seq_table(src, pos, n, (modes >> 6) & 3, 0, &st.ll)?
+    pos = pos + u1
+    let (of, u2) = read_seq_table(src, pos, n, (modes >> 4) & 3, 2, &st.of)?
+    pos = pos + u2
+    let (ml, u3) = read_seq_table(src, pos, n, (modes >> 2) & 3, 1, &st.ml)?
+    pos = pos + u3
+    let mut bits = rev_bits(src, pos, n)?
+    let mut sll = bits.read(src, ll.log) as usize
+    let mut sof = bits.read(src, of.log) as usize
+    let mut sml = bits.read(src, ml.log) as usize
+    let mut lit_pos: usize = 0
+    let lits = literals.as_slice()
+    let mut r0 = st.reps[0]
+    let mut r1 = st.reps[1]
+    let mut r2 = st.reps[2]
+    out.reserve(BLOCK_MAX)
+    let mut k: usize = 0
+    while k < nseq {
+        let llc = ll.symbol[sll] as usize
+        let mlc = ml.symbol[sml] as usize
+        let ofc = of.symbol[sof] as u32
+        if llc > 35 || mlc > 52 || ofc > 31 {
+            return Result.Err(corrupt(FORMAT, "a sequence code is out of range"))
+        }
+        let one: u64 = 1
+        let ov = (one << (ofc as u64)) + bits.read(src, ofc)
+        let mlen = (ML_BASE[mlc] as usize) + (bits.read(src, ML_BITS[mlc]) as usize)
+        let llen = (LL_BASE[llc] as usize) + (bits.read(src, LL_BITS[llc]) as usize)
+        let mut offset: u64 = 0
+        if ov > 3 {
+            offset = ov - 3
+            r2 = r1
+            r1 = r0
+            r0 = offset
+        } else {
+            let idx = if llen == 0 { ov + 1 } else { ov }
+            if idx == 1 {
+                offset = r0
+            } else if idx == 2 {
+                offset = r1
+                r1 = r0
+                r0 = offset
+            } else if idx == 3 {
+                offset = r2
+                r2 = r1
+                r1 = r0
+                r0 = offset
+            } else {
+                offset = r0 - 1
+                if offset == 0 {
+                    return Result.Err(corrupt(FORMAT, "a repeat offset of zero"))
+                }
+                r2 = r1
+                r1 = r0
+                r0 = offset
+            }
+        }
+        if k + 1 < nseq {
+            sll = (ll.base[sll] as usize) + (bits.read(src, ll.bits[sll] as u32) as usize)
+            sml = (ml.base[sml] as usize) + (bits.read(src, ml.bits[sml] as u32) as usize)
+            sof = (of.base[sof] as usize) + (bits.read(src, of.bits[sof] as u32) as usize)
+        }
+        if llen > lits.len() - lit_pos {
+            return Result.Err(corrupt(FORMAT, "a sequence takes more literals than the block has"))
+        }
+        out.extend_from_slice(lits[lit_pos..lit_pos + llen])
+        lit_pos = lit_pos + llen
+        let have = out.len()
+        if offset > ((have - floor) as u64) {
+            return Result.Err(corrupt(FORMAT, "a match offset reaches before the start of the frame"))
+        }
+        let from = have - (offset as usize)
+        let mut i: usize = 0
+        while i < mlen {
+            let b = out[from + i]
+            out.push(b)
+            i = i + 1
+        }
+        k = k + 1
+    }
+    if bits.rem != 0 {
+        return Result.Err(corrupt(FORMAT, "a sequence bitstream's size does not match its contents"))
+    }
+    out.extend_from_slice(lits[lit_pos..lits.len()])
+    st.reps = [r0, r1, r2]
+    st.ll = Option.Some(ll)
+    st.ml = Option.Some(ml)
+    st.of = Option.Some(of)
+    Result.Ok(())
+}
+
+// What the decoder reads next.
+priv const AT_FRAME: u8 = 0
+priv const IN_BLOCKS: u8 = 1
+
+/// A Zstandard stream (frames one after another) being decoded.
+priv struct ZstdDecoder<R: Read> {
+    inp: Input<R>,
+    win: Window,
+    state: u8,
+    frames: usize,
+    finished: bool,
+    st: FrameState,
+    window: u64,
+    checksum: bool,
+    content_size: Option<u64>,
+    frame_start: u64,
+    check: Xxh64,
+    hashed: u64,
+}
+
+ZstdDecoder<R> where R: Read {
+    fn new(inp: Input<R>, one_shot: bool): ZstdDecoder<R> {
+        ZstdDecoder {
+            inp: inp,
+            win: Window.new(0, one_shot),
+            state: AT_FRAME,
+            frames: 0,
+            finished: false,
+            st: fresh_state(),
+            window: 0,
+            checksum: false,
+            content_size: Option.None,
+            frame_start: 0,
+            check: Xxh64.new(0),
+            hashed: 0,
+        }
+    }
+
+    fn run(&mut self, target: usize): Result<(), CompressError> {
+        while !self.finished && self.win.pending() < target {
+            if self.state == AT_FRAME {
+                self.frame_header()?
+            } else {
+                self.block()?
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn frame_header(&mut self): Result<(), CompressError> {
+        if self.inp.at_end()? {
+            if self.frames == 0 {
+                return Result.Err(truncated(FORMAT))
+            }
+            self.finished = true
+            return Result.Ok(())
+        }
+        let magic = self.inp.u32_le(FORMAT)?
+        if (magic & 0xFFFFFFF0) == 0x184D2A50 {
+            let size = self.inp.u32_le(FORMAT)? as usize
+            self.inp.skip(size, FORMAT)?
+            self.frames = self.frames + 1
+            return Result.Ok(())
+        }
+        if magic != MAGIC {
+            return Result.Err(corrupt(FORMAT, "not a Zstandard frame (bad magic number)"))
+        }
+        let fhd = self.inp.byte(FORMAT)?
+        let fcs_flag = fhd >> 6
+        let single = (fhd & 0x20) != 0
+        if (fhd & 0x08) != 0 {
+            return Result.Err(corrupt(FORMAT, "the reserved frame header bit is set"))
+        }
+        self.checksum = (fhd & 0x04) != 0
+        let did_flag = fhd & 3
+        let mut window: u64 = 0
+        if !single {
+            let wd = self.inp.byte(FORMAT)? as u64
+            let exponent = wd >> 3
+            let mantissa = wd & 7
+            let base: u64 = 1 << (10 + exponent)
+            window = base + (base / 8) * mantissa
+        }
+        let did_size: usize = if did_flag == 0 { 0 } else if did_flag == 1 { 1 } else if did_flag == 2 { 2 } else { 4 }
+        let mut did: u64 = 0
+        let mut i: usize = 0
+        while i < did_size {
+            did = did | ((self.inp.byte(FORMAT)? as u64) << ((8 * i) as u64))
+            i = i + 1
+        }
+        if did != 0 {
+            return Result.Err(unsupported(FORMAT, "dictionaries"))
+        }
+        let fcs_size: usize = if fcs_flag == 0 {
+            if single {
+                1
+            } else {
+                0
+            }
+        } else if fcs_flag == 1 {
+            2
+        } else if fcs_flag == 2 {
+            4
+        } else {
+            8
+        }
+        self.content_size = Option.None
+        if fcs_size > 0 {
+            let mut v: u64 = 0
+            i = 0
+            while i < fcs_size {
+                v = v | ((self.inp.byte(FORMAT)? as u64) << ((8 * i) as u64))
+                i = i + 1
+            }
+            if fcs_size == 2 {
+                v = v + 256
+            }
+            self.content_size = Option.Some(v)
+        }
+        if single {
+            window = match self.content_size {
+                Option.Some(v) => v,
+                Option.None => 0,
+            }
+        }
+        if window > WINDOW_MAX {
+            return Result.Err(unsupported(FORMAT, "a window larger than 2 GiB"))
+        }
+        self.window = window
+        self.win.keep = if window > 0 { window as usize } else { 1 }
+        self.st = fresh_state()
+        self.frame_start = self.win.total()
+        self.check = Xxh64.new(0)
+        self.hashed = self.win.total()
+        self.frames = self.frames + 1
+        self.state = IN_BLOCKS
+        Result.Ok(())
+    }
+
+    priv fn block(&mut self): Result<(), CompressError> {
+        let b0 = self.inp.byte(FORMAT)? as u32
+        let b1 = self.inp.byte(FORMAT)? as u32
+        let b2 = self.inp.byte(FORMAT)? as u32
+        let header = b0 | (b1 << 8) | (b2 << 16)
+        let last = (header & 1) != 0
+        let kind = (header >> 1) & 3
+        let size = (header >> 3) as usize
+        let block_max: usize = if self.window > 0 && self.window < (BLOCK_MAX as u64) {
+            self.window as usize
+        } else {
+            BLOCK_MAX
+        }
+        if kind == 3 {
+            return Result.Err(corrupt(FORMAT, "reserved block type"))
+        }
+        if size > block_max {
+            return Result.Err(corrupt(FORMAT, "a block is larger than the maximum block size"))
+        }
+        let produced = self.win.total() - self.frame_start
+        if kind == 0 {
+            self.inp.read_into(&mut self.win.buf, size, FORMAT)?
+        } else if kind == 1 {
+            let b = self.inp.byte(FORMAT)?
+            self.win.buf.reserve(size)
+            let mut i: usize = 0
+            while i < size {
+                self.win.buf.push(b)
+                i = i + 1
+            }
+        } else {
+            let data = self.inp.bytes(size, FORMAT)?
+            // The frame's history starts at its first byte, or is limited by the window.
+            let held = (self.win.total() - self.frame_start) as usize
+            let back = if held < self.win.buf.len() { held } else { self.win.buf.len() }
+            let floor = self.win.buf.len() - back
+            decode_block(data.as_slice(), &mut self.st, &mut self.win.buf, floor)?
+        }
+        let after = self.win.total() - self.frame_start
+        if after - produced > (block_max as u64) {
+            return Result.Err(corrupt(FORMAT, "a block decodes to more than the maximum block size"))
+        }
+        if self.checksum {
+            self.check.update(self.win.since(self.hashed))
+            self.hashed = self.win.total()
+        }
+        if last {
+            match self.content_size {
+                Option.Some(v) => {
+                    if v != after {
+                        return Result.Err(corrupt(FORMAT, "the frame's content size does not match the data"))
+                    }
+                }
+                Option.None => {}
+            }
+            if self.checksum {
+                let expected = self.inp.u32_le(FORMAT)?
+                if expected != (self.check.value() as u32) {
+                    return Result.Err(bad_checksum(FORMAT))
+                }
+            }
+            self.state = AT_FRAME
+        }
+        Result.Ok(())
+    }
+}

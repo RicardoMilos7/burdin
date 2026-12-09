@@ -1,0 +1,555 @@
+// Snappy (spec/compress.md, CMP10): the raw format (a length, then literals and copies) that Parquet, LevelDB, and
+// Kafka embed, and the framing format (`.sz`, chunks with masked CRC-32C checksums) for streams.
+
+use checksum.crc32c
+use errors.{CompressError, bad_checksum, corrupt, truncated, unsupported}
+use stream.{Input, Window, min_usize, to_list}
+
+priv const FORMAT: str = "snappy"
+priv const FRAGMENT: usize = 65536
+priv const STREAM_ID: str = "sNaPpY"
+
+priv fn read32(s: [u8], i: usize): u32 {
+    (s[i] as u32) | ((s[i + 1] as u32) << 8) | ((s[i + 2] as u32) << 16) | ((s[i + 3] as u32) << 24)
+}
+
+priv fn push_varint(out: &mut List<u8>, v: u64) {
+    let mut x = v
+    while x >= 0x80 {
+        out.push(((x & 0x7f) | 0x80) as u8)
+        x = x >> 7
+    }
+    out.push(x as u8)
+}
+
+priv fn emit_literal(out: &mut List<u8>, src: [u8], start: usize, len: usize) {
+    if len == 0 {
+        return
+    }
+    let n = len - 1
+    if n < 60 {
+        out.push((n << 2) as u8)
+    } else if n < 256 {
+        out.push(60 << 2)
+        out.push(n as u8)
+    } else if n < 65536 {
+        out.push(61 << 2)
+        out.push(n as u8)
+        out.push((n >> 8) as u8)
+    } else if n < 16777216 {
+        out.push(62 << 2)
+        out.push(n as u8)
+        out.push((n >> 8) as u8)
+        out.push((n >> 16) as u8)
+    } else {
+        out.push(63 << 2)
+        out.push(n as u8)
+        out.push((n >> 8) as u8)
+        out.push((n >> 16) as u8)
+        out.push((n >> 24) as u8)
+    }
+    out.extend_from_slice(src[start..start + len])
+}
+
+priv fn emit_copy_upto64(out: &mut List<u8>, offset: usize, len: usize) {
+    if len < 12 && offset < 2048 {
+        out.push((1 | ((len - 4) << 2) | ((offset >> 8) << 5)) as u8)
+        out.push(offset as u8)
+    } else {
+        out.push((2 | ((len - 1) << 2)) as u8)
+        out.push(offset as u8)
+        out.push((offset >> 8) as u8)
+    }
+}
+
+priv fn emit_copy(out: &mut List<u8>, offset: usize, len: usize) {
+    let mut left = len
+    // Long copies go out 64 bytes at a time, keeping at least 4 for the last one.
+    while left >= 68 {
+        emit_copy_upto64(out, offset, 64)
+        left = left - 64
+    }
+    if left > 64 {
+        emit_copy_upto64(out, offset, 60)
+        left = left - 60
+    }
+    emit_copy_upto64(out, offset, left)
+}
+
+/// Compresses one fragment (at most 64 KiB) of the raw format onto `out`.
+priv fn compress_fragment(src: [u8], out: &mut List<u8>) {
+    let n = src.len()
+    if n < 17 {
+        emit_literal(out, src, 0, n)
+        return
+    }
+    let bits: u32 = 14
+    let mut table = List<u16>.with_capacity(1 << 14)
+    let mut i: usize = 0
+    while i < (1 << 14) {
+        table.push(0)
+        i = i + 1
+    }
+    // Table entries are position + 1 within the fragment (which is at most 65536 bytes, so position 65535 fits).
+    let limit = n - 15
+    let mut anchor: usize = 0
+    let mut ip: usize = 1
+    let mut skip: usize = 32
+    while ip < limit {
+        let v = read32(src, ip)
+        let h = (v.wrapping_mul(0x1e35a7bd) >> (32 - bits)) as usize
+        let cand = table[h] as usize
+        table[h] = ip as u16
+        if cand < ip && read32(src, cand) == v {
+            let mut len: usize = 4
+            while ip + len < n && src[cand + len] == src[ip + len] {
+                len = len + 1
+            }
+            emit_literal(out, src, anchor, ip - anchor)
+            emit_copy(out, ip - cand, len)
+            ip = ip + len
+            anchor = ip
+            skip = 32
+            if ip < limit {
+                let p = ip - 1
+                let hv = (read32(src, p).wrapping_mul(0x1e35a7bd) >> (32 - bits)) as usize
+                table[hv] = p as u16
+            }
+        } else {
+            ip = ip + (skip >> 5)
+            skip = skip + 1
+        }
+    }
+    emit_literal(out, src, anchor, n - anchor)
+}
+
+/// Compresses `data` in Snappy's raw format.
+///
+/// ```
+/// # use compress
+/// # use compress.snappy
+/// let packed = snappy.compress("snappy snappy snappy snappy".as_bytes())
+/// assert_eq(snappy.decompress(packed.as_slice()).unwrap(), "snappy snappy snappy snappy".as_bytes().to_list())
+/// ```
+fn compress(data: [u8]): List<u8> {
+    let mut out = List<u8>.with_capacity(32 + data.len() + data.len() / 6)
+    push_varint(&mut out, data.len() as u64)
+    let mut pos: usize = 0
+    while pos < data.len() {
+        let end = min_usize(pos + FRAGMENT, data.len())
+        compress_fragment(data[pos..end], &mut out)
+        pos = end
+    }
+    out
+}
+
+/// The decoded length that raw Snappy data `data` declares.
+///
+/// ```
+/// # use compress
+/// # use compress.snappy
+/// assert_eq(snappy.decompressed_len(snappy.compress("12345".as_bytes()).as_slice()).unwrap(), 5)
+/// ```
+fn decompressed_len(data: [u8]): Result<usize, CompressError> {
+    let (len, _) = read_varint(data)?
+    Result.Ok(len as usize)
+}
+
+priv fn read_varint(data: [u8]): Result<(u64, usize), CompressError> {
+    let mut v: u64 = 0
+    let mut shift: u64 = 0
+    let mut i: usize = 0
+    loop {
+        if i >= data.len() {
+            return Result.Err(truncated(FORMAT))
+        }
+        if shift > 28 {
+            return Result.Err(corrupt(FORMAT, "the length does not fit in 32 bits"))
+        }
+        let b = data[i] as u64
+        i = i + 1
+        v = v | ((b & 0x7f) << shift)
+        if b < 0x80 {
+            break
+        }
+        shift = shift + 7
+    }
+    if v > 0xFFFFFFFF {
+        return Result.Err(corrupt(FORMAT, "the length does not fit in 32 bits"))
+    }
+    Result.Ok((v, i))
+}
+
+/// Decodes raw Snappy data onto `out`, which must grow by exactly the declared length.
+priv fn decode_raw(data: [u8], out: &mut List<u8>): Result<(), CompressError> {
+    let (declared, start) = read_varint(data)?
+    let base = out.len()
+    let want = base + (declared as usize)
+    out.reserve(declared as usize)
+    let n = data.len()
+    let mut ip = start
+    while ip < n {
+        let tag = data[ip] as usize
+        ip = ip + 1
+        let kind = tag & 3
+        if kind == 0 {
+            let mut len = (tag >> 2) + 1
+            if len > 60 {
+                let extra = len - 60
+                if ip + extra > n {
+                    return Result.Err(truncated(FORMAT))
+                }
+                let mut v: usize = 0
+                let mut k: usize = 0
+                while k < extra {
+                    v = v | ((data[ip + k] as usize) << (8 * k))
+                    k = k + 1
+                }
+                ip = ip + extra
+                len = v + 1
+            }
+            if len > n - ip {
+                return Result.Err(truncated(FORMAT))
+            }
+            if out.len() + len > want {
+                return Result.Err(corrupt(FORMAT, "the data is longer than its declared length"))
+            }
+            out.extend_from_slice(data[ip..ip + len])
+            ip = ip + len
+            continue
+        }
+        let mut len: usize = 0
+        let mut offset: usize = 0
+        if kind == 1 {
+            if ip >= n {
+                return Result.Err(truncated(FORMAT))
+            }
+            len = ((tag >> 2) & 7) + 4
+            offset = ((tag >> 5) << 8) | (data[ip] as usize)
+            ip = ip + 1
+        } else if kind == 2 {
+            if ip + 2 > n {
+                return Result.Err(truncated(FORMAT))
+            }
+            len = (tag >> 2) + 1
+            offset = (data[ip] as usize) | ((data[ip + 1] as usize) << 8)
+            ip = ip + 2
+        } else {
+            if ip + 4 > n {
+                return Result.Err(truncated(FORMAT))
+            }
+            len = (tag >> 2) + 1
+            offset = read32(data, ip) as usize
+            ip = ip + 4
+        }
+        let have = out.len()
+        if offset == 0 || offset > have - base {
+            return Result.Err(corrupt(FORMAT, "a copy offset reaches outside the data"))
+        }
+        if have + len > want {
+            return Result.Err(corrupt(FORMAT, "the data is longer than its declared length"))
+        }
+        let from = have - offset
+        let mut k: usize = 0
+        while k < len {
+            let b = out[from + k]
+            out.push(b)
+            k = k + 1
+        }
+    }
+    if out.len() != want {
+        return Result.Err(corrupt(FORMAT, "the data is shorter than its declared length"))
+    }
+    Result.Ok(())
+}
+
+/// Decompresses Snappy's raw format.
+///
+/// ```
+/// # use compress
+/// # use compress.snappy
+/// let packed = snappy.compress("raw format".as_bytes())
+/// assert_eq(snappy.decompress(packed.as_slice()).unwrap(), "raw format".as_bytes().to_list())
+/// ```
+fn decompress(data: [u8]): Result<List<u8>, CompressError> {
+    let mut out = List<u8>.new()
+    decode_raw(data, &mut out)?
+    Result.Ok(out)
+}
+
+/// The CRC-32C of `data`, masked as the framing format stores it.
+priv fn masked_crc(data: [u8]): u32 {
+    let c = crc32c(data)
+    ((c >> 15) | (c << 17)).wrapping_add(0xa282ead8)
+}
+
+priv fn push_chunk_header(out: &mut List<u8>, kind: u8, len: usize) {
+    out.push(kind)
+    out.push(len as u8)
+    out.push((len >> 8) as u8)
+    out.push((len >> 16) as u8)
+}
+
+priv fn push_u32_le(out: &mut List<u8>, v: u32) {
+    out.push(v as u8)
+    out.push((v >> 8) as u8)
+    out.push((v >> 16) as u8)
+    out.push((v >> 24) as u8)
+}
+
+priv fn stream_identifier(out: &mut List<u8>) {
+    push_chunk_header(out, 0xff, 6)
+    out.extend_from_slice(STREAM_ID.as_bytes())
+}
+
+/// Writes one framing-format chunk for at most 64 KiB of `data`: compressed when that saves at least an eighth.
+priv fn frame_chunk(data: [u8], out: &mut List<u8>) {
+    let crc = masked_crc(data)
+    let packed = compress(data)
+    if packed.len() < data.len() - data.len() / 8 {
+        push_chunk_header(out, 0x00, packed.len() + 4)
+        push_u32_le(out, crc)
+        out.extend_from_slice(packed.as_slice())
+    } else {
+        push_chunk_header(out, 0x01, data.len() + 4)
+        push_u32_le(out, crc)
+        out.extend_from_slice(data)
+    }
+}
+
+/// Compresses `data` in Snappy's framing format (what `.sz` files hold).
+///
+/// ```
+/// # use compress
+/// # use compress.snappy
+/// let framed = snappy.compress_framed("framed framed framed".as_bytes())
+/// assert_eq(framed[0], 0xff)
+/// assert_eq(snappy.decompress_framed(framed.as_slice()).unwrap(), "framed framed framed".as_bytes().to_list())
+/// ```
+fn compress_framed(data: [u8]): List<u8> {
+    let mut out = List<u8>.new()
+    stream_identifier(&mut out)
+    let mut pos: usize = 0
+    while pos < data.len() {
+        let end = min_usize(pos + FRAGMENT, data.len())
+        frame_chunk(data[pos..end], &mut out)
+        pos = end
+    }
+    out
+}
+
+/// A framing-format stream being decoded.
+priv struct SnappyDecoder<R: Read> {
+    inp: Input<R>,
+    win: Window,
+    seen_id: bool,
+    finished: bool,
+}
+
+SnappyDecoder<R> where R: Read {
+    fn new(inp: Input<R>, one_shot: bool): SnappyDecoder<R> {
+        SnappyDecoder { inp: inp, win: Window.new(0, one_shot), seen_id: false, finished: false }
+    }
+
+    fn run(&mut self, target: usize): Result<(), CompressError> {
+        while !self.finished && self.win.pending() < target {
+            if self.inp.at_end()? {
+                if !self.seen_id {
+                    return Result.Err(truncated(FORMAT))
+                }
+                self.finished = true
+                return Result.Ok(())
+            }
+            let kind = self.inp.byte(FORMAT)?
+            let b0 = self.inp.byte(FORMAT)? as usize
+            let b1 = self.inp.byte(FORMAT)? as usize
+            let b2 = self.inp.byte(FORMAT)? as usize
+            let len = b0 | (b1 << 8) | (b2 << 16)
+            if kind == 0xff {
+                let id = self.inp.bytes(len, FORMAT)?
+                if id != STREAM_ID.as_bytes().to_list() {
+                    return Result.Err(corrupt(FORMAT, "bad stream identifier"))
+                }
+                self.seen_id = true
+                continue
+            }
+            if !self.seen_id {
+                return Result.Err(corrupt(FORMAT, "the stream does not start with the stream identifier"))
+            }
+            if kind == 0x00 || kind == 0x01 {
+                if len < 4 {
+                    return Result.Err(corrupt(FORMAT, "a chunk is too short for its checksum"))
+                }
+                let crc = self.inp.u32_le(FORMAT)?
+                let body = self.inp.bytes(len - 4, FORMAT)?
+                let start = self.win.buf.len()
+                if kind == 0x00 {
+                    let declared = decompressed_len(body.as_slice())?
+                    if declared > FRAGMENT {
+                        return Result.Err(corrupt(FORMAT, "a chunk holds more than 64 KiB"))
+                    }
+                    decode_raw(body.as_slice(), &mut self.win.buf)?
+                } else {
+                    if body.len() > FRAGMENT {
+                        return Result.Err(corrupt(FORMAT, "a chunk holds more than 64 KiB"))
+                    }
+                    self.win.buf.extend_from_slice(body.as_slice())
+                }
+                let end = self.win.buf.len()
+                if masked_crc(self.win.buf[start..end]) != crc {
+                    return Result.Err(bad_checksum(FORMAT))
+                }
+            } else if kind >= 0x80 {
+                // Padding and reserved skippable chunks.
+                self.inp.skip(len, FORMAT)?
+            } else {
+                return Result.Err(unsupported(FORMAT, "a reserved unskippable chunk"))
+            }
+        }
+        Result.Ok(())
+    }
+}
+
+/// Decompresses Snappy's framing format and checks every chunk's checksum.
+///
+/// ```
+/// # use compress
+/// # use compress.snappy
+/// let framed = snappy.compress_framed("".as_bytes())
+/// assert_eq(snappy.decompress_framed(framed.as_slice()).unwrap().len(), 0)
+/// ```
+fn decompress_framed(data: [u8]): Result<List<u8>, CompressError> {
+    let mut dec = SnappyDecoder.new(Input.whole(to_list(data), Cursor.empty()), true)
+    dec.run(usize.MAX)?
+    Result.Ok(dec.win.into_list())
+}
+
+/// A reader that decompresses a Snappy framing-format stream read from `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.snappy
+/// # use compress.{SnappyReader}
+/// let mut reader = SnappyReader.new(Cursor.new(snappy.compress_framed("streamed".as_bytes())))
+/// assert_eq(reader.read_to_string().unwrap(), String.from("streamed"))
+/// ```
+struct SnappyReader<R: Read> {
+    priv dec: SnappyDecoder<R>,
+}
+
+SnappyReader<R> where R: Read {
+    /// A reader of the framed stream in `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.snappy
+    /// # use compress.{SnappyReader}
+    /// let mut reader = SnappyReader.new(Cursor.new(snappy.compress_framed("x".as_bytes())))
+    /// assert_eq(reader.read_to_string().unwrap(), String.from("x"))
+    /// ```
+    fn new(inner: R): SnappyReader<R> {
+        SnappyReader { dec: SnappyDecoder.new(Input.new(inner), false) }
+    }
+}
+
+SnappyReader<R> : Read where R: Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        while self.dec.win.pending() == 0 && !self.dec.finished {
+            match self.dec.run(65536) {
+                Result.Ok(()) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        Result.Ok(self.dec.win.take(buf, max))
+    }
+}
+
+/// A writer that compresses what is written to it into a Snappy framing-format stream on `inner`. Call `finish` at
+/// the end.
+///
+/// ```
+/// # use compress
+/// # use compress.snappy
+/// # use compress.{SnappyWriter}
+/// let mut writer = SnappyWriter.new(Cursor.empty())
+/// writer.write_all("chunk one, ".as_bytes()).unwrap()
+/// writer.write_all("chunk two".as_bytes()).unwrap()
+/// let framed = writer.finish().unwrap().into_inner()
+/// assert_eq(snappy.decompress_framed(framed.as_slice()).unwrap(), "chunk one, chunk two".as_bytes().to_list())
+/// ```
+struct SnappyWriter<W: Write> {
+    priv inner: W,
+    priv pending: List<u8>,
+    priv scratch: List<u8>,
+}
+
+SnappyWriter<W> where W: Write {
+    /// A writer onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{SnappyWriter}
+    /// let writer = SnappyWriter.new(Cursor.empty())
+    /// assert_eq(writer.finish().unwrap().into_inner().len(), 10)
+    /// ```
+    fn new(inner: W): SnappyWriter<W> {
+        let mut scratch = List<u8>.new()
+        stream_identifier(&mut scratch)
+        SnappyWriter { inner: inner, pending: List<u8>.new(), scratch: scratch }
+    }
+
+    /// Writes the buffered data and returns the inner writer.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.snappy
+    /// # use compress.{SnappyWriter}
+    /// let mut writer = SnappyWriter.new(Cursor.empty())
+    /// writer.write_all("tail".as_bytes()).unwrap()
+    /// let framed = writer.finish().unwrap().into_inner()
+    /// assert_eq(snappy.decompress_framed(framed.as_slice()).unwrap(), "tail".as_bytes().to_list())
+    /// ```
+    fn finish(self): Result<W, CompressError> {
+        let mut me = self
+        if me.pending.len() > 0 {
+            frame_chunk(me.pending.as_slice(), &mut me.scratch)
+        }
+        me.inner.write_all(me.scratch.as_slice())?
+        me.inner.flush()?
+        Result.Ok(me.inner)
+    }
+
+    priv fn emit_full_chunks(&mut self): Result<(), IoError> {
+        while self.pending.len() >= FRAGMENT {
+            let rest = self.pending.split_off(FRAGMENT)
+            frame_chunk(self.pending.as_slice(), &mut self.scratch)
+            self.pending = rest
+        }
+        if self.scratch.len() > 0 {
+            self.inner.write_all(self.scratch.as_slice())?
+            self.scratch.clear()
+        }
+        Result.Ok(())
+    }
+}
+
+SnappyWriter<W> : Write where W: Write {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
+        self.pending.extend_from_slice(data)
+        self.emit_full_chunks()?
+        Result.Ok(data.len())
+    }
+
+    /// Writes the buffered data as a chunk, then flushes `inner`.
+    fn flush(&mut self): Result<(), IoError> {
+        if self.pending.len() > 0 {
+            frame_chunk(self.pending.as_slice(), &mut self.scratch)
+            self.pending.clear()
+        }
+        self.emit_full_chunks()?
+        self.inner.flush()
+    }
+}

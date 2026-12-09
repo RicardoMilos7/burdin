@@ -1,0 +1,264 @@
+// Writing RAR 5 archives (spec/archive.md, ARC16): every entry stored, with its CRC-32 or BLAKE2sp hash, its Unix
+// mode, and its modification time. RAR's compression is not reproduced: RARLAB's licence forbids re-creating the
+// compressor from the unRAR source, so the writer stores, which every RAR 5 reader reads.
+
+use compress.crc32
+
+use blake2.Blake2sp
+use errors.{ArchiveError, corrupt}
+use rar.RarReader
+
+priv const FORMAT: str = "rar"
+
+/// How `RarWriter.add_file_with` writes an entry: the Unix permission bits, the modification time in Unix seconds,
+/// and whether the file's checksum is a BLAKE2sp hash (as `rar -htb` writes) instead of a CRC-32.
+///
+/// ```
+/// # use archive
+/// # use archive.{RarOptions}
+/// let o = RarOptions.new()
+/// assert_eq(o.mode, 0o644)
+/// assert(!o.blake2)
+/// ```
+struct RarOptions : Clone, Eq, Debug {
+    mode: u32,
+    mtime: i64,
+    blake2: bool,
+}
+
+RarOptions {
+    /// Mode 0o644, the time 1980-01-01, and a CRC-32.
+    fn new(): RarOptions {
+        RarOptions { mode: 0o644, mtime: 315532800, blake2: false }
+    }
+}
+
+/// A writer of a RAR 5 archive to `inner`: the signature and main header when it is made, then one header and the
+/// stored data per entry, and the end header when `finish` is called. RAR, unrar, 7-Zip, and `RarReader` read what
+/// it writes.
+///
+/// ```
+/// # use archive
+/// # use archive.{RarReader, RarWriter}
+/// let mut w = RarWriter.new(Cursor.empty()).unwrap()
+/// w.add_file("hello.txt", "hello, rar".as_bytes()).unwrap()
+/// let bytes = w.finish().unwrap().into_inner()
+/// let mut r = RarReader.new(Cursor.new(bytes))
+/// assert_eq(r.next().unwrap().unwrap().name, String.from("hello.txt"))
+/// assert_eq(r.read_to_string().unwrap(), String.from("hello, rar"))
+/// ```
+struct RarWriter<W: Write> {
+    priv inner: W,
+}
+
+/// Appends `v` as a RAR 5 variable-length integer.
+priv fn put_vint(out: &mut List<u8>, v: u64) {
+    let mut x = v
+    loop {
+        let low = (x & 0x7F) as u8
+        x = x >> 7
+        if x == 0 {
+            out.push(low)
+            return
+        }
+        out.push(low | 0x80)
+    }
+}
+
+priv fn put32(out: &mut List<u8>, v: u32) {
+    out.push(v as u8)
+    out.push((v >> 8) as u8)
+    out.push((v >> 16) as u8)
+    out.push((v >> 24) as u8)
+}
+
+/// A whole header: the CRC-32 of the size and the body, the size, and the body.
+priv fn header(body: [u8]): List<u8> {
+    let mut sized = List<u8>.new()
+    put_vint(&mut sized, body.len() as u64)
+    sized.extend_from_slice(body)
+    let mut out = List<u8>.with_capacity(sized.len() + 4)
+    put32(&mut out, crc32(sized.as_slice()))
+    out.extend_from_slice(sized.as_slice())
+    out
+}
+
+RarWriter<W> where W: Write {
+    /// A writer to `inner`; the signature and the main header are written at once.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{RarWriter}
+    /// let w = RarWriter.new(Cursor.empty()).unwrap()
+    /// // The signature, the main header, and the end header.
+    /// assert_eq(w.finish().unwrap().into_inner().len(), 8 + 8 + 8)
+    /// ```
+    fn new(inner: W): Result<RarWriter<W>, ArchiveError> {
+        let mut w = RarWriter { inner: inner }
+        let mut start = List<u8>.new()
+        start.extend_from_slice("Rar!".as_bytes())
+        start.push(0x1A)
+        start.push(0x07)
+        start.push(0x01)
+        start.push(0x00)
+        // The main header: type 1, no header flags, no archive flags.
+        let mut main = List<u8>.new()
+        put_vint(&mut main, 1)
+        put_vint(&mut main, 0)
+        put_vint(&mut main, 0)
+        start.extend_from_slice(header(main.as_slice()).as_slice())
+        w.inner.write_all(start.as_slice())?
+        Result.Ok(w)
+    }
+
+    /// Adds file `name` with `data`, with the default options.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{RarReader, RarWriter}
+    /// let mut w = RarWriter.new(Cursor.empty()).unwrap()
+    /// w.add_file("a/b.txt", "b".as_bytes()).unwrap()
+    /// let mut r = RarReader.new(Cursor.new(w.finish().unwrap().into_inner()))
+    /// assert_eq(r.next().unwrap().unwrap().size, 1)
+    /// ```
+    fn add_file(&mut self, name: str, data: [u8]): Result<(), ArchiveError> {
+        self.add_file_with(name, data, RarOptions.new())
+    }
+
+    /// Adds file `name` with `data` and `options`.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{RarOptions, RarReader, RarWriter}
+    /// let mut options = RarOptions.new()
+    /// options.mode = 0o755
+    /// options.mtime = 1700000000
+    /// options.blake2 = true
+    /// let mut w = RarWriter.new(Cursor.empty()).unwrap()
+    /// w.add_file_with("run.sh", "echo hi\n".as_bytes(), options).unwrap()
+    /// let mut r = RarReader.new(Cursor.new(w.finish().unwrap().into_inner()))
+    /// let e = r.next().unwrap().unwrap()
+    /// assert_eq(e.mtime, 1700000000)
+    /// assert_eq(e.unix_mode, Option.Some(0o100755))
+    /// assert_eq(r.read_to_string().unwrap(), String.from("echo hi\n"))
+    /// ```
+    fn add_file_with(&mut self, name: str, data: [u8], options: RarOptions): Result<(), ArchiveError> {
+        self.entry(name, data, false, options)
+    }
+
+    /// Adds directory `name`, with mode 0o755.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{RarKind, RarReader, RarWriter}
+    /// let mut w = RarWriter.new(Cursor.empty()).unwrap()
+    /// w.add_dir("docs").unwrap()
+    /// let mut r = RarReader.new(Cursor.new(w.finish().unwrap().into_inner()))
+    /// assert_eq(r.next().unwrap().unwrap().kind, RarKind.Directory)
+    /// ```
+    fn add_dir(&mut self, name: str): Result<(), ArchiveError> {
+        let mut options = RarOptions.new()
+        options.mode = 0o755
+        self.entry(name, "".as_bytes(), true, options)
+    }
+
+    priv fn entry(&mut self, name: str, data: [u8], is_dir: bool, options: RarOptions): Result<(), ArchiveError> {
+        let mut name_bytes = name.replace("\\", "/")
+        while name_bytes.ends_with("/") {
+            let _ = name_bytes.pop()
+        }
+        if name_bytes.len() == 0 {
+            return Result.Err(corrupt(FORMAT, "an entry needs a name"))
+        }
+        // The extra area: the modification time as a Windows FILETIME (type 3, flag 2), and the BLAKE2sp hash (type
+        // 2, hash 0) when asked for.
+        let mut extra = List<u8>.new()
+        let mut time = List<u8>.new()
+        put_vint(&mut time, 3)
+        put_vint(&mut time, 2)
+        let min: i64 = -11644473600
+        let t = if options.mtime < min { min } else { options.mtime }
+        let ft = ((t - min) as u64) * 10000000
+        put32(&mut time, ft as u32)
+        put32(&mut time, (ft >> 32) as u32)
+        put_vint(&mut extra, time.len() as u64)
+        extra.extend_from_slice(time.as_slice())
+        let use_blake2 = options.blake2 && !is_dir
+        if use_blake2 {
+            let mut h = Blake2sp.new()
+            h.update(data)
+            let mut rec = List<u8>.new()
+            put_vint(&mut rec, 2)
+            put_vint(&mut rec, 0)
+            rec.extend_from_slice(h.finish().as_slice())
+            put_vint(&mut extra, rec.len() as u64)
+            extra.extend_from_slice(rec.as_slice())
+        }
+        let mut body = List<u8>.new()
+        // Type 2 (file); flags: an extra area (1) and, for a file, a data area (2).
+        put_vint(&mut body, 2)
+        put_vint(&mut body, if is_dir { 1 } else { 3 })
+        put_vint(&mut body, extra.len() as u64)
+        if !is_dir {
+            put_vint(&mut body, data.len() as u64)
+        }
+        // File flags: a directory (1), or a file with its CRC-32 (4) unless a hash stands for it.
+        let file_flags: u64 = if is_dir { 1 } else if use_blake2 { 0 } else { 4 }
+        put_vint(&mut body, file_flags)
+        put_vint(&mut body, if is_dir { 0 } else { data.len() as u64 })
+        let kind: u32 = if is_dir { 0o040000 } else { 0o100000 }
+        put_vint(&mut body, (kind | (options.mode & 0o7777)) as u64)
+        if file_flags == 4 {
+            put32(&mut body, crc32(data))
+        }
+        // Compression: version 0, not solid, method 0 (stored), the smallest dictionary. Host 1 (Unix).
+        put_vint(&mut body, 0)
+        put_vint(&mut body, 1)
+        put_vint(&mut body, name_bytes.len() as u64)
+        body.extend_from_slice(name_bytes.as_bytes())
+        body.extend_from_slice(extra.as_slice())
+        let h = header(body.as_slice())
+        self.inner.write_all(h.as_slice())?
+        if !is_dir {
+            self.inner.write_all(data)?
+        }
+        Result.Ok(())
+    }
+
+    /// Writes the end header, flushes, and returns the inner writer.
+    fn finish(self): Result<W, ArchiveError> {
+        let mut inner = self.inner
+        let mut end = List<u8>.new()
+        put_vint(&mut end, 5)
+        put_vint(&mut end, 0)
+        put_vint(&mut end, 0)
+        inner.write_all(header(end.as_slice()).as_slice())?
+        inner.flush()?
+        Result.Ok(inner)
+    }
+}
+
+test "a written archive reads back, with a hash, a directory, and an empty file" {
+    let mut w = RarWriter.new(Cursor.empty())?
+    w.add_dir("d/")?
+    let mut o = RarOptions.new()
+    o.blake2 = true
+    let mut three = List<u8>.new()
+    three.push(1)
+    three.push(2)
+    three.push(3)
+    w.add_file_with("d/x.bin", three.as_slice(), o)?
+    w.add_file("d/empty", "".as_bytes())?
+    let bytes = w.finish()?.into_inner()
+    let mut r = RarReader.new(Cursor.new(bytes))
+    let d = r.next()?.unwrap()
+    assert_eq(d.name, String.from("d"))?
+    let x = r.next()?.unwrap()
+    assert_eq(x.size, 3)?
+    let mut data = List<u8>.new()
+    r.read_to_end(&mut data)?
+    assert_eq(data.len(), 3)?
+    let e = r.next()?.unwrap()
+    assert_eq(e.size, 0)?
+    assert(r.next()?.is_none())?
+}

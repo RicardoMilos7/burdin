@@ -1,0 +1,172 @@
+// Raw deflate streams (RFC 1951; spec/compress.md, CMP5 and CMP6): one-shot functions and the streaming reader and
+// writer. zlib and gzip wrap the same codec.
+
+use deflater.Deflater
+use errors.CompressError
+use inflate.Inflater
+use stream.{Input, to_list}
+
+/// Compresses `data` into a raw deflate stream. `level` is 0 (stored, no compression) to 9 (smallest); 6 is the
+/// default, the same trade as zlib's.
+///
+/// ```
+/// # use compress
+/// # use compress.deflate
+/// let packed = deflate.compress("hello hello hello hello".as_bytes())
+/// assert_eq(deflate.decompress(packed.as_slice()).unwrap(), "hello hello hello hello".as_bytes().to_list())
+/// ```
+fn compress(data: [u8], level: u32 = 6): List<u8> {
+    let mut enc = Deflater.new(level)
+    enc.feed(data)
+    enc.finish()
+    let mut out = List<u8>.new()
+    enc.take_output(&mut out)
+    out
+}
+
+/// Decompresses a raw deflate stream. Bytes after the end of the stream are ignored.
+///
+/// ```
+/// # use compress
+/// # use compress.deflate
+/// let packed = deflate.compress("abcabcabc".as_bytes(), level: 9)
+/// assert_eq(deflate.decompress(packed.as_slice()).unwrap(), "abcabcabc".as_bytes().to_list())
+/// ```
+fn decompress(data: [u8]): Result<List<u8>, CompressError> {
+    let mut inf = Inflater.new(Input.whole(to_list(data), Cursor.empty()), true)
+    inf.run(usize.MAX)?
+    Result.Ok(inf.win.into_list())
+}
+
+/// A reader that decompresses a raw deflate stream read from `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.deflate
+/// # use compress.{DeflateReader}
+/// let packed = deflate.compress("streamed text".as_bytes())
+/// let mut reader = DeflateReader.new(Cursor.new(packed))
+/// assert_eq(reader.read_to_string().unwrap(), String.from("streamed text"))
+/// ```
+struct DeflateReader<R: Read> {
+    priv inf: Inflater<R>,
+}
+
+DeflateReader<R> where R: Read {
+    /// A reader of the deflate stream in `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.deflate
+    /// # use compress.{DeflateReader}
+    /// let mut reader = DeflateReader.new(Cursor.new(deflate.compress("x".as_bytes())))
+    /// assert_eq(reader.read_to_string().unwrap(), String.from("x"))
+    /// ```
+    fn new(inner: R): DeflateReader<R> {
+        DeflateReader { inf: Inflater.new(Input.new(inner), false) }
+    }
+}
+
+DeflateReader<R> : Read where R: Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        if self.inf.win.pending() == 0 {
+            match self.inf.run(65536) {
+                Result.Ok(()) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        Result.Ok(self.inf.win.take(buf, max))
+    }
+}
+
+/// A writer that compresses what is written to it into a raw deflate stream on `inner`. Call `finish` at the end:
+/// it writes the last block and returns `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.deflate
+/// # use compress.{DeflateWriter}
+/// let mut writer = DeflateWriter.new(Cursor.empty())
+/// writer.write_all("piece one, ".as_bytes()).unwrap()
+/// writer.write_all("piece two".as_bytes()).unwrap()
+/// let packed = writer.finish().unwrap().into_inner()
+/// assert_eq(deflate.decompress(packed.as_slice()).unwrap(), "piece one, piece two".as_bytes().to_list())
+/// ```
+struct DeflateWriter<W: Write> {
+    priv inner: W,
+    priv enc: Deflater,
+    priv scratch: List<u8>,
+}
+
+DeflateWriter<W> where W: Write {
+    /// A writer at the default compression level (6) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{DeflateWriter}
+    /// let writer = DeflateWriter.new(Cursor.empty())
+    /// assert(writer.finish().unwrap().into_inner().len() > 0)
+    /// ```
+    fn new(inner: W): DeflateWriter<W> {
+        DeflateWriter.with_level(inner, 6)
+    }
+
+    /// A writer at compression `level` (0, stored, to 9, smallest) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{DeflateWriter}
+    /// let mut writer = DeflateWriter.with_level(Cursor.empty(), 1)
+    /// writer.write_all("fast".as_bytes()).unwrap()
+    /// assert(writer.finish().unwrap().into_inner().len() > 0)
+    /// ```
+    fn with_level(inner: W, level: u32): DeflateWriter<W> {
+        DeflateWriter { inner: inner, enc: Deflater.new(level), scratch: List<u8>.new() }
+    }
+
+    /// Compresses the rest, writes the final block, and returns the inner writer.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.deflate
+    /// # use compress.{DeflateWriter}
+    /// let writer = DeflateWriter.new(Cursor.empty())
+    /// let packed = writer.finish().unwrap().into_inner()
+    /// assert_eq(deflate.decompress(packed.as_slice()).unwrap().len(), 0)
+    /// ```
+    fn finish(self): Result<W, CompressError> {
+        let mut me = self
+        me.enc.finish()
+        me.enc.take_output(&mut me.scratch)
+        me.inner.write_all(me.scratch.as_slice())?
+        me.inner.flush()?
+        Result.Ok(me.inner)
+    }
+
+    priv fn drain(&mut self): Result<(), IoError> {
+        self.enc.take_output(&mut self.scratch)
+        if self.scratch.len() > 0 {
+            self.inner.write_all(self.scratch.as_slice())?
+            self.scratch.clear()
+        }
+        Result.Ok(())
+    }
+}
+
+DeflateWriter<W> : Write where W: Write {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
+        self.enc.feed(data)
+        self.drain()?
+        Result.Ok(data.len())
+    }
+
+    /// Writes everything so far so that a reader can decode it (a sync flush), then flushes `inner`.
+    fn flush(&mut self): Result<(), IoError> {
+        self.enc.sync()
+        self.drain()?
+        self.inner.flush()
+    }
+}

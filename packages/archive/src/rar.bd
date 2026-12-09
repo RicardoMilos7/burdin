@@ -1,0 +1,1515 @@
+// RAR reading (spec/archive.md, ARC11 to ARC14): the RAR 5 and RAR 4 (1.5 to 4.x) archive formats, read in order from
+// any reader. Entries stored or compressed with RAR 5's coder or RAR 2.9's LZ coder (with its standard filters and
+// PPMd) are decompressed and checked against their CRC-32 or BLAKE2sp hash. Encrypted entries and encrypted headers are
+// read with a password (`set_password`), and a multi-volume archive is read through `RarVolumes`, which joins its
+// files. The RAR 1.5 and 2.0 coders, and their encryption, are not supported. `rar_writer.bd` writes RAR 5 archives.
+
+use std.fs
+use std.fs.File
+use std.mem
+
+use compress.{Crc32, crc32}
+
+use blake2.Blake2sp
+use errors.{ArchiveError, bad_checksum, corrupt, password_needed, truncated, unsupported, wrong_password}
+use paths.{parent_of, safe_join}
+use rar29.Rar29
+use rar5.Rar5
+use rarcrypt.{Cbc, rar3_key, rar5_keys, rar5_mac_crc, rar5_mac_hash}
+use times.dos_to_unix
+
+priv const FORMAT: str = "rar"
+
+/// The name encrypted-header errors give, since no entry is known yet.
+priv const HEADERS: str = "the headers"
+
+/// What a RAR entry is.
+enum RarKind : Clone, Copy, Eq, Debug {
+    File,
+    Directory,
+    /// A symbolic link (or a Windows junction) to `link`.
+    Symlink,
+    /// A hard link to, or a copy of, the earlier entry `link`.
+    Hardlink,
+}
+
+/// One entry of a RAR archive, as its header describes it.
+///
+/// ```
+/// # use archive
+/// # use archive.{RarKind, RarReader}
+/// // A RAR 5 archive holding "hi.txt" with "hi\n", stored.
+/// let bytes: [u8; 60] = [
+///     82, 97, 114, 33, 26, 7, 1, 0, 193, 223, 95, 86, 3, 1, 4, 0, 124, 151, 176, 182, 28, 2, 2, 131, 0, 6, 131, 0, 164,
+///     131, 2, 128, 0, 146, 101, 122, 122, 111, 237, 128, 0, 1, 6, 104, 105, 46, 116, 120, 116, 104, 105, 10, 29, 119,
+///     86, 81, 3, 5, 4, 0,
+/// ]
+/// let mut r = RarReader.new(Cursor.new(bytes[0..60].to_list()))
+/// let e = r.next().unwrap().unwrap()
+/// assert_eq(e.name, String.from("hi.txt"))
+/// assert_eq(e.kind, RarKind.File)
+/// assert_eq(e.size, 3)
+/// ```
+struct RarEntry : Clone, Eq, Debug {
+    /// The path, with `/` separators.
+    name: String,
+    kind: RarKind,
+    /// The sizes of the file and of its packed data.
+    size: u64,
+    packed_size: u64,
+    /// The modification time in Unix seconds.
+    mtime: i64,
+    /// The Unix permission and type bits, when a Unix RAR wrote the entry.
+    unix_mode: Option<u32>,
+    /// The target of a link.
+    link: String,
+    /// The CRC-32 of the file's data, when the header gives one.
+    crc32: Option<u32>,
+    /// The compression method, 0 (stored) to 5 (best).
+    method: u32,
+    /// Whether the entry continues the solid stream of the one before it.
+    solid: bool,
+    /// Whether the entry's data is encrypted (it is read with the password given to `set_password`).
+    encrypted: bool,
+    /// Whether the entry's data continues in the next volume.
+    split: bool,
+    /// The archive format: 4 for RAR 1.5 to 4.x, 5 for RAR 5 and later.
+    version: u32,
+}
+
+/// A reader of a RAR archive from `inner`, entry by entry: `next` reads the next entry's header, and the reader
+/// itself (`Read`) reads that entry's data, decompressed and checked against its CRC-32 at the end.
+///
+/// ```
+/// # use archive
+/// # use archive.{RarReader}
+/// // A RAR 5 archive holding "hi.txt" with "hi\n", stored.
+/// let bytes: [u8; 60] = [
+///     82, 97, 114, 33, 26, 7, 1, 0, 193, 223, 95, 86, 3, 1, 4, 0, 124, 151, 176, 182, 28, 2, 2, 131, 0, 6, 131, 0, 164,
+///     131, 2, 128, 0, 146, 101, 122, 122, 111, 237, 128, 0, 1, 6, 104, 105, 46, 116, 120, 116, 104, 105, 10, 29, 119,
+///     86, 81, 3, 5, 4, 0,
+/// ]
+/// let mut r = RarReader.new(Cursor.new(bytes[0..60].to_list()))
+/// r.next().unwrap()
+/// assert_eq(r.read_to_string().unwrap(), String.from("hi\n"))
+/// assert(r.next().unwrap().is_none())
+/// ```
+struct RarReader<R: Read> {
+    priv inner: R,
+    /// 0 before the signature is read, then 4 or 5.
+    priv version: u32,
+    priv solid_archive: bool,
+    priv ended: bool,
+    priv current: Option<RarEntry>,
+    /// What is left of the current entry's packed data and of its output.
+    priv packed_left: u64,
+    priv out_left: u64,
+    priv crc: Crc32,
+    /// The BLAKE2sp hash a RAR 5 header gives instead of a CRC-32, and the hash of the data read so far.
+    priv want_hash: Option<List<u8>>,
+    priv hasher: Blake2sp,
+    /// How the current entry's data is read: 0 nothing, 1 stored, 2 RAR 5's coder, 3 RAR 2.9's coder.
+    priv how: u32,
+    /// Why the current entry's data cannot be read, if it cannot.
+    priv refusal: Option<ArchiveError>,
+    priv lz5: Rar5,
+    priv lz4: Rar29,
+    priv password: Option<String>,
+    /// The keys derived so far, since each derivation is deliberately slow and an archive reuses its salt.
+    priv keys: List<KeyCache>,
+    /// Header decryption: 0 off, 4 for RAR 4 (a salt before each header), 5 for RAR 5 (an IV before each header,
+    /// with `hkey`). `hbuf` holds header bytes read and not yet used, from `hpos`.
+    priv hmode: u32,
+    priv hkey: List<u8>,
+    priv hcbc: Option<Cbc>,
+    priv hbuf: List<u8>,
+    priv hpos: usize,
+    /// Data decryption of the current part, and the decrypted bytes not yet used.
+    /// Data decryption, and the decrypted bytes not yet used. RAR encrypts a file's whole packed stream and then
+    /// splits it between volumes, so the decryption runs on from one part to the next, and `pending` holds the bytes
+    /// of a block that a part boundary cut.
+    priv cbc: Option<Cbc>,
+    priv plain: List<u8>,
+    priv plain_at: usize,
+    priv pending: List<u8>,
+    /// RAR 5's key that turns the entry's checksums into MACs, when the archive was encrypted with that option.
+    priv mac_key: Option<List<u8>>,
+    /// Whether the current entry's data continues in the next volume, and whether the reader is reading the header
+    /// of that continuation.
+    priv split_after: bool,
+    priv continuing: bool,
+}
+
+/// One key derivation's result: RAR 4's key and IV for a salt, or RAR 5's key, MAC key, and check for a salt and
+/// round count.
+priv struct KeyCache : Clone {
+    version: u32,
+    salt: List<u8>,
+    count: u32,
+    key: List<u8>,
+    second: List<u8>,
+    check: List<u8>,
+}
+
+priv fn le16(b: [u8], at: usize): u32 {
+    (b[at] as u32) | ((b[at + 1] as u32) << 8)
+}
+
+priv fn le32(b: [u8], at: usize): u32 {
+    le16(b, at) | (le16(b, at + 2) << 16)
+}
+
+priv fn le64(b: [u8], at: usize): u64 {
+    (le32(b, at) as u64) | ((le32(b, at + 4) as u64) << 32)
+}
+
+/// A RAR 5 variable-length integer: seven bits per byte, low first.
+priv struct Cur {
+    pos: usize,
+    end: usize,
+}
+
+priv fn vint(b: [u8], c: &mut Cur): Result<u64, ArchiveError> {
+    let mut v: u64 = 0
+    let mut shift: u64 = 0
+    loop {
+        if c.pos >= c.end || shift > 63 {
+            return Result.Err(corrupt(FORMAT, "a header field runs past the header"))
+        }
+        let byte = b[c.pos]
+        c.pos = c.pos + 1
+        v = v | (((byte & 0x7f) as u64) << shift)
+        if (byte & 0x80) == 0 {
+            return Result.Ok(v)
+        }
+        shift = shift + 7
+    }
+}
+
+priv fn take_bytes(c: &mut Cur, n: u64): Result<usize, ArchiveError> {
+    if n > ((c.end - c.pos) as u64) {
+        return Result.Err(corrupt(FORMAT, "a header field runs past the header"))
+    }
+    let at = c.pos
+    c.pos = c.pos + (n as usize)
+    Result.Ok(at)
+}
+
+/// A RAR 4 Unicode name: the bytes before a zero are the name in the OEM code page, and the bytes after it encode the
+/// UTF-16 name against them.
+priv fn rar4_unicode_name(b: [u8]): String {
+    let mut zero = b.len()
+    let mut i: usize = 0
+    while i < b.len() {
+        if b[i] == 0 {
+            zero = i
+            break
+        }
+        i = i + 1
+    }
+    if zero == b.len() {
+        return String.from_utf8_lossy(b)
+    }
+    let end = b.len()
+    let mut units = List<u32>.new()
+    let mut offset = zero + 1
+    let high: u32 = if offset < end { b[offset] as u32 } else { 0 }
+    offset = offset + 1
+    let mut flag_bits: u32 = 0
+    let mut flag_byte: u32 = 0
+    while offset < end && units.len() < end {
+        if flag_bits == 0 {
+            flag_byte = b[offset] as u32
+            offset = offset + 1
+            flag_bits = 8
+        }
+        flag_bits = flag_bits - 2
+        let op = (flag_byte >> flag_bits) & 3
+        if op == 0 {
+            if offset >= end {
+                break
+            }
+            units.push(b[offset] as u32)
+            offset = offset + 1
+        } else if op == 1 {
+            if offset >= end {
+                break
+            }
+            units.push((high << 8) | (b[offset] as u32))
+            offset = offset + 1
+        } else if op == 2 {
+            if offset + 1 >= end {
+                break
+            }
+            units.push((b[offset] as u32) | ((b[offset + 1] as u32) << 8))
+            offset = offset + 2
+        } else {
+            if offset >= end {
+                break
+            }
+            let mut length = b[offset] as u32
+            offset = offset + 1
+            let mut extra: u32 = 0
+            let mut hi: u32 = 0
+            if (length & 0x80) != 0 {
+                if offset >= end {
+                    break
+                }
+                extra = b[offset] as u32
+                offset = offset + 1
+                hi = high
+            }
+            length = (length & 0x7f) + 2
+            while length > 0 && units.len() < end {
+                let at = units.len()
+                let low = if at < zero { ((b[at] as u32) + extra) & 0xff } else { 0 }
+                units.push((hi << 8) | low)
+                length = length - 1
+            }
+        }
+    }
+    // UTF-16 to a string, pairing surrogates.
+    let mut s = String.new()
+    let mut k: usize = 0
+    while k < units.len() {
+        let u = units[k]
+        if u >= 0xD800 && u < 0xDC00 && k + 1 < units.len() && units[k + 1] >= 0xDC00 && units[k + 1] < 0xE000 {
+            let cp = 0x10000 + ((u - 0xD800) << 10) + (units[k + 1] - 0xDC00)
+            s.push(cp.to_char() orelse '?')
+            k = k + 2
+        } else {
+            s.push(u.to_char() orelse '?')
+            k = k + 1
+        }
+    }
+    s
+}
+
+/// A RAR 4 name: backslashes become slashes.
+priv fn slashes(name: String): String {
+    name.replace("\\", "/")
+}
+
+RarReader<R> where R: Read {
+    /// A reader of the RAR archive in `inner`.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{RarReader}
+    /// let mut r = RarReader.new(Cursor.new("not a rar".as_bytes().to_list()))
+    /// assert(r.next().is_err())
+    /// ```
+    fn new(inner: R): RarReader<R> {
+        RarReader {
+            inner: inner,
+            version: 0,
+            solid_archive: false,
+            ended: false,
+            current: Option.None,
+            packed_left: 0,
+            out_left: 0,
+            crc: Crc32.new(),
+            want_hash: Option.None,
+            hasher: Blake2sp.new(),
+            how: 0,
+            refusal: Option.None,
+            lz5: Rar5.new(),
+            lz4: Rar29.new(),
+            password: Option.None,
+            keys: List<KeyCache>.new(),
+            hmode: 0,
+            hkey: List<u8>.new(),
+            hcbc: Option.None,
+            hbuf: List<u8>.new(),
+            hpos: 0,
+            cbc: Option.None,
+            plain: List<u8>.new(),
+            plain_at: 0,
+            pending: List<u8>.new(),
+            mac_key: Option.None,
+            split_after: false,
+            continuing: false,
+        }
+    }
+
+    /// Sets the password that encrypted entries and encrypted headers are read with.
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{RarReader}
+    /// let mut r = RarReader.new(Cursor.new("not a rar".as_bytes().to_list()))
+    /// r.set_password("secret")
+    /// assert(r.next().is_err())
+    /// ```
+    fn set_password(&mut self, password: str) {
+        self.password = Option.Some(password.to_string())
+    }
+
+    /// RAR 4's key and IV for `salt`.
+    priv fn key4(&mut self, salt: [u8]): Option<(List<u8>, List<u8>)> {
+        let password = match self.password.clone() {
+            Option.Some(p) => p,
+            Option.None => return Option.None,
+        }
+        for k in self.keys.iter() {
+            if k.version == 4 && k.salt == salt.to_list() {
+                return Option.Some((k.key.clone(), k.second.clone()))
+            }
+        }
+        let (key, iv) = rar3_key(password.as_str(), salt)
+        self.keys.push(KeyCache {
+            version: 4,
+            salt: salt.to_list(),
+            count: 0,
+            key: key.clone(),
+            second: iv.clone(),
+            check: List<u8>.new(),
+        })
+        Option.Some((key, iv))
+    }
+
+    /// RAR 5's key, MAC key, and password check for `salt` and 2^`count` rounds.
+    priv fn key5(&mut self, salt: [u8], count: u32): Option<(List<u8>, List<u8>, List<u8>)> {
+        let password = match self.password.clone() {
+            Option.Some(p) => p,
+            Option.None => return Option.None,
+        }
+        for k in self.keys.iter() {
+            if k.version == 5 && k.count == count && k.salt == salt.to_list() {
+                return Option.Some((k.key.clone(), k.second.clone(), k.check.clone()))
+            }
+        }
+        let (key, mac_key, check) = rar5_keys(password.as_str(), salt, count)
+        self.keys.push(KeyCache {
+            version: 5,
+            salt: salt.to_list(),
+            count: count,
+            key: key.clone(),
+            second: mac_key.clone(),
+            check: check.clone(),
+        })
+        Option.Some((key, mac_key, check))
+    }
+
+    // ----- headers ----------------------------------------------------------------------------------------------
+
+    /// Starts reading a header: with encrypted headers, reads its IV (RAR 5) or salt (RAR 4) and starts its
+    /// decryption. `false` at the end of the input.
+    priv fn begin_header(&mut self): Result<bool, ArchiveError> {
+        self.hbuf.clear()
+        self.hpos = 0
+        self.hcbc = Option.None
+        if self.hmode == 0 {
+            let first = self.read_some(1)?
+            if first.len() == 0 {
+                return Result.Ok(false)
+            }
+            self.hbuf.push(first[0])
+            return Result.Ok(true)
+        }
+        let n: usize = if self.hmode == 5 { 16 } else { 8 }
+        let lead = self.read_some(n)?
+        if lead.len() == 0 {
+            return Result.Ok(false)
+        }
+        if lead.len() < n {
+            return Result.Err(truncated(FORMAT))
+        }
+        if self.hmode == 5 {
+            let key = self.hkey.clone()
+            self.hcbc = Cbc.new(key.as_slice(), lead.as_slice())
+        } else {
+            match self.key4(lead.as_slice()) {
+                Option.Some((key, iv)) => { self.hcbc = Cbc.new(key.as_slice(), iv.as_slice()) }
+                Option.None => return Result.Err(password_needed(FORMAT, HEADERS)),
+            }
+        }
+        Result.Ok(true)
+    }
+
+    /// The next `n` bytes of the header being read.
+    priv fn hread(&mut self, n: usize): Result<List<u8>, ArchiveError> {
+        while self.hbuf.len() - self.hpos < n {
+            let missing = n - (self.hbuf.len() - self.hpos)
+            if self.hcbc.is_none() {
+                let more = self.read_n(missing)?
+                self.hbuf.extend_from_slice(more.as_slice())
+            } else {
+                let blocks = (missing + 15) / 16 * 16
+                // A wrong password decrypts a header to a random size, which can run past the input.
+                let raw = match self.read_n(blocks) {
+                    Result.Ok(r) => r,
+                    Result.Err(ArchiveError.Truncated { format: _ }) => {
+                        return Result.Err(wrong_password(FORMAT, HEADERS))
+                    }
+                    Result.Err(e) => return Result.Err(e),
+                }
+                let mut cbc = self.hcbc.take().unwrap()
+                cbc.decrypt(raw.as_slice(), &mut self.hbuf)
+                self.hcbc = Option.Some(cbc)
+            }
+        }
+        let out = self.hbuf[self.hpos..self.hpos + n].to_list()
+        self.hpos = self.hpos + n
+        Result.Ok(out)
+    }
+
+    /// Ends the header: an encrypted header's padding is dropped with the last block.
+    priv fn end_header(&mut self) {
+        self.hbuf.clear()
+        self.hpos = 0
+        self.hcbc = Option.None
+    }
+
+    /// The error for a header that does not check out: a wrong password when the headers are encrypted.
+    priv fn bad_header(&self, detail: str): ArchiveError {
+        if self.hmode != 0 {
+            wrong_password(FORMAT, HEADERS)
+        } else {
+            corrupt(FORMAT, detail)
+        }
+    }
+
+    /// After an end header that says the archive continues in another volume: reads the next volume's signature,
+    /// past the zeros RAR may pad a volume with. `false` when the input ends there (only the volumes so far were
+    /// given).
+    priv fn next_volume(&mut self): Result<bool, ArchiveError> {
+        self.hmode = 0
+        let n: usize = if self.version == 5 { 8 } else { 7 }
+        let mut sig = List<u8>.new()
+        loop {
+            let b = self.read_some(1)?
+            if b.len() == 0 {
+                return Result.Ok(false)
+            }
+            if b[0] != 0 {
+                sig.push(b[0])
+                break
+            }
+        }
+        let rest = self.read_some(n - 1)?
+        sig.extend_from_slice(rest.as_slice())
+        if sig.len() < n || sig[0] != 82 || sig[1] != 97 || sig[2] != 114 || sig[3] != 33 {
+            return Result.Err(corrupt(FORMAT, "the next volume does not start with a RAR signature"))
+        }
+        Result.Ok(true)
+    }
+
+    // ----- packed data ------------------------------------------------------------------------------------------
+
+    /// Whether the current entry's packed data is used up, in every volume.
+    priv fn data_done(&self): bool {
+        self.plain_at >= self.plain.len() && self.packed_left == 0 && !self.split_after
+    }
+
+    /// Up to `n` bytes of the current entry's packed data, decrypted, crossing into the next volume's part when this
+    /// part ends; fewer only at the end of the data.
+    priv fn pull(&mut self, n: usize): Result<List<u8>, ArchiveError> {
+        let mut out = List<u8>.with_capacity(n)
+        while out.len() < n {
+            if self.plain_at < self.plain.len() {
+                let take = if self.plain.len() - self.plain_at < n - out.len() {
+                    self.plain.len() - self.plain_at
+                } else {
+                    n - out.len()
+                }
+                out.extend_from_slice(self.plain[self.plain_at..self.plain_at + take])
+                self.plain_at = self.plain_at + take
+                continue
+            }
+            if self.packed_left == 0 {
+                if self.split_after && self.next_part()? {
+                    continue
+                }
+                break
+            }
+            if self.cbc.is_some() {
+                let wanted = ((n - out.len() + 15) / 16 * 16) as u64
+                let chunk = if wanted < self.packed_left { wanted } else { self.packed_left }
+                let size: u64 = if chunk > 65536 { 65536 } else { chunk }
+                let raw = self.read_n(size as usize)?
+                self.packed_left = self.packed_left - size
+                self.pending.extend_from_slice(raw.as_slice())
+                let whole = self.pending.len() / 16 * 16
+                self.plain.clear()
+                self.plain_at = 0
+                let mut cbc = self.cbc.take().unwrap()
+                cbc.decrypt(self.pending[0..whole], &mut self.plain)
+                self.cbc = Option.Some(cbc)
+                let rest = self.pending[whole..self.pending.len()].to_list()
+                self.pending = rest
+            } else {
+                let want = if ((n - out.len()) as u64) < self.packed_left {
+                    n - out.len()
+                } else {
+                    self.packed_left as usize
+                }
+                let got = self.inner.read(&mut out, want)?
+                if got == 0 {
+                    return Result.Err(truncated(FORMAT))
+                }
+                self.packed_left = self.packed_left - (got as u64)
+            }
+        }
+        Result.Ok(out)
+    }
+
+    /// Exactly `n` bytes of packed data.
+    priv fn pull_n(&mut self, n: usize): Result<List<u8>, ArchiveError> {
+        let got = self.pull(n)?
+        if got.len() < n {
+            return Result.Err(truncated(FORMAT))
+        }
+        Result.Ok(got)
+    }
+
+    /// Reads the header of the current entry's next part, in the next volume. `false` when the input ends first.
+    priv fn next_part(&mut self): Result<bool, ArchiveError> {
+        self.continuing = true
+        let found = if self.version == 5 { self.next5() } else { self.next4() }
+        self.continuing = false
+        match found? {
+            Option.Some(_) => Result.Ok(true),
+            Option.None => Result.Ok(false),
+        }
+    }
+
+    /// Reads up to `n` bytes; fewer only at the end of the input.
+    priv fn read_some(&mut self, n: usize): Result<List<u8>, ArchiveError> {
+        let mut buf = List<u8>.with_capacity(n)
+        while buf.len() < n {
+            let want = n - buf.len()
+            if self.inner.read(&mut buf, want)? == 0 {
+                break
+            }
+        }
+        Result.Ok(buf)
+    }
+
+    priv fn read_n(&mut self, n: usize): Result<List<u8>, ArchiveError> {
+        let buf = self.read_some(n)?
+        if buf.len() < n {
+            return Result.Err(truncated(FORMAT))
+        }
+        Result.Ok(buf)
+    }
+
+    /// Skips `n` bytes of input.
+    priv fn skip(&mut self, n: u64): Result<(), ArchiveError> {
+        let mut left = n
+        let mut buf = List<u8>.with_capacity(65536)
+        while left > 0 {
+            buf.clear()
+            let want = if left < 65536 { left as usize } else { 65536 }
+            let got = self.inner.read(&mut buf, want)?
+            if got == 0 {
+                return Result.Err(truncated(FORMAT))
+            }
+            left = left - (got as u64)
+        }
+        Result.Ok(())
+    }
+
+    /// The next entry's header, or `None` at the end of the archive. Whatever is left of the current entry's data is
+    /// skipped (decompressed, in a solid archive, since the entries after it depend on it).
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{RarReader}
+    /// let mut r = RarReader.new(Cursor.new("Rar!".as_bytes().to_list()))
+    /// assert(r.next().is_err())
+    /// ```
+    fn next(&mut self): Result<Option<RarEntry>, ArchiveError> {
+        self.finish_entry()?
+        if self.ended {
+            return Result.Ok(Option.None)
+        }
+        if self.version == 0 {
+            let sig = self.read_n(7)?
+            let s = sig.as_slice()
+            if s[0] != 82 || s[1] != 97 || s[2] != 114 || s[3] != 33 || s[4] != 26 || s[5] != 7 {
+                return Result.Err(corrupt(FORMAT, "not a RAR archive"))
+            }
+            if s[6] == 0 {
+                self.version = 4
+            } else if s[6] == 1 {
+                let z = self.read_n(1)?
+                if z[0] != 0 {
+                    return Result.Err(unsupported(FORMAT, "this RAR format version"))
+                }
+                self.version = 5
+            } else {
+                return Result.Err(unsupported(FORMAT, "this RAR format version"))
+            }
+        }
+        let found = if self.version == 5 { self.next5()? } else { self.next4()? }
+        match found {
+            Option.Some(e) => {
+                self.current = Option.Some(e.clone())
+                Result.Ok(Option.Some(e))
+            }
+            Option.None => {
+                self.ended = true
+                Result.Ok(Option.None)
+            }
+        }
+    }
+
+    /// Skips or drains the rest of the current entry.
+    priv fn finish_entry(&mut self): Result<(), ArchiveError> {
+        if self.current.is_none() {
+            return Result.Ok(())
+        }
+        if self.out_left > 0 && self.how >= 2 && self.solid_archive && self.refusal.is_none() {
+            let mut buf = List<u8>.with_capacity(65536)
+            loop {
+                buf.clear()
+                if self.read_data(&mut buf, 65536)? == 0 {
+                    break
+                }
+            }
+        }
+        if self.how == 3 && self.solid_archive && self.refusal.is_none() {
+            self.end_file29()?
+        }
+        // Skip the rest of the packed data, through every volume it continues in.
+        loop {
+            self.plain.clear()
+            self.plain_at = 0
+            let left = self.packed_left
+            self.skip(left)?
+            self.packed_left = 0
+            if !self.split_after {
+                break
+            }
+            if !self.next_part()? {
+                self.ended = true
+                break
+            }
+        }
+        self.cbc = Option.None
+        self.split_after = false
+        self.out_left = 0
+        self.how = 0
+        self.refusal = Option.None
+        self.current = Option.None
+        Result.Ok(())
+    }
+
+    /// Decodes what is left of a solid RAR 2.9 file's packed data once all of its bytes are out: the end-of-file mark
+    /// there says whether the next file starts with new tables, and a file with no bytes holds nothing but that mark.
+    /// Decoding stops at the mark, when the packed data is used up, or at a decoded byte (which would be past the
+    /// file's end, so it is not the mark).
+    priv fn end_file29(&mut self): Result<(), ArchiveError> {
+        let mut past = List<u8>.new()
+        while !self.lz4.ended && !self.lz4.used_up() {
+            if self.lz4.wants_input() && !self.data_done() {
+                let chunk = self.pull(65536)?
+                let last = self.data_done()
+                self.lz4.feed(chunk.as_slice(), last)
+            } else if self.lz4.wants_input() {
+                self.lz4.feed("".as_bytes(), true)
+            }
+            self.lz4.run(1)?
+            if self.lz4.take(&mut past, 1)? > 0 {
+                break
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// Reads RAR 5 headers up to the next file.
+    priv fn next5(&mut self): Result<Option<RarEntry>, ArchiveError> {
+        loop {
+            if !self.begin_header()? {
+                return Result.Ok(Option.None)
+            }
+            let first = self.hread(4)?
+            let want_crc = le32(first.as_slice(), 0)
+            // The header size, then that many bytes.
+            let mut size_bytes = List<u8>.new()
+            let mut size: u64 = 0
+            let mut shift: u64 = 0
+            loop {
+                let b = self.hread(1)?
+                size_bytes.push(b[0])
+                size = size | (((b[0] & 0x7f) as u64) << shift)
+                if (b[0] & 0x80) == 0 {
+                    break
+                }
+                shift = shift + 7
+                if shift > 21 {
+                    return Result.Err(self.bad_header("a header is too large"))
+                }
+            }
+            if size == 0 || size > 2097152 {
+                return Result.Err(self.bad_header("a header has a bad size"))
+            }
+            let body = self.hread(size as usize)?
+            self.end_header()
+            let mut check = Crc32.new()
+            check.update(size_bytes.as_slice())
+            check.update(body.as_slice())
+            if check.value() != want_crc {
+                return Result.Err(self.bad_header("a header's CRC-32 does not match"))
+            }
+            let h = body.as_slice()
+            let mut c = Cur { pos: 0, end: h.len() }
+            let kind = vint(h, &mut c)?
+            let flags = vint(h, &mut c)?
+            let extra_size = if (flags & 1) != 0 { vint(h, &mut c)? } else { 0 }
+            let data_size = if (flags & 2) != 0 { vint(h, &mut c)? } else { 0 }
+            if kind == 1 {
+                // The main header; a volume's flags need nothing here, since `RarVolumes` joins the volumes.
+                let arc_flags = vint(h, &mut c)?
+                self.solid_archive = (arc_flags & 4) != 0
+                self.skip(data_size)?
+            } else if kind == 2 {
+                let e = self.file5(h, &mut c, flags, extra_size, data_size)?
+                return Result.Ok(Option.Some(e))
+            } else if kind == 3 {
+                // A service header (comment, quick open data, recovery record): its data is skipped.
+                self.skip(data_size)?
+            } else if kind == 4 {
+                // Archive encryption: every header after this one is encrypted with the key it names.
+                let version = vint(h, &mut c)?
+                let enc_flags = vint(h, &mut c)?
+                let count_at = take_bytes(&mut c, 1)?
+                let count = h[count_at] as u32
+                let salt_at = take_bytes(&mut c, 16)?
+                if version != 0 {
+                    return Result.Err(unsupported(FORMAT, "a header cipher other than AES-256"))
+                }
+                if count > 24 {
+                    return Result.Err(corrupt(FORMAT, "the key derivation's round count is too large"))
+                }
+                let keys = match self.key5(h[salt_at..salt_at + 16], count) {
+                    Option.Some(k) => k,
+                    Option.None => return Result.Err(password_needed(FORMAT, HEADERS)),
+                }
+                let (key, _mac, check) = keys
+                if (enc_flags & 1) != 0 {
+                    let check_at = take_bytes(&mut c, 12)?
+                    if h[check_at..check_at + 8].to_list() != check {
+                        return Result.Err(wrong_password(FORMAT, HEADERS))
+                    }
+                }
+                self.hkey = key
+                self.hmode = 5
+            } else if kind == 5 {
+                // The end of the archive, or of this volume when the next one continues it.
+                let end_flags = vint(h, &mut c)?
+                if (end_flags & 1) != 0 && self.next_volume()? {
+                    continue
+                }
+                return Result.Ok(Option.None)
+            } else if (flags & 4) != 0 {
+                self.skip(data_size)?
+            } else {
+                return Result.Err(corrupt(FORMAT, "a header has an unknown type"))
+            }
+        }
+    }
+
+    /// A RAR 5 file header; `c` stands after the common fields.
+    priv fn file5(&mut self, h: [u8], c: &mut Cur, flags: u64, extra_size: u64, data_size: u64): Result<
+        RarEntry,
+        ArchiveError,
+    > {
+        let file_flags = vint(h, c)?
+        let size = vint(h, c)?
+        let attributes = vint(h, c)?
+        let mut mtime: i64 = 0
+        if (file_flags & 2) != 0 {
+            let at = take_bytes(c, 4)?
+            mtime = le32(h, at) as i64
+        }
+        let mut crc: Option<u32> = Option.None
+        if (file_flags & 4) != 0 {
+            let at = take_bytes(c, 4)?
+            crc = Option.Some(le32(h, at))
+        }
+        let info = vint(h, c)?
+        let host = vint(h, c)?
+        let name_len = vint(h, c)?
+        let name_at = take_bytes(c, name_len)?
+        let name = String.from_utf8_lossy(h[name_at..name_at + (name_len as usize)])
+        let is_dir = (file_flags & 1) != 0
+        let mut kind = if is_dir { RarKind.Directory } else { RarKind.File }
+        let mut link = String.new()
+        let mut encrypted = false
+        let mut enc: Option<(u64, u64, u32, List<u8>, List<u8>, List<u8>)> = Option.None
+        let mut hash: Option<List<u8>> = Option.None
+        if extra_size > (h.len() as u64) {
+            return Result.Err(corrupt(FORMAT, "a header's extra area is too large"))
+        }
+        let mut x = Cur { pos: h.len() - (extra_size as usize), end: h.len() }
+        while x.pos < x.end {
+            let rec_size = vint(h, &mut x)?
+            let rec_start = x.pos
+            if rec_size > ((x.end - x.pos) as u64) {
+                return Result.Err(corrupt(FORMAT, "an extra record runs past the header"))
+            }
+            let rec_end = rec_start + (rec_size as usize)
+            let mut r = Cur { pos: rec_start, end: rec_end }
+            let rec_type = vint(h, &mut r)?
+            if rec_type == 1 {
+                // Encryption: the cipher (0 is AES-256), flags (1: a password check follows, 2: checksums are
+                // MACs), the round count's logarithm, the salt, the IV, and the check.
+                encrypted = true
+                let version = vint(h, &mut r)?
+                let eflags = vint(h, &mut r)?
+                let count_at = take_bytes(&mut r, 1)?
+                let salt_at = take_bytes(&mut r, 16)?
+                let iv_at = take_bytes(&mut r, 16)?
+                let check = if (eflags & 1) != 0 {
+                    let at = take_bytes(&mut r, 12)?
+                    h[at..at + 8].to_list()
+                } else {
+                    List<u8>.new()
+                }
+                enc = Option.Some(
+                    (
+                        version,
+                        eflags,
+                        h[count_at] as u32,
+                        h[salt_at..salt_at + 16].to_list(),
+                        h[iv_at..iv_at + 16].to_list(),
+                        check,
+                    ),
+                )
+            } else if rec_type == 2 {
+                if vint(h, &mut r)? == 0 {
+                    let at = take_bytes(&mut r, 32)?
+                    hash = Option.Some(h[at..at + 32].to_list())
+                }
+            } else if rec_type == 3 {
+                let tflags = vint(h, &mut r)?
+                if (tflags & 2) != 0 {
+                    if (tflags & 1) != 0 {
+                        let at = take_bytes(&mut r, 4)?
+                        mtime = le32(h, at) as i64
+                    } else {
+                        let at = take_bytes(&mut r, 8)?
+                        let ft = le64(h, at)
+                        mtime = ((ft / 10000000) as i64) - 11644473600
+                    }
+                }
+            } else if rec_type == 5 {
+                let redir = vint(h, &mut r)?
+                let _rflags = vint(h, &mut r)?
+                let len = vint(h, &mut r)?
+                let at = take_bytes(&mut r, len)?
+                link = String.from_utf8_lossy(h[at..at + (len as usize)])
+                if redir == 1 || redir == 2 || redir == 3 {
+                    kind = RarKind.Symlink
+                } else if redir == 4 || redir == 5 {
+                    kind = RarKind.Hardlink
+                }
+            }
+            x.pos = rec_end
+        }
+        let unix_mode = if host == 1 { Option.Some(attributes as u32) } else { Option.None }
+        let method = ((info >> 7) & 7) as u32
+        let solid = (info & 0x40) != 0
+        let e = RarEntry {
+            name: name,
+            kind: kind,
+            size: if kind == RarKind.File { size } else { 0 },
+            packed_size: data_size,
+            mtime: mtime,
+            unix_mode: unix_mode,
+            link: link,
+            crc32: crc,
+            method: method,
+            solid: solid,
+            encrypted: encrypted,
+            split: (flags & 0x10) != 0,
+            version: 5,
+        }
+        if self.continuing {
+            // The next part of a split file: its data, and the checksums of the last part are the file's.
+            if (flags & 0x08) == 0 || self.current.is_none() {
+                return Result.Err(corrupt(FORMAT, "a split file does not continue in the next volume"))
+            }
+            let mut cur = self.current.clone().unwrap()
+            cur.crc32 = crc
+            cur.split = e.split
+            self.current = Option.Some(cur)
+            if hash.is_some() {
+                self.want_hash = hash
+            }
+            self.packed_left = data_size
+            self.split_after = (flags & 0x10) != 0
+            return Result.Ok(e)
+        }
+        self.packed_left = data_size
+        self.split_after = (flags & 0x10) != 0
+        self.plain.clear()
+        self.plain_at = 0
+        self.pending.clear()
+        self.cbc = Option.None
+        self.mac_key = Option.None
+        self.out_left = if kind == RarKind.File { size } else { 0 }
+        self.crc = Crc32.new()
+        self.want_hash = hash
+        self.hasher = Blake2sp.new()
+        self.refusal = Option.None
+        if (file_flags & 8) != 0 {
+            self.refusal = Option.Some(unsupported(FORMAT, "entries of unknown size"))
+        }
+        if (flags & 0x08) != 0 {
+            self.refusal = Option.Some(unsupported(FORMAT, "a file continued from an earlier volume"))
+        } else {
+            match enc {
+                Option.Some((version, eflags, count, salt, iv, check)) => {
+                    if version != 0 {
+                        self.refusal = Option.Some(unsupported(FORMAT, "a cipher other than AES-256"))
+                    } else if count > 24 {
+                        self.refusal = Option.Some(corrupt(FORMAT, "the key derivation's round count is too large"))
+                    } else {
+                        match self.key5(salt.as_slice(), count) {
+                            Option.None => { self.refusal = Option.Some(password_needed(FORMAT, e.name.as_str())) }
+                            Option.Some((key, mac_key, want)) => {
+                                if check.len() == 8 && check != want {
+                                    self.refusal = Option.Some(wrong_password(FORMAT, e.name.as_str()))
+                                } else {
+                                    self.cbc = Cbc.new(key.as_slice(), iv.as_slice())
+                                    if (eflags & 2) != 0 {
+                                        self.mac_key = Option.Some(mac_key)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        if method == 0 {
+            self.how = 1
+        } else {
+            self.how = 2
+            let version = info & 0x3f
+            if version != 0 {
+                self.refusal = Option.Some(unsupported(FORMAT, "the RAR 7 coder for dictionaries over 4 GB"))
+            } else if self.refusal.is_none() {
+                let dict: u64 = 131072 << ((info >> 10) & 15)
+                self.lz5.start_file(dict as usize, solid)
+            }
+        }
+        Result.Ok(e)
+    }
+
+    /// Reads RAR 4 headers up to the next file.
+    priv fn next4(&mut self): Result<Option<RarEntry>, ArchiveError> {
+        loop {
+            if !self.begin_header()? {
+                return Result.Ok(Option.None)
+            }
+            let base = self.hread(7)?
+            let b = base.as_slice()
+            let want_crc = le16(b, 0)
+            let kind = b[2]
+            let flags = le16(b, 3)
+            let size = le16(b, 5) as usize
+            if size < 7 || (self.hmode != 0 && (kind < 0x72 || kind > 0x7b)) {
+                return Result.Err(self.bad_header("a header has a bad size"))
+            }
+            let rest = self.hread(size - 7)?
+            self.end_header()
+            let mut whole = List<u8>.with_capacity(size)
+            whole.extend_from_slice(b)
+            whole.extend_from_slice(rest.as_slice())
+            let h = whole.as_slice()
+            if kind == 0x73 || kind == 0x74 || kind == 0x7a || kind == 0x7b {
+                if (crc32(h[2..size]) & 0xffff) != want_crc {
+                    return Result.Err(self.bad_header("a header's CRC does not match"))
+                }
+            }
+            if kind == 0x73 {
+                self.solid_archive = (flags & 0x08) != 0
+                if (flags & 0x80) != 0 {
+                    // Every header after this one is encrypted, each after its own salt.
+                    if self.password.is_none() {
+                        return Result.Err(password_needed(FORMAT, HEADERS))
+                    }
+                    self.hmode = 4
+                }
+            } else if kind == 0x74 {
+                let e = self.file4(h, flags)?
+                return Result.Ok(Option.Some(e))
+            } else if kind == 0x7b {
+                // The end of the archive, or of this volume when the next one continues it.
+                if (flags & 0x01) != 0 && self.next_volume()? {
+                    continue
+                }
+                return Result.Ok(Option.None)
+            } else if kind == 0x7a {
+                if size < 32 {
+                    return Result.Err(corrupt(FORMAT, "a service header is too short"))
+                }
+                let mut packed = le32(h, 7) as u64
+                if (flags & 0x100) != 0 && size >= 36 {
+                    packed = packed | ((le32(h, 32) as u64) << 32)
+                }
+                self.skip(packed)?
+            } else if (flags & 0x8000) != 0 {
+                if size < 11 {
+                    return Result.Err(corrupt(FORMAT, "a header is too short"))
+                }
+                let add = le32(h, 7) as u64
+                self.skip(add)?
+            }
+        }
+    }
+
+    /// A RAR 4 file header.
+    priv fn file4(&mut self, h: [u8], flags: u32): Result<RarEntry, ArchiveError> {
+        if h.len() < 32 {
+            return Result.Err(corrupt(FORMAT, "a file header is too short"))
+        }
+        let mut packed = le32(h, 7) as u64
+        let mut size = le32(h, 11) as u64
+        let host = h[15]
+        let crc = le32(h, 16)
+        let time = le32(h, 20)
+        let unp_ver = h[24] as u32
+        let method = (h[25] as u32) - 0x30
+        let name_len = le16(h, 26) as usize
+        let attributes = le32(h, 28)
+        let mut at: usize = 32
+        if (flags & 0x100) != 0 {
+            if h.len() < 40 {
+                return Result.Err(corrupt(FORMAT, "a file header is too short"))
+            }
+            packed = packed | ((le32(h, 32) as u64) << 32)
+            size = size | ((le32(h, 36) as u64) << 32)
+            at = 40
+        }
+        if at + name_len > h.len() {
+            return Result.Err(corrupt(FORMAT, "a file name runs past its header"))
+        }
+        let raw = h[at..at + name_len]
+        let salt_at = at + name_len
+        let salt = if (flags & 0x400) != 0 && salt_at + 8 <= h.len() {
+            h[salt_at..salt_at + 8].to_list()
+        } else {
+            List<u8>.new()
+        }
+        let name = if (flags & 0x200) != 0 {
+            slashes(rar4_unicode_name(raw))
+        } else {
+            slashes(String.from_utf8_lossy(raw))
+        }
+        let is_dir = (flags & 0xE0) == 0xE0
+        let unix_mode = if host == 3 { Option.Some(attributes) } else { Option.None }
+        let mut kind = if is_dir { RarKind.Directory } else { RarKind.File }
+        let is_link = host == 3 && (attributes & 0xF000) == 0xA000
+        let encrypted = (flags & 0x04) != 0
+        let solid = (flags & 0x10) != 0
+        if self.continuing {
+            // The next part of a split file: its data, and the CRC-32 of the last part is the file's.
+            if (flags & 0x01) == 0 || self.current.is_none() {
+                return Result.Err(corrupt(FORMAT, "a split file does not continue in the next volume"))
+            }
+            let mut cur = self.current.clone().unwrap()
+            cur.crc32 = Option.Some(crc)
+            cur.split = (flags & 0x02) != 0
+            self.current = Option.Some(cur.clone())
+            self.packed_left = packed
+            self.split_after = (flags & 0x02) != 0
+            return Result.Ok(cur)
+        }
+        self.packed_left = packed
+        self.split_after = (flags & 0x02) != 0
+        self.plain.clear()
+        self.plain_at = 0
+        self.pending.clear()
+        self.cbc = Option.None
+        self.mac_key = Option.None
+        self.out_left = if is_dir { 0 } else { size }
+        self.crc = Crc32.new()
+        self.want_hash = Option.None
+        self.refusal = Option.None
+        let mut link = String.new()
+        if is_link && method == 0 && !encrypted {
+            // A Unix symbolic link stores its target as the data.
+            let target = self.read_n(packed as usize)?
+            link = String.from_utf8_lossy(target.as_slice())
+            self.packed_left = 0
+            self.out_left = 0
+        }
+        if is_link {
+            kind = RarKind.Symlink
+        }
+        if (flags & 0x01) != 0 {
+            self.refusal = Option.Some(unsupported(FORMAT, "a file continued from an earlier volume"))
+        } else if encrypted && !is_dir {
+            if unp_ver < 29 {
+                self.refusal = Option.Some(unsupported(FORMAT, "the encryption of RAR 2.0 and earlier"))
+            } else if salt.len() != 8 {
+                self.refusal = Option.Some(unsupported(FORMAT, "encrypted entries without a salt"))
+            } else {
+                match self.key4(salt.as_slice()) {
+                    Option.Some((key, iv)) => { self.cbc = Cbc.new(key.as_slice(), iv.as_slice()) }
+                    Option.None => { self.refusal = Option.Some(password_needed(FORMAT, name.as_str())) }
+                }
+            }
+        }
+        if method == 0 {
+            self.how = 1
+        } else {
+            self.how = 3
+            if unp_ver != 29 && unp_ver != 36 {
+                self.refusal = Option.Some(
+                    unsupported(FORMAT, format("the RAR {unp_ver / 10}.{unp_ver % 10} coder").as_str()),
+                )
+            } else if self.refusal.is_none() && !is_dir {
+                let dict: u64 = 65536 << ((flags >> 5) & 7)
+                self.lz4.start_file(dict as usize, solid)
+            }
+        }
+        Result.Ok(RarEntry {
+            name: name,
+            kind: kind,
+            size: if kind == RarKind.File { size } else { 0 },
+            packed_size: packed,
+            mtime: dos_to_unix(time >> 16, time & 0xffff),
+            unix_mode: unix_mode,
+            link: link,
+            crc32: if kind == RarKind.File { Option.Some(crc) } else { Option.None },
+            method: method,
+            solid: solid,
+            encrypted: encrypted,
+            split: (flags & 0x02) != 0,
+            version: 4,
+        })
+    }
+
+    /// Reads up to `max` bytes of the current entry's data into `buf`; 0 at its end, where the CRC-32 is checked. A
+    /// RAR 4 archive has no password check, so a damaged encrypted entry is reported as a wrong password: that is far
+    /// more likely than damage.
+    priv fn read_data(&mut self, buf: &mut List<u8>, max: usize): Result<usize, ArchiveError> {
+        match self.read_data_checked(buf, max) {
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(e) => {
+                let blamed = match self.current.clone() {
+                    Option.Some(cur) => cur.version == 4 && cur.encrypted && self.refusal.is_none(),
+                    Option.None => false,
+                }
+                match e {
+                    ArchiveError.Checksum { format: _, name } => {
+                        if blamed {
+                            Result.Err(wrong_password(FORMAT, name.as_str()))
+                        } else {
+                            Result.Err(bad_checksum(FORMAT, name.as_str()))
+                        }
+                    }
+                    ArchiveError.Corrupt { format: _, detail } => {
+                        if blamed {
+                            Result.Err(wrong_password(FORMAT, self.current.clone().unwrap().name.as_str()))
+                        } else {
+                            Result.Err(corrupt(FORMAT, detail.as_str()))
+                        }
+                    }
+                    other => Result.Err(other),
+                }
+            }
+        }
+    }
+
+    priv fn read_data_checked(&mut self, buf: &mut List<u8>, max: usize): Result<usize, ArchiveError> {
+        if self.out_left == 0 || max == 0 || self.current.is_none() {
+            return Result.Ok(0)
+        }
+        match self.refusal.clone() {
+            Option.Some(e) => { return Result.Err(e) }
+            Option.None => {}
+        }
+        let want = if (max as u64) < self.out_left { max } else { self.out_left as usize }
+        let before = buf.len()
+        if self.how == 1 {
+            let chunk = self.pull(want)?
+            if chunk.len() == 0 {
+                return Result.Err(truncated(FORMAT))
+            }
+            buf.extend_from_slice(chunk.as_slice())
+        } else if self.how == 2 {
+            loop {
+                if self.lz5.take(buf, want) > 0 {
+                    break
+                }
+                if !self.lz5.block_done {
+                    self.lz5.run(1048576)?
+                    continue
+                }
+                if self.lz5.last_block {
+                    return Result.Err(corrupt(FORMAT, "the compressed data ends before the file"))
+                }
+                self.next_block5()?
+            }
+        } else {
+            loop {
+                if self.lz4.take(buf, want)? > 0 {
+                    break
+                }
+                if self.lz4.ended {
+                    return Result.Err(corrupt(FORMAT, "the compressed data ends before the file"))
+                }
+                // Feed more packed data when the coder has used what it has.
+                if self.lz4.wants_input() && !self.data_done() {
+                    let chunk = self.pull(65536)?
+                    let last = self.data_done()
+                    self.lz4.feed(chunk.as_slice(), last)
+                } else if self.lz4.wants_input() {
+                    self.lz4.feed("".as_bytes(), true)
+                }
+                self.lz4.run(1048576)?
+            }
+        }
+        let got = buf.len() - before
+        self.crc.update(buf[before..buf.len()])
+        if self.want_hash.is_some() {
+            self.hasher.update(buf[before..buf.len()])
+        }
+        self.out_left = self.out_left - (got as u64)
+        if self.out_left == 0 {
+            let e = self.current.clone().unwrap()
+            // With checksums turned into MACs, what the header holds is the MAC of the checksum.
+            match self.want_hash.clone() {
+                Option.Some(want) => {
+                    let mut done = Blake2sp.new()
+                    mem.swap(&mut done, &mut self.hasher)
+                    let digest = done.finish()
+                    let got = match self.mac_key.clone() {
+                        Option.Some(key) => rar5_mac_hash(key.as_slice(), digest.as_slice()),
+                        Option.None => digest,
+                    }
+                    if got != want {
+                        return Result.Err(bad_checksum(FORMAT, e.name.as_str()))
+                    }
+                }
+                Option.None => {}
+            }
+            match e.crc32 {
+                Option.Some(want_crc) => {
+                    let got = match self.mac_key.clone() {
+                        Option.Some(key) => rar5_mac_crc(key.as_slice(), self.crc.value()),
+                        Option.None => self.crc.value(),
+                    }
+                    if got != want_crc {
+                        return Result.Err(bad_checksum(FORMAT, e.name.as_str()))
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Result.Ok(got)
+    }
+
+    /// Reads the next RAR 5 block of the current entry.
+    priv fn next_block5(&mut self): Result<(), ArchiveError> {
+        let head = self.pull_n(2)?
+        let flags = head[0]
+        let count = (((flags >> 3) & 7) + 1) as usize
+        if count > 3 {
+            return Result.Err(corrupt(FORMAT, "a block header is too large"))
+        }
+        let size_bytes = self.pull_n(count)?
+        let mut size: usize = 0
+        let mut sum: u8 = 0x5A ^ flags
+        let mut i: usize = 0
+        while i < count {
+            size = size | ((size_bytes[i] as usize) << (8 * i))
+            sum = sum ^ size_bytes[i]
+            i = i + 1
+        }
+        if sum != head[1] {
+            return Result.Err(corrupt(FORMAT, "a block header's checksum does not match"))
+        }
+        let body = self.pull_n(size)?
+        self.lz5.start_block(flags, body)
+    }
+
+    /// Unpacks every remaining entry under directory `dir`: directories and files are created (files with their
+    /// data), and a hard link or file copy becomes a copy of the earlier file it names. Symbolic links are skipped,
+    /// since the standard library cannot create them. An entry whose path would leave `dir` is `UnsafePath`, and
+    /// nothing after it is unpacked.
+    fn unpack(&mut self, dir: str): Result<(), ArchiveError> {
+        fs.create_dir_all(dir)?
+        loop {
+            let entry = match self.next()? {
+                Option.Some(e) => e,
+                Option.None => { return Result.Ok(()) }
+            }
+            let target = safe_join(dir, entry.name.as_str())?
+            if entry.kind == RarKind.Directory {
+                fs.create_dir_all(target.as_str())?
+            } else if entry.kind == RarKind.File {
+                match self.refusal.clone() {
+                    Option.Some(e) => { return Result.Err(e) }
+                    Option.None => {}
+                }
+                let parent = parent_of(target.as_str())
+                if parent.len() > 0 {
+                    fs.create_dir_all(parent.as_str())?
+                }
+                let mut file = File.create(target.as_str())?
+                let mut buf = List<u8>.with_capacity(65536)
+                loop {
+                    buf.clear()
+                    if self.read_data(&mut buf, 65536)? == 0 {
+                        break
+                    }
+                    file.write_all(buf.as_slice())?
+                }
+                file.flush()?
+            } else if entry.kind == RarKind.Hardlink {
+                let source = safe_join(dir, entry.link.as_str())?
+                let data = fs.read(source.as_str())?
+                fs.write(target.as_str(), data.as_slice())?
+            }
+        }
+    }
+
+    /// The inner reader.
+    fn into_inner(self): R {
+        self.inner
+    }
+}
+
+RarReader<R> : Read where R: Read {
+    /// Reads the current entry's data; 0 at its end.
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        match self.read_data(buf, max) {
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(e) => Result.Err(e.to_io()),
+        }
+    }
+}
+
+/// The volumes of a multi-volume RAR archive read as one stream, for `RarReader`: each volume's files in turn. The
+/// reader follows an entry from one volume's part to the next.
+///
+/// ```
+/// # use archive
+/// # use archive.{RarVolumes}
+/// let v = RarVolumes.new(["a.part1.rar".to_string(), "a.part2.rar".to_string()].to_list())
+/// assert_eq(v.paths().len(), 2)
+/// ```
+struct RarVolumes {
+    priv paths: List<String>,
+    priv index: usize,
+    priv file: Option<File>,
+}
+
+RarVolumes {
+    /// The volumes `paths`, in order.
+    fn new(paths: List<String>): RarVolumes {
+        RarVolumes { paths: paths, index: 0, file: Option.None }
+    }
+
+    /// The volumes of the archive whose first volume is `first`: the files that exist after it in either naming
+    /// scheme, `name.part1.rar`, `name.part2.rar`, ... (with the first one's digit count), or `name.rar`,
+    /// `name.r00`, `name.r01`, ...
+    ///
+    /// ```
+    /// # use archive
+    /// # use archive.{RarVolumes}
+    /// assert(RarVolumes.open("missing.part1.rar").is_err())
+    /// ```
+    fn open(first: str): Result<RarVolumes, ArchiveError> {
+        if !fs.exists(first) {
+            return Result.Err(ArchiveError.NotFound { name: first.to_string() })
+        }
+        let mut paths = List<String>.new()
+        paths.push(first.to_string())
+        let lower = first.to_lowercase()
+        match part_number(lower.as_str()) {
+            Option.Some((start, end)) => {
+                // `name.partN.rar`: the number is at `start..end`.
+                let width = end - start
+                let mut n = u64.parse(first[start..end]).unwrap() + 1
+                loop {
+                    let mut digits = n.to_string()
+                    while digits.len() < width {
+                        digits = format("0{digits}")
+                    }
+                    let path = format("{first[0..start]}{digits}{first[end..first.len()]}")
+                    if !fs.exists(path.as_str()) {
+                        break
+                    }
+                    paths.push(path)
+                    n = n + 1
+                }
+            }
+            Option.None => {
+                if lower.ends_with(".rar") {
+                    // `name.rar`, then `name.r00` to `name.r99`, `name.s00`, ...
+                    let stem = first[0..first.len() - 3]
+                    let mut k: u32 = 0
+                    loop {
+                        let letter = ((114 + k / 100) as u32).to_char().unwrap()
+                        let path = format("{stem}{letter}{(k % 100) / 10}{k % 10}")
+                        if k >= 2600 || !fs.exists(path.as_str()) {
+                            break
+                        }
+                        paths.push(path)
+                        k = k + 1
+                    }
+                }
+            }
+        }
+        Result.Ok(RarVolumes.new(paths))
+    }
+
+    /// The volumes, in order.
+    fn paths(&self): [String] {
+        self.paths.as_slice()
+    }
+}
+
+/// Where the number of a `name.partN.rar` volume is, in a lowercase path.
+priv fn part_number(lower: str): Option<(usize, usize)> {
+    if !lower.ends_with(".rar") {
+        return Option.None
+    }
+    let b = lower.as_bytes()
+    let end = b.len() - 4
+    let mut start = end
+    while start > 0 && b[start - 1] >= 48 && b[start - 1] <= 57 {
+        start = start - 1
+    }
+    if start == end || start < 5 || lower[start - 5..start] != ".part" {
+        return Option.None
+    }
+    Option.Some((start, end))
+}
+
+RarVolumes : Read {
+    /// Reads the volumes one after the other; 0 after the last one.
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        loop {
+            if self.file.is_none() {
+                if self.index >= self.paths.len() {
+                    return Result.Ok(0)
+                }
+                self.file = Option.Some(File.open(self.paths[self.index].as_str())?)
+                self.index = self.index + 1
+            }
+            let mut f = self.file.take().unwrap()
+            let got = f.read(buf, max)?
+            if got > 0 {
+                self.file = Option.Some(f)
+                return Result.Ok(got)
+            }
+        }
+    }
+}
+
+test "volume names in both schemes" {
+    assert_eq(part_number("a.part01.rar"), Option.Some((6, 8)))?
+    assert_eq(part_number("a.rar"), Option.None)?
+    assert_eq(part_number("apart1.rar"), Option.None)?
+}

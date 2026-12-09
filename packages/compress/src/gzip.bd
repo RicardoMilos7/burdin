@@ -1,0 +1,309 @@
+// gzip files (RFC 1952; spec/compress.md, CMP8): members of a header, a deflate stream, and a trailer with the CRC-32 and
+// the length of the data. A file of several members decompresses to their concatenation, as `gzip -d` does.
+
+use checksum.Crc32
+use deflater.Deflater
+use errors.{CompressError, bad_checksum, corrupt, truncated, unsupported}
+use inflate.Inflater
+use stream.{Input, to_list}
+
+priv const FORMAT: str = "gzip"
+
+/// The ten header bytes the writer uses: no name, no time, and the operating system "unknown".
+priv fn header(level: u32): List<u8> {
+    let xfl: u8 = if level >= 9 { 2 } else if level <= 1 { 4 } else { 0 }
+    let mut h = List<u8>.with_capacity(10)
+    let fixed: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]
+    h.extend_from_slice(fixed[0..10])
+    h[8] = xfl
+    h
+}
+
+priv fn push_u32_le(out: &mut List<u8>, v: u32) {
+    out.push(v as u8)
+    out.push((v >> 8) as u8)
+    out.push((v >> 16) as u8)
+    out.push((v >> 24) as u8)
+}
+
+/// Compresses `data` into a one-member gzip file at `level` (0-9, default 6).
+///
+/// ```
+/// # use compress
+/// # use compress.gzip
+/// let packed = gzip.compress("gzip me".as_bytes())
+/// assert_eq(packed[0], 0x1f)
+/// assert_eq(gzip.decompress(packed.as_slice()).unwrap(), "gzip me".as_bytes().to_list())
+/// ```
+fn compress(data: [u8], level: u32 = 6): List<u8> {
+    let mut out = header(level)
+    let mut enc = Deflater.new(level)
+    enc.feed(data)
+    enc.finish()
+    enc.take_output(&mut out)
+    let mut check = Crc32.new()
+    check.update(data)
+    push_u32_le(&mut out, check.value())
+    push_u32_le(&mut out, data.len() as u32)
+    out
+}
+
+/// A gzip file being decoded, member after member.
+priv struct GzipDecoder<R: Read> {
+    inf: Inflater<R>,
+    // In a member's deflate stream (after its header).
+    in_member: bool,
+    members: usize,
+    finished: bool,
+    check: Crc32,
+    hashed: u64,
+    member_start: u64,
+}
+
+GzipDecoder<R> where R: Read {
+    fn new(inp: Input<R>, one_shot: bool): GzipDecoder<R> {
+        GzipDecoder {
+            inf: Inflater.new(inp, one_shot),
+            in_member: false,
+            members: 0,
+            finished: false,
+            check: Crc32.new(),
+            hashed: 0,
+            member_start: 0,
+        }
+    }
+
+    priv fn read_header(&mut self): Result<(), CompressError> {
+        let inp = &mut self.inf.bits.inp
+        let id1 = inp.byte(FORMAT)?
+        let id2 = inp.byte(FORMAT)?
+        if id1 != 0x1f || id2 != 0x8b {
+            return Result.Err(corrupt(FORMAT, "missing the gzip magic bytes"))
+        }
+        if inp.byte(FORMAT)? != 8 {
+            return Result.Err(unsupported(FORMAT, "a compression method other than deflate"))
+        }
+        let flags = inp.byte(FORMAT)?
+        if (flags & 0xe0) != 0 {
+            return Result.Err(corrupt(FORMAT, "reserved header flags are set"))
+        }
+        // Modification time, extra flags, and operating system.
+        inp.skip(6, FORMAT)?
+        if (flags & 4) != 0 {
+            let xlen = inp.u16_le(FORMAT)? as usize
+            inp.skip(xlen, FORMAT)?
+        }
+        // The file name and the comment end with a zero byte.
+        if (flags & 8) != 0 {
+            while inp.byte(FORMAT)? != 0 {}
+        }
+        if (flags & 16) != 0 {
+            while inp.byte(FORMAT)? != 0 {}
+        }
+        if (flags & 2) != 0 {
+            inp.skip(2, FORMAT)?
+        }
+        Result.Ok(())
+    }
+
+    fn run(&mut self, target: usize): Result<(), CompressError> {
+        while !self.finished && self.inf.win.pending() < target {
+            if !self.in_member {
+                if self.members > 0 {
+                    // Another member, or the end of the file.
+                    if self.inf.bits.inp.at_end()? {
+                        self.finished = true
+                        return Result.Ok(())
+                    }
+                    self.inf.restart()
+                }
+                self.read_header()?
+                self.in_member = true
+                self.check = Crc32.new()
+                self.member_start = self.inf.win.total()
+            }
+            self.inf.run(target)?
+            let fresh = self.inf.win.since(self.hashed)
+            self.check.update(fresh)
+            self.hashed = self.inf.win.total()
+            if self.inf.done() {
+                let crc = self.inf.bits.inp.u32_le(FORMAT)?
+                let size = self.inf.bits.inp.u32_le(FORMAT)?
+                if crc != self.check.value() {
+                    return Result.Err(bad_checksum(FORMAT))
+                }
+                if size != ((self.inf.win.total() - self.member_start) as u32) {
+                    return Result.Err(corrupt(FORMAT, "the trailer's length does not match the data"))
+                }
+                self.in_member = false
+                self.members = self.members + 1
+            }
+        }
+        Result.Ok(())
+    }
+}
+
+/// Decompresses a gzip file: every member, concatenated, each checked against its CRC-32 and length.
+///
+/// ```
+/// # use compress
+/// # use compress.gzip
+/// let mut two = gzip.compress("first, ".as_bytes())
+/// two.extend_from_slice(gzip.compress("second".as_bytes()).as_slice())
+/// assert_eq(gzip.decompress(two.as_slice()).unwrap(), "first, second".as_bytes().to_list())
+/// ```
+fn decompress(data: [u8]): Result<List<u8>, CompressError> {
+    let mut dec = GzipDecoder.new(Input.whole(to_list(data), Cursor.empty()), true)
+    if data.len() == 0 {
+        return Result.Err(truncated(FORMAT))
+    }
+    dec.run(usize.MAX)?
+    Result.Ok(dec.inf.win.into_list())
+}
+
+/// A reader that decompresses a gzip file read from `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.gzip
+/// # use compress.{GzipReader}
+/// let mut reader = GzipReader.new(Cursor.new(gzip.compress("from a reader".as_bytes())))
+/// assert_eq(reader.read_to_string().unwrap(), String.from("from a reader"))
+/// ```
+struct GzipReader<R: Read> {
+    priv dec: GzipDecoder<R>,
+    priv started: bool,
+}
+
+GzipReader<R> where R: Read {
+    /// A reader of the gzip file in `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.gzip
+    /// # use compress.{GzipReader}
+    /// let mut reader = GzipReader.new(Cursor.new(gzip.compress("x".as_bytes())))
+    /// assert_eq(reader.read_to_string().unwrap(), String.from("x"))
+    /// ```
+    fn new(inner: R): GzipReader<R> {
+        GzipReader { dec: GzipDecoder.new(Input.new(inner), false), started: false }
+    }
+}
+
+GzipReader<R> : Read where R: Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        if !self.started {
+            self.started = true
+            // An empty input is not a gzip file.
+            match self.dec.inf.bits.inp.at_end() {
+                Result.Ok(true) => { return Result.Err(truncated(FORMAT).to_io()) }
+                Result.Ok(false) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        while self.dec.inf.win.pending() == 0 && !self.dec.finished {
+            match self.dec.run(65536) {
+                Result.Ok(()) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        Result.Ok(self.dec.inf.win.take(buf, max))
+    }
+}
+
+/// A writer that compresses what is written to it into a one-member gzip file on `inner`. Call `finish` at the end.
+///
+/// ```
+/// # use compress
+/// # use compress.gzip
+/// # use compress.{GzipWriter}
+/// let mut writer = GzipWriter.new(Cursor.empty())
+/// writer.write_all("line 1\n".as_bytes()).unwrap()
+/// writer.write_all("line 2\n".as_bytes()).unwrap()
+/// let packed = writer.finish().unwrap().into_inner()
+/// assert_eq(gzip.decompress(packed.as_slice()).unwrap(), "line 1\nline 2\n".as_bytes().to_list())
+/// ```
+struct GzipWriter<W: Write> {
+    priv inner: W,
+    priv enc: Deflater,
+    priv check: Crc32,
+    priv size: u64,
+    priv scratch: List<u8>,
+}
+
+GzipWriter<W> where W: Write {
+    /// A writer at the default compression level (6) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{GzipWriter}
+    /// let writer = GzipWriter.new(Cursor.empty())
+    /// assert(writer.finish().unwrap().into_inner().len() > 0)
+    /// ```
+    fn new(inner: W): GzipWriter<W> {
+        GzipWriter.with_level(inner, 6)
+    }
+
+    /// A writer at compression `level` (0, stored, to 9, smallest) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{GzipWriter}
+    /// let writer = GzipWriter.with_level(Cursor.empty(), 1)
+    /// assert_eq(writer.finish().unwrap().into_inner()[0], 0x1f)
+    /// ```
+    fn with_level(inner: W, level: u32): GzipWriter<W> {
+        GzipWriter { inner: inner, enc: Deflater.new(level), check: Crc32.new(), size: 0, scratch: header(level) }
+    }
+
+    /// Compresses the rest, writes the final block and the trailer, and returns the inner writer.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.gzip
+    /// # use compress.{GzipWriter}
+    /// let packed = GzipWriter.new(Cursor.empty()).finish().unwrap().into_inner()
+    /// assert_eq(gzip.decompress(packed.as_slice()).unwrap().len(), 0)
+    /// ```
+    fn finish(self): Result<W, CompressError> {
+        let mut me = self
+        me.enc.finish()
+        me.enc.take_output(&mut me.scratch)
+        let crc = me.check.value()
+        let size = me.size as u32
+        push_u32_le(&mut me.scratch, crc)
+        push_u32_le(&mut me.scratch, size)
+        me.inner.write_all(me.scratch.as_slice())?
+        me.inner.flush()?
+        Result.Ok(me.inner)
+    }
+
+    priv fn drain(&mut self): Result<(), IoError> {
+        self.enc.take_output(&mut self.scratch)
+        if self.scratch.len() > 0 {
+            self.inner.write_all(self.scratch.as_slice())?
+            self.scratch.clear()
+        }
+        Result.Ok(())
+    }
+}
+
+GzipWriter<W> : Write where W: Write {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
+        self.check.update(data)
+        self.size = self.size + (data.len() as u64)
+        self.enc.feed(data)
+        self.drain()?
+        Result.Ok(data.len())
+    }
+
+    /// Writes everything so far so that a reader can decode it (a sync flush), then flushes `inner`.
+    fn flush(&mut self): Result<(), IoError> {
+        self.enc.sync()
+        self.drain()?
+        self.inner.flush()
+    }
+}

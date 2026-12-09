@@ -1,0 +1,169 @@
+// Zstandard (RFC 8878; spec/compress.md, CMP11 and CMP12): one-shot functions and the streaming reader and writer.
+
+use errors.CompressError
+use stream.{Input, to_list}
+use zstd_dec.ZstdDecoder
+use zstd_enc.{ZstdEncoder, encode_all}
+
+/// Compresses `data` into one Zstandard frame at `level` (1 to 19, default 3), with the content size and checksum.
+///
+/// ```
+/// # use compress
+/// # use compress.zstd
+/// let packed = zstd.compress("zstd zstd zstd zstd zstd".as_bytes())
+/// assert_eq(zstd.decompress(packed.as_slice()).unwrap(), "zstd zstd zstd zstd zstd".as_bytes().to_list())
+/// ```
+fn compress(data: [u8], level: u32 = 3): List<u8> {
+    encode_all(data, level)
+}
+
+/// Decompresses Zstandard frames (one or more, concatenated; skippable frames are skipped) and checks their
+/// checksums.
+///
+/// ```
+/// # use compress
+/// # use compress.zstd
+/// let mut two = zstd.compress("one ".as_bytes())
+/// two.extend_from_slice(zstd.compress("two".as_bytes()).as_slice())
+/// assert_eq(zstd.decompress(two.as_slice()).unwrap(), "one two".as_bytes().to_list())
+/// ```
+fn decompress(data: [u8]): Result<List<u8>, CompressError> {
+    let mut dec = ZstdDecoder.new(Input.whole(to_list(data), Cursor.empty()), true)
+    dec.run(usize.MAX)?
+    Result.Ok(dec.win.into_list())
+}
+
+/// A reader that decompresses Zstandard frames read from `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.zstd
+/// # use compress.{ZstdReader}
+/// let mut reader = ZstdReader.new(Cursor.new(zstd.compress("streamed".as_bytes())))
+/// assert_eq(reader.read_to_string().unwrap(), String.from("streamed"))
+/// ```
+struct ZstdReader<R: Read> {
+    priv dec: ZstdDecoder<R>,
+}
+
+ZstdReader<R> where R: Read {
+    /// A reader of the Zstandard frames in `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.zstd
+    /// # use compress.{ZstdReader}
+    /// let mut reader = ZstdReader.new(Cursor.new(zstd.compress("".as_bytes())))
+    /// assert_eq(reader.read_to_string().unwrap(), String.from(""))
+    /// ```
+    fn new(inner: R): ZstdReader<R> {
+        ZstdReader { dec: ZstdDecoder.new(Input.new(inner), false) }
+    }
+}
+
+ZstdReader<R> : Read where R: Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        while self.dec.win.pending() == 0 && !self.dec.finished {
+            match self.dec.run(65536) {
+                Result.Ok(()) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        Result.Ok(self.dec.win.take(buf, max))
+    }
+}
+
+/// A writer that compresses what is written to it into one Zstandard frame on `inner`. Call `finish` at the end.
+///
+/// ```
+/// # use compress
+/// # use compress.zstd
+/// # use compress.{ZstdWriter}
+/// let mut writer = ZstdWriter.new(Cursor.empty())
+/// writer.write_all("part one, ".as_bytes()).unwrap()
+/// writer.write_all("part two".as_bytes()).unwrap()
+/// let packed = writer.finish().unwrap().into_inner()
+/// assert_eq(zstd.decompress(packed.as_slice()).unwrap(), "part one, part two".as_bytes().to_list())
+/// ```
+struct ZstdWriter<W: Write> {
+    priv inner: W,
+    priv enc: ZstdEncoder,
+    priv scratch: List<u8>,
+}
+
+ZstdWriter<W> where W: Write {
+    /// A writer at the default level (3) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{ZstdWriter}
+    /// let writer = ZstdWriter.new(Cursor.empty())
+    /// assert(writer.finish().unwrap().into_inner().len() > 0)
+    /// ```
+    fn new(inner: W): ZstdWriter<W> {
+        ZstdWriter.with_level(inner, 3)
+    }
+
+    /// A writer at compression `level` (1, fastest, to 19, smallest) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.zstd
+    /// # use compress.{ZstdWriter}
+    /// let mut writer = ZstdWriter.with_level(Cursor.empty(), 19)
+    /// writer.write_all("abcabcabcabcabcabc".as_bytes()).unwrap()
+    /// let packed = writer.finish().unwrap().into_inner()
+    /// assert_eq(zstd.decompress(packed.as_slice()).unwrap(), "abcabcabcabcabcabc".as_bytes().to_list())
+    /// ```
+    fn with_level(inner: W, level: u32): ZstdWriter<W> {
+        let mut enc = ZstdEncoder.new(level, Option.None)
+        let mut scratch = List<u8>.new()
+        enc.take_output(&mut scratch)
+        ZstdWriter { inner: inner, enc: enc, scratch: scratch }
+    }
+
+    /// Compresses the rest, ends the frame with its checksum, and returns the inner writer.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.zstd
+    /// # use compress.{ZstdWriter}
+    /// let packed = ZstdWriter.new(Cursor.empty()).finish().unwrap().into_inner()
+    /// assert_eq(zstd.decompress(packed.as_slice()).unwrap().len(), 0)
+    /// ```
+    fn finish(self): Result<W, CompressError> {
+        let mut me = self
+        me.enc.finish()
+        me.enc.take_output(&mut me.scratch)
+        me.inner.write_all(me.scratch.as_slice())?
+        me.inner.flush()?
+        Result.Ok(me.inner)
+    }
+
+    priv fn drain(&mut self): Result<(), IoError> {
+        self.enc.take_output(&mut self.scratch)
+        if self.scratch.len() > 0 {
+            self.inner.write_all(self.scratch.as_slice())?
+            self.scratch.clear()
+        }
+        Result.Ok(())
+    }
+}
+
+ZstdWriter<W> : Write where W: Write {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
+        self.enc.feed(data)
+        self.drain()?
+        Result.Ok(data.len())
+    }
+
+    /// Writes everything so far as complete blocks, so a reader can decode it, then flushes `inner`.
+    fn flush(&mut self): Result<(), IoError> {
+        self.enc.flush()
+        self.drain()?
+        self.inner.flush()
+    }
+}

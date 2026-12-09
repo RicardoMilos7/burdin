@@ -1,0 +1,974 @@
+// The Brotli decoder (RFC 7932; spec/compress.md, CMP13): one-shot `decompress` and the streaming `BrotliReader`.
+// There is no encoder. The decoder works meta-block by meta-block into a `Window`, and `run` stops at a command
+// boundary once enough output is pending, so a streaming reader can hand it out and continue.
+
+use brotli_tables.{CONTEXT_LUT, PREFIX_SUFFIX, PREFIX_SUFFIX_MAP, TRANSFORMS}
+use errors.{CompressError, corrupt, truncated, unsupported}
+use huffman.{Table, build_table}
+use stream.{Bits, Input, Window, min_usize, to_list}
+
+priv const FORMAT: str = "brotli"
+
+// What `run` does next.
+priv const AT_HEADER: u8 = 0
+priv const IN_RAW: u8 = 1
+priv const IN_COMMANDS: u8 = 2
+priv const DONE: u8 = 3
+
+// The insert and copy lengths (RFC 7932, 5).
+priv static INS_BASE: [u32; 24] = [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    8,
+    10,
+    14,
+    18,
+    26,
+    34,
+    50,
+    66,
+    98,
+    130,
+    194,
+    322,
+    578,
+    1090,
+    2114,
+    6210,
+    22594,
+]
+priv static INS_EXTRA: [u32; 24] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24]
+priv static COPY_BASE: [u32; 24] = [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    12,
+    14,
+    18,
+    22,
+    30,
+    38,
+    54,
+    70,
+    102,
+    134,
+    198,
+    326,
+    582,
+    1094,
+    2118,
+]
+priv static COPY_EXTRA: [u32; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24]
+// For each cell of the insert-and-copy alphabet, the first insert code and the first copy code.
+priv static CELL_INS: [u32; 11] = [0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16]
+priv static CELL_COPY: [u32; 11] = [0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16]
+
+// The block lengths (RFC 7932, 6).
+priv static BLEN_BASE: [u32; 26] = [
+    1,
+    5,
+    9,
+    13,
+    17,
+    25,
+    33,
+    41,
+    49,
+    65,
+    81,
+    97,
+    113,
+    145,
+    177,
+    209,
+    241,
+    305,
+    369,
+    497,
+    753,
+    1265,
+    2289,
+    4337,
+    8433,
+    16625,
+]
+priv static BLEN_EXTRA: [u32; 26] = [
+    2,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3,
+    3,
+    4,
+    4,
+    4,
+    4,
+    5,
+    5,
+    5,
+    5,
+    6,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    24,
+]
+
+// The code-length code: its own fixed variable-length code, read from 4 peeked bits (RFC 7932, 3.5).
+priv static CLC_LEN: [u32; 16] = [2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4]
+priv static CLC_VALUE: [u8; 16] = [0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5]
+priv static CLC_ORDER: [usize; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+// The static dictionary (RFC 7932, appendix A): bits of the word index, and where the words of each length start.
+priv static DICT_BITS: [u32; 25] = [0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5]
+priv static DICT_OFFSET: [u32; 25] = [
+    0,
+    0,
+    0,
+    0,
+    0,
+    4096,
+    9216,
+    21504,
+    35840,
+    44032,
+    53248,
+    63488,
+    74752,
+    87040,
+    93696,
+    100864,
+    104704,
+    106752,
+    108928,
+    113536,
+    115968,
+    118528,
+    119872,
+    121280,
+    122016,
+]
+
+/// The 122,784 bytes of the static dictionary.
+priv fn dictionary(): [u8] {
+    embed("brotli_dictionary.bin")
+}
+
+/// Decompresses a Brotli stream.
+///
+/// ```
+/// # use compress
+/// # use compress.brotli
+/// // "hello" as `brotli -q 11` writes it.
+/// let packed: [u8; 9] = [11, 2, 128, 104, 101, 108, 108, 111, 3]
+/// assert_eq(brotli.decompress(packed[0..9]).unwrap(), "hello".as_bytes().to_list())
+/// ```
+fn decompress(data: [u8]): Result<List<u8>, CompressError> {
+    let mut dec = BrotliDecoder.new(Input.whole(to_list(data), Cursor.empty()), true)
+    dec.run(usize.MAX)?
+    Result.Ok(dec.win.into_list())
+}
+
+/// A reader that decompresses a Brotli stream read from `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.{BrotliReader}
+/// let packed: [u8; 9] = [11, 2, 128, 104, 101, 108, 108, 111, 3]
+/// let mut reader = BrotliReader.new(Cursor.new(packed[0..9].to_list()))
+/// assert_eq(reader.read_to_string().unwrap(), String.from("hello"))
+/// ```
+struct BrotliReader<R: Read> {
+    priv dec: BrotliDecoder<R>,
+}
+
+BrotliReader<R> where R: Read {
+    /// A reader of the Brotli stream in `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{BrotliReader}
+    /// // The empty stream.
+    /// let packed: [u8; 1] = [6]
+    /// let mut reader = BrotliReader.new(Cursor.new(packed[0..1].to_list()))
+    /// assert_eq(reader.read_to_string().unwrap(), String.from(""))
+    /// ```
+    fn new(inner: R): BrotliReader<R> {
+        BrotliReader { dec: BrotliDecoder.new(Input.new(inner), false) }
+    }
+}
+
+BrotliReader<R> : Read where R: Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        while self.dec.win.pending() == 0 && self.dec.state != DONE {
+            match self.dec.run(65536) {
+                Result.Ok(()) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        Result.Ok(self.dec.win.take(buf, max))
+    }
+}
+
+/// One of the three block categories (literals, insert-and-copy commands, distances): how many block types it has,
+/// the current and the previous type, what is left of the current block, and the codes for switching.
+priv struct Category {
+    types: u32,
+    cur: u32,
+    prev: u32,
+    left: u32,
+    type_code: Table,
+    len_code: Table,
+}
+
+priv fn empty_table(): Table {
+    Table { entries: List<u32>.new(), primary: 0 }
+}
+
+priv fn single_category(): Category {
+    Category { types: 1, cur: 0, prev: 1, left: 16777216, type_code: empty_table(), len_code: empty_table() }
+}
+
+/// Reads one symbol of a (complete) prefix code.
+priv fn read_sym<R: Read>(bits: &mut Bits<R>, table: &Table): Result<u32, CompressError> {
+    if bits.n < 15 {
+        bits.refill()?
+    }
+    let t = table.entries.as_slice()
+    let mut e = t[(bits.acc & ((1 << (table.primary as u64)) - 1)) as usize]
+    if (e & 0x100) != 0 {
+        let sub = (bits.acc >> (table.primary as u64)) & ((1 << ((e & 0xff) as u64)) - 1)
+        e = t[((e >> 16) as usize) + (sub as usize)]
+    }
+    let len = e & 0xff
+    if len > bits.n {
+        return Result.Err(truncated(FORMAT))
+    }
+    bits.drop_bits(len)
+    Result.Ok(e >> 16)
+}
+
+/// The number of bits needed to write `v` (0 for 0).
+priv fn bit_length(v: u32): u32 {
+    32 - v.leading_zeros()
+}
+
+/// Reads a number from 0 to 255 in the variable-length form of RFC 7932, 9.2.
+priv fn var_u8<R: Read>(bits: &mut Bits<R>): Result<u32, CompressError> {
+    if !bits.bit(FORMAT)? {
+        return Result.Ok(0)
+    }
+    let n = bits.bits(3, FORMAT)?
+    if n == 0 {
+        return Result.Ok(1)
+    }
+    Result.Ok((1 << n) + bits.bits(n, FORMAT)?)
+}
+
+/// A table from code lengths that must form a complete code, or a single symbol read with no bits.
+priv fn complete_table(lengths: [u8], primary: u32): Result<Table, CompressError> {
+    let mut used: usize = 0
+    let mut only: usize = 0
+    let mut space: u32 = 0
+    let mut i: usize = 0
+    while i < lengths.len() {
+        let l = lengths[i] as u32
+        if l != 0 {
+            used = used + 1
+            only = i
+            space = space + (32768 >> l)
+        }
+        i = i + 1
+    }
+    if used == 1 {
+        let mut entries = List<u32>.new()
+        entries.push((only as u32) << 16)
+        return Result.Ok(Table { entries: entries, primary: 0 })
+    }
+    if space != 32768 {
+        return Result.Err(corrupt(FORMAT, "a prefix code is incomplete"))
+    }
+    match build_table(lengths, primary) {
+        Option.Some(t) => Result.Ok(t),
+        Option.None => Result.Err(corrupt(FORMAT, "a prefix code is oversubscribed")),
+    }
+}
+
+/// Reads a prefix code over `size` symbols (RFC 7932, 3.4 and 3.5).
+priv fn read_code<R: Read>(bits: &mut Bits<R>, size: u32, primary: u32): Result<Table, CompressError> {
+    let mut lengths = List<u8>.with_capacity(size as usize)
+    let mut i: u32 = 0
+    while i < size {
+        lengths.push(0)
+        i = i + 1
+    }
+    let hskip = bits.bits(2, FORMAT)?
+    if hskip == 1 {
+        // A simple code: up to four symbols with fixed lengths.
+        let nsym = bits.bits(2, FORMAT)? + 1
+        let width = bit_length(size - 1)
+        let mut syms = List<u32>.new()
+        let mut k: u32 = 0
+        while k < nsym {
+            let s = bits.bits(width, FORMAT)?
+            if s >= size {
+                return Result.Err(corrupt(FORMAT, "a simple prefix code names a symbol outside its alphabet"))
+            }
+            if syms.contains(&s) {
+                return Result.Err(corrupt(FORMAT, "a simple prefix code repeats a symbol"))
+            }
+            syms.push(s)
+            k = k + 1
+        }
+        if nsym == 1 {
+            let mut entries = List<u32>.new()
+            entries.push(syms[0] << 16)
+            return Result.Ok(Table { entries: entries, primary: 0 })
+        }
+        let shape: [u8; 4] = if nsym == 2 {
+            [1, 1, 0, 0]
+        } else if nsym == 3 {
+            [1, 2, 2, 0]
+        } else if bits.bit(FORMAT)? {
+            [1, 2, 3, 3]
+        } else {
+            [2, 2, 2, 2]
+        }
+        k = 0
+        while k < nsym {
+            lengths[syms[k as usize] as usize] = shape[k as usize]
+            k = k + 1
+        }
+        return complete_table(lengths.as_slice(), primary)
+    }
+    // A complex code: the lengths of the code-length code, then the code lengths, run-length coded.
+    let mut cl: [u8; 18] = [0; 18]
+    let mut space: i32 = 32
+    let mut codes: u32 = 0
+    let mut j = hskip as usize
+    while j < 18 {
+        if bits.n < 4 {
+            bits.refill()?
+        }
+        let p = if bits.n >= 4 { bits.peek(4) } else { bits.peek(bits.n) }
+        let l = CLC_LEN[p as usize]
+        if l > bits.n {
+            return Result.Err(truncated(FORMAT))
+        }
+        bits.drop_bits(l)
+        let v = CLC_VALUE[p as usize]
+        cl[CLC_ORDER[j]] = v
+        if v != 0 {
+            space = space - (32 >> (v as i32))
+            codes = codes + 1
+            if space <= 0 {
+                break
+            }
+        }
+        j = j + 1
+    }
+    if codes != 1 && space != 0 {
+        return Result.Err(corrupt(FORMAT, "a code-length code is incomplete"))
+    }
+    let cl_table = complete_table(cl[0..18], 5)?
+    let mut sym: u32 = 0
+    let mut prev_len: u8 = 8
+    let mut repeat: u32 = 0
+    let mut repeat_len: u8 = 0
+    let mut left: i32 = 32768
+    while sym < size && left > 0 {
+        let c = read_sym(bits, &cl_table)?
+        if c < 16 {
+            repeat = 0
+            lengths[sym as usize] = c as u8
+            if c != 0 {
+                prev_len = c as u8
+                left = left - (32768 >> (c as i32))
+            }
+            sym = sym + 1
+            continue
+        }
+        let extra: u32 = if c == 16 { 2 } else { 3 }
+        let new_len: u8 = if c == 16 { prev_len } else { 0 }
+        if repeat_len != new_len {
+            repeat = 0
+            repeat_len = new_len
+        }
+        let old = repeat
+        if repeat > 0 {
+            repeat = (repeat - 2) << extra
+        }
+        repeat = repeat + bits.bits(extra, FORMAT)? + 3
+        let delta = repeat - old
+        if sym + delta > size {
+            return Result.Err(corrupt(FORMAT, "a code-length repeat runs past the alphabet"))
+        }
+        let mut k: u32 = 0
+        while k < delta {
+            lengths[(sym + k) as usize] = repeat_len
+            k = k + 1
+        }
+        sym = sym + delta
+        if repeat_len != 0 {
+            left = left - ((delta as i32) << (15 - (repeat_len as i32)))
+        }
+    }
+    if left != 0 {
+        return Result.Err(corrupt(FORMAT, "a prefix code is incomplete"))
+    }
+    complete_table(lengths.as_slice(), primary)
+}
+
+/// Reads a block length with `code` (RFC 7932, 6).
+priv fn read_block_len<R: Read>(bits: &mut Bits<R>, code: &Table): Result<u32, CompressError> {
+    let s = read_sym(bits, code)? as usize
+    Result.Ok(BLEN_BASE[s] + bits.bits(BLEN_EXTRA[s], FORMAT)?)
+}
+
+/// Reads the block-type and block-length codes of one category, and its first block length.
+priv fn read_category<R: Read>(bits: &mut Bits<R>): Result<Category, CompressError> {
+    let types = var_u8(bits)? + 1
+    if types < 2 {
+        return Result.Ok(single_category())
+    }
+    let type_code = read_code(bits, types + 2, 8)?
+    let len_code = read_code(bits, 26, 8)?
+    let left = read_block_len(bits, &len_code)?
+    Result.Ok(Category { types: types, cur: 0, prev: 1, left: left, type_code: type_code, len_code: len_code })
+}
+
+/// Switches `cat` to its next block (RFC 7932, 6).
+priv fn switch_block<R: Read>(bits: &mut Bits<R>, cat: &mut Category): Result<(), CompressError> {
+    let s = read_sym(bits, &cat.type_code)?
+    let mut t = if s == 0 { cat.prev } else if s == 1 { cat.cur + 1 } else { s - 2 }
+    if t >= cat.types {
+        t = t - cat.types
+    }
+    cat.prev = cat.cur
+    cat.cur = t
+    cat.left = read_block_len(bits, &cat.len_code)?
+    Result.Ok(())
+}
+
+/// Reads a context map of `size` entries for `trees` trees (RFC 7932, 7.3).
+priv fn read_context_map<R: Read>(bits: &mut Bits<R>, size: usize, trees: u32): Result<List<u8>, CompressError> {
+    let mut map = List<u8>.with_capacity(size)
+    let mut i: usize = 0
+    while i < size {
+        map.push(0)
+        i = i + 1
+    }
+    if trees < 2 {
+        return Result.Ok(map)
+    }
+    let rle_max = if bits.bit(FORMAT)? { bits.bits(4, FORMAT)? + 1 } else { 0 }
+    let code = read_code(bits, trees + rle_max, 8)?
+    i = 0
+    while i < size {
+        let s = read_sym(bits, &code)?
+        if s == 0 {
+            i = i + 1
+        } else if s <= rle_max {
+            let one: u32 = 1
+            let run = ((one << s) + bits.bits(s, FORMAT)?) as usize
+            if i + run > size {
+                return Result.Err(corrupt(FORMAT, "a context map's run of zeros runs past its end"))
+            }
+            i = i + run
+        } else {
+            map[i] = (s - rle_max) as u8
+            i = i + 1
+        }
+    }
+    if bits.bit(FORMAT)? {
+        // The inverse move-to-front transform.
+        let mut mtf: [u8; 256] = [0; 256]
+        let mut k: usize = 0
+        while k < 256 {
+            mtf[k] = k as u8
+            k = k + 1
+        }
+        i = 0
+        while i < size {
+            let idx = map[i] as usize
+            let v = mtf[idx]
+            map[i] = v
+            let mut m = idx
+            while m > 0 {
+                mtf[m] = mtf[m - 1]
+                m = m - 1
+            }
+            mtf[0] = v
+            i = i + 1
+        }
+    }
+    Result.Ok(map)
+}
+
+/// Uppercases the UTF-8 sequence at `out[at]` the way the transforms define it, without touching bytes at or past
+/// `end`. Returns the sequence's length.
+priv fn to_upper(out: &mut List<u8>, at: usize, end: usize): usize {
+    let c = out[at]
+    if c < 0xC0 {
+        if c >= 97 && c <= 122 {
+            out[at] = c ^ 32
+        }
+        return 1
+    }
+    if c < 0xE0 {
+        if at + 1 < end {
+            let d = out[at + 1]
+            out[at + 1] = d ^ 32
+        }
+        return 2
+    }
+    if at + 2 < end {
+        let d = out[at + 2]
+        out[at + 2] = d ^ 5
+    }
+    3
+}
+
+/// Appends the prefix or suffix `id` of the transforms to `out`.
+priv fn push_affix(out: &mut List<u8>, id: u8) {
+    let at = PREFIX_SUFFIX_MAP[id as usize] as usize
+    let n = PREFIX_SUFFIX[at] as usize
+    let mut k: usize = 0
+    while k < n {
+        out.push(PREFIX_SUFFIX[at + 1 + k])
+        k = k + 1
+    }
+}
+
+/// Appends dictionary word `word` transformed by `transform` (RFC 7932, 8) to `out`; returns how many bytes it added.
+priv fn push_word(out: &mut List<u8>, word: [u8], transform: usize): usize {
+    let start = out.len()
+    let kind = TRANSFORMS[3 * transform + 1] as usize
+    push_affix(out, TRANSFORMS[3 * transform])
+    let mut from: usize = 0
+    let mut to = word.len()
+    if kind >= 1 && kind <= 9 {
+        to = if kind > to { 0 } else { to - kind }
+    } else if kind >= 12 && kind <= 20 {
+        from = min_usize(kind - 11, to)
+    }
+    let word_at = out.len()
+    out.extend_from_slice(word[from..to])
+    let word_end = out.len()
+    if kind == 10 {
+        if word_at < word_end {
+            to_upper(out, word_at, word_end)
+        }
+    } else if kind == 11 {
+        let mut at = word_at
+        while at < word_end {
+            at = at + to_upper(out, at, word_end)
+        }
+    }
+    push_affix(out, TRANSFORMS[3 * transform + 2])
+    out.len() - start
+}
+
+/// The state of the current meta-block that its commands read: block categories, context maps, prefix codes, and
+/// the distance parameters, with the distance ring that carries over between meta-blocks.
+priv struct Meta {
+    // What is left of the current meta-block, in output bytes.
+    left: usize,
+    max_backward: u64,
+    lit: Category,
+    cmd: Category,
+    dist: Category,
+    modes: List<u8>,
+    lit_map: List<u8>,
+    dist_map: List<u8>,
+    lit_trees: List<Table>,
+    cmd_trees: List<Table>,
+    dist_trees: List<Table>,
+    npostfix: u32,
+    ndirect: u32,
+    // The last four distances, `rb[(rbi - 1) & 3]` the most recent.
+    rb: [u32; 4],
+    rbi: usize,
+}
+
+/// A Brotli stream being decoded from an input into a window.
+priv struct BrotliDecoder<R: Read> {
+    bits: Bits<R>,
+    win: Window,
+    state: u8,
+    started: bool,
+    last: bool,
+    m: Meta,
+}
+
+BrotliDecoder<R> where R: Read {
+    fn new(inp: Input<R>, one_shot: bool): BrotliDecoder<R> {
+        BrotliDecoder {
+            bits: Bits.new(inp),
+            win: Window.new(0, one_shot),
+            state: AT_HEADER,
+            started: false,
+            last: false,
+            m: Meta {
+                left: 0,
+                max_backward: 0,
+                lit: single_category(),
+                cmd: single_category(),
+                dist: single_category(),
+                modes: List<u8>.new(),
+                lit_map: List<u8>.new(),
+                dist_map: List<u8>.new(),
+                lit_trees: List<Table>.new(),
+                cmd_trees: List<Table>.new(),
+                dist_trees: List<Table>.new(),
+                npostfix: 0,
+                ndirect: 0,
+                rb: [16, 15, 11, 4],
+                rbi: 4,
+            },
+        }
+    }
+
+    /// Decodes until at least `target` bytes are pending or the stream ends.
+    fn run(&mut self, target: usize): Result<(), CompressError> {
+        if !self.started {
+            self.stream_header()?
+            self.started = true
+        }
+        loop {
+            if self.state == DONE {
+                return Result.Ok(())
+            }
+            if self.win.pending() >= target {
+                return Result.Ok(())
+            }
+            if self.state == AT_HEADER {
+                self.meta_header()?
+            } else if self.state == IN_RAW {
+                let want = target - self.win.pending()
+                let n = min_usize(self.m.left, if want < 65536 { 65536 } else { want })
+                self.bits.inp.read_into(&mut self.win.buf, n, FORMAT)?
+                self.m.left = self.m.left - n
+                if self.m.left == 0 {
+                    self.state = AT_HEADER
+                }
+            } else {
+                if commands(&mut self.bits, &mut self.win, &mut self.m, target)? {
+                    self.state = AT_HEADER
+                }
+            }
+        }
+    }
+
+    /// Reads the window size (RFC 7932, 9.1).
+    priv fn stream_header(&mut self): Result<(), CompressError> {
+        let mut wbits: u32 = 16
+        if self.bits.bit(FORMAT)? {
+            let n = self.bits.bits(3, FORMAT)?
+            if n != 0 {
+                wbits = 17 + n
+            } else {
+                let m = self.bits.bits(3, FORMAT)?
+                if m == 1 {
+                    return Result.Err(unsupported(FORMAT, "large windows"))
+                }
+                wbits = if m == 0 { 17 } else { 8 + m }
+            }
+        }
+        let size: u64 = 1 << (wbits as u64)
+        self.m.max_backward = size - 16
+        self.win.keep = size as usize
+        Result.Ok(())
+    }
+
+    /// Reads a meta-block header and everything up to its commands (RFC 7932, 9.2 and 9.3).
+    priv fn meta_header(&mut self): Result<(), CompressError> {
+        if self.last {
+            self.finish()?
+            return Result.Ok(())
+        }
+        self.last = self.bits.bit(FORMAT)?
+        if self.last && self.bits.bit(FORMAT)? {
+            // ISLASTEMPTY.
+            self.finish()?
+            return Result.Ok(())
+        }
+        let nibbles = self.bits.bits(2, FORMAT)?
+        if nibbles == 3 {
+            // A metadata block: skipped.
+            if self.last {
+                return Result.Err(corrupt(FORMAT, "the last meta-block holds metadata"))
+            }
+            if self.bits.bit(FORMAT)? {
+                return Result.Err(corrupt(FORMAT, "a reserved bit is set"))
+            }
+            let nbytes = self.bits.bits(2, FORMAT)?
+            let mut skip: usize = 0
+            let mut k: u32 = 0
+            while k < nbytes {
+                let b = self.bits.bits(8, FORMAT)?
+                if k + 1 == nbytes && nbytes > 1 && b == 0 {
+                    return Result.Err(corrupt(FORMAT, "a metadata length has a needless zero byte"))
+                }
+                skip = skip | ((b as usize) << ((8 * k) as usize))
+                k = k + 1
+            }
+            if nbytes > 0 {
+                skip = skip + 1
+            }
+            self.align()?
+            self.bits.inp.skip(skip, FORMAT)?
+            return Result.Ok(())
+        }
+        let count = nibbles + 4
+        let mut mlen: usize = 0
+        let mut k: u32 = 0
+        while k < count {
+            let v = self.bits.bits(4, FORMAT)?
+            if k + 1 == count && count > 4 && v == 0 {
+                return Result.Err(corrupt(FORMAT, "a meta-block length has a needless zero nibble"))
+            }
+            mlen = mlen | ((v as usize) << ((4 * k) as usize))
+            k = k + 1
+        }
+        self.m.left = mlen + 1
+        if !self.last && self.bits.bit(FORMAT)? {
+            self.align()?
+            self.state = IN_RAW
+            return Result.Ok(())
+        }
+        self.m.lit = read_category(&mut self.bits)?
+        self.m.cmd = read_category(&mut self.bits)?
+        self.m.dist = read_category(&mut self.bits)?
+        self.m.npostfix = self.bits.bits(2, FORMAT)?
+        self.m.ndirect = self.bits.bits(4, FORMAT)? << self.m.npostfix
+        self.m.modes.clear()
+        let mut t: u32 = 0
+        while t < self.m.lit.types {
+            let m = self.bits.bits(2, FORMAT)?
+            self.m.modes.push(m as u8)
+            t = t + 1
+        }
+        let lit_trees = var_u8(&mut self.bits)? + 1
+        self.m.lit_map = read_context_map(&mut self.bits, 64 * (self.m.lit.types as usize), lit_trees)?
+        let dist_trees = var_u8(&mut self.bits)? + 1
+        self.m.dist_map = read_context_map(&mut self.bits, 4 * (self.m.dist.types as usize), dist_trees)?
+        self.m.lit_trees.clear()
+        t = 0
+        while t < lit_trees {
+            let code = read_code(&mut self.bits, 256, 8)?
+            self.m.lit_trees.push(code)
+            t = t + 1
+        }
+        self.m.cmd_trees.clear()
+        t = 0
+        while t < self.m.cmd.types {
+            let code = read_code(&mut self.bits, 704, 10)?
+            self.m.cmd_trees.push(code)
+            t = t + 1
+        }
+        self.m.dist_trees.clear()
+        let dist_size = 16 + self.m.ndirect + (48 << self.m.npostfix)
+        t = 0
+        while t < dist_trees {
+            let code = read_code(&mut self.bits, dist_size, 8)?
+            self.m.dist_trees.push(code)
+            t = t + 1
+        }
+        self.state = IN_COMMANDS
+        Result.Ok(())
+    }
+
+    /// Skips to the next byte boundary; the skipped bits must be zero.
+    priv fn align(&mut self): Result<(), CompressError> {
+        let rest = self.bits.n & 7
+        if self.bits.peek(rest) != 0 {
+            return Result.Err(corrupt(FORMAT, "nonzero padding bits"))
+        }
+        self.bits.align()
+        Result.Ok(())
+    }
+
+    priv fn finish(&mut self): Result<(), CompressError> {
+        self.align()?
+        self.state = DONE
+        Result.Ok(())
+    }
+}
+
+/// The byte `back` positions before the end of the output, or 0 before the stream's start.
+priv fn byte_back(buf: [u8], back: usize): u8 {
+    let n = buf.len()
+    if n >= back {
+        buf[n - back]
+    } else {
+        0
+    }
+}
+
+/// Decodes commands until the meta-block ends (true) or `target` bytes are pending (false).
+priv fn commands<R: Read>(bits: &mut Bits<R>, win: &mut Window, m: &mut Meta, target: usize): Result<
+    bool,
+    CompressError,
+> {
+    let stop = if target > usize.MAX - win.out { usize.MAX } else { win.out + target }
+    let mut p1 = byte_back(win.buf.as_slice(), 1) as usize
+    let mut p2 = byte_back(win.buf.as_slice(), 2) as usize
+    let mut mode = (m.modes[m.lit.cur as usize] as usize) * 512
+    let mut map_at = (m.lit.cur as usize) * 64
+    while m.left > 0 {
+        if win.buf.len() >= stop {
+            return Result.Ok(false)
+        }
+        if m.cmd.left == 0 {
+            switch_block(bits, &mut m.cmd)?
+        }
+        m.cmd.left = m.cmd.left - 1
+        let sym = read_sym(bits, &m.cmd_trees[m.cmd.cur as usize])?
+        let cell = (sym >> 6) as usize
+        let ic = (CELL_INS[cell] + ((sym >> 3) & 7)) as usize
+        let cc = (CELL_COPY[cell] + (sym & 7)) as usize
+        let insert = (INS_BASE[ic] + bits.bits(INS_EXTRA[ic], FORMAT)?) as usize
+        let copy = (COPY_BASE[cc] + bits.bits(COPY_EXTRA[cc], FORMAT)?) as usize
+        if insert > m.left {
+            return Result.Err(corrupt(FORMAT, "a command inserts past the end of its meta-block"))
+        }
+        // The literals.
+        let mut k: usize = 0
+        while k < insert {
+            if m.lit.left == 0 {
+                switch_block(bits, &mut m.lit)?
+                mode = (m.modes[m.lit.cur as usize] as usize) * 512
+                map_at = (m.lit.cur as usize) * 64
+            }
+            m.lit.left = m.lit.left - 1
+            let ctx = (CONTEXT_LUT[mode + p1] | CONTEXT_LUT[mode + 256 + p2]) as usize
+            let tree = m.lit_map[map_at + ctx] as usize
+            let b = read_sym(bits, &m.lit_trees[tree])?
+            win.buf.push(b as u8)
+            p2 = p1
+            p1 = b as usize
+            k = k + 1
+        }
+        m.left = m.left - insert
+        if m.left == 0 {
+            break
+        }
+        // The distance.
+        let mut code: u32 = 0
+        let mut distance: u32 = 0
+        if sym < 128 {
+            distance = m.rb[(m.rbi - 1) & 3]
+        } else {
+            if m.dist.left == 0 {
+                switch_block(bits, &mut m.dist)?
+            }
+            m.dist.left = m.dist.left - 1
+            let dctx: usize = if copy > 4 { 3 } else { copy - 2 }
+            let tree = m.dist_map[(m.dist.cur as usize) * 4 + dctx] as usize
+            code = read_sym(bits, &m.dist_trees[tree])?
+            distance = distance_of(bits, m, code)?
+        }
+        let pos = win.total()
+        let max_distance = if pos < m.max_backward { pos } else { m.max_backward }
+        if (distance as u64) > max_distance {
+            // A static dictionary word.
+            if copy < 4 || copy > 24 {
+                return Result.Err(corrupt(FORMAT, "a dictionary reference has an invalid length"))
+            }
+            let word_id = (distance as u64) - max_distance - 1
+            let nbits = DICT_BITS[copy] as u64
+            let index = word_id & ((1 << nbits) - 1)
+            let transform = (word_id >> nbits) as usize
+            if transform >= 121 {
+                return Result.Err(corrupt(FORMAT, "a dictionary reference names no transform"))
+            }
+            let at = (DICT_OFFSET[copy] as usize) + (index as usize) * copy
+            let added = push_word(&mut win.buf, dictionary()[at..at + copy], transform)
+            if added > m.left {
+                return Result.Err(corrupt(FORMAT, "a dictionary word runs past the end of its meta-block"))
+            }
+            m.left = m.left - added
+        } else {
+            if copy > m.left {
+                return Result.Err(corrupt(FORMAT, "a copy runs past the end of its meta-block"))
+            }
+            if code != 0 {
+                m.rb[m.rbi & 3] = distance
+                m.rbi = m.rbi + 1
+            }
+            let from = win.buf.len() - (distance as usize)
+            win.buf.reserve(copy)
+            let mut c: usize = 0
+            while c < copy {
+                let v = win.buf[from + c]
+                win.buf.push(v)
+                c = c + 1
+            }
+            m.left = m.left - copy
+        }
+        p1 = byte_back(win.buf.as_slice(), 1) as usize
+        p2 = byte_back(win.buf.as_slice(), 2) as usize
+    }
+    Result.Ok(true)
+}
+
+/// The distance of distance code `code` (RFC 7932, 4).
+priv fn distance_of<R: Read>(bits: &mut Bits<R>, m: &mut Meta, code: u32): Result<u32, CompressError> {
+    if code < 16 {
+        let last = m.rb[(m.rbi - 1) & 3] as i64
+        let d: i64 = if code < 4 {
+            m.rb[(m.rbi - 1 - (code as usize)) & 3] as i64
+        } else if code < 10 {
+            let delta = ((code - 4) >> 1) as i64 + 1
+            if (code & 1) == 0 {
+                last - delta
+            } else {
+                last + delta
+            }
+        } else {
+            let second = m.rb[(m.rbi - 2) & 3] as i64
+            let delta = ((code - 10) >> 1) as i64 + 1
+            if (code & 1) == 0 {
+                second - delta
+            } else {
+                second + delta
+            }
+        }
+        if d <= 0 {
+            return Result.Err(corrupt(FORMAT, "a distance code gives a distance below 1"))
+        }
+        return Result.Ok(d as u32)
+    }
+    if code < 16 + m.ndirect {
+        return Result.Ok(code - 15)
+    }
+    let c = code - m.ndirect - 16
+    let ndistbits = 1 + (c >> (m.npostfix + 1))
+    let extra = bits.bits(ndistbits, FORMAT)?
+    let hcode = c >> m.npostfix
+    let lcode = c & ((1 << m.npostfix) - 1)
+    let offset = ((2 + (hcode & 1)) << ndistbits) - 4
+    Result.Ok(((offset + extra) << m.npostfix) + lcode + m.ndirect + 1)
+}

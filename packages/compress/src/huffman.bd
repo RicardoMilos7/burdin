@@ -1,0 +1,284 @@
+// Canonical Huffman codes (spec/compress.md, CMP4), as deflate and Brotli define them: code lengths given per symbol,
+// codes assigned in order of length and then symbol, and the bits sent from the code's first bit, so an LSB-first
+// reader sees each code bit-reversed. Decoding uses a two-level table; encoding needs lengths limited to a maximum,
+// computed here from symbol frequencies.
+
+/// A decode table. An entry is `symbol << 16 | length` for a code that fits the first level, `offset << 16 | 0x100 |
+/// bits` for a link to a second-level table of `1 << bits` entries at `offset`, and 0 for a bit pattern no code
+/// starts with.
+priv struct Table {
+    entries: List<u32>,
+    primary: u32,
+}
+
+priv fn reverse_bits(code: u32, len: u32): u32 {
+    let mut r: u32 = 0
+    let mut c = code
+    let mut i: u32 = 0
+    while i < len {
+        r = (r << 1) | (c & 1)
+        c = c >> 1
+        i = i + 1
+    }
+    r
+}
+
+/// Builds the decode table of `lengths` (0 for an unused symbol, at most 15) with a first level of `primary` bits.
+/// An over-subscribed set of lengths is `None`; an incomplete one is allowed, and its missing codes decode as invalid.
+priv fn build_table(lengths: [u8], primary: u32): Option<Table> {
+    let mut count: [u32; 16] = [0; 16]
+    let mut max_len: u32 = 0
+    let mut i: usize = 0
+    while i < lengths.len() {
+        let l = lengths[i] as u32
+        count[l as usize] = count[l as usize] + 1
+        if l > max_len {
+            max_len = l
+        }
+        i = i + 1
+    }
+    count[0] = 0
+    // The Kraft sum must not exceed 1.
+    let mut left: i64 = 1
+    let mut l: usize = 1
+    while l <= 15 {
+        left = left * 2 - (count[l] as i64)
+        if left < 0 {
+            return Option.None
+        }
+        l = l + 1
+    }
+    let mut next: [u32; 16] = [0; 16]
+    let mut code: u32 = 0
+    l = 1
+    while l <= 15 {
+        code = (code + count[l - 1]) << 1
+        next[l] = code
+        l = l + 1
+    }
+    let size: usize = 1 << (primary as usize)
+    let mut entries = List<u32>.with_capacity(size)
+    i = 0
+    while i < size {
+        entries.push(0)
+        i = i + 1
+    }
+    let sub_bits = if max_len > primary { max_len - primary } else { 0 }
+    let mut sym: usize = 0
+    while sym < lengths.len() {
+        let len = lengths[sym] as u32
+        if len == 0 {
+            sym = sym + 1
+            continue
+        }
+        let c = next[len as usize]
+        next[len as usize] = c + 1
+        let r = reverse_bits(c, len)
+        if len <= primary {
+            let entry = ((sym as u32) << 16) | len
+            let step: usize = 1 << (len as usize)
+            let mut k = r as usize
+            while k < size {
+                entries[k] = entry
+                k = k + step
+            }
+        } else {
+            let prefix = (r & ((1 << primary) - 1)) as usize
+            let mut link = entries[prefix]
+            if (link & 0x100) == 0 {
+                let offset = entries.len() as u32
+                let mut j: usize = 0
+                while j < (1 << (sub_bits as usize)) {
+                    entries.push(0)
+                    j = j + 1
+                }
+                link = (offset << 16) | 0x100 | sub_bits
+                entries[prefix] = link
+            }
+            let base = (link >> 16) as usize
+            let entry = ((sym as u32) << 16) | len
+            let step: usize = 1 << ((len - primary) as usize)
+            let mut k = (r >> primary) as usize
+            while k < (1 << (sub_bits as usize)) {
+                entries[base + k] = entry
+                k = k + step
+            }
+        }
+        sym = sym + 1
+    }
+    Option.Some(Table { entries: entries, primary: primary })
+}
+
+/// Lengths of at most `limit` bits for symbols with the frequencies `freq` (0 for an unused symbol), close to the
+/// optimal ones. With one used symbol it gets length 1.
+priv fn code_lengths(freq: [u32], limit: u32): List<u8> {
+    let n = freq.len()
+    let mut lengths = List<u8>.with_capacity(n)
+    let mut syms = List<u32>.new()
+    let mut i: usize = 0
+    while i < n {
+        lengths.push(0)
+        if freq[i] > 0 {
+            syms.push(i as u32)
+        }
+        i = i + 1
+    }
+    if syms.len() == 0 {
+        return lengths
+    }
+    if syms.len() == 1 {
+        lengths[syms[0] as usize] = 1
+        return lengths
+    }
+    // Sort the used symbols by frequency, ascending (ties by symbol, for a deterministic result).
+    syms.sort_by(|a: &u32, b: &u32|: Ordering {
+        let fa = freq[*a as usize]
+        let fb = freq[*b as usize]
+        if fa != fb {
+            fa.cmp(&fb)
+        } else {
+            a.cmp(b)
+        }
+    })
+    let m = syms.len()
+    // Moffat and Katajainen's in-place minimum-redundancy algorithm over the sorted weights.
+    let mut a = List<u32>.with_capacity(m)
+    i = 0
+    while i < m {
+        a.push(freq[syms[i] as usize])
+        i = i + 1
+    }
+    a[0] = a[0] + a[1]
+    let mut root: usize = 0
+    let mut leaf: usize = 2
+    let mut next: usize = 1
+    while next < m - 1 {
+        if leaf >= m || a[root] < a[leaf] {
+            a[next] = a[root]
+            a[root] = next as u32
+            root = root + 1
+        } else {
+            a[next] = a[leaf]
+            leaf = leaf + 1
+        }
+        if leaf >= m || (root < next && a[root] < a[leaf]) {
+            a[next] = a[next] + a[root]
+            a[root] = next as u32
+            root = root + 1
+        } else {
+            a[next] = a[next] + a[leaf]
+            leaf = leaf + 1
+        }
+        next = next + 1
+    }
+    a[m - 2] = 0
+    let mut j: i64 = (m as i64) - 3
+    while j >= 0 {
+        let parent = a[a[j as usize] as usize]
+        a[j as usize] = parent + 1
+        j = j - 1
+    }
+    let mut avail: i64 = 1
+    let mut used: i64 = 0
+    let mut depth: u32 = 0
+    let mut r: i64 = (m as i64) - 2
+    let mut x: i64 = (m as i64) - 1
+    while avail > 0 {
+        while r >= 0 && (a[r as usize] as u32) == depth {
+            used = used + 1
+            r = r - 1
+        }
+        while avail > used {
+            a[x as usize] = depth
+            x = x - 1
+            avail = avail - 1
+        }
+        avail = 2 * used
+        depth = depth + 1
+        used = 0
+    }
+    // `a[k]` is now the length of the k-th least frequent symbol. Limit the lengths (miniz's adjustment): count the
+    // lengths, fold the too-long ones into the limit, and repair the Kraft sum.
+    let mut num: [u32; 33] = [0; 33]
+    i = 0
+    while i < m {
+        let d = a[i] as usize
+        if d > 32 {
+            num[32] = num[32] + 1
+        } else {
+            num[d] = num[d] + 1
+        }
+        i = i + 1
+    }
+    let lim = limit as usize
+    let mut d = lim + 1
+    while d <= 32 {
+        num[lim] = num[lim] + num[d]
+        num[d] = 0
+        d = d + 1
+    }
+    let mut total: u64 = 0
+    d = lim
+    while d > 0 {
+        total = total + ((num[d] as u64) << ((lim - d) as u64))
+        d = d - 1
+    }
+    while total != (1 << (lim as u64)) {
+        num[lim] = num[lim] - 1
+        d = lim - 1
+        while d > 0 {
+            if num[d] != 0 {
+                num[d] = num[d] - 1
+                num[d + 1] = num[d + 1] + 2
+                break
+            }
+            d = d - 1
+        }
+        total = total - 1
+    }
+    // Hand out the lengths: the longest to the least frequent.
+    let mut k: usize = 0
+    d = lim
+    while d > 0 {
+        let mut c = num[d]
+        while c > 0 {
+            lengths[syms[k] as usize] = d as u8
+            k = k + 1
+            c = c - 1
+        }
+        d = d - 1
+    }
+    lengths
+}
+
+/// The canonical codes of `lengths`, bit-reversed so an LSB-first writer can send them as they are.
+priv fn reversed_codes(lengths: [u8]): List<u16> {
+    let mut count: [u32; 16] = [0; 16]
+    let mut i: usize = 0
+    while i < lengths.len() {
+        count[lengths[i] as usize] = count[lengths[i] as usize] + 1
+        i = i + 1
+    }
+    count[0] = 0
+    let mut next: [u32; 16] = [0; 16]
+    let mut code: u32 = 0
+    let mut l: usize = 1
+    while l <= 15 {
+        code = (code + count[l - 1]) << 1
+        next[l] = code
+        l = l + 1
+    }
+    let mut codes = List<u16>.with_capacity(lengths.len())
+    i = 0
+    while i < lengths.len() {
+        let len = lengths[i] as u32
+        if len == 0 {
+            codes.push(0)
+        } else {
+            codes.push(reverse_bits(next[len as usize], len) as u16)
+            next[len as usize] = next[len as usize] + 1
+        }
+        i = i + 1
+    }
+    codes
+}

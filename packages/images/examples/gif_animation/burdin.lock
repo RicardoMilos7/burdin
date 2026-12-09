@@ -3,6 +3,13 @@
 version = 1
 
 [[package]]
+name = "compress"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:33430d28d67e4ea0b00c93c6cf60d57eae8ad927709389752185a02af2c27bef"
+dependencies = []
+
+[[package]]
 name = "gif_animation"
 version = "0.1.0"
 dependencies = ["images"]
@@ -11,5 +18,5 @@ dependencies = ["images"]
 name = "images"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:db52f138fdc7c40b1712f310d35d715f4532339d738e4f6c854474d6b2dea14f"
-dependencies = []
+checksum = "sha256:949e0642e1400396257ae04fae464454d05488e4d4e8022cee7f1e06f8304a12"
+dependencies = ["compress"]

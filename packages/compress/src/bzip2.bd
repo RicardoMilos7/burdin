@@ -1,0 +1,174 @@
+// bzip2 (spec/compress.md, CMP16): one-shot functions and the streaming reader and writer.
+
+use bzip2_dec.Bzip2Decoder
+use bzip2_enc.Bzip2Encoder
+use errors.CompressError
+use stream.{Input, to_list}
+
+/// Compresses `data` into a bzip2 stream at `level` (1 to 9, the block size in units of 100,000 bytes; default 9).
+///
+/// ```
+/// # use compress
+/// # use compress.bzip2
+/// let packed = bzip2.compress("bzip2 bzip2 bzip2 bzip2".as_bytes())
+/// assert_eq(bzip2.decompress(packed.as_slice()).unwrap(), "bzip2 bzip2 bzip2 bzip2".as_bytes().to_list())
+/// ```
+fn compress(data: [u8], level: u32 = 9): List<u8> {
+    let mut enc = Bzip2Encoder.new(level)
+    enc.feed(data)
+    enc.finish()
+    let mut out = List<u8>.new()
+    enc.take_output(&mut out)
+    out
+}
+
+/// Decompresses bzip2 data: one stream or several concatenated, checking every block and stream CRC.
+///
+/// ```
+/// # use compress
+/// # use compress.bzip2
+/// // "hi\n" as `bzip2 -9` writes it.
+/// let packed: [u8; 40] = [
+///     66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 29, 94, 89, 213, 0, 0, 0, 193, 0, 0, 16, 0, 96, 32, 0, 33, 152, 25,
+///     132, 97, 119, 36, 83, 133, 9, 1, 213, 229, 157, 80,
+/// ]
+/// assert_eq(bzip2.decompress(packed[0..40]).unwrap(), "hi\n".as_bytes().to_list())
+/// ```
+fn decompress(data: [u8]): Result<List<u8>, CompressError> {
+    let mut dec = Bzip2Decoder.new(Input.whole(to_list(data), Cursor.empty()), true)
+    dec.run(usize.MAX)?
+    Result.Ok(dec.win.into_list())
+}
+
+/// A reader that decompresses bzip2 data read from `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.bzip2
+/// # use compress.{Bzip2Reader}
+/// let mut reader = Bzip2Reader.new(Cursor.new(bzip2.compress("streamed".as_bytes())))
+/// assert_eq(reader.read_to_string().unwrap(), String.from("streamed"))
+/// ```
+struct Bzip2Reader<R: Read> {
+    priv dec: Bzip2Decoder<R>,
+}
+
+Bzip2Reader<R> where R: Read {
+    /// A reader of the bzip2 data in `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.bzip2
+    /// # use compress.{Bzip2Reader}
+    /// let mut reader = Bzip2Reader.new(Cursor.new(bzip2.compress("".as_bytes())))
+    /// assert_eq(reader.read_to_string().unwrap(), String.from(""))
+    /// ```
+    fn new(inner: R): Bzip2Reader<R> {
+        Bzip2Reader { dec: Bzip2Decoder.new(Input.new(inner), false) }
+    }
+}
+
+Bzip2Reader<R> : Read where R: Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        while self.dec.win.pending() == 0 && !self.dec.done {
+            match self.dec.run(1) {
+                Result.Ok(()) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        Result.Ok(self.dec.win.take(buf, max))
+    }
+}
+
+/// A writer that compresses what is written to it into a bzip2 stream on `inner`. Call `finish` at the end.
+///
+/// ```
+/// # use compress
+/// # use compress.bzip2
+/// # use compress.{Bzip2Writer}
+/// let mut writer = Bzip2Writer.new(Cursor.empty())
+/// writer.write_all("part one, ".as_bytes()).unwrap()
+/// writer.write_all("part two".as_bytes()).unwrap()
+/// let packed = writer.finish().unwrap().into_inner()
+/// assert_eq(bzip2.decompress(packed.as_slice()).unwrap(), "part one, part two".as_bytes().to_list())
+/// ```
+struct Bzip2Writer<W: Write> {
+    priv inner: W,
+    priv enc: Bzip2Encoder,
+    priv scratch: List<u8>,
+}
+
+Bzip2Writer<W> where W: Write {
+    /// A writer at the default level (9) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Bzip2Writer}
+    /// let writer = Bzip2Writer.new(Cursor.empty())
+    /// assert(writer.finish().unwrap().into_inner().len() > 0)
+    /// ```
+    fn new(inner: W): Bzip2Writer<W> {
+        Bzip2Writer.with_level(inner, 9)
+    }
+
+    /// A writer at `level` (1 to 9, the block size in units of 100,000 bytes) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.bzip2
+    /// # use compress.{Bzip2Writer}
+    /// let mut writer = Bzip2Writer.with_level(Cursor.empty(), 1)
+    /// writer.write_all("abcabcabcabcabcabc".as_bytes()).unwrap()
+    /// let packed = writer.finish().unwrap().into_inner()
+    /// assert_eq(bzip2.decompress(packed.as_slice()).unwrap(), "abcabcabcabcabcabc".as_bytes().to_list())
+    /// ```
+    fn with_level(inner: W, level: u32): Bzip2Writer<W> {
+        Bzip2Writer { inner: inner, enc: Bzip2Encoder.new(level), scratch: List<u8>.new() }
+    }
+
+    /// Compresses the rest, ends the stream with its CRC, and returns the inner writer.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.bzip2
+    /// # use compress.{Bzip2Writer}
+    /// let packed = Bzip2Writer.new(Cursor.empty()).finish().unwrap().into_inner()
+    /// assert_eq(bzip2.decompress(packed.as_slice()).unwrap().len(), 0)
+    /// ```
+    fn finish(self): Result<W, CompressError> {
+        let mut me = self
+        me.enc.finish()
+        me.enc.take_output(&mut me.scratch)
+        me.inner.write_all(me.scratch.as_slice())?
+        me.inner.flush()?
+        Result.Ok(me.inner)
+    }
+
+    priv fn drain(&mut self): Result<(), IoError> {
+        self.enc.take_output(&mut self.scratch)
+        if self.scratch.len() > 0 {
+            self.inner.write_all(self.scratch.as_slice())?
+            self.scratch.clear()
+        }
+        Result.Ok(())
+    }
+}
+
+Bzip2Writer<W> : Write where W: Write {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
+        self.enc.feed(data)
+        self.drain()?
+        Result.Ok(data.len())
+    }
+
+    /// Ends the current block, so a reader can decode everything written so far (bzip2 has no other way to
+    /// flush), then flushes `inner`.
+    fn flush(&mut self): Result<(), IoError> {
+        self.enc.flush()
+        self.drain()?
+        self.inner.flush()
+    }
+}

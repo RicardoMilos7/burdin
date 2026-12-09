@@ -8,8 +8,15 @@ version = "0.1.0"
 dependencies = ["images"]
 
 [[package]]
+name = "compress"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:33430d28d67e4ea0b00c93c6cf60d57eae8ad927709389752185a02af2c27bef"
+dependencies = []
+
+[[package]]
 name = "images"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:de8e10e2e2493b694eb44ca8c0cb05aba414ec69fa0a7302fcf7e8a47815373d"
-dependencies = []
+checksum = "sha256:01be6db1ec8db0f444004b45116f56bf02204b2caebd839ef01a4f896cdd2519"
+dependencies = ["compress"]

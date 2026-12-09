@@ -1,0 +1,841 @@
+// The checksums the formats carry (spec/compress.md, CMP3): CRC-32 (gzip, zip, bzip2's block CRC is the MSB-first
+// variant in bzip2.bd), Adler-32 (zlib), CRC-64/XZ (xz), and xxHash32/xxHash64 (LZ4 and Zstandard). Each has a
+// one-shot function and an incremental type with `update` and `value`.
+
+priv fn make_crc32_table(): [u32; 2048] {
+    let mut t: [u32; 2048] = [0; 2048]
+    let mut i: usize = 0
+    while i < 256 {
+        let mut c = i as u32
+        let mut k = 0
+        while k < 8 {
+            if (c & 1) != 0 {
+                c = 0xEDB88320 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+            k = k + 1
+        }
+        t[i] = c
+        i = i + 1
+    }
+    let mut s: usize = 1
+    while s < 8 {
+        let mut j: usize = 0
+        while j < 256 {
+            let prev = t[(s - 1) * 256 + j]
+            t[s * 256 + j] = (prev >> 8) ^ t[(prev & 0xff) as usize]
+            j = j + 1
+        }
+        s = s + 1
+    }
+    t
+}
+
+// Slice-by-8: table `s` maps a byte to its CRC contribution `s` bytes ahead.
+priv static CRC32_TABLE: [u32; 2048] = make_crc32_table()
+
+priv fn crc32_update(crc: u32, data: [u8]): u32 {
+    let mut c = crc ^ 0xFFFFFFFF
+    let mut i: usize = 0
+    let n = data.len()
+    while i + 8 <= n {
+        let a =
+            c ^
+            (
+                (data[i] as u32) |
+                    ((data[i + 1] as u32) << 8) |
+                    ((data[i + 2] as u32) << 16) |
+                    ((data[i + 3] as u32) << 24)
+            )
+        c =
+            CRC32_TABLE[1792 + (a & 0xff) as usize] ^
+            CRC32_TABLE[1536 + ((a >> 8) & 0xff) as usize] ^
+            CRC32_TABLE[1280 + ((a >> 16) & 0xff) as usize] ^
+            CRC32_TABLE[1024 + (a >> 24) as usize] ^
+            CRC32_TABLE[768 + data[i + 4] as usize] ^
+            CRC32_TABLE[512 + data[i + 5] as usize] ^
+            CRC32_TABLE[256 + data[i + 6] as usize] ^
+            CRC32_TABLE[data[i + 7] as usize]
+        i = i + 8
+    }
+    while i < n {
+        c = CRC32_TABLE[((c ^ (data[i] as u32)) & 0xff) as usize] ^ (c >> 8)
+        i = i + 1
+    }
+    c ^ 0xFFFFFFFF
+}
+
+/// The CRC-32 (IEEE 802.3, the one gzip, zip, and PNG use) of `data`.
+///
+/// ```
+/// # use compress
+/// # use compress.{crc32}
+/// assert_eq(crc32("123456789".as_bytes()), 0xCBF43926)
+/// ```
+fn crc32(data: [u8]): u32 {
+    crc32_update(0, data)
+}
+
+/// An incremental CRC-32.
+///
+/// ```
+/// # use compress
+/// # use compress.{Crc32}
+/// let mut c = Crc32.new()
+/// c.update("1234".as_bytes())
+/// c.update("56789".as_bytes())
+/// assert_eq(c.value(), 0xCBF43926)
+/// ```
+struct Crc32 : Clone {
+    priv state: u32,
+}
+
+Crc32 {
+    /// A CRC-32 of no bytes.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Crc32}
+    /// assert_eq(Crc32.new().value(), 0)
+    /// ```
+    fn new(): Crc32 {
+        Crc32 { state: 0 }
+    }
+
+    /// Adds `data` to the checksum.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Crc32}
+    /// let mut c = Crc32.new()
+    /// c.update("123456789".as_bytes())
+    /// assert_eq(c.value(), 0xCBF43926)
+    /// ```
+    fn update(&mut self, data: [u8]) {
+        self.state = crc32_update(self.state, data)
+    }
+
+    /// The CRC-32 of every byte added so far.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Crc32}
+    /// assert_eq(Crc32.new().value(), 0)
+    /// ```
+    fn value(&self): u32 {
+        self.state
+    }
+}
+
+priv fn make_crc32c_table(): [u32; 2048] {
+    let mut t: [u32; 2048] = [0; 2048]
+    let mut i: usize = 0
+    while i < 256 {
+        let mut c = i as u32
+        let mut k = 0
+        while k < 8 {
+            if (c & 1) != 0 {
+                c = 0x82F63B78 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+            k = k + 1
+        }
+        t[i] = c
+        i = i + 1
+    }
+    let mut s: usize = 1
+    while s < 8 {
+        let mut j: usize = 0
+        while j < 256 {
+            let prev = t[(s - 1) * 256 + j]
+            t[s * 256 + j] = (prev >> 8) ^ t[(prev & 0xff) as usize]
+            j = j + 1
+        }
+        s = s + 1
+    }
+    t
+}
+
+priv static CRC32C_TABLE: [u32; 2048] = make_crc32c_table()
+
+/// The CRC-32C (Castagnoli, the one Snappy's framing and iSCSI use) of `data`.
+///
+/// ```
+/// # use compress
+/// # use compress.{crc32c}
+/// assert_eq(crc32c("123456789".as_bytes()), 0xE3069283)
+/// ```
+fn crc32c(data: [u8]): u32 {
+    let mut c: u32 = 0xFFFFFFFF
+    let mut i: usize = 0
+    let n = data.len()
+    while i + 8 <= n {
+        let a =
+            c ^
+            (
+                (data[i] as u32) |
+                    ((data[i + 1] as u32) << 8) |
+                    ((data[i + 2] as u32) << 16) |
+                    ((data[i + 3] as u32) << 24)
+            )
+        c =
+            CRC32C_TABLE[1792 + (a & 0xff) as usize] ^
+            CRC32C_TABLE[1536 + ((a >> 8) & 0xff) as usize] ^
+            CRC32C_TABLE[1280 + ((a >> 16) & 0xff) as usize] ^
+            CRC32C_TABLE[1024 + (a >> 24) as usize] ^
+            CRC32C_TABLE[768 + data[i + 4] as usize] ^
+            CRC32C_TABLE[512 + data[i + 5] as usize] ^
+            CRC32C_TABLE[256 + data[i + 6] as usize] ^
+            CRC32C_TABLE[data[i + 7] as usize]
+        i = i + 8
+    }
+    while i < n {
+        c = CRC32C_TABLE[((c ^ (data[i] as u32)) & 0xff) as usize] ^ (c >> 8)
+        i = i + 1
+    }
+    c ^ 0xFFFFFFFF
+}
+
+priv fn adler32_update(adler: u32, data: [u8]): u32 {
+    let mut a = adler & 0xffff
+    let mut b = adler >> 16
+    let mut i: usize = 0
+    let n = data.len()
+    // 5552 is the most bytes that cannot overflow `b` before the modulo (zlib's NMAX).
+    while i < n {
+        let mut end = i + 5552
+        if end > n {
+            end = n
+        }
+        while i + 4 <= end {
+            a = a + (data[i] as u32)
+            b = b + a
+            a = a + (data[i + 1] as u32)
+            b = b + a
+            a = a + (data[i + 2] as u32)
+            b = b + a
+            a = a + (data[i + 3] as u32)
+            b = b + a
+            i = i + 4
+        }
+        while i < end {
+            a = a + (data[i] as u32)
+            b = b + a
+            i = i + 1
+        }
+        a = a % 65521
+        b = b % 65521
+    }
+    (b << 16) | a
+}
+
+/// The Adler-32 (zlib's checksum) of `data`.
+///
+/// ```
+/// # use compress
+/// # use compress.{adler32}
+/// assert_eq(adler32("Wikipedia".as_bytes()), 0x11E60398)
+/// ```
+fn adler32(data: [u8]): u32 {
+    adler32_update(1, data)
+}
+
+/// An incremental Adler-32.
+///
+/// ```
+/// # use compress
+/// # use compress.{Adler32}
+/// let mut c = Adler32.new()
+/// c.update("Wiki".as_bytes())
+/// c.update("pedia".as_bytes())
+/// assert_eq(c.value(), 0x11E60398)
+/// ```
+struct Adler32 : Clone {
+    priv state: u32,
+}
+
+Adler32 {
+    /// An Adler-32 of no bytes (1).
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Adler32}
+    /// assert_eq(Adler32.new().value(), 1)
+    /// ```
+    fn new(): Adler32 {
+        Adler32 { state: 1 }
+    }
+
+    /// Adds `data` to the checksum.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Adler32}
+    /// let mut c = Adler32.new()
+    /// c.update("Wikipedia".as_bytes())
+    /// assert_eq(c.value(), 0x11E60398)
+    /// ```
+    fn update(&mut self, data: [u8]) {
+        self.state = adler32_update(self.state, data)
+    }
+
+    /// The Adler-32 of every byte added so far.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Adler32}
+    /// assert_eq(Adler32.new().value(), 1)
+    /// ```
+    fn value(&self): u32 {
+        self.state
+    }
+}
+
+priv fn make_crc64_table(): [u64; 256] {
+    let mut t: [u64; 256] = [0; 256]
+    let mut i: usize = 0
+    while i < 256 {
+        let mut c = i as u64
+        let mut k = 0
+        while k < 8 {
+            if (c & 1) != 0 {
+                c = 0xC96C5795D7870F42 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+            k = k + 1
+        }
+        t[i] = c
+        i = i + 1
+    }
+    t
+}
+
+priv static CRC64_TABLE: [u64; 256] = make_crc64_table()
+
+priv fn crc64_update(crc: u64, data: [u8]): u64 {
+    let mut c = crc ^ 0xFFFFFFFFFFFFFFFF
+    let mut i: usize = 0
+    while i < data.len() {
+        c = CRC64_TABLE[((c ^ (data[i] as u64)) & 0xff) as usize] ^ (c >> 8)
+        i = i + 1
+    }
+    c ^ 0xFFFFFFFFFFFFFFFF
+}
+
+/// The CRC-64/XZ (ECMA-182 reflected, the one xz uses) of `data`.
+///
+/// ```
+/// # use compress
+/// # use compress.{crc64}
+/// assert_eq(crc64("123456789".as_bytes()), 0x995DC9BBDF1939FA)
+/// ```
+fn crc64(data: [u8]): u64 {
+    crc64_update(0, data)
+}
+
+priv const XXH32_P1: u32 = 2654435761
+priv const XXH32_P2: u32 = 2246822519
+priv const XXH32_P3: u32 = 3266489917
+priv const XXH32_P4: u32 = 668265263
+priv const XXH32_P5: u32 = 374761393
+
+priv fn read_u32_le(data: [u8], i: usize): u32 {
+    (data[i] as u32) | ((data[i + 1] as u32) << 8) | ((data[i + 2] as u32) << 16) | ((data[i + 3] as u32) << 24)
+}
+
+priv fn read_u64_le(data: [u8], i: usize): u64 {
+    (read_u32_le(data, i) as u64) | ((read_u32_le(data, i + 4) as u64) << 32)
+}
+
+priv fn xxh32_round(acc: u32, lane: u32): u32 {
+    acc.wrapping_add(lane.wrapping_mul(XXH32_P2)).rotate_left(13).wrapping_mul(XXH32_P1)
+}
+
+priv fn xxh32_tail(h: u32, data: [u8], start: usize): u32 {
+    let mut h = h
+    let mut i = start
+    while i + 4 <= data.len() {
+        h = h.wrapping_add(read_u32_le(data, i).wrapping_mul(XXH32_P3)).rotate_left(17).wrapping_mul(XXH32_P4)
+        i = i + 4
+    }
+    while i < data.len() {
+        h = h.wrapping_add((data[i] as u32).wrapping_mul(XXH32_P5)).rotate_left(11).wrapping_mul(XXH32_P1)
+        i = i + 1
+    }
+    h = h ^ (h >> 15)
+    h = h.wrapping_mul(XXH32_P2)
+    h = h ^ (h >> 13)
+    h = h.wrapping_mul(XXH32_P3)
+    h ^ (h >> 16)
+}
+
+/// The xxHash32 of `data` with `seed` (LZ4's frame and block checksums use seed 0).
+///
+/// ```
+/// # use compress
+/// # use compress.{xxh32}
+/// assert_eq(xxh32("".as_bytes(), 0), 0x02CC5D05)
+/// ```
+fn xxh32(data: [u8], seed: u32): u32 {
+    let mut h = Xxh32.new(seed)
+    h.update(data)
+    h.value()
+}
+
+/// An incremental xxHash32.
+///
+/// ```
+/// # use compress
+/// # use compress.{Xxh32, xxh32}
+/// let mut h = Xxh32.new(0)
+/// h.update("hello ".as_bytes())
+/// h.update("world".as_bytes())
+/// assert_eq(h.value(), xxh32("hello world".as_bytes(), 0))
+/// ```
+struct Xxh32 : Clone {
+    priv v: [u32; 4],
+    priv seed: u32,
+    priv total: u64,
+    priv buf: List<u8>,
+}
+
+Xxh32 {
+    /// A hash of no bytes with `seed`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Xxh32}
+    /// assert_eq(Xxh32.new(0).value(), 0x02CC5D05)
+    /// ```
+    fn new(seed: u32): Xxh32 {
+        Xxh32 {
+            v: [
+                seed.wrapping_add(XXH32_P1).wrapping_add(XXH32_P2),
+                seed.wrapping_add(XXH32_P2),
+                seed,
+                seed.wrapping_sub(XXH32_P1),
+            ],
+            seed: seed,
+            total: 0,
+            buf: List<u8>.with_capacity(16),
+        }
+    }
+
+    /// Adds `data` to the hash.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Xxh32, xxh32}
+    /// let mut h = Xxh32.new(7)
+    /// h.update("abc".as_bytes())
+    /// assert_eq(h.value(), xxh32("abc".as_bytes(), 7))
+    /// ```
+    fn update(&mut self, data: [u8]) {
+        self.total = self.total + (data.len() as u64)
+        let mut i: usize = 0
+        if self.buf.len() > 0 {
+            while i < data.len() && self.buf.len() < 16 {
+                self.buf.push(data[i])
+                i = i + 1
+            }
+            if self.buf.len() < 16 {
+                return
+            }
+            let l0 = read_u32_le(self.buf.as_slice(), 0)
+            let l1 = read_u32_le(self.buf.as_slice(), 4)
+            let l2 = read_u32_le(self.buf.as_slice(), 8)
+            let l3 = read_u32_le(self.buf.as_slice(), 12)
+            self.v[0] = xxh32_round(self.v[0], l0)
+            self.v[1] = xxh32_round(self.v[1], l1)
+            self.v[2] = xxh32_round(self.v[2], l2)
+            self.v[3] = xxh32_round(self.v[3], l3)
+            self.buf.clear()
+        }
+        let mut v0 = self.v[0]
+        let mut v1 = self.v[1]
+        let mut v2 = self.v[2]
+        let mut v3 = self.v[3]
+        while i + 16 <= data.len() {
+            v0 = xxh32_round(v0, read_u32_le(data, i))
+            v1 = xxh32_round(v1, read_u32_le(data, i + 4))
+            v2 = xxh32_round(v2, read_u32_le(data, i + 8))
+            v3 = xxh32_round(v3, read_u32_le(data, i + 12))
+            i = i + 16
+        }
+        self.v = [v0, v1, v2, v3]
+        self.buf.extend_from_slice(data[i..data.len()])
+    }
+
+    /// The hash of every byte added so far.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Xxh32}
+    /// assert_eq(Xxh32.new(0).value(), 0x02CC5D05)
+    /// ```
+    fn value(&self): u32 {
+        let mut h: u32 = 0
+        if self.total >= 16 {
+            h = self
+                .v[0]
+                .rotate_left(1)
+                .wrapping_add(self.v[1].rotate_left(7))
+                .wrapping_add(self.v[2].rotate_left(12))
+                .wrapping_add(self.v[3].rotate_left(18))
+        } else {
+            h = self.seed.wrapping_add(XXH32_P5)
+        }
+        h = h.wrapping_add(self.total as u32)
+        xxh32_tail(h, self.buf.as_slice(), 0)
+    }
+}
+
+priv const XXH64_P1: u64 = 0x9E3779B185EBCA87
+priv const XXH64_P2: u64 = 0xC2B2AE3D27D4EB4F
+priv const XXH64_P3: u64 = 0x165667B19E3779F9
+priv const XXH64_P4: u64 = 0x85EBCA77C2B2AE63
+priv const XXH64_P5: u64 = 0x27D4EB2F165667C5
+
+priv fn xxh64_round(acc: u64, lane: u64): u64 {
+    acc.wrapping_add(lane.wrapping_mul(XXH64_P2)).rotate_left(31).wrapping_mul(XXH64_P1)
+}
+
+priv fn xxh64_merge(acc: u64, v: u64): u64 {
+    (acc ^ xxh64_round(0, v)).wrapping_mul(XXH64_P1).wrapping_add(XXH64_P4)
+}
+
+/// The xxHash64 of `data` with `seed` (Zstandard's content checksum is its low 32 bits, with seed 0).
+///
+/// ```
+/// # use compress
+/// # use compress.{xxh64}
+/// assert_eq(xxh64("".as_bytes(), 0), 0xEF46DB3751D8E999)
+/// ```
+fn xxh64(data: [u8], seed: u64): u64 {
+    let mut h = Xxh64.new(seed)
+    h.update(data)
+    h.value()
+}
+
+/// An incremental xxHash64.
+///
+/// ```
+/// # use compress
+/// # use compress.{Xxh64, xxh64}
+/// let mut h = Xxh64.new(0)
+/// h.update("hello ".as_bytes())
+/// h.update("world".as_bytes())
+/// assert_eq(h.value(), xxh64("hello world".as_bytes(), 0))
+/// ```
+struct Xxh64 : Clone {
+    priv v: [u64; 4],
+    priv seed: u64,
+    priv total: u64,
+    priv buf: List<u8>,
+}
+
+Xxh64 {
+    /// A hash of no bytes with `seed`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Xxh64}
+    /// assert_eq(Xxh64.new(0).value(), 0xEF46DB3751D8E999)
+    /// ```
+    fn new(seed: u64): Xxh64 {
+        Xxh64 {
+            v: [
+                seed.wrapping_add(XXH64_P1).wrapping_add(XXH64_P2),
+                seed.wrapping_add(XXH64_P2),
+                seed,
+                seed.wrapping_sub(XXH64_P1),
+            ],
+            seed: seed,
+            total: 0,
+            buf: List<u8>.with_capacity(32),
+        }
+    }
+
+    /// Adds `data` to the hash.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Xxh64, xxh64}
+    /// let mut h = Xxh64.new(7)
+    /// h.update("abc".as_bytes())
+    /// assert_eq(h.value(), xxh64("abc".as_bytes(), 7))
+    /// ```
+    fn update(&mut self, data: [u8]) {
+        self.total = self.total + (data.len() as u64)
+        let mut i: usize = 0
+        if self.buf.len() > 0 {
+            while i < data.len() && self.buf.len() < 32 {
+                self.buf.push(data[i])
+                i = i + 1
+            }
+            if self.buf.len() < 32 {
+                return
+            }
+            let l0 = read_u64_le(self.buf.as_slice(), 0)
+            let l1 = read_u64_le(self.buf.as_slice(), 8)
+            let l2 = read_u64_le(self.buf.as_slice(), 16)
+            let l3 = read_u64_le(self.buf.as_slice(), 24)
+            self.v[0] = xxh64_round(self.v[0], l0)
+            self.v[1] = xxh64_round(self.v[1], l1)
+            self.v[2] = xxh64_round(self.v[2], l2)
+            self.v[3] = xxh64_round(self.v[3], l3)
+            self.buf.clear()
+        }
+        let mut v0 = self.v[0]
+        let mut v1 = self.v[1]
+        let mut v2 = self.v[2]
+        let mut v3 = self.v[3]
+        while i + 32 <= data.len() {
+            v0 = xxh64_round(v0, read_u64_le(data, i))
+            v1 = xxh64_round(v1, read_u64_le(data, i + 8))
+            v2 = xxh64_round(v2, read_u64_le(data, i + 16))
+            v3 = xxh64_round(v3, read_u64_le(data, i + 24))
+            i = i + 32
+        }
+        self.v = [v0, v1, v2, v3]
+        self.buf.extend_from_slice(data[i..data.len()])
+    }
+
+    /// The hash of every byte added so far.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{Xxh64}
+    /// assert_eq(Xxh64.new(0).value(), 0xEF46DB3751D8E999)
+    /// ```
+    fn value(&self): u64 {
+        let mut h: u64 = 0
+        if self.total >= 32 {
+            h = self
+                .v[0]
+                .rotate_left(1)
+                .wrapping_add(self.v[1].rotate_left(7))
+                .wrapping_add(self.v[2].rotate_left(12))
+                .wrapping_add(self.v[3].rotate_left(18))
+            h = xxh64_merge(h, self.v[0])
+            h = xxh64_merge(h, self.v[1])
+            h = xxh64_merge(h, self.v[2])
+            h = xxh64_merge(h, self.v[3])
+        } else {
+            h = self.seed.wrapping_add(XXH64_P5)
+        }
+        h = h.wrapping_add(self.total)
+        let data = self.buf.as_slice()
+        let mut i: usize = 0
+        while i + 8 <= data.len() {
+            h = (h ^ xxh64_round(0, read_u64_le(data, i))).rotate_left(27).wrapping_mul(XXH64_P1).wrapping_add(XXH64_P4)
+            i = i + 8
+        }
+        if i + 4 <= data.len() {
+            h = (h ^ (read_u32_le(data, i) as u64).wrapping_mul(XXH64_P1))
+                .rotate_left(23)
+                .wrapping_mul(XXH64_P2)
+                .wrapping_add(XXH64_P3)
+            i = i + 4
+        }
+        while i < data.len() {
+            h = (h ^ (data[i] as u64).wrapping_mul(XXH64_P5)).rotate_left(11).wrapping_mul(XXH64_P1)
+            i = i + 1
+        }
+        h = h ^ (h >> 33)
+        h = h.wrapping_mul(XXH64_P2)
+        h = h ^ (h >> 29)
+        h = h.wrapping_mul(XXH64_P3)
+        h ^ (h >> 32)
+    }
+}
+
+priv static SHA256_K: [u32; 64] = [
+    0x428a2f98,
+    0x71374491,
+    0xb5c0fbcf,
+    0xe9b5dba5,
+    0x3956c25b,
+    0x59f111f1,
+    0x923f82a4,
+    0xab1c5ed5,
+    0xd807aa98,
+    0x12835b01,
+    0x243185be,
+    0x550c7dc3,
+    0x72be5d74,
+    0x80deb1fe,
+    0x9bdc06a7,
+    0xc19bf174,
+    0xe49b69c1,
+    0xefbe4786,
+    0x0fc19dc6,
+    0x240ca1cc,
+    0x2de92c6f,
+    0x4a7484aa,
+    0x5cb0a9dc,
+    0x76f988da,
+    0x983e5152,
+    0xa831c66d,
+    0xb00327c8,
+    0xbf597fc7,
+    0xc6e00bf3,
+    0xd5a79147,
+    0x06ca6351,
+    0x14292967,
+    0x27b70a85,
+    0x2e1b2138,
+    0x4d2c6dfc,
+    0x53380d13,
+    0x650a7354,
+    0x766a0abb,
+    0x81c2c92e,
+    0x92722c85,
+    0xa2bfe8a1,
+    0xa81a664b,
+    0xc24b8b70,
+    0xc76c51a3,
+    0xd192e819,
+    0xd6990624,
+    0xf40e3585,
+    0x106aa070,
+    0x19a4c116,
+    0x1e376c08,
+    0x2748774c,
+    0x34b0bcb5,
+    0x391c0cb3,
+    0x4ed8aa4a,
+    0x5b9cca4f,
+    0x682e6ff3,
+    0x748f82ee,
+    0x78a5636f,
+    0x84c87814,
+    0x8cc70208,
+    0x90befffa,
+    0xa4506ceb,
+    0xbef9a3f7,
+    0xc67178f2,
+]
+
+/// SHA-256, for the `.xz` check of that name only (the `crypto` package is the general one).
+priv struct Sha256 {
+    h: [u32; 8],
+    block: List<u8>,
+    len: u64,
+}
+
+Sha256 {
+    fn new(): Sha256 {
+        Sha256 {
+            h: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
+            block: List<u8>.with_capacity(64),
+            len: 0,
+        }
+    }
+
+    fn update(&mut self, data: [u8]) {
+        self.len = self.len + (data.len() as u64)
+        let mut i: usize = 0
+        while i < data.len() {
+            if self.block.len() == 0 && i + 64 <= data.len() {
+                self.compress(data[i..i + 64])
+                i = i + 64
+                continue
+            }
+            self.block.push(data[i])
+            i = i + 1
+            if self.block.len() == 64 {
+                let full = self.block.clone()
+                self.compress(full.as_slice())
+                self.block.clear()
+            }
+        }
+    }
+
+    fn digest(self): List<u8> {
+        let mut me = self
+        let bits = me.len * 8
+        let mut pad = List<u8>.new()
+        pad.push(0x80)
+        while (me.block.len() + pad.len()) % 64 != 56 {
+            pad.push(0)
+        }
+        let mut k: u64 = 0
+        while k < 8 {
+            pad.push((bits >> (56 - 8 * k)) as u8)
+            k = k + 1
+        }
+        let len = me.len
+        me.update(pad.as_slice())
+        me.len = len
+        let mut out = List<u8>.with_capacity(32)
+        let mut j: usize = 0
+        while j < 8 {
+            let v = me.h[j]
+            out.push((v >> 24) as u8)
+            out.push((v >> 16) as u8)
+            out.push((v >> 8) as u8)
+            out.push(v as u8)
+            j = j + 1
+        }
+        out
+    }
+
+    priv fn compress(&mut self, chunk: [u8]) {
+        let mut w: [u32; 64] = [0; 64]
+        let mut t: usize = 0
+        while t < 16 {
+            w[t] =
+                ((chunk[4 * t] as u32) << 24) |
+                ((chunk[4 * t + 1] as u32) << 16) |
+                ((chunk[4 * t + 2] as u32) << 8) |
+                (chunk[4 * t + 3] as u32)
+            t = t + 1
+        }
+        while t < 64 {
+            let a = w[t - 15]
+            let b = w[t - 2]
+            let s0 = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3)
+            let s1 = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10)
+            w[t] = w[t - 16].wrapping_add(s0).wrapping_add(w[t - 7]).wrapping_add(s1)
+            t = t + 1
+        }
+        let mut a = self.h[0]
+        let mut b = self.h[1]
+        let mut c = self.h[2]
+        let mut d = self.h[3]
+        let mut e = self.h[4]
+        let mut f = self.h[5]
+        let mut g = self.h[6]
+        let mut h = self.h[7]
+        t = 0
+        while t < 64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25)
+            let ch = (e & f) ^ (!e & g)
+            let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA256_K[t]).wrapping_add(w[t])
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = s0.wrapping_add(maj)
+            h = g
+            g = f
+            f = e
+            e = d.wrapping_add(t1)
+            d = c
+            c = b
+            b = a
+            a = t1.wrapping_add(t2)
+            t = t + 1
+        }
+        self.h[0] = self.h[0].wrapping_add(a)
+        self.h[1] = self.h[1].wrapping_add(b)
+        self.h[2] = self.h[2].wrapping_add(c)
+        self.h[3] = self.h[3].wrapping_add(d)
+        self.h[4] = self.h[4].wrapping_add(e)
+        self.h[5] = self.h[5].wrapping_add(f)
+        self.h[6] = self.h[6].wrapping_add(g)
+        self.h[7] = self.h[7].wrapping_add(h)
+    }
+}

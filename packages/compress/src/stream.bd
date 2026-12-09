@@ -1,0 +1,369 @@
+// The plumbing every codec shares (spec/compress.md, CMP4): a buffered pull source over any `Read`, an LSB-first bit
+// reader on it, and the output window that holds the history a decoder copies matches from. None of it is public.
+
+use errors.{CompressError, truncated}
+
+/// How many bytes one refill of an `Input` asks its source for.
+priv const CHUNK: usize = 65536
+
+/// A copy of `data` as an owned list.
+priv fn to_list(data: [u8]): List<u8> {
+    data.to_list()
+}
+
+/// The smaller of two sizes.
+priv fn min_usize(a: usize, b: usize): usize {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+/// A buffered source of bytes that a decoder pulls from. It always keeps the 8 bytes before its position, so a bit
+/// reader can give back the whole bytes it loaded but did not use.
+priv struct Input<R: Read> {
+    src: R,
+    buf: List<u8>,
+    pos: usize,
+    eof: bool,
+    // The offset in the whole input of `buf[0]`.
+    base: u64,
+}
+
+Input<R> where R: Read {
+    /// An input that reads `src` as it is needed.
+    fn new(src: R): Input<R> {
+        Input { src: src, buf: List<u8>.new(), pos: 0, eof: false, base: 0 }
+    }
+
+    /// An input that already holds all of its bytes; `src` is never read.
+    fn whole(data: List<u8>, src: R): Input<R> {
+        Input { src: src, buf: data, pos: 0, eof: true, base: 0 }
+    }
+
+    /// The offset of the next byte in the whole input.
+    fn offset(&self): u64 {
+        self.base + (self.pos as u64)
+    }
+
+    /// How many bytes are buffered after the position.
+    fn available(&self): usize {
+        self.buf.len() - self.pos
+    }
+
+    /// Reads more of the source into the buffer. False when the source has ended.
+    fn fill(&mut self): Result<bool, CompressError> {
+        if self.eof {
+            return Result.Ok(false)
+        }
+        if self.pos > 8 {
+            let cut = self.pos - 8
+            let tail = self.buf.split_off(cut)
+            self.buf = tail
+            self.base = self.base + (cut as u64)
+            self.pos = 8
+        }
+        self.buf.reserve(CHUNK)
+        let got = self.src.read(&mut self.buf, CHUNK)?
+        if got == 0 {
+            self.eof = true
+            return Result.Ok(false)
+        }
+        Result.Ok(true)
+    }
+
+    /// Makes at least `n` bytes available if the source has them. False when it ends first.
+    fn ensure(&mut self, n: usize): Result<bool, CompressError> {
+        while self.available() < n {
+            if !self.fill()? {
+                return Result.Ok(false)
+            }
+        }
+        Result.Ok(true)
+    }
+
+    /// The next byte, or `None` at the end of the source.
+    fn next_byte(&mut self): Result<Option<u8>, CompressError> {
+        if self.pos >= self.buf.len() {
+            if !self.fill()? {
+                return Result.Ok(Option.None)
+            }
+        }
+        let b = self.buf[self.pos]
+        self.pos = self.pos + 1
+        Result.Ok(Option.Some(b))
+    }
+
+    /// The next byte; the end of the source is `Truncated` for `format`.
+    fn byte(&mut self, format: str): Result<u8, CompressError> {
+        match self.next_byte()? {
+            Option.Some(b) => Result.Ok(b),
+            Option.None => Result.Err(truncated(format)),
+        }
+    }
+
+    /// True when no byte is left.
+    fn at_end(&mut self): Result<bool, CompressError> {
+        if self.pos < self.buf.len() {
+            return Result.Ok(false)
+        }
+        Result.Ok(!self.fill()?)
+    }
+
+    /// Appends the next `n` bytes to `out`; an early end is `Truncated` for `format`.
+    fn read_into(&mut self, out: &mut List<u8>, n: usize, format: str): Result<(), CompressError> {
+        let mut left = n
+        out.reserve(n)
+        while left > 0 {
+            if self.pos >= self.buf.len() {
+                if !self.fill()? {
+                    return Result.Err(truncated(format))
+                }
+            }
+            let take = min_usize(left, self.buf.len() - self.pos)
+            out.extend_from_slice(self.buf[self.pos..self.pos + take])
+            self.pos = self.pos + take
+            left = left - take
+        }
+        Result.Ok(())
+    }
+
+    /// The next `n` bytes as a new list.
+    fn bytes(&mut self, n: usize, format: str): Result<List<u8>, CompressError> {
+        let mut out = List<u8>.new()
+        self.read_into(&mut out, n, format)?
+        Result.Ok(out)
+    }
+
+    /// Skips `n` bytes.
+    fn skip(&mut self, n: usize, format: str): Result<(), CompressError> {
+        let mut left = n
+        while left > 0 {
+            if self.pos >= self.buf.len() {
+                if !self.fill()? {
+                    return Result.Err(truncated(format))
+                }
+            }
+            let take = min_usize(left, self.buf.len() - self.pos)
+            self.pos = self.pos + take
+            left = left - take
+        }
+        Result.Ok(())
+    }
+
+    /// A little-endian `u16`.
+    fn u16_le(&mut self, format: str): Result<u16, CompressError> {
+        let a = self.byte(format)? as u16
+        let b = self.byte(format)? as u16
+        Result.Ok(a | (b << 8))
+    }
+
+    /// A little-endian `u32`.
+    fn u32_le(&mut self, format: str): Result<u32, CompressError> {
+        let a = self.u16_le(format)? as u32
+        let b = self.u16_le(format)? as u32
+        Result.Ok(a | (b << 16))
+    }
+
+    /// A little-endian `u64`.
+    fn u64_le(&mut self, format: str): Result<u64, CompressError> {
+        let a = self.u32_le(format)? as u64
+        let b = self.u32_le(format)? as u64
+        Result.Ok(a | (b << 32))
+    }
+
+    /// A big-endian `u16`.
+    fn u16_be(&mut self, format: str): Result<u16, CompressError> {
+        let hi = self.byte(format)? as u16
+        let lo = self.byte(format)? as u16
+        Result.Ok((hi << 8) | lo)
+    }
+
+    /// A big-endian `u32`.
+    fn u32_be(&mut self, format: str): Result<u32, CompressError> {
+        let a = self.byte(format)? as u32
+        let b = self.byte(format)? as u32
+        let c = self.byte(format)? as u32
+        let d = self.byte(format)? as u32
+        Result.Ok((a << 24) | (b << 16) | (c << 8) | d)
+    }
+
+    /// Gives back the last `n` bytes read (at most 8).
+    fn unread(&mut self, n: usize) {
+        self.pos = self.pos - n
+    }
+
+    /// Takes the source back.
+    fn into_src(self): R {
+        self.src
+    }
+}
+
+/// An LSB-first bit reader (deflate, Brotli): bits are taken from the low end of each byte first.
+priv struct Bits<R: Read> {
+    inp: Input<R>,
+    acc: u64,
+    n: u32,
+}
+
+Bits<R> where R: Read {
+    fn new(inp: Input<R>): Bits<R> {
+        Bits { inp: inp, acc: 0, n: 0 }
+    }
+
+    /// Fills the accumulator to at least 56 bits, or with everything left in the input.
+    fn refill(&mut self): Result<(), CompressError> {
+        let pos = self.inp.pos
+        if pos + 8 <= self.inp.buf.len() {
+            let b = self.inp.buf.as_slice()
+            let w =
+                (b[pos] as u64) |
+                ((b[pos + 1] as u64) << 8) |
+                ((b[pos + 2] as u64) << 16) |
+                ((b[pos + 3] as u64) << 24) |
+                ((b[pos + 4] as u64) << 32) |
+                ((b[pos + 5] as u64) << 40) |
+                ((b[pos + 6] as u64) << 48) |
+                ((b[pos + 7] as u64) << 56)
+            // The bytes past the ones counted land above `n`; they are the same bytes the next refill loads there.
+            self.acc = self.acc | (w << (self.n as u64))
+            self.inp.pos = pos + (((63 - self.n) >> 3) as usize)
+            self.n = self.n | 56
+            return Result.Ok(())
+        }
+        while self.n <= 56 {
+            match self.inp.next_byte()? {
+                Option.Some(b) => {
+                    self.acc = self.acc | ((b as u64) << (self.n as u64))
+                    self.n = self.n + 8
+                }
+                Option.None => { return Result.Ok(()) }
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// Makes sure `k` bits are loaded; fewer left in the input is `Truncated` for `format`.
+    fn need(&mut self, k: u32, format: str): Result<(), CompressError> {
+        if self.n < k {
+            self.refill()?
+            if self.n < k {
+                return Result.Err(truncated(format))
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// The next `k` bits (at most 32) without taking them; they must be loaded.
+    fn peek(&self, k: u32): u32 {
+        (self.acc & ((1 << (k as u64)) - 1)) as u32
+    }
+
+    /// Drops `k` loaded bits.
+    fn drop_bits(&mut self, k: u32) {
+        self.acc = self.acc >> (k as u64)
+        self.n = self.n - k
+    }
+
+    /// Takes the next `k` bits (at most 32).
+    fn bits(&mut self, k: u32, format: str): Result<u32, CompressError> {
+        if k == 0 {
+            return Result.Ok(0)
+        }
+        self.need(k, format)?
+        let v = self.peek(k)
+        self.drop_bits(k)
+        Result.Ok(v)
+    }
+
+    /// Takes one bit.
+    fn bit(&mut self, format: str): Result<bool, CompressError> {
+        Result.Ok(self.bits(1, format)? == 1)
+    }
+
+    /// Drops the bits up to the next byte boundary and gives the whole loaded bytes back to the input.
+    fn align(&mut self) {
+        let rest = self.n & 7
+        self.drop_bits(rest)
+        self.give_back()
+    }
+
+    /// Gives the whole loaded bytes back to the input (the bit position must be on a byte boundary).
+    fn give_back(&mut self) {
+        let whole = (self.n >> 3) as usize
+        self.inp.unread(whole)
+        self.acc = 0
+        self.n = 0
+    }
+
+    /// Takes the input back, after `align`.
+    fn into_input(self): Input<R> {
+        self.inp
+    }
+}
+
+/// The output of a decoder and the history it copies from. A streaming decoder hands its bytes out with `take` and
+/// keeps only the last `keep` bytes; a one-shot decoder keeps everything and returns the list itself.
+priv struct Window {
+    buf: List<u8>,
+    // `buf[0..out]` has been handed out.
+    out: usize,
+    // How many bytes compaction has dropped from the front: `buf[i]` is byte `base + i` of the whole output.
+    base: u64,
+    keep: usize,
+    one_shot: bool,
+}
+
+Window {
+    fn new(keep: usize, one_shot: bool): Window {
+        Window { buf: List<u8>.new(), out: 0, base: 0, keep: keep, one_shot: one_shot }
+    }
+
+    /// Bytes decoded but not handed out.
+    fn pending(&self): usize {
+        self.buf.len() - self.out
+    }
+
+    /// Hands out up to `max` decoded bytes, appending them to `dst`.
+    fn take(&mut self, dst: &mut List<u8>, max: usize): usize {
+        let n = min_usize(max, self.pending())
+        if n == 0 {
+            return 0
+        }
+        dst.extend_from_slice(self.buf[self.out..self.out + n])
+        self.out = self.out + n
+        self.compact()
+        n
+    }
+
+    /// Drops history older than `keep` bytes once enough of it has piled up.
+    fn compact(&mut self) {
+        if self.one_shot || self.out <= self.keep {
+            return
+        }
+        let cut = self.out - self.keep
+        let slack = if self.keep > 1048576 { self.keep } else { 1048576 }
+        if cut >= slack {
+            let tail = self.buf.split_off(cut)
+            self.buf = tail
+            self.out = self.out - cut
+            self.base = self.base + (cut as u64)
+        }
+    }
+
+    /// How many bytes have been decoded in all.
+    fn total(&self): u64 {
+        self.base + (self.buf.len() as u64)
+    }
+
+    /// The decoded bytes from absolute offset `from` (which must still be held) to the end.
+    fn since(&self, from: u64): [u8] {
+        self.buf[((from - self.base) as usize)..self.buf.len()]
+    }
+
+    /// The whole output of a one-shot decode.
+    fn into_list(self): List<u8> {
+        self.buf
+    }
+}

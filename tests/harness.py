@@ -34,8 +34,9 @@ PLATFORM = platform_name()
 
 # The shell scripts emitted LF on every platform; keep the Python output byte-identical.
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(newline="\n")
-    sys.stderr.reconfigure(newline="\n")
+    # backslashreplace: a problem that quotes a non-ASCII name must not crash a console without UTF-8 (Windows).
+    sys.stdout.reconfigure(newline="\n", errors="backslashreplace")
+    sys.stderr.reconfigure(newline="\n", errors="backslashreplace")
 
 
 def read_bytes(path) -> bytes:
