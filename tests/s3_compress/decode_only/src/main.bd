@@ -1,0 +1,13 @@
+//@ compile-fail
+
+// Brotli, xz, and LZMA are decoded but not encoded, so their modules have no `compress` (spec/compress.md, CMP1).
+
+use compress
+use compress.brotli
+use compress.xz
+
+fn main() {
+    let a = brotli.compress("text".as_bytes()) //~ E0002
+    let b = xz.compress("text".as_bytes()) //~ E0002
+    println("{} {}", a.len(), b.len())
+}

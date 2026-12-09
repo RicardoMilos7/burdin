@@ -1,0 +1,1045 @@
+// The Zstandard encoder (RFC 8878; spec/compress.md, CMP12). Matches come from hash chains over the frame's window,
+// greedily at levels 1-2 and with one step of lazy evaluation above; literals are Huffman coded when that is
+// smaller; sequences are FSE coded with the predefined tables or with tables built for the block, whichever costs
+// less. Blocks that would not shrink are stored raw.
+
+use checksum.Xxh64
+use huffman.code_lengths
+use zstd_tables.{LL_BASE, LL_BITS, LL_DEFAULT, ML_BASE, ML_BITS, ML_DEFAULT, OF_DEFAULT, high_bit}
+
+priv const MAGIC: u32 = 0xFD2FB528
+priv const BLOCK: usize = 131072
+priv const MIN_MATCH: usize = 4
+priv const HASH_BITS: u32 = 17
+
+/// An LSB-first bit writer with a 64-bit accumulator, for the backward bitstreams (which are written forwards).
+priv struct BitOut {
+    out: List<u8>,
+    acc: u64,
+    n: u32,
+}
+
+BitOut {
+    fn new(): BitOut {
+        BitOut { out: List<u8>.new(), acc: 0, n: 0 }
+    }
+
+    /// Writes the low `k` bits (at most 32) of `v`.
+    fn put(&mut self, v: u64, k: u32) {
+        if k == 0 {
+            return
+        }
+        self.acc = self.acc | ((v & ((1 << (k as u64)) - 1)) << (self.n as u64))
+        self.n = self.n + k
+        while self.n >= 8 {
+            let b = self.acc as u8
+            self.out.push(b)
+            self.acc = self.acc >> 8
+            self.n = self.n - 8
+        }
+    }
+
+    /// Ends a backward bitstream: a 1 marker bit, then zero padding to the byte.
+    fn close(&mut self): List<u8> {
+        self.put(1, 1)
+        if self.n > 0 {
+            let b = self.acc as u8
+            self.out.push(b)
+        }
+        self.acc = 0
+        self.n = 0
+        self.out.split_off(0)
+    }
+}
+
+/// An FSE encoding table.
+priv struct FseEnc {
+    states: List<u16>,
+    delta_bits: List<u32>,
+    delta_find: List<i32>,
+    log: u32,
+}
+
+priv fn build_fse_enc(norm: [i32], log: u32): FseEnc {
+    let size: usize = 1 << (log as usize)
+    let mut symbol = List<u8>.with_capacity(size)
+    let mut i: usize = 0
+    while i < size {
+        symbol.push(0)
+        i = i + 1
+    }
+    let mut cumul = List<u32>.with_capacity(norm.len() + 1)
+    cumul.push(0)
+    let mut high = size - 1
+    let mut s: usize = 0
+    while s < norm.len() {
+        if norm[s] == -1 {
+            let c = cumul[s] + 1
+            cumul.push(c)
+            symbol[high] = s as u8
+            high = high - 1
+        } else {
+            let add: u32 = if norm[s] > 0 { norm[s] as u32 } else { 0 }
+            let c = cumul[s] + add
+            cumul.push(c)
+        }
+        s = s + 1
+    }
+    let step = (size >> 1) + (size >> 3) + 3
+    let mask = size - 1
+    let mut pos: usize = 0
+    s = 0
+    while s < norm.len() {
+        let mut k: i32 = 0
+        while k < norm[s] {
+            symbol[pos] = s as u8
+            pos = (pos + step) & mask
+            while pos > high {
+                pos = (pos + step) & mask
+            }
+            k = k + 1
+        }
+        s = s + 1
+    }
+    let mut states = List<u16>.with_capacity(size)
+    i = 0
+    while i < size {
+        states.push(0)
+        i = i + 1
+    }
+    i = 0
+    while i < size {
+        let sym = symbol[i] as usize
+        let at = cumul[sym] as usize
+        states[at] = (size + i) as u16
+        cumul[sym] = cumul[sym] + 1
+        i = i + 1
+    }
+    let mut delta_bits = List<u32>.with_capacity(norm.len())
+    let mut delta_find = List<i32>.with_capacity(norm.len())
+    let mut total: i32 = 0
+    s = 0
+    while s < norm.len() {
+        let c = norm[s]
+        if c == 0 {
+            delta_bits.push(((log + 1) << 16).wrapping_sub(1 << log))
+            delta_find.push(0)
+        } else if c == -1 || c == 1 {
+            delta_bits.push((log << 16).wrapping_sub(1 << log))
+            delta_find.push(total - 1)
+            total = total + 1
+        } else {
+            let max_out = log - high_bit((c - 1) as u32)
+            let min_plus = (c as u32) << max_out
+            delta_bits.push((max_out << 16).wrapping_sub(min_plus))
+            delta_find.push(total - c)
+            total = total + c
+        }
+        s = s + 1
+    }
+    FseEnc { states: states, delta_bits: delta_bits, delta_find: delta_find, log: log }
+}
+
+FseEnc {
+    fn init(&self, sym: usize): u32 {
+        let db = self.delta_bits[sym]
+        let nb = db.wrapping_add(1 << 15) >> 16
+        let value = (nb << 16).wrapping_sub(db)
+        let idx = ((value >> nb) as i32) + self.delta_find[sym]
+        self.states[idx as usize] as u32
+    }
+
+    fn encode(&self, state: u32, sym: usize, bw: &mut BitOut): u32 {
+        let nb = state.wrapping_add(self.delta_bits[sym]) >> 16
+        bw.put(state as u64, nb)
+        let idx = ((state >> nb) as i32) + self.delta_find[sym]
+        self.states[idx as usize] as u32
+    }
+
+    fn flush(&self, state: u32, bw: &mut BitOut) {
+        bw.put(state as u64, self.log)
+    }
+}
+
+/// The index of the largest `base[i]` at most `v`.
+priv fn code_of(v: u32, base: [u32]): usize {
+    let mut lo: usize = 0
+    let mut hi = base.len() - 1
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if base[mid] <= v {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    lo
+}
+
+/// Normalized counts summing to `1 << log` for the symbol counts `counts` (every used symbol gets at least 1).
+priv fn normalize(counts: [u32], total: u32, log: u32): List<i32> {
+    let size: i64 = 1 << (log as i64)
+    let mut norm = List<i32>.with_capacity(counts.len())
+    let mut sum: i64 = 0
+    let mut largest: usize = 0
+    let mut i: usize = 0
+    while i < counts.len() {
+        let c = counts[i] as i64
+        if c == 0 {
+            norm.push(0)
+        } else {
+            let mut v = (c * size + (total as i64) / 2) / (total as i64)
+            if v < 1 {
+                v = 1
+            }
+            norm.push(v as i32)
+            sum = sum + v
+            if counts[i] > counts[largest] {
+                largest = i
+            }
+        }
+        i = i + 1
+    }
+    // Fix the sum: take from or give to the largest counts first.
+    while sum > size {
+        let mut best: usize = 0
+        let mut best_v: i32 = 0
+        i = 0
+        while i < norm.len() {
+            if norm[i] > best_v {
+                best_v = norm[i]
+                best = i
+            }
+            i = i + 1
+        }
+        let take = sum - size
+        let room = (best_v - 1) as i64
+        let d = if take < room { take } else { room }
+        norm[best] = norm[best] - (d as i32)
+        sum = sum - d
+        if d == 0 {
+            break
+        }
+    }
+    if sum < size {
+        norm[largest] = norm[largest] + ((size - sum) as i32)
+    }
+    norm
+}
+
+/// Writes an FSE table description (RFC 8878, 4.1.1) of `norm` with accuracy `log`.
+priv fn write_description(norm: [i32], log: u32, out: &mut List<u8>) {
+    let mut bw = BitOut.new()
+    bw.put((log - 5) as u64, 4)
+    let size: i32 = 1 << (log as i32)
+    let mut remaining: i32 = size + 1
+    let mut threshold: i32 = size
+    let mut nb = log + 1
+    let mut s: usize = 0
+    let mut previous0 = false
+    while remaining > 1 && s < norm.len() {
+        if previous0 {
+            let mut start = s
+            while s < norm.len() && norm[s] == 0 {
+                s = s + 1
+            }
+            while s >= start + 3 {
+                bw.put(3, 2)
+                start = start + 3
+            }
+            bw.put((s - start) as u64, 2)
+        }
+        let c = norm[s]
+        s = s + 1
+        let max = 2 * threshold - 1 - remaining
+        remaining = remaining - (if c < 0 { -c } else { c })
+        let mut v = c + 1
+        if v >= threshold {
+            v = v + max
+        }
+        if v < max {
+            bw.put(v as u64, nb - 1)
+        } else {
+            bw.put(v as u64, nb)
+        }
+        previous0 = v == 1
+        while remaining < threshold {
+            nb = nb - 1
+            threshold = threshold >> 1
+        }
+    }
+    if bw.n > 0 {
+        bw.out.push(bw.acc as u8)
+    }
+    out.extend_from_slice(bw.out.as_slice())
+}
+
+/// The cost in bits of coding `counts` with the normalized table `norm` of accuracy `log`, or `None` when a used
+/// symbol has no state.
+priv fn table_cost(counts: [u32], norm: [i32], log: u32): Option<f64> {
+    let size = (1 << log) as f64
+    let mut bits: f64 = 0.0
+    let mut i: usize = 0
+    while i < counts.len() {
+        if counts[i] > 0 {
+            if i >= norm.len() || norm[i] == 0 {
+                return Option.None
+            }
+            let p = if norm[i] < 0 { 1.0 } else { norm[i] as f64 }
+            bits = bits + (counts[i] as f64) * (size / p).log2()
+        }
+        i = i + 1
+    }
+    Option.Some(bits)
+}
+
+/// The table chosen for one sequence field: the mode (0 predefined, 1 RLE, 2 described), the encoder, and the
+/// description bytes.
+priv struct FieldTable {
+    mode: u32,
+    enc: FseEnc,
+    desc: List<u8>,
+}
+
+priv fn choose_table(codes: [u8], alphabet: usize, max_log: u32, default: [i32], default_log: u32): FieldTable {
+    let mut counts = List<u32>.with_capacity(alphabet)
+    let mut i: usize = 0
+    while i < alphabet {
+        counts.push(0)
+        i = i + 1
+    }
+    i = 0
+    while i < codes.len() {
+        counts[codes[i] as usize] = counts[codes[i] as usize] + 1
+        i = i + 1
+    }
+    let mut distinct: usize = 0
+    let mut last: usize = 0
+    let mut top: usize = 0
+    i = 0
+    while i < alphabet {
+        if counts[i] > 0 {
+            distinct = distinct + 1
+            last = i
+            top = i
+        }
+        i = i + 1
+    }
+    if distinct == 1 && codes.len() > 2 {
+        let mut norm = List<i32>.new()
+        i = 0
+        while i <= last {
+            norm.push(if i == last { 1 } else { 0 })
+            i = i + 1
+        }
+        let mut desc = List<u8>.new()
+        desc.push(last as u8)
+        // An RLE table: one state, no bits.
+        let mut states = List<u16>.new()
+        states.push(1)
+        let mut db = List<u32>.new()
+        let mut df = List<i32>.new()
+        i = 0
+        while i <= last {
+            db.push(0)
+            df.push(0)
+            i = i + 1
+        }
+        return FieldTable {
+            mode: 1,
+            enc: FseEnc { states: states, delta_bits: db, delta_find: df, log: 0 },
+            desc: desc,
+        }
+    }
+    let pre_cost = table_cost(counts.as_slice(), default, default_log)
+    let n = codes.len() as u32
+    let mut log = high_bit(if n > 1 { n } else { 2 }) + 1
+    if log > max_log {
+        log = max_log
+    }
+    if log < 5 {
+        log = 5
+    }
+    let one: u32 = 1
+    while (one << log) < (distinct as u32) * 2 && log < max_log {
+        log = log + 1
+    }
+    let norm = normalize(counts[0..top + 1], n, log)
+    let mut desc = List<u8>.new()
+    write_description(norm.as_slice(), log, &mut desc)
+    let own_cost = match table_cost(counts.as_slice(), norm.as_slice(), log) {
+        Option.Some(c) => c + (desc.len() as f64) * 8.0,
+        Option.None => 1.0e30,
+    }
+    match pre_cost {
+        Option.Some(c) => {
+            if c <= own_cost {
+                return FieldTable { mode: 0, enc: build_fse_enc(default, default_log), desc: List<u8>.new() }
+            }
+        }
+        Option.None => {}
+    }
+    FieldTable { mode: 2, enc: build_fse_enc(norm.as_slice(), log), desc: desc }
+}
+
+/// One sequence: literal length, offset value (1-3 repeat codes, else offset + 3), match length.
+priv struct Seq : Copy, Clone {
+    ll: u32,
+    ov: u32,
+    ml: u32,
+}
+
+/// Huffman-codes `lits` into a compressed literals section, or `None` when that would not be smaller.
+priv fn huffman_literals(lits: [u8]): Option<List<u8>> {
+    let n = lits.len()
+    if n < 64 {
+        return Option.None
+    }
+    let mut freq = List<u32>.with_capacity(256)
+    let mut i: usize = 0
+    while i < 256 {
+        freq.push(0)
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        freq[lits[i] as usize] = freq[lits[i] as usize] + 1
+        i = i + 1
+    }
+    let lens = code_lengths(freq.as_slice(), 11)
+    let mut max_sym: usize = 0
+    let mut max_bits: u32 = 0
+    let mut used: usize = 0
+    i = 0
+    while i < 256 {
+        if lens[i] > 0 {
+            max_sym = i
+            used = used + 1
+            if (lens[i] as u32) > max_bits {
+                max_bits = lens[i] as u32
+            }
+        }
+        i = i + 1
+    }
+    if used < 2 {
+        return Option.None
+    }
+    // Weights, and the codes the decoder's table gives them.
+    let mut weights = List<u8>.with_capacity(max_sym + 1)
+    let mut count: [u32; 13] = [0; 13]
+    i = 0
+    while i <= max_sym {
+        let w: u32 = if lens[i] == 0 { 0 } else { max_bits + 1 - (lens[i] as u32) }
+        weights.push(w as u8)
+        count[w as usize] = count[w as usize] + 1
+        i = i + 1
+    }
+    let mut start: [u32; 13] = [0; 13]
+    let mut next: u32 = 0
+    let mut k: usize = 1
+    while k <= 12 {
+        start[k] = next
+        next = next + (count[k] << ((k - 1) as u32))
+        k = k + 1
+    }
+    let mut codes = List<u32>.with_capacity(max_sym + 1)
+    i = 0
+    while i <= max_sym {
+        let w = weights[i] as usize
+        if w == 0 {
+            codes.push(0)
+        } else {
+            codes.push(start[w] >> ((w - 1) as u32))
+            start[w] = start[w] + (1 << ((w - 1) as u32))
+        }
+        i = i + 1
+    }
+    // The tree description: four-bit weights when at most 128 are needed, else FSE-coded weights.
+    let mut tree = List<u8>.new()
+    if max_sym <= 128 {
+        tree.push((127 + max_sym) as u8)
+        i = 0
+        while i < max_sym {
+            let hi = weights[i]
+            let lo: u8 = if i + 1 < max_sym { weights[i + 1] } else { 0 }
+            tree.push((hi << 4) | lo)
+            i = i + 2
+        }
+    } else {
+        match fse_weights(weights[0..max_sym]) {
+            Option.Some(t) => { tree = t }
+            Option.None => { return Option.None }
+        }
+    }
+    let single = n <= 1023
+    let mut body = List<u8>.new()
+    if single {
+        let s = huffman_stream(lits, codes.as_slice(), lens.as_slice())
+        body.extend_from_slice(s.as_slice())
+    } else {
+        let seg = (n + 3) / 4
+        let a = huffman_stream(lits[0..seg], codes.as_slice(), lens.as_slice())
+        let b = huffman_stream(lits[seg..2 * seg], codes.as_slice(), lens.as_slice())
+        let c = huffman_stream(lits[2 * seg..3 * seg], codes.as_slice(), lens.as_slice())
+        let d = huffman_stream(lits[3 * seg..n], codes.as_slice(), lens.as_slice())
+        if a.len() > 65535 || b.len() > 65535 || c.len() > 65535 {
+            return Option.None
+        }
+        body.push(a.len() as u8)
+        body.push((a.len() >> 8) as u8)
+        body.push(b.len() as u8)
+        body.push((b.len() >> 8) as u8)
+        body.push(c.len() as u8)
+        body.push((c.len() >> 8) as u8)
+        body.extend_from_slice(a.as_slice())
+        body.extend_from_slice(b.as_slice())
+        body.extend_from_slice(c.as_slice())
+        body.extend_from_slice(d.as_slice())
+    }
+    let comp = tree.len() + body.len()
+    let regen = n
+    let mut out = List<u8>.new()
+    if single {
+        if comp > 1023 {
+            return Option.None
+        }
+        let v: usize = 2 | (regen << 4) | (comp << 14)
+        out.push(v as u8)
+        out.push((v >> 8) as u8)
+        out.push((v >> 16) as u8)
+    } else {
+        let big = if regen > comp { regen } else { comp }
+        if big <= 1023 {
+            let v: usize = 2 | (1 << 2) | (regen << 4) | (comp << 14)
+            out.push(v as u8)
+            out.push((v >> 8) as u8)
+            out.push((v >> 16) as u8)
+        } else if big <= 16383 {
+            let v: usize = 2 | (2 << 2) | (regen << 4) | (comp << 18)
+            out.push(v as u8)
+            out.push((v >> 8) as u8)
+            out.push((v >> 16) as u8)
+            out.push((v >> 24) as u8)
+        } else {
+            let low: usize = 2 | (3 << 2) | (regen << 4)
+            let v = (low as u64) | ((comp as u64) << 22)
+            out.push(v as u8)
+            out.push((v >> 8) as u8)
+            out.push((v >> 16) as u8)
+            out.push((v >> 24) as u8)
+            out.push((v >> 32) as u8)
+        }
+    }
+    out.extend_from_slice(tree.as_slice())
+    out.extend_from_slice(body.as_slice())
+    if out.len() >= n + 3 {
+        return Option.None
+    }
+    Option.Some(out)
+}
+
+/// One Huffman stream: the symbols written last to first, so the decoder reads the first one first.
+priv fn huffman_stream(lits: [u8], codes: [u32], lens: [u8]): List<u8> {
+    let mut bw = BitOut.new()
+    let mut i = lits.len()
+    while i > 0 {
+        i = i - 1
+        let s = lits[i] as usize
+        bw.put(codes[s] as u64, lens[s] as u32)
+    }
+    bw.close()
+}
+
+/// The FSE-coded Huffman weights (header byte below 128), or `None` when they do not fit.
+priv fn fse_weights(weights: [u8]): Option<List<u8>> {
+    let mut counts = List<u32>.new()
+    let mut i: usize = 0
+    while i < 13 {
+        counts.push(0)
+        i = i + 1
+    }
+    let mut top: usize = 0
+    i = 0
+    while i < weights.len() {
+        counts[weights[i] as usize] = counts[weights[i] as usize] + 1
+        if (weights[i] as usize) > top {
+            top = weights[i] as usize
+        }
+        i = i + 1
+    }
+    let log: u32 = 6
+    let norm = normalize(counts[0..top + 1], weights.len() as u32, log)
+    let mut out = List<u8>.new()
+    write_description(norm.as_slice(), log, &mut out)
+    let enc = build_fse_enc(norm.as_slice(), log)
+    let mut bw = BitOut.new()
+    let n = weights.len()
+    let mut ip = n
+    let mut s1: u32 = 0
+    let mut s2: u32 = 0
+    if (n & 1) == 1 {
+        ip = ip - 1
+        s1 = enc.init(weights[ip] as usize)
+        ip = ip - 1
+        s2 = enc.init(weights[ip] as usize)
+        ip = ip - 1
+        s1 = enc.encode(s1, weights[ip] as usize, &mut bw)
+    } else {
+        ip = ip - 1
+        s2 = enc.init(weights[ip] as usize)
+        ip = ip - 1
+        s1 = enc.init(weights[ip] as usize)
+    }
+    while ip > 0 {
+        ip = ip - 1
+        s2 = enc.encode(s2, weights[ip] as usize, &mut bw)
+        ip = ip - 1
+        s1 = enc.encode(s1, weights[ip] as usize, &mut bw)
+    }
+    enc.flush(s2, &mut bw)
+    enc.flush(s1, &mut bw)
+    let stream = bw.close()
+    out.extend_from_slice(stream.as_slice())
+    if out.len() >= 128 {
+        return Option.None
+    }
+    let mut tree = List<u8>.new()
+    tree.push(out.len() as u8)
+    tree.extend_from_slice(out.as_slice())
+    Option.Some(tree)
+}
+
+/// The literals section for `lits`: Huffman coded, a run of one byte, or raw.
+priv fn literals_section(lits: [u8], out: &mut List<u8>) {
+    let n = lits.len()
+    if n > 0 {
+        let mut same = true
+        let mut i: usize = 1
+        while i < n {
+            if lits[i] != lits[0] {
+                same = false
+                break
+            }
+            i = i + 1
+        }
+        if same && n > 2 {
+            push_literal_header(out, 1, n)
+            out.push(lits[0])
+            return
+        }
+        match huffman_literals(lits) {
+            Option.Some(section) => {
+                out.extend_from_slice(section.as_slice())
+                return
+            }
+            Option.None => {}
+        }
+    }
+    push_literal_header(out, 0, n)
+    out.extend_from_slice(lits)
+}
+
+priv fn push_literal_header(out: &mut List<u8>, kind: usize, n: usize) {
+    if n < 32 {
+        out.push((kind | (n << 3)) as u8)
+    } else if n < 4096 {
+        out.push((kind | (1 << 2) | ((n & 15) << 4)) as u8)
+        out.push((n >> 4) as u8)
+    } else {
+        out.push((kind | (3 << 2) | ((n & 15) << 4)) as u8)
+        out.push((n >> 4) as u8)
+        out.push((n >> 12) as u8)
+    }
+}
+
+/// The sequences section for `seqs`.
+priv fn sequences_section(seqs: [Seq], out: &mut List<u8>) {
+    let n = seqs.len()
+    if n < 128 {
+        out.push(n as u8)
+    } else if n < 0x7f00 {
+        out.push(((n >> 8) + 128) as u8)
+        out.push(n as u8)
+    } else {
+        out.push(255)
+        out.push((n - 0x7f00) as u8)
+        out.push(((n - 0x7f00) >> 8) as u8)
+    }
+    if n == 0 {
+        return
+    }
+    let mut llc = List<u8>.with_capacity(n)
+    let mut mlc = List<u8>.with_capacity(n)
+    let mut ofc = List<u8>.with_capacity(n)
+    let mut i: usize = 0
+    while i < n {
+        let s = seqs[i]
+        llc.push(code_of(s.ll, LL_BASE[0..36]) as u8)
+        mlc.push(code_of(s.ml, ML_BASE[0..53]) as u8)
+        ofc.push(high_bit(s.ov) as u8)
+        i = i + 1
+    }
+    let ll = choose_table(llc.as_slice(), 36, 9, LL_DEFAULT[0..36], 6)
+    let of = choose_table(ofc.as_slice(), 32, 8, OF_DEFAULT[0..29], 5)
+    let ml = choose_table(mlc.as_slice(), 53, 9, ML_DEFAULT[0..53], 6)
+    out.push(((ll.mode << 6) | (of.mode << 4) | (ml.mode << 2)) as u8)
+    out.extend_from_slice(ll.desc.as_slice())
+    out.extend_from_slice(of.desc.as_slice())
+    out.extend_from_slice(ml.desc.as_slice())
+    let mut bw = BitOut.new()
+    let last = n - 1
+    let mut sll = ll.enc.init(llc[last] as usize)
+    let mut sml = ml.enc.init(mlc[last] as usize)
+    let mut sof = of.enc.init(ofc[last] as usize)
+    put_extras(&mut bw, seqs[last], llc[last] as usize, mlc[last] as usize, ofc[last] as u32)
+    let mut k = last
+    while k > 0 {
+        k = k - 1
+        if of.mode != 1 {
+            sof = of.enc.encode(sof, ofc[k] as usize, &mut bw)
+        }
+        if ml.mode != 1 {
+            sml = ml.enc.encode(sml, mlc[k] as usize, &mut bw)
+        }
+        if ll.mode != 1 {
+            sll = ll.enc.encode(sll, llc[k] as usize, &mut bw)
+        }
+        put_extras(&mut bw, seqs[k], llc[k] as usize, mlc[k] as usize, ofc[k] as u32)
+    }
+    if ml.mode != 1 {
+        ml.enc.flush(sml, &mut bw)
+    }
+    if of.mode != 1 {
+        of.enc.flush(sof, &mut bw)
+    }
+    if ll.mode != 1 {
+        ll.enc.flush(sll, &mut bw)
+    }
+    let stream = bw.close()
+    out.extend_from_slice(stream.as_slice())
+}
+
+priv fn put_extras(bw: &mut BitOut, s: Seq, llc: usize, mlc: usize, ofc: u32) {
+    bw.put((s.ll - LL_BASE[llc]) as u64, LL_BITS[llc])
+    bw.put((s.ml - ML_BASE[mlc]) as u64, ML_BITS[mlc])
+    bw.put((s.ov - (1 << ofc)) as u64, ofc)
+}
+
+/// Level settings: (chain depth, lazy, window log, nice length).
+priv fn settings(level: u32): (usize, bool, u32, usize) {
+    let lv: u32 = if level < 1 { 1 } else if level > 19 { 19 } else { level }
+    let depths: [usize; 20] = [0, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 320, 384, 512, 640, 832, 1024]
+    let depth = depths[lv as usize]
+    let lazy = lv >= 3
+    let wlog: u32 = if lv <= 4 { 20 } else if lv <= 9 { 21 } else { 22 }
+    let nice: usize = if lv <= 3 { 32 } else if lv <= 9 { 128 } else { 512 }
+    (depth, lazy, wlog, nice)
+}
+
+priv fn zeros32(n: usize): List<u32> {
+    let mut v = List<u32>.with_capacity(n)
+    let mut i: usize = 0
+    while i < n {
+        v.push(0)
+        i = i + 1
+    }
+    v
+}
+
+/// A Zstandard encoder for one frame.
+priv struct ZstdEncoder {
+    depth: usize,
+    lazy: bool,
+    wlog: u32,
+    nice: usize,
+    buf: List<u8>,
+    pos: usize,
+    head: List<u32>,
+    chain: List<u32>,
+    hashed: usize,
+    reps: [u32; 3],
+    check: Xxh64,
+    out: List<u8>,
+}
+
+ZstdEncoder {
+    /// An encoder at `level`; `size` is the content size, written in the header when known.
+    fn new(level: u32, size: Option<u64>): ZstdEncoder {
+        let (depth, lazy, wlog, nice) = settings(level)
+        let mut out = List<u8>.new()
+        push_u32_le(&mut out, MAGIC)
+        // Content checksum, a window descriptor, and the content size when known (in 8 bytes).
+        match size {
+            Option.Some(v) => {
+                out.push(0xC4)
+                out.push(((wlog - 10) << 3) as u8)
+                let mut k: u64 = 0
+                while k < 8 {
+                    out.push((v >> (8 * k)) as u8)
+                    k = k + 1
+                }
+            }
+            Option.None => {
+                out.push(0x04)
+                out.push(((wlog - 10) << 3) as u8)
+            }
+        }
+        ZstdEncoder {
+            depth: depth,
+            lazy: lazy,
+            wlog: wlog,
+            nice: nice,
+            buf: List<u8>.new(),
+            pos: 0,
+            head: zeros32(1 << (HASH_BITS as usize)),
+            chain: zeros32(1 << (wlog as usize)),
+            hashed: 0,
+            reps: [1, 4, 8],
+            check: Xxh64.new(0),
+            out: out,
+        }
+    }
+
+    fn feed(&mut self, data: [u8]) {
+        self.check.update(data)
+        self.buf.extend_from_slice(data)
+        while self.buf.len() - self.pos > BLOCK {
+            self.block(BLOCK, false)
+        }
+    }
+
+    /// Writes everything fed so far as blocks.
+    fn flush(&mut self) {
+        while self.buf.len() > self.pos {
+            let n = if self.buf.len() - self.pos > BLOCK { BLOCK } else { self.buf.len() - self.pos }
+            self.block(n, false)
+        }
+    }
+
+    fn finish(&mut self) {
+        while self.buf.len() - self.pos > BLOCK {
+            self.block(BLOCK, false)
+        }
+        let n = self.buf.len() - self.pos
+        self.block(n, true)
+        let v = self.check.value() as u32
+        push_u32_le(&mut self.out, v)
+    }
+
+    fn take_output(&mut self, dst: &mut List<u8>) {
+        dst.extend_from_slice(self.out.as_slice())
+        self.out.clear()
+    }
+
+    priv fn hash_at(&self, p: usize): usize {
+        let w = self.buf.as_slice()
+        let v = (w[p] as u32) | ((w[p + 1] as u32) << 8) | ((w[p + 2] as u32) << 16) | ((w[p + 3] as u32) << 24)
+        (v.wrapping_mul(2654435761) >> (32 - HASH_BITS)) as usize
+    }
+
+    /// Puts positions before `upto` into the chains (those with four bytes before `end`).
+    priv fn insert_upto(&mut self, upto: usize, end: usize) {
+        let mask: usize = (1 << (self.wlog as usize)) - 1
+        while self.hashed < upto && self.hashed + 4 <= end {
+            let p = self.hashed
+            let h = self.hash_at(p)
+            self.chain[p & mask] = self.head[h]
+            self.head[h] = (p + 1) as u32
+            self.hashed = p + 1
+        }
+        if self.hashed < upto {
+            self.hashed = upto
+        }
+    }
+
+    /// The longest match at `cur` ending before `end`: (length, distance), length 0 for none.
+    priv fn find(&self, cur: usize, end: usize): (usize, usize) {
+        if cur + MIN_MATCH > end {
+            return (0, 0)
+        }
+        let w = self.buf.as_slice()
+        let mask: usize = (1 << (self.wlog as usize)) - 1
+        let window: usize = 1 << (self.wlog as usize)
+        let floor = if cur > window { cur - window } else { 0 }
+        let max_len = end - cur
+        let mut best: usize = MIN_MATCH - 1
+        let mut best_dist: usize = 0
+        // The last offset first, since a repeat costs almost nothing.
+        let r = self.reps[0] as usize
+        if r <= cur && cur - r >= floor {
+            let c = cur - r
+            let mut l: usize = 0
+            while l < max_len && w[c + l] == w[cur + l] {
+                l = l + 1
+            }
+            if l >= MIN_MATCH {
+                best = l
+                best_dist = r
+            }
+        }
+        let mut cand = self.head[self.hash_at(cur)] as usize
+        let mut tries = self.depth
+        while cand > 0 && tries > 0 && best < max_len {
+            let c = cand - 1
+            if c < floor || c >= cur {
+                break
+            }
+            if w[c + best] == w[cur + best] && w[c] == w[cur] {
+                let mut l: usize = 0
+                while l < max_len && w[c + l] == w[cur + l] {
+                    l = l + 1
+                }
+                if l > best {
+                    best = l
+                    best_dist = cur - c
+                    if l >= self.nice {
+                        break
+                    }
+                }
+            }
+            cand = self.chain[c & mask] as usize
+            tries = tries - 1
+        }
+        if best_dist == 0 {
+            return (0, 0)
+        }
+        (best, best_dist)
+    }
+
+    /// The offset value of a match at `dist` after `ll` literals, updating the repeat offsets as the decoder will.
+    priv fn offset_value(&mut self, dist: usize, ll: usize): u32 {
+        let d = dist as u32
+        if ll > 0 && d == self.reps[0] {
+            return 1
+        }
+        self.reps = [d, self.reps[0], self.reps[1]]
+        d + 3
+    }
+
+    /// Encodes the next `n` bytes as one block.
+    priv fn block(&mut self, n: usize, last: bool) {
+        self.slide()
+        let start = self.pos
+        let end = start + n
+        let mut seqs = List<Seq>.new()
+        let mut lits = List<u8>.new()
+        let saved_reps = self.reps
+        let mut anchor = start
+        let mut cur = start
+        while cur + MIN_MATCH <= end {
+            self.insert_upto(cur, end)
+            let (len, dist) = self.find(cur, end)
+            if len < MIN_MATCH {
+                cur = cur + 1
+                continue
+            }
+            let mut mlen = len
+            let mut mdist = dist
+            let mut at = cur
+            if self.lazy && cur + 1 + MIN_MATCH <= end {
+                self.insert_upto(cur + 1, end)
+                let (l2, d2) = self.find(cur + 1, end)
+                if l2 > len + 1 {
+                    mlen = l2
+                    mdist = d2
+                    at = cur + 1
+                }
+            }
+            lits.extend_from_slice(self.buf[anchor..at])
+            let ll = at - anchor
+            let ov = self.offset_value(mdist, ll)
+            seqs.push(Seq { ll: ll as u32, ov: ov, ml: mlen as u32 })
+            cur = at + mlen
+            anchor = cur
+        }
+        lits.extend_from_slice(self.buf[anchor..end])
+        let mut body = List<u8>.new()
+        literals_section(lits.as_slice(), &mut body)
+        sequences_section(seqs.as_slice(), &mut body)
+        let header_last: u32 = if last { 1 } else { 0 }
+        if body.len() >= n || body.len() > BLOCK {
+            // Not smaller: store it, and forget the repeat offsets this block would have set.
+            self.reps = saved_reps
+            let all_same = n > 0 && is_run(self.buf[start..end])
+            if all_same {
+                let h = header_last | (1 << 1) | ((n as u32) << 3)
+                push_u24(&mut self.out, h)
+                let b = self.buf[start]
+                self.out.push(b)
+            } else {
+                let h = header_last | ((n as u32) << 3)
+                push_u24(&mut self.out, h)
+                self.out.extend_from_slice(self.buf[start..end])
+            }
+        } else {
+            let h = header_last | (2 << 1) | ((body.len() as u32) << 3)
+            push_u24(&mut self.out, h)
+            self.out.extend_from_slice(body.as_slice())
+        }
+        self.insert_upto(end, end)
+        self.pos = end
+    }
+
+    /// Drops history no match can reach, keeping positions in the chains consistent.
+    priv fn slide(&mut self) {
+        let window: usize = 1 << (self.wlog as usize)
+        if self.pos < 2 * window || self.pos - window < self.buf.len() / 2 {
+            return
+        }
+        let cut = (self.pos - window) & !(window - 1)
+        if cut == 0 {
+            return
+        }
+        let tail = self.buf.split_off(cut)
+        self.buf = tail
+        self.pos = self.pos - cut
+        self.hashed = if self.hashed > cut { self.hashed - cut } else { 0 }
+        let c = cut as u32
+        let mut i: usize = 0
+        while i < self.head.len() {
+            let v = self.head[i]
+            self.head[i] = if v > c { v - c } else { 0 }
+            i = i + 1
+        }
+        i = 0
+        while i < self.chain.len() {
+            let v = self.chain[i]
+            self.chain[i] = if v > c { v - c } else { 0 }
+            i = i + 1
+        }
+    }
+}
+
+priv fn is_run(data: [u8]): bool {
+    let mut i: usize = 1
+    while i < data.len() {
+        if data[i] != data[0] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn push_u24(out: &mut List<u8>, v: u32) {
+    out.push(v as u8)
+    out.push((v >> 8) as u8)
+    out.push((v >> 16) as u8)
+}
+
+priv fn push_u32_le(out: &mut List<u8>, v: u32) {
+    out.push(v as u8)
+    out.push((v >> 8) as u8)
+    out.push((v >> 16) as u8)
+    out.push((v >> 24) as u8)
+}
+
+/// Compresses all of `data` into one frame.
+priv fn encode_all(data: [u8], level: u32): List<u8> {
+    let mut enc = ZstdEncoder.new(level, Option.Some(data.len() as u64))
+    enc.feed(data)
+    enc.finish()
+    let mut out = List<u8>.new()
+    enc.take_output(&mut out)
+    out
+}

@@ -1,0 +1,468 @@
+// The deflate decoder (RFC 1951; spec/compress.md, CMP5), shared by raw deflate, zlib, gzip, and zip, and its
+// Deflate64 variant (CMP5): a 64 KiB window, a 16-bit extra length on symbol 285, and distance codes 30 and 31. It decodes into a
+// `Window` in bursts: `run` stops once enough output is pending, at a symbol boundary, so a streaming reader can hand
+// it out and continue.
+
+use errors.{CompressError, corrupt, truncated}
+use huffman.{Table, build_table}
+use stream.{Bits, Input, Window}
+
+priv const LEN_BASE_DATA: [u32; 29] = [
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    13,
+    15,
+    17,
+    19,
+    23,
+    27,
+    31,
+    35,
+    43,
+    51,
+    59,
+    67,
+    83,
+    99,
+    115,
+    131,
+    163,
+    195,
+    227,
+    258,
+]
+priv static LEN_BASE: [u32; 29] = LEN_BASE_DATA
+priv const LEN_EXTRA_DATA: [u32; 29] = [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    1,
+    2,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3,
+    3,
+    4,
+    4,
+    4,
+    4,
+    5,
+    5,
+    5,
+    5,
+    0,
+]
+priv static LEN_EXTRA: [u32; 29] = LEN_EXTRA_DATA
+priv static DIST_BASE: [u32; 32] = [
+    1,
+    2,
+    3,
+    4,
+    5,
+    7,
+    9,
+    13,
+    17,
+    25,
+    33,
+    49,
+    65,
+    97,
+    129,
+    193,
+    257,
+    385,
+    513,
+    769,
+    1025,
+    1537,
+    2049,
+    3073,
+    4097,
+    6145,
+    8193,
+    12289,
+    16385,
+    24577,
+    32769,
+    49153,
+]
+priv static DIST_EXTRA: [u32; 32] = [
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    2,
+    2,
+    3,
+    3,
+    4,
+    4,
+    5,
+    5,
+    6,
+    6,
+    7,
+    7,
+    8,
+    8,
+    9,
+    9,
+    10,
+    10,
+    11,
+    11,
+    12,
+    12,
+    13,
+    13,
+    14,
+    14,
+]
+priv static CL_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+priv const FORMAT: str = "deflate"
+
+// What `run` does next.
+priv const AT_HEADER: u8 = 0
+priv const IN_STORED: u8 = 1
+priv const IN_HUFFMAN: u8 = 2
+priv const DONE: u8 = 3
+
+/// The fixed literal/length and distance codes (RFC 1951, 3.2.6); Deflate64 uses all 32 distance codes.
+priv fn fixed_tables(wide: bool): (Table, Table) {
+    let mut lens = List<u8>.with_capacity(288)
+    let mut i: usize = 0
+    while i < 288 {
+        let l: u8 = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }
+        lens.push(l)
+        i = i + 1
+    }
+    let lit = build_table(lens.as_slice(), 9).unwrap()
+    let codes: usize = if wide { 32 } else { 30 }
+    let mut dl = List<u8>.with_capacity(codes)
+    i = 0
+    while i < codes {
+        dl.push(5)
+        i = i + 1
+    }
+    let dist = build_table(dl.as_slice(), 5).unwrap()
+    (lit, dist)
+}
+
+/// A deflate stream being decoded from an input into a window.
+priv struct Inflater<R: Read> {
+    bits: Bits<R>,
+    win: Window,
+    state: u8,
+    last: bool,
+    stored_left: usize,
+    lit: Table,
+    dist: Table,
+    /// Deflate64.
+    wide: bool,
+}
+
+Inflater<R> where R: Read {
+    fn new(inp: Input<R>, one_shot: bool): Inflater<R> {
+        Inflater.with_mode(inp, one_shot, false)
+    }
+
+    /// A Deflate64 decoder when `wide`, a deflate one otherwise.
+    fn with_mode(inp: Input<R>, one_shot: bool, wide: bool): Inflater<R> {
+        let (lit, dist) = fixed_tables(wide)
+        Inflater {
+            bits: Bits.new(inp),
+            win: Window.new(if wide { 65536 } else { 32768 }, one_shot),
+            state: AT_HEADER,
+            last: false,
+            stored_left: 0,
+            lit: lit,
+            dist: dist,
+            wide: wide,
+        }
+    }
+
+    /// True once the final block has ended.
+    fn done(&self): bool {
+        self.state == DONE
+    }
+
+    /// Starts a new stream on the same input and window (the next gzip member).
+    fn restart(&mut self) {
+        self.state = AT_HEADER
+        self.last = false
+    }
+
+    /// Decodes until at least `target` bytes are pending in the window or the stream ends.
+    fn run(&mut self, target: usize): Result<(), CompressError> {
+        while self.state != DONE && self.win.pending() < target {
+            if self.state == AT_HEADER {
+                self.header()?
+            } else if self.state == IN_STORED {
+                self.stored(target)?
+            } else {
+                let ended = huffman_block(&mut self.bits, &mut self.win, &self.lit, &self.dist, target, self.wide)?
+                if ended {
+                    self.end_block()
+                }
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn end_block(&mut self) {
+        if self.last {
+            self.state = DONE
+            // The bytes after the stream (a zlib or gzip trailer) go back to the input.
+            self.bits.align()
+        } else {
+            self.state = AT_HEADER
+        }
+    }
+
+    priv fn header(&mut self): Result<(), CompressError> {
+        self.bits.need(3, FORMAT)?
+        self.last = self.bits.peek(1) == 1
+        let kind = (self.bits.peek(3) >> 1) as u8
+        self.bits.drop_bits(3)
+        if kind == 0 {
+            self.bits.align()
+            let len = self.bits.inp.u16_le(FORMAT)?
+            let nlen = self.bits.inp.u16_le(FORMAT)?
+            if len != (nlen ^ 0xffff) {
+                return Result.Err(corrupt(FORMAT, "a stored block's length does not match its complement"))
+            }
+            self.stored_left = len as usize
+            self.state = IN_STORED
+        } else if kind == 1 {
+            let (lit, dist) = fixed_tables(self.wide)
+            self.lit = lit
+            self.dist = dist
+            self.state = IN_HUFFMAN
+        } else if kind == 2 {
+            self.dynamic_header()?
+            self.state = IN_HUFFMAN
+        } else {
+            return Result.Err(corrupt(FORMAT, "reserved block type 3"))
+        }
+        Result.Ok(())
+    }
+
+    priv fn stored(&mut self, target: usize): Result<(), CompressError> {
+        let want = target - self.win.pending()
+        let n = if self.stored_left < want { self.stored_left } else { want }
+        self.bits.inp.read_into(&mut self.win.buf, n, FORMAT)?
+        self.stored_left = self.stored_left - n
+        if self.stored_left == 0 {
+            self.end_block()
+        }
+        Result.Ok(())
+    }
+
+    priv fn dynamic_header(&mut self): Result<(), CompressError> {
+        let hlit = (self.bits.bits(5, FORMAT)? as usize) + 257
+        let hdist = (self.bits.bits(5, FORMAT)? as usize) + 1
+        let hclen = (self.bits.bits(4, FORMAT)? as usize) + 4
+        if hlit > 286 || hdist > (if self.wide { 32 } else { 30 }) {
+            return Result.Err(corrupt(FORMAT, "too many length or distance codes"))
+        }
+        let mut cl: [u8; 19] = [0; 19]
+        let mut i: usize = 0
+        while i < hclen {
+            cl[CL_ORDER[i]] = self.bits.bits(3, FORMAT)? as u8
+            i = i + 1
+        }
+        let cl_table = match build_table(cl[0..19], 7) {
+            Option.Some(t) => t,
+            Option.None => { return Result.Err(corrupt(FORMAT, "invalid code-length code")) }
+        }
+        let total = hlit + hdist
+        let mut lens = List<u8>.with_capacity(total)
+        while lens.len() < total {
+            let sym = decode_symbol(&mut self.bits, &cl_table)?
+            if sym < 16 {
+                lens.push(sym as u8)
+                continue
+            }
+            let mut repeat: usize = 0
+            let mut value: u8 = 0
+            if sym == 16 {
+                if lens.len() == 0 {
+                    return Result.Err(corrupt(FORMAT, "a repeat code with no previous length"))
+                }
+                value = lens[lens.len() - 1]
+                repeat = 3 + (self.bits.bits(2, FORMAT)? as usize)
+            } else if sym == 17 {
+                repeat = 3 + (self.bits.bits(3, FORMAT)? as usize)
+            } else {
+                repeat = 11 + (self.bits.bits(7, FORMAT)? as usize)
+            }
+            if lens.len() + repeat > total {
+                return Result.Err(corrupt(FORMAT, "code lengths overflow the table"))
+            }
+            while repeat > 0 {
+                lens.push(value)
+                repeat = repeat - 1
+            }
+        }
+        if lens[256] == 0 {
+            return Result.Err(corrupt(FORMAT, "no end-of-block code"))
+        }
+        self.lit = match build_table(lens[0..hlit], 10) {
+            Option.Some(t) => t,
+            Option.None => { return Result.Err(corrupt(FORMAT, "invalid literal/length code")) }
+        }
+        self.dist = match build_table(lens[hlit..total], 8) {
+            Option.Some(t) => t,
+            Option.None => { return Result.Err(corrupt(FORMAT, "invalid distance code")) }
+        }
+        Result.Ok(())
+    }
+}
+
+/// Decodes one symbol of `table` (slow path, for headers).
+priv fn decode_symbol<R: Read>(bits: &mut Bits<R>, table: &Table): Result<u32, CompressError> {
+    if bits.n < 15 {
+        bits.refill()?
+    }
+    let t = table.entries.as_slice()
+    let mut e = t[(bits.acc & ((1 << (table.primary as u64)) - 1)) as usize]
+    if (e & 0x100) != 0 {
+        let sub = (bits.acc >> (table.primary as u64)) & ((1 << ((e & 0xff) as u64)) - 1)
+        e = t[((e >> 16) as usize) + (sub as usize)]
+    }
+    let len = e & 0xff
+    if len == 0 || len > bits.n {
+        if bits.n < 15 {
+            return Result.Err(truncated(FORMAT))
+        }
+        return Result.Err(corrupt(FORMAT, "invalid Huffman code"))
+    }
+    bits.drop_bits(len)
+    Result.Ok(e >> 16)
+}
+
+/// Decodes the symbols of a Huffman block until it ends (true) or `target` bytes are pending (false).
+priv fn huffman_block<R: Read>(
+    bits: &mut Bits<R>,
+    win: &mut Window,
+    lit: &Table,
+    dist: &Table,
+    target: usize,
+    wide: bool,
+): Result<
+    bool,
+    CompressError,
+> {
+    let lt = lit.entries.as_slice()
+    let dt = dist.entries.as_slice()
+    let lp = lit.primary as u64
+    let dp = dist.primary as u64
+    let lmask: u64 = (1 << lp) - 1
+    let dmask: u64 = (1 << dp) - 1
+    let stop = if target > usize.MAX - win.out { usize.MAX } else { win.out + target }
+    while win.buf.len() < stop {
+        if bits.n < 48 {
+            bits.refill()?
+        }
+        let mut e = lt[(bits.acc & lmask) as usize]
+        if (e & 0x100) != 0 {
+            e = lt[((e >> 16) as usize) + (((bits.acc >> lp) & ((1 << ((e & 0xff) as u64)) - 1)) as usize)]
+        }
+        let len = e & 0xff
+        if len == 0 || len > bits.n {
+            if bits.n < 15 {
+                return Result.Err(truncated(FORMAT))
+            }
+            return Result.Err(corrupt(FORMAT, "invalid literal/length code"))
+        }
+        bits.acc = bits.acc >> (len as u64)
+        bits.n = bits.n - len
+        let sym = e >> 16
+        if sym < 256 {
+            win.buf.push(sym as u8)
+            continue
+        }
+        if sym == 256 {
+            return Result.Ok(true)
+        }
+        let li = (sym - 257) as usize
+        if li >= 29 {
+            return Result.Err(corrupt(FORMAT, "invalid length symbol"))
+        }
+        // Deflate64's symbol 285 is a length of 3 plus 16 extra bits, not 258.
+        let long = wide && li == 28
+        let le: u32 = if long { 16 } else { LEN_EXTRA[li] }
+        if le > bits.n {
+            return Result.Err(truncated(FORMAT))
+        }
+        let base: u32 = if long { 3 } else { LEN_BASE[li] }
+        let length = (base + ((bits.acc & ((1 << (le as u64)) - 1)) as u32)) as usize
+        bits.acc = bits.acc >> (le as u64)
+        bits.n = bits.n - le
+        if bits.n < 28 {
+            bits.refill()?
+        }
+        let mut d = dt[(bits.acc & dmask) as usize]
+        if (d & 0x100) != 0 {
+            d = dt[((d >> 16) as usize) + (((bits.acc >> dp) & ((1 << ((d & 0xff) as u64)) - 1)) as usize)]
+        }
+        let dlen = d & 0xff
+        if dlen == 0 || dlen > bits.n {
+            if bits.n < 15 {
+                return Result.Err(truncated(FORMAT))
+            }
+            return Result.Err(corrupt(FORMAT, "invalid distance code"))
+        }
+        bits.acc = bits.acc >> (dlen as u64)
+        bits.n = bits.n - dlen
+        let ds = (d >> 16) as usize
+        if ds >= (if wide { 32 } else { 30 }) {
+            return Result.Err(corrupt(FORMAT, "invalid distance symbol"))
+        }
+        let de = DIST_EXTRA[ds]
+        if de > bits.n {
+            bits.refill()?
+            if de > bits.n {
+                return Result.Err(truncated(FORMAT))
+            }
+        }
+        let distance = (DIST_BASE[ds] + ((bits.acc & ((1 << (de as u64)) - 1)) as u32)) as usize
+        bits.acc = bits.acc >> (de as u64)
+        bits.n = bits.n - de
+        let have = win.buf.len()
+        if distance > have {
+            return Result.Err(corrupt(FORMAT, "a distance reaches before the start of the output"))
+        }
+        let from = have - distance
+        win.buf.reserve(length)
+        let mut i: usize = 0
+        while i < length {
+            let b = win.buf[from + i]
+            win.buf.push(b)
+            i = i + 1
+        }
+    }
+    Result.Ok(false)
+}

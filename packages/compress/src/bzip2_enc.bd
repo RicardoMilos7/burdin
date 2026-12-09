@@ -1,0 +1,596 @@
+// The bzip2 encoder (spec/compress.md, CMP16): the first run-length stage into blocks of up to `level` x 100,000
+// bytes, the Burrows-Wheeler transform (rotations sorted by prefix doubling with counting sorts), the MTF and
+// zero-run stages, and two to six Huffman tables chosen per 50 symbols the way bzip2 does.
+
+use std.mem
+
+use bzip2_dec.CRC_MSB
+use huffman.code_lengths
+
+/// An MSB-first bit writer.
+priv struct MsbWriter {
+    out: List<u8>,
+    acc: u64,
+    n: u32,
+}
+
+MsbWriter {
+    fn new(): MsbWriter {
+        MsbWriter { out: List<u8>.new(), acc: 0, n: 0 }
+    }
+
+    /// Writes the low `k` bits of `v` (at most 32), high bit first.
+    fn put(&mut self, v: u32, k: u32) {
+        self.acc = (self.acc << (k as u64)) | ((v as u64) & ((1 << (k as u64)) - 1))
+        self.n = self.n + k
+        while self.n >= 8 {
+            self.n = self.n - 8
+            self.out.push((self.acc >> (self.n as u64)) as u8)
+        }
+    }
+
+    /// Pads with zero bits to a byte boundary.
+    fn align(&mut self) {
+        if self.n > 0 {
+            let pad = 8 - self.n
+            self.put(0, pad)
+        }
+    }
+}
+
+/// The Burrows-Wheeler transform of `block` (its rotations sorted): the last column and the row of the block itself.
+priv fn bwt(block: [u8]): (List<u8>, usize) {
+    let n = block.len()
+    let mut sa = List<u32>.with_capacity(n)
+    let mut rank = List<u32>.with_capacity(n)
+    let mut tmp = List<u32>.with_capacity(n)
+    let mut i: usize = 0
+    while i < n {
+        sa.push(0)
+        rank.push(block[i] as u32)
+        tmp.push(0)
+        i = i + 1
+    }
+    // Sort by the first byte.
+    let mut count = List<u32>.new()
+    let mut k: usize = 0
+    while k < 257 {
+        count.push(0)
+        k = k + 1
+    }
+    i = 0
+    while i < n {
+        let b = block[i] as usize
+        count[b + 1] = count[b + 1] + 1
+        i = i + 1
+    }
+    k = 1
+    while k < 257 {
+        count[k] = count[k] + count[k - 1]
+        k = k + 1
+    }
+    i = 0
+    while i < n {
+        let b = block[i] as usize
+        sa[count[b] as usize] = i as u32
+        count[b] = count[b] + 1
+        i = i + 1
+    }
+    // Ranks by the first byte: the number of distinct first bytes before.
+    let mut classes: u32 = 0
+    i = 0
+    while i < n {
+        if i > 0 && block[sa[i] as usize] != block[sa[i - 1] as usize] {
+            classes = classes + 1
+        }
+        tmp[sa[i] as usize] = classes
+        i = i + 1
+    }
+    mem.swap(&mut rank, &mut tmp)
+    classes = classes + 1
+    // Double the sorted prefix length until every rotation has its own rank.
+    let mut h: usize = 1
+    let mut order = List<u32>.with_capacity(n)
+    i = 0
+    while i < n {
+        order.push(0)
+        i = i + 1
+    }
+    let mut buckets = List<u32>.new()
+    while (classes as usize) < n && h < n {
+        // Order by the second key (the rank `h` ahead): shift the current order back by `h`.
+        i = 0
+        while i < n {
+            let s = sa[i] as usize
+            order[i] = (if s >= h { s - h } else { s + n - h }) as u32
+            i = i + 1
+        }
+        // Stable counting sort by the first key.
+        buckets.clear()
+        k = 0
+        while k <= (classes as usize) {
+            buckets.push(0)
+            k = k + 1
+        }
+        i = 0
+        while i < n {
+            let r = rank[order[i] as usize] as usize
+            buckets[r + 1] = buckets[r + 1] + 1
+            i = i + 1
+        }
+        k = 1
+        while k <= (classes as usize) {
+            buckets[k] = buckets[k] + buckets[k - 1]
+            k = k + 1
+        }
+        i = 0
+        while i < n {
+            let s = order[i]
+            let r = rank[s as usize] as usize
+            sa[buckets[r] as usize] = s
+            buckets[r] = buckets[r] + 1
+            i = i + 1
+        }
+        // New ranks from the pairs.
+        classes = 0
+        i = 0
+        while i < n {
+            if i > 0 {
+                let a = sa[i - 1] as usize
+                let b = sa[i] as usize
+                let a2 = if a + h < n { a + h } else { a + h - n }
+                let b2 = if b + h < n { b + h } else { b + h - n }
+                if rank[a] != rank[b] || rank[a2] != rank[b2] {
+                    classes = classes + 1
+                }
+            }
+            tmp[sa[i] as usize] = classes
+            i = i + 1
+        }
+        mem.swap(&mut rank, &mut tmp)
+        classes = classes + 1
+        h = h * 2
+    }
+    let mut last = List<u8>.with_capacity(n)
+    let mut orig: usize = 0
+    i = 0
+    while i < n {
+        let s = sa[i] as usize
+        if s == 0 {
+            orig = i
+            last.push(block[n - 1])
+        } else {
+            last.push(block[s - 1])
+        }
+        i = i + 1
+    }
+    (last, orig)
+}
+
+/// Writes one block of the first-stage data `block` whose original bytes have CRC `crc`.
+priv fn write_block(w: &mut MsbWriter, block: [u8], crc: u32) {
+    let (last, orig) = bwt(block)
+    // The bytes in use, and their positions in the MTF alphabet.
+    let mut in_use: [bool; 256] = [false; 256]
+    let mut i: usize = 0
+    while i < block.len() {
+        in_use[block[i] as usize] = true
+        i = i + 1
+    }
+    let mut unseq: [u8; 256] = [0; 256]
+    let mut used: usize = 0
+    i = 0
+    while i < 256 {
+        if in_use[i] {
+            unseq[i] = used as u8
+            used = used + 1
+        }
+        i = i + 1
+    }
+    let eob = (used + 1) as u16
+    let alpha = used + 2
+    // MTF and zero runs.
+    let mut mtf = List<u8>.with_capacity(256)
+    i = 0
+    while i < used {
+        mtf.push(i as u8)
+        i = i + 1
+    }
+    let mut syms = List<u16>.with_capacity(last.len() + 1)
+    let mut zeros: usize = 0
+    i = 0
+    while i < last.len() {
+        let v = unseq[last[i] as usize]
+        if mtf[0] == v {
+            zeros = zeros + 1
+        } else {
+            if zeros > 0 {
+                push_run(&mut syms, zeros)
+                zeros = 0
+            }
+            let mut j: usize = 1
+            let mut prev = mtf[0]
+            mtf[0] = v
+            while mtf[j] != v {
+                let t = mtf[j]
+                mtf[j] = prev
+                prev = t
+                j = j + 1
+            }
+            mtf[j] = prev
+            syms.push((j + 1) as u16)
+        }
+        i = i + 1
+    }
+    if zeros > 0 {
+        push_run(&mut syms, zeros)
+    }
+    syms.push(eob)
+    // Huffman tables and selectors.
+    let nsym = syms.len()
+    let groups: usize = if nsym < 200 {
+        2
+    } else if nsym < 600 {
+        3
+    } else if nsym < 1200 {
+        4
+    } else if nsym < 2400 {
+        5
+    } else {
+        6
+    }
+    let mut freq = List<u32>.with_capacity(alpha)
+    i = 0
+    while i < alpha {
+        freq.push(0)
+        i = i + 1
+    }
+    i = 0
+    while i < nsym {
+        let s = syms[i] as usize
+        freq[s] = freq[s] + 1
+        i = i + 1
+    }
+    let mut lens = List<List<u8>>.new()
+    // Initial tables: contiguous ranges of the alphabet with roughly equal shares of the symbols.
+    let mut remaining = nsym as u32
+    let mut gs: usize = 0
+    let mut t = groups
+    while t > 0 {
+        let target = remaining / (t as u32)
+        let mut ge = gs
+        let mut acc: u32 = 0
+        while acc < target && ge < alpha {
+            acc = acc + freq[ge]
+            ge = ge + 1
+        }
+        if ge > gs + 1 && t != groups && t != 1 && ((groups - t) % 2) == 1 {
+            ge = ge - 1
+            acc = acc - freq[ge]
+        }
+        let mut l = List<u8>.with_capacity(alpha)
+        let mut v: usize = 0
+        while v < alpha {
+            l.push(if v >= gs && v < ge { 0 } else { 15 })
+            v = v + 1
+        }
+        lens.push(l)
+        remaining = remaining - acc
+        gs = ge
+        t = t - 1
+    }
+    let mut selectors = List<u8>.new()
+    let mut iter = 0
+    while iter < 4 {
+        selectors.clear()
+        let mut rfreq = List<List<u32>>.new()
+        t = 0
+        while t < groups {
+            let mut f = List<u32>.with_capacity(alpha)
+            let mut v: usize = 0
+            while v < alpha {
+                f.push(0)
+                v = v + 1
+            }
+            rfreq.push(f)
+            t = t + 1
+        }
+        let mut start: usize = 0
+        while start < nsym {
+            let end = if start + 50 < nsym { start + 50 } else { nsym }
+            let mut best: usize = 0
+            let mut best_cost: u32 = u32.MAX
+            t = 0
+            while t < groups {
+                let mut cost: u32 = 0
+                let mut k = start
+                while k < end {
+                    cost = cost + (lens[t][syms[k] as usize] as u32)
+                    k = k + 1
+                }
+                if cost < best_cost {
+                    best_cost = cost
+                    best = t
+                }
+                t = t + 1
+            }
+            selectors.push(best as u8)
+            let mut k = start
+            while k < end {
+                let s = syms[k] as usize
+                rfreq[best][s] = rfreq[best][s] + 1
+                k = k + 1
+            }
+            start = end
+        }
+        t = 0
+        while t < groups {
+            let mut f = rfreq[t].clone()
+            let mut v: usize = 0
+            while v < alpha {
+                if f[v] == 0 {
+                    f[v] = 1
+                }
+                v = v + 1
+            }
+            lens[t] = code_lengths(f.as_slice(), 17)
+            t = t + 1
+        }
+        iter = iter + 1
+    }
+    // The block header.
+    w.put(0x314159, 24)
+    w.put(0x265359, 24)
+    w.put(crc, 32)
+    w.put(0, 1)
+    w.put(orig as u32, 24)
+    let mut groups16: u32 = 0
+    i = 0
+    while i < 16 {
+        let mut seen = false
+        let mut j: usize = 0
+        while j < 16 {
+            if in_use[i * 16 + j] {
+                seen = true
+            }
+            j = j + 1
+        }
+        if seen {
+            groups16 = groups16 | (0x8000 >> (i as u32))
+        }
+        i = i + 1
+    }
+    w.put(groups16, 16)
+    i = 0
+    while i < 16 {
+        if (groups16 & (0x8000 >> (i as u32))) != 0 {
+            let mut bitsv: u32 = 0
+            let mut j: usize = 0
+            while j < 16 {
+                if in_use[i * 16 + j] {
+                    bitsv = bitsv | (0x8000 >> (j as u32))
+                }
+                j = j + 1
+            }
+            w.put(bitsv, 16)
+        }
+        i = i + 1
+    }
+    w.put(groups as u32, 3)
+    w.put(selectors.len() as u32, 15)
+    let mut order = List<u8>.new()
+    t = 0
+    while t < groups {
+        order.push(t as u8)
+        t = t + 1
+    }
+    i = 0
+    while i < selectors.len() {
+        let v = selectors[i]
+        let mut j: usize = 0
+        while order[j] != v {
+            j = j + 1
+        }
+        let mut m = j
+        while m > 0 {
+            order[m] = order[m - 1]
+            m = m - 1
+        }
+        order[0] = v
+        let mut k: usize = 0
+        while k < j {
+            w.put(1, 1)
+            k = k + 1
+        }
+        w.put(0, 1)
+        i = i + 1
+    }
+    // The code lengths, delta-coded.
+    let mut codes = List<List<u32>>.new()
+    t = 0
+    while t < groups {
+        let l = lens[t].as_slice()
+        let mut cur = l[0] as u32
+        w.put(cur, 5)
+        let mut v: usize = 0
+        while v < alpha {
+            let want = l[v] as u32
+            while cur < want {
+                w.put(2, 2)
+                cur = cur + 1
+            }
+            while cur > want {
+                w.put(3, 2)
+                cur = cur - 1
+            }
+            w.put(0, 1)
+            v = v + 1
+        }
+        codes.push(canonical_codes(l))
+        t = t + 1
+    }
+    // The symbols.
+    let mut start: usize = 0
+    let mut s: usize = 0
+    while start < nsym {
+        let end = if start + 50 < nsym { start + 50 } else { nsym }
+        let g = selectors[s] as usize
+        let l = lens[g].as_slice()
+        let c = codes[g].as_slice()
+        let mut k = start
+        while k < end {
+            let sym = syms[k] as usize
+            w.put(c[sym], l[sym] as u32)
+            k = k + 1
+        }
+        start = end
+        s = s + 1
+    }
+}
+
+/// Appends a run of `n` zeros as RUNA (0) and RUNB (1) symbols, bijective base 2.
+priv fn push_run(syms: &mut List<u16>, n: usize) {
+    let mut z = n - 1
+    loop {
+        syms.push(if (z & 1) == 1 { 1 } else { 0 })
+        if z < 2 {
+            break
+        }
+        z = (z - 2) / 2
+    }
+}
+
+/// The canonical MSB-first codes of `lengths`.
+priv fn canonical_codes(lengths: [u8]): List<u32> {
+    let mut count: [u32; 21] = [0; 21]
+    let mut i: usize = 0
+    while i < lengths.len() {
+        let l = lengths[i] as usize
+        count[l] = count[l] + 1
+        i = i + 1
+    }
+    count[0] = 0
+    let mut next: [u32; 21] = [0; 21]
+    let mut code: u32 = 0
+    let mut l: usize = 1
+    while l <= 20 {
+        code = (code + count[l - 1]) << 1
+        next[l] = code
+        l = l + 1
+    }
+    let mut codes = List<u32>.with_capacity(lengths.len())
+    i = 0
+    while i < lengths.len() {
+        let len = lengths[i] as usize
+        codes.push(next[len])
+        next[len] = next[len] + 1
+        i = i + 1
+    }
+    codes
+}
+
+/// A bzip2 stream being written: the first-stage block being filled, the open run, and the CRCs.
+priv struct Bzip2Encoder {
+    level: u32,
+    max: usize,
+    block: List<u8>,
+    run_byte: u32,
+    run_len: u32,
+    crc: u32,
+    combined: u32,
+    w: MsbWriter,
+}
+
+Bzip2Encoder {
+    fn new(level: u32): Bzip2Encoder {
+        let lv: u32 = if level < 1 { 1 } else if level > 9 { 9 } else { level }
+        let mut w = MsbWriter.new()
+        w.put(0x425A68, 24)
+        w.put(0x30 + lv, 8)
+        Bzip2Encoder {
+            level: lv,
+            max: (lv as usize) * 100000 - 19,
+            block: List<u8>.new(),
+            run_byte: 256,
+            run_len: 0,
+            crc: 0xFFFFFFFF,
+            combined: 0,
+            w: w,
+        }
+    }
+
+    fn feed(&mut self, data: [u8]) {
+        let mut i: usize = 0
+        while i < data.len() {
+            let b = data[i] as u32
+            if b == self.run_byte && self.run_len < 255 {
+                self.run_len = self.run_len + 1
+            } else {
+                self.end_run()
+                self.run_byte = b
+                self.run_len = 1
+            }
+            i = i + 1
+        }
+    }
+
+    /// Moves the open run into the block, and writes the block when it is full.
+    priv fn end_run(&mut self) {
+        if self.run_len == 0 {
+            return
+        }
+        let b = self.run_byte as u8
+        let mut k: u32 = 0
+        while k < self.run_len {
+            self.crc = (self.crc << 8) ^ CRC_MSB[((self.crc >> 24) ^ self.run_byte) as usize]
+            k = k + 1
+        }
+        let n = if self.run_len < 4 { self.run_len } else { 4 }
+        k = 0
+        while k < n {
+            self.block.push(b)
+            k = k + 1
+        }
+        if self.run_len >= 4 {
+            self.block.push((self.run_len - 4) as u8)
+        }
+        self.run_len = 0
+        self.run_byte = 256
+        if self.block.len() >= self.max {
+            self.write_block()
+        }
+    }
+
+    /// Writes the block so far, if any.
+    priv fn write_block(&mut self) {
+        if self.block.len() == 0 {
+            return
+        }
+        let crc = !self.crc
+        write_block(&mut self.w, self.block.as_slice(), crc)
+        self.combined = ((self.combined << 1) | (self.combined >> 31)) ^ crc
+        self.block.clear()
+        self.crc = 0xFFFFFFFF
+    }
+
+    /// Ends the current block, so everything fed so far can be decoded.
+    fn flush(&mut self) {
+        self.end_run()
+        self.write_block()
+    }
+
+    /// Ends the stream.
+    fn finish(&mut self) {
+        self.flush()
+        self.w.put(0x177245, 24)
+        self.w.put(0x385090, 24)
+        self.w.put(self.combined, 32)
+        self.w.align()
+    }
+
+    /// Appends the bytes written so far to `dst`.
+    fn take_output(&mut self, dst: &mut List<u8>) {
+        dst.extend_from_slice(self.w.out.as_slice())
+        self.w.out.clear()
+    }
+}

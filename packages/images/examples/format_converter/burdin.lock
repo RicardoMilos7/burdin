@@ -3,6 +3,13 @@
 version = 1
 
 [[package]]
+name = "compress"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:33430d28d67e4ea0b00c93c6cf60d57eae8ad927709389752185a02af2c27bef"
+dependencies = []
+
+[[package]]
 name = "format_converter"
 version = "0.1.0"
 dependencies = ["images"]
@@ -11,5 +18,5 @@ dependencies = ["images"]
 name = "images"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:30eec00c9fa899a3d7b43f5dcfb41ef18e80824c178cfe313b34228941085562"
-dependencies = []
+checksum = "sha256:f038d56faa799111241f51dad241ecbbcb6049875c839a4e67216a88a398dafd"
+dependencies = ["compress"]

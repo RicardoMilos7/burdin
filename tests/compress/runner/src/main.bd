@@ -1,0 +1,446 @@
+use std.env
+use std.fs
+
+// The fixture runner behind tests/check_compress.py (issue #265; spec/compress.md, CMP18).
+//
+//     cmpkat kat <fixtures>                 decode every vector of vectors.txt, whole and through the streaming reader
+//     cmpkat checksums <fixtures>           compute every checksum of checksums.kat
+//     cmpkat roundtrip <fixtures> <out>     compress every input with every encoder, whole and through the streaming
+//                                           writer, decode it back, and leave the compressed files in <out>
+//     cmpkat decode <codec> <in> <out>      decode one file (the check script uses it on a damaged copy)
+//
+// For each case the runner prints `name: ok` or `name: FAIL ...`, then `cases=N failures=M`.
+
+use compress
+use compress.{
+    BrotliReader,
+    Bzip2Reader,
+    Bzip2Writer,
+    CompressError,
+    Deflate64Reader,
+    DeflateReader,
+    DeflateWriter,
+    GzipReader,
+    GzipWriter,
+    Lz4Reader,
+    Lz4Writer,
+    LzmaReader,
+    LzwReader,
+    LzwWriter,
+    SnappyReader,
+    SnappyWriter,
+    XzReader,
+    ZlibReader,
+    ZlibWriter,
+    ZstdReader,
+    ZstdWriter,
+}
+use compress.brotli
+use compress.bzip2
+use compress.checksum
+use compress.deflate
+use compress.deflate64
+use compress.gzip
+use compress.lz4
+use compress.lzma
+use compress.lzw
+use compress.snappy
+use compress.xz
+use compress.zlib
+use compress.zstd
+
+struct Tally {
+    cases: i32,
+    failures: i32,
+}
+
+Tally {
+    fn check(&mut self, name: str, ok: bool, detail: str) {
+        self.cases = self.cases + 1
+        if ok {
+            println("{}: ok", name)
+        } else {
+            self.failures = self.failures + 1
+            println("{}: FAIL {}", name, detail)
+        }
+    }
+}
+
+fn decode(codec: str, data: [u8]): Result<List<u8>, CompressError> {
+    if codec == "gzip" {
+        gzip.decompress(data)
+    } else if codec == "zlib" {
+        zlib.decompress(data)
+    } else if codec == "deflate" {
+        deflate.decompress(data)
+    } else if codec == "deflate64" {
+        deflate64.decompress(data)
+    } else if codec == "zstd" {
+        zstd.decompress(data)
+    } else if codec == "lz4" {
+        lz4.decompress(data)
+    } else if codec == "lz4block" {
+        lz4.decompress_block(data, 1 << 20)
+    } else if codec == "snappy" {
+        snappy.decompress(data)
+    } else if codec == "snappyframed" {
+        snappy.decompress_framed(data)
+    } else if codec == "brotli" {
+        brotli.decompress(data)
+    } else if codec == "xz" {
+        xz.decompress(data)
+    } else if codec == "lzma" {
+        lzma.decompress(data)
+    } else if codec == "bzip2" {
+        bzip2.decompress(data)
+    } else if codec == "lzw" {
+        lzw.decompress(data)
+    } else {
+        panic("unknown codec")
+    }
+}
+
+fn drain<R: Read>(r: &mut R, chunk: usize): Result<List<u8>, IoError> {
+    let mut out = List<u8>.new()
+    while r.read(&mut out, chunk)? > 0 {}
+    Result.Ok(out)
+}
+
+/// Decodes through the codec's streaming reader, `chunk` bytes per read. `Option.None` when the codec has none.
+fn stream(codec: str, data: List<u8>, chunk: usize): Option<Result<List<u8>, IoError>> {
+    let c = Cursor.new(data)
+    if codec == "gzip" {
+        let mut r = GzipReader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "zlib" {
+        let mut r = ZlibReader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "deflate" {
+        let mut r = DeflateReader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "deflate64" {
+        let mut r = Deflate64Reader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "zstd" {
+        let mut r = ZstdReader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "lz4" {
+        let mut r = Lz4Reader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "snappyframed" {
+        let mut r = SnappyReader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "brotli" {
+        let mut r = BrotliReader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "xz" {
+        let mut r = XzReader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "lzma" {
+        let mut r = LzmaReader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "bzip2" {
+        let mut r = Bzip2Reader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else if codec == "lzw" {
+        let mut r = LzwReader.new(c)
+        Option.Some(drain(&mut r, chunk))
+    } else {
+        Option.None
+    }
+}
+
+fn read_file(path: str): List<u8> {
+    match fs.read(path) {
+        Result.Ok(data) => data,
+        Result.Err(e) => panic("cannot read {path}: {e}"),
+    }
+}
+
+fn kat(t: &mut Tally, dir: str) {
+    let text = read_to_string("{dir}/vectors.txt").unwrap()
+    for line in text.lines() {
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let p: List<String> = line.split("|").collect()
+        let name = p[0].as_str()
+        let codec = p[1].as_str()
+        let packed = read_file("{dir}/vectors/{p[3]}")
+        let whole = decode(codec, packed.as_slice())
+        if p[2] == "!error" {
+            t.check(name, whole.is_err(), "a damaged vector decoded")
+            for chunk in [7 as usize, 65536] {
+                match stream(codec, packed.clone(), chunk) {
+                    Option.Some(r) => t.check(
+                        "{name}_stream{chunk}",
+                        r.is_err(),
+                        "the reader decoded a damaged vector",
+                    ),
+                    Option.None => {}
+                }
+            }
+            continue
+        }
+        let want = read_file("{dir}/inputs/{p[2]}")
+        match whole {
+            Result.Ok(got) => t.check(name, got == want, "decoded {got.len()} bytes, want the {want.len()} of {p[2]}"),
+            Result.Err(e) => t.check(name, false, "{e}"),
+        }
+        for chunk in [7 as usize, 65536] {
+            match stream(codec, packed.clone(), chunk) {
+                Option.Some(Result.Ok(got)) => t.check(
+                    "{name}_stream{chunk}",
+                    got == want,
+                    "the reader gave {got.len()} bytes",
+                ),
+                Option.Some(Result.Err(e)) => t.check("{name}_stream{chunk}", false, "{e}"),
+                Option.None => {}
+            }
+        }
+    }
+}
+
+fn hex(v: u64, digits: usize): String {
+    let s = format("{v:x}")
+    let mut out = String.new()
+    let mut k = s.len()
+    while k < digits {
+        out.push('0')
+        k = k + 1
+    }
+    out.push_str(s.as_str())
+    out
+}
+
+fn checksums(t: &mut Tally, dir: str) {
+    let text = read_to_string("{dir}/checksums.kat").unwrap()
+    for line in text.lines() {
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        let p: List<String> = line.split("|").collect()
+        let data = read_file("{dir}/inputs/{p[2]}")
+        let d = data.as_slice()
+        let algo = p[1].as_str()
+        let got = if algo == "crc32" {
+            hex(checksum.crc32(d) as u64, 8)
+        } else if algo == "crc32c" {
+            hex(checksum.crc32c(d) as u64, 8)
+        } else if algo == "adler32" {
+            hex(checksum.adler32(d) as u64, 8)
+        } else if algo == "crc64" {
+            hex(checksum.crc64(d), 16)
+        } else if algo.starts_with("xxh32:") {
+            let seed = u32.parse(algo[6..algo.len()]).unwrap()
+            hex(checksum.xxh32(d, seed) as u64, 8)
+        } else if algo.starts_with("xxh64:") {
+            let seed = u64.parse(algo[6..algo.len()]).unwrap()
+            hex(checksum.xxh64(d, seed), 16)
+        } else {
+            panic("unknown checksum")
+        }
+        t.check(p[0].as_str(), got == p[3], "got {got}, want {p[3]}")
+    }
+}
+
+fn encode(codec: str, data: [u8], level: u32): List<u8> {
+    if codec == "gzip" {
+        gzip.compress(data, level)
+    } else if codec == "zlib" {
+        zlib.compress(data, level)
+    } else if codec == "deflate" {
+        deflate.compress(data, level)
+    } else if codec == "zstd" {
+        zstd.compress(data, level)
+    } else if codec == "lz4" {
+        lz4.compress(data, level)
+    } else if codec == "lz4block" {
+        lz4.compress_block(data, level)
+    } else if codec == "snappy" {
+        snappy.compress(data)
+    } else if codec == "snappyframed" {
+        snappy.compress_framed(data)
+    } else if codec == "bzip2" {
+        bzip2.compress(data, level)
+    } else if codec == "lzw" {
+        lzw.compress(data, level)
+    } else {
+        panic("unknown encoder")
+    }
+}
+
+fn feed<W: Write>(w: &mut W, data: [u8]): Result<(), IoError> {
+    // Uneven pieces, so block boundaries fall in different places than in the one-shot call.
+    let mut at: usize = 0
+    let mut step: usize = 1
+    while at < data.len() {
+        let end = if at + step > data.len() { data.len() } else { at + step }
+        w.write_all(data[at..end])?
+        at = end
+        step = step * 3 + 1
+    }
+    w.flush()
+}
+
+/// Compresses through the codec's streaming writer. `Option.None` when the codec has none.
+fn write_stream(codec: str, data: [u8], level: u32): Option<Result<List<u8>, AnyError>> {
+    if codec == "gzip" {
+        Option.Some(written_gzip(data, level))
+    } else if codec == "zlib" {
+        Option.Some(written_zlib(data, level))
+    } else if codec == "deflate" {
+        Option.Some(written_deflate(data, level))
+    } else if codec == "zstd" {
+        Option.Some(written_zstd(data, level))
+    } else if codec == "lz4" {
+        Option.Some(written_lz4(data, level))
+    } else if codec == "snappyframed" {
+        Option.Some(written_snappyframed(data, level))
+    } else if codec == "bzip2" {
+        Option.Some(written_bzip2(data, level))
+    } else if codec == "lzw" {
+        Option.Some(written_lzw(data, level))
+    } else {
+        Option.None
+    }
+}
+
+fn written_gzip(data: [u8], level: u32): Result<List<u8>, AnyError> {
+    let mut w = GzipWriter.with_level(Cursor.empty(), level)
+    feed(&mut w, data)?
+    Result.Ok(w.finish()?.into_inner())
+}
+
+fn written_zlib(data: [u8], level: u32): Result<List<u8>, AnyError> {
+    let mut w = ZlibWriter.with_level(Cursor.empty(), level)
+    feed(&mut w, data)?
+    Result.Ok(w.finish()?.into_inner())
+}
+
+fn written_deflate(data: [u8], level: u32): Result<List<u8>, AnyError> {
+    let mut w = DeflateWriter.with_level(Cursor.empty(), level)
+    feed(&mut w, data)?
+    Result.Ok(w.finish()?.into_inner())
+}
+
+fn written_zstd(data: [u8], level: u32): Result<List<u8>, AnyError> {
+    let mut w = ZstdWriter.with_level(Cursor.empty(), level)
+    feed(&mut w, data)?
+    Result.Ok(w.finish()?.into_inner())
+}
+
+fn written_lz4(data: [u8], level: u32): Result<List<u8>, AnyError> {
+    let mut w = Lz4Writer.with_level(Cursor.empty(), level)
+    feed(&mut w, data)?
+    Result.Ok(w.finish()?.into_inner())
+}
+
+fn written_snappyframed(data: [u8], level: u32): Result<List<u8>, AnyError> {
+    let mut w = SnappyWriter.new(Cursor.empty())
+    feed(&mut w, data)?
+    Result.Ok(w.finish()?.into_inner())
+}
+
+fn written_bzip2(data: [u8], level: u32): Result<List<u8>, AnyError> {
+    let mut w = Bzip2Writer.with_level(Cursor.empty(), level)
+    feed(&mut w, data)?
+    Result.Ok(w.finish()?.into_inner())
+}
+
+fn written_lzw(data: [u8], level: u32): Result<List<u8>, AnyError> {
+    let mut w = LzwWriter.with_max_bits(Cursor.empty(), level)
+    feed(&mut w, data)?
+    Result.Ok(w.finish()?.into_inner())
+}
+
+fn roundtrip(t: &mut Tally, dir: str, out: str) {
+    let inputs = ["empty", "one", "text", "zeros", "random", "mixed", "x86"]
+    // codec and level; for lzw the level is the largest code width.
+    let codecs = [
+        ("gzip", 0 as u32),
+        ("gzip", 1),
+        ("gzip", 6),
+        ("gzip", 9),
+        ("zlib", 1),
+        ("zlib", 6),
+        ("zlib", 9),
+        ("deflate", 0),
+        ("deflate", 4),
+        ("deflate", 9),
+        ("zstd", 1),
+        ("zstd", 3),
+        ("zstd", 9),
+        ("zstd", 19),
+        ("lz4", 1),
+        ("lz4", 9),
+        ("lz4block", 1),
+        ("lz4block", 9),
+        ("snappy", 0),
+        ("snappyframed", 0),
+        ("bzip2", 1),
+        ("bzip2", 9),
+        ("lzw", 9),
+        ("lzw", 12),
+        ("lzw", 16),
+    ]
+    for input in inputs {
+        let data = read_file("{dir}/inputs/{input}.bin")
+        for (codec, level) in codecs {
+            let name = "rt_{input}_{codec}_{level}"
+            let packed = encode(codec, data.as_slice(), level)
+            fs.write("{out}/{input}.{codec}-{level}", packed.as_slice()).unwrap()
+            match decode(codec, packed.as_slice()) {
+                Result.Ok(back) => t.check(
+                    name.as_str(),
+                    back == data,
+                    "decoded {back.len()} bytes, want {data.len()}",
+                ),
+                Result.Err(e) => t.check(name.as_str(), false, "{e}"),
+            }
+            match write_stream(codec, data.as_slice(), level) {
+                Option.Some(Result.Ok(streamed)) => {
+                    fs.write("{out}/{input}.{codec}-{level}.stream", streamed.as_slice()).unwrap()
+                    let back = decode(codec, streamed.as_slice())
+                    let ok = match back {
+                        Result.Ok(b) => b == data,
+                        Result.Err(_) => false,
+                    }
+                    t.check("{name}_writer", ok, "the writer's output does not decode to the input")
+                }
+                Option.Some(Result.Err(e)) => t.check("{name}_writer", false, "{e}"),
+                Option.None => {}
+            }
+        }
+    }
+}
+
+fn main() {
+    let args = env.args()
+    let mode = args[1].as_str()
+    if mode == "decode" {
+        let packed = read_file(args[3].as_str())
+        match decode(args[2].as_str(), packed.as_slice()) {
+            Result.Ok(data) => {
+                fs.write(args[4].as_str(), data.as_slice()).unwrap()
+                println("decoded {data.len()} bytes")
+            }
+            Result.Err(e) => {
+                println("error: {e}")
+                process.exit(1)
+            }
+        }
+        return
+    }
+    let mut t = Tally { cases: 0, failures: 0 }
+    if mode == "kat" {
+        kat(&mut t, args[2].as_str())
+    } else if mode == "checksums" {
+        checksums(&mut t, args[2].as_str())
+    } else if mode == "roundtrip" {
+        roundtrip(&mut t, args[2].as_str(), args[3].as_str())
+    } else {
+        panic("unknown mode")
+    }
+    println("cases={t.cases} failures={t.failures}")
+}

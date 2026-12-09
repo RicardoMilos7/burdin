@@ -1,0 +1,516 @@
+// LZW in the `.Z` format of Unix `compress` (spec/compress.md, CMP17): a three-byte header, then codes of 9 up to
+// `max_bits` (at most 16) bits packed LSB-first, with code 256 clearing the table in block mode. Like `compress` and
+// ncompress, each time the code width changes or the table is cleared the stream skips to the end of the current
+// group of eight codes; the decoder and the encoder both follow that rule, so `gzip -d` and ncompress read what this
+// writes.
+
+use errors.{CompressError, corrupt}
+use stream.{Bits, Input, Window, to_list}
+
+priv const FORMAT: str = "lzw"
+priv const CLEAR: u32 = 256
+// After the table fills, the encoder checks its ratio every this many input bytes and clears the table when it drops.
+priv const CHECK_GAP: u64 = 10000
+
+/// Compresses `data` into the `.Z` format with codes of at most `max_bits` bits (10 to 16, default 16), in block mode.
+/// A smaller `max_bits` is raised to 10: `compress` and `gzip` read 9-bit streams differently.
+///
+/// ```
+/// # use compress
+/// # use compress.lzw
+/// let packed = lzw.compress("TOBEORNOTTOBEORTOBEORNOT".as_bytes())
+/// assert_eq(lzw.decompress(packed.as_slice()).unwrap(), "TOBEORNOTTOBEORTOBEORNOT".as_bytes().to_list())
+/// ```
+fn compress(data: [u8], max_bits: u32 = 16): List<u8> {
+    let mut enc = LzwEncoder.new(max_bits)
+    enc.feed(data)
+    enc.finish()
+    enc.out
+}
+
+/// Decompresses `.Z` data.
+///
+/// ```
+/// # use compress
+/// # use compress.lzw
+/// // "hi\n" as `compress` writes it.
+/// let packed: [u8; 7] = [31, 157, 144, 104, 210, 40, 0]
+/// assert_eq(lzw.decompress(packed[0..7]).unwrap(), "hi\n".as_bytes().to_list())
+/// ```
+fn decompress(data: [u8]): Result<List<u8>, CompressError> {
+    let mut dec = LzwDecoder.new(Input.whole(to_list(data), Cursor.empty()), true)
+    dec.run(usize.MAX)?
+    Result.Ok(dec.win.into_list())
+}
+
+/// A reader that decompresses `.Z` data read from `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.lzw
+/// # use compress.{LzwReader}
+/// let mut reader = LzwReader.new(Cursor.new(lzw.compress("streamed".as_bytes())))
+/// assert_eq(reader.read_to_string().unwrap(), String.from("streamed"))
+/// ```
+struct LzwReader<R: Read> {
+    priv dec: LzwDecoder<R>,
+}
+
+LzwReader<R> where R: Read {
+    /// A reader of the `.Z` data in `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.lzw
+    /// # use compress.{LzwReader}
+    /// let mut reader = LzwReader.new(Cursor.new(lzw.compress("".as_bytes())))
+    /// assert_eq(reader.read_to_string().unwrap(), String.from(""))
+    /// ```
+    fn new(inner: R): LzwReader<R> {
+        LzwReader { dec: LzwDecoder.new(Input.new(inner), false) }
+    }
+}
+
+LzwReader<R> : Read where R: Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        while self.dec.win.pending() == 0 && !self.dec.done {
+            match self.dec.run(65536) {
+                Result.Ok(()) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        Result.Ok(self.dec.win.take(buf, max))
+    }
+}
+
+/// A writer that compresses what is written to it into the `.Z` format on `inner`. Call `finish` at the end.
+///
+/// ```
+/// # use compress
+/// # use compress.lzw
+/// # use compress.{LzwWriter}
+/// let mut writer = LzwWriter.new(Cursor.empty())
+/// writer.write_all("part one, ".as_bytes()).unwrap()
+/// writer.write_all("part two".as_bytes()).unwrap()
+/// let packed = writer.finish().unwrap().into_inner()
+/// assert_eq(lzw.decompress(packed.as_slice()).unwrap(), "part one, part two".as_bytes().to_list())
+/// ```
+struct LzwWriter<W: Write> {
+    priv inner: W,
+    priv enc: LzwEncoder,
+}
+
+LzwWriter<W> where W: Write {
+    /// A writer with codes of up to 16 bits onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{LzwWriter}
+    /// let writer = LzwWriter.new(Cursor.empty())
+    /// assert_eq(writer.finish().unwrap().into_inner().len(), 3)
+    /// ```
+    fn new(inner: W): LzwWriter<W> {
+        LzwWriter.with_max_bits(inner, 16)
+    }
+
+    /// A writer with codes of up to `max_bits` bits (10 to 16; less is raised to 10) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.lzw
+    /// # use compress.{LzwWriter}
+    /// let mut writer = LzwWriter.with_max_bits(Cursor.empty(), 12)
+    /// writer.write_all("abcabcabcabcabcabc".as_bytes()).unwrap()
+    /// let packed = writer.finish().unwrap().into_inner()
+    /// assert_eq(lzw.decompress(packed.as_slice()).unwrap(), "abcabcabcabcabcabc".as_bytes().to_list())
+    /// ```
+    fn with_max_bits(inner: W, max_bits: u32): LzwWriter<W> {
+        LzwWriter { inner: inner, enc: LzwEncoder.new(max_bits) }
+    }
+
+    /// Writes the last code and returns the inner writer.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.lzw
+    /// # use compress.{LzwWriter}
+    /// let packed = LzwWriter.new(Cursor.empty()).finish().unwrap().into_inner()
+    /// assert_eq(lzw.decompress(packed.as_slice()).unwrap().len(), 0)
+    /// ```
+    fn finish(self): Result<W, CompressError> {
+        let mut me = self
+        me.enc.finish()
+        me.inner.write_all(me.enc.out.as_slice())?
+        me.inner.flush()?
+        Result.Ok(me.inner)
+    }
+}
+
+LzwWriter<W> : Write where W: Write {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
+        self.enc.feed(data)
+        if self.enc.out.len() > 0 {
+            self.inner.write_all(self.enc.out.as_slice())?
+            self.enc.out.clear()
+        }
+        Result.Ok(data.len())
+    }
+
+    /// Flushes `inner`. The format has no way to end a code early, so up to the last few input bytes stay in the
+    /// writer until `finish`.
+    fn flush(&mut self): Result<(), IoError> {
+        self.inner.flush()
+    }
+}
+
+/// The largest code a width of `bits` allows before the width grows, given the largest width `max_bits`. The first
+/// width, 9, always allows 511, as `compress` does even when `max_bits` is 9.
+priv fn max_code(bits: u32, max_bits: u32): u32 {
+    if bits >= max_bits {
+        1 << max_bits
+    } else {
+        (1 << bits) - 1
+    }
+}
+
+/// A `.Z` stream being written.
+priv struct LzwEncoder {
+    out: List<u8>,
+    acc: u64,
+    nacc: u32,
+    max_bits: u32,
+    // The dictionary: keys `(prefix << 8 | byte) + 1` (0 for empty) and their codes, open addressing.
+    keys: List<u32>,
+    vals: List<u16>,
+    next_code: u32,
+    // The open string's code, or -1 before the first byte.
+    ent: i32,
+    // The decoder's view: the code width, its limit, its next free code, whether it has read a code since the
+    // start, and the codes read at this width.
+    bits: u32,
+    limit: u32,
+    dfree: u32,
+    started: bool,
+    group: u32,
+    in_count: u64,
+    checkpoint: u64,
+    ratio: u64,
+}
+
+LzwEncoder {
+    fn new(max_bits: u32): LzwEncoder {
+        let mb: u32 = if max_bits < 10 { 10 } else if max_bits > 16 { 16 } else { max_bits }
+        let mut keys = List<u32>.with_capacity(131072)
+        let mut vals = List<u16>.with_capacity(131072)
+        let mut i: usize = 0
+        while i < 131072 {
+            keys.push(0)
+            vals.push(0)
+            i = i + 1
+        }
+        let mut out = List<u8>.new()
+        out.push(0x1F)
+        out.push(0x9D)
+        out.push((0x80 | mb) as u8)
+        LzwEncoder {
+            out: out,
+            acc: 0,
+            nacc: 0,
+            max_bits: mb,
+            keys: keys,
+            vals: vals,
+            next_code: 257,
+            ent: -1,
+            bits: 9,
+            limit: 511,
+            dfree: 257,
+            started: false,
+            group: 0,
+            in_count: 0,
+            checkpoint: CHECK_GAP,
+            ratio: 0,
+        }
+    }
+
+    priv fn put(&mut self, v: u32, n: u32) {
+        self.acc = self.acc | ((v as u64) << (self.nacc as u64))
+        self.nacc = self.nacc + n
+        while self.nacc >= 8 {
+            self.out.push(self.acc as u8)
+            self.acc = self.acc >> 8
+            self.nacc = self.nacc - 8
+        }
+    }
+
+    /// Skips to the end of the current group of eight codes.
+    priv fn pad(&mut self) {
+        let rest = (8 - (self.group & 7)) & 7
+        let mut k: u32 = 0
+        while k < rest {
+            let w = self.bits
+            self.put(0, w)
+            k = k + 1
+        }
+        self.group = 0
+    }
+
+    /// Writes `code`, growing the width first when the decoder will.
+    priv fn emit(&mut self, code: u32) {
+        if self.dfree > self.limit {
+            self.pad()
+            self.bits = self.bits + 1
+            self.limit = max_code(self.bits, self.max_bits)
+        }
+        let w = self.bits
+        self.put(code, w)
+        self.group = self.group + 1
+        if code == CLEAR {
+            self.pad()
+            self.bits = 9
+            self.limit = 511
+            self.dfree = 256
+            return
+        }
+        if !self.started {
+            self.started = true
+        } else if self.dfree < (1 << self.max_bits) {
+            self.dfree = self.dfree + 1
+        }
+    }
+
+    fn feed(&mut self, data: [u8]) {
+        let one: u32 = 1
+        let full = one << self.max_bits
+        let mut i: usize = 0
+        while i < data.len() {
+            let c = data[i] as u32
+            i = i + 1
+            self.in_count = self.in_count + 1
+            if self.ent < 0 {
+                self.ent = c as i32
+                continue
+            }
+            let key = (((self.ent as u32) << 8) | c) + 1
+            let mut h = ((key.wrapping_mul(0x9E3779B1)) >> 15) as usize
+            loop {
+                let k = self.keys[h]
+                if k == key || k == 0 {
+                    break
+                }
+                h = (h + 1) & 131071
+            }
+            if self.keys[h] == key {
+                self.ent = self.vals[h] as i32
+                continue
+            }
+            let code = self.ent as u32
+            self.emit(code)
+            self.ent = c as i32
+            if self.next_code < full {
+                self.keys[h] = key
+                self.vals[h] = self.next_code as u16
+                self.next_code = self.next_code + 1
+            } else if self.in_count >= self.checkpoint {
+                // The table is full: clear it when the ratio starts to fall.
+                self.checkpoint = self.in_count + CHECK_GAP
+                let written = (self.out.len() as u64) + 1
+                let ratio = (self.in_count << 8) / written
+                if ratio > self.ratio {
+                    self.ratio = ratio
+                } else {
+                    self.ratio = 0
+                    self.emit(CLEAR)
+                    let mut k: usize = 0
+                    while k < 131072 {
+                        self.keys[k] = 0
+                        k = k + 1
+                    }
+                    self.next_code = 257
+                }
+            }
+        }
+    }
+
+    /// Writes the open string's code and the last partial byte.
+    fn finish(&mut self) {
+        if self.ent >= 0 {
+            let code = self.ent as u32
+            self.emit(code)
+            self.ent = -1
+        }
+        if self.nacc > 0 {
+            self.out.push(self.acc as u8)
+            self.acc = 0
+            self.nacc = 0
+        }
+    }
+}
+
+/// A `.Z` stream being decoded from an input into a window.
+priv struct LzwDecoder<R: Read> {
+    bits: Bits<R>,
+    win: Window,
+    started: bool,
+    done: bool,
+    block_mode: bool,
+    max_bits: u32,
+    width: u32,
+    limit: u32,
+    free: u32,
+    old: i32,
+    fin: u8,
+    group: u32,
+    prefix: List<u16>,
+    suffix: List<u8>,
+    stack: List<u8>,
+}
+
+LzwDecoder<R> where R: Read {
+    fn new(inp: Input<R>, one_shot: bool): LzwDecoder<R> {
+        LzwDecoder {
+            bits: Bits.new(inp),
+            win: Window.new(0, one_shot),
+            started: false,
+            done: false,
+            block_mode: false,
+            max_bits: 16,
+            width: 9,
+            limit: 511,
+            free: 256,
+            old: -1,
+            fin: 0,
+            group: 0,
+            prefix: List<u16>.new(),
+            suffix: List<u8>.new(),
+            stack: List<u8>.new(),
+        }
+    }
+
+    priv fn header(&mut self): Result<(), CompressError> {
+        let a = self.bits.bits(8, FORMAT)?
+        let b = self.bits.bits(8, FORMAT)?
+        if a != 0x1F || b != 0x9D {
+            return Result.Err(corrupt(FORMAT, "not .Z data (bad magic bytes)"))
+        }
+        let flags = self.bits.bits(8, FORMAT)?
+        if (flags & 0x60) != 0 {
+            return Result.Err(corrupt(FORMAT, "reserved header flags are set"))
+        }
+        self.max_bits = flags & 0x1F
+        if self.max_bits < 9 || self.max_bits > 16 {
+            return Result.Err(corrupt(FORMAT, "the largest code width is outside 9 to 16"))
+        }
+        self.block_mode = (flags & 0x80) != 0
+        self.free = if self.block_mode { 257 } else { 256 }
+        self.limit = 511
+        let mut i: usize = 0
+        while i < 65536 {
+            self.prefix.push(0)
+            self.suffix.push(if i < 256 { i as u8 } else { 0 })
+            i = i + 1
+        }
+        self.win.keep = 0
+        self.started = true
+        Result.Ok(())
+    }
+
+    /// Skips to the end of the current group of eight codes; the end of the input may come first.
+    priv fn pad(&mut self): Result<(), CompressError> {
+        let eight: u32 = 8
+        let mut rest = ((eight - (self.group & 7)) & 7) * self.width
+        while rest > 0 {
+            let step: u32 = if rest > 32 { 32 } else { rest }
+            self.bits.refill()?
+            let n = if self.bits.n < step { self.bits.n } else { step }
+            self.bits.drop_bits(n)
+            if n < step {
+                break
+            }
+            rest = rest - step
+        }
+        self.group = 0
+        Result.Ok(())
+    }
+
+    /// Decodes codes until at least `target` bytes are pending or the input ends.
+    fn run(&mut self, target: usize): Result<(), CompressError> {
+        if !self.started {
+            self.header()?
+        }
+        let one: u32 = 1
+        let full = one << self.max_bits
+        while !self.done && self.win.pending() < target {
+            if self.free > self.limit {
+                self.pad()?
+                self.width = self.width + 1
+                self.limit = max_code(self.width, self.max_bits)
+            }
+            if self.bits.n < self.width {
+                self.bits.refill()?
+                if self.bits.n < self.width {
+                    // Fewer bits than a code: the end.
+                    self.done = true
+                    return Result.Ok(())
+                }
+            }
+            let code = self.bits.peek(self.width)
+            let w = self.width
+            self.bits.drop_bits(w)
+            self.group = self.group + 1
+            if self.old < 0 {
+                if code >= 256 {
+                    return Result.Err(corrupt(FORMAT, "the first code is not a byte"))
+                }
+                self.fin = code as u8
+                self.old = code as i32
+                self.win.buf.push(code as u8)
+                continue
+            }
+            if code == CLEAR && self.block_mode {
+                self.pad()?
+                self.free = 256
+                self.width = 9
+                self.limit = 511
+                continue
+            }
+            let incode = code
+            let mut c = code
+            self.stack.clear()
+            if c >= self.free {
+                if c > self.free {
+                    return Result.Err(corrupt(FORMAT, "a code that is not defined yet"))
+                }
+                let f = self.fin
+                self.stack.push(f)
+                c = self.old as u32
+            }
+            while c >= 256 {
+                if self.stack.len() >= 65536 {
+                    return Result.Err(corrupt(FORMAT, "a code chain loops"))
+                }
+                let s = self.suffix[c as usize]
+                self.stack.push(s)
+                c = self.prefix[c as usize] as u32
+            }
+            self.fin = c as u8
+            let f = self.fin
+            self.stack.push(f)
+            let mut k = self.stack.len()
+            while k > 0 {
+                k = k - 1
+                let v = self.stack[k]
+                self.win.buf.push(v)
+            }
+            if self.free < full {
+                self.prefix[self.free as usize] = self.old as u16
+                self.suffix[self.free as usize] = self.fin
+                self.free = self.free + 1
+            }
+            self.old = incode as i32
+        }
+        Result.Ok(())
+    }
+}

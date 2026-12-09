@@ -1,0 +1,252 @@
+// zlib streams (RFC 1950; spec/compress.md, CMP7): a two-byte header, a deflate stream, and the Adler-32 of the data.
+
+use checksum.Adler32
+use deflater.Deflater
+use errors.{CompressError, bad_checksum, corrupt, unsupported}
+use inflate.Inflater
+use stream.{Input, to_list}
+
+priv const FORMAT: str = "zlib"
+
+/// The two header bytes for `level` (the level hint is informational).
+priv fn header(level: u32): (u8, u8) {
+    let hint: u32 = if level <= 1 { 0 } else if level <= 5 { 1 } else if level == 6 { 2 } else { 3 }
+    let cmf: u32 = 0x78
+    let mut flg = hint << 6
+    flg = flg + (31 - ((cmf * 256 + flg) % 31))
+    (cmf as u8, flg as u8)
+}
+
+/// Compresses `data` into a zlib stream at `level` (0-9, default 6).
+///
+/// ```
+/// # use compress
+/// # use compress.zlib
+/// let packed = zlib.compress("zlib zlib zlib zlib".as_bytes())
+/// assert_eq(packed[0], 0x78)
+/// assert_eq(zlib.decompress(packed.as_slice()).unwrap(), "zlib zlib zlib zlib".as_bytes().to_list())
+/// ```
+fn compress(data: [u8], level: u32 = 6): List<u8> {
+    let (cmf, flg) = header(level)
+    let mut out = List<u8>.new()
+    out.push(cmf)
+    out.push(flg)
+    let mut enc = Deflater.new(level)
+    enc.feed(data)
+    enc.finish()
+    enc.take_output(&mut out)
+    let mut check = Adler32.new()
+    check.update(data)
+    push_u32_be(&mut out, check.value())
+    out
+}
+
+priv fn push_u32_be(out: &mut List<u8>, v: u32) {
+    out.push((v >> 24) as u8)
+    out.push((v >> 16) as u8)
+    out.push((v >> 8) as u8)
+    out.push(v as u8)
+}
+
+/// A zlib stream being decoded.
+priv struct ZlibDecoder<R: Read> {
+    inf: Inflater<R>,
+    started: bool,
+    finished: bool,
+    check: Adler32,
+    hashed: u64,
+}
+
+ZlibDecoder<R> where R: Read {
+    fn new(inp: Input<R>, one_shot: bool): ZlibDecoder<R> {
+        ZlibDecoder {
+            inf: Inflater.new(inp, one_shot),
+            started: false,
+            finished: false,
+            check: Adler32.new(),
+            hashed: 0,
+        }
+    }
+
+    fn run(&mut self, target: usize): Result<(), CompressError> {
+        if self.finished {
+            return Result.Ok(())
+        }
+        if !self.started {
+            let cmf = self.inf.bits.inp.byte(FORMAT)?
+            let flg = self.inf.bits.inp.byte(FORMAT)?
+            if (cmf & 0x0f) != 8 || (cmf >> 4) > 7 {
+                return Result.Err(corrupt(FORMAT, "not a deflate stream with a window of at most 32 KiB"))
+            }
+            if ((cmf as u32) * 256 + (flg as u32)) % 31 != 0 {
+                return Result.Err(corrupt(FORMAT, "the header check bits are wrong"))
+            }
+            if (flg & 0x20) != 0 {
+                return Result.Err(unsupported(FORMAT, "a preset dictionary"))
+            }
+            self.started = true
+        }
+        self.inf.run(target)?
+        self.check.update(self.inf.win.since(self.hashed))
+        self.hashed = self.inf.win.total()
+        if self.inf.done() {
+            let expected = self.inf.bits.inp.u32_be(FORMAT)?
+            if expected != self.check.value() {
+                return Result.Err(bad_checksum(FORMAT))
+            }
+            self.finished = true
+        }
+        Result.Ok(())
+    }
+}
+
+/// Decompresses a zlib stream and checks its Adler-32. Bytes after the stream are ignored.
+///
+/// ```
+/// # use compress
+/// # use compress.zlib
+/// let packed = zlib.compress("round trip".as_bytes(), level: 9)
+/// assert_eq(zlib.decompress(packed.as_slice()).unwrap(), "round trip".as_bytes().to_list())
+/// ```
+fn decompress(data: [u8]): Result<List<u8>, CompressError> {
+    let mut dec = ZlibDecoder.new(Input.whole(to_list(data), Cursor.empty()), true)
+    dec.run(usize.MAX)?
+    Result.Ok(dec.inf.win.into_list())
+}
+
+/// A reader that decompresses a zlib stream read from `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.zlib
+/// # use compress.{ZlibReader}
+/// let mut reader = ZlibReader.new(Cursor.new(zlib.compress("from a reader".as_bytes())))
+/// assert_eq(reader.read_to_string().unwrap(), String.from("from a reader"))
+/// ```
+struct ZlibReader<R: Read> {
+    priv dec: ZlibDecoder<R>,
+}
+
+ZlibReader<R> where R: Read {
+    /// A reader of the zlib stream in `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.zlib
+    /// # use compress.{ZlibReader}
+    /// let mut reader = ZlibReader.new(Cursor.new(zlib.compress("".as_bytes())))
+    /// assert_eq(reader.read_to_string().unwrap(), String.from(""))
+    /// ```
+    fn new(inner: R): ZlibReader<R> {
+        ZlibReader { dec: ZlibDecoder.new(Input.new(inner), false) }
+    }
+}
+
+ZlibReader<R> : Read where R: Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        while self.dec.inf.win.pending() == 0 && !self.dec.finished {
+            match self.dec.run(65536) {
+                Result.Ok(()) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        Result.Ok(self.dec.inf.win.take(buf, max))
+    }
+}
+
+/// A writer that compresses what is written to it into a zlib stream on `inner`. Call `finish` at the end.
+///
+/// ```
+/// # use compress
+/// # use compress.zlib
+/// # use compress.{ZlibWriter}
+/// let mut writer = ZlibWriter.new(Cursor.empty())
+/// writer.write_all("written ".as_bytes()).unwrap()
+/// writer.write_all("in parts".as_bytes()).unwrap()
+/// let packed = writer.finish().unwrap().into_inner()
+/// assert_eq(zlib.decompress(packed.as_slice()).unwrap(), "written in parts".as_bytes().to_list())
+/// ```
+struct ZlibWriter<W: Write> {
+    priv inner: W,
+    priv enc: Deflater,
+    priv check: Adler32,
+    priv scratch: List<u8>,
+}
+
+ZlibWriter<W> where W: Write {
+    /// A writer at the default compression level (6) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{ZlibWriter}
+    /// let writer = ZlibWriter.new(Cursor.empty())
+    /// assert(writer.finish().unwrap().into_inner().len() > 0)
+    /// ```
+    fn new(inner: W): ZlibWriter<W> {
+        ZlibWriter.with_level(inner, 6)
+    }
+
+    /// A writer at compression `level` (0, stored, to 9, smallest) onto `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{ZlibWriter}
+    /// let writer = ZlibWriter.with_level(Cursor.empty(), 9)
+    /// assert_eq(writer.finish().unwrap().into_inner()[0], 0x78)
+    /// ```
+    fn with_level(inner: W, level: u32): ZlibWriter<W> {
+        let (cmf, flg) = header(level)
+        let mut scratch = List<u8>.new()
+        scratch.push(cmf)
+        scratch.push(flg)
+        ZlibWriter { inner: inner, enc: Deflater.new(level), check: Adler32.new(), scratch: scratch }
+    }
+
+    /// Compresses the rest, writes the final block and the checksum, and returns the inner writer.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.zlib
+    /// # use compress.{ZlibWriter}
+    /// let packed = ZlibWriter.new(Cursor.empty()).finish().unwrap().into_inner()
+    /// assert_eq(zlib.decompress(packed.as_slice()).unwrap().len(), 0)
+    /// ```
+    fn finish(self): Result<W, CompressError> {
+        let mut me = self
+        me.enc.finish()
+        me.enc.take_output(&mut me.scratch)
+        let v = me.check.value()
+        push_u32_be(&mut me.scratch, v)
+        me.inner.write_all(me.scratch.as_slice())?
+        me.inner.flush()?
+        Result.Ok(me.inner)
+    }
+
+    priv fn drain(&mut self): Result<(), IoError> {
+        self.enc.take_output(&mut self.scratch)
+        if self.scratch.len() > 0 {
+            self.inner.write_all(self.scratch.as_slice())?
+            self.scratch.clear()
+        }
+        Result.Ok(())
+    }
+}
+
+ZlibWriter<W> : Write where W: Write {
+    fn write(&mut self, data: [u8]): Result<usize, IoError> {
+        self.check.update(data)
+        self.enc.feed(data)
+        self.drain()?
+        Result.Ok(data.len())
+    }
+
+    /// Writes everything so far so that a reader can decode it (a sync flush), then flushes `inner`.
+    fn flush(&mut self): Result<(), IoError> {
+        self.enc.sync()
+        self.drain()?
+        self.inner.flush()
+    }
+}

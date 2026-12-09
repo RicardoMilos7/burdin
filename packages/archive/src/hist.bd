@@ -1,0 +1,78 @@
+// The history the RAR decoders copy matches from: a linear buffer of everything decoded since `base`, cut back to
+// the dictionary size once enough of it has been handed out.
+
+priv struct Hist {
+    /// `buf[i]` is byte `base + i` of the decoded stream.
+    buf: List<u8>,
+    base: u64,
+    /// How far back a match may reach.
+    dict: usize,
+}
+
+Hist {
+    fn new(dict: usize): Hist {
+        Hist { buf: List<u8>.new(), base: 0, dict: dict }
+    }
+
+    /// The absolute position of the next byte decoded.
+    fn pos(&self): u64 {
+        self.base + (self.buf.len() as u64)
+    }
+
+    fn put(&mut self, b: u8) {
+        self.buf.push(b)
+    }
+
+    /// Appends `len` bytes copied from `dist` bytes back; false when that reaches before the history held (the
+    /// history always keeps `dict` bytes, so a distance within the dictionary never does).
+    fn copy(&mut self, dist: u64, len: usize): bool {
+        let n = self.buf.len()
+        if dist == 0 || dist > (n as u64) {
+            return false
+        }
+        let from = n - (dist as usize)
+        let mut i: usize = 0
+        while i < len {
+            let b = self.buf[from + i]
+            self.buf.push(b)
+            i = i + 1
+        }
+        true
+    }
+
+    /// The byte at absolute position `at`, which must still be held.
+    fn at(&self, at: u64): u8 {
+        self.buf[(at - self.base) as usize]
+    }
+
+    /// The bytes from absolute `from` to absolute `to`, both still held.
+    fn range(&self, from: u64, to: u64): [u8] {
+        self.buf[((from - self.base) as usize)..((to - self.base) as usize)]
+    }
+
+    /// Drops history before `keep_from` that is more than `dict` bytes back, once enough has piled up.
+    fn compact(&mut self, keep_from: u64) {
+        let end = self.pos()
+        let mut cut_at = keep_from
+        if end > (self.dict as u64) && end - (self.dict as u64) < cut_at {
+            cut_at = end - (self.dict as u64)
+        }
+        if end <= (self.dict as u64) || cut_at <= self.base {
+            return
+        }
+        let cut = (cut_at - self.base) as usize
+        let slack = if self.dict > 4194304 { self.dict } else { 4194304 }
+        if cut >= slack {
+            let tail = self.buf.split_off(cut)
+            self.buf = tail
+            self.base = self.base + (cut as u64)
+        }
+    }
+
+    /// Forgets everything: the start of a new, non-solid stream.
+    fn reset(&mut self, dict: usize) {
+        self.buf.clear()
+        self.base = 0
+        self.dict = dict
+    }
+}

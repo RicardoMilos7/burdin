@@ -1,0 +1,382 @@
+// BLAKE2s and BLAKE2sp (RFC 7693 and the BLAKE2 parallel modes): the hash a RAR 5 archive can record for a file
+// instead of its CRC-32 (spec/archive.md, ARC12).
+
+priv static IV: [u32; 8] = [
+    0x6A09E667,
+    0xBB67AE85,
+    0x3C6EF372,
+    0xA54FF53A,
+    0x510E527F,
+    0x9B05688C,
+    0x1F83D9AB,
+    0x5BE0CD19,
+]
+
+priv static SIGMA: [u8; 160] = [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    14,
+    10,
+    4,
+    8,
+    9,
+    15,
+    13,
+    6,
+    1,
+    12,
+    0,
+    2,
+    11,
+    7,
+    5,
+    3,
+    11,
+    8,
+    12,
+    0,
+    5,
+    2,
+    15,
+    13,
+    10,
+    14,
+    3,
+    6,
+    7,
+    1,
+    9,
+    4,
+    7,
+    9,
+    3,
+    1,
+    13,
+    12,
+    11,
+    14,
+    2,
+    6,
+    5,
+    10,
+    4,
+    0,
+    15,
+    8,
+    9,
+    0,
+    5,
+    7,
+    2,
+    4,
+    10,
+    15,
+    14,
+    1,
+    11,
+    12,
+    6,
+    8,
+    3,
+    13,
+    2,
+    12,
+    6,
+    10,
+    0,
+    11,
+    8,
+    3,
+    4,
+    13,
+    7,
+    5,
+    15,
+    14,
+    1,
+    9,
+    12,
+    5,
+    1,
+    15,
+    14,
+    13,
+    4,
+    10,
+    0,
+    7,
+    6,
+    3,
+    9,
+    2,
+    8,
+    11,
+    13,
+    11,
+    7,
+    14,
+    12,
+    1,
+    3,
+    9,
+    5,
+    0,
+    15,
+    4,
+    8,
+    6,
+    2,
+    10,
+    6,
+    15,
+    14,
+    9,
+    11,
+    3,
+    0,
+    8,
+    12,
+    2,
+    13,
+    7,
+    1,
+    4,
+    10,
+    5,
+    10,
+    2,
+    8,
+    4,
+    7,
+    6,
+    1,
+    5,
+    15,
+    11,
+    9,
+    14,
+    3,
+    12,
+    13,
+    0,
+]
+
+priv fn rotr(x: u32, n: u32): u32 {
+    (x >> n) | (x << (32 - n))
+}
+
+/// One BLAKE2s instance with a 32-byte digest, fed whole 64-byte blocks (and at most one shorter block, last).
+priv struct Blake2s {
+    h: List<u32>,
+    t: u64,
+    last_node: bool,
+    /// The newest block, held back until it is known whether it is the last.
+    pending: List<u8>,
+    v: List<u32>,
+    m: List<u32>,
+}
+
+Blake2s {
+    /// An instance whose parameter block has these values: fan-out, depth, node offset, node depth, inner length.
+    fn new(fanout: u32, depth: u32, offset: u32, node_depth: u32, inner: u32, last_node: bool): Blake2s {
+        let mut h = List<u32>.with_capacity(8)
+        let mut i: usize = 0
+        while i < 8 {
+            h.push(IV[i])
+            i = i + 1
+        }
+        h[0] = h[0] ^ (32 | (fanout << 16) | (depth << 24))
+        h[2] = h[2] ^ offset
+        h[3] = h[3] ^ ((node_depth << 16) | (inner << 24))
+        let mut v = List<u32>.with_capacity(16)
+        let mut m = List<u32>.with_capacity(16)
+        while v.len() < 16 {
+            v.push(0)
+            m.push(0)
+        }
+        Blake2s { h: h, t: 0, last_node: last_node, pending: List<u8>.new(), v: v, m: m }
+    }
+
+    fn push_block(&mut self, block: [u8]) {
+        if self.pending.len() > 0 {
+            self.t = self.t + 64
+            let held = self.pending.clone()
+            self.compress(held.as_slice(), false)
+            self.pending.clear()
+        }
+        self.pending.extend_from_slice(block)
+    }
+
+    /// The 32-byte digest.
+    fn finish(self): List<u8> {
+        let mut me = self
+        me.t = me.t + (me.pending.len() as u64)
+        let mut last = me.pending.clone()
+        while last.len() < 64 {
+            last.push(0)
+        }
+        me.compress(last.as_slice(), true)
+        let mut out = List<u8>.with_capacity(32)
+        let mut i: usize = 0
+        while i < 8 {
+            let w = me.h[i]
+            out.push(w as u8)
+            out.push((w >> 8) as u8)
+            out.push((w >> 16) as u8)
+            out.push((w >> 24) as u8)
+            i = i + 1
+        }
+        out
+    }
+
+    priv fn compress(&mut self, block: [u8], last: bool) {
+        let mut i: usize = 0
+        while i < 16 {
+            let j = i * 4
+            self.m[i] =
+                (block[j] as u32) |
+                ((block[j + 1] as u32) << 8) |
+                ((block[j + 2] as u32) << 16) |
+                ((block[j + 3] as u32) << 24)
+            i = i + 1
+        }
+        i = 0
+        while i < 8 {
+            self.v[i] = self.h[i]
+            self.v[i + 8] = IV[i]
+            i = i + 1
+        }
+        self.v[12] = self.v[12] ^ ((self.t & 0xffffffff) as u32)
+        self.v[13] = self.v[13] ^ ((self.t >> 32) as u32)
+        if last {
+            self.v[14] = self.v[14] ^ 0xffffffff
+            if self.last_node {
+                self.v[15] = self.v[15] ^ 0xffffffff
+            }
+        }
+        let mut r: usize = 0
+        while r < 10 {
+            let s = r * 16
+            self.g(0, 4, 8, 12, SIGMA[s] as usize, SIGMA[s + 1] as usize)
+            self.g(1, 5, 9, 13, SIGMA[s + 2] as usize, SIGMA[s + 3] as usize)
+            self.g(2, 6, 10, 14, SIGMA[s + 4] as usize, SIGMA[s + 5] as usize)
+            self.g(3, 7, 11, 15, SIGMA[s + 6] as usize, SIGMA[s + 7] as usize)
+            self.g(0, 5, 10, 15, SIGMA[s + 8] as usize, SIGMA[s + 9] as usize)
+            self.g(1, 6, 11, 12, SIGMA[s + 10] as usize, SIGMA[s + 11] as usize)
+            self.g(2, 7, 8, 13, SIGMA[s + 12] as usize, SIGMA[s + 13] as usize)
+            self.g(3, 4, 9, 14, SIGMA[s + 14] as usize, SIGMA[s + 15] as usize)
+            r = r + 1
+        }
+        i = 0
+        while i < 8 {
+            self.h[i] = self.h[i] ^ self.v[i] ^ self.v[i + 8]
+            i = i + 1
+        }
+    }
+
+    priv fn g(&mut self, a: usize, b: usize, c: usize, d: usize, x: usize, y: usize) {
+        let mx = self.m[x]
+        let my = self.m[y]
+        self.v[a] = self.v[a].wrapping_add(self.v[b]).wrapping_add(mx)
+        self.v[d] = rotr(self.v[d] ^ self.v[a], 16)
+        self.v[c] = self.v[c].wrapping_add(self.v[d])
+        self.v[b] = rotr(self.v[b] ^ self.v[c], 12)
+        self.v[a] = self.v[a].wrapping_add(self.v[b]).wrapping_add(my)
+        self.v[d] = rotr(self.v[d] ^ self.v[a], 8)
+        self.v[c] = self.v[c].wrapping_add(self.v[d])
+        self.v[b] = rotr(self.v[b] ^ self.v[c], 7)
+    }
+}
+
+/// BLAKE2sp: eight BLAKE2s leaves taking the input's 64-byte blocks in turn, and a root hashing their digests.
+priv struct Blake2sp {
+    leaves: List<Blake2s>,
+    buf: List<u8>,
+    count: usize,
+}
+
+Blake2sp {
+    fn new(): Blake2sp {
+        let mut leaves = List<Blake2s>.with_capacity(8)
+        let mut i: u32 = 0
+        while i < 8 {
+            leaves.push(Blake2s.new(8, 2, i, 0, 32, i == 7))
+            i = i + 1
+        }
+        Blake2sp { leaves: leaves, buf: List<u8>.with_capacity(64), count: 0 }
+    }
+
+    fn update(&mut self, data: [u8]) {
+        let mut at: usize = 0
+        if self.buf.len() > 0 {
+            while self.buf.len() < 64 && at < data.len() {
+                self.buf.push(data[at])
+                at = at + 1
+            }
+            if self.buf.len() < 64 {
+                return
+            }
+            let block = self.buf.clone()
+            self.feed(block.as_slice())
+            self.buf.clear()
+        }
+        while at + 64 <= data.len() {
+            self.feed(data[at..at + 64])
+            at = at + 64
+        }
+        self.buf.extend_from_slice(data[at..data.len()])
+    }
+
+    priv fn feed(&mut self, block: [u8]) {
+        let leaf = self.count % 8
+        self.leaves[leaf].push_block(block)
+        self.count = self.count + 1
+    }
+
+    /// The 32-byte digest.
+    fn finish(self): List<u8> {
+        let mut me = self
+        if me.buf.len() > 0 {
+            let tail = me.buf.clone()
+            me.feed(tail.as_slice())
+        }
+        let mut digests = List<u8>.with_capacity(256)
+        for leaf in me.leaves.into_iter() {
+            digests.extend_from_slice(leaf.finish().as_slice())
+        }
+        let mut root = Blake2s.new(8, 2, 0, 1, 32, true)
+        let mut k: usize = 0
+        while k < 256 {
+            root.push_block(digests[k..k + 64])
+            k = k + 64
+        }
+        root.finish()
+    }
+}
+
+test "BLAKE2s of the empty input and of abc" {
+    let e = Blake2s.new(1, 1, 0, 0, 0, false).finish()
+    assert_eq(e[0], 0x69)?
+    assert_eq(e[1], 0x21)?
+    assert_eq(e[31], 0xf9)?
+    let mut s = Blake2s.new(1, 1, 0, 0, 0, false)
+    s.push_block("abc".as_bytes())
+    let d = s.finish()
+    assert_eq(d[0], 0x50)?
+    assert_eq(d[1], 0x8c)?
+    assert_eq(d[31], 0x82)?
+}

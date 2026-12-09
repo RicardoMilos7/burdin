@@ -1,0 +1,377 @@
+// RAR encryption (spec/archive.md, ARC11): the key derivations of RAR 3.x-4.x and of RAR 5, AES-CBC decryption, and
+// RAR 5's checksums turned into MACs. The keys follow the public descriptions of the formats (RARLAB's RAR 5 technote,
+// and rarfile's ISC-licensed RAR 3 key derivation, with RAR 3's SHA-1 that rewrites its input).
+
+use crypto.{Aes, HashAlg, hmac}
+
+/// SHA-1 with a state that can be copied, so a digest can be taken in the middle of the stream.
+priv struct RarSha1 : Clone {
+    h: List<u32>,
+    buf: List<u8>,
+    total: u64,
+}
+
+priv fn rotl(x: u32, n: u32): u32 {
+    (x << n) | (x >> (32 - n))
+}
+
+RarSha1 {
+    fn new(): RarSha1 {
+        let mut h = List<u32>.with_capacity(5)
+        h.push(0x67452301)
+        h.push(0xEFCDAB89)
+        h.push(0x98BADCFE)
+        h.push(0x10325476)
+        h.push(0xC3D2E1F0)
+        RarSha1 { h: h, buf: List<u8>.with_capacity(64), total: 0 }
+    }
+
+    /// Hashes the 64 bytes of `block` at `at`; returns the last 16 words of the message schedule, which RAR 3's
+    /// SHA-1 writes back over a block it hashes in place.
+    fn block(&mut self, block: [u8], at: usize): List<u32> {
+        let mut w = List<u32>.with_capacity(16)
+        let mut i: usize = 0
+        while i < 16 {
+            let p = at + 4 * i
+            w.push(
+                ((block[p] as u32) << 24) |
+                    ((block[p + 1] as u32) << 16) |
+                    ((block[p + 2] as u32) << 8) |
+                    (block[p + 3] as u32),
+            )
+            i = i + 1
+        }
+        let mut a = self.h[0]
+        let mut b = self.h[1]
+        let mut c = self.h[2]
+        let mut d = self.h[3]
+        let mut e = self.h[4]
+        let mut t: usize = 0
+        while t < 80 {
+            if t >= 16 {
+                let x = w[(t - 3) & 15] ^ w[(t - 8) & 15] ^ w[(t - 14) & 15] ^ w[t & 15]
+                w[t & 15] = rotl(x, 1)
+            }
+            let f: u32 = if t < 20 {
+                (b & c) | (!b & d)
+            } else if t < 40 || t >= 60 {
+                b ^ c ^ d
+            } else {
+                (b & c) | (b & d) | (c & d)
+            }
+            let k: u32 = if t < 20 {
+                0x5A827999
+            } else if t < 40 {
+                0x6ED9EBA1
+            } else if t < 60 {
+                0x8F1BBCDC
+            } else {
+                0xCA62C1D6
+            }
+            let tmp = rotl(a, 5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[t & 15])
+            e = d
+            d = c
+            c = rotl(b, 30)
+            b = a
+            a = tmp
+            t = t + 1
+        }
+        self.h[0] = self.h[0].wrapping_add(a)
+        self.h[1] = self.h[1].wrapping_add(b)
+        self.h[2] = self.h[2].wrapping_add(c)
+        self.h[3] = self.h[3].wrapping_add(d)
+        self.h[4] = self.h[4].wrapping_add(e)
+        w
+    }
+
+    /// Hashes `data`. With `rarbug`, a block hashed straight from `data` (not through the buffer) is overwritten with
+    /// its message schedule, as RAR 3's SHA-1 does: later rounds of the key derivation hash the changed bytes.
+    fn update(&mut self, data: &mut List<u8>, rarbug: bool) {
+        let mut i: usize = 0
+        let n = data.len()
+        self.total = self.total + (n as u64)
+        if self.buf.len() + n < 64 {
+            self.buf.extend_from_slice(data.as_slice())
+            return
+        }
+        // Fill the buffer and hash it.
+        let fill = 64 - self.buf.len()
+        self.buf.extend_from_slice(data[0..fill])
+        let full = self.buf.clone()
+        let _w = self.block(full.as_slice(), 0)
+        self.buf.clear()
+        i = fill
+        while i + 64 <= n {
+            let w = self.block(data.as_slice(), i)
+            if rarbug {
+                let mut k: usize = 0
+                while k < 16 {
+                    let v = w[k]
+                    data[i + 4 * k] = v as u8
+                    data[i + 4 * k + 1] = (v >> 8) as u8
+                    data[i + 4 * k + 2] = (v >> 16) as u8
+                    data[i + 4 * k + 3] = (v >> 24) as u8
+                    k = k + 1
+                }
+            }
+            i = i + 64
+        }
+        self.buf.extend_from_slice(data[i..n])
+    }
+
+    /// The digest of what was hashed so far; the hasher itself is unchanged.
+    fn digest(&self): List<u8> {
+        let mut copy = (*self).clone()
+        let bits = self.total * 8
+        let mut pad = List<u8>.new()
+        pad.push(0x80)
+        while (self.buf.len() + pad.len()) % 64 != 56 {
+            pad.push(0)
+        }
+        let mut k: u64 = 0
+        while k < 8 {
+            pad.push((bits >> (56 - 8 * k)) as u8)
+            k = k + 1
+        }
+        copy.update(&mut pad, false)
+        let mut out = List<u8>.with_capacity(20)
+        let mut i: usize = 0
+        while i < 5 {
+            let v = copy.h[i]
+            out.push((v >> 24) as u8)
+            out.push((v >> 16) as u8)
+            out.push((v >> 8) as u8)
+            out.push(v as u8)
+            i = i + 1
+        }
+        out
+    }
+}
+
+/// The password in UTF-16LE, at most 127 characters (RAR's limit).
+priv fn utf16le(password: str): List<u8> {
+    let mut out = List<u8>.new()
+    let mut count: usize = 0
+    for ch in password.chars() {
+        if count == 127 {
+            break
+        }
+        let c = ch as u32
+        if c >= 0x10000 {
+            let v = c - 0x10000
+            let hi = 0xD800 + (v >> 10)
+            let lo = 0xDC00 + (v & 0x3FF)
+            out.push(hi as u8)
+            out.push((hi >> 8) as u8)
+            out.push(lo as u8)
+            out.push((lo >> 8) as u8)
+        } else {
+            out.push(c as u8)
+            out.push((c >> 8) as u8)
+        }
+        count = count + 1
+    }
+    out
+}
+
+/// The AES-128 key and IV of RAR 3.x and 4.x for `password` and an 8-byte `salt`: 2^18 rounds of SHA-1 over the
+/// UTF-16LE password, the salt, and a 3-byte round counter; one IV byte every 2^14 rounds, and the key from the final
+/// digest with its 32-bit words byte-swapped.
+priv fn rar3_key(password: str, salt: [u8]): (List<u8>, List<u8>) {
+    let mut seed = utf16le(password)
+    seed.extend_from_slice(salt)
+    let mut h = RarSha1.new()
+    let mut iv = List<u8>.with_capacity(16)
+    let mut counter = List<u8>.with_capacity(3)
+    let mut i: u32 = 0
+    while i < 16 {
+        let mut j: u32 = 0
+        while j < 0x4000 {
+            let n = i * 0x4000 + j
+            h.update(&mut seed, true)
+            counter.clear()
+            counter.push(n as u8)
+            counter.push((n >> 8) as u8)
+            counter.push((n >> 16) as u8)
+            h.update(&mut counter, false)
+            if j == 0 {
+                iv.push(h.digest()[19])
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    let d = h.digest()
+    let mut key = List<u8>.with_capacity(16)
+    let mut w: usize = 0
+    while w < 16 {
+        key.push(d[w + 3])
+        key.push(d[w + 2])
+        key.push(d[w + 1])
+        key.push(d[w])
+        w = w + 4
+    }
+    (key, iv)
+}
+
+/// The keys of RAR 5 for `password`, a 16-byte `salt`, and 2^`log2_count` rounds of PBKDF2-HMAC-SHA256: the AES-256
+/// key, the key that turns checksums into MACs (16 rounds further), and the 8-byte password check (32 rounds further,
+/// folded).
+priv fn rar5_keys(password: str, salt: [u8], log2_count: u32): (List<u8>, List<u8>, List<u8>) {
+    let mut chars: usize = 0
+    let mut end: usize = 0
+    for ch in password.chars() {
+        if chars == 127 {
+            break
+        }
+        end = end + ch.len_utf8()
+        chars = chars + 1
+    }
+    let pw = password.as_bytes()[0..end]
+    let count: u32 = 1 << log2_count
+    let mut first = salt.to_list()
+    first.push(0)
+    first.push(0)
+    first.push(0)
+    first.push(1)
+    let mut u = hmac(HashAlg.Sha256, pw, first.as_slice())
+    let mut t = u.clone()
+    let mut key = List<u8>.new()
+    let mut mac_key = List<u8>.new()
+    let mut round: u32 = 1
+    loop {
+        if round == count {
+            key = t.clone()
+        } else if round == count + 16 {
+            mac_key = t.clone()
+        } else if round == count + 32 {
+            break
+        }
+        let next = hmac(HashAlg.Sha256, pw, u.as_slice())
+        u = next
+        let mut i: usize = 0
+        while i < 32 {
+            t[i] = t[i] ^ u[i]
+            i = i + 1
+        }
+        round = round + 1
+    }
+    let mut check = List<u8>.with_capacity(8)
+    while check.len() < 8 {
+        check.push(0)
+    }
+    let mut i: usize = 0
+    while i < 32 {
+        check[i & 7] = check[i & 7] ^ t[i]
+        i = i + 1
+    }
+    (key, mac_key, check)
+}
+
+/// RAR 5's MAC of a CRC-32, used instead of the CRC when the archive is encrypted with checksums tweaked: the
+/// HMAC-SHA256 of the CRC's four bytes, folded to 32 bits.
+priv fn rar5_mac_crc(mac_key: [u8], crc: u32): u32 {
+    let mut raw = List<u8>.with_capacity(4)
+    raw.push(crc as u8)
+    raw.push((crc >> 8) as u8)
+    raw.push((crc >> 16) as u8)
+    raw.push((crc >> 24) as u8)
+    let d = hmac(HashAlg.Sha256, mac_key, raw.as_slice())
+    let mut v: u32 = 0
+    let mut i: usize = 0
+    while i < d.len() {
+        v = v ^ ((d[i] as u32) << (((i & 3) * 8) as u32))
+        i = i + 1
+    }
+    v
+}
+
+/// RAR 5's MAC of a BLAKE2sp digest: its HMAC-SHA256.
+priv fn rar5_mac_hash(mac_key: [u8], digest: [u8]): List<u8> {
+    hmac(HashAlg.Sha256, mac_key, digest)
+}
+
+/// AES-CBC decryption that continues from one call to the next; every call takes whole 16-byte blocks.
+priv struct Cbc {
+    aes: Aes,
+    prev: List<u8>,
+}
+
+Cbc {
+    /// A decryptor with `key` (16 or 32 bytes) and a 16-byte `iv`. `Option.None` for a key of another length.
+    fn new(key: [u8], iv: [u8]): Option<Cbc> {
+        match Aes.new(key) {
+            Result.Ok(aes) => Option.Some(Cbc { aes: aes, prev: iv.to_list() }),
+            Result.Err(_) => Option.None,
+        }
+    }
+
+    /// Decrypts `data`, a multiple of 16 bytes long, appending the plain text to `out`.
+    fn decrypt(&mut self, data: [u8], out: &mut List<u8>) {
+        let mut pos: usize = 0
+        while pos + 16 <= data.len() {
+            let block = data[pos..pos + 16]
+            let plain = self.aes.decrypt_block(block)
+            let mut i: usize = 0
+            while i < 16 {
+                out.push(plain[i] ^ self.prev[i])
+                self.prev[i] = block[i]
+                i = i + 1
+            }
+            pos = pos + 16
+        }
+    }
+}
+
+test "RAR 3's SHA-1 is SHA-1 when it does not hash in place" {
+    let mut h = RarSha1.new()
+    let mut data = "abc".as_bytes().to_list()
+    h.update(&mut data, true)
+    assert_eq(h.digest().to_hex(), String.from("a9993e364706816aba3e25717850c26c9cd0d89d"))?
+    let mut long = List<u8>.new()
+    while long.len() < 1000 {
+        long.push(97)
+    }
+    let mut h2 = RarSha1.new()
+    h2.update(&mut long, false)
+    // sha1("a" * 1000)
+    assert_eq(h2.digest().to_hex(), String.from("291e9a6c66994949b57ba5e650361e98fc36b1ba"))?
+}
+
+test "the UTF-16LE password pairs surrogates" {
+    let mut one = List<u8>.new()
+    one.push(65)
+    one.push(0)
+    assert_eq(utf16le("A"), one)?
+    let emoji = (0x1F600 as u32).to_char().unwrap().to_string()
+    assert_eq(utf16le(emoji.as_str()).len(), 4)?
+}
+
+// The known answers come from rarfile's `rar3_s2k` and Python's `hashlib.pbkdf2_hmac`.
+test "the RAR 3 key and IV, with a password short and long enough for RAR's SHA-1 to rewrite its input" {
+    let (key, iv) = rar3_key("password", "saltsalt".as_bytes())
+    assert_eq(key.to_hex(), String.from("bbb0a0dfb60627d4e05771fcaffb310a"))?
+    assert_eq(iv.to_hex(), String.from("3ee9353d6a61f808ea4d0123b41affbf"))?
+    let (key2, iv2) = rar3_key("a-password-long-enough-to-trigger-the-rar-sha1-bug!!", "saltsalt".as_bytes())
+    assert_eq(key2.to_hex(), String.from("86188d361e21c422059519fc52f8bc6b"))?
+    assert_eq(iv2.to_hex(), String.from("50bbdd80fb2e3b02030f9fb03ff60be3"))?
+}
+
+test "the RAR 5 keys are PBKDF2 at three round counts" {
+    let (key, mac_key, check) = rar5_keys("password", "0123456789abcdef".as_bytes(), 1)
+    // 2, 18, and 34 rounds.
+    assert_eq(key.to_hex(), String.from("4536427916ecc4db17ff9702daac1a9a755fb17f9a544ebc4e9dc4ce1689112e"))?
+    assert_eq(mac_key.to_hex(), String.from("51bc299c60fb10490d6bca0c6984cd312764de2af0c1a3063b5e2cb8ab80e9cd"))?
+    let full = "0fa9542c776e25264c5aaa618519ac39e02d014bb5d1b5c179c7b8a8625bc4bd"
+    let mut folded = List<u8>.new()
+    while folded.len() < 8 {
+        folded.push(0)
+    }
+    let bytes = hex_decode(full).unwrap()
+    let mut i: usize = 0
+    while i < 32 {
+        folded[i & 7] = folded[i & 7] ^ bytes[i]
+        i = i + 1
+    }
+    assert_eq(check, folded)?
+}

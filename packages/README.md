@@ -32,6 +32,12 @@ Official packages today:
   not a security claim (issue #266; `packages/crypto/README.md`, `spec/crypto.md`).
 - `math` — numbers, statistics, `Vector<N>`, and fixed-size and heap-backed matrices over `f64`, with integer number theory
   and root finding (issue #268; `packages/math/README.md`, `spec/math.md`).
+- `compress` — DEFLATE, zlib, gzip, Zstandard, LZ4, Snappy, bzip2, and Unix `compress` LZW, both ways, and Brotli, xz,
+  and LZMA decoding, with streaming readers and writers and the CRC-32, CRC-32C, CRC-64, Adler-32, and xxHash
+  checksums, in pure Burdin (issue #265; `packages/compress/README.md`, `spec/compress.md`).
+- `archive` — ZIP (read and write, ZIP64), tar (read and write, GNU and pax), and RAR (RAR 4 and 5 read, encrypted and
+  multi-volume; RAR 5 written stored) archives on `compress` and `crypto`, with unpacking that refuses paths outside
+  the destination (issue #265; `packages/archive/README.md`, `spec/archive.md`).
 - `x509` — DER and `derive Asn1`, PEM, RSA/EC/Ed25519 keys, X.509 certificates, CRLs, CSRs, PKCS#12 import, RFC 5280
   path validation, and certificate generation for tests, in pure Burdin on `crypto`; an experiment, not a security
   claim (issue #559; `packages/x509/README.md`, `spec/x509.md`).
@@ -45,7 +51,8 @@ Official packages today:
   OpenSSL; an experiment, not a security claim.
 - `images` — pure-Burdin image decoding, encoding, format detection, safety limits, and processing: PNG, baseline JPEG,
   GIF (including animations), lossless WebP, BMP, ICO/CUR, QOI, PNM (P1–P7), and baseline TIFF, plus resize, crop,
-  flips/rotations, and color conversion (issues #267, #325, #326, #327, #617; `packages/images/README.md`).
+  flips/rotations, and color conversion, with PNG and TIFF compression from `compress` (issues #267, #325, #326, #327, #617;
+  `packages/images/README.md`).
 - `websocket` — RFC 6455 WebSocket handshake and frame protocol on top of `http`, `crypto`, and tasks, with ping/pong
   and close handling (issue #263; `packages/websocket/README.md`).
 
