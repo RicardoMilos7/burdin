@@ -1,0 +1,580 @@
+priv use http.{ParseMode, find_head_end_mode}
+
+// WebSocket connection, message framing, ping/pong, close handshake, and client/server entry points.
+
+priv use errors.{WsError}
+priv use frame.{CloseCode, CloseFrame, Frame, Opcode, decode_frame, encode_frame}
+priv use handshake.{
+    build_client_request,
+    build_server_response,
+    generate_key,
+    parse_ws_url,
+    validate_client_request,
+    validate_server_response,
+}
+
+/// Whether this endpoint is the WebSocket client (masks outgoing frames) or server (unmasked outgoing frames).
+enum Role : Copy, Clone, Eq, Debug {
+    Client,
+    Server,
+}
+
+/// A high-level WebSocket message.
+enum Message : Clone, Eq, Debug {
+    Text(String),
+    Binary(List<u8>),
+    Ping(List<u8>),
+    Pong(List<u8>),
+    Close(Option<CloseFrame>),
+}
+
+/// Configuration for a WebSocket connection.
+struct WsConfig : Clone, Debug {
+    max_frame_size: usize,
+    max_message_size: usize,
+    auto_pong: bool,
+    protocols: List<String>,
+    read_timeout: Option<Duration>,
+}
+
+WsConfig {
+    /// Default configuration: 16 MiB max frame/message size, automatic Pong replies enabled.
+    fn default(): WsConfig {
+        WsConfig {
+            max_frame_size: 16 * 1024 * 1024,
+            max_message_size: 16 * 1024 * 1024,
+            auto_pong: true,
+            protocols: List<String>.new(),
+            read_timeout: Option.None,
+        }
+    }
+}
+
+/// Generates a 4-byte random masking key for client-to-server frames (RFC 6455 Section 5.3).
+priv fn random_mask(): [u8; 4] {
+    let r = random_seed()
+    [
+        (r & 0xFF) as u8,
+        ((r >> 8) & 0xFF) as u8,
+        ((r >> 16) & 0xFF) as u8,
+        ((r >> 24) & 0xFF) as u8,
+    ]
+}
+
+/// Reads from `stream` into `buf` until `\r\n\r\n` is found (up to 64 KiB) and returns `(head_end, body_start)`.
+priv fn read_http_head(stream: &mut TcpStream, buf: &mut List<u8>): Result<(usize, usize), WsError> {
+    let max_head: usize = 65536
+    loop {
+        match find_head_end_mode(&*buf, ParseMode.Strict) {
+            Option.Some(bounds) => return Result.Ok(bounds),
+            Option.None => {}
+        }
+        if buf.len() >= max_head {
+            return Result.Err(WsError.HandshakeFailed("HTTP handshake header exceeds 64 KiB".to_string()))
+        }
+        let mut chunk = List<u8>.new()
+        let n = match stream.read(&mut chunk, 4096) {
+            Result.Ok(n) => n,
+            Result.Err(e) => return Result.Err(
+                WsError.Io { op: "reading handshake".to_string(), reason: format("{}", e) },
+            ),
+        }
+        if n == 0 {
+            return Result.Err(WsError.HandshakeFailed("connection closed during handshake".to_string()))
+        }
+        buf.extend_from_slice(chunk.as_slice())
+    }
+}
+
+/// Removes the first `count` bytes from `buf`.
+priv fn consume_prefix(buf: &mut List<u8>, count: usize) {
+    if count >= buf.len() {
+        buf.clear()
+        return
+    }
+    let mut rest = List<u8>.new()
+    rest.extend_from_slice(buf.as_slice()[count..buf.len()])
+    *buf = rest
+}
+
+/// A live RFC 6455 WebSocket connection over a `TcpStream`.
+struct WebSocket {
+    priv stream: TcpStream,
+    priv read_buf: List<u8>,
+    priv role: Role,
+    priv config: WsConfig,
+    priv protocol: Option<String>,
+    priv target: String,
+    priv close_sent: bool,
+    priv close_received: bool,
+}
+
+WebSocket {
+    /// The negotiated `Sec-WebSocket-Protocol`, if any.
+    fn protocol(&self): Option<String> {
+        self.protocol.clone()
+    }
+
+    /// The request target path (e.g. `"/ws"`).
+    fn target(&self): str {
+        self.target.as_str()
+    }
+
+    /// Whether this side is `Role.Client` or `Role.Server`.
+    fn role(&self): Role {
+        self.role
+    }
+
+    /// Sets the read timeout on the underlying TCP stream.
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) {
+        self.stream.set_read_timeout(timeout)
+    }
+
+    /// Writes a single frame to the underlying stream, applying a mask when `role == Role.Client`.
+    priv fn write_frame(&mut self, fin: bool, opcode: Opcode, payload: List<u8>): Result<(), WsError> {
+        let mask: Option<[u8; 4]> = match self.role {
+            Role.Client => Option.Some(random_mask()),
+            Role.Server => Option.None,
+        }
+        let frame = Frame { fin, opcode, mask, payload }
+        let wire = encode_frame(&frame)
+        match self.stream.write_all(wire.as_slice()) {
+            Result.Ok(()) => Result.Ok(()),
+            Result.Err(e) => Result.Err(WsError.Io { op: "writing frame".to_string(), reason: format("{}", e) }),
+        }
+    }
+
+    /// Reads the next complete frame from the stream and validates its masking bit for this role.
+    priv fn read_frame(&mut self): Result<Frame, WsError> {
+        loop {
+            match decode_frame(self.read_buf.as_slice(), self.config.max_frame_size)? {
+                Option.Some((frame, consumed)) => {
+                    consume_prefix(&mut self.read_buf, consumed)
+                    // RFC 6455 Section 5.1: client->server frames MUST be masked; server->client MUST NOT be masked.
+                    match self.role {
+                        Role.Server => {
+                            if frame.mask.is_none() {
+                                return Result.Err(WsError.Protocol("client frame was not masked".to_string()))
+                            }
+                        }
+                        Role.Client => {
+                            if frame.mask.is_some() {
+                                return Result.Err(WsError.Protocol("server frame must not be masked".to_string()))
+                            }
+                        }
+                    }
+                    return Result.Ok(frame)
+                }
+                Option.None => {}
+            }
+
+            let mut chunk = List<u8>.new()
+            let n = match self.stream.read(&mut chunk, 4096) {
+                Result.Ok(n) => n,
+                Result.Err(e) => return Result.Err(
+                    WsError.Io { op: "reading frame".to_string(), reason: format("{}", e) },
+                ),
+            }
+            if n == 0 {
+                return Result.Err(WsError.ConnectionClosed)
+            }
+            self.read_buf.extend_from_slice(chunk.as_slice())
+        }
+    }
+
+    /// Sends a UTF-8 text message.
+    fn send_text(&mut self, text: str): Result<(), WsError> {
+        let mut payload = List<u8>.new()
+        payload.extend_from_slice(text.as_bytes())
+        self.write_frame(true, Opcode.Text, payload)
+    }
+
+    /// Sends a binary message.
+    fn send_binary(&mut self, data: [u8]): Result<(), WsError> {
+        let mut payload = List<u8>.new()
+        payload.extend_from_slice(data)
+        self.write_frame(true, Opcode.Binary, payload)
+    }
+
+    /// Sends a text message split across multiple RFC 6455 fragments.
+    fn send_fragmented_text(&mut self, chunks: [String]): Result<(), WsError> {
+        if chunks.is_empty() {
+            return self.send_text("")
+        }
+        let last = chunks.len() - 1
+        let mut i: usize = 0
+        while i < chunks.len() {
+            let fin = i == last
+            let opcode = if i == 0 { Opcode.Text } else { Opcode.Continuation }
+            let mut payload = List<u8>.new()
+            payload.extend_from_slice(chunks[i].as_bytes())
+            self.write_frame(fin, opcode, payload)?
+            i = i + 1
+        }
+        Result.Ok(())
+    }
+
+    /// Sends a Ping control frame (payload must be <= 125 bytes).
+    fn ping(&mut self, payload: [u8]): Result<(), WsError> {
+        if payload.len() > 125 {
+            return Result.Err(WsError.Protocol("ping payload exceeds 125 bytes".to_string()))
+        }
+        let mut data = List<u8>.new()
+        data.extend_from_slice(payload)
+        self.write_frame(true, Opcode.Ping, data)
+    }
+
+    /// Sends a Pong control frame (payload must be <= 125 bytes).
+    fn pong(&mut self, payload: [u8]): Result<(), WsError> {
+        if payload.len() > 125 {
+            return Result.Err(WsError.Protocol("pong payload exceeds 125 bytes".to_string()))
+        }
+        let mut data = List<u8>.new()
+        data.extend_from_slice(payload)
+        self.write_frame(true, Opcode.Pong, data)
+    }
+
+    /// Initiates or completes the WebSocket close handshake with a status code and UTF-8 reason.
+    fn close(&mut self, code: CloseCode, reason: str): Result<(), WsError> {
+        if self.close_sent {
+            return Result.Ok(())
+        }
+        let cf = CloseFrame { code, reason: reason.to_string() }
+        let payload = cf.to_bytes()
+        if payload.len() > 125 {
+            return Result.Err(WsError.Protocol("close frame payload exceeds 125 bytes".to_string()))
+        }
+        self.close_sent = true
+        self.write_frame(true, Opcode.Close, payload)
+    }
+
+    /// Sends a `Message`.
+    fn send(&mut self, msg: Message): Result<(), WsError> {
+        match msg {
+            Message.Text(s) => self.send_text(s.as_str()),
+            Message.Binary(b) => self.send_binary(b.as_slice()),
+            Message.Ping(p) => self.ping(p.as_slice()),
+            Message.Pong(p) => self.pong(p.as_slice()),
+            Message.Close(cf) => match cf {
+                Option.Some(c) => self.close(c.code, c.reason.as_str()),
+                Option.None => {
+                    if self.close_sent {
+                        return Result.Ok(())
+                    }
+                    self.close_sent = true
+                    self.write_frame(true, Opcode.Close, List<u8>.new())
+                }
+            }
+        }
+    }
+
+    /// Receives the next complete `Message`, reassembling fragmented data frames, automatically
+    /// replying with Pong on Ping when `config.auto_pong` is true, and echoing Close on peer close.
+    fn recv(&mut self): Result<Message, WsError> {
+        if self.close_received {
+            return Result.Err(WsError.ConnectionClosed)
+        }
+
+        let mut assembling = false
+        let mut assembled_opcode = Opcode.Text
+        let mut assembled_payload = List<u8>.new()
+
+        loop {
+            let frame = self.read_frame()?
+            match frame.opcode {
+                Opcode.Ping => {
+                    if self.config.auto_pong {
+                        self.pong(frame.payload.as_slice())?
+                        continue
+                    }
+                    return Result.Ok(Message.Ping(frame.payload))
+                }
+                Opcode.Pong => {
+                    if !assembling {
+                        return Result.Ok(Message.Pong(frame.payload))
+                    }
+                    // Control frames interleaved in a fragmented message are allowed; continue reassembling.
+                }
+                Opcode.Close => {
+                    self.close_received = true
+                    let cf = CloseFrame.from_bytes(frame.payload.as_slice())?
+                    if !self.close_sent {
+                        self.close_sent = true
+                        let reply_payload = match cf.clone() {
+                            Option.Some(c) => c.to_bytes(),
+                            Option.None => List<u8>.new(),
+                        }
+                        let _ = self.write_frame(true, Opcode.Close, reply_payload)
+                    }
+                    return Result.Ok(Message.Close(cf))
+                }
+                Opcode.Text | Opcode.Binary => {
+                    if assembling {
+                        return Result.Err(
+                            WsError.Protocol(
+                                "received new data frame before previous fragmented message finished".to_string(),
+                            ),
+                        )
+                    }
+                    if frame.fin {
+                        if frame.opcode == Opcode.Text {
+                            let text = match from_utf8(frame.payload.as_slice()) {
+                                Result.Ok(s) => s,
+                                Result.Err(e) => return Result.Err(WsError.InvalidUtf8(format("{}", e))),
+                            }
+                            return Result.Ok(Message.Text(text))
+                        } else {
+                            return Result.Ok(Message.Binary(frame.payload))
+                        }
+                    } else {
+                        assembling = true
+                        assembled_opcode = frame.opcode
+                        assembled_payload = frame.payload
+                    }
+                }
+                Opcode.Continuation => {
+                    if !assembling {
+                        return Result.Err(WsError.Protocol("unexpected continuation frame".to_string()))
+                    }
+                    let new_len = assembled_payload.len() + frame.payload.len()
+                    if new_len > self.config.max_message_size {
+                        return Result.Err(
+                            WsError.MessageTooLarge { size: new_len, limit: self.config.max_message_size },
+                        )
+                    }
+                    assembled_payload.extend_from_slice(frame.payload.as_slice())
+                    if frame.fin {
+                        if assembled_opcode == Opcode.Text {
+                            let text = match from_utf8(assembled_payload.as_slice()) {
+                                Result.Ok(s) => s,
+                                Result.Err(e) => return Result.Err(WsError.InvalidUtf8(format("{}", e))),
+                            }
+                            return Result.Ok(Message.Text(text))
+                        } else {
+                            return Result.Ok(Message.Binary(assembled_payload))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Connects to a `ws://` URL using default configuration.
+fn connect(url: str): Result<WebSocket, WsError> {
+    connect_with_config(url, WsConfig.default())
+}
+
+/// Connects to a `ws://` URL with custom `WsConfig`.
+fn connect_with_config(url: str, config: WsConfig): Result<WebSocket, WsError> {
+    let parsed = parse_ws_url(url)?
+    let mut stream = match TcpStream.connect(parsed.addr().as_str()) {
+        Result.Ok(s) => s,
+        Result.Err(e) => return Result.Err(
+            WsError.Io { op: format("connecting to {}", parsed.addr()), reason: format("{}", e) },
+        ),
+    }
+    if config.read_timeout.is_some() {
+        stream.set_read_timeout(config.read_timeout)
+    }
+
+    let key = generate_key()
+    let (req_bytes, client_hs) = build_client_request(&parsed, key.as_str(), config.protocols.as_slice())
+    match stream.write_all(req_bytes.as_slice()) {
+        Result.Ok(()) => {}
+        Result.Err(e) => return Result.Err(
+            WsError.Io { op: "writing handshake request".to_string(), reason: format("{}", e) },
+        ),
+    }
+
+    let mut read_buf = List<u8>.new()
+    let (head_end, sep_len) = read_http_head(&mut stream, &mut read_buf)?
+    let body_start = head_end + sep_len
+    let negotiated = validate_server_response(read_buf.as_slice()[0..body_start], &client_hs)?
+    consume_prefix(&mut read_buf, body_start)
+
+    Result.Ok(WebSocket {
+        stream,
+        read_buf,
+        role: Role.Client,
+        config,
+        protocol: negotiated,
+        target: parsed.target,
+        close_sent: false,
+        close_received: false,
+    })
+}
+
+/// Accepts a WebSocket connection on an incoming `TcpStream` using default configuration.
+fn accept(stream: TcpStream): Result<WebSocket, WsError> {
+    accept_with_config(stream, WsConfig.default())
+}
+
+/// Accepts a WebSocket connection on an incoming `TcpStream` with custom `WsConfig`.
+fn accept_with_config(stream: TcpStream, config: WsConfig): Result<WebSocket, WsError> {
+    let mut stream = stream
+    if config.read_timeout.is_some() {
+        stream.set_read_timeout(config.read_timeout)
+    }
+
+    let mut read_buf = List<u8>.new()
+    let (head_end, sep_len) = read_http_head(&mut stream, &mut read_buf)?
+    let server_hs = validate_client_request(read_buf.as_slice()[0..head_end])?
+    consume_prefix(&mut read_buf, head_end + sep_len)
+
+    // Pick the first client-offered subprotocol that is also in `config.protocols`.
+    let mut chosen: Option<String> = Option.None
+    for offered in server_hs.protocols.iter() {
+        for allowed in config.protocols.iter() {
+            if offered == allowed {
+                chosen = Option.Some(offered.clone())
+                break
+            }
+        }
+        if chosen.is_some() {
+            break
+        }
+    }
+
+    let resp_bytes = match chosen.clone() {
+        Option.Some(p) => build_server_response(server_hs.accept.as_str(), Option.Some(p.as_str())),
+        Option.None => build_server_response(server_hs.accept.as_str(), Option.None),
+    }
+    match stream.write_all(resp_bytes.as_slice()) {
+        Result.Ok(()) => {}
+        Result.Err(e) => return Result.Err(
+            WsError.Io { op: "writing handshake response".to_string(), reason: format("{}", e) },
+        ),
+    }
+
+    Result.Ok(WebSocket {
+        stream,
+        read_buf,
+        role: Role.Server,
+        config,
+        protocol: chosen,
+        target: server_hs.target,
+        close_sent: false,
+        close_received: false,
+    })
+}
+
+/// A simple WebSocket server wrapping `TcpListener`.
+struct WsServer {
+    priv listener: TcpListener,
+}
+
+WsServer {
+    /// Binds a `TcpListener` at `addr` (e.g. `"127.0.0.1:0"`).
+    fn bind(addr: str): Result<WsServer, WsError> {
+        let listener = match TcpListener.bind(addr) {
+            Result.Ok(l) => l,
+            Result.Err(e) => return Result.Err(WsError.Io { op: format("binding {}", addr), reason: format("{}", e) }),
+        }
+        Result.Ok(WsServer { listener })
+    }
+
+    /// The bound local address (e.g. `"127.0.0.1:54321"`).
+    fn local_addr(&self): String {
+        format("{}", self.listener.local_addr().unwrap())
+    }
+
+    /// Accepts the next TCP connection and completes the WebSocket server handshake.
+    fn accept(&self): Result<WebSocket, WsError> {
+        self.accept_with_config(WsConfig.default())
+    }
+
+    /// Accepts the next TCP connection and completes the WebSocket server handshake with `config`.
+    fn accept_with_config(&self, config: WsConfig): Result<WebSocket, WsError> {
+        let (stream, _peer) = match self.listener.accept() {
+            Result.Ok(s) => s,
+            Result.Err(e) => return Result.Err(
+                WsError.Io { op: "accepting TCP connection".to_string(), reason: format("{}", e) },
+            ),
+        }
+        accept_with_config(stream, config)
+    }
+}
+
+test "in-process client/server text, binary, fragmentation, ping/pong, and close" {
+    let server = WsServer.bind("127.0.0.1:0").unwrap()
+    let addr = server.local_addr()
+
+    let server_task = spawn(|| {
+        let mut ws = server.accept().unwrap()
+        loop {
+            match ws.recv() {
+                Result.Ok(Message.Text(s)) => { ws.send_text(format("echo:{}", s).as_str()).unwrap() }
+                Result.Ok(Message.Binary(b)) => { ws.send_binary(b.as_slice()).unwrap() }
+                Result.Ok(Message.Close(_)) => break,
+                Result.Ok(_) => {}
+                Result.Err(_) => break,
+            }
+        }
+    })
+
+    let url = format("ws://{}/echo", addr)
+    let mut client = connect(url.as_str()).unwrap()
+
+    // 1. Text round-trip
+    client.send_text("hello world").unwrap()
+    assert_eq(client.recv().unwrap(), Message.Text("echo:hello world".to_string()))?
+
+    // 2. Binary round-trip
+    let mut bin = List<u8>.new()
+    bin.push(1)
+    bin.push(2)
+    bin.push(3)
+    bin.push(255)
+    client.send_binary(bin.as_slice()).unwrap()
+    assert_eq(client.recv().unwrap(), Message.Binary(bin))?
+
+    // 3. Fragmented text round-trip
+    let mut frags = List<String>.new()
+    frags.push("part1-".to_string())
+    frags.push("part2-".to_string())
+    frags.push("part3".to_string())
+    client.send_fragmented_text(frags.as_slice()).unwrap()
+    assert_eq(client.recv().unwrap(), Message.Text("echo:part1-part2-part3".to_string()))?
+
+    // 4. Ping -> automatic Pong reply from server
+    client.ping("heartbeat".as_bytes()).unwrap()
+    let pong = client.recv().unwrap()
+    let mut expected_pong = List<u8>.new()
+    expected_pong.extend_from_slice("heartbeat".as_bytes())
+    assert_eq(pong, Message.Pong(expected_pong))?
+
+    // 5. Close handshake
+    client.close(CloseCode.Normal, "done").unwrap()
+    let closed = client.recv().unwrap()
+    assert_eq(
+        closed,
+        Message.Close(Option.Some(CloseFrame { code: CloseCode.Normal, reason: "done".to_string() })),
+    )?
+
+    let _ = server_task.join()
+}
+
+test "in-process subprotocol negotiation" {
+    let server = WsServer.bind("127.0.0.1:0").unwrap()
+    let addr = server.local_addr()
+
+    let server_task = spawn(|| {
+        let mut cfg = WsConfig.default()
+        cfg.protocols.push("v2.chat".to_string())
+        let mut ws = server.accept_with_config(cfg).unwrap()
+        let proto = ws.protocol().unwrap_or("none".to_string())
+        ws.send_text(proto.as_str()).unwrap()
+        let _ = ws.recv()
+    })
+
+    let mut client_cfg = WsConfig.default()
+    client_cfg.protocols.push("v1.chat".to_string())
+    client_cfg.protocols.push("v2.chat".to_string())
+    let url = format("ws://{}/chat", addr)
+    let mut client = connect_with_config(url.as_str(), client_cfg).unwrap()
+    assert_eq(client.protocol(), Option.Some("v2.chat".to_string()))?
+    assert_eq(client.recv().unwrap(), Message.Text("v2.chat".to_string()))?
+    client.close(CloseCode.Normal, "bye").unwrap()
+    let _ = server_task.join()
+}

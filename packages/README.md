@@ -46,6 +46,8 @@ Official packages today:
 - `images` — pure-Burdin image decoding, encoding, format detection, safety limits, and processing: PNG, baseline JPEG,
   GIF (including animations), lossless WebP, BMP, ICO/CUR, QOI, PNM (P1–P7), and baseline TIFF, plus resize, crop,
   flips/rotations, and color conversion (issues #267, #325, #326, #327, #617; `packages/images/README.md`).
+- `websocket` — RFC 6455 WebSocket handshake and frame protocol on top of `http`, `crypto`, and tasks, with ping/pong
+  and close handling (issue #263; `packages/websocket/README.md`).
 
 Later libraries are added here, one folder each, as they are written.
 

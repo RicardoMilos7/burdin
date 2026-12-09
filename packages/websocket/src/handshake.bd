@@ -1,0 +1,382 @@
+// RFC 6455 WebSocket opening handshake on top of `http` wire parsing and `crypto.sha1`.
+
+priv use crypto.{sha1}
+priv use http.{ParseMode, parse_request_head, parse_response_head}
+
+priv use errors.{WsError}
+
+/// The RFC 6455 Section 1.3 globally unique identifier concatenated with `Sec-WebSocket-Key`.
+const WS_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+/// A parsed `ws://` URL.
+struct WsUrl : Clone, Eq, Debug {
+    scheme: String,
+    host: String,
+    port: u16,
+    target: String,
+}
+
+WsUrl {
+    /// The `host:port` address to connect to.
+    fn addr(&self): String {
+        format("{}:{}", self.host, self.port)
+    }
+
+    /// The `Host` header value (omitting the default port 80 for `ws`).
+    fn host_header(&self): String {
+        if self.scheme == "ws" && self.port == 80 {
+            self.host.clone()
+        } else {
+            format("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+/// Parses a decimal port number (1..=65535).
+priv fn parse_port(digits: str): Result<u16, WsError> {
+    if digits.is_empty() {
+        return Result.Err(WsError.InvalidUrl("empty port".to_string()))
+    }
+    let mut acc: u32 = 0
+    for b in digits.as_bytes().iter() {
+        if b < 48 || b > 57 {
+            return Result.Err(WsError.InvalidUrl(format("invalid port '{}'", digits)))
+        }
+        acc = acc * 10 + ((b - 48) as u32)
+        if acc > 65535 {
+            return Result.Err(WsError.InvalidUrl(format("port out of range '{}'", digits)))
+        }
+    }
+    Result.Ok(acc as u16)
+}
+
+/// Parses a `ws://host[:port][/path[?query]]` URL.
+fn parse_ws_url(raw: str): Result<WsUrl, WsError> {
+    let scheme_sep = match raw.find(':') {
+        Option.Some(idx) => {
+            if idx + 3 > raw.len() || raw[idx..idx + 3] != "://" {
+                return Result.Err(WsError.InvalidUrl("missing '://' scheme separator".to_string()))
+            }
+            idx
+        }
+        Option.None => return Result.Err(WsError.InvalidUrl("missing '://' scheme separator".to_string())),
+    }
+    let scheme = raw[0..scheme_sep].to_lowercase()
+    let is_ws = scheme.as_str() == "ws"
+    if !is_ws {
+        return Result.Err(WsError.UnsupportedScheme(scheme))
+    }
+    let rest = raw[scheme_sep + 3..raw.len()]
+    if rest.is_empty() {
+        return Result.Err(WsError.InvalidUrl("missing host".to_string()))
+    }
+
+    let path_idx = match rest.find('/') {
+        Option.Some(idx) => idx,
+        Option.None => match rest.find('?') {
+            Option.Some(qidx) => qidx,
+            Option.None => rest.len(),
+        }
+    }
+    let authority = rest[0..path_idx]
+    if authority.is_empty() {
+        return Result.Err(WsError.InvalidUrl("empty host".to_string()))
+    }
+
+    let target = if path_idx == rest.len() {
+        "/".to_string()
+    } else if rest[path_idx..path_idx + 1] == "?" {
+        format("/{}", rest[path_idx..rest.len()])
+    } else {
+        rest[path_idx..rest.len()].to_string()
+    }
+
+    let (host, port) = match authority.find(':') {
+        Option.Some(colon) => {
+            let h = authority[0..colon]
+            let p_str = authority[colon + 1..authority.len()]
+            if h.is_empty() {
+                return Result.Err(WsError.InvalidUrl("empty host before port".to_string()))
+            }
+            let p = parse_port(p_str)?
+            (h.to_string(), p)
+        }
+        Option.None => (authority.to_string(), 80 as u16),
+    }
+
+    Result.Ok(WsUrl { scheme, host, port, target })
+}
+
+/// Computes the RFC 6455 `Sec-WebSocket-Accept` header value from a client's `Sec-WebSocket-Key`.
+fn compute_accept_key(key: str): String {
+    let mut input = String.from(key)
+    input.push_str(WS_GUID)
+    let digest = sha1(input.as_bytes())
+    base64_encode(digest.as_slice())
+}
+
+/// Generates a random 16-byte nonce encoded as standard base64 for `Sec-WebSocket-Key`.
+fn generate_key(): String {
+    let a = random_seed()
+    let b = random_seed()
+    let mut bytes = List<u8>.new()
+    let mut i: u64 = 0
+    while i < 8 {
+        bytes.push(((a >> (i * 8)) & 0xFF) as u8)
+        i = i + 1
+    }
+    let mut j: u64 = 0
+    while j < 8 {
+        bytes.push(((b >> (j * 8)) & 0xFF) as u8)
+        j = j + 1
+    }
+    base64_encode(bytes.as_slice())
+}
+
+/// Client-side opening handshake metadata.
+struct ClientHandshake : Clone, Debug {
+    key: String,
+    expected_accept: String,
+    protocols: List<String>,
+}
+
+/// Server-side validated opening handshake metadata.
+struct ServerHandshake : Clone, Debug {
+    target: String,
+    key: String,
+    accept: String,
+    protocols: List<String>,
+}
+
+/// Checks whether a comma-separated HTTP header value contains a token (case-insensitive).
+priv fn header_has_token(value: str, token: str): bool {
+    let want = token.to_lowercase()
+    for part in value.split(",") {
+        if part.trim().to_lowercase() == want {
+            return true
+        }
+    }
+    false
+}
+
+/// Builds an RFC 6455 HTTP/1.1 Upgrade request and returns the serialized bytes plus handshake state.
+fn build_client_request(url: &WsUrl, key: str, protocols: [String]): (List<u8>, ClientHandshake) {
+    let expected_accept = compute_accept_key(key)
+    let mut req = format(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n",
+        url.target,
+        url.host_header(),
+        key,
+    )
+    let mut proto_list = List<String>.new()
+    if !protocols.is_empty() {
+        let mut joined = String.new()
+        let mut first = true
+        for p in protocols.iter() {
+            if !first {
+                joined.push_str(", ")
+            }
+            first = false
+            joined.push_str(p.as_str())
+            proto_list.push(p.clone())
+        }
+        req.push_str(format("Sec-WebSocket-Protocol: {}\r\n", joined).as_str())
+    }
+    req.push_str("\r\n")
+
+    let mut bytes = List<u8>.new()
+    bytes.extend_from_slice(req.as_bytes())
+    let state = ClientHandshake {
+        key: key.to_string(),
+        expected_accept,
+        protocols: proto_list,
+    }
+    (bytes, state)
+}
+
+/// Validates a server's HTTP/1.1 101 Switching Protocols response head (without the trailing `\r\n\r\n`).
+/// Returns the negotiated subprotocol, if any.
+fn validate_server_response(head_bytes: [u8], handshake: &ClientHandshake): Result<Option<String>, WsError> {
+    let head = match parse_response_head(head_bytes) {
+        Result.Ok(h) => h,
+        Result.Err(e) => return Result.Err(WsError.HandshakeFailed(format("malformed HTTP response: {}", e))),
+    }
+    if head.status != 101 {
+        return Result.Err(WsError.HandshakeFailed(format("expected status 101, got {}", head.status)))
+    }
+    match head.headers.get("Upgrade") {
+        Option.Some(val) => {
+            if !header_has_token(val, "websocket") {
+                return Result.Err(WsError.HandshakeFailed(format("invalid Upgrade header '{}'", val)))
+            }
+        }
+        Option.None => return Result.Err(WsError.HandshakeFailed("missing Upgrade header".to_string())),
+    }
+    match head.headers.get("Connection") {
+        Option.Some(val) => {
+            if !header_has_token(val, "upgrade") {
+                return Result.Err(WsError.HandshakeFailed(format("invalid Connection header '{}'", val)))
+            }
+        }
+        Option.None => return Result.Err(WsError.HandshakeFailed("missing Connection header".to_string())),
+    }
+    match head.headers.get("Sec-WebSocket-Accept") {
+        Option.Some(val) => {
+            if val.trim() != handshake.expected_accept.as_str() {
+                return Result.Err(WsError.HandshakeFailed(format("Sec-WebSocket-Accept mismatch: got '{}'", val)))
+            }
+        }
+        Option.None => return Result.Err(WsError.HandshakeFailed("missing Sec-WebSocket-Accept header".to_string())),
+    }
+    let negotiated = match head.headers.get("Sec-WebSocket-Protocol") {
+        Option.Some(val) => Option.Some(val.trim().to_string()),
+        Option.None => Option.None,
+    }
+    Result.Ok(negotiated)
+}
+
+/// Validates a client's HTTP/1.1 WebSocket Upgrade request head (without the trailing `\r\n\r\n`).
+fn validate_client_request(head_bytes: [u8]): Result<ServerHandshake, WsError> {
+    let head = match parse_request_head(head_bytes, ParseMode.Strict) {
+        Result.Ok(h) => h,
+        Result.Err(e) => return Result.Err(WsError.HandshakeFailed(format("malformed HTTP request: {}", e))),
+    }
+    if head.method.to_text() != "GET" {
+        return Result.Err(WsError.HandshakeFailed(format("expected GET, got {}", head.method.to_text())))
+    }
+    match head.headers.get("Upgrade") {
+        Option.Some(val) => {
+            if !header_has_token(val, "websocket") {
+                return Result.Err(WsError.HandshakeFailed(format("invalid Upgrade header '{}'", val)))
+            }
+        }
+        Option.None => return Result.Err(WsError.HandshakeFailed("missing Upgrade header".to_string())),
+    }
+    match head.headers.get("Connection") {
+        Option.Some(val) => {
+            if !header_has_token(val, "upgrade") {
+                return Result.Err(WsError.HandshakeFailed(format("invalid Connection header '{}'", val)))
+            }
+        }
+        Option.None => return Result.Err(WsError.HandshakeFailed("missing Connection header".to_string())),
+    }
+    match head.headers.get("Sec-WebSocket-Version") {
+        Option.Some(val) => {
+            if val.trim() != "13" {
+                return Result.Err(WsError.HandshakeFailed(format("unsupported Sec-WebSocket-Version '{}'", val)))
+            }
+        }
+        Option.None => return Result.Err(WsError.HandshakeFailed("missing Sec-WebSocket-Version header".to_string())),
+    }
+    let key = match head.headers.get("Sec-WebSocket-Key") {
+        Option.Some(val) => {
+            let trimmed = val.trim()
+            if trimmed.is_empty() {
+                return Result.Err(WsError.HandshakeFailed("empty Sec-WebSocket-Key".to_string()))
+            }
+            trimmed.to_string()
+        }
+        Option.None => return Result.Err(WsError.HandshakeFailed("missing Sec-WebSocket-Key header".to_string())),
+    }
+
+    let mut protocols = List<String>.new()
+    match head.headers.get("Sec-WebSocket-Protocol") {
+        Option.Some(val) => {
+            for part in val.split(",") {
+                let p = part.trim()
+                if !p.is_empty() {
+                    protocols.push(p.to_string())
+                }
+            }
+        }
+        Option.None => {}
+    }
+
+    let accept = compute_accept_key(key.as_str())
+    Result.Ok(ServerHandshake {
+        target: head.target,
+        key,
+        accept,
+        protocols,
+    })
+}
+
+/// Builds the server's HTTP/1.1 101 Switching Protocols response bytes.
+fn build_server_response(accept: str, protocol: Option<str>): List<u8> {
+    let mut resp = format(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n",
+        accept,
+    )
+    match protocol {
+        Option.Some(p) => { resp.push_str(format("Sec-WebSocket-Protocol: {}\r\n", p).as_str()) }
+        Option.None => {}
+    }
+    resp.push_str("\r\n")
+    let mut bytes = List<u8>.new()
+    bytes.extend_from_slice(resp.as_bytes())
+    bytes
+}
+
+test "RFC 6455 Section 1.3 Sec-WebSocket-Accept vector" {
+    let accept = compute_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+    assert_eq(accept.as_str(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")?
+}
+
+test "generate_key produces 24-char base64 of 16 bytes" {
+    let k1 = generate_key()
+    let k2 = generate_key()
+    assert_eq(k1.len(), 24 as usize)?
+    assert_eq(k2.len(), 24 as usize)?
+    assert(k1 != k2)?
+    let decoded = base64_decode(k1.as_str()).unwrap()
+    assert_eq(decoded.len(), 16 as usize)?
+}
+
+test "parse_ws_url handles host, port, path, and query" {
+    let u1 = parse_ws_url("ws://localhost:8080/chat?room=1").unwrap()
+    assert_eq(u1.scheme.as_str(), "ws")?
+    assert_eq(u1.host.as_str(), "localhost")?
+    assert_eq(u1.port, 8080 as u16)?
+    assert_eq(u1.target.as_str(), "/chat?room=1")?
+    assert_eq(u1.addr().as_str(), "localhost:8080")?
+
+    let u2 = parse_ws_url("ws://example.com").unwrap()
+    assert_eq(u2.port, 80 as u16)?
+    assert_eq(u2.target.as_str(), "/")?
+    assert_eq(u2.host_header().as_str(), "example.com")?
+
+    assert(parse_ws_url("http://example.com").is_err())?
+    assert(parse_ws_url("not-a-url").is_err())?
+}
+
+test "handshake request and response round-trip" {
+    let url = parse_ws_url("ws://127.0.0.1:9000/ws").unwrap()
+    let mut protos = List<String>.new()
+    protos.push("chat".to_string())
+    protos.push("superchat".to_string())
+    let (req_bytes, client_hs) = build_client_request(&url, "dGhlIHNhbXBsZSBub25jZQ==", protos.as_slice())
+
+    // Strip trailing \r\n\r\n for parse_request_head
+    let head_len = req_bytes.len() - 4
+    let server_hs = validate_client_request(req_bytes.as_slice()[0..head_len]).unwrap()
+    assert_eq(server_hs.target.as_str(), "/ws")?
+    assert_eq(server_hs.accept.as_str(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")?
+    assert_eq(server_hs.protocols.len(), 2 as usize)?
+    assert_eq(server_hs.protocols[0].as_str(), "chat")?
+
+    let resp_bytes = build_server_response(server_hs.accept.as_str(), Option.Some("chat"))
+    let negotiated = validate_server_response(resp_bytes.as_slice(), &client_hs).unwrap()
+    assert_eq(negotiated, Option.Some("chat".to_string()))?
+}
+
+test "handshake rejects wrong accept key and non-101 status" {
+    let url = parse_ws_url("ws://localhost/ws").unwrap()
+    let empty = List<String>.new()
+    let (_, client_hs) = build_client_request(&url, "dGhlIHNhbXBsZSBub25jZQ==", empty.as_slice())
+
+    let bad_accept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wrongkey"
+    assert(validate_server_response(bad_accept.as_bytes(), &client_hs).is_err())?
+
+    let bad_status = "HTTP/1.1 200 OK\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    assert(validate_server_response(bad_status.as_bytes(), &client_hs).is_err())?
+}
