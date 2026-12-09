@@ -43,6 +43,7 @@ mod rust_interop;
 mod sanitize;
 mod scripts;
 mod serve;
+mod targets;
 mod test_runner;
 mod vendor;
 mod watch;
@@ -105,10 +106,18 @@ pub(crate) struct Args {
     pub(crate) cross: Option<burdin_tir::target::Target>,
     /// Instrument the program for profile-guided optimization.
     pub(crate) pgo_generate: bool,
-    /// `burdin build --tests`: compile the package's `test` blocks and the test dispatcher instead of `main`, the
+    /// `--tests`: compile the package's `test` blocks and the test dispatcher instead of `main`, the
     /// way `burdin test` builds a test binary (`spec/test-runner.md`). The debug adapter uses it to launch a single
     /// test (`spec/debug.md`, DBG11).
     pub(crate) tests: bool,
+    /// `--example <name>`: build or run one example under `examples/` (issue #349).
+    pub(crate) example: Option<String>,
+    /// `--examples`: build every example under `examples/` (issue #349).
+    pub(crate) examples: bool,
+    /// `--test <name>`: run one integration test target under `tests/` (issue #349).
+    pub(crate) test_target: Option<String>,
+    /// `--bench <name>`: run one benchmark target under `benches/` (issue #349).
+    pub(crate) bench_target: Option<String>,
     /// Use a profile (`*.profraw` or `*.profdata`) for profile-guided optimization.
     pub(crate) pgo_use: Option<PathBuf>,
     pub(crate) output: Option<PathBuf>,
@@ -315,6 +324,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                 args.cross = Some(burdin_tir::target::Target::parse(&triple)?);
             }
             "--tests" => args.tests = flag_without_value(a, inline)?,
+            "--example" => args.example = Some(option_value(&mut it, inline, a, "an example name")?),
+            "--examples" => args.examples = flag_without_value(a, inline)?,
+            "--test" => args.test_target = Some(option_value(&mut it, inline, a, "a test target name")?),
+            "--bench" => args.bench_target = Some(option_value(&mut it, inline, a, "a bench target name")?),
             "--locked" => args.locked = flag_without_value(a, inline)?,
             "--features" => {
                 let list = option_value(&mut it, inline, a, "a list of features")?;
@@ -786,9 +799,16 @@ pub(crate) fn parse_jobs(
     Ok(n)
 }
 
-/// The thread count a command runs with: `-j`, then `BURDIN_JOBS`, then 0 for the machine's parallelism.
+/// The thread count a command runs with: `-j`, then `BURDIN_JOBS`, then `[build].jobs` in `.burdin/config.toml`,
+/// then 0 for the machine's parallelism.
 pub(crate) fn jobs_or_default(jobs: Option<usize>) -> usize {
-    jobs.or_else(burdin_query::env_jobs).unwrap_or(0)
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    burdin_query::config::BurdinConfig::load_or_default(&cwd).effective_jobs(jobs)
+}
+
+/// Whether offline mode is active: `--offline`, then `BURDIN_OFFLINE`, then `[net].offline` in `.burdin/config.toml`.
+pub(crate) fn effective_offline(cli_offline: bool, dir: &Path) -> bool {
+    burdin_query::config::BurdinConfig::load_or_default(dir).effective_offline(cli_offline)
 }
 
 /// `BURDIN_CODEGEN_UNITS`: split code generation into exactly this many units instead of choosing by size. The
@@ -1041,7 +1061,7 @@ fn driver_main() -> ExitCode {
         run_build_scripts: true,
         locked: args.locked,
         features: args.features.clone(),
-        offline: args.offline,
+        offline: effective_offline(args.offline, &args.target),
         jobs: jobs_or_default(args.jobs),
         sanitize: args.sanitize,
         fuzz_target: None,
@@ -1093,6 +1113,9 @@ fn code_list() -> String {
 /// package outside a workspace is built as before, into the working directory. A member's executable goes under its
 /// own `target/burdin/<profile>/`. The first build that fails stops the command.
 fn build(args: &Args, options: &CompileOptions) -> ExitCode {
+    if args.example.is_some() || args.examples {
+        return build_examples(args, options);
+    }
     let workspace::Scope::Members { members, named, .. } = &args.scope else {
         set_one_shot(true);
         if args.target.is_dir() && args.target.join("burdin.toml").is_file() {
@@ -1220,6 +1243,10 @@ fn run(args: &Args, options: &CompileOptions) -> ExitCode {
     if let Some(code) = scripts::run_script(args, options) {
         return code;
     }
+    // `--example <name>`: stage, build, and run one example under `examples/` (issue #349).
+    if let Some(ref ex_name) = args.example {
+        return run_example(args, options, ex_name);
+    }
     // A library has no entry point to run; `burdin build` writes its artifact (`spec/library.md`, LB3).
     if library::dir_is_library(&args.target) {
         eprintln!(
@@ -1260,6 +1287,94 @@ fn run(args: &Args, options: &CompileOptions) -> ExitCode {
         return ExitCode::from(2);
     }
     ExitCode::from(exit_code_of(status))
+}
+
+/// Builds one (`--example <name>`) or all (`--examples`) example targets under `examples/` (issue #349).
+fn build_examples(args: &Args, options: &CompileOptions) -> ExitCode {
+    let pkg_dir = &args.target;
+    let selected = if let Some(ref name) = args.example {
+        match targets::find_by_name(pkg_dir, targets::TargetKind::Example, name) {
+            Ok(t) => vec![t],
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        let all = targets::discover(pkg_dir, targets::TargetKind::Example);
+        if all.is_empty() {
+            eprintln!("error: no examples found under `{}`", pkg_dir.join("examples").display());
+            return ExitCode::from(1);
+        }
+        all
+    };
+    let target_root = burdin_query::workspace::target_dir(pkg_dir).join("burdin").join(&options.profile.dir);
+    let stage_root = target_root.join("targets");
+    let out_dir = target_root.join("examples");
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        eprintln!("error: cannot create {}: {e}", out_dir.display());
+        return ExitCode::from(2);
+    }
+    set_one_shot(true);
+    for ex in &selected {
+        let staged = match targets::stage_wrapper(pkg_dir, ex, &stage_root) {
+            Ok(dir) => dir,
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(1);
+            }
+        };
+        let out_path = args
+            .output
+            .clone()
+            .unwrap_or_else(|| out_dir.join(&ex.name).with_extension(std::env::consts::EXE_EXTENSION));
+        if let Err(code) = compile(&staged, &out_dir, Some(&out_path), options) {
+            return code;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Stages, builds, and runs `--example <name>` (issue #349).
+fn run_example(args: &Args, options: &CompileOptions, name: &str) -> ExitCode {
+    let pkg_dir = &args.target;
+    let ex = match targets::find_by_name(pkg_dir, targets::TargetKind::Example, name) {
+        Ok(t) => t,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let stage_root =
+        burdin_query::workspace::target_dir(pkg_dir).join("burdin").join(&options.profile.dir).join("targets");
+    let staged = match targets::stage_wrapper(pkg_dir, &ex, &stage_root) {
+        Ok(dir) => dir,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let dir = match TempDir::new() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error: cannot create a temporary directory: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    set_one_shot(true);
+    let exe = match compile(&staged, &dir.path, None, options) {
+        Ok(compiled) => compiled.exe,
+        Err(code) => return code,
+    };
+    let mut cmd = Command::new(&exe);
+    cmd.args(&args.program_args);
+    match cmd.status() {
+        Ok(s) => ExitCode::from(exit_code_of(s)),
+        Err(e) => {
+            eprintln!("error: cannot run {}: {e}", exe.display());
+            ExitCode::from(2)
+        }
+    }
 }
 
 pub(crate) fn exit_code_of(status: std::process::ExitStatus) -> u8 {
@@ -1409,6 +1524,7 @@ pub(crate) fn sync_dependencies(target: &Path, locked: bool, offline: bool) -> R
     if !target.join("burdin.toml").is_file() {
         return Ok(());
     }
+    let offline = effective_offline(offline, target);
     match burdin_pkg::resolve::sync_with(target, burdin_pkg::resolve::Mode { locked, offline }) {
         Ok(_) => Ok(()),
         Err(message) => {
@@ -2210,7 +2326,18 @@ fn report_build_failure(loaded: &package::Workspace, failure: build::Failure, op
 /// and whether stderr is a terminal, and the width from `--width`, then `COLUMNS`, then 80.
 pub(crate) fn render_options(diagnostics: &DiagnosticOptions, stderr_is_terminal: bool) -> RenderOptions {
     let columns = std::env::var("COLUMNS").ok();
-    let color = color_enabled(diagnostics.color, no_color_requested(), stderr_is_terminal);
+    let choice = match diagnostics.color {
+        ColorChoice::Auto => {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            match burdin_query::config::BurdinConfig::load_or_default(&cwd).env_or_config_color().as_deref() {
+                Some("always") => ColorChoice::Always,
+                Some("never") => ColorChoice::Never,
+                _ => ColorChoice::Auto,
+            }
+        }
+        explicit => explicit,
+    };
+    let color = color_enabled(choice, no_color_requested(), stderr_is_terminal);
     RenderOptions {
         format: diagnostics.format,
         color,

@@ -13,6 +13,7 @@
 
 pub mod api;
 pub mod cfg;
+pub mod config;
 mod db;
 pub mod features;
 mod follow_on;

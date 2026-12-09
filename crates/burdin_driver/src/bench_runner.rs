@@ -152,6 +152,30 @@ struct Baseline {
 }
 
 pub(crate) fn run(args: &Args) -> ExitCode {
+    if let Some(ref bench_name) = args.bench_target {
+        let pkg_dir = &args.target;
+        let target = match crate::targets::find_by_name(pkg_dir, crate::targets::TargetKind::Bench, bench_name) {
+            Ok(t) => t,
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(1);
+            }
+        };
+        let stage_root =
+            burdin_query::workspace::target_dir(pkg_dir).join("burdin").join(&args.profile.dir).join("targets");
+        let staged = match crate::targets::stage_wrapper(pkg_dir, &target, &stage_root) {
+            Ok(dir) => dir,
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(1);
+            }
+        };
+        let mut single = args.clone();
+        single.target = staged;
+        single.bench_target = None;
+        single.scope = crate::workspace::Scope::Standalone;
+        return run(&single);
+    }
     if let Err(code) = crate::sync_dependencies(&args.target, args.locked, args.offline) {
         return code;
     }
@@ -240,6 +264,32 @@ pub(crate) fn run(args: &Args) -> ExitCode {
                 sites: built.bench_sites,
             }),
             Err(code) => return code,
+        }
+        // Discover and compile benchmark targets under `benches/` (issue #349).
+        if let Some(ref pkg_dir) = package.dir {
+            let stage_root = binaries.path.join("targets");
+            for bench_t in crate::targets::discover(pkg_dir, crate::targets::TargetKind::Bench) {
+                let staged = match crate::targets::stage_wrapper(pkg_dir, &bench_t, &stage_root) {
+                    Ok(dir) => dir,
+                    Err(msg) => {
+                        eprintln!("error: {msg}");
+                        return ExitCode::from(1);
+                    }
+                };
+                let bench_exe = binaries
+                    .path
+                    .join(format!("{}_bench_{}", package.name, bench_t.name))
+                    .with_extension(std::env::consts::EXE_EXTENSION);
+                match compile(&staged, &binaries.path, Some(&bench_exe), &options) {
+                    Ok(built) => compiled.push(CompiledPackage {
+                        name: format!("{}::benches::{}", package.name, bench_t.name),
+                        exe: bench_exe,
+                        benches: built.benches,
+                        sites: built.bench_sites,
+                    }),
+                    Err(code) => return code,
+                }
+            }
         }
     }
 
