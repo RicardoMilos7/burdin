@@ -350,11 +350,11 @@ replace-with = "vendored"
 "#;
         let base = Path::new("/proj");
         let cfg = BurdinConfig::parse_text(text, base, Path::new("/proj/.burdin/config.toml")).unwrap();
-        assert_eq!(cfg.target_dir, Some(PathBuf::from("/proj/out/target")));
+        assert_eq!(cfg.target_dir, Some(base.join("out/target")));
         assert_eq!(cfg.jobs, Some(3));
         assert_eq!(cfg.offline, Some(true));
         assert_eq!(cfg.color.as_deref(), Some("never"));
-        assert_eq!(cfg.registry.as_deref(), Some("/proj/local-reg"));
+        assert_eq!(cfg.registry, Some(base.join("local-reg").display().to_string()));
         assert_eq!(cfg.registry_token.as_deref(), Some("tok-123"));
     }
 
