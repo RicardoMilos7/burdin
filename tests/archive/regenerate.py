@@ -491,8 +491,8 @@ def make_archives(rar7, rar6):
             fails(name, "the password does not open `the headers`", "wrong")
 
     header = "# archive|path|size|sha256: unpacking archives/<archive> gives this file (with the `!password`); `!part`: another volume; `!error|<text>[|<password>]`: unpacking fails with <text>.\n"
-    (HERE / "expected.txt").write_text(header + "\n".join(expected) + "\n")
-    (HERE / "SHA256SUMS").write_text(sums_text())
+    (HERE / "expected.txt").write_text(header + "\n".join(expected) + "\n", encoding="utf-8", newline="\n")
+    (HERE / "SHA256SUMS").write_text(sums_text(), encoding="utf-8", newline="\n")
 
 
 def sums_text():
@@ -505,7 +505,7 @@ def sums_text():
 def expected_by_archive():
     """(archive -> {path: (size, sha256)}, archive -> password, archive -> [other volumes], [(archive, text, password)])."""
     files, passwords, parts, errors = {}, {}, {}, []
-    for line in (HERE / "expected.txt").read_text().splitlines():
+    for line in (HERE / "expected.txt").read_text(encoding="utf-8").splitlines():
         if not line or line.startswith("#"):
             continue
         fields = line.split("|")
@@ -548,7 +548,7 @@ def check():
     tree = all_files()
     files, passwords, parts, errors = expected_by_archive()
     on_disk = {p.name for p in ARCHIVES.iterdir()}
-    if (HERE / "SHA256SUMS").read_text() != sums_text():
+    if (HERE / "SHA256SUMS").read_text(encoding="utf-8") != sums_text():
         problems.append("SHA256SUMS does not match the files in archives/")
     named = set(files) | {e[0] for e in errors} | {v for vs in parts.values() for v in vs}
     if named != on_disk:
