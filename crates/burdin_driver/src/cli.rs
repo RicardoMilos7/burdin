@@ -305,6 +305,13 @@ const ALIASES: &[(&str, &str)] = &[
     ("package", "pk"),
     ("vendor", "v"),
     ("install", "in"),
+    ("update", "up"),
+    ("tree", "tr"),
+    ("metadata", "md"),
+    ("login", "lg"),
+    ("publish", "pb"),
+    ("yank", "yk"),
+    ("search", "sr"),
     ("bindgen", "bg"),
     ("help", "h"),
 ];
@@ -359,6 +366,13 @@ pub(crate) fn command() -> Command {
             package(),
             vendor(),
             install(),
+            update_cmd(),
+            tree_cmd(),
+            metadata_cmd(),
+            login_cmd(),
+            publish_cmd(),
+            yank_cmd(),
+            search_cmd(),
             bindgen(),
             lsp(),
             dap(),
@@ -1231,6 +1245,115 @@ fn vendor() -> Command {
             "Resolves the graph, writing burdin.lock as a build does, then copies each git package into \
              vendor/<name>. A build with --offline then reads them without the network (spec/packages.md, PKG23-PKG24).",
         )
+}
+
+fn update_cmd() -> Command {
+    Command::new("update")
+        .about("Update one or all dependencies in burdin.lock within their requirements")
+        .override_usage("burdin update [<dir>] [-p <name>] [--dry-run] [--offline]")
+        .args([
+            package_dir(),
+            Arg::new("package").short('p').long("package").value_name("name").help("Update only this dependency"),
+            flag("dry-run", "Show what would be updated without writing burdin.lock"),
+            flag("offline", "Fetch no git package: read it from the git cache or vendor/ (spec/packages.md)"),
+        ])
+        .after_help(
+            "Re-resolves one or all git dependencies within their manifest requirements and updates burdin.lock \
+             (spec/packages.md, PKG44).",
+        )
+}
+
+fn tree_cmd() -> Command {
+    Command::new("tree")
+        .about("Print the dependency tree of a package")
+        .override_usage("burdin tree [<dir>] [--depth <n>] [--duplicates] [--invert <pkg>] [--edges <normal|dev|all>]")
+        .args([
+            package_dir(),
+            Arg::new("depth").long("depth").value_name("n").help("Maximum display depth of the dependency tree"),
+            Arg::new("duplicates")
+                .short('d')
+                .long("duplicates")
+                .action(ArgAction::SetTrue)
+                .help("Show only duplicate dependencies"),
+            Arg::new("invert")
+                .short('i')
+                .long("invert")
+                .value_name("pkg")
+                .help("Invert the tree to show what depends on <pkg>"),
+            Arg::new("edges")
+                .short('e')
+                .long("edges")
+                .value_name("normal|dev|all")
+                .help("Dependency edges to include (default: normal)"),
+        ])
+        .after_help("Prints the resolved dependency graph as a tree (spec/packages.md, PKG45).")
+}
+
+fn metadata_cmd() -> Command {
+    Command::new("metadata")
+        .about("Emit machine-readable JSON metadata for editors and tooling")
+        .override_usage("burdin metadata [<dir>] [--format-version 1] [--no-deps]")
+        .args([
+            package_dir(),
+            Arg::new("format-version").long("format-version").value_name("1").help("Metadata format version (1)"),
+            flag("no-deps", "Output only workspace/entry packages without resolving dependencies"),
+        ])
+        .after_help(
+            "Outputs JSON describing packages, targets, features, and the dependency graph (spec/packages.md, PKG46).",
+        )
+}
+
+fn login_cmd() -> Command {
+    Command::new("login")
+        .about("Save a registry authentication token outside the repository")
+        .override_usage("burdin login <token> [--registry <name-or-url>]")
+        .args([
+            Arg::new("token").value_name("token").help("Authentication token to store"),
+            Arg::new("registry").long("registry").value_name("registry").help("Registry name or URL"),
+        ])
+        .after_help("Stores the token in <BURDIN_HOME>/credentials.toml; CI can set BURDIN_REGISTRY_TOKEN instead (spec/packages.md, PKG47).")
+}
+
+fn publish_cmd() -> Command {
+    Command::new("publish")
+        .about("Validate, package, and publish a package to a registry")
+        .override_usage("burdin publish [<dir>] [--registry <dir>] [--token <token>] [--dry-run]")
+        .args([
+            package_dir(),
+            Arg::new("registry").long("registry").value_name("registry").help("Registry directory or URL"),
+            Arg::new("token").long("token").value_name("token").help("Authentication token (overrides BURDIN_REGISTRY_TOKEN)"),
+            flag("dry-run", "Validate and package without uploading to the registry"),
+        ])
+        .after_help("Checks metadata, builds the reproducible archive, and publishes it to the registry (spec/packages.md, PKG48).")
+}
+
+fn yank_cmd() -> Command {
+    Command::new("yank")
+        .about("Mark a published package version as yanked (or unyanked with --undo)")
+        .override_usage("burdin yank <name>@<version> [--undo] [--registry <dir>] [--token <token>]")
+        .args([
+            Arg::new("spec").value_name("name@version").help("Package and version to yank"),
+            Arg::new("version")
+                .long("version")
+                .value_name("version")
+                .help("Version to yank (if not given as name@version)"),
+            flag("undo", "Unyank a previously yanked version"),
+            Arg::new("registry").long("registry").value_name("registry").help("Registry directory or URL"),
+            Arg::new("token").long("token").value_name("token").help("Authentication token"),
+        ])
+        .after_help("Yanks or unyanks a published version in the registry index (spec/packages.md, PKG49).")
+}
+
+fn search_cmd() -> Command {
+    Command::new("search")
+        .about("Search the package registry")
+        .override_usage("burdin search [<query>] [--limit <n>] [--registry <dir>]")
+        .args([
+            Arg::new("query").value_name("query").help("Search terms"),
+            Arg::new("limit").long("limit").value_name("n").help("Maximum number of results (default: 10)"),
+            Arg::new("registry").long("registry").value_name("registry").help("Registry directory or URL"),
+        ])
+        .after_help("Searches the registry index for packages matching the query (spec/packages.md, PKG50).")
 }
 
 fn install() -> Command {

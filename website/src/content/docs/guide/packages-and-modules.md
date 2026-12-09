@@ -224,3 +224,9 @@ version matches.
 `burdin check` type-checks a package without building it, and `burdin build` builds it. Commands accept a package
 directory or a single `.bd` file. In a directory that holds several packages (a *workspace*), `-p <name>` selects one.
 The [workspaces specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/workspaces.md) covers that case.
+
+## Source replacement, updating, and registries
+
+- **Source replacement and offline builds**: configure `[source.<name>]` with `replace-with` in `.burdin/config.toml` (or `<BURDIN_HOME>/config.toml`, or `BURDIN_CONFIG`) to redirect git URLs or registries to a local mirror or a vendored `directory = "vendor"`. Combine with `burdin vendor` and `--offline` for air-gapped builds.
+- **Inspecting and updating**: run `burdin update [-p <name>] [--dry-run]` to re-resolve dependencies in `burdin.lock`, `burdin tree` to visualize the dependency graph, and `burdin metadata` to emit machine-readable JSON for editors and tooling.
+- **Publishing and searching**: store credentials outside your repository with `burdin login <token>` (or set `BURDIN_REGISTRY_TOKEN` in CI), then use `burdin publish`, `burdin yank <name>@<version> [--undo]`, and `burdin search <query>`.

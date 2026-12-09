@@ -514,15 +514,57 @@ package's `[package] version` is missing, invalid SemVer, or fails any dependent
 exit status 1 and a structured diagnostic naming the package, every dependent and its requirement, and the available
 version(s). Tests: `crates/burdin_pkg/src/solver.rs`, `crates/burdin_driver/tests/version_solving.rs`.
 
+## Content-addressed package cache and source replacement
+
+**PKG42. Content-addressed package cache.** Extracted packages can be stored under `<BURDIN_HOME>/cache/pkg/<sha256>/`,
+keyed by their PKG7 tree checksum (`crates/burdin_pkg/src/cache.rs`). Writes are atomic (temp sibling + rename), and
+reads verify the cached tree's checksum; a corrupt entry is removed automatically so callers can recover by re-fetching
+or restoring from `vendor/`. Tests: `crates/burdin_pkg/src/cache.rs`.
+
+**PKG43. Source replacement and mirrors.** `.burdin/config.toml` (or `<BURDIN_HOME>/config.toml`, or `BURDIN_CONFIG`)
+may declare `[source.<name>]` tables with `replace-with = "<target>"`, pointing to a target with `directory = "<dir>"`
+(vendored-source mode), `git = "<mirror-url>"`, or `registry = "<dir-or-url>"`. Checksums in `burdin.lock` are still
+verified against the replaced source. Tests: `crates/burdin_pkg/src/source.rs`,
+`crates/burdin_driver/tests/build_tool_pkgs.rs`.
+
+## Updating, inspecting, and metadata
+
+**PKG44. `burdin update`.** `burdin update [<dir>] [-p|--package <name>] [--dry-run] [--offline]` re-resolves one or
+all git dependencies within their manifest requirements and updates `burdin.lock`. Updating a single package preserves
+every other package's pinned commit. Tests: `crates/burdin_driver/tests/build_tool_pkgs.rs`.
+
+**PKG45. `burdin tree`.** `burdin tree [<dir>] [--depth <n>] [--duplicates] [--invert <pkg>] [--edges <normal|dev|all>]`
+prints the resolved dependency graph as a tree, deduplicating repeated subtrees with `(*)`. Tests:
+`crates/burdin_driver/tests/build_tool_pkgs.rs`.
+
+**PKG46. `burdin metadata`.** `burdin metadata [<dir>] [--format-version 1] [--no-deps]` emits machine-readable JSON
+describing `workspace_root`, `target_directory`, `workspace_members`, `packages` (targets, features, dependencies), and
+the `resolve` graph for editors and tooling. Tests: `crates/burdin_driver/tests/build_tool_pkgs.rs`.
+
+## Registry authentication, publish, yank, and search
+
+**PKG47. `burdin login` and credentials.** `burdin login <token> [--registry <name-or-url>]` stores credentials in
+`<BURDIN_HOME>/credentials.toml` (outside any repository, mode `0600` on Unix). CI environments may set
+`BURDIN_REGISTRY_TOKEN` instead. Tests: `crates/burdin_driver/tests/build_tool_pkgs.rs`.
+
+**PKG48. `burdin publish`.** `burdin publish [<dir>] [--registry <dir>] [--token <token>] [--dry-run]` validates
+package metadata (`[package] version` as valid SemVer), builds the reproducible archive (PKG20-PKG22), verifies
+authentication, rejects duplicate versions, and writes the archive and index entry to the registry. Tests:
+`crates/burdin_driver/tests/build_tool_pkgs.rs`.
+
+**PKG49. `burdin yank`.** `burdin yank <name>@<version> [--undo] [--registry <dir>] [--token <token>]` marks a
+published version as yanked (or unyanked with `--undo`) in the registry index. Tests:
+`crates/burdin_driver/tests/build_tool_pkgs.rs`.
+
+**PKG50. `burdin search`.** `burdin search [<query>] [--limit <n>] [--registry <dir>]` searches the registry index for
+non-yanked packages matching `<query>` by name or description. Tests: `crates/burdin_driver/tests/build_tool_pkgs.rs`.
+
 ## Not yet
 
-- Official packages in a script's inline manifest, a package registry, and `burdin update` (re-resolving one dependency without deleting the
-  lockfile).
+- Official packages in a script's inline manifest.
 - `burdin add --dev`, `--optional`, and `--target`: the manifest edit for the tables of PKG25 is by hand for now.
-- Weak features (`dep?/feature`), and a resolver that does not unify features across the graph. Moving a branch dependency forward today means `burdin add` with the same branch again, or removing
-  the lockfile (which re-resolves every git dependency).
+- Weak features (`dep?/feature`), and a resolver that does not unify features across the graph.
 - A git dependency whose package is in a subdirectory of the repository.
-- Publishing a package (`burdin publish`, a registry), compressed archives, and `--offline` for `burdin add`.
-  Vendoring copies no path packages.
+- Compressed archives, and `--offline` for `burdin add`. Vendoring copies no path packages.
 - Doc tests build each example as its own package, so an example of a package with git dependencies resolves them
   for that example instead of reading the documented package's lockfile.

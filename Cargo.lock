@@ -168,6 +168,7 @@ dependencies = [
 name = "burdin_pkg"
 version = "0.6.0"
 dependencies = [
+ "burdin_json",
  "burdin_query",
  "burdin_sha256",
  "burdin_syntax",
