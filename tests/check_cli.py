@@ -117,7 +117,7 @@ Commands:
   expand       Print the source after constants, derives, default arguments, and operators [alias: xp]
   asm          Print the assembly or LLVM IR of one function, with its source [alias: as]
   bloat        Report the size of each function, module, package, and generic in the executable [alias: bl]
-  explain      Print the reference entry for an error code [alias: ex]
+  explain      Print the reference entry for an error code or lint [alias: ex]
   package      Write the package's reproducible archive to target/package [alias: pk]
   vendor       Copy the git dependencies into vendor/ for offline builds [alias: v]
   install      Build and install a package's binary targets into <root>/bin [alias: in]

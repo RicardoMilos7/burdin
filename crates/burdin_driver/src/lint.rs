@@ -14,9 +14,6 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// The lint reference, embedded so `burdin lint --explain` cannot disagree with the page `tests/check_lint.py` checks.
-const LINT_DOCS: &str = include_str!("../../../docs/lints.md");
-
 struct LintArgs {
     target: PathBuf,
     /// The level flags in command-line order: later flags win.
@@ -160,24 +157,12 @@ pub(crate) const UNKNOWN_LINT_NAME: &str = "unknown_lint";
 pub(crate) const UNKNOWN_LINT_CODE: &str = "L0000";
 
 fn explain(name: &str) -> ExitCode {
-    let lint = Lint::from_name(name).or_else(|| Lint::from_code(&name.to_ascii_uppercase()));
-    // `L0000` is not a lint that can be configured, so it is not in the registry, but it has a section.
-    let heading = match lint {
-        Some(l) => Some(format!("## {}: {}", l.code(), l.name())),
-        None if name == UNKNOWN_LINT_NAME || name.eq_ignore_ascii_case(UNKNOWN_LINT_CODE) => {
-            Some(format!("## {UNKNOWN_LINT_CODE}: {UNKNOWN_LINT_NAME}"))
-        }
-        None => None,
-    };
-    let section = heading.and_then(|heading| {
-        let start = LINT_DOCS.find(&heading)?;
-        let rest = &LINT_DOCS[start..];
-        let end = rest[3..].find("\n## ").map_or(rest.len(), |i| 3 + i);
-        Some(rest[..end].trim_end().to_string())
-    });
-    match section {
-        Some(text) => {
+    match burdin_diag::explain_lint(name) {
+        Some((code, text)) => {
             println!("{text}");
+            if let Some(url) = burdin_diag::code_url(&code) {
+                println!("\nOnline: {url}");
+            }
             ExitCode::SUCCESS
         }
         None => {

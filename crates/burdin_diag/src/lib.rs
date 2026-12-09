@@ -444,22 +444,56 @@ pub fn code_url(code: &str) -> Option<String> {
 /// with the page that `tests/check_error_docs.py` checks (issue #437).
 const ERROR_DOCS: &str = include_str!("../../../docs/error-codes.md");
 
-/// The section of the error reference for `code`, without the HTML comments the check uses to delimit examples.
-/// `None` when the code is not in the reference.
-pub fn explain_section(code: &str) -> Option<String> {
-    let code = code.to_ascii_uppercase();
-    let heading = format!("## {code}:");
-    let start = ERROR_DOCS.find(&heading)?;
-    let rest = &ERROR_DOCS[start..];
+/// The user-facing lint reference, embedded so `burdin explain`, `burdin lint --explain`, and the REPL's `:explain`
+/// cannot disagree with the page that `tests/check_lint.py` checks (issue #781).
+const LINT_DOCS: &str = include_str!("../../../docs/lints.md");
+
+/// Extracts the section starting at `start` in `docs` up to the next `## ` heading, stripping HTML comments used to
+/// delimit checked examples.
+fn extract_section(docs: &str, start: usize) -> String {
+    let rest = &docs[start..];
     let end = rest[3..].find("\n## ").map_or(rest.len(), |i| 3 + i);
-    Some(
-        rest[..end]
-            .trim_end()
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("<!--"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    rest[..end].trim_end().lines().filter(|line| !line.trim_start().starts_with("<!--")).collect::<Vec<_>>().join("\n")
+}
+
+/// Finds the `(code, section)` of a lint in `docs/lints.md` by lint code (`L0007`, case-insensitive) or lint name
+/// (`unused_variables`). `None` when the lint is not in the reference.
+pub fn explain_lint(query: &str) -> Option<(String, String)> {
+    let upper = query.to_ascii_uppercase();
+    let code_heading = format!("## {upper}: ");
+    let mut offset = 0;
+    for line in LINT_DOCS.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        if let Some(code) = heading_code(trimmed, b'L') {
+            let name = trimmed.strip_prefix("## ")?.split_once(": ")?.1;
+            if trimmed.starts_with(&code_heading) || name == query {
+                return Some((code.to_string(), extract_section(LINT_DOCS, offset)));
+            }
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// The section of the error or lint reference for `code` (an error code like `E0003`, a lint code like `L0007`, or a
+/// lint name like `unused_variables`), without the HTML comments the checks use to delimit examples. `None` when no
+/// entry matches.
+pub fn explain_section(code: &str) -> Option<String> {
+    let upper = code.to_ascii_uppercase();
+    let heading = format!("## {upper}:");
+    if let Some(start) = ERROR_DOCS.find(&heading) {
+        return Some(extract_section(ERROR_DOCS, start));
+    }
+    explain_lint(code).map(|(_, section)| section)
+}
+
+/// The online documentation URL for `code` (an error code, lint code, or lint name).
+pub fn explain_url(code: &str) -> Option<String> {
+    let upper = code.to_ascii_uppercase();
+    if let Some(url) = code_url(&upper) {
+        return Some(url);
+    }
+    explain_lint(code).and_then(|(lint_code, _)| code_url(&lint_code))
 }
 
 /// The step-by-step fix for `code` from the error reference, without the Markdown marker: the paragraph that
@@ -481,11 +515,17 @@ pub fn span_json(sources: &SourceMap, span: Span) -> Json {
     json::location(sources, span)
 }
 
-/// Every heading in the reference, one per line, as `E0001: Syntax error`.
+/// Every heading in the error and lint references, one per line, as `E0001: Syntax error` or `L0001: non_snake_case`.
 pub fn code_list() -> String {
     let mut out = String::new();
     for line in ERROR_DOCS.lines() {
-        if heading_code(line).is_some() {
+        if heading_code(line, b'E').is_some() {
+            out.push_str(line.trim_start_matches("## "));
+            out.push('\n');
+        }
+    }
+    for line in LINT_DOCS.lines() {
+        if heading_code(line, b'L').is_some() {
             out.push_str(line.trim_start_matches("## "));
             out.push('\n');
         }
@@ -493,11 +533,11 @@ pub fn code_list() -> String {
     out
 }
 
-/// The code a reference heading names, if the line is one.
-fn heading_code(line: &str) -> Option<&str> {
+/// The code a reference heading names, if the line is one (`prefix` is `b'E'` or `b'L'`).
+fn heading_code(line: &str, prefix: u8) -> Option<&str> {
     let rest = line.strip_prefix("## ")?;
     let bytes = rest.as_bytes();
-    if bytes.len() >= 6 && bytes[0] == b'E' && bytes[1..5].iter().all(u8::is_ascii_digit) && bytes[5] == b':' {
+    if bytes.len() >= 6 && bytes[0] == prefix && bytes[1..5].iter().all(u8::is_ascii_digit) && bytes[5] == b':' {
         Some(&rest[..5])
     } else {
         None
