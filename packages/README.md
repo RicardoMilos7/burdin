@@ -50,6 +50,9 @@ Official packages today:
   and close handling (issue #263; `packages/websocket/README.md`).
 - `bincode` — compact, fast, non-self-describing binary serialization (varint and fixed-width integers, endianness,
   safety limits, and trailing optional fields) on the serialization framework (issue #540; `packages/bincode/README.md`).
+- `msgpack` — MessagePack reader and writer on the serialization framework: all MessagePack types including `ext` and
+  `Timestamp`, compact and width-preserving encoding, zero-copy `str`/`bin` views, streaming with depth and size limits,
+  and byte-offset + field-path errors (issue #537; `packages/msgpack/README.md`).
 
 Later libraries are added here, one folder each, as they are written.
 

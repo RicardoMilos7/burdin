@@ -415,6 +415,11 @@ jobs:
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_json.py
 
+      # The `msgpack` official package (issue #537): inline tests in debug/release and the tests/msgpack fixtures.
+      - name: Check the msgpack package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_msgpack.py
+
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
       # writing), `burdin add toml`, and the official pin that `--locked` enforces.
@@ -949,6 +954,11 @@ jobs:
       - name: Check the json package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_json.py
+
+      # The `msgpack` official package (issue #537): inline tests in debug/release and the tests/msgpack fixtures.
+      - name: Check the msgpack package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_msgpack.py
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
@@ -1556,6 +1566,11 @@ jobs:
       - name: Check the json package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_json.py
+
+      # The `msgpack` official package (issue #537): inline tests in debug/release and the tests/msgpack fixtures.
+      - name: Check the msgpack package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_msgpack.py
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and

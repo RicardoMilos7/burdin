@@ -1,0 +1,847 @@
+// MessagePack encoder: `Writer` (in-memory `List<u8>`) and `StreamWriter<W: Write>` (streaming).
+// Both implement `std.serialize.Serializer` and expose direct `write_*` methods for every
+// MessagePack type including `Ext`, `Timestamp`, and `Value`.
+
+use types.{EncodeMode, Ext, Limits, Timestamp, Value}
+
+/// Writes big-endian bytes of `v` into `out`.
+priv fn push_u16_be(out: &mut List<u8>, v: u16) {
+    out.push(((v >> 8) & 0xff) as u8)
+    out.push((v & 0xff) as u8)
+}
+
+priv fn push_u32_be(out: &mut List<u8>, v: u32) {
+    out.push(((v >> 24) & 0xff) as u8)
+    out.push(((v >> 16) & 0xff) as u8)
+    out.push(((v >> 8) & 0xff) as u8)
+    out.push((v & 0xff) as u8)
+}
+
+priv fn push_u64_be(out: &mut List<u8>, v: u64) {
+    out.push(((v >> 56) & 0xff) as u8)
+    out.push(((v >> 48) & 0xff) as u8)
+    out.push(((v >> 40) & 0xff) as u8)
+    out.push(((v >> 32) & 0xff) as u8)
+    out.push(((v >> 24) & 0xff) as u8)
+    out.push(((v >> 16) & 0xff) as u8)
+    out.push(((v >> 8) & 0xff) as u8)
+    out.push((v & 0xff) as u8)
+}
+
+priv fn push_bytes(out: &mut List<u8>, data: [u8]) {
+    let mut i: usize = 0
+    while i < data.len() {
+        out.push(data[i])
+        i = i + 1
+    }
+}
+
+priv fn encode_uint_compact(out: &mut List<u8>, value: u64) {
+    if value <= 0x7f {
+        out.push(value as u8)
+    } else if value <= 0xff {
+        out.push(0xcc)
+        out.push(value as u8)
+    } else if value <= 0xffff {
+        out.push(0xcd)
+        push_u16_be(out, value as u16)
+    } else if value <= 0xffffffff {
+        out.push(0xce)
+        push_u32_be(out, value as u32)
+    } else {
+        out.push(0xcf)
+        push_u64_be(out, value)
+    }
+}
+
+priv fn encode_int_compact(out: &mut List<u8>, value: i64) {
+    if value >= 0 {
+        encode_uint_compact(out, value as u64)
+    } else if value >= -32 {
+        out.push((value as i8) as u8)
+    } else if value >= -128 {
+        out.push(0xd0)
+        out.push((value as i8) as u8)
+    } else if value >= -32768 {
+        out.push(0xd1)
+        push_u16_be(out, (value as i16) as u16)
+    } else if value >= -2147483648 {
+        out.push(0xd2)
+        push_u32_be(out, (value as i32) as u32)
+    } else {
+        out.push(0xd3)
+        push_u64_be(out, value as u64)
+    }
+}
+
+priv fn encode_str_header(out: &mut List<u8>, len: usize): Result<(), DeError> {
+    if len <= 31 {
+        out.push(0xa0 | (len as u8))
+    } else if len <= 0xff {
+        out.push(0xd9)
+        out.push(len as u8)
+    } else if len <= 0xffff {
+        out.push(0xda)
+        push_u16_be(out, len as u16)
+    } else if len <= 0xffffffff {
+        out.push(0xdb)
+        push_u32_be(out, len as u32)
+    } else {
+        return Result.Err(DeError.new("msgpack string length exceeds u32 max"))
+    }
+    Result.Ok(())
+}
+
+priv fn encode_bin_header(out: &mut List<u8>, len: usize): Result<(), DeError> {
+    if len <= 0xff {
+        out.push(0xc4)
+        out.push(len as u8)
+    } else if len <= 0xffff {
+        out.push(0xc5)
+        push_u16_be(out, len as u16)
+    } else if len <= 0xffffffff {
+        out.push(0xc6)
+        push_u32_be(out, len as u32)
+    } else {
+        return Result.Err(DeError.new("msgpack binary length exceeds u32 max"))
+    }
+    Result.Ok(())
+}
+
+priv fn encode_array_header(out: &mut List<u8>, len: usize): Result<(), DeError> {
+    if len <= 15 {
+        out.push(0x90 | (len as u8))
+    } else if len <= 0xffff {
+        out.push(0xdc)
+        push_u16_be(out, len as u16)
+    } else if len <= 0xffffffff {
+        out.push(0xdd)
+        push_u32_be(out, len as u32)
+    } else {
+        return Result.Err(DeError.new("msgpack array length exceeds u32 max"))
+    }
+    Result.Ok(())
+}
+
+priv fn encode_map_header(out: &mut List<u8>, len: usize): Result<(), DeError> {
+    if len <= 15 {
+        out.push(0x80 | (len as u8))
+    } else if len <= 0xffff {
+        out.push(0xde)
+        push_u16_be(out, len as u16)
+    } else if len <= 0xffffffff {
+        out.push(0xdf)
+        push_u32_be(out, len as u32)
+    } else {
+        return Result.Err(DeError.new("msgpack map length exceeds u32 max"))
+    }
+    Result.Ok(())
+}
+
+priv fn encode_ext(out: &mut List<u8>, tag: i8, data: [u8]): Result<(), DeError> {
+    let len = data.len()
+    if len == 1 {
+        out.push(0xd4)
+    } else if len == 2 {
+        out.push(0xd5)
+    } else if len == 4 {
+        out.push(0xd6)
+    } else if len == 8 {
+        out.push(0xd7)
+    } else if len == 16 {
+        out.push(0xd8)
+    } else if len <= 0xff {
+        out.push(0xc7)
+        out.push(len as u8)
+    } else if len <= 0xffff {
+        out.push(0xc8)
+        push_u16_be(out, len as u16)
+    } else if len <= 0xffffffff {
+        out.push(0xc9)
+        push_u32_be(out, len as u32)
+    } else {
+        return Result.Err(DeError.new("msgpack ext length exceeds u32 max"))
+    }
+    out.push(tag as u8)
+    push_bytes(out, data)
+    Result.Ok(())
+}
+
+priv fn encode_timestamp(out: &mut List<u8>, ts: Timestamp): Result<(), DeError> {
+    if ts.nanoseconds > 999_999_999 {
+        return Result.Err(DeError.new(format("invalid timestamp nanoseconds: {}", ts.nanoseconds)))
+    }
+    if ts.seconds >= 0 && ts.seconds <= 0xffffffff && ts.nanoseconds == 0 {
+        // timestamp 32: fixext 4, type -1, 32-bit unsigned seconds
+        out.push(0xd6)
+        out.push(0xff)
+        push_u32_be(out, ts.seconds as u32)
+    } else if ts.seconds >= 0 && ts.seconds <= 0x3ffffffff {
+        // timestamp 64: fixext 8, type -1, 30-bit nsec + 34-bit sec
+        out.push(0xd7)
+        out.push(0xff)
+        let data64: u64 = ((ts.nanoseconds as u64) << 34) | (ts.seconds as u64)
+        push_u64_be(out, data64)
+    } else {
+        // timestamp 96: ext 8, len 12, type -1, 32-bit nsec + 64-bit signed sec
+        out.push(0xc7)
+        out.push(12)
+        out.push(0xff)
+        push_u32_be(out, ts.nanoseconds)
+        push_u64_be(out, ts.seconds as u64)
+    }
+    Result.Ok(())
+}
+
+/// In-memory MessagePack encoder.
+struct Writer {
+    priv out: List<u8>,
+    priv mode: EncodeMode,
+    priv depth: usize,
+    priv limits: Limits,
+}
+
+Writer {
+    /// Creates a writer with `EncodeMode.Compact` and default limits.
+    fn new(): Writer {
+        Writer {
+            out: List<u8>.new(),
+            mode: EncodeMode.Compact,
+            depth: 0,
+            limits: Limits.default(),
+        }
+    }
+
+    /// Creates a writer with the given `EncodeMode`.
+    fn with_mode(mode: EncodeMode): Writer {
+        Writer {
+            out: List<u8>.new(),
+            mode,
+            depth: 0,
+            limits: Limits.default(),
+        }
+    }
+
+    /// Creates a writer with the given `EncodeMode` and `Limits`.
+    fn with_options(mode: EncodeMode, limits: Limits): Writer {
+        Writer {
+            out: List<u8>.new(),
+            mode,
+            depth: 0,
+            limits,
+        }
+    }
+
+    /// Consumes the writer and returns the encoded bytes.
+    fn finish(self): List<u8> {
+        self.out
+    }
+
+    /// Returns a zero-copy view of the bytes written so far.
+    fn as_bytes(&self): [u8] {
+        self.out.as_slice()
+    }
+
+    priv fn enter_container(&mut self): Result<(), DeError> {
+        if self.depth >= self.limits.max_depth {
+            return Result.Err(DeError.new(format("msgpack nesting depth limit ({}) exceeded", self.limits.max_depth)))
+        }
+        self.depth = self.depth + 1
+        Result.Ok(())
+    }
+
+    priv fn leave_container(&mut self) {
+        if self.depth > 0 {
+            self.depth = self.depth - 1
+        }
+    }
+
+    /// Writes a MessagePack `nil`.
+    fn write_nil(&mut self) {
+        self.out.push(0xc0)
+    }
+
+    /// Writes a MessagePack `ext` value.
+    fn write_ext(&mut self, tag: i8, data: [u8]): Result<(), DeError> {
+        encode_ext(&mut self.out, tag, data)
+    }
+
+    /// Writes a MessagePack `Timestamp` (ext type `-1`).
+    fn write_timestamp(&mut self, ts: Timestamp): Result<(), DeError> {
+        encode_timestamp(&mut self.out, ts)
+    }
+
+    /// Writes a dynamic `Value`.
+    fn write_value(&mut self, value: &Value): Result<(), DeError> {
+        match *value {
+            Value.Nil => {
+                self.write_nil()
+                Result.Ok(())
+            }
+            Value.Bool(b) => self.serialize_bool(b),
+            Value.Int(v) => self.serialize_i64(v),
+            Value.Uint(v) => self.serialize_u64(v),
+            Value.Float32(v) => self.serialize_f32(v),
+            Value.Float64(v) => self.serialize_f64(v),
+            Value.Str(s) => self.serialize_str(s.as_str()),
+            Value.Bin(b) => self.serialize_bytes(b.as_slice()),
+            Value.Array(items) => {
+                self.enter_container()?
+                encode_array_header(&mut self.out, items.len())?
+                let mut i: usize = 0
+                while i < items.len() {
+                    self.write_value(&items[i])?
+                    i = i + 1
+                }
+                self.leave_container()
+                Result.Ok(())
+            }
+            Value.Map(entries) => {
+                self.enter_container()?
+                encode_map_header(&mut self.out, entries.len())?
+                let mut i: usize = 0
+                while i < entries.len() {
+                    self.write_value(&entries[i].0)?
+                    self.write_value(&entries[i].1)?
+                    i = i + 1
+                }
+                self.leave_container()
+                Result.Ok(())
+            }
+            Value.Ext(ext) => self.write_ext(ext.tag, ext.data.as_slice()),
+            Value.Timestamp(ts) => self.write_timestamp(ts),
+        }
+    }
+}
+
+Writer : Serializer {
+    fn serialize_unit(&mut self): Result<(), DeError> {
+        self.out.push(0xc0)
+        Result.Ok(())
+    }
+
+    fn serialize_bool(&mut self, value: bool): Result<(), DeError> {
+        if value {
+            self.out.push(0xc3)
+        } else {
+            self.out.push(0xc2)
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_i8(&mut self, value: i8): Result<(), DeError> {
+        match self.mode {
+            EncodeMode.Compact => encode_int_compact(&mut self.out, value as i64),
+            EncodeMode.PreserveWidth => {
+                self.out.push(0xd0)
+                self.out.push(value as u8)
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_i16(&mut self, value: i16): Result<(), DeError> {
+        match self.mode {
+            EncodeMode.Compact => encode_int_compact(&mut self.out, value as i64),
+            EncodeMode.PreserveWidth => {
+                self.out.push(0xd1)
+                push_u16_be(&mut self.out, value as u16)
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_i32(&mut self, value: i32): Result<(), DeError> {
+        match self.mode {
+            EncodeMode.Compact => encode_int_compact(&mut self.out, value as i64),
+            EncodeMode.PreserveWidth => {
+                self.out.push(0xd2)
+                push_u32_be(&mut self.out, value as u32)
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_i64(&mut self, value: i64): Result<(), DeError> {
+        match self.mode {
+            EncodeMode.Compact => encode_int_compact(&mut self.out, value),
+            EncodeMode.PreserveWidth => {
+                self.out.push(0xd3)
+                push_u64_be(&mut self.out, value as u64)
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_isize(&mut self, value: isize): Result<(), DeError> {
+        self.serialize_i64(value as i64)
+    }
+
+    fn serialize_u8(&mut self, value: u8): Result<(), DeError> {
+        match self.mode {
+            EncodeMode.Compact => encode_uint_compact(&mut self.out, value as u64),
+            EncodeMode.PreserveWidth => {
+                self.out.push(0xcc)
+                self.out.push(value)
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_u16(&mut self, value: u16): Result<(), DeError> {
+        match self.mode {
+            EncodeMode.Compact => encode_uint_compact(&mut self.out, value as u64),
+            EncodeMode.PreserveWidth => {
+                self.out.push(0xcd)
+                push_u16_be(&mut self.out, value)
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_u32(&mut self, value: u32): Result<(), DeError> {
+        match self.mode {
+            EncodeMode.Compact => encode_uint_compact(&mut self.out, value as u64),
+            EncodeMode.PreserveWidth => {
+                self.out.push(0xce)
+                push_u32_be(&mut self.out, value)
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_u64(&mut self, value: u64): Result<(), DeError> {
+        match self.mode {
+            EncodeMode.Compact => encode_uint_compact(&mut self.out, value),
+            EncodeMode.PreserveWidth => {
+                self.out.push(0xcf)
+                push_u64_be(&mut self.out, value)
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn serialize_usize(&mut self, value: usize): Result<(), DeError> {
+        self.serialize_u64(value as u64)
+    }
+
+    fn serialize_f32(&mut self, value: f32): Result<(), DeError> {
+        self.out.push(0xca)
+        push_u32_be(&mut self.out, value.to_bits())
+        Result.Ok(())
+    }
+
+    fn serialize_f64(&mut self, value: f64): Result<(), DeError> {
+        self.out.push(0xcb)
+        push_u64_be(&mut self.out, value.to_bits())
+        Result.Ok(())
+    }
+
+    fn serialize_char(&mut self, value: char): Result<(), DeError> {
+        let mut s = String.new()
+        s.push(value)
+        self.serialize_str(s.as_str())
+    }
+
+    fn serialize_str(&mut self, value: str): Result<(), DeError> {
+        let bytes = value.as_bytes()
+        encode_str_header(&mut self.out, bytes.len())?
+        push_bytes(&mut self.out, bytes)
+        Result.Ok(())
+    }
+
+    fn serialize_bytes(&mut self, value: [u8]): Result<(), DeError> {
+        encode_bin_header(&mut self.out, value.len())?
+        push_bytes(&mut self.out, value)
+        Result.Ok(())
+    }
+
+    fn begin_seq(&mut self, len: usize): Result<(), DeError> {
+        self.enter_container()?
+        encode_array_header(&mut self.out, len)
+    }
+
+    fn end_seq(&mut self): Result<(), DeError> {
+        self.leave_container()
+        Result.Ok(())
+    }
+
+    fn begin_map(&mut self, len: usize): Result<(), DeError> {
+        self.enter_container()?
+        encode_map_header(&mut self.out, len)
+    }
+
+    fn map_key(&mut self, key: str): Result<(), DeError> {
+        self.serialize_str(key)
+    }
+
+    fn end_map(&mut self): Result<(), DeError> {
+        self.leave_container()
+        Result.Ok(())
+    }
+
+    fn begin_struct(&mut self, _name: str, len: usize): Result<(), DeError> {
+        self.enter_container()?
+        encode_map_header(&mut self.out, len)
+    }
+
+    fn struct_field(&mut self, name: str): Result<(), DeError> {
+        self.serialize_str(name)
+    }
+
+    fn end_struct(&mut self): Result<(), DeError> {
+        self.leave_container()
+        Result.Ok(())
+    }
+
+    fn begin_variant(
+        &mut self,
+        type_name: str,
+        variant: str,
+        _index: usize,
+        arity: usize,
+    ): Result<(), DeError> {
+        if type_name == "Option" {
+            if variant == "None" {
+                self.out.push(0xc0)
+            }
+            return Result.Ok(())
+        }
+        if arity == 0 {
+            self.serialize_str(variant)
+        } else {
+            self.enter_container()?
+            encode_map_header(&mut self.out, 1)?
+            self.serialize_str(variant)?
+            if arity > 1 {
+                encode_array_header(&mut self.out, arity)?
+            }
+            Result.Ok(())
+        }
+    }
+
+    fn end_variant(&mut self, arity: usize): Result<(), DeError> {
+        if arity > 0 {
+            self.leave_container()
+        }
+        Result.Ok(())
+    }
+}
+
+/// Streaming MessagePack encoder that writes directly to any `W: Write`.
+struct StreamWriter<W> {
+    priv inner: W,
+    priv mode: EncodeMode,
+    priv depth: usize,
+    priv limits: Limits,
+    priv written: usize,
+}
+
+StreamWriter<W> where W: Write {
+    fn new(inner: W): StreamWriter<W> {
+        StreamWriter {
+            inner,
+            mode: EncodeMode.Compact,
+            depth: 0,
+            limits: Limits.default(),
+            written: 0,
+        }
+    }
+
+    fn with_options(inner: W, mode: EncodeMode, limits: Limits): StreamWriter<W> {
+        StreamWriter {
+            inner,
+            mode,
+            depth: 0,
+            limits,
+            written: 0,
+        }
+    }
+
+    fn bytes_written(&self): usize {
+        self.written
+    }
+
+    fn into_inner(self): W {
+        self.inner
+    }
+
+    priv fn write_chunk(&mut self, bytes: [u8]): Result<(), DeError> {
+        if self.written + bytes.len() > self.limits.max_size {
+            return Result.Err(DeError.new(format("msgpack output size limit ({}) exceeded", self.limits.max_size)))
+        }
+        match self.inner.write_all(bytes) {
+            Result.Ok(_) => {
+                self.written = self.written + bytes.len()
+                Result.Ok(())
+            }
+            Result.Err(e) => Result.Err(DeError.new(format("io write error: {e}"))),
+        }
+    }
+
+    priv fn enter_container(&mut self): Result<(), DeError> {
+        if self.depth >= self.limits.max_depth {
+            return Result.Err(DeError.new(format("msgpack nesting depth limit ({}) exceeded", self.limits.max_depth)))
+        }
+        self.depth = self.depth + 1
+        Result.Ok(())
+    }
+
+    priv fn leave_container(&mut self) {
+        if self.depth > 0 {
+            self.depth = self.depth - 1
+        }
+    }
+
+    fn write_ext(&mut self, tag: i8, data: [u8]): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        encode_ext(&mut buf, tag, data)?
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn write_timestamp(&mut self, ts: Timestamp): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        encode_timestamp(&mut buf, ts)?
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn write_value(&mut self, value: &Value): Result<(), DeError> {
+        let mut w = Writer.with_options(self.mode, self.limits)
+        w.write_value(value)?
+        let bytes = w.finish()
+        self.write_chunk(bytes.as_slice())
+    }
+}
+
+StreamWriter<W> : Serializer where W: Write {
+    fn serialize_unit(&mut self): Result<(), DeError> {
+        let buf = [0xc0 as u8]
+        self.write_chunk(buf[0..1])
+    }
+
+    fn serialize_bool(&mut self, value: bool): Result<(), DeError> {
+        let b: u8 = if value { 0xc3 } else { 0xc2 }
+        let buf = [b]
+        self.write_chunk(buf[0..1])
+    }
+
+    fn serialize_i8(&mut self, value: i8): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        match self.mode {
+            EncodeMode.Compact => encode_int_compact(&mut buf, value as i64),
+            EncodeMode.PreserveWidth => {
+                buf.push(0xd0)
+                buf.push(value as u8)
+            }
+        }
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn serialize_i16(&mut self, value: i16): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        match self.mode {
+            EncodeMode.Compact => encode_int_compact(&mut buf, value as i64),
+            EncodeMode.PreserveWidth => {
+                buf.push(0xd1)
+                push_u16_be(&mut buf, value as u16)
+            }
+        }
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn serialize_i32(&mut self, value: i32): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        match self.mode {
+            EncodeMode.Compact => encode_int_compact(&mut buf, value as i64),
+            EncodeMode.PreserveWidth => {
+                buf.push(0xd2)
+                push_u32_be(&mut buf, value as u32)
+            }
+        }
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn serialize_i64(&mut self, value: i64): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        match self.mode {
+            EncodeMode.Compact => encode_int_compact(&mut buf, value),
+            EncodeMode.PreserveWidth => {
+                buf.push(0xd3)
+                push_u64_be(&mut buf, value as u64)
+            }
+        }
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn serialize_isize(&mut self, value: isize): Result<(), DeError> {
+        self.serialize_i64(value as i64)
+    }
+
+    fn serialize_u8(&mut self, value: u8): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        match self.mode {
+            EncodeMode.Compact => encode_uint_compact(&mut buf, value as u64),
+            EncodeMode.PreserveWidth => {
+                buf.push(0xcc)
+                buf.push(value)
+            }
+        }
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn serialize_u16(&mut self, value: u16): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        match self.mode {
+            EncodeMode.Compact => encode_uint_compact(&mut buf, value as u64),
+            EncodeMode.PreserveWidth => {
+                buf.push(0xcd)
+                push_u16_be(&mut buf, value)
+            }
+        }
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn serialize_u32(&mut self, value: u32): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        match self.mode {
+            EncodeMode.Compact => encode_uint_compact(&mut buf, value as u64),
+            EncodeMode.PreserveWidth => {
+                buf.push(0xce)
+                push_u32_be(&mut buf, value)
+            }
+        }
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn serialize_u64(&mut self, value: u64): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        match self.mode {
+            EncodeMode.Compact => encode_uint_compact(&mut buf, value),
+            EncodeMode.PreserveWidth => {
+                buf.push(0xcf)
+                push_u64_be(&mut buf, value)
+            }
+        }
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn serialize_usize(&mut self, value: usize): Result<(), DeError> {
+        self.serialize_u64(value as u64)
+    }
+
+    fn serialize_f32(&mut self, value: f32): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        buf.push(0xca)
+        push_u32_be(&mut buf, value.to_bits())
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn serialize_f64(&mut self, value: f64): Result<(), DeError> {
+        let mut buf = List<u8>.new()
+        buf.push(0xcb)
+        push_u64_be(&mut buf, value.to_bits())
+        self.write_chunk(buf.as_slice())
+    }
+
+    fn serialize_char(&mut self, value: char): Result<(), DeError> {
+        let mut s = String.new()
+        s.push(value)
+        self.serialize_str(s.as_str())
+    }
+
+    fn serialize_str(&mut self, value: str): Result<(), DeError> {
+        let mut hdr = List<u8>.new()
+        let bytes = value.as_bytes()
+        encode_str_header(&mut hdr, bytes.len())?
+        self.write_chunk(hdr.as_slice())?
+        self.write_chunk(bytes)
+    }
+
+    fn serialize_bytes(&mut self, value: [u8]): Result<(), DeError> {
+        let mut hdr = List<u8>.new()
+        encode_bin_header(&mut hdr, value.len())?
+        self.write_chunk(hdr.as_slice())?
+        self.write_chunk(value)
+    }
+
+    fn begin_seq(&mut self, len: usize): Result<(), DeError> {
+        self.enter_container()?
+        let mut hdr = List<u8>.new()
+        encode_array_header(&mut hdr, len)?
+        self.write_chunk(hdr.as_slice())
+    }
+
+    fn end_seq(&mut self): Result<(), DeError> {
+        self.leave_container()
+        Result.Ok(())
+    }
+
+    fn begin_map(&mut self, len: usize): Result<(), DeError> {
+        self.enter_container()?
+        let mut hdr = List<u8>.new()
+        encode_map_header(&mut hdr, len)?
+        self.write_chunk(hdr.as_slice())
+    }
+
+    fn map_key(&mut self, key: str): Result<(), DeError> {
+        self.serialize_str(key)
+    }
+
+    fn end_map(&mut self): Result<(), DeError> {
+        self.leave_container()
+        Result.Ok(())
+    }
+
+    fn begin_struct(&mut self, _name: str, len: usize): Result<(), DeError> {
+        self.enter_container()?
+        let mut hdr = List<u8>.new()
+        encode_map_header(&mut hdr, len)?
+        self.write_chunk(hdr.as_slice())
+    }
+
+    fn struct_field(&mut self, name: str): Result<(), DeError> {
+        self.serialize_str(name)
+    }
+
+    fn end_struct(&mut self): Result<(), DeError> {
+        self.leave_container()
+        Result.Ok(())
+    }
+
+    fn begin_variant(
+        &mut self,
+        type_name: str,
+        variant: str,
+        _index: usize,
+        arity: usize,
+    ): Result<(), DeError> {
+        if type_name == "Option" {
+            if variant == "None" {
+                return self.serialize_unit()
+            }
+            return Result.Ok(())
+        }
+        if arity == 0 {
+            self.serialize_str(variant)
+        } else {
+            self.enter_container()?
+            let mut hdr = List<u8>.new()
+            encode_map_header(&mut hdr, 1)?
+            self.write_chunk(hdr.as_slice())?
+            self.serialize_str(variant)?
+            if arity > 1 {
+                let mut ahdr = List<u8>.new()
+                encode_array_header(&mut ahdr, arity)?
+                self.write_chunk(ahdr.as_slice())?
+            }
+            Result.Ok(())
+        }
+    }
+
+    fn end_variant(&mut self, arity: usize): Result<(), DeError> {
+        if arity > 0 {
+            self.leave_container()
+        }
+        Result.Ok(())
+    }
+}
