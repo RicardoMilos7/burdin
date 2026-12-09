@@ -100,6 +100,13 @@ $ burdin test --list .
 | `init` | Create a package in an existing directory. |
 | `add` | Add a path or git dependency to `burdin.toml`, for example `burdin add geo --path ../geo`. Official packages are not added: `use json` loads one. |
 | `vendor` | Copy the git dependencies into `vendor/` for offline builds. |
+| `update` | Update one or all dependencies in `burdin.lock` within their requirements. |
+| `tree` | Print the dependency tree of a package (`--depth`, `--duplicates`, `--invert`, `--edges`). |
+| `metadata` | Emit machine-readable JSON metadata (`--format-version 1`, `--no-deps`) for editors and tooling. |
+| `login` | Save a registry authentication token in `<BURDIN_HOME>/credentials.toml`. |
+| `publish` | Validate metadata, package, and publish a package to a registry (`--dry-run`, `--registry`, `--token`). |
+| `yank` | Mark a published package version as yanked (or unyanked with `--undo`). |
+| `search` | Search the package registry (`--limit`, `--registry`). |
 | `install` | Build and install a package's binary targets into `<root>/bin` and add `<root>/bin` to `PATH`. |
 | `package` | Write the package's reproducible archive to `target/package`. |
 | `bindgen` | Generate a Burdin module from a C header or a Rust crate, or a C header from a package. |

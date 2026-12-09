@@ -12,9 +12,11 @@
 //! `sync` runs before a build: it compares the resolved graph with `burdin.lock` and writes the file when they
 //! differ, or reports the difference and fails under `--locked`.
 
+use crate::cache;
 use crate::git;
 use crate::sha256::Sha256;
 use crate::solver;
+use crate::source::{Replacement, SourceConfig};
 use burdin_query::lockfile::{self, GitRef, GitSource, LockedPackage, Lockfile};
 use burdin_query::package::{self, DepSource, Dependency, source_path_text};
 use burdin_query::semver::{Version, VersionReq};
@@ -220,12 +222,15 @@ pub fn resolve_with(
         Some(layout) => layout.members.into_iter().map(|member| member.dir).collect(),
         None => vec![dir.clone()],
     };
+    let entry = workspace::lock_dir(&dir)?;
+    let source_config = SourceConfig::load(&entry)?;
     let mut walker = Walker {
         existing,
         locked: mode.locked,
         offline: mode.offline,
         // A workspace vendors once, at its root: that is where an offline build looks (WS14, PKG24).
-        entry: workspace::lock_dir(&dir)?,
+        entry,
+        source_config,
         names: HashMap::new(),
         dirs: HashMap::new(),
         packages: BTreeMap::new(),
@@ -251,6 +256,8 @@ struct Walker<'a> {
     offline: bool,
     /// The entry package's directory: an offline build reads its `vendor/` (PKG24).
     entry: PathBuf,
+    /// Source replacements and registry mirrors from `.burdin/config.toml` or `BURDIN_CONFIG` (PKG43).
+    source_config: SourceConfig,
     /// The package name and origin of each visited directory.
     dirs: HashMap<PathBuf, (String, Origin)>,
     /// The directory each package name came from: names are unique in a graph.
@@ -436,47 +443,123 @@ impl Walker<'_> {
         if let Some(found) = self.git.get(&memo) {
             return Ok(found.clone());
         }
+        let replacement = self.source_config.resolve(url)?;
         let pinned = self.existing.and_then(|lock| lock.git_package(url, reference));
-        let result = match pinned {
-            Some(package) => {
-                let commit = package.git.as_ref().map(|g| g.commit.clone()).unwrap_or_default();
-                let dir = if self.offline {
-                    self.offline_checkout(key, url, &commit, &package.name)?
-                } else {
-                    git::checkout(url, &commit)?
-                };
-                let checksum = checksum(&dir)?;
-                if let Some(expected) = &package.checksum
-                    && *expected != checksum
+        let result = match replacement {
+            Some(Replacement::Directory(vendor_root)) => {
+                let pkg_name = pinned.map(|p| p.name.as_str()).unwrap_or(key);
+                let vendored = vendor_root.join(pkg_name);
+                if !vendored.is_dir() {
+                    return Err(format!(
+                        "source replacement for `{url}` points to {}, which does not exist",
+                        source_path_text(&vendored)
+                    ));
+                }
+                let commit = pinned
+                    .and_then(|p| p.git.as_ref().map(|g| g.commit.clone()))
+                    .unwrap_or_else(|| "0000000000000000000000000000000000000000".to_string());
+                let dir = git::restore(url, &commit, &vendored)?;
+                let sum = checksum(&dir)?;
+                if let Some(expected) = pinned.and_then(|p| p.checksum.as_deref())
+                    && expected != sum
                 {
                     return Err(format!(
                         "the files of git dependency `{key}` ({url} at {commit}) do not match the checksum in \
-                         burdin.lock: expected {expected}, found {checksum}; the checkout at {} was changed, so \
+                         burdin.lock: expected {expected}, found {sum}; the vendored directory at {} was changed",
+                        source_path_text(&vendored)
+                    ));
+                }
+                let _ = cache::put(&dir, &sum);
+                (commit, dir, sum)
+            }
+            Some(Replacement::Git(mirror_url)) => {
+                let (commit, mirror_dir) = match pinned {
+                    Some(package) => {
+                        let commit = package.git.as_ref().map(|g| g.commit.clone()).unwrap_or_default();
+                        let dir = if self.offline {
+                            self.offline_checkout(key, &mirror_url, &commit, &package.name)?
+                        } else {
+                            git::checkout(&mirror_url, &commit)?
+                        };
+                        (commit, dir)
+                    }
+                    None if self.locked => {
+                        return Err(stale_message(&[format!(
+                            "git dependency `{key}` ({url}, {}) is not in burdin.lock",
+                            reference.describe()
+                        )]));
+                    }
+                    None if self.offline => {
+                        return Err(format!(
+                            "git dependency `{key}` ({url}, {}) is not in burdin.lock, and --offline does not resolve a \
+                             reference: run the command without --offline to record it",
+                            reference.describe()
+                        ));
+                    }
+                    None => {
+                        let commit = git::resolve(&mirror_url, reference)?;
+                        let dir = git::checkout(&mirror_url, &commit)?;
+                        (commit, dir)
+                    }
+                };
+                let dir = git::restore(url, &commit, &mirror_dir)?;
+                let sum = checksum(&dir)?;
+                if let Some(expected) = pinned.and_then(|p| p.checksum.as_deref())
+                    && expected != sum
+                {
+                    return Err(format!(
+                        "the files of git dependency `{key}` ({url} at {commit}) do not match the checksum in \
+                         burdin.lock: expected {expected}, found {sum}; the checkout at {} was changed, so \
                          delete it to fetch it again",
                         source_path_text(&dir)
                     ));
                 }
-                (commit, dir, checksum)
+                let _ = cache::put(&dir, &sum);
+                (commit, dir, sum)
             }
-            None if self.locked => {
-                return Err(stale_message(&[format!(
-                    "git dependency `{key}` ({url}, {}) is not in burdin.lock",
-                    reference.describe()
-                )]));
-            }
-            None if self.offline => {
-                return Err(format!(
-                    "git dependency `{key}` ({url}, {}) is not in burdin.lock, and --offline does not resolve a \
-                     reference: run the command without --offline to record it",
-                    reference.describe()
-                ));
-            }
-            None => {
-                let commit = git::resolve(url, reference)?;
-                let dir = git::checkout(url, &commit)?;
-                let checksum = checksum(&dir)?;
-                (commit, dir, checksum)
-            }
+            _ => match pinned {
+                Some(package) => {
+                    let commit = package.git.as_ref().map(|g| g.commit.clone()).unwrap_or_default();
+                    let dir = if self.offline {
+                        self.offline_checkout(key, url, &commit, &package.name)?
+                    } else {
+                        git::checkout(url, &commit)?
+                    };
+                    let checksum = checksum(&dir)?;
+                    if let Some(expected) = &package.checksum
+                        && *expected != checksum
+                    {
+                        return Err(format!(
+                            "the files of git dependency `{key}` ({url} at {commit}) do not match the checksum in \
+                             burdin.lock: expected {expected}, found {checksum}; the checkout at {} was changed, so \
+                             delete it to fetch it again",
+                            source_path_text(&dir)
+                        ));
+                    }
+                    let _ = cache::put(&dir, &checksum);
+                    (commit, dir, checksum)
+                }
+                None if self.locked => {
+                    return Err(stale_message(&[format!(
+                        "git dependency `{key}` ({url}, {}) is not in burdin.lock",
+                        reference.describe()
+                    )]));
+                }
+                None if self.offline => {
+                    return Err(format!(
+                        "git dependency `{key}` ({url}, {}) is not in burdin.lock, and --offline does not resolve a \
+                         reference: run the command without --offline to record it",
+                        reference.describe()
+                    ));
+                }
+                None => {
+                    let commit = git::resolve(url, reference)?;
+                    let dir = git::checkout(url, &commit)?;
+                    let checksum = checksum(&dir)?;
+                    let _ = cache::put(&dir, &checksum);
+                    (commit, dir, checksum)
+                }
+            },
         };
         self.git.insert(memo, result.clone());
         Ok(result)

@@ -33,6 +33,13 @@ ones last; `burdin commands` lists every command alphabetically):
 | `package` | write the package's reproducible archive to `target/package` | `spec/packages.md`, PKG20-PKG22 |
 | `vendor` | copy the git dependencies into `vendor/` for offline builds | `spec/packages.md`, PKG23-PKG24 |
 | `install` | build and install a package's binary targets into `<root>/bin` | `spec/packages.md`, `tests/check_install.py` |
+| `update` | update one or all dependencies in `burdin.lock` within their requirements | `spec/packages.md`, PKG44 |
+| `tree` | print the dependency tree of a package | `spec/packages.md`, PKG45 |
+| `metadata` | emit machine-readable JSON metadata for editors and tooling | `spec/packages.md`, PKG46 |
+| `login` | save a registry authentication token outside the repository | `spec/packages.md`, PKG47 |
+| `publish` | validate, package, and publish a package to a registry | `spec/packages.md`, PKG48 |
+| `yank` | mark a published package version as yanked (or unyanked with `--undo`) | `spec/packages.md`, PKG49 |
+| `search` | search the package registry | `spec/packages.md`, PKG50 |
 | `repl` | start an interactive session | `spec/repl.md` |
 | `watch` | rerun `check`, `build`, `test`, or `run` when the sources change | `spec/watch.md` |
 | `debug` | build with debug information and start a debugger | `spec/debug.md` |
@@ -59,8 +66,6 @@ These Cargo commands are in the plan, each owned by its issue. Until that lands,
 | Cargo command | Burdin plan |
 | --- | --- |
 | `remove` | issue #360 |
-| `update`, `tree`, `metadata` | issue #346 |
-| `publish`, `yank`, `login`, `search` | issue #347, with the registry of #361 and #252 |
 | `owner`, `logout`, `uninstall`, `info` | issue #473 |
 | feature selection (`--features`, `--all-features`) | issue #340 |
 | workspace member selection | issues #342 and #240 |
@@ -114,7 +119,7 @@ is still missing.
   `burdin r app` is `burdin run app`. The aliases are: `b` build, `r` run, `t` test, `c` check, `n` new, `i` init,
   `a` add, `f` fmt, `l` lint, `fx` fix, `d` doc, `bn` bench, `w` watch, `rp` repl, `dbg` debug, `fz` fuzz,
   `cl` clean, `s` ssr, `rf` refactor, `xp` expand, `as` asm, `bl` bloat, `ex` explain, `pk` package, `v` vendor,
-  `in` install, `bg` bindgen, and `h` help. `std`, `lsp`, `dap`, `commands`, `completions`, and `man` have none.
+  `in` install, `up` update, `tr` tree, `md` metadata, `lg` login, `pb` publish, `yk` yank, `sr` search, `bg` bindgen, and `h` help. `std`, `lsp`, `dap`, `commands`, `completions`, and `man` have none.
 - Long options accept `--option value` and `--option=value`. A flag that takes no value rejects `--flag=value`.
   `-j4` is `-j 4`.
 

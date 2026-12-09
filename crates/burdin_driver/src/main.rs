@@ -32,9 +32,11 @@ mod migrate;
 mod msvc;
 mod new;
 mod pack;
+mod pkg_query;
 mod platform;
 mod profile;
 mod refactor;
+mod registry;
 mod repl;
 mod rust_build;
 mod rust_interop;
@@ -966,6 +968,13 @@ fn driver_main() -> ExitCode {
         "package" => return pack::run(rest),
         "vendor" => return vendor::run(rest),
         "install" => return install::run(rest),
+        "update" => return pkg_query::run_update(rest),
+        "tree" => return pkg_query::run_tree(rest),
+        "metadata" => return pkg_query::run_metadata(rest),
+        "login" => return registry::run_login(rest),
+        "publish" => return registry::run_publish(rest),
+        "yank" => return registry::run_yank(rest),
+        "search" => return registry::run_search(rest),
         "lsp" => return lsp(rest),
         "dap" => return dap(rest),
         "repl" => return repl::run(rest),

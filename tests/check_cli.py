@@ -64,6 +64,13 @@ COMMANDS = [
     "package",
     "vendor",
     "install",
+    "update",
+    "tree",
+    "metadata",
+    "login",
+    "publish",
+    "yank",
+    "search",
     "bindgen",
     "lsp",
     "dap",
@@ -76,13 +83,6 @@ COMMANDS = [
 # BT2: Cargo commands that are planned but not implemented, and must be unknown today.
 OUT_OF_SCOPE = [
     "remove",
-    "update",
-    "tree",
-    "metadata",
-    "publish",
-    "yank",
-    "login",
-    "search",
     "owner",
     "logout",
     "uninstall",
@@ -121,6 +121,13 @@ Commands:
   package      Write the package's reproducible archive to target/package [alias: pk]
   vendor       Copy the git dependencies into vendor/ for offline builds [alias: v]
   install      Build and install a package's binary targets into <root>/bin [alias: in]
+  update       Update one or all dependencies in burdin.lock within their requirements [alias: up]
+  tree         Print the dependency tree of a package [alias: tr]
+  metadata     Emit machine-readable JSON metadata for editors and tooling [alias: md]
+  login        Save a registry authentication token outside the repository [alias: lg]
+  publish      Validate, package, and publish a package to a registry [alias: pb]
+  yank         Mark a published package version as yanked (or unyanked with --undo) [alias: yk]
+  search       Search the package registry [alias: sr]
   bindgen      Generate bindings: a module from a C header or Rust crate, or a C header for a package [alias: bg]
   lsp          Run the language server on standard input and output
   dap          Run the debug adapter on standard input and output

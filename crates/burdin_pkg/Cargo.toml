@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+burdin_json.workspace = true
 burdin_query.workspace = true
 burdin_syntax.workspace = true
 burdin_sha256.workspace = true
