@@ -136,25 +136,38 @@ pub fn resolve_token(cli_token: Option<&str>, registry: Option<&str>) -> Result<
     if let Some(t) = tokens.get("default") {
         return Ok(t.clone());
     }
+    if let Ok(cwd) = std::env::current_dir()
+        && let Some(t) = burdin_query::config::BurdinConfig::load_or_default(&cwd).registry_token
+        && !t.trim().is_empty()
+    {
+        return Ok(t);
+    }
     Err("no registry token found: run `burdin login <token>` or set BURDIN_REGISTRY_TOKEN".to_string())
 }
 
-/// Resolves the local registry directory from `--registry`, `BURDIN_REGISTRY`, or `.burdin/config.toml`.
+/// Resolves the local registry directory from `--registry`, `BURDIN_REGISTRY`, `[registry].default`, or `[source.default]` in `.burdin/config.toml`.
 pub fn resolve_registry_dir(cli_registry: Option<&str>, project_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let dir_fallback = std::env::current_dir().ok();
+    let cfg_dir = project_dir.or(dir_fallback.as_deref());
     let raw = if let Some(r) = cli_registry {
         r.to_string()
     } else if let Ok(env_reg) = std::env::var("BURDIN_REGISTRY")
         && !env_reg.trim().is_empty()
     {
         env_reg
-    } else if let Some(dir) = project_dir
+    } else if let Some(dir) = cfg_dir
+        && let Ok(cfg) = burdin_query::config::BurdinConfig::load(dir)
+        && let Some(r) = cfg.registry
+    {
+        r
+    } else if let Some(dir) = cfg_dir
         && let Ok(cfg) = SourceConfig::load(dir)
         && let Ok(Some(Replacement::Registry(r))) = cfg.resolve("default")
     {
         r
     } else {
         return Err(
-            "no registry configured: pass --registry <dir>, set BURDIN_REGISTRY, or configure [source.default]"
+            "no registry configured: pass --registry <dir>, set BURDIN_REGISTRY, or configure [registry].default / [source.default]"
                 .to_string(),
         );
     };

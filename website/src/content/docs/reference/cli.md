@@ -149,6 +149,29 @@ $ burdin man --out ~/.local/share/man/man1
 $ man burdin-build
 ```
 
+## Examples, integration tests, and benches
+
+A package can place auxiliary targets under `examples/`, `tests/`, and `benches/` (`<name>.bd` or `<name>/main.bd`).
+When the package has `src/lib.bd`, each target imports the package's public library API with `use <package>.<item>`:
+
+- `burdin build --example <name>` (or `--examples` for all) builds example executables into `target/burdin/<profile>/examples/`.
+- `burdin run --example <name> [-- <args>...]` builds and runs the named example.
+- `burdin test` discovers and runs integration tests under `tests/` alongside unit and doc tests; `burdin test --test <name>` runs one integration test target.
+- `burdin bench` discovers and measures benchmark targets under `benches/`; `burdin bench --bench <name>` runs one benchmark target.
+
+## Configuration and environment variables
+
+Settings are read with the following precedence (highest to lowest):
+
+1. CLI flags (`-j`, `--offline`, `--registry`, `--color` / `--no-color`, `--token`)
+2. Environment variables (`BURDIN_TARGET_DIR`, `BURDIN_JOBS`, `BURDIN_OFFLINE`, `BURDIN_REGISTRY`, `BURDIN_COLOR` / `NO_COLOR`, `BURDIN_REGISTRY_TOKEN`)
+3. `BURDIN_CONFIG` (explicit path to a `config.toml` file)
+4. Project `.burdin/config.toml` (package or workspace root)
+5. User `<BURDIN_HOME>/config.toml`
+6. Built-in defaults
+
+Supported tables in `config.toml`: `[build]` (`target-dir`, `jobs`), `[net]` (`offline`), `[term]` (`color`), `[registry]` (`default`, `token`), and `[source.*]`.
+
 ## Where to read more
 
 The complete behavior of each command is in the repository's specification:

@@ -64,13 +64,16 @@ pub fn lock_dir(dir: &Path) -> Result<PathBuf, String> {
     Ok(root_of(dir)?.unwrap_or_else(|| dir.to_path_buf()))
 }
 
-/// The target directory of the package in `dir` (WS19): the workspace root's `target` for a member, `dir`'s own for a
-/// standalone package. A workspace that cannot be read is treated as standalone; the loader reports its error.
+/// The target directory of the package in `dir` (WS19): `BURDIN_TARGET_DIR` if set, then `[build].target-dir` from
+/// `.burdin/config.toml` or `<BURDIN_HOME>/config.toml`, then the workspace root's `target` for a member, or `dir`'s
+/// own `target` for a standalone package. A workspace that cannot be read is treated as standalone; the loader reports
+/// its error.
 pub fn target_dir(dir: &Path) -> PathBuf {
-    match root_of(dir) {
+    let default = match root_of(dir) {
         Ok(Some(root)) => root.join("target"),
         _ => dir.join("target"),
-    }
+    };
+    crate::config::BurdinConfig::load_or_default(dir).effective_target_dir(default)
 }
 
 /// Where the package `name` in `dir` keeps its own build state for `profile` (the build script's output and key, the

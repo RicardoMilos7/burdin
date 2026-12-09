@@ -265,7 +265,13 @@ Environment:
   BURDIN_LD             The linker: mold, lld, a path, or platform (default: mold/lld if installed on Linux;
                         sanitizer builds keep the compiler's linker)
   BURDIN_JOBS           The default of -j (default: the machine's parallelism; 1 is sequential)
-  BURDIN_HOME           Where tools keep state, including the git dependency cache under git/
+  BURDIN_HOME           Where tools keep state, including config.toml, credentials.toml, and git/
+  BURDIN_CONFIG         Path to a config.toml file (overrides .burdin/config.toml and $BURDIN_HOME/config.toml)
+  BURDIN_TARGET_DIR     Override the build output directory (default: target/)
+  BURDIN_OFFLINE        1/true enables offline mode (same as --offline); 0/false disables it
+  BURDIN_REGISTRY       Default registry URL or local directory
+  BURDIN_REGISTRY_TOKEN Registry authentication token (overrides credentials.toml)
+  BURDIN_COLOR          Diagnostic color policy: auto, always, or never
   BURDIN_CODEGEN_UNITS  Split code generation into exactly this many units (default: by program size)
   LLVM_SYS_211_PREFIX   The LLVM 21 installation; its bin/llvm-config resolves `--link-lib LLVM-C`
   COLUMNS               The terminal width used when --width is not given
@@ -562,6 +568,8 @@ fn build() -> Command {
             )
             .arg(target_or_here())
             .arg(Arg::new("output").short('o').value_name("output").help("Where to write the executable"))
+            .arg(option("example", "name", "Build the named example under examples/"))
+            .arg(flag("examples", "Build all examples under examples/"))
             .args(member_selection())
             .args([
                 release("Build with optimizations"),
@@ -616,6 +624,7 @@ fn run() -> Command {
                 "burdin run [file.bd | package directory] [-p <member>] [OPTIONS] [-- <program arguments>...]",
             )
             .arg(target_or_here())
+            .arg(option("example", "name", "Build and run the named example under examples/"))
             .args(member_selection())
             .arg(
                 Arg::new("program-args")
@@ -715,6 +724,7 @@ fn test() -> Command {
                     flag("failed", "Run only the tests that failed in the previous run"),
                     option("shard", "i/n", "Run the i-th of n deterministic slices of the selected tests"),
                     flag("doc", "Run only the doc tests: the Burdin code blocks of doc comments"),
+                    option("test", "name", "Run only the named integration test under tests/"),
                     flag("fuzz-replay", "Also run each fuzz target on every input saved under fuzz/artifacts/<name>/"),
                     flag(
                         "interpret",
@@ -819,6 +829,7 @@ fn bench() -> Command {
             .arg(filters("Measure only benches whose full path contains any filter"))
             .args(selection("benches"))
             .args([
+                option("bench", "name", "Run only the named benchmark target under benches/"),
                 flag("list", "Print the selected benches without measuring them"),
                 option("format", "human|json", "A report (default: human) or one JSON event per line"),
                 option("timeout", "ms", "The per-bench timeout (default: 600000; 0 disables it)"),
@@ -877,6 +888,7 @@ fn check() -> Command {
        \n                 burdin check <workspace root> -p <member>... | --workspace [--exclude <member>]... [OPTIONS]",
             )
             .arg(target_or_here())
+            .arg(option("example", "name", "Build and run the named example under examples/"))
             .args(member_selection())
             .args([
                 release("Check the way `burdin build --release` does"),
@@ -1104,6 +1116,7 @@ fn doc() -> Command {
        \n                 burdin doc [<target> | --std] --serve [--port <n>] [--open] [OPTIONS]",
             )
             .arg(target_or_here())
+            .arg(option("example", "name", "Build and run the named example under examples/"))
             .args(member_selection())
             .args([
                 Arg::new("out").short('o').long("out").value_name("dir | file").help(

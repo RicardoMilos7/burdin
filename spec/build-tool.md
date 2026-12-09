@@ -87,9 +87,8 @@ is still missing.
   hook.
 - **No registry client in the compiler.** Dependencies come from a path, a git repository, or the packages bundled
   with the compiler (`spec/packages.md`). The registry and its authentication are later issues (#252, #361).
-- **No configuration layered from the environment beyond the documented variables.** The build tool reads
-  `burdin.toml` and the environment listed in BT5; there is no `cargo config`-style file or `RUSTFLAGS`
-  equivalent.
+- **No `RUSTFLAGS`-style arbitrary compiler flags in config.** The build tool reads `burdin.toml`,
+  `.burdin/config.toml` / `<BURDIN_HOME>/config.toml`, and the documented environment variables in BT5.
 - **No formatting configuration.** `burdin fmt` has one style and no options (`spec/fmt.md`).
 - **No `--manifest-path` on build commands.** The target is the positional argument; `burdin add` is the one
   command with `--manifest-path`, because it edits a file (`spec/packages.md`).
@@ -123,9 +122,24 @@ is still missing.
 - Long options accept `--option value` and `--option=value`. A flag that takes no value rejects `--flag=value`.
   `-j4` is `-j 4`.
 
-## BT5. Environment variables
+## BT5. Configuration files and environment variables
 
-The variables the tool reads are listed on the root help page: `BURDIN_CC`, `BURDIN_JOBS`, `BURDIN_HOME`,
+Configuration is read from `.burdin/config.toml` (project/workspace) and `<BURDIN_HOME>/config.toml` (user),
+with the following precedence from highest to lowest (issue #351):
+
+1. CLI flags (`-j`/`--jobs`, `--offline`, `--registry`, `--color`/`--no-color`, `--token`).
+2. Environment variables (`BURDIN_TARGET_DIR`, `BURDIN_JOBS`, `BURDIN_OFFLINE`, `BURDIN_REGISTRY`,
+   `BURDIN_COLOR` / `NO_COLOR`, `BURDIN_REGISTRY_TOKEN`).
+3. Explicit config file (`BURDIN_CONFIG`, when set).
+4. Project config (`<package-or-workspace-root>/.burdin/config.toml`).
+5. User config (`<BURDIN_HOME>/config.toml`).
+6. Built-in defaults (`<root>/target`, machine parallelism, online, no default registry, `auto` color).
+
+Supported tables in `config.toml`: `[build]` (`target-dir`, `jobs`), `[net]` (`offline`), `[term]` (`color`),
+`[registry]` (`default`, `token`), and `[source.*]` (`spec/packages.md`, PKG43).
+
+The variables the tool reads are listed on the root help page: `BURDIN_CC`, `BURDIN_LD`, `BURDIN_JOBS`, `BURDIN_HOME`,
+`BURDIN_CONFIG`, `BURDIN_TARGET_DIR`, `BURDIN_OFFLINE`, `BURDIN_REGISTRY`, `BURDIN_REGISTRY_TOKEN`, `BURDIN_COLOR`,
 `BURDIN_CODEGEN_UNITS`, `LLVM_SYS_211_PREFIX`, `COLUMNS`, `FORCE_HYPERLINK`, and `NO_COLOR`. The build-script
 environment adds `BURDIN`, `BURDIN_MANIFEST_DIR`, `BURDIN_OUT_DIR`, and `BURDIN_PROFILE`
 (`spec/build-scripts.md`, BS3); the release build adds `BURDIN_VERSION` and `BURDIN_CHANNEL`
@@ -194,6 +208,20 @@ needs a project, a network, or a toolchain other than the driver, and both write
 - The scripts are installed by the user; `burdin completions --help` shows where each shell reads them. The manual
   pages are the same text as `burdin help <command>`, so `burdin help` remains the reference when `man` is not
   installed.
+
+## BT10. Examples, integration tests, and benches layout
+
+A package directory may contain auxiliary targets alongside `src/` (issue #349):
+
+- `examples/<name>.bd` or `examples/<name>/main.bd`: built with `burdin build --example <name>` (or `--examples`
+  for all) into `<target_dir>/burdin/<profile>/examples/<name>`, and run with `burdin run --example <name> [-- <args>...]`.
+- `tests/<name>.bd` or `tests/<name>/main.bd`: integration test targets, discovered automatically by `burdin test`
+  and selectable individually with `burdin test --test <name>`.
+- `benches/<name>.bd` or `benches/<name>/main.bd`: benchmark targets, discovered automatically by `burdin bench`
+  and selectable individually with `burdin bench --bench <name>`.
+
+When the package has `src/lib.bd`, each auxiliary target is compiled against the package as a normal library
+dependency, so it imports the package's public API via standard `use <package>.<item>` syntax.
 
 ## Tests
 

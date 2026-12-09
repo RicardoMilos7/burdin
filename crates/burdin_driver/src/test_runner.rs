@@ -235,6 +235,31 @@ fn ending(status: &ExitStatus) -> Ending {
 }
 
 pub(crate) fn run(args: &Args) -> ExitCode {
+    if let Some(ref test_name) = args.test_target {
+        let pkg_dir = &args.target;
+        let target = match crate::targets::find_by_name(pkg_dir, crate::targets::TargetKind::Test, test_name) {
+            Ok(t) => t,
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(1);
+            }
+        };
+        let stage_root =
+            burdin_query::workspace::target_dir(pkg_dir).join("burdin").join(&args.profile.dir).join("targets");
+        let staged = match crate::targets::stage_wrapper(pkg_dir, &target, &stage_root) {
+            Ok(dir) => dir,
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(1);
+            }
+        };
+        let mut single = args.clone();
+        single.target = staged;
+        single.test_target = None;
+        single.doc_only = false;
+        single.scope = crate::workspace::Scope::Standalone;
+        return run(&single);
+    }
     if args.mutate {
         return mutate::run(args);
     }
@@ -335,6 +360,34 @@ pub(crate) fn run(args: &Args) -> ExitCode {
                     })
                 }
                 Err(code) => return code,
+            }
+            // Discover and compile integration tests under `tests/` (issue #349).
+            if let Some(ref pkg_dir) = package.dir {
+                let stage_root = binaries.path.join("targets");
+                for int_test in crate::targets::discover(pkg_dir, crate::targets::TargetKind::Test) {
+                    let staged = match crate::targets::stage_wrapper(pkg_dir, &int_test, &stage_root) {
+                        Ok(dir) => dir,
+                        Err(msg) => {
+                            eprintln!("error: {msg}");
+                            return ExitCode::from(1);
+                        }
+                    };
+                    let int_exe = binaries
+                        .path
+                        .join(format!("{}_test_{}", package.name, int_test.name))
+                        .with_extension(std::env::consts::EXE_EXTENSION);
+                    match compile(&staged, &binaries.path, Some(&int_exe), &options) {
+                        Ok(built) => compiled.push(CompiledPackage {
+                            name: format!("{}::tests::{}", package.name, int_test.name),
+                            exe: int_exe,
+                            tests: built.tests,
+                            sites: built.test_sites,
+                            hooks: built.test_hooks,
+                            replays: Vec::new(),
+                        }),
+                        Err(code) => return code,
+                    }
+                }
             }
         }
     }
