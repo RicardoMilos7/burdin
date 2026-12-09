@@ -53,7 +53,7 @@ string literal with braces is interpolated.
 | `print(x)` | `println(x)` | |
 | `f"{x}"` | `"{x}"` | Every string literal interpolates. |
 | `x = 1` | `let mut x = 1` | Names are immutable unless declared `mut`. |
-| `x += 1` | `x = x + 1` | No compound assignment. |
+| `x += 1` | `x += 1` | Works on numbers and on types that implement the operator (`Add` for `+=`). |
 | `True`, `False` | `true`, `false` | |
 | `Option.None` | `Option.None` (`Option<T>`) | Use `Option<T>` when a value may be missing. |
 | `if`, `elif`, `else` | `if`, `else if`, `else` | |

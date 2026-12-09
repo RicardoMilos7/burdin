@@ -60,8 +60,8 @@ impl FnCx<'_> {
 
     /// `place op= value` (`spec/compound-assignment.md`). On a built-in type the place and the value are checked as the
     /// binary operator checks its operands (CA3): a shift takes an integer of any type, and the other operators take
-    /// the place's type. On a user type or a type parameter it is `place = place op value` through the operator's
-    /// interface (CA5).
+    /// the place's type; a raw C pointer takes an integer offset with `+=` and `-=`. On a user type or a type parameter
+    /// the operator comes from its interface (CA5), and the place is still evaluated once, after the value.
     pub(super) fn compound_assign(
         &mut self,
         op: ast::BinOp,
@@ -79,7 +79,8 @@ impl FnCx<'_> {
         let before = self.diags.len();
         // The value is read through a reference to a scalar (OP15); the place is not: writing through a
         // reference stays explicit (`*r += 1`).
-        let rhs = if shift {
+        // A pointer's offset is an integer of any type, as for `p + n`, so the pointer gives it no type.
+        let rhs = if shift || matches!(place.ty, Ty::CPtr(_)) {
             self.operand(rhs, if place.ty.is_int() { Some(&place.ty) } else { None })
         } else {
             self.operand(rhs, Some(&place.ty))
@@ -88,15 +89,35 @@ impl FnCx<'_> {
             return error_expr(span);
         }
         if !shift && matches!(place.ty, Ty::Struct(_) | Ty::Enum(_) | Ty::Param(_)) {
-            // `a op= b` is `a = a op b` (CA5): the operator is checked as the binary form checks it, so a missing
-            // interface is E0141 and names `op=`. The operator borrows its operands and returns a new value.
+            // `a op= b` takes the operator `a op b` (CA5): the operator is checked as the binary form checks it, so
+            // a missing interface is E0141 and names `op=`. The operator borrows its operands and returns a new
+            // value, which replaces the place. The call evaluates the value before the place (CA2).
             let value = self.binary_checked(op, place.clone(), rhs, span, &op_text);
             if value.ty == Ty::Error {
                 return error_expr(span);
             }
             let value = self.expect_ty(value, &place.ty);
             self.check_assign_target(&place, lhs.span, &op_text);
-            return mk(tir::ExprKind::Assign(Box::new(place), Box::new(value)), Ty::Unit, span);
+            let tir::Expr { kind: tir::ExprKind::Call(f, args, _), ty, span: call_span } = value else {
+                return mk(tir::ExprKind::Assign(Box::new(place), Box::new(value)), Ty::Unit, span);
+            };
+            let call = mk(tir::ExprKind::Call(f, args, vec![1, 0]), ty, call_span);
+            return mk(tir::ExprKind::OpAssign(bin_op(op), Box::new(place), Box::new(call)), Ty::Unit, span);
+        }
+        if let Ty::CPtr(_) = place.ty
+            && matches!(op, B::Add | B::Sub)
+        {
+            // A raw C pointer moves by a number of elements, as `p + n` and `p - n` do (CA3, issue #72).
+            if !matches!(rhs.ty, Ty::Int(_) | Ty::Error | Ty::Never) {
+                self.diags.error(
+                    Code::TYPE_MISMATCH,
+                    rhs.span,
+                    format!("`{op_text}` on `{}` needs an integer offset, found `{}`", place.ty, rhs.ty),
+                );
+                return error_expr(span);
+            }
+            self.check_assign_target(&place, lhs.span, &op_text);
+            return mk(tir::ExprKind::CompoundAssign(bin_op(op), Box::new(place), Box::new(rhs)), Ty::Unit, span);
         }
         let allowed = match op {
             B::Add | B::Sub | B::Mul | B::Div | B::Rem => place.ty.is_numeric(),

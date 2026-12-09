@@ -1077,7 +1077,7 @@ impl<'a> Checker<'a> {
                 }
                 self.observe_exits();
             }
-            K::Assign(place, value) => {
+            K::Assign(place, value) | K::OpAssign(_, place, value) => {
                 let dest = self.place_of(place).map(|(root, _)| self.locals[root.0].name.clone());
                 self.with_dest(dest, Mode::Move, value);
                 if let Some((root, path)) = self.place_of(place) {

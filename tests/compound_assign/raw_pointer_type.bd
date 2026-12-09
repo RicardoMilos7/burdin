@@ -1,12 +1,18 @@
 //@ compile-fail
 
-// A raw C pointer is not a number, so `p += n` is E0003 (inside `unsafe`, where the pointer may be used at all); the
-// binary form `p = p + n` is the pointer offset (spec/compound-assignment.md, CA3).
+// A raw C pointer takes `+=` and `-=` with an integer offset, as `p + n` and `p - n` do (spec/compound-assignment.md,
+// CA3). Any other offset type, any other operator, and a pointer on the right (whose difference is an `isize`, not a
+// pointer) are E0003.
 
-fn bump(p: CPtr<i32>, n: usize) {
+fn bump(p: CPtr<i32>, q: CPtr<i32>, n: usize) {
     unsafe {
         let mut p = p
-        p += n //~ E0003
+        p += n
+        p -= n
+        p += 1.5 //~ E0003
+        p *= 2 //~ E0003
+        p -= q //~ E0003
+        p += q //~ E0003
     }
 }
 

@@ -281,7 +281,11 @@ impl Walker<'_> {
             | K::PtrDeref(inner)
             | K::DerefRef(inner)
             | K::Field(inner, _) => self.expr(inner),
-            K::Assign(a, b) | K::CompoundAssign(_, a, b) | K::Binary(_, a, b) | K::Index(a, b) => {
+            K::Assign(a, b)
+            | K::CompoundAssign(_, a, b)
+            | K::OpAssign(_, a, b)
+            | K::Binary(_, a, b)
+            | K::Index(a, b) => {
                 self.expr(a);
                 self.expr(b);
             }

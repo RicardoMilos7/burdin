@@ -3,6 +3,7 @@
 use super::{Codegen, GenResult, Mode, llvm_err};
 use burdin_tir::place::{constant_index, temp_projection_path};
 use burdin_tir::{self as tir, IntTy, Ty};
+use inkwell::AddressSpace;
 use inkwell::module::Linkage;
 use inkwell::values::{BasicValueEnum, PointerValue};
 
@@ -36,6 +37,16 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// its old value is dropped through its address and no drop flag is touched.
     pub(super) fn assign(&mut self, place: &'a tir::Expr, v: Option<BasicValueEnum<'ctx>>) -> GenResult<()> {
         let Some(ptr) = self.place_ptr(place)? else { return Ok(()) };
+        self.assign_at(place, ptr, v)
+    }
+
+    /// The store of [`Self::assign`] to `ptr`, the place's address computed already.
+    fn assign_at(
+        &mut self,
+        place: &'a tir::Expr,
+        ptr: PointerValue<'ctx>,
+        v: Option<BasicValueEnum<'ctx>>,
+    ) -> GenResult<()> {
         let Some(_t) = self.llvm_ty(&place.ty) else { return Ok(()) };
         let root = self.place_path(place);
         let crossing = !is_tracked_place(&self.defs(), place);
@@ -53,9 +64,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         Ok(())
     }
 
-    /// `place op= value` on a built-in type (`spec/compound-assignment.md`, CA2). The value is evaluated first, then the
-    /// place's address once; the place is read, the operator applied with the binary operator's rules, and the result
-    /// stored. A built-in place has no drop, so no drop flag is touched.
+    /// `place op= value` on a built-in type or a raw C pointer (`spec/compound-assignment.md`, CA2, CA3). The value is
+    /// evaluated first, then the place's address once; the place is read, the operator applied with the binary
+    /// operator's rules, and the result stored. A built-in place has no drop, so no drop flag is touched.
     pub(super) fn compound_assign(
         &mut self,
         op: tir::BinOp,
@@ -67,9 +78,48 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let Some(ptr) = self.place_ptr(place)? else { return Ok(()) };
         let Some(t) = self.llvm_ty(&place.ty) else { return Ok(()) };
         let old = self.builder.build_load(t, ptr, "").map_err(llvm_err)?;
-        let Some(new) = self.arith_values(op, &place.ty, Some(old), v, &value.ty, span)? else { return Ok(()) };
+        let new = if let Ty::CPtr(_) = place.ty {
+            self.pointer_offset(op, Some(old), v, &place.ty, &value.ty)?
+        } else {
+            self.arith_values(op, &place.ty, Some(old), v, &value.ty, span)?
+        };
+        let Some(new) = new else { return Ok(()) };
         self.builder.build_store(ptr, new).map_err(llvm_err)?;
         Ok(())
+    }
+
+    /// `place op= value` on a user type (`spec/compound-assignment.md`, CA5), in the order of CA2: the value is
+    /// evaluated first, then the place's address once. That address is the operator's first operand and, after the
+    /// call, where the result is stored (the old value is dropped first, DR4). `call` is `Call(f, [place, value])`.
+    pub(super) fn op_assign(&mut self, place: &'a tir::Expr, call: &'a tir::Expr) -> GenResult<()> {
+        let tir::ExprKind::Call(f, args, _) = &call.kind else {
+            let v = self.expr_mode(call, Mode::Move)?;
+            return self.assign(place, v);
+        };
+        let program = self.program;
+        let callee = &program.functions[f.0];
+        let mut evaluated = vec![None; args.len()];
+        for (i, arg) in args.iter().enumerate().skip(1) {
+            evaluated[i] = self.call_arg(callee, i, arg)?;
+        }
+        let ptr = self.place_ptr(place)?;
+        if let Some(p) = callee.params.first() {
+            let local = &callee.locals[p.0];
+            evaluated[0] = if local.by_ref || local.ref_param {
+                Some(ptr.unwrap_or_else(|| self.cx.ptr_type(AddressSpace::default()).get_undef()).into())
+            } else {
+                // The operator interfaces borrow `self` (OP8); a by-value receiver reads the place's value.
+                match (ptr, self.llvm_ty(&local.ty)) {
+                    (Some(ptr), Some(t)) => Some(self.builder.build_load(t, ptr, "").map_err(llvm_err)?.into()),
+                    _ => None,
+                }
+            };
+        }
+        let v = self.finish_call(*f, evaluated, &call.ty)?;
+        match ptr {
+            Some(ptr) => self.assign_at(place, ptr, v),
+            None => Ok(()),
+        }
     }
 
     /// Whether `index` is a loop variable known to stay in `0..base.len()` while the current loop body runs.

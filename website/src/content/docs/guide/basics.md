@@ -88,6 +88,32 @@ fn main() {
 }
 ```
 
+A compound assignment updates a place with an operator: `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, and
+`>>=`. It follows the rules of the operator, so `+=` overflows like `+`. A struct takes part through its operator
+interface (`Add` for `+=`, and so on). On every type the right side runs first and the place is worked out once, so
+`xs[next()] += 1` calls `next` once:
+
+```burdin
+struct Meters {
+    value: i32
+}
+
+Meters: Add {
+    fn add(&self, other: &Meters): Meters {
+        Meters { value: self.value + other.value }
+    }
+}
+
+fn main() {
+    let mut n = 5
+    n += 2
+    n *= 3
+    let mut legs = [Meters { value: 1 }, Meters { value: 2 }]
+    legs[1] += Meters { value: 10 }
+    println("{n} {legs[1].value}")
+}
+```
+
 Use `as` to convert between numeric types. It truncates or extends the value, and it never fails:
 
 ```burdin

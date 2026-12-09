@@ -156,6 +156,44 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         Ok(Some(v))
     }
 
+    /// `p + n` or `p - n` on a raw C pointer `p` of type `ptr_ty`: the address `n` elements on, or back, where `n` is
+    /// an integer of type `n_ty` (issue #72). `p += n` and `p -= n` store the same address (CA3).
+    pub(super) fn pointer_offset(
+        &mut self,
+        op: BinOp,
+        lv: Option<BasicValueEnum<'ctx>>,
+        rv: Option<BasicValueEnum<'ctx>>,
+        ptr_ty: &Ty,
+        n_ty: &Ty,
+    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        let Ty::CPtr(inner) = ptr_ty else { return Ok(None) };
+        let lhs = self.need(lv, ptr_ty).into_pointer_value();
+        let index = match op {
+            BinOp::Add => self.need_int(rv, n_ty),
+            _ => {
+                let v = self.need_int(rv, n_ty);
+                self.builder.build_int_neg(v, "").map_err(llvm_err)?
+            }
+        };
+        let index = if let Ty::Int(i) = n_ty {
+            if i.bits() < 64 {
+                if i.signed() {
+                    self.builder.build_int_s_extend(index, self.usize_ty, "").map_err(llvm_err)?
+                } else {
+                    self.builder.build_int_z_extend(index, self.usize_ty, "").map_err(llvm_err)?
+                }
+            } else {
+                index
+            }
+        } else {
+            index
+        };
+        let elem = self.llvm_ty(inner).unwrap_or_else(|| self.cx.i8_type().into());
+        // SAFETY (LLVM): the result may point outside the allocation; computing the address is allowed.
+        let p = unsafe { self.builder.build_gep(elem, lhs, &[index], "") }.map_err(llvm_err)?;
+        Ok(Some(p.into()))
+    }
+
     /// Pointer equality, pointer difference, and element offsets (`p + n`, `p - n`). None of these are checked:
     /// the type checker keeps them inside `unsafe`.
     fn pointer_binary(
@@ -177,32 +215,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let v = self.builder.build_int_compare(pred, a, b, "").map_err(llvm_err)?;
                 Ok(Some(v.into()))
             }
-            BinOp::Add | BinOp::Sub if matches!(r.ty, Ty::Int(_)) => {
-                let index = match op {
-                    BinOp::Add => self.need_int(rv, &r.ty),
-                    _ => {
-                        let v = self.need_int(rv, &r.ty);
-                        self.builder.build_int_neg(v, "").map_err(llvm_err)?
-                    }
-                };
-                let index = if let Ty::Int(i) = r.ty {
-                    if i.bits() < 64 {
-                        if i.signed() {
-                            self.builder.build_int_s_extend(index, self.usize_ty, "").map_err(llvm_err)?
-                        } else {
-                            self.builder.build_int_z_extend(index, self.usize_ty, "").map_err(llvm_err)?
-                        }
-                    } else {
-                        index
-                    }
-                } else {
-                    index
-                };
-                let elem = self.llvm_ty(inner).unwrap_or_else(|| self.cx.i8_type().into());
-                // SAFETY (LLVM): the result may point outside the allocation; computing the address is allowed.
-                let p = unsafe { self.builder.build_gep(elem, lhs, &[index], "") }.map_err(llvm_err)?;
-                Ok(Some(p.into()))
-            }
+            BinOp::Add | BinOp::Sub if matches!(r.ty, Ty::Int(_)) => self.pointer_offset(op, lv, rv, &l.ty, &r.ty),
             BinOp::Sub if matches!(r.ty, Ty::CPtr(_)) => {
                 let rhs = self.need(rv, &r.ty).into_pointer_value();
                 let int_ty = self.int_ty(IntTy::Isize);

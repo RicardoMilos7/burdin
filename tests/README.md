@@ -774,10 +774,11 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
 34. **Declaration generation (removed).** A module-scope `comptime generate { ... }` block (issue #280) was removed with
     `comptime`; E0242 and E0243 are retired and their numbers are never reused. A macro system is planned to replace it.
 35. **Compound assignment.** `place op= value` for `+= -= *= /= %= &= |= ^= <<= >>=` on the built-in integers, floats,
-    and `bool`. The value is evaluated first, then the place once, and the operator has the binary operator's rules.
-    On a user type or a type parameter, `a op= b` is `a = a op b` through the operator's interface (`Add` for `+=`,
-    and so on), with no interface of its own; a missing one is E0141, and `<<=`/`>>=` on a user type are E0003. The
-    place is evaluated twice there, a known gap (CA5). Rules CA1-CA6 in `spec/compound-assignment.md`;
+    and `bool`, and `+=`/`-=` with an integer offset on a raw C pointer. The value is evaluated first, then the place
+    once, and the operator has the binary operator's rules. On a user type or a type parameter, `a op= b` stores
+    `a op b` in `a` through the operator's interface (`Add` for `+=`, and so on), with no interface of its own; a
+    missing one is E0141, and `<<=`/`>>=` on a user type are E0003. The order is the same there: the value first,
+    then the place once (CA5, issue #920). Rules CA1-CA6 in `spec/compound-assignment.md`;
     `compound_assign/`, `fmt/compound_assign`, and `m19_operators/compound_assignment`.
 36. **Globals.** Burdin has global variables, declared at module scope with `static` (immutable) and `static mut`
     (writable, only in `unsafe` code), with the rules of `spec/globals.md` GL1-GL8 (issue #485). A static's value is

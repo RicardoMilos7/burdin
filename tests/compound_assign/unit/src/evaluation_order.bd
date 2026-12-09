@@ -1,12 +1,28 @@
 // `place op= value` evaluates the value before the place, as `=` does, and it computes the place's address once
-// (spec/compound-assignment.md, CA2). The index expressions below record when they run, or advance a cursor.
+// (spec/compound-assignment.md, CA2). A user type (CA5) and a raw C pointer (CA3) follow the same order. The index
+// expressions below record when they run, or advance a cursor.
 
 struct Cursor {
     n: usize
 }
 
+struct Money {
+    cents: i64
+}
+
+Money: Add {
+    fn add(&self, other: &Money): Money {
+        Money { cents: self.cents + other.cents }
+    }
+}
+
+fn money(x: i32): Money {
+    record(200 + x)
+    Money { cents: x as i64 }
+}
+
 // The order of the evaluations: `index` records `100 + i` and `amount` records `200 + x`.
-static mut EVENTS: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+static mut EVENTS: [i32; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 static mut EVENT_COUNT: usize = 0
 
 fn record(code: i32) {
@@ -67,4 +83,49 @@ test "a cursor that advances on each use gives each statement a different elemen
     assert_eq(xs[2], 0)?
     assert_eq(xs[3], 0)?
     assert_eq(c.n, 2)?
+}
+
+test "a user type evaluates the value first and the place once" {
+    let mut ms = [Money { cents: 0 }, Money { cents: 0 }, Money { cents: 0 }, Money { cents: 0 }]
+
+    // The same order as a built-in element: the value's event, then the index's, once.
+    ms[index(2)] += money(7)
+    ms[index(3)] += Money { cents: 1 }
+
+    assert_eq(event_count(), 3)?
+    assert_eq(event(0), 207)?
+    assert_eq(event(1), 102)?
+    assert_eq(event(2), 103)?
+    assert_eq(ms[2].cents, 7)?
+    assert_eq(ms[3].cents, 1)?
+
+    // A cursor that advances on each use gives each statement a different element.
+    let mut c = Cursor { n: 0 }
+    ms[next(&mut c)] -= Money { cents: 5 }
+    ms[next(&mut c)] -= Money { cents: 6 }
+    assert_eq(ms[0].cents, -5)?
+    assert_eq(ms[1].cents, -6)?
+    assert_eq(c.n, 2)?
+}
+
+Money: Sub {
+    fn sub(&self, other: &Money): Money {
+        Money { cents: self.cents - other.cents }
+    }
+}
+
+test "a raw C pointer evaluates the offset first and the place once" {
+    let xs = [10, 20, 30, 40]
+    unsafe {
+        let base = &xs[0] as CPtr<i32>
+        let mut ps = [base, base, base, base]
+        ps[index(1)] += amount(2)
+        ps[index(2)] += 3
+        assert_eq(*ps[1], 30)?
+        assert_eq(*ps[2], 40)?
+    }
+    assert_eq(event_count(), 3)?
+    assert_eq(event(0), 202)?
+    assert_eq(event(1), 101)?
+    assert_eq(event(2), 102)?
 }

@@ -126,6 +126,45 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         Ok(thunk)
     }
 
+    /// Argument `i` of a direct call to `callee`, by its parameter's convention: the address of the argument's place
+    /// (a temporary gets a slot) for a parameter that borrows, or the value, moved into an owned parameter.
+    pub(super) fn call_arg(
+        &mut self,
+        callee: &'a tir::Function,
+        i: usize,
+        a: &'a tir::Expr,
+    ) -> GenResult<Option<BasicMetadataValueEnum<'ctx>>> {
+        let Some(p) = callee.params.get(i) else { return Ok(None) };
+        if callee.locals[p.0].by_ref || callee.locals[p.0].ref_param {
+            let ptr = match self.place_ptr(a)? {
+                Some(ptr) => ptr,
+                None => self.cx.ptr_type(AddressSpace::default()).get_undef(),
+            };
+            return Ok(Some(ptr.into()));
+        }
+        let m = if callee.locals[p.0].kind == LocalKind::OwnParam { Mode::Move } else { Mode::Use };
+        let v = self.expr_mode(a, m)?;
+        if self.llvm_ty(&callee.locals[p.0].ty).is_none() {
+            return Ok(None);
+        }
+        Ok(Some(self.need(v, &callee.locals[p.0].ty).into()))
+    }
+
+    /// Calls `f` with its evaluated arguments, in parameter order; a parameter without a value takes none.
+    pub(super) fn finish_call(
+        &mut self,
+        f: tir::FuncId,
+        evaluated: Vec<Option<BasicMetadataValueEnum<'ctx>>>,
+        ret: &Ty,
+    ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        let values: Vec<BasicMetadataValueEnum> = evaluated.into_iter().flatten().collect();
+        let call = self.builder.build_call(self.functions[f.0], &values, "").map_err(llvm_err)?;
+        Ok(match self.llvm_ty(ret) {
+            Some(_) => call.try_as_basic_value().basic(),
+            None => None,
+        })
+    }
+
     pub(super) fn expr_mode(&mut self, e: &'a tir::Expr, mode: Mode) -> GenResult<Option<BasicValueEnum<'ctx>>> {
         use tir::ExprKind as K;
         self.debug_at(e.span);
@@ -168,28 +207,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let callee = &program.functions[f.0];
                 let mut evaluated: Vec<Option<BasicMetadataValueEnum>> = vec![None; args.len()];
                 for i in burdin_tir::eval_order(args.len(), order) {
-                    let Some(p) = callee.params.get(i) else { continue };
-                    let a = &args[i];
-                    if callee.locals[p.0].by_ref || callee.locals[p.0].ref_param {
-                        let ptr = match self.place_ptr(a)? {
-                            Some(ptr) => ptr,
-                            None => self.cx.ptr_type(AddressSpace::default()).get_undef(),
-                        };
-                        evaluated[i] = Some(ptr.into());
-                        continue;
-                    }
-                    let m = if callee.locals[p.0].kind == LocalKind::OwnParam { Mode::Move } else { Mode::Use };
-                    let v = self.expr_mode(a, m)?;
-                    if self.llvm_ty(&callee.locals[p.0].ty).is_some() {
-                        evaluated[i] = Some(self.need(v, &callee.locals[p.0].ty).into());
-                    }
+                    evaluated[i] = self.call_arg(callee, i, &args[i])?;
                 }
-                let values: Vec<BasicMetadataValueEnum> = evaluated.into_iter().flatten().collect();
-                let call = self.builder.build_call(self.functions[f.0], &values, "").map_err(llvm_err)?;
-                match self.llvm_ty(&e.ty) {
-                    Some(_) => call.try_as_basic_value().basic(),
-                    None => None,
-                }
+                self.finish_call(*f, evaluated, &e.ty)?
             }
             K::ExternCall(id, args) if self.program.externs[*id].blocking => {
                 self.blocking_extern_call(*id, args, &e.ty)?
@@ -317,6 +337,10 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             K::CompoundAssign(op, place, value) => {
                 self.compound_assign(*op, place, value, e.span)?;
+                None
+            }
+            K::OpAssign(_, place, call) => {
+                self.op_assign(place, call)?;
                 None
             }
             K::Binary(op, l, r) => self.binary(*op, l, r, e.span)?,
