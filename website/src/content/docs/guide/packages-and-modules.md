@@ -204,6 +204,21 @@ Because `features` is generated for those packages, a source file named `src/fea
 features on the command line with `--features <list>`, `--no-default-features`, and `--all-features`. The
 [packages specification](https://github.com/RicardoMilos7/burdin/blob/main/spec/packages.md) has the exact rules.
 
+## Version requirements
+
+A `path` or `git` dependency may declare a SemVer 2.0.0 `version` requirement using caret (`^1.2.0` or bare `1.2.0`),
+tilde (`~1.2.0`), wildcard (`1.*`), exact (`=1.2.3`), or comma-separated comparison comparators (`>=1.2.0, <2.0.0`):
+
+```toml
+[dependencies]
+util = { path = "../util", version = "^1.2.0" }
+```
+
+During dependency resolution, every requirement on a package is unified and checked against the resolved package's
+`[package] version`. When multiple versions are available, the backtracking solver uses minimal-version selection and
+source precedence (`path > git > official > registry`), and reports all conflicting dependents and requirements if no
+version matches.
+
 ## Checking a package
 
 `burdin check` type-checks a package without building it, and `burdin build` builds it. Commands accept a package

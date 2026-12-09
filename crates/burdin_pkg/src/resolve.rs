@@ -14,8 +14,10 @@
 
 use crate::git;
 use crate::sha256::Sha256;
+use crate::solver;
 use burdin_query::lockfile::{self, GitRef, GitSource, LockedPackage, Lockfile};
 use burdin_query::package::{self, DepSource, Dependency, source_path_text};
+use burdin_query::semver::{Version, VersionReq};
 use burdin_query::workspace;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -229,6 +231,7 @@ pub fn resolve_with(
         packages: BTreeMap::new(),
         git: HashMap::new(),
         official: HashMap::new(),
+        requirements: BTreeMap::new(),
         visiting: Vec::new(),
         edited: root_manifest.map(|text| (dir.clone(), text.to_string())),
     };
@@ -236,6 +239,7 @@ pub fn resolve_with(
     for root in &roots {
         walker.visit(root, None, Origin::Path, true)?;
     }
+    walker.verify_version_requirements()?;
     let has_pinned = walker.packages.values().any(|p| p.git.is_some() || p.official);
     Ok(Resolution { lock: Lockfile { packages: walker.packages.into_values().collect() }, has_pinned })
 }
@@ -256,6 +260,8 @@ struct Walker<'a> {
     git: HashMap<(String, GitRef), (String, PathBuf, String)>,
     /// Each official package resolved so far: its directory and the checksum of its files.
     official: HashMap<String, (PathBuf, String)>,
+    /// Version requirements placed on each resolved package name by its dependents (PKG38-PKG41).
+    requirements: BTreeMap<String, Vec<(String, VersionReq)>>,
     /// The directories being visited, to report a cycle.
     visiting: Vec<PathBuf>,
     /// The directory whose manifest is being edited (`burdin add`) and the text it is about to have.
@@ -314,6 +320,7 @@ impl Walker<'_> {
         declared.extend(package::implicit_official_deps(dir, &manifest).into_iter().map(|name| Dependency {
             name,
             source: DepSource::Official,
+            version: None,
             optional: false,
             default_features: true,
             features: Vec::new(),
@@ -341,6 +348,9 @@ impl Walker<'_> {
                     self.visit(&dep_dir, None, Origin::Official(checksum), false)?
                 }
             };
+            if let Some(req) = &dependency.version {
+                self.requirements.entry(name.clone()).or_default().push((manifest.name.clone(), req.clone()));
+            }
             dependencies.push(name);
         }
         self.visiting.pop();
@@ -357,6 +367,31 @@ impl Walker<'_> {
             LockedPackage { name: name.clone(), version: manifest.version, git, official, checksum, dependencies },
         );
         Ok(name)
+    }
+
+    /// Checks that every resolved package satisfies every SemVer `version` requirement placed on it (PKG38-PKG41).
+    fn verify_version_requirements(&self) -> Result<(), String> {
+        for (pkg_name, reqs) in &self.requirements {
+            let Some(pkg) = self.packages.get(pkg_name) else {
+                continue;
+            };
+            let Some(raw_version) = &pkg.version else {
+                let conflict =
+                    solver::Conflict { package: pkg_name.clone(), requirements: reqs.clone(), available: Vec::new() };
+                return Err(format!("{conflict}\n  (package `{pkg_name}` has no `[package] version` in its manifest)"));
+            };
+            let version = Version::parse(raw_version)
+                .map_err(|e| format!("package `{pkg_name}` has an invalid `[package] version` `{raw_version}`: {e}"))?;
+            if !reqs.iter().all(|(_, req)| req.matches(&version)) {
+                let conflict = solver::Conflict {
+                    package: pkg_name.clone(),
+                    requirements: reqs.clone(),
+                    available: vec![version],
+                };
+                return Err(conflict.to_string());
+            }
+        }
+        Ok(())
     }
 
     /// The directory and checksum of the official package `name` (PKG15-PKG17).

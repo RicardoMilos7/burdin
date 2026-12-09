@@ -16,5 +16,6 @@ pub mod add;
 pub mod archive;
 pub mod git;
 pub mod resolve;
+pub mod solver;
 pub mod vendor;
 pub use burdin_sha256 as sha256;
