@@ -48,7 +48,8 @@ pub fn expand_derives(file: &mut File, id: FileId, diags: &mut Diagnostics) {
         for token in &mut lexed.tokens {
             token.span = span;
         }
-        let parsed = parse_file(id, lexed, &mut scratch);
+        let mut parsed = parse_file(id, lexed, &mut scratch);
+        crate::spans::map_spans(&mut parsed, &mut |s| *s = span);
         debug_assert!(!scratch.has_errors(), "generated impl does not parse:\n{text}");
         let _ = &diags;
         file.items.extend(parsed.items);
@@ -480,7 +481,9 @@ fn read_value(t: &Type, target: &str, wrap: &str, indent: &str) -> String {
             out.push_str(&try_unit("d.end_variant_payload(0)", wrap, &arm));
             out.push_str(&format!("{arm}Option.None\n"));
             out.push_str(&format!("{indent}    }} else {{\n"));
-            out.push_str(&format!("{arm}let failure = unknown_variant(\"Option\", format(\"{{__idx}}\").as_str())\n"));
+            out.push_str(&format!(
+                "{arm}let failure = unknown_variant(\"Option\", format(\"{{}}\", __idx).as_str())\n"
+            ));
             out.push_str(&format!("{arm}return Result.Err(failure{wrap})\n"));
             out.push_str(&format!("{indent}    }}\n"));
             out.push_str(&format!("{indent}}} else {{\n"));
@@ -522,7 +525,9 @@ fn read_value(t: &Type, target: &str, wrap: &str, indent: &str) -> String {
             out.push_str(&try_unit("d.end_variant_payload(1)", wrap, &arm));
             out.push_str(&format!("{arm}Result.Err(__inner)\n"));
             out.push_str(&format!("{indent}    }} else {{\n"));
-            out.push_str(&format!("{arm}let failure = unknown_variant(\"Result\", format(\"{{__idx}}\").as_str())\n"));
+            out.push_str(&format!(
+                "{arm}let failure = unknown_variant(\"Result\", format(\"{{}}\", __idx).as_str())\n"
+            ));
             out.push_str(&format!("{arm}return Result.Err(failure{wrap})\n"));
             out.push_str(&format!("{indent}    }}\n"));
             out.push_str(&format!("{indent}}} else {{\n"));
@@ -722,7 +727,7 @@ fn deserialize_enum_impl(e: &EnumDecl) -> String {
     body.push_str("            let __idx = d.variant_index()?\n");
     if e.variants.is_empty() {
         body.push_str(&format!(
-            "            let failure = unknown_variant(\"{name}\", format(\"{{__idx}}\").as_str())\n"
+            "            let failure = unknown_variant(\"{name}\", format(\"{{}}\", __idx).as_str())\n"
         ));
         body.push_str("            return Result.Err(failure)\n");
     } else {
@@ -759,7 +764,7 @@ fn deserialize_enum_impl(e: &EnumDecl) -> String {
         }
         body.push_str(" else {\n");
         body.push_str(&format!(
-            "                let failure = unknown_variant(\"{name}\", format(\"{{__idx}}\").as_str())\n"
+            "                let failure = unknown_variant(\"{name}\", format(\"{{}}\", __idx).as_str())\n"
         ));
         body.push_str("                return Result.Err(failure)\n");
         body.push_str("            }\n");
@@ -1101,7 +1106,7 @@ mod tests {
              \x20               d.end_variant_payload(2)?\n\
              \x20               return Result.Ok(E.C { x: __value0, y: __value1 })\n\
              \x20           } else {\n\
-             \x20               let failure = unknown_variant(\"E\", format(\"{__idx}\").as_str())\n\
+             \x20               let failure = unknown_variant(\"E\", format(\"{}\", __idx).as_str())\n\
              \x20               return Result.Err(failure)\n\
              \x20           }\n\
              \x20       }\n\
