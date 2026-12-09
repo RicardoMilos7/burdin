@@ -1,0 +1,103 @@
+// HTTP/1.1 wire protocol features: chunked responses with trailers, Expect: 100-continue,
+// 101 Switching Protocols upgrade, and strict/lenient request-head parsing with smuggling rejection.
+
+use http
+use http.{
+    Client,
+    Handler,
+    Headers,
+    HttpError,
+    IntoResponse,
+    ParseMode,
+    Router,
+    Server,
+    ServerRequest,
+    ServerResponse,
+    parse_request_head,
+}
+
+struct StreamHandler {}
+StreamHandler : Handler {
+    fn handle(&self, _req: ServerRequest): Result<ServerResponse, HttpError> {
+        let mut chunks = List<List<u8>>.new()
+        let mut c1 = List<u8>.new()
+        c1.extend_from_slice("first chunk, ".as_bytes())
+        let mut c2 = List<u8>.new()
+        c2.extend_from_slice("second chunk".as_bytes())
+        chunks.push(c1)
+        chunks.push(c2)
+
+        let mut trailers = Headers.new()
+        let _ = trailers.set("X-Checksum", "ok")
+        Result.Ok(ServerResponse.chunked(200, chunks, trailers))
+    }
+}
+
+struct UploadHandler {}
+UploadHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let body = req.body_text()?
+        Result.Ok(format("uploaded {} bytes", body.len()).into_response())
+    }
+}
+
+struct WsHandler {}
+WsHandler : Handler {
+    fn handle(&self, _req: ServerRequest): Result<ServerResponse, HttpError> {
+        Result.Ok(ServerResponse.upgrade("websocket"))
+    }
+}
+
+fn main() {
+    // 1. Direct wire parsing: strict vs lenient and smuggling rejection.
+    let ok = parse_request_head("GET /status HTTP/1.1\r\nHost: localhost".as_bytes(), ParseMode.Strict).unwrap()
+    println("parsed strict: {} {}", ok.method, ok.target)
+
+    let smuggle = parse_request_head(
+        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nTransfer-Encoding: chunked".as_bytes(),
+        ParseMode.Strict,
+    )
+    println("smuggling rejected: {}", smuggle.is_err())
+
+    // 2. Live server with chunked + trailers, Expect: 100-continue, and 101 upgrade.
+    let mut router = Router.new()
+    router.get("/stream", StreamHandler {})
+    router.post("/upload", UploadHandler {})
+    router.get("/ws", WsHandler {})
+
+    let server = Server.bind("127.0.0.1:0").unwrap()
+    let addr = server.local_addr()
+    let shutdown = server.shutdown_handle()
+    let handle = spawn(|| {
+        server.serve(router).unwrap()
+    })
+
+    let client = Client.new()
+    let mut r1 = client.get(format("http://{}/stream", addr).as_str()).unwrap()
+    println("chunked: {} {:?}", r1.status, r1.text().unwrap())
+
+    // Raw socket for Expect: 100-continue
+    let mut s1 = TcpStream.connect(addr.as_str()).unwrap()
+    s1.set_read_timeout(Option.Some(Duration.from_secs(2)))
+    s1.write_all(
+        "POST /upload HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".as_bytes(),
+    ).unwrap()
+    let mut buf1 = List<u8>.new()
+    let _ = s1.read(&mut buf1, 4096)
+    let text1 = from_utf8(buf1.as_slice()).unwrap_or("".to_string())
+    println("100-continue seen: {}", text1.contains("100 Continue"))
+
+    // Raw socket for 101 Switching Protocols
+    let mut s2 = TcpStream.connect(addr.as_str()).unwrap()
+    s2.set_read_timeout(Option.Some(Duration.from_secs(2)))
+    s2.write_all("GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".as_bytes())
+        .unwrap()
+    let mut buf2 = List<u8>.new()
+    let _ = s2.read(&mut buf2, 4096)
+    let text2 = from_utf8(buf2.as_slice()).unwrap_or("".to_string())
+    println("101 upgrade seen: {}", text2.contains("101 Switching Protocols"))
+
+    shutdown.shutdown()
+    let _ = shutdown.wait_drained(Duration.from_secs(2))
+    let _ = handle.join()
+}

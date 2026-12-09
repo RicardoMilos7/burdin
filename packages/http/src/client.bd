@@ -1,0 +1,674 @@
+// HTTP/1.1 client: timeouts, redirects, retries, TLS, and connection reuse.
+
+priv use errors.{HttpError, __io_failure}
+priv use method.{Method}
+priv use request.{Request}
+priv use response.{Body, Budget, Conn, Idle, Pool, Response, Transport}
+priv use tls.{ClientConfig, TlsError, TlsStream, TrustStore}
+priv use url.{Url}
+priv use wire.{BodyReader, MAX_HEAD_BYTES, READ_CHUNK, ResponseHead, __head_of, __tail_of, find_head_end, framing_of, keeps_alive}
+
+priv const MAX_REDIRECT_LIMIT: usize = 64
+
+// ----- the client ----------------------------------------------------------------------------------------------
+
+/// What a failed attempt knows, for deciding whether to repeat it (HC14, HC15).
+priv struct Failure {
+    cause: HttpError,
+    /// Whether the connection came out of the pool, so a failure may only mean the server closed it while it was idle.
+    reused: bool,
+    /// Whether any byte of the response arrived. A request that got a response is never repeated.
+    received: bool,
+}
+
+/// An HTTP client: its settings are public fields, set after `Client.new()`. Clones of a client share one connection
+/// pool, so a client may be handed to several tasks.
+///
+/// ```
+/// # use http
+/// let client = http.Client.new()
+/// assert_eq(client.max_redirects, 10)
+/// assert(client.follow_redirects)
+/// ```
+struct Client : Clone {
+    /// How long connecting may take. `None` waits as long as the system does.
+    connect_timeout: Option<Duration>,
+    /// How long one read or write may wait for the peer. Also bounds waiting for the first byte of the response.
+    read_timeout: Option<Duration>,
+    /// How long a whole `send` may take, redirects, retries, and the body included. `None` for no limit.
+    total_timeout: Option<Duration>,
+    follow_redirects: bool,
+    /// The most redirects one `send` follows; one more is `TooManyRedirects`.
+    max_redirects: usize,
+    /// The most times a safe request is repeated after a connection failure (and, with `retry_on_503`, a `503`).
+    max_retries: usize,
+    /// The wait before the first repeat; each repeat waits twice as long as the one before, up to `max_backoff`.
+    retry_backoff: Duration,
+    max_backoff: Duration,
+    /// Whether a `503` answer to a safe request is repeated, after the `Retry-After` it names (seconds, at most
+    /// `max_backoff`) or the backoff.
+    retry_on_503: bool,
+    user_agent: String,
+    /// How many idle connections to keep per host and port; 0 turns reuse off and sends `Connection: close`.
+    max_idle_per_host: usize,
+    /// How long an idle connection may wait in the pool before it is no longer used.
+    idle_timeout: Duration,
+    /// The most `Response.bytes` and `Response.text` read.
+    max_body: usize,
+    priv pool: Pool,
+    /// The configuration of `https` connections set by `tls_config`, `trust`, or `insecure_skip_verify` (HC17); `None`
+    /// means the default, which verifies against the system's trust store.
+    priv tls: Option<Shared<ClientConfig>>,
+    /// The default configuration: built on the first `https` connection (loading the system trust store is not free),
+    /// then shared by every clone. Empty until then.
+    tls_default: Shared<Mutex<List<Shared<ClientConfig>>>>,
+}
+
+/// `config` with `http/1.1` as the only ALPN protocol: this package speaks HTTP/1.1 and nothing else.
+priv fn __with_alpn(config: ClientConfig): Result<ClientConfig, HttpError> {
+    let mut config = config
+    let mut names = List<String>.new()
+    names.push("http/1.1".to_string())
+    match config.alpn(&names) {
+        Result.Ok(_) => Result.Ok(config),
+        Result.Err(failure) => Result.Err(HttpError.Tls(failure)),
+    }
+}
+
+/// The default `https` configuration: the system's trust store, verification on, ALPN `http/1.1`.
+priv fn __default_tls(): Result<ClientConfig, HttpError> {
+    match ClientConfig.new() {
+        Result.Ok(config) => __with_alpn(config),
+        Result.Err(failure) => Result.Err(HttpError.Tls(failure)),
+    }
+}
+
+/// The most of a redirect or `503` response body that is read to free its connection.
+priv const DISCARD_LIMIT: usize = 65536
+
+/// Whether `status` is one a client follows (HC12).
+priv fn __is_redirect_status(status: u16): bool {
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+Client {
+    /// A client with the defaults: 10 seconds to connect, 30 seconds per read, no total limit, up to 10 redirects, two
+    /// retries of safe requests with a 100 millisecond backoff, and up to 4 idle connections per host.
+    ///
+    /// ```
+    /// # use http
+    /// let client = http.Client.new()
+    /// assert_eq(client.max_idle_per_host, 4)
+    /// assert_eq(client.max_retries, 2)
+    /// ```
+    fn new(): Client {
+        Client {
+            connect_timeout: Option.Some(Duration.from_secs(10)),
+            read_timeout: Option.Some(Duration.from_secs(30)),
+            total_timeout: Option.None,
+            follow_redirects: true,
+            max_redirects: 10,
+            max_retries: 2,
+            retry_backoff: Duration.from_millis(100),
+            max_backoff: Duration.from_secs(2),
+            retry_on_503: false,
+            user_agent: "burdin-http/0.1".to_string(),
+            max_idle_per_host: 4,
+            idle_timeout: Duration.from_secs(30),
+            max_body: 16777216,
+            pool: Shared.new(Mutex.new(List<Idle>.new())),
+            tls: Option.None,
+            tls_default: Shared.new(Mutex.new(List<Shared<ClientConfig>>.new())),
+        }
+    }
+
+    /// Uses `config` for every `https` connection from now on, as it is (HC17): its trust store, versions, ALPN, and
+    /// client certificate. A client that is cloned afterwards starts with the same configuration.
+    ///
+    /// ```
+    /// # use http
+    /// # use tls.{ClientConfig}
+    /// let mut client = http.Client.new()
+    /// client.tls_config(ClientConfig.new().unwrap())
+    /// ```
+    fn tls_config(&mut self, config: ClientConfig) {
+        self.tls = Option.Some(Shared.new(config))
+    }
+
+    /// Verifies `https` servers against exactly the authorities of `store` and offers `http/1.1` by ALPN (HC17).
+    ///
+    /// ```
+    /// # use http
+    /// # use tls.{TrustStore}
+    /// let mut client = http.Client.new()
+    /// client.trust(&TrustStore.empty()).unwrap()
+    /// ```
+    fn trust(&mut self, store: &TrustStore): Result<(), HttpError> {
+        let config = match ClientConfig.with_trust(store) {
+            Result.Ok(config) => __with_alpn(config)?,
+            Result.Err(failure) => return Result.Err(HttpError.Tls(failure)),
+        }
+        self.tls = Option.Some(Shared.new(config))
+        Result.Ok(())
+    }
+
+    /// Turns certificate and host name verification off for `https` (HC17). WARNING: a connection made this way is
+    /// encrypted but talks to anyone; it exists for tests (spec/tls.md, TLS3).
+    ///
+    /// ```
+    /// # use http
+    /// let mut client = http.Client.new()
+    /// client.insecure_skip_verify().unwrap()
+    /// ```
+    fn insecure_skip_verify(&mut self): Result<(), HttpError> {
+        let mut config = __default_tls()?
+        config.insecure_skip_verify()
+        self.tls = Option.Some(Shared.new(config))
+        Result.Ok(())
+    }
+
+    /// How many idle connections the pool holds, over all hosts.
+    ///
+    /// ```
+    /// # use http
+    /// let client = http.Client.new()
+    /// assert_eq(client.idle_connections(), 0)
+    /// ```
+    fn idle_connections(&self): usize {
+        self.pool.get().lock(|list| list.len())
+    }
+
+    /// Closes every idle connection.
+    ///
+    /// ```
+    /// # use http
+    /// let client = http.Client.new()
+    /// client.close_idle()
+    /// assert_eq(client.idle_connections(), 0)
+    /// ```
+    fn close_idle(&self) {
+        self.pool.get().lock(|list| list.clear())
+    }
+
+    /// A `GET` of `url`: `send` of `Request.get(url)`. An invalid URL fails before any connection is made.
+    ///
+    /// ```,no_run
+    /// # use http
+    /// let client = http.Client.new()
+    /// let response = client.get("http://example.test/").unwrap()
+    /// assert(response.is_success())
+    /// ```
+    fn get(&self, url: str): Result<Response, HttpError> {
+        let request = Request.get(url)?
+        self.send(&request)
+    }
+
+    /// A `HEAD` of `url`: the headers of the resource, with no body.
+    ///
+    /// ```,no_run
+    /// # use http
+    /// let client = http.Client.new()
+    /// let response = client.head("http://example.test/").unwrap()
+    /// assert(response.is_success())
+    /// ```
+    fn head(&self, url: str): Result<Response, HttpError> {
+        let request = Request.head(url)?
+        self.send(&request)
+    }
+
+    /// A `DELETE` of `url`.
+    ///
+    /// ```,no_run
+    /// # use http
+    /// let client = http.Client.new()
+    /// let response = client.delete("http://example.test/item").unwrap()
+    /// assert(response.is_success())
+    /// ```
+    fn delete(&self, url: str): Result<Response, HttpError> {
+        let request = Request.delete(url)?
+        self.send(&request)
+    }
+
+    /// `POST` with a text body.
+    ///
+    /// ```,no_run
+    /// # use http
+    /// let client = http.Client.new()
+    /// let response = client.post("http://example.test/items", "name=ink").unwrap()
+    /// assert(response.is_success())
+    /// ```
+    fn post(&self, url: str, body: str): Result<Response, HttpError> {
+        let request = Request.post(url)?.body_text(body)
+        self.send(&request)
+    }
+
+    /// `PUT` with a text body.
+    ///
+    /// ```,no_run
+    /// # use http
+    /// let client = http.Client.new()
+    /// let response = client.put("http://example.test/items/1", "qty=3").unwrap()
+    /// assert(response.is_success())
+    /// ```
+    fn put(&self, url: str, body: str): Result<Response, HttpError> {
+        let request = Request.put(url)?.body_text(body)
+        self.send(&request)
+    }
+
+    /// Sends a request and returns the response as soon as its head has arrived; the body is read from
+    /// `response.body`. Redirects are followed (HC12), a connection that fails before any response byte arrives is
+    /// retried for a safe method (HC14), and the connection comes from the pool when one is idle (HC15).
+    ///
+    /// ```,no_run
+    /// # use http
+    /// let client = http.Client.new()
+    /// let request = http.Request.get("http://example.test/").unwrap().header("Accept", "text/plain")
+    /// let response = client.send(&request).unwrap()
+    /// assert(response.is_success())
+    /// ```
+    fn send(&self, request: &Request): Result<Response, HttpError> {
+        match request.problem.clone() {
+            Option.Some(problem) => return Result.Err(problem),
+            Option.None => {}
+        }
+        let budget = Budget.new(self.total_timeout)
+        let limit = if self.max_redirects < MAX_REDIRECT_LIMIT { self.max_redirects } else { MAX_REDIRECT_LIMIT }
+        let mut hop = (*request).clone()
+        let mut visited = List<String>.new()
+        visited.push(hop.url.to_text())
+        let mut redirects: usize = 0
+        loop {
+            let mut response = self.exchange(&hop, budget)?
+            response.redirects = redirects
+            if !self.follow_redirects || !__is_redirect_status(response.status) {
+                return Result.Ok(response)
+            }
+            let location = match response.headers.get("Location") {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(response),
+            }
+            let next_url = match response.url.join(location.as_str()) {
+                Result.Ok(u) => u,
+                Result.Err(e) => return Result.Err(HttpError.BadRedirect(format("{}: {}", location, e))),
+            }
+            if redirects >= limit {
+                return Result.Err(HttpError.TooManyRedirects { limit: self.max_redirects })
+            }
+            let next_text = next_url.to_text()
+            if visited.contains(&next_text.clone()) {
+                return Result.Err(HttpError.RedirectLoop(next_text))
+            }
+            visited.push(next_text)
+            let _ = response.discard(DISCARD_LIMIT)
+            hop = Client.redirected(&hop, response.status, next_url)
+            redirects = redirects + 1
+        }
+    }
+
+    /// The request that follows a redirect (HC12). `303` turns everything but `HEAD` into a `GET`, and `301` and `302`
+    /// do that for a `POST`; the body and the headers that describe it are dropped then. `307` and `308` keep the
+    /// method and the body. When the new URL is on another origin, the credentials (`Authorization`,
+    /// `Cookie`, `Proxy-Authorization`) are not sent.
+    priv fn redirected(previous: &Request, status: u16, url: Url): Request {
+        let mut next = (*previous).clone()
+        let to_get = match previous.method {
+            Method.Head => false,
+            Method.Post => status == 301 || status == 302 || status == 303,
+            // lint: allow(else_on_local_enum)
+            else => status == 303,
+        }
+        if to_get {
+            next.method = Method.Get
+            next.body = List<u8>.new()
+            let _ = next.headers.remove("Content-Type")
+            let _ = next.headers.remove("Content-Encoding")
+            let _ = next.headers.remove("Content-Language")
+        }
+        if !previous.url.same_origin(&url.clone()) {
+            let _ = next.headers.remove("Authorization")
+            let _ = next.headers.remove("Cookie")
+            let _ = next.headers.remove("Proxy-Authorization")
+            let _ = next.headers.remove("Host")
+        }
+        next.url = url
+        next
+    }
+
+    /// The wait before repeat number `attempt` (0 for the first): the backoff doubled each time, at most `max_backoff`.
+    priv fn backoff(&self, attempt: usize): Duration {
+        let mut delay = self.retry_backoff
+        let mut i: usize = 0
+        while i < attempt && delay < self.max_backoff {
+            delay = delay.times(2)
+            i = i + 1
+        }
+        if delay < self.max_backoff {
+            delay
+        } else {
+            self.max_backoff
+        }
+    }
+
+    /// The wait before repeating after a `503`: the seconds of its `Retry-After` when it has them, else the backoff,
+    /// and never more than `max_backoff`.
+    priv fn delay_after(&self, attempt: usize, retry_after: &Option<String>): Duration {
+        match *retry_after {
+            Option.Some(text) => {
+                match u64.parse(text.as_str().trim()) {
+                    Result.Ok(seconds) => {
+                        if seconds > self.max_backoff.as_secs() {
+                            self.max_backoff
+                        } else {
+                            Duration.from_secs(seconds)
+                        }
+                    }
+                    Result.Err(_) => self.backoff(attempt),
+                }
+            }
+            Option.None => self.backoff(attempt),
+        }
+    }
+
+    /// Sends one request to one URL, repeating it when that is safe (HC14, HC15).
+    priv fn exchange(&self, request: &Request, budget: Budget): Result<Response, HttpError> {
+        let safe = request.method.is_idempotent()
+        let mut retries: usize = 0
+        let mut use_pool = self.max_idle_per_host > 0
+        loop {
+            if budget.expired() {
+                return Result.Err(HttpError.Timeout { phase: "waiting for the response".to_string() })
+            }
+            match self.attempt(&(*request).clone(), budget, use_pool) {
+                Result.Ok(mut response) => {
+                    if self.retry_on_503 && safe && response.status == 503 && retries < self.max_retries {
+                        let delay = self.delay_after(retries, &response.headers.get("Retry-After"))
+                        if self.fits(budget, delay) {
+                            let _ = response.discard(DISCARD_LIMIT)
+                            time.sleep(delay)
+                            retries = retries + 1
+                            continue
+                        }
+                    }
+                    return Result.Ok(response)
+                }
+                Result.Err(failure) => {
+                    if !safe || failure.received || !failure.cause.is_connection_failure() {
+                        return Result.Err(failure.cause)
+                    }
+                    // A pooled connection that fails at once was probably closed by the server while idle: repeat on
+                    // a new connection without using up a retry.
+                    if failure.reused && !failure.cause.is_timeout() {
+                        use_pool = false
+                        continue
+                    }
+                    if retries >= self.max_retries {
+                        return Result.Err(failure.cause)
+                    }
+                    let delay = self.backoff(retries)
+                    if !self.fits(budget, delay) {
+                        return Result.Err(failure.cause)
+                    }
+                    time.sleep(delay)
+                    retries = retries + 1
+                }
+            }
+        }
+    }
+
+    /// Whether waiting `delay` still leaves time under the total limit.
+    priv fn fits(&self, budget: Budget, delay: Duration): bool {
+        match budget.remaining() {
+            Option.Some(left) => delay < left,
+            Option.None => true,
+        }
+    }
+
+    /// Opens a connection, sends the request, and reads the response head.
+    priv fn attempt(&self, request: &Request, budget: Budget, use_pool: bool): Result<Response, Failure> {
+        let conn = match self.open(request.url.clone(), budget, use_pool) {
+            Result.Ok(c) => c,
+            Result.Err(e) => return Result.Err(Failure { cause: e, reused: false, received: false }),
+        }
+        self.roundtrip(conn, request, budget)
+    }
+
+    /// An idle connection to the origin, or a new one (HC15, HC13); for an `https` URL a new one has completed its TLS
+    /// handshake (HC17) before it is returned.
+    priv fn open(&self, url: Url, budget: Budget, use_pool: bool): Result<Conn, HttpError> {
+        let key = url.origin()
+        let address = url.address()
+        if use_pool {
+            let idle = self.checkout(key.as_str())
+            match idle {
+                Option.Some(stream) => { return Result.Ok(Conn {
+                        stream: stream,
+                        key: key.clone(),
+                        pool: self.pool.clone(),
+                        max_idle: self.max_idle_per_host,
+                        read_timeout: self.read_timeout,
+                        budget: budget,
+                        reused: true,
+                        keep_alive: true,
+                    }) }
+                Option.None => {}
+            }
+        }
+        let opened = match budget.limit(self.connect_timeout) {
+            Option.Some(limit) => TcpStream.connect_timeout(address.as_str(), limit),
+            Option.None => TcpStream.connect(address.as_str()),
+        }
+        match opened {
+            Result.Ok(stream) => {
+                let _ = stream.set_nodelay(true)
+                let transport = if url.is_https() {
+                    self.handshake(stream, &url, budget)?
+                } else {
+                    Transport.plain(stream)
+                }
+                Result.Ok(Conn {
+                    stream: transport,
+                    key: key,
+                    pool: self.pool.clone(),
+                    max_idle: self.max_idle_per_host,
+                    read_timeout: self.read_timeout,
+                    budget: budget,
+                    reused: false,
+                    keep_alive: true,
+                })
+            }
+            Result.Err(failure) => match failure.kind() {
+                IoErrorKind.TimedOut => Result.Err(
+                    HttpError.Timeout { phase: format("connecting to {}", address.clone()) },
+                ),
+                other => Result.Err(HttpError.Connect { addr: address, reason: other.to_string() }),
+            }
+        }
+    }
+
+    /// The configuration for an `https` connection: the one set on this client, or the default, built once.
+    priv fn tls_settings(&self): Result<Shared<ClientConfig>, HttpError> {
+        match self.tls.clone() {
+            Option.Some(config) => return Result.Ok(config),
+            Option.None => {}
+        }
+        let existing: Option<Shared<ClientConfig>> = self.tls_default.get().lock(|slot| {
+                if slot.len() > 0 {
+                    Option.Some(slot[0].clone())
+                } else {
+                    Option.None
+                }
+            })
+        match existing {
+            Option.Some(config) => return Result.Ok(config),
+            Option.None => {}
+        }
+        // Two tasks may build one at the same moment; both work, and the first to store its own is the one later
+        // connections share.
+        let built = Shared.new(__default_tls()?)
+        let stored = built.clone()
+        self.tls_default.get().lock(|slot| {
+                if slot.len() == 0 {
+                    slot.push(stored.clone())
+                }
+            })
+        Result.Ok(built)
+    }
+
+    /// Runs the TLS handshake over a new connection (HC17), verifying the server against the URL's host. Each wait is
+    /// bounded by `connect_timeout` and the total limit. A failure is never retried in plain text: the socket is closed.
+    priv fn handshake(&self, stream: TcpStream, url: &Url, budget: Budget): Result<Transport, HttpError> {
+        let config = self.tls_settings()?
+        let mut stream = stream
+        let wait = budget.limit(self.connect_timeout)
+        stream.set_read_timeout(wait)
+        stream.set_write_timeout(wait)
+        let phase = format("TLS handshake with {}", url.address())
+        match TlsStream.connect(stream, url.host.as_str(), &*config.get()) {
+            Result.Ok(secure) => Result.Ok(Transport.secure(secure)),
+            Result.Err(failure) => match failure {
+                TlsError.Io(cause) => match cause.kind() {
+                    IoErrorKind.TimedOut => Result.Err(HttpError.Timeout { phase: phase }),
+                    other => Result.Err(HttpError.Io { op: phase, reason: other.to_string() }),
+                }
+                other => Result.Err(HttpError.Tls(other)),
+            }
+        }
+    }
+
+    /// Takes the newest usable idle connection to `key` out of the pool. Connections idle for longer than
+    /// `idle_timeout` are dropped first, and so is any that the probe finds closed by the server.
+    priv fn checkout(&self, key: str): Option<Transport> {
+        let max_age = self.idle_timeout
+        loop {
+            let wanted = key.to_string()
+            let found: Option<Idle> = self.pool.get().lock(|list| {
+                    list.retain(|entry| entry.since.elapsed() < max_age)
+                    let mut taken: Option<Idle> = Option.None
+                    let mut i = list.len()
+                    while i > 0 && taken.is_none() {
+                        i = i - 1
+                        if list[i].key == wanted {
+                            taken = Option.Some(list.remove(i))
+                        }
+                    }
+                    taken
+                })
+            match found {
+                Option.None => return Option.None,
+                Option.Some(idle) => {
+                    let mut stream = idle.stream
+                    if stream.is_alive() {
+                        return Option.Some(stream)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes the request on `conn` and reads the response head; the rest is left to the response's body.
+    priv fn roundtrip(&self, conn: Conn, request: &Request, budget: Budget): Result<Response, Failure> {
+        let mut conn = conn
+        let reused = conn.reused
+        let close = self.max_idle_per_host == 0
+        let mut wire = request.to_wire_head(self.user_agent.as_str(), close).to_utf8()
+        wire.extend_from_slice(request.body[0..request.body.len()])
+        conn.stream.set_write_timeout(budget.limit(self.read_timeout))
+        match conn.stream.write_all(wire[0..wire.len()]) {
+            Result.Ok(_) => {}
+            Result.Err(failure) => {
+                return Result.Err(
+                    Failure { cause: __io_failure("sending the request", &failure), reused: reused, received: false },
+                )
+            }
+        }
+        let mut buffer = List<u8>.new()
+        loop {
+            let head_end = find_head_end(&buffer)
+            match head_end {
+                Option.Some(end) => {
+                    let head = match __head_of(&buffer, end) {
+                        Result.Ok(h) => h,
+                        Result.Err(e) => return Result.Err(Failure { cause: e, reused: reused, received: true }),
+                    }
+                    let rest = __tail_of(&buffer, end)
+                    if head.status == 101 {
+                        return Result.Err(Failure {
+                            cause: HttpError.BadResponse("the server switched protocols".to_string()),
+                            reused: reused,
+                            received: true,
+                        })
+                    }
+                    if head.status < 200 {
+                        // An interim response (`100 Continue`): the real one follows it.
+                        buffer = rest
+                        continue
+                    }
+                    return self.finish_head(conn, head, rest, request, reused)
+                }
+                Option.None => {}
+            }
+            if buffer.len() > MAX_HEAD_BYTES {
+                return Result.Err(Failure {
+                    cause: HttpError.BadResponse("the head is too large".to_string()),
+                    reused: reused,
+                    received: true,
+                })
+            }
+            conn.stream.set_read_timeout(budget.limit(self.read_timeout))
+            let received = buffer.len() > 0
+            match conn.stream.read(&mut buffer, READ_CHUNK) {
+                Result.Ok(0) => {
+                    let cause = if received {
+                        HttpError.BadResponse("the connection closed in the middle of the response head".to_string())
+                    } else {
+                        HttpError.ConnectionClosed
+                    }
+                    return Result.Err(Failure { cause: cause, reused: reused, received: received })
+                }
+                Result.Ok(_) => {}
+                Result.Err(failure) => {
+                    // A TLS connection cut without a `close_notify` is a closed connection (HC17).
+                    let cause = match failure.kind() {
+                        IoErrorKind.UnexpectedEof => if received {
+                            HttpError.BadResponse(
+                                "the connection closed in the middle of the response head".to_string(),
+                            )
+                        } else {
+                            HttpError.ConnectionClosed
+                        }
+                        else => __io_failure("waiting for the response", &failure),
+                    }
+                    return Result.Err(Failure { cause: cause, reused: reused, received: received })
+                }
+            }
+        }
+    }
+
+    /// Builds the response from a complete head: how its body is framed, and whether the connection can be kept.
+    priv fn finish_head(
+        &self,
+        conn: Conn,
+        head: ResponseHead,
+        rest: List<u8>,
+        request: &Request,
+        reused: bool,
+    ): Result<Response, Failure> {
+        let framing = match framing_of(&request.method.clone(), head.status, &head.headers.clone()) {
+            Result.Ok(f) => f,
+            Result.Err(e) => return Result.Err(Failure { cause: e, reused: reused, received: true }),
+        }
+        let mut conn = conn
+        conn.keep_alive =
+            keeps_alive(head.minor, &head.headers.clone()) && !request.headers.has_token("Connection", "close")
+        let reader = BodyReader.new(conn, framing, rest)
+        Result.Ok(Response {
+            status: head.status,
+            reason: head.reason,
+            minor: head.minor,
+            headers: head.headers,
+            url: request.url.clone(),
+            redirects: 0,
+            body: Body.new(reader, self.max_body),
+        })
+    }
+}

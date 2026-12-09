@@ -1,0 +1,125 @@
+// HTTP error types and helpers.
+
+priv use tls.{TlsError}
+
+// ----- errors --------------------------------------------------------------------------------------------------
+
+/// Every way a request can fail. The variant says what kind of failure it was, so a caller can tell a timeout from a
+/// malformed response without parsing the message.
+///
+/// ```
+/// # use http
+/// let failure = http.HttpError.Timeout { phase: "reading the response".to_string() }
+/// assert(failure.is_timeout())
+/// assert(!http.HttpError.ConnectionClosed.is_timeout())
+/// ```
+error enum HttpError : Clone, Debug {
+    InvalidUrl(String) "invalid URL: {0}",
+    UnsupportedScheme(String) "unsupported URL scheme '{0}': only http and https are supported",
+    Tls(TlsError) "https connection failed: {0}",
+    InvalidMethod(String) "invalid method: {0}",
+    InvalidHeader(String) "invalid header: {0}",
+    InvalidRequest(String) "invalid request: {0}",
+    Connect { addr: String, reason: String } "cannot connect to {addr}: {reason}",
+    Timeout { phase: String } "timed out while {phase}",
+    Io { op: String, reason: String } "I/O error while {op}: {reason}",
+    ConnectionClosed "the connection closed before a response was received",
+    BadResponse(String) "malformed response: {0}",
+    BadBody(String) "malformed body: {0}",
+    BodyTruncated "the connection closed before the whole body arrived",
+    BodyTooLarge { limit: usize } "the response body is larger than {limit} bytes",
+    TooManyRedirects { limit: usize } "too many redirects (the limit is {limit})",
+    RedirectLoop(String) "redirect loop: {0} was already visited",
+    BadRedirect(String) "invalid redirect: {0}",
+}
+
+HttpError {
+    /// Whether the request timed out (connecting, writing, or waiting for the response or the body).
+    ///
+    /// ```
+    /// # use http
+    /// assert(http.HttpError.Timeout { phase: "connecting".to_string() }.is_timeout())
+    /// assert(!http.HttpError.BadResponse("no status line".to_string()).is_timeout())
+    /// ```
+    fn is_timeout(&self): bool {
+        match *self {
+            HttpError.Timeout { phase: _ } => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+
+    /// Whether the failure is a TLS failure while opening an `https` connection (HC17).
+    ///
+    /// ```
+    /// # use http
+    /// # use tls.{TlsError}
+    /// assert(http.HttpError.Tls(TlsError.Closed).is_tls())
+    /// assert(!http.HttpError.ConnectionClosed.is_tls())
+    /// ```
+    fn is_tls(&self): bool {
+        match *self {
+            HttpError.Tls(_) => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+
+    /// Whether the server's certificate did not verify: the chain, the dates, or the host name (HC17).
+    ///
+    /// ```
+    /// # use http
+    /// # use tls.{TlsError}
+    /// assert(http.HttpError.Tls(TlsError.CertificateInvalid("certificate has expired".to_string())).is_verification())
+    /// assert(!http.HttpError.Tls(TlsError.Closed).is_verification())
+    /// ```
+    fn is_verification(&self): bool {
+        match *self {
+            HttpError.Tls(failure) => failure.is_verification(),
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+
+    /// Whether the failure is one of the connection kind: the request never got a response and may not have been
+    /// seen by the server. These are the failures a safe request is retried after (HC15).
+    ///
+    /// ```
+    /// # use http
+    /// let refused = http.HttpError.Connect { addr: "127.0.0.1:9".to_string(), reason: "connection refused".to_string() }
+    /// assert(refused.is_connection_failure())
+    /// assert(!http.HttpError.BadBody("bad chunk".to_string()).is_connection_failure())
+    /// ```
+    fn is_connection_failure(&self): bool {
+        match *self {
+            HttpError.Connect { addr: _, reason: _ } => true,
+            HttpError.Timeout { phase: _ } => true,
+            HttpError.Io { op: _, reason: _ } => true,
+            HttpError.ConnectionClosed => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+    }
+}
+
+/// The error a failed socket call reports: a timeout is its own variant, everything else keeps the system's words.
+fn __io_failure(op: str, failure: &IoError): HttpError {
+    match failure.kind() {
+        IoErrorKind.TimedOut => HttpError.Timeout { phase: op.to_string() },
+        IoErrorKind.InvalidData => match *failure {
+            // A TLS failure after the handshake arrives through `Read` and `Write` as an `IoError` that carries the TLS
+            // message in `addr` (`TlsError.to_io`): keep the message.
+            IoError.Net { op: _, addr, kind: _, os_code: _ } => HttpError.Io {
+                op: op.to_string(),
+                reason: addr.clone(),
+            },
+            else => HttpError.Io { op: op.to_string(), reason: IoErrorKind.InvalidData.to_string() },
+        }
+        other => HttpError.Io { op: op.to_string(), reason: other.to_string() },
+    }
+}
+
+fn __bad_url(reason: str, text: str): HttpError {
+    HttpError.InvalidUrl(format("{}: {}", reason, text))
+}
+

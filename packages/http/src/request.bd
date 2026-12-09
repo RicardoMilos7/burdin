@@ -1,0 +1,182 @@
+// HTTP client request builder and wire head formatting.
+
+priv use errors.{HttpError}
+priv use headers.{Headers}
+priv use method.{Method}
+priv use url.{Url}
+
+// ----- requests ------------------------------------------------------------------------------------------------
+
+/// A request: a method, a URL, headers, and a body that is held in memory. `Content-Length` is computed from the
+/// body when the request is sent, so a header of that name (and `Transfer-Encoding`) is ignored.
+///
+/// ```
+/// # use http
+/// let request = http.Request.get("http://example.test/a").unwrap().header("Accept", "text/html").body_text("name=ink")
+/// assert_eq(request.method.to_text().as_str(), "GET")
+/// assert_eq(request.headers.len(), 1)
+/// assert_eq(request.body.len(), 8)
+/// ```
+struct Request : Clone {
+    method: Method,
+    url: Url,
+    headers: Headers,
+    body: List<u8>,
+    /// The first problem a builder call found (a bad header), reported when the request is sent.
+    priv problem: Option<HttpError>,
+}
+
+Request {
+    /// A request with no headers and no body. The URL must be an absolute `http` or `https` URL.
+    ///
+    /// ```
+    /// # use http
+    /// let request = http.Request.new(http.Method.Post, "http://example.test/submit").unwrap()
+    /// assert_eq(request.method.to_text().as_str(), "POST")
+    /// assert(http.Request.new(http.Method.Get, "not a url").is_err())
+    /// ```
+    fn new(method: Method, url: str): Result<Request, HttpError> {
+        let parsed = Url.parse(url)?
+        Result.Ok(
+            Request { method: method, url: parsed, headers: Headers.new(), body: List<u8>.new(), problem: Option.None },
+        )
+    }
+
+    /// A `GET` request for `url`. The URL must be an absolute `http` or `https` URL.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Request.get("http://example.test/").unwrap().method.to_text().as_str(), "GET")
+    /// assert(http.Request.get("ftp://example.test/").is_err())
+    /// ```
+    fn get(url: str): Result<Request, HttpError> {
+        Request.new(Method.Get, url)
+    }
+
+    /// A `HEAD` request for `url`: the response has the headers of the resource and no body.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Request.head("http://example.test/").unwrap().method.to_text().as_str(), "HEAD")
+    /// ```
+    fn head(url: str): Result<Request, HttpError> {
+        Request.new(Method.Head, url)
+    }
+
+    /// A `POST` request for `url`, with no body until `body_bytes` or `body_text` sets one.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Request.post("http://example.test/").unwrap().method.to_text().as_str(), "POST")
+    /// ```
+    fn post(url: str): Result<Request, HttpError> {
+        Request.new(Method.Post, url)
+    }
+
+    /// A `PUT` request for `url`, with no body until `body_bytes` or `body_text` sets one.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Request.put("http://example.test/item").unwrap().method.to_text().as_str(), "PUT")
+    /// ```
+    fn put(url: str): Result<Request, HttpError> {
+        Request.new(Method.Put, url)
+    }
+
+    /// A `DELETE` request for `url`.
+    ///
+    /// ```
+    /// # use http
+    /// assert_eq(http.Request.delete("http://example.test/item").unwrap().method.to_text().as_str(), "DELETE")
+    /// ```
+    fn delete(url: str): Result<Request, HttpError> {
+        Request.new(Method.Delete, url)
+    }
+
+    /// Adds a header field. An invalid name or value is remembered and reported by `Client.send`.
+    ///
+    /// ```
+    /// # use http
+    /// let request = http.Request.get("http://example.test/").unwrap().header("Accept", "*/*")
+    /// assert_eq(request.headers.get("accept").unwrap().as_str(), "*/*")
+    /// ```
+    fn header(self, name: str, value: str): Request {
+        let mut request = self
+        match request.headers.add(name, value) {
+            Result.Ok(_) => {}
+            Result.Err(e) => {
+                if request.problem.is_none() {
+                    request.problem = Option.Some(e)
+                }
+            }
+        }
+        request
+    }
+
+    /// Sets the body to a copy of `data`.
+    ///
+    /// ```
+    /// # use http
+    /// let data: List<u8> = List.from([72, 105])
+    /// let request = http.Request.post("http://example.test/").unwrap().body_bytes(data.as_slice())
+    /// assert_eq(request.body.len(), 2)
+    /// ```
+    fn body_bytes(self, data: [u8]): Request {
+        let mut request = self
+        request.body = List<u8>.new()
+        request.body.extend_from_slice(data)
+        request
+    }
+
+    /// Sets the body to the UTF-8 bytes of `text`.
+    ///
+    /// ```
+    /// # use http
+    /// let request = http.Request.post("http://example.test/").unwrap().body_text("name=ink")
+    /// assert_eq(request.body.len(), 8)
+    /// ```
+    fn body_text(self, text: str): Request {
+        let bytes = text.to_utf8()
+        self.body_bytes(bytes[0..bytes.len()])
+    }
+
+    /// The request head as it goes on the wire (HC6): the request line, `Host` (unless the caller set one), the
+    /// caller's fields in order, `User-Agent` (unless the caller set one), `Content-Length` when there is a body or
+    /// the method is `POST`, `PUT`, or `PATCH`, and `Connection: close` when `close` is true and the caller did not set
+    /// `Connection`. The blank line that ends the head is included.
+    ///
+    /// ```
+    /// # use http
+    /// let request = http.Request.get("http://example.test/a?b=1").unwrap()
+    /// assert(request.to_wire_head("burdin", false).starts_with("GET /a?b=1 HTTP/1.1\r\n"))
+    /// ```
+    fn to_wire_head(&self, user_agent: str, close: bool): String {
+        let mut fields = self.headers.clone()
+        let _ = fields.remove("Content-Length")
+        let _ = fields.remove("Transfer-Encoding")
+        let mut out = format("{} {} HTTP/1.1\r\n", self.method.to_text(), self.url.target())
+        if !fields.contains("Host") {
+            out.push_str(format("Host: {}\r\n", self.url.authority()).as_str())
+        }
+        out.push_str(fields.to_wire().as_str())
+        if !fields.contains("User-Agent") {
+            out.push_str(format("User-Agent: {}\r\n", user_agent).as_str())
+        }
+        let needs_length = match self.method {
+            Method.Post => true,
+            Method.Put => true,
+            Method.Patch => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+        if self.body.len() > 0 || needs_length {
+            out.push_str(format("Content-Length: {}\r\n", self.body.len()).as_str())
+        }
+        if close && !fields.contains("Connection") {
+            out.push_str("Connection: close\r\n")
+        }
+        out.push_str("\r\n")
+        out
+    }
+}
+

@@ -1,0 +1,1008 @@
+// HTTP/1.1 wire protocol: response head, framing, and body decoding.
+
+priv use errors.{HttpError, __io_failure}
+priv use headers.{Headers}
+priv use method.{Method}
+
+const MAX_HEAD_BYTES: usize = 65536
+const MAX_HEADERS: usize = 128
+const MAX_LINE: usize = 1024
+const READ_CHUNK: usize = 8192
+
+// ----- the response head ---------------------------------------------------------------------------------------
+
+/// A parsed status line and header block.
+///
+/// ```
+/// # use http
+/// let parsed = http.parse_response_head("HTTP/1.0 404 Not Found\r\n\r\n".to_utf8().as_slice()).unwrap()
+/// assert_eq(parsed.status, 404)
+/// assert_eq(parsed.minor, 0)
+/// ```
+struct ResponseHead : Clone, Debug {
+    /// The minor version of `HTTP/1.x`: 0 or 1.
+    minor: u8,
+    status: u16,
+    reason: String,
+    headers: Headers,
+}
+
+priv fn __bad_response(reason: str): HttpError {
+    HttpError.BadResponse(reason.to_string())
+}
+
+/// The offset just after the first blank line (`CRLF CRLF`) of `buffer`, which is where the body starts, or `None`
+/// when the head is not complete yet.
+///
+/// ```
+/// # use http
+/// assert_eq(http.find_head_end(&"HTTP/1.1 200 OK\r\n\r\nhi".to_utf8()).unwrap(), 19)
+/// assert(http.find_head_end(&"HTTP/1.1 200 OK\r\n".to_utf8()).is_none())
+/// ```
+fn find_head_end(buffer: &List<u8>): Option<usize> {
+    if buffer.len() < 4 {
+        return Option.None
+    }
+    let mut i: usize = 3
+    while i < buffer.len() {
+        if buffer[i] == 10 && buffer[i - 1] == 13 && buffer[i - 2] == 10 && buffer[i - 3] == 13 {
+            return Option.Some(i + 1)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+/// `parse_response_head` of the first `end` bytes of `buffer`.
+fn __head_of(buffer: &List<u8>, end: usize): Result<ResponseHead, HttpError> {
+    parse_response_head(buffer[0..end])
+}
+
+/// The bytes of `buffer` from `from` on, as a new list.
+fn __tail_of(buffer: &List<u8>, from: usize): List<u8> {
+    let mut rest = List<u8>.new()
+    rest.extend_from_slice(buffer[from..buffer.len()])
+    rest
+}
+
+/// Reads a response head (HC7): `HTTP/1.0` or `HTTP/1.1`, a three-digit status, an optional reason, and header fields
+/// that each end in CRLF. A bare line feed, a field that starts with a space or tab (an obsolete line fold), a field
+/// without a colon, a space before the colon, more than 128 fields, and a head that is not UTF-8 are errors. `head`
+/// is the bytes up to and including the blank line.
+///
+/// ```
+/// # use http
+/// let head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n".to_utf8()
+/// let parsed = http.parse_response_head(head.as_slice()).unwrap()
+/// assert_eq(parsed.status, 200)
+/// assert_eq(parsed.reason.as_str(), "OK")
+/// ```
+fn parse_response_head(head: [u8]): Result<ResponseHead, HttpError> {
+    if head.len() > MAX_HEAD_BYTES {
+        return Result.Err(__bad_response("the head is too large"))
+    }
+    let text = match str.from_utf8(head) {
+        Result.Ok(t) => t,
+        Result.Err(_) => return Result.Err(__bad_response("the head is not valid UTF-8")),
+    }
+    let lines: List<String> = text.split("\r\n").collect()
+    // The text ends in CRLF CRLF, so the last two pieces are empty.
+    if lines.len() < 3 {
+        return Result.Err(__bad_response("the head is incomplete"))
+    }
+    let status_line = lines[0].as_str()
+    if status_line.len() < 12 || !status_line.starts_with("HTTP/1.") {
+        return Result.Err(__bad_response(format("the status line is not HTTP/1.x: {:?}", status_line).as_str()))
+    }
+    if status_line.find('\n').is_some() || status_line.find('\r').is_some() {
+        return Result.Err(__bad_response("a line ends in a bare line feed or carriage return"))
+    }
+    let sb = status_line.as_bytes()
+    if sb[7] != 48 && sb[7] != 49 {
+        return Result.Err(__bad_response("the HTTP version is not 1.0 or 1.1"))
+    }
+    if sb[8] != 32 {
+        return Result.Err(__bad_response("the status line has no space after the version"))
+    }
+    let mut status: u16 = 0
+    let mut d: usize = 9
+    while d < 12 {
+        if sb[d] < 48 || sb[d] > 57 {
+            return Result.Err(__bad_response("the status code is not three digits"))
+        }
+        status = status * 10 + ((sb[d] - 48) as u16)
+        d = d + 1
+    }
+    if status < 100 {
+        return Result.Err(__bad_response("the status code is below 100"))
+    }
+    let mut reason = String.new()
+    if status_line.len() > 12 {
+        if sb[12] != 32 {
+            return Result.Err(__bad_response("the status code is not three digits"))
+        }
+        reason = status_line[13..status_line.len()].to_string()
+    }
+    let mut headers = Headers.new()
+    let mut i: usize = 1
+    while i < lines.len() - 2 {
+        let line = lines[i].as_str()
+        if line.find('\n').is_some() || line.find('\r').is_some() {
+            return Result.Err(__bad_response("a line ends in a bare line feed or carriage return"))
+        }
+        if line.len() == 0 {
+            return Result.Err(__bad_response("the head has an empty line before its end"))
+        }
+        if line.starts_with(" ") || line.starts_with("\t") {
+            return Result.Err(__bad_response("a folded header line is not accepted"))
+        }
+        let colon = match line.find(':') {
+            Option.Some(c) => c,
+            Option.None => return Result.Err(__bad_response(format("a header line has no colon: {:?}", line).as_str())),
+        }
+        if headers.len() >= MAX_HEADERS {
+            return Result.Err(__bad_response("the response has too many header fields"))
+        }
+        match headers.add(line[0..colon], line[colon + 1..line.len()]) {
+            Result.Ok(_) => {}
+            Result.Err(e) => return Result.Err(__bad_response(e.to_string().as_str())),
+        }
+        i = i + 1
+    }
+    Result.Ok(ResponseHead { minor: sb[7] - 48, status: status, reason: reason, headers: headers })
+}
+
+// ----- how a body is framed ------------------------------------------------------------------------------------
+
+/// How the end of a response body is known (HC8).
+///
+/// ```
+/// # use http
+/// # use http.{BodyReader}
+/// assert(http.Framing.Length(5) == http.Framing.Length(5))
+/// assert(http.Framing.Chunked != http.Framing.UntilClose)
+/// ```
+enum Framing : Copy, Clone, Eq, Debug {
+    /// There is no body: the response to `HEAD`, a `1xx`, `204`, or `304`.
+    None,
+    /// Exactly this many bytes.
+    Length(u64),
+    /// `Transfer-Encoding: chunked`.
+    Chunked,
+    /// Everything up to the end of the connection.
+    UntilClose,
+}
+
+/// The digits of a `Content-Length` value as a number; a sign, a space inside, an empty value, and a value that does
+/// not fit in 64 bits are errors.
+priv fn __parse_length(text: str): Result<u64, HttpError> {
+    if text.len() == 0 {
+        return Result.Err(__bad_response("the Content-Length is empty"))
+    }
+    let mut value: u64 = 0
+    for b in text.bytes() {
+        if b < 48 || b > 57 {
+            return Result.Err(__bad_response(format("the Content-Length is not a number: {:?}", text).as_str()))
+        }
+        let digit = (b - 48) as u64
+        if value > (18446744073709551615 - digit) / 10 {
+            return Result.Err(__bad_response("the Content-Length does not fit in 64 bits"))
+        }
+        value = value * 10 + digit
+    }
+    Result.Ok(value)
+}
+
+/// The framing of the response to a request with `method`, from its status and headers (RFC 9112, 6.3): no body for
+/// `HEAD`, `1xx`, `204`, and `304`; `chunked` when `Transfer-Encoding` ends in it; otherwise `Content-Length`, which may be
+/// repeated or listed with commas only when every value is the same; otherwise the rest of the connection. A
+/// `Transfer-Encoding` that does not end in `chunked`, a `Content-Length` together with a `Transfer-Encoding`, and
+/// disagreeing lengths are errors, because they are how requests and responses get smuggled.
+///
+/// ```
+/// # use http
+/// let mut headers = http.Headers.new()
+/// headers.add("Content-Length", "5").unwrap()
+/// assert(http.framing_of(&http.Method.Get, 200, &headers).unwrap() == http.Framing.Length(5))
+/// assert(http.framing_of(&http.Method.Head, 200, &http.Headers.new()).unwrap() == http.Framing.None)
+/// ```
+fn framing_of(method: &Method, status: u16, headers: &Headers): Result<Framing, HttpError> {
+    if method.is_head() || status < 200 || status == 204 || status == 304 {
+        return Result.Ok(Framing.None)
+    }
+    let codings = headers.get_all("Transfer-Encoding")
+    if codings.len() > 0 {
+        if headers.contains("Content-Length") {
+            return Result.Err(__bad_response("the response has both Content-Length and Transfer-Encoding"))
+        }
+        let all = codings.join(",")
+        let last = all.as_str().rsplit_char(',').next().unwrap().trim()
+        if !last.eq_ignore_ascii_case("chunked") {
+            return Result.Err(__bad_response("the Transfer-Encoding does not end in chunked"))
+        }
+        return Result.Ok(Framing.Chunked)
+    }
+    let lengths = headers.get_all("Content-Length")
+    if lengths.len() == 0 {
+        return Result.Ok(Framing.UntilClose)
+    }
+    let mut agreed: Option<u64> = Option.None
+    for field in lengths.iter() {
+        for piece in field.as_str().split_char(',') {
+            let n = __parse_length(piece.trim())?
+            match agreed {
+                Option.Some(first) => {
+                    if first != n {
+                        return Result.Err(__bad_response("the response has different Content-Length values"))
+                    }
+                }
+                Option.None => agreed = Option.Some(n),
+            }
+        }
+    }
+    Result.Ok(Framing.Length(agreed.unwrap()))
+}
+
+/// Whether the connection may carry another request after this response (HC16): the response has no
+/// `Connection: close`, and an `HTTP/1.0` response asked for `keep-alive`.
+///
+/// ```
+/// # use http
+/// assert(http.keeps_alive(1, &http.Headers.new()))
+/// let mut close = http.Headers.new()
+/// close.add("Connection", "close").unwrap()
+/// assert(!http.keeps_alive(1, &close))
+/// ```
+fn keeps_alive(minor: u8, headers: &Headers): bool {
+    if headers.has_token("Connection", "close") {
+        return false
+    }
+    if minor == 0 {
+        return headers.has_token("Connection", "keep-alive")
+    }
+    true
+}
+
+// ----- the body reader -----------------------------------------------------------------------------------------
+
+// The states of a chunked body: waiting for a chunk-size line, inside the data of a chunk, waiting for the CRLF that
+// ends the data, reading the trailer fields, and finished.
+priv const CHUNK_SIZE: i32 = 0
+priv const CHUNK_DATA: i32 = 1
+priv const CHUNK_END: i32 = 2
+priv const CHUNK_TRAILERS: i32 = 3
+priv const CHUNK_DONE: i32 = 4
+
+/// Decodes a response body from `source` according to its framing (HC8 to HC10). `leftover` is what the head read
+/// already took from the socket past the blank line. It is generic over any `Read`, so the decoders are tested on
+/// in-memory bytes as well as on connections.
+///
+/// ```
+/// # use http
+/// # use http.{BodyReader}
+/// let source = Cursor.new(List<u8>.from([104, 105]))
+/// let mut reader = BodyReader.new(source, http.Framing.Length(2), List<u8>.new())
+/// let mut out: List<u8> = List<u8>.new()
+/// let count = reader.read_body(&mut out, 10).unwrap()
+/// assert_eq(count, 2)
+/// assert(reader.is_complete())
+/// ```
+struct BodyReader<R> {
+    priv source: R,
+    priv framing: Framing,
+    /// Bytes taken from `source` and not used yet are `buffer[start..]`.
+    priv buffer: List<u8>,
+    priv start: usize,
+    /// For `Length` the body bytes left; for `Chunked` the bytes left in the current chunk.
+    priv remaining: u64,
+    priv state: i32,
+    /// Set when the framing says the whole body, trailers included, has been read.
+    priv complete: bool,
+    priv trailers: Headers,
+    priv delivered: u64,
+}
+
+BodyReader<R> where R: Read {
+    /// A reader over `source`. `framing` says where the body ends, and `leftover` holds bytes already read past the response head.
+    ///
+    /// ```
+    /// # use http
+    /// # use http.{BodyReader}
+    /// let reader = BodyReader.new(Cursor.new(List<u8>.new()), http.Framing.None, List<u8>.new())
+    /// assert(reader.is_complete())
+    /// ```
+    fn new(source: R, framing: Framing, leftover: List<u8>): BodyReader<R> {
+        let remaining = match framing {
+            Framing.Length(n) => n,
+            // lint: allow(else_on_local_enum)
+            else => 0,
+        }
+        let done = match framing {
+            Framing.None => true,
+            Framing.Length(n) => n == 0,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+        BodyReader {
+            source: source,
+            framing: framing,
+            buffer: leftover,
+            start: 0,
+            remaining: remaining,
+            state: CHUNK_SIZE,
+            complete: done,
+            trailers: Headers.new(),
+            delivered: 0,
+        }
+    }
+
+    /// Whether the whole body has been read. A close-delimited body is complete only once the end was seen.
+    ///
+    /// ```
+    /// # use http
+    /// # use http.{BodyReader}
+    /// let reader = BodyReader.new(Cursor.new(List<u8>.new()), http.Framing.None, List<u8>.new())
+    /// assert(reader.is_complete())
+    /// ```
+    fn is_complete(&self): bool {
+        self.complete
+    }
+
+    /// Whether the body was read to its end with nothing left over, so the connection can carry another response
+    /// (HC16): a close-delimited body never is, and bytes that follow the body mean the peer sent more than it should.
+    ///
+    /// ```
+    /// # use http
+    /// # use http.{BodyReader}
+    /// let reader = BodyReader.new(Cursor.new(List<u8>.new()), http.Framing.None, List<u8>.new())
+    /// assert(reader.is_clean())
+    /// ```
+    fn is_clean(&self): bool {
+        let delimited = match self.framing {
+            Framing.UntilClose => true,
+            // lint: allow(else_on_local_enum)
+            else => false,
+        }
+        self.complete && !delimited && self.start >= self.buffer.len()
+    }
+
+    /// The trailer fields of a chunked body; empty until the last chunk has been read.
+    ///
+    /// ```
+    /// # use http
+    /// # use http.{BodyReader}
+    /// let reader = BodyReader.new(Cursor.new(List<u8>.new()), http.Framing.None, List<u8>.new())
+    /// assert(reader.trailers().is_empty())
+    /// ```
+    fn trailers(&self): Headers {
+        self.trailers.clone()
+    }
+
+    /// How many body bytes `read_body` has returned.
+    ///
+    /// ```
+    /// # use http
+    /// # use http.{BodyReader}
+    /// let reader = BodyReader.new(Cursor.new(List<u8>.new()), http.Framing.None, List<u8>.new())
+    /// assert_eq(reader.delivered(), 0)
+    /// ```
+    fn delivered(&self): u64 {
+        self.delivered
+    }
+
+    /// Gives back the source, with whatever it has not yet been asked for still in it.
+    ///
+    /// ```
+    /// # use http
+    /// # use http.{BodyReader}
+    /// let reader = BodyReader.new(Cursor.new(List<u8>.from([104, 105])), http.Framing.Length(2), List<u8>.new())
+    /// let _source = reader.into_source()
+    /// ```
+    /// Returns the underlying source and any unread trailing bytes buffered past the end of the body.
+    fn into_parts(self): (R, List<u8>) {
+        let trailing = __tail_of(&self.buffer, self.start)
+        (self.source, trailing)
+    }
+
+    fn into_source(self): R {
+        self.source
+    }
+
+    /// Takes more bytes from the source. Everything already used is dropped first, so the buffer stays as small as
+    /// the data in flight. Returns how many bytes arrived; 0 is the end of the source.
+    priv fn fill(&mut self): Result<usize, HttpError> {
+        if self.start >= self.buffer.len() {
+            self.buffer.clear()
+            self.start = 0
+        }
+        match self.source.read(&mut self.buffer, READ_CHUNK) {
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(failure) => match failure.kind() {
+                // A TLS connection that ends without a `close_notify` (HC17): the body was cut, not finished.
+                IoErrorKind.UnexpectedEof => Result.Err(HttpError.BodyTruncated),
+                else => Result.Err(__io_failure("reading the response body", &failure)),
+            }
+        }
+    }
+
+    /// Moves up to `limit` unused bytes into `out`.
+    priv fn take(&mut self, out: &mut List<u8>, limit: usize): usize {
+        let available = self.buffer.len() - self.start
+        let n = if available < limit { available } else { limit }
+        out.extend_from_slice(self.buffer[self.start..self.start + n])
+        self.start = self.start + n
+        self.delivered = self.delivered + (n as u64)
+        n
+    }
+
+    /// The offset of the first line feed among the unused bytes.
+    priv fn find_newline(&self): Option<usize> {
+        let mut i = self.start
+        while i < self.buffer.len() {
+            if self.buffer[i] == 10 {
+                return Option.Some(i)
+            }
+            i = i + 1
+        }
+        Option.None
+    }
+
+    /// The unused bytes before the line feed at `newline`, as text, without the CRLF; they are used up.
+    priv fn take_line(&mut self, newline: usize): Result<String, HttpError> {
+        if newline == self.start || self.buffer[newline - 1] != 13 {
+            return Result.Err(HttpError.BadBody("a line in the chunked body does not end in CRLF".to_string()))
+        }
+        let line = __text_of(self.buffer[self.start..newline - 1])
+        self.start = newline + 1
+        Result.Ok(line)
+    }
+
+    /// Reads one line that ends in CRLF, without the CRLF. A bare line feed and a line longer than 1024 bytes are errors.
+    priv fn read_line(&mut self): Result<String, HttpError> {
+        loop {
+            match self.find_newline() {
+                Option.Some(newline) => return self.take_line(newline),
+                Option.None => {}
+            }
+            if self.buffer.len() - self.start > MAX_LINE {
+                return Result.Err(HttpError.BadBody("a line in the chunked body is too long".to_string()))
+            }
+            if self.fill()? == 0 {
+                return Result.Err(HttpError.BodyTruncated)
+            }
+        }
+    }
+
+    /// Appends up to `max` body bytes to `out` and returns how many. `Ok(0)` is the end of the body (or `max` was 0).
+    ///
+    /// ```
+    /// # use http
+    /// # use http.{BodyReader}
+    /// let mut reader = BodyReader.new(Cursor.new(List<u8>.from([104, 105, 106])), http.Framing.Length(3), List<u8>.new())
+    /// let mut out: List<u8> = List<u8>.new()
+    /// assert_eq(reader.read_body(&mut out, 2).unwrap(), 2)
+    /// assert_eq(reader.read_body(&mut out, 2).unwrap(), 1)
+    /// assert_eq(out.len(), 3)
+    /// ```
+    fn read_body(&mut self, out: &mut List<u8>, max: usize): Result<usize, HttpError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        match self.framing {
+            Framing.None => {
+                self.complete = true
+                Result.Ok(0)
+            }
+            Framing.Length(_) => self.read_length(out, max),
+            Framing.Chunked => self.read_chunked(out, max),
+            Framing.UntilClose => self.read_until_close(out, max),
+        }
+    }
+
+    priv fn read_length(&mut self, out: &mut List<u8>, max: usize): Result<usize, HttpError> {
+        if self.remaining == 0 {
+            self.complete = true
+            return Result.Ok(0)
+        }
+        let want = if (max as u64) < self.remaining { max } else { self.remaining as usize }
+        if self.start >= self.buffer.len() && self.fill()? == 0 {
+            return Result.Err(HttpError.BodyTruncated)
+        }
+        let n = self.take(out, want)
+        self.remaining = self.remaining - (n as u64)
+        if self.remaining == 0 {
+            self.complete = true
+        }
+        Result.Ok(n)
+    }
+
+    priv fn read_until_close(&mut self, out: &mut List<u8>, max: usize): Result<usize, HttpError> {
+        if self.start >= self.buffer.len() && self.fill()? == 0 {
+            self.complete = true
+            return Result.Ok(0)
+        }
+        Result.Ok(self.take(out, max))
+    }
+
+    priv fn read_chunked(&mut self, out: &mut List<u8>, max: usize): Result<usize, HttpError> {
+        loop {
+            if self.state == CHUNK_SIZE {
+                let line = self.read_line()?
+                let size = __parse_chunk_size(line.as_str())?
+                if size == 0 {
+                    self.state = CHUNK_TRAILERS
+                } else {
+                    self.remaining = size
+                    self.state = CHUNK_DATA
+                }
+            } else if self.state == CHUNK_DATA {
+                let want = if (max as u64) < self.remaining { max } else { self.remaining as usize }
+                if self.start >= self.buffer.len() && self.fill()? == 0 {
+                    return Result.Err(HttpError.BodyTruncated)
+                }
+                let n = self.take(out, want)
+                self.remaining = self.remaining - (n as u64)
+                if self.remaining == 0 {
+                    self.state = CHUNK_END
+                }
+                return Result.Ok(n)
+            } else if self.state == CHUNK_END {
+                let line = self.read_line()?
+                if line.len() != 0 {
+                    return Result.Err(HttpError.BadBody("chunk data is not followed by CRLF".to_string()))
+                }
+                self.state = CHUNK_SIZE
+            } else if self.state == CHUNK_TRAILERS {
+                loop {
+                    let line = self.read_line()?
+                    if line.len() == 0 {
+                        break
+                    }
+                    if self.trailers.len() >= MAX_HEADERS {
+                        return Result.Err(HttpError.BadBody("the trailer has too many fields".to_string()))
+                    }
+                    let colon = match line.find(':') {
+                        Option.Some(c) => c,
+                        Option.None => return Result.Err(HttpError.BadBody("a trailer field has no colon".to_string())),
+                    }
+                    match self.trailers.add(line.as_str()[0..colon], line.as_str()[colon + 1..line.len()]) {
+                        Result.Ok(_) => {}
+                        Result.Err(e) => return Result.Err(HttpError.BadBody(e.to_string())),
+                    }
+                }
+                self.state = CHUNK_DONE
+                self.complete = true
+                return Result.Ok(0)
+            } else {
+                self.complete = true
+                return Result.Ok(0)
+            }
+        }
+    }
+}
+
+/// The size in a chunk-size line: hexadecimal digits, then optionally `;` and extensions, which are ignored. An empty
+/// size, a non-hex digit, and more than 16 digits (a value that could not fit in 64 bits) are errors.
+priv fn __parse_chunk_size(line: str): Result<u64, HttpError> {
+    let size_text = match line.find(';') {
+        Option.Some(at) => line[0..at],
+        Option.None => line,
+    }
+    let digits = size_text.trim()
+    if digits.len() == 0 {
+        return Result.Err(HttpError.BadBody("a chunk size is missing".to_string()))
+    }
+    if digits.len() > 16 {
+        return Result.Err(HttpError.BadBody("a chunk size is too large".to_string()))
+    }
+    let mut value: u64 = 0
+    for c in digits.chars() {
+        match c.to_digit(16) {
+            Option.Some(d) => value = value * 16 + (d as u64),
+            Option.None => return Result.Err(
+                HttpError.BadBody(format("a chunk size is not hexadecimal: {:?}", digits)),
+            ),
+        }
+    }
+    Result.Ok(value)
+}
+
+/// Bytes as text; a byte that is not UTF-8 becomes U+FFFD.
+priv fn __text_of(bytes: [u8]): String {
+    String.from_utf8_lossy(bytes)
+}
+
+/// Maps a body failure to the `IoError` the `Read` interface can carry.
+fn __to_io(failure: &HttpError): IoError {
+    match *failure {
+        HttpError.Timeout { phase: _ } => IoError.Net {
+            op: "read".to_string(),
+            addr: "the response body".to_string(),
+            kind: IoErrorKind.TimedOut,
+            os_code: Option.None,
+        },
+        HttpError.BodyTruncated => IoError.UnexpectedEof,
+        // lint: allow(else_on_local_enum)
+        else => IoError.InvalidData,
+    }
+}
+
+BodyReader<R> : Read where R: Read {
+    /// `read_body` with the failure turned into an `IoError`: `UnexpectedEof` for a body cut short, `TimedOut` for a
+    /// timeout, and `InvalidData` for malformed framing.
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        match self.read_body(buf, max) {
+            Result.Ok(n) => Result.Ok(n),
+            Result.Err(failure) => Result.Err(__to_io(&failure)),
+        }
+    }
+}
+
+
+
+// ----- server wire protocol (spec/http-server.md, HS4-HS6) -----------------------------------------------------
+
+/// Strictness mode for parsing incoming HTTP/1.1 request heads (HS4).
+enum ParseMode : Copy, Clone, Eq, Debug {
+    Strict,
+    Lenient,
+}
+
+/// The parsed head of an incoming HTTP/1.1 request: method, raw request-target, minor version, and headers.
+struct RequestHead : Clone, Debug {
+    method: Method,
+    target: String,
+    minor: u8,
+    headers: Headers,
+}
+
+/// Finds the end of a request head in `buffer`.
+/// Returns `(head_end, sep_len)` where `sep_len` is 4 for `\r\n\r\n` or (in `Lenient` mode) 2 for `\n\n`.
+fn find_head_end_mode(buffer: &List<u8>, mode: ParseMode): Option<(usize, usize)> {
+    let n = buffer.len()
+    let mut i: usize = 0
+    while i < n {
+        if i + 3 < n && buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10 {
+            return Option.Some((i, 4))
+        }
+        if mode == ParseMode.Lenient && i + 1 < n && buffer[i] == 10 && buffer[i + 1] == 10 {
+            return Option.Some((i, 2))
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+/// Parses an HTTP/1.x request head (without the trailing blank line) under `mode` (HS4, HS5).
+fn parse_request_head(head: [u8], mode: ParseMode): Result<RequestHead, HttpError> {
+    let text = match from_utf8(head) {
+        Result.Ok(s) => s,
+        Result.Err(_) => return Result.Err(HttpError.InvalidRequest("request head is not valid UTF-8".to_string())),
+    }
+
+    // Split lines according to ParseMode.
+    let mut lines = List<String>.new()
+    if mode == ParseMode.Strict {
+        // Strict mode requires CRLF line endings; reject bare LF or bare CR.
+        let bytes = text.as_bytes()
+        let mut start: usize = 0
+        let mut i: usize = 0
+        while i < bytes.len() {
+            if bytes[i] == 13 {
+                if i + 1 >= bytes.len() || bytes[i + 1] != 10 {
+                    return Result.Err(HttpError.InvalidRequest("bare CR in request head".to_string()))
+                }
+                let line = match from_utf8(bytes[start..i]) {
+                    Result.Ok(s) => s,
+                    Result.Err(_) => return Result.Err(HttpError.InvalidRequest("invalid UTF-8".to_string())),
+                }
+                lines.push(line)
+                i = i + 2
+                start = i
+            } else if bytes[i] == 10 {
+                return Result.Err(HttpError.InvalidRequest("bare LF in request head".to_string()))
+            } else {
+                i = i + 1
+            }
+        }
+        if start <= bytes.len() {
+            let line = match from_utf8(bytes[start..bytes.len()]) {
+                Result.Ok(s) => s,
+                Result.Err(_) => return Result.Err(HttpError.InvalidRequest("invalid UTF-8".to_string())),
+            }
+            lines.push(line)
+        }
+    } else {
+        for raw in text.split("\n") {
+            let cleaned = if raw.ends_with("\r") {
+                raw[0..raw.len() - 1].to_string()
+            } else {
+                raw.to_string()
+            }
+            lines.push(cleaned)
+        }
+    }
+
+    if lines.len() == 0 || lines[0].len() == 0 {
+        return Result.Err(HttpError.InvalidRequest("empty request line".to_string()))
+    }
+
+    // Parse request line: METHOD SP target SP HTTP/1.x
+    let req_line = if mode == ParseMode.Lenient {
+        lines[0].trim().to_string()
+    } else {
+        lines[0].clone()
+    }
+    let mut parts = List<String>.new()
+    for part in req_line.split(" ") {
+        if mode == ParseMode.Lenient && part.len() == 0 {
+            continue
+        }
+        parts.push(part.to_string())
+    }
+    if parts.len() != 3 {
+        return Result.Err(HttpError.InvalidRequest(format("malformed request line: {}", req_line)))
+    }
+    let method = Method.parse(parts[0].as_str())?
+    let target = parts[1].clone()
+    if target.len() == 0 {
+        return Result.Err(HttpError.InvalidRequest("empty request target".to_string()))
+    }
+    for b in target.as_bytes() {
+        if b <= 32 || b == 127 {
+            return Result.Err(HttpError.InvalidRequest("invalid character in request target".to_string()))
+        }
+    }
+    let version = parts[2].as_str()
+    let minor: u8 = if version == "HTTP/1.1" {
+        1
+    } else if version == "HTTP/1.0" {
+        0
+    } else {
+        return Result.Err(HttpError.InvalidRequest(format("unsupported HTTP version: {}", version)))
+    }
+
+    // Parse headers.
+    let mut headers = Headers.new()
+    let mut idx: usize = 1
+    while idx < lines.len() {
+        let line = lines[idx].as_str()
+        if line.len() == 0 {
+            idx = idx + 1
+            continue
+        }
+        // Reject obsolete line folding (HS5).
+        let first = line.as_bytes()[0]
+        if first == 32 || first == 9 {
+            return Result.Err(HttpError.InvalidRequest("obsolete header line folding is not allowed".to_string()))
+        }
+        if headers.len() >= MAX_HEADERS {
+            return Result.Err(HttpError.InvalidRequest("too many request headers".to_string()))
+        }
+        let colon = match line.find(':') {
+            Option.Some(pos) => pos,
+            Option.None => return Result.Err(HttpError.InvalidRequest(format("malformed header line: {}", line))),
+        }
+        let name = line[0..colon]
+        let value = line[colon + 1..line.len()].trim()
+        headers.add(name, value)?
+        idx = idx + 1
+    }
+
+    // HTTP/1.1 requires Host in strict mode (HS4).
+    if minor == 1 && mode == ParseMode.Strict && !headers.contains("Host") {
+        return Result.Err(HttpError.InvalidRequest("HTTP/1.1 request is missing Host header".to_string()))
+    }
+
+    // Validate framing early to reject request smuggling (HS5).
+    let _ = request_framing_of(&headers)?
+
+    Result.Ok(RequestHead {
+        method: method,
+        target: target,
+        minor: minor,
+        headers: headers,
+    })
+}
+
+/// Determines the body framing of an incoming HTTP/1.x request, rejecting smuggling (HS5).
+fn request_framing_of(headers: &Headers): Result<Framing, HttpError> {
+    let tes = headers.get_all("Transfer-Encoding")
+    let cls = headers.get_all("Content-Length")
+
+    if tes.len() > 0 && cls.len() > 0 {
+        return Result.Err(
+            HttpError.InvalidRequest("conflicting Content-Length and Transfer-Encoding headers".to_string()),
+        )
+    }
+
+    if tes.len() > 0 {
+        // Only "chunked" is supported.
+        let mut saw_chunked = false
+        for raw in tes {
+            for part in raw.split(",") {
+                let token = part.trim().to_lowercase()
+                if token.len() == 0 {
+                    continue
+                }
+                if token == "chunked" {
+                    if saw_chunked {
+                        return Result.Err(HttpError.InvalidRequest("duplicate chunked Transfer-Encoding".to_string()))
+                    }
+                    saw_chunked = true
+                } else {
+                    return Result.Err(
+                        HttpError.InvalidRequest(format("unsupported Transfer-Encoding: {}", token)),
+                    )
+                }
+            }
+        }
+        if !saw_chunked {
+            return Result.Err(HttpError.InvalidRequest("empty Transfer-Encoding header".to_string()))
+        }
+        return Result.Ok(Framing.Chunked)
+    }
+
+    if cls.len() > 0 {
+        let mut expected: Option<u64> = Option.None
+        for raw in cls {
+            for part in raw.split(",") {
+                let n = __parse_length(part.trim())?
+                match expected {
+                    Option.None => {
+                        expected = Option.Some(n)
+                    }
+                    Option.Some(prev) => {
+                        if prev != n {
+                            return Result.Err(
+                                HttpError.InvalidRequest("conflicting Content-Length headers".to_string()),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        match expected {
+            Option.Some(0) => return Result.Ok(Framing.None),
+            Option.Some(n) => return Result.Ok(Framing.Length(n)),
+            Option.None => return Result.Err(HttpError.InvalidRequest("empty Content-Length header".to_string())),
+        }
+    }
+
+    Result.Ok(Framing.None)
+}
+
+/// Whether the server should keep the connection alive after sending a response (HS6).
+fn server_keeps_alive(minor: u8, req_headers: &Headers, resp_headers: &Headers): bool {
+    if resp_headers.has_token("Connection", "close") {
+        return false
+    }
+    if req_headers.has_token("Connection", "close") {
+        return false
+    }
+    if minor >= 1 {
+        true
+    } else {
+        req_headers.has_token("Connection", "keep-alive")
+    }
+}
+
+/// Standard HTTP reason phrase for a status code.
+fn reason_phrase(status: u16): str {
+    match status {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        else => "OK",
+    }
+}
+
+/// Encodes `chunks` and optional `trailers` in HTTP/1.1 chunked transfer encoding (HS6).
+fn encode_chunked(chunks: &List<List<u8>>, trailers: &Headers): List<u8> {
+    let mut out = List<u8>.new()
+    for chunk in chunks.iter() {
+        if chunk.len() == 0 {
+            continue
+        }
+        let size_line = format("{:x}\r\n", chunk.len())
+        out.extend_from_slice(size_line.as_bytes())
+        out.extend_from_slice(chunk.as_slice())
+        out.extend_from_slice("\r\n".as_bytes())
+    }
+    out.extend_from_slice("0\r\n".as_bytes())
+    out.extend_from_slice(trailers.to_wire().as_bytes())
+    out.extend_from_slice("\r\n".as_bytes())
+    out
+}
+
+
+// ----- unit tests ----------------------------------------------------------------------------------------------
+
+test "parse_request_head strict and lenient" {
+    let strict = parse_request_head("GET /hello HTTP/1.1\r\nHost: example.com".as_bytes(), ParseMode.Strict).unwrap()
+    assert(strict.method == Method.Get)?
+    assert(strict.target == "/hello")?
+    assert(strict.minor == 1)?
+    assert(strict.headers.get("Host").unwrap() == "example.com")?
+
+    let lenient = parse_request_head("POST /submit HTTP/1.1\nHost: example.com".as_bytes(), ParseMode.Lenient).unwrap()
+    assert(lenient.method == Method.Post)?
+    assert(lenient.target == "/submit")?
+
+    let bare_lf_strict = parse_request_head("GET / HTTP/1.1\nHost: example.com".as_bytes(), ParseMode.Strict)
+    assert(bare_lf_strict.is_err())?
+}
+
+test "request smuggling rejection" {
+    let cl_te = parse_request_head(
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked".as_bytes(),
+        ParseMode.Strict,
+    )
+    assert(cl_te.is_err())?
+
+    let dual_cl = parse_request_head(
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 6".as_bytes(),
+        ParseMode.Strict,
+    )
+    assert(dual_cl.is_err())?
+
+    let fold = parse_request_head(
+        "GET / HTTP/1.1\r\nHost: a\r\nX-A: 1\r\n continued".as_bytes(),
+        ParseMode.Strict,
+    )
+    assert(fold.is_err())?
+
+    let no_host = parse_request_head("GET / HTTP/1.1".as_bytes(), ParseMode.Strict)
+    assert(no_host.is_err())?
+}
+
+test "encode_chunked with trailers" {
+    let mut chunks = List<List<u8>>.new()
+    let mut c1 = List<u8>.new()
+    c1.extend_from_slice("hello".as_bytes())
+    chunks.push(c1)
+
+    let mut trailers = Headers.new()
+    let _ = trailers.set("X-Done", "yes")
+    let wire = encode_chunked(&chunks, &trailers)
+    let text = from_utf8(wire.as_slice()).unwrap()
+    assert(text == "5\r\nhello\r\n0\r\nX-Done: yes\r\n\r\n")?
+}
+
+test "server_keeps_alive" {
+    let empty = Headers.new()
+    assert(server_keeps_alive(1, &empty, &empty))?
+    assert(!server_keeps_alive(0, &empty, &empty))?
+
+    let mut close_hdr = Headers.new()
+    let _ = close_hdr.set("Connection", "close")
+    assert(!server_keeps_alive(1, &close_hdr, &empty))?
+    assert(!server_keeps_alive(1, &empty, &close_hdr))?
+
+    let mut keep_hdr = Headers.new()
+    let _ = keep_hdr.set("Connection", "keep-alive")
+    assert(server_keeps_alive(0, &keep_hdr, &empty))?
+}

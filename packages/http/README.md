@@ -112,10 +112,43 @@ The `Client` settings are public fields:
 A body that is read to its end gives its connection back to the pool, so the next request to the same host and port
 reuses it. A body that is dropped unread closes the connection instead.
 
+## Barebones HTTP/1.1 Server
+
+The `http` package also includes a minimal HTTP/1.1 (and HTTPS) server (`spec/http-server.md`): `Handler`,
+`ServerRequest`, `ServerResponse`, `ServerBody`, `IntoResponse`, `Router`, composable middleware (`Cors`,
+`ErrorHandler`, `RequestLogger`, `Timeout`), `Server`, `ServerConfig`, and `ShutdownHandle`.
+
+```burdin
+// example: server
+use http
+use http.{Cors, ErrorHandler, Handler, HttpError, IntoResponse, Router, Server, ServerRequest, ServerResponse}
+
+struct HelloHandler {}
+
+HelloHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let name = req.param("name").unwrap_or("world".to_string())
+        Result.Ok(format("hello, {}", name).into_response())
+    }
+}
+
+fn main() {
+    let mut router = Router.new()
+    router.get("/hello/:name", HelloHandler {})
+    let app = ErrorHandler.new(Cors.new(router))
+    let server = Server.bind("127.0.0.1:0").unwrap()
+    let shutdown = server.shutdown_handle()
+    shutdown.shutdown()
+    let _ = server.serve(app)
+}
+```
+
 ## Tests
 
 `tests/http/` holds golden fixtures for the parts that need no socket: URLs, headers, request and response heads, and
 the body decoders. `tests/s3_http/client` runs the client against a scripted server in the same process, on port 0 of
-127.0.0.1, and `tests/s3_http/tls` does the same over TLS with the test certificates (`tests/tls/regenerate.py`), so no
-test touches the network. `python3 tests/check_http.py` runs all three and checks the implicit `use http` load and the official pins
+127.0.0.1, `tests/s3_http/tls` does the same over TLS with the test certificates (`tests/tls/regenerate.py`), and
+`tests/s3_http/server` exercises the barebones HTTP/1.1 server (wire parsing, smuggling rejection, routing, extractors,
+middleware, limits, `Expect: 100-continue`, `101` upgrade, and graceful shutdown), so no test touches the network.
+`python3 tests/check_http.py` runs all of them and checks the implicit `use http` load and the official pins
 (of `http` and of the `tls` it depends on).

@@ -1,0 +1,267 @@
+//@ run
+//> == wire parsing and smuggling rejection (HS4, HS5)
+//> strict ok: GET /hello HTTP/1.1
+//> lenient lf ok: GET /lenient HTTP/1.1
+//> smuggling cl+te rejected: true
+//> smuggling dual cl rejected: true
+//> line folding rejected: true
+//> missing host rejected: true
+//> == live server, routing, middleware, limits, and shutdown (HS1-HS10)
+//> health: 200 "ok" cors=*
+//> user param: 200 "user=42"
+//> wildcard: 200 "file=a/b/c.txt"
+//> query: 200 "q=hello world page=2"
+//> post echo: 200 "echo:burdin"
+//> chunked: 200 "part1-part2"
+//> not found: 404
+//> method not allowed: 405
+//> error handler: 400 "bad input"
+//> cors preflight: 204 origin=*
+//> payload too large: 413
+//> expect 100-continue: true
+//> upgrade 101: true
+//> logged requests: 11
+//> shutdown ok: true
+
+use http
+use http.{
+    Client,
+    Cors,
+    ErrorHandler,
+    Handler,
+    Headers,
+    HttpError,
+    IntoResponse,
+    Method,
+    ParseMode,
+    Request,
+    RequestLogger,
+    Router,
+    Server,
+    ServerConfig,
+    ServerRequest,
+    ServerResponse,
+    parse_request_head,
+}
+
+struct HealthHandler {}
+HealthHandler : Handler {
+    fn handle(&self, _req: ServerRequest): Result<ServerResponse, HttpError> {
+        Result.Ok("ok".into_response())
+    }
+}
+
+struct UserHandler {}
+UserHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let id = req.param("id").unwrap_or("none".to_string())
+        Result.Ok(format("user={}", id).into_response())
+    }
+}
+
+struct FileHandler {}
+FileHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let rest = req.param("rest").unwrap_or("none".to_string())
+        Result.Ok(format("file={}", rest).into_response())
+    }
+}
+
+struct SearchHandler {}
+SearchHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let q = req.query_param("q").unwrap_or("-".to_string())
+        let page = req.query_param("page").unwrap_or("-".to_string())
+        Result.Ok(format("q={} page={}", q, page).into_response())
+    }
+}
+
+struct EchoHandler {}
+EchoHandler : Handler {
+    fn handle(&self, req: ServerRequest): Result<ServerResponse, HttpError> {
+        let text = req.body_text()?
+        Result.Ok(format("echo:{}", text).into_response())
+    }
+}
+
+struct ChunkedHandler {}
+ChunkedHandler : Handler {
+    fn handle(&self, _req: ServerRequest): Result<ServerResponse, HttpError> {
+        let mut chunks = List<List<u8>>.new()
+        let mut c1 = List<u8>.new()
+        c1.extend_from_slice("part1-".as_bytes())
+        let mut c2 = List<u8>.new()
+        c2.extend_from_slice("part2".as_bytes())
+        chunks.push(c1)
+        chunks.push(c2)
+        let mut trailers = Headers.new()
+        let _ = trailers.set("X-Trailer", "done")
+        Result.Ok(ServerResponse.chunked(200, chunks, trailers))
+    }
+}
+
+struct FailHandler {}
+FailHandler : Handler {
+    fn handle(&self, _req: ServerRequest): Result<ServerResponse, HttpError> {
+        Result.Err(HttpError.InvalidRequest("bad input".to_string()))
+    }
+}
+
+struct UpgradeHandler {}
+UpgradeHandler : Handler {
+    fn handle(&self, _req: ServerRequest): Result<ServerResponse, HttpError> {
+        Result.Ok(ServerResponse.upgrade("websocket"))
+    }
+}
+
+fn raw_exchange(addr: str, raw_request: str): String {
+    let mut stream = TcpStream.connect(addr).unwrap()
+    stream.set_read_timeout(Option.Some(Duration.from_secs(2)))
+    stream.write_all(raw_request.as_bytes()).unwrap()
+    let mut out = List<u8>.new()
+    loop {
+        let mut buf = List<u8>.new()
+        match stream.read(&mut buf, 4096) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => {
+                out.extend_from_slice(buf.as_slice())
+                if out.len() > 0 {
+                    // For 100-continue or 101, one read is enough once we see the status line.
+                    let s = from_utf8(out.as_slice()).unwrap_or("".to_string())
+                    if s.contains("100 Continue") && s.contains("echo:") {
+                        break
+                    }
+                    if s.contains("101 Switching Protocols") {
+                        break
+                    }
+                }
+            }
+            Result.Err(_) => break,
+        }
+    }
+    from_utf8(out.as_slice()).unwrap_or("".to_string())
+}
+
+fn main() {
+    println("== wire parsing and smuggling rejection (HS4, HS5)")
+    let h1 = parse_request_head("GET /hello HTTP/1.1\r\nHost: example.com".as_bytes(), ParseMode.Strict).unwrap()
+    println("strict ok: {} {} HTTP/1.{}", h1.method, h1.target, h1.minor)
+
+    let h2 = parse_request_head("GET /lenient HTTP/1.1\nHost: example.com".as_bytes(), ParseMode.Lenient).unwrap()
+    println("lenient lf ok: {} {} HTTP/1.{}", h2.method, h2.target, h2.minor)
+
+    let smuggle1 = parse_request_head(
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked".as_bytes(),
+        ParseMode.Strict,
+    )
+    println("smuggling cl+te rejected: {}", smuggle1.is_err())
+
+    let smuggle2 = parse_request_head(
+        "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 6".as_bytes(),
+        ParseMode.Strict,
+    )
+    println("smuggling dual cl rejected: {}", smuggle2.is_err())
+
+    let fold = parse_request_head(
+        "GET / HTTP/1.1\r\nHost: a\r\nX-A: 1\r\n continued".as_bytes(),
+        ParseMode.Strict,
+    )
+    println("line folding rejected: {}", fold.is_err())
+
+    let no_host = parse_request_head("GET / HTTP/1.1".as_bytes(), ParseMode.Strict)
+    println("missing host rejected: {}", no_host.is_err())
+
+    println("== live server, routing, middleware, limits, and shutdown (HS1-HS10)")
+    let logs = Shared.new(Mutex.new(List<String>.new()))
+    let mut router = Router.new()
+    router.get("/health", HealthHandler {})
+    router.get("/users/:id", UserHandler {})
+    router.get("/files/*rest", FileHandler {})
+    router.get("/search", SearchHandler {})
+    router.post("/echo", EchoHandler {})
+    router.get("/chunked", ChunkedHandler {})
+    router.get("/fail", FailHandler {})
+    router.get("/ws", UpgradeHandler {})
+
+    let app = ErrorHandler.new(Cors.new(RequestLogger.new(router, logs.clone())))
+
+    let cfg = ServerConfig.new().max_body_bytes(32)
+    let server = Server.with_config("127.0.0.1:0", cfg).unwrap()
+    let addr = server.local_addr()
+    let shutdown = server.shutdown_handle()
+
+    let server_thread = spawn(|| {
+        server.serve(app).unwrap()
+    })
+
+    let client = Client.new()
+    let base = format("http://{}", addr)
+
+    let mut r1 = client.get(format("{}/health", base).as_str()).unwrap()
+    let cors = r1.headers.get("Access-Control-Allow-Origin").unwrap_or("-".to_string())
+    println("health: {} {:?} cors={}", r1.status, r1.text().unwrap(), cors)
+
+    let mut r2 = client.get(format("{}/users/42", base).as_str()).unwrap()
+    println("user param: {} {:?}", r2.status, r2.text().unwrap())
+
+    let mut r3 = client.get(format("{}/files/a/b/c.txt", base).as_str()).unwrap()
+    println("wildcard: {} {:?}", r3.status, r3.text().unwrap())
+
+    let mut r4 = client.get(format("{}/search?q=hello+world&page=2", base).as_str()).unwrap()
+    println("query: {} {:?}", r4.status, r4.text().unwrap())
+
+    let req5 = Request.post(format("{}/echo", base).as_str()).unwrap().body_text("burdin")
+    let mut r5 = client.send(&req5).unwrap()
+    println("post echo: {} {:?}", r5.status, r5.text().unwrap())
+
+    let mut r6 = client.get(format("{}/chunked", base).as_str()).unwrap()
+    println("chunked: {} {:?}", r6.status, r6.text().unwrap())
+
+    let mut r7 = client.get(format("{}/missing", base).as_str()).unwrap()
+    let _ = r7.text()
+    println("not found: {}", r7.status)
+
+    let req8 = Request.post(format("{}/health", base).as_str()).unwrap()
+    let mut r8 = client.send(&req8).unwrap()
+    let _ = r8.text()
+    println("method not allowed: {}", r8.status)
+
+    let mut r9 = client.get(format("{}/fail", base).as_str()).unwrap()
+    println("error handler: {} {:?}", r9.status, r9.text().unwrap())
+
+    let req10 = Request.new(Method.Options, format("{}/health", base).as_str()).unwrap()
+    let mut r10 = client.send(&req10).unwrap()
+    let origin = r10.headers.get("Access-Control-Allow-Origin").unwrap_or("-".to_string())
+    let _ = r10.text()
+    println("cors preflight: {} origin={}", r10.status, origin)
+
+    // Body size limit (max_body_bytes = 32)
+    let big_req = Request.post(format("{}/echo", base).as_str())
+        .unwrap()
+        .body_text("0123456789012345678901234567890123456789")
+    let mut r11 = client.send(&big_req).unwrap()
+    let _ = r11.text()
+    println("payload too large: {}", r11.status)
+
+    // Expect: 100-continue
+    let raw_100 = raw_exchange(
+        addr.as_str(),
+        "POST /echo HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi",
+    )
+    println("expect 100-continue: {}", raw_100.contains("100 Continue") && raw_100.contains("echo:hi"))
+
+    // 101 Switching Protocols upgrade
+    let raw_101 = raw_exchange(
+        addr.as_str(),
+        "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+    )
+    println("upgrade 101: {}", raw_101.contains("101 Switching Protocols") && raw_101.contains("Upgrade: websocket"))
+
+    let log_count = logs.get().lock(|l: &mut List<String>| l.len())
+    println("logged requests: {}", log_count)
+
+    shutdown.shutdown()
+    let drained = shutdown.wait_drained(Duration.from_secs(2))
+    let _ = server_thread.join()
+    println("shutdown ok: {}", drained && shutdown.is_shutdown())
+}

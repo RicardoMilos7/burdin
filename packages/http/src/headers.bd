@@ -1,0 +1,284 @@
+// HTTP header fields and collections.
+
+priv use errors.{HttpError}
+priv use method.{__has_list_token, __is_token}
+
+// ----- headers -------------------------------------------------------------------------------------------------
+
+/// One header field.
+///
+/// ```
+/// # use http
+/// let field = http.Header { name: "Accept".to_string(), value: "*/*".to_string() }
+/// assert_eq(field.name.as_str(), "Accept")
+/// assert_eq(field.value.as_str(), "*/*")
+/// ```
+struct Header : Clone, Eq, Debug {
+    name: String,
+    value: String,
+}
+
+/// A list of header fields. Names compare without regard to case and keep the spelling they were added with; a name
+/// may appear more than once, and the fields keep the order they were added in.
+///
+/// ```
+/// # use http
+/// let mut headers = http.Headers.new()
+/// headers.add("Accept", "text/html").unwrap()
+/// headers.add("Accept", "text/plain").unwrap()
+/// assert_eq(headers.len(), 2)
+/// assert_eq(headers.get("accept").unwrap().as_str(), "text/html")
+/// ```
+struct Headers : Clone, Debug {
+    priv items: List<Header>,
+}
+
+Headers {
+    /// An empty list of header fields.
+    ///
+    /// ```
+    /// # use http
+    /// assert(http.Headers.new().is_empty())
+    /// ```
+    fn new(): Headers {
+        Headers { items: List<Header>.new() }
+    }
+
+    /// How many fields there are, counting repeated names.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("Set-Cookie", "a=1").unwrap()
+    /// headers.add("Set-Cookie", "b=2").unwrap()
+    /// assert_eq(headers.len(), 2)
+    /// ```
+    fn len(&self): usize {
+        self.items.len()
+    }
+
+    /// Whether there are no fields.
+    ///
+    /// ```
+    /// # use http
+    /// assert(http.Headers.new().is_empty())
+    /// let mut headers = http.Headers.new()
+    /// headers.add("Host", "example.test").unwrap()
+    /// assert(!headers.is_empty())
+    /// ```
+    fn is_empty(&self): bool {
+        self.items.len() == 0
+    }
+
+    /// The name of field `index`, as it was added.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("content-type", "text/plain").unwrap()
+    /// assert_eq(headers.name_at(0).as_str(), "content-type")
+    /// ```
+    fn name_at(&self, index: usize): String {
+        self.items[index].name.clone()
+    }
+
+    /// The value of field `index`.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("content-type", "text/plain").unwrap()
+    /// assert_eq(headers.value_at(0).as_str(), "text/plain")
+    /// ```
+    fn value_at(&self, index: usize): String {
+        self.items[index].value.clone()
+    }
+
+    /// Checks a field before it is stored: the name must be a token, and the value may hold no line break, no NUL,
+    /// and no other control character except a tab, so a value can never end its own field (CRLF injection, HC4).
+    /// A value is stored without its leading and trailing spaces and tabs.
+    priv fn check(name: str, value: str): Result<String, HttpError> {
+        if !__is_token(name) {
+            return Result.Err(HttpError.InvalidHeader(format("the name {:?} is not a valid field name", name)))
+        }
+        for b in value.bytes() {
+            if (b < 32 && b != 9) || b == 127 {
+                return Result.Err(HttpError.InvalidHeader(format("the value of {} has a control character", name)))
+            }
+        }
+        Result.Ok(value.trim().to_string())
+    }
+
+    /// Appends a field, after any with the same name.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("Accept", "a").unwrap()
+    /// headers.add("Accept", "b").unwrap()
+    /// assert_eq(headers.get_all("accept").len(), 2)
+    /// let mut empty = http.Headers.new()
+    /// assert(empty.add("Bad Name", "x").is_err())
+    /// ```
+    fn add(&mut self, name: str, value: str): Result<(), HttpError> {
+        let clean = Headers.check(name, value)?
+        self.items.push(Header { name: name.to_string(), value: clean })
+        Result.Ok(())
+    }
+
+    /// Makes `name` have exactly one field: the first one with that name takes the new value (and the spelling of the
+    /// name given here), the others are removed. A name that was not there is appended.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("Accept", "a").unwrap()
+    /// headers.add("Accept", "b").unwrap()
+    /// headers.set("accept", "c").unwrap()
+    /// assert_eq(headers.len(), 1)
+    /// assert_eq(headers.get("Accept").unwrap().as_str(), "c")
+    /// ```
+    fn set(&mut self, name: str, value: str): Result<(), HttpError> {
+        let clean = Headers.check(name, value)?
+        let mut first = true
+        let mut i: usize = 0
+        while i < self.items.len() {
+            if self.items[i].name.eq_ignore_ascii_case(name) {
+                if first {
+                    self.items[i] = Header { name: name.to_string(), value: clean.clone() }
+                    first = false
+                    i = i + 1
+                } else {
+                    let _ = self.items.remove(i)
+                }
+            } else {
+                i = i + 1
+            }
+        }
+        if first {
+            self.items.push(Header { name: name.to_string(), value: clean })
+        }
+        Result.Ok(())
+    }
+
+    /// The value of the first field called `name`.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("Content-Length", "5").unwrap()
+    /// assert_eq(headers.get("content-length").unwrap().as_str(), "5")
+    /// assert(headers.get("Missing").is_none())
+    /// ```
+    fn get(&self, name: str): Option<String> {
+        for item in self.items.iter() {
+            if item.name.eq_ignore_ascii_case(name) {
+                return Option.Some(item.value.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// The values of every field called `name`, in order.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("Vary", "Accept").unwrap()
+    /// headers.add("Vary", "Origin").unwrap()
+    /// let values = headers.get_all("vary")
+    /// assert_eq(values.len(), 2)
+    /// assert_eq(values[1].as_str(), "Origin")
+    /// ```
+    fn get_all(&self, name: str): List<String> {
+        let mut found = List<String>.new()
+        for item in self.items.iter() {
+            if item.name.eq_ignore_ascii_case(name) {
+                found.push(item.value.clone())
+            }
+        }
+        found
+    }
+
+    /// Whether some field called `name` exists, whatever its case.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("ETag", "\"v1\"").unwrap()
+    /// assert(headers.contains("etag"))
+    /// assert(!headers.contains("Date"))
+    /// ```
+    fn contains(&self, name: str): bool {
+        for item in self.items.iter() {
+            if item.name.eq_ignore_ascii_case(name) {
+                return true
+            }
+        }
+        false
+    }
+
+    /// Removes every field called `name` and returns how many there were.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("X-Trace", "1").unwrap()
+    /// headers.add("X-Trace", "2").unwrap()
+    /// assert_eq(headers.remove("x-trace"), 2)
+    /// assert(headers.is_empty())
+    /// ```
+    fn remove(&mut self, name: str): usize {
+        let mut removed: usize = 0
+        let mut i: usize = 0
+        while i < self.items.len() {
+            if self.items[i].name.eq_ignore_ascii_case(name) {
+                let _ = self.items.remove(i)
+                removed = removed + 1
+            } else {
+                i = i + 1
+            }
+        }
+        removed
+    }
+
+    /// Whether some field called `name` lists `token` among its comma-separated elements, ignoring case:
+    /// `has_token("Connection", "close")`.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("Connection", "keep-alive, Upgrade").unwrap()
+    /// assert(headers.has_token("Connection", "Upgrade"))
+    /// assert(!headers.has_token("Connection", "close"))
+    /// ```
+    fn has_token(&self, name: str, token: str): bool {
+        for item in self.items.iter() {
+            if item.name.eq_ignore_ascii_case(name) && __has_list_token(item.value.as_str(), token) {
+                return true
+            }
+        }
+        false
+    }
+
+    /// The fields as they go on the wire: `Name: value` and a CRLF for each.
+    ///
+    /// ```
+    /// # use http
+    /// let mut headers = http.Headers.new()
+    /// headers.add("Host", "example.test").unwrap()
+    /// headers.add("Accept", "*/*").unwrap()
+    /// assert_eq(headers.to_wire().as_str(), "Host: example.test\r\nAccept: */*\r\n")
+    /// ```
+    fn to_wire(&self): String {
+        let mut out = String.new()
+        for item in self.items.iter() {
+            out.push_str(item.name.as_str())
+            out.push_str(": ")
+            out.push_str(item.value.as_str())
+            out.push_str("\r\n")
+        }
+        out
+    }
+}
+
