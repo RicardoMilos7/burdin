@@ -184,7 +184,9 @@ fields), `tests/doc/expect/geometry/search-index.js`.
                               "fields": [ … ], "variants": [ … ], "methods": [ … ],
                               "implementations": [ … ], "operators": [ … ], "extensions": [ … ],
                               "reexported_by": ["geometry"] } ],
-                 "extensions": [ … ], "reexports": [ … ] } ] }
+                 "extensions": [ … ], "reexports": [ … ] } ],
+  "examples": [ { "name": "hello", "description": "…" | null,
+                  "files": [ { "path": "src/main.bd", "source": "…" } ] } ] }
 ```
 
 A member has `name`, `display` (the operator as written), `kind`, `signature`, `private`, `docs`, `links`, `span`,
@@ -192,10 +194,39 @@ A member has `name`, `display` (the operator as written), `kind`, `signature`, `
 method, else `null`). An implementation has `interface`, `derived`, `instance`, `where`, `target` (the resolution of an
 interface of the package, else `null`), and `members`. A link has `text`, `target`, and `status` (`module`, `item`,
 `external`, `hidden`, `broken`) with `path` when it resolved. A re-export has `name`, `path`, `status`, `target`, and
-`span`; a `target` is the path when the status is `item`. `format_version` changes only when a field is removed or
-changes meaning.
+`span`; a `target` is the path when the status is `item`. An example has `name`, `description`, and `files` (DC28); `examples` is always present, empty when the package has none.
+`format_version` changes only when a field is removed or changes meaning, so adding `examples` kept it at 1.
 Tests: `tests/doc/expect/geometry.json`, `check_doc.py` (the JSON golden, the header, the item, member, and
 implementation fields, determinism).
+
+## Examples
+
+**DC28. The examples page.** The programs under a package's `examples/` directory are shown on the site, so a reader of
+the documentation sees them. The driver reads them from the entry package's directory (a single file, the standard
+library, and the dependencies have none) and hands them to the generator as plain data; the generator never touches the
+file system.
+
+- An example is a subdirectory of `examples/` or a `.bd` file directly in it. A subdirectory's source files are the
+  `.bd` files under its `src/` (or under the directory itself when it has no `src/`), found recursively; a directory
+  with no `.bd` file, a name that starts with `.`, and a `target` directory are not examples. Its name is the
+  directory's name, or the file's name without `.bd`. Examples are listed by name; an example's files are listed with
+  `main.bd` first, then by path.
+- A package with at least one example gets `examples.html` at the site root: one section per example (`id="example-<name>"`)
+  with its description and every source file, highlighted as Burdin and escaped like any other code. A package with none
+  gets no page, no sidebar entry, and no overview section.
+- An example's description is its `README.md` when it has one, else the leading `//` comment of its first file (not
+  `///` or `//!`), both rendered as Markdown without intra-doc links. The source below the description is complete,
+  comment included.
+- The overview page has an `Examples` section (`#examples`, a table of names and first lines), and every page's sidebar
+  links to the page. The search index has one entry per example (`k` is `example`, `p` is `examples.<name>`, `u` is
+  `examples.html#example-<name>`, `d` is the first line of the description). The JSON has `examples` (DC19).
+- The examples are shown, not run: `burdin doc` never builds them (the build tool does, issue #349), and the coverage
+  report does not count them.
+
+Tests: `tests/doc/showcase` and `check_doc.py` (the examples section: the golden `examples.html`, overview, and search
+index, the name order, the README and comment descriptions, escaping, file order, integrity, the JSON, and a package with
+no `examples/`), `crates/burdin_doc/src/tests.rs` (`examples_page_lists_each_example_with_its_sources`,
+`no_examples_means_no_page`).
 
 ## Coverage and the lint
 

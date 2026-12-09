@@ -234,12 +234,33 @@ fn module_json(api: &Api, sources: &SourceMap, m: &Module) -> Json {
 }
 
 /// The documented API as JSON text, ending in a newline.
+fn examples_json(examples: &[Example]) -> Json {
+    Json::Arr(
+        examples
+            .iter()
+            .map(|e| {
+                let files = e
+                    .files
+                    .iter()
+                    .map(|f| Json::Obj(vec![("path", Json::str(&f.path)), ("source", Json::str(&f.source))]))
+                    .collect();
+                Json::Obj(vec![
+                    ("name", Json::str(&e.name)),
+                    ("description", Json::opt(&e.description())),
+                    ("files", Json::Arr(files)),
+                ])
+            })
+            .collect(),
+    )
+}
+
 pub fn render(api: &Api, sources: &SourceMap) -> String {
     let doc = Json::Obj(vec![
         ("format_version", Json::Num(FORMAT_VERSION as u64)),
         ("package", Json::str(&api.package)),
         ("private_items", Json::Bool(api.private)),
         ("modules", Json::Arr(api.modules.iter().map(|m| module_json(api, sources, m)).collect())),
+        ("examples", examples_json(&api.examples)),
     ]);
     let mut out = String::new();
     doc.write(&mut out, 0);

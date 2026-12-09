@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Examples - showcase</title>
+<link rel="stylesheet" href="static/doc.css">
+<script>(function(){try{var t=localStorage.getItem("burdin-doc-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<header class="mobile-topbar">
+<button id="sidebar-toggle" type="button" class="icon-btn" aria-label="Toggle navigation" aria-expanded="false">&#9776;</button>
+<a class="package" href="index.html">showcase</a>
+</header>
+<nav class="sidebar" id="sidebar" aria-label="Documentation navigation">
+<div class="sidebar-header">
+<a class="package" href="index.html">showcase</a>
+<span class="package-label">package</span>
+</div>
+<div class="sidebar-section">
+<h2>Examples</h2>
+<ul class="sections">
+<li><a href="#example-hello">hello</a></li>
+<li><a href="#example-quick">quick</a></li>
+<li><a href="#example-tour">tour</a></li>
+</ul>
+</div>
+<div class="sidebar-section">
+<h2 class="sidebar-group">In package showcase</h2>
+<h3>Modules</h3>
+<ul class="modules">
+<li><a class="item-kind-module" href="lib/index.html">showcase</a></li>
+</ul>
+</div>
+<div class="sidebar-section">
+<h3>Examples</h3>
+<ul class="modules">
+<li class="current"><a class="item-kind-example" href="examples.html">All examples</a></li>
+</ul>
+</div>
+</nav>
+<div class="main-wrap">
+<div class="search-drawer" id="search-drawer" hidden>
+<div class="search-wrap">
+<input id="search" type="search" placeholder="Search items, modules, methods... (Esc to close)" autocomplete="off" aria-label="Search the documentation">
+<kbd class="search-hint" aria-hidden="true">S</kbd>
+</div>
+</div>
+<div class="popover" id="settings-popover" hidden>
+<h3>Settings</h3>
+<div class="setting-row">
+<span>Theme</span>
+<div class="theme-choices">
+<button type="button" class="theme-choice" data-set-theme="dark">Dark</button>
+<button type="button" class="theme-choice" data-set-theme="light">Light</button>
+<button type="button" class="theme-choice" data-set-theme="system">System</button>
+</div>
+</div>
+</div>
+<div class="popover" id="help-popover" hidden>
+<h3>Keyboard Shortcuts</h3>
+<dl class="shortcuts">
+<dt><kbd>S</kbd> / <kbd>/</kbd></dt><dd>Focus search</dd>
+<dt><kbd>?</kbd></dt><dd>Toggle this help</dd>
+<dt><kbd>Esc</kbd></dt><dd>Close search or popovers</dd>
+</dl>
+</div>
+<main>
+<div id="search-results" hidden></div>
+<div id="content">
+<div class="main-heading">
+<div class="heading-title">
+<div class="breadcrumb"><a href="index.html">showcase</a></div>
+<div class="title-row"><h1><span class="kind">Package</span> <span class="name">Examples</span></h1></div>
+</div>
+<div class="heading-toolbar">
+<button id="search-toggle" type="button" class="toolbar-btn" title="Search documentation (S or /)"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M11.5 7a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0m-.82 4.74a6 6 0 1 1 1.06-1.06l3.04 3.04a.75.75 0 1 1-1.06 1.06z"/></svg><span>Search</span></button>
+<button id="settings-toggle" type="button" class="toolbar-btn" title="Theme and display settings" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9.1 1.2a1 1 0 0 0-2.2 0l-.2 1.3a5.5 5.5 0 0 0-1.3.7l-1.2-.5a1 1 0 0 0-1.1 1.9l.9.9a5.5 5.5 0 0 0 0 1.4l-.9.9a1 1 0 0 0 1.1 1.9l1.2-.5c.4.3.8.5 1.3.7l.2 1.3a1 1 0 0 0 2.2 0l.2-1.3c.5-.2.9-.4 1.3-.7l1.2.5a1 1 0 0 0 1.1-1.9l-.9-.9a5.5 5.5 0 0 0 0-1.4l.9-.9a1 1 0 0 0-1.1-1.9l-1.2.5a5.5 5.5 0 0 0-1.3-.7zM8 10.2a2.2 2.2 0 1 1 0-4.4 2.2 2.2 0 0 1 0 4.4"/></svg><span>Settings</span></button>
+<button id="help-toggle" type="button" class="toolbar-btn" title="Keyboard shortcuts (?)" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8m5.4-1.6c.1-1.2 1.2-2.1 2.7-2.1 1.5 0 2.6.9 2.6 2.1 0 .9-.5 1.5-1.4 2-.6.3-.8.6-.8 1.1v.3H7.1v-.4c0-.9.4-1.5 1.2-1.9.7-.3 1-.6 1-1.1 0-.6-.5-1-1.2-1-.8 0-1.3.4-1.4 1.1zm1.7 5.2a.9.9 0 1 1 1.8 0 .9.9 0 0 1-1.8 0"/></svg><span>Help</span></button>
+</div>
+</div>
+<h2 id="example-hello">hello</h2>
+<div class="docs">
+<p>Prints a greeting.</p>
+<p>The leading comment is the example's description when it has no README.</p>
+</div>
+<h3 class="example-file">src/main.bd</h3>
+<pre><code class="language-burdin"><span class="hl-comment">// Prints a greeting.</span>
+<span class="hl-comment">//</span>
+<span class="hl-comment">// The leading comment is the example's description when it has no README.</span>
+
+<span class="hl-kw">use</span> showcase
+
+<span class="hl-kw">fn</span> <span class="hl-fn">main</span>() {
+    <span class="hl-fn">println</span>(<span class="hl-str">&quot;hello, {}&quot;</span>, showcase.<span class="hl-fn">add</span>(<span class="hl-num">1</span>, <span class="hl-num">2</span>))
+}</code></pre>
+<h2 id="example-quick">quick</h2>
+<div class="docs">
+<p>A single file example, with an <code>&lt;escaped&gt;</code> &amp; &quot;quoted&quot; comment.</p>
+</div>
+<h3 class="example-file">quick.bd</h3>
+<pre><code class="language-burdin"><span class="hl-comment">// A single file example, with an `&lt;escaped&gt;` &amp; &quot;quoted&quot; comment.</span>
+
+<span class="hl-kw">fn</span> <span class="hl-fn">main</span>() {
+    <span class="hl-fn">println</span>(<span class="hl-str">&quot;quick&quot;</span>)
+}</code></pre>
+<h2 id="example-tour">tour</h2>
+<div class="docs">
+<h3 id="doc-a-guided-tour">A guided tour</h3>
+<p>The README is the description, and it wins over the comment at the top of <code>main.bd</code>.</p>
+<pre><code class="language-burdin">not run, only shown
+</code></pre>
+</div>
+<h3 class="example-file">src/main.bd</h3>
+<pre><code class="language-burdin"><span class="hl-comment">// This comment is not the description: the README is.</span>
+
+<span class="hl-kw">use</span> util.double
+
+<span class="hl-kw">fn</span> <span class="hl-fn">main</span>() {
+    <span class="hl-fn">println</span>(<span class="hl-str">&quot;{}&quot;</span>, <span class="hl-fn">double</span>(<span class="hl-num">21</span>))
+}</code></pre>
+<h3 class="example-file">src/util.bd</h3>
+<pre><code class="language-burdin"><span class="hl-kw">fn</span> <span class="hl-fn">double</span>(x: <span class="hl-type">i32</span>): <span class="hl-type">i32</span> {
+    <span class="hl-kw">return</span> x * <span class="hl-num">2</span>
+}</code></pre>
+</div>
+</main>
+</div>
+<script>window.BURDIN_DOC_ROOT = "";</script>
+<script src="search-index.js"></script>
+<script src="static/search.js"></script>
+</body>
+</html>

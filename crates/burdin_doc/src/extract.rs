@@ -60,8 +60,15 @@ pub(crate) fn build(input: &Input) -> (Api, Diagnostics) {
             item.reexported_by.push(via);
         }
     }
-    let mut api =
-        Api { package: entry.name.to_string(), private: input.private, readme: entry.readme.clone(), modules };
+    let mut examples = entry.examples.clone();
+    examples.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut api = Api {
+        package: entry.name.to_string(),
+        private: input.private,
+        readme: entry.readme.clone(),
+        modules,
+        examples,
+    };
     let mut diags = Diagnostics::default();
     resolve_links(&cx, &mut api, &mut diags);
     api.modules.sort_by(|a, b| a.path.cmp(&b.path));
