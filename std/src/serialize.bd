@@ -633,6 +633,31 @@ interface Deserializer {
     /// d.end_variant_payload(1).unwrap()
     /// ```
     fn end_variant_payload(&mut self, arity: usize): Result<(), DeError>
+
+    /// Whether this format is non-self-describing (positional): structs are read in declaration order without field
+    /// names, and enum variants are identified by their 0-based declaration index via `variant_index`.
+    ///
+    /// Self-describing formats (JSON, TOML, YAML, text) leave this as `false`. Binary formats such as `bincode`
+    /// override it to `true`.
+    ///
+    /// ```
+    /// let d = TextDeserializer.new("()")
+    /// assert(!d.is_positional())
+    /// ```
+    fn is_positional(&self): bool {
+        false
+    }
+
+    /// Reads the next enum variant's 0-based declaration index. Called instead of `variant_name` when
+    /// `is_positional()` returns `true`.
+    ///
+    /// ```
+    /// let mut d = TextDeserializer.new("()")
+    /// assert(d.variant_index().is_err())
+    /// ```
+    fn variant_index(&mut self): Result<usize, DeError> {
+        Result.Err(DeError.new(String.from("format does not support positional variant indices")))
+    }
 }
 
 /// A type that a format can write. `serialize` writes exactly one value. A hand-written impl block implements this
@@ -1307,6 +1332,26 @@ fn serialize_option<T: Serialize, S: Serializer>(s: &mut S, value: &Option<T>): 
 /// ```
 fn deserialize_option<T: Deserialize, D: Deserializer>(d: &mut D): Result<Option<T>, DeError> {
     d.begin_enum("Option")?
+    if d.is_positional() {
+        let idx = d.variant_index()?
+        if idx == 0 {
+            d.begin_variant_payload(1)?
+            d.variant_payload_field(0)?
+            let inner = match T.deserialize(d) {
+                Result.Ok(value) => value,
+                Result.Err(e) => return Result.Err(e.variant("Some")),
+            }
+            d.end_variant_payload(1)?
+            return Result.Ok(Option.Some(inner))
+        } else if idx == 1 {
+            d.begin_variant_payload(0)?
+            d.end_variant_payload(0)?
+            return Result.Ok(Option.None)
+        } else {
+            let failure = unknown_variant("Option", format("{idx}").as_str())
+            return Result.Err(failure)
+        }
+    }
     let name = d.variant_name()?
     if name.as_str() == "Some" {
         d.begin_variant_payload(1)?
@@ -1359,6 +1404,31 @@ fn serialize_result<T: Serialize, E: Serialize, S: Serializer>(s: &mut S, value:
 /// ```
 fn deserialize_result<T: Deserialize, E: Deserialize, D: Deserializer>(d: &mut D): Result<Result<T, E>, DeError> {
     d.begin_enum("Result")?
+    if d.is_positional() {
+        let idx = d.variant_index()?
+        if idx == 0 {
+            d.begin_variant_payload(1)?
+            d.variant_payload_field(0)?
+            let inner = match T.deserialize(d) {
+                Result.Ok(value) => value,
+                Result.Err(e) => return Result.Err(e.variant("Ok")),
+            }
+            d.end_variant_payload(1)?
+            return Result.Ok(Result.Ok(inner))
+        } else if idx == 1 {
+            d.begin_variant_payload(1)?
+            d.variant_payload_field(0)?
+            let failure = match E.deserialize(d) {
+                Result.Ok(value) => value,
+                Result.Err(e) => return Result.Err(e.variant("Err")),
+            }
+            d.end_variant_payload(1)?
+            return Result.Ok(Result.Err(failure))
+        } else {
+            let failure = unknown_variant("Result", format("{idx}").as_str())
+            return Result.Err(failure)
+        }
+    }
     let name = d.variant_name()?
     if name.as_str() == "Ok" {
         d.begin_variant_payload(1)?

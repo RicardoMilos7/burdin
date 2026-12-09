@@ -1,0 +1,15 @@
+# Known-answer wire-format vectors for bincode v1 (issue #540).
+# Format: <kind> <config> <hex>
+varint_u64_0 standard 00
+varint_u64_250 standard fa
+varint_u64_251 standard fbfb00
+varint_u64_65535 standard fbffff
+varint_u64_65536 standard fc00000100
+fixint_u32_le legacy 78563412
+fixint_u32_be legacy_be 12345678
+bool_false standard 00
+bool_true standard 01
+point_varint standard 0203
+bad_bool standard 02
+bad_varint_tag standard ff
+bad_utf8 standard 02fffe

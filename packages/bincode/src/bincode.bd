@@ -1,0 +1,1249 @@
+// Compact, fast, non-self-describing binary serialization format on `std.serialize` (issue #540).
+//
+// Wire Format v1:
+// - unit: 0 bytes
+// - bool: 1 byte (0x00 = false, 0x01 = true)
+// - u8 / i8: 1 byte
+// - u16 / u32 / u64 / usize:
+//     - Varint (default, bincode v2 style):
+//         0..=250          -> 1 byte (v as u8)
+//         251..=65535      -> 0xFB + 2-byte u16 (configured endianness)
+//         65536..=u32.MAX  -> 0xFC + 4-byte u32 (configured endianness)
+//         > u32.MAX        -> 0xFD + 8-byte u64 (configured endianness)
+//     - Fixint: 2 / 4 / 8 / 8 bytes in configured endianness (usize is encoded as u64)
+// - i16 / i32 / i64 / isize:
+//     - Varint: ZigZag-encoded to u64, then varint-encoded
+//     - Fixint: 2 / 4 / 8 / 8 bytes in configured endianness (isize is encoded as i64)
+// - f32 / f64: IEEE-754 4-byte / 8-byte bit pattern in configured endianness
+// - char: UTF-8 bytes (1..=4 bytes)
+// - str / bytes: length (usize) followed by raw bytes
+// - sequence / map: length (usize) followed by elements / (key, value) pairs
+// - struct: fields in declaration order with no header or field names
+// - enum variant: declaration index (u32) followed by payload values in declaration order
+
+use std.encoding
+use std.serialize.{DeError, Deserialize, Deserializer, Serialize, Serializer}
+
+/// The wire format version implemented by this package.
+const WIRE_VERSION: u32 = 1
+
+/// Default maximum nesting depth for containers when decoding or encoding.
+const DEFAULT_MAX_DEPTH: usize = 128
+
+/// Byte order for multi-byte integers and floats.
+enum Endian : Copy, Clone, Eq, Debug {
+    /// Least-significant byte first (default).
+    Little,
+    /// Most-significant byte first (network byte order).
+    Big,
+}
+
+/// Integer encoding strategy.
+enum IntEncoding : Copy, Clone, Eq, Debug {
+    /// Compact variable-length integer encoding (bincode v2 style; default).
+    Varint,
+    /// Fixed-width integer encoding (bincode v1 / legacy style).
+    Fixint,
+}
+
+/// Configuration for binary encoding and decoding.
+struct Config : Copy, Clone, Eq, Debug {
+    /// Byte order for multi-byte integers and floats.
+    endian: Endian,
+    /// Integer encoding (`Varint` or `Fixint`).
+    int_encoding: IntEncoding,
+    /// Optional maximum total byte count allowed when encoding or decoding.
+    limit: Option<usize>,
+    /// Optional maximum element/byte count for sequences, maps, strings, and byte buffers.
+    max_collection_len: Option<usize>,
+    /// Maximum container nesting depth.
+    max_depth: usize,
+}
+
+Config {
+    /// The recommended default configuration: little-endian, variable-length integers, no byte or
+    /// collection-length limit, and a nesting depth limit of 128.
+    ///
+    /// ```
+    /// let cfg = bincode.Config.standard()
+    /// assert_eq(cfg.endian, bincode.Endian.Little)
+    /// assert_eq(cfg.int_encoding, bincode.IntEncoding.Varint)
+    /// ```
+    fn standard(): Config {
+        Config {
+            endian: Endian.Little,
+            int_encoding: IntEncoding.Varint,
+            limit: Option.None,
+            max_collection_len: Option.None,
+            max_depth: DEFAULT_MAX_DEPTH,
+        }
+    }
+
+    /// Fixed-width little-endian configuration (like bincode v1).
+    ///
+    /// ```
+    /// let cfg = bincode.Config.legacy()
+    /// assert_eq(cfg.endian, bincode.Endian.Little)
+    /// assert_eq(cfg.int_encoding, bincode.IntEncoding.Fixint)
+    /// ```
+    fn legacy(): Config {
+        Config {
+            endian: Endian.Little,
+            int_encoding: IntEncoding.Fixint,
+            limit: Option.None,
+            max_collection_len: Option.None,
+            max_depth: DEFAULT_MAX_DEPTH,
+        }
+    }
+
+    /// Uses little-endian byte order.
+    fn with_little_endian(self): Config {
+        Config {
+            endian: Endian.Little,
+            int_encoding: self.int_encoding,
+            limit: self.limit,
+            max_collection_len: self.max_collection_len,
+            max_depth: self.max_depth,
+        }
+    }
+
+    /// Uses big-endian byte order.
+    fn with_big_endian(self): Config {
+        Config {
+            endian: Endian.Big,
+            int_encoding: self.int_encoding,
+            limit: self.limit,
+            max_collection_len: self.max_collection_len,
+            max_depth: self.max_depth,
+        }
+    }
+
+    /// Uses compact variable-length integer encoding.
+    fn with_variable_int_encoding(self): Config {
+        Config {
+            endian: self.endian,
+            int_encoding: IntEncoding.Varint,
+            limit: self.limit,
+            max_collection_len: self.max_collection_len,
+            max_depth: self.max_depth,
+        }
+    }
+
+    /// Uses fixed-width integer encoding.
+    fn with_fixed_int_encoding(self): Config {
+        Config {
+            endian: self.endian,
+            int_encoding: IntEncoding.Fixint,
+            limit: self.limit,
+            max_collection_len: self.max_collection_len,
+            max_depth: self.max_depth,
+        }
+    }
+
+    /// Sets the maximum total byte count allowed during encoding or decoding.
+    fn with_limit(self, limit: usize): Config {
+        Config {
+            endian: self.endian,
+            int_encoding: self.int_encoding,
+            limit: Option.Some(limit),
+            max_collection_len: self.max_collection_len,
+            max_depth: self.max_depth,
+        }
+    }
+
+    /// Removes any total byte limit.
+    fn with_no_limit(self): Config {
+        Config {
+            endian: self.endian,
+            int_encoding: self.int_encoding,
+            limit: Option.None,
+            max_collection_len: self.max_collection_len,
+            max_depth: self.max_depth,
+        }
+    }
+
+    /// Sets the maximum length for any sequence, map, string, or byte buffer when decoding.
+    fn with_max_collection_len(self, max_len: usize): Config {
+        Config {
+            endian: self.endian,
+            int_encoding: self.int_encoding,
+            limit: self.limit,
+            max_collection_len: Option.Some(max_len),
+            max_depth: self.max_depth,
+        }
+    }
+
+    /// Removes any collection length limit.
+    fn with_no_max_collection_len(self): Config {
+        Config {
+            endian: self.endian,
+            int_encoding: self.int_encoding,
+            limit: self.limit,
+            max_collection_len: Option.None,
+            max_depth: self.max_depth,
+        }
+    }
+
+    /// Sets the maximum container nesting depth.
+    fn with_max_depth(self, max_depth: usize): Config {
+        Config {
+            endian: self.endian,
+            int_encoding: self.int_encoding,
+            limit: self.limit,
+            max_collection_len: self.max_collection_len,
+            max_depth: max_depth,
+        }
+    }
+}
+
+/// Encodes `value` into a byte buffer using `Config.standard()`.
+fn to_bytes<T: Serialize>(value: &T): Result<List<u8>, DeError> {
+    to_bytes_with(value, Config.standard())
+}
+
+/// Encodes `value` into a byte buffer using `config`.
+fn to_bytes_with<T: Serialize>(value: &T, config: Config): Result<List<u8>, DeError> {
+    let mut writer = Writer.with_capacity(64, config)
+    value.serialize(&mut writer)?
+    Result.Ok(writer.finish())
+}
+
+/// Decodes a value of type `T` from `bytes` using `Config.standard()`, rejecting trailing bytes.
+fn from_bytes<T: Deserialize>(bytes: [u8]): Result<T, DeError> {
+    from_bytes_with(bytes, Config.standard())
+}
+
+/// Decodes a value of type `T` from `bytes` using `config`, rejecting trailing bytes.
+fn from_bytes_with<T: Deserialize>(bytes: [u8], config: Config): Result<T, DeError> {
+    let (value, consumed) = from_bytes_prefix_with<T>(bytes, config)?
+    if consumed != bytes.len() {
+        return Result.Err(DeError.new(format("trailing bytes: {} byte(s) left over", bytes.len() - consumed)))
+    }
+    Result.Ok(value)
+}
+
+/// Decodes a value of type `T` from the start of `bytes` using `config`, returning the decoded value
+/// and the number of bytes consumed.
+fn from_bytes_prefix_with<T: Deserialize>(bytes: [u8], config: Config): Result<(T, usize), DeError> {
+    let mut reader = Reader.with_config(bytes, config)
+    let value = T.deserialize(&mut reader)?
+    Result.Ok((value, reader.position()))
+}
+
+// ----- Writer ----------------------------------------------------------------------------------------------------
+
+/// Binary serializer writing into a `List<u8>` buffer.
+struct Writer {
+    out: List<u8>,
+    config: Config,
+    depth: usize,
+}
+
+Writer {
+    /// Creates a new `Writer` with `Config.standard()`.
+    fn new(): Writer {
+        Writer.with_config(Config.standard())
+    }
+
+    /// Creates a new `Writer` with `config`.
+    fn with_config(config: Config): Writer {
+        Writer {
+            out: List<u8>.new(),
+            config: config,
+            depth: 0,
+        }
+    }
+
+    /// Creates a new `Writer` with pre-allocated buffer capacity and `config`.
+    fn with_capacity(capacity: usize, config: Config): Writer {
+        Writer {
+            out: List<u8>.with_capacity(capacity),
+            config: config,
+            depth: 0,
+        }
+    }
+
+    /// Consumes the writer and returns the encoded bytes.
+    fn finish(self): List<u8> {
+        self.out
+    }
+
+    priv fn check_limit(&self, extra: usize): Result<(), DeError> {
+        match self.config.limit {
+            Option.Some(limit) => {
+                if extra > limit || self.out.len() > limit - extra {
+                    return Result.Err(DeError.new(format("byte limit of {limit} exceeded")))
+                }
+            }
+            Option.None => {}
+        }
+        Result.Ok(())
+    }
+
+    priv fn push_depth(&mut self): Result<(), DeError> {
+        if self.depth >= self.config.max_depth {
+            return Result.Err(DeError.new(format("nesting depth limit of {} exceeded", self.config.max_depth)))
+        }
+        self.depth = self.depth + 1
+        Result.Ok(())
+    }
+
+    priv fn pop_depth(&mut self) {
+        if self.depth > 0 {
+            self.depth = self.depth - 1
+        }
+    }
+
+    priv fn write_u8(&mut self, v: u8): Result<(), DeError> {
+        self.check_limit(1)?
+        self.out.push(v)
+        Result.Ok(())
+    }
+
+    priv fn write_u16_fixed(&mut self, v: u16): Result<(), DeError> {
+        self.check_limit(2)?
+        match self.config.endian {
+            Endian.Little => {
+                self.out.push((v & 0xFF) as u8)
+                self.out.push(((v >> 8) & 0xFF) as u8)
+            }
+            Endian.Big => {
+                self.out.push(((v >> 8) & 0xFF) as u8)
+                self.out.push((v & 0xFF) as u8)
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn write_u32_fixed(&mut self, v: u32): Result<(), DeError> {
+        self.check_limit(4)?
+        match self.config.endian {
+            Endian.Little => {
+                self.out.push((v & 0xFF) as u8)
+                self.out.push(((v >> 8) & 0xFF) as u8)
+                self.out.push(((v >> 16) & 0xFF) as u8)
+                self.out.push(((v >> 24) & 0xFF) as u8)
+            }
+            Endian.Big => {
+                self.out.push(((v >> 24) & 0xFF) as u8)
+                self.out.push(((v >> 16) & 0xFF) as u8)
+                self.out.push(((v >> 8) & 0xFF) as u8)
+                self.out.push((v & 0xFF) as u8)
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn write_u64_fixed(&mut self, v: u64): Result<(), DeError> {
+        self.check_limit(8)?
+        match self.config.endian {
+            Endian.Little => {
+                self.out.push((v & 0xFF) as u8)
+                self.out.push(((v >> 8) & 0xFF) as u8)
+                self.out.push(((v >> 16) & 0xFF) as u8)
+                self.out.push(((v >> 24) & 0xFF) as u8)
+                self.out.push(((v >> 32) & 0xFF) as u8)
+                self.out.push(((v >> 40) & 0xFF) as u8)
+                self.out.push(((v >> 48) & 0xFF) as u8)
+                self.out.push(((v >> 56) & 0xFF) as u8)
+            }
+            Endian.Big => {
+                self.out.push(((v >> 56) & 0xFF) as u8)
+                self.out.push(((v >> 48) & 0xFF) as u8)
+                self.out.push(((v >> 40) & 0xFF) as u8)
+                self.out.push(((v >> 32) & 0xFF) as u8)
+                self.out.push(((v >> 24) & 0xFF) as u8)
+                self.out.push(((v >> 16) & 0xFF) as u8)
+                self.out.push(((v >> 8) & 0xFF) as u8)
+                self.out.push((v & 0xFF) as u8)
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn write_varint_u64(&mut self, v: u64): Result<(), DeError> {
+        if v <= 250 {
+            self.write_u8(v as u8)
+        } else if v <= 65535 {
+            self.check_limit(3)?
+            self.out.push(251)
+            let n = v as u16
+            match self.config.endian {
+                Endian.Little => {
+                    self.out.push((n & 0xFF) as u8)
+                    self.out.push(((n >> 8) & 0xFF) as u8)
+                }
+                Endian.Big => {
+                    self.out.push(((n >> 8) & 0xFF) as u8)
+                    self.out.push((n & 0xFF) as u8)
+                }
+            }
+            Result.Ok(())
+        } else if v <= 4294967295 {
+            self.check_limit(5)?
+            self.out.push(252)
+            let n = v as u32
+            match self.config.endian {
+                Endian.Little => {
+                    self.out.push((n & 0xFF) as u8)
+                    self.out.push(((n >> 8) & 0xFF) as u8)
+                    self.out.push(((n >> 16) & 0xFF) as u8)
+                    self.out.push(((n >> 24) & 0xFF) as u8)
+                }
+                Endian.Big => {
+                    self.out.push(((n >> 24) & 0xFF) as u8)
+                    self.out.push(((n >> 16) & 0xFF) as u8)
+                    self.out.push(((n >> 8) & 0xFF) as u8)
+                    self.out.push((n & 0xFF) as u8)
+                }
+            }
+            Result.Ok(())
+        } else {
+            self.check_limit(9)?
+            self.out.push(253)
+            match self.config.endian {
+                Endian.Little => {
+                    self.out.push((v & 0xFF) as u8)
+                    self.out.push(((v >> 8) & 0xFF) as u8)
+                    self.out.push(((v >> 16) & 0xFF) as u8)
+                    self.out.push(((v >> 24) & 0xFF) as u8)
+                    self.out.push(((v >> 32) & 0xFF) as u8)
+                    self.out.push(((v >> 40) & 0xFF) as u8)
+                    self.out.push(((v >> 48) & 0xFF) as u8)
+                    self.out.push(((v >> 56) & 0xFF) as u8)
+                }
+                Endian.Big => {
+                    self.out.push(((v >> 56) & 0xFF) as u8)
+                    self.out.push(((v >> 48) & 0xFF) as u8)
+                    self.out.push(((v >> 40) & 0xFF) as u8)
+                    self.out.push(((v >> 32) & 0xFF) as u8)
+                    self.out.push(((v >> 24) & 0xFF) as u8)
+                    self.out.push(((v >> 16) & 0xFF) as u8)
+                    self.out.push(((v >> 8) & 0xFF) as u8)
+                    self.out.push((v & 0xFF) as u8)
+                }
+            }
+            Result.Ok(())
+        }
+    }
+
+    priv fn write_raw_bytes(&mut self, data: [u8]): Result<(), DeError> {
+        self.check_limit(data.len())?
+        let mut i: usize = 0
+        while i < data.len() {
+            self.out.push(data[i])
+            i = i + 1
+        }
+        Result.Ok(())
+    }
+
+    priv fn write_len(&mut self, len: usize): Result<(), DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => self.write_varint_u64(len as u64),
+            IntEncoding.Fixint => self.write_u64_fixed(len as u64),
+        }
+    }
+}
+
+priv fn zigzag_encode(v: i64): u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+priv fn zigzag_decode(v: u64): i64 {
+    ((v >> 1) as i64) ^ (-((v & 1) as i64))
+}
+
+Writer : Serializer {
+    fn serialize_unit(&mut self): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn serialize_bool(&mut self, value: bool): Result<(), DeError> {
+        self.write_u8(if value { 1 } else { 0 })
+    }
+
+    fn serialize_i8(&mut self, value: i8): Result<(), DeError> {
+        self.write_u8(value as u8)
+    }
+
+    fn serialize_i16(&mut self, value: i16): Result<(), DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => self.write_varint_u64(zigzag_encode(value as i64)),
+            IntEncoding.Fixint => self.write_u16_fixed(value as u16),
+        }
+    }
+
+    fn serialize_i32(&mut self, value: i32): Result<(), DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => self.write_varint_u64(zigzag_encode(value as i64)),
+            IntEncoding.Fixint => self.write_u32_fixed(value as u32),
+        }
+    }
+
+    fn serialize_i64(&mut self, value: i64): Result<(), DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => self.write_varint_u64(zigzag_encode(value)),
+            IntEncoding.Fixint => self.write_u64_fixed(value as u64),
+        }
+    }
+
+    fn serialize_isize(&mut self, value: isize): Result<(), DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => self.write_varint_u64(zigzag_encode(value as i64)),
+            IntEncoding.Fixint => self.write_u64_fixed(value as u64),
+        }
+    }
+
+    fn serialize_u8(&mut self, value: u8): Result<(), DeError> {
+        self.write_u8(value)
+    }
+
+    fn serialize_u16(&mut self, value: u16): Result<(), DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => self.write_varint_u64(value as u64),
+            IntEncoding.Fixint => self.write_u16_fixed(value),
+        }
+    }
+
+    fn serialize_u32(&mut self, value: u32): Result<(), DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => self.write_varint_u64(value as u64),
+            IntEncoding.Fixint => self.write_u32_fixed(value),
+        }
+    }
+
+    fn serialize_u64(&mut self, value: u64): Result<(), DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => self.write_varint_u64(value),
+            IntEncoding.Fixint => self.write_u64_fixed(value),
+        }
+    }
+
+    fn serialize_usize(&mut self, value: usize): Result<(), DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => self.write_varint_u64(value as u64),
+            IntEncoding.Fixint => self.write_u64_fixed(value as u64),
+        }
+    }
+
+    fn serialize_f32(&mut self, value: f32): Result<(), DeError> {
+        self.write_u32_fixed(value.to_bits())
+    }
+
+    fn serialize_f64(&mut self, value: f64): Result<(), DeError> {
+        self.write_u64_fixed(value.to_bits())
+    }
+
+    fn serialize_char(&mut self, value: char): Result<(), DeError> {
+        let cp = value as u32
+        if cp <= 0x7F {
+            self.write_u8(cp as u8)
+        } else if cp <= 0x7FF {
+            self.check_limit(2)?
+            self.out.push((0xC0 | (cp >> 6)) as u8)
+            self.out.push((0x80 | (cp & 0x3F)) as u8)
+            Result.Ok(())
+        } else if cp <= 0xFFFF {
+            self.check_limit(3)?
+            self.out.push((0xE0 | (cp >> 12)) as u8)
+            self.out.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+            self.out.push((0x80 | (cp & 0x3F)) as u8)
+            Result.Ok(())
+        } else {
+            self.check_limit(4)?
+            self.out.push((0xF0 | (cp >> 18)) as u8)
+            self.out.push((0x80 | ((cp >> 12) & 0x3F)) as u8)
+            self.out.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+            self.out.push((0x80 | (cp & 0x3F)) as u8)
+            Result.Ok(())
+        }
+    }
+
+    fn serialize_str(&mut self, value: str): Result<(), DeError> {
+        let bytes = value.as_bytes()
+        self.write_len(bytes.len())?
+        self.write_raw_bytes(bytes)
+    }
+
+    fn serialize_bytes(&mut self, value: [u8]): Result<(), DeError> {
+        self.write_len(value.len())?
+        self.write_raw_bytes(value)
+    }
+
+    fn begin_seq(&mut self, len: usize): Result<(), DeError> {
+        self.push_depth()?
+        self.write_len(len)
+    }
+
+    fn end_seq(&mut self): Result<(), DeError> {
+        self.pop_depth()
+        Result.Ok(())
+    }
+
+    fn begin_map(&mut self, len: usize): Result<(), DeError> {
+        self.push_depth()?
+        self.write_len(len)
+    }
+
+    fn map_key(&mut self, key: str): Result<(), DeError> {
+        self.serialize_str(key)
+    }
+
+    fn end_map(&mut self): Result<(), DeError> {
+        self.pop_depth()
+        Result.Ok(())
+    }
+
+    fn begin_struct(&mut self, _name: str, _len: usize): Result<(), DeError> {
+        self.push_depth()
+    }
+
+    fn struct_field(&mut self, _name: str): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn end_struct(&mut self): Result<(), DeError> {
+        self.pop_depth()
+        Result.Ok(())
+    }
+
+    fn begin_variant(
+        &mut self,
+        _type_name: str,
+        _variant: str,
+        index: usize,
+        _arity: usize,
+    ): Result<(), DeError> {
+        self.push_depth()?
+        if index > 4294967295 {
+            return Result.Err(DeError.new(format("variant index {index} does not fit in u32")))
+        }
+        self.serialize_u32(index as u32)
+    }
+
+    fn end_variant(&mut self, _arity: usize): Result<(), DeError> {
+        self.pop_depth()
+        Result.Ok(())
+    }
+}
+
+// ----- Reader ----------------------------------------------------------------------------------------------------
+
+/// Binary deserializer reading from a byte buffer.
+struct Reader {
+    data: List<u8>,
+    pos: usize,
+    config: Config,
+    depth: usize,
+    seq_remaining: List<usize>,
+    map_remaining: List<usize>,
+}
+
+Reader {
+    /// Creates a new `Reader` over `bytes` with `Config.standard()`.
+    fn new(bytes: [u8]): Reader {
+        Reader.with_config(bytes, Config.standard())
+    }
+
+    /// Creates a new `Reader` over `bytes` with `config`.
+    fn with_config(bytes: [u8], config: Config): Reader {
+        let mut copy = List<u8>.with_capacity(bytes.len())
+        let mut i: usize = 0
+        while i < bytes.len() {
+            copy.push(bytes[i])
+            i = i + 1
+        }
+        Reader {
+            data: copy,
+            pos: 0,
+            config: config,
+            depth: 0,
+            seq_remaining: List<usize>.new(),
+            map_remaining: List<usize>.new(),
+        }
+    }
+
+    /// Number of bytes consumed so far.
+    fn position(&self): usize {
+        self.pos
+    }
+
+    /// Number of unread bytes remaining.
+    fn remaining(&self): usize {
+        self.data.len() - self.pos
+    }
+
+    priv fn ensure_bytes(&self, n: usize): Result<(), DeError> {
+        match self.config.limit {
+            Option.Some(limit) => {
+                if n > limit || self.pos > limit - n {
+                    return Result.Err(DeError.new(format("byte limit of {limit} exceeded")))
+                }
+            }
+            Option.None => {}
+        }
+        if n > self.data.len() - self.pos {
+            return Result.Err(DeError.new(String.from("unexpected end of input")))
+        }
+        Result.Ok(())
+    }
+
+    priv fn push_depth(&mut self): Result<(), DeError> {
+        if self.depth >= self.config.max_depth {
+            return Result.Err(DeError.new(format("nesting depth limit of {} exceeded", self.config.max_depth)))
+        }
+        self.depth = self.depth + 1
+        Result.Ok(())
+    }
+
+    priv fn pop_depth(&mut self) {
+        if self.depth > 0 {
+            self.depth = self.depth - 1
+        }
+    }
+
+    priv fn check_collection_len(&self, len: usize): Result<(), DeError> {
+        match self.config.max_collection_len {
+            Option.Some(max_len) => {
+                if len > max_len {
+                    return Result.Err(DeError.new(format("collection length {len} exceeds limit of {max_len}")))
+                }
+            }
+            Option.None => {}
+        }
+        Result.Ok(())
+    }
+
+    priv fn read_u8(&mut self): Result<u8, DeError> {
+        self.ensure_bytes(1)?
+        let b = self.data[self.pos]
+        self.pos = self.pos + 1
+        Result.Ok(b)
+    }
+
+    priv fn read_u16_fixed(&mut self): Result<u16, DeError> {
+        self.ensure_bytes(2)?
+        let b0 = self.data[self.pos] as u16
+        let b1 = self.data[self.pos + 1] as u16
+        self.pos = self.pos + 2
+        let v = match self.config.endian {
+            Endian.Little => b0 | (b1 << 8),
+            Endian.Big => (b0 << 8) | b1,
+        }
+        Result.Ok(v)
+    }
+
+    priv fn read_u32_fixed(&mut self): Result<u32, DeError> {
+        self.ensure_bytes(4)?
+        let b0 = self.data[self.pos] as u32
+        let b1 = self.data[self.pos + 1] as u32
+        let b2 = self.data[self.pos + 2] as u32
+        let b3 = self.data[self.pos + 3] as u32
+        self.pos = self.pos + 4
+        let v = match self.config.endian {
+            Endian.Little => b0 | (b1 << 8) | (b2 << 16) | (b3 << 24),
+            Endian.Big => (b0 << 24) | (b1 << 16) | (b2 << 8) | b3,
+        }
+        Result.Ok(v)
+    }
+
+    priv fn read_u64_fixed(&mut self): Result<u64, DeError> {
+        self.ensure_bytes(8)?
+        let b0 = self.data[self.pos] as u64
+        let b1 = self.data[self.pos + 1] as u64
+        let b2 = self.data[self.pos + 2] as u64
+        let b3 = self.data[self.pos + 3] as u64
+        let b4 = self.data[self.pos + 4] as u64
+        let b5 = self.data[self.pos + 5] as u64
+        let b6 = self.data[self.pos + 6] as u64
+        let b7 = self.data[self.pos + 7] as u64
+        self.pos = self.pos + 8
+        let v = match self.config.endian {
+            Endian.Little => {
+                b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56)
+            }
+            Endian.Big => {
+                (b0 << 56) | (b1 << 48) | (b2 << 40) | (b3 << 32) | (b4 << 24) | (b5 << 16) | (b6 << 8) | b7
+            }
+        }
+        Result.Ok(v)
+    }
+
+    priv fn read_varint_u64(&mut self): Result<u64, DeError> {
+        let tag = self.read_u8()?
+        if tag <= 250 {
+            Result.Ok(tag as u64)
+        } else if tag == 251 {
+            let v = self.read_u16_fixed()?
+            Result.Ok(v as u64)
+        } else if tag == 252 {
+            let v = self.read_u32_fixed()?
+            Result.Ok(v as u64)
+        } else if tag == 253 {
+            self.read_u64_fixed()
+        } else {
+            Result.Err(DeError.new(format("invalid varint tag {tag}")))
+        }
+    }
+
+    priv fn read_len(&mut self): Result<usize, DeError> {
+        let raw = match self.config.int_encoding {
+            IntEncoding.Varint => self.read_varint_u64()?,
+            IntEncoding.Fixint => self.read_u64_fixed()?,
+        }
+        let len = raw as usize
+        self.check_collection_len(len)?
+        Result.Ok(len)
+    }
+}
+
+Reader : Deserializer {
+    fn is_positional(&self): bool {
+        true
+    }
+
+    fn variant_index(&mut self): Result<usize, DeError> {
+        let idx = self.deserialize_u32()?
+        Result.Ok(idx as usize)
+    }
+
+    fn deserialize_unit(&mut self): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn deserialize_bool(&mut self): Result<bool, DeError> {
+        let b = self.read_u8()?
+        if b == 0 {
+            Result.Ok(false)
+        } else if b == 1 {
+            Result.Ok(true)
+        } else {
+            Result.Err(DeError.new(format("invalid bool byte {b}")))
+        }
+    }
+
+    fn deserialize_i8(&mut self): Result<i8, DeError> {
+        let b = self.read_u8()?
+        Result.Ok(b as i8)
+    }
+
+    fn deserialize_i16(&mut self): Result<i16, DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => {
+                let raw = self.read_varint_u64()?
+                let v = zigzag_decode(raw)
+                if v < -32768 || v > 32767 {
+                    return Result.Err(DeError.new(format("integer {v} does not fit in i16")))
+                }
+                Result.Ok(v as i16)
+            }
+            IntEncoding.Fixint => {
+                let v = self.read_u16_fixed()?
+                Result.Ok(v as i16)
+            }
+        }
+    }
+
+    fn deserialize_i32(&mut self): Result<i32, DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => {
+                let raw = self.read_varint_u64()?
+                let v = zigzag_decode(raw)
+                if v < -2147483648 || v > 2147483647 {
+                    return Result.Err(DeError.new(format("integer {v} does not fit in i32")))
+                }
+                Result.Ok(v as i32)
+            }
+            IntEncoding.Fixint => {
+                let v = self.read_u32_fixed()?
+                Result.Ok(v as i32)
+            }
+        }
+    }
+
+    fn deserialize_i64(&mut self): Result<i64, DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => {
+                let raw = self.read_varint_u64()?
+                Result.Ok(zigzag_decode(raw))
+            }
+            IntEncoding.Fixint => {
+                let v = self.read_u64_fixed()?
+                Result.Ok(v as i64)
+            }
+        }
+    }
+
+    fn deserialize_isize(&mut self): Result<isize, DeError> {
+        let v = self.deserialize_i64()?
+        Result.Ok(v as isize)
+    }
+
+    fn deserialize_u8(&mut self): Result<u8, DeError> {
+        self.read_u8()
+    }
+
+    fn deserialize_u16(&mut self): Result<u16, DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => {
+                let v = self.read_varint_u64()?
+                if v > 65535 {
+                    return Result.Err(DeError.new(format("integer {v} does not fit in u16")))
+                }
+                Result.Ok(v as u16)
+            }
+            IntEncoding.Fixint => self.read_u16_fixed(),
+        }
+    }
+
+    fn deserialize_u32(&mut self): Result<u32, DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => {
+                let v = self.read_varint_u64()?
+                if v > 4294967295 {
+                    return Result.Err(DeError.new(format("integer {v} does not fit in u32")))
+                }
+                Result.Ok(v as u32)
+            }
+            IntEncoding.Fixint => self.read_u32_fixed(),
+        }
+    }
+
+    fn deserialize_u64(&mut self): Result<u64, DeError> {
+        match self.config.int_encoding {
+            IntEncoding.Varint => self.read_varint_u64(),
+            IntEncoding.Fixint => self.read_u64_fixed(),
+        }
+    }
+
+    fn deserialize_usize(&mut self): Result<usize, DeError> {
+        let v = self.deserialize_u64()?
+        Result.Ok(v as usize)
+    }
+
+    fn deserialize_f32(&mut self): Result<f32, DeError> {
+        let bits = self.read_u32_fixed()?
+        Result.Ok(f32.from_bits(bits))
+    }
+
+    fn deserialize_f64(&mut self): Result<f64, DeError> {
+        let bits = self.read_u64_fixed()?
+        Result.Ok(f64.from_bits(bits))
+    }
+
+    fn deserialize_char(&mut self): Result<char, DeError> {
+        let b0 = self.read_u8()?
+        let cp: u32 = if b0 < 0x80 {
+            b0 as u32
+        } else if (b0 & 0xE0) == 0xC0 {
+            let b1 = self.read_u8()?
+            if (b1 & 0xC0) != 0x80 {
+                return Result.Err(DeError.new(String.from("invalid UTF-8 char")))
+            }
+            let c = (((b0 & 0x1F) as u32) << 6) | ((b1 & 0x3F) as u32)
+            if c < 0x80 {
+                return Result.Err(DeError.new(String.from("overlong UTF-8 char")))
+            }
+            c
+        } else if (b0 & 0xF0) == 0xE0 {
+            let b1 = self.read_u8()?
+            let b2 = self.read_u8()?
+            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 {
+                return Result.Err(DeError.new(String.from("invalid UTF-8 char")))
+            }
+            let c = (((b0 & 0x0F) as u32) << 12) | (((b1 & 0x3F) as u32) << 6) | ((b2 & 0x3F) as u32)
+            if c < 0x800 || (c >= 0xD800 && c <= 0xDFFF) {
+                return Result.Err(DeError.new(String.from("invalid Unicode scalar value")))
+            }
+            c
+        } else if (b0 & 0xF8) == 0xF0 {
+            let b1 = self.read_u8()?
+            let b2 = self.read_u8()?
+            let b3 = self.read_u8()?
+            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 {
+                return Result.Err(DeError.new(String.from("invalid UTF-8 char")))
+            }
+            let c =
+                (((b0 & 0x07) as u32) << 18) |
+                (((b1 & 0x3F) as u32) << 12) |
+                (((b2 & 0x3F) as u32) << 6) |
+                ((b3 & 0x3F) as u32)
+            if c < 0x10000 || c > 0x10FFFF {
+                return Result.Err(DeError.new(String.from("invalid Unicode scalar value")))
+            }
+            c
+        } else {
+            return Result.Err(DeError.new(String.from("invalid UTF-8 char")))
+        }
+        match cp.to_char() {
+            Option.Some(ch) => Result.Ok(ch),
+            Option.None => Result.Err(DeError.new(String.from("invalid Unicode scalar value"))),
+        }
+    }
+
+    fn deserialize_str(&mut self): Result<String, DeError> {
+        let len = self.read_len()?
+        self.ensure_bytes(len)?
+        let start = self.pos
+        self.pos = self.pos + len
+        let slice = self.data.as_slice()[start..start + len]
+        match encoding.from_utf8(slice) {
+            Result.Ok(s) => Result.Ok(s),
+            Result.Err(_) => Result.Err(DeError.new(String.from("invalid UTF-8 in string"))),
+        }
+    }
+
+    fn deserialize_bytes(&mut self): Result<List<u8>, DeError> {
+        let len = self.read_len()?
+        self.ensure_bytes(len)?
+        let mut out = List<u8>.with_capacity(len)
+        let mut i: usize = 0
+        while i < len {
+            out.push(self.data[self.pos + i])
+            i = i + 1
+        }
+        self.pos = self.pos + len
+        Result.Ok(out)
+    }
+
+    fn begin_seq(&mut self): Result<(), DeError> {
+        self.push_depth()?
+        let len = self.read_len()?
+        self.seq_remaining.push(len)
+        Result.Ok(())
+    }
+
+    fn has_next_seq_element(&mut self): Result<bool, DeError> {
+        let n = self.seq_remaining.len()
+        if n == 0 {
+            return Result.Err(DeError.new(String.from("not inside a sequence")))
+        }
+        let rem = self.seq_remaining[n - 1]
+        if rem == 0 {
+            Result.Ok(false)
+        } else {
+            self.seq_remaining[n - 1] = rem - 1
+            Result.Ok(true)
+        }
+    }
+
+    fn end_seq(&mut self): Result<(), DeError> {
+        let _ = self.seq_remaining.pop()
+        self.pop_depth()
+        Result.Ok(())
+    }
+
+    fn begin_map(&mut self): Result<(), DeError> {
+        self.push_depth()?
+        let len = self.read_len()?
+        self.map_remaining.push(len)
+        Result.Ok(())
+    }
+
+    fn has_next_map_entry(&mut self): Result<bool, DeError> {
+        let n = self.map_remaining.len()
+        if n == 0 {
+            return Result.Err(DeError.new(String.from("not inside a map")))
+        }
+        let rem = self.map_remaining[n - 1]
+        if rem == 0 {
+            Result.Ok(false)
+        } else {
+            self.map_remaining[n - 1] = rem - 1
+            Result.Ok(true)
+        }
+    }
+
+    fn map_key(&mut self): Result<String, DeError> {
+        self.deserialize_str()
+    }
+
+    fn end_map(&mut self): Result<(), DeError> {
+        let _ = self.map_remaining.pop()
+        self.pop_depth()
+        Result.Ok(())
+    }
+
+    fn begin_struct(&mut self, _name: str): Result<(), DeError> {
+        self.push_depth()
+    }
+
+    fn has_next_field(&mut self): Result<bool, DeError> {
+        Result.Ok(self.pos < self.data.len())
+    }
+
+    fn field_name(&mut self): Result<String, DeError> {
+        Result.Err(DeError.new(String.from("bincode is positional and does not store field names")))
+    }
+
+    fn end_struct(&mut self): Result<(), DeError> {
+        self.pop_depth()
+        Result.Ok(())
+    }
+
+    fn begin_enum(&mut self, _name: str): Result<(), DeError> {
+        self.push_depth()
+    }
+
+    fn variant_name(&mut self): Result<String, DeError> {
+        Result.Err(DeError.new(String.from("bincode is positional and does not store variant names")))
+    }
+
+    fn begin_variant_payload(&mut self, _arity: usize): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn variant_payload_field(&mut self, _index: usize): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn end_variant_payload(&mut self, _arity: usize): Result<(), DeError> {
+        self.pop_depth()
+        Result.Ok(())
+    }
+}
+
+// ----- Tests -----------------------------------------------------------------------------------------------------
+
+struct Point : Copy, Clone, Eq, Debug, Serialize, Deserialize {
+    x: i32,
+    y: i32,
+}
+
+enum Shape : Clone, Eq, Debug, Serialize, Deserialize {
+    Dot,
+    Circle(f64),
+    Rect { w: f64, h: f64 },
+}
+
+struct RecordV1 : Clone, Eq, Debug, Serialize, Deserialize {
+    id: u32,
+    name: String,
+}
+
+struct RecordV2 : Clone, Eq, Debug, Serialize, Deserialize {
+    id: u32,
+    name: String,
+    tag: Option<String>,
+}
+
+test "scalars round-trip in standard and legacy configs" {
+    let configs = [
+        Config.standard(),
+        Config.legacy(),
+        Config.standard().with_big_endian(),
+        Config.legacy().with_big_endian(),
+    ]
+    let s = String.from("hello 🌍")
+    for cfg in configs {
+        let b_true = to_bytes_with(&true, cfg).unwrap()
+        let out_true = from_bytes_with<bool>(b_true.as_slice(), cfg).unwrap()
+        assert_eq(out_true, true)?
+
+        let n_i32: i32 = -123456
+        let b_i32 = to_bytes_with(&n_i32, cfg).unwrap()
+        let out_i32 = from_bytes_with<i32>(b_i32.as_slice(), cfg).unwrap()
+        assert_eq(out_i32, n_i32)?
+
+        let n_u64: u64 = 0x0123456789ABCDEF
+        let b_u64 = to_bytes_with(&n_u64, cfg).unwrap()
+        let out_u64 = from_bytes_with<u64>(b_u64.as_slice(), cfg).unwrap()
+        assert_eq(out_u64, n_u64)?
+
+        let f: f64 = 3.141592653589793
+        let b_f = to_bytes_with(&f, cfg).unwrap()
+        let out_f = from_bytes_with<f64>(b_f.as_slice(), cfg).unwrap()
+        assert_eq(out_f, f)?
+
+        let b_s = to_bytes_with(&s, cfg).unwrap()
+        let out_s = from_bytes_with<String>(b_s.as_slice(), cfg).unwrap()
+        assert_eq(out_s, s)?
+    }
+}
+
+test "varint wire layout is compact" {
+    let small: u64 = 42
+    assert_eq(to_bytes(&small).unwrap().len(), 1)?
+    assert_eq(to_bytes_with(&small, Config.legacy()).unwrap().len(), 8)?
+
+    let p = Point { x: 1, y: -2 }
+    let bytes = to_bytes(&p).unwrap()
+    assert_eq(bytes.len(), 2)?
+    let out = from_bytes<Point>(bytes.as_slice()).unwrap()
+    assert_eq(out, p)?
+}
+
+test "enums, options, results, lists, maps round-trip" {
+    let mut shapes: List<Shape> = List.new()
+    shapes.push(Shape.Dot)
+    shapes.push(Shape.Circle(2.5))
+    shapes.push(Shape.Rect { w: 3.0, h: 4.0 })
+    let bytes = to_bytes(&shapes).unwrap()
+    let out = from_bytes<List<Shape>>(bytes.as_slice()).unwrap()
+    assert_eq(out, shapes)?
+
+    let opt_some: Option<i32> = Option.Some(99)
+    let b1 = to_bytes(&opt_some).unwrap()
+    let o1 = from_bytes<Option<i32>>(b1.as_slice()).unwrap()
+    assert_eq(o1, opt_some)?
+
+    let opt_none: Option<i32> = Option.None
+    let b2 = to_bytes(&opt_none).unwrap()
+    let o2 = from_bytes<Option<i32>>(b2.as_slice()).unwrap()
+    assert_eq(o2, opt_none)?
+
+    let mut m: Map<String, i32> = Map.new()
+    m.insert(String.from("a"), 1)
+    m.insert(String.from("b"), 2)
+    let bm = to_bytes(&m).unwrap()
+    let om = from_bytes<Map<String, i32>>(bm.as_slice()).unwrap()
+    assert_eq(om.len(), 2)?
+    assert_eq(*om.get(&String.from("a")).unwrap(), 1)?
+    assert_eq(*om.get(&String.from("b")).unwrap(), 2)?
+}
+
+test "trailing optional field schema evolution" {
+    let v1 = RecordV1 { id: 7, name: String.from("alpha") }
+    let bytes = to_bytes(&v1).unwrap()
+    let v2 = from_bytes<RecordV2>(bytes.as_slice()).unwrap()
+    assert_eq(v2.id, 7)?
+    assert_eq(v2.name, String.from("alpha"))?
+    assert_eq(v2.tag, Option.None)?
+}
+
+test "limits reject oversized input and collections" {
+    let mut items: List<u32> = List.new()
+    items.push(1)
+    items.push(2)
+    items.push(3)
+    items.push(4)
+    items.push(5)
+    let bytes = to_bytes(&items).unwrap()
+
+    let err_limit: Result<List<u32>, DeError> = from_bytes_with(bytes.as_slice(), Config.standard().with_limit(2))
+    assert(err_limit.is_err())?
+
+    let err_coll: Result<List<u32>, DeError> = from_bytes_with(
+        bytes.as_slice(),
+        Config.standard().with_max_collection_len(3),
+    )
+    assert(err_coll.is_err())?
+}
+
+test "malformed input returns error" {
+    let mut bad_bool: List<u8> = List.new()
+    bad_bool.push(2)
+    let r_bool: Result<bool, DeError> = from_bytes(bad_bool.as_slice())
+    assert(r_bool.is_err())?
+
+    let mut bad_tag: List<u8> = List.new()
+    bad_tag.push(255)
+    let r_tag: Result<u64, DeError> = from_bytes(bad_tag.as_slice())
+    assert(r_tag.is_err())?
+
+    let mut trailing: List<u8> = List.new()
+    trailing.push(1)
+    trailing.push(0)
+    let r_trail: Result<bool, DeError> = from_bytes(trailing.as_slice())
+    assert(r_trail.is_err())?
+}
