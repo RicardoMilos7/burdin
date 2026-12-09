@@ -1,0 +1,25 @@
+// The RFC 6455 WebSocket protocol package (issue #263).
+//
+// Built on top of `http` (for HTTP/1.1 upgrade handshake parsing), `crypto` (for SHA-1 accept keys),
+// and `std` networking/tasks (`TcpStream`, `TcpListener`, `spawn`).
+
+use conn
+use conn.{Message, Role, WebSocket, WsConfig, WsServer, accept, accept_with_config, connect, connect_with_config}
+use errors
+use errors.{WsError}
+use frame
+use frame.{CloseCode, CloseFrame, Frame, Opcode, apply_mask, decode_frame, encode_frame, is_valid_close_code}
+use handshake
+use handshake.{
+    ClientHandshake,
+    ServerHandshake,
+    WS_GUID,
+    WsUrl,
+    build_client_request,
+    build_server_response,
+    compute_accept_key,
+    generate_key,
+    parse_ws_url,
+    validate_client_request,
+    validate_server_response,
+}
