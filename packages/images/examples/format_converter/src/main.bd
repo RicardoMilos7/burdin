@@ -1,0 +1,27 @@
+use images
+use images.{Format, Image, Rgba}
+
+fn main() {
+    let mut img = Image.filled(8, 8, Rgba.rgb(20, 120, 200)).unwrap()
+    images.fill_rect(&mut img, 2, 2, 4, 4, Rgba.new(255, 100, 50, 200))
+
+    let formats: [Format; 7] = [
+        Format.Png,
+        Format.Qoi,
+        Format.Bmp,
+        Format.Pnm,
+        Format.Tiff,
+        Format.Ico,
+        Format.Webp,
+    ]
+
+    let mut i: usize = 0
+    while i < 7 {
+        let fmt = formats[i]
+        let bytes = images.encode(&img, fmt).unwrap()
+        let detected = images.detect_format(bytes.as_slice()).unwrap()
+        let decoded = images.decode(bytes.as_slice()).unwrap()
+        println("{:?}: {} bytes, exact={}", detected, bytes.len(), decoded == img)
+        i = i + 1
+    }
+}

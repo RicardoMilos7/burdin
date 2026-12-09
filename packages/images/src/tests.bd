@@ -1,0 +1,288 @@
+use ops.{Filter, crop, fill_rect, flip_horizontal, flip_vertical, overlay, resize, rotate180, rotate270, rotate90}
+
+use color.{ColorType, Rgba, linear_to_srgb, rgb_to_luma_bt601, rgb_to_luma_bt709, srgb_to_linear}
+use gif.{GifAnimation, GifFrame, decode_gif_animation, encode_gif_animation}
+use ico.{decode_ico_entries}
+use image.{Image, Limits}
+use images.{Format, decode, decode_with_limits, detect_format, encode, open, save}
+use jpeg.{decode_jpeg, encode_jpeg}
+
+priv fn make_test_rgba(w: u32, h: u32): Image {
+    let mut img = Image.new(w, h, ColorType.Rgba8).unwrap()
+    let mut y: u32 = 0
+    while y < h {
+        let mut x: u32 = 0
+        while x < w {
+            let r = ((x * 255) / (if w > 1 { w - 1 } else { 1 })) as u8
+            let g = ((y * 255) / (if h > 1 { h - 1 } else { 1 })) as u8
+            let b = (((x + y) * 37) & 255) as u8
+            let a: u8 = if (x + y) % 3 == 0 { 255 } else { 180 }
+            img.set_pixel(x, y, Rgba.new(r, g, b, a))
+            x = x + 1
+        }
+        y = y + 1
+    }
+    img
+}
+
+priv fn make_test_rgb(w: u32, h: u32): Image {
+    make_test_rgba(w, h).to_rgb8()
+}
+
+test "color conversions and srgb linear roundtrip" {
+    assert_eq(rgb_to_luma_bt709(255, 255, 255), 255)?
+    assert_eq(rgb_to_luma_bt709(0, 0, 0), 0)?
+    assert_eq(rgb_to_luma_bt601(255, 255, 255), 255)?
+
+    let mut v: u32 = 0
+    while v <= 255 {
+        let lin = srgb_to_linear(v as u8)
+        let back = linear_to_srgb(lin)
+        assert_eq(back, v as u8)?
+        v = v + 1
+    }
+
+    // Source-over blending
+    let fg = Rgba.new(255, 0, 0, 128)
+    let bg = Rgba.new(0, 0, 255, 255)
+    let out = fg.over(bg)
+    assert(out.r > 120 && out.r < 135)?
+    assert_eq(out.g, 0)?
+    assert(out.b > 120 && out.b < 135)?
+    assert_eq(out.a, 255)?
+}
+
+test "image color type conversions" {
+    let rgba = make_test_rgba(6, 4)
+    let rgb = rgba.to_rgb8()
+    assert_eq(rgb.color_type(), ColorType.Rgb8)?
+    assert_eq(rgb.as_bytes().len(), 6 * 4 * 3)?
+
+    let gray = rgb.to_gray8()
+    assert_eq(gray.color_type(), ColorType.Gray8)?
+    assert_eq(gray.as_bytes().len(), 6 * 4)?
+
+    let ga = rgba.to_gray_alpha8()
+    assert_eq(ga.color_type(), ColorType.GrayAlpha8)?
+    assert_eq(ga.as_bytes().len(), 6 * 4 * 2)?
+    assert_eq(ga.get_pixel(0, 0).unwrap().a, rgba.get_pixel(0, 0).unwrap().a)?
+}
+
+test "processing resize crop flip rotate overlay" {
+    let mut img = Image.filled(4, 4, Rgba.rgb(10, 20, 30)).unwrap()
+    img.set_pixel(0, 0, Rgba.rgb(255, 0, 0))
+    img.set_pixel(3, 0, Rgba.rgb(0, 255, 0))
+    img.set_pixel(0, 3, Rgba.rgb(0, 0, 255))
+
+    // Crop
+    let cropped = crop(&img, 1, 1, 2, 2).unwrap()
+    assert_eq(cropped.width(), 2)?
+    assert_eq(cropped.height(), 2)?
+    assert_eq(cropped.get_pixel(0, 0).unwrap(), Rgba.rgb(10, 20, 30))?
+    assert(crop(&img, 3, 3, 2, 2).is_err())?
+
+    // Flips
+    let fh = flip_horizontal(&img)
+    assert_eq(fh.get_pixel(3, 0).unwrap(), Rgba.rgb(255, 0, 0))?
+    assert_eq(fh.get_pixel(0, 0).unwrap(), Rgba.rgb(0, 255, 0))?
+
+    let fv = flip_vertical(&img)
+    assert_eq(fv.get_pixel(0, 3).unwrap(), Rgba.rgb(255, 0, 0))?
+    assert_eq(fv.get_pixel(0, 0).unwrap(), Rgba.rgb(0, 0, 255))?
+
+    // Rotations
+    let r90 = rotate90(&img)
+    assert_eq(r90.get_pixel(3, 0).unwrap(), Rgba.rgb(255, 0, 0))?
+    let r180 = rotate180(&img)
+    assert_eq(r180.get_pixel(3, 3).unwrap(), Rgba.rgb(255, 0, 0))?
+    let r270 = rotate270(&img)
+    assert_eq(r270.get_pixel(0, 3).unwrap(), Rgba.rgb(255, 0, 0))?
+    assert_eq(rotate90(&r270), img)?
+
+    // Resize with all 4 filters
+    let rn = resize(&img, 8, 8, Filter.Nearest).unwrap()
+    assert_eq(rn.width(), 8)?
+    assert_eq(rn.height(), 8)?
+    assert_eq(rn.get_pixel(0, 0).unwrap(), Rgba.rgb(255, 0, 0))?
+
+    let rb = resize(&img, 8, 6, Filter.Bilinear).unwrap()
+    assert_eq(rb.width(), 8)?
+    assert_eq(rb.height(), 6)?
+
+    let rc = resize(&img, 6, 6, Filter.Bicubic).unwrap()
+    assert_eq(rc.width(), 6)?
+
+    let rl = resize(&img, 2, 2, Filter.Lanczos3).unwrap()
+    assert_eq(rl.width(), 2)?
+    assert_eq(rl.height(), 2)?
+
+    // fill_rect and overlay
+    let mut canvas = Image.filled(6, 6, Rgba.black()).unwrap()
+    fill_rect(&mut canvas, 1, 1, 2, 2, Rgba.rgb(200, 100, 50))
+    assert_eq(canvas.get_pixel(1, 1).unwrap(), Rgba.rgb(200, 100, 50))?
+    let patch = Image.filled(2, 2, Rgba.rgb(0, 255, 0)).unwrap()
+    overlay(&mut canvas, &patch, 4, 4)
+    assert_eq(canvas.get_pixel(4, 4).unwrap(), Rgba.rgb(0, 255, 0))?
+}
+
+test "png roundtrip all color types" {
+    let rgba = make_test_rgba(12, 9)
+    let encoded = encode(&rgba, Format.Png).unwrap()
+    assert_eq(detect_format(encoded.as_slice()), Option.Some(Format.Png))?
+    let decoded = decode(encoded.as_slice()).unwrap()
+    assert_eq(decoded, rgba)?
+
+    let rgb = rgba.to_rgb8()
+    let dec_rgb = decode(encode(&rgb, Format.Png).unwrap().as_slice()).unwrap()
+    assert_eq(dec_rgb, rgb)?
+
+    let gray = rgba.to_gray8()
+    let dec_gray = decode(encode(&gray, Format.Png).unwrap().as_slice()).unwrap()
+    assert_eq(dec_gray, gray)?
+
+    let ga = rgba.to_gray_alpha8()
+    let dec_ga = decode(encode(&ga, Format.Png).unwrap().as_slice()).unwrap()
+    assert_eq(dec_ga, ga)?
+}
+
+test "jpeg baseline roundtrip and progressive error" {
+    let mut img = Image.filled(16, 16, Rgba.rgb(40, 120, 200)).unwrap().to_rgb8()
+    fill_rect(&mut img, 0, 0, 8, 8, Rgba.rgb(220, 60, 40))
+
+    let encoded = encode_jpeg(&img, 95).unwrap()
+    assert_eq(detect_format(encoded.as_slice()), Option.Some(Format.Jpeg))?
+    let decoded = decode(encoded.as_slice()).unwrap()
+    assert_eq(decoded.width(), 16)?
+    assert_eq(decoded.height(), 16)?
+    assert_eq(decoded.color_type(), ColorType.Rgb8)?
+
+    // Check center of each 8x8 quadrant is close to original color
+    let p_red = decoded.get_pixel(4, 4).unwrap()
+    assert(p_red.r > 200 && p_red.g < 80 && p_red.b < 60)?
+    let p_blue = decoded.get_pixel(12, 12).unwrap()
+    assert(p_blue.r < 60 && p_blue.g > 100 && p_blue.b > 180)?
+
+    // Progressive SOF2 must return Unsupported
+    let prog: [u8; 10] = [0xFF, 0xD8, 0xFF, 0xC2, 0x00, 0x04, 0x08, 0x00, 0xFF, 0xD9]
+    let res = decode_jpeg(prog[0..10], Limits.default())
+    assert(res.is_err())?
+}
+
+test "qoi roundtrip rgb and rgba" {
+    let rgba = make_test_rgba(11, 7)
+    let encoded = encode(&rgba, Format.Qoi).unwrap()
+    assert_eq(detect_format(encoded.as_slice()), Option.Some(Format.Qoi))?
+    assert_eq(decode(encoded.as_slice()).unwrap(), rgba)?
+
+    let rgb = rgba.to_rgb8()
+    let encoded_rgb = encode(&rgb, Format.Qoi).unwrap()
+    assert_eq(decode(encoded_rgb.as_slice()).unwrap(), rgb)?
+}
+
+test "pnm roundtrip p5 p6 p7 and ascii p3" {
+    let rgb = make_test_rgb(7, 5)
+    let enc_rgb = encode(&rgb, Format.Pnm).unwrap()
+    assert_eq(detect_format(enc_rgb.as_slice()), Option.Some(Format.Pnm))?
+    assert_eq(decode(enc_rgb.as_slice()).unwrap(), rgb)?
+
+    let gray = rgb.to_gray8()
+    assert_eq(decode(encode(&gray, Format.Pnm).unwrap().as_slice()).unwrap(), gray)?
+
+    let rgba = make_test_rgba(5, 4)
+    assert_eq(decode(encode(&rgba, Format.Pnm).unwrap().as_slice()).unwrap(), rgba)?
+
+    // ASCII P3 with comment
+    let p3 = "P3\n# comment\n2 1\n255\n255 0 0  0 255 0\n"
+    let dec = decode(p3.as_bytes()).unwrap()
+    assert_eq(dec.width(), 2)?
+    assert_eq(dec.height(), 1)?
+    assert_eq(dec.get_pixel(0, 0).unwrap(), Rgba.rgb(255, 0, 0))?
+    assert_eq(dec.get_pixel(1, 0).unwrap(), Rgba.rgb(0, 255, 0))?
+}
+
+test "bmp roundtrip 24bit and 32bit" {
+    let rgb = make_test_rgb(7, 5) // odd width tests 4-byte row padding
+    let enc24 = encode(&rgb, Format.Bmp).unwrap()
+    assert_eq(detect_format(enc24.as_slice()), Option.Some(Format.Bmp))?
+    assert_eq(decode(enc24.as_slice()).unwrap(), rgb)?
+
+    let rgba = make_test_rgba(6, 4)
+    let enc32 = encode(&rgba, Format.Bmp).unwrap()
+    assert_eq(decode(enc32.as_slice()).unwrap(), rgba)?
+}
+
+test "ico roundtrip" {
+    let rgba = make_test_rgba(8, 8)
+    let enc = encode(&rgba, Format.Ico).unwrap()
+    assert_eq(detect_format(enc.as_slice()), Option.Some(Format.Ico))?
+    assert_eq(decode(enc.as_slice()).unwrap(), rgba)?
+    let entries = decode_ico_entries(enc.as_slice(), Limits.default()).unwrap()
+    assert_eq(entries.len(), 1)?
+    assert_eq(entries[0].image, rgba)?
+}
+
+test "tiff roundtrip gray rgb rgba" {
+    let rgba = make_test_rgba(8, 6)
+    let enc = encode(&rgba, Format.Tiff).unwrap()
+    assert_eq(detect_format(enc.as_slice()), Option.Some(Format.Tiff))?
+    assert_eq(decode(enc.as_slice()).unwrap(), rgba)?
+
+    let rgb = rgba.to_rgb8()
+    assert_eq(decode(encode(&rgb, Format.Tiff).unwrap().as_slice()).unwrap(), rgb)?
+
+    let gray = rgba.to_gray8()
+    assert_eq(decode(encode(&gray, Format.Tiff).unwrap().as_slice()).unwrap(), gray)?
+}
+
+test "gif single frame and animation roundtrip" {
+    let f1 = Image.filled(6, 6, Rgba.rgb(255, 0, 0)).unwrap()
+    let mut f2 = Image.filled(6, 6, Rgba.rgb(0, 255, 0)).unwrap()
+    f2.set_pixel(2, 2, Rgba.transparent())
+
+    let mut frames = List<GifFrame>.new()
+    frames.push(GifFrame { image: f1, delay_cs: 10 })
+    frames.push(GifFrame { image: f2, delay_cs: 25 })
+    let anim = GifAnimation { width: 6, height: 6, loop_count: 0, frames: frames }
+
+    let encoded = encode_gif_animation(&anim).unwrap()
+    assert_eq(detect_format(encoded.as_slice()), Option.Some(Format.Gif))?
+
+    let decoded = decode_gif_animation(encoded.as_slice(), Limits.default()).unwrap()
+    assert_eq(decoded.frames.len(), 2)?
+    assert_eq(decoded.frames[0].delay_cs, 10)?
+    assert_eq(decoded.frames[1].delay_cs, 25)?
+    assert_eq(decoded.frames[0].image.get_pixel(0, 0).unwrap(), Rgba.rgb(255, 0, 0))?
+    assert_eq(decoded.frames[1].image.get_pixel(0, 0).unwrap(), Rgba.rgb(0, 255, 0))?
+    assert_eq(decoded.frames[1].image.get_pixel(2, 2).unwrap().a, 0)?
+}
+
+test "webp lossless roundtrip" {
+    let rgba = make_test_rgba(9, 7)
+    let encoded = encode(&rgba, Format.Webp).unwrap()
+    assert_eq(detect_format(encoded.as_slice()), Option.Some(Format.Webp))?
+    assert_eq(decode(encoded.as_slice()).unwrap(), rgba)?
+}
+
+test "limits enforcement" {
+    let img = make_test_rgba(10, 10)
+    let png_bytes = encode(&img, Format.Png).unwrap()
+    let tiny = Limits { max_width: 8, max_height: 8, max_decoded_bytes: 1024 }
+    assert(decode_with_limits(png_bytes.as_slice(), tiny).is_err())?
+
+    let qoi_bytes = encode(&img, Format.Qoi).unwrap()
+    assert(decode_with_limits(qoi_bytes.as_slice(), tiny).is_err())?
+
+    let tight_mem = Limits { max_width: 100, max_height: 100, max_decoded_bytes: 100 }
+    assert(decode_with_limits(png_bytes.as_slice(), tight_mem).is_err())?
+}
+
+test "file save and open roundtrip" {
+    let img = make_test_rgba(6, 5)
+    save(&img, "roundtrip.png").unwrap()
+    let loaded_png = open("roundtrip.png").unwrap()
+    assert_eq(loaded_png, img)?
+
+    save(&img, "roundtrip.qoi").unwrap()
+    let loaded_qoi = open("roundtrip.qoi").unwrap()
+    assert_eq(loaded_qoi, img)?
+}

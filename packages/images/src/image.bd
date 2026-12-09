@@ -1,0 +1,356 @@
+use color.{ColorType, Rgba, rgb_to_luma_bt709}
+use errors.ImageError
+
+/// Dimension and memory limits enforced by all image decoders before allocating pixel buffers.
+struct Limits : Copy, Clone, Eq, Debug {
+    /// Maximum allowed image width in pixels.
+    max_width: u32,
+    /// Maximum allowed image height in pixels.
+    max_height: u32,
+    /// Maximum allowed decoded pixel buffer size in bytes.
+    max_decoded_bytes: usize,
+}
+
+Limits {
+    /// Default safe decoding limits (16,384 x 16,384 pixels, 256 MiB decoded buffer).
+    fn default(): Limits {
+        Limits {
+            max_width: 16384,
+            max_height: 16384,
+            max_decoded_bytes: 256 * 1024 * 1024,
+        }
+    }
+
+    /// Validate `width`, `height`, and `bytes_per_pixel` against this limit set.
+    fn check(&self, width: u32, height: u32, bytes_per_pixel: usize): Result<(), ImageError> {
+        if width == 0 || height == 0 {
+            return Result.Err(ImageError.InvalidData(String.from("image dimensions must be non-zero")))
+        }
+        if width > self.max_width {
+            return Result.Err(
+                ImageError.LimitExceeded(format("image width {} exceeds limit {}", width, self.max_width)),
+            )
+        }
+        if height > self.max_height {
+            return Result.Err(
+                ImageError.LimitExceeded(format("image height {} exceeds limit {}", height, self.max_height)),
+            )
+        }
+        let w = width as u64
+        let h = height as u64
+        let bpp = bytes_per_pixel as u64
+        let total = w * h * bpp
+        if total > (self.max_decoded_bytes as u64) {
+            return Result.Err(
+                ImageError.LimitExceeded(
+                    format("decoded image size {} bytes exceeds limit {} bytes", total, self.max_decoded_bytes),
+                ),
+            )
+        }
+        Result.Ok(())
+    }
+}
+
+/// An in-memory raster image with row-major packed 8-bit channels.
+struct Image : Clone, Eq, Debug {
+    width: u32,
+    height: u32,
+    color_type: ColorType,
+    data: List<u8>,
+}
+
+Image {
+    /// Create a zero-initialized image with the given dimensions and color type.
+    fn new(width: u32, height: u32, color_type: ColorType): Result<Image, ImageError> {
+        if width == 0 || height == 0 {
+            return Result.Err(ImageError.InvalidParameter(String.from("image dimensions must be non-zero")))
+        }
+        let total = (width as usize) * (height as usize) * color_type.bytes_per_pixel()
+        let mut data = List<u8>.with_capacity(total)
+        let mut i: usize = 0
+        while i < total {
+            data.push(0)
+            i = i + 1
+        }
+        Result.Ok(Image { width: width, height: height, color_type: color_type, data: data })
+    }
+
+    /// Create an RGBA8 image filled with `color`.
+    fn filled(width: u32, height: u32, color: Rgba): Result<Image, ImageError> {
+        if width == 0 || height == 0 {
+            return Result.Err(ImageError.InvalidParameter(String.from("image dimensions must be non-zero")))
+        }
+        let pixels = (width as usize) * (height as usize)
+        let mut data = List<u8>.with_capacity(pixels * 4)
+        let mut i: usize = 0
+        while i < pixels {
+            data.push(color.r)
+            data.push(color.g)
+            data.push(color.b)
+            data.push(color.a)
+            i = i + 1
+        }
+        Result.Ok(Image { width: width, height: height, color_type: ColorType.Rgba8, data: data })
+    }
+
+    /// Construct an image from existing raw channel bytes.
+    fn from_raw(width: u32, height: u32, color_type: ColorType, data: List<u8>): Result<Image, ImageError> {
+        if width == 0 || height == 0 {
+            return Result.Err(ImageError.InvalidParameter(String.from("image dimensions must be non-zero")))
+        }
+        let expected = (width as usize) * (height as usize) * color_type.bytes_per_pixel()
+        if data.len() != expected {
+            return Result.Err(
+                ImageError.InvalidParameter(
+                    format("expected {} bytes for {}x{} {:?}, got {}", expected, width, height, color_type, data.len()),
+                ),
+            )
+        }
+        Result.Ok(Image { width: width, height: height, color_type: color_type, data: data })
+    }
+
+    /// Image width in pixels.
+    fn width(&self): u32 {
+        self.width
+    }
+
+    /// Image height in pixels.
+    fn height(&self): u32 {
+        self.height
+    }
+
+    /// Pixel color layout.
+    fn color_type(&self): ColorType {
+        self.color_type
+    }
+
+    /// Borrow the raw packed pixel bytes.
+    fn as_bytes(&self): [u8] {
+        self.data.as_slice()
+    }
+
+    /// Number of bytes per scanline.
+    fn stride(&self): usize {
+        (self.width as usize) * self.color_type.bytes_per_pixel()
+    }
+
+    /// Read a pixel as `Rgba`, returning `Option.None` if `(x, y)` is out of bounds.
+    fn get_pixel(&self, x: u32, y: u32): Option<Rgba> {
+        if x >= self.width || y >= self.height {
+            return Option.None
+        }
+        let bpp = self.color_type.bytes_per_pixel()
+        let idx = ((y as usize) * (self.width as usize) + (x as usize)) * bpp
+        match self.color_type {
+            ColorType.Gray8 => {
+                let v = self.data[idx]
+                Option.Some(Rgba.new(v, v, v, 255))
+            }
+            ColorType.GrayAlpha8 => {
+                let v = self.data[idx]
+                let a = self.data[idx + 1]
+                Option.Some(Rgba.new(v, v, v, a))
+            }
+            ColorType.Rgb8 => { Option.Some(Rgba.new(self.data[idx], self.data[idx + 1], self.data[idx + 2], 255)) }
+            ColorType.Rgba8 => {
+                Option.Some(Rgba.new(self.data[idx], self.data[idx + 1], self.data[idx + 2], self.data[idx + 3]))
+            }
+        }
+    }
+
+    /// Write a pixel from `Rgba`, converting to the image's `ColorType`. Ignores out-of-bounds coordinates.
+    fn set_pixel(&mut self, x: u32, y: u32, color: Rgba) {
+        if x >= self.width || y >= self.height {
+            return
+        }
+        let bpp = self.color_type.bytes_per_pixel()
+        let idx = ((y as usize) * (self.width as usize) + (x as usize)) * bpp
+        match self.color_type {
+            ColorType.Gray8 => { self.data[idx] = rgb_to_luma_bt709(color.r, color.g, color.b) }
+            ColorType.GrayAlpha8 => {
+                self.data[idx] = rgb_to_luma_bt709(color.r, color.g, color.b)
+                self.data[idx + 1] = color.a
+            }
+            ColorType.Rgb8 => {
+                self.data[idx] = color.r
+                self.data[idx + 1] = color.g
+                self.data[idx + 2] = color.b
+            }
+            ColorType.Rgba8 => {
+                self.data[idx] = color.r
+                self.data[idx + 1] = color.g
+                self.data[idx + 2] = color.b
+                self.data[idx + 3] = color.a
+            }
+        }
+    }
+
+    /// Alpha-blend `color` over the existing pixel at `(x, y)` using Porter-Duff source-over.
+    fn blend_pixel(&mut self, x: u32, y: u32, color: Rgba) {
+        match self.get_pixel(x, y) {
+            Option.Some(dst) => self.set_pixel(x, y, color.over(dst)),
+            Option.None => {}
+        }
+    }
+
+    /// Convert this image to `ColorType.Rgba8`.
+    fn to_rgba8(&self): Image {
+        if self.color_type == ColorType.Rgba8 {
+            return (*self).clone()
+        }
+        let pixels = (self.width as usize) * (self.height as usize)
+        let mut out = List<u8>.with_capacity(pixels * 4)
+        let mut i: usize = 0
+        match self.color_type {
+            ColorType.Gray8 => {
+                while i < pixels {
+                    let v = self.data[i]
+                    out.push(v)
+                    out.push(v)
+                    out.push(v)
+                    out.push(255)
+                    i = i + 1
+                }
+            }
+            ColorType.GrayAlpha8 => {
+                while i < pixels {
+                    let v = self.data[i * 2]
+                    let a = self.data[i * 2 + 1]
+                    out.push(v)
+                    out.push(v)
+                    out.push(v)
+                    out.push(a)
+                    i = i + 1
+                }
+            }
+            ColorType.Rgb8 => {
+                while i < pixels {
+                    out.push(self.data[i * 3])
+                    out.push(self.data[i * 3 + 1])
+                    out.push(self.data[i * 3 + 2])
+                    out.push(255)
+                    i = i + 1
+                }
+            }
+            ColorType.Rgba8 => {}
+        }
+        Image { width: self.width, height: self.height, color_type: ColorType.Rgba8, data: out }
+    }
+
+    /// Convert this image to `ColorType.Rgb8` (dropping alpha if present).
+    fn to_rgb8(&self): Image {
+        if self.color_type == ColorType.Rgb8 {
+            return (*self).clone()
+        }
+        let pixels = (self.width as usize) * (self.height as usize)
+        let mut out = List<u8>.with_capacity(pixels * 3)
+        let mut i: usize = 0
+        match self.color_type {
+            ColorType.Gray8 => {
+                while i < pixels {
+                    let v = self.data[i]
+                    out.push(v)
+                    out.push(v)
+                    out.push(v)
+                    i = i + 1
+                }
+            }
+            ColorType.GrayAlpha8 => {
+                while i < pixels {
+                    let v = self.data[i * 2]
+                    out.push(v)
+                    out.push(v)
+                    out.push(v)
+                    i = i + 1
+                }
+            }
+            ColorType.Rgba8 => {
+                while i < pixels {
+                    out.push(self.data[i * 4])
+                    out.push(self.data[i * 4 + 1])
+                    out.push(self.data[i * 4 + 2])
+                    i = i + 1
+                }
+            }
+            ColorType.Rgb8 => {}
+        }
+        Image { width: self.width, height: self.height, color_type: ColorType.Rgb8, data: out }
+    }
+
+    /// Convert this image to `ColorType.Gray8` using ITU-R BT.709 luminance.
+    fn to_gray8(&self): Image {
+        if self.color_type == ColorType.Gray8 {
+            return (*self).clone()
+        }
+        let pixels = (self.width as usize) * (self.height as usize)
+        let mut out = List<u8>.with_capacity(pixels)
+        let mut i: usize = 0
+        match self.color_type {
+            ColorType.GrayAlpha8 => {
+                while i < pixels {
+                    out.push(self.data[i * 2])
+                    i = i + 1
+                }
+            }
+            ColorType.Rgb8 => {
+                while i < pixels {
+                    out.push(rgb_to_luma_bt709(self.data[i * 3], self.data[i * 3 + 1], self.data[i * 3 + 2]))
+                    i = i + 1
+                }
+            }
+            ColorType.Rgba8 => {
+                while i < pixels {
+                    out.push(rgb_to_luma_bt709(self.data[i * 4], self.data[i * 4 + 1], self.data[i * 4 + 2]))
+                    i = i + 1
+                }
+            }
+            ColorType.Gray8 => {}
+        }
+        Image { width: self.width, height: self.height, color_type: ColorType.Gray8, data: out }
+    }
+
+    /// Convert this image to `ColorType.GrayAlpha8` using ITU-R BT.709 luminance.
+    fn to_gray_alpha8(&self): Image {
+        if self.color_type == ColorType.GrayAlpha8 {
+            return (*self).clone()
+        }
+        let pixels = (self.width as usize) * (self.height as usize)
+        let mut out = List<u8>.with_capacity(pixels * 2)
+        let mut i: usize = 0
+        match self.color_type {
+            ColorType.Gray8 => {
+                while i < pixels {
+                    out.push(self.data[i])
+                    out.push(255)
+                    i = i + 1
+                }
+            }
+            ColorType.Rgb8 => {
+                while i < pixels {
+                    out.push(rgb_to_luma_bt709(self.data[i * 3], self.data[i * 3 + 1], self.data[i * 3 + 2]))
+                    out.push(255)
+                    i = i + 1
+                }
+            }
+            ColorType.Rgba8 => {
+                while i < pixels {
+                    out.push(rgb_to_luma_bt709(self.data[i * 4], self.data[i * 4 + 1], self.data[i * 4 + 2]))
+                    out.push(self.data[i * 4 + 3])
+                    i = i + 1
+                }
+            }
+            ColorType.GrayAlpha8 => {}
+        }
+        Image { width: self.width, height: self.height, color_type: ColorType.GrayAlpha8, data: out }
+    }
+
+    /// Convert this image to the requested `ColorType`.
+    fn convert(&self, target: ColorType): Image {
+        match target {
+            ColorType.Gray8 => self.to_gray8(),
+            ColorType.GrayAlpha8 => self.to_gray_alpha8(),
+            ColorType.Rgb8 => self.to_rgb8(),
+            ColorType.Rgba8 => self.to_rgba8(),
+        }
+    }
+}

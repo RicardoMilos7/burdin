@@ -1,0 +1,405 @@
+use color.{Rgba, clamp_u8}
+use errors.ImageError
+use image.Image
+
+/// Resampling filter used by `resize`.
+enum Filter : Copy, Clone, Eq, Debug {
+    /// Nearest-neighbor sampling (fast, preserves sharp pixel edges).
+    Nearest,
+    /// Bilinear (triangle) interpolation.
+    Bilinear,
+    /// Catmull-Rom bicubic interpolation (support radius 2).
+    Bicubic,
+    /// Lanczos windowed sinc interpolation with `a = 3` (support radius 3).
+    Lanczos3,
+}
+
+priv fn sinc(x: f64): f64 {
+    let ax = if x < 0.0 { -x } else { x }
+    if ax < 1e-12 {
+        return 1.0
+    }
+    let px = 3.14159265358979323846 * x
+    px.sin() / px
+}
+
+priv fn kernel_weight(filter: Filter, x: f64): f64 {
+    let ax = if x < 0.0 { -x } else { x }
+    match filter {
+        Filter.Nearest => {
+            if ax < 0.5 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Filter.Bilinear => {
+            if ax < 1.0 {
+                1.0 - ax
+            } else {
+                0.0
+            }
+        }
+        Filter.Bicubic => {
+            // Catmull-Rom spline (B = 0, C = 0.5)
+            if ax < 1.0 {
+                (1.5 * ax - 2.5) * ax * ax + 1.0
+            } else if ax < 2.0 {
+                ((-0.5 * ax + 2.5) * ax - 4.0) * ax + 2.0
+            } else {
+                0.0
+            }
+        }
+        Filter.Lanczos3 => {
+            if ax < 3.0 {
+                sinc(ax) * sinc(ax / 3.0)
+            } else {
+                0.0
+            }
+        }
+    }
+}
+
+priv fn kernel_radius(filter: Filter): f64 {
+    match filter {
+        Filter.Nearest => 0.5,
+        Filter.Bilinear => 1.0,
+        Filter.Bicubic => 2.0,
+        Filter.Lanczos3 => 3.0,
+    }
+}
+
+/// Resize `img` to `new_width` by `new_height` using separable resampling with `filter`.
+fn resize(img: &Image, new_width: u32, new_height: u32, filter: Filter): Result<Image, ImageError> {
+    if new_width == 0 || new_height == 0 {
+        return Result.Err(ImageError.InvalidParameter(String.from("resize dimensions must be non-zero")))
+    }
+    if new_width == img.width && new_height == img.height {
+        return Result.Ok((*img).clone())
+    }
+    let bpp = img.color_type.bytes_per_pixel()
+    let sw = img.width as usize
+    let sh = img.height as usize
+    let dw = new_width as usize
+    let dh = new_height as usize
+
+    // Fast path for Nearest
+    if filter == Filter.Nearest {
+        let mut out = List<u8>.with_capacity(dw * dh * bpp)
+        let mut dy: usize = 0
+        while dy < dh {
+            let sy = (dy * sh) / dh
+            let mut dx: usize = 0
+            while dx < dw {
+                let sx = (dx * sw) / dw
+                let src_idx = (sy * sw + sx) * bpp
+                let mut c: usize = 0
+                while c < bpp {
+                    out.push(img.data[src_idx + c])
+                    c = c + 1
+                }
+                dx = dx + 1
+            }
+            dy = dy + 1
+        }
+        return Result.Ok(Image { width: new_width, height: new_height, color_type: img.color_type, data: out })
+    }
+
+    // Separable horizontal pass: (sw x sh) -> (dw x sh) in f64
+    let mut horiz = List<f64>.with_capacity(dw * sh * bpp)
+    let mut hi: usize = 0
+    while hi < dw * sh * bpp {
+        horiz.push(0.0)
+        hi = hi + 1
+    }
+
+    let x_ratio = (sw as f64) / (dw as f64)
+    let x_scale = if x_ratio > 1.0 { x_ratio } else { 1.0 }
+    let x_support = kernel_radius(filter) * x_scale
+
+    let mut dx: usize = 0
+    while dx < dw {
+        let center = ((dx as f64) + 0.5) * x_ratio - 0.5
+        let left_f = (center - x_support).floor()
+        let right_f = (center + x_support).ceil()
+        let left: usize = if left_f < 0.0 { 0 as usize } else { left_f as usize }
+        let right = if right_f >= (sw as f64) { sw - 1 } else { right_f as usize }
+
+        let mut weights = List<f64>.new()
+        let mut wsum = 0.0
+        let mut sx = left
+        while sx <= right {
+            let w = kernel_weight(filter, ((sx as f64) - center) / x_scale)
+            weights.push(w)
+            wsum = wsum + w
+            sx = sx + 1
+        }
+        let inv_w = if wsum != 0.0 { 1.0 / wsum } else { 1.0 }
+
+        let mut y: usize = 0
+        while y < sh {
+            let dst_base = (y * dw + dx) * bpp
+            let mut c: usize = 0
+            while c < bpp {
+                let mut acc = 0.0
+                let mut k: usize = 0
+                let mut sx2 = left
+                while sx2 <= right {
+                    acc = acc + (img.data[(y * sw + sx2) * bpp + c] as f64) * weights[k]
+                    k = k + 1
+                    sx2 = sx2 + 1
+                }
+                horiz[dst_base + c] = acc * inv_w
+                c = c + 1
+            }
+            y = y + 1
+        }
+        dx = dx + 1
+    }
+
+    // Separable vertical pass: (dw x sh) -> (dw x dh) in u8
+    let mut out = List<u8>.with_capacity(dw * dh * bpp)
+    let mut oi: usize = 0
+    while oi < dw * dh * bpp {
+        out.push(0)
+        oi = oi + 1
+    }
+
+    let y_ratio = (sh as f64) / (dh as f64)
+    let y_scale = if y_ratio > 1.0 { y_ratio } else { 1.0 }
+    let y_support = kernel_radius(filter) * y_scale
+
+    let mut dy: usize = 0
+    while dy < dh {
+        let center = ((dy as f64) + 0.5) * y_ratio - 0.5
+        let top_f = (center - y_support).floor()
+        let bot_f = (center + y_support).ceil()
+        let top: usize = if top_f < 0.0 { 0 as usize } else { top_f as usize }
+        let bot = if bot_f >= (sh as f64) { sh - 1 } else { bot_f as usize }
+
+        let mut weights = List<f64>.new()
+        let mut wsum = 0.0
+        let mut sy = top
+        while sy <= bot {
+            let w = kernel_weight(filter, ((sy as f64) - center) / y_scale)
+            weights.push(w)
+            wsum = wsum + w
+            sy = sy + 1
+        }
+        let inv_w = if wsum != 0.0 { 1.0 / wsum } else { 1.0 }
+
+        let mut x: usize = 0
+        while x < dw {
+            let dst_base = (dy * dw + x) * bpp
+            let mut c: usize = 0
+            while c < bpp {
+                let mut acc = 0.0
+                let mut k: usize = 0
+                let mut sy2 = top
+                while sy2 <= bot {
+                    acc = acc + horiz[(sy2 * dw + x) * bpp + c] * weights[k]
+                    k = k + 1
+                    sy2 = sy2 + 1
+                }
+                out[dst_base + c] = clamp_u8(acc * inv_w)
+                c = c + 1
+            }
+            x = x + 1
+        }
+        dy = dy + 1
+    }
+
+    Result.Ok(Image { width: new_width, height: new_height, color_type: img.color_type, data: out })
+}
+
+/// Crop a rectangular region `(x, y, width, height)` out of `img`.
+fn crop(img: &Image, x: u32, y: u32, width: u32, height: u32): Result<Image, ImageError> {
+    if width == 0 || height == 0 {
+        return Result.Err(ImageError.InvalidParameter(String.from("crop dimensions must be non-zero")))
+    }
+    if (x as u64) + (width as u64) > (img.width as u64) || (y as u64) + (height as u64) > (img.height as u64) {
+        return Result.Err(
+            ImageError.InvalidParameter(
+                format(
+                    "crop region ({}, {}, {}x{}) out of bounds for {}x{} image",
+                    x,
+                    y,
+                    width,
+                    height,
+                    img.width,
+                    img.height,
+                ),
+            ),
+        )
+    }
+    let bpp = img.color_type.bytes_per_pixel()
+    let mut out = List<u8>.with_capacity((width as usize) * (height as usize) * bpp)
+    let mut row: u32 = 0
+    while row < height {
+        let src_row_start = (((y + row) as usize) * (img.width as usize) + (x as usize)) * bpp
+        let row_bytes = (width as usize) * bpp
+        let mut i: usize = 0
+        while i < row_bytes {
+            out.push(img.data[src_row_start + i])
+            i = i + 1
+        }
+        row = row + 1
+    }
+    Result.Ok(Image { width: width, height: height, color_type: img.color_type, data: out })
+}
+
+/// Mirror `img` left-to-right.
+fn flip_horizontal(img: &Image): Image {
+    let bpp = img.color_type.bytes_per_pixel()
+    let w = img.width as usize
+    let h = img.height as usize
+    let mut out = List<u8>.with_capacity(w * h * bpp)
+    let mut y: usize = 0
+    while y < h {
+        let mut x: usize = 0
+        while x < w {
+            let sx = w - 1 - x
+            let idx = (y * w + sx) * bpp
+            let mut c: usize = 0
+            while c < bpp {
+                out.push(img.data[idx + c])
+                c = c + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    Image { width: img.width, height: img.height, color_type: img.color_type, data: out }
+}
+
+/// Mirror `img` top-to-bottom.
+fn flip_vertical(img: &Image): Image {
+    let bpp = img.color_type.bytes_per_pixel()
+    let row_bytes = (img.width as usize) * bpp
+    let h = img.height as usize
+    let mut out = List<u8>.with_capacity(row_bytes * h)
+    let mut y: usize = 0
+    while y < h {
+        let sy = h - 1 - y
+        let base = sy * row_bytes
+        let mut i: usize = 0
+        while i < row_bytes {
+            out.push(img.data[base + i])
+            i = i + 1
+        }
+        y = y + 1
+    }
+    Image { width: img.width, height: img.height, color_type: img.color_type, data: out }
+}
+
+/// Rotate `img` 90 degrees clockwise.
+fn rotate90(img: &Image): Image {
+    let bpp = img.color_type.bytes_per_pixel()
+    let sw = img.width as usize
+    let sh = img.height as usize
+    let mut out = List<u8>.with_capacity(sw * sh * bpp)
+    let mut dy: usize = 0
+    while dy < sw {
+        let mut dx: usize = 0
+        while dx < sh {
+            let sx = dy
+            let sy = sh - 1 - dx
+            let idx = (sy * sw + sx) * bpp
+            let mut c: usize = 0
+            while c < bpp {
+                out.push(img.data[idx + c])
+                c = c + 1
+            }
+            dx = dx + 1
+        }
+        dy = dy + 1
+    }
+    Image { width: img.height, height: img.width, color_type: img.color_type, data: out }
+}
+
+/// Rotate `img` 180 degrees.
+fn rotate180(img: &Image): Image {
+    let bpp = img.color_type.bytes_per_pixel()
+    let total = (img.width as usize) * (img.height as usize)
+    let mut out = List<u8>.with_capacity(total * bpp)
+    let mut i: usize = 0
+    while i < total {
+        let si = total - 1 - i
+        let idx = si * bpp
+        let mut c: usize = 0
+        while c < bpp {
+            out.push(img.data[idx + c])
+            c = c + 1
+        }
+        i = i + 1
+    }
+    Image { width: img.width, height: img.height, color_type: img.color_type, data: out }
+}
+
+/// Rotate `img` 270 degrees clockwise (90 degrees counter-clockwise).
+fn rotate270(img: &Image): Image {
+    let bpp = img.color_type.bytes_per_pixel()
+    let sw = img.width as usize
+    let sh = img.height as usize
+    let mut out = List<u8>.with_capacity(sw * sh * bpp)
+    let mut dy: usize = 0
+    while dy < sw {
+        let mut dx: usize = 0
+        while dx < sh {
+            let sx = sw - 1 - dy
+            let sy = dx
+            let idx = (sy * sw + sx) * bpp
+            let mut c: usize = 0
+            while c < bpp {
+                out.push(img.data[idx + c])
+                c = c + 1
+            }
+            dx = dx + 1
+        }
+        dy = dy + 1
+    }
+    Image { width: img.height, height: img.width, color_type: img.color_type, data: out }
+}
+
+/// Fill a rectangle `(x, y, width, height)` in `img` with `color` (alpha-blended).
+fn fill_rect(img: &mut Image, x: u32, y: u32, width: u32, height: u32, color: Rgba) {
+    let mut dy: u32 = 0
+    while dy < height {
+        let py = y + dy
+        if py >= img.height {
+            break
+        }
+        let mut dx: u32 = 0
+        while dx < width {
+            let px = x + dx
+            if px >= img.width {
+                break
+            }
+            img.blend_pixel(px, py, color)
+            dx = dx + 1
+        }
+        dy = dy + 1
+    }
+}
+
+/// Alpha-composite `top` onto `bottom` at offset `(x, y)`.
+fn overlay(bottom: &mut Image, top: &Image, x: i32, y: i32) {
+    let mut ty: u32 = 0
+    while ty < top.height {
+        let by = y + (ty as i32)
+        if by >= 0 && (by as u32) < bottom.height {
+            let mut tx: u32 = 0
+            while tx < top.width {
+                let bx = x + (tx as i32)
+                if bx >= 0 && (bx as u32) < bottom.width {
+                    match top.get_pixel(tx, ty) {
+                        Option.Some(px) => bottom.blend_pixel(bx as u32, by as u32, px),
+                        Option.None => {}
+                    }
+                }
+                tx = tx + 1
+            }
+        }
+        ty = ty + 1
+    }
+}

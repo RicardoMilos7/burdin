@@ -1,0 +1,187 @@
+use ops.{Filter, crop, fill_rect, flip_horizontal, flip_vertical, overlay, resize, rotate180, rotate270, rotate90}
+
+/// Image decoding, encoding, format detection, and processing in pure Burdin.
+///
+/// Supports PNG, baseline JPEG, GIF (including animations), lossless WebP,
+/// BMP, ICO/CUR, QOI, PNM (P1–P7), and baseline TIFF, plus resizing, cropping,
+/// geometric transforms, and color conversion.
+
+use bmp.{decode_bmp, encode_bmp}
+use color.{ColorType, Rgb, Rgba, clamp_u8, linear_to_srgb, rgb_to_luma_bt601, rgb_to_luma_bt709, srgb_to_linear}
+use errors.ImageError
+use gif.{GifAnimation, GifFrame, decode_gif, decode_gif_animation, encode_gif, encode_gif_animation}
+use ico.{IcoEntry, decode_ico, decode_ico_entries, encode_ico}
+use image.{Image, Limits}
+use jpeg.{decode_jpeg, encode_jpeg}
+use png.{decode_png, encode_png}
+use pnm.{decode_pnm, encode_pnm}
+use qoi.{decode_qoi, encode_qoi}
+use tiff.{decode_tiff, encode_tiff}
+use webp.{decode_webp, encode_webp}
+
+/// Supported image file formats.
+enum Format : Copy, Clone, Eq, Debug {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Bmp,
+    Ico,
+    Qoi,
+    Pnm,
+    Tiff,
+}
+
+/// Detect the image format from magic bytes at the start of `data`.
+fn detect_format(data: [u8]): Option<Format> {
+    if data.len() >= 8
+        && data[0] == 137
+        && data[1] == 80
+        && data[2] == 78
+        && data[3] == 71
+        && data[4] == 13
+        && data[5] == 10
+        && data[6] == 26
+        && data[7] == 10 {
+        return Option.Some(Format.Png)
+    }
+    if data.len() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+        return Option.Some(Format.Jpeg)
+    }
+    if data.len() >= 6
+        && data[0] == 71
+        && data[1] == 73
+        && data[2] == 70
+        && data[3] == 56
+        && (data[4] == 55 || data[4] == 57)
+        && data[5] == 97 {
+        return Option.Some(Format.Gif)
+    }
+    if data.len() >= 12
+        && data[0] == 82
+        && data[1] == 73
+        && data[2] == 70
+        && data[3] == 70
+        && data[8] == 87
+        && data[9] == 69
+        && data[10] == 66
+        && data[11] == 80 {
+        return Option.Some(Format.Webp)
+    }
+    if data.len() >= 2 && data[0] == 66 && data[1] == 77 {
+        return Option.Some(Format.Bmp)
+    }
+    if data.len() >= 4 && data[0] == 0 && data[1] == 0 && (data[2] == 1 || data[2] == 2) && data[3] == 0 {
+        return Option.Some(Format.Ico)
+    }
+    if data.len() >= 4 && data[0] == 113 && data[1] == 111 && data[2] == 105 && data[3] == 102 {
+        return Option.Some(Format.Qoi)
+    }
+    if data.len() >= 2 && data[0] == 80 && data[1] >= 49 && data[1] <= 55 {
+        return Option.Some(Format.Pnm)
+    }
+    if data.len() >= 4
+        && (
+            (data[0] == 73 && data[1] == 73 && data[2] == 42 && data[3] == 0)
+                || (data[0] == 77 && data[1] == 77 && data[2] == 0 && data[3] == 42)
+        ) {
+        return Option.Some(Format.Tiff)
+    }
+    Option.None
+}
+
+/// Detect the format from `data` and decode it using `Limits.default()`.
+fn decode(data: [u8]): Result<Image, ImageError> {
+    decode_with_limits(data, Limits.default())
+}
+
+/// Detect the format from `data` and decode it using custom `limits`.
+fn decode_with_limits(data: [u8], limits: Limits): Result<Image, ImageError> {
+    match detect_format(data) {
+        Option.Some(fmt) => decode_format(data, fmt, limits),
+        Option.None => Result.Err(ImageError.InvalidData(String.from("unrecognized image format"))),
+    }
+}
+
+/// Decode `data` using an explicit `format` and `limits`.
+fn decode_format(data: [u8], format: Format, limits: Limits): Result<Image, ImageError> {
+    match format {
+        Format.Png => decode_png(data, limits),
+        Format.Jpeg => decode_jpeg(data, limits),
+        Format.Gif => decode_gif(data, limits),
+        Format.Webp => decode_webp(data, limits),
+        Format.Bmp => decode_bmp(data, limits),
+        Format.Ico => decode_ico(data, limits),
+        Format.Qoi => decode_qoi(data, limits),
+        Format.Pnm => decode_pnm(data, limits),
+        Format.Tiff => decode_tiff(data, limits),
+    }
+}
+
+/// Encode `img` into `format` (using quality 85 for JPEG).
+fn encode(img: &Image, format: Format): Result<List<u8>, ImageError> {
+    match format {
+        Format.Png => encode_png(img),
+        Format.Jpeg => encode_jpeg(img, 85),
+        Format.Gif => encode_gif(img),
+        Format.Webp => encode_webp(img),
+        Format.Bmp => encode_bmp(img),
+        Format.Ico => encode_ico(img),
+        Format.Qoi => encode_qoi(img),
+        Format.Pnm => encode_pnm(img),
+        Format.Tiff => encode_tiff(img),
+    }
+}
+
+/// Read an image file from disk and decode it using `Limits.default()`.
+fn open(path: str): Result<Image, ImageError> {
+    match fs.read(path) {
+        Result.Ok(bytes) => decode(bytes.as_slice()),
+        Result.Err(err) => Result.Err(ImageError.Io(format("failed to read '{}': {:?}", path, err))),
+    }
+}
+
+/// Infer a `Format` from a file path extension.
+fn format_from_path(path: str): Option<Format> {
+    let lower = path.to_lowercase()
+    if lower.ends_with(".png") {
+        Option.Some(Format.Png)
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Option.Some(Format.Jpeg)
+    } else if lower.ends_with(".gif") {
+        Option.Some(Format.Gif)
+    } else if lower.ends_with(".webp") {
+        Option.Some(Format.Webp)
+    } else if lower.ends_with(".bmp") {
+        Option.Some(Format.Bmp)
+    } else if lower.ends_with(".ico") || lower.ends_with(".cur") {
+        Option.Some(Format.Ico)
+    } else if lower.ends_with(".qoi") {
+        Option.Some(Format.Qoi)
+    } else if lower.ends_with(".ppm")
+        || lower.ends_with(".pgm")
+        || lower.ends_with(".pbm")
+        || lower.ends_with(".pam")
+        || lower.ends_with(".pnm") {
+        Option.Some(Format.Pnm)
+    } else if lower.ends_with(".tif") || lower.ends_with(".tiff") {
+        Option.Some(Format.Tiff)
+    } else {
+        Option.None
+    }
+}
+
+/// Encode `img` according to `path`'s extension and write it to disk.
+fn save(img: &Image, path: str): Result<(), ImageError> {
+    let fmt = match format_from_path(path) {
+        Option.Some(f) => f,
+        Option.None => {
+            return Result.Err(ImageError.InvalidParameter(format("cannot infer image format from '{}'", path)))
+        }
+    }
+    let bytes = encode(img, fmt)?
+    match fs.write(path, bytes.as_slice()) {
+        Result.Ok(()) => Result.Ok(()),
+        Result.Err(err) => Result.Err(ImageError.Io(format("failed to write '{}': {:?}", path, err))),
+    }
+}

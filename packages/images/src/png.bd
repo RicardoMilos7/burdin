@@ -1,0 +1,519 @@
+use color.ColorType
+use errors.ImageError
+use image.{Image, Limits}
+use zlib.{crc32, zlib_compress, zlib_decompress}
+
+priv fn read_u32_be(data: [u8], pos: usize): u32 {
+    ((data[pos] as u32) << 24) | ((data[pos + 1] as u32) << 16) | ((data[pos + 2] as u32) << 8) | (data[pos + 3] as u32)
+}
+
+priv fn push_u32_be(out: &mut List<u8>, v: u32) {
+    out.push(((v >> 24) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push((v & 0xFF) as u8)
+}
+
+priv fn paeth_predictor(a: u8, b: u8, c: u8): u8 {
+    let ai = a as i32
+    let bi = b as i32
+    let ci = c as i32
+    let p = ai + bi - ci
+    let pa = if p >= ai { p - ai } else { ai - p }
+    let pb = if p >= bi { p - bi } else { bi - p }
+    let pc = if p >= ci { p - ci } else { ci - p }
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
+}
+
+priv fn unfilter_scanline(
+    filter: u8,
+    raw: [u8],
+    prev: [u8],
+    bpp: usize,
+    out: &mut List<u8>,
+): Result<(), ImageError> {
+    let n = raw.len()
+    let mut i: usize = 0
+    if filter == 0 {
+        while i < n {
+            out.push(raw[i])
+            i = i + 1
+        }
+    } else if filter == 1 {
+        while i < n {
+            let a = if i >= bpp { out[out.len() - bpp] } else { 0 }
+            out.push(((raw[i] as u32 + a as u32) & 0xFF) as u8)
+            i = i + 1
+        }
+    } else if filter == 2 {
+        while i < n {
+            let b = if prev.len() > 0 { prev[i] } else { 0 }
+            out.push(((raw[i] as u32 + b as u32) & 0xFF) as u8)
+            i = i + 1
+        }
+    } else if filter == 3 {
+        while i < n {
+            let a = if i >= bpp { out[out.len() - bpp] as u32 } else { 0 }
+            let b = if prev.len() > 0 { prev[i] as u32 } else { 0 }
+            let avg = (a + b) >> 1
+            out.push(((raw[i] as u32 + avg) & 0xFF) as u8)
+            i = i + 1
+        }
+    } else if filter == 4 {
+        while i < n {
+            let a = if i >= bpp { out[out.len() - bpp] } else { 0 }
+            let b = if prev.len() > 0 { prev[i] } else { 0 }
+            let c = if prev.len() > 0 && i >= bpp { prev[i - bpp] } else { 0 }
+            let p = paeth_predictor(a, b, c) as u32
+            out.push(((raw[i] as u32 + p) & 0xFF) as u8)
+            i = i + 1
+        }
+    } else {
+        return Result.Err(ImageError.InvalidData(format("invalid PNG filter type {}", filter)))
+    }
+    Result.Ok(())
+}
+
+priv fn convert_scanline_pixels(
+    scan: [u8],
+    width: usize,
+    bit_depth: u8,
+    png_color_type: u8,
+    palette: [u8],
+    trns: [u8],
+    out_color_type: ColorType,
+    out: &mut List<u8>,
+): Result<(), ImageError> {
+    let mut x: usize = 0
+    while x < width {
+        if png_color_type == 0 {
+            // Grayscale (1, 2, 4, 8, 16 bit)
+            let v: u8 = if bit_depth == 8 {
+                scan[x]
+            } else if bit_depth == 16 {
+                scan[x * 2]
+            } else {
+                let ppb = 8 / (bit_depth as usize)
+                let byte = scan[x / ppb]
+                let shift = (ppb - 1 - (x % ppb)) * (bit_depth as usize)
+                let mask = ((1 as u32) << (bit_depth as u32)) - 1
+                let sample = ((byte as u32) >> (shift as u32)) & mask
+                ((sample * 255) / mask) as u8
+            }
+            out.push(v)
+            if out_color_type == ColorType.GrayAlpha8 {
+                let mut a: u8 = 255
+                if trns.len() >= 2 {
+                    let tv = if bit_depth == 16 { trns[0] } else { trns[1] }
+                    if v == tv {
+                        a = 0
+                    }
+                }
+                out.push(a)
+            }
+        } else if png_color_type == 2 {
+            // Truecolor RGB (8 or 16 bit)
+            let (r, g, b) = if bit_depth == 16 {
+                (scan[x * 6], scan[x * 6 + 2], scan[x * 6 + 4])
+            } else {
+                (scan[x * 3], scan[x * 3 + 1], scan[x * 3 + 2])
+            }
+            out.push(r)
+            out.push(g)
+            out.push(b)
+            if out_color_type == ColorType.Rgba8 {
+                let mut a: u8 = 255
+                if trns.len() >= 6 {
+                    let tr = if bit_depth == 16 { trns[0] } else { trns[1] }
+                    let tg = if bit_depth == 16 { trns[2] } else { trns[3] }
+                    let tb = if bit_depth == 16 { trns[4] } else { trns[5] }
+                    if r == tr && g == tg && b == tb {
+                        a = 0
+                    }
+                }
+                out.push(a)
+            }
+        } else if png_color_type == 3 {
+            // Indexed palette (1, 2, 4, 8 bit)
+            let idx: usize = if bit_depth == 8 {
+                scan[x] as usize
+            } else {
+                let ppb = 8 / (bit_depth as usize)
+                let byte = scan[x / ppb]
+                let shift = (ppb - 1 - (x % ppb)) * (bit_depth as usize)
+                let mask = ((1 as u32) << (bit_depth as u32)) - 1
+                (((byte as u32) >> (shift as u32)) & mask) as usize
+            }
+            if idx * 3 + 2 >= palette.len() {
+                return Result.Err(ImageError.InvalidData(String.from("PNG palette index out of range")))
+            }
+            out.push(palette[idx * 3])
+            out.push(palette[idx * 3 + 1])
+            out.push(palette[idx * 3 + 2])
+            if out_color_type == ColorType.Rgba8 {
+                let a = if idx < trns.len() { trns[idx] } else { 255 }
+                out.push(a)
+            }
+        } else if png_color_type == 4 {
+            // Grayscale + Alpha (8 or 16 bit)
+            if bit_depth == 16 {
+                out.push(scan[x * 4])
+                out.push(scan[x * 4 + 2])
+            } else {
+                out.push(scan[x * 2])
+                out.push(scan[x * 2 + 1])
+            }
+        } else if png_color_type == 6 {
+            // RGBA (8 or 16 bit)
+            if bit_depth == 16 {
+                out.push(scan[x * 8])
+                out.push(scan[x * 8 + 2])
+                out.push(scan[x * 8 + 4])
+                out.push(scan[x * 8 + 6])
+            } else {
+                out.push(scan[x * 4])
+                out.push(scan[x * 4 + 1])
+                out.push(scan[x * 4 + 2])
+                out.push(scan[x * 4 + 3])
+            }
+        } else {
+            return Result.Err(ImageError.InvalidData(format("unsupported PNG color type {}", png_color_type)))
+        }
+        x = x + 1
+    }
+    Result.Ok(())
+}
+
+/// Decode a PNG image with the given `limits`.
+fn decode_png(data: [u8], limits: Limits): Result<Image, ImageError> {
+    if data.len() < 8 {
+        return Result.Err(ImageError.UnexpectedEof(String.from("PNG too short")))
+    }
+    if data[0] != 137
+        || data[1] != 80
+        || data[2] != 78
+        || data[3] != 71
+        || data[4] != 13
+        || data[5] != 10
+        || data[6] != 26
+        || data[7] != 10 {
+        return Result.Err(ImageError.InvalidData(String.from("invalid PNG signature")))
+    }
+
+    let mut pos: usize = 8
+    let mut width: u32 = 0
+    let mut height: u32 = 0
+    let mut bit_depth: u8 = 0
+    let mut png_ct: u8 = 0
+    let mut interlace: u8 = 0
+    let mut seen_ihdr = false
+    let mut seen_iend = false
+    let mut palette = List<u8>.new()
+    let mut trns = List<u8>.new()
+    let mut idat = List<u8>.new()
+
+    while pos + 12 <= data.len() {
+        let chunk_len = read_u32_be(data, pos) as usize
+        let c0 = data[pos + 4]
+        let c1 = data[pos + 5]
+        let c2 = data[pos + 6]
+        let c3 = data[pos + 7]
+        let data_start = pos + 8
+        let data_end = data_start + chunk_len
+        if data_end + 4 > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated PNG chunk")))
+        }
+
+        if c0 == 73 && c1 == 72 && c2 == 68 && c3 == 82 {
+            // IHDR
+            if chunk_len != 13 {
+                return Result.Err(ImageError.InvalidData(String.from("invalid IHDR chunk length")))
+            }
+            width = read_u32_be(data, data_start)
+            height = read_u32_be(data, data_start + 4)
+            bit_depth = data[data_start + 8]
+            png_ct = data[data_start + 9]
+            let comp = data[data_start + 10]
+            let filt = data[data_start + 11]
+            interlace = data[data_start + 12]
+            if comp != 0 || filt != 0 || (interlace != 0 && interlace != 1) {
+                return Result.Err(ImageError.InvalidData(String.from("invalid IHDR compression/filter/interlace")))
+            }
+            seen_ihdr = true
+        } else if c0 == 80 && c1 == 76 && c2 == 84 && c3 == 69 {
+            // PLTE
+            let mut i: usize = 0
+            while i < chunk_len {
+                palette.push(data[data_start + i])
+                i = i + 1
+            }
+        } else if c0 == 116 && c1 == 82 && c2 == 78 && c3 == 83 {
+            // tRNS
+            let mut i: usize = 0
+            while i < chunk_len {
+                trns.push(data[data_start + i])
+                i = i + 1
+            }
+        } else if c0 == 73 && c1 == 68 && c2 == 65 && c3 == 84 {
+            // IDAT
+            let mut i: usize = 0
+            while i < chunk_len {
+                idat.push(data[data_start + i])
+                i = i + 1
+            }
+        } else if c0 == 73 && c1 == 69 && c2 == 78 && c3 == 68 {
+            // IEND
+            seen_iend = true
+            break
+        }
+        pos = data_end + 4
+    }
+
+    if !seen_ihdr {
+        return Result.Err(ImageError.InvalidData(String.from("missing IHDR chunk in PNG")))
+    }
+    if !seen_iend {
+        return Result.Err(ImageError.UnexpectedEof(String.from("missing IEND chunk in PNG")))
+    }
+
+    let out_ct = if png_ct == 0 {
+        if trns.len() > 0 {
+            ColorType.GrayAlpha8
+        } else {
+            ColorType.Gray8
+        }
+    } else if png_ct == 2 {
+        if trns.len() > 0 {
+            ColorType.Rgba8
+        } else {
+            ColorType.Rgb8
+        }
+    } else if png_ct == 3 {
+        if trns.len() > 0 {
+            ColorType.Rgba8
+        } else {
+            ColorType.Rgb8
+        }
+    } else if png_ct == 4 {
+        ColorType.GrayAlpha8
+    } else if png_ct == 6 {
+        ColorType.Rgba8
+    } else {
+        return Result.Err(ImageError.InvalidData(format("invalid PNG color type {}", png_ct)))
+    }
+
+    limits.check(width, height, out_ct.bytes_per_pixel())?
+
+    let samples_per_pixel: usize = if png_ct == 0 || png_ct == 3 {
+        1
+    } else if png_ct == 2 {
+        3
+    } else if png_ct == 4 {
+        2
+    } else {
+        4
+    }
+    let bits_per_pixel = samples_per_pixel * (bit_depth as usize)
+    let filter_bpp: usize = if bits_per_pixel < 8 { 1 as usize } else { bits_per_pixel / 8 }
+
+    // Upper bound on decompressed IDAT size
+    let max_raw = ((width as usize) * (height as usize) * filter_bpp) + (height as usize) * 8 + 1024
+    let raw = zlib_decompress(idat.as_slice(), max_raw)?
+
+    let w = width as usize
+    let h = height as usize
+    let out_bpp = out_ct.bytes_per_pixel()
+
+    if interlace == 0 {
+        let row_bytes = (w * bits_per_pixel + 7) / 8
+        let mut pixels = List<u8>.with_capacity(w * h * out_bpp)
+        let mut prev_scan = List<u8>.new()
+        let mut rpos: usize = 0
+        let mut y: usize = 0
+        while y < h {
+            if rpos + 1 + row_bytes > raw.len() {
+                return Result.Err(ImageError.UnexpectedEof(String.from("truncated PNG scanline data")))
+            }
+            let filter = raw[rpos]
+            rpos = rpos + 1
+            let mut cur_scan = List<u8>.with_capacity(row_bytes)
+            unfilter_scanline(
+                filter,
+                raw.as_slice()[rpos..rpos + row_bytes],
+                prev_scan.as_slice(),
+                filter_bpp,
+                &mut cur_scan,
+            )?
+            rpos = rpos + row_bytes
+            convert_scanline_pixels(
+                cur_scan.as_slice(),
+                w,
+                bit_depth,
+                png_ct,
+                palette.as_slice(),
+                trns.as_slice(),
+                out_ct,
+                &mut pixels,
+            )?
+            prev_scan = cur_scan
+            y = y + 1
+        }
+        return Result.Ok(Image { width: width, height: height, color_type: out_ct, data: pixels })
+    }
+
+    // Adam7 interlacing (7 passes)
+    let x_start: [usize; 7] = [0, 4, 0, 2, 0, 1, 0]
+    let y_start: [usize; 7] = [0, 0, 4, 0, 2, 0, 1]
+    let x_step: [usize; 7] = [8, 8, 4, 4, 2, 2, 1]
+    let y_step: [usize; 7] = [8, 8, 8, 4, 4, 2, 2]
+
+    let mut pixels = List<u8>.with_capacity(w * h * out_bpp)
+    let mut pi: usize = 0
+    while pi < w * h * out_bpp {
+        pixels.push(0)
+        pi = pi + 1
+    }
+
+    let mut rpos: usize = 0
+    let mut pass: usize = 0
+    while pass < 7 {
+        if x_start[pass] < w && y_start[pass] < h {
+            let pw = (w - x_start[pass] + x_step[pass] - 1) / x_step[pass]
+            let ph = (h - y_start[pass] + y_step[pass] - 1) / y_step[pass]
+            let row_bytes = (pw * bits_per_pixel + 7) / 8
+            let mut prev_scan = List<u8>.new()
+            let mut py: usize = 0
+            while py < ph {
+                if rpos + 1 + row_bytes > raw.len() {
+                    return Result.Err(ImageError.UnexpectedEof(String.from("truncated Adam7 PNG scanline")))
+                }
+                let filter = raw[rpos]
+                rpos = rpos + 1
+                let mut cur_scan = List<u8>.with_capacity(row_bytes)
+                unfilter_scanline(
+                    filter,
+                    raw.as_slice()[rpos..rpos + row_bytes],
+                    prev_scan.as_slice(),
+                    filter_bpp,
+                    &mut cur_scan,
+                )?
+                rpos = rpos + row_bytes
+
+                let mut row_pixels = List<u8>.with_capacity(pw * out_bpp)
+                convert_scanline_pixels(
+                    cur_scan.as_slice(),
+                    pw,
+                    bit_depth,
+                    png_ct,
+                    palette.as_slice(),
+                    trns.as_slice(),
+                    out_ct,
+                    &mut row_pixels,
+                )?
+                let dy = y_start[pass] + py * y_step[pass]
+                let mut px: usize = 0
+                while px < pw {
+                    let dx = x_start[pass] + px * x_step[pass]
+                    let dst_idx = (dy * w + dx) * out_bpp
+                    let src_idx = px * out_bpp
+                    let mut c: usize = 0
+                    while c < out_bpp {
+                        pixels[dst_idx + c] = row_pixels[src_idx + c]
+                        c = c + 1
+                    }
+                    px = px + 1
+                }
+                prev_scan = cur_scan
+                py = py + 1
+            }
+        }
+        pass = pass + 1
+    }
+
+    Result.Ok(Image { width: width, height: height, color_type: out_ct, data: pixels })
+}
+
+priv fn write_png_chunk(out: &mut List<u8>, tag: [u8], payload: [u8]) {
+    push_u32_be(out, payload.len() as u32)
+    let start = out.len()
+    out.push(tag[0])
+    out.push(tag[1])
+    out.push(tag[2])
+    out.push(tag[3])
+    let mut i: usize = 0
+    while i < payload.len() {
+        out.push(payload[i])
+        i = i + 1
+    }
+    let check = crc32(out.as_slice()[start..out.len()])
+    push_u32_be(out, check)
+}
+
+/// Encode `img` as a valid PNG byte stream.
+fn encode_png(img: &Image): Result<List<u8>, ImageError> {
+    let png_ct: u8 = match img.color_type {
+        ColorType.Gray8 => 0,
+        ColorType.Rgb8 => 2,
+        ColorType.GrayAlpha8 => 4,
+        ColorType.Rgba8 => 6,
+    }
+    let bpp = img.color_type.bytes_per_pixel()
+    let row_bytes = (img.width as usize) * bpp
+    let h = img.height as usize
+
+    // Build filtered scanlines (Sub filter on row > 0 or None filter)
+    let mut raw = List<u8>.with_capacity(h * (row_bytes + 1))
+    let mut y: usize = 0
+    while y < h {
+        raw.push(0) // Filter type 0 (None)
+        let base = y * row_bytes
+        let mut x: usize = 0
+        while x < row_bytes {
+            raw.push(img.data[base + x])
+            x = x + 1
+        }
+        y = y + 1
+    }
+
+    let compressed = zlib_compress(raw.as_slice())
+
+    let mut out = List<u8>.with_capacity(compressed.len() + 64)
+    // PNG signature
+    out.push(137)
+    out.push(80)
+    out.push(78)
+    out.push(71)
+    out.push(13)
+    out.push(10)
+    out.push(26)
+    out.push(10)
+
+    // IHDR
+    let mut ihdr = List<u8>.with_capacity(13)
+    push_u32_be(&mut ihdr, img.width)
+    push_u32_be(&mut ihdr, img.height)
+    ihdr.push(8) // bit depth
+    ihdr.push(png_ct)
+    ihdr.push(0) // compression
+    ihdr.push(0) // filter
+    ihdr.push(0) // interlace
+    let ihdr_tag: [u8; 4] = [73, 72, 68, 82]
+    write_png_chunk(&mut out, ihdr_tag[0..4], ihdr.as_slice())
+
+    // IDAT
+    let idat_tag: [u8; 4] = [73, 68, 65, 84]
+    write_png_chunk(&mut out, idat_tag[0..4], compressed.as_slice())
+
+    // IEND
+    let iend_tag: [u8; 4] = [73, 69, 78, 68]
+    let empty: [u8; 0] = []
+    write_png_chunk(&mut out, iend_tag[0..4], empty[0..0])
+
+    Result.Ok(out)
+}

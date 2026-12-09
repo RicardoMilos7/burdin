@@ -1,0 +1,1512 @@
+use color.{ColorType, clamp_u8}
+use errors.ImageError
+use image.{Image, Limits}
+
+// Zigzag order mapping: zigzag index -> natural 8x8 index
+priv fn zigzag_to_natural(i: usize): usize {
+    let table: [usize; 64] = [
+        0,
+        1,
+        8,
+        16,
+        9,
+        2,
+        3,
+        10,
+        17,
+        24,
+        32,
+        25,
+        18,
+        11,
+        4,
+        5,
+        12,
+        19,
+        26,
+        33,
+        40,
+        48,
+        41,
+        34,
+        27,
+        20,
+        13,
+        6,
+        7,
+        14,
+        21,
+        28,
+        35,
+        42,
+        49,
+        56,
+        57,
+        50,
+        43,
+        36,
+        29,
+        22,
+        15,
+        23,
+        30,
+        37,
+        44,
+        51,
+        58,
+        59,
+        52,
+        45,
+        38,
+        31,
+        39,
+        46,
+        53,
+        60,
+        61,
+        54,
+        47,
+        55,
+        62,
+        63,
+    ]
+    table[i]
+}
+
+priv fn read_u16_be(data: [u8], pos: usize): u16 {
+    ((data[pos] as u16) << 8) | (data[pos + 1] as u16)
+}
+
+priv fn push_u16_be(out: &mut List<u8>, v: u16) {
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push((v & 0xFF) as u8)
+}
+
+priv struct JpegHuffTable {
+    counts: List<u32>,
+    symbols: List<u8>,
+    valid: bool,
+}
+
+JpegHuffTable {
+    fn empty(): JpegHuffTable {
+        let mut counts = List<u32>.with_capacity(17)
+        let mut i: usize = 0
+        while i < 17 {
+            counts.push(0)
+            i = i + 1
+        }
+        JpegHuffTable { counts: counts, symbols: List<u8>.new(), valid: false }
+    }
+}
+
+priv struct JpegBitReader {
+    data: List<u8>,
+    pos: usize,
+    bit_buf: u32,
+    bit_count: u32,
+}
+
+JpegBitReader {
+    fn new(src: [u8], start: usize): JpegBitReader {
+        let mut copy = List<u8>.with_capacity(src.len() - start)
+        let mut i = start
+        while i < src.len() {
+            copy.push(src[i])
+            i = i + 1
+        }
+        JpegBitReader { data: copy, pos: 0, bit_buf: 0, bit_count: 0 }
+    }
+
+    fn next_byte(&mut self): Result<u8, ImageError> {
+        if self.pos >= self.data.len() {
+            return Result.Ok(0)
+        }
+        let b = self.data[self.pos]
+        self.pos = self.pos + 1
+        if b == 0xFF {
+            if self.pos < self.data.len() {
+                let next = self.data[self.pos]
+                if next == 0x00 {
+                    // Byte stuffing: 0xFF 0x00 -> literal 0xFF
+                    self.pos = self.pos + 1
+                    return Result.Ok(0xFF)
+                }
+                // Marker encountered; step back so caller can inspect
+                self.pos = self.pos - 1
+                return Result.Ok(0)
+            }
+        }
+        Result.Ok(b)
+    }
+
+    fn read_bit(&mut self): Result<u32, ImageError> {
+        if self.bit_count == 0 {
+            let b = self.next_byte()?
+            self.bit_buf = b as u32
+            self.bit_count = 8
+        }
+        self.bit_count = self.bit_count - 1
+        Result.Ok((self.bit_buf >> self.bit_count) & 1)
+    }
+
+    fn read_bits(&mut self, n: u32): Result<u32, ImageError> {
+        let mut val: u32 = 0
+        let mut i: u32 = 0
+        while i < n {
+            val = (val << 1) | self.read_bit()?
+            i = i + 1
+        }
+        Result.Ok(val)
+    }
+
+    fn align_byte(&mut self) {
+        self.bit_count = 0
+        self.bit_buf = 0
+    }
+
+    fn decode_huff(&mut self, table: &JpegHuffTable): Result<u8, ImageError> {
+        if !table.valid {
+            return Result.Err(ImageError.InvalidData(String.from("missing JPEG Huffman table")))
+        }
+        let mut code: i32 = 0
+        let mut first: i32 = 0
+        let mut index: i32 = 0
+        let mut len: usize = 1
+        while len <= 16 {
+            let bit = self.read_bit()? as i32
+            code = (code << 1) | bit
+            let count = table.counts[len] as i32
+            if code - count < first {
+                let sym_idx = (index + (code - first)) as usize
+                if sym_idx >= table.symbols.len() {
+                    return Result.Err(ImageError.InvalidData(String.from("corrupt JPEG Huffman table")))
+                }
+                return Result.Ok(table.symbols[sym_idx])
+            }
+            index = index + count
+            first = (first + count) << 1
+            len = len + 1
+        }
+        Result.Err(ImageError.InvalidData(String.from("invalid JPEG Huffman code")))
+    }
+}
+
+priv fn extend_sign(val: u32, bits: u32): i32 {
+    if bits == 0 {
+        return 0
+    }
+    let threshold = (1 as u32) << (bits - 1)
+    if val < threshold {
+        (val as i32) - (((1 as i32) << (bits as i32)) - 1)
+    } else {
+        val as i32
+    }
+}
+
+priv fn idct_8x8(block: [i32]): List<i32> {
+    let pi = 3.14159265358979323846
+    let mut cos_tbl = List<f64>.with_capacity(64)
+    let mut u: usize = 0
+    while u < 8 {
+        let mut x: usize = 0
+        while x < 8 {
+            cos_tbl.push(((2 * x + 1) as f64 * (u as f64) * pi / 16.0).cos())
+            x = x + 1
+        }
+        u = u + 1
+    }
+
+    let c0 = 0.7071067811865475
+    // Separable 1D IDCT on rows, then columns
+    let mut tmp = List<f64>.with_capacity(64)
+    let mut i: usize = 0
+    while i < 64 {
+        tmp.push(0.0)
+        i = i + 1
+    }
+
+    let mut row: usize = 0
+    while row < 8 {
+        let mut x: usize = 0
+        while x < 8 {
+            let mut sum = 0.0
+            let mut k: usize = 0
+            while k < 8 {
+                let alpha = if k == 0 { c0 } else { 1.0 }
+                sum = sum + alpha * (block[row * 8 + k] as f64) * cos_tbl[k * 8 + x]
+                k = k + 1
+            }
+            tmp[row * 8 + x] = sum * 0.5
+            x = x + 1
+        }
+        row = row + 1
+    }
+
+    let mut out = List<i32>.with_capacity(64)
+    let mut y: usize = 0
+    while y < 8 {
+        let mut x: usize = 0
+        while x < 8 {
+            let mut sum = 0.0
+            let mut k: usize = 0
+            while k < 8 {
+                let alpha = if k == 0 { c0 } else { 1.0 }
+                sum = sum + alpha * tmp[k * 8 + x] * cos_tbl[k * 8 + y]
+                k = k + 1
+            }
+            let val = (sum * 0.5 + 128.0).round() as i32
+            let clamped = if val < 0 { 0 } else if val > 255 { 255 } else { val }
+            out.push(clamped)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    out
+}
+
+priv struct CompInfo : Copy, Clone {
+    id: u8,
+    h_samp: u8,
+    v_samp: u8,
+    qt_id: u8,
+    dc_id: u8,
+    ac_id: u8,
+}
+
+/// Decode a baseline JPEG (SOF0) image with the given `limits`.
+fn decode_jpeg(data: [u8], limits: Limits): Result<Image, ImageError> {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return Result.Err(ImageError.InvalidData(String.from("invalid JPEG SOI signature")))
+    }
+
+    let mut qtables = List<List<u16>>.new()
+    let mut qi: usize = 0
+    while qi < 4 {
+        let mut qt = List<u16>.with_capacity(64)
+        let mut k: usize = 0
+        while k < 64 {
+            qt.push(16)
+            k = k + 1
+        }
+        qtables.push(qt)
+        qi = qi + 1
+    }
+
+    let mut dc_tables = List<JpegHuffTable>.new()
+    let mut ac_tables = List<JpegHuffTable>.new()
+    let mut hi: usize = 0
+    while hi < 4 {
+        dc_tables.push(JpegHuffTable.empty())
+        ac_tables.push(JpegHuffTable.empty())
+        hi = hi + 1
+    }
+
+    let mut width: u32 = 0
+    let mut height: u32 = 0
+    let mut comps = List<CompInfo>.new()
+    let mut seen_sof = false
+    let mut restart_interval: u16 = 0
+    let mut pos: usize = 2
+
+    while pos + 1 < data.len() {
+        if data[pos] != 0xFF {
+            pos = pos + 1
+            continue
+        }
+        while pos < data.len() && data[pos] == 0xFF {
+            pos = pos + 1
+        }
+        if pos >= data.len() {
+            break
+        }
+        let marker = data[pos]
+        pos = pos + 1
+
+        if marker == 0xD9 {
+            // EOI
+            break
+        }
+        if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+            continue
+        }
+
+        if pos + 2 > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated JPEG marker length")))
+        }
+        let seg_len = read_u16_be(data, pos) as usize
+        if seg_len < 2 || pos + seg_len > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated JPEG segment")))
+        }
+        let seg_start = pos + 2
+        let seg_end = pos + seg_len
+
+        if marker == 0xDB {
+            // DQT
+            let mut p = seg_start
+            while p < seg_end {
+                let info = data[p]
+                p = p + 1
+                let prec = (info >> 4) & 0x0F
+                let tid = (info & 0x0F) as usize
+                if tid >= 4 {
+                    return Result.Err(ImageError.InvalidData(String.from("invalid DQT table id")))
+                }
+                let mut k: usize = 0
+                while k < 64 {
+                    if prec == 0 {
+                        if p >= seg_end {
+                            return Result.Err(ImageError.UnexpectedEof(String.from("truncated 8-bit DQT")))
+                        }
+                        qtables[tid][zigzag_to_natural(k)] = data[p] as u16
+                        p = p + 1
+                    } else {
+                        if p + 2 > seg_end {
+                            return Result.Err(ImageError.UnexpectedEof(String.from("truncated 16-bit DQT")))
+                        }
+                        qtables[tid][zigzag_to_natural(k)] = read_u16_be(data, p)
+                        p = p + 2
+                    }
+                    k = k + 1
+                }
+            }
+        } else if marker == 0xC4 {
+            // DHT
+            let mut p = seg_start
+            while p < seg_end {
+                let info = data[p]
+                p = p + 1
+                let cls = (info >> 4) & 0x0F
+                let tid = (info & 0x0F) as usize
+                if tid >= 4 || p + 16 > seg_end {
+                    return Result.Err(ImageError.InvalidData(String.from("invalid DHT segment")))
+                }
+                let mut counts = List<u32>.with_capacity(17)
+                counts.push(0)
+                let mut total: usize = 0
+                let mut i: usize = 0
+                while i < 16 {
+                    let c = data[p + i] as u32
+                    counts.push(c)
+                    total = total + (c as usize)
+                    i = i + 1
+                }
+                p = p + 16
+                if p + total > seg_end {
+                    return Result.Err(ImageError.UnexpectedEof(String.from("truncated DHT symbols")))
+                }
+                let mut symbols = List<u8>.with_capacity(total)
+                let mut si: usize = 0
+                while si < total {
+                    symbols.push(data[p + si])
+                    si = si + 1
+                }
+                p = p + total
+                let tbl = JpegHuffTable { counts: counts, symbols: symbols, valid: true }
+                if cls == 0 {
+                    dc_tables[tid] = tbl
+                } else {
+                    ac_tables[tid] = tbl
+                }
+            }
+        } else if marker == 0xDD {
+            // DRI
+            if seg_len >= 4 {
+                restart_interval = read_u16_be(data, seg_start)
+            }
+        } else if marker == 0xC0 {
+            // SOF0: Baseline DCT
+            if seg_len < 8 {
+                return Result.Err(ImageError.InvalidData(String.from("truncated SOF0")))
+            }
+            let precision = data[seg_start]
+            if precision != 8 {
+                return Result.Err(ImageError.Unsupported(format("JPEG precision {} not supported", precision)))
+            }
+            height = read_u16_be(data, seg_start + 1) as u32
+            width = read_u16_be(data, seg_start + 3) as u32
+            let num_comps = data[seg_start + 5] as usize
+            if num_comps != 1 && num_comps != 3 {
+                return Result.Err(ImageError.Unsupported(format("JPEG component count {} not supported", num_comps)))
+            }
+            let ct = if num_comps == 1 { ColorType.Gray8 } else { ColorType.Rgb8 }
+            limits.check(width, height, ct.bytes_per_pixel())?
+
+            comps = List<CompInfo>.new()
+            let mut ci: usize = 0
+            while ci < num_comps {
+                let base = seg_start + 6 + ci * 3
+                if base + 3 > seg_end {
+                    return Result.Err(ImageError.UnexpectedEof(String.from("truncated SOF0 component")))
+                }
+                let id = data[base]
+                let samp = data[base + 1]
+                let qt_id = data[base + 2]
+                comps.push(
+                    CompInfo {
+                        id: id,
+                        h_samp: (samp >> 4) & 0x0F,
+                        v_samp: samp & 0x0F,
+                        qt_id: qt_id,
+                        dc_id: 0,
+                        ac_id: 0,
+                    },
+                )
+                ci = ci + 1
+            }
+            seen_sof = true
+        } else if marker == 0xC2 {
+            return Result.Err(ImageError.Unsupported(String.from("progressive JPEG (SOF2) is not supported")))
+        } else if marker == 0xC3 || (marker >= 0xC9 && marker <= 0xCB) || marker == 0xC1 {
+            return Result.Err(ImageError.Unsupported(format("unsupported JPEG SOF marker 0xFF{:02X}", marker)))
+        } else if marker == 0xDA {
+            // SOS: Start of Scan
+            if !seen_sof {
+                return Result.Err(ImageError.InvalidData(String.from("SOS before SOF0")))
+            }
+            let ns = data[seg_start] as usize
+            if ns != comps.len() {
+                return Result.Err(ImageError.Unsupported(String.from("multi-scan JPEG is not supported")))
+            }
+            let mut ci: usize = 0
+            while ci < ns {
+                let base = seg_start + 1 + ci * 2
+                let cid = data[base]
+                let tdta = data[base + 1]
+                let mut k: usize = 0
+                while k < comps.len() {
+                    if comps[k].id == cid {
+                        comps[k].dc_id = (tdta >> 4) & 0x0F
+                        comps[k].ac_id = tdta & 0x0F
+                    }
+                    k = k + 1
+                }
+                ci = ci + 1
+            }
+
+            let mut max_h: u32 = 1
+            let mut max_v: u32 = 1
+            let mut k: usize = 0
+            while k < comps.len() {
+                if (comps[k].h_samp as u32) > max_h {
+                    max_h = comps[k].h_samp as u32
+                }
+                if (comps[k].v_samp as u32) > max_v {
+                    max_v = comps[k].v_samp as u32
+                }
+                k = k + 1
+            }
+
+            let mcu_w = max_h * 8
+            let mcu_h = max_v * 8
+            let mcus_x = (width + mcu_w - 1) / mcu_w
+            let mcus_y = (height + mcu_h - 1) / mcu_h
+
+            let out_ct = if comps.len() == 1 { ColorType.Gray8 } else { ColorType.Rgb8 }
+            let bpp = out_ct.bytes_per_pixel()
+            let mut pixels = List<u8>.with_capacity((width as usize) * (height as usize) * bpp)
+            let mut pi: usize = 0
+            while pi < (width as usize) * (height as usize) * bpp {
+                pixels.push(0)
+                pi = pi + 1
+            }
+
+            let mut br = JpegBitReader.new(data, seg_end)
+            let mut dc_pred = List<i32>.new()
+            let mut dci: usize = 0
+            while dci < comps.len() {
+                dc_pred.push(0)
+                dci = dci + 1
+            }
+
+            let mut mcu_count: u32 = 0
+            let mut my: u32 = 0
+            while my < mcus_y {
+                let mut mx: u32 = 0
+                while mx < mcus_x {
+                    if restart_interval > 0 && mcu_count > 0 && (mcu_count % (restart_interval as u32)) == 0 {
+                        br.align_byte()
+                        // Skip RSTm marker if present
+                        if br.pos + 1 < br.data.len() && br.data[br.pos] == 0xFF {
+                            br.pos = br.pos + 2
+                        }
+                        let mut rci: usize = 0
+                        while rci < comps.len() {
+                            dc_pred[rci] = 0
+                            rci = rci + 1
+                        }
+                    }
+
+                    // Decode all blocks in this MCU per component
+                    let mut comp_blocks = List<List<i32>>.new()
+                    let mut ci2: usize = 0
+                    while ci2 < comps.len() {
+                        let comp = comps[ci2]
+                        let nblocks = (comp.h_samp as usize) * (comp.v_samp as usize)
+                        let mut plane = List<i32>.with_capacity(nblocks * 64)
+                        let mut bi: usize = 0
+                        while bi < nblocks {
+                            let mut coeffs = List<i32>.with_capacity(64)
+                            let mut zi: usize = 0
+                            while zi < 64 {
+                                coeffs.push(0)
+                                zi = zi + 1
+                            }
+
+                            let dc_sym = br.decode_huff(&dc_tables[comp.dc_id as usize])? as u32
+                            let dc_diff = if dc_sym > 0 { extend_sign(br.read_bits(dc_sym)?, dc_sym) } else { 0 }
+                            dc_pred[ci2] = dc_pred[ci2] + dc_diff
+                            coeffs[0] = dc_pred[ci2] * (qtables[comp.qt_id as usize][0] as i32)
+
+                            let mut k_ac: usize = 1
+                            while k_ac < 64 {
+                                let ac_sym = br.decode_huff(&ac_tables[comp.ac_id as usize])?
+                                if ac_sym == 0 {
+                                    break
+                                }
+                                let run = ((ac_sym >> 4) & 0x0F) as usize
+                                let size = (ac_sym & 0x0F) as u32
+                                k_ac = k_ac + run
+                                if k_ac >= 64 {
+                                    break
+                                }
+                                if size > 0 {
+                                    let val = extend_sign(br.read_bits(size)?, size)
+                                    let nat = zigzag_to_natural(k_ac)
+                                    coeffs[nat] = val * (qtables[comp.qt_id as usize][nat] as i32)
+                                }
+                                k_ac = k_ac + 1
+                            }
+
+                            let spatial = idct_8x8(coeffs.as_slice())
+                            let mut si2: usize = 0
+                            while si2 < 64 {
+                                plane.push(spatial[si2])
+                                si2 = si2 + 1
+                            }
+                            bi = bi + 1
+                        }
+                        comp_blocks.push(plane)
+                        ci2 = ci2 + 1
+                    }
+
+                    // Write MCU pixels into output image
+                    let mut py: u32 = 0
+                    while py < mcu_h {
+                        let iy = my * mcu_h + py
+                        if iy >= height {
+                            break
+                        }
+                        let mut px: u32 = 0
+                        while px < mcu_w {
+                            let ix = mx * mcu_w + px
+                            if ix >= width {
+                                break
+                            }
+                            if comps.len() == 1 {
+                                let sx = (px * (comps[0].h_samp as u32)) / max_h
+                                let sy = (py * (comps[0].v_samp as u32)) / max_v
+                                let bx = sx / 8
+                                let by = sy / 8
+                                let bidx = (by * (comps[0].h_samp as u32) + bx) as usize
+                                let yv = comp_blocks[0][bidx * 64 + ((sy % 8) * 8 + (sx % 8)) as usize]
+                                pixels[((iy as usize) * (width as usize) + (ix as usize))] = yv as u8
+                            } else {
+                                let mut ycbcr: [f64; 3] = [0.0, 128.0, 128.0]
+                                let mut c3: usize = 0
+                                while c3 < 3 {
+                                    let sx = (px * (comps[c3].h_samp as u32)) / max_h
+                                    let sy = (py * (comps[c3].v_samp as u32)) / max_v
+                                    let bx = sx / 8
+                                    let by = sy / 8
+                                    let bidx = (by * (comps[c3].h_samp as u32) + bx) as usize
+                                    ycbcr[c3] = comp_blocks[c3][bidx * 64 + ((sy % 8) * 8 + (sx % 8)) as usize] as f64
+                                    c3 = c3 + 1
+                                }
+                                let yv = ycbcr[0]
+                                let cb = ycbcr[1] - 128.0
+                                let cr = ycbcr[2] - 128.0
+                                let r = clamp_u8(yv + 1.402 * cr)
+                                let g = clamp_u8(yv - 0.344136 * cb - 0.714136 * cr)
+                                let b = clamp_u8(yv + 1.772 * cb)
+                                let dst = ((iy as usize) * (width as usize) + (ix as usize)) * 3
+                                pixels[dst] = r
+                                pixels[dst + 1] = g
+                                pixels[dst + 2] = b
+                            }
+                            px = px + 1
+                        }
+                        py = py + 1
+                    }
+
+                    mcu_count = mcu_count + 1
+                    mx = mx + 1
+                }
+                my = my + 1
+            }
+
+            return Result.Ok(Image { width: width, height: height, color_type: out_ct, data: pixels })
+        }
+
+        pos = seg_end
+    }
+
+    Result.Err(ImageError.InvalidData(String.from("JPEG stream missing scan data")))
+}
+
+// --- Baseline JPEG Encoder (4:4:4 YCbCr, standard Huffman & quantization tables) ---
+
+priv struct JpegBitWriter {
+    out: List<u8>,
+    bit_buf: u32,
+    bit_count: u32,
+}
+
+JpegBitWriter {
+    fn new(): JpegBitWriter {
+        JpegBitWriter { out: List<u8>.new(), bit_buf: 0, bit_count: 0 }
+    }
+
+    fn write_bits(&mut self, bits: u32, n: u32) {
+        let mut i = n
+        while i > 0 {
+            i = i - 1
+            let b = (bits >> i) & 1
+            self.bit_buf = (self.bit_buf << 1) | b
+            self.bit_count = self.bit_count + 1
+            if self.bit_count == 8 {
+                let byte = (self.bit_buf & 0xFF) as u8
+                self.out.push(byte)
+                if byte == 0xFF {
+                    self.out.push(0x00)
+                }
+                self.bit_buf = 0
+                self.bit_count = 0
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.bit_count > 0 {
+            let rem = 8 - self.bit_count
+            self.write_bits(0xFF, rem)
+        }
+    }
+}
+
+priv fn fdct_8x8(block: [f64]): List<f64> {
+    let pi = 3.14159265358979323846
+    let mut cos_tbl = List<f64>.with_capacity(64)
+    let mut u: usize = 0
+    while u < 8 {
+        let mut x: usize = 0
+        while x < 8 {
+            cos_tbl.push(((2 * x + 1) as f64 * (u as f64) * pi / 16.0).cos())
+            x = x + 1
+        }
+        u = u + 1
+    }
+    let c0 = 0.7071067811865475
+
+    let mut tmp = List<f64>.with_capacity(64)
+    let mut i: usize = 0
+    while i < 64 {
+        tmp.push(0.0)
+        i = i + 1
+    }
+    let mut row: usize = 0
+    while row < 8 {
+        let mut k: usize = 0
+        while k < 8 {
+            let mut sum = 0.0
+            let mut x: usize = 0
+            while x < 8 {
+                sum = sum + block[row * 8 + x] * cos_tbl[k * 8 + x]
+                x = x + 1
+            }
+            let alpha = if k == 0 { c0 } else { 1.0 }
+            tmp[row * 8 + k] = sum * alpha * 0.5
+            k = k + 1
+        }
+        row = row + 1
+    }
+
+    let mut out = List<f64>.with_capacity(64)
+    let mut v: usize = 0
+    while v < 8 {
+        let mut k: usize = 0
+        while k < 8 {
+            let mut sum = 0.0
+            let mut y: usize = 0
+            while y < 8 {
+                sum = sum + tmp[y * 8 + k] * cos_tbl[v * 8 + y]
+                y = y + 1
+            }
+            let alpha = if v == 0 { c0 } else { 1.0 }
+            out.push(sum * alpha * 0.5)
+            k = k + 1
+        }
+        v = v + 1
+    }
+    out
+}
+
+priv fn build_huff_codes(counts: [u8], symbols: [u8]): (List<u32>, List<u32>) {
+    let mut codes = List<u32>.with_capacity(256)
+    let mut lens = List<u32>.with_capacity(256)
+    let mut i: usize = 0
+    while i < 256 {
+        codes.push(0)
+        lens.push(0)
+        i = i + 1
+    }
+    let mut code: u32 = 0
+    let mut si: usize = 0
+    let mut bits: usize = 1
+    while bits <= 16 {
+        let count = counts[bits - 1] as usize
+        let mut j: usize = 0
+        while j < count {
+            let sym = symbols[si] as usize
+            codes[sym] = code
+            lens[sym] = bits as u32
+            code = code + 1
+            si = si + 1
+            j = j + 1
+        }
+        code = code << 1
+        bits = bits + 1
+    }
+    (codes, lens)
+}
+
+priv fn bit_category(v: i32): (u32, u32) {
+    let av = if v < 0 { -v } else { v }
+    if av == 0 {
+        return (0, 0)
+    }
+    let mut bits: u32 = 0
+    let mut t = av
+    while t > 0 {
+        t = t >> 1
+        bits = bits + 1
+    }
+    let enc: u32 = if v < 0 { ((v + ((1 as i32) << (bits as i32)) - 1) as u32) } else { v as u32 }
+    (bits, enc)
+}
+
+priv fn scale_qtable(base: [u8], quality: u8): List<u8> {
+    let q: i32 = if quality < 1 { 1 as i32 } else if quality > 100 { 100 as i32 } else { quality as i32 }
+    let scale = if q < 50 { 5000 / q } else { 200 - q * 2 }
+    let mut out = List<u8>.with_capacity(64)
+    let mut i: usize = 0
+    while i < 64 {
+        let v = ((base[i] as i32) * scale + 50) / 100
+        let c = if v < 1 { 1 } else if v > 255 { 255 } else { v }
+        out.push(c as u8)
+        i = i + 1
+    }
+    out
+}
+
+/// Encode `img` as a baseline JPEG (SOF0, 4:4:4 YCbCr) with `quality` in `1..=100`.
+fn encode_jpeg(img: &Image, quality: u8): Result<List<u8>, ImageError> {
+    let rgb = img.to_rgb8()
+    let w = rgb.width as usize
+    let h = rgb.height as usize
+
+    let std_luma_qt: [u8; 64] = [
+        16,
+        11,
+        10,
+        16,
+        24,
+        40,
+        51,
+        61,
+        12,
+        12,
+        14,
+        19,
+        26,
+        58,
+        60,
+        55,
+        14,
+        13,
+        16,
+        24,
+        40,
+        57,
+        69,
+        56,
+        14,
+        17,
+        22,
+        29,
+        51,
+        87,
+        80,
+        62,
+        18,
+        22,
+        37,
+        56,
+        68,
+        109,
+        103,
+        77,
+        24,
+        35,
+        55,
+        64,
+        81,
+        104,
+        113,
+        92,
+        49,
+        64,
+        78,
+        87,
+        103,
+        121,
+        120,
+        101,
+        72,
+        92,
+        95,
+        98,
+        112,
+        100,
+        103,
+        99,
+    ]
+    let std_chroma_qt: [u8; 64] = [
+        17,
+        18,
+        24,
+        47,
+        99,
+        99,
+        99,
+        99,
+        18,
+        21,
+        26,
+        66,
+        99,
+        99,
+        99,
+        99,
+        24,
+        26,
+        56,
+        99,
+        99,
+        99,
+        99,
+        99,
+        47,
+        66,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+        99,
+    ]
+    let qt_y = scale_qtable(std_luma_qt[0..64], quality)
+    let qt_c = scale_qtable(std_chroma_qt[0..64], quality)
+
+    // Standard JPEG Annex K Huffman tables (Y DC, C DC, Y AC, C AC)
+    let dc_y_counts: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+    let dc_y_syms: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    let dc_c_counts: [u8; 16] = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+    let dc_c_syms: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    let ac_y_counts: [u8; 16] = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125]
+    let ac_y_syms: [u8; 162] = [
+        0x01,
+        0x02,
+        0x03,
+        0x00,
+        0x04,
+        0x11,
+        0x05,
+        0x12,
+        0x21,
+        0x31,
+        0x41,
+        0x06,
+        0x13,
+        0x51,
+        0x61,
+        0x07,
+        0x22,
+        0x71,
+        0x14,
+        0x32,
+        0x81,
+        0x91,
+        0xA1,
+        0x08,
+        0x23,
+        0x42,
+        0xB1,
+        0xC1,
+        0x15,
+        0x52,
+        0xD1,
+        0xF0,
+        0x24,
+        0x33,
+        0x62,
+        0x72,
+        0x82,
+        0x09,
+        0x0A,
+        0x16,
+        0x17,
+        0x18,
+        0x19,
+        0x1A,
+        0x25,
+        0x26,
+        0x27,
+        0x28,
+        0x29,
+        0x2A,
+        0x34,
+        0x35,
+        0x36,
+        0x37,
+        0x38,
+        0x39,
+        0x3A,
+        0x43,
+        0x44,
+        0x45,
+        0x46,
+        0x47,
+        0x48,
+        0x49,
+        0x4A,
+        0x53,
+        0x54,
+        0x55,
+        0x56,
+        0x57,
+        0x58,
+        0x59,
+        0x5A,
+        0x63,
+        0x64,
+        0x65,
+        0x66,
+        0x67,
+        0x68,
+        0x69,
+        0x6A,
+        0x73,
+        0x74,
+        0x75,
+        0x76,
+        0x77,
+        0x78,
+        0x79,
+        0x7A,
+        0x83,
+        0x84,
+        0x85,
+        0x86,
+        0x87,
+        0x88,
+        0x89,
+        0x8A,
+        0x92,
+        0x93,
+        0x94,
+        0x95,
+        0x96,
+        0x97,
+        0x98,
+        0x99,
+        0x9A,
+        0xA2,
+        0xA3,
+        0xA4,
+        0xA5,
+        0xA6,
+        0xA7,
+        0xA8,
+        0xA9,
+        0xAA,
+        0xB2,
+        0xB3,
+        0xB4,
+        0xB5,
+        0xB6,
+        0xB7,
+        0xB8,
+        0xB9,
+        0xBA,
+        0xC2,
+        0xC3,
+        0xC4,
+        0xC5,
+        0xC6,
+        0xC7,
+        0xC8,
+        0xC9,
+        0xCA,
+        0xD2,
+        0xD3,
+        0xD4,
+        0xD5,
+        0xD6,
+        0xD7,
+        0xD8,
+        0xD9,
+        0xDA,
+        0xE1,
+        0xE2,
+        0xE3,
+        0xE4,
+        0xE5,
+        0xE6,
+        0xE7,
+        0xE8,
+        0xE9,
+        0xEA,
+        0xF1,
+        0xF2,
+        0xF3,
+        0xF4,
+        0xF5,
+        0xF6,
+        0xF7,
+        0xF8,
+        0xF9,
+        0xFA,
+    ]
+    let ac_c_counts: [u8; 16] = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]
+    let ac_c_syms: [u8; 162] = [
+        0x00,
+        0x01,
+        0x02,
+        0x03,
+        0x11,
+        0x04,
+        0x05,
+        0x21,
+        0x31,
+        0x06,
+        0x12,
+        0x41,
+        0x51,
+        0x07,
+        0x61,
+        0x71,
+        0x13,
+        0x22,
+        0x32,
+        0x81,
+        0x08,
+        0x14,
+        0x42,
+        0x91,
+        0xA1,
+        0xB1,
+        0xC1,
+        0x09,
+        0x23,
+        0x33,
+        0x52,
+        0xF0,
+        0x15,
+        0x62,
+        0x72,
+        0xD1,
+        0x0A,
+        0x16,
+        0x24,
+        0x34,
+        0xE1,
+        0x25,
+        0xF1,
+        0x17,
+        0x18,
+        0x19,
+        0x1A,
+        0x26,
+        0x27,
+        0x28,
+        0x29,
+        0x2A,
+        0x35,
+        0x36,
+        0x37,
+        0x38,
+        0x39,
+        0x3A,
+        0x43,
+        0x44,
+        0x45,
+        0x46,
+        0x47,
+        0x48,
+        0x49,
+        0x4A,
+        0x53,
+        0x54,
+        0x55,
+        0x56,
+        0x57,
+        0x58,
+        0x59,
+        0x5A,
+        0x63,
+        0x64,
+        0x65,
+        0x66,
+        0x67,
+        0x68,
+        0x69,
+        0x6A,
+        0x73,
+        0x74,
+        0x75,
+        0x76,
+        0x77,
+        0x78,
+        0x79,
+        0x7A,
+        0x82,
+        0x83,
+        0x84,
+        0x85,
+        0x86,
+        0x87,
+        0x88,
+        0x89,
+        0x8A,
+        0x92,
+        0x93,
+        0x94,
+        0x95,
+        0x96,
+        0x97,
+        0x98,
+        0x99,
+        0x9A,
+        0xA2,
+        0xA3,
+        0xA4,
+        0xA5,
+        0xA6,
+        0xA7,
+        0xA8,
+        0xA9,
+        0xAA,
+        0xB2,
+        0xB3,
+        0xB4,
+        0xB5,
+        0xB6,
+        0xB7,
+        0xB8,
+        0xB9,
+        0xBA,
+        0xC2,
+        0xC3,
+        0xC4,
+        0xC5,
+        0xC6,
+        0xC7,
+        0xC8,
+        0xC9,
+        0xCA,
+        0xD2,
+        0xD3,
+        0xD4,
+        0xD5,
+        0xD6,
+        0xD7,
+        0xD8,
+        0xD9,
+        0xDA,
+        0xE2,
+        0xE3,
+        0xE4,
+        0xE5,
+        0xE6,
+        0xE7,
+        0xE8,
+        0xE9,
+        0xEA,
+        0xF2,
+        0xF3,
+        0xF4,
+        0xF5,
+        0xF6,
+        0xF7,
+        0xF8,
+        0xF9,
+        0xFA,
+    ]
+
+    let (dc_y_c, dc_y_l) = build_huff_codes(dc_y_counts[0..16], dc_y_syms[0..12])
+    let (dc_c_c, dc_c_l) = build_huff_codes(dc_c_counts[0..16], dc_c_syms[0..12])
+    let (ac_y_c, ac_y_l) = build_huff_codes(ac_y_counts[0..16], ac_y_syms[0..162])
+    let (ac_c_c, ac_c_l) = build_huff_codes(ac_c_counts[0..16], ac_c_syms[0..162])
+
+    let mut out = List<u8>.new()
+    // SOI
+    out.push(0xFF)
+    out.push(0xD8)
+
+    // APP0 JFIF
+    out.push(0xFF)
+    out.push(0xE0)
+    push_u16_be(&mut out, 16)
+    out.push(74)
+    out.push(70)
+    out.push(73)
+    out.push(70)
+    out.push(0)
+    out.push(1)
+    out.push(1)
+    out.push(0)
+    push_u16_be(&mut out, 1)
+    push_u16_be(&mut out, 1)
+    out.push(0)
+    out.push(0)
+
+    // DQT 0 (Y) and DQT 1 (C)
+    out.push(0xFF)
+    out.push(0xDB)
+    push_u16_be(&mut out, 67)
+    out.push(0)
+    let mut zi: usize = 0
+    while zi < 64 {
+        out.push(qt_y[zigzag_to_natural(zi)])
+        zi = zi + 1
+    }
+    out.push(0xFF)
+    out.push(0xDB)
+    push_u16_be(&mut out, 67)
+    out.push(1)
+    zi = 0
+    while zi < 64 {
+        out.push(qt_c[zigzag_to_natural(zi)])
+        zi = zi + 1
+    }
+
+    // SOF0
+    out.push(0xFF)
+    out.push(0xC0)
+    push_u16_be(&mut out, 17)
+    out.push(8)
+    push_u16_be(&mut out, rgb.height as u16)
+    push_u16_be(&mut out, rgb.width as u16)
+    out.push(3)
+    out.push(1)
+    out.push(0x11)
+    out.push(0)
+    out.push(2)
+    out.push(0x11)
+    out.push(1)
+    out.push(3)
+    out.push(0x11)
+    out.push(1)
+
+    // DHT helper inline
+    let write_dht = |buf: &mut List<u8>, info: u8, counts: [u8], syms: [u8]| {
+        buf.push(0xFF)
+        buf.push(0xC4)
+        push_u16_be(buf, (2 + 1 + 16 + syms.len()) as u16)
+        buf.push(info)
+        let mut i: usize = 0
+        while i < 16 {
+            buf.push(counts[i])
+            i = i + 1
+        }
+        let mut j: usize = 0
+        while j < syms.len() {
+            buf.push(syms[j])
+            j = j + 1
+        }
+    }
+    write_dht(&mut out, 0x00, dc_y_counts[0..16], dc_y_syms[0..12])
+    write_dht(&mut out, 0x01, dc_c_counts[0..16], dc_c_syms[0..12])
+    write_dht(&mut out, 0x10, ac_y_counts[0..16], ac_y_syms[0..162])
+    write_dht(&mut out, 0x11, ac_c_counts[0..16], ac_c_syms[0..162])
+
+    // SOS
+    out.push(0xFF)
+    out.push(0xDA)
+    push_u16_be(&mut out, 12)
+    out.push(3)
+    out.push(1)
+    out.push(0x00)
+    out.push(2)
+    out.push(0x11)
+    out.push(3)
+    out.push(0x11)
+    out.push(0)
+    out.push(63)
+    out.push(0)
+
+    let mut bw = JpegBitWriter.new()
+    let mut prev_dc_y: i32 = 0
+    let mut prev_dc_cb: i32 = 0
+    let mut prev_dc_cr: i32 = 0
+
+    let encode_block = |bw: &mut JpegBitWriter, block: [f64], qt: [u8], prev_dc: i32, dc_c: [u32], dc_l: [u32], ac_c: [u32], ac_l: [u32],|: i32 {
+        let dct = fdct_8x8(block)
+        let mut zz = List<i32>.with_capacity(64)
+        let mut k: usize = 0
+        while k < 64 {
+            let nat = zigzag_to_natural(k)
+            let qv = qt[nat] as f64
+            zz.push((dct[nat] / qv).round() as i32)
+            k = k + 1
+        }
+        let dc_diff = zz[0] - prev_dc
+        let (dc_bits, dc_enc) = bit_category(dc_diff)
+        bw.write_bits(dc_c[dc_bits as usize], dc_l[dc_bits as usize])
+        if dc_bits > 0 {
+            bw.write_bits(dc_enc, dc_bits)
+        }
+
+        let mut last_nz: usize = 63
+        while last_nz > 0 && zz[last_nz] == 0 {
+            last_nz = last_nz - 1
+        }
+        let mut idx: usize = 1
+        while idx <= last_nz {
+            let mut run: usize = 0
+            while idx <= last_nz && zz[idx] == 0 {
+                run = run + 1
+                idx = idx + 1
+                if run == 16 {
+                    bw.write_bits(ac_c[0xF0], ac_l[0xF0])
+                    run = 0
+                }
+            }
+            if idx <= last_nz {
+                let (ac_bits, ac_enc) = bit_category(zz[idx])
+                let sym = (run << 4) | (ac_bits as usize)
+                bw.write_bits(ac_c[sym], ac_l[sym])
+                bw.write_bits(ac_enc, ac_bits)
+                idx = idx + 1
+            }
+        }
+        if last_nz < 63 {
+            bw.write_bits(ac_c[0x00], ac_l[0x00])
+        }
+        zz[0]
+    }
+
+    let mut by: usize = 0
+    while by < h {
+        let mut bx: usize = 0
+        while bx < w {
+            let mut blk_y = List<f64>.with_capacity(64)
+            let mut blk_cb = List<f64>.with_capacity(64)
+            let mut blk_cr = List<f64>.with_capacity(64)
+            let mut py: usize = 0
+            while py < 8 {
+                let iy = if by + py < h { by + py } else { h - 1 }
+                let mut px: usize = 0
+                while px < 8 {
+                    let ix = if bx + px < w { bx + px } else { w - 1 }
+                    let p = (iy * w + ix) * 3
+                    let r = rgb.data[p] as f64
+                    let g = rgb.data[p + 1] as f64
+                    let b = rgb.data[p + 2] as f64
+                    blk_y.push(0.299 * r + 0.587 * g + 0.114 * b - 128.0)
+                    blk_cb.push(-0.168736 * r - 0.331264 * g + 0.5 * b)
+                    blk_cr.push(0.5 * r - 0.418688 * g - 0.081312 * b)
+                    px = px + 1
+                }
+                py = py + 1
+            }
+            prev_dc_y = encode_block(
+                &mut bw,
+                blk_y.as_slice(),
+                qt_y.as_slice(),
+                prev_dc_y,
+                dc_y_c.as_slice(),
+                dc_y_l.as_slice(),
+                ac_y_c.as_slice(),
+                ac_y_l.as_slice(),
+            )
+            prev_dc_cb = encode_block(
+                &mut bw,
+                blk_cb.as_slice(),
+                qt_c.as_slice(),
+                prev_dc_cb,
+                dc_c_c.as_slice(),
+                dc_c_l.as_slice(),
+                ac_c_c.as_slice(),
+                ac_c_l.as_slice(),
+            )
+            prev_dc_cr = encode_block(
+                &mut bw,
+                blk_cr.as_slice(),
+                qt_c.as_slice(),
+                prev_dc_cr,
+                dc_c_c.as_slice(),
+                dc_c_l.as_slice(),
+                ac_c_c.as_slice(),
+                ac_c_l.as_slice(),
+            )
+            bx = bx + 8
+        }
+        by = by + 8
+    }
+
+    bw.flush()
+    let mut bi: usize = 0
+    while bi < bw.out.len() {
+        out.push(bw.out[bi])
+        bi = bi + 1
+    }
+    // EOI
+    out.push(0xFF)
+    out.push(0xD9)
+
+    Result.Ok(out)
+}
