@@ -67,7 +67,7 @@ fn issue_345_source_replacement_and_offline_mode() {
     git(&["init", "-b", "main"], &repo);
     git(&["add", "."], &repo);
     git(&["commit", "-m", "v1"], &repo);
-    let url = repo.to_string_lossy().to_string();
+    let url = repo.to_string_lossy().replace('\\', "/");
 
     // Create app depending on the git repo.
     let app = root.join("app");
@@ -121,7 +121,7 @@ fn issue_346_update_tree_and_metadata() {
     git(&["add", "."], &repo);
     git(&["commit", "-m", "v1"], &repo);
     let commit1 = git(&["rev-parse", "HEAD"], &repo);
-    let url = repo.to_string_lossy().to_string();
+    let url = repo.to_string_lossy().replace('\\', "/");
 
     // Create a local path dependency `util`.
     let util = root.join("util");
