@@ -1,559 +1,85 @@
+// The zlib layer of PNG and TIFF, on top of the `compress` official package (issue #265): the CRC-32 of a PNG chunk,
+// the zlib stream of PNG pixel data, and the decompression of PNG and TIFF data under the decoder's output limit.
+
+use compress
+use compress.ZlibReader
+use compress.checksum
+use compress.zlib
+
 use errors.ImageError
 
-/// Compute IEEE 802.3 CRC-32 (used by PNG chunks).
+/// CRC-32 (IEEE 802.3), the checksum of a PNG chunk.
 fn crc32(data: [u8]): u32 {
-    crc32_update(0xFFFFFFFF, data) ^ 0xFFFFFFFF
+    checksum.crc32(data)
 }
 
-/// Update a running CRC-32 state (pre-inverted).
-fn crc32_update(initial: u32, data: [u8]): u32 {
-    let mut crc = initial
-    let mut i: usize = 0
-    while i < data.len() {
-        crc = crc ^ (data[i] as u32)
-        let mut b: u32 = 0
-        while b < 8 {
-            if (crc & 1) != 0 {
-                crc = (crc >> 1) ^ 0xEDB88320
-            } else {
-                crc = crc >> 1
-            }
-            b = b + 1
-        }
-        i = i + 1
-    }
-    crc
-}
-
-/// Compute Adler-32 checksum (used by zlib streams).
-fn adler32(data: [u8]): u32 {
-    let mut s1: u32 = 1
-    let mut s2: u32 = 0
-    let mut i: usize = 0
-    while i < data.len() {
-        s1 = (s1 + (data[i] as u32)) % 65521
-        s2 = (s2 + s1) % 65521
-        i = i + 1
-    }
-    (s2 << 16) | s1
-}
-
-/// Compress `data` into a valid zlib stream (RFC 1950 + RFC 1951 stored blocks).
+/// A zlib stream (RFC 1950) holding `data`, compressed at zlib's default level.
 fn zlib_compress(data: [u8]): List<u8> {
-    let mut out = List<u8>.with_capacity(data.len() + 16 + (data.len() / 65535) * 5)
-    // zlib header: CMF = 0x78 (deflate, 32K window), FLG = 0x01 (check bits so (0x7801 % 31) == 0)
-    out.push(0x78)
-    out.push(0x01)
-
-    if data.len() == 0 {
-        // Single final empty stored block
-        out.push(0x01)
-        out.push(0x00)
-        out.push(0x00)
-        out.push(0xFF)
-        out.push(0xFF)
-    } else {
-        let mut pos: usize = 0
-        while pos < data.len() {
-            let rem = data.len() - pos
-            let chunk_len: usize = if rem > 65535 { 65535 as usize } else { rem }
-            let is_final: u8 = if pos + chunk_len >= data.len() { 1 } else { 0 }
-            out.push(is_final)
-            let len16 = chunk_len as u16
-            let nlen16 = len16 ^ 0xFFFF
-            out.push((len16 & 0xFF) as u8)
-            out.push(((len16 >> 8) & 0xFF) as u8)
-            out.push((nlen16 & 0xFF) as u8)
-            out.push(((nlen16 >> 8) & 0xFF) as u8)
-            let mut j: usize = 0
-            while j < chunk_len {
-                out.push(data[pos + j])
-                j = j + 1
-            }
-            pos = pos + chunk_len
-        }
-    }
-
-    let check = adler32(data)
-    out.push(((check >> 24) & 0xFF) as u8)
-    out.push(((check >> 16) & 0xFF) as u8)
-    out.push(((check >> 8) & 0xFF) as u8)
-    out.push((check & 0xFF) as u8)
-    out
+    zlib.compress(data, 6)
 }
 
-priv struct BitReader {
-    data: List<u8>,
-    pos: usize,
-    bit_buf: u64,
-    bit_count: u32,
-}
-
-BitReader {
-    fn from_slice(src: [u8]): BitReader {
-        let mut copy = List<u8>.with_capacity(src.len())
-        let mut i: usize = 0
-        while i < src.len() {
-            copy.push(src[i])
-            i = i + 1
-        }
-        BitReader { data: copy, pos: 0, bit_buf: 0, bit_count: 0 }
-    }
-
-    fn ensure_bits(&mut self, n: u32): Result<(), ImageError> {
-        while self.bit_count < n {
-            if self.pos >= self.data.len() {
-                return Result.Err(ImageError.UnexpectedEof(String.from("unexpected EOF in deflate stream")))
-            }
-            let b = self.data[self.pos] as u64
-            self.pos = self.pos + 1
-            self.bit_buf = self.bit_buf | (b << (self.bit_count as u64))
-            self.bit_count = self.bit_count + 8
-        }
-        Result.Ok(())
-    }
-
-    fn read_bits(&mut self, n: u32): Result<u32, ImageError> {
-        if n == 0 {
-            return Result.Ok(0)
-        }
-        self.ensure_bits(n)?
-        let mask = ((1 as u64) << (n as u64)) - 1
-        let val = (self.bit_buf & mask) as u32
-        self.bit_buf = self.bit_buf >> (n as u64)
-        self.bit_count = self.bit_count - n
-        Result.Ok(val)
-    }
-
-    fn align_byte(&mut self) {
-        let drop = self.bit_count & 7
-        self.bit_buf = self.bit_buf >> (drop as u64)
-        self.bit_count = self.bit_count - drop
-    }
-
-    fn read_u8_aligned(&mut self): Result<u8, ImageError> {
-        if self.bit_count >= 8 {
-            let v = (self.bit_buf & 0xFF) as u8
-            self.bit_buf = self.bit_buf >> 8
-            self.bit_count = self.bit_count - 8
-            return Result.Ok(v)
-        }
-        if self.pos >= self.data.len() {
-            return Result.Err(ImageError.UnexpectedEof(String.from("unexpected EOF in stored deflate block")))
-        }
-        let v = self.data[self.pos]
-        self.pos = self.pos + 1
-        Result.Ok(v)
-    }
-
-    fn read_u16_le_aligned(&mut self): Result<u16, ImageError> {
-        let lo = self.read_u8_aligned()? as u16
-        let hi = self.read_u8_aligned()? as u16
-        Result.Ok(lo | (hi << 8))
-    }
-}
-
-priv struct HuffTable {
-    counts: List<u32>,
-    symbols: List<u16>,
-    max_bits: u32,
-}
-
-HuffTable {
-    fn build(lengths: [u8]): Result<HuffTable, ImageError> {
-        let mut counts = List<u32>.with_capacity(16)
-        let mut i: usize = 0
-        while i < 16 {
-            counts.push(0)
-            i = i + 1
-        }
-        let mut max_bits: u32 = 0
-        let mut sym: usize = 0
-        while sym < lengths.len() {
-            let len = lengths[sym] as usize
-            if len > 15 {
-                return Result.Err(ImageError.InvalidData(String.from("invalid Huffman code length > 15")))
-            }
-            if len > 0 {
-                counts[len] = counts[len] + 1
-                if (len as u32) > max_bits {
-                    max_bits = len as u32
-                }
-            }
-            sym = sym + 1
-        }
-
-        let mut offsets = List<u32>.with_capacity(16)
-        let mut oi: usize = 0
-        while oi < 16 {
-            offsets.push(0)
-            oi = oi + 1
-        }
-        let mut total: u32 = 0
-        let mut bits: usize = 1
-        while bits <= 15 {
-            offsets[bits] = total
-            total = total + counts[bits]
-            bits = bits + 1
-        }
-
-        let mut symbols = List<u16>.with_capacity(total as usize)
-        let mut si: u32 = 0
-        while si < total {
-            symbols.push(0)
-            si = si + 1
-        }
-
-        let mut s: usize = 0
-        while s < lengths.len() {
-            let len = lengths[s] as usize
-            if len > 0 {
-                let idx = offsets[len] as usize
-                symbols[idx] = s as u16
-                offsets[len] = offsets[len] + 1
-            }
-            s = s + 1
-        }
-
-        Result.Ok(HuffTable { counts: counts, symbols: symbols, max_bits: max_bits })
-    }
-
-    fn decode(&self, br: &mut BitReader): Result<u16, ImageError> {
-        let mut code: i32 = 0
-        let mut first: i32 = 0
-        let mut index: i32 = 0
-        let mut len: usize = 1
-        while len <= (self.max_bits as usize) {
-            let bit = br.read_bits(1)? as i32
-            code = (code << 1) | bit
-            let count = self.counts[len] as i32
-            if code - count < first {
-                let sym_idx = (index + (code - first)) as usize
-                return Result.Ok(self.symbols[sym_idx])
-            }
-            index = index + count
-            first = (first + count) << 1
-            len = len + 1
-        }
-        Result.Err(ImageError.InvalidData(String.from("invalid Huffman code in deflate stream")))
-    }
-}
-
-priv fn build_fixed_lit_table(): HuffTable {
-    let mut lengths = List<u8>.with_capacity(288)
-    let mut i: usize = 0
-    while i <= 143 {
-        lengths.push(8)
-        i = i + 1
-    }
-    while i <= 255 {
-        lengths.push(9)
-        i = i + 1
-    }
-    while i <= 279 {
-        lengths.push(7)
-        i = i + 1
-    }
-    while i <= 287 {
-        lengths.push(8)
-        i = i + 1
-    }
-    HuffTable.build(lengths.as_slice()).unwrap()
-}
-
-priv fn build_fixed_dist_table(): HuffTable {
-    let mut lengths = List<u8>.with_capacity(32)
-    let mut i: usize = 0
-    while i < 32 {
-        lengths.push(5)
-        i = i + 1
-    }
-    HuffTable.build(lengths.as_slice()).unwrap()
-}
-
-priv fn decode_huffman_block(
-    br: &mut BitReader,
-    lit_table: &HuffTable,
-    dist_table: &HuffTable,
-    out: &mut List<u8>,
-    max_output: usize,
-): Result<(), ImageError> {
-    let len_base: [u16; 29] = [
-        3,
-        4,
-        5,
-        6,
-        7,
-        8,
-        9,
-        10,
-        11,
-        13,
-        15,
-        17,
-        19,
-        23,
-        27,
-        31,
-        35,
-        43,
-        51,
-        59,
-        67,
-        83,
-        99,
-        115,
-        131,
-        163,
-        195,
-        227,
-        258,
-    ]
-    let len_extra: [u8; 29] = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        1,
-        1,
-        1,
-        1,
-        2,
-        2,
-        2,
-        2,
-        3,
-        3,
-        3,
-        3,
-        4,
-        4,
-        4,
-        4,
-        5,
-        5,
-        5,
-        5,
-        0,
-    ]
-    let dist_base: [u16; 30] = [
-        1,
-        2,
-        3,
-        4,
-        5,
-        7,
-        9,
-        13,
-        17,
-        25,
-        33,
-        49,
-        65,
-        97,
-        129,
-        193,
-        257,
-        385,
-        513,
-        769,
-        1025,
-        1537,
-        2049,
-        3073,
-        4097,
-        6145,
-        8193,
-        12289,
-        16385,
-        24577,
-    ]
-    let dist_extra: [u8; 30] = [
-        0,
-        0,
-        0,
-        0,
-        1,
-        1,
-        2,
-        2,
-        3,
-        3,
-        4,
-        4,
-        5,
-        5,
-        6,
-        6,
-        7,
-        7,
-        8,
-        8,
-        9,
-        9,
-        10,
-        10,
-        11,
-        11,
-        12,
-        12,
-        13,
-        13,
-    ]
-
-    loop {
-        let sym = lit_table.decode(br)?
-        if sym < 256 {
-            if out.len() >= max_output {
-                return Result.Err(ImageError.LimitExceeded(String.from("decompressed data exceeds limit")))
-            }
-            out.push(sym as u8)
-        } else if sym == 256 {
-            return Result.Ok(())
-        } else {
-            let lidx = (sym - 257) as usize
-            if lidx >= 29 {
-                return Result.Err(ImageError.InvalidData(String.from("invalid length symbol in deflate stream")))
-            }
-            let length = (len_base[lidx] as usize) + (br.read_bits(len_extra[lidx] as u32)? as usize)
-            let dsym = dist_table.decode(br)? as usize
-            if dsym >= 30 {
-                return Result.Err(ImageError.InvalidData(String.from("invalid distance symbol in deflate stream")))
-            }
-            let dist = (dist_base[dsym] as usize) + (br.read_bits(dist_extra[dsym] as u32)? as usize)
-            if dist == 0 || dist > out.len() {
-                return Result.Err(ImageError.InvalidData(String.from("invalid back-reference distance in deflate")))
-            }
-            if out.len() + length > max_output {
-                return Result.Err(ImageError.LimitExceeded(String.from("decompressed data exceeds limit")))
-            }
-            let mut k: usize = 0
-            while k < length {
-                let b = out[out.len() - dist]
-                out.push(b)
-                k = k + 1
-            }
-        }
-    }
-}
-
-/// Decompress a raw DEFLATE stream (RFC 1951) with a maximum output size cap.
-fn deflate_decompress(data: [u8], max_output: usize): Result<List<u8>, ImageError> {
-    let mut br = BitReader.from_slice(data)
-    let mut out = List<u8>.new()
-
-    loop {
-        let bfinal = br.read_bits(1)?
-        let btype = br.read_bits(2)?
-        if btype == 0 {
-            br.align_byte()
-            let len = br.read_u16_le_aligned()?
-            let nlen = br.read_u16_le_aligned()?
-            if (len ^ nlen) != 0xFFFF {
-                return Result.Err(ImageError.InvalidData(String.from("corrupt stored deflate block length")))
-            }
-            let count = len as usize
-            if out.len() + count > max_output {
-                return Result.Err(ImageError.LimitExceeded(String.from("decompressed data exceeds limit")))
-            }
-            let mut i: usize = 0
-            while i < count {
-                out.push(br.read_u8_aligned()?)
-                i = i + 1
-            }
-        } else if btype == 1 {
-            let lit = build_fixed_lit_table()
-            let dist = build_fixed_dist_table()
-            decode_huffman_block(&mut br, &lit, &dist, &mut out, max_output)?
-        } else if btype == 2 {
-            let hlit = (br.read_bits(5)? as usize) + 257
-            let hdist = (br.read_bits(5)? as usize) + 1
-            let hclen = (br.read_bits(4)? as usize) + 4
-            let order: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
-            let mut cl_lens = List<u8>.with_capacity(19)
-            let mut ci: usize = 0
-            while ci < 19 {
-                cl_lens.push(0)
-                ci = ci + 1
-            }
-            let mut i: usize = 0
-            while i < hclen {
-                cl_lens[order[i]] = br.read_bits(3)? as u8
-                i = i + 1
-            }
-            let cl_table = HuffTable.build(cl_lens.as_slice())?
-            let total_lens = hlit + hdist
-            let mut all_lens = List<u8>.with_capacity(total_lens)
-            while all_lens.len() < total_lens {
-                let sym = cl_table.decode(&mut br)?
-                if sym < 16 {
-                    all_lens.push(sym as u8)
-                } else if sym == 16 {
-                    if all_lens.len() == 0 {
-                        return Result.Err(ImageError.InvalidData(String.from("repeat code with no previous length")))
-                    }
-                    let prev = all_lens[all_lens.len() - 1]
-                    let repeat = (br.read_bits(2)? as usize) + 3
-                    let mut r: usize = 0
-                    while r < repeat && all_lens.len() < total_lens {
-                        all_lens.push(prev)
-                        r = r + 1
-                    }
-                } else if sym == 17 {
-                    let repeat = (br.read_bits(3)? as usize) + 3
-                    let mut r: usize = 0
-                    while r < repeat && all_lens.len() < total_lens {
-                        all_lens.push(0)
-                        r = r + 1
-                    }
-                } else if sym == 18 {
-                    let repeat = (br.read_bits(7)? as usize) + 11
-                    let mut r: usize = 0
-                    while r < repeat && all_lens.len() < total_lens {
-                        all_lens.push(0)
-                        r = r + 1
-                    }
-                } else {
-                    return Result.Err(ImageError.InvalidData(String.from("invalid code-length symbol")))
-                }
-            }
-            let lit_table = HuffTable.build(all_lens.as_slice()[0..hlit])?
-            let dist_table = HuffTable.build(all_lens.as_slice()[hlit..total_lens])?
-            decode_huffman_block(&mut br, &lit_table, &dist_table, &mut out, max_output)?
-        } else {
-            return Result.Err(ImageError.InvalidData(String.from("reserved deflate block type 3")))
-        }
-        if bfinal == 1 {
-            break
-        }
-    }
-
-    Result.Ok(out)
-}
-
-/// Decompress a zlib stream (RFC 1950) with a maximum output size cap.
+/// Decompresses the zlib stream at the start of `data` and checks its Adler-32. More than `max_output` bytes of output
+/// is `LimitExceeded`, found without decompressing more than one read past the limit.
 fn zlib_decompress(data: [u8], max_output: usize): Result<List<u8>, ImageError> {
-    if data.len() < 6 {
-        return Result.Err(ImageError.UnexpectedEof(String.from("zlib stream too short")))
-    }
-    let cmf = data[0] as u32
-    let flg = data[1] as u32
-    if (cmf & 0x0F) != 8 {
-        return Result.Err(ImageError.InvalidData(String.from("zlib compression method is not deflate")))
-    }
-    if ((cmf * 256 + flg) % 31) != 0 {
-        return Result.Err(ImageError.InvalidData(String.from("invalid zlib header checksum")))
-    }
-    let mut start: usize = 2
-    if (flg & 0x20) != 0 {
-        if data.len() < 10 {
-            return Result.Err(ImageError.UnexpectedEof(String.from("truncated zlib preset dictionary")))
+    let mut reader = ZlibReader.new(Cursor.new(data.to_list()))
+    let mut out = List<u8>.new()
+    loop {
+        let room = if max_output - out.len() < 65536 { max_output - out.len() + 1 } else { 65536 }
+        match reader.read(&mut out, room) {
+            Result.Ok(0) => { return Result.Ok(out) }
+            Result.Ok(_) => {
+                if out.len() > max_output {
+                    return Result.Err(ImageError.LimitExceeded(String.from("decompressed data exceeds limit")))
+                }
+            }
+            Result.Err(IoError.UnexpectedEof) => {
+                return Result.Err(ImageError.UnexpectedEof(String.from("truncated zlib stream")))
+            }
+            // The package reports a corrupt stream as an `InvalidData` read failure whose path is the message.
+            Result.Err(IoError.Read { path: message, kind: _, os_code: _ }) => {
+                return Result.Err(ImageError.InvalidData(message))
+            }
+            Result.Err(failure) => { return Result.Err(ImageError.InvalidData(failure.to_string())) }
         }
-        start = 6
     }
-    deflate_decompress(data[start..data.len()], max_output)
+}
+
+test "zlib data round-trips, and compresses" {
+    let mut data = List<u8>.new()
+    let mut i: u32 = 0
+    while i < 20000 {
+        data.push((i % 7) as u8)
+        i = i + 1
+    }
+    let packed = zlib_compress(data.as_slice())
+    assert(packed.len() < data.len() / 10)?
+    assert_eq(zlib_decompress(packed.as_slice(), 20000).unwrap(), data)?
+}
+
+test "zlib output over the limit is LimitExceeded" {
+    let zeros: [u8; 5000] = [0; 5000]
+    let packed = zlib_compress(zeros[0..5000])
+    match zlib_decompress(packed.as_slice(), 4999) {
+        Result.Err(ImageError.LimitExceeded(_)) => {}
+        other => panic("expected LimitExceeded, got {other:?}"),
+    }
+}
+
+test "damaged and truncated zlib data is reported" {
+    let mut packed = zlib_compress("some pixel rows".as_bytes())
+    let last = packed.len() - 1
+    packed[last] = packed[last] ^ 1
+    match zlib_decompress(packed.as_slice(), 1000) {
+        Result.Err(ImageError.InvalidData(_)) => {}
+        other => panic("expected InvalidData for a bad Adler-32, got {other:?}"),
+    }
+    let whole = zlib_compress("some pixel rows".as_bytes())
+    match zlib_decompress(whole[0..4], 1000) {
+        Result.Err(ImageError.UnexpectedEof(_)) => {}
+        other => panic("expected UnexpectedEof, got {other:?}"),
+    }
+}
+
+test "the CRC-32 of a PNG chunk" {
+    assert_eq(crc32("IEND".as_bytes()), 0xAE426082)?
 }

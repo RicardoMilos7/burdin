@@ -1,0 +1,439 @@
+// The xz filters that run before LZMA2 (spec/compress.md, CMP15): delta, and the branch converters (BCJ) for x86,
+// PowerPC, IA-64, ARM, ARM-Thumb, SPARC, ARM64, and RISC-V, decoding only. Each branch converter turns the absolute
+// addresses the encoder wrote back into relative ones; it needs a few bytes of lookahead, so it holds back the tail
+// of what it has until more arrives or the block ends. They follow liblzma's `simple` filters exactly.
+
+use errors.{CompressError, corrupt, unsupported}
+
+priv const DELTA: u64 = 3
+priv const X86: u64 = 4
+priv const POWERPC: u64 = 5
+priv const IA64: u64 = 6
+priv const ARM: u64 = 7
+priv const ARMTHUMB: u64 = 8
+priv const SPARC: u64 = 9
+priv const ARM64: u64 = 10
+priv const RISCV: u64 = 11
+
+priv static IA64_BRANCH: [u32; 32] = [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    4,
+    4,
+    6,
+    6,
+    0,
+    0,
+    7,
+    7,
+    4,
+    4,
+    0,
+    0,
+    4,
+    4,
+    0,
+    0,
+]
+
+/// One filter of a block's chain, with its state.
+priv struct Filter {
+    id: u64,
+    // Bytes not converted yet, and the stream position of the first one.
+    held: List<u8>,
+    now_pos: u32,
+    x86_mask: u32,
+    // The delta filter's distance and the last 256 bytes it wrote.
+    distance: usize,
+    history: List<u8>,
+    written: usize,
+}
+
+priv fn get32le(b: [u8], i: usize): u32 {
+    (b[i] as u32) | ((b[i + 1] as u32) << 8) | ((b[i + 2] as u32) << 16) | ((b[i + 3] as u32) << 24)
+}
+
+priv fn put32le(b: &mut List<u8>, i: usize, v: u32) {
+    b[i] = v as u8
+    b[i + 1] = (v >> 8) as u8
+    b[i + 2] = (v >> 16) as u8
+    b[i + 3] = (v >> 24) as u8
+}
+
+priv fn get32be(b: [u8], i: usize): u32 {
+    ((b[i] as u32) << 24) | ((b[i + 1] as u32) << 16) | ((b[i + 2] as u32) << 8) | (b[i + 3] as u32)
+}
+
+priv fn put32be(b: &mut List<u8>, i: usize, v: u32) {
+    b[i] = (v >> 24) as u8
+    b[i + 1] = (v >> 16) as u8
+    b[i + 2] = (v >> 8) as u8
+    b[i + 3] = v as u8
+}
+
+/// Whether `b` is 0x00 or 0xFF in its low byte.
+priv fn x86_msbyte(b: u32): bool {
+    (b.wrapping_add(1) & 0xFE) == 0
+}
+
+/// A filter with ID `id` and properties `props`, as a block header names it.
+priv fn new_filter(id: u64, props: [u8]): Result<Filter, CompressError> {
+    let mut f = Filter {
+        id: id,
+        held: List<u8>.new(),
+        now_pos: 0,
+        x86_mask: 0,
+        distance: 0,
+        history: List<u8>.new(),
+        written: 0,
+    }
+    if id == DELTA {
+        if props.len() != 1 {
+            return Result.Err(corrupt("xz", "invalid delta filter properties"))
+        }
+        f.distance = (props[0] as usize) + 1
+        let mut k: usize = 0
+        while k < 256 {
+            f.history.push(0)
+            k = k + 1
+        }
+        return Result.Ok(f)
+    }
+    if id < X86 || id > RISCV {
+        return Result.Err(unsupported("xz", "a filter ID it does not know"))
+    }
+    if props.len() == 4 {
+        let start = (props[0] as u32) | ((props[1] as u32) << 8) | ((props[2] as u32) << 16) | ((props[3] as u32) << 24)
+        let align: u32 = if id == X86 {
+            1
+        } else if id == ARMTHUMB || id == RISCV {
+            2
+        } else if id == IA64 {
+            16
+        } else {
+            4
+        }
+        if (start & (align - 1)) != 0 {
+            return Result.Err(corrupt("xz", "a branch filter's start offset is misaligned"))
+        }
+        f.now_pos = start
+    } else if props.len() != 0 {
+        return Result.Err(corrupt("xz", "invalid branch filter properties"))
+    }
+    Result.Ok(f)
+}
+
+Filter {
+    /// Converts `data`, appending what is ready to `out`.
+    fn feed(&mut self, data: [u8], out: &mut List<u8>) {
+        if self.id == DELTA {
+            let mut i: usize = 0
+            while i < data.len() {
+                let back = (self.written + 256 - self.distance) & 255
+                let v = data[i].wrapping_add(self.history[back])
+                self.history[self.written & 255] = v
+                self.written = self.written + 1
+                out.push(v)
+                i = i + 1
+            }
+            return
+        }
+        self.held.extend_from_slice(data)
+        let pos = self.now_pos
+        let done = if self.id == X86 {
+            x86(&mut self.held, pos, &mut self.x86_mask)
+        } else if self.id == POWERPC {
+            powerpc(&mut self.held, pos)
+        } else if self.id == IA64 {
+            ia64(&mut self.held, pos)
+        } else if self.id == ARM {
+            arm(&mut self.held, pos)
+        } else if self.id == ARMTHUMB {
+            armthumb(&mut self.held, pos)
+        } else if self.id == SPARC {
+            sparc(&mut self.held, pos)
+        } else if self.id == ARM64 {
+            arm64(&mut self.held, pos)
+        } else {
+            riscv(&mut self.held, pos)
+        }
+        if done > 0 {
+            out.extend_from_slice(self.held[0..done])
+            let rest = self.held.split_off(done)
+            self.held = rest
+            self.now_pos = self.now_pos.wrapping_add(done as u32)
+        }
+    }
+
+    /// At the end of the block: appends the held-back bytes unconverted.
+    fn flush(&mut self, out: &mut List<u8>) {
+        out.extend_from_slice(self.held.as_slice())
+        self.held.clear()
+    }
+}
+
+priv fn x86(b: &mut List<u8>, now_pos: u32, mask: &mut u32): usize {
+    if b.len() <= 4 {
+        return 0
+    }
+    let size = b.len() - 4
+    let now = now_pos.wrapping_add(5)
+    let mut prev_mask = *mask
+    let mut prev_pos: usize = 0
+    let mut i: usize = 0
+    while i < size {
+        if (b[i] & 0xFE) != 0xE8 {
+            i = i + 1
+            continue
+        }
+        let gap = i - prev_pos
+        prev_mask = if gap > 3 { 0 } else { prev_mask >> (gap as u32) }
+        prev_pos = i
+        let ok =
+            x86_msbyte(b[i + 4] as u32)
+            && (
+                prev_mask == 0
+                    || (prev_mask <= 4 && prev_mask != 3 && !x86_msbyte(b[i + 1 + ((prev_mask >> 1) as usize)] as u32))
+            )
+        if ok {
+            let src = get32le(b.as_slice(), i + 1)
+            let pc = (0 as u32).wrapping_sub(now.wrapping_add(i as u32))
+            let mut dest = src.wrapping_add(pc)
+            if prev_mask != 0 {
+                let j = (prev_mask & 6) << 2
+                if x86_msbyte(dest >> j) {
+                    dest = dest ^ ((0x100 << j) - 1)
+                    dest = dest.wrapping_add(pc)
+                }
+            }
+            dest = dest & 0x01FFFFFF
+            dest = dest | (0 as u32).wrapping_sub(dest & 0x01000000)
+            put32le(b, i + 1, dest)
+            i = i + 5
+        } else {
+            prev_mask = prev_mask | 8
+            i = i + 1
+        }
+    }
+    let gap = i - prev_pos
+    *mask = if gap > 3 { 0 } else { prev_mask >> (gap as u32) }
+    i
+}
+
+priv fn arm(b: &mut List<u8>, now_pos: u32): usize {
+    let size = b.len() & !3
+    let mut i: usize = 0
+    while i < size {
+        if b[i + 3] == 0xEB {
+            let src = (((b[i + 2] as u32) << 16) | ((b[i + 1] as u32) << 8) | (b[i] as u32)) << 2
+            let dest = src.wrapping_sub(now_pos.wrapping_add((i as u32) + 8)) >> 2
+            b[i + 2] = (dest >> 16) as u8
+            b[i + 1] = (dest >> 8) as u8
+            b[i] = dest as u8
+        }
+        i = i + 4
+    }
+    i
+}
+
+priv fn armthumb(b: &mut List<u8>, now_pos: u32): usize {
+    if b.len() < 4 {
+        return 0
+    }
+    let size = b.len() - 4
+    let mut i: usize = 0
+    while i <= size {
+        if (b[i + 1] & 0xF8) == 0xF0 && (b[i + 3] & 0xF8) == 0xF8 {
+            let src =
+                (
+                    (((b[i + 1] as u32) & 7) << 19) |
+                        ((b[i] as u32) << 11) |
+                        (((b[i + 3] as u32) & 7) << 8) |
+                        (b[i + 2] as u32)
+                ) <<
+                1
+            let dest = src.wrapping_sub(now_pos.wrapping_add((i as u32) + 4)) >> 1
+            b[i + 1] = (0xF0 | ((dest >> 19) & 7)) as u8
+            b[i] = (dest >> 11) as u8
+            b[i + 3] = (0xF8 | ((dest >> 8) & 7)) as u8
+            b[i + 2] = dest as u8
+            i = i + 2
+        }
+        i = i + 2
+    }
+    i
+}
+
+priv fn powerpc(b: &mut List<u8>, now_pos: u32): usize {
+    let size = b.len() & !3
+    let mut i: usize = 0
+    while i < size {
+        if (b[i] >> 2) == 0x12 && (b[i + 3] & 3) == 1 {
+            let src =
+                (((b[i] as u32) & 3) << 24) |
+                ((b[i + 1] as u32) << 16) |
+                ((b[i + 2] as u32) << 8) |
+                ((b[i + 3] as u32) & !3)
+            let dest = src.wrapping_sub(now_pos.wrapping_add(i as u32))
+            b[i] = (0x48 | ((dest >> 24) & 3)) as u8
+            b[i + 1] = (dest >> 16) as u8
+            b[i + 2] = (dest >> 8) as u8
+            let low = b[i + 3] & 3
+            b[i + 3] = low | (dest as u8)
+        }
+        i = i + 4
+    }
+    i
+}
+
+priv fn sparc(b: &mut List<u8>, now_pos: u32): usize {
+    let size = b.len() & !3
+    let mut i: usize = 0
+    while i < size {
+        if (b[i] == 0x40 && (b[i + 1] & 0xC0) == 0) || (b[i] == 0x7F && (b[i + 1] & 0xC0) == 0xC0) {
+            let src = get32be(b.as_slice(), i) << 2
+            let mut dest = src.wrapping_sub(now_pos.wrapping_add(i as u32)) >> 2
+            dest = (((0 as u32).wrapping_sub((dest >> 22) & 1) << 22) & 0x3FFFFFFF) | (dest & 0x3FFFFF) | 0x40000000
+            put32be(b, i, dest)
+        }
+        i = i + 4
+    }
+    i
+}
+
+priv fn arm64(b: &mut List<u8>, now_pos: u32): usize {
+    let size = b.len() & !3
+    let mut i: usize = 0
+    while i < size {
+        let pc = now_pos.wrapping_add(i as u32)
+        let instr = get32le(b.as_slice(), i)
+        if (instr >> 26) == 0x25 {
+            let neg = (0 as u32).wrapping_sub(pc >> 2)
+            put32le(b, i, 0x94000000 | (instr.wrapping_add(neg) & 0x03FFFFFF))
+        } else if (instr & 0x9F000000) == 0x90000000 {
+            let src = ((instr >> 29) & 3) | ((instr >> 3) & 0x001FFFFC)
+            if ((src + 0x00020000) & 0x001C0000) == 0 {
+                let neg = (0 as u32).wrapping_sub(pc >> 12)
+                let dest = src.wrapping_add(neg)
+                let mut out = instr & 0x9000001F
+                out = out | ((dest & 3) << 29)
+                out = out | ((dest & 0x0003FFFC) << 3)
+                out = out | ((0 as u32).wrapping_sub(dest & 0x00020000) & 0x00E00000)
+                put32le(b, i, out)
+            }
+        }
+        i = i + 4
+    }
+    i
+}
+
+priv fn ia64(b: &mut List<u8>, now_pos: u32): usize {
+    let size = b.len() & !15
+    let mut i: usize = 0
+    while i < size {
+        let mask = IA64_BRANCH[(b[i] & 0x1F) as usize]
+        let mut bit_pos: usize = 5
+        let mut slot: u32 = 0
+        while slot < 3 {
+            if ((mask >> slot) & 1) != 0 {
+                let byte_pos = bit_pos >> 3
+                let bit_res = (bit_pos & 7) as u64
+                let mut instruction: u64 = 0
+                let mut j: usize = 0
+                while j < 6 {
+                    instruction = instruction | ((b[i + j + byte_pos] as u64) << ((8 * j) as u64))
+                    j = j + 1
+                }
+                let mut norm = instruction >> bit_res
+                if ((norm >> 37) & 0xF) == 0x5 && ((norm >> 9) & 7) == 0 {
+                    let mut src = ((norm >> 13) & 0xFFFFF) as u32
+                    src = src | ((((norm >> 36) & 1) as u32) << 20)
+                    src = src << 4
+                    let dest = src.wrapping_sub(now_pos.wrapping_add(i as u32)) >> 4
+                    norm = norm & !((0x8FFFFF as u64) << 13)
+                    norm = norm | (((dest & 0xFFFFF) as u64) << 13)
+                    norm = norm | (((dest & 0x100000) as u64) << 16)
+                    instruction = instruction & ((1 << bit_res) - 1)
+                    instruction = instruction | (norm << bit_res)
+                    j = 0
+                    while j < 6 {
+                        b[i + j + byte_pos] = (instruction >> ((8 * j) as u64)) as u8
+                        j = j + 1
+                    }
+                }
+            }
+            bit_pos = bit_pos + 41
+            slot = slot + 1
+        }
+        i = i + 16
+    }
+    i
+}
+
+priv fn riscv(b: &mut List<u8>, now_pos: u32): usize {
+    if b.len() < 8 {
+        return 0
+    }
+    let size = b.len() - 8
+    let mut i: usize = 0
+    while i <= size {
+        let first = b[i] as u32
+        if first == 0xEF {
+            let b1 = b[i + 1] as u32
+            if (b1 & 0x0D) != 0 {
+                i = i + 2
+                continue
+            }
+            let b2 = b[i + 2] as u32
+            let b3 = b[i + 3] as u32
+            let pc = now_pos.wrapping_add(i as u32)
+            let addr = (((b1 & 0xF0) << 13) | (b2 << 9) | (b3 << 1)).wrapping_sub(pc)
+            b[i + 1] = ((b1 & 0x0F) | ((addr >> 8) & 0xF0)) as u8
+            b[i + 2] = (((addr >> 16) & 0x0F) | ((addr >> 7) & 0x10) | ((addr << 4) & 0xE0)) as u8
+            b[i + 3] = (((addr >> 4) & 0x7F) | ((addr >> 13) & 0x80)) as u8
+            i = i + 4
+        } else if (first & 0x7F) == 0x17 {
+            let mut inst = get32le(b.as_slice(), i)
+            let mut inst2: u32 = 0
+            if (inst & 0xE80) != 0 {
+                inst2 = get32le(b.as_slice(), i + 4)
+                if (((inst << 8) ^ inst2.wrapping_sub(3)) & 0xF8003) != 0 {
+                    i = i + 6
+                    continue
+                }
+                let addr = (inst & 0xFFFFF000).wrapping_add(inst2 >> 20)
+                inst = 0x17 | (2 << 7) | (inst2 << 12)
+                inst2 = addr
+            } else {
+                let rs1 = inst >> 27
+                if (inst.wrapping_sub(0x3117) << 18) >= (rs1 & 0x1D) {
+                    i = i + 4
+                    continue
+                }
+                let addr = get32be(b.as_slice(), i + 4).wrapping_sub(now_pos.wrapping_add(i as u32))
+                inst2 = (inst >> 12) | (addr << 20)
+                inst = 0x17 | (rs1 << 7) | (addr.wrapping_add(0x800) & 0xFFFFF000)
+            }
+            put32le(b, i, inst)
+            put32le(b, i + 4, inst2)
+            i = i + 8
+        } else {
+            i = i + 2
+        }
+    }
+    i
+}

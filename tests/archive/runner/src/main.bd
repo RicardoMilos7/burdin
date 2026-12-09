@@ -1,0 +1,193 @@
+use std.env
+use std.fs
+use std.fs.File
+
+// The fixture runner behind tests/check_archive.py (issue #265; spec/archive.md, ARC15). The format comes from the file
+// name: `.zip`, `.tar`, `.tar.gz` (a tar archive read through compress's `GzipReader`), or `.rar` (read through
+// `RarVolumes`, so the first volume of a multi-volume archive names them all).
+//
+//     arckat x <archive> <out> [password]               unpack the archive into <out>; `ok`, or `error: <message>`
+//     arckat l <archive> [password]                     list the regular files, one `path|size|mtime` line each
+//     arckat zipread <archive> <name>                   print the size of one zip entry, read by name
+//     arckat zipc <out.zip> <method> <level> <root> <path>...   write a zip archive of the files under <root>
+//     arckat tarc <out.tar> <root> <path>...            write a tar archive of the files under <root>
+//     arckat rarc <out.rar> <hash> <root> <path>...     write a RAR 5 archive (`crc32` or `blake2`) of the files
+//
+// A failure exits with status 1 after printing `error: <message>`.
+
+use archive
+use archive.{
+    ArchiveError,
+    EntryKind,
+    RarKind,
+    RarOptions,
+    RarReader,
+    RarVolumes,
+    RarWriter,
+    TarReader,
+    TarWriter,
+    ZipArchive,
+    ZipMethod,
+    ZipOptions,
+    ZipWriter,
+}
+use compress
+use compress.GzipReader
+
+fn unpack(path: str, out: str, password: Option<String>): Result<(), ArchiveError> {
+    if path.ends_with(".zip") {
+        let mut z = ZipArchive.new(File.open(path)?)?
+        if let Option.Some(p) = password {
+            z.set_password(p.as_str())
+        }
+        z.unpack(out)
+    } else if path.ends_with(".tar.gz") {
+        let mut t = TarReader.new(GzipReader.new(File.open(path)?))
+        t.unpack(out)
+    } else if path.ends_with(".tar") {
+        let mut t = TarReader.new(File.open(path)?)
+        t.unpack(out)
+    } else {
+        let mut r = RarReader.new(RarVolumes.open(path)?)
+        match password {
+            Option.Some(p) => r.set_password(p.as_str()),
+            Option.None => {}
+        }
+        r.unpack(out)
+    }
+}
+
+fn list(path: str, password: Option<String>): Result<(), ArchiveError> {
+    if path.ends_with(".zip") {
+        let z = ZipArchive.new(File.open(path)?)?
+        for e in z.entries() {
+            if !e.is_dir {
+                println("{e.name}|{e.size}|{e.mtime}")
+            }
+        }
+    } else if path.ends_with(".rar") {
+        let mut r = RarReader.new(RarVolumes.open(path)?)
+        match password {
+            Option.Some(p) => r.set_password(p.as_str()),
+            Option.None => {}
+        }
+        loop {
+            match r.next()? {
+                Option.Some(e) => {
+                    if e.kind == RarKind.File {
+                        println("{e.name}|{e.size}|{e.mtime}")
+                    }
+                }
+                Option.None => break,
+            }
+        }
+    } else {
+        let mut t = if path.ends_with(".tar.gz") {
+            // The listing of a compressed tarball is not part of the check; only its unpacking is.
+            return Result.Ok(())
+        } else {
+            TarReader.new(File.open(path)?)
+        }
+        loop {
+            match t.next()? {
+                Option.Some(e) => {
+                    if e.kind == EntryKind.File {
+                        println("{e.path}|{e.size}|{e.mtime}")
+                    }
+                }
+                Option.None => break,
+            }
+        }
+    }
+    Result.Ok(())
+}
+
+fn method_of(name: str): ZipMethod {
+    if name == "stored" {
+        ZipMethod.Stored
+    } else if name == "bzip2" {
+        ZipMethod.Bzip2
+    } else if name == "zstd" {
+        ZipMethod.Zstd
+    } else {
+        ZipMethod.Deflate
+    }
+}
+
+fn run(args: [String]): Result<(), ArchiveError> {
+    let cmd = args[1].as_str()
+    if cmd == "x" {
+        fs.create_dir_all(args[3].as_str())?
+        let password = if args.len() > 4 { Option.Some(args[4].clone()) } else { Option.None }
+        unpack(args[2].as_str(), args[3].as_str(), password)?
+        println("ok")
+    } else if cmd == "l" {
+        let password = if args.len() > 3 { Option.Some(args[3].clone()) } else { Option.None }
+        list(args[2].as_str(), password)?
+    } else if cmd == "zipread" {
+        let mut z = ZipArchive.new(File.open(args[2].as_str())?)?
+        let index = match z.find(args[3].as_str()) {
+            Option.Some(i) => i,
+            Option.None => return Result.Err(ArchiveError.NotFound { name: args[3].clone() }),
+        }
+        let data = z.read(index)?
+        println("{data.len()}")
+    } else if cmd == "zipc" {
+        let mut w = ZipWriter.new(File.create(args[2].as_str())?)
+        let mut options = ZipOptions.new(method_of(args[3].as_str()))
+        options.level = u32.parse(args[4].as_str()).unwrap()
+        options.mtime = 1700000000
+        let root = args[5].as_str()
+        w.add_dir("tree/")?
+        let mut k: usize = 6
+        while k < args.len() {
+            let data = fs.read("{root}/{args[k]}")?
+            w.add_file_with(args[k].as_str(), data.as_slice(), options.clone())?
+            k = k + 1
+        }
+        w.set_comment("written by the archive package")
+        let _file = w.finish()?
+        println("ok")
+    } else if cmd == "tarc" {
+        let mut w = TarWriter.new(File.create(args[2].as_str())?)
+        let root = args[3].as_str()
+        w.append_dir("tree")?
+        let mut k: usize = 4
+        while k < args.len() {
+            let data = fs.read("{root}/{args[k]}")?
+            w.append_file(args[k].as_str(), data.as_slice())?
+            k = k + 1
+        }
+        let _file = w.finish()?
+        println("ok")
+    } else if cmd == "rarc" {
+        let mut w = RarWriter.new(File.create(args[2].as_str())?)?
+        let mut options = RarOptions.new()
+        options.mtime = 1700000000
+        options.blake2 = args[3].as_str() == "blake2"
+        let root = args[4].as_str()
+        w.add_dir("tree")?
+        let mut k: usize = 5
+        while k < args.len() {
+            let data = fs.read("{root}/{args[k]}")?
+            w.add_file_with(args[k].as_str(), data.as_slice(), options.clone())?
+            k = k + 1
+        }
+        let _file = w.finish()?
+        println("ok")
+    } else {
+        panic("unknown command")
+    }
+    Result.Ok(())
+}
+
+fn main() {
+    let args = env.args()
+    match run(args.as_slice()) {
+        Result.Ok(()) => {}
+        Result.Err(e) => {
+            println("error: {e}")
+            process.exit(1)
+        }
+    }
+}

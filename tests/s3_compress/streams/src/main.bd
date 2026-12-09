@@ -1,0 +1,578 @@
+//@ run
+//> gzip: "the same words, the same words.\n"
+//> zstd: "the same words, the same words.\n"
+//> brotli: "the same words, the same words.\n"
+//> xz: "the same words, the same words.\n"
+//> bzip2: "the same words, the same words.\n"
+//> lz4: "the same words, the same words.\n"
+//> snappy: "the same words, the same words.\n"
+//> lzw: "the same words, the same words.\n"
+//> gzip stream: "the same words, the same words.\n"
+//> round trips: deflate zlib gzip zstd lz4 snappy bzip2 lzw
+//> writers: deflate zlib gzip zstd lz4 snappy bzip2 lzw
+//> crc32 cbf43926 crc32c e3069283 adler32 11e60398 crc64 995dc9bbdf1939fa
+//> xxh32 02cc5d05 xxh64 ef46db3751d8e999
+//> damaged gzip: corrupt gzip data: the checksum does not match
+//> truncated zstd: truncated zstd data: the input ended early
+//> through Read: unexpected end of input
+
+// Decoding vectors made by the reference implementations, round trips through every encoder and streaming writer,
+// the checksums' published answers, and how damage is reported (spec/compress.md, CMP1-CMP18).
+
+use compress
+use compress.{
+    Bzip2Writer,
+    CompressError,
+    DeflateWriter,
+    GzipReader,
+    GzipWriter,
+    Lz4Writer,
+    LzwWriter,
+    SnappyWriter,
+    ZlibWriter,
+    ZstdReader,
+    ZstdWriter,
+}
+use compress.brotli
+use compress.bzip2
+use compress.checksum
+use compress.deflate
+use compress.gzip
+use compress.lz4
+use compress.lzw
+use compress.snappy
+use compress.xz
+use compress.zlib
+use compress.zstd
+
+fn show(name: str, result: Result<List<u8>, CompressError>) {
+    match result {
+        Result.Ok(data) => println("{}: {:?}", name, String.from_utf8(data).unwrap()),
+        Result.Err(e) => println("{}: error {}", name, e),
+    }
+}
+
+fn reference_vectors() {
+    let gzip_vector: [u8; 41] = [
+        31,
+        139,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        255,
+        43,
+        201,
+        72,
+        85,
+        40,
+        78,
+        204,
+        77,
+        85,
+        40,
+        207,
+        47,
+        74,
+        41,
+        214,
+        81,
+        40,
+        65,
+        225,
+        235,
+        113,
+        1,
+        0,
+        180,
+        120,
+        20,
+        116,
+        32,
+        0,
+        0,
+        0,
+    ]
+    show("gzip", gzip.decompress(gzip_vector[0..41]))
+    let zstd_vector: [u8; 33] = [
+        40,
+        181,
+        47,
+        253,
+        32,
+        32,
+        197,
+        0,
+        0,
+        144,
+        116,
+        104,
+        101,
+        32,
+        115,
+        97,
+        109,
+        101,
+        32,
+        119,
+        111,
+        114,
+        100,
+        115,
+        44,
+        32,
+        46,
+        10,
+        1,
+        0,
+        70,
+        158,
+        75,
+    ]
+    show("zstd", zstd.decompress(zstd_vector[0..33]))
+    let brotli_vector: [u8; 23] = [
+        27,
+        31,
+        0,
+        248,
+        37,
+        20,
+        122,
+        16,
+        67,
+        14,
+        81,
+        68,
+        15,
+        128,
+        12,
+        69,
+        59,
+        73,
+        67,
+        251,
+        132,
+        251,
+        102,
+    ]
+    show("brotli", brotli.decompress(brotli_vector[0..23]))
+    let xz_vector: [u8; 88] = [
+        253,
+        55,
+        122,
+        88,
+        90,
+        0,
+        0,
+        4,
+        230,
+        214,
+        180,
+        70,
+        2,
+        0,
+        33,
+        1,
+        22,
+        0,
+        0,
+        0,
+        116,
+        47,
+        229,
+        163,
+        224,
+        0,
+        31,
+        0,
+        25,
+        93,
+        0,
+        58,
+        26,
+        8,
+        206,
+        118,
+        217,
+        118,
+        211,
+        147,
+        206,
+        224,
+        108,
+        92,
+        117,
+        228,
+        43,
+        247,
+        245,
+        18,
+        144,
+        150,
+        89,
+        12,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        213,
+        9,
+        101,
+        78,
+        95,
+        252,
+        178,
+        7,
+        0,
+        1,
+        53,
+        32,
+        85,
+        87,
+        217,
+        185,
+        31,
+        182,
+        243,
+        125,
+        1,
+        0,
+        0,
+        0,
+        0,
+        4,
+        89,
+        90,
+    ]
+    show("xz", xz.decompress(xz_vector[0..88]))
+    let bzip2_vector: [u8; 61] = [
+        66,
+        90,
+        104,
+        57,
+        49,
+        65,
+        89,
+        38,
+        83,
+        89,
+        140,
+        24,
+        206,
+        217,
+        0,
+        0,
+        14,
+        81,
+        128,
+        0,
+        16,
+        64,
+        5,
+        38,
+        66,
+        156,
+        128,
+        32,
+        0,
+        49,
+        0,
+        0,
+        4,
+        169,
+        161,
+        163,
+        76,
+        106,
+        107,
+        134,
+        216,
+        160,
+        163,
+        196,
+        150,
+        72,
+        132,
+        33,
+        9,
+        177,
+        241,
+        119,
+        36,
+        83,
+        133,
+        9,
+        8,
+        193,
+        140,
+        237,
+        144,
+    ]
+    show("bzip2", bzip2.decompress(bzip2_vector[0..61]))
+    let lz4_vector: [u8; 49] = [
+        4,
+        34,
+        77,
+        24,
+        104,
+        64,
+        32,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        48,
+        26,
+        0,
+        0,
+        0,
+        247,
+        1,
+        116,
+        104,
+        101,
+        32,
+        115,
+        97,
+        109,
+        101,
+        32,
+        119,
+        111,
+        114,
+        100,
+        115,
+        44,
+        32,
+        16,
+        0,
+        80,
+        114,
+        100,
+        115,
+        46,
+        10,
+        0,
+        0,
+        0,
+        0,
+    ]
+    show("lz4", lz4.decompress(lz4_vector[0..49]))
+    let snappy_vector: [u8; 42] = [
+        255,
+        6,
+        0,
+        0,
+        115,
+        78,
+        97,
+        80,
+        112,
+        89,
+        0,
+        28,
+        0,
+        0,
+        181,
+        246,
+        128,
+        157,
+        32,
+        60,
+        116,
+        104,
+        101,
+        32,
+        115,
+        97,
+        109,
+        101,
+        32,
+        119,
+        111,
+        114,
+        100,
+        115,
+        44,
+        32,
+        54,
+        16,
+        0,
+        4,
+        46,
+        10,
+    ]
+    show("snappy", snappy.decompress_framed(snappy_vector[0..42]))
+    let lzw_vector: [u8; 32] = [
+        31,
+        157,
+        144,
+        116,
+        208,
+        148,
+        1,
+        49,
+        39,
+        76,
+        155,
+        129,
+        119,
+        222,
+        200,
+        33,
+        51,
+        135,
+        5,
+        136,
+        128,
+        3,
+        11,
+        30,
+        4,
+        145,
+        112,
+        225,
+        28,
+        23,
+        10,
+        0,
+    ]
+    show("lzw", lzw.decompress(lzw_vector[0..32]))
+    let mut reader = GzipReader.new(Cursor.new(gzip_vector[0..41].to_list()))
+    println("gzip stream: {:?}", reader.read_to_string().unwrap())
+}
+
+fn round_trips() {
+    let mut text = String.new()
+    let mut i = 0
+    while i < 300 {
+        text.push_str("line {i % 17} of a text that repeats itself\n")
+        i = i + 1
+    }
+    let data = text.as_bytes()
+    let mut ok = List<String>.new()
+    if deflate.decompress(deflate.compress(data, 6).as_slice()).unwrap() == data.to_list() {
+        ok.push("deflate".to_string())
+    }
+    if zlib.decompress(zlib.compress(data, 6).as_slice()).unwrap() == data.to_list() {
+        ok.push("zlib".to_string())
+    }
+    if gzip.decompress(gzip.compress(data, 6).as_slice()).unwrap() == data.to_list() {
+        ok.push("gzip".to_string())
+    }
+    if zstd.decompress(zstd.compress(data, 3).as_slice()).unwrap() == data.to_list() {
+        ok.push("zstd".to_string())
+    }
+    if lz4.decompress(lz4.compress(data, 1).as_slice()).unwrap() == data.to_list() {
+        ok.push("lz4".to_string())
+    }
+    if snappy.decompress(snappy.compress(data).as_slice()).unwrap() == data.to_list() {
+        ok.push("snappy".to_string())
+    }
+    if bzip2.decompress(bzip2.compress(data, 9).as_slice()).unwrap() == data.to_list() {
+        ok.push("bzip2".to_string())
+    }
+    if lzw.decompress(lzw.compress(data, 16).as_slice()).unwrap() == data.to_list() {
+        ok.push("lzw".to_string())
+    }
+    println("round trips: {}", ok.join(" "))
+
+    let mut written = List<String>.new()
+    let mut w_deflate = DeflateWriter.new(Cursor.empty())
+    w_deflate.write_all(data[0..5000]).unwrap()
+    w_deflate.write_all(data[5000..data.len()]).unwrap()
+    if deflate.decompress(w_deflate.finish().unwrap().into_inner().as_slice()).unwrap() == data.to_list() {
+        written.push("deflate".to_string())
+    }
+    let mut w_zlib = ZlibWriter.new(Cursor.empty())
+    w_zlib.write_all(data[0..5000]).unwrap()
+    w_zlib.write_all(data[5000..data.len()]).unwrap()
+    if zlib.decompress(w_zlib.finish().unwrap().into_inner().as_slice()).unwrap() == data.to_list() {
+        written.push("zlib".to_string())
+    }
+    let mut w_gzip = GzipWriter.new(Cursor.empty())
+    w_gzip.write_all(data[0..5000]).unwrap()
+    w_gzip.write_all(data[5000..data.len()]).unwrap()
+    if gzip.decompress(w_gzip.finish().unwrap().into_inner().as_slice()).unwrap() == data.to_list() {
+        written.push("gzip".to_string())
+    }
+    let mut w_zstd = ZstdWriter.new(Cursor.empty())
+    w_zstd.write_all(data[0..5000]).unwrap()
+    w_zstd.write_all(data[5000..data.len()]).unwrap()
+    if zstd.decompress(w_zstd.finish().unwrap().into_inner().as_slice()).unwrap() == data.to_list() {
+        written.push("zstd".to_string())
+    }
+    let mut w_lz4 = Lz4Writer.new(Cursor.empty())
+    w_lz4.write_all(data[0..5000]).unwrap()
+    w_lz4.write_all(data[5000..data.len()]).unwrap()
+    if lz4.decompress(w_lz4.finish().unwrap().into_inner().as_slice()).unwrap() == data.to_list() {
+        written.push("lz4".to_string())
+    }
+    let mut w_snappy = SnappyWriter.new(Cursor.empty())
+    w_snappy.write_all(data[0..5000]).unwrap()
+    w_snappy.write_all(data[5000..data.len()]).unwrap()
+    if snappy.decompress_framed(w_snappy.finish().unwrap().into_inner().as_slice()).unwrap() == data.to_list() {
+        written.push("snappy".to_string())
+    }
+    let mut w_bzip2 = Bzip2Writer.new(Cursor.empty())
+    w_bzip2.write_all(data[0..5000]).unwrap()
+    w_bzip2.write_all(data[5000..data.len()]).unwrap()
+    if bzip2.decompress(w_bzip2.finish().unwrap().into_inner().as_slice()).unwrap() == data.to_list() {
+        written.push("bzip2".to_string())
+    }
+    let mut w_lzw = LzwWriter.new(Cursor.empty())
+    w_lzw.write_all(data[0..5000]).unwrap()
+    w_lzw.write_all(data[5000..data.len()]).unwrap()
+    if lzw.decompress(w_lzw.finish().unwrap().into_inner().as_slice()).unwrap() == data.to_list() {
+        written.push("lzw".to_string())
+    }
+    println("writers: {}", written.join(" "))
+}
+
+fn checksums() {
+    let digits = "123456789".as_bytes()
+    let wiki = "Wikipedia".as_bytes()
+    println(
+        "crc32 {:x} crc32c {:x} adler32 {:08x} crc64 {:x}",
+        checksum.crc32(digits),
+        checksum.crc32c(digits),
+        checksum.adler32(wiki),
+        checksum.crc64(digits),
+    )
+    println("xxh32 {:08x} xxh64 {:x}", checksum.xxh32("".as_bytes(), 0), checksum.xxh64("".as_bytes(), 0))
+}
+
+fn damage() {
+    let mut packed = gzip.compress("checked data".as_bytes(), 6)
+    let at = packed.len() - 6
+    packed[at] = packed[at] ^ 1
+    match gzip.decompress(packed.as_slice()) {
+        Result.Ok(_) => println("damaged gzip: decoded"),
+        Result.Err(e) => println("damaged gzip: {}", e),
+    }
+    let frame = zstd.compress("cut short".as_bytes(), 3)
+    match zstd.decompress(frame[0..frame.len() - 4]) {
+        Result.Ok(_) => println("truncated zstd: decoded"),
+        Result.Err(e) => println("truncated zstd: {}", e),
+    }
+    let mut reader = ZstdReader.new(Cursor.new(frame[0..frame.len() - 4].to_list()))
+    match reader.read_to_string() {
+        Result.Ok(_) => println("through Read: decoded"),
+        Result.Err(e) => println("through Read: {}", e),
+    }
+}
+
+fn main() {
+    reference_vectors()
+    round_trips()
+    checksums()
+    damage()
+}

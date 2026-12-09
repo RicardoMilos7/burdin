@@ -1,0 +1,12 @@
+//@ compile-fail
+
+// RAR archives are written stored, never compressed: `RarOptions` has no compression method or level
+// (spec/archive.md, ARC16).
+
+use archive
+use archive.RarOptions
+
+fn main() {
+    let mut options = RarOptions.new()
+    options.level = 5 //~ E0002
+}

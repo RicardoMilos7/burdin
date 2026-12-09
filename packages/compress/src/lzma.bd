@@ -1,0 +1,183 @@
+// The legacy `.lzma` format (spec/compress.md, CMP14): a 13-byte header (properties, dictionary size, uncompressed
+// size or "unknown") and one LZMA stream, ended by its size or by the end marker. There is no encoder.
+
+use errors.{CompressError, corrupt, truncated}
+use lzma_dec.{Lzma, STOP_END, STOP_INPUT, STOP_MARKER, split_props}
+use stream.{Input, Window, to_list}
+
+priv const FORMAT: str = "lzma"
+
+// The most input one packet can take, so a streaming decode never runs out in the middle of one.
+priv const LOOKAHEAD: usize = 64
+
+/// Decompresses `.lzma` data (the format `xz --format=lzma` and the LZMA SDK write).
+///
+/// ```
+/// # use compress
+/// # use compress.lzma
+/// // "hi\n" as `xz --format=lzma` writes it.
+/// let packed: [u8; 26] = [
+///     93, 0, 0, 128, 0, 255, 255, 255, 255, 255, 255, 255, 255, 0, 52, 26, 61, 80, 43, 223, 255, 255, 248, 2, 0, 0,
+/// ]
+/// assert_eq(lzma.decompress(packed[0..26]).unwrap(), "hi\n".as_bytes().to_list())
+/// ```
+fn decompress(data: [u8]): Result<List<u8>, CompressError> {
+    let mut dec = LzmaDecoder.new(Input.whole(to_list(data), Cursor.empty()), true)
+    dec.run(usize.MAX)?
+    Result.Ok(dec.win.into_list())
+}
+
+/// A reader that decompresses `.lzma` data read from `inner`.
+///
+/// ```
+/// # use compress
+/// # use compress.{LzmaReader}
+/// let packed: [u8; 26] = [
+///     93, 0, 0, 128, 0, 255, 255, 255, 255, 255, 255, 255, 255, 0, 52, 26, 61, 80, 43, 223, 255, 255, 248, 2, 0, 0,
+/// ]
+/// let mut reader = LzmaReader.new(Cursor.new(packed[0..26].to_list()))
+/// assert_eq(reader.read_to_string().unwrap(), String.from("hi\n"))
+/// ```
+struct LzmaReader<R: Read> {
+    priv dec: LzmaDecoder<R>,
+}
+
+LzmaReader<R> where R: Read {
+    /// A reader of the `.lzma` data in `inner`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{LzmaReader}
+    /// let mut reader = LzmaReader.new(Cursor.new("short".as_bytes().to_list()))
+    /// assert(reader.read_to_string().is_err())
+    /// ```
+    fn new(inner: R): LzmaReader<R> {
+        LzmaReader { dec: LzmaDecoder.new(Input.new(inner), false) }
+    }
+}
+
+LzmaReader<R> : Read where R: Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if max == 0 {
+            return Result.Ok(0)
+        }
+        while self.dec.win.pending() == 0 && !self.dec.done {
+            match self.dec.run(65536) {
+                Result.Ok(()) => {}
+                Result.Err(failure) => { return Result.Err(failure.to_io()) }
+            }
+        }
+        Result.Ok(self.dec.win.take(buf, max))
+    }
+}
+
+/// A `.lzma` stream being decoded from an input into a window.
+priv struct LzmaDecoder<R: Read> {
+    inp: Input<R>,
+    win: Window,
+    lz: Lzma,
+    started: bool,
+    done: bool,
+    dict_size: u32,
+    // The uncompressed size, or `u64.MAX` when the stream ends with the end marker instead.
+    size: u64,
+}
+
+LzmaDecoder<R> where R: Read {
+    fn new(inp: Input<R>, one_shot: bool): LzmaDecoder<R> {
+        LzmaDecoder {
+            inp: inp,
+            win: Window.new(0, one_shot),
+            lz: Lzma.new(),
+            started: false,
+            done: false,
+            dict_size: 0,
+            size: 0,
+        }
+    }
+
+    priv fn header(&mut self): Result<(), CompressError> {
+        let props = self.inp.byte(FORMAT)? as u32
+        let (lc, lp, pb) = split_props(props)?
+        let mut dict = self.inp.u32_le(FORMAT)?
+        if dict < 4096 {
+            dict = 4096
+        }
+        self.size = self.inp.u64_le(FORMAT)?
+        self.dict_size = dict
+        self.win.keep = dict as usize
+        self.lz.set_props(lc, lp, pb)
+        self.lz.reset()
+        self.inp.ensure(5)?
+        let pos = self.inp.pos
+        self.lz.rc.init(self.inp.buf.as_slice(), pos)?
+        if self.lz.rc.pos > self.inp.buf.len() {
+            return Result.Err(truncated(FORMAT))
+        }
+        self.inp.pos = self.lz.rc.pos
+        self.started = true
+        Result.Ok(())
+    }
+
+    /// Decodes until at least `target` bytes are pending or the stream ends.
+    fn run(&mut self, target: usize): Result<(), CompressError> {
+        if !self.started {
+            self.header()?
+        }
+        while !self.done && self.win.pending() < target {
+            let more = self.inp.ensure(LOOKAHEAD)?
+            let len = self.inp.buf.len()
+            let in_stop = if more { len - LOOKAHEAD } else { len }
+            let total = self.win.total()
+            let want = (target - self.win.pending()) as u64
+            let soft = if want > u64.MAX - total { u64.MAX } else { total + want }
+            self.lz.rc.pos = self.inp.pos
+            let stop = self.lz.decode(
+                self.inp.buf.as_slice(),
+                &mut self.win,
+                0,
+                self.dict_size,
+                soft,
+                self.size,
+                in_stop,
+            )?
+            if self.lz.rc.pos > len {
+                return Result.Err(truncated(FORMAT))
+            }
+            self.inp.pos = self.lz.rc.pos
+            if stop == STOP_MARKER {
+                if !self.lz.finished_cleanly() {
+                    return Result.Err(corrupt(FORMAT, "the data ends with an invalid end marker"))
+                }
+                if self.size != u64.MAX && self.win.total() != self.size {
+                    return Result.Err(corrupt(FORMAT, "the end marker comes before the stated size"))
+                }
+                self.done = true
+            } else if stop == STOP_END {
+                if !self.lz.finished_cleanly() {
+                    // The size is reached; an end marker may still follow.
+                    self.inp.ensure(LOOKAHEAD)?
+                    self.lz.rc.pos = self.inp.pos
+                    let total = self.win.total()
+                    let next = self.lz.decode(
+                        self.inp.buf.as_slice(),
+                        &mut self.win,
+                        0,
+                        self.dict_size,
+                        total + 1,
+                        u64.MAX,
+                        usize.MAX,
+                    )?
+                    if next != STOP_MARKER || !self.lz.finished_cleanly() || self.lz.rc.pos > self.inp.buf.len() {
+                        return Result.Err(corrupt(FORMAT, "the data continues past its stated size"))
+                    }
+                    self.inp.pos = self.lz.rc.pos
+                }
+                self.done = true
+            } else if stop == STOP_INPUT && !more {
+                return Result.Err(truncated(FORMAT))
+            }
+        }
+        Result.Ok(())
+    }
+}

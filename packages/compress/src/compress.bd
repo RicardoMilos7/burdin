@@ -1,0 +1,28 @@
+use brotli
+use brotli.BrotliReader
+use bzip2
+use bzip2.{Bzip2Reader, Bzip2Writer}
+use checksum
+use checksum.{Adler32, Crc32, Xxh32, Xxh64, adler32, crc32, crc32c, crc64, xxh32, xxh64}
+use deflate
+use deflate.{DeflateReader, DeflateWriter}
+use deflate64
+use deflate64.Deflate64Reader
+use errors
+use errors.CompressError
+use gzip
+use gzip.{GzipReader, GzipWriter}
+use lz4
+use lz4.{Lz4Reader, Lz4Writer}
+use lzma
+use lzma.LzmaReader
+use lzw
+use lzw.{LzwReader, LzwWriter}
+use snappy
+use snappy.{SnappyReader, SnappyWriter}
+use xz
+use xz.XzReader
+use zlib
+use zlib.{ZlibReader, ZlibWriter}
+use zstd
+use zstd.{ZstdReader, ZstdWriter}

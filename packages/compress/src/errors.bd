@@ -1,0 +1,58 @@
+// The one error type of the package (spec/compress.md, CMP2).
+
+/// The error every fallible function of this package reports.
+///
+/// ```
+/// # use compress
+/// # use compress.gzip
+/// # use compress.{CompressError}
+/// let failure = gzip.decompress("not gzip".as_bytes()).unwrap_err()
+/// assert(failure.to_string().starts_with("corrupt gzip data"))
+/// ```
+error enum CompressError : Clone, Eq, Debug {
+    Corrupt { format: String, detail: String } "corrupt {format} data: {detail}",
+    Truncated { format: String } "truncated {format} data: the input ended early",
+    Checksum { format: String } "corrupt {format} data: the checksum does not match",
+    Unsupported { format: String, feature: String } "unsupported {format} feature: {feature}",
+    Io(IoError) from "{0}",
+}
+
+CompressError {
+    /// The error as an `IoError`, which is what `Read` and `Write` report: an I/O failure keeps its own value, a
+    /// truncated stream is `IoError.UnexpectedEof`, and every other failure is an `IoError.Read` whose path names
+    /// the problem and whose kind is `InvalidData`.
+    ///
+    /// ```
+    /// # use compress
+    /// # use compress.{CompressError}
+    /// let io = CompressError.Truncated { format: "gzip".to_string() }.to_io()
+    /// assert(io == IoError.UnexpectedEof)
+    /// ```
+    fn to_io(self): IoError {
+        match self {
+            CompressError.Io(failure) => failure,
+            CompressError.Truncated { format: _ } => IoError.UnexpectedEof,
+            other => IoError.Read { path: other.to_string(), kind: IoErrorKind.InvalidData, os_code: Option.None },
+        }
+    }
+}
+
+/// `Corrupt` for `format` with `detail`.
+priv fn corrupt(format: str, detail: str): CompressError {
+    CompressError.Corrupt { format: format.to_string(), detail: detail.to_string() }
+}
+
+/// `Truncated` for `format`.
+priv fn truncated(format: str): CompressError {
+    CompressError.Truncated { format: format.to_string() }
+}
+
+/// `Checksum` for `format`.
+priv fn bad_checksum(format: str): CompressError {
+    CompressError.Checksum { format: format.to_string() }
+}
+
+/// `Unsupported` for `format` and `feature`.
+priv fn unsupported(format: str, feature: str): CompressError {
+    CompressError.Unsupported { format: format.to_string(), feature: feature.to_string() }
+}

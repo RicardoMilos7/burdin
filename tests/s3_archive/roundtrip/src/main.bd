@@ -1,0 +1,211 @@
+use std.fs
+
+//@ run
+//> zip: notes/ 0 Stored
+//> zip: notes/a.txt 2000 Deflate
+//> zip: notes/b.bin 10 Stored
+//> zip read: a.txt 2000 bytes, same=true
+//> zip missing: no entry named `notes/none.txt`
+//> zip unpacked: same=true
+//> tar: Directory notes 0
+//> tar: File notes/a.txt 2000
+//> tar: File notes/a-long-name-that-does-not-fit-in-the-hundred-bytes-of-a-ustar-name-field-so-pax-records-it.txt 3
+//> tar.gz unpacked: same=true
+//> rar: hi.txt 3 File "hi\n"
+//> rar written: Directory notes 0
+//> rar written: File notes/a.txt 2000 mtime=1700000000
+//> rar written: same=true
+//> zip unsafe: unsafe path in archive: `../evil.txt` would land outside the destination
+//> tar unsafe: unsafe path in archive: `../evil.txt` would land outside the destination
+//> evil.txt written: false
+
+// Writing and reading ZIP and tar archives, a gzip-compressed tarball through compress's reader and writer, a RAR 5
+// archive written by RAR 7 and one written by `RarWriter`, and refusing paths outside the destination (spec/archive.md, ARC1-ARC16).
+
+use archive
+use archive.{
+    RarOptions,
+    RarReader,
+    RarWriter,
+    TarEntry,
+    TarReader,
+    TarWriter,
+    ZipArchive,
+    ZipMethod,
+    ZipOptions,
+    ZipWriter,
+}
+use compress
+use compress.{GzipReader, GzipWriter}
+
+fn text(): List<u8> {
+    let mut out = String.new()
+    let mut i = 0
+    while i < 100 {
+        out.push_str("line {i % 9} of the notes\n")
+        i = i + 1
+    }
+    out.as_bytes().to_list()
+}
+
+fn zips() {
+    let data = text()
+    let mut w = ZipWriter.new(Cursor.empty())
+    w.add_dir("notes/").unwrap()
+    w.add_file("notes/a.txt", data.as_slice()).unwrap()
+    // Ten bytes do not get smaller, so the writer stores them.
+    w.add_file_with("notes/b.bin", "0123456789".as_bytes(), ZipOptions.new(ZipMethod.Deflate)).unwrap()
+    let bytes = w.finish().unwrap().into_inner()
+    fs.write("notes.zip", bytes.as_slice()).unwrap()
+
+    let mut z = ZipArchive.new(Cursor.new(bytes)).unwrap()
+    for e in z.entries() {
+        println("zip: {} {} {:?}", e.name, e.size, e.method)
+    }
+    let at = z.find("notes/a.txt").unwrap()
+    let back = z.read(at).unwrap()
+    println("zip read: a.txt {} bytes, same={}", back.len(), back == data)
+    match z.find("notes/none.txt") {
+        Option.Some(_) => println("zip missing: found"),
+        Option.None => println("zip missing: no entry named `notes/none.txt`"),
+    }
+    z.unpack("from_zip").unwrap()
+    println("zip unpacked: same={}", fs.read("from_zip/notes/a.txt").unwrap() == data)
+}
+
+fn tars() {
+    let data = text()
+    let long = "notes/a-long-name-that-does-not-fit-in-the-hundred-bytes-of-a-ustar-name-field-so-pax-records-it.txt"
+    let mut w = TarWriter.new(Cursor.empty())
+    w.append_dir("notes").unwrap()
+    w.append_file("notes/a.txt", data.as_slice()).unwrap()
+    w.append_file(long, "abc".as_bytes()).unwrap()
+    let bytes = w.finish().unwrap().into_inner()
+
+    let mut r = TarReader.new(Cursor.new(bytes.clone()))
+    loop {
+        match r.next().unwrap() {
+            Option.Some(e) => println("tar: {:?} {} {}", e.kind, e.path, e.size),
+            Option.None => break,
+        }
+    }
+
+    let mut gz = GzipWriter.new(Cursor.empty())
+    gz.write_all(bytes.as_slice()).unwrap()
+    let packed = gz.finish().unwrap().into_inner()
+    let mut t = TarReader.new(GzipReader.new(Cursor.new(packed)))
+    t.unpack("from_tgz").unwrap()
+    println("tar.gz unpacked: same={}", fs.read("from_tgz/notes/a.txt").unwrap() == data)
+}
+
+fn rar() {
+    let hi: [u8; 60] = [
+        82,
+        97,
+        114,
+        33,
+        26,
+        7,
+        1,
+        0,
+        193,
+        223,
+        95,
+        86,
+        3,
+        1,
+        4,
+        0,
+        124,
+        151,
+        176,
+        182,
+        28,
+        2,
+        2,
+        131,
+        0,
+        6,
+        131,
+        0,
+        164,
+        131,
+        2,
+        128,
+        0,
+        146,
+        101,
+        122,
+        122,
+        111,
+        237,
+        128,
+        0,
+        1,
+        6,
+        104,
+        105,
+        46,
+        116,
+        120,
+        116,
+        104,
+        105,
+        10,
+        29,
+        119,
+        86,
+        81,
+        3,
+        5,
+        4,
+        0,
+    ]
+    let mut r = RarReader.new(Cursor.new(hi[0..60].to_list()))
+    let e = r.next().unwrap().unwrap()
+    let body = r.read_to_string().unwrap()
+    println("rar: {} {} {:?} {:?}", e.name, e.size, e.kind, body)
+}
+
+fn rar_written() {
+    let data = text()
+    let mut options = RarOptions.new()
+    options.mtime = 1700000000
+    let mut w = RarWriter.new(Cursor.empty()).unwrap()
+    w.add_dir("notes").unwrap()
+    w.add_file_with("notes/a.txt", data.as_slice(), options).unwrap()
+    let mut r = RarReader.new(Cursor.new(w.finish().unwrap().into_inner()))
+    let d = r.next().unwrap().unwrap()
+    println("rar written: {:?} {} {}", d.kind, d.name, d.size)
+    let f = r.next().unwrap().unwrap()
+    println("rar written: {:?} {} {} mtime={}", f.kind, f.name, f.size, f.mtime)
+    let mut back = List<u8>.new()
+    r.read_to_end(&mut back).unwrap()
+    println("rar written: same={}", back == data)
+}
+
+fn unsafe_paths() {
+    let mut w = ZipWriter.new(Cursor.empty())
+    w.add_file("../evil.txt", "outside".as_bytes()).unwrap()
+    let mut z = ZipArchive.new(Cursor.new(w.finish().unwrap().into_inner())).unwrap()
+    match z.unpack("dest") {
+        Result.Ok(()) => println("zip unsafe: unpacked"),
+        Result.Err(e) => println("zip unsafe: {}", e),
+    }
+    let mut t = TarWriter.new(Cursor.empty())
+    t.append(&TarEntry.file("../evil.txt", 7), "outside".as_bytes()).unwrap()
+    let mut r = TarReader.new(Cursor.new(t.finish().unwrap().into_inner()))
+    match r.unpack("dest") {
+        Result.Ok(()) => println("tar unsafe: unpacked"),
+        Result.Err(e) => println("tar unsafe: {}", e),
+    }
+    println("evil.txt written: {}", fs.metadata("evil.txt").is_ok())
+}
+
+fn main() {
+    zips()
+    tars()
+    rar()
+    rar_written()
+    unsafe_paths()
+}
