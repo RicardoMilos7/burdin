@@ -1,0 +1,813 @@
+// CBOR decoder (RFC 8949): `Reader` implementing `std.serialize.Deserializer`
+// and `read_value()` for all major types 0-7, indefinite-length strings/arrays/maps,
+// half-precision floats, semantic tags, and depth/length/allocation limits.
+
+use float16.{f16_to_f32, f16_to_f64}
+use types.{Limits, Value}
+
+priv struct ReadFrame {
+    // 0 = seq, 1 = map/struct, 2 = option, 3 = enum_unit, 4 = enum_single, 5 = enum_tuple
+    kind: i32,
+    indefinite: bool,
+    remaining: usize,
+    is_option_some: bool,
+}
+
+priv fn err_at(offset: usize, msg: str): DeError {
+    DeError.new(format("byte offset {offset}: {msg}"))
+}
+
+/// Decoded CBOR item header.
+priv struct Head {
+    major: u8,
+    ai: u8,
+    arg: u64,
+    indefinite: bool,
+}
+
+/// In-memory CBOR decoder over a byte buffer.
+struct Reader {
+    priv buf: List<u8>,
+    priv pos: usize,
+    priv limits: Limits,
+    priv depth: usize,
+    priv allocated: usize,
+    priv frames: List<ReadFrame>,
+}
+
+Reader {
+    /// Creates a `Reader` from a byte slice with default `Limits`.
+    fn new(data: [u8]): Reader {
+        let mut buf = List<u8>.with_capacity(data.len())
+        let mut i: usize = 0
+        while i < data.len() {
+            buf.push(data[i])
+            i = i + 1
+        }
+        Reader {
+            buf,
+            pos: 0,
+            limits: Limits.default(),
+            depth: 0,
+            allocated: 0,
+            frames: List<ReadFrame>.new(),
+        }
+    }
+
+    /// Creates a `Reader` with custom `Limits`.
+    fn with_limits(data: [u8], limits: Limits): Reader {
+        let mut r = Reader.new(data)
+        r.limits = limits
+        r
+    }
+
+    /// Current byte offset in the input.
+    fn offset(&self): usize {
+        self.pos
+    }
+
+    /// Returns `true` if all input bytes have been consumed.
+    fn is_eof(&self): bool {
+        self.pos >= self.buf.len()
+    }
+
+    priv fn enter_depth(&mut self, offset: usize): Result<(), DeError> {
+        if self.depth >= self.limits.max_depth {
+            return Result.Err(err_at(offset, format("maximum nesting depth {} exceeded", self.limits.max_depth)))
+        }
+        self.depth = self.depth + 1
+        Result.Ok(())
+    }
+
+    priv fn leave_depth(&mut self) {
+        if self.depth > 0 {
+            self.depth = self.depth - 1
+        }
+    }
+
+    priv fn check_length(&self, offset: usize, len: u64): Result<usize, DeError> {
+        if len > (self.limits.max_length as u64) {
+            return Result.Err(err_at(offset, format("length {len} exceeds max_length {}", self.limits.max_length)))
+        }
+        Result.Ok(len as usize)
+    }
+
+    priv fn charge_alloc(&mut self, offset: usize, bytes: usize): Result<(), DeError> {
+        if bytes > self.limits.max_alloc || self.allocated > self.limits.max_alloc - bytes {
+            return Result.Err(err_at(offset, format("allocation limit {} exceeded", self.limits.max_alloc)))
+        }
+        self.allocated = self.allocated + bytes
+        Result.Ok(())
+    }
+
+    priv fn peek_byte(&self): Result<u8, DeError> {
+        if self.pos >= self.buf.len() {
+            return Result.Err(err_at(self.pos, "unexpected end of input"))
+        }
+        Result.Ok(self.buf[self.pos])
+    }
+
+    priv fn read_byte(&mut self): Result<u8, DeError> {
+        if self.pos >= self.buf.len() {
+            return Result.Err(err_at(self.pos, "unexpected end of input"))
+        }
+        let b = self.buf[self.pos]
+        self.pos = self.pos + 1
+        Result.Ok(b)
+    }
+
+    priv fn read_u16_be(&mut self): Result<u16, DeError> {
+        let start = self.pos
+        if self.pos + 2 > self.buf.len() {
+            return Result.Err(err_at(start, "unexpected end of input reading u16"))
+        }
+        let v: u16 = ((self.buf[self.pos] as u16) << 8) | (self.buf[self.pos + 1] as u16)
+        self.pos = self.pos + 2
+        Result.Ok(v)
+    }
+
+    priv fn read_u32_be(&mut self): Result<u32, DeError> {
+        let start = self.pos
+        if self.pos + 4 > self.buf.len() {
+            return Result.Err(err_at(start, "unexpected end of input reading u32"))
+        }
+        let v: u32 =
+            ((self.buf[self.pos] as u32) << 24) |
+            ((self.buf[self.pos + 1] as u32) << 16) |
+            ((self.buf[self.pos + 2] as u32) << 8) |
+            (self.buf[self.pos + 3] as u32)
+        self.pos = self.pos + 4
+        Result.Ok(v)
+    }
+
+    priv fn read_u64_be(&mut self): Result<u64, DeError> {
+        let start = self.pos
+        if self.pos + 8 > self.buf.len() {
+            return Result.Err(err_at(start, "unexpected end of input reading u64"))
+        }
+        let v: u64 =
+            ((self.buf[self.pos] as u64) << 56) |
+            ((self.buf[self.pos + 1] as u64) << 48) |
+            ((self.buf[self.pos + 2] as u64) << 40) |
+            ((self.buf[self.pos + 3] as u64) << 32) |
+            ((self.buf[self.pos + 4] as u64) << 24) |
+            ((self.buf[self.pos + 5] as u64) << 16) |
+            ((self.buf[self.pos + 6] as u64) << 8) |
+            (self.buf[self.pos + 7] as u64)
+        self.pos = self.pos + 8
+        Result.Ok(v)
+    }
+
+    /// Reads and validates a CBOR initial byte and argument (RFC 8949 section 3).
+    priv fn read_head(&mut self): Result<Head, DeError> {
+        let start = self.pos
+        let ib = self.read_byte()?
+        let major: u8 = ib >> 5
+        let ai: u8 = ib & 0x1f
+
+        if ai <= 23 {
+            return Result.Ok(Head { major, ai, arg: ai as u64, indefinite: false })
+        }
+        if ai == 24 {
+            let v = self.read_byte()?
+            if major == 7 && v < 32 {
+                return Result.Err(err_at(start, format("not well-formed: simple value {v} in 1-byte form")))
+            }
+            return Result.Ok(Head { major, ai, arg: v as u64, indefinite: false })
+        }
+        if ai == 25 {
+            let v = self.read_u16_be()?
+            return Result.Ok(Head { major, ai, arg: v as u64, indefinite: false })
+        }
+        if ai == 26 {
+            let v = self.read_u32_be()?
+            return Result.Ok(Head { major, ai, arg: v as u64, indefinite: false })
+        }
+        if ai == 27 {
+            let v = self.read_u64_be()?
+            return Result.Ok(Head { major, ai, arg: v, indefinite: false })
+        }
+        if ai == 31 {
+            if major == 2 || major == 3 || major == 4 || major == 5 || major == 7 {
+                return Result.Ok(Head { major, ai, arg: 0, indefinite: true })
+            }
+            return Result.Err(err_at(start, format("not well-formed: indefinite length for major type {major}")))
+        }
+        Result.Err(err_at(start, format("not well-formed: reserved additional info {ai}")))
+    }
+
+    /// Skips a leading Tag 55799 (self-describe CBOR) if present when deserializing typed values.
+    priv fn skip_self_describe_tag(&mut self): Result<(), DeError> {
+        if self.pos + 3 <= self.buf.len()
+            && self.buf[self.pos] == 0xd9
+            && self.buf[self.pos + 1] == 0xd9
+            && self.buf[self.pos + 2] == 0xf7 {
+            self.pos = self.pos + 3
+        }
+        Result.Ok(())
+    }
+
+    priv fn read_exact_bytes(&mut self, offset: usize, len: usize): Result<List<u8>, DeError> {
+        self.charge_alloc(offset, len)?
+        if len > self.buf.len() - self.pos {
+            return Result.Err(err_at(offset, format("unexpected end of input: need {len} bytes")))
+        }
+        let mut out = List<u8>.with_capacity(len)
+        let mut i: usize = 0
+        while i < len {
+            out.push(self.buf[self.pos + i])
+            i = i + 1
+        }
+        self.pos = self.pos + len
+        Result.Ok(out)
+    }
+
+    priv fn read_bytes_from_head(&mut self, start: usize, head: Head): Result<List<u8>, DeError> {
+        if !head.indefinite {
+            let len = self.check_length(start, head.arg)?
+            return self.read_exact_bytes(start, len)
+        }
+        // Indefinite-length byte string: sequence of definite-length major-2 chunks until 0xff
+        let mut out = List<u8>.new()
+        loop {
+            let cstart = self.pos
+            let b = self.peek_byte()?
+            if b == 0xff {
+                self.pos = self.pos + 1
+                break
+            }
+            let chead = self.read_head()?
+            if chead.major != 2 || chead.indefinite {
+                return Result.Err(err_at(cstart, "indefinite byte string chunk must be definite-length byte string"))
+            }
+            let clen = self.check_length(cstart, chead.arg)?
+            if out.len() + clen > self.limits.max_length {
+                return Result.Err(
+                    err_at(cstart, format("indefinite byte string exceeds max_length {}", self.limits.max_length)),
+                )
+            }
+            let chunk = self.read_exact_bytes(cstart, clen)?
+            let mut i: usize = 0
+            while i < chunk.len() {
+                out.push(chunk[i])
+                i = i + 1
+            }
+        }
+        Result.Ok(out)
+    }
+
+    priv fn read_text_from_head(&mut self, start: usize, head: Head): Result<String, DeError> {
+        if !head.indefinite {
+            let len = self.check_length(start, head.arg)?
+            let bytes = self.read_exact_bytes(start, len)?
+            return match String.from_utf8(bytes) {
+                Result.Ok(s) => Result.Ok(s),
+                Result.Err(_) => Result.Err(err_at(start, "invalid UTF-8 in CBOR text string")),
+            }
+        }
+        // Indefinite-length text string: sequence of definite-length valid UTF-8 major-3 chunks until 0xff
+        let mut out = String.new()
+        loop {
+            let cstart = self.pos
+            let b = self.peek_byte()?
+            if b == 0xff {
+                self.pos = self.pos + 1
+                break
+            }
+            let chead = self.read_head()?
+            if chead.major != 3 || chead.indefinite {
+                return Result.Err(err_at(cstart, "indefinite text string chunk must be definite-length text string"))
+            }
+            let clen = self.check_length(cstart, chead.arg)?
+            if out.len() + clen > self.limits.max_length {
+                return Result.Err(
+                    err_at(cstart, format("indefinite text string exceeds max_length {}", self.limits.max_length)),
+                )
+            }
+            let chunk_bytes = self.read_exact_bytes(cstart, clen)?
+            match String.from_utf8(chunk_bytes) {
+                Result.Ok(s) => out.push_str(s.as_str()),
+                Result.Err(_) => return Result.Err(err_at(cstart, "invalid UTF-8 in CBOR text string chunk")),
+            }
+        }
+        Result.Ok(out)
+    }
+
+    /// Reads a dynamic `Value` (all major types 0-7, indefinite-length items, tags, and floats).
+    fn read_value(&mut self): Result<Value, DeError> {
+        let start = self.pos
+        let head = self.read_head()?
+        if head.major == 0 {
+            return Result.Ok(Value.Unsigned(head.arg))
+        }
+        if head.major == 1 {
+            return Result.Ok(Value.Negative(head.arg))
+        }
+        if head.major == 2 {
+            let bytes = self.read_bytes_from_head(start, head)?
+            return Result.Ok(Value.Bytes(bytes))
+        }
+        if head.major == 3 {
+            let text = self.read_text_from_head(start, head)?
+            return Result.Ok(Value.Text(text))
+        }
+        if head.major == 4 {
+            self.enter_depth(start)?
+            let mut items = List<Value>.new()
+            if head.indefinite {
+                loop {
+                    let b = self.peek_byte()?
+                    if b == 0xff {
+                        self.pos = self.pos + 1
+                        break
+                    }
+                    if items.len() >= self.limits.max_length {
+                        self.leave_depth()
+                        return Result.Err(
+                            err_at(self.pos, format("array length exceeds max_length {}", self.limits.max_length)),
+                        )
+                    }
+                    let cur = self.pos
+                    self.charge_alloc(cur, 16)?
+                    items.push(self.read_value()?)
+                }
+            } else {
+                let len = self.check_length(start, head.arg)?
+                let mut i: usize = 0
+                while i < len {
+                    let cur = self.pos
+                    self.charge_alloc(cur, 16)?
+                    items.push(self.read_value()?)
+                    i = i + 1
+                }
+            }
+            self.leave_depth()
+            return Result.Ok(Value.Array(items))
+        }
+        if head.major == 5 {
+            self.enter_depth(start)?
+            let mut entries = List<(Value, Value)>.new()
+            if head.indefinite {
+                loop {
+                    let b = self.peek_byte()?
+                    if b == 0xff {
+                        self.pos = self.pos + 1
+                        break
+                    }
+                    if entries.len() >= self.limits.max_length {
+                        self.leave_depth()
+                        return Result.Err(
+                            err_at(self.pos, format("map length exceeds max_length {}", self.limits.max_length)),
+                        )
+                    }
+                    let cur = self.pos
+                    self.charge_alloc(cur, 32)?
+                    let k = self.read_value()?
+                    let v = self.read_value()?
+                    entries.push((k, v))
+                }
+            } else {
+                let len = self.check_length(start, head.arg)?
+                let mut i: usize = 0
+                while i < len {
+                    let cur = self.pos
+                    self.charge_alloc(cur, 32)?
+                    let k = self.read_value()?
+                    let v = self.read_value()?
+                    entries.push((k, v))
+                    i = i + 1
+                }
+            }
+            self.leave_depth()
+            return Result.Ok(Value.Map(entries))
+        }
+        if head.major == 6 {
+            self.enter_depth(start)?
+            self.charge_alloc(start, 16)?
+            let inner = self.read_value()?
+            self.leave_depth()
+            return Result.Ok(Value.tagged(head.arg, inner))
+        }
+        // Major type 7
+        if head.indefinite {
+            return Result.Err(err_at(start, "unexpected break stop code (0xff)"))
+        }
+        if head.ai == 20 {
+            return Result.Ok(Value.Bool(false))
+        }
+        if head.ai == 21 {
+            return Result.Ok(Value.Bool(true))
+        }
+        if head.ai == 22 {
+            return Result.Ok(Value.Null)
+        }
+        if head.ai == 23 {
+            return Result.Ok(Value.Undefined)
+        }
+        if head.ai <= 19 || head.ai == 24 {
+            return Result.Ok(Value.Simple(head.arg as u8))
+        }
+        if head.ai == 25 {
+            return Result.Ok(Value.Float16(head.arg as u16))
+        }
+        if head.ai == 26 {
+            return Result.Ok(Value.Float32(f32.from_bits(head.arg as u32)))
+        }
+        if head.ai == 27 {
+            return Result.Ok(Value.Float64(f64.from_bits(head.arg)))
+        }
+        Result.Err(err_at(start, format("unsupported major type 7 additional info {}", head.ai)))
+    }
+}
+
+Reader : Deserializer {
+    fn deserialize_unit(&mut self): Result<(), DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        let head = self.read_head()?
+        if head.major == 7 && (head.ai == 22 || head.ai == 23) {
+            Result.Ok(())
+        } else {
+            Result.Err(err_at(start, "expected CBOR null/undefined for unit"))
+        }
+    }
+
+    fn deserialize_bool(&mut self): Result<bool, DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        let head = self.read_head()?
+        if head.major == 7 && head.ai == 20 {
+            Result.Ok(false)
+        } else if head.major == 7 && head.ai == 21 {
+            Result.Ok(true)
+        } else {
+            Result.Err(err_at(start, "expected CBOR bool"))
+        }
+    }
+
+    fn deserialize_i64(&mut self): Result<i64, DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        let head = self.read_head()?
+        let max_i64: u64 = 9223372036854775807
+        if head.major == 0 {
+            if head.arg > max_i64 {
+                return Result.Err(err_at(start, format("unsigned integer {} overflows i64", head.arg)))
+            }
+            Result.Ok(head.arg as i64)
+        } else if head.major == 1 {
+            if head.arg > max_i64 {
+                return Result.Err(err_at(start, "negative integer underflows i64"))
+            }
+            Result.Ok(-1 - (head.arg as i64))
+        } else {
+            Result.Err(err_at(start, format("expected CBOR integer, found major type {}", head.major)))
+        }
+    }
+
+    fn deserialize_i8(&mut self): Result<i8, DeError> {
+        let start = self.pos
+        let v = self.deserialize_i64()?
+        if v < -128 || v > 127 {
+            return Result.Err(err_at(start, format("integer {v} out of range for i8")))
+        }
+        Result.Ok(v as i8)
+    }
+
+    fn deserialize_i16(&mut self): Result<i16, DeError> {
+        let start = self.pos
+        let v = self.deserialize_i64()?
+        if v < -32768 || v > 32767 {
+            return Result.Err(err_at(start, format("integer {v} out of range for i16")))
+        }
+        Result.Ok(v as i16)
+    }
+
+    fn deserialize_i32(&mut self): Result<i32, DeError> {
+        let start = self.pos
+        let v = self.deserialize_i64()?
+        if v < -2147483648 || v > 2147483647 {
+            return Result.Err(err_at(start, format("integer {v} out of range for i32")))
+        }
+        Result.Ok(v as i32)
+    }
+
+    fn deserialize_isize(&mut self): Result<isize, DeError> {
+        let v = self.deserialize_i64()?
+        Result.Ok(v as isize)
+    }
+
+    fn deserialize_u64(&mut self): Result<u64, DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        let head = self.read_head()?
+        if head.major == 0 {
+            Result.Ok(head.arg)
+        } else {
+            Result.Err(err_at(start, format("expected CBOR unsigned integer, found major type {}", head.major)))
+        }
+    }
+
+    fn deserialize_u8(&mut self): Result<u8, DeError> {
+        let start = self.pos
+        let v = self.deserialize_u64()?
+        if v > 255 {
+            return Result.Err(err_at(start, format("integer {v} out of range for u8")))
+        }
+        Result.Ok(v as u8)
+    }
+
+    fn deserialize_u16(&mut self): Result<u16, DeError> {
+        let start = self.pos
+        let v = self.deserialize_u64()?
+        if v > 65535 {
+            return Result.Err(err_at(start, format("integer {v} out of range for u16")))
+        }
+        Result.Ok(v as u16)
+    }
+
+    fn deserialize_u32(&mut self): Result<u32, DeError> {
+        let start = self.pos
+        let v = self.deserialize_u64()?
+        if v > 4294967295 {
+            return Result.Err(err_at(start, format("integer {v} out of range for u32")))
+        }
+        Result.Ok(v as u32)
+    }
+
+    fn deserialize_usize(&mut self): Result<usize, DeError> {
+        let v = self.deserialize_u64()?
+        Result.Ok(v as usize)
+    }
+
+    fn deserialize_f32(&mut self): Result<f32, DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        let head = self.read_head()?
+        if head.major == 7 && head.ai == 25 {
+            return Result.Ok(f16_to_f32(head.arg as u16))
+        }
+        if head.major == 7 && head.ai == 26 {
+            return Result.Ok(f32.from_bits(head.arg as u32))
+        }
+        if head.major == 7 && head.ai == 27 {
+            return Result.Ok(f64.from_bits(head.arg) as f32)
+        }
+        Result.Err(err_at(start, "expected CBOR float"))
+    }
+
+    fn deserialize_f64(&mut self): Result<f64, DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        let head = self.read_head()?
+        if head.major == 7 && head.ai == 25 {
+            return Result.Ok(f16_to_f64(head.arg as u16))
+        }
+        if head.major == 7 && head.ai == 26 {
+            return Result.Ok(f32.from_bits(head.arg as u32) as f64)
+        }
+        if head.major == 7 && head.ai == 27 {
+            return Result.Ok(f64.from_bits(head.arg))
+        }
+        Result.Err(err_at(start, "expected CBOR float"))
+    }
+
+    fn deserialize_char(&mut self): Result<char, DeError> {
+        let start = self.pos
+        let s = self.deserialize_str()?
+        let mut count: usize = 0
+        let mut out: char = '\0'
+        for c in s.chars() {
+            if count == 0 {
+                out = c
+            }
+            count = count + 1
+        }
+        if count != 1 {
+            return Result.Err(err_at(start, format("expected single-char string, found {count} chars")))
+        }
+        Result.Ok(out)
+    }
+
+    fn deserialize_str(&mut self): Result<String, DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        let head = self.read_head()?
+        if head.major != 3 {
+            return Result.Err(err_at(start, format("expected CBOR text string, found major type {}", head.major)))
+        }
+        self.read_text_from_head(start, head)
+    }
+
+    fn deserialize_bytes(&mut self): Result<List<u8>, DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        let head = self.read_head()?
+        if head.major != 2 {
+            return Result.Err(err_at(start, format("expected CBOR byte string, found major type {}", head.major)))
+        }
+        self.read_bytes_from_head(start, head)
+    }
+
+    fn begin_seq(&mut self): Result<(), DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        self.enter_depth(start)?
+        let head = self.read_head()?
+        if head.major != 4 {
+            self.leave_depth()
+            return Result.Err(err_at(start, format("expected CBOR array, found major type {}", head.major)))
+        }
+        if head.indefinite {
+            self.frames.push(ReadFrame { kind: 0, indefinite: true, remaining: 0, is_option_some: false })
+        } else {
+            let len = self.check_length(start, head.arg)?
+            self.frames.push(ReadFrame { kind: 0, indefinite: false, remaining: len, is_option_some: false })
+        }
+        Result.Ok(())
+    }
+
+    fn has_next_seq_element(&mut self): Result<bool, DeError> {
+        let idx = self.frames.len() - 1
+        if self.frames[idx].indefinite {
+            let b = self.peek_byte()?
+            if b == 0xff {
+                self.pos = self.pos + 1
+                return Result.Ok(false)
+            }
+            if self.frames[idx].remaining >= self.limits.max_length {
+                return Result.Err(
+                    err_at(self.pos, format("array length exceeds max_length {}", self.limits.max_length)),
+                )
+            }
+            self.frames[idx].remaining = self.frames[idx].remaining + 1
+            return Result.Ok(true)
+        }
+        if self.frames[idx].remaining == 0 {
+            return Result.Ok(false)
+        }
+        self.frames[idx].remaining = self.frames[idx].remaining - 1
+        Result.Ok(true)
+    }
+
+    fn end_seq(&mut self): Result<(), DeError> {
+        let _ = self.frames.pop()
+        self.leave_depth()
+        Result.Ok(())
+    }
+
+    fn begin_map(&mut self): Result<(), DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        self.enter_depth(start)?
+        let head = self.read_head()?
+        if head.major != 5 {
+            self.leave_depth()
+            return Result.Err(err_at(start, format("expected CBOR map, found major type {}", head.major)))
+        }
+        if head.indefinite {
+            self.frames.push(ReadFrame { kind: 1, indefinite: true, remaining: 0, is_option_some: false })
+        } else {
+            let len = self.check_length(start, head.arg)?
+            self.frames.push(ReadFrame { kind: 1, indefinite: false, remaining: len, is_option_some: false })
+        }
+        Result.Ok(())
+    }
+
+    fn has_next_map_entry(&mut self): Result<bool, DeError> {
+        let idx = self.frames.len() - 1
+        if self.frames[idx].indefinite {
+            let b = self.peek_byte()?
+            if b == 0xff {
+                self.pos = self.pos + 1
+                return Result.Ok(false)
+            }
+            if self.frames[idx].remaining >= self.limits.max_length {
+                return Result.Err(err_at(self.pos, format("map length exceeds max_length {}", self.limits.max_length)))
+            }
+            self.frames[idx].remaining = self.frames[idx].remaining + 1
+            return Result.Ok(true)
+        }
+        if self.frames[idx].remaining == 0 {
+            return Result.Ok(false)
+        }
+        self.frames[idx].remaining = self.frames[idx].remaining - 1
+        Result.Ok(true)
+    }
+
+    fn map_key(&mut self): Result<String, DeError> {
+        self.deserialize_str()
+    }
+
+    fn end_map(&mut self): Result<(), DeError> {
+        let _ = self.frames.pop()
+        self.leave_depth()
+        Result.Ok(())
+    }
+
+    fn begin_struct(&mut self, _name: str): Result<(), DeError> {
+        self.begin_map()
+    }
+
+    fn has_next_field(&mut self): Result<bool, DeError> {
+        self.has_next_map_entry()
+    }
+
+    fn field_name(&mut self): Result<String, DeError> {
+        self.deserialize_str()
+    }
+
+    fn end_struct(&mut self): Result<(), DeError> {
+        self.end_map()
+    }
+
+    fn begin_enum(&mut self, name: str): Result<(), DeError> {
+        self.skip_self_describe_tag()?
+        let start = self.pos
+        if name == "Option" {
+            let b = self.peek_byte()?
+            if b == 0xf6 || b == 0xf7 {
+                self.pos = self.pos + 1
+                self.frames.push(ReadFrame { kind: 2, indefinite: false, remaining: 0, is_option_some: false })
+            } else {
+                self.frames.push(ReadFrame { kind: 2, indefinite: false, remaining: 1, is_option_some: true })
+            }
+            return Result.Ok(())
+        }
+        let b = self.peek_byte()?
+        let major: u8 = b >> 5
+        if major == 3 {
+            self.frames.push(ReadFrame { kind: 3, indefinite: false, remaining: 0, is_option_some: false })
+            Result.Ok(())
+        } else if major == 5 {
+            self.enter_depth(start)?
+            let head = self.read_head()?
+            if head.indefinite {
+                self.frames.push(ReadFrame { kind: 4, indefinite: true, remaining: 1, is_option_some: false })
+                Result.Ok(())
+            } else {
+                let len = self.check_length(start, head.arg)?
+                if len != 1 {
+                    self.leave_depth()
+                    return Result.Err(err_at(start, format("expected 1-entry map for enum variant, found {len}")))
+                }
+                self.frames.push(ReadFrame { kind: 4, indefinite: false, remaining: 1, is_option_some: false })
+                Result.Ok(())
+            }
+        } else {
+            Result.Err(err_at(start, format("expected enum variant (text or map), found major type {major}")))
+        }
+    }
+
+    fn variant_name(&mut self): Result<String, DeError> {
+        let idx = self.frames.len() - 1
+        if self.frames[idx].kind == 2 {
+            if self.frames[idx].is_option_some {
+                return Result.Ok(String.from("Some"))
+            } else {
+                return Result.Ok(String.from("None"))
+            }
+        }
+        self.deserialize_str()
+    }
+
+    fn begin_variant_payload(&mut self, arity: usize): Result<(), DeError> {
+        let idx = self.frames.len() - 1
+        let kind = self.frames[idx].kind
+        if kind == 2 || kind == 3 {
+            return Result.Ok(())
+        }
+        if arity > 1 {
+            let start = self.pos
+            let head = self.read_head()?
+            if head.major != 4 || head.indefinite {
+                return Result.Err(err_at(start, "expected definite-length array for tuple variant payload"))
+            }
+            let len = self.check_length(start, head.arg)?
+            if len != arity {
+                return Result.Err(err_at(start, format("expected {arity} variant payload elements, found {len}")))
+            }
+            self.frames[idx].kind = 5
+        }
+        Result.Ok(())
+    }
+
+    fn variant_payload_field(&mut self, _index: usize): Result<(), DeError> {
+        Result.Ok(())
+    }
+
+    fn end_variant_payload(&mut self, _arity: usize): Result<(), DeError> {
+        let frame = self.frames.pop().unwrap()
+        if frame.kind == 4 || frame.kind == 5 {
+            if frame.indefinite {
+                let b = self.read_byte()?
+                if b != 0xff {
+                    self.leave_depth()
+                    return Result.Err(err_at(self.pos - 1, "expected break stop code at end of indefinite enum map"))
+                }
+            }
+            self.leave_depth()
+        }
+        Result.Ok(())
+    }
+}

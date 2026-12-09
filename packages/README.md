@@ -60,6 +60,10 @@ Official packages today:
 - `msgpack` — MessagePack reader and writer on the serialization framework: all MessagePack types including `ext` and
   `Timestamp`, compact and width-preserving encoding, zero-copy `str`/`bin` views, streaming with depth and size limits,
   and byte-offset + field-path errors (issue #537; `packages/msgpack/README.md`).
+- `cbor` — CBOR (RFC 8949) reader and writer on the serialization framework: major types 0–7, indefinite-length
+  strings/arrays/maps, semantic tags (date/time, bignum, decimal fraction, URI, self-describe), IEEE 754 binary16
+  half-precision floats, Core Deterministic Encoding (RFC 8949 section 4.2) with sorted map keys and shortest forms,
+  and depth/length/allocation limits with byte-offset and field-path errors (issue #538; `packages/cbor/README.md`).
 
 Later libraries are added here, one folder each, as they are written.
 
