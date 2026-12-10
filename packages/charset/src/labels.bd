@@ -1,0 +1,370 @@
+// WHATWG Encoding Standard label resolution and canonical names.
+
+use charset.{Encoding}
+
+priv fn trim_ascii_whitespace(s: str): str {
+    let bytes = s.as_bytes()
+    let mut start: usize = 0
+    let mut end: usize = bytes.len()
+    while start < end {
+        let b = bytes[start]
+        if b == 9 || b == 10 || b == 12 || b == 13 || b == 32 {
+            start = start + 1
+        } else {
+            break
+        }
+    }
+    while end > start {
+        let b = bytes[end - 1]
+        if b == 9 || b == 10 || b == 12 || b == 13 || b == 32 {
+            end = end - 1
+        } else {
+            break
+        }
+    }
+    s[start..end]
+}
+
+priv fn to_ascii_lower(s: str): String {
+    let mut out = String.with_capacity(s.len())
+    for b in s.as_bytes().iter() {
+        if b >= 65 && b <= 90 {
+            out.push((b + 32) as char)
+        } else {
+            out.push(b as char)
+        }
+    }
+    out
+}
+
+/// Resolves an encoding label according to the WHATWG Encoding Standard table,
+/// plus UTF-32 labels (`utf-32`, `utf-32le`, `utf-32be`).
+fn resolve_label(label: str): Option<Encoding> {
+    let trimmed = trim_ascii_whitespace(label)
+    if trimmed.is_empty() {
+        return Option.None
+    }
+    let lower = to_ascii_lower(trimmed)
+    let k = lower.as_str()
+
+    if k == "unicode-1-1-utf-8"
+        || k == "unicode11utf8"
+        || k == "unicode20utf8"
+        || k == "utf-8"
+        || k == "utf8"
+        || k == "x-unicode20utf8" {
+        return Option.Some(Encoding.Utf8)
+    }
+    if k == "866" || k == "cp866" || k == "csibm866" || k == "ibm866" {
+        return Option.Some(Encoding.Ibm866)
+    }
+    if k == "csisolatin2"
+        || k == "iso-8859-2"
+        || k == "iso-ir-101"
+        || k == "iso8859-2"
+        || k == "iso88592"
+        || k == "iso_8859-2"
+        || k == "iso_8859-2:1987"
+        || k == "l2"
+        || k == "latin2" {
+        return Option.Some(Encoding.Iso8859_2)
+    }
+    if k == "csisolatin3"
+        || k == "iso-8859-3"
+        || k == "iso-ir-109"
+        || k == "iso8859-3"
+        || k == "iso88593"
+        || k == "iso_8859-3"
+        || k == "iso_8859-3:1988"
+        || k == "l3"
+        || k == "latin3" {
+        return Option.Some(Encoding.Iso8859_3)
+    }
+    if k == "csisolatin4"
+        || k == "iso-8859-4"
+        || k == "iso-ir-110"
+        || k == "iso8859-4"
+        || k == "iso88594"
+        || k == "iso_8859-4"
+        || k == "iso_8859-4:1988"
+        || k == "l4"
+        || k == "latin4" {
+        return Option.Some(Encoding.Iso8859_4)
+    }
+    if k == "csisolatincyrillic"
+        || k == "cyrillic"
+        || k == "iso-8859-5"
+        || k == "iso-ir-144"
+        || k == "iso8859-5"
+        || k == "iso88595"
+        || k == "iso_8859-5"
+        || k == "iso_8859-5:1988" {
+        return Option.Some(Encoding.Iso8859_5)
+    }
+    if k == "arabic"
+        || k == "asmo-708"
+        || k == "csiso88596e"
+        || k == "csiso88596i"
+        || k == "csisolatinarabic"
+        || k == "ecma-114"
+        || k == "iso-8859-6"
+        || k == "iso-8859-6-e"
+        || k == "iso-8859-6-i"
+        || k == "iso-ir-127"
+        || k == "iso8859-6"
+        || k == "iso88596"
+        || k == "iso_8859-6"
+        || k == "iso_8859-6:1987" {
+        return Option.Some(Encoding.Iso8859_6)
+    }
+    if k == "csisolatingreek"
+        || k == "ecma-118"
+        || k == "elot_928"
+        || k == "greek"
+        || k == "greek8"
+        || k == "iso-8859-7"
+        || k == "iso-ir-126"
+        || k == "iso8859-7"
+        || k == "iso88597"
+        || k == "iso_8859-7"
+        || k == "iso_8859-7:1987"
+        || k == "sun_eu_greek" {
+        return Option.Some(Encoding.Iso8859_7)
+    }
+    if k == "csiso88598e"
+        || k == "csisolatinhebrew"
+        || k == "hebrew"
+        || k == "iso-8859-8"
+        || k == "iso-8859-8-e"
+        || k == "iso-ir-138"
+        || k == "iso8859-8"
+        || k == "iso88598"
+        || k == "iso_8859-8"
+        || k == "iso_8859-8:1988"
+        || k == "visual" {
+        return Option.Some(Encoding.Iso8859_8)
+    }
+    if k == "csiso88598i" || k == "iso-8859-8-i" || k == "logical" {
+        return Option.Some(Encoding.Iso8859_8I)
+    }
+    if k == "csisolatin6"
+        || k == "iso-8859-10"
+        || k == "iso-ir-157"
+        || k == "iso8859-10"
+        || k == "iso885910"
+        || k == "l6"
+        || k == "latin6" {
+        return Option.Some(Encoding.Iso8859_10)
+    }
+    if k == "iso-8859-13" || k == "iso8859-13" || k == "iso885913" {
+        return Option.Some(Encoding.Iso8859_13)
+    }
+    if k == "iso-8859-14" || k == "iso8859-14" || k == "iso885914" {
+        return Option.Some(Encoding.Iso8859_14)
+    }
+    if k == "csisolatin9"
+        || k == "iso-8859-15"
+        || k == "iso8859-15"
+        || k == "iso885915"
+        || k == "iso_8859-15"
+        || k == "l9" {
+        return Option.Some(Encoding.Iso8859_15)
+    }
+    if k == "iso-8859-16" {
+        return Option.Some(Encoding.Iso8859_16)
+    }
+    if k == "cskoi8r" || k == "koi" || k == "koi8" || k == "koi8-r" || k == "koi8_r" {
+        return Option.Some(Encoding.Koi8R)
+    }
+    if k == "koi8-ru" || k == "koi8-u" {
+        return Option.Some(Encoding.Koi8U)
+    }
+    if k == "csmacintosh" || k == "mac" || k == "macintosh" || k == "x-mac-roman" {
+        return Option.Some(Encoding.Macintosh)
+    }
+    if k == "dos-874"
+        || k == "iso-8859-11"
+        || k == "iso8859-11"
+        || k == "iso885911"
+        || k == "tis-620"
+        || k == "windows-874" {
+        return Option.Some(Encoding.Windows874)
+    }
+    if k == "cp1250" || k == "windows-1250" || k == "x-cp1250" {
+        return Option.Some(Encoding.Windows1250)
+    }
+    if k == "cp1251" || k == "windows-1251" || k == "x-cp1251" {
+        return Option.Some(Encoding.Windows1251)
+    }
+    if k == "ansi_x3.4-1968"
+        || k == "ascii"
+        || k == "cp1252"
+        || k == "cp819"
+        || k == "csisolatin1"
+        || k == "ibm819"
+        || k == "iso-8859-1"
+        || k == "iso-ir-100"
+        || k == "iso8859-1"
+        || k == "iso88591"
+        || k == "iso_8859-1"
+        || k == "iso_8859-1:1987"
+        || k == "l1"
+        || k == "latin1"
+        || k == "us-ascii"
+        || k == "windows-1252"
+        || k == "x-cp1252" {
+        return Option.Some(Encoding.Windows1252)
+    }
+    if k == "cp1253" || k == "windows-1253" || k == "x-cp1253" {
+        return Option.Some(Encoding.Windows1253)
+    }
+    if k == "cp1254"
+        || k == "csisolatin5"
+        || k == "iso-8859-9"
+        || k == "iso-ir-148"
+        || k == "iso8859-9"
+        || k == "iso88599"
+        || k == "iso_8859-9"
+        || k == "iso_8859-9:1989"
+        || k == "l5"
+        || k == "latin5"
+        || k == "windows-1254"
+        || k == "x-cp1254" {
+        return Option.Some(Encoding.Windows1254)
+    }
+    if k == "cp1255" || k == "windows-1255" || k == "x-cp1255" {
+        return Option.Some(Encoding.Windows1255)
+    }
+    if k == "cp1256" || k == "windows-1256" || k == "x-cp1256" {
+        return Option.Some(Encoding.Windows1256)
+    }
+    if k == "cp1257" || k == "windows-1257" || k == "x-cp1257" {
+        return Option.Some(Encoding.Windows1257)
+    }
+    if k == "cp1258" || k == "windows-1258" || k == "x-cp1258" {
+        return Option.Some(Encoding.Windows1258)
+    }
+    if k == "x-mac-cyrillic" || k == "x-mac-ukrainian" {
+        return Option.Some(Encoding.XMacCyrillic)
+    }
+    if k == "chinese"
+        || k == "csgb2312"
+        || k == "csiso58gb231280"
+        || k == "gb2312"
+        || k == "gb_2312"
+        || k == "gb_2312-80"
+        || k == "gbk"
+        || k == "iso-ir-58"
+        || k == "x-gbk" {
+        return Option.Some(Encoding.Gbk)
+    }
+    if k == "gb18030" {
+        return Option.Some(Encoding.Gb18030)
+    }
+    if k == "big5" || k == "big5-hkscs" || k == "cn-big5" || k == "csbig5" || k == "x-x-big5" {
+        return Option.Some(Encoding.Big5)
+    }
+    if k == "cseucpkdfmtjapanese" || k == "euc-jp" || k == "x-euc-jp" {
+        return Option.Some(Encoding.EucJp)
+    }
+    if k == "csshiftjis"
+        || k == "ms932"
+        || k == "ms_kanji"
+        || k == "shift-jis"
+        || k == "shift_jis"
+        || k == "sjis"
+        || k == "windows-31j"
+        || k == "x-sjis" {
+        return Option.Some(Encoding.ShiftJis)
+    }
+    if k == "cseuckr"
+        || k == "csksc56011987"
+        || k == "euc-kr"
+        || k == "iso-ir-149"
+        || k == "korean"
+        || k == "ks_c_5601-1987"
+        || k == "ks_c_5601-1989"
+        || k == "ksc5601"
+        || k == "ksc_5601"
+        || k == "windows-949" {
+        return Option.Some(Encoding.EucKr)
+    }
+    if k == "csiso2022kr"
+        || k == "hz-gb-2312"
+        || k == "iso-2022-cn"
+        || k == "iso-2022-cn-ext"
+        || k == "iso-2022-kr"
+        || k == "replacement" {
+        return Option.Some(Encoding.Replacement)
+    }
+    if k == "unicodefffe" || k == "utf-16be" {
+        return Option.Some(Encoding.Utf16Be)
+    }
+    if k == "csunicode"
+        || k == "iso-10646-ucs-2"
+        || k == "ucs-2"
+        || k == "unicode"
+        || k == "unicodefeff"
+        || k == "utf-16"
+        || k == "utf-16le" {
+        return Option.Some(Encoding.Utf16Le)
+    }
+    if k == "utf-32be" {
+        return Option.Some(Encoding.Utf32Be)
+    }
+    if k == "utf-32" || k == "utf-32le" {
+        return Option.Some(Encoding.Utf32Le)
+    }
+    if k == "x-user-defined" {
+        return Option.Some(Encoding.XUserDefined)
+    }
+    Option.None
+}
+
+/// Returns the canonical WHATWG name of `enc`.
+fn canonical_name(enc: Encoding): str {
+    match enc {
+        Encoding.Utf8 => "UTF-8",
+        Encoding.Utf16Le => "UTF-16LE",
+        Encoding.Utf16Be => "UTF-16BE",
+        Encoding.Utf32Le => "UTF-32LE",
+        Encoding.Utf32Be => "UTF-32BE",
+        Encoding.Latin1 => "ISO-8859-1",
+        Encoding.Ibm866 => "IBM866",
+        Encoding.Iso8859_2 => "ISO-8859-2",
+        Encoding.Iso8859_3 => "ISO-8859-3",
+        Encoding.Iso8859_4 => "ISO-8859-4",
+        Encoding.Iso8859_5 => "ISO-8859-5",
+        Encoding.Iso8859_6 => "ISO-8859-6",
+        Encoding.Iso8859_7 => "ISO-8859-7",
+        Encoding.Iso8859_8 => "ISO-8859-8",
+        Encoding.Iso8859_8I => "ISO-8859-8-I",
+        Encoding.Iso8859_10 => "ISO-8859-10",
+        Encoding.Iso8859_13 => "ISO-8859-13",
+        Encoding.Iso8859_14 => "ISO-8859-14",
+        Encoding.Iso8859_15 => "ISO-8859-15",
+        Encoding.Iso8859_16 => "ISO-8859-16",
+        Encoding.Koi8R => "KOI8-R",
+        Encoding.Koi8U => "KOI8-U",
+        Encoding.Macintosh => "macintosh",
+        Encoding.Windows874 => "windows-874",
+        Encoding.Windows1250 => "windows-1250",
+        Encoding.Windows1251 => "windows-1251",
+        Encoding.Windows1252 => "windows-1252",
+        Encoding.Windows1253 => "windows-1253",
+        Encoding.Windows1254 => "windows-1254",
+        Encoding.Windows1255 => "windows-1255",
+        Encoding.Windows1256 => "windows-1256",
+        Encoding.Windows1257 => "windows-1257",
+        Encoding.Windows1258 => "windows-1258",
+        Encoding.XMacCyrillic => "x-mac-cyrillic",
+        Encoding.Gbk => "GBK",
+        Encoding.Gb18030 => "gb18030",
+        Encoding.Big5 => "Big5",
+        Encoding.EucJp => "EUC-JP",
+        Encoding.ShiftJis => "Shift_JIS",
+        Encoding.EucKr => "EUC-KR",
+        Encoding.Replacement => "replacement",
+        Encoding.XUserDefined => "x-user-defined",
+    }
+}
