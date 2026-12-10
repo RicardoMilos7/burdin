@@ -14,12 +14,12 @@
 /// assert(Value.Null.is_null())
 /// ```
 enum Value : Clone, Debug, Eq {
-    Null
-    Bool(bool)
-    Int(i64)
-    Float(f64)
-    Text(String)
-    Bytes(List<u8>)
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Bytes(List<u8>),
 }
 
 Value {
@@ -68,7 +68,7 @@ Value {
             Value.Text(text) => match i64.parse(text.as_str()) {
                 Result.Ok(n) => Option.Some(n),
                 Result.Err(_) => Option.None,
-            },
+            }
             _ => Option.None,
         }
     }
@@ -86,7 +86,7 @@ Value {
             Value.Text(text) => match f64.parse(text.as_str()) {
                 Result.Ok(x) => Option.Some(x),
                 Result.Err(_) => Option.None,
-            },
+            }
             _ => Option.None,
         }
     }

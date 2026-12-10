@@ -2,7 +2,7 @@
 
 use conn.{Connection, Connector}
 use errors.{DbError}
-use row.{ExecResult, Row, Rows}
+use row.{ExecResult, Rows}
 use value.{Value}
 
 /// How a `Pool` behaves. `PoolConfig.new()` gives the defaults, and each field may be changed after it.
@@ -163,22 +163,22 @@ Pool<K> where K: Connector {
         loop {
             let max_size = self.config.max_size
             let taken = self.state.get().lock(|s| {
-                if s.closed {
-                    Take<K.Conn>.Closed
-                } else {
-                    match s.idle.pop() {
-                        Option.Some(entry) => Take<K.Conn>.Reuse(entry),
-                        Option.None => {
-                            if s.open < max_size {
-                                s.open = s.open + 1
-                                Take<K.Conn>.Open
-                            } else {
-                                Take<K.Conn>.Wait
+                    if s.closed {
+                        Take<K.Conn>.Closed
+                    } else {
+                        match s.idle.pop() {
+                            Option.Some(entry) => Take<K.Conn>.Reuse(entry),
+                            Option.None => {
+                                if s.open < max_size {
+                                    s.open = s.open + 1
+                                    Take<K.Conn>.Open
+                                } else {
+                                    Take<K.Conn>.Wait
+                                }
                             }
                         }
                     }
-                }
-            })
+                })
             match taken {
                 Take.Closed => return Result.Err(DbError.Unsupported("the pool is closed".to_string())),
                 Take.Reuse(entry) => {
@@ -189,7 +189,9 @@ Pool<K> where K: Connector {
                 }
                 Take.Open => {
                     match self.connector.get().connect() {
-                        Result.Ok(conn) => return Result.Ok(PooledConn.wrap(conn, Instant.now(), self.state.clone(), self.config.max_lifetime)),
+                        Result.Ok(conn) => return Result.Ok(
+                            PooledConn.wrap(conn, Instant.now(), self.state.clone(), self.config.max_lifetime),
+                        ),
                         Result.Err(failure) => {
                             self.forget_one()
                             return Result.Err(failure)
@@ -217,22 +219,16 @@ Pool<K> where K: Connector {
         let idle_for = since.elapsed()
         let mut good = !conn.is_broken()
         match self.config.idle_timeout {
-            Option.Some(limit) => if idle_for > limit {
-                good = false
-            },
+            Option.Some(limit) => if idle_for > limit { good = false }
             Option.None => {}
         }
         match self.config.max_lifetime {
-            Option.Some(limit) => if born.elapsed() > limit {
-                good = false
-            },
+            Option.Some(limit) => if born.elapsed() > limit { good = false }
             Option.None => {}
         }
         if good {
             match self.config.test_after_idle {
-                Option.Some(limit) => if idle_for > limit {
-                    good = conn.ping().is_ok()
-                },
+                Option.Some(limit) => if idle_for > limit { good = conn.ping().is_ok() }
                 Option.None => {}
             }
         }
@@ -245,10 +241,10 @@ Pool<K> where K: Connector {
 
     priv fn forget_one(&self) {
         self.state.get().lock(|s| {
-            if s.open > 0 {
-                s.open = s.open - 1
-            }
-        })
+                if s.open > 0 {
+                    s.open = s.open - 1
+                }
+            })
     }
 
     /// Closes every idle connection and refuses further `get` calls. Connections lent out are closed when they come
@@ -263,23 +259,23 @@ Pool<K> where K: Connector {
     /// ```
     fn close(&self) {
         let drained = self.state.get().lock(|s| {
-            s.closed = true
-            let mut out = List<Idle<K.Conn>>.new()
-            while s.idle.len() > 0 {
-                out.push(s.idle.pop().unwrap())
-                s.open = s.open - 1
-            }
-            out
-        })
+                s.closed = true
+                let mut out = List<Idle<K.Conn>>.new()
+                while s.idle.len() > 0 {
+                    out.push(s.idle.pop().unwrap())
+                    s.open = s.open - 1
+                }
+                out
+            })
         drop(drained)
     }
 }
 
 priv enum Take<C> {
-    Closed
-    Reuse(Idle<C>)
-    Open
-    Wait
+    Closed,
+    Reuse(Idle<C>),
+    Open,
+    Wait,
 }
 
 /// A connection lent out by a `Pool`. It is a `Connection`, and it goes back to the pool when it is dropped (DB6).
@@ -300,7 +296,12 @@ struct PooledConn<C: Connection> {
 }
 
 PooledConn<C> where C: Connection {
-    priv fn wrap(conn: C, born: Instant, state: Shared<Mutex<PoolState<C>>>, max_lifetime: Option<Duration>): PooledConn<C> {
+    priv fn wrap(
+        conn: C,
+        born: Instant,
+        state: Shared<Mutex<PoolState<C>>>,
+        max_lifetime: Option<Duration>,
+    ): PooledConn<C> {
         let mut slot = List<C>.new()
         slot.push(conn)
         PooledConn { slot: slot, born: born, state: state, max_lifetime: max_lifetime }
@@ -318,10 +319,10 @@ PooledConn<C> where C: Connection {
         let mut me = self
         let conn = me.slot.pop().unwrap()
         me.state.get().lock(|s| {
-            if s.open > 0 {
-                s.open = s.open - 1
-            }
-        })
+                if s.open > 0 {
+                    s.open = s.open - 1
+                }
+            })
         conn
     }
 
@@ -399,24 +400,21 @@ PooledConn<C> : Drop {
                     keep = conn.rollback().is_ok() && !conn.in_transaction()
                 }
                 match self.max_lifetime {
-                    Option.Some(limit) => if self.born.elapsed() > limit {
-                        keep = false
-                    },
+                    Option.Some(limit) => if self.born.elapsed() > limit { keep = false }
                     Option.None => {}
                 }
                 let born = self.born
                 let rejected = self.state.get().lock(|s| {
-                    if keep && !s.closed {
-                        s.idle.push(Idle { conn: conn, since: Instant.now(), born: born })
-                        let nothing: Option<C> = Option.None
-                        nothing
-                    } else {
-                        if s.open > 0 {
-                            s.open = s.open - 1
+                        if keep && !s.closed {
+                            s.idle.push(Idle { conn: conn, since: Instant.now(), born: born })
+                            Option<C>.None
+                        } else {
+                            if s.open > 0 {
+                                s.open = s.open - 1
+                            }
+                            Option.Some(conn)
                         }
-                        Option.Some(conn)
-                    }
-                })
+                    })
                 drop(rejected)
             }
             Option.None => {}

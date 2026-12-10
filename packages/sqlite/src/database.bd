@@ -1,0 +1,526 @@
+// A SQLite database handle (spec/databases.md, SQ1-SQ6).
+
+use db.{Connection, Connector, DbError, DbUrl, ExecResult, Rows, StatementCache, Value}
+use ffi
+
+/// How to open a database. `Options.new(path)` gives the defaults; each field may be changed after it. An `Options` is
+/// a `db.Connector`, so it can fill a `db.Pool` (SQ6).
+///
+/// ```
+/// # use sqlite.{Options}
+/// let mut options = Options.new(":memory:")
+/// options.busy_timeout = Duration.from_secs(1)
+/// let database = options.open().unwrap()
+/// ```
+struct Options : Clone, Debug {
+    /// The file to open, `:memory:` for a private in-memory database, or a `file:` URI.
+    path: String,
+    /// Open the file for reading only.
+    read_only: bool,
+    /// Create the file when it does not exist (ignored with `read_only`).
+    create: bool,
+    /// How long a statement waits for a lock another connection holds before it fails with `SQLITE_BUSY`.
+    busy_timeout: Duration,
+    /// How many prepared statements each connection keeps (SQ4); 0 prepares every statement afresh.
+    statement_cache: usize,
+    /// Statements run on every new connection before it is used, such as `PRAGMA foreign_keys = ON`.
+    init: List<String>,
+}
+
+Options {
+    /// The defaults for `path`: read and write, create the file, wait up to 5 seconds for a lock, keep 64 statements,
+    /// and turn foreign-key enforcement on.
+    ///
+    /// ```
+    /// # use sqlite.{Options}
+    /// assert_eq(Options.new("app.db").statement_cache, 64)
+    /// ```
+    fn new(path: str): Options {
+        let mut init = List<String>.new()
+        init.push("PRAGMA foreign_keys = ON".to_string())
+        Options {
+            path: path.to_string(),
+            read_only: false,
+            create: true,
+            busy_timeout: Duration.from_secs(5),
+            statement_cache: 64,
+            init: init,
+        }
+    }
+
+    /// Options from a URL: `sqlite://relative/path.db`, `sqlite:///absolute/path.db`, `sqlite::memory:`, or a bare path.
+    /// The query may say `mode=ro`, `mode=rw` (no create), `busy_timeout=<ms>`, `cache=<n>`, and `foreign_keys=off`.
+    ///
+    /// ```
+    /// # use sqlite.{Options}
+    /// let options = Options.parse("sqlite:///tmp/app.db?mode=ro&busy_timeout=250").unwrap()
+    /// assert_eq(options.path.as_str(), "/tmp/app.db")
+    /// assert(options.read_only)
+    /// assert_eq(options.busy_timeout.as_millis(), 250)
+    /// assert_eq(Options.parse("sqlite::memory:").unwrap().path.as_str(), ":memory:")
+    /// ```
+    fn parse(url: str): Result<Options, DbError> {
+        let mut rest = url
+        match url.strip_prefix("sqlite://") {
+            Option.Some(after) => rest = after,
+            Option.None => match url.strip_prefix("sqlite:") {
+                Option.Some(after) => rest = after,
+                Option.None => {}
+            }
+        }
+        let (path, query) = match rest.find('?') {
+            Option.Some(i) => (rest[0..i], rest[i + 1..rest.len()]),
+            Option.None => (rest, ""),
+        }
+        if path.is_empty() {
+            return Result.Err(DbError.InvalidUrl(format("{:?} names no database file", url)))
+        }
+        let mut options = Options.new(db.url.decode(path)?.as_str())
+        let parsed = DbUrl.parse(format("sqlite://x/?{}", query).as_str())?
+        for (key, value) in parsed.options.iter() {
+            let k = key.as_str()
+            let v = value.as_str()
+            if k == "mode" {
+                if v == "ro" {
+                    options.read_only = true
+                } else if v == "rw" {
+                    options.create = false
+                } else if v != "rwc" {
+                    return Result.Err(DbError.InvalidUrl(format("mode must be ro, rw, or rwc, not {:?}", v)))
+                }
+            } else if k == "busy_timeout" {
+                match u64.parse(v) {
+                    Result.Ok(ms) => options.busy_timeout = Duration.from_millis(ms),
+                    Result.Err(_) => return Result.Err(
+                        DbError.InvalidUrl(format("busy_timeout {:?} is not a number", v)),
+                    ),
+                }
+            } else if k == "cache" {
+                match usize.parse(v) {
+                    Result.Ok(n) => options.statement_cache = n,
+                    Result.Err(_) => return Result.Err(DbError.InvalidUrl(format("cache {:?} is not a number", v))),
+                }
+            } else if k == "foreign_keys" {
+                if v == "off" || v == "false" || v == "0" {
+                    options.init.clear()
+                }
+            } else {
+                return Result.Err(DbError.InvalidUrl(format("unknown option {:?}", k)))
+            }
+        }
+        Result.Ok(options)
+    }
+
+    /// Opens the database.
+    ///
+    /// ```
+    /// # use sqlite.{Options}
+    /// assert(Options.new(":memory:").open().is_ok())
+    /// ```
+    fn open(&self): Result<Database, DbError> {
+        Database.open_with(self)
+    }
+}
+
+Options : Connector {
+    type Conn = Database
+
+    fn connect(&self): Result<Database, DbError> {
+        Database.open_with(self)
+    }
+}
+
+/// An open SQLite database: one connection, a `db.Connection` (SQ2). Parameters are written `?`, `?NNN`, `:name`,
+/// `@name`, or `$name` in the SQL and bound in order from the list. The handle is closed when the value is dropped.
+///
+/// ```
+/// # use sqlite
+/// # use db.{Connection, Value}
+/// let mut database = sqlite.open(":memory:").unwrap()
+/// database.batch("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)").unwrap()
+/// let done = database.execute("INSERT INTO t (name) VALUES (?)", [Value.from("Ada")].to_list().as_slice()).unwrap()
+/// assert_eq(done.last_insert_id, Option.Some(1))
+/// let row = database.query_one("SELECT name FROM t WHERE id = ?", [Value.Int(1)].to_list().as_slice()).unwrap()
+/// assert_eq(row.text(0).unwrap().as_str(), "Ada")
+/// ```
+struct Database {
+    priv handle: CPtr<CVoid>,
+    priv cache: StatementCache<u64>,
+    priv broken: bool,
+}
+
+/// A connection is used by one task at a time; it is opened in SQLite's serialized mode, so moving it between threads
+/// is safe (SQ1).
+unsafe Database : Send {}
+
+/// Opens the database file at `path` (`:memory:` for an in-memory database) with the default `Options`.
+///
+/// ```
+/// # use sqlite
+/// let database = sqlite.open(":memory:").unwrap()
+/// ```
+fn open(path: str): Result<Database, DbError> {
+    Options.new(path).open()
+}
+
+/// The version of the SQLite library the program is linked with, such as `3.45.1`.
+///
+/// ```
+/// # use sqlite
+/// assert(sqlite.version().starts_with("3."))
+/// ```
+fn version(): String {
+    unsafe { ffi.c_text(ffi.sqlite3_libversion()) }
+}
+
+Database {
+    priv fn open_with(options: &Options): Result<Database, DbError> {
+        let mut flags = ffi.OPEN_FULLMUTEX | ffi.OPEN_URI
+        if options.read_only {
+            flags = flags | ffi.OPEN_READONLY
+        } else {
+            flags = flags | ffi.OPEN_READWRITE
+            if options.create {
+                flags = flags | ffi.OPEN_CREATE
+            }
+        }
+        let name = CString.from(options.path.as_str())
+        unsafe {
+            let mut handle: CPtr<CVoid> = CPtr.null()
+            let code = ffi.sqlite3_open_v2(name.as_ptr(), &mut handle as CPtr<CPtr<CVoid>>, flags, CPtr.null())
+            if code != ffi.SQLITE_OK {
+                let message = if handle.is_null() {
+                    ffi.c_text(ffi.sqlite3_errstr(code))
+                } else {
+                    ffi.c_text(ffi.sqlite3_errmsg(handle))
+                }
+                if !handle.is_null() {
+                    let _ = ffi.sqlite3_close_v2(handle)
+                }
+                return Result.Err(DbError.Connect { addr: options.path.clone(), reason: message })
+            }
+            let _ = ffi.sqlite3_extended_result_codes(handle, 1)
+            let _ = ffi.sqlite3_busy_timeout(handle, options.busy_timeout.as_millis() as i32)
+            let mut database = Database {
+                handle: handle,
+                cache: StatementCache<u64>.new(options.statement_cache),
+                broken: false,
+            }
+            for statement in options.init.iter() {
+                database.batch(statement.as_str())?
+            }
+            Result.Ok(database)
+        }
+    }
+
+    /// The error the last failed call on this connection left, as a `Server` error with the extended result code.
+    priv fn failure(&self): DbError {
+        unsafe {
+            let code = ffi.sqlite3_extended_errcode(self.handle)
+            DbError.Server { code: code.to_string(), message: ffi.c_text(ffi.sqlite3_errmsg(self.handle)) }
+        }
+    }
+
+    /// The prepared statement for `sql`: from the cache when it is there, prepared now otherwise. The second value says
+    /// whether the statement is cached (and must be reset rather than finalized after use).
+    priv fn prepare(&mut self, sql: str): Result<(u64, bool), DbError> {
+        match self.cache.get(sql) {
+            Option.Some(stmt) => return Result.Ok((stmt, true)),
+            Option.None => {}
+        }
+        let text = CString.from(sql)
+        unsafe {
+            let mut stmt: CPtr<CVoid> = CPtr.null()
+            let mut tail: CPtr<CChar> = CPtr.null()
+            let code = ffi.sqlite3_prepare_v2(
+                self.handle,
+                text.as_ptr(),
+                sql.len() as i32,
+                &mut stmt as CPtr<CPtr<CVoid>>,
+                &mut tail as CPtr<CPtr<CChar>>,
+            )
+            if code != ffi.SQLITE_OK {
+                return Result.Err(self.failure())
+            }
+            if stmt.is_null() {
+                return Result.Err(DbError.Param("the SQL holds no statement".to_string()))
+            }
+            let used = (tail as u64 - text.as_ptr() as u64) as usize
+            if used < sql.len() && !only_space(sql[used..sql.len()]) {
+                let _ = ffi.sqlite3_finalize(stmt)
+                return Result.Err(
+                    DbError.Param("the SQL holds more than one statement; run several with batch".to_string()),
+                )
+            }
+            let id = stmt as u64
+            match self.cache.insert(sql, id) {
+                Option.Some(evicted) => {
+                    if evicted == id {
+                        return Result.Ok((id, false))
+                    }
+                    let _ = ffi.sqlite3_finalize(evicted as CPtr<CVoid>)
+                    Result.Ok((id, true))
+                }
+                Option.None => Result.Ok((id, true)),
+            }
+        }
+    }
+
+    /// Binds `params` to the statement, after checking their number against the placeholders.
+    priv fn bind(&self, stmt: CPtr<CVoid>, params: [Value]): Result<(), DbError> {
+        unsafe {
+            let wanted = ffi.sqlite3_bind_parameter_count(stmt) as usize
+            if wanted != params.len() {
+                return Result.Err(
+                    DbError.Param(format("the statement takes {} parameters, but {} were given", wanted, params.len())),
+                )
+            }
+            let mut i: usize = 0
+            while i < params.len() {
+                let index = (i + 1) as i32
+                let code = match params[i] {
+                    Value.Null => ffi.sqlite3_bind_null(stmt, index),
+                    Value.Bool(b) => ffi.sqlite3_bind_int64(stmt, index, if b { 1 } else { 0 }),
+                    Value.Int(n) => ffi.sqlite3_bind_int64(stmt, index, n),
+                    Value.Float(x) => ffi.sqlite3_bind_double(stmt, index, x),
+                    Value.Text(text) => {
+                        let c = CString.from(text.as_str())
+                        ffi.sqlite3_bind_text(stmt, index, c.as_ptr(), text.len() as i32, ffi.transient())
+                    }
+                    Value.Bytes(bytes) => {
+                        if bytes.is_empty() {
+                            ffi.sqlite3_bind_zeroblob(stmt, index, 0)
+                        } else {
+                            ffi.sqlite3_bind_blob(
+                                stmt,
+                                index,
+                                (&bytes[0]) as CPtr<u8>,
+                                bytes.len() as i32,
+                                ffi.transient(),
+                            )
+                        }
+                    }
+                }
+                if code != ffi.SQLITE_OK {
+                    return Result.Err(self.failure())
+                }
+                i = i + 1
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// Readies a used statement for its next run, or finalizes it when it is not cached.
+    priv fn release(&self, stmt: CPtr<CVoid>, cached: bool) {
+        unsafe {
+            if cached {
+                let _ = ffi.sqlite3_reset(stmt)
+                let _ = ffi.sqlite3_clear_bindings(stmt)
+            } else {
+                let _ = ffi.sqlite3_finalize(stmt)
+            }
+        }
+    }
+
+    /// Prepares and binds `sql`, then steps it to the end, collecting the rows when `collect` is set.
+    priv fn run(&mut self, sql: str, params: [Value], collect: bool): Result<Rows, DbError> {
+        if self.closed() {
+            return Result.Err(DbError.Closed)
+        }
+        let (id, cached) = self.prepare(sql)?
+        unsafe {
+            let stmt = id as CPtr<CVoid>
+            match self.bind(stmt, params) {
+                Result.Ok(_) => {}
+                Result.Err(failure) => {
+                    self.release(stmt, cached)
+                    return Result.Err(failure)
+                }
+            }
+            let count = ffi.sqlite3_column_count(stmt)
+            let mut names = List<String>.new()
+            let mut c: i32 = 0
+            while c < count {
+                names.push(ffi.c_text(ffi.sqlite3_column_name(stmt, c)))
+                c = c + 1
+            }
+            let mut rows = Rows.new(names)
+            loop {
+                let code = ffi.sqlite3_step(stmt)
+                if code == ffi.SQLITE_DONE {
+                    break
+                }
+                if code != ffi.SQLITE_ROW {
+                    let failure = self.failure()
+                    self.release(stmt, cached)
+                    return Result.Err(failure)
+                }
+                if collect {
+                    let mut values = List<Value>.new()
+                    c = 0
+                    while c < count {
+                        values.push(column(stmt, c))
+                        c = c + 1
+                    }
+                    rows.push(values)
+                }
+            }
+            self.release(stmt, cached)
+            Result.Ok(rows)
+        }
+    }
+
+    /// The rowid of the last row an `INSERT` on this connection added.
+    ///
+    /// ```
+    /// # use sqlite
+    /// assert_eq(sqlite.open(":memory:").unwrap().last_insert_rowid(), 0)
+    /// ```
+    fn last_insert_rowid(&self): i64 {
+        if self.closed() {
+            return 0
+        }
+        unsafe { ffi.sqlite3_last_insert_rowid(self.handle) }
+    }
+
+    /// How many statements the connection's cache holds, and how many lookups found one and how many did not (SQ4).
+    ///
+    /// ```
+    /// # use sqlite
+    /// assert_eq(sqlite.open(":memory:").unwrap().cache_stats(), (0, 0, 0))
+    /// ```
+    fn cache_stats(&self): (usize, u64, u64) {
+        let (hits, misses) = self.cache.stats()
+        (self.cache.len(), hits, misses)
+    }
+
+    /// Closes the database now, finalizing the cached statements. Dropping the value does the same.
+    ///
+    /// ```
+    /// # use sqlite
+    /// sqlite.open(":memory:").unwrap().close()
+    /// ```
+    fn close(self) {
+        let mut me = self
+        me.shut()
+    }
+
+    priv fn closed(&self): bool {
+        unsafe { self.handle.is_null() }
+    }
+
+    priv fn shut(&mut self) {
+        if self.closed() {
+            return
+        }
+        unsafe {
+            for stmt in self.cache.drain().iter() {
+                let _ = ffi.sqlite3_finalize(stmt as CPtr<CVoid>)
+            }
+            let _ = ffi.sqlite3_close_v2(self.handle)
+            self.handle = CPtr.null()
+        }
+    }
+}
+
+/// The value of column `c` of the current row (SQ3).
+priv unsafe fn column(stmt: CPtr<CVoid>, c: i32): Value {
+    let kind = ffi.sqlite3_column_type(stmt, c)
+    if kind == ffi.SQLITE_INTEGER {
+        Value.Int(ffi.sqlite3_column_int64(stmt, c))
+    } else if kind == ffi.SQLITE_FLOAT {
+        Value.Float(ffi.sqlite3_column_double(stmt, c))
+    } else if kind == ffi.SQLITE_TEXT {
+        let data = ffi.sqlite3_column_text(stmt, c)
+        let count = ffi.sqlite3_column_bytes(stmt, c) as usize
+        match String.from_utf8(ffi.copy_bytes(data, count)) {
+            Result.Ok(text) => Value.Text(text),
+            Result.Err(_) => Value.Bytes(ffi.copy_bytes(data, count)),
+        }
+    } else if kind == ffi.SQLITE_BLOB {
+        let data = ffi.sqlite3_column_blob(stmt, c)
+        let count = ffi.sqlite3_column_bytes(stmt, c) as usize
+        Value.Bytes(ffi.copy_bytes(data, count))
+    } else {
+        Value.Null
+    }
+}
+
+priv fn only_space(text: str): bool {
+    for c in text.chars() {
+        if c != ' ' && c != '\n' && c != '\r' && c != '\t' && c != ';' {
+            return false
+        }
+    }
+    true
+}
+
+Database : Connection {
+    fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError> {
+        let _ = self.run(sql, params, false)?
+        unsafe {
+            let changes = ffi.sqlite3_changes(self.handle) as u64
+            let id = ffi.sqlite3_last_insert_rowid(self.handle)
+            Result.Ok(
+                ExecResult {
+                    rows_affected: changes,
+                    last_insert_id: if id == 0 { Option.None } else { Option.Some(id) },
+                },
+            )
+        }
+    }
+
+    fn query(&mut self, sql: str, params: [Value]): Result<Rows, DbError> {
+        self.run(sql, params, true)
+    }
+
+    fn batch(&mut self, sql: str): Result<(), DbError> {
+        if self.closed() {
+            return Result.Err(DbError.Closed)
+        }
+        let text = CString.from(sql)
+        unsafe {
+            let mut message: CPtr<CChar> = CPtr.null()
+            let code = ffi.sqlite3_exec(
+                self.handle,
+                text.as_ptr(),
+                CPtr.null(),
+                CPtr.null(),
+                &mut message as CPtr<CPtr<CChar>>,
+            )
+            if code != ffi.SQLITE_OK {
+                let mut failure = self.failure()
+                if !message.is_null() {
+                    failure = DbError.Server { code: failure.code(), message: ffi.c_text(message) }
+                    ffi.sqlite3_free(message as CPtr<CVoid>)
+                }
+                return Result.Err(failure)
+            }
+        }
+        Result.Ok(())
+    }
+
+    fn ping(&mut self): Result<(), DbError> {
+        if self.closed() {
+            return Result.Err(DbError.Closed)
+        }
+        Result.Ok(())
+    }
+
+    fn is_broken(&self): bool {
+        self.broken || self.closed()
+    }
+
+    fn in_transaction(&self): bool {
+        if self.closed() {
+            return false
+        }
+        unsafe { ffi.sqlite3_get_autocommit(self.handle) == 0 }
+    }
+}
+
+Database : Drop {
+    fn drop(&mut self) {
+        self.shut()
+    }
+}

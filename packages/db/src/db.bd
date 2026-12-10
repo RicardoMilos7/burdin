@@ -15,4 +15,3 @@ use url
 use url.{DbUrl}
 use value
 use value.{Value, hex}
-priv use selftest

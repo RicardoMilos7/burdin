@@ -44,7 +44,9 @@ DbUrl {
     fn parse(text: str): Result<DbUrl, DbError> {
         let scheme_end = match text.find_str("://") {
             Option.Some(i) => i,
-            Option.None => return Result.Err(DbError.InvalidUrl(format("{:?} has no scheme (such as postgres://)", text))),
+            Option.None => return Result.Err(
+                DbError.InvalidUrl(format("{:?} has no scheme (such as postgres://)", text)),
+            ),
         }
         let scheme = text[0..scheme_end].to_lowercase()
         let rest = text[scheme_end + 3..text.len()]

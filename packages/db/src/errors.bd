@@ -78,7 +78,13 @@ DbError {
     /// ```
     fn is_unique_violation(&self): bool {
         let code = self.code()
-        code == "23505" || code == "1062" || code == "2067" || code == "1555" || code == "2601" || code == "2627" || code == "11000"
+        code == "23505"
+            || code == "1062"
+            || code == "2067"
+            || code == "1555"
+            || code == "2601"
+            || code == "2627"
+            || code == "11000"
     }
 }
 

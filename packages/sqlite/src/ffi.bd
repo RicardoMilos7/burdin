@@ -1,0 +1,90 @@
+// The SQLite C functions this package calls (spec/databases.md, SQ1). Every call is `unsafe`.
+
+extern "C" {
+    fn sqlite3_libversion(): CPtr<CChar>
+    fn sqlite3_open_v2(filename: CPtr<CChar>, db: CPtr<CPtr<CVoid>>, flags: i32, vfs: CPtr<CChar>): i32
+    fn sqlite3_close_v2(db: CPtr<CVoid>): i32
+    fn sqlite3_errmsg(db: CPtr<CVoid>): CPtr<CChar>
+    fn sqlite3_errstr(code: i32): CPtr<CChar>
+    fn sqlite3_extended_errcode(db: CPtr<CVoid>): i32
+    fn sqlite3_extended_result_codes(db: CPtr<CVoid>, on: i32): i32
+    fn sqlite3_busy_timeout(db: CPtr<CVoid>, ms: i32): i32
+    fn sqlite3_exec(
+        db: CPtr<CVoid>,
+        sql: CPtr<CChar>,
+        callback: CPtr<CVoid>,
+        arg: CPtr<CVoid>,
+        errmsg: CPtr<CPtr<CChar>>,
+    ): i32
+    fn sqlite3_free(p: CPtr<CVoid>)
+    fn sqlite3_prepare_v2(
+        db: CPtr<CVoid>,
+        sql: CPtr<CChar>,
+        bytes: i32,
+        stmt: CPtr<CPtr<CVoid>>,
+        tail: CPtr<CPtr<CChar>>,
+    ): i32
+    fn sqlite3_finalize(stmt: CPtr<CVoid>): i32
+    fn sqlite3_reset(stmt: CPtr<CVoid>): i32
+    fn sqlite3_clear_bindings(stmt: CPtr<CVoid>): i32
+    fn sqlite3_step(stmt: CPtr<CVoid>): i32
+    fn sqlite3_bind_parameter_count(stmt: CPtr<CVoid>): i32
+    fn sqlite3_bind_null(stmt: CPtr<CVoid>, index: i32): i32
+    fn sqlite3_bind_int64(stmt: CPtr<CVoid>, index: i32, value: i64): i32
+    fn sqlite3_bind_double(stmt: CPtr<CVoid>, index: i32, value: f64): i32
+    fn sqlite3_bind_text(stmt: CPtr<CVoid>, index: i32, text: CPtr<CChar>, bytes: i32, destructor: CPtr<CVoid>): i32
+    fn sqlite3_bind_blob(stmt: CPtr<CVoid>, index: i32, data: CPtr<u8>, bytes: i32, destructor: CPtr<CVoid>): i32
+    fn sqlite3_bind_zeroblob(stmt: CPtr<CVoid>, index: i32, bytes: i32): i32
+    fn sqlite3_column_count(stmt: CPtr<CVoid>): i32
+    fn sqlite3_column_name(stmt: CPtr<CVoid>, index: i32): CPtr<CChar>
+    fn sqlite3_column_type(stmt: CPtr<CVoid>, index: i32): i32
+    fn sqlite3_column_int64(stmt: CPtr<CVoid>, index: i32): i64
+    fn sqlite3_column_double(stmt: CPtr<CVoid>, index: i32): f64
+    fn sqlite3_column_text(stmt: CPtr<CVoid>, index: i32): CPtr<u8>
+    fn sqlite3_column_blob(stmt: CPtr<CVoid>, index: i32): CPtr<u8>
+    fn sqlite3_column_bytes(stmt: CPtr<CVoid>, index: i32): i32
+    fn sqlite3_changes(db: CPtr<CVoid>): i32
+    fn sqlite3_last_insert_rowid(db: CPtr<CVoid>): i64
+    fn sqlite3_get_autocommit(db: CPtr<CVoid>): i32
+    fn memcpy(dst: CPtr<u8>, src: CPtr<u8>, n: usize): CPtr<u8>
+}
+
+const SQLITE_OK: i32 = 0
+const SQLITE_ROW: i32 = 100
+const SQLITE_DONE: i32 = 101
+
+const SQLITE_INTEGER: i32 = 1
+const SQLITE_FLOAT: i32 = 2
+const SQLITE_TEXT: i32 = 3
+const SQLITE_BLOB: i32 = 4
+
+const OPEN_READONLY: i32 = 1
+const OPEN_READWRITE: i32 = 2
+const OPEN_CREATE: i32 = 4
+const OPEN_URI: i32 = 64
+const OPEN_MEMORY: i32 = 128
+const OPEN_FULLMUTEX: i32 = 65536
+
+/// `SQLITE_TRANSIENT`: the library copies the bytes before the bind call returns.
+unsafe fn transient(): CPtr<CVoid> {
+    (0 - 1 as i64) as CPtr<CVoid>
+}
+
+/// The NUL-terminated text at `text`, or "" for a null pointer.
+unsafe fn c_text(text: CPtr<CChar>): String {
+    if text.is_null() {
+        return String.new()
+    }
+    CStr.to_string(text)
+}
+
+/// A copy of the `count` bytes at `data`.
+unsafe fn copy_bytes(data: CPtr<u8>, count: usize): List<u8> {
+    let mut out = List<u8>.new()
+    if count == 0 || data.is_null() {
+        return out
+    }
+    out.resize(count, 0)
+    let _ = memcpy((&mut out[0]) as CPtr<u8>, data, count)
+    out
+}

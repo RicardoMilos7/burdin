@@ -1,0 +1,12 @@
+[package]
+name = "sqlite"
+version = "0.1.0"
+edition = "2027"
+
+# SQLite through the C bridge (spec/databases.md, SQ1): the system library on Linux (`libsqlite3-dev`) and macOS (in
+# the SDK), and `winsqlite3`, the copy Windows 10 and later ship, on Windows.
+[target.'cfg(unix)'.link]
+libs = ["sqlite3"]
+
+[target.'cfg(windows)'.link]
+libs = ["winsqlite3"]

@@ -1,0 +1,217 @@
+// Tests of the SQLite driver against the linked library (spec/databases.md, SQ1-SQ6).
+
+use database.{Database, Options, open}
+use db.{DbError, Pool, PoolConfig, Value}
+
+priv fn none(): List<Value> {
+    List<Value>.new()
+}
+
+priv fn people(): Database {
+    let mut database = open(":memory:").unwrap()
+    database
+        .batch(
+            "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, age INTEGER, score REAL, photo BLOB); INSERT INTO people (name, age, score) VALUES ('Ada', 36, 9.5), ('Alan', 41, NULL)",
+        )
+        .unwrap()
+    database
+}
+
+test "values round trip through every storage class" {
+    let mut database = open(":memory:").unwrap()
+    database.batch("CREATE TABLE t (a, b, c, d, e, f)").unwrap()
+    let params = [
+        Value.Null,
+        Value.Int(-9007199254740993),
+        Value.Float(0.25),
+        Value.from("héllo ✓"),
+        Value.Bytes([0 as u8, 1, 255].to_list()),
+        Value.Bool(true),
+    ].to_list()
+    let done = database.execute("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?)", params.as_slice()).unwrap()
+    assert_eq(done.rows_affected, 1)?
+    let row = database.query_one("SELECT a, b, c, d, e, f FROM t", none().as_slice()).unwrap()
+    assert_eq(
+        row.values,
+        [
+            Value.Null,
+            Value.Int(-9007199254740993),
+            Value.Float(0.25),
+            Value.from("héllo ✓"),
+            Value.Bytes([0 as u8, 1, 255].to_list()),
+            Value.Int(1),
+        ].to_list(),
+    )?
+    assert_eq(row.columns().join(","), "a,b,c,d,e,f".to_string())?
+    assert(row.bool(5).unwrap())?
+}
+
+test "query returns rows in order and execute reports changes" {
+    let mut database = people()
+    let rows = database.query("SELECT name, age, score FROM people ORDER BY id", none().as_slice()).unwrap()
+    assert_eq(rows.len(), 2)?
+    assert_eq(rows.rows[0].text_named("name").unwrap(), "Ada".to_string())?
+    assert_eq(rows.rows[1].opt_int(1).unwrap(), Option.Some(41))?
+    assert(rows.rows[1].is_null(2).unwrap())?
+    let done = database.execute("UPDATE people SET age = age + 1", none().as_slice()).unwrap()
+    assert_eq(done.rows_affected, 2)?
+    let inserted = database
+        .execute("INSERT INTO people (name) VALUES (?)", [Value.from("Grace")].to_list().as_slice())
+        .unwrap()
+    assert_eq(inserted.last_insert_id, Option.Some(3))?
+    assert_eq(database.last_insert_rowid(), 3)?
+}
+
+test "a unique violation reports its extended code" {
+    let mut database = people()
+    match database.execute("INSERT INTO people (name) VALUES (?)", [Value.from("Ada")].to_list().as_slice()) {
+        Result.Ok(_) => panic("inserted a duplicate"),
+        Result.Err(failure) => {
+            assert(failure.is_unique_violation())?
+            assert_eq(failure.code(), "2067".to_string())?
+            assert(failure.to_string().contains("UNIQUE constraint failed: people.name"))?
+            assert(!failure.is_connection_failure())?
+        }
+    }
+    assert(!database.is_broken())?
+}
+
+test "a syntax error and a wrong number of parameters are reported" {
+    let mut database = people()
+    let syntax = database.query("SELEC 1", none().as_slice()).unwrap_err()
+    assert(syntax.to_string().contains("syntax error"))?
+    let count = database.query("SELECT ?", none().as_slice()).unwrap_err()
+    assert_eq(count.to_string(), "bad parameter: the statement takes 1 parameters, but 0 were given".to_string())?
+    let two = database.query("SELECT 1; SELECT 2", none().as_slice()).unwrap_err()
+    assert_eq(
+        two.to_string(),
+        "bad parameter: the SQL holds more than one statement; run several with batch".to_string(),
+    )?
+    assert(database.query("SELECT 1;  ", none().as_slice()).is_ok())?
+}
+
+test "statements are cached and the least recently used is evicted" {
+    let mut options = Options.new(":memory:")
+    options.statement_cache = 2
+    options.init.clear()
+    let mut database = options.open().unwrap()
+    for _ in 0..3 {
+        let _ = database.query("SELECT ?", [Value.Int(1)].to_list().as_slice()).unwrap()
+    }
+    assert_eq(database.cache_stats(), (1, 2, 1))?
+    let _ = database.query("SELECT ? + 1", [Value.Int(1)].to_list().as_slice()).unwrap()
+    let _ = database.query("SELECT ?", [Value.Int(1)].to_list().as_slice()).unwrap()
+    let _ = database.query("SELECT ? + 2", [Value.Int(1)].to_list().as_slice()).unwrap()
+    assert_eq(database.cache_stats(), (2, 3, 3))?
+    let row = database.query_one("SELECT ? + 1", [Value.Int(4)].to_list().as_slice()).unwrap()
+    assert_eq(row.int(0).unwrap(), 5)?
+    assert_eq(database.cache_stats(), (2, 3, 4))?
+}
+
+test "a statement that failed can run again" {
+    let mut database = people()
+    for _ in 0..2 {
+        assert(
+            database.execute("INSERT INTO people (name) VALUES (?)", [Value.from("Ada")].to_list().as_slice()).is_err(),
+        )?
+    }
+    assert(
+        database.execute("INSERT INTO people (name) VALUES (?)", [Value.from("Edsger")].to_list().as_slice()).is_ok(),
+    )?
+}
+
+test "transactions commit and roll back" {
+    let mut database = people()
+    database.begin().unwrap()
+    assert(database.in_transaction())?
+    let _ = database.execute("DELETE FROM people", none().as_slice()).unwrap()
+    database.rollback().unwrap()
+    assert(!database.in_transaction())?
+    let kept = database.query_one("SELECT count(*) FROM people", none().as_slice()).unwrap()
+    assert_eq(kept.int(0).unwrap(), 2)?
+    let result = db.transaction(&mut database, |tx| {
+        tx.execute("DELETE FROM people WHERE name = ?", [Value.from("Alan")].to_list().as_slice())?
+        db.ok(())
+    })
+    assert(result.is_ok())?
+    let left = database.query_one("SELECT count(*) FROM people", none().as_slice()).unwrap()
+    assert_eq(left.int(0).unwrap(), 1)?
+}
+
+test "a file database is shared by two connections" {
+    let path = "shared.db"
+    let mut writer = open(path).unwrap()
+    writer.batch("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)").unwrap()
+    let _ = writer
+        .execute("INSERT INTO kv VALUES (?, ?)", [Value.from("a"), Value.from("1")].to_list().as_slice())
+        .unwrap()
+    let mut options = Options.new(path)
+    options.read_only = true
+    let mut reader = options.open().unwrap()
+    let row = reader.query_one("SELECT v FROM kv WHERE k = ?", [Value.from("a")].to_list().as_slice()).unwrap()
+    assert_eq(row.text(0).unwrap(), "1".to_string())?
+    let refused = reader.execute("INSERT INTO kv VALUES ('b', '2')", none().as_slice()).unwrap_err()
+    assert(refused.to_string().contains("readonly"))?
+}
+
+test "a missing file without create is a connect error" {
+    let mut options = Options.new("missing/nowhere.db")
+    options.create = false
+    match options.open() {
+        Result.Ok(_) => panic("opened a missing file"),
+        Result.Err(failure) => {
+            assert(failure.is_connection_failure())?
+            assert(failure.to_string().starts_with("cannot connect to missing/nowhere.db: "))?
+        }
+    }
+}
+
+test "a pool of file connections" {
+    let mut first = open("pool.db").unwrap()
+    first.batch("CREATE TABLE n (v INTEGER)").unwrap()
+    first.close()
+    let mut config = PoolConfig.new()
+    config.max_size = 3
+    let pool = Pool.new(Options.new("pool.db"), config)
+    let next = AtomicUsize.new(0)
+    task.scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                let i = next.fetch_add(1)
+                let mut conn = pool.get().unwrap()
+                let _ = conn.execute("INSERT INTO n VALUES (?)", [Value.Int(i as i64)].to_list().as_slice()).unwrap()
+            })
+        }
+    })
+    let mut conn = pool.get().unwrap()
+    let row = conn.query_one("SELECT count(*), sum(v) FROM n", none().as_slice()).unwrap()
+    assert_eq(row.int(0).unwrap(), 6)?
+    assert_eq(row.int(1).unwrap(), 15)?
+    assert(pool.status().open <= 3)?
+}
+
+test "options parse from a URL" {
+    let options = Options.parse("sqlite://data/app.db?mode=rw&cache=8&foreign_keys=off").unwrap()
+    assert_eq(options.path, "data/app.db".to_string())?
+    assert(!options.create)?
+    assert_eq(options.statement_cache, 8)?
+    assert(options.init.is_empty())?
+    assert_eq(Options.parse("plain.db").unwrap().path, "plain.db".to_string())?
+    assert(Options.parse("sqlite://x.db?mode=zz").is_err())?
+    assert(Options.parse("sqlite://x.db?nope=1").is_err())?
+    assert(Options.parse("sqlite://").is_err())?
+}
+
+test "foreign keys are enforced by default" {
+    let mut database = open(":memory:").unwrap()
+    database.batch("CREATE TABLE a (id INTEGER PRIMARY KEY); CREATE TABLE b (a_id INTEGER REFERENCES a(id))").unwrap()
+    let failure = database.execute("INSERT INTO b VALUES (?)", [Value.Int(9)].to_list().as_slice()).unwrap_err()
+    assert(failure.to_string().contains("FOREIGN KEY constraint failed"))?
+}
+
+test "a closed database refuses work" {
+    let mut database = open(":memory:").unwrap()
+    database.shut()
+    assert_eq(database.query("SELECT 1", none().as_slice()).unwrap_err(), DbError.Closed)?
+    assert(database.is_broken())?
+}

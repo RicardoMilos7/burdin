@@ -79,7 +79,12 @@ priv struct FakeConnector {
 
 FakeConnector {
     priv fn new(): FakeConnector {
-        FakeConnector { next: AtomicUsize.new(1), log: Shared.new(Mutex.new(List<String>.new())), refuse: false, pings_fail: false }
+        FakeConnector {
+            next: AtomicUsize.new(1),
+            log: Shared.new(Mutex.new(List<String>.new())),
+            refuse: false,
+            pings_fail: false,
+        }
     }
 }
 
@@ -139,7 +144,7 @@ test "the pool opens at most max_size connections and then times out" {
         Result.Err(failure) => match failure {
             DbError.PoolTimeout { waited_ms: _ } => {}
             other => panic(format("unexpected {}", other)),
-        },
+        }
     }
     drop(a)
     let c = pool.get().unwrap()
@@ -232,9 +237,7 @@ test "a failure to connect is reported and frees the slot" {
     let pool = Pool.new(connector, small(1))
     match pool.get() {
         Result.Ok(_) => panic("connected"),
-        Result.Err(failure) => {
-            assert_eq(failure.to_string().as_str(), "cannot connect to fake: refused")?
-        }
+        Result.Err(failure) => { assert_eq(failure.to_string().as_str(), "cannot connect to fake: refused")? }
     }
     assert_eq(pool.status().open, 0)?
 }
@@ -275,7 +278,8 @@ test "transaction commits on Ok and rolls back on Err" {
     assert_eq(failed.unwrap_err().code().as_str(), "42000")?
     assert(!conn.in_transaction())?
     assert_eq(
-        lines(&log).join(" | ").as_str(), "connect #1 | #1 BEGIN | #1 execute insert [Text(\"a\")] | #1 COMMIT | #1 BEGIN | #1 execute fail [] | #1 ROLLBACK",
+        lines(&log).join(" | ").as_str(),
+        "connect #1 | #1 BEGIN | #1 execute insert [Text(\"a\")] | #1 COMMIT | #1 BEGIN | #1 execute fail [] | #1 ROLLBACK",
     )?
 }
 
