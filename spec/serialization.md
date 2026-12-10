@@ -653,11 +653,10 @@ These are deferred and are not to be implemented early:
 - The derive's field requirement, and the derive's switch back to the helpers for its container fields (SER12). Until
   they land, the derive writes the built-in container shapes out itself and the scalars call their helpers.
 - Arrays as deserialization targets (SER14), arrays in a derived type, and arrays of `List`-like views.
-- Named payload fields for struct variants (SER1, SER8).
 - Map keys other than `String` (SER7), including integer and enum keys.
-- Borrowed outputs (`&str`, `&[u8]`), `from_bytes` without a copy, and zero-copy map values (SER11).
+- Borrowed outputs (`&str`, `&[u8]`), `#[borrow]`, `from_bytes` without a copy, and zero-copy map values (SER11).
 - `Heap<T>`, `any I`, and closures (SER2).
-- Skipping an unknown field instead of reporting it, and `deny_unknown_fields` or its opposite.
+- `#[remote]` (deriving for a type defined in another module or package).
 - A reflection-based structural fallback serializer (`Type.fields` at run time), a binary encoding, and a schema.
 - Inferring a generic function's type arguments through `?` and through a nested expected type: today
   `deserialize_list(mut d)?` cannot infer its element type, which is why SER14's reader pattern annotates the call's
@@ -666,6 +665,80 @@ These are deferred and are not to be implemented early:
   of the same name (SER12). Until that is fixed, a hand-written generic impl should not name the receiver parameter
   `D` (or `S` for `Serialize`) when it calls `D.deserialize` on a field of that type; the generated impls use
   collision-free names.
+
+## SER17. Derive annotations (issue #1325)
+
+`std.serialize` declares annotations (RFL16-RFL17) that customize the generated `Serialize` and `Deserialize` impls for
+structs, enums, fields, and variants.
+
+### Container annotations (`struct`, `enum`)
+
+| Annotation | Target | Behavior |
+| --- | --- | --- |
+| `#[rename("name")]` | `struct`, `enum` | Override the type's serialized and deserialized name. `#[rename_serialize("name")]` and `#[rename_deserialize("name")]` override one direction. |
+| `#[rename_all("style")]` | `struct`, `enum` | Apply a case convention (`lowercase`, `UPPERCASE`, `PascalCase`, `camelCase`, `snake_case`, `SCREAMING_SNAKE_CASE`, `kebab-case`, `SCREAMING-KEBAB-CASE`) to every field (on a struct) or variant (on an enum). |
+| `#[rename_all_fields("style")]` | `enum` | Apply a case convention to every struct variant's field names. |
+| `#[deny_unknown_fields]` | `struct`, `enum` | Explicitly reject unknown fields on deserialize (also the default behavior in SER6). |
+| `#[default]` / `#[default("fn")]` | `struct` | Any missing field on deserialize is filled from `Self.default()` (or `fn()`). |
+| `#[tag("field")]` | `enum` | Internally tagged representation: serialized as a struct with a `field` string tag and the variant's named fields. |
+| `#[content("field")]` | `enum` (requires `#[tag]`) | Adjacently tagged representation: serialized as a struct with the tag field and a `field` content field (omitted for unit variants). |
+| `#[untagged]` | `enum` (conflicts `#[tag]`) | Untagged representation: writes the variant payload directly without a tag; on deserialize, tries each variant in order and reports `data did not match any variant of <Type>` (or the `#[expecting]` text) if none matches. |
+| `#[transparent]` | `struct` | A struct with exactly one non-skipped field serializes and deserializes directly as that field's type. |
+| `#[from("Type")]` | `struct`, `enum` | Deserialize as `Type` and convert via `Self.from(value)`. |
+| `#[try_from("Type")]` | `struct`, `enum` | Deserialize as `Type` and convert via `Self.try_from(value)`, mapping `Result.Err(e)` to `DeError.new(e.to_string())`. |
+| `#[into("Type")]` | `struct`, `enum` | Convert via `Type.from(self)` and serialize that value. |
+| `#[expecting("msg")]` | `struct`, `enum` | Custom expecting text used in error messages when deserialization fails. |
+| `#[bound("clause")]` | `struct`, `enum`, `field` | Override the generated `where` clause bounds on the derived impl (`#[bound_serialize("...")]` and `#[bound_deserialize("...")]` override one direction). |
+| `#[variant_identifier]` / `#[field_identifier]` | `enum` | Deserialize the enum directly from a string (`d.deserialize_str()`) matching variant names (with an optional `#[other]` catch-all variant). |
+
+### Field annotations (`field`)
+
+| Annotation | Behavior |
+| --- | --- |
+| `#[rename("name")]` | Override the field's name (`#[rename_serialize]`, `#[rename_deserialize]` per direction). |
+| `#[alias("name")]` | Repeatable. Extra field names accepted on deserialize; primary name is used on serialize. |
+| `#[default]` / `#[default("fn")]` | Missing field on deserialize takes `Default.default()` or `fn()`. |
+| `#[skip]` | Neither written nor read; initialized on deserialize from `#[default]` or `Default.default()`. |
+| `#[skip_serializing]` | Omitted on serialize; still read on deserialize. |
+| `#[skip_deserializing]` | Written on serialize; not read on deserialize (initialized from `#[default]` or `Default.default()`). |
+| `#[skip_serializing_if("fn")]` | Calls `fn(self.field): bool`; if `true`, omits the field on serialize. |
+| `#[flatten]` | Serializes/deserializes a struct or `Map<String, V>` field's entries inline into the parent struct. |
+| `#[serialize_with("fn")]` | Calls `fn(self.field, mut s): Result<(), DeError>` to serialize the field. |
+| `#[deserialize_with("fn")]` | Calls `fn(mut d): Result<T, DeError>` to deserialize the field. |
+| `#[with("mod")]` | Shorthand for `#[serialize_with("mod.serialize")]` and `#[deserialize_with("mod.deserialize")]`. |
+| `#[getter("fn")]` | Calls `fn(self)` to obtain the value to serialize. |
+
+### Variant annotations (`variant`)
+
+| Annotation | Behavior |
+| --- | --- |
+| `#[rename("name")]` | Override the variant's name (`#[rename_serialize]`, `#[rename_deserialize]` per direction). |
+| `#[rename_all("style")]` | Apply a case convention to this struct variant's fields. |
+| `#[alias("name")]` | Repeatable. Extra variant names accepted on deserialize. |
+| `#[skip]`, `#[skip_serializing]`, `#[skip_deserializing]` | Skip the variant in one or both directions. |
+| `#[other]` | Catch-all unit variant that absorbs any unknown variant name on deserialize. |
+| `#[untagged]` | This variant has no tag. |
+| `#[serialize_with("fn")]`, `#[deserialize_with("fn")]`, `#[with("mod")]` | Custom serializer/deserializer for the variant. |
+
+### Settled decisions
+
+1. **Function and type references** are passed as string literals in annotations (matching RFL16's compile-time const
+   types). The generated impl emits direct calls (`fn(self.field)`, `fn(self.field, mut s)`, `fn(mut d)`), so the
+   type checker verifies signatures and generic arguments with ordinary type errors (`E0003`, `E0004`).
+2. **Conversions (`#[from]`, `#[try_from]`, `#[into]`)** use associated methods `Self.from(v)`, `Self.try_from(v)`,
+   and `Target.from(self)`, matching Burdin's standard `Type.from(...)` convention.
+3. **Enum representations**: externally tagged remains the default (SER8). `#[tag("t")]` writes a struct containing
+   `t` plus the variant's named fields; `#[tag("t"), content("c")]` writes a struct containing `t` and (for non-unit
+   variants) `c`; `#[untagged]` writes the payload directly and on deserialize tries each variant in order.
+4. **Bounds**: by default the derive adds `P: Serialize` / `P: Deserialize` for each type parameter `P` (SER12).
+   `#[bound("...")]` (or `#[bound_serialize]` / `#[bound_deserialize]`) replaces the generated `where` clause.
+5. **Duplicate names and invalid annotations**: unknown case conventions, duplicate serialized or deserialized field or
+   variant names (after `rename`, `rename_all`, and `alias`), invalid `#[transparent]`, conflicting representation
+   annotations, invalid `#[other]`, and empty paths are compile-time errors (`E0291`).
+6. **Named payload fields for struct variants**: struct variants in `#[tag]`, `#[tag] + #[content]`, and `#[untagged]`
+   enums serialize as structs with named fields (respecting `#[rename_all_fields]`, `#[rename_all]`, `#[rename]`,
+   `#[alias]`, `#[default]`, and `#[skip]`). Externally tagged struct variants remain positional for compatibility with
+   SER8.
 
 ## Tests
 

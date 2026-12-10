@@ -1,0 +1,29 @@
+//@ run
+//> Record { id: 1 }
+//> Record { id: 2, score: 10 }
+//> 1 0 0
+
+use std.serialize.{Serialize, Deserialize, to_text, from_text, skip, skip_serializing_if}
+
+fn is_zero(v: i32): bool {
+    v == 0
+}
+
+struct Record: Serialize, Deserialize, Eq {
+    id: i32
+    #[skip]
+    secret: i32
+    #[skip_serializing_if("is_zero")]
+    score: i32
+}
+
+fn main() {
+    let r1 = Record { id: 1, secret: 99, score: 0 }
+    println(to_text(&r1).unwrap())
+
+    let r2 = Record { id: 2, secret: 99, score: 10 }
+    println(to_text(&r2).unwrap())
+
+    let back = from_text<Record>(r#"Record { id: 1, score: 0 }"#).unwrap()
+    println(format("{} {} {}", back.id, back.secret, back.score))
+}

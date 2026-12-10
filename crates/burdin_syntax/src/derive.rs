@@ -8,6 +8,7 @@
 use crate::ast::*;
 use crate::lexer::lex;
 use crate::parser::parse_file;
+use crate::serialize_attrs::*;
 use burdin_diag::{Diagnostics, FileId, Span};
 
 /// Appends the impl block of every struct and enum that derives `Debug`, `Serialize`, or `Deserialize`.
@@ -19,22 +20,38 @@ pub fn expand_derives(file: &mut File, id: FileId, diags: &mut Diagnostics) {
                 if let Some(span) = derive_span(&s.derives, "Debug") {
                     generated.push((struct_impl(s), span));
                 }
-                if let Some(span) = derive_span(&s.derives, "Serialize") {
-                    generated.push((serialize_struct_impl(s), span));
-                }
-                if let Some(span) = derive_span(&s.derives, "Deserialize") {
-                    generated.push((deserialize_struct_impl(s), span));
+                let ser_span = derive_span(&s.derives, "Serialize");
+                let de_span = derive_span(&s.derives, "Deserialize");
+                if ser_span.is_some() || de_span.is_some() {
+                    let cattrs = parse_container_attrs(&s.annotations, false, diags);
+                    let fattrs: Vec<FieldAttrs> =
+                        s.fields.iter().map(|f| parse_field_attrs(&f.annotations, diags)).collect();
+                    validate_struct(s, &cattrs, &fattrs, diags);
+                    if let Some(span) = ser_span {
+                        generated.push((serialize_struct_impl_with(s, &cattrs, &fattrs), span));
+                    }
+                    if let Some(span) = de_span {
+                        generated.push((deserialize_struct_impl_with(s, &cattrs, &fattrs), span));
+                    }
                 }
             }
             Item::Enum(e) => {
                 if let Some(span) = derive_span(&e.derives, "Debug") {
                     generated.push((enum_impl(e), span));
                 }
-                if let Some(span) = derive_span(&e.derives, "Serialize") {
-                    generated.push((serialize_enum_impl(e), span));
-                }
-                if let Some(span) = derive_span(&e.derives, "Deserialize") {
-                    generated.push((deserialize_enum_impl(e), span));
+                let ser_span = derive_span(&e.derives, "Serialize");
+                let de_span = derive_span(&e.derives, "Deserialize");
+                if ser_span.is_some() || de_span.is_some() {
+                    let cattrs = parse_container_attrs(&e.annotations, true, diags);
+                    let vattrs: Vec<VariantAttrs> =
+                        e.variants.iter().map(|v| parse_variant_attrs(&v.annotations, diags)).collect();
+                    validate_enum(e, &cattrs, &vattrs, diags);
+                    if let Some(span) = ser_span {
+                        generated.push((serialize_enum_impl_with(e, &cattrs, &vattrs), span));
+                    }
+                    if let Some(span) = de_span {
+                        generated.push((deserialize_enum_impl_with(e, &cattrs, &vattrs), span));
+                    }
                 }
             }
             _ => {}
@@ -51,7 +68,6 @@ pub fn expand_derives(file: &mut File, id: FileId, diags: &mut Diagnostics) {
         let mut parsed = parse_file(id, lexed, &mut scratch);
         crate::spans::map_spans(&mut parsed, &mut |s| *s = span);
         debug_assert!(!scratch.has_errors(), "generated impl does not parse:\n{text}");
-        let _ = &diags;
         file.items.extend(parsed.items);
     }
 }
@@ -66,17 +82,30 @@ fn derive_span(derives: &[Type], name: &str) -> Option<Span> {
 
 /// `Name<A, B>: Iface where A: Iface, B: Iface`.
 fn head(name: &str, generics: &[GenericParam], iface: &str) -> String {
-    if generics.is_empty() {
-        return format!("{name}: {iface}");
+    head_with_bound(name, generics, iface, None)
+}
+
+fn head_with_bound(name: &str, generics: &[GenericParam], iface: &str, custom_bound: Option<&str>) -> String {
+    let type_head = if generics.is_empty() {
+        format!("{name}: {iface}")
+    } else {
+        let params: Vec<&str> = generics.iter().map(|g| g.name.name.as_str()).collect();
+        format!("{name}<{}>: {iface}", params.join(", "))
+    };
+    if let Some(clause) = custom_bound {
+        let trimmed = clause.trim();
+        if trimmed.is_empty() {
+            return type_head;
+        }
+        return format!("{type_head} where {trimmed}");
     }
-    let params: Vec<&str> = generics.iter().map(|g| g.name.name.as_str()).collect();
     // A const parameter is a number: it has nothing to implement.
     let wheres: Vec<String> =
         generics.iter().filter(|g| g.const_ty.is_none()).map(|g| format!("{}: {iface}", g.name.name)).collect();
     if wheres.is_empty() {
-        return format!("{name}<{}>: {iface}", params.join(", "));
+        return type_head;
     }
-    format!("{name}<{}>: {iface} where {}", params.join(", "), wheres.join(", "))
+    format!("{type_head} where {}", wheres.join(", "))
 }
 
 // ----- Debug ---------------------------------------------------------------------------------------------------
@@ -586,26 +615,165 @@ fn read_value(t: &Type, target: &str, wrap: &str, indent: &str) -> String {
     }
 }
 
+fn map_value_type(ty: &Type) -> Option<&Type> {
+    if let TypeKind::Path(segs) = &ty.kind
+        && segs.len() == 1
+        && segs[0].name.name == "Map"
+        && segs[0].args.len() >= 2
+    {
+        return Some(&segs[0].args[1]);
+    }
+    None
+}
+
+fn default_expr(
+    ty: &Type,
+    field_default: &Option<Option<String>>,
+    container_has_default: bool,
+    field_name: &str,
+) -> Option<String> {
+    match field_default {
+        Some(Some(path)) => Some(format!("{path}()")),
+        Some(None) => Some(format!("{}.default()", type_text(ty))),
+        None if container_has_default => Some(format!("__default_val.{field_name}")),
+        None => None,
+    }
+}
+
+fn skipped_default_expr(
+    ty: &Type,
+    field_default: &Option<Option<String>>,
+    container_has_default: bool,
+    field_name: &str,
+) -> String {
+    default_expr(ty, field_default, container_has_default, field_name)
+        .unwrap_or_else(|| format!("{}.default()", type_text(ty)))
+}
+
+fn escape_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
 fn serialize_struct_impl(s: &StructDecl) -> String {
+    let cattrs = ContainerAttrs::default();
+    let fattrs = vec![FieldAttrs::default(); s.fields.len()];
+    serialize_struct_impl_with(s, &cattrs, &fattrs)
+}
+
+fn serialize_struct_impl_with(s: &StructDecl, cattrs: &ContainerAttrs, fattrs: &[FieldAttrs]) -> String {
     let name = &s.name.name;
-    let mut body = format!("        s.begin_struct(\"{name}\", {})?\n", s.fields.len());
-    for f in &s.fields {
+    let header = head_with_bound(name, &s.generics, "Serialize", cattrs.bound_ser.as_deref());
+    if let Some(ref into_ty) = cattrs.into {
+        let body = format!("        let __converted = {into_ty}.from(self)\n        __converted.serialize(mut s)\n");
+        return format!(
+            "{header} {{\n    fn serialize<__S: Serializer>(self, mut s: __S): Result<(), DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+    if cattrs.transparent.is_some()
+        && let Some((f, fa)) = s.fields.iter().zip(fattrs.iter()).find(|(_, fa)| !(fa.skip_ser && fa.skip_de))
+    {
         let field = &f.name.name;
-        body.push_str(&format!("        s.struct_field(\"{field}\")?\n"));
-        body.push_str(&write_value(&f.ty, &format!("self.{field}"), "        "));
+        let val_expr = match &fa.getter {
+            Some(g) => format!("{g}(self)"),
+            None => format!("self.{field}"),
+        };
+        let body = if let Some(ref sw) = fa.serialize_with {
+            format!("        {sw}({val_expr}, mut s)\n")
+        } else {
+            let mut b = write_value(&f.ty, &val_expr, "        ");
+            b.push_str("        Result.Ok(())\n");
+            b
+        };
+        return format!(
+            "{header} {{\n    fn serialize<__S: Serializer>(self, mut s: __S): Result<(), DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+    let ser_struct_name = escape_str(cattrs.rename_ser.as_deref().unwrap_or(name));
+    let has_dynamic_len = fattrs.iter().any(|fa| !fa.skip_ser && (fa.skip_ser_if.is_some() || fa.flatten.is_some()));
+    let mut body = String::new();
+    if has_dynamic_len {
+        let fixed_count =
+            fattrs.iter().filter(|fa| !fa.skip_ser && fa.skip_ser_if.is_none() && fa.flatten.is_none()).count();
+        body.push_str(&format!("        let mut __len: usize = {fixed_count}\n"));
+        for (f, fa) in s.fields.iter().zip(fattrs.iter()) {
+            if fa.skip_ser {
+                continue;
+            }
+            let field = &f.name.name;
+            if let Some(ref pred) = fa.skip_ser_if {
+                body.push_str(&format!(
+                    "        if !{pred}(self.{field}) {{\n            __len = __len + 1\n        }}\n"
+                ));
+            } else if fa.flatten.is_some() && map_value_type(&f.ty).is_some() {
+                body.push_str(&format!("        __len = __len + self.{field}.len()\n"));
+            }
+        }
+        body.push_str(&format!("        s.begin_struct(\"{ser_struct_name}\", __len)?\n"));
+    } else {
+        let count = fattrs.iter().filter(|fa| !fa.skip_ser).count();
+        body.push_str(&format!("        s.begin_struct(\"{ser_struct_name}\", {count})?\n"));
+    }
+    for (f, fa) in s.fields.iter().zip(fattrs.iter()) {
+        if fa.skip_ser {
+            continue;
+        }
+        let field = &f.name.name;
+        if fa.flatten.is_some()
+            && let Some(v_ty) = map_value_type(&f.ty)
+        {
+            body.push_str(&format!("        for (__fk, __fv) in self.{field} {{\n"));
+            body.push_str("            s.struct_field(__fk.as_str())?\n");
+            body.push_str(&write_value(v_ty, "__fv", "            "));
+            body.push_str("        }\n");
+            continue;
+        }
+        let ser_name = escape_str(&field_ser_name(f, fa, cattrs.rename_all));
+        let val_expr = match &fa.getter {
+            Some(g) => format!("{g}(self)"),
+            None => format!("self.{field}"),
+        };
+        let indent = if fa.skip_ser_if.is_some() { "            " } else { "        " };
+        if let Some(ref pred) = fa.skip_ser_if {
+            body.push_str(&format!("        if !{pred}(self.{field}) {{\n"));
+        }
+        body.push_str(&format!("{indent}s.struct_field(\"{ser_name}\")?\n"));
+        if let Some(ref sw) = fa.serialize_with {
+            body.push_str(&format!("{indent}{sw}({val_expr}, mut s)?\n"));
+        } else {
+            body.push_str(&write_value(&f.ty, &val_expr, indent));
+        }
+        if fa.skip_ser_if.is_some() {
+            body.push_str("        }\n");
+        }
     }
     body.push_str("        s.end_struct()\n");
     format!(
-        "{} {{\n    fn serialize<__S: Serializer>(self, mut s: __S): Result<(), DeError> {{\n{body}    }}\n}}\n",
-        head(name, &s.generics, "Serialize")
+        "{header} {{\n    fn serialize<__S: Serializer>(self, mut s: __S): Result<(), DeError> {{\n{body}    }}\n}}\n"
     )
 }
 
+#[cfg(test)]
 fn serialize_enum_impl(e: &EnumDecl) -> String {
+    let cattrs = ContainerAttrs::default();
+    let vattrs = vec![VariantAttrs::default(); e.variants.len()];
+    serialize_enum_impl_with(e, &cattrs, &vattrs)
+}
+
+fn serialize_enum_impl_with(e: &EnumDecl, cattrs: &ContainerAttrs, vattrs: &[VariantAttrs]) -> String {
     let name = &e.name.name;
+    let header = head_with_bound(name, &e.generics, "Serialize", cattrs.bound_ser.as_deref());
+    if let Some(ref into_ty) = cattrs.into {
+        let body = format!("        let __converted = {into_ty}.from(self)\n        __converted.serialize(mut s)\n");
+        return format!(
+            "{header} {{\n    fn serialize<__S: Serializer>(self, mut s: __S): Result<(), DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+    let ser_enum_name = escape_str(cattrs.rename_ser.as_deref().unwrap_or(name));
     let mut arms = String::new();
-    for (index, v) in e.variants.iter().enumerate() {
+    for (index, (v, va)) in e.variants.iter().zip(vattrs.iter()).enumerate() {
         let variant = &v.name.name;
+        let var_ser_name = escape_str(&variant_ser_name(v, va, cattrs.rename_all));
         let (pattern, types) = match &v.kind {
             VariantKind::Unit => (format!("{name}.{variant}"), Vec::new()),
             VariantKind::Tuple(types) => {
@@ -619,9 +787,169 @@ fn serialize_enum_impl(e: &EnumDecl) -> String {
                 (format!("{name}.{variant} {{ {} }}", binds.join(", ")), types)
             }
         };
+        if va.skip_ser {
+            arms.push_str(&format!(
+                "            {pattern} => Result.Err(DeError.new(\"cannot serialize skipped variant '{variant}'\")),\n"
+            ));
+            continue;
+        }
+        if cattrs.variant_identifier || cattrs.field_identifier {
+            if va.other.is_some() && matches!(&v.kind, VariantKind::Tuple(ts) if ts.len() == 1) {
+                arms.push_str(&format!("            {pattern} => s.serialize_str(__a0.as_str()),\n"));
+            } else {
+                arms.push_str(&format!("            {pattern} => s.serialize_str(\"{var_ser_name}\"),\n"));
+            }
+            continue;
+        }
+        if let Some(ref sw) = va.serialize_with {
+            let arg = if types.is_empty() { "()" } else { "__a0" };
+            arms.push_str(&format!("            {pattern} => {sw}({arg}, mut s),\n"));
+            continue;
+        }
+        let field_rule = va.rename_all.or(cattrs.rename_all_fields);
+        if let Some((ref tag_name, _)) = cattrs.tag {
+            let tag_esc = escape_str(tag_name);
+            if let Some((ref content_name, _)) = cattrs.content {
+                // Adjacently tagged
+                let content_esc = escape_str(content_name);
+                let mut arm = format!("            {pattern} => {{\n");
+                match &v.kind {
+                    VariantKind::Unit => {
+                        arm.push_str(&format!("                s.begin_struct(\"{ser_enum_name}\", 1)?\n"));
+                        arm.push_str(&format!("                s.struct_field(\"{tag_esc}\")?\n"));
+                        arm.push_str(&format!("                s.serialize_str(\"{var_ser_name}\")?\n"));
+                        arm.push_str("                s.end_struct()\n");
+                    }
+                    VariantKind::Tuple(ts) if ts.len() == 1 => {
+                        arm.push_str(&format!("                s.begin_struct(\"{ser_enum_name}\", 2)?\n"));
+                        arm.push_str(&format!("                s.struct_field(\"{tag_esc}\")?\n"));
+                        arm.push_str(&format!("                s.serialize_str(\"{var_ser_name}\")?\n"));
+                        arm.push_str(&format!("                s.struct_field(\"{content_esc}\")?\n"));
+                        arm.push_str(&write_value(&ts[0], "__a0", "                "));
+                        arm.push_str("                s.end_struct()\n");
+                    }
+                    VariantKind::Tuple(ts) => {
+                        arm.push_str(&format!("                s.begin_struct(\"{ser_enum_name}\", 2)?\n"));
+                        arm.push_str(&format!("                s.struct_field(\"{tag_esc}\")?\n"));
+                        arm.push_str(&format!("                s.serialize_str(\"{var_ser_name}\")?\n"));
+                        arm.push_str(&format!("                s.struct_field(\"{content_esc}\")?\n"));
+                        arm.push_str(&format!("                s.begin_seq({})?\n", ts.len()));
+                        for (i, ty) in ts.iter().enumerate() {
+                            arm.push_str(&write_value(ty, &format!("__a{i}"), "                "));
+                        }
+                        arm.push_str("                s.end_seq()?\n");
+                        arm.push_str("                s.end_struct()\n");
+                    }
+                    VariantKind::Struct(fields) => {
+                        let mut dummy = Diagnostics::default();
+                        let vfa: Vec<FieldAttrs> =
+                            fields.iter().map(|f| parse_field_attrs(&f.annotations, &mut dummy)).collect();
+                        let active = vfa.iter().filter(|fa| !fa.skip_ser).count();
+                        arm.push_str(&format!("                s.begin_struct(\"{ser_enum_name}\", 2)?\n"));
+                        arm.push_str(&format!("                s.struct_field(\"{tag_esc}\")?\n"));
+                        arm.push_str(&format!("                s.serialize_str(\"{var_ser_name}\")?\n"));
+                        arm.push_str(&format!("                s.struct_field(\"{content_esc}\")?\n"));
+                        arm.push_str(&format!("                s.begin_struct(\"{var_ser_name}\", {active})?\n"));
+                        for (i, (f, fa)) in fields.iter().zip(vfa.iter()).enumerate() {
+                            if fa.skip_ser {
+                                continue;
+                            }
+                            let fnm = escape_str(&field_ser_name(f, fa, field_rule));
+                            arm.push_str(&format!("                s.struct_field(\"{fnm}\")?\n"));
+                            arm.push_str(&write_value(&f.ty, &format!("__a{i}"), "                "));
+                        }
+                        arm.push_str("                s.end_struct()?\n");
+                        arm.push_str("                s.end_struct()\n");
+                    }
+                }
+                arm.push_str("            }\n");
+                arms.push_str(&arm);
+                continue;
+            }
+            // Internally tagged
+            let mut arm = format!("            {pattern} => {{\n");
+            match &v.kind {
+                VariantKind::Unit => {
+                    arm.push_str(&format!("                s.begin_struct(\"{ser_enum_name}\", 1)?\n"));
+                    arm.push_str(&format!("                s.struct_field(\"{tag_esc}\")?\n"));
+                    arm.push_str(&format!("                s.serialize_str(\"{var_ser_name}\")?\n"));
+                    arm.push_str("                s.end_struct()\n");
+                }
+                VariantKind::Struct(fields) => {
+                    let mut dummy = Diagnostics::default();
+                    let vfa: Vec<FieldAttrs> =
+                        fields.iter().map(|f| parse_field_attrs(&f.annotations, &mut dummy)).collect();
+                    let active = vfa.iter().filter(|fa| !fa.skip_ser).count();
+                    arm.push_str(&format!("                s.begin_struct(\"{ser_enum_name}\", {})?\n", active + 1));
+                    arm.push_str(&format!("                s.struct_field(\"{tag_esc}\")?\n"));
+                    arm.push_str(&format!("                s.serialize_str(\"{var_ser_name}\")?\n"));
+                    for (i, (f, fa)) in fields.iter().zip(vfa.iter()).enumerate() {
+                        if fa.skip_ser {
+                            continue;
+                        }
+                        let fnm = escape_str(&field_ser_name(f, fa, field_rule));
+                        arm.push_str(&format!("                s.struct_field(\"{fnm}\")?\n"));
+                        arm.push_str(&write_value(&f.ty, &format!("__a{i}"), "                "));
+                    }
+                    arm.push_str("                s.end_struct()\n");
+                }
+                VariantKind::Tuple(ts) => {
+                    arm.push_str(&format!("                s.begin_struct(\"{ser_enum_name}\", {})?\n", ts.len() + 1));
+                    arm.push_str(&format!("                s.struct_field(\"{tag_esc}\")?\n"));
+                    arm.push_str(&format!("                s.serialize_str(\"{var_ser_name}\")?\n"));
+                    for (i, ty) in ts.iter().enumerate() {
+                        arm.push_str(&format!("                s.struct_field(\"_{i}\")?\n"));
+                        arm.push_str(&write_value(ty, &format!("__a{i}"), "                "));
+                    }
+                    arm.push_str("                s.end_struct()\n");
+                }
+            }
+            arm.push_str("            }\n");
+            arms.push_str(&arm);
+            continue;
+        }
+        if cattrs.untagged.is_some() || va.untagged.is_some() {
+            let mut arm = format!("            {pattern} => {{\n");
+            match &v.kind {
+                VariantKind::Unit => {
+                    arm.push_str("                s.serialize_unit()\n");
+                }
+                VariantKind::Tuple(ts) if ts.len() == 1 => {
+                    arm.push_str(&write_value(&ts[0], "__a0", "                "));
+                    arm.push_str("                Result.Ok(())\n");
+                }
+                VariantKind::Tuple(ts) => {
+                    arm.push_str(&format!("                s.begin_seq({})?\n", ts.len()));
+                    for (i, ty) in ts.iter().enumerate() {
+                        arm.push_str(&write_value(ty, &format!("__a{i}"), "                "));
+                    }
+                    arm.push_str("                s.end_seq()\n");
+                }
+                VariantKind::Struct(fields) => {
+                    let mut dummy = Diagnostics::default();
+                    let vfa: Vec<FieldAttrs> =
+                        fields.iter().map(|f| parse_field_attrs(&f.annotations, &mut dummy)).collect();
+                    let active = vfa.iter().filter(|fa| !fa.skip_ser).count();
+                    arm.push_str(&format!("                s.begin_struct(\"{var_ser_name}\", {active})?\n"));
+                    for (i, (f, fa)) in fields.iter().zip(vfa.iter()).enumerate() {
+                        if fa.skip_ser {
+                            continue;
+                        }
+                        let fnm = escape_str(&field_ser_name(f, fa, field_rule));
+                        arm.push_str(&format!("                s.struct_field(\"{fnm}\")?\n"));
+                        arm.push_str(&write_value(&f.ty, &format!("__a{i}"), "                "));
+                    }
+                    arm.push_str("                s.end_struct()\n");
+                }
+            }
+            arm.push_str("            }\n");
+            arms.push_str(&arm);
+            continue;
+        }
+        // Default: externally tagged (SER8)
         let arity = types.len();
         let mut arm = format!(
-            "            {pattern} => {{\n                s.begin_variant(\"{name}\", \"{variant}\", {index}, {arity})?\n"
+            "            {pattern} => {{\n                s.begin_variant(\"{ser_enum_name}\", \"{var_ser_name}\", {index}, {arity})?\n"
         );
         for (i, ty) in types.iter().enumerate() {
             arm.push_str(&write_value(ty, &format!("__a{i}"), "                "));
@@ -636,39 +964,115 @@ fn serialize_enum_impl(e: &EnumDecl) -> String {
         format!("        match self {{\n{arms}        }}\n")
     };
     format!(
-        "{} {{\n    fn serialize<__S: Serializer>(self, mut s: __S): Result<(), DeError> {{\n{body}    }}\n}}\n",
-        head(name, &e.generics, "Serialize")
+        "{header} {{\n    fn serialize<__S: Serializer>(self, mut s: __S): Result<(), DeError> {{\n{body}    }}\n}}\n"
     )
 }
 
 // ----- Deserialize ---------------------------------------------------------------------------------------------
 
+#[cfg(test)]
 fn deserialize_struct_impl(s: &StructDecl) -> String {
+    let cattrs = ContainerAttrs::default();
+    let fattrs = vec![FieldAttrs::default(); s.fields.len()];
+    deserialize_struct_impl_with(s, &cattrs, &fattrs)
+}
+
+fn deserialize_struct_impl_with(s: &StructDecl, cattrs: &ContainerAttrs, fattrs: &[FieldAttrs]) -> String {
     let name = &s.name.name;
-    let mut body = format!("        d.begin_struct(\"{name}\")?\n");
+    let header = head_with_bound(name, &s.generics, "Deserialize", cattrs.bound_de.as_deref());
+    if let Some(ref from_ty) = cattrs.from {
+        let body = format!("        let __raw = {from_ty}.deserialize(mut d)?\n        Result.Ok(Self.from(__raw))\n");
+        return format!(
+            "{header} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+    if let Some(ref try_from_ty) = cattrs.try_from {
+        let body = format!(
+            "        let __raw = {try_from_ty}.deserialize(mut d)?\n\
+             \x20       match Self.try_from(__raw) {{\n\
+             \x20           Result.Ok(__v) => Result.Ok(__v),\n\
+             \x20           Result.Err(__e) => Result.Err(DeError.new(format(\"{{}}\", __e))),\n\
+             \x20       }}\n"
+        );
+        return format!(
+            "{header} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+    if cattrs.transparent.is_some()
+        && let Some((idx, (f, fa))) =
+            s.fields.iter().zip(fattrs.iter()).enumerate().find(|(_, (_, fa))| !(fa.skip_ser && fa.skip_de))
+    {
+        let mut body = String::new();
+        if let Some(ref dw) = fa.deserialize_with {
+            body.push_str(&format!("        let __v{idx} = {dw}(mut d)?\n"));
+        } else {
+            body.push_str(&read_value(&f.ty, &format!("__v{idx}"), "", "        "));
+        }
+        for (i, (of, ofa)) in s.fields.iter().zip(fattrs.iter()).enumerate() {
+            if i == idx {
+                continue;
+            }
+            let def = skipped_default_expr(&of.ty, &ofa.default, false, &of.name.name);
+            body.push_str(&format!("        let __v{i} = {def}\n"));
+        }
+        let init: Vec<String> = s.fields.iter().enumerate().map(|(i, f)| format!("{}: __v{i}", f.name.name)).collect();
+        body.push_str(&format!("        Result.Ok({name} {{ {} }})\n", init.join(", ")));
+        return format!(
+            "{header} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+    let de_struct_name = escape_str(cattrs.rename_de.as_deref().unwrap_or(name));
+    let mut body = format!("        d.begin_struct(\"{de_struct_name}\")?\n");
     body.push_str("        if d.is_positional() {\n");
-    for (i, f) in s.fields.iter().enumerate() {
+    for (i, (f, fa)) in s.fields.iter().zip(fattrs.iter()).enumerate() {
         let field = &f.name.name;
-        if matches!(container(&f.ty), Some(Container::Option)) {
+        if fa.skip_de {
+            let def = skipped_default_expr(&f.ty, &fa.default, false, field);
+            body.push_str(&format!("            let __v{i} = {def}\n"));
+            continue;
+        }
+        let de_name = escape_str(&field_de_name(f, fa, cattrs.rename_all));
+        if let Some(ref dw) = fa.deserialize_with {
+            body.push_str(&format!(
+                "            let __v{i} = match {dw}(mut d) {{\n\
+                 \x20               Result.Ok(value) => value,\n\
+                 \x20               Result.Err(e) => return Result.Err(e.field(\"{de_name}\")),\n\
+                 \x20           }}\n"
+            ));
+        } else if matches!(container(&f.ty), Some(Container::Option)) {
             let ty = type_text(&f.ty);
             body.push_str(&format!("            let __v{i}: {ty} = if d.has_next_field()? {{\n"));
-            body.push_str(&read_value(&f.ty, "__opt", &format!(".field(\"{field}\")"), "                "));
+            body.push_str(&read_value(&f.ty, "__opt", &format!(".field(\"{de_name}\")"), "                "));
             body.push_str("                __opt\n");
             body.push_str("            } else {\n");
             body.push_str("                Option.None\n");
             body.push_str("            }\n");
         } else {
-            body.push_str(&read_value(&f.ty, &format!("__v{i}"), &format!(".field(\"{field}\")"), "            "));
+            body.push_str(&read_value(&f.ty, &format!("__v{i}"), &format!(".field(\"{de_name}\")"), "            "));
         }
     }
     body.push_str("            d.end_struct()?\n");
     let pos_init: Vec<String> = s.fields.iter().enumerate().map(|(i, f)| format!("{}: __v{i}", f.name.name)).collect();
     body.push_str(&format!("            return Result.Ok({name} {{ {} }})\n", pos_init.join(", ")));
     body.push_str("        }\n");
-    // A field is held as an `Option` of its type: there is no default value for every type, and the `None` state
-    // is also what reports a field that never appeared.
-    for (i, f) in s.fields.iter().enumerate() {
-        body.push_str(&format!("        let mut __f{i}: Option<{}> = Option.None\n", type_text(&f.ty)));
+
+    let flatten_map_idx = s
+        .fields
+        .iter()
+        .zip(fattrs.iter())
+        .enumerate()
+        .find(|(_, (f, fa))| !fa.skip_de && fa.flatten.is_some() && map_value_type(&f.ty).is_some())
+        .map(|(i, _)| i);
+
+    for (i, (f, fa)) in s.fields.iter().zip(fattrs.iter()).enumerate() {
+        if fa.skip_de {
+            continue;
+        }
+        if Some(i) == flatten_map_idx {
+            body.push_str(&format!("        let mut __f{i}: {} = Map.new()\n", type_text(&f.ty)));
+        } else {
+            body.push_str(&format!("        let mut __f{i}: Option<{}> = Option.None\n", type_text(&f.ty)));
+        }
     }
     body.push_str("        loop {\n");
     body.push_str("            let __more = d.has_next_field()?\n");
@@ -676,67 +1080,489 @@ fn deserialize_struct_impl(s: &StructDecl) -> String {
     body.push_str("                break\n");
     body.push_str("            }\n");
     body.push_str("            let __name = d.field_name()?\n");
-    if s.fields.is_empty() {
-        body.push_str("            let failure = unknown_field(__name.as_str())\n");
-        body.push_str("            return Result.Err(failure.field(__name.as_str()))\n");
+    let named_fields: Vec<(usize, &FieldDecl, &FieldAttrs)> = s
+        .fields
+        .iter()
+        .zip(fattrs.iter())
+        .enumerate()
+        .filter(|(i, (_, fa))| !fa.skip_de && Some(*i) != flatten_map_idx)
+        .map(|(i, (f, fa))| (i, f, fa))
+        .collect();
+    if named_fields.is_empty() {
+        if let Some(fi) = flatten_map_idx {
+            let v_ty = map_value_type(&s.fields[fi].ty).unwrap();
+            body.push_str("            let __fname_path = __name.clone()\n");
+            body.push_str(&read_value(v_ty, "__fval", ".field(__fname_path.as_str())", "            "));
+            body.push_str(&format!("            __f{fi}.insert(__name.clone(), __fval)\n"));
+        } else {
+            body.push_str("            let failure = unknown_field(__name.as_str())\n");
+            body.push_str("            return Result.Err(failure.field(__name.as_str()))\n");
+        }
     } else {
-        for (i, f) in s.fields.iter().enumerate() {
-            let field = &f.name.name;
-            if i == 0 {
-                body.push_str(&format!("            if __name.as_str() == \"{field}\" {{\n"));
+        for (pos, &(i, f, fa)) in named_fields.iter().enumerate() {
+            let de_name = escape_str(&field_de_name(f, fa, cattrs.rename_all));
+            let mut cond = format!("__name.as_str() == \"{de_name}\"");
+            for (alias, _) in &fa.aliases {
+                let a_esc = escape_str(alias);
+                cond.push_str(&format!(" || __name.as_str() == \"{a_esc}\""));
+            }
+            if pos == 0 {
+                body.push_str(&format!("            if {cond} {{\n"));
             } else {
-                body.push_str(&format!(" else if __name.as_str() == \"{field}\" {{\n"));
+                body.push_str(&format!(" else if {cond} {{\n"));
             }
             body.push_str(&format!("                if __f{i}.is_some() {{\n"));
-            body.push_str(&format!("                    let failure = duplicate_field(\"{field}\")\n"));
-            body.push_str(&format!("                    return Result.Err(failure.field(\"{field}\"))\n"));
+            body.push_str(&format!("                    let failure = duplicate_field(\"{de_name}\")\n"));
+            body.push_str(&format!("                    return Result.Err(failure.field(\"{de_name}\"))\n"));
             body.push_str("                }\n");
-            body.push_str(&read_value(&f.ty, "__value", &format!(".field(\"{field}\")"), "                "));
+            if let Some(ref dw) = fa.deserialize_with {
+                body.push_str(&format!(
+                    "                let __value = match {dw}(mut d) {{\n\
+                     \x20                   Result.Ok(value) => value,\n\
+                     \x20                   Result.Err(e) => return Result.Err(e.field(\"{de_name}\")),\n\
+                     \x20               }}\n"
+                ));
+            } else {
+                body.push_str(&read_value(&f.ty, "__value", &format!(".field(\"{de_name}\")"), "                "));
+            }
             body.push_str(&format!("                __f{i} = Option.Some(__value)\n"));
             body.push_str("            }");
         }
         body.push_str(" else {\n");
-        body.push_str("                let failure = unknown_field(__name.as_str())\n");
-        body.push_str("                return Result.Err(failure.field(__name.as_str()))\n");
+        if let Some(fi) = flatten_map_idx {
+            let v_ty = map_value_type(&s.fields[fi].ty).unwrap();
+            body.push_str("                let __fname_path = __name.clone()\n");
+            body.push_str(&read_value(v_ty, "__fval", ".field(__fname_path.as_str())", "                "));
+            body.push_str(&format!("                __f{fi}.insert(__name.clone(), __fval)\n"));
+        } else {
+            body.push_str("                let failure = unknown_field(__name.as_str())\n");
+            body.push_str("                return Result.Err(failure.field(__name.as_str()))\n");
+        }
         body.push_str("            }\n");
     }
     body.push_str("        }\n");
     body.push_str("        d.end_struct()?\n");
-    for (i, f) in s.fields.iter().enumerate() {
+    let container_has_default = cattrs.default.is_some();
+    if let Some(ref cdef) = cattrs.default {
+        match cdef {
+            Some(path) => body.push_str(&format!("        let __default_val = {path}()\n")),
+            None => body.push_str("        let __default_val = Self.default()\n"),
+        }
+    }
+    for (i, (f, fa)) in s.fields.iter().zip(fattrs.iter()).enumerate() {
         let field = &f.name.name;
+        if fa.skip_de {
+            let def = skipped_default_expr(&f.ty, &fa.default, container_has_default, field);
+            body.push_str(&format!("        let __v{i} = {def}\n"));
+            continue;
+        }
+        if Some(i) == flatten_map_idx {
+            body.push_str(&format!("        let __v{i} = __f{i}\n"));
+            continue;
+        }
+        let de_name = escape_str(&field_de_name(f, fa, cattrs.rename_all));
         body.push_str(&format!("        let __v{i} = match __f{i} {{\n"));
         body.push_str("            Option.Some(value) => value,\n");
-        body.push_str("            Option.None => {\n");
-        body.push_str(&format!("                let failure = missing_field(\"{field}\")\n"));
-        body.push_str("                return Result.Err(failure)\n");
-        body.push_str("            }\n");
+        if let Some(def) = default_expr(&f.ty, &fa.default, container_has_default, field) {
+            body.push_str(&format!("            Option.None => {def},\n"));
+        } else {
+            body.push_str("            Option.None => {\n");
+            body.push_str(&format!("                let failure = missing_field(\"{de_name}\")\n"));
+            body.push_str("                return Result.Err(failure)\n");
+            body.push_str("            }\n");
+        }
         body.push_str("        }\n");
     }
     let init: Vec<String> = s.fields.iter().enumerate().map(|(i, f)| format!("{}: __v{i}", f.name.name)).collect();
     body.push_str(&format!("        Result.Ok({name} {{ {} }})\n", init.join(", ")));
     format!(
-        "{} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n",
-        head(name, &s.generics, "Deserialize")
+        "{header} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n"
     )
 }
 
+#[cfg(test)]
 fn deserialize_enum_impl(e: &EnumDecl) -> String {
+    let cattrs = ContainerAttrs::default();
+    let vattrs = vec![VariantAttrs::default(); e.variants.len()];
+    deserialize_enum_impl_with(e, &cattrs, &vattrs)
+}
+
+fn deserialize_struct_variant_fields(
+    enum_name: &str,
+    variant_name: &str,
+    fields: &[FieldDecl],
+    field_rule: Option<RenameRule>,
+    indent: &str,
+    already_in_struct: bool,
+) -> String {
+    let mut dummy = Diagnostics::default();
+    let vfa: Vec<FieldAttrs> = fields.iter().map(|f| parse_field_attrs(&f.annotations, &mut dummy)).collect();
+    let mut out = String::new();
+    if !already_in_struct {
+        out.push_str(&format!("{indent}d.begin_struct(\"{variant_name}\")?\n"));
+    }
+    for (i, (f, fa)) in fields.iter().zip(vfa.iter()).enumerate() {
+        if fa.skip_de {
+            continue;
+        }
+        out.push_str(&format!("{indent}let mut __f{i}: Option<{}> = Option.None\n", type_text(&f.ty)));
+    }
+    out.push_str(&format!("{indent}loop {{\n"));
+    out.push_str(&format!("{indent}    let __more = d.has_next_field()?\n"));
+    out.push_str(&format!("{indent}    if !__more {{\n{indent}        break\n{indent}    }}\n"));
+    out.push_str(&format!("{indent}    let __fname = d.field_name()?\n"));
+    let active: Vec<(usize, &FieldDecl, &FieldAttrs)> = fields
+        .iter()
+        .zip(vfa.iter())
+        .enumerate()
+        .filter(|(_, (_, fa))| !fa.skip_de)
+        .map(|(i, (f, fa))| (i, f, fa))
+        .collect();
+    if active.is_empty() {
+        out.push_str(&format!("{indent}    let failure = unknown_field(__fname.as_str())\n"));
+        out.push_str(&format!("{indent}    return Result.Err(failure.field(__fname.as_str()))\n"));
+    } else {
+        for (pos, &(i, f, fa)) in active.iter().enumerate() {
+            let de_name = escape_str(&field_de_name(f, fa, field_rule));
+            let mut cond = format!("__fname.as_str() == \"{de_name}\"");
+            for (alias, _) in &fa.aliases {
+                let a_esc = escape_str(alias);
+                cond.push_str(&format!(" || __fname.as_str() == \"{a_esc}\""));
+            }
+            if pos == 0 {
+                out.push_str(&format!("{indent}    if {cond} {{\n"));
+            } else {
+                out.push_str(&format!(" else if {cond} {{\n"));
+            }
+            out.push_str(&format!("{indent}        if __f{i}.is_some() {{\n"));
+            out.push_str(&format!("{indent}            let failure = duplicate_field(\"{de_name}\")\n"));
+            out.push_str(&format!("{indent}            return Result.Err(failure.field(\"{de_name}\"))\n"));
+            out.push_str(&format!("{indent}        }}\n"));
+            out.push_str(&read_value(
+                &f.ty,
+                "__value",
+                &format!(".field(\"{de_name}\")"),
+                &format!("{indent}        "),
+            ));
+            out.push_str(&format!("{indent}        __f{i} = Option.Some(__value)\n"));
+            out.push_str(&format!("{indent}    }}"));
+        }
+        out.push_str(" else {\n");
+        out.push_str(&format!("{indent}        let failure = unknown_field(__fname.as_str())\n"));
+        out.push_str(&format!("{indent}        return Result.Err(failure.field(__fname.as_str()))\n"));
+        out.push_str(&format!("{indent}    }}\n"));
+    }
+    out.push_str(&format!("{indent}}}\n"));
+    out.push_str(&format!("{indent}d.end_struct()?\n"));
+    for (i, (f, fa)) in fields.iter().zip(vfa.iter()).enumerate() {
+        let field = &f.name.name;
+        if fa.skip_de {
+            let def = skipped_default_expr(&f.ty, &fa.default, false, field);
+            out.push_str(&format!("{indent}let __v{i} = {def}\n"));
+            continue;
+        }
+        let de_name = escape_str(&field_de_name(f, fa, field_rule));
+        out.push_str(&format!("{indent}let __v{i} = match __f{i} {{\n"));
+        out.push_str(&format!("{indent}    Option.Some(value) => value,\n"));
+        if let Some(def) = default_expr(&f.ty, &fa.default, false, field) {
+            out.push_str(&format!("{indent}    Option.None => {def},\n"));
+        } else {
+            out.push_str(&format!("{indent}    Option.None => return Result.Err(missing_field(\"{de_name}\")),\n"));
+        }
+        out.push_str(&format!("{indent}}}\n"));
+    }
+    let init: Vec<String> = fields.iter().enumerate().map(|(i, f)| format!("{}: __v{i}", f.name.name)).collect();
+    out.push_str(&format!("{indent}Result.Ok({enum_name}.{variant_name} {{ {} }})\n", init.join(", ")));
+    out
+}
+
+fn deserialize_enum_impl_with(e: &EnumDecl, cattrs: &ContainerAttrs, vattrs: &[VariantAttrs]) -> String {
     let name = &e.name.name;
-    let mut body = format!("        d.begin_enum(\"{name}\")?\n");
+    let header = head_with_bound(name, &e.generics, "Deserialize", cattrs.bound_de.as_deref());
+    if let Some(ref from_ty) = cattrs.from {
+        let body = format!("        let __raw = {from_ty}.deserialize(mut d)?\n        Result.Ok(Self.from(__raw))\n");
+        return format!(
+            "{header} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+    if let Some(ref try_from_ty) = cattrs.try_from {
+        let body = format!(
+            "        let __raw = {try_from_ty}.deserialize(mut d)?\n\
+             \x20       match Self.try_from(__raw) {{\n\
+             \x20           Result.Ok(__v) => Result.Ok(__v),\n\
+             \x20           Result.Err(__e) => Result.Err(DeError.new(format(\"{{}}\", __e))),\n\
+             \x20       }}\n"
+        );
+        return format!(
+            "{header} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+    let de_enum_name = escape_str(cattrs.rename_de.as_deref().unwrap_or(name));
+    let other_variant = e.variants.iter().zip(vattrs.iter()).find(|(_, va)| va.other.is_some());
+
+    // #[variant_identifier] / #[field_identifier]
+    if cattrs.variant_identifier || cattrs.field_identifier {
+        let mut body = String::from("        let __variant = d.deserialize_str()?\n");
+        let active: Vec<(&Variant, &VariantAttrs)> =
+            e.variants.iter().zip(vattrs.iter()).filter(|(_, va)| !va.skip_de && va.other.is_none()).collect();
+        for (pos, &(v, va)) in active.iter().enumerate() {
+            let variant = &v.name.name;
+            let de_name = escape_str(&variant_de_name(v, va, cattrs.rename_all));
+            let mut cond = format!("__variant.as_str() == \"{de_name}\"");
+            for (alias, _) in &va.aliases {
+                cond.push_str(&format!(" || __variant.as_str() == \"{}\"", escape_str(alias)));
+            }
+            if pos == 0 {
+                body.push_str(&format!("        if {cond} {{\n            Result.Ok({name}.{variant})\n        }}"));
+            } else {
+                body.push_str(&format!(" else if {cond} {{\n            Result.Ok({name}.{variant})\n        }}"));
+            }
+        }
+        let fallback = if let Some((ov, _)) = other_variant {
+            let ov_name = &ov.name.name;
+            match &ov.kind {
+                VariantKind::Tuple(ts) if ts.len() == 1 => format!("Result.Ok({name}.{ov_name}(__variant))"),
+                _ => format!("Result.Ok({name}.{ov_name})"),
+            }
+        } else {
+            format!("Result.Err(unknown_variant(\"{de_enum_name}\", __variant.as_str()))")
+        };
+        if active.is_empty() {
+            body.push_str(&format!("        {fallback}\n"));
+        } else {
+            body.push_str(&format!(" else {{\n            {fallback}\n        }}\n"));
+        }
+        return format!(
+            "{header} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+
+    // #[tag("...")] and #[tag("..."), content("...")]
+    if let Some((ref tag_name, _)) = cattrs.tag {
+        let tag_esc = escape_str(tag_name);
+        let mut body = format!("        d.begin_struct(\"{de_enum_name}\")?\n");
+        body.push_str("        if !d.has_next_field()? {\n");
+        body.push_str(&format!("            return Result.Err(missing_field(\"{tag_esc}\"))\n"));
+        body.push_str("        }\n");
+        body.push_str("        let __tag_field = d.field_name()?\n");
+        body.push_str(&format!("        if __tag_field.as_str() != \"{tag_esc}\" {{\n"));
+        body.push_str(&format!("            return Result.Err(missing_field(\"{tag_esc}\"))\n"));
+        body.push_str("        }\n");
+        body.push_str("        let __variant = d.deserialize_str()?\n");
+        let active: Vec<(&Variant, &VariantAttrs)> =
+            e.variants.iter().zip(vattrs.iter()).filter(|(_, va)| !va.skip_de && va.other.is_none()).collect();
+        for (pos, &(v, va)) in active.iter().enumerate() {
+            let variant = &v.name.name;
+            let de_name = escape_str(&variant_de_name(v, va, cattrs.rename_all));
+            let mut cond = format!("__variant.as_str() == \"{de_name}\"");
+            for (alias, _) in &va.aliases {
+                cond.push_str(&format!(" || __variant.as_str() == \"{}\"", escape_str(alias)));
+            }
+            if pos == 0 {
+                body.push_str(&format!("        if {cond} {{\n"));
+            } else {
+                body.push_str(&format!(" else if {cond} {{\n"));
+            }
+            let field_rule = va.rename_all.or(cattrs.rename_all_fields);
+            if let Some((ref content_name, _)) = cattrs.content {
+                let content_esc = escape_str(content_name);
+                match &v.kind {
+                    VariantKind::Unit => {
+                        body.push_str("            d.end_struct()?\n");
+                        body.push_str(&format!("            Result.Ok({name}.{variant})\n"));
+                    }
+                    VariantKind::Tuple(ts) if ts.len() == 1 => {
+                        body.push_str("            if !d.has_next_field()? {\n");
+                        body.push_str(&format!(
+                            "                return Result.Err(missing_field(\"{content_esc}\"))\n"
+                        ));
+                        body.push_str("            }\n");
+                        body.push_str("            let __cf = d.field_name()?\n");
+                        body.push_str(&format!("            if __cf.as_str() != \"{content_esc}\" {{\n"));
+                        body.push_str(&format!(
+                            "                return Result.Err(missing_field(\"{content_esc}\"))\n"
+                        ));
+                        body.push_str("            }\n");
+                        body.push_str(&read_value(
+                            &ts[0],
+                            "__val",
+                            &format!(".field(\"{content_esc}\")"),
+                            "            ",
+                        ));
+                        body.push_str("            d.end_struct()?\n");
+                        body.push_str(&format!("            Result.Ok({name}.{variant}(__val))\n"));
+                    }
+                    VariantKind::Tuple(ts) => {
+                        body.push_str("            if !d.has_next_field()? {\n");
+                        body.push_str(&format!(
+                            "                return Result.Err(missing_field(\"{content_esc}\"))\n"
+                        ));
+                        body.push_str("            }\n");
+                        body.push_str("            let __cf = d.field_name()?\n");
+                        body.push_str(&format!("            if __cf.as_str() != \"{content_esc}\" {{\n"));
+                        body.push_str(&format!(
+                            "                return Result.Err(missing_field(\"{content_esc}\"))\n"
+                        ));
+                        body.push_str("            }\n");
+                        body.push_str("            d.begin_seq()?\n");
+                        for (i, ty) in ts.iter().enumerate() {
+                            body.push_str("            if !d.has_next_seq_element()? {\n");
+                            body.push_str(&format!(
+                                "                return Result.Err(DeError.new(\"expected {} elements\"))\n",
+                                ts.len()
+                            ));
+                            body.push_str("            }\n");
+                            body.push_str(&read_value(ty, &format!("__v{i}"), &format!(".index({i})"), "            "));
+                        }
+                        body.push_str("            d.end_seq()?\n");
+                        body.push_str("            d.end_struct()?\n");
+                        let args: Vec<String> = (0..ts.len()).map(|i| format!("__v{i}")).collect();
+                        body.push_str(&format!("            Result.Ok({name}.{variant}({}))\n", args.join(", ")));
+                    }
+                    VariantKind::Struct(fields) => {
+                        body.push_str("            if !d.has_next_field()? {\n");
+                        body.push_str(&format!(
+                            "                return Result.Err(missing_field(\"{content_esc}\"))\n"
+                        ));
+                        body.push_str("            }\n");
+                        body.push_str("            let __cf = d.field_name()?\n");
+                        body.push_str(&format!("            if __cf.as_str() != \"{content_esc}\" {{\n"));
+                        body.push_str(&format!(
+                            "                return Result.Err(missing_field(\"{content_esc}\"))\n"
+                        ));
+                        body.push_str("            }\n");
+                        body.push_str(&deserialize_struct_variant_fields(
+                            name,
+                            variant,
+                            fields,
+                            field_rule,
+                            "            ",
+                            false,
+                        ));
+                        // Note: outer end_struct is called after inner struct; wrap inner result.
+                        // Replace trailing `Result.Ok(...)` with `let __res = ...; d.end_struct()?; Result.Ok(__res)`
+                        let suffix = format!("            Result.Ok({name}.{variant} {{ ");
+                        if let Some(idx) = body.rfind(&suffix) {
+                            let rest = body.split_off(idx);
+                            let inner = rest
+                                .trim_start()
+                                .strip_prefix("Result.Ok(")
+                                .unwrap()
+                                .trim_end()
+                                .strip_suffix(')')
+                                .unwrap();
+                            body.push_str(&format!("            let __res = {inner}\n"));
+                            body.push_str("            d.end_struct()?\n");
+                            body.push_str("            Result.Ok(__res)\n");
+                        }
+                    }
+                }
+            } else {
+                // Internally tagged
+                match &v.kind {
+                    VariantKind::Unit => {
+                        body.push_str("            d.end_struct()?\n");
+                        body.push_str(&format!("            Result.Ok({name}.{variant})\n"));
+                    }
+                    VariantKind::Struct(fields) => {
+                        body.push_str(&deserialize_struct_variant_fields(
+                            name,
+                            variant,
+                            fields,
+                            field_rule,
+                            "            ",
+                            true,
+                        ));
+                    }
+                    VariantKind::Tuple(ts) => {
+                        for (i, ty) in ts.iter().enumerate() {
+                            body.push_str("            if !d.has_next_field()? {\n");
+                            body.push_str(&format!("                return Result.Err(missing_field(\"_{i}\"))\n"));
+                            body.push_str("            }\n");
+                            body.push_str("            let _ = d.field_name()?\n");
+                            body.push_str(&read_value(
+                                ty,
+                                &format!("__v{i}"),
+                                &format!(".field(\"_{i}\")"),
+                                "            ",
+                            ));
+                        }
+                        body.push_str("            d.end_struct()?\n");
+                        let args: Vec<String> = (0..ts.len()).map(|i| format!("__v{i}")).collect();
+                        body.push_str(&format!("            Result.Ok({name}.{variant}({}))\n", args.join(", ")));
+                    }
+                }
+            }
+            body.push_str("        }");
+        }
+        let fallback = if let Some((ov, _)) = other_variant {
+            format!("d.end_struct()?\n            Result.Ok({name}.{})", ov.name.name)
+        } else {
+            format!("Result.Err(unknown_variant(\"{de_enum_name}\", __variant.as_str()))")
+        };
+        if active.is_empty() {
+            body.push_str(&format!("        {fallback}\n"));
+        } else {
+            body.push_str(&format!(" else {{\n            {fallback}\n        }}\n"));
+        }
+        return format!(
+            "{header} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+
+    // #[untagged]
+    if cattrs.untagged.is_some() {
+        let expecting =
+            escape_str(cattrs.expecting.as_deref().unwrap_or(&format!("data did not match any variant of {name}")));
+        let mut body = String::new();
+        for (v, va) in e.variants.iter().zip(vattrs.iter()) {
+            if va.skip_de {
+                continue;
+            }
+            let variant = &v.name.name;
+            match &v.kind {
+                VariantKind::Unit => {
+                    body.push_str(&format!(
+                        "        match d.deserialize_unit() {{\n            Result.Ok(_) => return Result.Ok({name}.{variant}),\n            Result.Err(_) => {{}}\n        }}\n"
+                    ));
+                }
+                VariantKind::Tuple(ts) if ts.len() == 1 => {
+                    let call = read_call(&ts[0]);
+                    body.push_str(&format!(
+                        "        match {call} {{\n            Result.Ok(__v) => return Result.Ok({name}.{variant}(__v)),\n            Result.Err(_) => {{}}\n        }}\n"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        body.push_str(&format!("        Result.Err(DeError.new(\"{expecting}\"))\n"));
+        return format!(
+            "{header} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n"
+        );
+    }
+
+    // Default: externally tagged (SER8)
+    let mut body = format!("        d.begin_enum(\"{de_enum_name}\")?\n");
     body.push_str("        if d.is_positional() {\n");
     body.push_str("            let __idx = d.variant_index()?\n");
     if e.variants.is_empty() {
         body.push_str(&format!(
-            "            let failure = unknown_variant(\"{name}\", format(\"{{}}\", __idx).as_str())\n"
+            "            let failure = unknown_variant(\"{de_enum_name}\", format(\"{{}}\", __idx).as_str())\n"
         ));
         body.push_str("            return Result.Err(failure)\n");
     } else {
-        for (vi, v) in e.variants.iter().enumerate() {
+        for (vi, (v, va)) in e.variants.iter().zip(vattrs.iter()).enumerate() {
             let variant = &v.name.name;
             if vi == 0 {
                 body.push_str(&format!("            if __idx == {vi} {{\n"));
             } else {
                 body.push_str(&format!(" else if __idx == {vi} {{\n"));
+            }
+            if va.skip_de {
+                body.push_str(&format!(
+                    "                return Result.Err(unknown_variant(\"{de_enum_name}\", \"{variant}\"))\n            }}"
+                ));
+                continue;
             }
             let (ctor, types): (String, Vec<Type>) = match &v.kind {
                 VariantKind::Unit => (format!("{name}.{variant}"), Vec::new()),
@@ -764,23 +1590,40 @@ fn deserialize_enum_impl(e: &EnumDecl) -> String {
         }
         body.push_str(" else {\n");
         body.push_str(&format!(
-            "                let failure = unknown_variant(\"{name}\", format(\"{{}}\", __idx).as_str())\n"
+            "                let failure = unknown_variant(\"{de_enum_name}\", format(\"{{}}\", __idx).as_str())\n"
         ));
         body.push_str("                return Result.Err(failure)\n");
         body.push_str("            }\n");
     }
     body.push_str("        }\n");
     body.push_str("        let __variant = d.variant_name()?\n");
-    if e.variants.is_empty() {
-        body.push_str(&format!("        let failure = unknown_variant(\"{name}\", __variant.as_str())\n"));
-        body.push_str("        Result.Err(failure)\n");
+    let active_variants: Vec<(&Variant, &VariantAttrs)> =
+        e.variants.iter().zip(vattrs.iter()).filter(|(_, va)| !va.skip_de && va.other.is_none()).collect();
+    if active_variants.is_empty() {
+        if let Some((ov, _)) = other_variant {
+            body.push_str("        d.begin_variant_payload(0)?\n");
+            body.push_str("        d.end_variant_payload(0)?\n");
+            body.push_str(&format!("        Result.Ok({name}.{})\n", ov.name.name));
+        } else {
+            body.push_str(&format!("        let failure = unknown_variant(\"{de_enum_name}\", __variant.as_str())\n"));
+            body.push_str("        Result.Err(failure)\n");
+        }
     } else {
-        for (vi, v) in e.variants.iter().enumerate() {
+        for (pos, &(v, va)) in active_variants.iter().enumerate() {
             let variant = &v.name.name;
-            if vi == 0 {
-                body.push_str(&format!("        if __variant.as_str() == \"{variant}\" {{\n"));
+            let var_de_name = escape_str(&variant_de_name(v, va, cattrs.rename_all));
+            let mut cond = format!("__variant.as_str() == \"{var_de_name}\"");
+            for (alias, _) in &va.aliases {
+                cond.push_str(&format!(" || __variant.as_str() == \"{}\"", escape_str(alias)));
+            }
+            if pos == 0 {
+                body.push_str(&format!("        if {cond} {{\n"));
             } else {
-                body.push_str(&format!(" else if __variant.as_str() == \"{variant}\" {{\n"));
+                body.push_str(&format!(" else if {cond} {{\n"));
+            }
+            if let Some(ref dw) = va.deserialize_with {
+                body.push_str(&format!("            {dw}(mut d)\n        }}"));
+                continue;
             }
             let (ctor, types): (String, Vec<Type>) = match &v.kind {
                 VariantKind::Unit => (format!("{name}.{variant}"), Vec::new()),
@@ -799,7 +1642,7 @@ fn deserialize_enum_impl(e: &EnumDecl) -> String {
             body.push_str(&format!("            d.begin_variant_payload({arity})?\n"));
             for (i, ty) in types.iter().enumerate() {
                 body.push_str(&format!("            d.variant_payload_field({i})?\n"));
-                let wrap = format!(".index({i}).variant(\"{variant}\")");
+                let wrap = format!(".index({i}).variant(\"{var_de_name}\")");
                 body.push_str(&read_value(ty, &format!("__value{i}"), &wrap, "            "));
             }
             body.push_str(&format!("            d.end_variant_payload({arity})?\n"));
@@ -807,13 +1650,20 @@ fn deserialize_enum_impl(e: &EnumDecl) -> String {
             body.push_str("        }");
         }
         body.push_str(" else {\n");
-        body.push_str(&format!("            let failure = unknown_variant(\"{name}\", __variant.as_str())\n"));
-        body.push_str("            Result.Err(failure)\n");
+        if let Some((ov, _)) = other_variant {
+            body.push_str("            d.begin_variant_payload(0)?\n");
+            body.push_str("            d.end_variant_payload(0)?\n");
+            body.push_str(&format!("            Result.Ok({name}.{})\n", ov.name.name));
+        } else {
+            body.push_str(&format!(
+                "            let failure = unknown_variant(\"{de_enum_name}\", __variant.as_str())\n"
+            ));
+            body.push_str("            Result.Err(failure)\n");
+        }
         body.push_str("        }\n");
     }
     format!(
-        "{} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n",
-        head(name, &e.generics, "Deserialize")
+        "{header} {{\n    fn deserialize<__D: Deserializer>(mut d: __D): Result<Self, DeError> {{\n{body}    }}\n}}\n"
     )
 }
 

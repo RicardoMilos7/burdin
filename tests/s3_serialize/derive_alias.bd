@@ -1,0 +1,25 @@
+//@ run
+//> Item { count: 5 }
+//> 5
+//> 7
+//> 9
+
+use std.serialize.{Serialize, Deserialize, to_text, from_text, alias}
+
+struct Item: Serialize, Deserialize, Eq {
+    #[alias("n")]
+    #[alias("total")]
+    count: i32
+}
+
+fn main() {
+    let it = Item { count: 5 }
+    let text = to_text(&it).unwrap()
+    println(text)
+    let a = from_text<Item>(r#"Item { count: 5 }"#).unwrap()
+    let b = from_text<Item>(r#"Item { n: 7 }"#).unwrap()
+    let c = from_text<Item>(r#"Item { total: 9 }"#).unwrap()
+    println(format("{}", a.count))
+    println(format("{}", b.count))
+    println(format("{}", c.count))
+}

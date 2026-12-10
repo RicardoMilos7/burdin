@@ -2279,6 +2279,31 @@ fn main() {}
 an `extern "C" { ... }` block and mark the declaration there. A variadic declaration cannot be `blocking`, because
 the thunk marshals a fixed argument list, and every declaration of one C symbol must agree about the marker.
 
+## E0291: Invalid serialization derive annotation
+
+A `Serialize` or `Deserialize` derive reads the serialization annotations from `std.serialize` (`spec/serialization.md`,
+SER17). E0291 is reported when an annotation has an unknown `rename_all` / `rename_all_fields` case convention, produces
+duplicate serialized or deserialized field or variant names, applies `#[transparent]` to a struct that does not have
+exactly one non-skipped field, combines conflicting enum representations (`#[tag]` with `#[untagged]`, or `#[content]`
+without `#[tag]`), misuses `#[other]`, or gives an empty function or type path.
+
+<!-- error-example: E0291 -->
+```burdin
+use std.serialize.{Serialize, Deserialize, rename_all}
+
+#[rename_all("not_a_case")] //~ E0291
+struct Bad: Serialize, Deserialize {
+    value: i32
+}
+
+fn main() {}
+```
+<!-- /error-example -->
+
+**How to fix:** use one of the eight supported case conventions (`lowercase`, `UPPERCASE`, `PascalCase`, `camelCase`,
+`snake_case`, `SCREAMING_SNAKE_CASE`, `kebab-case`, `SCREAMING-KEBAB-CASE`), ensure every field or variant has a unique
+serialized and deserialized name, and check that representation annotations match the declaration shape.
+
 ## E0300: Misplaced shebang line
 
 A `#!` line makes a `.bd` file a script: the first line `#!/usr/bin/env burdin run` tells the operating system which

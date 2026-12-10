@@ -1,0 +1,37 @@
+//@ run
+//> Config { maxRetries: 3, baseUrl: "https://example.com" }
+//> ok
+//> Status.in_progress
+//> ok
+
+use std.serialize.{Serialize, Deserialize, to_text, from_text, rename_all}
+
+#[rename_all("camelCase")]
+struct Config: Serialize, Deserialize, Eq {
+    max_retries: i32
+    base_url: String
+}
+
+#[rename_all("snake_case")]
+enum Status: Serialize, Deserialize, Eq {
+    NotStarted
+    InProgress
+    AllDone
+}
+
+fn main() {
+    let c = Config { max_retries: 3, base_url: String.from("https://example.com") }
+    let text = to_text(&c).unwrap()
+    println(text)
+    let back = from_text<Config>(text.as_str()).unwrap()
+    assert_eq(back.max_retries, 3)
+    assert_eq(back.base_url, String.from("https://example.com"))
+    println("ok")
+
+    let s = Status.InProgress
+    let stext = to_text(&s).unwrap()
+    println(stext)
+    let sback = from_text<Status>(stext.as_str()).unwrap()
+    assert_eq(sback, Status.InProgress)
+    println("ok")
+}

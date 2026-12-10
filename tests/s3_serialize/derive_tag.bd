@@ -1,0 +1,43 @@
+//@ run
+//> Event { type: "Ping" }
+//> Event { type: "Move", dx: 3, dy: 4 }
+//> ok
+//> Msg { t: "Text", c: "hi" }
+//> ok
+
+use std.serialize.{Serialize, Deserialize, to_text, from_text, tag, content, other}
+
+#[tag("type")]
+enum Event: Serialize, Deserialize, Eq {
+    Ping
+    Move { dx: i32, dy: i32 }
+    #[other]
+    Unknown
+}
+
+#[tag("t")]
+#[content("c")]
+enum Msg: Serialize, Deserialize, Eq {
+    Empty
+    Text(String)
+}
+
+fn main() {
+    let e1 = Event.Ping
+    println(to_text(&e1).unwrap())
+    let e2 = Event.Move { dx: 3, dy: 4 }
+    let t2 = to_text(&e2).unwrap()
+    println(t2)
+    let b2 = from_text<Event>(t2.as_str()).unwrap()
+    assert_eq(b2, Event.Move { dx: 3, dy: 4 })
+    let bu = from_text<Event>(r#"Event { type: "FutureEvent" }"#).unwrap()
+    assert_eq(bu, Event.Unknown)
+    println("ok")
+
+    let m = Msg.Text(String.from("hi"))
+    let mt = to_text(&m).unwrap()
+    println(mt)
+    let mb = from_text<Msg>(mt.as_str()).unwrap()
+    assert_eq(mb, Msg.Text(String.from("hi")))
+    println("ok")
+}

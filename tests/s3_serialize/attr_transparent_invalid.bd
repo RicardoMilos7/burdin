@@ -1,0 +1,11 @@
+//@ compile-fail
+
+use std.serialize.{Serialize, Deserialize, transparent}
+
+#[transparent] //~ E0291
+struct TwoFields: Serialize, Deserialize {
+    a: i32
+    b: i32
+}
+
+fn main() {}

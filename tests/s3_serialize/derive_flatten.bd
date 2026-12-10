@@ -1,0 +1,23 @@
+//@ run
+//> Envelope { id: 1, extra_key: 42 }
+//> 1 42
+
+use std.serialize.{Serialize, Deserialize, to_text, from_text, flatten}
+
+struct Envelope: Serialize, Deserialize {
+    id: i32
+    #[flatten]
+    extra: Map<String, i32>
+}
+
+fn main() {
+    let mut m: Map<String, i32> = Map.new()
+    m.insert(String.from("extra_key"), 42)
+    let env = Envelope { id: 1, extra: m }
+    let text = to_text(&env).unwrap()
+    println(text)
+    let back = from_text<Envelope>(text.as_str()).unwrap()
+    let k = String.from("extra_key")
+    let val = back.extra.get(&k).unwrap()
+    println(format("{} {}", back.id, val))
+}
