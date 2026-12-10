@@ -435,6 +435,11 @@ jobs:
       - name: Check the dotenv package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_dotenv.py
+      # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
+      # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
+      - name: Check the std encodings
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_encoding.py
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
@@ -1006,6 +1011,11 @@ jobs:
       - name: Check the dotenv package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_dotenv.py
+      # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
+      # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
+      - name: Check the std encodings
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_encoding.py
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and
@@ -1645,6 +1655,11 @@ jobs:
       - name: Check the dotenv package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_dotenv.py
+      # std's encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): the tests/encoding fixtures (RFC 4648,
+      # base58, percent sets, errors) and seeded random vectors checked against Python's encoders.
+      - name: Check the std encodings
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_encoding.py
 
       # The `toml` official package (issue #256; spec/toml.md): the tests/toml fixtures (the canonical form,
       # the spans, malformed input with its line, column, and message, reading through the framework, and

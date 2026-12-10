@@ -13,7 +13,7 @@ dependencies = []
 name = "http"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:6dbcbe5b31e4c893d56b915808882a9af550eb64e1a1040c6813401086a9dc47"
+checksum = "sha256:da3d71c2529544139d4c974ef16085efe24825ec9482ef7757bf52c4201d6c21"
 dependencies = ["tls"]
 
 [[package]]

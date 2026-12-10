@@ -1,0 +1,68 @@
+# Written by hand: the error every decoder reports, and what the lenient and canonical decoders do.
+# Columns: scheme, kind (`error` or `decode`), the bytes in hexadecimal (`-` for an error), the text, the error.
+hex	error	-	abc	InvalidLength
+hex	error	-	0g	InvalidCharacter { index: 1 }
+hex	error	-	 00	InvalidCharacter { index: 0 }
+hex	decode	666f6f	666F6f
+base64	error	-	Zg	InvalidLength
+base64	error	-	Z	InvalidLength
+base64	error	-	Zg=	InvalidLength
+base64	error	-	Zm9v=	InvalidLength
+base64	error	-	====	InvalidLength
+base64	error	-	Zm9vYmE==	InvalidLength
+base64	error	-	Zg==Zg==	InvalidCharacter { index: 4 }
+base64	error	-	Zm=v	InvalidCharacter { index: 3 }
+base64	error	-	-_8=	InvalidCharacter { index: 0 }
+base64	error	-	Zm9v\nYmFy	InvalidCharacter { index: 4 }
+base64	decode	66	Zh==
+base64-canonical	error	-	Zh==	TrailingBits { index: 1 }
+base64-canonical	decode	66	Zg==
+base64-nopad	decode	66	Zg==
+base64-nopad	decode	66	Zg
+base64-nopad-canonical	error	-	Zg==	InvalidCharacter { index: 2 }
+base64url	error	-	+/8=	InvalidCharacter { index: 0 }
+base64url-nopad	decode	fbffbf	-_-_
+base64url-nopad	decode	666f	Zm8=
+base64url-nopad	error	-	Zm9vY	InvalidLength
+base64-mime	decode	666f6f626172	Zm9v\r\nYmFy
+base64-mime	decode	666f6f626172	Zm9v\nYmFy\r\n
+base64-lenient	decode	666f6f626172	 Zm9v\tYmFy\r\n
+base64-lenient	decode	66	Zg
+base64-lenient	decode	66	Zh==
+base64-lenient	decode	fbffbf	-/+_
+base64-lenient	error	-	Zg=	InvalidLength
+base64-lenient	error	-	Zg*	InvalidCharacter { index: 2 }
+base32	error	-	MY	InvalidLength
+base32	error	-	MZX=====	InvalidLength
+base32	error	-	MY=====	InvalidLength
+base32	error	-	my======	InvalidCharacter { index: 0 }
+base32	error	-	M1======	InvalidCharacter { index: 1 }
+base32	decode	66	MZ======
+base32-canonical	error	-	MZ======	TrailingBits { index: 1 }
+base32-nopad	decode	66	MY======
+base32hex	error	-	CW======	InvalidCharacter { index: 1 }
+base32-lenient	decode	666f6f	 mzxw6\n
+base32-lenient	decode	66	MZ
+crockford	decode	666f6f626172	csqp-yrk1-e8
+crockford	decode	666f6f626172	CSQPYRKIE8
+crockford	decode	666f6f626172	CSQPYRKLE8
+crockford	decode	0000	0O0o
+crockford	decode	666f6f626172	CSQPYRK1E9
+crockford	error	-	CSQPYRKUE8	InvalidCharacter { index: 7 }
+crockford	error	-	CSQ	InvalidLength
+crockford-canonical	error	-	CSQPYRK1E9	TrailingBits { index: 9 }
+base58	error	-	0	InvalidCharacter { index: 0 }
+base58	error	-	2gO	InvalidCharacter { index: 2 }
+base58	error	-	I	InvalidCharacter { index: 0 }
+base58	error	-	l	InvalidCharacter { index: 0 }
+base58	error	-	2g 	InvalidCharacter { index: 2 }
+pct-path	error	-	100%	InvalidLength
+pct-path	error	-	%4	InvalidLength
+pct-path	error	-	a%zz	InvalidCharacter { index: 2 }
+pct-path	error	-	a%4z	InvalidCharacter { index: 3 }
+pct-path	decode	2f2b2b	%2f+%2B
+pct-lenient	decode	31303025	100%
+pct-lenient	decode	254125347a	%%41%4z
+form	decode	6120622b63	a+b%2Bc
+form	error	-	a%2	InvalidLength
+form	error	-	%FF	InvalidUtf8 { index: 0 }

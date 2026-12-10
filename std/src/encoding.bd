@@ -1,10 +1,12 @@
 // lint: allow-file(dead_code)
-// Text and binary encodings (issue #414; spec/stdlib.md, "Encodings"): UTF-8 bytes, hexadecimal, base64 (standard and
-// URL-safe), and percent-encoding. Encoders return a `String`; decoders return a `Result` whose error says where
-// the input went wrong.
+// Text and binary encodings (issues #414 and #543; spec/stdlib.md, "Encodings"): UTF-8 bytes, hexadecimal, base64,
+// base32, base58, and percent-encoding. Encoders return a `String` or append to a caller's; decoders return a
+// `Result` whose error says where the input went wrong, or append to a caller's list. Hexadecimal, base64, and
+// base32 also have constant-time forms for secrets.
 
 use anyerror.Error
 use fmt.{Debug, Display, Formatter}
+use mem.take
 use unicode.to_char
 
 /// What went wrong while decoding.
@@ -15,10 +17,18 @@ use unicode.to_char
 ///     Result.Err(e) => assert_eq(e, DecodeError.InvalidCharacter { index: 0 }),
 /// }
 /// ```
-error enum DecodeError : Eq, Debug {
+error enum DecodeError : Copy, Clone, Eq, Debug {
+    /// The digits cannot spell a whole number of bytes, the padding is missing or the wrong amount, or a `%` escape is
+    /// cut off by the end of the text.
     InvalidLength "invalid length",
+    /// A character that does not belong: outside the alphabet, after the padding, or in a bad `%` escape.
     InvalidCharacter { index: usize } "invalid character at byte {index}",
+    /// The bytes are not UTF-8, where a decoder returns text.
     InvalidUtf8 { index: usize } "invalid UTF-8 at byte {index}",
+    /// A canonical decoder found non-zero unused bits in the last digit.
+    TrailingBits { index: usize } "non-zero unused bits in the digit at byte {index}",
+    /// A constant-time decoder rejected the input; it does not say where, since that would depend on the secret.
+    InvalidInput "invalid input",
 }
 
 /// Why a byte sequence is not valid UTF-8: the offset of the first byte that is not part of a well-formed
@@ -467,19 +477,21 @@ priv const HEX_DEC: [u8; 256] = [
     255,
 ]
 
-priv fn encode_hex(data: [u8], upper: bool): String {
-    let n = data.len()
-    let table = if upper { HEX_UPPER.as_bytes() } else { HEX_LOWER.as_bytes() }
-    let mut out = List<u8>.with_capacity(n * 2)
-    let mut i: usize = 0
-    while i < n {
-        let b = data[i] as usize
-        out.push(table[b >> 4])
-        out.push(table[b & 15])
-        i = i + 1
+/// The digits of `data` appended to `bytes`, two per byte, from `table`.
+priv fn push_hex(data: [u8], table: str, bytes: &mut List<u8>) {
+    let digits = table.as_bytes()
+    for b in data {
+        bytes.push(digits[(b >> 4) as usize])
+        bytes.push(digits[(b & 15) as usize])
     }
-    // Every byte came from `HEX_LOWER` or `HEX_UPPER`, which are pure ASCII.
-    unsafe { __bytes_into_string(out) }
+}
+
+priv fn hex_to(data: [u8], table: str, out: &mut String) {
+    let mut bytes = __string_into_bytes(take(out))
+    bytes.reserve(data.len() * 2)
+    push_hex(data, table, &mut bytes)
+    // Every byte appended came from `HEX_LOWER` or `HEX_UPPER`, which are pure ASCII.
+    *out = unsafe { __bytes_into_string(bytes) }
 }
 
 /// The bytes as lowercase hexadecimal, two digits per byte.
@@ -490,7 +502,9 @@ priv fn encode_hex(data: [u8], upper: bool): String {
 /// assert_eq(hex_encode(m.as_slice()), String.from("ff"))
 /// ```
 fn hex_encode(data: [u8]): String {
-    encode_hex(data, false)
+    let mut out = String.new()
+    hex_to(data, HEX_LOWER, &mut out)
+    out
 }
 
 /// The bytes as uppercase hexadecimal, two digits per byte.
@@ -501,7 +515,25 @@ fn hex_encode(data: [u8]): String {
 /// assert_eq(hex_encode_upper(m.as_slice()), String.from("FF"))
 /// ```
 fn hex_encode_upper(data: [u8]): String {
-    encode_hex(data, true)
+    let mut out = String.new()
+    hex_to(data, HEX_UPPER, &mut out)
+    out
+}
+
+/// Appends the lowercase hexadecimal of the bytes to `out`; nothing is allocated when `out` has the room.
+///
+/// ```
+/// let mut line = String.from("id=")
+/// hex_encode_to("ab".as_bytes(), &mut line)
+/// assert_eq(line, String.from("id=6162"))
+/// ```
+fn hex_encode_to(data: [u8], out: &mut String) {
+    hex_to(data, HEX_LOWER, out)
+}
+
+/// Appends the uppercase hexadecimal of the bytes to `out`.
+fn hex_encode_upper_to(data: [u8], out: &mut String) {
+    hex_to(data, HEX_UPPER, out)
 }
 
 /// The bytes that the hexadecimal text spells; either case is accepted. An odd number of digits is
@@ -516,30 +548,135 @@ fn hex_encode_upper(data: [u8]): String {
 /// }
 /// ```
 fn hex_decode(text: str): Result<List<u8>, DecodeError> {
+    let mut out = List<u8>.new()
+    hex_decode_to(text, &mut out)?
+    Result.Ok(out)
+}
+
+/// Appends the bytes the hexadecimal text spells to `out` and returns how many there were. On an error `out` is
+/// left as it was.
+///
+/// ```
+/// let mut buf = List<u8>.with_capacity(16)
+/// assert_eq(hex_decode_to("ff00", &mut buf), Result.Ok(2))
+/// assert_eq(buf.len(), 2)
+/// ```
+fn hex_decode_to(text: str, out: &mut List<u8>): Result<usize, DecodeError> {
     let bytes = text.as_bytes()
     let n = bytes.len()
+    let start = out.len()
     let table = HEX_DEC
-    let mut out = List<u8>.with_capacity(n / 2)
+    out.reserve(n / 2)
     let mut i: usize = 0
-    while i + 1 < n {
+    while i < n {
         let hi = table[bytes[i] as usize]
         if hi == 255 {
+            out.truncate(start)
             return Result.Err(DecodeError.InvalidCharacter { index: i })
+        }
+        if i + 1 == n {
+            out.truncate(start)
+            return Result.Err(DecodeError.InvalidLength)
         }
         let lo = table[bytes[i + 1] as usize]
         if lo == 255 {
+            out.truncate(start)
             return Result.Err(DecodeError.InvalidCharacter { index: i + 1 })
         }
         out.push((hi << 4) | lo)
         i = i + 2
     }
-    if i < n {
-        if table[bytes[i] as usize] == 255 {
-            return Result.Err(DecodeError.InvalidCharacter { index: i })
-        }
+    Result.Ok(n / 2)
+}
+
+// ---- constant time ----
+
+/// -1 (every bit set) when `lo <= c <= hi`, 0 otherwise, with no branch and no table: both differences are negative
+/// exactly when `c` is in range, so the sign bit of their `&` is the answer.
+priv fn ct_range(c: i32, lo: i32, hi: i32): i32 {
+    ((lo - 1 - c) & (c - hi - 1)) >> 31
+}
+
+/// -1 when `c == v`, 0 otherwise, with no branch.
+priv fn ct_eq(c: i32, v: i32): i32 {
+    ct_range(c, v, v)
+}
+
+/// The hexadecimal digit of a nibble without a branch or a table: `0`-`9`, then `a`-`f` (`gap` 39) or `A`-`F`
+/// (`gap` 7).
+priv fn ct_hex_digit(nibble: i32, gap: i32): u8 {
+    (nibble + 48 + (ct_range(nibble, 10, 15) & gap)) as u8
+}
+
+/// The value of a hexadecimal digit of either case, or -1, without a branch.
+priv fn ct_hex_value(c: i32): i32 {
+    let v = (ct_range(c, 48, 57) & (c - 47)) + (ct_range(c, 97, 102) & (c - 86)) + (ct_range(c, 65, 70) & (c - 54))
+    v - 1
+}
+
+priv fn hex_ct(data: [u8], gap: i32): String {
+    let mut bytes = List<u8>.with_capacity(data.len() * 2)
+    for b in data {
+        let v = b as i32
+        bytes.push(ct_hex_digit(v >> 4, gap))
+        bytes.push(ct_hex_digit(v & 15, gap))
+    }
+    // Every byte is an ASCII hexadecimal digit.
+    unsafe { __bytes_into_string(bytes) }
+}
+
+/// `hex_encode` for secret bytes: no branch and no table lookup depends on a byte's value, only on the length.
+///
+/// ```
+/// assert_eq(hex_encode_ct("key".as_bytes()), String.from("6b6579"))
+/// ```
+fn hex_encode_ct(data: [u8]): String {
+    hex_ct(data, 39)
+}
+
+/// `hex_encode_upper` for secret bytes.
+fn hex_encode_upper_ct(data: [u8]): String {
+    hex_ct(data, 7)
+}
+
+/// `hex_decode` for secret text: every digit is read the same way whatever it is, and a bad digit is reported only
+/// at the end, as `InvalidInput`, without its position. An odd length is still `InvalidLength`, since the length is
+/// not secret.
+///
+/// ```
+/// assert_eq(hex_decode_ct("6B65"), Result.Ok("ke".to_utf8()))
+/// assert_eq(hex_decode_ct("6g"), Result.Err(DecodeError.InvalidInput))
+/// ```
+fn hex_decode_ct(text: str): Result<List<u8>, DecodeError> {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    if n % 2 != 0 {
         return Result.Err(DecodeError.InvalidLength)
     }
+    let mut out = List<u8>.with_capacity(n / 2)
+    let mut bad: i32 = 0
+    let mut i: usize = 0
+    while i < n {
+        let hi = ct_hex_value(bytes[i] as i32)
+        let lo = ct_hex_value(bytes[i + 1] as i32)
+        bad = bad | hi | lo
+        out.push((((hi << 4) | lo) & 255) as u8)
+        i = i + 2
+    }
+    if bad < 0 {
+        return Result.Err(DecodeError.InvalidInput)
+    }
     Result.Ok(out)
+}
+
+/// Space, tab, carriage return, and line feed: what a lenient decoder skips.
+priv fn is_space(b: u8): bool {
+    b == 32 || b == 9 || b == 13 || b == 10
+}
+
+/// Carriage return and line feed: what the decoder of a wrapped encoding skips.
+priv fn is_line_break(b: u8): bool {
+    b == 13 || b == 10
 }
 
 // ---- base64 ----
@@ -1067,266 +1204,1121 @@ priv const B64_URL_DEC: [u8; 256] = [
     255,
 ]
 
-priv fn encode_base64(data: [u8], url: bool): String {
-    let n = data.len()
-    let cap = if url {
-        let rem = n % 3
-        (n / 3) * 4 + (if rem == 0 { 0 } else { rem + 1 })
-    } else {
-        ((n + 2) / 3) * 4
-    }
-    let table = if url { B64_URL.as_bytes() } else { B64_STD.as_bytes() }
-    let mut out = List<u8>.with_capacity(cap)
-    let mut i: usize = 0
-    while i + 2 < n {
-        let v = ((data[i] as usize) << 16) | ((data[i + 1] as usize) << 8) | (data[i + 2] as usize)
-        out.push(table[(v >> 18) & 63])
-        out.push(table[(v >> 12) & 63])
-        out.push(table[(v >> 6) & 63])
-        out.push(table[v & 63])
-        i = i + 3
-    }
-    let rest = n - i
-    if rest == 1 {
-        let v = (data[i] as usize) << 16
-        out.push(table[(v >> 18) & 63])
-        out.push(table[(v >> 12) & 63])
-        if !url {
-            out.push(61)
-            out.push(61)
-        }
-    } else if rest == 2 {
-        let v = ((data[i] as usize) << 16) | ((data[i + 1] as usize) << 8)
-        out.push(table[(v >> 18) & 63])
-        out.push(table[(v >> 12) & 63])
-        out.push(table[(v >> 6) & 63])
-        if !url {
-            out.push(61)
-        }
-    }
-    // Every byte came from `B64_STD`, `B64_URL`, or `=` (61), which are pure ASCII.
-    unsafe { __bytes_into_string(out) }
+/// A base64 configuration: the alphabet, whether the encoder pads with `=`, how the decoder reads, and the line
+/// length of a wrapped encoding. Start from one of the constants (`BASE64`, `BASE64_NO_PAD`, `BASE64_URL`,
+/// `BASE64_URL_NO_PAD`, `BASE64_MIME`) and adjust it with the `with_` methods (`spec/stdlib.md`, "Encodings").
+///
+/// ```
+/// let data = "any carnal pleas".as_bytes()
+/// assert_eq(BASE64.encode(data), String.from("YW55IGNhcm5hbCBwbGVhcw=="))
+/// assert_eq(BASE64_URL_NO_PAD.encode(data), String.from("YW55IGNhcm5hbCBwbGVhcw"))
+/// assert_eq(BASE64.decode("YW55IGNhcm5hbCBwbGVhcw==").unwrap(), data.to_list())
+/// ```
+struct Base64 : Copy, Clone, Eq, Debug {
+    priv url_safe: bool,
+    priv pad: bool,
+    priv lenient: bool,
+    priv canonical: bool,
+    priv line_length: usize,
 }
 
-/// The bytes in standard base64 (`+` and `/`), padded with `=` to a multiple of four characters.
+/// RFC 4648 section 4: `+` and `/`, padded. This is `base64_encode` and `base64_decode`.
+const BASE64: Base64 = Base64 { url_safe: false, pad: true, lenient: false, canonical: false, line_length: 0 }
+/// The standard alphabet without padding; the decoder takes the padding or its absence.
+const BASE64_NO_PAD: Base64 = Base64 { url_safe: false, pad: false, lenient: false, canonical: false, line_length: 0 }
+/// RFC 4648 section 5: `-` and `_`, padded.
+const BASE64_URL: Base64 = Base64 { url_safe: true, pad: true, lenient: false, canonical: false, line_length: 0 }
+/// The URL-safe alphabet without padding, as in JSON Web Tokens. This is `base64_url_encode` and
+/// `base64_url_decode`.
+const BASE64_URL_NO_PAD: Base64 = Base64 {
+    url_safe: true,
+    pad: false,
+    lenient: false,
+    canonical: false,
+    line_length: 0,
+}
+/// RFC 2045 MIME: the standard alphabet, padded, lines of 76 characters joined by CRLF, and a lenient decoder.
+const BASE64_MIME: Base64 = Base64 { url_safe: false, pad: true, lenient: true, canonical: false, line_length: 76 }
+
+Base64 {
+    /// The same configuration, encoding with `=` padding or without it.
+    fn with_padding(self, pad: bool): Base64 {
+        Base64 {
+            url_safe: self.url_safe,
+            pad: pad,
+            lenient: self.lenient,
+            canonical: self.canonical,
+            line_length: self.line_length,
+        }
+    }
+
+    /// The same configuration with a lenient decoder or not. A lenient decoder also takes the other alphabet's two
+    /// digits, skips space, tab, CR, and LF, and takes padding or its absence.
+    fn with_lenient(self, lenient: bool): Base64 {
+        Base64 {
+            url_safe: self.url_safe,
+            pad: self.pad,
+            lenient: lenient,
+            canonical: self.canonical,
+            line_length: self.line_length,
+        }
+    }
+
+    /// The same configuration with a canonical decoder or not. A canonical decoder rejects non-zero unused bits in
+    /// the last digit (`TrailingBits`), and an unpadded configuration rejects `=`, so every byte string has exactly
+    /// one accepted text.
+    fn with_canonical(self, canonical: bool): Base64 {
+        Base64 {
+            url_safe: self.url_safe,
+            pad: self.pad,
+            lenient: self.lenient,
+            canonical: canonical,
+            line_length: self.line_length,
+        }
+    }
+
+    /// The same configuration, wrapping the encoding into lines of `length` characters joined by CRLF (0: no
+    /// wrapping). There is no line break after the last line, and the decoder skips CR and LF.
+    fn with_line_length(self, length: usize): Base64 {
+        Base64 {
+            url_safe: self.url_safe,
+            pad: self.pad,
+            lenient: self.lenient,
+            canonical: self.canonical,
+            line_length: length,
+        }
+    }
+
+    /// Whether the configuration pads with `=`.
+    fn padding(self): bool {
+        self.pad
+    }
+
+    /// Whether the decoder is lenient.
+    fn is_lenient(self): bool {
+        self.lenient
+    }
+
+    /// Whether the decoder is canonical.
+    fn is_canonical(self): bool {
+        self.canonical
+    }
+
+    /// The line length of a wrapped encoding, or 0.
+    fn line_length(self): usize {
+        self.line_length
+    }
+
+    /// How many characters `encode` writes for `n` bytes, line breaks included.
+    fn encoded_len(self, n: usize): usize {
+        let digits = if self.pad { (n + 2) / 3 * 4 } else { (n * 4 + 2) / 3 }
+        if self.line_length == 0 || digits == 0 {
+            digits
+        } else {
+            digits + (digits - 1) / self.line_length * 2
+        }
+    }
+
+    /// The bytes as base64 text.
+    fn encode(self, data: [u8]): String {
+        let mut out = String.new()
+        self.encode_to(data, &mut out)
+        out
+    }
+
+    /// Appends the base64 text of the bytes to `out`; nothing is allocated when `out` has the room.
+    ///
+    /// ```
+    /// let mut header = String.from("Basic ")
+    /// BASE64.encode_to("user:pass".as_bytes(), &mut header)
+    /// assert_eq(header, String.from("Basic dXNlcjpwYXNz"))
+    /// ```
+    fn encode_to(self, data: [u8], out: &mut String) {
+        let mut bytes = __string_into_bytes(take(out))
+        bytes.reserve(self.encoded_len(data.len()))
+        let table = if self.url_safe { B64_URL.as_bytes() } else { B64_STD.as_bytes() }
+        let n = data.len()
+        let mut i: usize = 0
+        if self.line_length == 0 {
+            // Fast path: whole groups of three bytes.
+            while i + 2 < n {
+                let v = ((data[i] as usize) << 16) | ((data[i + 1] as usize) << 8) | (data[i + 2] as usize)
+                bytes.push(table[v >> 18])
+                bytes.push(table[(v >> 12) & 63])
+                bytes.push(table[(v >> 6) & 63])
+                bytes.push(table[v & 63])
+                i = i + 3
+            }
+        }
+        let mut line: usize = 0
+        while i < n {
+            let b1 = if i + 1 < n { data[i + 1] as usize } else { 0 }
+            let b2 = if i + 2 < n { data[i + 2] as usize } else { 0 }
+            let v = ((data[i] as usize) << 16) | (b1 << 8) | b2
+            let digits: usize = if i + 2 < n { 4 } else if i + 1 < n { 3 } else { 2 }
+            let mut k: usize = 0
+            while k < 4 {
+                if k < digits || self.pad {
+                    if self.line_length > 0 && line == self.line_length {
+                        bytes.push(13)
+                        bytes.push(10)
+                        line = 0
+                    }
+                    bytes.push(if k < digits { table[(v >> (18 - 6 * k)) & 63] } else { 61 })
+                    line = line + 1
+                }
+                k = k + 1
+            }
+            i = i + 3
+        }
+        // Every byte appended came from `B64_STD`, `B64_URL`, `=`, CR, or LF, which are pure ASCII.
+        *out = unsafe { __bytes_into_string(bytes) }
+    }
+
+    /// The bytes the base64 text spells (`spec/stdlib.md`, "Encodings", for the errors).
+    fn decode(self, text: str): Result<List<u8>, DecodeError> {
+        let mut out = List<u8>.new()
+        self.decode_to(text, &mut out)?
+        Result.Ok(out)
+    }
+
+    /// Appends the bytes the base64 text spells to `out` and returns how many there were. On an error `out` is left
+    /// as it was.
+    fn decode_to(self, text: str, out: &mut List<u8>): Result<usize, DecodeError> {
+        let start = out.len()
+        match self.decode_into(text, out) {
+            Result.Ok(()) => Result.Ok(out.len() - start),
+            Result.Err(e) => {
+                out.truncate(start)
+                Result.Err(e)
+            }
+        }
+    }
+
+    priv fn decode_into(self, text: str, out: &mut List<u8>): Result<(), DecodeError> {
+        let bytes = text.as_bytes()
+        let n = bytes.len()
+        if n == 0 {
+            return Result.Ok(())
+        }
+        out.reserve(n / 4 * 3 + 2)
+        let mine = if self.url_safe { B64_URL_DEC } else { B64_STD_DEC }
+        let other = if self.url_safe { B64_STD_DEC } else { B64_URL_DEC }
+        let skip_breaks = self.line_length > 0
+        let mut acc: u32 = 0
+        let mut bits: u32 = 0
+        let mut count: usize = 0
+        let mut last: usize = 0
+        let mut pads: usize = 0
+        let mut i: usize = 0
+        while i < n {
+            let b = bytes[i]
+            let mut v = mine[b as usize]
+            if v == 255 && self.lenient {
+                v = other[b as usize]
+            }
+            if v != 255 {
+                if pads > 0 {
+                    return Result.Err(DecodeError.InvalidCharacter { index: i })
+                }
+                acc = (acc << 6) | (v as u32)
+                bits = bits + 6
+                count = count + 1
+                last = i
+                if bits >= 8 {
+                    bits = bits - 8
+                    out.push(((acc >> bits) & 255) as u8)
+                    acc = acc & ((1 << bits) - 1)
+                }
+            } else if b == 61 && (self.pad || !self.canonical) {
+                pads = pads + 1
+            } else if !((self.lenient && is_space(b)) || (skip_breaks && is_line_break(b))) {
+                return Result.Err(DecodeError.InvalidCharacter { index: i })
+            }
+            i = i + 1
+        }
+        let rem = count % 4
+        if rem == 1 {
+            return Result.Err(DecodeError.InvalidLength)
+        }
+        let needed: usize = (4 - rem) % 4
+        if (pads > 0 && pads != needed) || (pads == 0 && needed > 0 && self.pad && !self.lenient) {
+            return Result.Err(DecodeError.InvalidLength)
+        }
+        if self.canonical && acc != 0 {
+            return Result.Err(DecodeError.TrailingBits { index: last })
+        }
+        Result.Ok(())
+    }
+
+    // ---- constant time ----
+
+    /// `encode` for secret bytes: no branch and no table lookup depends on a byte's value, only on the length.
+    fn encode_ct(self, data: [u8]): String {
+        let mut bytes = List<u8>.with_capacity(self.encoded_len(data.len()))
+        let (c62, c63) = if self.url_safe { (45, 95) } else { (43, 47) }
+        let mut line: usize = 0
+        let n = data.len()
+        let mut i: usize = 0
+        while i < n {
+            let b1 = if i + 1 < n { data[i + 1] as i32 } else { 0 }
+            let b2 = if i + 2 < n { data[i + 2] as i32 } else { 0 }
+            let v = ((data[i] as i32) << 16) | (b1 << 8) | b2
+            let digits: usize = if i + 2 < n { 4 } else if i + 1 < n { 3 } else { 2 }
+            let mut k: usize = 0
+            while k < 4 {
+                if k < digits || self.pad {
+                    if self.line_length > 0 && line == self.line_length {
+                        bytes.push(13)
+                        bytes.push(10)
+                        line = 0
+                    }
+                    if k < digits {
+                        bytes.push(ct_b64_digit((v >> ((18 - 6 * k) as i32)) & 63, c62, c63))
+                    } else {
+                        bytes.push(61)
+                    }
+                    line = line + 1
+                }
+                k = k + 1
+            }
+            i = i + 3
+        }
+        // Every byte is a base64 digit, `=`, CR, or LF.
+        unsafe { __bytes_into_string(bytes) }
+    }
+
+    /// `decode` for secret text. Every digit is read the same way whatever it is, and a bad one is reported only at
+    /// the end, as `InvalidInput`, without its position. The text must be the configuration's canonical encoding:
+    /// its own alphabet, its padding, the CRLF of a wrapped configuration only where the encoder puts them, no other
+    /// whitespace, and zero unused bits (the length and the line breaks are not secret).
+    fn decode_ct(self, text: str): Result<List<u8>, DecodeError> {
+        let bytes = text.as_bytes()
+        let n = bytes.len()
+        let (c62, c63) = if self.url_safe { (45, 95) } else { (43, 47) }
+        // The digits without the line breaks, which may only sit after every `line_length` characters.
+        let mut digits = List<u8>.with_capacity(n)
+        let mut line: usize = 0
+        let mut i: usize = 0
+        while i < n {
+            if self.line_length > 0 && line == self.line_length {
+                if i + 1 >= n || bytes[i] != 13 || bytes[i + 1] != 10 {
+                    return Result.Err(DecodeError.InvalidInput)
+                }
+                i = i + 2
+                line = 0
+                continue
+            }
+            digits.push(bytes[i])
+            line = line + 1
+            i = i + 1
+        }
+        let m = digits.len()
+        let mut pads: usize = 0
+        if self.pad {
+            if m % 4 != 0 {
+                return Result.Err(DecodeError.InvalidLength)
+            }
+            if m > 0 && digits[m - 1] == 61 {
+                pads = if digits[m - 2] == 61 { 2 } else { 1 }
+            }
+        }
+        let count = m - pads
+        if count % 4 == 1 {
+            return Result.Err(DecodeError.InvalidLength)
+        }
+        let mut out = List<u8>.with_capacity(count * 3 / 4)
+        let mut bad: i32 = 0
+        let mut acc: i32 = 0
+        let mut bits: i32 = 0
+        let mut k: usize = 0
+        while k < count {
+            let v = ct_b64_value(digits[k] as i32, c62, c63)
+            bad = bad | v
+            acc = ((acc << 6) | (v & 63)) & 16777215
+            bits = bits + 6
+            if bits >= 8 {
+                bits = bits - 8
+                out.push(((acc >> bits) & 255) as u8)
+            }
+            k = k + 1
+        }
+        bad = bad | (0 - (acc & ((1 << bits) - 1)))
+        if bad < 0 {
+            return Result.Err(DecodeError.InvalidInput)
+        }
+        Result.Ok(out)
+    }
+}
+
+/// The base64 digit of a 6-bit value without a branch or a table.
+priv fn ct_b64_digit(v: i32, c62: i32, c63: i32): u8 {
+    let mut c = v + 65
+    c = c + (ct_range(v, 26, 51) & 6)
+    c = c + (ct_range(v, 52, 61) & -69)
+    c = c + (ct_eq(v, 62) & (c62 - 127))
+    c = c + (ct_eq(v, 63) & (c63 - 128))
+    c as u8
+}
+
+/// The value of a base64 digit, or -1, without a branch or a table.
+priv fn ct_b64_value(c: i32, c62: i32, c63: i32): i32 {
+    let mut v = ct_range(c, 65, 90) & (c - 64)
+    v = v + (ct_range(c, 97, 122) & (c - 70))
+    v = v + (ct_range(c, 48, 57) & (c + 5))
+    v = v + (ct_eq(c, c62) & 63)
+    v = v + (ct_eq(c, c63) & 64)
+    v - 1
+}
+
+/// The bytes in standard base64 (`+` and `/`), padded with `=` to a multiple of four characters: `BASE64.encode`.
 ///
 /// ```
 /// let b = BytesMut.from_text("hi")
 /// assert_eq(base64_encode(b.as_slice()), String.from("aGk="))
 /// ```
 fn base64_encode(data: [u8]): String {
-    encode_base64(data, false)
+    BASE64.encode(data)
 }
 
-/// The bytes in URL-safe base64 (`-` and `_`), without padding.
+/// The bytes in URL-safe base64 (`-` and `_`), without padding: `BASE64_URL_NO_PAD.encode`.
 ///
 /// ```
 /// let b = BytesMut.from_text("hi")
 /// assert_eq(base64_url_encode(b.as_slice()), String.from("aGk"))
 /// ```
 fn base64_url_encode(data: [u8]): String {
-    encode_base64(data, true)
+    BASE64_URL_NO_PAD.encode(data)
 }
 
-priv fn decode_base64(text: str, url: bool): Result<List<u8>, DecodeError> {
-    let bytes = text.as_bytes()
-    let n = bytes.len()
-    if n == 0 {
-        return Result.Ok(List<u8>.new())
-    }
-    let table = if url { B64_URL_DEC } else { B64_STD_DEC }
-    let rem = n % 4
-    let mut cap = (n / 4) * 3 + (if rem > 1 { rem - 1 } else { 0 })
-    if bytes[n - 1] == 61 && cap > 0 {
-        cap = cap - 1
-        if n >= 2 && bytes[n - 2] == 61 && cap > 0 {
-            cap = cap - 1
-        }
-    }
-    let mut out = List<u8>.with_capacity(cap)
-    let mut i: usize = 0
-    // Fast path: four valid data characters at a time.
-    while i + 3 < n {
-        let v0 = table[bytes[i] as usize]
-        let v1 = table[bytes[i + 1] as usize]
-        let v2 = table[bytes[i + 2] as usize]
-        let v3 = table[bytes[i + 3] as usize]
-        if (v0 | v1 | v2 | v3) < 64 {
-            let v = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32)
-            out.push((v >> 16) as u8)
-            out.push((v >> 8) as u8)
-            out.push(v as u8)
-            i = i + 4
-        } else {
-            break
-        }
-    }
-    // Tail: at most three remaining data digits followed by optional `=` padding, or an invalid byte.
-    let mut t0: u32 = 0
-    let mut t1: u32 = 0
-    let mut t2: u32 = 0
-    let mut rest: usize = 0
-    let mut pad: usize = 0
-    while i < n {
-        let b = bytes[i]
-        if b == 61 {
-            pad = pad + 1
-        } else {
-            if pad > 0 {
-                return Result.Err(DecodeError.InvalidCharacter { index: i })
-            }
-            let v = table[b as usize]
-            if v == 255 {
-                return Result.Err(DecodeError.InvalidCharacter { index: i })
-            }
-            if rest == 0 {
-                t0 = v as u32
-            } else if rest == 1 {
-                t1 = v as u32
-            } else {
-                t2 = v as u32
-            }
-            rest = rest + 1
-        }
-        i = i + 1
-    }
-    if rest == 1 {
-        return Result.Err(DecodeError.InvalidLength)
-    }
-    let want_pad = (4 - rest) % 4
-    // Standard base64 needs its padding; the URL-safe form takes it or leaves it.
-    if pad != want_pad && !(url && pad == 0) {
-        return Result.Err(DecodeError.InvalidLength)
-    }
-    if rest == 2 {
-        let v = (t0 << 18) | (t1 << 12)
-        out.push((v >> 16) as u8)
-    } else if rest == 3 {
-        let v = (t0 << 18) | (t1 << 12) | (t2 << 6)
-        out.push((v >> 16) as u8)
-        out.push((v >> 8) as u8)
-    }
-    Result.Ok(out)
-}
-
-/// The bytes of standard base64 text. The text must be padded to a multiple of four characters
-/// (`InvalidLength` otherwise); a character outside the alphabet, or data after the padding, is
-/// `InvalidCharacter`.
+/// The bytes of standard base64 text: `BASE64.decode`. The text must be padded to a multiple of four characters
+/// (`InvalidLength` otherwise); a character outside the alphabet, or data after the padding, is `InvalidCharacter`.
 ///
 /// ```
 /// let bytes = base64_decode("aGk=").unwrap()
 /// assert_eq(bytes.to_text(), Result.Ok(String.from("hi")))
 /// ```
 fn base64_decode(text: str): Result<List<u8>, DecodeError> {
-    decode_base64(text, false)
+    BASE64.decode(text)
 }
 
-/// The bytes of URL-safe base64 text, with or without its padding.
+/// The bytes of URL-safe base64 text, with or without its padding: `BASE64_URL_NO_PAD.decode`.
 ///
 /// ```
 /// let bytes = base64_url_decode("aGk").unwrap()
 /// assert_eq(bytes.to_text(), Result.Ok(String.from("hi")))
 /// ```
 fn base64_url_decode(text: str): Result<List<u8>, DecodeError> {
-    decode_base64(text, true)
+    BASE64_URL_NO_PAD.decode(text)
+}
+
+// ---- base32 ----
+
+/// The digits a base32 configuration uses.
+enum Alphabet32 : Copy, Clone, Eq, Debug {
+    /// RFC 4648 section 6: `A`-`Z` then `2`-`7`.
+    Standard,
+    /// RFC 4648 section 7, "base32hex": `0`-`9` then `A`-`V`, which keeps the sort order of the bytes.
+    ExtendedHex,
+    /// Douglas Crockford's: `0`-`9` and the letters without `I`, `L`, `O`, and `U`. Its decoder takes either case,
+    /// reads `O` as `0` and `I` and `L` as `1`, and skips hyphens.
+    Crockford,
+}
+
+/// A base32 configuration: the alphabet, whether the encoder pads with `=`, and how the decoder reads. Start from
+/// one of the constants (`BASE32`, `BASE32_NO_PAD`, `BASE32_HEX`, `BASE32_HEX_NO_PAD`, `BASE32_CROCKFORD`).
+///
+/// ```
+/// assert_eq(BASE32.encode("foobar".as_bytes()), String.from("MZXW6YTBOI======"))
+/// assert_eq(BASE32_CROCKFORD.decode("cSqpyrk1").unwrap(), "fooba".to_utf8())
+/// ```
+struct Base32 : Copy, Clone, Eq, Debug {
+    priv alphabet: Alphabet32,
+    priv pad: bool,
+    priv lenient: bool,
+    priv canonical: bool,
+}
+
+/// RFC 4648 section 6, padded.
+const BASE32: Base32 = Base32 { alphabet: Alphabet32.Standard, pad: true, lenient: false, canonical: false }
+/// The standard alphabet without padding, as in TOTP secrets.
+const BASE32_NO_PAD: Base32 = Base32 { alphabet: Alphabet32.Standard, pad: false, lenient: false, canonical: false }
+/// RFC 4648 section 7, padded.
+const BASE32_HEX: Base32 = Base32 { alphabet: Alphabet32.ExtendedHex, pad: true, lenient: false, canonical: false }
+/// The extended-hex alphabet without padding.
+const BASE32_HEX_NO_PAD: Base32 = Base32 {
+    alphabet: Alphabet32.ExtendedHex,
+    pad: false,
+    lenient: false,
+    canonical: false,
+}
+/// Crockford's base32, never padded.
+const BASE32_CROCKFORD: Base32 = Base32 {
+    alphabet: Alphabet32.Crockford,
+    pad: false,
+    lenient: false,
+    canonical: false,
+}
+
+Base32 {
+    /// The configuration of an alphabet, padded or not (Crockford's is never padded).
+    fn new(alphabet: Alphabet32, pad: bool): Base32 {
+        Base32 { alphabet: alphabet, pad: pad && alphabet != Alphabet32.Crockford, lenient: false, canonical: false }
+    }
+
+    /// The same configuration, encoding with `=` padding or without it (Crockford's is never padded).
+    fn with_padding(self, pad: bool): Base32 {
+        Base32 {
+            alphabet: self.alphabet,
+            pad: pad && self.alphabet != Alphabet32.Crockford,
+            lenient: self.lenient,
+            canonical: self.canonical,
+        }
+    }
+
+    /// The same configuration with a lenient decoder or not. A lenient decoder also takes lowercase digits, skips
+    /// space, tab, CR, and LF, and takes padding or its absence.
+    fn with_lenient(self, lenient: bool): Base32 {
+        Base32 { alphabet: self.alphabet, pad: self.pad, lenient: lenient, canonical: self.canonical }
+    }
+
+    /// The same configuration with a canonical decoder or not: non-zero unused bits in the last digit are
+    /// `TrailingBits`, and an unpadded configuration rejects `=`.
+    fn with_canonical(self, canonical: bool): Base32 {
+        Base32 { alphabet: self.alphabet, pad: self.pad, lenient: self.lenient, canonical: canonical }
+    }
+
+    /// The configuration's alphabet.
+    fn alphabet(self): Alphabet32 {
+        self.alphabet
+    }
+
+    /// Whether the configuration pads with `=`.
+    fn padding(self): bool {
+        self.pad
+    }
+
+    /// Whether the decoder is lenient.
+    fn is_lenient(self): bool {
+        self.lenient
+    }
+
+    /// Whether the decoder is canonical.
+    fn is_canonical(self): bool {
+        self.canonical
+    }
+
+    /// How many characters `encode` writes for `n` bytes.
+    fn encoded_len(self, n: usize): usize {
+        if self.pad {
+            (n + 4) / 5 * 8
+        } else {
+            (n * 8 + 4) / 5
+        }
+    }
+
+    /// The bytes as base32 text.
+    fn encode(self, data: [u8]): String {
+        let mut out = String.new()
+        self.encode_to(data, &mut out)
+        out
+    }
+
+    /// Appends the base32 text of the bytes to `out`; nothing is allocated when `out` has the room. The encoder
+    /// computes every digit without a table, so it is also constant-time.
+    fn encode_to(self, data: [u8], out: &mut String) {
+        let mut bytes = __string_into_bytes(take(out))
+        bytes.reserve(self.encoded_len(data.len()))
+        let n = data.len()
+        let mut i: usize = 0
+        while i < n {
+            let mut group: u64 = 0
+            let mut k: usize = 0
+            while k < 5 {
+                group = (group << 8) | (if i + k < n { data[i + k] as u64 } else { 0 })
+                k = k + 1
+            }
+            let taken = if n - i < 5 { n - i } else { 5 }
+            let digits = (taken * 8 + 4) / 5
+            let mut d: usize = 0
+            while d < 8 {
+                if d < digits {
+                    bytes.push(self.digit(((group >> ((35 - 5 * d) as u64)) & 31) as i32))
+                } else if self.pad {
+                    bytes.push(61)
+                }
+                d = d + 1
+            }
+            i = i + 5
+        }
+        // Every byte appended is a base32 digit or `=`.
+        *out = unsafe { __bytes_into_string(bytes) }
+    }
+
+    /// `encode` for secret bytes; the encoder already has no table and no branch on the bytes' values.
+    fn encode_ct(self, data: [u8]): String {
+        self.encode(data)
+    }
+
+    /// The digit of a 5-bit value, without a branch on the value or a table.
+    priv fn digit(self, v: i32): u8 {
+        match self.alphabet {
+            Alphabet32.Standard => (v + 65 + (ct_range(v, 26, 31) & -41)) as u8,
+            Alphabet32.ExtendedHex => (v + 48 + (ct_range(v, 10, 31) & 7)) as u8,
+            Alphabet32.Crockford => {
+                let mut c = v + 48 + (ct_range(v, 10, 31) & 7)
+                c = c + (ct_range(v, 18, 31) & 1) + (ct_range(v, 20, 31) & 1)
+                c = c + (ct_range(v, 22, 31) & 1) + (ct_range(v, 27, 31) & 1)
+                c as u8
+            }
+        }
+    }
+
+    /// The value of a digit, or -1, without a branch on the digit or a table. `fold` reads lowercase letters as
+    /// uppercase (Crockford's always does).
+    priv fn value(self, b: u8, fold: bool): i32 {
+        let mut c = b as i32
+        if fold || self.alphabet == Alphabet32.Crockford {
+            c = c - (ct_range(c, 97, 122) & 32)
+        }
+        let v = match self.alphabet {
+            Alphabet32.Standard => (ct_range(c, 65, 90) & (c - 64)) + (ct_range(c, 50, 55) & (c - 23)),
+            Alphabet32.ExtendedHex => (ct_range(c, 48, 57) & (c - 47)) + (ct_range(c, 65, 86) & (c - 54)),
+            Alphabet32.Crockford => {
+                let mut v = (ct_range(c, 48, 57) & (c - 47)) + (ct_range(c, 65, 72) & (c - 54))
+                v = v + (ct_eq(c, 73) & 2) + (ct_eq(c, 76) & 2) + (ct_eq(c, 79) & 1)
+                v = v + (ct_range(c, 74, 75) & (c - 55)) + (ct_range(c, 77, 78) & (c - 56))
+                v + (ct_range(c, 80, 84) & (c - 57)) + (ct_range(c, 86, 90) & (c - 58))
+            }
+        }
+        v - 1
+    }
+
+    /// The bytes the base32 text spells.
+    fn decode(self, text: str): Result<List<u8>, DecodeError> {
+        let mut out = List<u8>.new()
+        self.decode_to(text, &mut out)?
+        Result.Ok(out)
+    }
+
+    /// Appends the bytes the base32 text spells to `out` and returns how many there were. On an error `out` is left
+    /// as it was.
+    fn decode_to(self, text: str, out: &mut List<u8>): Result<usize, DecodeError> {
+        let start = out.len()
+        match self.decode_into(text, out) {
+            Result.Ok(()) => Result.Ok(out.len() - start),
+            Result.Err(e) => {
+                out.truncate(start)
+                Result.Err(e)
+            }
+        }
+    }
+
+    priv fn decode_into(self, text: str, out: &mut List<u8>): Result<(), DecodeError> {
+        let bytes = text.as_bytes()
+        let n = bytes.len()
+        if n == 0 {
+            return Result.Ok(())
+        }
+        out.reserve(n * 5 / 8 + 1)
+        let crockford = self.alphabet == Alphabet32.Crockford
+        let mut acc: u64 = 0
+        let mut bits: u64 = 0
+        let mut count: usize = 0
+        let mut last: usize = 0
+        let mut pads: usize = 0
+        let mut i: usize = 0
+        while i < n {
+            let b = bytes[i]
+            let v = self.value(b, self.lenient)
+            if v >= 0 {
+                if pads > 0 {
+                    return Result.Err(DecodeError.InvalidCharacter { index: i })
+                }
+                acc = (acc << 5) | (v as u64)
+                bits = bits + 5
+                count = count + 1
+                last = i
+                if bits >= 8 {
+                    bits = bits - 8
+                    out.push(((acc >> bits) & 255) as u8)
+                    acc = acc & ((1 << bits) - 1)
+                }
+            } else if b == 61 && !crockford && (self.pad || !self.canonical) {
+                pads = pads + 1
+            } else if !((self.lenient && is_space(b)) || (crockford && b == 45)) {
+                return Result.Err(DecodeError.InvalidCharacter { index: i })
+            }
+            i = i + 1
+        }
+        let rem = count % 8
+        if rem == 1 || rem == 3 || rem == 6 {
+            return Result.Err(DecodeError.InvalidLength)
+        }
+        let needed: usize = (8 - rem) % 8
+        if (pads > 0 && pads != needed) || (pads == 0 && needed > 0 && self.pad && !self.lenient) {
+            return Result.Err(DecodeError.InvalidLength)
+        }
+        if self.canonical && acc != 0 {
+            return Result.Err(DecodeError.TrailingBits { index: last })
+        }
+        Result.Ok(())
+    }
+
+    /// `decode` for secret text. Every digit is read the same way whatever it is, and a bad one is reported only at
+    /// the end, as `InvalidInput`, without its position. The text must be the configuration's canonical encoding:
+    /// its own digits (uppercase, though Crockford's still takes lowercase and its aliases), its padding, no
+    /// whitespace or hyphens, and zero unused bits.
+    fn decode_ct(self, text: str): Result<List<u8>, DecodeError> {
+        let bytes = text.as_bytes()
+        let m = bytes.len()
+        let mut pads: usize = 0
+        if self.pad {
+            if m % 8 != 0 {
+                return Result.Err(DecodeError.InvalidLength)
+            }
+            while pads < 6 && pads < m && bytes[m - 1 - pads] == 61 {
+                pads = pads + 1
+            }
+        }
+        let count = m - pads
+        let rem = count % 8
+        if rem == 1 || rem == 3 || rem == 6 || (self.pad && rem != 0 && pads != 8 - rem) {
+            return Result.Err(DecodeError.InvalidLength)
+        }
+        let mut out = List<u8>.with_capacity(count * 5 / 8)
+        let mut bad: i64 = 0
+        let mut acc: i64 = 0
+        let mut bits: i64 = 0
+        let mut k: usize = 0
+        while k < count {
+            let v = self.value(bytes[k], false) as i64
+            bad = bad | v
+            acc = ((acc << 5) | (v & 31)) & 8191
+            bits = bits + 5
+            if bits >= 8 {
+                bits = bits - 8
+                out.push(((acc >> bits) & 255) as u8)
+            }
+            k = k + 1
+        }
+        bad = bad | (0 - (acc & ((1 << bits) - 1)))
+        if bad < 0 {
+            return Result.Err(DecodeError.InvalidInput)
+        }
+        Result.Ok(out)
+    }
+}
+
+// ---- base58 ----
+
+priv const B58: str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+/// The value of a base58 digit, or 255: the alphabet leaves out `0`, `O`, `I`, and `l`.
+priv fn b58_value(b: u8): u8 {
+    if b >= 49 && b <= 57 {
+        b - 49
+    } else if b >= 65 && b <= 72 {
+        b - 56
+    } else if b >= 74 && b <= 78 {
+        b - 57
+    } else if b >= 80 && b <= 90 {
+        b - 58
+    } else if b >= 97 && b <= 107 {
+        b - 64
+    } else if b >= 109 && b <= 122 {
+        b - 65
+    } else {
+        255
+    }
+}
+
+/// The bytes as base58 text with the Bitcoin alphabet: one big-endian number in base 58, and a `1` for every
+/// leading zero byte. The work grows with the square of the length, so it is meant for keys, hashes, and addresses.
+/// There is no checksum (Base58Check).
+///
+/// ```
+/// assert_eq(base58_encode("hello world".as_bytes()), String.from("StV1DL6CwTryKyV"))
+/// ```
+fn base58_encode(data: [u8]): String {
+    let mut out = String.new()
+    base58_encode_to(data, &mut out)
+    out
+}
+
+/// Appends the base58 text of the bytes to `out`.
+fn base58_encode_to(data: [u8], out: &mut String) {
+    let n = data.len()
+    let mut zeros: usize = 0
+    while zeros < n && data[zeros] == 0 {
+        zeros = zeros + 1
+    }
+    // The number in base 58, least significant digit first.
+    let mut digits = List<u8>.with_capacity((n - zeros) * 138 / 100 + 1)
+    let mut i = zeros
+    while i < n {
+        let mut carry = data[i] as u32
+        let mut j: usize = 0
+        while j < digits.len() {
+            carry = carry + (digits[j] as u32) * 256
+            digits[j] = (carry % 58) as u8
+            carry = carry / 58
+            j = j + 1
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8)
+            carry = carry / 58
+        }
+        i = i + 1
+    }
+    let alphabet = B58.as_bytes()
+    let mut bytes = __string_into_bytes(take(out))
+    bytes.reserve(zeros + digits.len())
+    let mut k: usize = 0
+    while k < zeros {
+        bytes.push(49)
+        k = k + 1
+    }
+    let mut d = digits.len()
+    while d > 0 {
+        d = d - 1
+        bytes.push(alphabet[digits[d] as usize])
+    }
+    // Every byte appended is a base58 digit.
+    *out = unsafe { __bytes_into_string(bytes) }
+}
+
+/// The bytes the base58 text spells. A character outside the alphabet (whitespace included) is `InvalidCharacter`.
+fn base58_decode(text: str): Result<List<u8>, DecodeError> {
+    let mut out = List<u8>.new()
+    base58_decode_to(text, &mut out)?
+    Result.Ok(out)
+}
+
+/// Appends the bytes the base58 text spells to `out` and returns how many there were. On an error `out` is left as
+/// it was.
+fn base58_decode_to(text: str, out: &mut List<u8>): Result<usize, DecodeError> {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    let mut ones: usize = 0
+    while ones < n && bytes[ones] == 49 {
+        ones = ones + 1
+    }
+    // The number in base 256, least significant byte first.
+    let mut number = List<u8>.with_capacity((n - ones) * 733 / 1000 + 1)
+    let mut i = ones
+    while i < n {
+        let v = b58_value(bytes[i])
+        if v == 255 {
+            return Result.Err(DecodeError.InvalidCharacter { index: i })
+        }
+        let mut carry = v as u32
+        let mut j: usize = 0
+        while j < number.len() {
+            carry = carry + (number[j] as u32) * 58
+            number[j] = (carry & 255) as u8
+            carry = carry >> 8
+            j = j + 1
+        }
+        while carry > 0 {
+            number.push((carry & 255) as u8)
+            carry = carry >> 8
+        }
+        i = i + 1
+    }
+    out.reserve(ones + number.len())
+    let mut k: usize = 0
+    while k < ones {
+        out.push(0)
+        k = k + 1
+    }
+    let mut d = number.len()
+    while d > 0 {
+        d = d - 1
+        out.push(number[d])
+    }
+    Result.Ok(ones + number.len())
 }
 
 // ---- percent-encoding ----
 
-/// Whether the byte stays as it is in a URL component: `A`-`Z`, `a`-`z`, `0`-`9`, `-`, `.`, `_`, and `~`.
-priv fn is_unreserved(b: u8): bool {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126
+/// A set of ASCII bytes that a percent-encoder escapes as `%XX`. Every byte from 128 up is escaped whatever the set
+/// says, and every predefined set holds the control characters and `%` itself, so decoding gives back what was
+/// encoded.
+///
+/// ```
+/// let set = URL_PATH.add(44)
+/// assert_eq(percent_encode("a,b/c d", set), String.from("a%2Cb/c%20d"))
+/// ```
+struct AsciiSet : Copy, Clone, Eq, Debug {
+    priv low: u64,
+    priv high: u64,
 }
 
-/// The text with every byte of its UTF-8 form except the unreserved ones written as `%XX` (uppercase hexadecimal).
+/// The C0 controls (0x00 to 0x1F), DEL, and `%`.
+const ASCII_CONTROLS: AsciiSet = AsciiSet { low: 0x00000020ffffffff, high: 0x8000000000000000 }
+/// `ASCII_CONTROLS` and space, `"`, `<`, `>`, and the backtick: for a URL fragment.
+const URL_FRAGMENT: AsciiSet = AsciiSet { low: 0x50000025ffffffff, high: 0x8000000100000000 }
+/// `ASCII_CONTROLS` and space, `"`, `#`, `<`, and `>`: for a URL query.
+const URL_QUERY: AsciiSet = AsciiSet { low: 0x5000002dffffffff, high: 0x8000000000000000 }
+/// `URL_QUERY` and `?`, `^`, the backtick, `{`, and `}`: for a URL path, which keeps its `/` separators.
+const URL_PATH: AsciiSet = AsciiSet { low: 0xd000002dffffffff, high: 0xa800000140000000 }
+/// `URL_PATH` and `/`, `:`, `;`, `=`, `@`, `[`, `\`, `]`, and `|`: for the user name and password of a URL.
+const URL_USERINFO: AsciiSet = AsciiSet { low: 0xfc00802dffffffff, high: 0xb800000178000001 }
+/// `URL_USERINFO` and `$`, `&`, `+`, and `,`: for one component (a path segment, a query key or value).
+const URL_COMPONENT: AsciiSet = AsciiSet { low: 0xfc00987dffffffff, high: 0xb800000178000001 }
+/// `URL_COMPONENT` and `!`, `'`, `(`, `)`, and `~`: `application/x-www-form-urlencoded`, which also writes space as
+/// `+` (`form_encode`).
+const URL_FORM: AsciiSet = AsciiSet { low: 0xfc009bffffffffff, high: 0xf800000178000001 }
+/// Every byte but RFC 3986's unreserved characters (letters, digits, `-`, `.`, `_`, and `~`): `url_encode`.
+const URL_UNRESERVED: AsciiSet = AsciiSet { low: 0xfc009fffffffffff, high: 0xb800000178000001 }
+/// Every byte but the ASCII letters and digits.
+const NON_ALPHANUMERIC: AsciiSet = AsciiSet { low: 0xfc00ffffffffffff, high: 0xf8000001f8000001 }
+
+AsciiSet {
+    /// The set that escapes no ASCII byte (bytes from 128 up are still escaped).
+    fn empty(): AsciiSet {
+        AsciiSet { low: 0, high: 0 }
+    }
+
+    /// The same set with the byte added. A byte from 128 up changes nothing.
+    fn add(self, b: u8): AsciiSet {
+        if b < 64 {
+            AsciiSet { low: self.low | (1 << (b as u64)), high: self.high }
+        } else if b < 128 {
+            AsciiSet { low: self.low, high: self.high | (1 << ((b - 64) as u64)) }
+        } else {
+            self
+        }
+    }
+
+    /// The same set without the byte. A byte from 128 up is always escaped all the same.
+    fn remove(self, b: u8): AsciiSet {
+        if b < 64 {
+            AsciiSet { low: self.low & !(1 << (b as u64)), high: self.high }
+        } else if b < 128 {
+            AsciiSet { low: self.low, high: self.high & !(1 << ((b - 64) as u64)) }
+        } else {
+            self
+        }
+    }
+
+    /// Every byte either set escapes.
+    fn union(self, other: AsciiSet): AsciiSet {
+        AsciiSet { low: self.low | other.low, high: self.high | other.high }
+    }
+
+    /// Whether an encoder with this set escapes the byte.
+    fn contains(self, b: u8): bool {
+        if b < 64 {
+            (self.low >> (b as u64)) & 1 == 1
+        } else if b < 128 {
+            (self.high >> ((b - 64) as u64)) & 1 == 1
+        } else {
+            true
+        }
+    }
+}
+
+/// Appends the percent-encoding of `data` to `out`, reserving the exact room first; `plus` writes space as `+`.
+priv fn percent_to(data: [u8], set: AsciiSet, plus: bool, out: &mut String) {
+    let mut extra: usize = 0
+    for b in data {
+        if set.contains(b) && !(plus && b == 32) {
+            extra = extra + 2
+        }
+    }
+    let digits = HEX_UPPER.as_bytes()
+    let mut bytes = __string_into_bytes(take(out))
+    bytes.reserve(data.len() + extra)
+    for b in data {
+        if plus && b == 32 {
+            bytes.push(43)
+        } else if set.contains(b) {
+            bytes.push(37)
+            bytes.push(digits[(b >> 4) as usize])
+            bytes.push(digits[(b & 15) as usize])
+        } else {
+            bytes.push(b)
+        }
+    }
+    // Every byte left as it is is ASCII (the set holds every byte from 128 up), and the rest are `%`, `+`, and
+    // `HEX_UPPER` digits.
+    *out = unsafe { __bytes_into_string(bytes) }
+}
+
+/// The UTF-8 bytes of the text, each byte in the set (and every byte from 128 up) written as `%XX` with uppercase
+/// digits.
+///
+/// ```
+/// assert_eq(percent_encode("a b?c=é", URL_QUERY), String.from("a%20b?c=%C3%A9"))
+/// assert_eq(percent_encode("a b?c=é", URL_COMPONENT), String.from("a%20b%3Fc%3D%C3%A9"))
+/// ```
+fn percent_encode(text: str, set: AsciiSet): String {
+    let mut out = String.new()
+    percent_to(text.as_bytes(), set, false, &mut out)
+    out
+}
+
+/// `percent_encode` of arbitrary bytes.
+fn percent_encode_bytes(data: [u8], set: AsciiSet): String {
+    let mut out = String.new()
+    percent_to(data, set, false, &mut out)
+    out
+}
+
+/// Appends the percent-encoding of the bytes to `out`.
+fn percent_encode_to(data: [u8], set: AsciiSet, out: &mut String) {
+    percent_to(data, set, false, out)
+}
+
+/// The text as an `application/x-www-form-urlencoded` value: the `URL_FORM` set, with space written as `+`.
+///
+/// ```
+/// assert_eq(form_encode("name=J. Doe & co"), String.from("name%3DJ.+Doe+%26+co"))
+/// ```
+fn form_encode(text: str): String {
+    let mut out = String.new()
+    percent_to(text.as_bytes(), URL_FORM, true, &mut out)
+    out
+}
+
+/// Appends the form encoding of the bytes to `out`.
+fn form_encode_to(data: [u8], out: &mut String) {
+    percent_to(data, URL_FORM, true, out)
+}
+
+/// The text with every byte of its UTF-8 form except the unreserved ones written as `%XX` (uppercase hexadecimal):
+/// `percent_encode(text, URL_UNRESERVED)`.
 ///
 /// ```
 /// assert_eq(url_encode("a b/c"), String.from("a%20b%2Fc"))
 /// assert_eq(url_encode("x-y_z.~"), String.from("x-y_z.~"))
 /// ```
 fn url_encode(text: str): String {
-    let bytes = text.as_bytes()
-    let n = bytes.len()
-    let mut extra: usize = 0
-    let mut i: usize = 0
-    while i < n {
-        if !is_unreserved(bytes[i]) {
-            extra = extra + 2
-        }
-        i = i + 1
-    }
-    if extra == 0 {
-        return String.from(text)
-    }
-    let table = HEX_UPPER.as_bytes()
-    let mut out = List<u8>.with_capacity(n + extra)
-    i = 0
-    while i < n {
-        let b = bytes[i]
-        if is_unreserved(b) {
-            out.push(b)
-        } else {
-            let u = b as usize
-            out.push(37)
-            out.push(table[u >> 4])
-            out.push(table[u & 15])
-        }
-        i = i + 1
-    }
-    // Every byte is an unreserved ASCII byte, `%` (37), or a byte from `HEX_UPPER`.
-    unsafe { __bytes_into_string(out) }
+    percent_encode(text, URL_UNRESERVED)
 }
 
-/// The text a percent-encoded string stands for. `%XX` is the byte `XX` (either case); every other character
-/// stands for itself (`+` is not a space). A `%` not followed by two hexadecimal digits is `InvalidCharacter` or,
-/// at the end of the text, `InvalidLength`, and bytes that are not UTF-8 are `InvalidUtf8`.
+/// Decodes into `out`. A strict decoder reports a `%` not followed by two hexadecimal digits (`InvalidCharacter`
+/// at the first one that is not, `InvalidLength` when the text ends first); a lenient one keeps it as it is. `plus`
+/// reads `+` as a space.
+priv fn percent_into(text: str, strict: bool, plus: bool, out: &mut List<u8>): Result<(), DecodeError> {
+    let bytes = text.as_bytes()
+    let n = bytes.len()
+    let table = HEX_DEC
+    out.reserve(n)
+    let mut i: usize = 0
+    while i < n {
+        let b = bytes[i]
+        if b == 37 {
+            let hi = if i + 1 < n { table[bytes[i + 1] as usize] } else { 255 }
+            let lo = if i + 2 < n { table[bytes[i + 2] as usize] } else { 255 }
+            if hi != 255 && lo != 255 {
+                out.push((hi << 4) | lo)
+                i = i + 3
+                continue
+            }
+            if strict {
+                if i + 1 >= n || (hi != 255 && i + 2 >= n) {
+                    return Result.Err(DecodeError.InvalidLength)
+                }
+                return Result.Err(DecodeError.InvalidCharacter { index: if hi == 255 { i + 1 } else { i + 2 } })
+            }
+            out.push(b)
+        } else if plus && b == 43 {
+            out.push(32)
+        } else {
+            out.push(b)
+        }
+        i = i + 1
+    }
+    Result.Ok(())
+}
+
+/// The bytes the percent-encoded text spells: `%XX` in either case becomes one byte, and every other character,
+/// `+` included, stays as it is. A `%` not followed by two hexadecimal digits is `InvalidCharacter` (at the first
+/// character that is not a digit) or, at the end of the text, `InvalidLength`.
+///
+/// ```
+/// assert_eq(percent_decode("a%2fb+c").unwrap(), "a/b+c".to_utf8())
+/// assert_eq(percent_decode("1%zz"), Result.Err(DecodeError.InvalidCharacter { index: 2 }))
+/// ```
+fn percent_decode(text: str): Result<List<u8>, DecodeError> {
+    let mut out = List<u8>.new()
+    percent_into(text, true, false, &mut out)?
+    Result.Ok(out)
+}
+
+/// Appends the bytes the percent-encoded text spells to `out` and returns how many there were. On an error `out` is
+/// left as it was.
+fn percent_decode_to(text: str, out: &mut List<u8>): Result<usize, DecodeError> {
+    let start = out.len()
+    match percent_into(text, true, false, out) {
+        Result.Ok(()) => Result.Ok(out.len() - start),
+        Result.Err(e) => {
+            out.truncate(start)
+            Result.Err(e)
+        }
+    }
+}
+
+/// `percent_decode` that never fails: a `%` not followed by two hexadecimal digits is kept as it is, as browsers do.
+///
+/// ```
+/// assert_eq(percent_decode_lenient("100%"), "100%".to_utf8())
+/// ```
+fn percent_decode_lenient(text: str): List<u8> {
+    let mut out = List<u8>.new()
+    // A lenient decode has no error to report.
+    let _ = percent_into(text, false, false, &mut out)
+    out
+}
+
+/// `percent_decode` for text: the decoded bytes must be UTF-8, or the error is `InvalidUtf8` with the offset in the
+/// decoded bytes.
+fn percent_decode_str(text: str): Result<String, DecodeError> {
+    let mut bytes = List<u8>.with_capacity(text.len())
+    percent_into(text, true, false, &mut bytes)?
+    from_utf8_owned(bytes)
+}
+
+/// The text a percent-encoded string stands for: `percent_decode_str`. `+` is not a space; `form_decode` reads it
+/// as one.
 ///
 /// ```
 /// assert_eq(url_decode("a%20b"), Result.Ok(String.from("a b")))
 /// assert_eq(url_decode("a+b"), Result.Ok(String.from("a+b")))
 /// ```
 fn url_decode(text: str): Result<String, DecodeError> {
-    let raw = text.as_bytes()
-    let n = raw.len()
-    let mut first_pct: usize = 0
-    while first_pct < n && raw[first_pct] != 37 {
-        first_pct = first_pct + 1
-    }
-    if first_pct == n {
-        return Result.Ok(String.from(text))
-    }
-    let table = HEX_DEC
-    let mut bytes = List<u8>.with_capacity(n)
-    let mut i: usize = 0
-    while i < first_pct {
-        bytes.push(raw[i])
-        i = i + 1
-    }
-    while i < n {
-        let b = raw[i]
-        if b == 37 {
-            if i + 1 >= n {
-                return Result.Err(DecodeError.InvalidLength)
-            }
-            let hi = table[raw[i + 1] as usize]
-            if hi == 255 {
-                return Result.Err(DecodeError.InvalidCharacter { index: i + 1 })
-            }
-            if i + 2 >= n {
-                return Result.Err(DecodeError.InvalidLength)
-            }
-            let lo = table[raw[i + 2] as usize]
-            if lo == 255 {
-                return Result.Err(DecodeError.InvalidCharacter { index: i + 2 })
-            }
-            bytes.push((hi << 4) | lo)
-            i = i + 3
-        } else {
-            bytes.push(b)
-            i = i + 1
-        }
-    }
+    percent_decode_str(text)
+}
+
+/// An `application/x-www-form-urlencoded` value as text: `+` is a space, `%XX` is a byte, and the result must be
+/// UTF-8.
+///
+/// ```
+/// assert_eq(form_decode("J.+Doe+%26+co"), Result.Ok(String.from("J. Doe & co")))
+/// ```
+fn form_decode(text: str): Result<String, DecodeError> {
+    let mut bytes = List<u8>.with_capacity(text.len())
+    percent_into(text, true, true, &mut bytes)?
     from_utf8_owned(bytes)
+}
+
+/// `form_decode` that never fails: a bad `%` escape is kept as it is, and bytes that are not UTF-8 become U+FFFD.
+///
+/// ```
+/// assert_eq(form_decode_lenient("a+b%zz"), String.from("a b%zz"))
+/// ```
+fn form_decode_lenient(text: str): String {
+    let mut bytes = List<u8>.with_capacity(text.len())
+    // A lenient decode has no error to report.
+    let _ = percent_into(text, false, true, &mut bytes)
+    match utf8_error_at(bytes.as_slice()) {
+        // The bytes were just checked, so adopting the buffer as a `String` is sound here.
+        Option.None => unsafe { __bytes_into_string(bytes) }
+        Option.Some(_) => string_from_utf8_lossy(bytes.as_slice()),
+    }
 }
 
 // ---- conveniences on `List<u8>` ----
@@ -1566,4 +2558,247 @@ test "encoding utf8" {
             "ok [aé€🎉]",
             "ok []",
         ]))?
+}
+
+// The surface issue #543 added: the `_to` forms, the constant-time forms, the `Base64` and `Base32` configurations,
+// base58, and percent-encoding with a set. The fixtures in tests/encoding (tests/check_encoding.py) hold the RFC 4648
+// and Bitcoin vectors, every percent set on every ASCII byte, and random inputs checked against Python.
+
+priv fn every_byte(): List<u8> {
+    let mut all = List<u8>.new()
+    let mut b: u32 = 0
+    while b < 256 {
+        all.push(b as u8)
+        b = b + 1
+    }
+    all
+}
+
+test "hex into a caller's buffers and in constant time" {
+    let mut s = String.from("x=")
+    hex_encode_to("ab".as_bytes(), &mut s)
+    hex_encode_upper_to("\n".as_bytes(), &mut s)
+    assert_eq(s, String.from("x=61620A"))?
+    let mut out = List<u8>.new()
+    out.push(7)
+    assert_eq(hex_decode_to("ff00", &mut out), Result.Ok(2))?
+    assert_eq(hex_decode_to("f0g0", &mut out), Result.Err(DecodeError.InvalidCharacter { index: 2 }))?
+    assert_eq(out.len(), 3)?
+    let all = every_byte()
+    let lower = hex_encode(all.as_slice())
+    let upper = hex_encode_upper(all.as_slice())
+    assert_eq(hex_encode_ct(all.as_slice()), lower)?
+    assert_eq(hex_encode_upper_ct(all.as_slice()), upper)?
+    assert_eq(hex_decode_ct(lower.as_str()).unwrap(), all)?
+    assert_eq(hex_decode_ct(upper.as_str()).unwrap(), all)?
+    assert_eq(hex_decode_ct("0g"), Result.Err(DecodeError.InvalidInput))?
+    assert_eq(hex_decode_ct("@0"), Result.Err(DecodeError.InvalidInput))?
+    assert_eq(hex_decode_ct("abc"), Result.Err(DecodeError.InvalidLength))?
+}
+
+test "base64 configurations on the RFC 4648 vectors" {
+    let inputs = ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+    let padded = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+    let bare = ["", "Zg", "Zm8", "Zm9v", "Zm9vYg", "Zm9vYmE", "Zm9vYmFy"]
+    let mut i: usize = 0
+    while i < 7 {
+        let data = inputs[i].as_bytes()
+        assert_eq(BASE64.encode(data), String.from(padded[i]))?
+        assert_eq(BASE64.encode_ct(data), String.from(padded[i]))?
+        assert_eq(BASE64_NO_PAD.encode(data), String.from(bare[i]))?
+        assert_eq(BASE64.decode(padded[i]).unwrap(), data.to_list())?
+        assert_eq(BASE64.decode_ct(padded[i]).unwrap(), data.to_list())?
+        assert_eq(BASE64_NO_PAD.decode(bare[i]).unwrap(), data.to_list())?
+        assert_eq(BASE64_NO_PAD.decode(padded[i]).unwrap(), data.to_list())?
+        assert_eq(BASE64_URL_NO_PAD.decode_ct(bare[i]).unwrap(), data.to_list())?
+        assert_eq(BASE64.encoded_len(data.len()), padded[i].len())?
+        assert_eq(BASE64_NO_PAD.encoded_len(data.len()), bare[i].len())?
+        i = i + 1
+    }
+}
+
+test "base64 alphabets, leniency, and canonical decoding" {
+    let data: [u8; 3] = [251, 255, 191]
+    assert_eq(BASE64.encode(data[0..3]), String.from("+/+/"))?
+    assert_eq(BASE64_URL.encode_ct(data[0..3]), String.from("-_-_"))?
+    assert_eq(BASE64.decode("-_-_"), Result.Err(DecodeError.InvalidCharacter { index: 0 }))?
+    assert_eq(BASE64.with_lenient(true).decode("-/+_").unwrap(), data[0..3].to_list())?
+    let lenient = BASE64.with_lenient(true)
+    assert_eq(lenient.decode(" Zm9v\tYmFy\r\n").unwrap(), "foobar".to_utf8())?
+    assert_eq(lenient.decode("Zg").unwrap(), "f".to_utf8())?
+    assert_eq(lenient.decode("Zg="), Result.Err(DecodeError.InvalidLength))?
+    assert_eq(lenient.decode("Zg*"), Result.Err(DecodeError.InvalidCharacter { index: 2 }))?
+    // Without the canonical check, the unused bits are ignored.
+    assert_eq(BASE64.decode("Zh==").unwrap(), "f".to_utf8())?
+    let canonical = BASE64.with_canonical(true)
+    assert_eq(canonical.decode("Zh=="), Result.Err(DecodeError.TrailingBits { index: 1 }))?
+    assert_eq(canonical.decode("Zg==").unwrap(), "f".to_utf8())?
+    assert_eq(BASE64_NO_PAD.with_canonical(true).decode("Zg=="), Result.Err(DecodeError.InvalidCharacter { index: 2 }))?
+    assert_eq(BASE64.decode("Zg==Zg=="), Result.Err(DecodeError.InvalidCharacter { index: 4 }))?
+    assert_eq(BASE64.decode("Zm9v=="), Result.Err(DecodeError.InvalidLength))?
+    assert_eq(BASE64.decode_ct("Zh=="), Result.Err(DecodeError.InvalidInput))?
+    assert_eq(BASE64.decode_ct("Zg="), Result.Err(DecodeError.InvalidLength))?
+    let all = every_byte()
+    let text = BASE64_URL.encode(all.as_slice())
+    assert_eq(BASE64_URL.encode_ct(all.as_slice()), text)?
+    assert_eq(BASE64_URL.decode(text.as_str()).unwrap(), all)?
+    assert_eq(BASE64_URL.decode_ct(text.as_str()).unwrap(), all)?
+}
+
+test "MIME line wrapping and the buffer forms" {
+    let all = every_byte()
+    let text = BASE64_MIME.encode(all.as_slice())
+    assert_eq(text.len(), BASE64_MIME.encoded_len(256))?
+    let bytes = text.as_bytes()
+    let mut breaks: usize = 0
+    let mut i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 13 {
+            assert_eq(i, breaks * 78 + 76)?
+            assert_eq(bytes[i + 1], 10)?
+            breaks = breaks + 1
+        }
+        i = i + 1
+    }
+    assert_eq(breaks, 4)?
+    assert_eq(BASE64_MIME.decode(text.as_str()).unwrap(), all)?
+    assert_eq(BASE64_MIME.decode_ct(text.as_str()).unwrap(), all)?
+    assert_eq(BASE64_MIME.encode_ct(all.as_slice()), text)?
+    let short = BASE64.with_line_length(4)
+    assert_eq(short.encode("foobar".as_bytes()), String.from("Zm9v\r\nYmFy"))?
+    assert_eq(short.decode("Zm9v\nYmFy").unwrap(), "foobar".to_utf8())?
+    assert_eq(short.decode_ct("Zm9vYmFy"), Result.Err(DecodeError.InvalidInput))?
+    let mut s = String.from("data:")
+    BASE64.encode_to("hi".as_bytes(), &mut s)
+    assert_eq(s, String.from("data:aGk="))?
+    let mut out = List<u8>.new()
+    out.push(1)
+    assert_eq(BASE64.decode_to("aGk=", &mut out), Result.Ok(2))?
+    assert_eq(BASE64.decode_to("aGk", &mut out), Result.Err(DecodeError.InvalidLength))?
+    assert_eq(out.len(), 3)?
+}
+
+test "base32 alphabets" {
+    let inputs = ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+    let standard = ["", "MY======", "MZXQ====", "MZXW6===", "MZXW6YQ=", "MZXW6YTB", "MZXW6YTBOI======"]
+    let hex = ["", "CO======", "CPNG====", "CPNMU===", "CPNMUOG=", "CPNMUOJ1", "CPNMUOJ1E8======"]
+    let mut i: usize = 0
+    while i < 7 {
+        let data = inputs[i].as_bytes()
+        assert_eq(BASE32.encode(data), String.from(standard[i]))?
+        assert_eq(BASE32_HEX.encode(data), String.from(hex[i]))?
+        assert_eq(BASE32.decode(standard[i]).unwrap(), data.to_list())?
+        assert_eq(BASE32_HEX.decode(hex[i]).unwrap(), data.to_list())?
+        assert_eq(BASE32.decode_ct(standard[i]).unwrap(), data.to_list())?
+        assert_eq(BASE32_HEX.decode_ct(hex[i]).unwrap(), data.to_list())?
+        assert_eq(BASE32.encoded_len(data.len()), standard[i].len())?
+        i = i + 1
+    }
+    let all = every_byte()
+    for config in [BASE32, BASE32_NO_PAD, BASE32_HEX, BASE32_HEX_NO_PAD, BASE32_CROCKFORD] {
+        let text = config.encode(all.as_slice())
+        assert_eq(config.decode(text.as_str()).unwrap(), all)?
+        assert_eq(config.decode_ct(text.as_str()).unwrap(), all)?
+        assert_eq(config.with_lenient(true).decode(text.as_str()).unwrap(), all)?
+    }
+}
+
+test "Crockford's base32 and base32 errors" {
+    let foobar = "foobar".to_utf8()
+    assert_eq(BASE32_CROCKFORD.encode("foobar".as_bytes()), String.from("CSQPYRK1E8"))?
+    assert_eq(BASE32_CROCKFORD.decode("csqp-yrk1-e8").unwrap(), foobar)?
+    assert_eq(BASE32_CROCKFORD.decode("CSQPYRKIE8").unwrap(), foobar)?
+    assert_eq(BASE32_CROCKFORD.decode("CSQPYRKlE8").unwrap(), foobar)?
+    assert_eq(BASE32_CROCKFORD.decode("CSQPYRKUE8"), Result.Err(DecodeError.InvalidCharacter { index: 7 }))?
+    assert_eq(
+        BASE32_CROCKFORD.with_canonical(true).decode("CSQPYRK1E9"),
+        Result.Err(DecodeError.TrailingBits { index: 9 }),
+    )?
+    assert_eq(BASE32_CROCKFORD.decode_ct("csqpyrkie8").unwrap(), foobar)?
+    assert_eq(BASE32.decode("my======"), Result.Err(DecodeError.InvalidCharacter { index: 0 }))?
+    assert_eq(BASE32.with_lenient(true).decode(" my\n").unwrap(), "f".to_utf8())?
+    assert_eq(BASE32.decode("MY"), Result.Err(DecodeError.InvalidLength))?
+    assert_eq(BASE32.decode("MZX====="), Result.Err(DecodeError.InvalidLength))?
+    assert_eq(BASE32.decode("MY====="), Result.Err(DecodeError.InvalidLength))?
+    assert_eq(BASE32.with_canonical(true).decode("MZ======"), Result.Err(DecodeError.TrailingBits { index: 1 }))?
+    assert_eq(BASE32_NO_PAD.decode("MY======").unwrap(), "f".to_utf8())?
+    assert_eq(BASE32.decode_ct("MZ======"), Result.Err(DecodeError.InvalidInput))?
+    let mut out = List<u8>.new()
+    assert_eq(BASE32.decode_to("MZXW6===", &mut out), Result.Ok(3))?
+    assert_eq(BASE32.decode_to("MZXW6==", &mut out), Result.Err(DecodeError.InvalidLength))?
+    assert_eq(out.len(), 3)?
+}
+
+test "base58" {
+    assert_eq(base58_encode("".as_bytes()), String.new())?
+    assert_eq(base58_encode("a".as_bytes()), String.from("2g"))?
+    assert_eq(base58_encode("simply a long string".as_bytes()), String.from("2cFupjhnEsSn59qHXstmK2ffpLv2"))?
+    let zeros: [u8; 3] = [0, 0, 1]
+    assert_eq(base58_encode(zeros[0..3]), String.from("112"))?
+    assert_eq(base58_decode("112").unwrap(), zeros[0..3].to_list())?
+    assert_eq(base58_decode("2g0"), Result.Err(DecodeError.InvalidCharacter { index: 2 }))?
+    assert_eq(base58_decode("Il"), Result.Err(DecodeError.InvalidCharacter { index: 0 }))?
+    let alphabet = B58.as_bytes()
+    let mut i: usize = 0
+    while i < 58 {
+        assert_eq(b58_value(alphabet[i]) as usize, i)?
+        i = i + 1
+    }
+    let mut out = List<u8>.new()
+    out.push(9)
+    assert_eq(base58_decode_to("2g", &mut out), Result.Ok(1))?
+    assert_eq(base58_decode_to("2g!", &mut out), Result.Err(DecodeError.InvalidCharacter { index: 2 }))?
+    assert_eq(out.len(), 2)?
+}
+
+test "percent-encoding sets" {
+    let all = "\0\t !\"#$%&'()*+,-./:;<=>?@[\\]^_`{{|}}~Az09"
+    assert_eq(percent_encode(all, ASCII_CONTROLS), String.from("%00%09 !\"#$%25&'()*+,-./:;<=>?@[\\]^_`{{|}}~Az09"))?
+    assert_eq(
+        percent_encode(all, URL_PATH),
+        String.from("%00%09%20!%22%23$%25&'()*+,-./:;%3C=%3E%3F@[\\]%5E_%60%7B|%7D~Az09"),
+    )?
+    assert_eq(
+        form_encode(all),
+        String.from(
+            "%00%09+%21%22%23%24%25%26%27%28%29*%2B%2C-.%2F%3A%3B%3C%3D%3E%3F%40%5B%5C%5D%5E_%60%7B%7C%7D%7EAz09",
+        ),
+    )?
+    assert_eq(percent_encode(all, URL_UNRESERVED), url_encode(all))?
+    let set = AsciiSet.empty().add(32).add(200)
+    assert(set.contains(32) && set.contains(200) && !set.contains(33))?
+    assert(!set.remove(32).contains(32))?
+    assert(set.union(ASCII_CONTROLS).contains(0))?
+    let mut out = String.from("?q=")
+    percent_encode_to("a&b".as_bytes(), URL_COMPONENT, &mut out)
+    form_encode_to("c d".as_bytes(), &mut out)
+    assert_eq(out, String.from("?q=a%26bc+d"))?
+}
+
+test "percent decoding" {
+    assert_eq(percent_decode("%41%2b%2B+").unwrap(), "A+++".to_utf8())?
+    assert_eq(percent_decode("%4"), Result.Err(DecodeError.InvalidLength))?
+    assert_eq(percent_decode("ab%zz"), Result.Err(DecodeError.InvalidCharacter { index: 3 }))?
+    assert_eq(percent_decode_lenient("100%%41%z"), "100%A%z".to_utf8())?
+    assert_eq(percent_decode_str("a%FF"), Result.Err(DecodeError.InvalidUtf8 { index: 1 }))?
+    assert_eq(form_decode("a+b%2Bc"), Result.Ok(String.from("a b+c")))?
+    assert_eq(form_decode_lenient("a+%zz+%41"), String.from("a %zz A"))?
+    let mut out = List<u8>.new()
+    assert_eq(percent_decode_to("%00x", &mut out), Result.Ok(2))?
+    assert_eq(percent_decode_to("y%", &mut out), Result.Err(DecodeError.InvalidLength))?
+    assert_eq(out.len(), 2)?
+    let text = "100% of a/b?c=d&e+f #g é 日本"
+    for set in [
+        ASCII_CONTROLS,
+        URL_FRAGMENT,
+        URL_QUERY,
+        URL_PATH,
+        URL_USERINFO,
+        URL_COMPONENT,
+        URL_FORM,
+        URL_UNRESERVED,
+    ] {
+        assert_eq(percent_decode_str(percent_encode(text, set).as_str()), Result.Ok(String.from(text)))?
+    }
+    assert_eq(form_decode(form_encode(text).as_str()), Result.Ok(String.from(text)))?
 }

@@ -1,0 +1,24 @@
+# Base58, Bitcoin alphabet: the vectors of Bitcoin Core's base58_encode_decode.json.
+base58	both		
+base58	both	61	2g
+base58	both	626262	a3gV
+base58	both	636363	aPEr
+base58	both	73696d706c792061206c6f6e6720737472696e67	2cFupjhnEsSn59qHXstmK2ffpLv2
+base58	both	00eb15231dfceb60925886b67d065299925915aeb172c06647	1NS17iag9jJgTHD1VXjvLCEnZuQ3rJDE9L
+base58	both	516b6fcd0f	ABnLTmg
+base58	both	bf4f89001e670274dd	3SEo3LWLoPntC
+base58	both	572e4794	3EFU7m
+base58	both	ecac89cad93923c02321	EJDM8drfXA6uyA
+base58	both	10c8511e	Rt5zm
+base58	both	00000000000000000000	1111111111
+base58	both	000111d38e5fc9071ffcd20b4a763cc9ae4f252bb4e48fd66a835e252ada93ff480d6dd43dc62a641155a5	123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz
+base58	both		
+base58	both	66	2m
+base58	both	666f	8o8
+base58	both	666f6f	bQbp
+base58	both	666f6f62	3csAg9
+base58	both	666f6f6261	CZJRhmz
+base58	both	666f6f626172	t1Zv2yaZ
+base58	both	fbffbf	2TeLW
+base58	both	000000	111
+base58	both	ffffffffffffff	Ahg1opVcGW
