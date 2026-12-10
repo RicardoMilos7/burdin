@@ -29,3 +29,20 @@ fn main() {
     assert_eq(back, cfg)
 }
 ```
+
+
+## Parallel batch encoding and decoding
+
+For large batches of independent values, opt-in parallel helpers split work across `std.task.scope` workers while preserving deterministic output order and reporting the first `DeError` in index order:
+
+- `to_bytes_par`, `to_bytes_deterministic_par`, `to_bytes_par_with_mode`
+- `from_bytes_par`, `from_bytes_par_with_limits`
+
+### Benchmarks
+
+Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+
+| Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Single-threaded (`to_bytes` / `from_bytes`) | 9.00 ms | 1.00x | 17.69 ms | 1.00x |
+| Multithreaded (`to_bytes_par` / `from_bytes_par`) | **2.30 ms** | **3.91x** | **3.69 ms** | **4.80x** |

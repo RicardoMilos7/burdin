@@ -99,3 +99,19 @@ of exactly one character. An enum is a string (a unit variant) or a table with e
 exact message), `tests/toml/config` (reading a `Config` through the framework, one fixture per rule), and
 `tests/toml/write` (writing a `Config` and reading it back). The `test` items in
 `src/toml.bd` run the mapping and one test per rule inside the package (`tests/check_source_tests.py`).
+
+
+## Parallel batch encoding and decoding
+
+For large batches of independent TOML documents, opt-in parallel helpers split work across `std.task.scope` workers while preserving deterministic output order and reporting the first `DeError` in index order:
+
+- `to_string_par`, `from_str_par`
+
+### Benchmarks
+
+Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+
+| Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Single-threaded (`to_string` / `from_str`) | 66.07 ms | 1.00x | 51.27 ms | 1.00x |
+| Multithreaded (`to_string_par` / `from_str_par`) | **9.79 ms** | **6.75x** | **7.75 ms** | **6.61x** |

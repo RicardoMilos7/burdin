@@ -133,3 +133,19 @@ write it back), `tests/xml/pretty`, `tests/xml/bad` (one bad document per file, 
 including DOCTYPE and entity attacks), and `tests/xml/truncate` (every prefix of a document, and every single-character
 deletion, must be reported and never panic). The `test` items in
 `src/xml.bd` run the mapping and hold what a fixture file cannot carry (carriage returns, a byte order mark, the builder, writer errors, and a 100000-deep input).
+
+
+## Parallel batch encoding and decoding
+
+For large batches of independent XML documents, opt-in parallel helpers split work across `std.task.scope` workers while preserving deterministic output order and reporting the first `DeError` in index order:
+
+- `to_string_par`, `to_string_pretty_par`, `from_str_par`
+
+### Benchmarks
+
+Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+
+| Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Single-threaded (`to_string` / `from_str`) | 70.72 ms | 1.00x | 68.84 ms | 1.00x |
+| Multithreaded (`to_string_par` / `from_str_par`) | **10.16 ms** | **6.96x** | **10.35 ms** | **6.65x** |

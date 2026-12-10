@@ -13,6 +13,12 @@
 // Every failure is a `DeError` (spec/serialization.md, SER15); a syntax error carries its line and column (SER10).
 // Nothing here panics on malformed input.
 
+use std.atomic.AtomicUsize
+use std.marker.{Send, Sync}
+use std.sort.sort_by
+use std.sync.Mutex
+use std.task
+
 // The namespace the `xml` prefix is always bound to.
 /// The namespace URI the `xml` prefix is always bound to (`xml:lang` and the other reserved names belong to it). The
 /// reader resolves `xml:` names to this URI without a declaration.
@@ -2912,6 +2918,110 @@ fn from_document<T: Deserialize>(document: &Document): Result<T, DeError> {
     T.deserialize(&mut reader)
 }
 
+// ----- parallel batch API --------------------------------------------------------------------------------------
+
+priv const PAR_MIN_ITEMS: usize = 16
+priv const PAR_MAX_CHUNKS: usize = 32
+
+priv fn __par_chunks<Out: Send, F: Fn(usize, usize): Result<List<Out>, DeError> + Sync>(
+    len: usize,
+    f: &F,
+): Result<List<Out>, DeError> {
+    if len == 0 {
+        return Result.Ok(List<Out>.new())
+    }
+    if len <= PAR_MIN_ITEMS {
+        return f(0, len)
+    }
+    let mut size: usize = (len + PAR_MAX_CHUNKS - 1) / PAR_MAX_CHUNKS
+    if size < 8 {
+        size = 8
+    }
+    let count: usize = (len + size - 1) / size
+    let slots = Mutex.new(List<(usize, Result<List<Out>, DeError>)>.new())
+    let ticket = AtomicUsize.new(0)
+    task.scope(|s| {
+        let mut started: usize = 0
+        while started < count {
+            s.spawn(|| {
+                let index = ticket.fetch_add(1)
+                let lo: usize = index * size
+                let mut hi: usize = lo + size
+                if hi > len {
+                    hi = len
+                }
+                let res: Result<List<Out>, DeError> = f(lo, hi)
+                slots.lock(|list| { list.push((index, res)) })
+            })
+            started = started + 1
+        }
+    })
+    let mut parts = slots.into_inner()
+    parts.sort_by(|a, b| a.0.cmp(&b.0))
+    let mut out = List<Out>.with_capacity(len)
+    for part in parts.into_iter() {
+        let chunk = part.1?
+        for item in chunk.into_iter() {
+            out.push(item)
+        }
+    }
+    Result.Ok(out)
+}
+
+/// Writes each value in `values` as compact XML in parallel, preserving order.
+fn to_string_par<T: Serialize + Sync>(values: &List<T>): Result<List<String>, DeError> {
+    __par_chunks(
+        values.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<String>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    chunk.push(to_string(&values[i])?)
+                    i = i + 1
+                }
+                Result<List<String>, DeError>.Ok(chunk)
+            }
+        ),
+    )
+}
+
+/// Writes each value in `values` as pretty-printed XML in parallel, preserving order.
+fn to_string_pretty_par<T: Serialize + Sync>(values: &List<T>): Result<List<String>, DeError> {
+    __par_chunks(
+        values.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<String>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    chunk.push(to_string_pretty(&values[i])?)
+                    i = i + 1
+                }
+                Result<List<String>, DeError>.Ok(chunk)
+            }
+        ),
+    )
+}
+
+/// Reads each XML document in `inputs` as a `T` in parallel, preserving order and reporting the first error in index order.
+fn from_str_par<T: Deserialize + Send>(inputs: &List<String>): Result<List<T>, DeError> {
+    __par_chunks(
+        inputs.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<T>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    chunk.push(from_str<T>(inputs[i].as_str())?)
+                    i = i + 1
+                }
+                Result<List<T>, DeError>.Ok(chunk)
+            }
+        ),
+    )
+}
+
 // ----- helpers -------------------------------------------------------------------------------------------------
 
 /// An error message when `name` is not a valid qualified name, or an empty string.
@@ -3664,4 +3774,35 @@ test "the writer escapes text and attributes and refuses what XML cannot hold" {
         depth = depth + 1
     }
     assert(deep.to_xml().is_err())?
+}
+
+priv struct ParXmlItem : Serialize, Deserialize, Eq, Debug {
+    id: u32,
+    label: String,
+}
+
+test "parallel batch encode and decode matches sequential" {
+    let mut items = List<ParXmlItem>.new()
+    let mut i: u32 = 0
+    while i < 64 {
+        items.push(ParXmlItem { id: i, label: format("xml-{}", i) })
+        i = i + 1
+    }
+    let encoded = to_string_par(&items).unwrap()
+    assert_eq(encoded.len(), items.len())?
+    let mut j: usize = 0
+    while j < items.len() {
+        assert_eq(encoded[j], to_string(&items[j]).unwrap())?
+        j = j + 1
+    }
+    let decoded = from_str_par<ParXmlItem>(&encoded).unwrap()
+    assert_eq(decoded, items)?
+
+    let mut bad = encoded
+    bad[5] = String.from("<ParXmlItem><id>oops</id><label>x</label></ParXmlItem>")
+    bad[38] = String.from("<broken")
+    let res: Result<List<ParXmlItem>, DeError> = from_str_par(&bad)
+    assert(res.is_err())?
+    let seq_err = from_str<ParXmlItem>(bad[5].as_str()).unwrap_err()
+    assert_eq(format("{}", res.unwrap_err()), format("{}", seq_err))?
 }

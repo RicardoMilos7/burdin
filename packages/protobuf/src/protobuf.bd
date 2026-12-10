@@ -1,3 +1,9 @@
+use std.atomic.AtomicUsize
+use std.marker.{Send, Sync}
+use std.sort.sort_by
+use std.sync.Mutex
+use std.task
+
 // Protocol Buffers runtime, `.proto` parser, and code generator (issue #539).
 //
 // Provides:
@@ -45,6 +51,147 @@ use wkt.{
     Timestamp,
     UInt32Value,
     UInt64Value,
+}
+
+// ----- Parallel batch API ----------------------------------------------------
+
+priv const PAR_MIN_ITEMS: usize = 16
+priv const PAR_MAX_CHUNKS: usize = 32
+
+priv fn par_chunks<Out: Send, F: Fn(usize, usize): Result<List<Out>, ProtoError> + Sync>(
+    len: usize,
+    f: &F,
+): Result<List<Out>, ProtoError> {
+    if len == 0 {
+        return Result.Ok(List<Out>.new())
+    }
+    if len <= PAR_MIN_ITEMS {
+        return f(0, len)
+    }
+    let mut size: usize = (len + PAR_MAX_CHUNKS - 1) / PAR_MAX_CHUNKS
+    if size < 8 {
+        size = 8
+    }
+    let count: usize = (len + size - 1) / size
+    let slots = Mutex.new(List<(usize, Result<List<Out>, ProtoError>)>.new())
+    let ticket = AtomicUsize.new(0)
+    task.scope(|s| {
+        let mut started: usize = 0
+        while started < count {
+            s.spawn(|| {
+                let index = ticket.fetch_add(1)
+                let lo: usize = index * size
+                let mut hi: usize = lo + size
+                if hi > len {
+                    hi = len
+                }
+                let res: Result<List<Out>, ProtoError> = f(lo, hi)
+                slots.lock(|list| { list.push((index, res)) })
+            })
+            started = started + 1
+        }
+    })
+    let mut parts = slots.into_inner()
+    parts.sort_by(|a, b| a.0.cmp(&b.0))
+    let mut out = List<Out>.with_capacity(len)
+    for part in parts.into_iter() {
+        let chunk = part.1?
+        for item in chunk.into_iter() {
+            out.push(item)
+        }
+    }
+    Result.Ok(out)
+}
+
+/// Encodes each value in `values` in parallel using `encode_one`, preserving input order.
+fn encode_par<T: Sync, F: Fn(&T): List<u8> + Send + Sync>(
+    values: &List<T>,
+    encode_one: F,
+): List<List<u8>> {
+    let res = par_chunks(
+        values.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<List<u8>>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    chunk.push(encode_one(&values[i]))
+                    i = i + 1
+                }
+                Result<List<List<u8>>, ProtoError>.Ok(chunk)
+            }
+        ),
+    )
+    res.unwrap()
+}
+
+/// Decodes each message buffer in `inputs` in parallel using `decode_one`, preserving input order
+/// and reporting the first `ProtoError` in index order.
+fn decode_par<T: Send, F: Fn([u8]): Result<T, ProtoError> + Send + Sync>(
+    inputs: &List<List<u8>>,
+    decode_one: F,
+): Result<List<T>, ProtoError> {
+    par_chunks(
+        inputs.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<T>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    chunk.push(decode_one(inputs[i].as_slice())?)
+                    i = i + 1
+                }
+                Result<List<T>, ProtoError>.Ok(chunk)
+            }
+        ),
+    )
+}
+
+/// Encodes `values` in parallel into a varint-length-delimited protobuf stream, preserving order.
+fn encode_delimited_par<T: Sync, F: Fn(&T): List<u8> + Send + Sync>(
+    values: &List<T>,
+    encode_one: F,
+): List<u8> {
+    let encoded = encode_par(values, encode_one)
+    let mut enc = Encoder.new()
+    for item in encoded.iter() {
+        enc.write_bytes(item.as_slice())
+    }
+    enc.finish()
+}
+
+/// Decodes a varint-length-delimited protobuf stream in parallel using `decode_one`, preserving order
+/// and reporting the first `ProtoError` in index order.
+fn decode_delimited_par<T: Send, F: Fn([u8]): Result<T, ProtoError> + Send + Sync>(
+    data: [u8],
+    decode_one: F,
+): Result<List<T>, ProtoError> {
+    let mut offsets: List<(usize, usize)> = List.new()
+    let mut dec = Decoder.new(data)
+    while !dec.is_eof() {
+        let len = dec.read_varint_u64()? as usize
+        let start = dec.pos
+        if start + len > data.len() {
+            return Result.Err(ProtoError.new(String.from("truncated length-delimited message")))
+        }
+        offsets.push((start, start + len))
+        dec.pos = start + len
+    }
+    par_chunks(
+        offsets.len(),
+        &(
+            |lo, hi| {
+                let mut chunk = List<T>.with_capacity(hi - lo)
+                let mut i = lo
+                while i < hi {
+                    let (start, end) = offsets[i]
+                    chunk.push(decode_one(data[start..end])?)
+                    i = i + 1
+                }
+                Result<List<T>, ProtoError>.Ok(chunk)
+            }
+        ),
+    )
 }
 
 // ----- Inline unit tests -----------------------------------------------------
@@ -149,4 +296,26 @@ test "parse proto3 and proto2 schemas and generate deterministic code" {
     assert(gen1.contains("enum PersonContact"))?
     assert(gen1.contains("fn to_json"))?
     assert(gen1.contains("fn from_json"))?
+}
+
+test "parallel batch and delimited encode/decode matches sequential" {
+    let mut items = List<Timestamp>.new()
+    let mut i: i64 = 0
+    while i < 64 {
+        items.push(Timestamp { seconds: 1700000000 + i, nanos: (i as i32) * 1000 })
+        i = i + 1
+    }
+    let encoded = encode_par(&items, |ts| ts.encode())
+    assert_eq(encoded.len(), items.len())?
+    let mut j: usize = 0
+    while j < items.len() {
+        assert_eq(encoded[j], items[j].encode())?
+        j = j + 1
+    }
+    let decoded = decode_par(&encoded, |bytes| Timestamp.decode(bytes)).unwrap()
+    assert_eq(decoded, items)?
+
+    let stream = encode_delimited_par(&items, |ts| ts.encode())
+    let decoded_stream = decode_delimited_par(stream.as_slice(), |bytes| Timestamp.decode(bytes)).unwrap()
+    assert_eq(decoded_stream, items)?
 }

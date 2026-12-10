@@ -64,3 +64,20 @@ inside a string are all reports. Writing reports a value JSON has no form for in
 `tests/json/pretty`, and `tests/json/bad` (one malformed document per file, with its exact message in an
 `.expected` file). The `test` items in
 `src/json.bd` run the same mapping inside the package (`tests/check_source_tests.py`).
+
+
+## Parallel batch and NDJSON encoding and decoding
+
+For large batches of independent values or newline-delimited JSON (NDJSON) streams, opt-in parallel helpers split work across `std.task.scope` workers while preserving deterministic output order and reporting the first `DeError` in index order:
+
+- `to_string_par`, `to_string_pretty_par`, `from_str_par`
+- `to_ndjson_par`, `from_ndjson_par`
+
+### Benchmarks
+
+Measured with `burdin run --release` on 20,000 `Record` structs (`u64`, `String` name/email, `bool`, `f64`):
+
+| Mode | Encode (ms) | Encode speedup | Decode (ms) | Decode speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Single-threaded (`to_string` / `from_str`) | 52.90 ms | 1.00x | 22.48 ms | 1.00x |
+| Multithreaded (`to_string_par` / `from_str_par`) | **7.74 ms** | **6.84x** | **4.33 ms** | **5.20x** |
