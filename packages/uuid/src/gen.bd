@@ -1,0 +1,195 @@
+//! The stateful UUID generator for the time-based versions (issue #573): `UuidGen` keeps the clock and node state
+//! that makes versions 1, 6, and 7 monotonic.
+
+use std.time.SystemTime
+
+use rand.{OsRng, Rng}
+
+use uuid.{Uuid}
+
+/// The offset, in 100-nanosecond ticks, from the Gregorian epoch (1582-10-15) to the Unix epoch (1970-01-01).
+priv const GREGORIAN_TO_UNIX: u64 = 0x01b21dd213814000
+
+/// A generator of version 1, 6, and 7 UUIDs with monotonic timestamps (issue #573).
+///
+/// Versions 1 and 6 share one clock: when the clock does not advance (or steps backwards), the timestamp is one tick
+/// past the last one issued, so the UUIDs stay unique and ordered. Version 7 keeps a 12-bit counter in `rand_a`; within
+/// one millisecond it counts up, and a full counter moves the timestamp forward by one millisecond. A generator is not
+/// shared between threads; give each thread its own.
+///
+/// ```burdin
+/// use uuid.{UuidGen}
+///
+/// fn main() {
+///     let mut gen = UuidGen.new()
+///     let a = gen.v7()
+///     let b = gen.v7()
+///     assert(a < b)
+/// }
+/// ```
+struct UuidGen {
+    node: u64,
+    clock_seq: u16,
+    last_ticks: Option<u64>,
+    last_v7_ms: Option<u64>,
+    v7_counter: u64,
+    rng: Rng<OsRng>,
+}
+
+UuidGen {
+    /// A generator with a random node and clock sequence from the operating system. The node has the multicast bit
+    /// set, as RFC 9562 section 6.10 asks for a node that is not a real MAC address.
+    ///
+    /// ```burdin
+    /// use uuid.{UuidGen}
+    ///
+    /// fn main() {
+    ///     let mut gen = UuidGen.new()
+    ///     assert_eq(gen.v1().version(), 1)
+    /// }
+    /// ```
+    fn new(): UuidGen {
+        let mut rng = rand.os_rng()
+        let node = (rng.u64() & 0xffffffffffff) | 0x010000000000
+        let clock_seq = (rng.u64() & 0x3fff) as u16
+        UuidGen { node, clock_seq, last_ticks: Option.None, last_v7_ms: Option.None, v7_counter: 0, rng }
+    }
+
+    /// A generator with a fixed 48-bit node and 14-bit clock sequence. Use it when a stable node identifier is wanted,
+    /// such as a MAC address. Random bits for version 7 still come from the operating system.
+    ///
+    /// ```burdin
+    /// use uuid.{UuidGen}
+    ///
+    /// fn main() {
+    ///     let mut gen = UuidGen.with_node(0x9f6bdeced846, 0x33c8)
+    ///     assert_eq(gen.v1().node_id(), Option.Some(0x9f6bdeced846))
+    /// }
+    /// ```
+    fn with_node(node: u64, clock_seq: u16): UuidGen {
+        let rng = rand.os_rng()
+        UuidGen {
+            node: node & 0xffffffffffff,
+            clock_seq: clock_seq & 0x3fff,
+            last_ticks: Option.None,
+            last_v7_ms: Option.None,
+            v7_counter: 0,
+            rng,
+        }
+    }
+
+    /// A version 1 UUID for the current time, with this generator's node and clock sequence.
+    ///
+    /// ```burdin
+    /// use uuid.{UuidGen}
+    ///
+    /// fn main() {
+    ///     let mut gen = UuidGen.new()
+    ///     let id = gen.v1()
+    ///     assert_eq(id.version(), 1)
+    ///     assert(id.unix_millis().is_some())
+    /// }
+    /// ```
+    fn v1(&mut self): Uuid {
+        let ticks = self.next_ticks()
+        Uuid.v1_from_parts(ticks, self.clock_seq, self.node)
+    }
+
+    /// A version 6 UUID for the current time, with this generator's node and clock sequence. Version 6 sorts by time
+    /// as text and bytes do.
+    ///
+    /// ```burdin
+    /// use uuid.{UuidGen}
+    ///
+    /// fn main() {
+    ///     let mut gen = UuidGen.new()
+    ///     let a = gen.v6()
+    ///     let b = gen.v6()
+    ///     assert(a < b)
+    /// }
+    /// ```
+    fn v6(&mut self): Uuid {
+        let ticks = self.next_ticks()
+        Uuid.v6_from_parts(ticks, self.clock_seq, self.node)
+    }
+
+    /// A version 7 UUID for the current time. Within one millisecond the counter in `rand_a` counts up, so UUIDs from
+    /// one generator sort in creation order.
+    ///
+    /// ```burdin
+    /// use uuid.{UuidGen}
+    ///
+    /// fn main() {
+    ///     let mut gen = UuidGen.new()
+    ///     let a = gen.v7()
+    ///     let b = gen.v7()
+    ///     assert(a < b)
+    /// }
+    /// ```
+    fn v7(&mut self): Uuid {
+        let now = now_millis()
+        let mut ms = now
+        let mut counter: u64 = 0
+        match self.last_v7_ms {
+            Option.Some(last) => {
+                if now <= last {
+                    // The same millisecond, or a clock that stepped back: keep the last timestamp and count up.
+                    ms = last
+                    if self.v7_counter < 0xfff {
+                        counter = self.v7_counter + 1
+                    } else {
+                        ms = last + 1
+                        counter = self.random_counter_start()
+                    }
+                } else {
+                    counter = self.random_counter_start()
+                }
+            }
+            Option.None => { counter = self.random_counter_start() }
+        }
+        self.last_v7_ms = Option.Some(ms)
+        self.v7_counter = counter
+        let rand_b = self.rng.u64()
+        Uuid.v7_from_parts(ms, counter as u16, rand_b)
+    }
+
+    /// A random starting counter below half the range, so a long run in one millisecond has room to count up.
+    priv fn random_counter_start(&mut self): u64 {
+        self.rng.u64() & 0x7ff
+    }
+
+    /// The next 60-bit timestamp for versions 1 and 6: the clock, or one tick past the last one issued.
+    priv fn next_ticks(&mut self): u64 {
+        let mut ticks = now_ticks()
+        match self.last_ticks {
+            Option.Some(last) => {
+                if ticks <= last {
+                    ticks = last + 1
+                }
+            }
+            Option.None => {}
+        }
+        self.last_ticks = Option.Some(ticks)
+        ticks
+    }
+}
+
+/// The current time in milliseconds since the Unix epoch, or 0 before it.
+priv fn now_millis(): u64 {
+    let ns = SystemTime.now().unix_nanos()
+    if ns < 0 {
+        0
+    } else {
+        (ns / 1000000) as u64
+    }
+}
+
+/// The current time in 100-nanosecond ticks since the Gregorian epoch.
+priv fn now_ticks(): u64 {
+    let ns = SystemTime.now().unix_nanos()
+    if ns < 0 {
+        GREGORIAN_TO_UNIX
+    } else {
+        (ns / 100) as u64 + GREGORIAN_TO_UNIX
+    }
+}

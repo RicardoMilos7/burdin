@@ -456,6 +456,10 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_rand.py
+      # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
+      - name: Check the uuid package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_uuid.py
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1057,6 +1061,10 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_rand.py
+      # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
+      - name: Check the uuid package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_uuid.py
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'
@@ -1725,6 +1733,10 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_rand.py
+      # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
+      - name: Check the uuid package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_uuid.py
       # The `bignum` official package (issue #568): BigUint/BigInt, Rational, Decimal, and BigDecimal against ~5,000 known answers.
       - name: Check the bignum package
         if: matrix.part == 'tools-pkg'

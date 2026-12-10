@@ -1,0 +1,498 @@
+//! ULIDs: 128-bit identifiers that sort by time, written as 26 Crockford base32 characters (issue #573).
+//!
+//! A ULID is a 48-bit millisecond Unix timestamp followed by 80 random bits. `Ulid` keeps it as two `u64` halves, so
+//! its derived order is the order of its text: the timestamp is the most significant part. `UlidGen` is the monotonic
+//! generator: within one millisecond it increments the random part, so a later ULID from the same generator always
+//! sorts after an earlier one.
+
+use std.fmt.{Debug, Display, Formatter}
+use std.serialize.{DeError, Deserialize, Deserializer, Serialize, Serializer}
+use std.time.SystemTime
+
+use rand
+use rand.{OsRng, Rng}
+
+/// The Crockford base32 alphabet: the digits and the letters without `I`, `L`, `O`, and `U`.
+priv const ALPHABET: str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+/// The largest timestamp a ULID holds: 2^48 - 1 milliseconds.
+priv const MAX_MILLIS: u64 = 0xffffffffffff
+
+/// An error from parsing or building a ULID.
+///
+/// ```burdin
+/// use uuid.{Ulid}
+///
+/// fn main() {
+///     assert(Ulid.parse("not a ulid").is_err())
+/// }
+/// ```
+error enum UlidError : Clone, Eq, Debug {
+    InvalidLength { len: usize } "invalid ULID length {len}: expected 26 characters",
+    InvalidCharacter { index: usize, found: char } "invalid character '{found}' at index {index}",
+    Overflow "a ULID's first character must be 0 through 7, so that the value fits in 128 bits",
+    TimestampOverflow { millis: u64 } "timestamp {millis} ms does not fit in a ULID's 48-bit timestamp",
+    RandomOverflow "the random part of a monotonic ULID overflowed within one millisecond",
+    InvalidByteLength { len: usize } "a ULID is 16 bytes, not {len}",
+}
+
+/// A 128-bit ULID: a 48-bit millisecond timestamp and 80 random bits.
+///
+/// The derived `Ord` is the order of the ULIDs' text, so sorting a list of ULIDs sorts them by creation time.
+///
+/// ```burdin
+/// use uuid.{Ulid}
+///
+/// fn main() {
+///     let id = Ulid.parse("01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap()
+///     println("{}", id)
+///     println("{}", id.unix_millis())
+/// }
+/// ```
+struct Ulid : Copy, Clone, Eq, Ord, Hash, Default {
+    hi: u64,
+    lo: u64,
+}
+
+Ulid {
+    /// The nil ULID, with every bit zero (`00000000000000000000000000`).
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     assert(Ulid.nil().is_nil())
+    /// }
+    /// ```
+    fn nil(): Ulid {
+        Ulid { hi: 0, lo: 0 }
+    }
+
+    /// The largest ULID, with every bit one (`7ZZZZZZZZZZZZZZZZZZZZZZZZZ`).
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     assert_eq(Ulid.max().to_string().as_str(), "7ZZZZZZZZZZZZZZZZZZZZZZZZZ")
+    /// }
+    /// ```
+    fn max(): Ulid {
+        Ulid { hi: 0xffffffffffffffff, lo: 0xffffffffffffffff }
+    }
+
+    /// A ULID for the current time with random bits from the operating system. It is not monotonic: use `UlidGen`
+    /// for ULIDs that must sort in creation order within one millisecond.
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     let id = Ulid.new()
+    ///     assert_eq(id.to_string().len(), 26)
+    /// }
+    /// ```
+    fn new(): Ulid {
+        let mut rng = rand.os_rng()
+        fresh(now_millis(), &mut rng)
+    }
+
+    /// Parses 26 Crockford base32 characters. Case does not matter, `I` and `L` read as `1`, and `O` reads as `0`.
+    /// A first character above `7` is an `Overflow`, because the value would not fit in 128 bits.
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     let id = Ulid.parse("01arz3ndektsv4rrffq69g5fav").unwrap()
+    ///     assert_eq(id.to_string().as_str(), "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    /// }
+    /// ```
+    fn parse(text: str): Result<Ulid, UlidError> {
+        decode(text)
+    }
+
+    /// Builds a ULID from a millisecond timestamp and the 80 random bits, as `random_hi` (16 bits) and `random_lo`
+    /// (64 bits). Fails with `TimestampOverflow` when the timestamp needs more than 48 bits.
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     let id = Ulid.from_parts(1469918176385, 0, 0).unwrap()
+    ///     assert_eq(id.unix_millis(), 1469918176385)
+    /// }
+    /// ```
+    fn from_parts(unix_millis: u64, random_hi: u16, random_lo: u64): Result<Ulid, UlidError> {
+        if unix_millis > MAX_MILLIS {
+            return Result.Err(UlidError.TimestampOverflow { millis: unix_millis })
+        }
+        Result.Ok(pack(unix_millis, random_hi as u64, random_lo))
+    }
+
+    /// Reads the 16 big-endian bytes of a ULID.
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     let id = Ulid.max()
+    ///     let back = Ulid.from_bytes(id.to_bytes().as_slice()).unwrap()
+    ///     assert_eq(back, id)
+    /// }
+    /// ```
+    fn from_bytes(bytes: [u8]): Result<Ulid, UlidError> {
+        if bytes.len() != 16 {
+            return Result.Err(UlidError.InvalidByteLength { len: bytes.len() })
+        }
+        Result.Ok(Ulid { hi: read_be(bytes, 0), lo: read_be(bytes, 8) })
+    }
+
+    /// The 16 big-endian bytes of this ULID.
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     assert_eq(Ulid.nil().to_bytes().len(), 16)
+    /// }
+    /// ```
+    fn to_bytes(self): List<u8> {
+        let mut out = List<u8>.new()
+        push_be(&mut out, self.hi)
+        push_be(&mut out, self.lo)
+        out
+    }
+
+    /// The millisecond Unix timestamp (48 bits).
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     let id = Ulid.from_parts(1000, 0, 0).unwrap()
+    ///     assert_eq(id.unix_millis(), 1000)
+    /// }
+    /// ```
+    fn unix_millis(self): u64 {
+        self.hi >> 16
+    }
+
+    /// The 80 random bits, as 10 big-endian bytes.
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     assert_eq(Ulid.nil().random().len(), 10)
+    /// }
+    /// ```
+    fn random(self): List<u8> {
+        let mut out = List<u8>.new()
+        push_be_bytes(&mut out, self.hi & 0xffff, 2)
+        push_be(&mut out, self.lo)
+        out
+    }
+
+    /// Whether this is the nil ULID.
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     assert(!Ulid.max().is_nil())
+    /// }
+    /// ```
+    fn is_nil(self): bool {
+        self.hi == 0 && self.lo == 0
+    }
+
+    /// Whether this is the largest ULID.
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     assert(Ulid.max().is_max())
+    /// }
+    /// ```
+    fn is_max(self): bool {
+        self.hi == 0xffffffffffffffff && self.lo == 0xffffffffffffffff
+    }
+
+    /// The next ULID in the same millisecond: the random part plus one. Fails with `RandomOverflow` when the random
+    /// part is all ones. Used by `UlidGen`.
+    ///
+    /// ```burdin
+    /// use uuid.{Ulid}
+    ///
+    /// fn main() {
+    ///     let id = Ulid.from_parts(5, 0, 7).unwrap()
+    ///     assert_eq(id.increment().unwrap().random()[9], 8 as u8)
+    /// }
+    /// ```
+    fn increment(self): Result<Ulid, UlidError> {
+        if self.lo == 0xffffffffffffffff {
+            if self.hi & 0xffff == 0xffff {
+                return Result.Err(UlidError.RandomOverflow)
+            }
+            return Result.Ok(Ulid { hi: self.hi + 1, lo: 0 })
+        }
+        Result.Ok(Ulid { hi: self.hi, lo: self.lo + 1 })
+    }
+}
+
+Ulid : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(encode(*self).as_str())
+    }
+}
+
+Ulid : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str(format("Ulid({})", encode(*self)).as_str())
+    }
+}
+
+Ulid : Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let text = encode(*self)
+        s.serialize_str(text.as_str())
+    }
+}
+
+Ulid : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<Ulid, DeError> {
+        let text = d.deserialize_str()?
+        match decode(text.as_str()) {
+            Result.Ok(v) => Result.Ok(v),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}
+
+/// A ULID that serializes as its 16 bytes (`serialize_bytes`) instead of its 26-character text.
+///
+/// ```burdin
+/// use uuid.{Ulid, UlidBytes}
+///
+/// fn main() {
+///     let wrapped = UlidBytes { value: Ulid.max() }
+///     assert_eq(wrapped.value.to_bytes().len(), 16)
+/// }
+/// ```
+struct UlidBytes : Copy, Clone, Eq, Ord, Hash, Debug {
+    value: Ulid,
+}
+
+UlidBytes : Serialize {
+    fn serialize<S: Serializer>(&self, s: &mut S): Result<(), DeError> {
+        let bytes = self.value.to_bytes()
+        s.serialize_bytes(bytes.as_slice())
+    }
+}
+
+UlidBytes : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<UlidBytes, DeError> {
+        let bytes = d.deserialize_bytes()?
+        match Ulid.from_bytes(bytes.as_slice()) {
+            Result.Ok(v) => Result.Ok(UlidBytes { value: v }),
+            Result.Err(e) => Result.Err(DeError { message: format("{}", e), path: String.new() }),
+        }
+    }
+}
+
+/// A monotonic ULID generator (issue #573).
+///
+/// Within one millisecond, `next` does not draw new random bits: it adds one to the previous ULID's random part, so
+/// every ULID from one generator sorts after the one before it, even when they share a timestamp. A clock that steps
+/// backwards keeps the last timestamp. The generator is not shared between threads; give each thread its own.
+///
+/// ```burdin
+/// use uuid.{UlidGen}
+///
+/// fn main() {
+///     let mut gen = UlidGen.new()
+///     let a = gen.next().unwrap()
+///     let b = gen.next().unwrap()
+///     assert(a < b)
+/// }
+/// ```
+struct UlidGen {
+    last: Option<Ulid>,
+    rng: Rng<OsRng>,
+}
+
+UlidGen {
+    /// A generator with random bits from the operating system and no ULID issued yet.
+    ///
+    /// ```burdin
+    /// use uuid.{UlidGen}
+    ///
+    /// fn main() {
+    ///     let mut gen = UlidGen.new()
+    ///     assert(gen.next().is_ok())
+    /// }
+    /// ```
+    fn new(): UlidGen {
+        UlidGen { last: Option.None, rng: rand.os_rng() }
+    }
+
+    /// The next monotonic ULID for the current time.
+    ///
+    /// ```burdin
+    /// use uuid.{UlidGen}
+    ///
+    /// fn main() {
+    ///     let mut gen = UlidGen.new()
+    ///     let id = gen.next().unwrap()
+    ///     assert_eq(id.to_string().len(), 26)
+    /// }
+    /// ```
+    fn next(&mut self): Result<Ulid, UlidError> {
+        self.next_at(now_millis())
+    }
+
+    /// The next monotonic ULID for the millisecond timestamp `unix_millis`. Use it to generate ULIDs for a given
+    /// time, such as in tests. A timestamp before the last one issued keeps the last timestamp.
+    ///
+    /// ```burdin
+    /// use uuid.{UlidGen}
+    ///
+    /// fn main() {
+    ///     let mut gen = UlidGen.new()
+    ///     let a = gen.next_at(1000).unwrap()
+    ///     let b = gen.next_at(1000).unwrap()
+    ///     let c = gen.next_at(999).unwrap()
+    ///     assert(a < b && b < c)
+    ///     assert_eq(c.unix_millis(), 1000)
+    /// }
+    /// ```
+    fn next_at(&mut self, unix_millis: u64): Result<Ulid, UlidError> {
+        if unix_millis > MAX_MILLIS {
+            return Result.Err(UlidError.TimestampOverflow { millis: unix_millis })
+        }
+        let next = match self.last {
+            Option.Some(prev) => {
+                if unix_millis <= prev.unix_millis() {
+                    prev.increment()?
+                } else {
+                    fresh(unix_millis, &mut self.rng)
+                }
+            }
+            Option.None => fresh(unix_millis, &mut self.rng),
+        }
+        self.last = Option.Some(next)
+        Result.Ok(next)
+    }
+}
+
+/// The current time in milliseconds since the Unix epoch, or 0 before it.
+priv fn now_millis(): u64 {
+    let ns = SystemTime.now().unix_nanos()
+    if ns < 0 {
+        0
+    } else {
+        (ns / 1000000) as u64
+    }
+}
+
+/// A ULID at `unix_millis` with fresh random bits from `rng`. The timestamp must fit in 48 bits.
+priv fn fresh(unix_millis: u64, rng: &mut Rng<OsRng>): Ulid {
+    let random_hi = rng.u64() & 0xffff
+    let random_lo = rng.u64()
+    pack(unix_millis, random_hi, random_lo)
+}
+
+/// Packs a timestamp and the 80 random bits into the two halves.
+priv fn pack(unix_millis: u64, random_hi: u64, random_lo: u64): Ulid {
+    Ulid { hi: (unix_millis << 16) | (random_hi & 0xffff), lo: random_lo }
+}
+
+/// The 26-character text of `id`: the 128 bits, five at a time, most significant first.
+priv fn encode(id: Ulid): String {
+    let mut digits = List<u8>.new()
+    let mut hi = id.hi
+    let mut lo = id.lo
+    let mut i: usize = 0
+    while i < 26 {
+        digits.push((lo & 31) as u8)
+        lo = (lo >> 5) | ((hi & 31) << 59)
+        hi = hi >> 5
+        i += 1
+    }
+    let alphabet = ALPHABET.as_bytes()
+    let mut out = String.new()
+    let mut j: usize = 26
+    while j > 0 {
+        j -= 1
+        out.push(alphabet[digits[j] as usize] as char)
+    }
+    out
+}
+
+/// Decodes 26 characters. The first character must be 0 through 7, so that the value fits in 128 bits.
+priv fn decode(text: str): Result<Ulid, UlidError> {
+    let data = text.as_bytes()
+    if data.len() != 26 {
+        return Result.Err(UlidError.InvalidLength { len: data.len() })
+    }
+    let mut hi: u64 = 0
+    let mut lo: u64 = 0
+    let mut i: usize = 0
+    while i < 26 {
+        match crockford_value(data[i]) {
+            Option.Some(v) => {
+                if i == 0 && v > 7 {
+                    return Result.Err(UlidError.Overflow)
+                }
+                hi = (hi << 5) | (lo >> 59)
+                lo = (lo << 5) | v
+            }
+            Option.None => { return Result.Err(UlidError.InvalidCharacter { index: i, found: data[i] as char }) }
+        }
+        i += 1
+    }
+    Result.Ok(Ulid { hi, lo })
+}
+
+/// The value of one Crockford base32 character, case-insensitive, with the `I`/`L` and `O` aliases.
+priv fn crockford_value(c: u8): Option<u64> {
+    let upper = if c >= 97 && c <= 122 { c - 32 } else { c }
+    if upper == 73 || upper == 76 {
+        return Option.Some(1)
+    }
+    if upper == 79 {
+        return Option.Some(0)
+    }
+    match ALPHABET.find(upper as char) {
+        Option.Some(index) => Option.Some(index as u64),
+        Option.None => Option.None,
+    }
+}
+
+/// Reads eight big-endian bytes of `bytes` starting at `at`.
+priv fn read_be(bytes: [u8], at: usize): u64 {
+    let mut v: u64 = 0
+    let mut i: usize = 0
+    while i < 8 {
+        v = (v << 8) | (bytes[at + i] as u64)
+        i += 1
+    }
+    v
+}
+
+/// Appends the eight big-endian bytes of `v`.
+priv fn push_be(out: &mut List<u8>, v: u64) {
+    push_be_bytes(out, v, 8)
+}
+
+/// Appends the low `count` bytes of `v`, big-endian.
+priv fn push_be_bytes(out: &mut List<u8>, v: u64, count: usize) {
+    let mut i: usize = 0
+    while i < count {
+        let shift = ((count - 1 - i) * 8) as u64
+        out.push(((v >> shift) & 0xff) as u8)
+        i += 1
+    }
+}
