@@ -456,6 +456,9 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_rand.py
+      - name: Check the collections package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_collections.py
       # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
       - name: Check the uuid package
         if: matrix.part == 'tools-pkg'
@@ -1061,6 +1064,9 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_rand.py
+      - name: Check the collections package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_collections.py
       # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
       - name: Check the uuid package
         if: matrix.part == 'tools-pkg'
@@ -1733,6 +1739,9 @@ jobs:
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_rand.py
+      - name: Check the collections package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_collections.py
       # The `uuid` official package (issue #573): UUID versions 1 and 3-8, ULIDs, text forms, and serialization.
       - name: Check the uuid package
         if: matrix.part == 'tools-pkg'

@@ -1,0 +1,705 @@
+// Ordered map and set backed by a B-tree (`BTreeMap<K, V>`, `BTreeSet<T>`).
+//
+// Uses a classic B-tree of minimum degree `B = 6` (up to `2 * B - 1 = 11` keys
+// and `2 * B = 12` children per node), stored in a flat node pool with free-list
+// slot recycling so there is no `unsafe` code and no pointer aliasing.
+
+priv const BTREE_B: usize = 6
+priv const BTREE_MAX_KEYS: usize = 11
+priv const BTREE_MIN_KEYS: usize = 5
+
+priv struct BTreeNode<K, V> : Clone {
+    keys: List<K>,
+    values: List<V>,
+    children: List<usize>,
+    leaf: bool,
+}
+
+BTreeNode<K, V> {
+    priv fn new_leaf(): BTreeNode<K, V> {
+        BTreeNode {
+            keys: List<K>.new(),
+            values: List<V>.new(),
+            children: List<usize>.new(),
+            leaf: true,
+        }
+    }
+
+    priv fn new_internal(): BTreeNode<K, V> {
+        BTreeNode {
+            keys: List<K>.new(),
+            values: List<V>.new(),
+            children: List<usize>.new(),
+            leaf: false,
+        }
+    }
+}
+
+/// An ordered map backed by a B-tree, keeping keys sorted by `Ord`.
+struct BTreeMap<K: Ord, V> : Clone {
+    priv nodes: List<BTreeNode<K, V>>,
+    priv free: List<usize>,
+    priv root: Option<usize>,
+    priv count: usize,
+}
+
+BTreeMap<K, V> {
+    /// Creates an empty `BTreeMap`.
+    fn new(): BTreeMap<K, V> {
+        BTreeMap {
+            nodes: List<BTreeNode<K, V>>.new(),
+            free: List<usize>.new(),
+            root: Option.None,
+            count: 0,
+        }
+    }
+
+    /// Returns the number of entries in the map.
+    fn len(&self): usize {
+        self.count
+    }
+
+    /// Returns `true` if the map contains no entries.
+    fn is_empty(&self): bool {
+        self.count == 0
+    }
+
+    /// Removes all entries from the map.
+    fn clear(&mut self) {
+        self.nodes.clear()
+        self.free.clear()
+        self.root = Option.None
+        self.count = 0
+    }
+
+    priv fn node_ref(&self, idx: usize): &BTreeNode<K, V> {
+        &self.nodes[idx]
+    }
+
+    priv fn node_mut(&mut self, idx: usize): &mut BTreeNode<K, V> {
+        &mut self.nodes[idx]
+    }
+
+    priv fn alloc_node(&mut self, node: BTreeNode<K, V>): usize {
+        match self.free.pop() {
+            Option.Some(idx) => {
+                self.nodes[idx] = node
+                idx
+            }
+            Option.None => {
+                let idx = self.nodes.len()
+                self.nodes.push(node)
+                idx
+            }
+        }
+    }
+
+    priv fn free_node(&mut self, idx: usize) {
+        self.nodes[idx] = BTreeNode<K, V>.new_leaf()
+        self.free.push(idx)
+    }
+
+    priv fn take_node(&mut self, idx: usize): BTreeNode<K, V> {
+        let mut empty = BTreeNode<K, V>.new_leaf()
+        std.mem.swap(&mut self.nodes[idx], &mut empty)
+        empty
+    }
+
+    priv fn put_node(&mut self, idx: usize, node: BTreeNode<K, V>) {
+        self.nodes[idx] = node
+    }
+
+    /// Returns a reference to the value corresponding to `key`, if present.
+    fn get(&self, key: &K): Option<&V> {
+        let mut cur = self.root
+        while let Option.Some(idx) = cur {
+            let node = self.node_ref(idx)
+            let (found, pos) = btree_search(&node.keys, key)
+            if found {
+                return Option.Some(&node.values[pos])
+            }
+            if node.leaf {
+                return Option.None
+            }
+            cur = Option.Some(node.children[pos])
+        }
+        Option.None
+    }
+
+    priv fn search_node_info(&self, idx: usize, key: &K): (bool, usize, bool, usize) {
+        let node = self.node_ref(idx)
+        let (f, p) = btree_search(&node.keys, key)
+        let nc = if !f && !node.leaf { node.children[p] } else { 0 }
+        (f, p, node.leaf, nc)
+    }
+
+    /// Returns a mutable reference to the value corresponding to `key`, if present.
+    fn get_mut(&mut self, key: &K): Option<&mut V> {
+        let mut cur = self.root
+        while let Option.Some(idx) = cur {
+            let (found, pos, is_leaf, next_child) = self.search_node_info(idx, key)
+            if found {
+                return Option.Some(&mut self.node_mut(idx).values[pos])
+            }
+            if is_leaf {
+                return Option.None
+            }
+            cur = Option.Some(next_child)
+        }
+        Option.None
+    }
+
+    /// Returns `true` if the map contains `key`.
+    fn contains_key(&self, key: &K): bool {
+        self.get(key).is_some()
+    }
+
+    /// Returns a reference to the smallest key in the map, if non-empty.
+    fn first_key(&self): Option<&K> {
+        let mut cur = self.root
+        while let Option.Some(idx) = cur {
+            let node = self.node_ref(idx)
+            if node.leaf {
+                if node.keys.is_empty() {
+                    return Option.None
+                }
+                return Option.Some(&node.keys[0])
+            }
+            cur = Option.Some(node.children[0])
+        }
+        Option.None
+    }
+
+    /// Returns a reference to the largest key in the map, if non-empty.
+    fn last_key(&self): Option<&K> {
+        let mut cur = self.root
+        while let Option.Some(idx) = cur {
+            let node = self.node_ref(idx)
+            if node.leaf {
+                if node.keys.is_empty() {
+                    return Option.None
+                }
+                return Option.Some(&node.keys[node.keys.len() - 1])
+            }
+            cur = Option.Some(node.children[node.children.len() - 1])
+        }
+        Option.None
+    }
+
+    /// Inserts a key-value pair into the map, returning the previous value if the key existed.
+    fn insert(&mut self, key: K, value: V): Option<V> {
+        if self.root.is_none() {
+            let mut root_node = BTreeNode<K, V>.new_leaf()
+            root_node.keys.push(key)
+            root_node.values.push(value)
+            let idx = self.alloc_node(root_node)
+            self.root = Option.Some(idx)
+            self.count = 1
+            return Option.None
+        }
+
+        let root_idx = self.root.unwrap()
+        if let Option.Some(existing) = self.get_mut(&key) {
+            let mut val = value
+            std.mem.swap(existing, &mut val)
+            return Option.Some(val)
+        }
+
+        let root_full = self.node_ref(root_idx).keys.len() == BTREE_MAX_KEYS
+        if root_full {
+            let mut new_root = BTreeNode<K, V>.new_internal()
+            new_root.children.push(root_idx)
+            let new_root_idx = self.alloc_node(new_root)
+            self.root = Option.Some(new_root_idx)
+            self.split_child(new_root_idx, 0)
+            self.insert_non_full(new_root_idx, key, value)
+        } else {
+            self.insert_non_full(root_idx, key, value)
+        }
+        self.count = self.count + 1
+        Option.None
+    }
+
+    priv fn split_child(&mut self, parent_idx: usize, child_pos: usize) {
+        let mut parent = self.take_node(parent_idx)
+        let child_idx = parent.children[child_pos]
+        let mut child = self.take_node(child_idx)
+
+        let mut right = BTreeNode<K, V> {
+            keys: List<K>.new(),
+            values: List<V>.new(),
+            children: List<usize>.new(),
+            leaf: child.leaf,
+        }
+
+        let mut move_keys = List<K>.new()
+        let mut move_vals = List<V>.new()
+        while child.keys.len() > BTREE_B {
+            move_keys.push(child.keys.pop().unwrap())
+            move_vals.push(child.values.pop().unwrap())
+        }
+        while let Option.Some(k) = move_keys.pop() {
+            right.keys.push(k)
+            right.values.push(move_vals.pop().unwrap())
+        }
+
+        let median_key = child.keys.pop().unwrap()
+        let median_val = child.values.pop().unwrap()
+
+        if !child.leaf {
+            let mut move_children = List<usize>.new()
+            while child.children.len() > BTREE_B {
+                move_children.push(child.children.pop().unwrap())
+            }
+            while let Option.Some(c) = move_children.pop() {
+                right.children.push(c)
+            }
+        }
+
+        let right_idx = self.alloc_node(right)
+        self.put_node(child_idx, child)
+
+        parent.keys.insert(child_pos, median_key)
+        parent.values.insert(child_pos, median_val)
+        parent.children.insert(child_pos + 1, right_idx)
+        self.put_node(parent_idx, parent)
+    }
+
+    priv fn insert_non_full(&mut self, node_idx: usize, key: K, value: V) {
+        let mut cur_idx = node_idx
+        loop {
+            let is_leaf = self.node_ref(cur_idx).leaf
+            if is_leaf {
+                let mut node = self.take_node(cur_idx)
+                let (_, pos) = btree_search(&node.keys, &key)
+                node.keys.insert(pos, key)
+                node.values.insert(pos, value)
+                self.put_node(cur_idx, node)
+                return
+            }
+
+            let (_, mut pos, _, child_idx) = self.search_node_info(cur_idx, &key)
+
+            let child_full = self.node_ref(child_idx).keys.len() == BTREE_MAX_KEYS
+            if child_full {
+                self.split_child(cur_idx, pos)
+                let node = self.node_ref(cur_idx)
+                if key.cmp(&node.keys[pos]) == Ordering.Greater {
+                    pos = pos + 1
+                }
+            }
+            cur_idx = self.node_ref(cur_idx).children[pos]
+        }
+    }
+
+    /// Removes `key` from the map, returning its value if it was present.
+    fn remove(&mut self, key: &K): Option<V> {
+        let root_idx = match self.root {
+            Option.Some(idx) => idx,
+            Option.None => return Option.None,
+        }
+        let removed = self.remove_from_node(root_idx, key)
+        if removed.is_some() {
+            self.count = self.count - 1
+            let root_empty = self.node_ref(root_idx).keys.is_empty()
+            if root_empty {
+                let old_root = self.take_node(root_idx)
+                self.free_node(root_idx)
+                if old_root.leaf {
+                    self.root = Option.None
+                } else {
+                    self.root = Option.Some(old_root.children[0])
+                }
+            }
+        }
+        removed
+    }
+
+    priv fn remove_from_node(&mut self, node_idx: usize, key: &K): Option<V> {
+        let (found, pos, is_leaf) = {
+            let node = self.node_ref(node_idx)
+            let (f, p) = btree_search(&node.keys, key)
+            (f, p, node.leaf)
+        }
+
+        if found {
+            if is_leaf {
+                let mut node = self.take_node(node_idx)
+                let _ = node.keys.remove(pos)
+                let val = node.values.remove(pos)
+                self.put_node(node_idx, node)
+                return Option.Some(val)
+            }
+            return Option.Some(self.remove_from_internal(node_idx, pos))
+        }
+
+        if is_leaf {
+            return Option.None
+        }
+
+        let last_child = pos == self.node_ref(node_idx).keys.len()
+        let child_idx = self.node_ref(node_idx).children[pos]
+        let child_too_small = self.node_ref(child_idx).keys.len() < BTREE_B
+        if child_too_small {
+            self.fill_child(node_idx, pos)
+        }
+
+        let target_pos = if last_child && pos > self.node_ref(node_idx).keys.len() { pos - 1 } else { pos }
+        let next_child = self.node_ref(node_idx).children[target_pos]
+        self.remove_from_node(next_child, key)
+    }
+
+    priv fn remove_from_internal(&mut self, node_idx: usize, pos: usize): V {
+        let left_idx = self.node_ref(node_idx).children[pos]
+        let right_idx = self.node_ref(node_idx).children[pos + 1]
+
+        if self.node_ref(left_idx).keys.len() >= BTREE_B {
+            let (pred_k, pred_v) = self.remove_max(left_idx)
+            let mut node = self.take_node(node_idx)
+            let mut old_v = pred_v
+            node.keys[pos] = pred_k
+            std.mem.swap(&mut node.values[pos], &mut old_v)
+            self.put_node(node_idx, node)
+            return old_v
+        }
+
+        if self.node_ref(right_idx).keys.len() >= BTREE_B {
+            let (succ_k, succ_v) = self.remove_min(right_idx)
+            let mut node = self.take_node(node_idx)
+            let mut old_v = succ_v
+            node.keys[pos] = succ_k
+            std.mem.swap(&mut node.values[pos], &mut old_v)
+            self.put_node(node_idx, node)
+            return old_v
+        }
+
+        self.merge_children(node_idx, pos)
+        let merged_idx = self.node_ref(node_idx).children[pos]
+        let merged_pos = BTREE_MIN_KEYS
+        let is_leaf = self.node_ref(merged_idx).leaf
+        if is_leaf {
+            let mut merged = self.take_node(merged_idx)
+            let _ = merged.keys.remove(merged_pos)
+            let val = merged.values.remove(merged_pos)
+            self.put_node(merged_idx, merged)
+            val
+        } else {
+            self.remove_from_internal(merged_idx, merged_pos)
+        }
+    }
+
+    priv fn remove_max(&mut self, node_idx: usize): (K, V) {
+        let is_leaf = self.node_ref(node_idx).leaf
+        if is_leaf {
+            let mut node = self.take_node(node_idx)
+            let k = node.keys.pop().unwrap()
+            let v = node.values.pop().unwrap()
+            self.put_node(node_idx, node)
+            return (k, v)
+        }
+        let last_pos = self.node_ref(node_idx).children.len() - 1
+        let child_idx = self.node_ref(node_idx).children[last_pos]
+        if self.node_ref(child_idx).keys.len() < BTREE_B {
+            self.fill_child(node_idx, last_pos)
+        }
+        let new_last = self.node_ref(node_idx).children.len() - 1
+        let next_idx = self.node_ref(node_idx).children[new_last]
+        self.remove_max(next_idx)
+    }
+
+    priv fn remove_min(&mut self, node_idx: usize): (K, V) {
+        let is_leaf = self.node_ref(node_idx).leaf
+        if is_leaf {
+            let mut node = self.take_node(node_idx)
+            let k = node.keys.remove(0)
+            let v = node.values.remove(0)
+            self.put_node(node_idx, node)
+            return (k, v)
+        }
+        let child_idx = self.node_ref(node_idx).children[0]
+        if self.node_ref(child_idx).keys.len() < BTREE_B {
+            self.fill_child(node_idx, 0)
+        }
+        let next_idx = self.node_ref(node_idx).children[0]
+        self.remove_min(next_idx)
+    }
+
+    priv fn fill_child(&mut self, parent_idx: usize, pos: usize) {
+        let num_keys = self.node_ref(parent_idx).keys.len()
+        if pos > 0 {
+            let prev_idx = self.node_ref(parent_idx).children[pos - 1]
+            if self.node_ref(prev_idx).keys.len() >= BTREE_B {
+                self.borrow_from_prev(parent_idx, pos)
+                return
+            }
+        }
+        if pos < num_keys {
+            let next_idx = self.node_ref(parent_idx).children[pos + 1]
+            if self.node_ref(next_idx).keys.len() >= BTREE_B {
+                self.borrow_from_next(parent_idx, pos)
+                return
+            }
+        }
+        if pos < num_keys {
+            self.merge_children(parent_idx, pos)
+        } else {
+            self.merge_children(parent_idx, pos - 1)
+        }
+    }
+
+    priv fn borrow_from_prev(&mut self, parent_idx: usize, pos: usize) {
+        let mut parent = self.take_node(parent_idx)
+        let child_idx = parent.children[pos]
+        let sibling_idx = parent.children[pos - 1]
+        let mut child = self.take_node(child_idx)
+        let mut sibling = self.take_node(sibling_idx)
+
+        let sib_k = sibling.keys.pop().unwrap()
+        let sib_v = sibling.values.pop().unwrap()
+
+        let mut sep_k = sib_k
+        let mut sep_v = sib_v
+        std.mem.swap(&mut parent.keys[pos - 1], &mut sep_k)
+        std.mem.swap(&mut parent.values[pos - 1], &mut sep_v)
+
+        child.keys.insert(0, sep_k)
+        child.values.insert(0, sep_v)
+
+        if !child.leaf {
+            let sib_c = sibling.children.pop().unwrap()
+            child.children.insert(0, sib_c)
+        }
+
+        self.put_node(sibling_idx, sibling)
+        self.put_node(child_idx, child)
+        self.put_node(parent_idx, parent)
+    }
+
+    priv fn borrow_from_next(&mut self, parent_idx: usize, pos: usize) {
+        let mut parent = self.take_node(parent_idx)
+        let child_idx = parent.children[pos]
+        let sibling_idx = parent.children[pos + 1]
+        let mut child = self.take_node(child_idx)
+        let mut sibling = self.take_node(sibling_idx)
+
+        let sib_k = sibling.keys.remove(0)
+        let sib_v = sibling.values.remove(0)
+
+        let mut sep_k = sib_k
+        let mut sep_v = sib_v
+        std.mem.swap(&mut parent.keys[pos], &mut sep_k)
+        std.mem.swap(&mut parent.values[pos], &mut sep_v)
+
+        child.keys.push(sep_k)
+        child.values.push(sep_v)
+
+        if !child.leaf {
+            let sib_c = sibling.children.remove(0)
+            child.children.push(sib_c)
+        }
+
+        self.put_node(sibling_idx, sibling)
+        self.put_node(child_idx, child)
+        self.put_node(parent_idx, parent)
+    }
+
+    priv fn merge_children(&mut self, parent_idx: usize, pos: usize) {
+        let mut parent = self.take_node(parent_idx)
+        let left_idx = parent.children[pos]
+        let right_idx = parent.children.remove(pos + 1)
+        let sep_k = parent.keys.remove(pos)
+        let sep_v = parent.values.remove(pos)
+
+        let mut left = self.take_node(left_idx)
+        let right = self.take_node(right_idx)
+
+        left.keys.push(sep_k)
+        left.values.push(sep_v)
+
+        for k in right.keys.into_iter() {
+            left.keys.push(k)
+        }
+        for v in right.values.into_iter() {
+            left.values.push(v)
+        }
+        for c in right.children.into_iter() {
+            left.children.push(c)
+        }
+
+        self.free_node(right_idx)
+        self.put_node(left_idx, left)
+        self.put_node(parent_idx, parent)
+    }
+}
+
+BTreeMap<K, V> where K: Clone {
+    /// Returns all keys in ascending order.
+    fn keys(&self): List<K> {
+        let mut out = List<K>.new()
+        if let Option.Some(root_idx) = self.root {
+            self.collect_keys(root_idx, &mut out)
+        }
+        out
+    }
+
+    priv fn collect_keys(&self, node_idx: usize, out: &mut List<K>) {
+        let node = self.node_ref(node_idx)
+        let n = node.keys.len()
+        for i in 0..n {
+            if !node.leaf {
+                self.collect_keys(node.children[i], out)
+            }
+            out.push(node.keys[i].clone())
+        }
+        if !node.leaf {
+            self.collect_keys(node.children[n], out)
+        }
+    }
+}
+
+BTreeMap<K, V>
+where
+    K: Clone,
+    V: Clone,
+{
+    /// Returns all `(key, value)` pairs in ascending key order.
+    fn entries(&self): List<(K, V)> {
+        let mut out = List<(K, V)>.new()
+        if let Option.Some(root_idx) = self.root {
+            self.collect_entries(root_idx, &mut out)
+        }
+        out
+    }
+
+    priv fn collect_entries(&self, node_idx: usize, out: &mut List<(K, V)>) {
+        let node = self.node_ref(node_idx)
+        let n = node.keys.len()
+        for i in 0..n {
+            if !node.leaf {
+                self.collect_entries(node.children[i], out)
+            }
+            out.push((node.keys[i].clone(), node.values[i].clone()))
+        }
+        if !node.leaf {
+            self.collect_entries(node.children[n], out)
+        }
+    }
+
+    /// Returns all `(key, value)` pairs with `low <= key <= high` in ascending key order.
+    fn range(&self, low: &K, high: &K): List<(K, V)> {
+        let mut out = List<(K, V)>.new()
+        if low.cmp(high) == Ordering.Greater {
+            return out
+        }
+        if let Option.Some(root_idx) = self.root {
+            self.collect_range(root_idx, low, high, &mut out)
+        }
+        out
+    }
+
+    priv fn collect_range(&self, node_idx: usize, low: &K, high: &K, out: &mut List<(K, V)>) {
+        let node = self.node_ref(node_idx)
+        let n = node.keys.len()
+        let mut i: usize = 0
+        while i < n {
+            let cmp_low = node.keys[i].cmp(low)
+            let cmp_high = node.keys[i].cmp(high)
+            if !node.leaf && cmp_low != Ordering.Less {
+                self.collect_range(node.children[i], low, high, out)
+            }
+            if cmp_low != Ordering.Less && cmp_high != Ordering.Greater {
+                out.push((node.keys[i].clone(), node.values[i].clone()))
+            }
+            if cmp_high == Ordering.Greater {
+                return
+            }
+            i = i + 1
+        }
+        if !node.leaf {
+            self.collect_range(node.children[n], low, high, out)
+        }
+    }
+}
+
+priv fn btree_search<K: Ord>(keys: &List<K>, target: &K): (bool, usize) {
+    let mut lo: usize = 0
+    let mut hi: usize = keys.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match keys[mid].cmp(target) {
+            Ordering.Less => lo = mid + 1,
+            Ordering.Greater => hi = mid,
+            Ordering.Equal => return (true, mid),
+        }
+    }
+    (false, lo)
+}
+
+/// An ordered set backed by `BTreeMap<T, ()>`, keeping elements sorted by `Ord`.
+struct BTreeSet<T: Ord> : Clone {
+    priv map: BTreeMap<T, ()>,
+}
+
+BTreeSet<T> {
+    /// Creates an empty `BTreeSet`.
+    fn new(): BTreeSet<T> {
+        BTreeSet { map: BTreeMap<T, ()>.new() }
+    }
+
+    /// Returns the number of elements in the set.
+    fn len(&self): usize {
+        self.map.len()
+    }
+
+    /// Returns `true` if the set contains no elements.
+    fn is_empty(&self): bool {
+        self.map.is_empty()
+    }
+
+    /// Removes all elements from the set.
+    fn clear(&mut self) {
+        self.map.clear()
+    }
+
+    /// Inserts `value` into the set. Returns `true` if it was newly inserted.
+    fn insert(&mut self, value: T): bool {
+        self.map.insert(value, ()).is_none()
+    }
+
+    /// Returns `true` if the set contains `value`.
+    fn contains(&self, value: &T): bool {
+        self.map.contains_key(value)
+    }
+
+    /// Removes `value` from the set. Returns `true` if it was present.
+    fn remove(&mut self, value: &T): bool {
+        self.map.remove(value).is_some()
+    }
+
+    /// Returns a reference to the smallest element in the set, if non-empty.
+    fn first(&self): Option<&T> {
+        self.map.first_key()
+    }
+
+    /// Returns a reference to the largest element in the set, if non-empty.
+    fn last(&self): Option<&T> {
+        self.map.last_key()
+    }
+}
+
+BTreeSet<T> where T: Clone {
+    /// Returns all elements in ascending order.
+    fn to_list(&self): List<T> {
+        self.map.keys()
+    }
+
+    /// Returns all elements in `[low, high]` in ascending order.
+    fn range(&self, low: &T, high: &T): List<T> {
+        let pairs = self.map.range(low, high)
+        let mut out = List<T>.new()
+        for (k, _) in pairs.into_iter() {
+            out.push(k)
+        }
+        out
+    }
+}

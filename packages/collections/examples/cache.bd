@@ -1,0 +1,28 @@
+use collections.{LfuCache, LruCache}
+
+fn main() {
+    // Count-bounded LRU cache
+    let mut lru = LruCache<String, i32>.new(2)
+    let _ = lru.put(String.from("a"), 1)
+    let _ = lru.put(String.from("b"), 2)
+    let k_a = String.from("a")
+    let k_b = String.from("b")
+    let _ = lru.get(&k_a) // refresh "a"
+    let _ = lru.put(String.from("c"), 3) // evicts "b"
+    println("lru has a={} b={}", lru.contains_key(&k_a), lru.contains_key(&k_b))
+
+    // Weight-bounded LFU cache
+    let mut lfu = LfuCache<String, String>.with_max_weight(10)
+    let _ = lfu.put_weighted(String.from("hot"), String.from("payload_hot"), 4)
+    let _ = lfu.put_weighted(String.from("cold"), String.from("payload_cold"), 4)
+    let k_hot = String.from("hot")
+    let k_cold = String.from("cold")
+    let _ = lfu.get(&k_hot)
+    let _ = lfu.put_weighted(String.from("new"), String.from("payload_new"), 5) // evicts "cold"
+    println(
+        "lfu has hot={} cold={} weight={}",
+        lfu.contains_key(&k_hot),
+        lfu.contains_key(&k_cold),
+        lfu.total_weight(),
+    )
+}
