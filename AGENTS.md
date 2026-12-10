@@ -140,6 +140,8 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
   `crates/` for it and extend the workspace rather than piling code into an existing crate. Keep the one-way dependency
   direction: syntax to sema to check to codegen, `burdin_tir` as the shared vocabulary, `burdin_diag` under everything,
   and nothing before codegen touching LLVM. Update this file's map when a crate is added, removed, or renamed.
+- **Format Burdin files before committing.** Run `burdin fmt` on any `.bd` files you create or edit (and verify with
+  `burdin fmt --check`) before committing so CI formatting checks stay green.
 - **Update the docs with the code.** The relevant `spec/*.md` changes in the same
   milestone as the behavior, and so does the website (next rule).
 - **Every change needs website documentation.** The website in `website/` (Astro and Starlight, published to GitHub
@@ -162,6 +164,7 @@ same on every host (invoke it with `python3` on Unix and `python` on Windows); t
 - New diagnostic codes are registered in `tests/README.md` first.
 - Every user-visible change includes website documentation in `website/src/content/docs/` (see "Every change needs
   website documentation"), and `bun run check:examples` passes.
+- Modified `.bd` files are formatted with `burdin fmt` (`burdin fmt --check` passes).
 - The suite passes in debug and release.
 - The closing comment names the test paths and the exact command(s) that pass, plus any manual verification.
 
