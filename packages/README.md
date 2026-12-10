@@ -87,6 +87,10 @@ Official packages today:
   (`OsRng`), unbiased ranges, statistical distributions (normal, log-normal, exponential, Poisson, binomial, gamma,
   beta, Bernoulli), $O(1)$ weighted choice (`WeightedIndex` via Vose's Alias Method), and shuffling/sampling for
   `List<T>`, with reproducible seeded streams (issue #570; `packages/rand/README.md`).
+- `log` — structured logging and tracing with `Level`, targets, `Display`/`Debug` key-value `Field`s,
+  `BURDIN_LOG` `EnvFilter` with longest-prefix matching, task-propagating `Span`s (`Span.spawn`), sinks
+  (`PrettySink`, `CompactSink`, `JsonSink`, `RollingFileSink`, `NonBlockingSink`, `MultiSink`, `MemorySink`), and
+  compile-time level filtering (`level_enabled`) (issue #563; `packages/log/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 

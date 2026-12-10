@@ -448,6 +448,10 @@ jobs:
       - name: Check the datetime package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_datetime.py
+      # The `log` official package (issue #563): structured logging, spans, env filters, and sinks.
+      - name: Check the log package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_log.py
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
@@ -1041,6 +1045,10 @@ jobs:
       - name: Check the datetime package
         if: matrix.part == 'tools-pkg'
         run: python3 tests/check_datetime.py
+      # The `log` official package (issue #563): structured logging, spans, env filters, and sinks.
+      - name: Check the log package
+        if: matrix.part == 'tools-pkg'
+        run: python3 tests/check_log.py
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'
@@ -1701,6 +1709,10 @@ jobs:
       - name: Check the datetime package
         if: matrix.part == 'tools-pkg'
         run: python tests/check_datetime.py
+      # The `log` official package (issue #563): structured logging, spans, env filters, and sinks.
+      - name: Check the log package
+        if: matrix.part == 'tools-pkg'
+        run: python tests/check_log.py
       # The `rand` official package (issue #570): PCG32, Xoshiro256**, ChaCha8/12/20, OsRng, distributions, and sampling.
       - name: Check the rand package
         if: matrix.part == 'tools-pkg'

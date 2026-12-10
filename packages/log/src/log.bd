@@ -1,0 +1,983 @@
+//! Structured logging and tracing with levels, targets, fields, spans, filters, and sinks (issue #563).
+
+use filter.{Directive, EnvFilter, FilterError}
+use sink.{
+    CompactSink,
+    FormatKind,
+    JsonSink,
+    MemorySink,
+    MultiSink,
+    NonBlockingSink,
+    PrettySink,
+    RollingFileSink,
+    Sink,
+    SinkBox,
+    format_compact,
+    format_json,
+    format_pretty,
+    format_record,
+    format_timestamp_utc,
+}
+
+/// Compile-time level constants for zero-cost disabled paths.
+///
+/// Use with `if level_enabled(MAX_LEVEL, LEVEL_DEBUG) { ... }` so the compiler
+/// constant-folds disabled log branches away completely.
+const LEVEL_OFF: u8 = 0
+const LEVEL_ERROR: u8 = 1
+const LEVEL_WARN: u8 = 2
+const LEVEL_INFO: u8 = 3
+const LEVEL_DEBUG: u8 = 4
+const LEVEL_TRACE: u8 = 5
+
+/// Compile-time check for whether `level` is enabled under `max_level`.
+fn level_enabled(max_level: u8, level: u8): bool {
+    max_level > 0 && level > 0 && level <= max_level
+}
+
+/// Severity level for a log record or span.
+enum Level : Copy, Clone, Eq, Ord, Hash, Debug {
+    Off,
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+Level {
+    /// Numeric severity where `Off = 0`, `Error = 1`, ..., `Trace = 5`.
+    fn severity(self): u8 {
+        match self {
+            Level.Off => 0,
+            Level.Error => 1,
+            Level.Warn => 2,
+            Level.Info => 3,
+            Level.Debug => 4,
+            Level.Trace => 5,
+        }
+    }
+
+    /// Uppercase label for formatting (`"ERROR"`, `"WARN"`, `"INFO"`, `"DEBUG"`, `"TRACE"`, `"OFF"`).
+    fn as_str(self): str {
+        match self {
+            Level.Off => "OFF",
+            Level.Error => "ERROR",
+            Level.Warn => "WARN",
+            Level.Info => "INFO",
+            Level.Debug => "DEBUG",
+            Level.Trace => "TRACE",
+        }
+    }
+
+    /// Parses a level name case-insensitively (`"trace"`, `"debug"`, `"info"`, `"warn"`, `"warning"`, `"error"`, `"off"`).
+    fn parse(s: str): Result<Level, FilterError> {
+        let lower = s.trim().to_lowercase()
+        match lower.as_str() {
+            "off" => Result.Ok(Level.Off),
+            "error" | "err" => Result.Ok(Level.Error),
+            "warn" | "warning" => Result.Ok(Level.Warn),
+            "info" => Result.Ok(Level.Info),
+            "debug" => Result.Ok(Level.Debug),
+            "trace" => Result.Ok(Level.Trace),
+            _ => Result.Err(FilterError.InvalidLevel(s.to_string())),
+        }
+    }
+}
+
+Level : Display {
+    fn fmt(&self, f: &mut fmt.Formatter) {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Typed value stored in a structured log `Field`.
+enum FieldValue : Clone, Eq, Debug {
+    Str(String),
+    Int(i64),
+    Uint(u64),
+    Float(f64),
+    Bool(bool),
+}
+
+FieldValue : Display {
+    fn fmt(&self, f: &mut fmt.Formatter) {
+        match *self {
+            FieldValue.Str(s) => f.write_str(s.as_str()),
+            FieldValue.Int(n) => f.write_str(format("{n}").as_str()),
+            FieldValue.Uint(n) => f.write_str(format("{n}").as_str()),
+            FieldValue.Float(x) => f.write_str(format("{x}").as_str()),
+            FieldValue.Bool(b) => {
+                if b {
+                    f.write_str("true")
+                } else {
+                    f.write_str("false")
+                }
+            }
+        }
+    }
+}
+
+/// A structured key-value field attached to a log record or span.
+struct Field : Clone, Eq, Debug {
+    key: String,
+    value: FieldValue,
+}
+
+Field {
+    /// Creates a string field from a borrowed `str`.
+    fn str(key: str, value: str): Field {
+        Field {
+            key: key.to_string(),
+            value: FieldValue.Str(value.to_string()),
+        }
+    }
+
+    /// Creates a string field from an owned `String`.
+    fn string(key: str, value: String): Field {
+        Field {
+            key: key.to_string(),
+            value: FieldValue.Str(value),
+        }
+    }
+
+    /// Creates a signed integer field.
+    fn int(key: str, value: i64): Field {
+        Field {
+            key: key.to_string(),
+            value: FieldValue.Int(value),
+        }
+    }
+
+    /// Creates an unsigned integer field.
+    fn uint(key: str, value: u64): Field {
+        Field {
+            key: key.to_string(),
+            value: FieldValue.Uint(value),
+        }
+    }
+
+    /// Creates a floating-point field.
+    fn float(key: str, value: f64): Field {
+        Field {
+            key: key.to_string(),
+            value: FieldValue.Float(value),
+        }
+    }
+
+    /// Creates a boolean field.
+    fn bool(key: str, value: bool): Field {
+        Field {
+            key: key.to_string(),
+            value: FieldValue.Bool(value),
+        }
+    }
+
+    /// Creates a field by formatting `value` with its `Display` implementation.
+    fn from_display<T: Display>(key: str, value: &T): Field {
+        Field {
+            key: key.to_string(),
+            value: FieldValue.Str(format("{value}")),
+        }
+    }
+
+    /// Creates a field by formatting `value` with its `Debug` implementation.
+    fn from_debug<T: Debug>(key: str, value: &T): Field {
+        Field {
+            key: key.to_string(),
+            value: FieldValue.Str(format("{value:?}")),
+        }
+    }
+}
+
+/// A single active span frame recorded on a `Record`.
+struct SpanFrame : Clone, Eq, Debug {
+    id: u64,
+    parent_id: Option<u64>,
+    name: String,
+    target: String,
+    level: Level,
+    fields: List<Field>,
+}
+
+/// A structured log event emitted to a `Sink`.
+struct Record : Clone, Debug {
+    timestamp_nanos: i64,
+    level: Level,
+    target: String,
+    message: String,
+    fields: List<Field>,
+    spans: List<SpanFrame>,
+}
+
+Record {
+    /// Creates a new record stamped with the current system time.
+    fn new(level: Level, target: str, message: str): Record {
+        Record {
+            timestamp_nanos: time.SystemTime.now().unix_nanos(),
+            level: level,
+            target: target.to_string(),
+            message: message.to_string(),
+            fields: List<Field>.new(),
+            spans: List<SpanFrame>.new(),
+        }
+    }
+
+    /// Creates a new record with an explicit UTC timestamp in Unix nanoseconds.
+    fn with_timestamp(timestamp_nanos: i64, level: Level, target: str, message: str): Record {
+        Record {
+            timestamp_nanos: timestamp_nanos,
+            level: level,
+            target: target.to_string(),
+            message: message.to_string(),
+            fields: List<Field>.new(),
+            spans: List<SpanFrame>.new(),
+        }
+    }
+}
+
+/// Creates a string `Field`.
+fn kv(key: str, value: str): Field {
+    Field.str(key, value)
+}
+
+/// Creates a signed integer `Field`.
+fn int(key: str, value: i64): Field {
+    Field.int(key, value)
+}
+
+/// Creates an unsigned integer `Field`.
+fn uint(key: str, value: u64): Field {
+    Field.uint(key, value)
+}
+
+/// Creates a floating-point `Field`.
+fn float(key: str, value: f64): Field {
+    Field.float(key, value)
+}
+
+/// Creates a boolean `Field`.
+fn flag(key: str, value: bool): Field {
+    Field.bool(key, value)
+}
+
+/// Creates a `Field` formatted with `Display`.
+fn display<T: Display>(key: str, value: &T): Field {
+    Field.from_display(key, value)
+}
+
+/// Creates a `Field` formatted with `Debug`.
+fn debug_val<T: Debug>(key: str, value: &T): Field {
+    Field.from_debug(key, value)
+}
+
+priv struct LoggerInner {
+    filter: EnvFilter,
+    sink: SinkBox,
+    next_span_id: atomic.AtomicU64,
+}
+
+/// Fluent builder for configuring a `Logger`.
+struct LoggerBuilder {
+    priv filter: EnvFilter,
+    priv sink: SinkBox,
+    priv default_target: String,
+    priv non_blocking_cap: Option<usize>,
+}
+
+LoggerBuilder {
+    /// Creates a builder with `EnvFilter.from_env()`, target `"app"`, and `PrettySink`.
+    fn new(): LoggerBuilder {
+        LoggerBuilder {
+            filter: EnvFilter.from_env(),
+            sink: SinkBox.new(PrettySink.new()),
+            default_target: String.from("app"),
+            non_blocking_cap: Option.None,
+        }
+    }
+
+    /// Sets the default log level (clears target directives).
+    fn level(self, level: Level): LoggerBuilder {
+        let mut b = self
+        b.filter = EnvFilter.new(level)
+        b
+    }
+
+    /// Sets an explicit `EnvFilter`.
+    fn filter(self, filter: EnvFilter): LoggerBuilder {
+        let mut b = self
+        b.filter = filter
+        b
+    }
+
+    /// Parses a `BURDIN_LOG`-style filter specification (falls back to `Level.Info` on error).
+    fn filter_spec(self, spec: str): LoggerBuilder {
+        let mut b = self
+        b.filter = match EnvFilter.parse(spec) {
+            Result.Ok(f) => f,
+            Result.Err(_) => EnvFilter.new(Level.Info),
+        }
+        b
+    }
+
+    /// Loads the filter from the `BURDIN_LOG` environment variable.
+    fn env_filter(self): LoggerBuilder {
+        let mut b = self
+        b.filter = EnvFilter.from_env()
+        b
+    }
+
+    /// Sets the default target name used by `logger.info(...)` and `logger.span(...)`.
+    fn target(self, target: str): LoggerBuilder {
+        let mut b = self
+        b.default_target = target.to_string()
+        b
+    }
+
+    /// Uses `PrettySink` with ANSI colors.
+    fn pretty(self): LoggerBuilder {
+        let mut b = self
+        b.sink = SinkBox.new(PrettySink.new())
+        b
+    }
+
+    /// Uses `PrettySink` without ANSI colors.
+    fn pretty_no_ansi(self): LoggerBuilder {
+        let mut b = self
+        b.sink = SinkBox.new(PrettySink.with_ansi(false))
+        b
+    }
+
+    /// Uses `CompactSink`.
+    fn compact(self): LoggerBuilder {
+        let mut b = self
+        b.sink = SinkBox.new(CompactSink.new())
+        b
+    }
+
+    /// Uses `JsonSink` (NDJSON).
+    fn json(self): LoggerBuilder {
+        let mut b = self
+        b.sink = SinkBox.new(JsonSink.new())
+        b
+    }
+
+    /// Uses a `RollingFileSink`.
+    fn rolling_file(
+        self,
+        path: str,
+        max_bytes: usize,
+        max_files: usize,
+        format_kind: FormatKind,
+    ): LoggerBuilder {
+        let mut b = self
+        b.sink = SinkBox.new(RollingFileSink.new(path, max_bytes, max_files, format_kind))
+        b
+    }
+
+    /// Uses any custom `Sink + Send + Sync`.
+    fn sink<S: Sink + Send + Sync>(self, sink: S): LoggerBuilder {
+        let mut b = self
+        b.sink = SinkBox.new(sink)
+        b
+    }
+
+    /// Wraps the configured sink in a `NonBlockingSink` with the given queue capacity.
+    fn non_blocking(self, capacity: usize): LoggerBuilder {
+        let mut b = self
+        b.non_blocking_cap = Option.Some(capacity)
+        b
+    }
+
+    /// Builds the `Logger`.
+    fn build(self): Logger {
+        let final_sink = match self.non_blocking_cap {
+            Option.Some(cap) => SinkBox.new(NonBlockingSink.new(self.sink, cap)),
+            Option.None => self.sink,
+        }
+        Logger {
+            inner: Shared<LoggerInner>.new(LoggerInner {
+                filter: self.filter,
+                sink: final_sink,
+                next_span_id: atomic.AtomicU64.new(1),
+            }),
+            default_target: self.default_target,
+            bound_fields: List<Field>.new(),
+        }
+    }
+}
+
+/// Fluent builder for a single structured log event.
+///
+/// Created via `logger.info_event("...")`, `logger.event(Level.Info, "...")`, or `span.info_event("...")`.
+/// Call `.send()` to emit the record.
+struct Event {
+    priv logger: Logger,
+    priv level: Level,
+    priv target: String,
+    priv message: String,
+    priv fields: List<Field>,
+    priv spans: List<SpanFrame>,
+}
+
+Event {
+    /// Overrides the target for this event.
+    fn target(self, target: str): Event {
+        let mut e = self
+        e.target = target.to_string()
+        e
+    }
+
+    /// Attaches a string field.
+    fn str(self, key: str, value: str): Event {
+        let mut e = self
+        e.fields.push(Field.str(key, value))
+        e
+    }
+
+    /// Attaches a signed integer field.
+    fn int(self, key: str, value: i64): Event {
+        let mut e = self
+        e.fields.push(Field.int(key, value))
+        e
+    }
+
+    /// Attaches an unsigned integer field.
+    fn uint(self, key: str, value: u64): Event {
+        let mut e = self
+        e.fields.push(Field.uint(key, value))
+        e
+    }
+
+    /// Attaches a floating-point field.
+    fn float(self, key: str, value: f64): Event {
+        let mut e = self
+        e.fields.push(Field.float(key, value))
+        e
+    }
+
+    /// Attaches a boolean field.
+    fn bool(self, key: str, value: bool): Event {
+        let mut e = self
+        e.fields.push(Field.bool(key, value))
+        e
+    }
+
+    /// Attaches a `Display`-formatted field.
+    fn display<T: Display>(self, key: str, value: &T): Event {
+        let mut e = self
+        e.fields.push(Field.from_display(key, value))
+        e
+    }
+
+    /// Attaches a `Debug`-formatted field.
+    fn debug_val<T: Debug>(self, key: str, value: &T): Event {
+        let mut e = self
+        e.fields.push(Field.from_debug(key, value))
+        e
+    }
+
+    /// Attaches a pre-built `Field`.
+    fn field(self, field: Field): Event {
+        let mut e = self
+        e.fields.push(field)
+        e
+    }
+
+    /// Emits this event to the logger's sink if enabled by the filter.
+    fn send(self) {
+        let st = self.logger.inner.get()
+        if !st.filter.matches(self.level, self.target.as_str()) {
+            return
+        }
+        let mut rec = Record.new(self.level, self.target.as_str(), self.message.as_str())
+        let mut all_fields = self.logger.bound_fields.clone()
+        for f in self.fields.into_iter() {
+            all_fields.push(f)
+        }
+        rec.fields = all_fields
+        rec.spans = self.spans
+        st.sink.emit(&rec)
+    }
+}
+
+/// A cloneable, thread-safe structured logger holding an `EnvFilter`, a `Sink`,
+/// a default target, and optional bound contextual fields.
+struct Logger : Clone {
+    priv inner: Shared<LoggerInner>,
+    priv default_target: String,
+    priv bound_fields: List<Field>,
+}
+
+Logger {
+    /// Starts a fluent `LoggerBuilder`.
+    fn builder(): LoggerBuilder {
+        LoggerBuilder.new()
+    }
+
+    /// Creates a logger with the given filter and sink (default target `"app"`).
+    fn new<S: Sink + Send + Sync>(filter: EnvFilter, sink: S): Logger {
+        Logger {
+            inner: Shared<LoggerInner>.new(LoggerInner {
+                filter: filter,
+                sink: SinkBox.new(sink),
+                next_span_id: atomic.AtomicU64.new(1),
+            }),
+            default_target: String.from("app"),
+            bound_fields: List<Field>.new(),
+        }
+    }
+
+    /// Creates a logger using `EnvFilter.from_env()` and the given sink.
+    fn with_sink<S: Sink + Send + Sync>(sink: S): Logger {
+        Logger.new(EnvFilter.from_env(), sink)
+    }
+
+    /// Creates a logger with `EnvFilter.from_env()` and a `PrettySink` writing to stderr.
+    fn pretty(): Logger {
+        Logger.with_sink(PrettySink.new())
+    }
+
+    /// Creates a logger with `EnvFilter.from_env()` and a `CompactSink` writing to stderr.
+    fn compact(): Logger {
+        Logger.with_sink(CompactSink.new())
+    }
+
+    /// Creates a logger with `EnvFilter.from_env()` and a `JsonSink` writing to stderr.
+    fn json(): Logger {
+        Logger.with_sink(JsonSink.new())
+    }
+
+    /// Returns a child logger with a new default target, sharing the same filter and sink.
+    fn with_target(&self, target: str): Logger {
+        Logger {
+            inner: self.inner.clone(),
+            default_target: target.to_string(),
+            bound_fields: self.bound_fields.clone(),
+        }
+    }
+
+    /// Returns a child logger with an additional bound field attached to every emitted record.
+    fn with_field(&self, field: Field): Logger {
+        let mut fields = self.bound_fields.clone()
+        fields.push(field)
+        Logger {
+            inner: self.inner.clone(),
+            default_target: self.default_target.clone(),
+            bound_fields: fields,
+        }
+    }
+
+    /// Returns a child logger with a bound string field.
+    fn with_str(&self, key: str, value: str): Logger {
+        self.with_field(Field.str(key, value))
+    }
+
+    /// Returns a child logger with a bound integer field.
+    fn with_int(&self, key: str, value: i64): Logger {
+        self.with_field(Field.int(key, value))
+    }
+
+    /// Returns a child logger with a bound unsigned integer field.
+    fn with_uint(&self, key: str, value: u64): Logger {
+        self.with_field(Field.uint(key, value))
+    }
+
+    /// Returns a child logger with a bound boolean field.
+    fn with_bool(&self, key: str, value: bool): Logger {
+        self.with_field(Field.bool(key, value))
+    }
+
+    /// Returns `true` if `level` is enabled for `target`.
+    fn enabled(&self, level: Level, target: str): bool {
+        self.inner.get().filter.matches(level, target)
+    }
+
+    /// Emits a pre-built record if its level and target pass the filter.
+    fn emit(&self, record: &Record) {
+        let st = self.inner.get()
+        if st.filter.matches(record.level, record.target.as_str()) {
+            st.sink.emit(record)
+        }
+    }
+
+    /// Logs a message with structured fields at `level` for an explicit `target`.
+    fn log(&self, level: Level, target: str, message: str, fields: List<Field>) {
+        let st = self.inner.get()
+        if !st.filter.matches(level, target) {
+            return
+        }
+        let mut rec = Record.new(level, target, message)
+        let mut all_fields = self.bound_fields.clone()
+        for f in fields.into_iter() {
+            all_fields.push(f)
+        }
+        rec.fields = all_fields
+        st.sink.emit(&rec)
+    }
+
+    /// Logs a message at `level` on the logger's default target with inline `[Field]`s.
+    fn log_with(&self, level: Level, message: str, fields: [Field]) {
+        let st = self.inner.get()
+        if !st.filter.matches(level, self.default_target.as_str()) {
+            return
+        }
+        let mut rec = Record.new(level, self.default_target.as_str(), message)
+        let mut all_fields = self.bound_fields.clone()
+        for f in fields.iter() {
+            all_fields.push(f.clone())
+        }
+        rec.fields = all_fields
+        st.sink.emit(&rec)
+    }
+
+    /// Starts a fluent `Event` builder on the logger's default target.
+    fn event(&self, level: Level, message: str): Event {
+        Event {
+            logger: (*self).clone(),
+            level: level,
+            target: self.default_target.clone(),
+            message: message.to_string(),
+            fields: List<Field>.new(),
+            spans: List<SpanFrame>.new(),
+        }
+    }
+
+    /// Starts a `Trace` `Event` builder.
+    fn trace_event(&self, message: str): Event {
+        self.event(Level.Trace, message)
+    }
+
+    /// Starts a `Debug` `Event` builder.
+    fn debug_event(&self, message: str): Event {
+        self.event(Level.Debug, message)
+    }
+
+    /// Starts an `Info` `Event` builder.
+    fn info_event(&self, message: str): Event {
+        self.event(Level.Info, message)
+    }
+
+    /// Starts a `Warn` `Event` builder.
+    fn warn_event(&self, message: str): Event {
+        self.event(Level.Warn, message)
+    }
+
+    /// Starts an `Error` `Event` builder.
+    fn error_event(&self, message: str): Event {
+        self.event(Level.Error, message)
+    }
+
+    /// Logs a `Trace` message on the logger's default target.
+    fn trace(&self, message: str) {
+        self.log(Level.Trace, self.default_target.as_str(), message, List<Field>.new())
+    }
+
+    /// Logs a `Debug` message on the logger's default target.
+    fn debug(&self, message: str) {
+        self.log(Level.Debug, self.default_target.as_str(), message, List<Field>.new())
+    }
+
+    /// Logs an `Info` message on the logger's default target.
+    fn info(&self, message: str) {
+        self.log(Level.Info, self.default_target.as_str(), message, List<Field>.new())
+    }
+
+    /// Logs a `Warn` message on the logger's default target.
+    fn warn(&self, message: str) {
+        self.log(Level.Warn, self.default_target.as_str(), message, List<Field>.new())
+    }
+
+    /// Logs an `Error` message on the logger's default target.
+    fn error(&self, message: str) {
+        self.log(Level.Error, self.default_target.as_str(), message, List<Field>.new())
+    }
+
+    /// Logs a `Trace` message with inline `[Field]`s on the logger's default target.
+    fn trace_with(&self, message: str, fields: [Field]) {
+        self.log_with(Level.Trace, message, fields)
+    }
+
+    /// Logs a `Debug` message with inline `[Field]`s on the logger's default target.
+    fn debug_with(&self, message: str, fields: [Field]) {
+        self.log_with(Level.Debug, message, fields)
+    }
+
+    /// Logs an `Info` message with inline `[Field]`s on the logger's default target.
+    fn info_with(&self, message: str, fields: [Field]) {
+        self.log_with(Level.Info, message, fields)
+    }
+
+    /// Logs a `Warn` message with inline `[Field]`s on the logger's default target.
+    fn warn_with(&self, message: str, fields: [Field]) {
+        self.log_with(Level.Warn, message, fields)
+    }
+
+    /// Logs an `Error` message with inline `[Field]`s on the logger's default target.
+    fn error_with(&self, message: str, fields: [Field]) {
+        self.log_with(Level.Error, message, fields)
+    }
+
+    /// Creates a new root `Span` on the logger's default target.
+    fn span(&self, name: str): Span {
+        self.span_with(name, self.default_target.as_str(), Level.Info, List<Field>.new())
+    }
+
+    /// Creates a new root `Span` on an explicit `target`.
+    fn span_on(&self, name: str, target: str): Span {
+        self.span_with(name, target, Level.Info, List<Field>.new())
+    }
+
+    /// Creates a new root `Span` with an explicit level and structured fields.
+    fn span_with(&self, name: str, target: str, level: Level, fields: List<Field>): Span {
+        let id = self.inner.get().next_span_id.fetch_add(1)
+        let mut stack = List<SpanFrame>.new()
+        stack.push(SpanFrame {
+            id: id,
+            parent_id: Option.None,
+            name: name.to_string(),
+            target: target.to_string(),
+            level: level,
+            fields: fields,
+        })
+        Span {
+            stack: stack,
+            logger: (*self).clone(),
+        }
+    }
+
+    /// Flushes the underlying sink.
+    fn flush(&self) {
+        self.inner.get().sink.flush()
+    }
+}
+
+/// A structured tracing span carrying a stack of `SpanFrame`s and a `Logger`.
+///
+/// Spans are `Clone`, `Send`, and `Sync`, and propagate across `task.spawn` via `Span.spawn`.
+struct Span : Clone {
+    stack: List<SpanFrame>,
+    logger: Logger,
+}
+
+Span {
+    /// Returns the ID of the innermost span frame.
+    fn id(&self): u64 {
+        self.stack[self.stack.len() - 1].id
+    }
+
+    /// Returns the parent span ID of the innermost frame, if any.
+    fn parent_id(&self): Option<u64> {
+        self.stack[self.stack.len() - 1].parent_id
+    }
+
+    /// Returns the name of the innermost span frame.
+    fn name(&self): str {
+        self.stack[self.stack.len() - 1].name.as_str()
+    }
+
+    /// Returns the target of the innermost span frame.
+    fn target(&self): str {
+        self.stack[self.stack.len() - 1].target.as_str()
+    }
+
+    /// Returns the number of nested span frames.
+    fn depth(&self): usize {
+        self.stack.len()
+    }
+
+    /// Creates a child span inheriting this span's stack and target.
+    fn child(&self, name: str): Span {
+        self.child_with(name, List<Field>.new())
+    }
+
+    /// Creates a child span with structured fields, inheriting this span's stack and target.
+    fn child_with(&self, name: str, fields: List<Field>): Span {
+        let parent = &self.stack[self.stack.len() - 1]
+        let id = self.logger.inner.get().next_span_id.fetch_add(1)
+        let mut next_stack = self.stack.clone()
+        next_stack.push(SpanFrame {
+            id: id,
+            parent_id: Option.Some(parent.id),
+            name: name.to_string(),
+            target: parent.target.clone(),
+            level: parent.level,
+            fields: fields,
+        })
+        Span {
+            stack: next_stack,
+            logger: self.logger.clone(),
+        }
+    }
+
+    /// Appends a structured field to the innermost span frame and returns the updated span.
+    fn with_field(&self, field: Field): Span {
+        let mut next = (*self).clone()
+        let last_idx = next.stack.len() - 1
+        next.stack[last_idx].fields.push(field)
+        next
+    }
+
+    /// Appends a string field to the innermost span frame.
+    fn str(&self, key: str, value: str): Span {
+        self.with_field(Field.str(key, value))
+    }
+
+    /// Appends a signed integer field to the innermost span frame.
+    fn int(&self, key: str, value: i64): Span {
+        self.with_field(Field.int(key, value))
+    }
+
+    /// Appends an unsigned integer field to the innermost span frame.
+    fn uint(&self, key: str, value: u64): Span {
+        self.with_field(Field.uint(key, value))
+    }
+
+    /// Appends a floating-point field to the innermost span frame.
+    fn float(&self, key: str, value: f64): Span {
+        self.with_field(Field.float(key, value))
+    }
+
+    /// Appends a boolean field to the innermost span frame.
+    fn bool(&self, key: str, value: bool): Span {
+        self.with_field(Field.bool(key, value))
+    }
+
+    /// Starts a fluent `Event` builder inside this span context.
+    fn event(&self, level: Level, message: str): Event {
+        Event {
+            logger: self.logger.clone(),
+            level: level,
+            target: self.target().to_string(),
+            message: message.to_string(),
+            fields: List<Field>.new(),
+            spans: self.stack.clone(),
+        }
+    }
+
+    /// Starts a `Trace` `Event` builder inside this span.
+    fn trace_event(&self, message: str): Event {
+        self.event(Level.Trace, message)
+    }
+
+    /// Starts a `Debug` `Event` builder inside this span.
+    fn debug_event(&self, message: str): Event {
+        self.event(Level.Debug, message)
+    }
+
+    /// Starts an `Info` `Event` builder inside this span.
+    fn info_event(&self, message: str): Event {
+        self.event(Level.Info, message)
+    }
+
+    /// Starts a `Warn` `Event` builder inside this span.
+    fn warn_event(&self, message: str): Event {
+        self.event(Level.Warn, message)
+    }
+
+    /// Starts an `Error` `Event` builder inside this span.
+    fn error_event(&self, message: str): Event {
+        self.event(Level.Error, message)
+    }
+
+    /// Logs a message with inline `[Field]`s inside this span.
+    fn log_with(&self, level: Level, message: str, fields: [Field]) {
+        let mut list = List<Field>.new()
+        for f in fields.iter() {
+            list.push(f.clone())
+        }
+        self.log(level, self.target(), message, list)
+    }
+
+    /// Logs an `Info` message with inline `[Field]`s inside this span.
+    fn info_with(&self, message: str, fields: [Field]) {
+        self.log_with(Level.Info, message, fields)
+    }
+
+    /// Logs a `Debug` message with inline `[Field]`s inside this span.
+    fn debug_with(&self, message: str, fields: [Field]) {
+        self.log_with(Level.Debug, message, fields)
+    }
+
+    /// Logs a `Warn` message with inline `[Field]`s inside this span.
+    fn warn_with(&self, message: str, fields: [Field]) {
+        self.log_with(Level.Warn, message, fields)
+    }
+
+    /// Logs an `Error` message with inline `[Field]`s inside this span.
+    fn error_with(&self, message: str, fields: [Field]) {
+        self.log_with(Level.Error, message, fields)
+    }
+
+    /// Runs `f` with a reference to this span.
+    fn in_scope<R, F: FnOnce(&Span): R>(&self, f: F): R {
+        f(self)
+    }
+
+    /// Spawns a new scheduler task that inherits this span context.
+    fn spawn<T: Send, F: FnOnce(Span): T + Send>(&self, f: F): task.JoinHandle<T> {
+        let inherited = (*self).clone()
+        task.spawn(|| { f(inherited) })
+    }
+
+    /// Logs a message with fields inside this span context.
+    fn log(&self, level: Level, target: str, message: str, fields: List<Field>) {
+        if !self.logger.enabled(level, target) {
+            return
+        }
+        let mut rec = Record.new(level, target, message)
+        rec.fields = fields
+        rec.spans = self.stack.clone()
+        self.logger.inner.get().sink.emit(&rec)
+    }
+
+    /// Logs a `Trace` message inside this span using the span's target.
+    fn trace(&self, message: str) {
+        self.log(Level.Trace, self.target(), message, List<Field>.new())
+    }
+
+    /// Logs a `Debug` message inside this span using the span's target.
+    fn debug(&self, message: str) {
+        self.log(Level.Debug, self.target(), message, List<Field>.new())
+    }
+
+    /// Logs an `Info` message inside this span using the span's target.
+    fn info(&self, message: str) {
+        self.log(Level.Info, self.target(), message, List<Field>.new())
+    }
+
+    /// Logs a `Warn` message inside this span using the span's target.
+    fn warn(&self, message: str) {
+        self.log(Level.Warn, self.target(), message, List<Field>.new())
+    }
+
+    /// Logs an `Error` message inside this span using the span's target.
+    fn error(&self, message: str) {
+        self.log(Level.Error, self.target(), message, List<Field>.new())
+    }
+
+    /// Logs a `Trace` message with fields inside this span.
+    fn trace_fields(&self, message: str, fields: List<Field>) {
+        self.log(Level.Trace, self.target(), message, fields)
+    }
+
+    /// Logs a `Debug` message with fields inside this span.
+    fn debug_fields(&self, message: str, fields: List<Field>) {
+        self.log(Level.Debug, self.target(), message, fields)
+    }
+
+    /// Logs an `Info` message with fields inside this span.
+    fn info_fields(&self, message: str, fields: List<Field>) {
+        self.log(Level.Info, self.target(), message, fields)
+    }
+
+    /// Logs a `Warn` message with fields inside this span.
+    fn warn_fields(&self, message: str, fields: List<Field>) {
+        self.log(Level.Warn, self.target(), message, fields)
+    }
+
+    /// Logs an `Error` message with fields inside this span.
+    fn error_fields(&self, message: str, fields: List<Field>) {
+        self.log(Level.Error, self.target(), message, fields)
+    }
+}
