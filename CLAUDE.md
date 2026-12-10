@@ -165,6 +165,7 @@ python3 tests/check_json.py              check the `json` official package: the 
 python3 tests/check_toml.py              check the `toml` official package: the tests/toml fixtures, the implicit `use toml` load, and its official pin
 python3 tests/check_crypto.py            check the `crypto` official package: ~500 known-answer vectors (tests/crypto), the error messages, the implicit `use crypto` load, and its official pin
 python3 tests/check_math.py              check the `math` official package: ~2,400 known-answer cases (tests/math), the runner, the implicit `use math` load, and its official pin
+python3 tests/check_encoding.py          check std's encodings: the tests/encoding fixtures (RFC 4648, base58, percent sets, errors) and random vectors against Python
 python3 tests/check_compress.py          check the `compress` official package: ~550 reference vectors and checksums (tests/compress), round trips read by reference decoders, the implicit `use compress` load, and its official pin
 python3 tests/check_archive.py           check the `archive` official package: ~40 archives from Info-ZIP, 7-Zip, GNU tar, Python, and RAR (tests/archive), the writers read by Python, the implicit `use archive` load, and its official pin
 python3 tests/check_x509.py              check the `x509` official package: ~160 OpenSSL-made fixtures (tests/x509), generated objects read back by OpenSSL, the implicit `use x509` load, and its official pin
