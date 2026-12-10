@@ -1,0 +1,542 @@
+use text.{parse_scientific, point_string}
+
+use bigint.BigInt
+// Fixed 128-bit decimal floating point (spec/bignum.md, BN6): a 96-bit coefficient, a scale of 0 to 28, and a sign,
+// packed in one `u128`. Results are computed exactly and then rounded once, half to even, to the largest scale whose
+// coefficient fits in 96 bits; a result whose integer part does not fit is an overflow.
+
+use biguint.BigUint
+use errors.BigNumError
+use rational.Rational
+use round.RoundingMode
+
+/// The largest scale (digits after the point).
+priv const MAX_SCALE: u32 = 28
+/// The coefficient bits: 2^96 - 1.
+priv const COEFF_MASK: u128 = 0xffff_ffff_ffff_ffff_ffff_ffff
+/// Bit 127, the sign.
+priv const SIGN_BIT: u128 = 0x8000_0000_0000_0000_0000_0000_0000_0000
+/// Where the scale is stored (bits 96 to 103).
+priv const SCALE_SHIFT: u128 = 96
+
+/// A decimal number `±coefficient / 10^scale` with a 96-bit coefficient and a scale of 0 to 28, stored in 128 bits:
+/// about 28 significant digits, exact for decimal fractions such as `0.1`.
+///
+/// `+`, `-`, `*`, `/`, `%`, unary `-`, and the comparisons are operators. They panic on overflow and on a zero
+/// divisor; `checked_add`, `checked_sub`, `checked_mul`, `checked_div`, and `checked_rem` return `None` instead.
+/// Addition, subtraction, and multiplication keep the scale (`1.10 + 2.205` is `3.305`, `1.5 * 2.0` is `3.00`) while
+/// it fits; division keeps as many digits as fit, up to 28, and removes trailing zeros.
+///
+/// ```
+/// # use bignum.{Decimal, RoundingMode}
+/// let price = Decimal.parse("19.99").unwrap()
+/// let qty = Decimal.from_i64(3)
+/// let total = price * qty
+/// assert_eq(total.to_string().as_str(), "59.97")
+/// assert_eq((Decimal.parse("0.1").unwrap() + Decimal.parse("0.2").unwrap()).to_string().as_str(), "0.3")
+/// assert_eq((Decimal.from_i64(1) / Decimal.from_i64(3)).to_string().as_str(), "0.3333333333333333333333333333")
+/// assert_eq(format("{:.1}", total).as_str(), "60.0")
+/// ```
+struct Decimal : Copy, Clone {
+    priv bits: u128,
+}
+
+Decimal {
+    /// Zero.
+    fn zero(): Decimal {
+        Decimal { bits: 0 }
+    }
+
+    /// One.
+    fn one(): Decimal {
+        Decimal { bits: 1 }
+    }
+
+    /// The largest value, 79228162514264337593543950335.
+    fn max(): Decimal {
+        Decimal { bits: COEFF_MASK }
+    }
+
+    /// The smallest value, -79228162514264337593543950335.
+    fn min(): Decimal {
+        Decimal { bits: COEFF_MASK | SIGN_BIT }
+    }
+
+    /// `mantissa / 10^scale`; it panics when `scale` is above 28.
+    ///
+    /// ```
+    /// # use bignum.Decimal
+    /// assert_eq(Decimal.new(-12345, 2).to_string().as_str(), "-123.45")
+    /// ```
+    fn new(mantissa: i64, scale: u32): Decimal {
+        match Decimal.from_parts(mantissa as i128, scale) {
+            Option.Some(d) => d,
+            Option.None => panic("Decimal.new: the scale is above 28"),
+        }
+    }
+
+    /// `mantissa / 10^scale`, or `None` when the mantissa needs more than 96 bits or the scale is above 28.
+    fn from_parts(mantissa: i128, scale: u32): Option<Decimal> {
+        if scale > MAX_SCALE {
+            return Option.None
+        }
+        let negative = mantissa < 0
+        // `i128.MIN` needs 128 bits, so negating it cannot be reached past the check below.
+        if mantissa == i128.MIN {
+            return Option.None
+        }
+        let m = (if negative { -mantissa } else { mantissa }) as u128
+        if m > COEFF_MASK {
+            return Option.None
+        }
+        Option.Some(pack(negative, m, scale))
+    }
+
+    /// The integer `v`.
+    fn from_i64(v: i64): Decimal {
+        Decimal.from_parts(v as i128, 0).unwrap()
+    }
+
+    /// The integer `v`.
+    fn from_u64(v: u64): Decimal {
+        pack(false, v as u128, 0)
+    }
+
+    /// The integer `v`, or `None` when it needs more than 96 bits.
+    fn from_i128(v: i128): Option<Decimal> {
+        Decimal.from_parts(v, 0)
+    }
+
+    /// The decimal with the 128-bit representation `bits` (see `to_bits`), or `None` when the bits are not one.
+    fn from_bits(bits: u128): Option<Decimal> {
+        let scale = ((bits >> SCALE_SHIFT) & 0xff) as u32
+        let unused = bits & !(COEFF_MASK | SIGN_BIT | (0xff << SCALE_SHIFT))
+        if unused != 0 || scale > MAX_SCALE {
+            return Option.None
+        }
+        let d = Decimal { bits: bits }
+        // A negative zero is read as zero.
+        Option.Some(pack(d.is_negative(), d.coefficient(), scale))
+    }
+
+    /// The 128-bit representation: the coefficient in bits 0 to 95, the scale in bits 96 to 103, and the sign in bit
+    /// 127. The other bits are zero, and zero is never negative.
+    fn to_bits(&self): u128 {
+        self.bits
+    }
+
+    /// The signed coefficient: the value is `mantissa() / 10^scale()`.
+    fn mantissa(&self): i128 {
+        let m = self.coefficient() as i128
+        if self.is_negative() {
+            -m
+        } else {
+            m
+        }
+    }
+
+    /// The number of digits after the point (0 to 28).
+    fn scale(&self): u32 {
+        ((self.bits >> SCALE_SHIFT) & 0xff) as u32
+    }
+
+    /// Whether this is below zero.
+    fn is_negative(&self): bool {
+        self.bits & SIGN_BIT != 0
+    }
+
+    /// Whether this is zero (at any scale).
+    fn is_zero(&self): bool {
+        self.coefficient() == 0
+    }
+
+    /// Whether this has no fractional part.
+    fn is_integer(&self): bool {
+        self.fract().is_zero()
+    }
+
+    /// -1, 0, or 1.
+    fn signum(&self): i32 {
+        if self.is_zero() {
+            0
+        } else if self.is_negative() {
+            -1
+        } else {
+            1
+        }
+    }
+
+    /// The absolute value.
+    fn abs(&self): Decimal {
+        Decimal { bits: self.bits & !SIGN_BIT }
+    }
+
+    /// `self + other`, or `None` on overflow.
+    fn checked_add(&self, other: &Decimal): Option<Decimal> {
+        let s = if self.scale() > other.scale() { self.scale() } else { other.scale() }
+        let sum = self.aligned(s) + other.aligned(s)
+        fit(&sum, pow10(s), s, RoundingMode.HalfEven)
+    }
+
+    /// `self - other`, or `None` on overflow.
+    fn checked_sub(&self, other: &Decimal): Option<Decimal> {
+        self.checked_add(&(-*other))
+    }
+
+    /// `self * other`, or `None` on overflow.
+    fn checked_mul(&self, other: &Decimal): Option<Decimal> {
+        let product = self.big_mantissa() * other.big_mantissa()
+        let s = self.scale() + other.scale()
+        fit(&product, pow10(s), if s > MAX_SCALE { MAX_SCALE } else { s }, RoundingMode.HalfEven)
+    }
+
+    /// `self / other` with as many digits as fit (up to 28) and no trailing zeros, or `None` on overflow or when
+    /// `other` is zero.
+    fn checked_div(&self, other: &Decimal): Option<Decimal> {
+        if other.is_zero() {
+            return Option.None
+        }
+        // self / other = (m1 * 10^s2) / (m2 * 10^s1).
+        let num = self.big_mantissa() * BigInt.from_biguint(pow10(other.scale()))
+        let den = other.big_mantissa() * BigInt.from_biguint(pow10(self.scale()))
+        let negative = num.is_negative() != den.is_negative()
+        let n = BigInt.from_sign_magnitude(negative, num.magnitude())
+        match fit(&n, den.magnitude(), MAX_SCALE, RoundingMode.HalfEven) {
+            Option.Some(q) => Option.Some(q.normalize()),
+            Option.None => Option.None,
+        }
+    }
+
+    /// `self - other * trunc(self / other)`, with the sign of `self`, or `None` when `other` is zero.
+    fn checked_rem(&self, other: &Decimal): Option<Decimal> {
+        if other.is_zero() {
+            return Option.None
+        }
+        let s = if self.scale() > other.scale() { self.scale() } else { other.scale() }
+        let r = self.aligned(s) % other.aligned(s)
+        fit(&r, pow10(s), s, RoundingMode.HalfEven)
+    }
+
+    /// The value rounded half to even to at most `dp` digits after the point.
+    fn round_dp(&self, dp: u32): Decimal {
+        self.round_dp_with(dp, RoundingMode.HalfEven)
+    }
+
+    /// The value rounded with `mode` to at most `dp` digits after the point. A value with fewer digits is returned
+    /// unchanged.
+    ///
+    /// ```
+    /// # use bignum.{Decimal, RoundingMode}
+    /// let x = Decimal.parse("2.345").unwrap()
+    /// assert_eq(x.round_dp_with(2, RoundingMode.HalfEven).to_string().as_str(), "2.34")
+    /// assert_eq(x.round_dp_with(2, RoundingMode.HalfUp).to_string().as_str(), "2.35")
+    /// assert_eq(x.round_dp_with(1, RoundingMode.Down).to_string().as_str(), "2.3")
+    /// ```
+    fn round_dp_with(&self, dp: u32, mode: RoundingMode): Decimal {
+        if dp >= self.scale() {
+            return *self
+        }
+        let q = self.big_mantissa().div_round(&BigInt.from_biguint(pow10(self.scale() - dp)), mode)
+        // Rounding removes at least one digit, so the coefficient still fits.
+        from_big(&q, dp).unwrap()
+    }
+
+    /// The nearest integer, a tie to even.
+    fn round(&self): Decimal {
+        self.round_dp_with(0, RoundingMode.HalfEven)
+    }
+
+    /// The integer part (toward zero).
+    fn trunc(&self): Decimal {
+        self.round_dp_with(0, RoundingMode.Down)
+    }
+
+    /// The largest integer not above the value.
+    fn floor(&self): Decimal {
+        self.round_dp_with(0, RoundingMode.Floor)
+    }
+
+    /// The smallest integer not below the value.
+    fn ceil(&self): Decimal {
+        self.round_dp_with(0, RoundingMode.Ceiling)
+    }
+
+    /// `self - self.trunc()`, with the sign of `self` and the scale of `self`.
+    fn fract(&self): Decimal {
+        let s = self.scale()
+        let r = self.big_mantissa() % BigInt.from_biguint(pow10(s))
+        from_big(&r, s).unwrap()
+    }
+
+    /// The same value with no trailing zero after the point (`1.500` becomes `1.5`, `2.00` becomes `2`).
+    fn normalize(&self): Decimal {
+        let mut m = self.coefficient()
+        let mut s = self.scale()
+        while s > 0 && m % 10 == 0 {
+            m = m / 10
+            s = s - 1
+        }
+        pack(self.is_negative(), m, s)
+    }
+
+    /// The same value with exactly `scale` digits after the point, rounding with `mode` when digits are removed, or
+    /// `None` when `scale` is above 28 or the coefficient would not fit.
+    ///
+    /// ```
+    /// # use bignum.{Decimal, RoundingMode}
+    /// let x = Decimal.parse("1.5").unwrap()
+    /// assert_eq(x.rescale(3, RoundingMode.HalfEven).unwrap().to_string().as_str(), "1.500")
+    /// assert(Decimal.max().rescale(1, RoundingMode.HalfEven).is_none())
+    /// ```
+    fn rescale(&self, scale: u32, mode: RoundingMode): Option<Decimal> {
+        if scale > MAX_SCALE {
+            return Option.None
+        }
+        if scale <= self.scale() {
+            let q = self.big_mantissa().div_round(&BigInt.from_biguint(pow10(self.scale() - scale)), mode)
+            return from_big(&q, scale)
+        }
+        from_big(&(self.big_mantissa() * BigInt.from_biguint(pow10(scale - self.scale()))), scale)
+    }
+
+    /// The integer part as an `i64`, or `None` when it is out of range.
+    fn to_i64(&self): Option<i64> {
+        self.trunc().big_mantissa().to_i64()
+    }
+
+    /// The nearest `f64` (the C library's correctly rounded conversion of the decimal text).
+    fn to_f64(&self): f64 {
+        f64.parse(self.to_string().as_str()).unwrap()
+    }
+
+    /// The decimal that prints like `x` (its shortest round-trip text), or `None` when `x` is NaN, infinite, or
+    /// out of range. Digits beyond the 28th place are rounded half to even.
+    ///
+    /// ```
+    /// # use bignum.Decimal
+    /// assert_eq(Decimal.from_f64(0.1).unwrap().to_string().as_str(), "0.1")
+    /// assert(Decimal.from_f64(1.0e30).is_none())
+    /// ```
+    fn from_f64(x: f64): Option<Decimal> {
+        if !x.is_finite() {
+            return Option.None
+        }
+        match Decimal.parse(x.to_string().as_str()) {
+            Result.Ok(d) => Option.Some(d),
+            Result.Err(_) => Option.None,
+        }
+    }
+
+    /// The exact value as a fraction.
+    fn to_rational(&self): Rational {
+        Rational.new(self.big_mantissa(), BigInt.from_biguint(pow10(self.scale()))).unwrap()
+    }
+
+    /// `r` rounded with `mode` to the largest scale (up to 28) that fits, or `None` when its integer part does not
+    /// fit.
+    fn from_rational(r: &Rational, mode: RoundingMode): Option<Decimal> {
+        fit(&r.numerator(), r.denominator(), MAX_SCALE, mode)
+    }
+
+    /// Parses `[sign]digits[.digits][(e|E)[sign]digits]`, keeping the written scale (`1.50` has scale 2). Digits
+    /// beyond the 28th place are rounded half to even; an integer part that does not fit is `Overflow`.
+    ///
+    /// ```
+    /// # use bignum.{BigNumError, Decimal}
+    /// assert_eq(Decimal.parse("-1.50").unwrap().scale(), 2)
+    /// assert_eq(Decimal.parse("1.5e3").unwrap().to_string().as_str(), "1500")
+    /// assert_eq(Decimal.parse("1e29"), Result.Err(BigNumError.Overflow))
+    /// assert_eq(Decimal.parse("1.2.3"), Result.Err(BigNumError.InvalidDigit { position: 3 }))
+    /// ```
+    fn parse(text: str): Result<Decimal, BigNumError> {
+        let (coeff, exp) = parse_scientific(text)?
+        if coeff.is_zero() {
+            let s: u32 = if exp >= 0 { 0 } else if -exp > (MAX_SCALE as i64) { MAX_SCALE } else { (-exp) as u32 }
+            return Result.Ok(pack(false, 0, s))
+        }
+        // A value of at least 10^29 cannot fit, whatever its digits; one below 10^-29 rounds to zero.
+        let digits = coeff.magnitude().to_str_radix(10).len() as i64
+        if digits + exp > 29 {
+            return Result.Err(BigNumError.Overflow)
+        }
+        if digits + exp < -29 {
+            return Result.Ok(pack(false, 0, MAX_SCALE))
+        }
+        let result = if exp >= 0 {
+            fit(&(coeff * BigInt.from_biguint(pow10(exp as u32))), BigUint.one(), 0, RoundingMode.HalfEven)
+        } else {
+            let s = (-exp) as u32
+            fit(&coeff, pow10(s), if s > MAX_SCALE { MAX_SCALE } else { s }, RoundingMode.HalfEven)
+        }
+        match result {
+            Option.Some(d) => Result.Ok(d),
+            Option.None => Result.Err(BigNumError.Overflow),
+        }
+    }
+
+    /// The signed coefficient as a `BigInt`.
+    fn big_mantissa(&self): BigInt {
+        BigInt.from_sign_magnitude(self.is_negative(), BigUint.from_u128(self.coefficient()))
+    }
+
+    priv fn coefficient(&self): u128 {
+        self.bits & COEFF_MASK
+    }
+
+    /// The signed coefficient at scale `s` (at least the current scale).
+    priv fn aligned(&self, s: u32): BigInt {
+        self.big_mantissa() * BigInt.from_biguint(pow10(s - self.scale()))
+    }
+}
+
+priv fn pack(negative: bool, coefficient: u128, scale: u32): Decimal {
+    let sign = if negative && coefficient != 0 { SIGN_BIT } else { 0 }
+    Decimal { bits: sign | ((scale as u128) << SCALE_SHIFT) | coefficient }
+}
+
+priv fn pow10(n: u32): BigUint {
+    BigUint.from_u64(10).pow(n)
+}
+
+/// The decimal with the coefficient `q` at scale `s`, or `None` when `q` needs more than 96 bits.
+priv fn from_big(q: &BigInt, s: u32): Option<Decimal> {
+    match q.magnitude().to_u128() {
+        Option.Some(m) => if m <= COEFF_MASK { Option.Some(pack(q.is_negative(), m, s)) } else { Option.None }
+        Option.None => Option.None,
+    }
+}
+
+/// `num / den` (with `den` positive) rounded with `mode` at the largest scale, at most `max_scale`, whose coefficient
+/// fits in 96 bits, or `None` when not even the integer part fits.
+priv fn fit(num: &BigInt, den: BigUint, max_scale: u32, mode: RoundingMode): Option<Decimal> {
+    let d = BigInt.from_biguint(den)
+    let mut s = max_scale
+    loop {
+        let q = (*num * BigInt.from_biguint(pow10(s))).div_round(&d, mode)
+        match from_big(&q, s) {
+            Option.Some(v) => return Option.Some(v),
+            Option.None => {
+                if s == 0 {
+                    return Option.None
+                }
+                s = s - 1
+            }
+        }
+    }
+}
+
+/// Values are equal when they are the same number, whatever their scales (`1.0 == 1.00`).
+Decimal : Eq {
+    fn eq(&self, other: &Decimal): bool {
+        if self.scale() == other.scale() {
+            return self.bits == other.bits
+        }
+        let s = if self.scale() > other.scale() { self.scale() } else { other.scale() }
+        self.aligned(s) == other.aligned(s)
+    }
+}
+
+Decimal : Ord {
+    fn lt(&self, other: &Decimal): bool {
+        let s = if self.scale() > other.scale() { self.scale() } else { other.scale() }
+        self.aligned(s) < other.aligned(s)
+    }
+}
+
+/// Equal values hash alike: the hash is of the normalized value.
+Decimal : Hash {
+    fn hash_from(&self, state: u64): u64 {
+        self.normalize().bits.hash_from(state)
+    }
+}
+
+Decimal : Add {
+    /// `self + other`; it panics on overflow.
+    fn add(&self, other: &Decimal): Decimal {
+        match self.checked_add(other) {
+            Option.Some(v) => v,
+            Option.None => panic("Decimal: overflow in addition"),
+        }
+    }
+}
+
+Decimal : Sub {
+    /// `self - other`; it panics on overflow.
+    fn sub(&self, other: &Decimal): Decimal {
+        match self.checked_sub(other) {
+            Option.Some(v) => v,
+            Option.None => panic("Decimal: overflow in subtraction"),
+        }
+    }
+}
+
+Decimal : Mul {
+    /// `self * other`; it panics on overflow.
+    fn mul(&self, other: &Decimal): Decimal {
+        match self.checked_mul(other) {
+            Option.Some(v) => v,
+            Option.None => panic("Decimal: overflow in multiplication"),
+        }
+    }
+}
+
+Decimal : Div {
+    /// `self / other`; it panics on overflow or a zero divisor.
+    fn div(&self, other: &Decimal): Decimal {
+        if other.is_zero() {
+            panic("Decimal: division by zero")
+        }
+        match self.checked_div(other) {
+            Option.Some(v) => v,
+            Option.None => panic("Decimal: overflow in division"),
+        }
+    }
+}
+
+Decimal : Rem {
+    /// `self % other`, with the sign of `self`; it panics on a zero divisor.
+    fn rem(&self, other: &Decimal): Decimal {
+        match self.checked_rem(other) {
+            Option.Some(v) => v,
+            Option.None => panic("Decimal: division by zero"),
+        }
+    }
+}
+
+Decimal : Neg {
+    fn neg(&self): Decimal {
+        if self.is_zero() {
+            return *self
+        }
+        Decimal { bits: self.bits ^ SIGN_BIT }
+    }
+}
+
+/// The digits with a point at the scale (`-1.50`); a precision rounds half to even to that many digits and pads with
+/// zeros. The width, fill, alignment, `+`, and `0` of the placeholder apply.
+Decimal : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        let body = match f.precision() {
+            Option.Some(p) => {
+                let dp = p as u32
+                let r = self.abs().round_dp_with(dp, RoundingMode.HalfEven)
+                if dp > r.scale() {
+                    let padded = r.big_mantissa() * BigInt.from_biguint(pow10(dp - r.scale()))
+                    point_string(&padded, p)
+                } else {
+                    point_string(&r.big_mantissa(), p)
+                }
+            }
+            Option.None => point_string(&self.abs().big_mantissa(), self.scale() as usize),
+        }
+        let sign = if self.is_negative() { "-" } else if f.sign_plus() { "+" } else { "" }
+        f.pad_number(sign, "", body.as_str())
+    }
+}
+
+/// The same text as `Display` without a specifier.
+Decimal : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str(self.to_string().as_str())
+    }
+}

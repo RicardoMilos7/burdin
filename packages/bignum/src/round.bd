@@ -1,0 +1,48 @@
+// Rounding modes (spec/bignum.md, BN6): how a value between two representable results is resolved.
+
+/// How a value is rounded to the representable results on either side of it.
+///
+/// "Away from zero" and "toward zero" are about magnitude, so `Up` rounds -1.5 to -2 and `Ceiling` rounds it to -1.
+///
+/// ```
+/// # use bignum.{Decimal, RoundingMode}
+/// let x = Decimal.parse("-2.5").unwrap()
+/// assert_eq(x.round_dp_with(0, RoundingMode.HalfEven).to_string().as_str(), "-2")
+/// assert_eq(x.round_dp_with(0, RoundingMode.HalfUp).to_string().as_str(), "-3")
+/// assert_eq(x.round_dp_with(0, RoundingMode.Floor).to_string().as_str(), "-3")
+/// assert_eq(x.round_dp_with(0, RoundingMode.Ceiling).to_string().as_str(), "-2")
+/// ```
+enum RoundingMode : Copy, Clone, Eq, Hash, Debug {
+    /// To the nearest, and a tie to the even neighbor (banker's rounding). The default of every operation.
+    HalfEven,
+    /// To the nearest, and a tie away from zero (the schoolbook rule).
+    HalfUp,
+    /// To the nearest, and a tie toward zero.
+    HalfDown,
+    /// Away from zero.
+    Up,
+    /// Toward zero (truncation).
+    Down,
+    /// Toward positive infinity.
+    Ceiling,
+    /// Toward negative infinity.
+    Floor,
+}
+
+/// Whether a truncated quotient's magnitude is increased by one: `half` compares twice the remainder with the
+/// divisor, `inexact` says whether the remainder is non-zero, `odd` is the truncated quotient's parity, and
+/// `negative` is the sign of the exact result.
+priv fn round_up_magnitude(mode: RoundingMode, negative: bool, inexact: bool, half: Ordering, odd: bool): bool {
+    if !inexact {
+        return false
+    }
+    match mode {
+        RoundingMode.Up => true,
+        RoundingMode.Down => false,
+        RoundingMode.Ceiling => !negative,
+        RoundingMode.Floor => negative,
+        RoundingMode.HalfUp => half != Ordering.Less,
+        RoundingMode.HalfDown => half == Ordering.Greater,
+        RoundingMode.HalfEven => half == Ordering.Greater || (half == Ordering.Equal && odd),
+    }
+}
