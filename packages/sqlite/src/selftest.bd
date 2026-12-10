@@ -1,7 +1,8 @@
+use db.{DbError, Pool, PoolConfig, Value}
+
 // Tests of the SQLite driver against the linked library (spec/databases.md, SQ1-SQ6).
 
 use database.{Database, Options, open}
-use db.{DbError, Pool, PoolConfig, Value}
 
 priv fn none(): List<Value> {
     List<Value>.new()

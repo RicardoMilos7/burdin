@@ -174,7 +174,7 @@ fn sha2_password(password: str, scramble: [u8]): List<u8> {
     }
     let stage1 = sha256(password.as_bytes())
     let stage2 = sha256(stage1.as_slice())
-    let mut salted = stage2.clone()
+    let mut salted = stage2
     for b in scramble.iter() {
         salted.push(b)
     }

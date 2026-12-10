@@ -1,8 +1,9 @@
+use db.{Connector, DbError, DbUrl}
+use dbnet.{TlsMode, TlsOptions}
+
 // Connection settings (spec/databases.md, PG1).
 
 use client.{Client}
-use db.{Connector, DbError, DbUrl}
-use dbnet.{TlsMode, TlsOptions}
 
 /// How to reach a server and log in. `Config.parse(url)` reads a `postgres://` URL; `Config.new()` gives the defaults,
 /// and each field may be changed after it. A `Config` is a `db.Connector`, so it can fill a `db.Pool`.

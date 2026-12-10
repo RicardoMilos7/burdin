@@ -135,6 +135,7 @@ export default defineConfig({
 						'examples/word-count',
 						'examples/tasks-and-channels',
 						'examples/http-server',
+						'examples/databases',
 					],
 				},
 				{

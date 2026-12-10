@@ -1,6 +1,7 @@
 // A SQLite database handle (spec/databases.md, SQ1-SQ6).
 
 use db.{Connection, Connector, DbError, DbUrl, ExecResult, Rows, Session, StatementCache, Value}
+
 use ffi
 
 /// How to open a database. `Options.new(path)` gives the defaults; each field may be changed after it. An `Options` is

@@ -1,8 +1,9 @@
+use db.{Connection, DbError, ExecResult, Rows, Session, StatementCache, Value}
+use dbnet.{Reader, Scram, Stream, TlsMode, Writer}
+
 // A connection to a PostgreSQL server (spec/databases.md, PG1-PG9).
 
 use config.{Config}
-use db.{Connection, DbError, ExecResult, Rows, Session, StatementCache, Value}
-use dbnet.{Reader, Scram, Stream, TlsMode, Writer}
 use proto
 
 /// A prepared statement the server holds: its name and the names and types of its result columns.
