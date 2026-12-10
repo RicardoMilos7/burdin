@@ -1,0 +1,419 @@
+// Rows, result sets, and what a statement that returns no rows reports (spec/databases.md, DB2).
+
+use errors.{DbError}
+use value.{Value}
+
+/// One row of a result: the values in column order, and the column names shared with every other row of the result.
+///
+/// ```
+/// # use db.{Row, Value}
+/// let row = Row.new(Shared.new(["id".to_string(), "name".to_string()].to_list()), [Value.Int(1), Value.from("Ada")].to_list())
+/// assert_eq(row.int(0).unwrap(), 1)
+/// assert_eq(row.text_named("name").unwrap().as_str(), "Ada")
+/// ```
+struct Row : Clone {
+    priv columns: Shared<List<String>>,
+    /// The values, in the order of the columns.
+    values: List<Value>,
+}
+
+Row {
+    /// A row of `values` under the column names `columns`.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["n".to_string()].to_list()), [Value.Null].to_list())
+    /// assert_eq(row.len(), 1)
+    /// ```
+    fn new(columns: Shared<List<String>>, values: List<Value>): Row {
+        Row { columns: columns, values: values }
+    }
+
+    /// How many values the row has.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// assert_eq(Row.new(Shared.new(List<String>.new()), List<Value>.new()).len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.values.len()
+    }
+
+    /// The column names, in order.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Int(1)].to_list())
+    /// assert_eq(row.columns(), ["a".to_string()].to_list())
+    /// ```
+    fn columns(&self): List<String> {
+        (*self.columns.get()).clone()
+    }
+
+    /// The position of the column called `name`. A name is matched exactly first, then without regard to ASCII case.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["Id".to_string()].to_list()), [Value.Int(1)].to_list())
+    /// assert_eq(row.index("id").unwrap(), 0)
+    /// assert(row.index("other").is_err())
+    /// ```
+    fn index(&self, name: str): Result<usize, DbError> {
+        let names = self.columns.get()
+        let mut i: usize = 0
+        while i < names.len() {
+            if names[i].as_str() == name {
+                return Result.Ok(i)
+            }
+            i = i + 1
+        }
+        let wanted = name.to_lowercase()
+        i = 0
+        while i < names.len() {
+            if names[i].to_lowercase() == wanted {
+                return Result.Ok(i)
+            }
+            i = i + 1
+        }
+        Result.Err(DbError.NoColumn(name.to_string()))
+    }
+
+    /// The value of column `index` (a copy).
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Int(1)].to_list())
+    /// assert_eq(row.get(0).unwrap(), Value.Int(1))
+    /// assert(row.get(1).is_err())
+    /// ```
+    fn get(&self, index: usize): Result<Value, DbError> {
+        if index >= self.values.len() {
+            return Result.Err(DbError.ColumnIndex { index: index, count: self.values.len() })
+        }
+        Result.Ok(self.values[index].clone())
+    }
+
+    /// The value of the column called `name` (a copy).
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Int(1)].to_list())
+    /// assert_eq(row.get_named("a").unwrap(), Value.Int(1))
+    /// ```
+    fn get_named(&self, name: str): Result<Value, DbError> {
+        let index = self.index(name)?
+        self.get(index)
+    }
+
+    /// Whether column `index` is `NULL`. A column that does not exist is an error.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Null].to_list())
+    /// assert(row.is_null(0).unwrap())
+    /// ```
+    fn is_null(&self, index: usize): Result<bool, DbError> {
+        Result.Ok(self.get(index)?.is_null())
+    }
+
+    priv fn mismatch(&self, index: usize, expected: str): DbError {
+        let names = self.columns.get()
+        let column = if index < names.len() { names[index].clone() } else { index.to_string() }
+        DbError.Type { column: column, expected: expected.to_string(), found: self.values[index].kind() }
+    }
+
+    /// Column `index` as an integer (`Value.as_int`). `NULL` and a value that is not an integer are errors.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Text("x".to_string())].to_list())
+    /// assert_eq(row.int(0).unwrap_err().to_string().as_str(), "column a holds text, not int")
+    /// ```
+    fn int(&self, index: usize): Result<i64, DbError> {
+        match self.get(index)?.as_int() {
+            Option.Some(n) => Result.Ok(n),
+            Option.None => Result.Err(self.mismatch(index, "int")),
+        }
+    }
+
+    /// Column `index` as a float (`Value.as_float`).
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Float(0.5)].to_list())
+    /// assert_eq(row.float(0).unwrap(), 0.5)
+    /// ```
+    fn float(&self, index: usize): Result<f64, DbError> {
+        match self.get(index)?.as_float() {
+            Option.Some(x) => Result.Ok(x),
+            Option.None => Result.Err(self.mismatch(index, "float")),
+        }
+    }
+
+    /// Column `index` as a boolean (`Value.as_bool`).
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Bool(true)].to_list())
+    /// assert(row.bool(0).unwrap())
+    /// ```
+    fn bool(&self, index: usize): Result<bool, DbError> {
+        match self.get(index)?.as_bool() {
+            Option.Some(b) => Result.Ok(b),
+            Option.None => Result.Err(self.mismatch(index, "bool")),
+        }
+    }
+
+    /// Column `index` as text (`Value.as_text`).
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Int(3)].to_list())
+    /// assert_eq(row.text(0).unwrap().as_str(), "3")
+    /// ```
+    fn text(&self, index: usize): Result<String, DbError> {
+        match self.get(index)?.as_text() {
+            Option.Some(t) => Result.Ok(t),
+            Option.None => Result.Err(self.mismatch(index, "text")),
+        }
+    }
+
+    /// Column `index` as bytes (`Value.as_bytes`).
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Bytes([1 as u8].to_list())].to_list())
+    /// assert_eq(row.bytes(0).unwrap(), [1 as u8].to_list())
+    /// ```
+    fn bytes(&self, index: usize): Result<List<u8>, DbError> {
+        match self.get(index)?.as_bytes() {
+            Option.Some(b) => Result.Ok(b),
+            Option.None => Result.Err(self.mismatch(index, "bytes")),
+        }
+    }
+
+    /// Column `index` as an integer, or `None` for `NULL`.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Null].to_list())
+    /// assert_eq(row.opt_int(0).unwrap(), Option.None)
+    /// ```
+    fn opt_int(&self, index: usize): Result<Option<i64>, DbError> {
+        if self.is_null(index)? {
+            return Result.Ok(Option.None)
+        }
+        Result.Ok(Option.Some(self.int(index)?))
+    }
+
+    /// Column `index` as text, or `None` for `NULL`.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.from("x")].to_list())
+    /// assert_eq(row.opt_text(0).unwrap(), Option.Some("x".to_string()))
+    /// ```
+    fn opt_text(&self, index: usize): Result<Option<String>, DbError> {
+        if self.is_null(index)? {
+            return Result.Ok(Option.None)
+        }
+        Result.Ok(Option.Some(self.text(index)?))
+    }
+
+    /// `int` of the column called `name`.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["n".to_string()].to_list()), [Value.Int(9)].to_list())
+    /// assert_eq(row.int_named("n").unwrap(), 9)
+    /// ```
+    fn int_named(&self, name: str): Result<i64, DbError> {
+        let index = self.index(name)?
+        self.int(index)
+    }
+
+    /// `float` of the column called `name`.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["x".to_string()].to_list()), [Value.Float(1.0)].to_list())
+    /// assert_eq(row.float_named("x").unwrap(), 1.0)
+    /// ```
+    fn float_named(&self, name: str): Result<f64, DbError> {
+        let index = self.index(name)?
+        self.float(index)
+    }
+
+    /// `bool` of the column called `name`.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["ok".to_string()].to_list()), [Value.Bool(false)].to_list())
+    /// assert(!row.bool_named("ok").unwrap())
+    /// ```
+    fn bool_named(&self, name: str): Result<bool, DbError> {
+        let index = self.index(name)?
+        self.bool(index)
+    }
+
+    /// `text` of the column called `name`.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["s".to_string()].to_list()), [Value.from("v")].to_list())
+    /// assert_eq(row.text_named("s").unwrap().as_str(), "v")
+    /// ```
+    fn text_named(&self, name: str): Result<String, DbError> {
+        let index = self.index(name)?
+        self.text(index)
+    }
+
+    /// `bytes` of the column called `name`.
+    ///
+    /// ```
+    /// # use db.{Row, Value}
+    /// let row = Row.new(Shared.new(["b".to_string()].to_list()), [Value.Bytes(List<u8>.new())].to_list())
+    /// assert_eq(row.bytes_named("b").unwrap().len(), 0)
+    /// ```
+    fn bytes_named(&self, name: str): Result<List<u8>, DbError> {
+        let index = self.index(name)?
+        self.bytes(index)
+    }
+}
+
+/// The rows a query returned, in the order the server sent them, with the column names.
+///
+/// ```
+/// # use db.{Rows, Value}
+/// let mut rows = Rows.new(["n".to_string()].to_list())
+/// rows.push([Value.Int(1)].to_list())
+/// rows.push([Value.Int(2)].to_list())
+/// assert_eq(rows.len(), 2)
+/// assert_eq(rows.rows[1].int(0).unwrap(), 2)
+/// ```
+struct Rows : Clone {
+    /// The column names, shared with every row.
+    priv names: Shared<List<String>>,
+    /// The rows, in order.
+    rows: List<Row>,
+}
+
+Rows {
+    /// An empty result with these column names.
+    ///
+    /// ```
+    /// # use db.{Rows}
+    /// assert(Rows.new(List<String>.new()).is_empty())
+    /// ```
+    fn new(columns: List<String>): Rows {
+        Rows { names: Shared.new(columns), rows: List<Row>.new() }
+    }
+
+    /// Adds a row of `values` (one per column).
+    ///
+    /// ```
+    /// # use db.{Rows, Value}
+    /// let mut rows = Rows.new(["a".to_string()].to_list())
+    /// rows.push([Value.Null].to_list())
+    /// assert_eq(rows.len(), 1)
+    /// ```
+    fn push(&mut self, values: List<Value>) {
+        self.rows.push(Row.new(self.names.clone(), values))
+    }
+
+    /// The column names, in order.
+    ///
+    /// ```
+    /// # use db.{Rows}
+    /// assert_eq(Rows.new(["a".to_string()].to_list()).columns().len(), 1)
+    /// ```
+    fn columns(&self): List<String> {
+        (*self.names.get()).clone()
+    }
+
+    /// How many rows there are.
+    ///
+    /// ```
+    /// # use db.{Rows}
+    /// assert_eq(Rows.new(List<String>.new()).len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.rows.len()
+    }
+
+    /// Whether there are no rows.
+    ///
+    /// ```
+    /// # use db.{Rows}
+    /// assert(Rows.new(List<String>.new()).is_empty())
+    /// ```
+    fn is_empty(&self): bool {
+        self.rows.is_empty()
+    }
+
+    /// The first row, or `NoRows`.
+    ///
+    /// ```
+    /// # use db.{Rows, DbError}
+    /// assert_eq(Rows.new(List<String>.new()).first().unwrap_err(), DbError.NoRows)
+    /// ```
+    fn first(&self): Result<Row, DbError> {
+        if self.rows.is_empty() {
+            return Result.Err(DbError.NoRows)
+        }
+        Result.Ok(self.rows[0].clone())
+    }
+
+    /// The rows, without the result around them.
+    ///
+    /// ```
+    /// # use db.{Rows, Value}
+    /// let mut rows = Rows.new(["a".to_string()].to_list())
+    /// rows.push([Value.Int(4)].to_list())
+    /// let list = rows.into_rows()
+    /// assert_eq(list[0].int(0).unwrap(), 4)
+    /// ```
+    fn into_rows(self): List<Row> {
+        self.rows
+    }
+}
+
+/// What a statement that returns no rows reports.
+///
+/// ```
+/// # use db.{ExecResult}
+/// let done = ExecResult { rows_affected: 2, last_insert_id: Option.Some(10) }
+/// assert_eq(done.rows_affected, 2)
+/// ```
+struct ExecResult : Clone, Debug, Eq {
+    /// How many rows the statement inserted, updated, or deleted, as the server counts them.
+    rows_affected: u64,
+    /// The key the last insert generated, where the database reports one (SQLite's rowid, MySQL's `LAST_INSERT_ID`).
+    /// PostgreSQL and SQL Server report none: use `RETURNING` or `OUTPUT` (DB2).
+    last_insert_id: Option<i64>,
+}
+
+/// The values, as a list.
+///
+/// ```
+/// # use db.{Row, Value}
+/// let row = Row.new(Shared.new(["a".to_string()].to_list()), [Value.Int(1)].to_list())
+/// assert_eq(format("{:?}", row).as_str(), "[Int(1)]")
+/// ```
+Row : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str(format("{:?}", self.values).as_str())
+    }
+}
+
+/// The column names and then each row.
+///
+/// ```
+/// # use db.{Rows}
+/// assert_eq(format("{:?}", Rows.new(["a".to_string()].to_list())).as_str(), "Rows [\"a\"] []")
+/// ```
+Rows : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str(format("Rows {:?} {:?}", *self.names.get(), self.rows).as_str())
+    }
+}

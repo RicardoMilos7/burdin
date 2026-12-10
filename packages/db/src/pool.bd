@@ -1,0 +1,425 @@
+// Connection pooling (spec/databases.md, DB6).
+
+use conn.{Connection, Connector}
+use errors.{DbError}
+use row.{ExecResult, Row, Rows}
+use value.{Value}
+
+/// How a `Pool` behaves. `PoolConfig.new()` gives the defaults, and each field may be changed after it.
+///
+/// ```
+/// # use db.{PoolConfig}
+/// let mut config = PoolConfig.new()
+/// config.max_size = 4
+/// assert_eq(config.acquire_timeout.as_millis(), 30000)
+/// ```
+struct PoolConfig : Clone, Debug {
+    /// The most connections the pool keeps open at once, idle and lent out together.
+    max_size: usize,
+    /// How long `get` waits for a connection when `max_size` are lent out.
+    acquire_timeout: Duration,
+    /// A connection idle longer than this is closed instead of lent out. `None` keeps idle connections forever.
+    idle_timeout: Option<Duration>,
+    /// A connection older than this is closed when it comes back or before it is lent out. `None` for no limit.
+    max_lifetime: Option<Duration>,
+    /// A connection idle longer than this is pinged before it is lent out, and closed when the ping fails. `None`
+    /// never pings.
+    test_after_idle: Option<Duration>,
+}
+
+PoolConfig {
+    /// At most 10 connections, 30 seconds to wait for one, idle connections closed after 10 minutes, every connection
+    /// closed after 30 minutes, and a ping before reusing a connection that sat idle for more than 30 seconds.
+    ///
+    /// ```
+    /// # use db.{PoolConfig}
+    /// assert_eq(PoolConfig.new().max_size, 10)
+    /// ```
+    fn new(): PoolConfig {
+        PoolConfig {
+            max_size: 10,
+            acquire_timeout: Duration.from_secs(30),
+            idle_timeout: Option.Some(Duration.from_secs(600)),
+            max_lifetime: Option.Some(Duration.from_secs(1800)),
+            test_after_idle: Option.Some(Duration.from_secs(30)),
+        }
+    }
+}
+
+/// How many connections a pool has: open in total, idle in the pool, and the most it may open.
+///
+/// ```
+/// # use db.{PoolStatus}
+/// let status = PoolStatus { open: 2, idle: 1, max_size: 10 }
+/// assert_eq(status.open - status.idle, 1)
+/// ```
+struct PoolStatus : Clone, Debug, Eq {
+    open: usize,
+    idle: usize,
+    max_size: usize,
+}
+
+priv struct Idle<C> {
+    conn: C,
+    since: Instant,
+    born: Instant,
+}
+
+priv struct PoolState<C> {
+    idle: List<Idle<C>>,
+    open: usize,
+    closed: bool,
+}
+
+/// A pool of connections opened by a `Connector` (DB6). `get` lends a connection out as a `PooledConn`, which is a
+/// `Connection` itself and goes back to the pool when it is dropped. Clones of a pool share its connections, so a pool
+/// may be handed to several tasks.
+///
+/// The pool opens a connection only when none is idle and fewer than `max_size` are open; it reuses the connection
+/// returned most recently, so the others time out and close when the load drops. A connection that reports
+/// `is_broken` is closed instead of returned, and one returned with a transaction still open is rolled back first.
+///
+/// ```
+/// # use db.{Connection, Connector, Pool, PoolConfig}
+/// fn run<K: Connector>(connector: K) {
+///     let pool = Pool.new(connector, PoolConfig.new())
+///     let mut conn = pool.get().unwrap()
+///     let _ = conn.ping()
+/// }
+/// ```
+struct Pool<K: Connector> {
+    priv connector: Shared<K>,
+    priv config: PoolConfig,
+    priv state: Shared<Mutex<PoolState<K.Conn>>>,
+}
+
+Pool<K> : Clone where K: Connector {
+    fn clone(&self): Pool<K> {
+        Pool { connector: self.connector.clone(), config: self.config.clone(), state: self.state.clone() }
+    }
+}
+
+Pool<K> where K: Connector {
+    /// A pool that opens connections with `connector`. No connection is opened until the first `get`.
+    ///
+    /// ```
+    /// # use db.{Connector, Pool, PoolConfig}
+    /// fn make<K: Connector>(connector: K): Pool<K> {
+    ///     Pool.new(connector, PoolConfig.new())
+    /// }
+    /// ```
+    fn new(connector: K, config: PoolConfig): Pool<K> {
+        let mut config = config
+        if config.max_size == 0 {
+            config.max_size = 1
+        }
+        Pool {
+            connector: Shared.new(connector),
+            config: config,
+            state: Shared.new(Mutex.new(PoolState { idle: List<Idle<K.Conn>>.new(), open: 0, closed: false })),
+        }
+    }
+
+    /// The configuration the pool was made with.
+    ///
+    /// ```
+    /// # use db.{Connector, Pool, PoolConfig}
+    /// fn limit<K: Connector>(pool: &Pool<K>): usize {
+    ///     pool.config().max_size
+    /// }
+    /// ```
+    fn config(&self): PoolConfig {
+        self.config.clone()
+    }
+
+    /// How many connections are open and idle now.
+    ///
+    /// ```
+    /// # use db.{Connector, Pool}
+    /// fn busy<K: Connector>(pool: &Pool<K>): usize {
+    ///     let status = pool.status()
+    ///     status.open - status.idle
+    /// }
+    /// ```
+    fn status(&self): PoolStatus {
+        let max_size = self.config.max_size
+        self.state.get().lock(|s| PoolStatus { open: s.open, idle: s.idle.len(), max_size: max_size })
+    }
+
+    /// Lends out a connection: an idle one when there is one that is still good, a new one when fewer than `max_size`
+    /// are open, or the next one returned, waiting up to `acquire_timeout` (`PoolTimeout` after that). A failure to
+    /// open a connection is returned as it is.
+    ///
+    /// ```
+    /// # use db.{Connection, Connector, DbError, Pool}
+    /// fn check<K: Connector>(pool: &Pool<K>): Result<(), DbError> {
+    ///     let mut conn = pool.get()?
+    ///     conn.ping()
+    /// }
+    /// ```
+    fn get(&self): Result<PooledConn<K.Conn>, DbError> {
+        let started = Instant.now()
+        let mut pause: u64 = 1
+        loop {
+            let max_size = self.config.max_size
+            let taken = self.state.get().lock(|s| {
+                if s.closed {
+                    Take<K.Conn>.Closed
+                } else {
+                    match s.idle.pop() {
+                        Option.Some(entry) => Take<K.Conn>.Reuse(entry),
+                        Option.None => {
+                            if s.open < max_size {
+                                s.open = s.open + 1
+                                Take<K.Conn>.Open
+                            } else {
+                                Take<K.Conn>.Wait
+                            }
+                        }
+                    }
+                }
+            })
+            match taken {
+                Take.Closed => return Result.Err(DbError.Unsupported("the pool is closed".to_string())),
+                Take.Reuse(entry) => {
+                    match self.check_idle(entry) {
+                        Option.Some(lent) => return Result.Ok(lent),
+                        Option.None => {}
+                    }
+                }
+                Take.Open => {
+                    match self.connector.get().connect() {
+                        Result.Ok(conn) => return Result.Ok(PooledConn.wrap(conn, Instant.now(), self.state.clone(), self.config.max_lifetime)),
+                        Result.Err(failure) => {
+                            self.forget_one()
+                            return Result.Err(failure)
+                        }
+                    }
+                }
+                Take.Wait => {
+                    let waited = started.elapsed()
+                    if waited >= self.config.acquire_timeout {
+                        return Result.Err(DbError.PoolTimeout { waited_ms: waited.as_millis() })
+                    }
+                    time.sleep(Duration.from_millis(pause))
+                    if pause < 16 {
+                        pause = pause * 2
+                    }
+                }
+            }
+        }
+    }
+
+    /// The idle connection, lent out when it is still good; otherwise it is closed and `None` comes back.
+    priv fn check_idle(&self, entry: Idle<K.Conn>): Option<PooledConn<K.Conn>> {
+        let Idle { conn, since, born } = entry
+        let mut conn = conn
+        let idle_for = since.elapsed()
+        let mut good = !conn.is_broken()
+        match self.config.idle_timeout {
+            Option.Some(limit) => if idle_for > limit {
+                good = false
+            },
+            Option.None => {}
+        }
+        match self.config.max_lifetime {
+            Option.Some(limit) => if born.elapsed() > limit {
+                good = false
+            },
+            Option.None => {}
+        }
+        if good {
+            match self.config.test_after_idle {
+                Option.Some(limit) => if idle_for > limit {
+                    good = conn.ping().is_ok()
+                },
+                Option.None => {}
+            }
+        }
+        if good {
+            return Option.Some(PooledConn.wrap(conn, born, self.state.clone(), self.config.max_lifetime))
+        }
+        self.forget_one()
+        Option.None
+    }
+
+    priv fn forget_one(&self) {
+        self.state.get().lock(|s| {
+            if s.open > 0 {
+                s.open = s.open - 1
+            }
+        })
+    }
+
+    /// Closes every idle connection and refuses further `get` calls. Connections lent out are closed when they come
+    /// back.
+    ///
+    /// ```
+    /// # use db.{Connector, Pool}
+    /// fn shut<K: Connector>(pool: &Pool<K>) {
+    ///     pool.close()
+    ///     assert_eq(pool.status().idle, 0)
+    /// }
+    /// ```
+    fn close(&self) {
+        let drained = self.state.get().lock(|s| {
+            s.closed = true
+            let mut out = List<Idle<K.Conn>>.new()
+            while s.idle.len() > 0 {
+                out.push(s.idle.pop().unwrap())
+                s.open = s.open - 1
+            }
+            out
+        })
+        drop(drained)
+    }
+}
+
+priv enum Take<C> {
+    Closed
+    Reuse(Idle<C>)
+    Open
+    Wait
+}
+
+/// A connection lent out by a `Pool`. It is a `Connection`, and it goes back to the pool when it is dropped (DB6).
+///
+/// ```
+/// # use db.{Connection, Connector, DbError, Pool, Value}
+/// fn names<K: Connector>(pool: &Pool<K>): Result<usize, DbError> {
+///     let mut conn = pool.get()?
+///     let rows = conn.query("SELECT name FROM users", List<Value>.new().as_slice())?
+///     Result.Ok(rows.len())
+/// }
+/// ```
+struct PooledConn<C: Connection> {
+    priv slot: List<C>,
+    priv born: Instant,
+    priv state: Shared<Mutex<PoolState<C>>>,
+    priv max_lifetime: Option<Duration>,
+}
+
+PooledConn<C> where C: Connection {
+    priv fn wrap(conn: C, born: Instant, state: Shared<Mutex<PoolState<C>>>, max_lifetime: Option<Duration>): PooledConn<C> {
+        let mut slot = List<C>.new()
+        slot.push(conn)
+        PooledConn { slot: slot, born: born, state: state, max_lifetime: max_lifetime }
+    }
+
+    /// Takes the connection out of the pool for good: the pool forgets it and may open another in its place.
+    ///
+    /// ```
+    /// # use db.{Connector, Pool}
+    /// fn keep<K: Connector>(pool: &Pool<K>): K.Conn {
+    ///     pool.get().unwrap().detach()
+    /// }
+    /// ```
+    fn detach(self): C {
+        let mut me = self
+        let conn = me.slot.pop().unwrap()
+        me.state.get().lock(|s| {
+            if s.open > 0 {
+                s.open = s.open - 1
+            }
+        })
+        conn
+    }
+
+    priv fn closed(&self): DbError {
+        DbError.Closed
+    }
+}
+
+PooledConn<C> : Connection where C: Connection {
+    fn execute(&mut self, sql: str, params: [Value]): Result<ExecResult, DbError> {
+        if self.slot.is_empty() {
+            return Result.Err(self.closed())
+        }
+        self.slot[0].execute(sql, params)
+    }
+
+    fn query(&mut self, sql: str, params: [Value]): Result<Rows, DbError> {
+        if self.slot.is_empty() {
+            return Result.Err(self.closed())
+        }
+        self.slot[0].query(sql, params)
+    }
+
+    fn batch(&mut self, sql: str): Result<(), DbError> {
+        if self.slot.is_empty() {
+            return Result.Err(self.closed())
+        }
+        self.slot[0].batch(sql)
+    }
+
+    fn ping(&mut self): Result<(), DbError> {
+        if self.slot.is_empty() {
+            return Result.Err(self.closed())
+        }
+        self.slot[0].ping()
+    }
+
+    fn is_broken(&self): bool {
+        self.slot.is_empty() || self.slot[0].is_broken()
+    }
+
+    fn in_transaction(&self): bool {
+        !self.slot.is_empty() && self.slot[0].in_transaction()
+    }
+
+    fn begin(&mut self): Result<(), DbError> {
+        if self.slot.is_empty() {
+            return Result.Err(self.closed())
+        }
+        self.slot[0].begin()
+    }
+
+    fn commit(&mut self): Result<(), DbError> {
+        if self.slot.is_empty() {
+            return Result.Err(self.closed())
+        }
+        self.slot[0].commit()
+    }
+
+    fn rollback(&mut self): Result<(), DbError> {
+        if self.slot.is_empty() {
+            return Result.Err(self.closed())
+        }
+        self.slot[0].rollback()
+    }
+}
+
+PooledConn<C> : Drop {
+    fn drop(&mut self) {
+        match self.slot.pop() {
+            Option.Some(conn) => {
+                let mut conn = conn
+                let mut keep = !conn.is_broken()
+                if keep && conn.in_transaction() {
+                    keep = conn.rollback().is_ok() && !conn.in_transaction()
+                }
+                match self.max_lifetime {
+                    Option.Some(limit) => if self.born.elapsed() > limit {
+                        keep = false
+                    },
+                    Option.None => {}
+                }
+                let born = self.born
+                let rejected = self.state.get().lock(|s| {
+                    if keep && !s.closed {
+                        s.idle.push(Idle { conn: conn, since: Instant.now(), born: born })
+                        let nothing: Option<C> = Option.None
+                        nothing
+                    } else {
+                        if s.open > 0 {
+                            s.open = s.open - 1
+                        }
+                        Option.Some(conn)
+                    }
+                })
+                drop(rejected)
+            }
+            Option.None => {}
+        }
+    }
+}

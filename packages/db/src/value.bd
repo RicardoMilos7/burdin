@@ -1,0 +1,260 @@
+// The values a statement takes and a row holds (spec/databases.md, DB1).
+
+/// One SQL value: what a parameter is bound to and what a column of a row holds. Every driver maps its own types onto
+/// these six (DB1): integers of every width are `Int`, floating-point numbers are `Float`, character data, decimals,
+/// dates, times, and every type without a closer match are `Text` in the server's own text form, and binary data is
+/// `Bytes`.
+///
+/// ```
+/// # use db.{Value}
+/// let id = Value.from(7)
+/// let name = Value.from("Ada")
+/// assert_eq(id, Value.Int(7))
+/// assert_eq(name.to_string().as_str(), "Ada")
+/// assert(Value.Null.is_null())
+/// ```
+enum Value : Clone, Debug, Eq {
+    Null
+    Bool(bool)
+    Int(i64)
+    Float(f64)
+    Text(String)
+    Bytes(List<u8>)
+}
+
+Value {
+    /// Whether this is SQL `NULL`.
+    ///
+    /// ```
+    /// # use db.{Value}
+    /// assert(!Value.Int(0).is_null())
+    /// ```
+    fn is_null(&self): bool {
+        match *self {
+            Value.Null => true,
+            _ => false,
+        }
+    }
+
+    /// The name of the kind of value: `null`, `bool`, `int`, `float`, `text`, or `bytes`.
+    ///
+    /// ```
+    /// # use db.{Value}
+    /// assert_eq(Value.Float(1.5).kind().as_str(), "float")
+    /// ```
+    fn kind(&self): String {
+        let name = match *self {
+            Value.Null => "null",
+            Value.Bool(_) => "bool",
+            Value.Int(_) => "int",
+            Value.Float(_) => "float",
+            Value.Text(_) => "text",
+            Value.Bytes(_) => "bytes",
+        }
+        name.to_string()
+    }
+
+    /// The value as an integer: an `Int`, a `Bool` (0 or 1), or a `Text` that is a decimal integer.
+    ///
+    /// ```
+    /// # use db.{Value}
+    /// assert_eq(Value.Text("42".to_string()).as_int(), Option.Some(42))
+    /// assert_eq(Value.Null.as_int(), Option.None)
+    /// ```
+    fn as_int(&self): Option<i64> {
+        match *self {
+            Value.Int(n) => Option.Some(n),
+            Value.Bool(b) => Option.Some(if b { 1 } else { 0 }),
+            Value.Text(text) => match i64.parse(text.as_str()) {
+                Result.Ok(n) => Option.Some(n),
+                Result.Err(_) => Option.None,
+            },
+            _ => Option.None,
+        }
+    }
+
+    /// The value as a float: a `Float`, an `Int`, or a `Text` that parses as a number (a `numeric` column).
+    ///
+    /// ```
+    /// # use db.{Value}
+    /// assert_eq(Value.Text("2.5".to_string()).as_float(), Option.Some(2.5))
+    /// ```
+    fn as_float(&self): Option<f64> {
+        match *self {
+            Value.Float(x) => Option.Some(x),
+            Value.Int(n) => Option.Some(n as f64),
+            Value.Text(text) => match f64.parse(text.as_str()) {
+                Result.Ok(x) => Option.Some(x),
+                Result.Err(_) => Option.None,
+            },
+            _ => Option.None,
+        }
+    }
+
+    /// The value as a boolean: a `Bool`, an `Int` (non-zero is `true`), or the text `t`, `f`, `true`, or `false`.
+    ///
+    /// ```
+    /// # use db.{Value}
+    /// assert_eq(Value.Int(1).as_bool(), Option.Some(true))
+    /// assert_eq(Value.Text("f".to_string()).as_bool(), Option.Some(false))
+    /// ```
+    fn as_bool(&self): Option<bool> {
+        match *self {
+            Value.Bool(b) => Option.Some(b),
+            Value.Int(n) => Option.Some(n != 0),
+            Value.Text(text) => {
+                let t = text.as_str()
+                if t == "t" || t == "true" || t == "TRUE" || t == "1" {
+                    Option.Some(true)
+                } else if t == "f" || t == "false" || t == "FALSE" || t == "0" {
+                    Option.Some(false)
+                } else {
+                    Option.None
+                }
+            }
+            _ => Option.None,
+        }
+    }
+
+    /// The value as text: a `Text`, or the decimal form of a number or boolean. `Bytes` and `Null` have none.
+    ///
+    /// ```
+    /// # use db.{Value}
+    /// assert_eq(Value.Int(5).as_text(), Option.Some("5".to_string()))
+    /// assert_eq(Value.Null.as_text(), Option.None)
+    /// ```
+    fn as_text(&self): Option<String> {
+        match *self {
+            Value.Text(text) => Option.Some(text.clone()),
+            Value.Int(n) => Option.Some(n.to_string()),
+            Value.Float(x) => Option.Some(x.to_string()),
+            Value.Bool(b) => Option.Some(if b { "true".to_string() } else { "false".to_string() }),
+            _ => Option.None,
+        }
+    }
+
+    /// The value as bytes: `Bytes`, or the UTF-8 bytes of a `Text`.
+    ///
+    /// ```
+    /// # use db.{Value}
+    /// assert_eq(Value.Text("hi".to_string()).as_bytes(), Option.Some([104 as u8, 105].to_list()))
+    /// ```
+    fn as_bytes(&self): Option<List<u8>> {
+        match *self {
+            Value.Bytes(bytes) => Option.Some(bytes.clone()),
+            Value.Text(text) => Option.Some(text.as_bytes().to_list()),
+            _ => Option.None,
+        }
+    }
+}
+
+/// `NULL`, `true`/`false`, a number, the text itself, or the bytes as `\x` and lowercase hex.
+///
+/// ```
+/// # use db.{Value}
+/// assert_eq(Value.Bytes([1 as u8, 171].to_list()).to_string().as_str(), "\\x01ab")
+/// assert_eq(Value.Null.to_string().as_str(), "NULL")
+/// ```
+Value : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        match *self {
+            Value.Null => f.write_str("NULL"),
+            Value.Bool(b) => f.write_str(if b { "true" } else { "false" }),
+            Value.Int(n) => f.write_str(n.to_string().as_str()),
+            Value.Float(x) => f.write_str(x.to_string().as_str()),
+            Value.Text(text) => f.write_str(text.as_str()),
+            Value.Bytes(bytes) => {
+                f.write_str("\\x")
+                f.write_str(hex(bytes.as_slice()).as_str())
+            }
+        }
+    }
+}
+
+/// The lowercase hexadecimal form of `bytes`, two digits a byte.
+///
+/// ```
+/// # use db
+/// assert_eq(db.hex([0 as u8, 255].to_list().as_slice()).as_str(), "00ff")
+/// ```
+fn hex(bytes: [u8]): String {
+    let digits = "0123456789abcdef".as_bytes()
+    let mut out = List<u8>.new()
+    for b in bytes.iter() {
+        out.push(digits[(b >> 4) as usize])
+        out.push(digits[(b & 15) as usize])
+    }
+    String.from_utf8(out).unwrap()
+}
+
+Value : From<bool> {
+    fn from(value: bool): Value {
+        Value.Bool(value)
+    }
+}
+
+Value : From<i8> {
+    fn from(value: i8): Value {
+        Value.Int(value as i64)
+    }
+}
+
+Value : From<i16> {
+    fn from(value: i16): Value {
+        Value.Int(value as i64)
+    }
+}
+
+Value : From<i32> {
+    fn from(value: i32): Value {
+        Value.Int(value as i64)
+    }
+}
+
+Value : From<i64> {
+    fn from(value: i64): Value {
+        Value.Int(value)
+    }
+}
+
+Value : From<u8> {
+    fn from(value: u8): Value {
+        Value.Int(value as i64)
+    }
+}
+
+Value : From<u16> {
+    fn from(value: u16): Value {
+        Value.Int(value as i64)
+    }
+}
+
+Value : From<u32> {
+    fn from(value: u32): Value {
+        Value.Int(value as i64)
+    }
+}
+
+Value : From<f32> {
+    fn from(value: f32): Value {
+        Value.Float(value as f64)
+    }
+}
+
+Value : From<f64> {
+    fn from(value: f64): Value {
+        Value.Float(value)
+    }
+}
+
+Value : From<str> {
+    fn from(value: str): Value {
+        Value.Text(value.to_string())
+    }
+}
+
+Value : From<String> {
+    fn from(value: String): Value {
+        Value.Text(value)
+    }
+}
