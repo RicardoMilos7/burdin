@@ -119,7 +119,18 @@ fn a_bare_official_item_is_imported_by_a_quick_fix() {
     let line = edited.lines().position(|l| l.contains("Client.new()")).unwrap() as u32;
     let fixes = actions(&mut client, &uri, burdin_lsp::text::range_json(line, 16, line, 16), Some("quickfix"));
     let titles: Vec<&str> = fixes.iter().map(|a| a.get("title").as_str().unwrap()).collect();
-    assert_eq!(titles, ["import `http.Client`"]);
+    // One fix per official package that exports a `Client`, in package order (LS18).
+    assert_eq!(
+        titles,
+        [
+            "import `http.Client`",
+            "import `mongodb.Client`",
+            "import `mssql.Client`",
+            "import `mysql.Client`",
+            "import `postgres.Client`",
+            "import `redis.Client`",
+        ]
+    );
     let fixed = after(&client, &edited, &fixes[0]);
     assert!(fixed.starts_with("use util.twice\nuse http.Client\n"), "{fixed}");
 
