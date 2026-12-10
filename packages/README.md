@@ -67,6 +67,11 @@ Official packages today:
   strings/arrays/maps, semantic tags (date/time, bignum, decimal fraction, URI, self-describe), IEEE 754 binary16
   half-precision floats, Core Deterministic Encoding (RFC 8949 section 4.2) with sorted map keys and shortest forms,
   and depth/length/allocation limits with byte-offset and field-path errors (issue #538; `packages/cbor/README.md`).
+- `ini` — INI configuration reader, comment- and order-preserving writer, duplicate-key policies, quoting, and
+  `Deserialize` integration on the serialization framework (issue #541; `packages/ini/README.md`).
+- `dotenv` — `.env` file reader (`KEY=value`, `export`, single/double/backtick quotes, escapes, `${VAR}` expansion,
+  multiline values), process-environment loader without overriding existing variables, and `Deserialize` integration on
+  the serialization framework (issue #541; `packages/dotenv/README.md`).
 
 The database packages (issue #269; `spec/databases.md`):
 
