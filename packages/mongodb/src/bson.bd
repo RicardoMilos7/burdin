@@ -1,0 +1,1051 @@
+// BSON, the binary document format MongoDB speaks (bsonspec.org, version 1.1) (spec/databases.md, MG1).
+
+use db.{DbError, hex}
+use dbnet.{Reader, Writer}
+
+/// A 12-byte object id: 4 bytes of seconds since 1970, 5 random bytes fixed for the process, and a 3-byte counter
+/// (MG1).
+///
+/// ```
+/// # use mongodb.{ObjectId}
+/// let id = ObjectId.parse("65a1b2c3d4e5f60718293a4b").unwrap()
+/// assert_eq(id.to_hex().as_str(), "65a1b2c3d4e5f60718293a4b")
+/// assert_eq(id.timestamp(), 1705095875)
+/// assert(ObjectId.parse("xyz").is_err())
+/// ```
+struct ObjectId : Clone, Eq, Hash {
+    priv bytes: List<u8>,
+}
+
+/// The random part and the counter of the ids this process makes.
+priv static mut OID_RANDOM: u64 = 0
+priv static mut OID_COUNTER: u32 = 0
+
+ObjectId {
+    /// A fresh id. Two ids made by one process differ, and later ones sort after earlier ones made in the same second.
+    ///
+    /// ```
+    /// # use mongodb.{ObjectId}
+    /// let a = ObjectId.new()
+    /// let b = ObjectId.new()
+    /// assert(a != b)
+    /// assert(a.to_hex() < b.to_hex())
+    /// ```
+    fn new(): ObjectId {
+        let seconds = SystemTime.now().unix_secs() as u32
+        let (r, counter) = unsafe {
+            if OID_RANDOM == 0 {
+                let seed = random.random_seed()
+                OID_RANDOM = seed | 1
+                OID_COUNTER = ((seed >> 40) as u32) & 16777215
+            }
+            OID_COUNTER = (OID_COUNTER + 1) & 16777215
+            (OID_RANDOM, OID_COUNTER)
+        }
+        let mut bytes = List<u8>.new()
+        bytes.push((seconds >> 24) as u8)
+        bytes.push((seconds >> 16) as u8)
+        bytes.push((seconds >> 8) as u8)
+        bytes.push(seconds as u8)
+        for i in 0..5 as u64 {
+            bytes.push((r >> (i * 8)) as u8)
+        }
+        bytes.push((counter >> 16) as u8)
+        bytes.push((counter >> 8) as u8)
+        bytes.push(counter as u8)
+        ObjectId { bytes: bytes }
+    }
+
+    /// The id with these 12 bytes.
+    ///
+    /// ```
+    /// # use mongodb.{ObjectId}
+    /// assert(ObjectId.from_bytes([0 as u8; 12].to_list().as_slice()).is_ok())
+    /// assert(ObjectId.from_bytes([0 as u8; 3].to_list().as_slice()).is_err())
+    /// ```
+    fn from_bytes(bytes: [u8]): Result<ObjectId, DbError> {
+        if bytes.len() != 12 {
+            return Result.Err(DbError.Param(format("an object id has 12 bytes, not {}", bytes.len())))
+        }
+        Result.Ok(ObjectId { bytes: bytes.to_list() })
+    }
+
+    /// Reads 24 hexadecimal digits.
+    ///
+    /// ```
+    /// # use mongodb.{ObjectId}
+    /// assert(ObjectId.parse("65A1B2C3D4E5F60718293A4B").is_ok())
+    /// ```
+    fn parse(text: str): Result<ObjectId, DbError> {
+        let digits = text.as_bytes()
+        if digits.len() != 24 {
+            return Result.Err(DbError.Param(format("{:?} is not 24 hexadecimal digits", text)))
+        }
+        let mut bytes = List<u8>.new()
+        let mut i: usize = 0
+        while i < 24 {
+            let hi = nibble(digits[i])
+            let lo = nibble(digits[i + 1])
+            if hi > 15 || lo > 15 {
+                return Result.Err(DbError.Param(format("{:?} is not 24 hexadecimal digits", text)))
+            }
+            bytes.push(hi * 16 + lo)
+            i = i + 2
+        }
+        Result.Ok(ObjectId { bytes: bytes })
+    }
+
+    /// The 12 bytes.
+    ///
+    /// ```
+    /// # use mongodb.{ObjectId}
+    /// assert_eq(ObjectId.new().bytes().len(), 12)
+    /// ```
+    fn bytes(&self): List<u8> {
+        self.bytes.clone()
+    }
+
+    /// The 24 lowercase hexadecimal digits.
+    ///
+    /// ```
+    /// # use mongodb.{ObjectId}
+    /// assert_eq(ObjectId.new().to_hex().len(), 24)
+    /// ```
+    fn to_hex(&self): String {
+        hex(self.bytes.as_slice())
+    }
+
+    /// The seconds since 1970 the id was made at.
+    ///
+    /// ```
+    /// # use mongodb.{ObjectId}
+    /// assert(ObjectId.new().timestamp() > 1700000000)
+    /// ```
+    fn timestamp(&self): i64 {
+        ((self.bytes[0] as i64) << 24) |
+            ((self.bytes[1] as i64) << 16) |
+            ((self.bytes[2] as i64) << 8) |
+            (self.bytes[3] as i64)
+    }
+}
+
+ObjectId : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str(format("ObjectId(\"{}\")", self.to_hex()).as_str())
+    }
+}
+
+ObjectId : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(self.to_hex().as_str())
+    }
+}
+
+priv fn nibble(c: u8): u8 {
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else if c >= 65 && c <= 70 {
+        c - 55
+    } else {
+        255
+    }
+}
+
+/// One BSON value (MG1). Every type a server sends is read; the deprecated ones become their modern equivalent
+/// (`undefined` is `Null`, a symbol is a `String`).
+///
+/// ```
+/// # use mongodb.{Bson, Document}
+/// let value = Bson.from(36)
+/// assert_eq(value.as_i64(), Option.Some(36))
+/// assert_eq(Bson.from("Ada").as_str(), Option.Some("Ada".to_string()))
+/// assert(Bson.Null.is_null())
+/// ```
+enum Bson : Clone, Eq {
+    Double(f64),
+    String(String),
+    Document(Document),
+    Array(List<Bson>),
+    /// A subtype (0 is generic, 4 is a UUID) and the bytes.
+    Binary(u8, List<u8>),
+    ObjectId(ObjectId),
+    Bool(bool),
+    /// Milliseconds since 1970, UTC.
+    DateTime(i64),
+    Null,
+    /// A pattern and its flags.
+    Regex(String, String),
+    JavaScript(String),
+    Int32(i32),
+    /// The seconds and the increment of an internal replication timestamp.
+    Timestamp(u32, u32),
+    Int64(i64),
+    /// The 16 bytes of an IEEE 754 decimal128, as the server sent them.
+    Decimal128(List<u8>),
+    MinKey,
+    MaxKey,
+}
+
+Bson {
+    /// Whether this is `Null`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson}
+    /// assert(!Bson.from(0).is_null())
+    /// ```
+    fn is_null(&self): bool {
+        match *self {
+            Bson.Null => true,
+            _ => false,
+        }
+    }
+
+    /// The BSON name of the type: `double`, `string`, `object`, `array`, `binData`, `objectId`, `bool`, `date`, `null`,
+    /// `regex`, `javascript`, `int`, `timestamp`, `long`, `decimal`, `minKey`, or `maxKey`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson}
+    /// assert_eq(Bson.from(1).type_name().as_str(), "int")
+    /// assert_eq(Bson.Int64(1).type_name().as_str(), "long")
+    /// ```
+    fn type_name(&self): String {
+        let name = match *self {
+            Bson.Double(_) => "double",
+            Bson.String(_) => "string",
+            Bson.Document(_) => "object",
+            Bson.Array(_) => "array",
+            Bson.Binary(_, _) => "binData",
+            Bson.ObjectId(_) => "objectId",
+            Bson.Bool(_) => "bool",
+            Bson.DateTime(_) => "date",
+            Bson.Null => "null",
+            Bson.Regex(_, _) => "regex",
+            Bson.JavaScript(_) => "javascript",
+            Bson.Int32(_) => "int",
+            Bson.Timestamp(_, _) => "timestamp",
+            Bson.Int64(_) => "long",
+            Bson.Decimal128(_) => "decimal",
+            Bson.MinKey => "minKey",
+            Bson.MaxKey => "maxKey",
+        }
+        name.to_string()
+    }
+
+    /// An `Int32` or `Int64`, or a `Double` that holds a whole number.
+    ///
+    /// ```
+    /// # use mongodb.{Bson}
+    /// assert_eq(Bson.Double(4.0).as_i64(), Option.Some(4))
+    /// assert_eq(Bson.Double(4.5).as_i64(), Option.None)
+    /// assert_eq(Bson.from("4").as_i64(), Option.None)
+    /// ```
+    fn as_i64(&self): Option<i64> {
+        match *self {
+            Bson.Int32(n) => Option.Some(n as i64),
+            Bson.Int64(n) => Option.Some(n),
+            Bson.Double(x) => {
+                if x == x.floor() && x >= -9007199254740992.0 && x <= 9007199254740992.0 {
+                    Option.Some(x as i64)
+                } else {
+                    Option.None
+                }
+            }
+            _ => Option.None,
+        }
+    }
+
+    /// A `Double`, `Int32`, or `Int64` as a float.
+    ///
+    /// ```
+    /// # use mongodb.{Bson}
+    /// assert_eq(Bson.from(2).as_f64(), Option.Some(2.0))
+    /// ```
+    fn as_f64(&self): Option<f64> {
+        match *self {
+            Bson.Double(x) => Option.Some(x),
+            Bson.Int32(n) => Option.Some(n as f64),
+            Bson.Int64(n) => Option.Some(n as f64),
+            _ => Option.None,
+        }
+    }
+
+    /// The text of a `String`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson}
+    /// assert_eq(Bson.from(1).as_str(), Option.None)
+    /// ```
+    fn as_str(&self): Option<String> {
+        match *self {
+            Bson.String(s) => Option.Some(s.clone()),
+            _ => Option.None,
+        }
+    }
+
+    /// A `Bool`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson}
+    /// assert_eq(Bson.from(true).as_bool(), Option.Some(true))
+    /// ```
+    fn as_bool(&self): Option<bool> {
+        match *self {
+            Bson.Bool(b) => Option.Some(b),
+            _ => Option.None,
+        }
+    }
+
+    /// A `Document`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert(Bson.from(Document.new()).as_document().is_some())
+    /// ```
+    fn as_document(&self): Option<Document> {
+        match *self {
+            Bson.Document(d) => Option.Some(d.clone()),
+            _ => Option.None,
+        }
+    }
+
+    /// The items of an `Array`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson}
+    /// let array = Bson.Array([Bson.from(1), Bson.from(2)].to_list())
+    /// assert_eq(array.as_array().unwrap().len(), 2)
+    /// ```
+    fn as_array(&self): Option<List<Bson>> {
+        match *self {
+            Bson.Array(items) => Option.Some(items.clone()),
+            _ => Option.None,
+        }
+    }
+
+    /// An `ObjectId`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, ObjectId}
+    /// assert(Bson.from(ObjectId.new()).as_object_id().is_some())
+    /// ```
+    fn as_object_id(&self): Option<ObjectId> {
+        match *self {
+            Bson.ObjectId(id) => Option.Some(id.clone()),
+            _ => Option.None,
+        }
+    }
+
+    /// The bytes of a `Binary`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson}
+    /// assert_eq(Bson.Binary(0, [7 as u8].to_list()).as_bytes(), Option.Some([7 as u8].to_list()))
+    /// ```
+    fn as_bytes(&self): Option<List<u8>> {
+        match *self {
+            Bson.Binary(_, data) => Option.Some(data.clone()),
+            _ => Option.None,
+        }
+    }
+
+    priv fn tag(&self): u8 {
+        match *self {
+            Bson.Double(_) => 1,
+            Bson.String(_) => 2,
+            Bson.Document(_) => 3,
+            Bson.Array(_) => 4,
+            Bson.Binary(_, _) => 5,
+            Bson.ObjectId(_) => 7,
+            Bson.Bool(_) => 8,
+            Bson.DateTime(_) => 9,
+            Bson.Null => 10,
+            Bson.Regex(_, _) => 11,
+            Bson.JavaScript(_) => 13,
+            Bson.Int32(_) => 16,
+            Bson.Timestamp(_, _) => 17,
+            Bson.Int64(_) => 18,
+            Bson.Decimal128(_) => 19,
+            Bson.MinKey => 255,
+            Bson.MaxKey => 127,
+        }
+    }
+}
+
+Bson : From<bool> {
+    fn from(value: bool): Bson {
+        Bson.Bool(value)
+    }
+}
+
+Bson : From<i32> {
+    fn from(value: i32): Bson {
+        Bson.Int32(value)
+    }
+}
+
+Bson : From<i64> {
+    fn from(value: i64): Bson {
+        Bson.Int64(value)
+    }
+}
+
+Bson : From<f64> {
+    fn from(value: f64): Bson {
+        Bson.Double(value)
+    }
+}
+
+Bson : From<str> {
+    fn from(value: str): Bson {
+        Bson.String(value.to_string())
+    }
+}
+
+Bson : From<String> {
+    fn from(value: String): Bson {
+        Bson.String(value)
+    }
+}
+
+Bson : From<Document> {
+    fn from(value: Document): Bson {
+        Bson.Document(value)
+    }
+}
+
+Bson : From<ObjectId> {
+    fn from(value: ObjectId): Bson {
+        Bson.ObjectId(value)
+    }
+}
+
+/// Writes MongoDB's relaxed Extended JSON for the value: `{"name": "Ada", "n": 1}`, `{"$oid": "..."}`, and so on, so a
+/// document can be printed and compared as text.
+///
+/// ```
+/// # use mongodb.{Bson, Document}
+/// let doc = Document.new().with("a", Bson.from(1)).with("b", Bson.Array([Bson.from("x"), Bson.Null].to_list()))
+/// assert_eq(format("{}", Bson.from(doc)).as_str(), "{{\"a\": 1, \"b\": [\"x\", null]}}")
+/// assert_eq(format("{}", Bson.Double(2.0)).as_str(), "2.0")
+/// ```
+Bson : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(extended_json(self).as_str())
+    }
+}
+
+Bson : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str(extended_json(self).as_str())
+    }
+}
+
+priv fn json_string(text: str): String {
+    let mut out = String.from("\"")
+    for c in text.chars() {
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if (c as u32) < 32 {
+            out.push_str(format("\\u{:04x}", c as u32).as_str())
+        } else {
+            out.push(c)
+        }
+    }
+    out.push('"')
+    out
+}
+
+priv fn double_text(x: f64): String {
+    if x != x {
+        return "{{\"$numberDouble\": \"NaN\"}}".to_string()
+    }
+    if x == f64.INFINITY {
+        return "{{\"$numberDouble\": \"Infinity\"}}".to_string()
+    }
+    if x == -f64.INFINITY {
+        return "{{\"$numberDouble\": \"-Infinity\"}}".to_string()
+    }
+    let text = format("{}", x)
+    if text.contains(".") || text.contains("e") || text.contains("E") {
+        text
+    } else {
+        format("{}.0", text)
+    }
+}
+
+priv fn extended_json(value: &Bson): String {
+    match *value {
+        Bson.Double(x) => double_text(x),
+        Bson.String(s) => json_string(s.as_str()),
+        Bson.Document(d) => document_json(&d),
+        Bson.Array(items) => {
+            let mut parts = List<String>.new()
+            for item in items.iter() {
+                parts.push(extended_json(&item))
+            }
+            format("[{}]", parts.join(", "))
+        }
+        Bson.Binary(subtype, data) => format(
+            "{{\"$binary\": {{\"base64\": \"{}\", \"subType\": \"{:02x}\"}}}}",
+            encoding.base64_encode(data.as_slice()),
+            subtype,
+        ),
+        Bson.ObjectId(id) => format("{{\"$oid\": \"{}\"}}", id.to_hex()),
+        Bson.Bool(b) => format("{}", b),
+        Bson.DateTime(ms) => format("{{\"$date\": {{\"$numberLong\": \"{}\"}}}}", ms),
+        Bson.Null => "null".to_string(),
+        Bson.Regex(pattern, flags) => format(
+            "{{\"$regularExpression\": {{\"pattern\": {}, \"options\": {}}}}}",
+            json_string(pattern.as_str()),
+            json_string(flags.as_str()),
+        ),
+        Bson.JavaScript(code) => format("{{\"$code\": {}}}", json_string(code.as_str())),
+        Bson.Int32(n) => format("{}", n),
+        Bson.Timestamp(t, i) => format("{{\"$timestamp\": {{\"t\": {}, \"i\": {}}}}}", t, i),
+        Bson.Int64(n) => format("{}", n),
+        Bson.Decimal128(bytes) => format("{{\"$numberDecimalBytes\": \"{}\"}}", hex(bytes.as_slice())),
+        Bson.MinKey => "{{\"$minKey\": 1}}".to_string(),
+        Bson.MaxKey => "{{\"$maxKey\": 1}}".to_string(),
+    }
+}
+
+priv fn document_json(doc: &Document): String {
+    let mut parts = List<String>.new()
+    for field in doc.fields.iter() {
+        parts.push(format("{}: {}", json_string(field.name.as_str()), extended_json(&field.value)))
+    }
+    format("{{{}}}", parts.join(", "))
+}
+
+/// One field of a document.
+struct Field : Clone, Eq {
+    name: String,
+    value: Bson,
+}
+
+/// A BSON document: fields in order, each name at most once (MG1). `with` builds one in a chain; `insert` replaces a
+/// field that exists and keeps its place.
+///
+/// ```
+/// # use mongodb.{Bson, Document}
+/// let mut doc = Document.new().with("name", Bson.from("Ada")).with("age", Bson.from(36))
+/// doc.insert("age", Bson.from(37))
+/// assert_eq(doc.keys(), ["name".to_string(), "age".to_string()].to_list())
+/// assert_eq(doc.get_i64("age"), Option.Some(37))
+/// assert_eq(Document.decode(doc.encode().unwrap().as_slice()).unwrap(), doc)
+/// ```
+struct Document : Clone, Eq {
+    priv fields: List<Field>,
+}
+
+Document {
+    /// An empty document.
+    ///
+    /// ```
+    /// # use mongodb.{Document}
+    /// assert(Document.new().is_empty())
+    /// ```
+    fn new(): Document {
+        Document { fields: List<Field>.new() }
+    }
+
+    /// The document with `name` set to `value`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert_eq(Document.new().with("a", Bson.from(1)).len(), 1)
+    /// ```
+    fn with(self, name: str, value: Bson): Document {
+        let mut doc = self
+        doc.insert(name, value)
+        doc
+    }
+
+    /// Sets `name` to `value`: in place when the field exists, at the end when it does not.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// let mut doc = Document.new()
+    /// doc.insert("a", Bson.from(1))
+    /// doc.insert("a", Bson.from(2))
+    /// assert_eq(doc.len(), 1)
+    /// ```
+    fn insert(&mut self, name: str, value: Bson) {
+        match self.position(name) {
+            Option.Some(i) => self.fields[i].value = value,
+            Option.None => self.fields.push(Field { name: name.to_string(), value: value }),
+        }
+    }
+
+    priv fn position(&self, name: str): Option<usize> {
+        for i in 0..self.fields.len() {
+            if self.fields[i].name.as_str() == name {
+                return Option.Some(i)
+            }
+        }
+        Option.None
+    }
+
+    /// Removes `name` and returns its value.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// let mut doc = Document.new().with("a", Bson.from(1))
+    /// assert_eq(doc.remove("a"), Option.Some(Bson.from(1)))
+    /// assert_eq(doc.remove("a"), Option.None)
+    /// ```
+    fn remove(&mut self, name: str): Option<Bson> {
+        match self.position(name) {
+            Option.Some(i) => Option.Some(self.fields.remove(i).value),
+            Option.None => Option.None,
+        }
+    }
+
+    /// The value of `name`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert_eq(Document.new().with("a", Bson.Null).get("a"), Option.Some(Bson.Null))
+    /// ```
+    fn get(&self, name: str): Option<Bson> {
+        for field in self.fields.iter() {
+            if field.name.as_str() == name {
+                return Option.Some(field.value.clone())
+            }
+        }
+        Option.None
+    }
+
+    /// Whether the document has the field `name`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert(Document.new().with("a", Bson.Null).contains("a"))
+    /// ```
+    fn contains(&self, name: str): bool {
+        for field in self.fields.iter() {
+            if field.name.as_str() == name {
+                return true
+            }
+        }
+        false
+    }
+
+    /// The text of the string field `name`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert_eq(Document.new().with("a", Bson.from("x")).get_str("a"), Option.Some("x".to_string()))
+    /// ```
+    fn get_str(&self, name: str): Option<String> {
+        match self.get(name) {
+            Option.Some(value) => value.as_str(),
+            Option.None => Option.None,
+        }
+    }
+
+    /// The integer field `name` (see `Bson.as_i64`).
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert_eq(Document.new().with("a", Bson.from(3)).get_i64("a"), Option.Some(3))
+    /// ```
+    fn get_i64(&self, name: str): Option<i64> {
+        match self.get(name) {
+            Option.Some(value) => value.as_i64(),
+            Option.None => Option.None,
+        }
+    }
+
+    /// The number field `name` as a float.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert_eq(Document.new().with("a", Bson.from(1.5)).get_f64("a"), Option.Some(1.5))
+    /// ```
+    fn get_f64(&self, name: str): Option<f64> {
+        match self.get(name) {
+            Option.Some(value) => value.as_f64(),
+            Option.None => Option.None,
+        }
+    }
+
+    /// The boolean field `name`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert_eq(Document.new().with("a", Bson.from(true)).get_bool("a"), Option.Some(true))
+    /// ```
+    fn get_bool(&self, name: str): Option<bool> {
+        match self.get(name) {
+            Option.Some(value) => value.as_bool(),
+            Option.None => Option.None,
+        }
+    }
+
+    /// The document field `name`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert(Document.new().with("a", Bson.from(Document.new())).get_document("a").is_some())
+    /// ```
+    fn get_document(&self, name: str): Option<Document> {
+        match self.get(name) {
+            Option.Some(value) => value.as_document(),
+            Option.None => Option.None,
+        }
+    }
+
+    /// The array field `name`.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert_eq(Document.new().with("a", Bson.Array(List<Bson>.new())).get_array("a"), Option.Some(List<Bson>.new()))
+    /// ```
+    fn get_array(&self, name: str): Option<List<Bson>> {
+        match self.get(name) {
+            Option.Some(value) => value.as_array(),
+            Option.None => Option.None,
+        }
+    }
+
+    /// The names, in order.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert_eq(Document.new().with("b", Bson.Null).with("a", Bson.Null).keys(), ["b".to_string(), "a".to_string()].to_list())
+    /// ```
+    fn keys(&self): List<String> {
+        let mut out = List<String>.new()
+        for field in self.fields.iter() {
+            out.push(field.name.clone())
+        }
+        out
+    }
+
+    /// The fields, in order.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// assert_eq(Document.new().with("a", Bson.Null).fields()[0].name.as_str(), "a")
+    /// ```
+    fn fields(&self): List<Field> {
+        self.fields.clone()
+    }
+
+    /// How many fields there are.
+    ///
+    /// ```
+    /// # use mongodb.{Document}
+    /// assert_eq(Document.new().len(), 0)
+    /// ```
+    fn len(&self): usize {
+        self.fields.len()
+    }
+
+    /// Whether there are no fields.
+    ///
+    /// ```
+    /// # use mongodb.{Document}
+    /// assert(Document.new().is_empty())
+    /// ```
+    fn is_empty(&self): bool {
+        self.fields.is_empty()
+    }
+
+    /// The BSON bytes. A name with a NUL character in it cannot be written and is a `Param` error, as is a regex
+    /// pattern or flags with one.
+    ///
+    /// ```
+    /// # use mongodb.{Bson, Document}
+    /// let bytes = Document.new().with("a", Bson.from(1)).encode().unwrap()
+    /// assert_eq(bytes, [12 as u8, 0, 0, 0, 16, 97, 0, 1, 0, 0, 0, 0].to_list())
+    /// assert(Document.new().with("a\0b", Bson.Null).encode().is_err())
+    /// ```
+    fn encode(&self): Result<List<u8>, DbError> {
+        let mut w = Writer.new()
+        write_document(&mut w, self)?
+        Result.Ok(w.bytes)
+    }
+
+    /// Reads a document that fills `bytes` exactly. A length that disagrees with the input, an unknown type, a string
+    /// without its NUL, or text that is not UTF-8 is a `Protocol` error.
+    ///
+    /// ```
+    /// # use mongodb.{Document}
+    /// assert_eq(Document.decode([5 as u8, 0, 0, 0, 0].to_list().as_slice()).unwrap(), Document.new())
+    /// assert(Document.decode([6 as u8, 0, 0, 0, 0].to_list().as_slice()).is_err())
+    /// assert(Document.decode([7 as u8, 0, 0, 0, 99, 0, 0].to_list().as_slice()).is_err())
+    /// ```
+    fn decode(bytes: [u8]): Result<Document, DbError> {
+        let mut r = Reader.new(bytes.to_list())
+        let doc = read_document(&mut r, 0)?
+        if r.remaining() != 0 {
+            return Result.Err(DbError.Protocol(format("{} bytes after the document", r.remaining())))
+        }
+        Result.Ok(doc)
+    }
+
+    /// Reads one document from the front of `reader` (MG2: an OP_MSG section holds documents back to back).
+    fn read(reader: &mut Reader): Result<Document, DbError> {
+        read_document(reader, 0)
+    }
+}
+
+/// The document as relaxed Extended JSON (see `Bson`'s `Display`).
+///
+/// ```
+/// # use mongodb.{Bson, Document}
+/// assert_eq(format("{}", Document.new().with("ok", Bson.from(1.0))).as_str(), "{{\"ok\": 1.0}}")
+/// ```
+Document : Display {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(document_json(self).as_str())
+    }
+}
+
+Document : Debug {
+    fn debug(&self, f: &mut Formatter) {
+        f.write_str(document_json(self).as_str())
+    }
+}
+
+/// A key or other C string: no NUL inside.
+priv fn write_name(w: &mut Writer, name: str): Result<(), DbError> {
+    if name.contains("\0") {
+        return Result.Err(DbError.Param(format("{:?} has a NUL character, which BSON cannot hold", name)))
+    }
+    w.cstr(name)
+    Result.Ok(())
+}
+
+priv fn write_string(w: &mut Writer, text: str) {
+    w.u32_le((text.len() + 1) as u32)
+    w.put(text.as_bytes())
+    w.u8(0)
+}
+
+priv fn write_document(w: &mut Writer, doc: &Document): Result<(), DbError> {
+    let start = w.len()
+    w.u32_le(0)
+    for field in doc.fields.iter() {
+        w.u8(field.value.tag())
+        write_name(w, field.name.as_str())?
+        write_value(w, &field.value)?
+    }
+    w.u8(0)
+    let length = (w.len() - start) as u32
+    w.patch_u32_le(start, length)
+    Result.Ok(())
+}
+
+priv fn write_value(w: &mut Writer, value: &Bson): Result<(), DbError> {
+    match *value {
+        Bson.Double(x) => w.f64_le(x),
+        Bson.String(s) => write_string(w, s.as_str()),
+        Bson.Document(d) => write_document(w, &d)?,
+        Bson.Array(items) => {
+            let start = w.len()
+            w.u32_le(0)
+            for i in 0..items.len() {
+                w.u8(items[i].tag())
+                w.cstr(i.to_string().as_str())
+                write_value(w, &items[i])?
+            }
+            w.u8(0)
+            let length = (w.len() - start) as u32
+            w.patch_u32_le(start, length)
+        }
+        Bson.Binary(subtype, data) => {
+            if subtype == 2 {
+                // The old binary subtype repeats the length inside.
+                w.u32_le((data.len() + 4) as u32)
+                w.u8(2)
+                w.u32_le(data.len() as u32)
+            } else {
+                w.u32_le(data.len() as u32)
+                w.u8(subtype)
+            }
+            w.put(data.as_slice())
+        }
+        Bson.ObjectId(id) => w.put(id.bytes.as_slice()),
+        Bson.Bool(b) => w.u8(if b { 1 } else { 0 }),
+        Bson.DateTime(ms) => w.u64_le(ms as u64),
+        Bson.Null => {}
+        Bson.Regex(pattern, flags) => {
+            write_name(w, pattern.as_str())?
+            write_name(w, flags.as_str())?
+        }
+        Bson.JavaScript(code) => write_string(w, code.as_str()),
+        Bson.Int32(n) => w.u32_le(n as u32),
+        Bson.Timestamp(t, i) => {
+            w.u32_le(i)
+            w.u32_le(t)
+        }
+        Bson.Int64(n) => w.u64_le(n as u64),
+        Bson.Decimal128(bytes) => {
+            if bytes.len() != 16 {
+                return Result.Err(DbError.Param("a decimal128 has 16 bytes".to_string()))
+            }
+            w.put(bytes.as_slice())
+        }
+        Bson.MinKey => {}
+        Bson.MaxKey => {}
+    }
+    Result.Ok(())
+}
+
+priv fn malformed(what: str): DbError {
+    DbError.Protocol(format("malformed BSON: {}", what))
+}
+
+/// A document nested deeper than this is refused rather than read with ever deeper recursion.
+priv const MAX_DEPTH: usize = 100
+
+priv fn read_length(r: &mut Reader): Result<usize, DbError> {
+    let length = r.u32_le()? as i32
+    if length < 5 || (length - 4) as usize > r.remaining() {
+        return Result.Err(
+            malformed(format("a length of {} does not fit the {} bytes left", length, r.remaining() + 4).as_str()),
+        )
+    }
+    Result.Ok(length as usize)
+}
+
+priv fn read_document(r: &mut Reader, depth: usize): Result<Document, DbError> {
+    let mut doc = Document.new()
+    let fields = read_fields(r, depth)?
+    for (name, value) in fields.into_iter() {
+        doc.fields.push(Field { name: name, value: value })
+    }
+    Result.Ok(doc)
+}
+
+/// The fields of a document or an array, whose length comes first.
+priv fn read_fields(r: &mut Reader, depth: usize): Result<List<(String, Bson)>, DbError> {
+    if depth > MAX_DEPTH {
+        return Result.Err(malformed("documents are nested too deeply"))
+    }
+    let start = r.position()
+    let length = read_length(r)?
+    let end = start + length
+    let mut out = List<(String, Bson)>.new()
+    loop {
+        if r.position() >= end {
+            return Result.Err(malformed("a document does not end with a NUL"))
+        }
+        let tag = r.u8()?
+        if tag == 0 {
+            break
+        }
+        let name = r.cstr()?
+        let value = read_value(r, tag, depth)?
+        out.push((name, value))
+    }
+    if r.position() != end {
+        return Result.Err(malformed("a document's length disagrees with its fields"))
+    }
+    Result.Ok(out)
+}
+
+priv fn read_string(r: &mut Reader): Result<String, DbError> {
+    let length = r.u32_le()? as usize
+    if length < 1 || length > r.remaining() {
+        return Result.Err(malformed("a string's length does not fit"))
+    }
+    let bytes = r.take(length)?
+    if bytes[length - 1] != 0 {
+        return Result.Err(malformed("a string does not end with a NUL"))
+    }
+    match String.from_utf8(bytes[0..length - 1].to_list()) {
+        Result.Ok(text) => Result.Ok(text),
+        Result.Err(_) => Result.Err(malformed("a string is not UTF-8")),
+    }
+}
+
+priv fn read_value(r: &mut Reader, tag: u8, depth: usize): Result<Bson, DbError> {
+    if tag == 1 {
+        return Result.Ok(Bson.Double(r.f64_le()?))
+    }
+    if tag == 2 || tag == 14 {
+        return Result.Ok(Bson.String(read_string(r)?))
+    }
+    if tag == 3 {
+        return Result.Ok(Bson.Document(read_document(r, depth + 1)?))
+    }
+    if tag == 4 {
+        let mut items = List<Bson>.new()
+        for (_name, value) in read_fields(r, depth + 1)?.into_iter() {
+            items.push(value)
+        }
+        return Result.Ok(Bson.Array(items))
+    }
+    if tag == 5 {
+        let length = r.u32_le()? as usize
+        let subtype = r.u8()?
+        if length > r.remaining() {
+            return Result.Err(malformed("binary data's length does not fit"))
+        }
+        let mut data = r.take(length)?
+        if subtype == 2 && data.len() >= 4 {
+            let tail = data[4..data.len()].to_list()
+            data = tail
+        }
+        return Result.Ok(Bson.Binary(subtype, data))
+    }
+    if tag == 6 || tag == 10 {
+        return Result.Ok(Bson.Null)
+    }
+    if tag == 7 {
+        return Result.Ok(Bson.ObjectId(ObjectId { bytes: r.take(12)? }))
+    }
+    if tag == 8 {
+        let b = r.u8()?
+        if b > 1 {
+            return Result.Err(malformed(format("a boolean is {}", b).as_str()))
+        }
+        return Result.Ok(Bson.Bool(b == 1))
+    }
+    if tag == 9 {
+        return Result.Ok(Bson.DateTime(r.u64_le()? as i64))
+    }
+    if tag == 11 {
+        let pattern = r.cstr()?
+        let flags = r.cstr()?
+        return Result.Ok(Bson.Regex(pattern, flags))
+    }
+    if tag == 13 {
+        return Result.Ok(Bson.JavaScript(read_string(r)?))
+    }
+    if tag == 16 {
+        return Result.Ok(Bson.Int32(r.u32_le()? as i32))
+    }
+    if tag == 17 {
+        let increment = r.u32_le()?
+        let seconds = r.u32_le()?
+        return Result.Ok(Bson.Timestamp(seconds, increment))
+    }
+    if tag == 18 {
+        return Result.Ok(Bson.Int64(r.u64_le()? as i64))
+    }
+    if tag == 19 {
+        return Result.Ok(Bson.Decimal128(r.take(16)?))
+    }
+    if tag == 255 {
+        return Result.Ok(Bson.MinKey)
+    }
+    if tag == 127 {
+        return Result.Ok(Bson.MaxKey)
+    }
+    Result.Err(malformed(format("unknown type 0x{:02x}", tag).as_str()))
+}

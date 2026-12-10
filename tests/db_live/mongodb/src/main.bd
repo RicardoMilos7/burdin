@@ -1,0 +1,172 @@
+// The mongodb driver against a real MongoDB server (spec/databases.md, MG1-MG9). tests/check_databases.py runs it with
+// BURDIN_TEST_MONGODB set to a URL of a user that may drop and create collections in database `burdin`; the output is
+// compared with tests/db_live/mongodb.out.
+
+use db.{DbError, Pool, PoolConfig, Session}
+use mongodb
+use mongodb.{Bson, Client, Config, Document, FindOptions, ObjectId}
+
+fn doc(): Document {
+    Document.new()
+}
+
+fn op(name: str, value: Bson): Document {
+    Document.new().with(name, value)
+}
+
+fn names(docs: &List<Document>): String {
+    let mut out = List<String>.new()
+    for d in docs.iter() {
+        out.push(d.get_str("name") orelse "?".to_string())
+    }
+    out.join(",")
+}
+
+fn main(): Result<()> {
+    let url = env.get("BURDIN_TEST_MONGODB").expect("BURDIN_TEST_MONGODB is not set")
+    let mut client = mongodb.connect(url.as_str())?
+    client.use_database("burdin")
+    println("connected: wire version at least 6: {}", client.max_wire_version() >= 6)
+    client.drop_collection("people")?
+    client.drop_collection("people")?
+    println("dropped twice: ok")
+
+    // inserts, every BSON type through a round trip (MG1, MG6)
+    let id = ObjectId.parse("65a1b2c3d4e5f60718293a4b")?
+    let everything = doc()
+        .with("_id", Bson.from(id.clone()))
+        .with("name", Bson.from("Ada ✓"))
+        .with("age", Bson.from(36))
+        .with("big", Bson.Int64(9007199254740993))
+        .with("score", Bson.from(9.5))
+        .with("whole", Bson.from(2.0))
+        .with("admin", Bson.from(true))
+        .with("nothing", Bson.Null)
+        .with("tags", Bson.Array([Bson.from("x"), Bson.from(1), Bson.from(doc().with("k", Bson.from("v")))].to_list()))
+        .with("photo", Bson.Binary(0, [0 as u8, 1, 255].to_list()))
+        .with("uuid", Bson.Binary(4, [1 as u8; 16].to_list()))
+        .with("born", Bson.DateTime(-4102444800000))
+        .with("pattern", Bson.Regex("^a.*".to_string(), "i".to_string()))
+        .with("low", Bson.MinKey)
+        .with("high", Bson.MaxKey)
+        .with("nested", Bson.from(doc().with("deep", Bson.from(doc().with("deeper", Bson.from(1))))))
+    let inserted = client.insert_one("people", everything.clone())?
+    println("inserted id: {}", inserted)
+    let back = client.find_one("people", op("_id", Bson.from(id.clone())))?.unwrap()
+    println("round trip equal: {}", back == everything)
+    println("read back: {}", back)
+
+    let mut many = List<Document>.new()
+    for (name, age) in [("Grace", 45), ("Linus", 21), ("Margaret", 33), ("Alan", 41)] {
+        many.push(doc().with("name", Bson.from(name)).with("age", Bson.from(age)))
+    }
+    let ids = client.insert_many("people", many)?
+    println("insert_many: {} ids, all object ids: {}", ids.len(), ids.iter().all(|b| b.as_object_id().is_some()))
+
+    // queries and cursors (MG5)
+    let mut options = FindOptions.new()
+    options.sort = Option.Some(op("age", Bson.from(1)))
+    options.projection = Option.Some(doc().with("name", Bson.from(1)).with("_id", Bson.from(0)))
+    let sorted = client.find_with("people", doc(), &options)?
+    println("sorted by age: {}", names(&sorted))
+    println("projected: {}", sorted[0])
+    let adults = client.find("people", op("age", Bson.from(op("$gte", Bson.from(40)))))?
+    println("age >= 40: {}", adults.len())
+    let mut paged = FindOptions.new()
+    paged.sort = Option.Some(op("name", Bson.from(1)))
+    paged.batch_size = 2
+    println("in batches of 2: {}", names(&client.find_with("people", doc(), &paged)?))
+    paged.skip = 1
+    paged.limit = 2
+    println("skip 1 limit 2: {}", names(&client.find_with("people", doc(), &paged)?))
+    println("missing: {:?}", client.find_one("people", op("name", Bson.from("nobody")))?)
+    println(
+        "count: {} {}",
+        client.count("people", doc())?,
+        client.count("people", op("age", Bson.from(op("$lt", Bson.from(30)))))?,
+    )
+
+    let group = doc()
+        .with("_id", Bson.Null)
+        .with("total", Bson.from(op("$sum", Bson.from("$age"))))
+        .with("n", Bson.from(op("$sum", Bson.from(1))))
+    let totals = client.aggregate(
+        "people",
+        [
+            op("$match", Bson.from(op("age", Bson.from(op("$lt", Bson.from(40)))))),
+            op("$group", Bson.from(group)),
+        ].to_list(),
+    )?
+    println("aggregate: {}", totals[0])
+
+    // updates and deletes (MG6)
+    let r = client.update_one("people", op("name", Bson.from("Linus")), op("$inc", Bson.from(op("age", Bson.from(1)))))?
+    println("update_one: {:?}", r)
+    let r = client.update_many("people", doc(), op("$set", Bson.from(op("seen", Bson.from(true)))))?
+    println("update_many: matched {} modified {}", r.matched, r.modified)
+    let r = client.upsert_one(
+        "people",
+        op("name", Bson.from("Barbara")),
+        op("$set", Bson.from(op("age", Bson.from(50)))),
+    )?
+    println(
+        "upsert: matched {} inserted an object id: {}",
+        r.matched,
+        (r.upserted_id orelse Bson.Null).as_object_id().is_some(),
+    )
+    let r = client.replace_one(
+        "people",
+        op("name", Bson.from("Barbara")),
+        doc().with("name", Bson.from("Barbara")).with("age", Bson.from(51)),
+    )?
+    println("replace: matched {} modified {}", r.matched, r.modified)
+    println(
+        "delete_one: {} delete_many: {}",
+        client.delete_one("people", op("name", Bson.from("Alan")))?,
+        client.delete_many("people", op("age", Bson.from(op("$gt", Bson.from(40)))))?,
+    )
+    println("left: {}", names(&client.find_with("people", doc(), &paged)?))
+
+    // errors (MG7)
+    println("index: {}", client.create_index("people", op("name", Bson.from(1)), true)?)
+    match client.insert_one("people", doc().with("name", Bson.from("Linus"))) {
+        Result.Ok(_) => println("duplicate: inserted"),
+        Result.Err(e) => println("duplicate: code={} unique={}", e.code(), e.is_unique_violation()),
+    }
+    match client.run_command(op("frobnicate", Bson.from(1))) {
+        Result.Ok(_) => println("unknown command: ok"),
+        Result.Err(e) => println("unknown command: code={} usable={}", e.code(), client.ping().is_ok()),
+    }
+    let mut bad = Config.parse(url.as_str())?
+    bad.password = Option.Some("wrong".to_string())
+    match Client.connect(&bad) {
+        Result.Ok(_) => println("wrong password: connected"),
+        Result.Err(e) => println(
+            "wrong password: auth={}",
+            match e {
+                DbError.Auth(_) => true,
+                _ => false,
+            },
+        ),
+    }
+    println("collections: {:?}", client.list_collections()?)
+
+    // a pool of MongoDB connections (MG9)
+    let mut settings = PoolConfig.new()
+    settings.max_size = 2
+    let pool = Pool.new(Config.parse(url.as_str())?, settings)
+    for _ in 0..3 {
+        let mut conn = pool.get()?
+        conn.conn().use_database("burdin")
+        let _ = conn.conn().insert_one("pooled", doc().with("n", Bson.from(1)))?
+    }
+    let mut conn = pool.get()?
+    conn.conn().use_database("burdin")
+    println("pooled: {} {:?}", conn.conn().count("pooled", doc())?, pool.status())
+    conn.conn().drop_collection("pooled")?
+    drop(conn)
+    pool.close()
+    client.drop_collection("people")?
+    client.close()
+    Result.Ok(())
+}

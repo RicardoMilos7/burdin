@@ -1,0 +1,8 @@
+use dbnet.{TlsMode, TlsOptions}
+
+// A MongoDB client: BSON, OP_MSG, and SCRAM-SHA-256 in pure Burdin (spec/databases.md, MG1-MG9).
+
+use bson
+use bson.{Bson, Document, Field, ObjectId}
+use client
+use client.{Client, Config, FindOptions, UpdateResult, connect}

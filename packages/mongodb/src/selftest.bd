@@ -1,0 +1,272 @@
+use db.{DbError, Pool, PoolConfig}
+use dbnet.{Reader, Writer}
+
+// The client against a scripted server on 127.0.0.1: OP_MSG framing, the handshake, cursors, and error replies, with
+// the commands the client sent (spec/databases.md, MG2-MG9).
+
+use bson.{Bson, Document}
+use client.{Client, Config, FindOptions}
+
+/// Reads one OP_MSG and returns its request id and body.
+priv fn read_message(conn: &mut net.TcpStream, pending: &mut List<u8>): Option<(u32, Document)> {
+    loop {
+        if pending.len() >= 4 {
+            let length =
+                (pending[0] as usize) |
+                ((pending[1] as usize) << 8) |
+                ((pending[2] as usize) << 16) |
+                ((pending[3] as usize) << 24)
+            if pending.len() >= length {
+                let mut r = Reader.new(pending[0..length].to_list())
+                let _ = r.u32_le().unwrap()
+                let request = r.u32_le().unwrap()
+                let _ = r.u32_le().unwrap()
+                let _ = r.u32_le().unwrap()
+                let _ = r.u32_le().unwrap()
+                let _ = r.u8().unwrap()
+                let body = Document.read(&mut r).unwrap()
+                let mut rest = List<u8>.new()
+                rest.extend_from_slice(pending[length..pending.len()])
+                *pending = rest
+                return Option.Some((request, body))
+            }
+        }
+        match conn.read(pending, 4096) {
+            Result.Ok(0) => return Option.None,
+            Result.Ok(_) => {}
+            Result.Err(_) => return Option.None,
+        }
+    }
+}
+
+priv fn write_message(conn: &mut net.TcpStream, response_to: u32, body: &Document) {
+    let encoded = body.encode().unwrap()
+    let mut w = Writer.new()
+    w.u32_le((21 + encoded.len()) as u32)
+    w.u32_le(9000 + response_to)
+    w.u32_le(response_to)
+    w.u32_le(2013)
+    w.u32_le(0)
+    w.u8(0)
+    w.put(encoded.as_slice())
+    let _ = conn.write_all(w.bytes.as_slice())
+}
+
+/// Serves one connection: reads a command for each reply and answers it. Returns each command as Extended JSON
+/// without its `$db` (which is recorded as a `db=` prefix).
+priv fn serve(listener: &net.TcpListener, replies: &List<Document>): List<String> {
+    let (conn, _) = listener.accept().unwrap()
+    let mut conn = conn
+    let mut pending = List<u8>.new()
+    let mut seen = List<String>.new()
+    for reply in replies.iter() {
+        match read_message(&mut conn, &mut pending) {
+            Option.Some((request, body)) => {
+                let mut body = body
+                let database = body.remove("$db").unwrap().as_str().unwrap()
+                let _ = body.remove("client")
+                seen.push(format("db={} {}", database, body))
+                write_message(&mut conn, request, &reply)
+            }
+            Option.None => break,
+        }
+    }
+    let mut scratch = List<u8>.new()
+    loop {
+        match conn.read(&mut scratch, 1024) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => {}
+            Result.Err(_) => break,
+        }
+    }
+    let _ = conn.close()
+    seen
+}
+
+priv fn scripted<F: Fn(&Config): String>(replies: List<Document>, body: F): (String, List<String>) {
+    let listener = net.TcpListener.bind("127.0.0.1:0").unwrap()
+    let port = listener.local_addr().unwrap().port()
+    let mut config = Config.new()
+    config.hosts = [("127.0.0.1".to_string(), port)].to_list()
+    config.database = "shop".to_string()
+    config.io_timeout = Option.Some(Duration.from_secs(5))
+    let seen = Mutex.new(List<String>.new())
+    let mut out = String.new()
+    task.scope(|s| {
+        s.spawn(|| {
+            let commands = serve(&listener, &replies)
+            seen.lock(|list| {
+                for c in commands.iter() {
+                    list.push(c.clone())
+                }
+            })
+        })
+        out = body(&config)
+    })
+    let commands = seen.lock(|list| {
+        let mut copy = List<String>.new()
+        for c in list.iter() {
+            copy.push(c.clone())
+        }
+        copy
+    })
+    (out, commands)
+}
+
+priv fn hello(wire: i32): Document {
+    Document
+        .new()
+        .with("isWritablePrimary", Bson.from(true))
+        .with("maxWireVersion", Bson.from(wire))
+        .with("maxBsonObjectSize", Bson.from(16777216))
+        .with("maxWriteBatchSize", Bson.from(2))
+        .with("ok", Bson.from(1.0))
+}
+
+priv fn ok(): Document {
+    Document.new().with("ok", Bson.from(1.0))
+}
+
+priv fn person(name: str): Bson {
+    Bson.from(Document.new().with("name", Bson.from(name)))
+}
+
+priv fn cursor(id: i64, key: str, docs: List<Bson>): Document {
+    let c = Document.new().with("id", Bson.Int64(id)).with("ns", Bson.from("shop.people")).with(key, Bson.Array(docs))
+    Document.new().with("cursor", Bson.from(c)).with("ok", Bson.from(1.0))
+}
+
+test "the handshake, then find follows the cursor with getMore" {
+    let mut script = List<Document>.new()
+    script.push(hello(25))
+    script.push(cursor(77, "firstBatch", [person("Ada"), person("Alan")].to_list()))
+    script.push(cursor(0, "nextBatch", [person("Grace")].to_list()))
+    let (out, seen) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let mut options = FindOptions.new()
+        options.batch_size = 2
+        let docs = client.find_with("people", Document.new(), &options).unwrap()
+        let wire = client.max_wire_version()
+        client.close()
+        format("wire={} {}", wire, docs.len())
+    })
+    assert_eq(out.as_str(), "wire=25 3")?
+    assert_eq(seen[0].as_str(), "db=admin {{\"hello\": 1, \"helloOk\": true}}")?
+    assert_eq(seen[1].as_str(), "db=shop {{\"find\": \"people\", \"filter\": {{}}, \"batchSize\": 2}}")?
+    assert_eq(seen[2].as_str(), "db=shop {{\"getMore\": 77, \"collection\": \"people\", \"batchSize\": 2}}")?
+}
+
+test "inserts are split by the server's batch size and get ids first" {
+    let mut script = List<Document>.new()
+    script.push(hello(25))
+    script.push(ok().with("n", Bson.from(2)))
+    script.push(ok().with("n", Bson.from(1)))
+    let (out, seen) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let mut docs = List<Document>.new()
+        docs.push(Document.new().with("_id", Bson.from(1)))
+        docs.push(Document.new().with("_id", Bson.from(2)))
+        docs.push(Document.new().with("name", Bson.from("new")))
+        let ids = client.insert_many("people", docs).unwrap()
+        client.close()
+        format("{} {} {}", ids.len(), ids[0], ids[2].type_name())
+    })
+    assert_eq(out.as_str(), "3 1 objectId")?
+    assert_eq(seen.len(), 3)?
+    assert(seen[1].contains("\"documents\": [{{\"_id\": 1}}, {{\"_id\": 2}}]"))?
+    assert(seen[2].starts_with("db=shop {{\"insert\": \"people\", \"documents\": [{{\"_id\": {{\"$oid\": "))?
+    assert(seen[2].contains("\"name\": \"new\""))?
+}
+
+test "a failed command and a write error become server errors with the code" {
+    let mut script = List<Document>.new()
+    script.push(hello(25))
+    script.push(
+        Document
+            .new()
+            .with("ok", Bson.from(0.0))
+            .with("errmsg", Bson.from("no such command: 'frob'"))
+            .with("code", Bson.from(59))
+            .with("codeName", Bson.from("CommandNotFound")),
+    )
+    let write_error = Document
+        .new()
+        .with("index", Bson.from(0))
+        .with("code", Bson.from(11000))
+        .with("errmsg", Bson.from("E11000 duplicate key error"))
+    script.push(ok().with("n", Bson.from(0)).with("writeErrors", Bson.Array([Bson.from(write_error)].to_list())))
+    script.push(Document.new().with("ok", Bson.from(1.0)))
+    let (out, _) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let command = client.run_command(Document.new().with("frob", Bson.from(1))).unwrap_err()
+        let duplicate = client.insert_one("people", Document.new().with("_id", Bson.from(1))).unwrap_err()
+        let dropped = client.drop_collection("people").is_ok()
+        client.close()
+        format("{} | {} unique={} | dropped={}", command, duplicate.code(), duplicate.is_unique_violation(), dropped)
+    })
+    assert_eq(
+        out.as_str(),
+        "server error 59: CommandNotFound: no such command: 'frob' | 11000 unique=true | dropped=true",
+    )?
+}
+
+test "an update reports what it matched and what an upsert inserted" {
+    let mut script = List<Document>.new()
+    script.push(hello(25))
+    let upserted = Document.new().with("index", Bson.from(0)).with("_id", Bson.from("page"))
+    script.push(
+        ok()
+            .with("n", Bson.from(1))
+            .with("nModified", Bson.from(0))
+            .with("upserted", Bson.Array([Bson.from(upserted)].to_list())),
+    )
+    script.push(ok().with("n", Bson.from(3)))
+    let (out, seen) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let update = Document.new().with("$inc", Bson.from(Document.new().with("hits", Bson.from(1))))
+        let r = client.upsert_one("pages", Document.new().with("_id", Bson.from("page")), update).unwrap()
+        let deleted = client.delete_many("pages", Document.new()).unwrap()
+        client.close()
+        format("{:?} deleted={}", r, deleted)
+    })
+    assert_eq(out.as_str(), "UpdateResult {{ matched: 0, modified: 0, upserted_id: Some(\"page\") }} deleted=3")?
+    assert_eq(
+        seen[1].as_str(),
+        "db=shop {{\"update\": \"pages\", \"updates\": [{{\"q\": {{\"_id\": \"page\"}}, \"u\": {{\"$inc\": {{\"hits\": 1}}}}, \"multi\": false, \"upsert\": true}}]}}",
+    )?
+    assert_eq(seen[2].as_str(), "db=shop {{\"delete\": \"pages\", \"deletes\": [{{\"q\": {{}}, \"limit\": 0}}]}}")?
+}
+
+test "a server older than MongoDB 3.6 is refused" {
+    let mut script = List<Document>.new()
+    script.push(hello(5))
+    let (out, _) = scripted(script, |config| {
+        match Client.connect(config) {
+            Result.Ok(client) => {
+                client.close()
+                "connected".to_string()
+            }
+            Result.Err(DbError.Unsupported(text)) => text,
+            Result.Err(e) => e.to_string(),
+        }
+    })
+    assert_eq(out.as_str(), "the server's wire version is 5; MongoDB 3.6 or later is needed")?
+}
+
+test "a pool holds MongoDB connections and pings an idle one" {
+    let mut script = List<Document>.new()
+    script.push(hello(25))
+    script.push(ok().with("n", Bson.from(1)))
+    script.push(ok().with("n", Bson.from(1)))
+    let (out, _) = scripted(script, |config| {
+        let pool = Pool.new((*config).clone(), PoolConfig.new())
+        for _ in 0..2 {
+            let mut conn = pool.get().unwrap()
+            let _ = conn.conn().insert_one("t", Document.new().with("_id", Bson.from(1))).unwrap()
+        }
+        let status = pool.status()
+        pool.close()
+        format("open={}", status.open)
+    })
+    assert_eq(out.as_str(), "open=1")?
+}
