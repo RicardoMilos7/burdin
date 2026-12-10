@@ -836,7 +836,8 @@ fn map_span(program: &Program, example: &DocExample, span: Span) -> Span {
 /// padding) points at the start of the example's fence line.
 fn map_byte(program: &Program, example: &DocExample, offset: u32) -> u32 {
     let (line, within) = program.locate(offset);
-    let Some(j) = program.line_of[line] else { return example.fence.0 };
+    // The end of the file (a diagnostic at the end of input) is past the last line: it maps like a generated line.
+    let Some(Some(j)) = program.line_of.get(line).copied() else { return example.fence.0 };
     let doc_line = &example.lines[j];
     // The hidden-line marker was removed after the line's indentation, so a column past the indentation moves by
     // the marker's length.
@@ -924,6 +925,8 @@ mod tests {
         // A diagnostic on each statement maps back to the byte range of its doc line.
         assert_eq!(map_byte(&program, &case, program.line_starts[3]), 20);
         assert_eq!(map_byte(&program, &case, program.line_starts[4]), 30);
+        // The end of the generated text (where an "unexpected end of input" points) maps to the fence.
+        assert_eq!(map_byte(&program, &case, program.text.len() as u32), case.fence.0);
     }
 
     #[test]

@@ -1,0 +1,129 @@
+// Connection settings (spec/databases.md, MY1).
+
+use client.{Client}
+use db.{Connector, DbError, DbUrl}
+use dbnet.{TlsMode, TlsOptions}
+
+/// How to reach a server and log in. `Config.parse(url)` reads a `mysql://` or `mariadb://` URL; `Config.new()` gives
+/// the defaults, and each field may be changed after it. A `Config` is a `db.Connector`.
+///
+/// ```
+/// # use mysql.{Config}
+/// let config = Config.parse("mysql://app:pw@db.example:3307/shop?ssl-mode=required").unwrap()
+/// assert_eq(config.host.as_str(), "db.example")
+/// assert_eq(config.port, 3307)
+/// assert_eq(config.database.as_str(), "shop")
+/// ```
+struct Config : Clone, Debug {
+    host: String,
+    port: u16,
+    user: String,
+    password: Option<String>,
+    /// The default database; empty for none.
+    database: String,
+    tls: TlsOptions,
+    connect_timeout: Duration,
+    /// How long one read or write may wait for the server. `None` waits as long as a query takes.
+    io_timeout: Option<Duration>,
+    /// How many prepared statements each connection keeps (MY5); 0 prepares and closes every statement.
+    statement_cache: usize,
+}
+
+Config {
+    /// `localhost:3306`, user `root`, no password, TLS when the server offers it (`ssl-mode=preferred`), 10 seconds to
+    /// connect, and 100 cached statements.
+    ///
+    /// ```
+    /// # use mysql.{Config}
+    /// assert_eq(Config.new().port, 3306)
+    /// ```
+    fn new(): Config {
+        Config {
+            host: "localhost".to_string(),
+            port: 3306,
+            user: "root".to_string(),
+            password: Option.None,
+            database: String.new(),
+            tls: TlsOptions.new(TlsMode.Prefer),
+            connect_timeout: Duration.from_secs(10),
+            io_timeout: Option.None,
+            statement_cache: 100,
+        }
+    }
+
+    /// Reads `mysql://user:password@host:port/database?options` (`mariadb://` too). The options are `ssl-mode`
+    /// (`disabled`, `preferred`, `required`, `verify_ca`, `verify_identity`; `sslmode` is accepted too), `ssl-ca`,
+    /// `connect_timeout` and `io_timeout` (seconds), and `statement_cache`.
+    ///
+    /// ```
+    /// # use mysql.{Config}
+    /// assert(Config.parse("postgres://h/d").is_err())
+    /// assert_eq(Config.parse("mariadb://h").unwrap().user.as_str(), "root")
+    /// ```
+    fn parse(url: str): Result<Config, DbError> {
+        let parsed = DbUrl.parse(url)?
+        if parsed.scheme != "mysql" && parsed.scheme != "mariadb" {
+            return Result.Err(DbError.InvalidUrl(format("the scheme is {:?}, not mysql", parsed.scheme)))
+        }
+        let mut config = Config.new()
+        if !parsed.host.is_empty() {
+            config.host = parsed.host.clone()
+        }
+        config.port = parsed.port orelse 3306
+        if !parsed.user.is_empty() {
+            config.user = parsed.user.clone()
+        }
+        config.password = parsed.password.clone()
+        config.database = parsed.database.clone()
+        for (key, value) in parsed.options.iter() {
+            let k = key.as_str()
+            if k == "ssl-mode" || k == "sslmode" || k == "ssl_mode" {
+                config.tls.mode = TlsMode.parse(value.as_str())?
+            } else if k == "ssl-ca" || k == "sslrootcert" {
+                config.tls.root_cert = Option.Some(value.clone())
+            } else if k == "connect_timeout" {
+                config.connect_timeout = Duration.from_secs(number(k, value.as_str())?)
+            } else if k == "io_timeout" {
+                config.io_timeout = Option.Some(Duration.from_secs(number(k, value.as_str())?))
+            } else if k == "statement_cache" {
+                config.statement_cache = number(k, value.as_str())? as usize
+            } else {
+                return Result.Err(DbError.InvalidUrl(format("unknown option {:?}", k)))
+            }
+        }
+        Result.Ok(config)
+    }
+}
+
+priv fn number(key: str, value: str): Result<u64, DbError> {
+    match u64.parse(value) {
+        Result.Ok(n) => Result.Ok(n),
+        Result.Err(_) => Result.Err(DbError.InvalidUrl(format("{} {:?} is not a number", key, value))),
+    }
+}
+
+/// Opens a connection.
+///
+/// ```
+/// # use mysql.{Config}
+/// let mut config = Config.new()
+/// config.port = 1
+/// assert(config.connect().is_err())
+/// ```
+Config : Connector {
+    type Conn = Client
+
+    fn connect(&self): Result<Client, DbError> {
+        Client.connect(self)
+    }
+}
+
+/// Opens a connection to the server a `mysql://` URL names.
+///
+/// ```
+/// # use mysql
+/// assert(mysql.connect("mysql://127.0.0.1:1/x?ssl-mode=disabled").is_err())
+/// ```
+fn connect(url: str): Result<Client, DbError> {
+    Client.connect(&Config.parse(url)?)
+}

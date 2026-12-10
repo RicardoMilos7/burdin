@@ -1,0 +1,174 @@
+// The mysql driver against a real MySQL or MariaDB server (spec/databases.md, MY1-MY9). tests/check_databases.py
+// runs it with BURDIN_TEST_MYSQL set to a URL of a user that may create tables and users; the output is compared with
+// tests/db_live/mysql.out, the same for both servers.
+
+use db.{Connection, DbError, Pool, PoolConfig, Value}
+use mysql
+use mysql.{Config, TlsMode}
+
+fn none(): List<Value> {
+    List<Value>.new()
+}
+
+fn show(rows: &db.Rows): String {
+    let mut out = List<String>.new()
+    for row in rows.rows.iter() {
+        out.push(format("{:?}", row.values))
+    }
+    out.join(" ")
+}
+
+fn main(): Result<()> {
+    let url = env.get("BURDIN_TEST_MYSQL").expect("BURDIN_TEST_MYSQL is not set")
+    let mut client = mysql.connect(url.as_str())?
+    println("connected: {}", !client.server_version().is_empty())
+    client.batch(
+        "DROP TABLE IF EXISTS burdin_people; CREATE TABLE burdin_people (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL UNIQUE, age TINYINT, visits INT UNSIGNED, big BIGINT UNSIGNED, score DOUBLE, ratio FLOAT, balance DECIMAL(10,2), photo BLOB, born DATE, seen DATETIME(6), lasted TIME) CHARACTER SET utf8mb4",
+    )?
+
+    // a prepared insert with every kind of parameter (MY4, MY5)
+    let done = client.execute(
+        "INSERT INTO burdin_people (name, age, visits, big, score, ratio, balance, photo, born, seen, lasted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            Value.from("Ada ✓"),
+            Value.Int(36),
+            Value.Int(4000000000),
+            Value.from("18446744073709551615"),
+            Value.Float(9.5),
+            Value.Float(0.25),
+            Value.from("12.50"),
+            Value.Bytes([0 as u8, 1, 255].to_list()),
+            Value.from("1815-12-10"),
+            Value.from("2025-12-10 13:05:09.123456"),
+            Value.from("-838:59:59"),
+        ]
+            .to_list()
+            .as_slice(),
+    )?
+    println("insert: affected {} id {:?}", done.rows_affected, done.last_insert_id)
+    let more = client.execute(
+        "INSERT INTO burdin_people (name, age) VALUES ('Alan', 41), ('Grace', NULL)",
+        none().as_slice(),
+    )?
+    println("text insert: affected {} id {:?}", more.rows_affected, more.last_insert_id)
+
+    // the same row through the binary protocol (with a parameter) and the text protocol (without)
+    let select = "SELECT id, name, age, visits, big, score, ratio, balance, photo, born, seen, lasted, NULL FROM burdin_people WHERE "
+    let binary = client.query(format("{}name = ?", select).as_str(), [Value.from("Ada ✓")].to_list().as_slice())?
+    println("binary: {}", show(&binary))
+    let text = client.query(format("{}id = 1", select).as_str(), none().as_slice())?
+    println("text:   {}", show(&text))
+    println("columns: {}", text.columns().join(","))
+
+    // the statement cache (MY5)
+    for i in 0..5 {
+        let _ = client.query(
+            "SELECT name FROM burdin_people WHERE age > ? ORDER BY id",
+            [Value.Int(i as i64)].to_list().as_slice(),
+        )?
+    }
+    let (size, hits, misses) = client.cache_stats()
+    println("cache: size {} hits {} misses {}", size, hits, misses)
+
+    // errors keep the connection (MY6)
+    match client.execute("INSERT INTO burdin_people (name) VALUES (?)", [Value.from("Alan")].to_list().as_slice()) {
+        Result.Ok(_) => println("duplicate accepted?"),
+        Result.Err(failure) => println(
+            "duplicate: unique={} code={} broken={}",
+            failure.is_unique_violation(),
+            failure.code(),
+            client.is_broken(),
+        ),
+    }
+    match client.query("SELEC 1", none().as_slice()) {
+        Result.Ok(_) => println("syntax accepted?"),
+        Result.Err(failure) => println("syntax: {}", failure.code()),
+    }
+    match client.query("SELECT ? + ?", [Value.Int(1)].to_list().as_slice()) {
+        Result.Ok(_) => println("count accepted?"),
+        Result.Err(failure) => println("parameter count: {}", failure),
+    }
+    println("still works: {}", client.query_one("SELECT 1 + ?", [Value.Int(1)].to_list().as_slice())?.int(0)?)
+
+    // transactions (MY7)
+    client.begin()?
+    let deleted = client.execute("DELETE FROM burdin_people", none().as_slice())?
+    println("deleted {} in transaction: {}", deleted.rows_affected, client.in_transaction())
+    client.rollback()?
+    println(
+        "after rollback: {} rows, in transaction: {}",
+        client.query_one("SELECT count(*) FROM burdin_people", none().as_slice())?.int(0)?,
+        client.in_transaction(),
+    )
+    let failed = db.transaction(&mut client, |tx| {
+        tx.execute("UPDATE burdin_people SET age = 0", none().as_slice())?
+        tx.execute("INSERT INTO burdin_people (name) VALUES (?)", [Value.from("Ada ✓")].to_list().as_slice())?
+        db.ok(())
+    })
+    println(
+        "failed transaction: {} ages kept: {}",
+        failed.is_err(),
+        client.query_one("SELECT sum(age) FROM burdin_people", none().as_slice())?.int(0)?,
+    )
+
+    // several statements and several result sets in one batch (MY4)
+    client.batch("SET @a = 1; SET @b = 2; SELECT @a + @b")?
+    let first = client.query("SELECT @a + @b AS total", none().as_slice())?
+    println("batch variables: {}", first.rows[0].int_named("total")?)
+
+    // a pool shared by tasks (MY9)
+    let mut config = PoolConfig.new()
+    config.max_size = 3
+    let pool = Pool.new(Config.parse(url.as_str())?, config)
+    let total = AtomicI64.new(0)
+    task.scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                let mut conn = pool.get().unwrap()
+                let row = conn
+                    .query_one(
+                        "SELECT count(*) FROM burdin_people WHERE age IS NOT NULL AND id > ?",
+                        [Value.Int(0)].to_list().as_slice(),
+                    )
+                    .unwrap()
+                let _ = total.fetch_add(row.int(0).unwrap())
+            })
+        }
+    })
+    println("pool: total {} open <= 3: {}", total.load(), pool.status().open <= 3)
+
+    // a value larger than one network read, both ways
+    let big = "x".repeat(300000)
+    let echoed = client.query_one("SELECT CAST(? AS CHAR)", [Value.from(big.as_str())].to_list().as_slice())?
+    println("big value: {}", echoed.text(0)?.len())
+
+    // TLS, then a new user whose first login has nothing cached: over TLS it sends the password, without TLS it
+    // encrypts it with the server's RSA key (MY3)
+    let mut secure_config = Config.parse(url.as_str())?
+    secure_config.tls.mode = TlsMode.Require
+    let secure = mysql.Client.connect(&secure_config)?
+    println("tls: {}", secure.is_tls())
+    client.batch("DROP USER IF EXISTS 'burdin_plain'@'%'; CREATE USER 'burdin_plain'@'%' IDENTIFIED BY 'plain pass'")?
+    let mut plain_config = Config.parse(url.as_str())?
+    plain_config.user = "burdin_plain".to_string()
+    plain_config.password = Option.Some("plain pass".to_string())
+    plain_config.database = String.new()
+    plain_config.tls.mode = TlsMode.Disable
+    let mut plain = mysql.Client.connect(&plain_config)?
+    println(
+        "plain login: tls={} answer={}",
+        plain.is_tls(),
+        plain.query_one("SELECT 6 * 7", none().as_slice())?.int(0)?,
+    )
+    plain_config.password = Option.Some("wrong".to_string())
+    match mysql.Client.connect(&plain_config) {
+        Result.Ok(_) => println("wrong password accepted?"),
+        Result.Err(failure) => match failure {
+            DbError.Auth(_) => println("wrong password: auth error"),
+            other => println("wrong password: {}", other),
+        }
+    }
+    client.batch("DROP USER 'burdin_plain'@'%'; DROP TABLE burdin_people")?
+    client.close()
+    Result.Ok(())
+}

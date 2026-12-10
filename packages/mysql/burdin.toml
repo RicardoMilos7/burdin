@@ -1,0 +1,8 @@
+[package]
+name = "mysql"
+version = "0.1.0"
+edition = "2027"
+
+# The MySQL client/server protocol (MySQL 5.7 and later, MariaDB 10.2 and later) in pure Burdin (spec/databases.md,
+# MY1-MY9). TLS goes through `dbnet` and the `tls` package, so a program that uses this package links OpenSSL 3 on
+# Linux and macOS.
