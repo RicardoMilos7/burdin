@@ -1,3 +1,9 @@
+use std.atomic.AtomicUsize
+use std.marker.{Send, Sync}
+use std.sort.sort_by
+use std.sync.Mutex
+use std.task
+
 // Protocol Buffers runtime, `.proto` parser, and code generator (issue #539).
 //
 // Provides:
@@ -15,11 +21,6 @@ use parser
 use parser.{EnumDef, EnumValue, FieldDef, FieldLabel, MessageDef, OneofDef, ProtoFile, ProtoOption, Syntax, parse_proto}
 use proto_json
 use proto_json.{JsonReader, JsonWriter, base64_decode, base64_encode, snake_to_lower_camel, snake_to_pascal}
-use std.atomic.AtomicUsize
-use std.marker.{Send, Sync}
-use std.sort.sort_by
-use std.sync.Mutex
-use std.task
 use wire
 use wire.{
     DEFAULT_MAX_DEPTH,

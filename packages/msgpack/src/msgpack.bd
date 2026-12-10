@@ -1,3 +1,9 @@
+use std.atomic.AtomicUsize
+use std.marker.{Send, Sync}
+use std.sort.sort_by
+use std.sync.Mutex
+use std.task
+
 // MessagePack reader and writer on the serialization framework (issue #537).
 //
 // Supports every MessagePack type (nil, bool, all integer widths, float32/64,
@@ -8,11 +14,6 @@
 
 use reader
 use reader.{Reader, StreamReader}
-use std.atomic.AtomicUsize
-use std.marker.{Send, Sync}
-use std.sort.sort_by
-use std.sync.Mutex
-use std.task
 use types
 use types.{EncodeMode, Ext, Limits, Timestamp, Value}
 use writer

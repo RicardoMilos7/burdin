@@ -1,3 +1,9 @@
+use std.atomic.AtomicUsize
+use std.marker.{Send, Sync}
+use std.sort.sort_by
+use std.sync.Mutex
+use std.task
+
 // CBOR (RFC 8949) reader and writer on the serialization framework (issue #538).
 //
 // Supports major types 0-7, indefinite-length strings/arrays/maps, semantic tags
@@ -10,11 +16,6 @@ use float16
 use float16.{f16_to_f32, f16_to_f64, f32_to_f16, f64_to_f16_exact, f64_to_f32_exact}
 use reader
 use reader.Reader
-use std.atomic.AtomicUsize
-use std.marker.{Send, Sync}
-use std.sort.sort_by
-use std.sync.Mutex
-use std.task
 use types
 use types.{
     EncodeMode,
