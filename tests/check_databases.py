@@ -58,7 +58,7 @@ EXPECTED = {
     "postgres": (["postgres.bd", "config.bd", "proto.bd", "client.bd"], 20),
     "mysql": (["mysql.bd", "config.bd", "proto.bd", "rsa.bd", "client.bd"], 30),
     "mssql": (["mssql.bd", "proto.bd", "client.bd", "selftest.bd"], 30),
-    "redis": (["redis.bd", "reply.bd", "client.bd", "selftest.bd"], 70),
+    "redis": (["redis.bd", "reply.bd", "client.bd", "script.bd", "selftest.bd"], 90),
     "mongodb": (["mongodb.bd", "bson.bd", "client.bd", "selftest.bd"], 70),
 }
 

@@ -86,8 +86,8 @@ The database packages (issue #269; `spec/databases.md`):
   (`packages/mysql/README.md`).
 - `mssql` — SQL Server's TDS 7.4 in pure Burdin: `sp_prepexec` statements, every data type, and transactions
   (`packages/mssql/README.md`).
-- `redis` — Redis and Valkey in pure Burdin: RESP3 and RESP2, pipelines, transactions, and pub/sub
-  (`packages/redis/README.md`).
+- `redis` — Redis and Valkey in pure Burdin: RESP3 and RESP2, pipelines, transactions, pub/sub, streams, and Lua
+  scripts (issue #556; `packages/redis/README.md`).
 - `mongodb` — MongoDB in pure Burdin: BSON, OP_MSG, SCRAM-SHA-256, cursors, and CRUD (`packages/mongodb/README.md`).
 
 Later libraries are added here, one folder each, as they are written.

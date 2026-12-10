@@ -13,14 +13,14 @@ dependencies = []
 name = "db"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:1ddcc6e974174e41e032e71c77db362e973bbbc695ca97b05b23b69a0e8fb861"
+checksum = "sha256:d7da30a0c9a1f5cba303e89426a835ec37f5f61cedf50e72b3552a5d2870da19"
 dependencies = []
 
 [[package]]
 name = "dbnet"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:9682f96f4a85b4173fbd01f260a0166fcb66a8ab7a27c8424b8306dfadb141fd"
+checksum = "sha256:5a5362bf826cb13dd0ead3404c81f380856baaec2a7cd4e731d6788dfee9268f"
 dependencies = ["crypto", "db", "tls"]
 
 [[package]]
@@ -32,8 +32,8 @@ dependencies = []
 name = "redis"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:dce4b13d0b46193fa0148a1ca69b41201ff9f697e704ca26faf6dc929a83f42b"
-dependencies = ["db", "dbnet"]
+checksum = "sha256:c1abb053a8651e787767da45f807e4c567a476379f0c57e35772b53a6be2e1d7"
+dependencies = ["crypto", "db", "dbnet"]
 
 [[package]]
 name = "redis_live"

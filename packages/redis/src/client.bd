@@ -1,9 +1,10 @@
-// A connection to a Redis server (spec/databases.md, RD1-RD8).
+// A connection to a Redis server (spec/databases.md, RD1-RD10).
 
 use db.{Connector, DbError, DbUrl, Session}
 use dbnet.{Stream, TlsMode, TlsOptions}
 
 use reply.{Cmd, Reply, read_reply}
+use script.{Script}
 
 /// How to reach a server. `Config.parse(url)` reads a `redis://` or `rediss://` URL; `Config.new()` gives the defaults.
 /// A `Config` is a `db.Connector`, so a `db.Pool` can hold Redis connections (RD8).
@@ -161,6 +162,36 @@ Message {
     /// ```
     fn text(&self): String {
         String.from_utf8_lossy(self.payload.as_slice())
+    }
+}
+
+/// One entry of a stream (RD10): its ID and its field-value pairs, in the order they were added.
+///
+/// ```
+/// # use redis.{StreamEntry}
+/// let entry = StreamEntry { id: "1-0".to_string(), fields: [("temp".to_string(), "21".to_string())].to_list() }
+/// assert_eq(entry.get("temp"), Option.Some("21".to_string()))
+/// ```
+struct StreamEntry : Clone, Debug, Eq {
+    id: String,
+    fields: List<(String, String)>,
+}
+
+StreamEntry {
+    /// The value of the first field named `name`.
+    ///
+    /// ```
+    /// # use redis.{StreamEntry}
+    /// let entry = StreamEntry { id: "1-0".to_string(), fields: List<(String, String)>.new() }
+    /// assert(entry.get("temp").is_none())
+    /// ```
+    fn get(&self, name: str): Option<String> {
+        for (field, value) in self.fields.iter() {
+            if field.as_str() == name {
+                return Option.Some(value.clone())
+            }
+        }
+        Option.None
     }
 }
 
@@ -752,6 +783,178 @@ Client {
         self.integer(Cmd.new("PUBLISH").arg(channel).arg(message))
     }
 
+    /// `EVAL source numkeys key... arg...`: runs a Lua script and returns its reply (RD9).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn read(client: &mut Client): Option<String> {
+    ///     let keys = ["name".to_string()].to_list()
+    ///     client.eval("return redis.call('GET', KEYS[1])", keys.as_slice(), List<String>.new().as_slice()).unwrap().text()
+    /// }
+    /// ```
+    fn eval(&mut self, source: str, keys: [String], args: [String]): Result<Reply, DbError> {
+        self.run(script_command("EVAL", source, keys, args))
+    }
+
+    /// `EVALSHA sha numkeys key... arg...`: runs a script the server already has; `NOSCRIPT` when it does not (RD9).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn one(client: &mut Client): i64 {
+    ///     let none = List<String>.new()
+    ///     client.evalsha("e0e1f9fabfc9d4800c877a703b823ac0578ff8db", none.as_slice(), none.as_slice()).unwrap().int().unwrap()
+    /// }
+    /// ```
+    fn evalsha(&mut self, sha: str, keys: [String], args: [String]): Result<Reply, DbError> {
+        self.run(script_command("EVALSHA", sha, keys, args))
+    }
+
+    /// `SCRIPT LOAD source`: caches the script on the server and returns its SHA-1 (RD9).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn load(client: &mut Client): String {
+    ///     client.script_load("return 1").unwrap()
+    /// }
+    /// ```
+    fn script_load(&mut self, source: str): Result<String, DbError> {
+        let reply = self.run(Cmd.new("SCRIPT").arg("LOAD").arg(source))?
+        match reply.text() {
+            Option.Some(sha) => Result.Ok(sha),
+            Option.None => Result.Err(DbError.Protocol("SCRIPT LOAD did not answer with a digest".to_string())),
+        }
+    }
+
+    /// Runs `script` with `EVALSHA`, and with `EVAL` only when the server answers `NOSCRIPT` (RD9).
+    ///
+    /// ```
+    /// # use redis.{Client, Script}
+    /// fn bump(client: &mut Client, script: &Script): i64 {
+    ///     let keys = ["hits".to_string()].to_list()
+    ///     client.run_script(script, keys.as_slice(), List<String>.new().as_slice()).unwrap().int().unwrap()
+    /// }
+    /// ```
+    fn run_script(&mut self, script: &Script, keys: [String], args: [String]): Result<Reply, DbError> {
+        match self.evalsha(script.sha(), keys, args) {
+            Result.Ok(reply) => Result.Ok(reply),
+            Result.Err(failure) => {
+                if failure.code().as_str() == "NOSCRIPT" {
+                    return self.eval(script.source(), keys, args)
+                }
+                Result.Err(failure)
+            }
+        }
+    }
+
+    /// `XADD key id field value...`: appends an entry and returns its ID; `id` is `*` to let the server choose (RD10).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn record(client: &mut Client): String {
+    ///     let fields = [("temp".to_string(), "21".to_string())].to_list()
+    ///     client.xadd("readings", "*", fields.as_slice()).unwrap()
+    /// }
+    /// ```
+    fn xadd(&mut self, key: str, id: str, fields: [(String, String)]): Result<String, DbError> {
+        let mut command = Cmd.new("XADD").arg(key).arg(id)
+        for (field, value) in fields.iter() {
+            command = command.arg(field.as_str()).arg(value.as_str())
+        }
+        match self.run(command)?.text() {
+            Option.Some(added) => Result.Ok(added),
+            Option.None => Result.Err(DbError.Protocol("XADD did not answer with an ID".to_string())),
+        }
+    }
+
+    /// `XLEN key`: how many entries the stream holds (RD10).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn size(client: &mut Client): i64 {
+    ///     client.xlen("readings").unwrap()
+    /// }
+    /// ```
+    fn xlen(&mut self, key: str): Result<i64, DbError> {
+        self.integer(Cmd.new("XLEN").arg(key))
+    }
+
+    /// `XRANGE key start end`: the entries between two IDs, both included; `-` and `+` are the ends (RD10).
+    ///
+    /// ```
+    /// # use redis.{Client, StreamEntry}
+    /// fn all(client: &mut Client): List<StreamEntry> {
+    ///     client.xrange("readings", "-", "+").unwrap()
+    /// }
+    /// ```
+    fn xrange(&mut self, key: str, start: str, end: str): Result<List<StreamEntry>, DbError> {
+        stream_entries(&self.run(Cmd.new("XRANGE").arg(key).arg(start).arg(end))?)
+    }
+
+    /// `XREAD COUNT count STREAMS key after`: up to `count` entries after the ID `after`, without blocking (RD10).
+    ///
+    /// ```
+    /// # use redis.{Client, StreamEntry}
+    /// fn newer(client: &mut Client, last: str): List<StreamEntry> {
+    ///     client.xread("readings", last, 10).unwrap()
+    /// }
+    /// ```
+    fn xread(&mut self, key: str, after: str, count: i64): Result<List<StreamEntry>, DbError> {
+        let command = Cmd.new("XREAD").arg("COUNT").arg_int(count).arg("STREAMS").arg(key).arg(after)
+        read_entries(&self.run(command)?)
+    }
+
+    /// `XDEL key id`: whether the entry was there (RD10).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn drop(client: &mut Client, id: str): bool {
+    ///     client.xdel("readings", id).unwrap()
+    /// }
+    /// ```
+    fn xdel(&mut self, key: str, id: str): Result<bool, DbError> {
+        Result.Ok(self.integer(Cmd.new("XDEL").arg(key).arg(id))? > 0)
+    }
+
+    /// `XGROUP CREATE key group start MKSTREAM`: a consumer group that reads after `start` (`$` for new entries
+    /// only, `0` for all), creating the stream if needed (RD10).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn workers(client: &mut Client) {
+    ///     client.xgroup_create("jobs", "workers", "0").unwrap()
+    /// }
+    /// ```
+    fn xgroup_create(&mut self, key: str, group: str, start: str): Result<(), DbError> {
+        let _ = self.run(Cmd.new("XGROUP").arg("CREATE").arg(key).arg(group).arg(start).arg("MKSTREAM"))?
+        Result.Ok(())
+    }
+
+    /// `XREADGROUP GROUP group consumer COUNT count STREAMS key >`: up to `count` entries no consumer of the group
+    /// has been given yet, now pending for `consumer` until acknowledged (RD10).
+    ///
+    /// ```
+    /// # use redis.{Client, StreamEntry}
+    /// fn take(client: &mut Client): List<StreamEntry> {
+    ///     client.xreadgroup("workers", "w1", "jobs", 5).unwrap()
+    /// }
+    /// ```
+    fn xreadgroup(&mut self, group: str, consumer: str, key: str, count: i64): Result<List<StreamEntry>, DbError> {
+        let command = Cmd.new("XREADGROUP").arg("GROUP").arg(group).arg(consumer).arg("COUNT").arg_int(count)
+        read_entries(&self.run(command.arg("STREAMS").arg(key).arg(">"))?)
+    }
+
+    /// `XACK key group id`: whether the entry was pending and is now acknowledged (RD10).
+    ///
+    /// ```
+    /// # use redis.{Client}
+    /// fn done(client: &mut Client, id: str): bool {
+    ///     client.xack("jobs", "workers", id).unwrap()
+    /// }
+    /// ```
+    fn xack(&mut self, key: str, group: str, id: str): Result<bool, DbError> {
+        Result.Ok(self.integer(Cmd.new("XACK").arg(key).arg(group).arg(id))? > 0)
+    }
+
     priv fn integer(&mut self, command: Cmd): Result<i64, DbError> {
         let name = command.name()
         match self.run(command)?.int() {
@@ -895,6 +1098,69 @@ Client {
 }
 
 /// The message a pub/sub reply carries: `message channel payload` or `pmessage pattern channel payload`.
+/// `verb target numkeys key... arg...`, for `EVAL` and `EVALSHA`.
+priv fn script_command(verb: str, target: str, keys: [String], args: [String]): Cmd {
+    let mut command = Cmd.new(verb).arg(target).arg_int(keys.len() as i64)
+    for key in keys.iter() {
+        command = command.arg(key.as_str())
+    }
+    for arg in args.iter() {
+        command = command.arg(arg.as_str())
+    }
+    command
+}
+
+/// The entries of an `XRANGE` reply: an array of `[id, [field, value, ...]]`.
+priv fn stream_entries(reply: &Reply): Result<List<StreamEntry>, DbError> {
+    let mut out = List<StreamEntry>.new()
+    for item in reply.items().iter() {
+        let parts = item.items()
+        let id = if parts.len() == 2 { parts[0].text() } else { Option.None }
+        match id {
+            Option.Some(id) => {
+                let values = parts[1].strings()
+                let mut fields = List<(String, String)>.new()
+                let mut i: usize = 0
+                while i + 1 < values.len() {
+                    fields.push((values[i].clone(), values[i + 1].clone()))
+                    i = i + 2
+                }
+                out.push(StreamEntry { id: id, fields: fields })
+            }
+            Option.None => return Result.Err(
+                DbError.Protocol("a stream entry is not an ID and its fields".to_string()),
+            ),
+        }
+    }
+    Result.Ok(out)
+}
+
+/// The entries of an `XREAD` or `XREADGROUP` reply for one stream: null when there are none, a map from the key to
+/// its entries in RESP3, and an array of `[key, entries]` in RESP2.
+priv fn read_entries(reply: &Reply): Result<List<StreamEntry>, DbError> {
+    match *reply {
+        Reply.Nil => Result.Ok(List<StreamEntry>.new()),
+        Reply.Map(pairs) => {
+            if pairs.is_empty() {
+                return Result.Ok(List<StreamEntry>.new())
+            }
+            stream_entries(&pairs[0].1)
+        }
+        // lint: allow(else_on_local_enum)
+        else => {
+            let streams = reply.items()
+            if streams.is_empty() {
+                return Result.Ok(List<StreamEntry>.new())
+            }
+            let pair = streams[0].items()
+            if pair.len() != 2 {
+                return Result.Err(DbError.Protocol("a stream read is not a key and its entries".to_string()))
+            }
+            stream_entries(&pair[1])
+        }
+    }
+}
+
 priv fn message_of(items: &List<Reply>): Option<Message> {
     if items.len() < 3 {
         return Option.None

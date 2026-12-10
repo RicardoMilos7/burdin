@@ -1,10 +1,11 @@
-// The client against a scripted server on 127.0.0.1: the handshake, commands, pipelines, transactions, and pub/sub,
-// with the exact commands the client sent (spec/databases.md, RD1-RD8).
+// The client against a scripted server on 127.0.0.1: the handshake, commands, pipelines, transactions, pub/sub,
+// streams, and Lua scripts, with the exact commands the client sent (spec/databases.md, RD1-RD10).
 
 use db.{DbError, Pool, PoolConfig}
 
 use client.{Client, Config, Pipeline}
 use reply.{Cmd}
+use script.{Script}
 
 /// Reads one RESP command (an array of bulk strings) and returns its arguments joined by spaces. `None` when the client
 /// closed first.
@@ -355,4 +356,95 @@ test "a pool holds Redis connections" {
         parts.join(" ")
     })
     assert_eq(out.as_str(), "1 2 open=1")?
+}
+
+test "a script is sent by digest, and by source only after NOSCRIPT" {
+    let mut script = List<String>.new()
+    script.push(hello3())
+    script.push("-NOSCRIPT No matching script. Please use EVAL.\r\n".to_string())
+    script.push(":5\r\n".to_string())
+    script.push(":6\r\n".to_string())
+    script.push("$40\r\ne0e1f9fabfc9d4800c877a703b823ac0578ff8db\r\n".to_string())
+    script.push("$2\r\nok\r\n".to_string())
+    let (out, seen) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let bump = Script.new("return redis.call('INCRBY', KEYS[1], ARGV[1])")
+        let keys = ["hits".to_string()].to_list()
+        let args = ["1".to_string()].to_list()
+        let first = client.run_script(&bump, keys.as_slice(), args.as_slice()).unwrap()
+        let second = client.run_script(&bump, keys.as_slice(), args.as_slice()).unwrap()
+        let loaded = client.script_load("return 1").unwrap()
+        let none = List<String>.new()
+        let plain = client.eval("return 'ok'", none.as_slice(), none.as_slice()).unwrap()
+        client.close()
+        format("{:?} {:?} {} {:?}", first.int(), second.int(), loaded, plain.text())
+    })
+    assert_eq(out.as_str(), "Some(5) Some(6) e0e1f9fabfc9d4800c877a703b823ac0578ff8db Some(\"ok\")")?
+    let sha = Script.new("return redis.call('INCRBY', KEYS[1], ARGV[1])").sha().to_string()
+    let want = format(
+        "HELLO 3 | EVALSHA {sha} 1 hits 1 | EVAL return redis.call('INCRBY', KEYS[1], ARGV[1]) 1 hits 1 | EVALSHA {sha} 1 hits 1 | SCRIPT LOAD return 1 | EVAL return 'ok' 0",
+    )
+    assert_eq(seen.join(" | "), want)?
+}
+
+test "streams: add, length, range, read, consumer groups, acknowledge, delete" {
+    let mut script = List<String>.new()
+    script.push(hello3())
+    script.push("$3\r\n1-0\r\n".to_string())
+    script.push(":1\r\n".to_string())
+    script.push("*1\r\n*2\r\n$3\r\n1-0\r\n*4\r\n$4\r\ntemp\r\n$2\r\n21\r\n$4\r\nroom\r\n$1\r\na\r\n".to_string())
+    script.push("%1\r\n$8\r\nreadings\r\n*1\r\n*2\r\n$3\r\n2-0\r\n*2\r\n$4\r\ntemp\r\n$2\r\n22\r\n".to_string())
+    script.push("_\r\n".to_string())
+    script.push("+OK\r\n".to_string())
+    script.push("%1\r\n$8\r\nreadings\r\n*1\r\n*2\r\n$3\r\n1-0\r\n*2\r\n$4\r\ntemp\r\n$2\r\n21\r\n".to_string())
+    script.push(":1\r\n".to_string())
+    script.push(":0\r\n".to_string())
+    let (out, seen) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let fields = [("temp".to_string(), "21".to_string()), ("room".to_string(), "a".to_string())].to_list()
+        let mut parts = List<String>.new()
+        parts.push(format("id={}", client.xadd("readings", "*", fields.as_slice()).unwrap()))
+        parts.push(format("len={}", client.xlen("readings").unwrap()))
+        let all = client.xrange("readings", "-", "+").unwrap()
+        parts.push(format("range={}:{:?}:{:?}", all[0].id, all[0].get("temp"), all[0].get("room")))
+        let newer = client.xread("readings", "1-0", 10).unwrap()
+        parts.push(format("read={}:{:?}", newer[0].id, newer[0].get("temp")))
+        parts.push(format("empty={}", client.xread("readings", "2-0", 10).unwrap().len()))
+        client.xgroup_create("readings", "g", "0").unwrap()
+        let taken = client.xreadgroup("g", "w1", "readings", 1).unwrap()
+        parts.push(format("taken={}", taken[0].id))
+        parts.push(format("ack={}", client.xack("readings", "g", "1-0").unwrap()))
+        parts.push(format("del={}", client.xdel("readings", "9-0").unwrap()))
+        client.close()
+        parts.join(" ")
+    })
+    assert_eq(
+        out.as_str(),
+        "id=1-0 len=1 range=1-0:Some(\"21\"):Some(\"a\") read=2-0:Some(\"22\") empty=0 taken=1-0 ack=true del=false",
+    )?
+    assert_eq(
+        seen.join(" | ").as_str(),
+        "HELLO 3 | XADD readings * temp 21 room a | XLEN readings | XRANGE readings - + | XREAD COUNT 10 STREAMS readings 1-0 | XREAD COUNT 10 STREAMS readings 2-0 | XGROUP CREATE readings g 0 MKSTREAM | XREADGROUP GROUP g w1 COUNT 1 STREAMS readings > | XACK readings g 1-0 | XDEL readings 9-0",
+    )?
+}
+
+test "a RESP2 server answers a stream read with an array of streams" {
+    let mut script = List<String>.new()
+    script.push("-ERR unknown command 'HELLO'\r\n".to_string())
+    script.push(
+        "*1\r\n*2\r\n$8\r\nreadings\r\n*2\r\n*2\r\n$3\r\n1-0\r\n*2\r\n$1\r\nt\r\n$1\r\n1\r\n*2\r\n$3\r\n2-0\r\n*2\r\n$1\r\nt\r\n$1\r\n2\r\n".to_string(),
+    )
+    script.push("*-1\r\n".to_string())
+    let (out, _) = scripted(script, |config| {
+        let mut client = Client.connect(config).unwrap()
+        let entries = client.xread("readings", "0", 5).unwrap()
+        let none = client.xread("readings", "2-0", 5).unwrap()
+        client.close()
+        let mut ids = List<String>.new()
+        for entry in entries.iter() {
+            ids.push(format("{}={}", entry.id, entry.get("t") orelse String.new()))
+        }
+        format("{} none={}", ids.join(","), none.len())
+    })
+    assert_eq(out.as_str(), "1-0=1,2-0=2 none=0")?
 }

@@ -1,10 +1,10 @@
-// The redis driver against a real Redis server (spec/databases.md, RD1-RD8). tests/check_databases.py runs it with
+// The redis driver against a real Redis server (spec/databases.md, RD1-RD10). tests/check_databases.py runs it with
 // BURDIN_TEST_REDIS set to a URL of a server whose database 15 may be flushed; the output is compared with
 // tests/db_live/redis.out.
 
 use db.{DbError, Pool, PoolConfig, Session}
 use redis
-use redis.{Client, Cmd, Config, Pipeline}
+use redis.{Client, Cmd, Config, Pipeline, Script}
 
 fn open(url: str, protocol: u8): Result<Client, DbError> {
     let mut config = Config.parse(url)?
@@ -72,6 +72,55 @@ fn main(): Result<()> {
             Result.Ok(_) => println("no error"),
             Result.Err(e) => println("error: code={} usable={}", e.code(), client.ping().is_ok()),
         }
+
+        // Lua scripts (RD9): the first run falls back to EVAL, the second finds the script by digest
+        let _ = client.run(Cmd.new("SCRIPT").arg("FLUSH"))?
+        let bump = Script.new("return redis.call('INCRBY', KEYS[1], ARGV[1])")
+        let keys = ["hits".to_string()].to_list()
+        let args = ["5".to_string()].to_list()
+        let first = client.run_script(&bump, keys.as_slice(), args.as_slice())?.int()
+        let second = client.run_script(&bump, keys.as_slice(), args.as_slice())?.int()
+        let loaded = client.script_load(bump.source())?
+        let none = List<String>.new()
+        println(
+            "script: {:?} {:?} digest matches: {} eval: {:?}",
+            first,
+            second,
+            loaded.as_str() == bump.sha(),
+            client.eval("return {{1, 'two'}}", none.as_slice(), none.as_slice())?.strings(),
+        )
+
+        // streams and consumer groups (RD10)
+        let one = [("temp".to_string(), "21".to_string()), ("room".to_string(), "a".to_string())].to_list()
+        let two = [("temp".to_string(), "22".to_string())].to_list()
+        let first_id = client.xadd("readings", "1-1", one.as_slice())?
+        let second_id = client.xadd("readings", "*", two.as_slice())?
+        let all = client.xrange("readings", "-", "+")?
+        println("stream: {} {} entries: {} {:?}", first_id, client.xlen("readings")?, all.len(), all[0].fields)
+        let newer = client.xread("readings", first_id.as_str(), 10)?
+        println(
+            "read after first: {} same id: {} none after last: {}",
+            newer.len(),
+            newer[0].id == second_id,
+            client.xread("readings", second_id.as_str(), 10)?.len(),
+        )
+        client.xgroup_create("readings", "workers", "0")?
+        let taken = client.xreadgroup("workers", "w1", "readings", 1)?
+        let rest = client.xreadgroup("workers", "w2", "readings", 10)?
+        println(
+            "group: {} {:?} then {} ack: {} {}",
+            taken.len(),
+            taken[0].get("temp"),
+            rest.len(),
+            client.xack("readings", "workers", first_id.as_str())?,
+            client.xack("readings", "workers", first_id.as_str())?,
+        )
+        println(
+            "xdel: {} {} len: {}",
+            client.xdel("readings", first_id.as_str())?,
+            client.xdel("readings", "9-9")?,
+            client.xlen("readings")?,
+        )
 
         // pipelines and transactions (RD5)
         let mut pipeline = Pipeline.new()

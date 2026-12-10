@@ -1,0 +1,41 @@
+// Lua scripts, sent by their SHA-1 digest once the server knows them (spec/databases.md, RD9).
+
+use crypto.{sha1}
+
+/// A Lua script and its SHA-1 digest, the name the server caches it under. `Client.run_script` sends `EVALSHA` with
+/// the digest and falls back to `EVAL` with the source only when the server answers `NOSCRIPT`, so a script's text
+/// crosses the network once per server.
+///
+/// ```
+/// # use redis.{Script}
+/// let script = Script.new("return 1")
+/// assert_eq(script.sha().as_str(), "e0e1f9fabfc9d4800c877a703b823ac0578ff8db")
+/// ```
+struct Script : Clone, Debug, Eq {
+    priv source: String,
+    priv sha: String,
+}
+
+Script {
+    /// The script `source`, with its digest computed here.
+    fn new(source: str): Script {
+        Script { source: source.to_string(), sha: sha1(source.as_bytes()).to_hex() }
+    }
+
+    /// The Lua source.
+    fn source(&self): str {
+        self.source.as_str()
+    }
+
+    /// The lowercase hexadecimal SHA-1 of the source, as `SCRIPT LOAD` returns it.
+    fn sha(&self): str {
+        self.sha.as_str()
+    }
+}
+
+test "a script's digest is the SHA-1 of its source" {
+    let script = Script.new("return redis.call('GET', KEYS[1])")
+    assert_eq(script.sha().len(), 40)?
+    assert_eq(script.source(), "return redis.call('GET', KEYS[1])")?
+    assert(Script.new("return 2").sha() != Script.new("return 1").sha())?
+}

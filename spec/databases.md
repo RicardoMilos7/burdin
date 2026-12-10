@@ -193,7 +193,7 @@ statement belongs to the connection that prepared it in every one of these proto
   `execute` reports the rows every statement affected; there is no last insert id.
 - **MS9.** `server_version()`, `database()`, `is_tls()`, and `cache_stats()`; `reset` rolls back an open transaction.
 
-## Redis (RD1-RD8)
+## Redis (RD1-RD10)
 
 - **RD1.** `redis.connect(url)` or `Config.connect()` gives a `Client`, a `db.Session`. The client says `HELLO 3`
   with the credentials, falls back to RESP2 and `AUTH` when the server does not know `HELLO`, then `SELECT`s the
@@ -202,7 +202,8 @@ statement belongs to the connection that prepared it in every one of these proto
   boolean, big number, verbatim string, and push. `text`, `int`, `float`, `bytes`, `items`, and `strings` read one
   whichever protocol carried it.
 - **RD3.** `run(Cmd)` sends any command; an error reply is `Server` whose code is the error's first word (`WRONGTYPE`).
-- **RD4.** Typed helpers cover strings, counters, expiry, hashes, lists, sets, sorted sets, and `PUBLISH`.
+- **RD4.** Typed helpers cover strings, counters, keys and expiry, hashes, lists, sets, sorted sets, streams (RD10),
+  and `PUBLISH`; anything else goes through `run`.
 - **RD5.** `pipeline` sends queued commands in one write and returns each reply or error in its place;
   `transaction` wraps them in `MULTI` and `EXEC` and is `None` when a `WATCH`ed key changed.
 - **RD6.** `subscribe`, `psubscribe`, `unsubscribe`, and `next_message(timeout)`; a push that arrives while waiting
@@ -210,6 +211,18 @@ statement belongs to the connection that prepared it in every one of these proto
 - **RD7.** Errors follow DB3; a reply that cannot be parsed breaks the connection.
 - **RD8.** `Config` is a `Connector`. `reset` discards an open `MULTI` and drops unread messages; a subscribed
   connection fails `reset`, so a pool closes it.
+- **RD9.** Lua scripts: `eval` and `evalsha` take the script (or its SHA-1), the keys, and the arguments, and return
+  the script's reply; `script_load` returns the digest the server stored. A `Script` holds a source and its SHA-1,
+  computed by the client; `run_script` sends `EVALSHA` and sends `EVAL` with the source only when the server answers
+  `NOSCRIPT`, so the text crosses the network once per server.
+- **RD10.** Streams: `xadd` (an explicit ID or `*`) returns the new entry's ID; `xlen`, `xrange`, and `xdel`; `xread`
+  reads up to `count` entries after an ID without blocking. Consumer groups: `xgroup_create` (with `MKSTREAM`),
+  `xreadgroup` (the entries no consumer of the group was given yet, `>`), and `xack`. A `StreamEntry` is the ID and
+  the field-value pairs in their order; a read with nothing new is an empty list, whether RESP3 sent a null or a map
+  and RESP2 an array of streams.
+
+Sentinel and Cluster are not supported: a client connects to one server. Discovering a master through Sentinel and
+routing keys by hash slot across a cluster are later steps (issue #556).
 
 ## MongoDB (MG1-MG9)
 

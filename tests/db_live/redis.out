@@ -13,6 +13,11 @@ zset: ["a", "b"] Some(2.5)
 hgetall items: 4
 float: Some(1.5)
 error: code=WRONGTYPE usable=true
+script: Some(5) Some(10) digest matches: true eval: ["1", "two"]
+stream: 1-1 2 entries: 2 [("temp", "21"), ("room", "a")]
+read after first: 1 same id: true none after last: 0
+group: 1 Some("21") then 1 ack: true false
+xdel: true false len: 1
 pipeline: Some("OK"), Some("2"), error WRONGTYPE, Some("2")
 transaction: Some([Int(3), Int(4)])
 watched key changed: None
@@ -35,6 +40,11 @@ zset: ["a", "b"] Some(2.5)
 hgetall items: 4
 float: Some(1.5)
 error: code=WRONGTYPE usable=true
+script: Some(5) Some(10) digest matches: true eval: ["1", "two"]
+stream: 1-1 2 entries: 2 [("temp", "21"), ("room", "a")]
+read after first: 1 same id: true none after last: 0
+group: 1 Some("21") then 1 ack: true false
+xdel: true false len: 1
 pipeline: Some("OK"), Some("2"), error WRONGTYPE, Some("2")
 transaction: Some([Int(3), Int(4)])
 watched key changed: None

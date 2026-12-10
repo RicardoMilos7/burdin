@@ -3,5 +3,5 @@ name = "redis"
 version = "0.1.0"
 edition = "2027"
 
-# A Redis (and Valkey) client: RESP2 and RESP3 in pure Burdin (spec/databases.md, RD1-RD8). `rediss://` goes through
+# A Redis (and Valkey) client: RESP2 and RESP3 in pure Burdin (spec/databases.md, RD1-RD10). `rediss://` goes through
 # `dbnet` and the `tls` package, so a program that uses this package links OpenSSL 3 on Linux and macOS.

@@ -11,7 +11,7 @@ The compiler ships database drivers as official packages. A `use` line loads one
 | `postgres` | PostgreSQL | its wire protocol, written in Burdin |
 | `mysql` | MySQL and MariaDB | its wire protocol, written in Burdin |
 | `mssql` | SQL Server | TDS, written in Burdin |
-| `redis` | Redis and Valkey | RESP3 and RESP2, written in Burdin |
+| `redis` | Redis and Valkey | RESP3 and RESP2 (streams, Lua scripts, pub/sub), written in Burdin |
 | `mongodb` | MongoDB | OP_MSG and BSON, written in Burdin |
 
 The SQL drivers share the `db` package: the `Connection` interface, `Value`, `Rows`, one error type, and a
